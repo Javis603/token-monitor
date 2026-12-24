@@ -1,837 +1,886 @@
 // @ts-check
 'use strict';
 
-// Recap controller: owns the stage, the story clock and the export actions.
-// One canvas paints the colour field and the active chapter's graphic; the
-// chapter copy sits above it as DOM.
+// The recap tab: one stage, one caption, one bar. The canvas carries the
+// picture; every word and figure is real text in the page.
 (function exposeRecapView(root, factory) {
   const isNode = typeof module === 'object' && module.exports;
   /** @type {any} */
   const win = root;
-  const kit = isNode ? require('./kit') : win?.TokenMonitorRecapKit;
-  const skyline = isNode ? require('./skyline') : win?.TokenMonitorRecapSkyline;
-  const scenes = isNode ? require('./scenes') : win?.TokenMonitorRecapScenes;
-  const chaptersApi = isNode ? require('./chapters') : win?.TokenMonitorRecapChapters;
-  const api = factory(kit, skyline, scenes, chaptersApi);
+  const api = factory(isNode ? {
+    model: require('./model'), formations: require('./formations'), stage: require('./stage'), story: require('./story'), card: require('./card')
+  } : {
+    model: win?.TokenMonitorRecapModel, formations: win?.TokenMonitorRecapFormations, stage: win?.TokenMonitorRecapStage,
+    story: win?.TokenMonitorRecapStory, card: win?.TokenMonitorRecapCard
+  });
   if (isNode) module.exports = api;
   if (win) win.TokenMonitorRecapView = api;
-})(typeof window !== 'undefined' ? window : null, /** @param {any} kit @param {any} skyline @param {any} scenes @param {any} chaptersApi */ function createRecapViewApi(kit, skyline, scenes, chaptersApi) {
-  const {
-    FINISHES,
-    STORY_CHAPTER_MS,
-    SEEN_STORAGE_PREFIX,
-    CHAPTER_TITLES,
-    FALLBACK_SANS,
-    FALLBACK_MONO,
-    clamp,
-    seg,
-    mixRgb,
-    rgba,
-    chapterAccent,
-    defaultDuration,
-    shortMonthDay,
-    readStorage,
-    writeStorage,
-    preloadBrandIcons
-  } = kit;
-  const { SKYLINE_CHAPTERS, poseFor, hitTest } = skyline;
-  const { heroProgress, drawBackdrop, drawScene, renderPosterPng } = scenes;
-  const { createRecapChapterBuilder } = chaptersApi;
+})(typeof window !== 'undefined' ? window : null, /** @param {any} parts */ function createRecapViewApi({ model, formations, stage: stageApi, story, card }) {
+  const { DIAL, DISC, beatsOf, clamp } = formations;
+  // Seconds a chapter holds during playback, after its last beat begins.
+  const HOLD = { open: 5, year: 6.5, agent: 8, tools: 8, models: 8.5, clock: 6.5, peak: 9, projects: 7.5, output: 7, value: 7 };
+  const ASK_SECONDS = { clock: 7, output: 3.6 };
+  const NAMED = new Set(['peak', 'projects']);
+  const RATIOS = ['4:5', '1:1', '16:9'];
+  // Leader lines scale from this length. A one-pixel base would snap to whole
+  // device pixels and miss its end on a fractionally scaled display.
+  const LINE_PX = 100;
+  // The disc's figures are laid out for this radius and scaled to the real one.
+  // A font size that followed the camera would build new fonts on every frame.
+  const CORE_PX = 200;
+  const SVG = 'http://www.w3.org/2000/svg';
+  const ICONS = {
+    prev: ['M10 3.5 5.5 8l4.5 4.5'], next: ['M6 3.5 10.5 8 6 12.5'], play: ['M5.5 3.8v8.4L12 8z'], pause: ['M6 4v8', 'M10 4v8'], replay: ['M12.5 8a4.5 4.5 0 1 1-1.6-3.4', 'M11.2 2.2v2.6H8.6']
+  };
 
-  const SCENE_FADE_MS = 260;
-  const ICON_PREV = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-  const ICON_NEXT = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-  const ICON_PAUSE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3.5v9M10.5 3.5v9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
-  const ICON_PLAY = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3.6v8.8a.4.4 0 0 0 .6.34l7-4.4a.4.4 0 0 0 0-.68l-7-4.4a.4.4 0 0 0-.6.34Z" fill="currentColor"/></svg>';
+  /** @param {string} tag @param {string} [className] @param {string} [text] */
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  /** @param {string} name */
+  function icon(name) {
+    const svg = document.createElementNS(SVG, 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', 'recap-icon');
+    for (const d of /** @type {any} */ (ICONS)[name]) {
+      const path = document.createElementNS(SVG, 'path');
+      path.setAttribute('d', d);
+      svg.append(path);
+    }
+    return svg;
+  }
+  /** @param {string} value @returns {number[]} */
+  function rgbOf(value) {
+    const parts = String(value).match(/[\d.]+/g) || [];
+    const scale = String(value).startsWith('color(') ? 1 : 255;
+    return [0, 1, 2].map((i) => clamp(Number(parts[i] || 0) / scale));
+  }
+  /** @param {string} hex */
+  function hexRgb(hex) {
+    const h = String(hex || '').replace('#', '');
+    const full = h.length === 3 ? [...h].map((c) => c + c).join('') : h.padEnd(6, '0');
+    return [0, 2, 4].map((i) => (parseInt(full.slice(i, i + 2), 16) || 0) / 255);
+  }
+  /** @param {number[]} c */
+  const luma = (c) => c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
 
-  /** @param {HTMLElement} root */
-  function buildDomShell(root) {
-    root.innerHTML = `
-      <div class="dash-recap-shell" data-role="shell" data-finish="obsidian">
-        <div class="recap-empty is-off" data-role="empty">
-          <h3 data-role="emptyTitle"></h3>
-          <p data-role="emptyBody"></p>
-        </div>
-        <section class="recap-stage" data-role="stage" data-finish="obsidian">
-          <canvas class="recap-cv" data-role="cv" aria-hidden="true"></canvas>
-          <div class="recap-chaps" data-role="chapters"></div>
-          <div class="recap-chip" data-role="chip" role="status"></div>
-          <div class="recap-head">
-            <div class="recap-progress" data-role="stBars"></div>
-            <div class="recap-brand">
-              <span class="recap-brand-mark row-icon row-icon-token-monitor" aria-hidden="true"></span>
-              <span class="recap-brand-name">Token Monitor</span>
-              <span class="recap-chap-tag" data-role="stTag"></span>
-            </div>
-          </div>
-        </section>
-        <footer class="recap-bar" data-role="bottomBar">
-          <div class="recap-bar-grp">
-            <div class="recap-seg" data-seg="range"></div>
-            <div class="recap-seg" data-seg="finish">
-              <button type="button" data-finish="obsidian" aria-pressed="true"></button>
-              <button type="button" data-finish="paper" aria-pressed="false"></button>
-            </div>
-            <button type="button" class="recap-btn" data-act="hideProj" aria-pressed="false"></button>
-          </div>
-          <div class="recap-bar-grp is-on" data-role="storyRail">
-            <button type="button" class="recap-btn is-icon" data-act="prev">${ICON_PREV}</button>
-            <button type="button" class="recap-btn is-icon" data-act="pause">${ICON_PAUSE}</button>
-            <button type="button" class="recap-btn is-icon" data-act="next">${ICON_NEXT}</button>
-            <button type="button" class="recap-btn" data-act="skipFinale"></button>
-          </div>
-          <div class="recap-bar-grp" data-role="finaleRail">
-            <span class="recap-export-status" data-role="exportStatus" role="status"></span>
-            <button type="button" class="recap-btn" data-act="replay"></button>
-            <div class="recap-seg" data-seg="ratio">
-              <button type="button" data-ratio="16:9" aria-pressed="true">16:9</button>
-              <button type="button" data-ratio="1:1" aria-pressed="false">1:1</button>
-              <button type="button" data-ratio="4:5" aria-pressed="false">4:5</button>
-            </div>
-            <button type="button" class="recap-btn" data-act="copy"></button>
-            <button type="button" class="recap-btn is-primary" data-act="save"></button>
-          </div>
-        </footer>
-      </div>
-    `;
+  /**
+   * A brand colour that still reads on this surface: near-black marks turn to
+   * ink on a dark one, near-white marks do on a light one.
+   * @param {number[]} rgb @param {boolean} light @param {number[]} ink
+   */
+  function legible(rgb, light, ink) {
+    const l = luma(rgb);
+    const flat = Math.max(...rgb) - Math.min(...rgb) < 0.08;
+    if (flat) return light ? (l > 0.55 ? ink : rgb) : (l < 0.5 ? ink : rgb);
+    if (light && l > 0.42) return rgb.map((v) => v * (0.42 / l));
+    if (!light && l < 0.3) { const k = (0.3 - l) / (1 - l); return rgb.map((v) => v + (1 - v) * k); }
+    return rgb;
   }
 
-  /** @param {any} options */
-  function createRecapController(options) {
-    const container = options.container;
-    const model = options.model;
-    buildDomShell(container);
+  /** How much there is to tell, cheaply. @param {any} props @returns {number[]} */
+  function weigh({ history, sessions, values }) {
+    /** @param {any[]} rows @param {(row: any) => unknown} pick */
+    const sum = (rows, pick) => (rows || []).reduce((acc, row) => acc + (Number(pick(row)) || 0), 0);
+    return [
+      sum(history?.daily, (row) => row.tokens) + sum(history?.dailyTotals, (row) => row.tokens), sum(history?.daily, (row) => row.cost) + sum(history?.dailyTotals, (row) => row.cost), history?.deviceHistories?.length || 0,
+      sessions?.length || 0, sum(sessions, (row) => row.totalTokens), sum(Object.values(values || {}), (row) => row?.multiple)
+    ];
+  }
 
-    /** @param {string} role @returns {any} */
-    const roleEl = (role) => container.querySelector(`[data-role="${role}"]`);
-    const els = {
-      shell: roleEl('shell'),
-      empty: roleEl('empty'),
-      emptyTitle: roleEl('emptyTitle'),
-      emptyBody: roleEl('emptyBody'),
-      bottomBar: roleEl('bottomBar'),
-      storyRail: roleEl('storyRail'),
-      finaleRail: roleEl('finaleRail'),
-      stage: roleEl('stage'),
-      cv: roleEl('cv'),
-      stBars: roleEl('stBars'),
-      stTag: roleEl('stTag'),
-      chapters: roleEl('chapters'),
-      chip: roleEl('chip'),
-      exportStatus: roleEl('exportStatus'),
-      rangeSeg: container.querySelector('[data-seg="range"]'),
-      finishSeg: container.querySelector('[data-seg="finish"]'),
-      ratioSeg: container.querySelector('[data-seg="ratio"]'),
-      hideProjBtn: container.querySelector('[data-act="hideProj"]'),
-      replayBtn: container.querySelector('[data-act="replay"]'),
-      pauseBtn: container.querySelector('[data-act="pause"]'),
-      prevBtn: container.querySelector('[data-act="prev"]'),
-      nextBtn: container.querySelector('[data-act="next"]'),
-      skipFinaleBtn: container.querySelector('[data-act="skipFinale"]'),
-      copyBtn: container.querySelector('[data-act="copy"]'),
-      saveBtn: container.querySelector('[data-act="save"]')
-    };
+  /**
+   * Usage arrives every few seconds. A story on screen keeps its figures until
+   * they would read differently; the next visit always starts from the latest.
+   * @param {number[]} next @param {number[]} last @param {boolean} onScreen
+   */
+  function outgrown(next, last, onScreen) {
+    const slack = onScreen ? 0.05 : 0;
+    return next.some((v, i) => Math.abs(v - last[i]) > slack * Math.max(v, last[i]));
+  }
 
+  /** Points inside big type, denser along its outline. @param {string} text @param {string} font */
+  function glyphPoints(text, font) {
+    const w = 900;
+    const h = 400;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return new Float32Array(0);
+    ctx.font = `700 330px ${font}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    const box = ctx.measureText(text);
+    const scale = Math.min(1, (w - 20) / box.width);
+    ctx.setTransform(scale, 0, 0, scale, w / 2, h / 2 + (box.actualBoundingBoxAscent * scale) / 2);
+    ctx.fillText(text, 0, 0);
+    const alpha = ctx.getImageData(0, 0, w, h).data;
+    /** @param {number} x @param {number} y */
+    const on = (x, y) => x >= 0 && y >= 0 && x < w && y < h && alpha[(y * w + x) * 4 + 3] > 127;
+    /** @type {number[]} */
+    const fill = [];
+    /** @type {number[]} */
+    const edge = [];
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        if (!on(x, y)) continue;
+        const rim = !on(x - 2, y) || !on(x + 2, y) || !on(x, y - 2) || !on(x, y + 2);
+        (rim ? edge : fill).push((x / w - 0.5) * 2.5, (0.5 - y / h) * 2.5 * (h / w));
+      }
+    }
+    const copies = edge.length ? Math.max(1, Math.round((fill.length * 0.5) / edge.length)) : 0;
+    const out = new Float32Array(fill.length + edge.length * copies);
+    out.set(fill);
+    for (let i = 0; i < copies; i += 1) out.set(edge, fill.length + i * edge.length);
+    return out;
+  }
+
+  /** @param {any} deps */
+  function createRecapController(deps) {
+    const { container, t, reduceMotion } = deps;
+    /** @type {any} */
     const st = {
-      finish: options.defaultFinish === 'paper' ? 'paper' : 'obsidian',
-      hideProjects: false,
-      ratio: '16:9',
-      requestedRangeId: '',
-      chap: 0,
-      chapId: 'prologue',
-      prevChapId: '',
-      chapEnterAt: performance.now(),
-      chapElapsedMs: 0,
-      paused: false,
-      holding: false,
-      downAt: 0,
-      dragged: false,
-      dragX: 0,
-      dragY: 0,
-      orbitYaw: 0,
-      orbitPitch: 0,
-      spinYaw: 0,
-      spinPitch: 0,
-      hovDate: '',
-      cam: /** @type {any} */ (null),
-      prevCam: /** @type {any} */ (null),
-      active: false,
-      rafId: 0,
-      lastTickNow: performance.now(),
-      reduceMotion: Boolean(options.reduceMotion),
-      locale: options.locale || 'en',
-      currency: options.currency || 'USD',
-      deviceId: 'all',
-      historyRef: null,
-      sessionsRef: /** @type {any[] | null} */ (null),
-      projectsRef: /** @type {any[] | null} */ (null),
-      deviceNamesRef: /** @type {Record<string, string> | undefined} */ (undefined),
-      hasSessions: false,
-      hasProjects: false,
-      pendingRefresh: false,
-      latestHistory: /** @type {any} */ (null),
-      latestSessions: /** @type {any[] | null} */ (null),
-      latestProjects: /** @type {any[] | null} */ (null),
-      latestDeviceNames: /** @type {Record<string, string> | undefined} */ (undefined),
-      detailKey: '',
-      settingsKey: '',
-      coldInitialized: false,
-      snapshot: /** @type {any} */ (null),
-      finaleContent: /** @type {any} */ (null),
-      fonts: { sans: FALLBACK_SANS, mono: FALLBACK_MONO },
-      field: /** @type {number[] | null} */ (null)
+      snap: null, field: null, fmt: null, key: '', rangeId: '', index: 0, beat: 0, seen: new Set(), guess: null, hideNames: false, playing: false,
+      dwell: 0, wait: 0, light: false, palette: null, glyph: null, shape: null, told: null, ratio: '4:5', cardLight: null, cardCost: true, active: false, last: null, lastTime: 0
     };
+    /** @type {any} */
+    const ui = {};
 
-    // Each skyline tower's drawn height and colour, carried between frames.
-    /** @type {Map<string, any>} */
-    const skyState = new Map();
-    /** @type {any[]} */
-    let skyTargets = [];
-    const isSkyline = (/** @type {string} */ id) => SKYLINE_CHAPTERS.includes(id);
+    // ---- shell
+    const canvas = /** @type {HTMLCanvasElement} */ (el('canvas', 'recap-canvas'));
+    canvas.setAttribute('aria-hidden', 'true');
+    ui.marks = el('div', 'recap-marks');
+    ui.marks.setAttribute('role', 'list');
+    ui.core = el('div', 'recap-core');
+    ui.core.style.setProperty('--r', `${CORE_PX}px`);
+    ui.hand = el('div', 'recap-hand');
+    ui.caption = el('div', 'recap-caption');
+    ui.bar = el('div', 'recap-bar');
+    ui.empty = el('div', 'recap-empty is-off');
+    ui.probe = el('i', 'recap-probe');
+    ui.pen = /** @type {HTMLCanvasElement} */ (el('canvas')).getContext('2d');
+    ui.root = el('div', 'dash-recap-shell');
+    ui.root.append(canvas, ui.marks, ui.core, ui.hand, ui.caption, ui.bar, ui.empty, ui.probe);
+    container.replaceChildren(ui.root);
+    const stage = stageApi.createStage({ canvas, reduceMotion, onFrame, onDrawn });
 
-    /** @type {Map<string, Array<{ el: HTMLElement, render: (p: number) => string }>>} */
-    const counterMap = new Map();
+    const chapter = () => st.snap?.chapterIds[st.index] || 'open';
+    const beats = () => beatsOf(chapter(), st.snap);
+    const revealed = () => st.seen.has(chapter());
 
-    /** @type {(k: string, p?: Record<string, unknown>) => string} */
-    const t = (k, p) => options.t(k, p);
-    const fmtTok = (/** @type {number} */ v) => options.formatTokens(v);
-    const fmtDur = (/** @type {number} */ ms) => (options.formatDuration ? options.formatDuration(ms) : defaultDuration(ms));
-    const fmtCost = (/** @type {number} */ usd, /** @type {number} */ unp) => options.formatCost(usd, unp);
-    const fmtNum = (/** @type {number} */ v, maxFrac = 0) =>
-      new Intl.NumberFormat(st.locale || 'en-US', { maximumFractionDigits: maxFrac }).format(Number(v) || 0);
-    const isReducedMotion = () => Boolean(st.reduceMotion || window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
-    const finish = () => FINISHES[st.finish === 'paper' ? 'paper' : 'obsidian'];
-
-    /** @param {string} rangeId */
-    const hasSeenRange = (rangeId) => Boolean(rangeId && readStorage(`${SEEN_STORAGE_PREFIX}${rangeId}`) === '1');
-    /** @param {string} rangeId */
-    const markRangeSeen = (rangeId) => { if (rangeId) writeStorage(`${SEEN_STORAGE_PREFIX}${rangeId}`, '1'); };
-
-    const { buildFinaleContent, buildChapter } = createRecapChapterBuilder({
-      st,
-      model,
-      t,
-      fmtTok,
-      fmtDur,
-      fmtCost,
-      fmtNum
-    });
-
-    /** @param {any} snap @returns {string[]} */
-    function getChapterIds(snap) {
-      return Array.isArray(snap?.chapterIds) && snap.chapterIds.length > 0
-        ? snap.chapterIds
-        : ['prologue', 'rhythm', 'finale'];
-    }
-
-    function activeChapterId() {
-      const ids = getChapterIds(st.snapshot);
-      return ids[clamp(st.chap, 0, ids.length - 1)] || 'finale';
-    }
-
-    function applyFinish() {
-      const f = finish();
-      els.shell.setAttribute('data-finish', f.id);
-      els.stage.setAttribute('data-finish', f.id);
-      const s = els.stage.style;
-      s.setProperty('--rc-bg', rgba(f.bg, 1));
-      s.setProperty('--rc-fg', rgba(f.fg, 1));
-      s.setProperty('--rc-fg-2', rgba(f.fg, f.light ? 0.74 : 0.76));
-      s.setProperty('--rc-fg-3', rgba(f.fg, f.light ? 0.56 : 0.56));
-      s.setProperty('--rc-line', rgba(f.fg, f.light ? 0.16 : 0.16));
-      const cs = getComputedStyle(els.stage);
-      st.fonts = {
-        sans: cs.fontFamily || FALLBACK_SANS,
-        mono: cs.getPropertyValue('--rc-mono').trim() || FALLBACK_MONO
+    function readPalette() {
+      const style = getComputedStyle(ui.probe);
+      const ink = rgbOf(style.color);
+      // Dark text means a light surface, whatever theme or system scheme chose it.
+      st.light = luma(ink) < 0.5;
+      const accent = rgbOf(style.backgroundColor);
+      st.palette = {
+        ink, accent,
+        tools: (st.field?.toolIds || []).map((/** @type {string} */ id) => legible(hexRgb(deps.vendorColor(id)), st.light, ink))
       };
+      stage.setLook({ light: st.light, ink });
     }
 
-    function syncBarLabels() {
-      els.emptyTitle.textContent = t('dashboard.recap.emptyTitle');
-      els.emptyBody.textContent = t('dashboard.recap.emptyBody');
-      /** @param {HTMLElement | null} btn @param {string} label @param {string} [key] */
-      const labelIcon = (btn, label, key) => {
-        if (!btn) return;
-        btn.setAttribute('aria-label', key ? `${label} (${key})` : label);
-      };
-      const obsBtn = els.finishSeg.querySelector('[data-finish="obsidian"]');
-      const papBtn = els.finishSeg.querySelector('[data-finish="paper"]');
-      obsBtn.textContent = t('dashboard.recap.finishObsidian');
-      obsBtn.setAttribute('aria-pressed', String(st.finish === 'obsidian'));
-      papBtn.textContent = t('dashboard.recap.finishPaper');
-      papBtn.setAttribute('aria-pressed', String(st.finish === 'paper'));
-      els.hideProjBtn.textContent = t('dashboard.recap.hideProjects');
-      els.hideProjBtn.setAttribute('aria-pressed', String(st.hideProjects));
-      labelIcon(els.prevBtn, t('dashboard.recap.prev'), '←');
-      labelIcon(els.nextBtn, t('dashboard.recap.next'), '→');
-      els.pauseBtn.innerHTML = st.paused ? ICON_PLAY : ICON_PAUSE;
-      labelIcon(els.pauseBtn, t(st.paused ? 'dashboard.recap.resume' : 'dashboard.recap.pause'), 'Space');
-      els.skipFinaleBtn.textContent = t('dashboard.recap.skipToCard');
-      els.replayBtn.textContent = t('dashboard.recap.replay');
-      els.copyBtn.textContent = t('dashboard.recap.copyPng');
-      els.saveBtn.textContent = t('dashboard.recap.exportPng');
-      els.ratioSeg.querySelectorAll('[data-ratio]').forEach((/** @type {any} */ btn) => {
-        btn.setAttribute('aria-pressed', String(btn.dataset.ratio === st.ratio));
-      });
+    /** The room this chapter's longest label takes, in the language and money it is written in. */
+    function gutter() {
+      const { labels } = story.tell(chapter(), { t, fmt: st.fmt, snap: st.snap, field: st.field, revealed: true, guess: null, names });
+      const style = getComputedStyle(ui.root);
+      ui.pen.font = `600 ${13 * (parseFloat(style.getPropertyValue('--ui-text-scale')) || 1)}px ${style.fontFamily}`;
+      return 44 + Math.max(0, .../** @type {any[]} */ (Object.values(labels)).map((label) => ui.pen.measureText(`${label.name} ${label.value} ${label.cost || ''}`).width));
     }
 
-    function renderRangeSeg() {
-      els.rangeSeg.innerHTML = '';
-      const snap = st.snapshot;
-      const ranges = snap?.availableRanges?.length ? snap.availableRanges : [{ id: 'rolling365', kind: 'rolling365' }];
-      for (const r of ranges) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.dataset.range = r.id;
-        b.setAttribute('aria-pressed', String(r.id === (snap?.rangeId || st.requestedRangeId)));
-        const isRolling = r.kind === 'rolling365' || r.kind === 'rolling' || r.id === 'rolling365';
-        b.textContent = isRolling ? t('dashboard.recap.rangeRolling12m') : r.id;
-        b.onclick = () => {
-          if (!st.snapshot || r.id === st.snapshot.rangeId) return;
-          st.requestedRangeId = r.id;
-          rebuildSnapshot(true, false);
-        };
-        els.rangeSeg.appendChild(b);
+    function env() {
+      const { width, height } = stage.size;
+      return { snap: st.snap, palette: st.palette, glyph: st.glyph, width, height, gutter: gutter(), aspect: width / Math.max(1, height), revealed: revealed(), still: false };
+    }
+
+    // ---- moving through the story
+    /** `hold` redraws what is already on; `keepBeat` stays on this beat; `onward` moves on through the story. @param {{ hold?: boolean, keepBeat?: boolean, onward?: boolean }} [o] */
+    function show(o = {}) {
+      if (!st.snap?.hasData || !stage.size.width) return;
+      if (!o.keepBeat && !o.hold) st.beat = reduceMotion() ? beats().length - 1 : 0;
+      if (reduceMotion() && chapter() === 'output') st.seen.add('output');
+      st.shape = beats()[Math.min(st.beat, beats().length - 1)](st.field, env());
+      // The eclipse moves aside before its words come in.
+      const aside = chapter() === 'finale' && o.keepBeat && !o.hold && !reduceMotion() ? 1.1 : 0;
+      const wait = stage.show(st.shape, o.hold, o.onward) || aside;
+      ui.root.classList.toggle('is-held', Boolean(o.hold));
+      // The words come in with their picture.
+      if (!o.hold) { st.wait = wait; st.dwell = -wait; ui.root.style.setProperty('--wait', `${wait}s`); }
+      tell();
+      drawBar();
+    }
+
+    /** @param {number} index */
+    function go(index) {
+      const next = clamp(index, 0, st.snap.chapterIds.length - 1);
+      if (next === st.index) return;
+      const onward = next > st.index;
+      st.index = next;
+      // Playback ends where the story does.
+      if (next === st.snap.chapterIds.length - 1) st.playing = false;
+      if (chapter() === 'output') st.seen.delete('output');
+      show({ onward });
+    }
+
+    function reveal() {
+      if (revealed()) return;
+      st.seen.add(chapter());
+      show({ keepBeat: true });
+    }
+
+    /** One step on: finish what this chapter is doing before leaving it. */
+    function advance() {
+      if (chapter() === 'clock' && !revealed()) reveal();
+      else if (st.beat < beats().length - 1) { st.beat = beats().length - 1; show({ keepBeat: true }); }
+      else go(st.index + 1);
+    }
+
+    /** @param {boolean} on */
+    function play(on) {
+      if (on && st.index === st.snap.chapterIds.length - 1) { st.index = 0; st.seen.clear(); st.guess = null; show(); }
+      st.playing = on;
+      st.dwell = 0;
+      // Without motion no frames arrive to count the seconds.
+      clearInterval(ui.ticker);
+      if (on && reduceMotion()) {
+        ui.ticker = setInterval(() => {
+          if (!st.playing) clearInterval(ui.ticker);
+          else if (st.active && !document.hidden) clockwork(0.25);
+        }, 250);
       }
+      drawBar();
     }
 
-    function buildChaptersDom() {
-      const snap = st.snapshot;
-      counterMap.clear();
-      els.chapters.innerHTML = '';
-      els.stBars.innerHTML = '';
-      if (!snap?.hasData) return;
-      const f = finish();
-      const ids = getChapterIds(snap);
-      st.finaleContent = buildFinaleContent(snap);
-      for (const id of ids) {
-        const built = buildChapter(id, snap, f);
-        if (!built) continue;
-        els.chapters.appendChild(built.node);
-        counterMap.set(id, built.counters);
-      }
-      ids.forEach((id, i) => {
-        const segBtn = document.createElement('button');
-        segBtn.type = 'button';
-        segBtn.className = 'recap-st-seg';
-        segBtn.dataset.idx = String(i);
-        segBtn.setAttribute('aria-label', t(CHAPTER_TITLES[/** @type {keyof typeof CHAPTER_TITLES} */ (id)] || 'dashboard.recap.chap.finale'));
-        segBtn.appendChild(document.createElement('i'));
-        segBtn.onclick = (e) => { e.stopPropagation(); setChapter(i, false); };
-        els.stBars.appendChild(segBtn);
-      });
-    }
-
-    /** Settle every counter on its final value. @param {string} id */
-    function settleCounters(id) {
-      for (const counter of counterMap.get(id) || []) counter.el.textContent = counter.render(1);
-    }
-
-    /** @param {number} idx @param {boolean} [cold] @param {boolean} [preserveProgress] */
-    function setChapter(idx, cold = false, preserveProgress = false) {
-      const snap = st.snapshot;
-      if (!snap?.hasData) return;
-      const ids = getChapterIds(snap);
-      const nextIdx = clamp(idx, 0, ids.length - 1);
-      const nextId = ids[nextIdx];
-      const changed = nextId !== st.chapId;
-      if (st.chapId) settleCounters(st.chapId);
-      st.prevChapId = changed && !cold ? st.chapId : '';
-      st.prevCam = st.cam;
-      st.chap = nextIdx;
-      st.chapId = nextId;
-      if (!preserveProgress) {
-        // Every chapter opens on its own camera with the city rising afresh.
-        st.cam = null;
-        st.orbitYaw = 0;
-        st.orbitPitch = 0;
-        st.spinYaw = 0;
-        st.spinPitch = 0;
-        skyState.clear();
-      }
-      setHover(null);
-      if (!preserveProgress) {
-        st.chapElapsedMs = 0;
-        // A cold open shows the chapter already settled.
-        st.chapEnterAt = cold ? performance.now() - 60_000 : performance.now();
-      }
-      const isFinale = nextId === 'finale';
-      if (isFinale) markRangeSeen(snap.rangeId);
-
-      container.querySelectorAll('.recap-chap').forEach((/** @type {any} */ c) => {
-        const isOn = c.dataset.chap === nextId;
-        if (isOn && !preserveProgress && c.classList.contains('is-on')) {
-          // Restart the entrance when the same chapter is replayed.
-          c.classList.remove('is-on');
-          void c.offsetWidth;
-        }
-        c.classList.toggle('is-on', isOn);
-        c.classList.toggle('is-cold', isOn && (cold || preserveProgress));
-      });
-
-      els.stage.dataset.chap = nextId;
-      const storyTotal = Math.max(1, ids.filter((id) => id !== 'finale').length);
-      els.stTag.textContent = isFinale
-        ? ''
-        : `${String(nextIdx + 1).padStart(2, '0')} / ${String(storyTotal).padStart(2, '0')}`;
-      els.storyRail.classList.toggle('is-on', !isFinale);
-      els.finaleRail.classList.toggle('is-on', isFinale);
-      els.prevBtn.disabled = nextIdx <= 0;
-      if (!isFinale) els.exportStatus.textContent = '';
-      syncProgressBars();
-    }
-
-    function syncProgressBars() {
-      const rm = isReducedMotion();
-      container.querySelectorAll('.recap-st-seg').forEach((/** @type {any} */ segBtn, /** @type {number} */ i) => {
-        const fill = segBtn.firstElementChild;
-        segBtn.classList.toggle('is-done', i < st.chap);
-        segBtn.classList.toggle('is-act', i === st.chap);
-        segBtn.setAttribute('aria-current', i === st.chap ? 'step' : 'false');
-        if (!fill) return;
-        const amount = i < st.chap ? 1 : (i > st.chap ? 0 : (rm || st.chapId === 'finale' ? 1 : clamp(st.chapElapsedMs / STORY_CHAPTER_MS, 0, 1)));
-        fill.style.transform = `scaleX(${amount})`;
-      });
-    }
-
-    /** @param {boolean} [animate] @param {boolean} [cold] @param {boolean} [preserveProgress] */
-    function syncView(animate = false, cold = false, preserveProgress = false) {
-      const snap = st.snapshot;
-      const has = Boolean(snap?.hasData);
-      els.empty.classList.toggle('is-off', has);
-      els.stage.classList.toggle('is-off', !has);
-      els.bottomBar.classList.toggle('is-off', !has);
-      applyFinish();
-      syncBarLabels();
-      if (!has) return;
-      const ids = getChapterIds(snap);
-      let targetIdx = 0;
-      if (preserveProgress && st.chapId) {
-        const preservedIdx = ids.indexOf(st.chapId);
-        targetIdx = preservedIdx >= 0 ? preservedIdx : clamp(st.chap, 0, ids.length - 1);
-      } else if (hasSeenRange(snap.rangeId) && !animate) {
-        targetIdx = ids.length - 1;
-      }
-      setChapter(targetIdx, cold, preserveProgress);
-    }
-
-    /** Show which day the pointer is on. @param {any} cell @param {number} [x] @param {number} [y] */
-    function setHover(cell, x = 0, y = 0) {
-      st.hovDate = cell ? cell.date : '';
-      els.chip.classList.toggle('is-on', Boolean(cell));
-      if (!cell) return;
-      const day = shortMonthDay(cell.date, st.locale);
-      els.chip.textContent = cell.active
-        ? `${day} · ${fmtTok(cell.tokens)}${cell.topClientLabel ? ` · ${cell.topClientLabel}` : ''}`
-        : `${day} · ${t('dashboard.recap.restDay')}`;
-      els.chip.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px) translate(-50%, -150%)`;
-    }
-
-    /** The settled camera for a chapter, with the user's orbit applied. @param {string} id @param {number} sceneT @param {boolean} rm */
-    function targetCamera(id, sceneT, rm) {
-      const pose = poseFor(id, st.snapshot, sceneT, rm);
-      // The model is drawn for a camera in front of it; keep the orbit there.
-      return { ...pose, yaw: clamp(pose.yaw + st.orbitYaw, -1.05, 1.05), pitch: clamp(pose.pitch + st.orbitPitch, 0.16, 1.5) };
-    }
-
-    /** @param {string} id @param {number} sceneT @param {boolean} rm @param {{ cam?: any, sky?: Map<string, any> | null, dt?: number, hovDate?: string }} [live] */
-    function sceneEnv(id, sceneT, rm, live = {}) {
-      const f = finish();
-      return {
-        cam: live.cam || targetCamera(id, sceneT, rm),
-        sky: live.sky || null,
-        dt: live.dt,
-        hovDate: live.hovDate || '',
-        snap: st.snapshot,
-        f,
-        t: sceneT,
-        accent: chapterAccent(id, st.snapshot, f),
-        locale: st.locale,
-        sans: st.fonts.sans,
-        mono: st.fonts.mono,
-        tr: t,
-        fmtTok,
-        fmtNum,
-        hideProjects: st.hideProjects,
-        rm,
-        ratio: st.ratio,
-        content: st.finaleContent
-      };
-    }
-
-    function exportDataUrl() {
-      if (!st.snapshot?.hasData) return '';
-      // The card is exported from the angle it is being viewed at.
-      return renderPosterPng(st.ratio, sceneEnv('finale', 60_000, true));
-    }
-
-    /** @param {HTMLCanvasElement} cv */
-    function sizeCv(cv) {
-      const rc = cv.getBoundingClientRect();
-      const w = Math.round(rc.width);
-      const h = Math.round(rc.height);
-      if (w < 40 || h < 40) return null;
-      const dpr = Math.min(2.5, window.devicePixelRatio || 1);
-      if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
-        cv.width = Math.round(w * dpr);
-        cv.height = Math.round(h * dpr);
-      }
-      const ctx = cv.getContext('2d');
-      if (!ctx) return null;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      return { ctx, w, h };
-    }
-
-    /** @param {number} now */
-    function tick(now) {
-      const dt = clamp(now - st.lastTickNow, 0, 80);
-      st.lastTickNow = now;
-      const snap = st.snapshot;
-      const rm = isReducedMotion();
-      els.shell.setAttribute('data-rm', rm ? '1' : '0');
-
-      if (snap?.hasData && st.active) {
-        const cid = activeChapterId();
-        const sceneT = rm ? 60_000 : now - st.chapEnterAt;
-        const info = sizeCv(els.cv);
-        if (info) {
-          const f = finish();
-          const accent = chapterAccent(cid, snap, f);
-          // The floor light drifts from one chapter's colour to the next rather than cutting.
-          st.field = rm || !st.field ? accent : mixRgb(st.field, accent, 1 - Math.exp(-dt / 320));
-          if (isSkyline(cid)) {
-            // A dragged orbit keeps a little momentum, then the camera eases to rest.
-            if (!st.holding && (Math.abs(st.spinYaw) > 0.0002 || Math.abs(st.spinPitch) > 0.0002)) {
-              st.orbitYaw = clamp(st.orbitYaw + st.spinYaw, -0.8, 0.8);
-              st.orbitPitch = clamp(st.orbitPitch + st.spinPitch, -0.3, 0.9);
-              st.spinYaw *= 0.9;
-              st.spinPitch *= 0.9;
-            }
-            const goal = targetCamera(cid, sceneT, rm);
-            const k = rm || !st.cam ? 1 : 1 - Math.exp(-dt / 140);
-            st.cam = st.cam
-              ? Object.fromEntries(Object.entries(goal).map(([key, v]) => [key, st.cam[key] + (v - st.cam[key]) * k]))
-              : goal;
-          }
-          const { ctx, w, h } = info;
-          ctx.globalAlpha = 1;
-          drawBackdrop(ctx, 0, 0, w, h, f, st.field);
-          const fadeOut = rm ? 1 : seg(sceneT, 0, SCENE_FADE_MS);
-          if (st.prevChapId && fadeOut < 1) {
-            ctx.globalAlpha = 1 - fadeOut;
-            drawScene(ctx, w, h, st.prevChapId, sceneEnv(st.prevChapId, 60_000, true, { cam: st.prevCam }));
-            ctx.globalAlpha = 1;
-          }
-          skyTargets = drawScene(ctx, w, h, cid, sceneEnv(cid, sceneT, rm, { cam: st.cam, sky: skyState, dt, hovDate: st.hovDate }));
-        }
-
-        const p = heroProgress(cid, sceneT, rm);
-        for (const counter of counterMap.get(cid) || []) {
-          const text = counter.render(p);
-          if (counter.el.textContent !== text) counter.el.textContent = text;
-        }
-
-        if (cid !== 'finale' && !rm && !st.paused && !st.holding && !st.hovDate) {
-          st.chapElapsedMs += dt;
-          const ids = getChapterIds(snap);
-          if (st.chapElapsedMs >= STORY_CHAPTER_MS) {
-            if (st.chap < ids.length - 1) setChapter(st.chap + 1, false);
-            else st.chapElapsedMs = STORY_CHAPTER_MS;
-          }
-        }
-        const actFill = /** @type {HTMLElement | null} */ (els.stBars.querySelector('.recap-st-seg.is-act i'));
-        if (actFill) {
-          const amount = rm || cid === 'finale' ? 1 : clamp(st.chapElapsedMs / STORY_CHAPTER_MS, 0, 1);
-          actFill.style.transform = `scaleX(${amount})`;
-        }
-      }
-      st.rafId = requestAnimationFrame(tick);
-    }
-
-    // Press and hold pauses; a quick tap steps back (left third) or forward.
-    // On skyline chapters a drag orbits the city and the pointer names a day.
-    els.stage.addEventListener('pointerdown', (/** @type {PointerEvent} */ e) => {
-      if (/** @type {HTMLElement} */ (e.target).closest('button')) return;
-      st.holding = true;
-      st.dragged = false;
-      st.downAt = performance.now();
-      st.dragX = e.clientX;
-      st.dragY = e.clientY;
-      st.spinYaw = 0;
-      st.spinPitch = 0;
-      els.stage.setPointerCapture(e.pointerId);
-    });
-    els.stage.addEventListener('pointermove', (/** @type {PointerEvent} */ e) => {
-      const cid = activeChapterId();
-      if (!isSkyline(cid) || !st.snapshot?.hasData) return;
-      if (st.holding) {
-        const dx = e.clientX - st.dragX;
-        const dy = e.clientY - st.dragY;
-        if (!st.dragged && Math.hypot(dx, dy) < 4) return;
-        st.dragged = true;
-        st.dragX = e.clientX;
-        st.dragY = e.clientY;
-        st.spinYaw = -dx * 0.003;
-        st.spinPitch = dy * 0.003;
-        st.orbitYaw = clamp(st.orbitYaw + st.spinYaw, -0.8, 0.8);
-        st.orbitPitch = clamp(st.orbitPitch + st.spinPitch, -0.3, 0.9);
-        setHover(null);
+    /** @param {number} dt */
+    function clockwork(dt) {
+      const id = chapter();
+      st.dwell += dt;
+      const lastBeat = st.beat >= beats().length - 1;
+      if (!lastBeat) {
+        if (stage.time >= (st.shape.seconds || 5)) { st.beat += 1; show({ keepBeat: true }); }
         return;
       }
-      const r = els.stage.getBoundingClientRect();
-      const px = e.clientX - r.left;
-      const py = e.clientY - r.top;
-      const cell = hitTest(skyTargets, px, py);
-      if ((cell?.date || '') !== st.hovDate || cell) setHover(cell, px, py);
-    });
-    const endHold = (/** @type {PointerEvent} */ e) => {
-      const quickTap = st.holding && !st.dragged && e.type === 'pointerup' && performance.now() - st.downAt <= 260;
-      st.holding = false;
-      if (!quickTap || activeChapterId() === 'finale') return;
-      const r = els.stage.getBoundingClientRect();
-      const nx = (e.clientX - r.left) / Math.max(1, r.width);
-      const ids = getChapterIds(st.snapshot);
-      if (nx <= 0.3 && st.chap > 0) setChapter(st.chap - 1, false);
-      else if (nx > 0.3 && st.chap < ids.length - 1) setChapter(st.chap + 1, false);
-    };
-    els.stage.addEventListener('pointerup', endHold);
-    els.stage.addEventListener('pointercancel', endHold);
-    els.stage.addEventListener('pointerleave', () => {
-      st.holding = false;
-      setHover(null);
-    });
+      if (id === 'output' && !revealed() && st.dwell > ASK_SECONDS.output) { reveal(); return; }
+      if (!st.playing) return;
+      if (id === 'clock' && !revealed()) { if (st.dwell > ASK_SECONDS.clock) reveal(); return; }
+      if (st.dwell > /** @type {any} */ (HOLD)[id]) go(st.index + 1);
+    }
 
-    container.querySelectorAll('[data-finish]').forEach((/** @type {any} */ b) => {
-      if (b.tagName !== 'BUTTON') return;
-      b.onclick = () => {
-        st.finish = b.dataset.finish;
-        st.field = null;
-        applyFinish();
-        buildChaptersDom();
-        syncView(false, true, true);
-      };
-    });
-    container.querySelectorAll('[data-ratio]').forEach((/** @type {any} */ b) => {
-      b.onclick = () => {
-        if (st.ratio === b.dataset.ratio) return;
-        st.ratio = b.dataset.ratio;
-        // The card re-enters in its new format instead of snapping.
-        if (activeChapterId() === 'finale') st.chapEnterAt = performance.now();
-        syncBarLabels();
-      };
-    });
-    els.hideProjBtn.onclick = () => {
-      st.hideProjects = !st.hideProjects;
-      buildChaptersDom();
-      syncView(false, true, true);
+    // ---- words
+    const names = {
+      /** @param {string} name @param {number} i */
+      project: (name, i) => (st.hideNames ? t('dashboard.recap.maskedProject', { letter: String.fromCharCode(65 + i) }) : name),
+      /** @param {string} title @param {number} i */
+      session: (title, i) => (st.hideNames ? t('dashboard.recap.maskedSession', { letter: String.fromCharCode(65 + i) }) : title || t('dashboard.recap.untitledSession'))
     };
-    els.replayBtn.onclick = () => {
-      if (st.pendingRefresh) {
-        st.historyRef = st.latestHistory;
-        st.sessionsRef = st.latestSessions;
-        st.projectsRef = st.latestProjects;
-        st.deviceNamesRef = st.latestDeviceNames;
-        st.pendingRefresh = false;
-        rebuildSnapshot(false, false);
+
+    /** @param {string} label @param {() => void} act @param {string} [className] */
+    function button(label, act, className = '') {
+      const node = /** @type {HTMLButtonElement} */ (el('button', `recap-button ${className}`, label));
+      node.type = 'button';
+      node.addEventListener('click', act);
+      return node;
+    }
+
+    function tell() {
+      const id = chapter();
+      const early = st.beat < beats().length - 1;
+      const live = id === 'year' && early;
+      // The story ends on its picture; the words come after it.
+      const alone = id === 'finale' && early;
+      const told = story.tell(id, { t, fmt: st.fmt, snap: st.snap, field: st.field, revealed: revealed(), guess: st.guess, names });
+      st.told = told;
+      ui.root.dataset.chapter = id;
+      ui.root.classList.toggle('is-live', live);
+      // The count starts as its final figure, so the room kept clear for it is wide enough.
+      const title = el('h2', 'recap-title', live ? st.fmt.int(st.snap.totalTokens) : told.headline);
+      // Money sits under the figure it belongs to, never level with it.
+      const cost = told.cost ? el('p', 'recap-cost', live ? st.fmt.moneyInFull(st.snap.cost.total, st.snap.cost.total) : told.cost) : null;
+      const note = el('p', 'recap-note');
+      if (live) note.textContent = ' ';
+      else note.append(...told.notes.map((/** @type {string} */ line) => el('span', '', line)));
+      ui.liveTitle = live ? title : null;
+      ui.liveCost = live ? cost : null;
+      ui.liveNote = live ? note : null;
+      const copy = cost ? [title, cost, note] : [title, note];
+      if (told.list && !live) copy.push(listOf(told.list));
+      if (id === 'open') copy.push(actions(button(t('dashboard.recap.start'), () => { play(true); go(1); }, 'is-primary')));
+      if (id === 'clock' && !revealed()) copy.push(actions(button(t('dashboard.recap.clock.reveal'), reveal, 'is-primary')));
+      if (id === 'finale' && !alone) copy.push(axesOf(told.axes), cardControls());
+      ui.caption.replaceChildren(...(alone ? [] : copy));
+      // The running figure would otherwise be read out on every frame.
+      ui.caption.setAttribute('aria-live', live ? 'off' : 'polite');
+      buildMarks(live ? {} : told.labels);
+      buildCore();
+      measureCopy();
+    }
+
+    // The caption box is wider than its lines; only the lines need quiet.
+    function measureCopy() {
+      let box = null;
+      const range = document.createRange();
+      for (const node of ui.caption.children) {
+        range.selectNodeContents(node);
+        const r = range.getBoundingClientRect();
+        if (!r.width) continue;
+        box = box ? { left: Math.min(box.left, r.left), top: Math.min(box.top, r.top), right: Math.max(box.right, r.right), bottom: Math.max(box.bottom, r.bottom) } : { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
       }
-      st.paused = false;
-      syncBarLabels();
-      setChapter(0, false);
-    };
-    els.pauseBtn.onclick = () => { st.paused = !st.paused; syncBarLabels(); };
-    els.prevBtn.onclick = () => { if (st.chap > 0) setChapter(st.chap - 1, false); };
-    els.nextBtn.onclick = () => {
-      const ids = getChapterIds(st.snapshot);
-      if (st.chap < ids.length - 1) setChapter(st.chap + 1, false);
-    };
-    els.skipFinaleBtn.onclick = () => {
-      const ids = getChapterIds(st.snapshot);
-      setChapter(ids.length - 1, false);
-    };
+      st.copyBox = box;
+      stage.setQuiet(box);
+    }
 
-    els.copyBtn.onclick = async () => {
-      const dataUrl = exportDataUrl();
-      if (!dataUrl) return;
-      try {
-        if (typeof options.copyImage === 'function') {
-          await options.copyImage(dataUrl);
-        } else if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
-          const blob = await (await fetch(dataUrl)).blob();
-          await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-        } else {
-          throw new Error('clipboard-unavailable');
+    /** @param {...HTMLElement} nodes */
+    function actions(...nodes) {
+      const row = el('div', 'recap-actions');
+      row.append(...nodes);
+      return row;
+    }
+
+    /** @param {any} list */
+    function listOf(list) {
+      const box = el('div', 'recap-list');
+      box.append(el('h3', '', list.title));
+      const ol = el('ol');
+      for (const row of list.rows) {
+        const li = el('li');
+        const mark = el('span', `row-icon ${deps.clientIcon(row.client)}`);
+        mark.setAttribute('aria-hidden', 'true');
+        const name = el('span', 'recap-list-name', row.name);
+        li.append(mark, name, el('span', 'recap-list-value', row.value));
+        if (row.cost) li.append(el('span', 'recap-list-value', row.cost));
+        ol.append(li);
+      }
+      box.append(ol);
+      return box;
+    }
+
+    /** @param {any[]} axes */
+    function axesOf(axes) {
+      const box = el('dl', 'recap-axes');
+      for (const axis of axes) {
+        const row = el('div', 'recap-axis');
+        const term = el('dt');
+        term.append(el('span', axis.leansFirst ? 'is-on' : '', axis.first), el('span', axis.leansFirst ? '' : 'is-on', axis.second));
+        const line = el('i', 'recap-axis-line');
+        const dot = el('b');
+        dot.style.left = `${(axis.position * 100).toFixed(1)}%`;
+        line.append(dot);
+        row.append(term, line, el('dd', '', axis.basis));
+        box.append(row);
+      }
+      return box;
+    }
+
+    // ---- marks: words pinned to places in the picture
+    /** @param {any} labels */
+    function buildMarks(labels) {
+      ui.marks.replaceChildren();
+      st.pins = [];
+      for (const anchor of st.shape.anchors || []) {
+        const label = labels[anchor.id];
+        if (!label) continue;
+        const node = el('div', `recap-mark${label.strong ? ' is-strong' : ''}`);
+        node.setAttribute('role', 'listitem');
+        node.dataset.side = anchor.side;
+        const text = el('div', 'recap-mark-text');
+        if (label.name) text.append(el('span', 'recap-mark-name', label.name));
+        text.append(el('span', 'recap-mark-value', label.value));
+        if (label.cost) text.append(el('span', 'recap-mark-value', label.cost));
+        const line = el('i', 'recap-mark-line');
+        node.append(line, text);
+        ui.marks.append(node);
+        if (label.tool !== undefined) text.style.setProperty('--mark', `rgb(${st.palette.tools[label.tool].map((/** @type {number} */ v) => Math.round(v * 255)).join(' ')})`);
+        text.classList.toggle('has-dot', label.tool !== undefined);
+        st.pins.push({ node, text, line, at: anchor.at, to: anchor.to, side: anchor.side, main: Boolean(label.strong) && !st.pins.some((/** @type {any} */ p) => p.main), after: anchor.after || 0, w: text.offsetWidth, h: text.offsetHeight, rise: 0 });
+      }
+      for (const tick of st.shape.ticks || []) {
+        const node = el('span', 'recap-tick', tick.month ? st.fmt.shortMonth(tick.month) : tick.day ? st.fmt.day(tick.day) : String(tick.hour).padStart(2, '0'));
+        node.setAttribute('aria-hidden', 'true');
+        ui.marks.append(node);
+        st.pins.push({ node, tick: true, at: tick.at, after: tick.after || 0, w: node.offsetWidth, h: node.offsetHeight });
+      }
+      ui.day = null;
+    }
+
+    /** Moves the marks with the camera; returns where their words landed. @param {any} view */
+    function placeMarks(view) {
+      /** @type {any[]} */
+      const placed = [];
+      const pins = st.pins || [];
+      const copy = st.copyBox;
+      // Until the camera arrives a tick can still slide under the words, faster than it fades.
+      const room = view.t < 2.5 ? 90 : 14;
+      for (const pin of pins) {
+        const p = view.project(pin.at);
+        pin.x = p.x;
+        pin.y = p.y;
+        pin.on = view.t > pin.after && p.depth > 0.1
+          && !(pin.tick && copy && p.x > copy.left - room && p.x < copy.right + room && p.y > copy.top - room && p.y < copy.bottom + room);
+        if (pin.to) pin.seat = view.project(pin.to);
+      }
+      const top = ui.root.getBoundingClientRect().top + 4;
+      /** @param {any} q @param {number} x @param {number} y @param {any} pin @param {number} slack */
+      const meets = (q, x, y, pin, slack) => x < q.x + q.w + 12 && x + pin.w + 12 > q.x && y < q.y + q.h + 5 + slack && y + pin.h + 5 + slack > q.y;
+      /** @param {any} pin */
+      const drop = (pin) => { pin.crowded = view.t > 3; pin.on = false; pin.node.classList.remove('is-on'); };
+      /**
+       * Where a label fits beside its anchor, stacking away from it, or null.
+       * @param {any} pin @param {string} side @param {number} x @param {number} y
+       */
+      const seatFor = (pin, side, x, y) => {
+        // One that had no room once the camera arrived comes back only when there is plenty.
+        const slack = pin.crowded ? 14 : 0;
+        const down = side === 'bottom';
+        for (let pass = 0; pass < 9; pass += 1) {
+          if (y < top + slack) return null;
+          if (copy && x < copy.right + 12 && x + pin.w + 12 > copy.left && y < copy.bottom && y + pin.h + 8 + slack > copy.top) return null;
+          const hit = placed.find((q) => meets(q, x, y, pin, slack));
+          if (!hit) return y;
+          y = down ? hit.y + hit.h + 6 + slack : hit.y - pin.h - 6 - slack;
         }
-        els.exportStatus.textContent = t('dashboard.recap.copiedStatus', { ratio: st.ratio });
-      } catch (_) {
-        els.exportStatus.textContent = t('dashboard.recap.exportFailed');
-      }
-    };
-    els.saveBtn.onclick = async () => {
-      const dataUrl = exportDataUrl();
-      if (!dataUrl) return;
-      const defaultName = `token-monitor-recap-${st.snapshot?.rangeId || 'year'}-${st.ratio.replace(':', 'x')}-${st.finish}.png`;
-      try {
-        if (typeof options.saveImage === 'function') {
-          const res = await options.saveImage({ dataUrl, defaultName });
-          if (res?.canceled) return;
-        } else {
-          const a = document.createElement('a');
-          a.download = defaultName;
-          a.href = dataUrl;
-          a.click();
+        return null;
+      };
+      // Lowest anchors settle first, so a crowd stacks upward.
+      const order = pins.filter((/** @type {any} */ pin) => !pin.tick).sort((/** @type {any} */ a, /** @type {any} */ b) => b.y - a.y);
+      for (const pin of order) {
+        const { w, h } = pin;
+        const seat = pin.seat || { x: pin.x + 34, y: pin.y };
+        const x = clamp(pin.side === 'right' ? seat.x : pin.x - w / 2, 10, view.width - w - 10);
+        const away = 20;
+        /** A leader line from one point to another. @param {number} x0 @param {number} y0 @param {number} dx @param {number} dy */
+        const lead = (x0, y0, dx, dy) => { pin.line.style.transform = `translate(${x0.toFixed(1)}px, ${y0.toFixed(1)}px) rotate(${Math.atan2(dy, dx).toFixed(4)}rad) scale(${(Math.hypot(dx, dy) / LINE_PX).toFixed(4)}, 1)`; };
+        const above = pin.y - away - h;
+        let side = pin.side;
+        let found = seatFor(pin, side, x, side === 'bottom' ? pin.y + away : side === 'top' ? above : seat.y - h / 2);
+        if (found === null && side === 'bottom') { side = 'top'; found = seatFor(pin, side, x, above); }
+        if (found === null && !pin.main) { drop(pin); continue; }
+        pin.crowded = false;
+        let y = found ?? Math.max(side === 'right' ? seat.y - h / 2 : above, top);
+        if (found === null) {
+          // The subject of the chapter keeps its name; whatever is in the way loses its own.
+          for (const q of placed.filter((other) => meets(other, x, y, pin, 0))) { drop(q.pin); placed.splice(placed.indexOf(q), 1); }
         }
-        els.exportStatus.textContent = t('dashboard.recap.savedStatus', { ratio: st.ratio });
-      } catch (_) {
-        els.exportStatus.textContent = t('dashboard.recap.exportFailed');
+        // Labels slide to a new row instead of jumping there.
+        pin.rise = view.t - (pin.placedAt ?? -9) < 0.2 && pin.rise ? pin.rise + (y - pin.y - pin.rise) * 0.2 : y - pin.y;
+        pin.placedAt = view.t;
+        y = pin.y + pin.rise;
+        placed.push({ pin, x, y, w, h, on: pin.on ? clamp((view.t - pin.after) / 0.42) : 0 });
+        pin.text.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+        if (side === 'right') lead(pin.x + 4, pin.y, x - 11 - pin.x, y + h / 2 - pin.y);
+        else {
+          const from = side === 'bottom' ? pin.y + 3 : y + h + 2;
+          const length = Math.max(0, side === 'bottom' ? y - pin.y - 5 : pin.y - from - 3);
+          lead(pin.x, from, 0, length);
+          // A line that climbs past other labels breaks off behind their words.
+          const passed = placed.filter((q) => q.pin !== pin && pin.x > q.x - 5 && pin.x < q.x + q.w + 5 && q.y + q.h > from && q.y < from + length);
+          /** @param {number} at */
+          const along = (at) => `${(clamp((at - from) / Math.max(1, length)) * 100).toFixed(1)}%`;
+          pin.line.style.setProperty('--gap-from', passed.length ? along(Math.min(...passed.map((q) => q.y)) - 1) : '100%');
+          pin.line.style.setProperty('--gap-to', passed.length ? along(Math.max(...passed.map((q) => q.y + q.h)) + 1) : '100%');
+        }
+        pin.node.classList.toggle('is-on', pin.on);
       }
-    };
-
-    const onKeyDown = (/** @type {KeyboardEvent} */ e) => {
-      if (!st.active || !st.snapshot?.hasData) return;
-      const activeEl = /** @type {HTMLElement | null} */ (document.activeElement);
-      if (activeEl && activeEl.closest('input, textarea, select, [popover]:popover-open')) return;
-      const ids = getChapterIds(st.snapshot);
-      const isFinale = activeChapterId() === 'finale';
-      if (e.key === 'ArrowRight' && st.chap < ids.length - 1) {
-        e.preventDefault();
-        setChapter(st.chap + 1, false);
-      } else if (e.key === 'ArrowLeft' && st.chap > 0) {
-        e.preventDefault();
-        setChapter(st.chap - 1, false);
-      } else if (e.key === 'Home') {
-        e.preventDefault();
-        els.replayBtn.click();
-      } else if (e.key === 'End' && !isFinale) {
-        e.preventDefault();
-        setChapter(ids.length - 1, false);
-      } else if (e.code === 'Space' && !isFinale && (!activeEl || activeEl === document.body || container.contains(activeEl))) {
-        e.preventDefault();
-        els.pauseBtn.click();
+      for (const pin of pins) {
+        if (!pin.tick) continue;
+        pin.node.style.transform = `translate(${(pin.x - pin.w / 2).toFixed(1)}px, ${(pin.y - pin.h / 2).toFixed(1)}px)`;
+        pin.node.classList.toggle('is-on', pin.on);
       }
-    };
-    document.addEventListener('keydown', onKeyDown);
+      return placed;
+    }
 
-    /** @param {boolean} [animateReveal] @param {boolean} [preserveProgress] */
-    function rebuildSnapshot(animateReveal = false, preserveProgress = false) {
-      const snap = model.buildRecapSnapshot(st.historyRef, {
-        todayKey: options.getTodayKey ? options.getTodayKey() : '',
-        rangeId: st.requestedRangeId,
-        clientLabel: options.clientLabel,
-        vendorColor: options.vendorColor,
-        sessions: st.sessionsRef || [],
-        projects: st.projectsRef || [],
-        deviceNames: st.deviceNamesRef || {}
+    // ---- the middle of the dial and of the eclipse
+    /** A figure as large as asked, or as fits inside the disc. @param {string} text @param {number} most Of the disc's radius. */
+    function figure(text, most) {
+      const node = el('strong', '', text);
+      ui.pen.font = `600 100px ${getComputedStyle(ui.root).fontFamily}`;
+      node.style.setProperty('--size', Math.min(most, 140 / ui.pen.measureText(text).width).toFixed(3));
+      return node;
+    }
+
+    function buildCore() {
+      const id = chapter();
+      const total = st.fmt.tokens(st.snap.totalTokens);
+      const spent = st.snap.cost ? st.fmt.money(st.snap.cost.total) : '';
+      // One figure stays through the whole ending.
+      const same = id === 'finale' && ui.total && ui.core.dataset.key === `${total} ${spent}`;
+      if (same) return;
+      // Another chapter's figure must not be seen fading out of this one.
+      if (ui.core.dataset.of !== id) ui.core.classList.remove('is-on', 'is-lit');
+      ui.core.dataset.of = id;
+      ui.core.replaceChildren();
+      ui.core.dataset.key = id === 'finale' ? `${total} ${spent}` : '';
+      ui.total = null;
+      ui.hand.classList.toggle('is-off', id !== 'clock' || revealed());
+      ui.core.classList.toggle('is-off', id !== 'clock' && id !== 'finale');
+      ui.hour = null;
+      if (id === 'clock') {
+        ui.hour = el('strong', '', st.fmt.hour(revealed() ? st.snap.clock.peakHour : st.guess ?? 12));
+        ui.core.append(ui.hour);
+        if (!revealed()) {
+          const dial = /** @type {HTMLInputElement} */ (el('input', 'recap-dial'));
+          Object.assign(dial, { type: 'range', min: '0', max: '23', step: '1', value: String(st.guess ?? 12) });
+          dial.setAttribute('aria-label', t('dashboard.recap.clock.hand'));
+          dial.setAttribute('aria-valuetext', st.fmt.hour(st.guess ?? 12));
+          dial.addEventListener('input', () => setGuess(Number(dial.value)));
+          ui.dial = dial;
+          ui.core.append(dial);
+        }
+      } else if (id === 'finale') {
+        ui.total = figure(total, 0.56);
+        const unit = el('span', '', t('dashboard.recap.stat.tokens'));
+        // Its cost, when known, balances the unit across the figure.
+        ui.core.append(...(spent ? [unit, ui.total, el('span', 'recap-core-cost', spent)] : [ui.total, unit]));
+      }
+    }
+
+    /** @param {number} hour */
+    function setGuess(hour) {
+      st.guess = ((hour % 24) + 24) % 24;
+      st.playing = false;
+      if (ui.hour) ui.hour.textContent = st.fmt.hour(st.guess);
+      if (ui.dial) { ui.dial.value = String(st.guess); ui.dial.setAttribute('aria-valuetext', st.fmt.hour(st.guess)); }
+      placeCore(st.last);
+      drawBar();
+    }
+
+    /** @param {any} view */
+    function placeCore(view) {
+      const id = chapter();
+      if (!view || (id !== 'clock' && id !== 'finale')) return;
+      const c = view.project([0, 0, 0]);
+      const rim = view.project([0, id === 'clock' ? DIAL : DISC, 0]);
+      const r = Math.hypot(rim.x - c.x, rim.y - c.y);
+      st.dialAt = { x: c.x, y: c.y, r };
+      ui.core.style.transform = `translate(${c.x.toFixed(1)}px, ${c.y.toFixed(1)}px) translate(-50%, -50%) scale(${(r / CORE_PX).toFixed(4)})`;
+      if (id === 'finale') {
+        // The disc is empty until the year starts around it.
+        const { tally, lit } = st.shape;
+        const last = st.beat >= beats().length - 1;
+        ui.core.classList.toggle('is-on', last || Boolean(tally && view.t > 0.35));
+        ui.core.classList.toggle('is-lit', last || Boolean(tally && view.t >= lit));
+        const so = tally ? tally(view.t) : 1;
+        const text = st.fmt.tokens(so < 1 ? story.yearSoFar(st.snap, st.field, so).tokens : st.snap.totalTokens);
+        if (ui.total.textContent !== text) ui.total.textContent = text;
+        return;
+      }
+      ui.core.classList.toggle('is-on', view.t > 0.9);
+      if (!revealed()) {
+        ui.hand.style.transform = `translate(${c.x.toFixed(1)}px, ${c.y.toFixed(1)}px) rotate(${((st.guess ?? 12) / 24) * 360}deg)`;
+        ui.hand.style.setProperty('--r', `${r.toFixed(1)}px`);
+        ui.hand.classList.toggle('is-on', view.t > 0.9);
+      }
+    }
+
+    /** @param {any} view */
+    function onFrame(view) {
+      st.last = view;
+      if (ui.liveTitle) {
+        const p = st.shape.progress(view.t, st.shape.seconds);
+        const soFar = story.yearSoFar(st.snap, st.field, p);
+        ui.liveTitle.textContent = st.fmt.int(soFar.tokens);
+        if (ui.liveCost) ui.liveCost.textContent = st.fmt.moneyInFull(soFar.cost, st.snap.cost.total);
+        ui.liveNote.textContent = st.fmt.day(soFar.date);
+      }
+      placeCore(view);
+      placeDay(view);
+      return placeMarks(view);
+    }
+
+    function onDrawn() {
+      const now = performance.now();
+      const dt = Math.min(0.1, st.lastTime ? (now - st.lastTime) / 1000 : 0);
+      st.lastTime = now;
+      clockwork(dt);
+    }
+
+    /** Names the tower under the pointer. @param {any} view */
+    function placeDay(view) {
+      const towers = st.shape?.towers;
+      if (!towers || !st.at || view.t < 1.5) { ui.day?.classList.remove('is-on'); return; }
+      let best = null;
+      let near = 15;
+      for (const tower of towers) {
+        const head = view.project(tower.at);
+        const foot = view.project([tower.at[0], 0, tower.at[2]]);
+        const dx = Math.abs(st.at.x - (head.x + foot.x) / 2);
+        const dy = Math.max(0, head.y - st.at.y, st.at.y - foot.y);
+        const d = Math.hypot(dx, dy) + foot.depth * 0.6;
+        if (dx < 9 && d < near) { near = d; best = { tower, head }; }
+      }
+      if (!best) { ui.day?.classList.remove('is-on'); return; }
+      if (!ui.day) {
+        ui.day = el('div', 'recap-day');
+        ui.day.setAttribute('aria-hidden', 'true');
+        ui.day.append(el('span', 'recap-mark-name'), el('span', 'recap-mark-value'), el('span', 'recap-mark-value'));
+        ui.marks.append(ui.day);
+      }
+      const row = st.snap.days[best.tower.day];
+      ui.day.children[0].textContent = st.fmt.day(row.date);
+      ui.day.children[1].textContent = st.fmt.tokens(row.tokens);
+      ui.day.children[2].textContent = st.snap.cost && row.cost >= model.LEAST_MONEY ? st.fmt.money(row.cost) : '';
+      ui.day.style.transform = `translate(${best.head.x.toFixed(1)}px, ${(best.head.y - 10).toFixed(1)}px) translate(-50%, -100%)`;
+      ui.day.classList.add('is-on');
+    }
+
+    // ---- the bar
+    /** @param {string} name @param {string} label @param {() => void} act @param {boolean} [off] */
+    function tool(name, label, act, off = false) {
+      const node = /** @type {HTMLButtonElement} */ (el('button', 'seg-btn recap-tool'));
+      node.type = 'button';
+      node.disabled = off;
+      node.setAttribute('aria-label', label);
+      node.append(icon(name));
+      node.addEventListener('click', act);
+      return node;
+    }
+    /** @param {string} label @param {Array<{ id: string, text: string }>} options @param {string} selected @param {(id: string) => void} pick */
+    function choice(label, options, selected, pick) {
+      const seg = el('div', 'seg');
+      seg.setAttribute('role', 'group');
+      seg.setAttribute('aria-label', label);
+      for (const option of options) {
+        const on = option.id === selected;
+        const node = /** @type {HTMLButtonElement} */ (el('button', `seg-btn${on ? ' active' : ''}`, option.text));
+        node.type = 'button';
+        node.setAttribute('aria-pressed', String(on));
+        node.addEventListener('click', () => pick(option.id));
+        seg.append(node);
+      }
+      return seg;
+    }
+
+    function drawBar() {
+      const { snap } = st;
+      const focused = /** @type {HTMLElement | null} */ (ui.bar.contains(document.activeElement) ? document.activeElement : null)?.dataset.key;
+      const left = el('div', 'recap-bar-side');
+      if (snap.availableRanges.length > 1) {
+        left.append(choice(t('dashboard.recap.range'), snap.availableRanges.map((/** @type {any} */ r) => ({ id: r.id, text: r.kind === 'year' ? r.id : t('dashboard.recap.range.rolling') })), snap.rangeId, (id) => {
+          st.rangeId = id;
+          st.index = 0;
+          rebuild();
+        }));
+      }
+      if (snap.hasData && NAMED.has(chapter())) {
+        const seg = el('div', 'seg');
+        const hide = /** @type {HTMLButtonElement} */ (el('button', `seg-btn${st.hideNames ? ' active' : ''}`, t('dashboard.recap.hideNames')));
+        hide.type = 'button';
+        hide.setAttribute('aria-pressed', String(st.hideNames));
+        hide.addEventListener('click', () => { st.hideNames = !st.hideNames; ui.root.classList.add('is-held'); tell(); drawBar(); if (st.last) onFrame(st.last); });
+        seg.append(hide);
+        left.append(seg);
+      }
+      const track = el('nav', 'recap-track');
+      track.setAttribute('aria-label', t('dashboard.recap.chapters'));
+      const right = el('div', 'recap-bar-side is-end');
+      if (snap.hasData) {
+        snap.chapterIds.forEach((/** @type {string} */ id, /** @type {number} */ i) => {
+          const node = /** @type {HTMLButtonElement} */ (el('button', `recap-stop${i === st.index ? ' is-on' : ''}${i < st.index ? ' is-past' : ''}`));
+          node.type = 'button';
+          node.append(el('span', '', t(/** @type {any} */ (story.CHAPTER_NAMES)[id])));
+          if (i === st.index) node.setAttribute('aria-current', 'step');
+          node.addEventListener('click', () => { st.playing = false; if (i === st.index) show(); else go(i); });
+          track.append(node);
+        });
+        const seg = el('div', 'seg');
+        const end = st.index === snap.chapterIds.length - 1;
+        seg.append(
+          tool('prev', t('dashboard.recap.prev'), () => { st.playing = false; go(st.index - 1); }, st.index === 0),
+          st.playing ? tool('pause', t('dashboard.recap.pause'), () => play(false)) : tool(end ? 'replay' : 'play', t(end ? 'dashboard.recap.replay' : 'dashboard.recap.play'), () => play(true)),
+          tool('next', t('dashboard.recap.next'), () => { st.playing = false; advance(); }, end && st.beat >= beats().length - 1)
+        );
+        right.append(seg);
+      }
+      ui.bar.replaceChildren(left, track, right);
+      [...ui.bar.querySelectorAll('button')].forEach((node, i) => { node.dataset.key = node.getAttribute('aria-label') || node.textContent || String(i); });
+      if (focused) /** @type {HTMLElement | undefined} */ ([...ui.bar.querySelectorAll('button')].find((node) => node.dataset.key === focused))?.focus();
+    }
+
+    // ---- the card
+    function cardControls() {
+      const box = el('div', 'recap-export');
+      const cardLight = () => st.cardLight ?? st.light;
+      const preview = /** @type {HTMLCanvasElement} */ (el('canvas', 'recap-preview'));
+      preview.setAttribute('aria-hidden', 'true');
+      preview.dataset.ratio = st.ratio;
+      const status = el('span', 'recap-status');
+      status.setAttribute('role', 'status');
+      const redraw = () => {
+        ui.root.classList.add('is-held');
+        box.replaceWith(cardControls());
+      };
+      const picks = el('div', 'recap-export-picks');
+      picks.append(
+        choice(t('dashboard.recap.card'), RATIOS.map((id) => ({ id, text: id })), st.ratio, (id) => { st.ratio = id; redraw(); }),
+        choice(t('dashboard.recap.card'), [{ id: 'dark', text: t('dashboard.recap.card.dark') }, { id: 'light', text: t('dashboard.recap.card.light') }], cardLight() ? 'light' : 'dark', (id) => { st.cardLight = id === 'light'; redraw(); })
+      );
+      if (st.snap.cost) {
+        // Money is the one figure here some would rather not post.
+        const seg = el('div', 'seg');
+        const shown = /** @type {HTMLButtonElement} */ (el('button', `seg-btn${st.cardCost ? ' active' : ''}`, t('dashboard.recap.card.cost')));
+        shown.type = 'button';
+        shown.setAttribute('aria-pressed', String(st.cardCost));
+        shown.addEventListener('click', () => { st.cardCost = !st.cardCost; redraw(); });
+        seg.append(shown);
+        picks.append(seg);
+      }
+      /** @param {(dataUrl: string) => Promise<any>} send @param {string} done */
+      const run = async (send, done) => {
+        try {
+          const result = await send(makeCard(1).toDataURL('image/png'));
+          status.textContent = result?.canceled ? '' : t(done);
+        } catch {
+          status.textContent = t('dashboard.recap.exportFailed');
+        }
+      };
+      const row = actions(
+        button(t('dashboard.recap.exportPng'), () => run((dataUrl) => deps.saveImage({ dataUrl, defaultName: `token-monitor-${st.snap.rangeId}-${st.ratio.replace(':', 'x')}.png` }), 'dashboard.recap.saved'), 'is-primary'),
+        button(t('dashboard.recap.copyPng'), () => run((dataUrl) => deps.copyImage(dataUrl), 'dashboard.recap.copied')),
+        status
+      );
+      const side = el('div', 'recap-export-side');
+      side.append(picks, row);
+      box.append(preview, side);
+      // The preview is the export itself, smaller; draw it once the flight in is over.
+      // It goes from canvas to canvas: encoding a PNG only to show it would hold up a frame.
+      clearTimeout(ui.previewTimer);
+      ui.previewTimer = setTimeout(() => {
+        if (!preview.isConnected) return;
+        const made = makeCard(0.35);
+        preview.width = made.width;
+        preview.height = made.height;
+        preview.getContext('2d')?.drawImage(made, 0, 0);
+        preview.classList.add('is-on');
+      }, stage.time > 2 ? 0 : 1900 + st.wait * 1000);
+      return box;
+    }
+
+    /** @param {number} scale */
+    function makeCard(scale) {
+      const light = st.cardLight ?? st.light;
+      const told = story.tell('finale', { t, fmt: st.fmt, snap: st.snap, field: st.field, revealed: true, guess: null, names });
+      return card.renderCard({
+        ratio: st.ratio, scale, light, stage, field: st.field, snap: st.snap, told,
+        tools: st.field.toolIds.map((/** @type {string} */ id) => hexRgb(deps.vendorColor(id))), legible,
+        total: st.fmt.tokens(st.snap.totalTokens), unit: t('dashboard.recap.stat.tokens'), cost: st.snap.cost && st.cardCost ? st.fmt.money(st.snap.cost.total) : '',
+        font: getComputedStyle(ui.root).fontFamily
       });
-      st.snapshot = snap;
-      if (snap.rangeId) st.requestedRangeId = snap.rangeId;
-      preloadBrandIcons(snap);
-      applyFinish();
-      renderRangeSeg();
-      buildChaptersDom();
-      if ((!st.coldInitialized && snap?.hasData && !animateReveal) || (preserveProgress && snap?.hasData)) {
-        st.coldInitialized = true;
-        syncView(false, !preserveProgress && hasSeenRange(snap.rangeId), preserveProgress);
-      } else {
-        syncView(animateReveal, false, false);
-      }
     }
 
-    /** @param {any} payload */
-    function update(payload = {}) {
-      if (payload.locale) st.locale = payload.locale;
-      if (payload.currency) st.currency = payload.currency;
-      if (typeof payload.reduceMotion === 'boolean') st.reduceMotion = payload.reduceMotion;
-      const nextSettingsKey = `${st.locale}|${st.currency}|${payload.vendorKey || ''}|${st.reduceMotion}`;
-      const deviceChanged = payload.deviceId !== undefined && payload.deviceId !== st.deviceId;
-      const historyChanged = payload.history !== st.historyRef;
-      const settingsChanged = nextSettingsKey !== st.settingsKey;
-
-      if (deviceChanged) {
-        st.deviceId = payload.deviceId;
-        st.requestedRangeId = '';
-        st.sessionsRef = null;
-        st.projectsRef = null;
-        st.deviceNamesRef = undefined;
-        st.hasSessions = false;
-        st.hasProjects = false;
-        st.pendingRefresh = false;
+    // ---- data
+    function rebuild() {
+      const props = st.props;
+      st.fmt = story.createFormat({ locale: props.locale, formatTokens: deps.formatTokens, formatDuration: deps.formatDuration, formatMoney: deps.formatCost, formatMoneyInFull: deps.formatCostInFull, clientLabel: deps.clientLabel });
+      const snap = model.buildRecapSnapshot(props.history, {
+        todayKey: deps.getTodayKey(), rangeId: st.rangeId, sessions: props.sessions, deviceNames: props.deviceNames, values: props.values, yearNotes: props.yearNotes, clientLabel: deps.clientLabel
+      });
+      const at = st.snap?.hasData && snap.hasData && st.snap.rangeId === snap.rangeId ? snap.chapterIds.indexOf(chapter()) : -1;
+      const same = at >= 0;
+      st.snap = snap;
+      st.weight = weigh(props);
+      ui.root.classList.toggle('is-blank', !snap.hasData);
+      ui.empty.classList.toggle('is-off', snap.hasData);
+      if (!snap.hasData) {
+        st.shape = null;
+        st.field = null;
+        ui.empty.replaceChildren(el('h2', 'recap-title', t('dashboard.recap.emptyTitle')), el('p', 'recap-note', t('dashboard.recap.emptyBody')));
+        ui.caption.replaceChildren();
+        ui.marks.replaceChildren();
+        drawBar();
+        return;
       }
-
-      const incomingSessions = Array.isArray(payload.sessions) ? payload.sessions : [];
-      const incomingProjects = Array.isArray(payload.projects) ? payload.projects : [];
-      const effectiveSessions = incomingSessions.length > 0 ? incomingSessions : (st.sessionsRef || []);
-      const effectiveProjects = incomingProjects.length > 0 ? incomingProjects : (st.projectsRef || []);
-      const effectiveDeviceNames = payload.deviceNames || st.deviceNamesRef || {};
-      st.latestHistory = payload.history;
-      st.latestSessions = effectiveSessions;
-      st.latestProjects = effectiveProjects;
-      st.latestDeviceNames = effectiveDeviceNames;
-
-      const detailArrived = (!st.hasSessions && effectiveSessions.length > 0)
-        || (!st.hasProjects && effectiveProjects.length > 0);
-      const mustRebuildNow = !st.snapshot || !st.snapshot.hasData || deviceChanged || settingsChanged || detailArrived;
-
-      if (mustRebuildNow) {
-        const preserveProgress = Boolean(st.snapshot?.hasData) && !deviceChanged && !settingsChanged && detailArrived;
-        st.historyRef = payload.history;
-        st.sessionsRef = effectiveSessions;
-        st.projectsRef = effectiveProjects;
-        st.deviceNamesRef = effectiveDeviceNames;
-        st.hasSessions = effectiveSessions.length > 0;
-        st.hasProjects = effectiveProjects.length > 0;
-        st.detailKey = payload.detailKey || '';
-        st.settingsKey = nextSettingsKey;
-        st.pendingRefresh = false;
-        rebuildSnapshot(false, preserveProgress);
-      } else if (historyChanged || payload.detailKey !== st.detailKey) {
-        // Live usage keeps arriving while the story plays; hold it until the
-        // next replay or activation so a chapter never changes mid-sentence.
-        st.detailKey = payload.detailKey || '';
-        st.pendingRefresh = true;
-      }
+      if (!same) { st.seen.clear(); st.guess = null; }
+      st.index = Math.max(0, at);
+      st.field = formations.dealParticles(snap);
+      const { fontFamily } = getComputedStyle(ui.root);
+      st.glyph = glyphPoints(snap.isYear ? snap.rangeId : '365', fontFamily);
+      readPalette();
+      stage.setField(st.field);
+      show({ hold: same });
     }
 
-    /** @param {boolean} active */
-    function setActive(active) {
-      const next = Boolean(active);
-      if (st.active === next) return;
-      st.active = next;
-      if (next) {
-        st.lastTickNow = performance.now();
-        if (st.pendingRefresh) {
-          st.historyRef = st.latestHistory;
-          st.sessionsRef = st.latestSessions;
-          st.projectsRef = st.latestProjects;
-          st.deviceNamesRef = st.latestDeviceNames;
-          st.hasSessions = Array.isArray(st.sessionsRef) && st.sessionsRef.length > 0;
-          st.hasProjects = Array.isArray(st.projectsRef) && st.projectsRef.length > 0;
-          st.pendingRefresh = false;
-          rebuildSnapshot(false, true);
-        } else {
-          applyFinish();
-        }
-        if (!st.rafId) st.rafId = requestAnimationFrame(tick);
-      } else if (st.rafId) {
-        cancelAnimationFrame(st.rafId);
-        st.rafId = 0;
+    // ---- input
+    /** @type {any} */
+    let press = null;
+    /** @param {PointerEvent} e */
+    const local = (e) => ({ x: e.clientX, y: e.clientY });
+    /** @param {EventTarget | null} target */
+    const onControl = (target) => Boolean(/** @type {Element | null} */ (target)?.closest?.('button, input, a, .recap-list, .recap-export'));
+    ui.root.addEventListener('pointerdown', (/** @type {PointerEvent} */ e) => {
+      if (e.button !== 0 || !st.shape || onControl(e.target)) return;
+      const p = local(e);
+      const dial = chapter() === 'clock' && !revealed() && st.dialAt && Math.hypot(p.x - st.dialAt.x, p.y - st.dialAt.y) < st.dialAt.r * 1.5;
+      press = { ...p, sx: p.x, sy: p.y, time: performance.now(), moved: false, dial };
+      ui.root.setPointerCapture(e.pointerId);
+      if (dial) turnDial(p); else stage.hold();
+    });
+    ui.root.addEventListener('pointermove', (/** @type {PointerEvent} */ e) => {
+      const p = local(e);
+      st.at = onControl(e.target) ? null : p;
+      stage.point(p.x, p.y);
+      if (!press) return;
+      const now = performance.now();
+      if (press.dial) turnDial(p);
+      else {
+        if (Math.hypot(p.x - press.sx, p.y - press.sy) > 5) press.moved = true;
+        if (press.moved) stage.drag(p.x - press.x, p.y - press.y, (now - press.time) / 1000);
       }
+      Object.assign(press, p, { time: now });
+    });
+    const lift = () => { if (press && !press.dial) stage.release(); press = null; };
+    ui.root.addEventListener('pointerup', () => {
+      const tap = press && !press.dial && !press.moved;
+      lift();
+      if (tap) { st.playing = false; advance(); }
+    });
+    ui.root.addEventListener('pointercancel', lift);
+    ui.root.addEventListener('pointerleave', () => { st.at = null; stage.leave(); });
+    /** @param {{ x: number, y: number }} p */
+    function turnDial(p) {
+      const turnBy = Math.atan2(p.x - st.dialAt.x, st.dialAt.y - p.y) / (Math.PI * 2);
+      setGuess(Math.round(((turnBy + 1) % 1) * 24));
     }
+    document.addEventListener('keydown', (e) => {
+      if (!st.active || !st.snap?.hasData || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = /** @type {Element | null} */ (e.target);
+      if (target?.closest?.('input, textarea, select, [contenteditable], [popover], [role="menu"], [role="dialog"]')) return;
+      if (e.key === 'ArrowRight' || e.key === 'PageDown') { st.playing = false; advance(); }
+      else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { st.playing = false; go(st.index - 1); }
+      else if (e.key === ' ' && !target?.closest?.('button, a, summary')) play(!st.playing);
+      else return;
+      e.preventDefault();
+    });
 
-    function destroy() {
-      setActive(false);
-      document.removeEventListener('keydown', onKeyDown);
-      container.innerHTML = '';
-    }
+    const measure = () => {
+      if (!stage.resize(window.innerWidth, window.innerHeight) || !st.snap?.hasData || !st.shape) return;
+      show({ hold: true });
+    };
 
     return {
-      update,
-      setActive,
-      resize: () => {},
-      destroy
+      /** @param {any} props */
+      update(props) {
+        const was = st.props;
+        st.props = props;
+        stage.resize(window.innerWidth, window.innerHeight);
+        const scope = !was || ['sourceKey', 'deviceId', 'locale', 'formatKey', 'namesKey', 'titlesKey'].some((k) => was[k] !== props[k]);
+        if (scope || !st.snap.hasData || outgrown(weigh(props), st.weight, st.active)) rebuild();
+        else if (props.lookKey !== was.lookKey) { readPalette(); show({ hold: true }); }
+      },
+      /** @param {boolean} on */
+      setActive(on) {
+        const was = st.active;
+        st.active = on;
+        if (on && !was) st.lastTime = 0;
+        if (on) measure();
+        stage.setActive(on);
+      },
+      resize: measure
     };
   }
 
-  return {
-    createRecapController
-  };
+  return { createRecapController, legible, weigh, outgrown };
 });

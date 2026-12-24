@@ -31,7 +31,6 @@ const readAllTimeProjects = window.TokenMonitorProjectRows?.createPagedProjectRe
 
 const skylineApi = window.TokenMonitorActivitySkyline3D;
 const topologyBeamsApi = window.TokenMonitorTopologyBeams;
-const recapModelApi = window.TokenMonitorRecapModel;
 const recapViewApi = window.TokenMonitorRecapView;
 const rendererDom = window.TokenMonitorDomReconcile.create();
 
@@ -624,6 +623,21 @@ function formatCostCompact(usd, unpricedTokens) {
     effectiveCompactTokenUnits(),
     state.locale
   );
+}
+
+// Cents say nothing beside three whole digits, and the recap sets money large.
+function formatRecapCost(usd) {
+  const amount = currencyApi.convertUsd(usd, state.currency);
+  const units = effectiveCompactTokenUnits();
+  const whole = amount >= 100 && amount < compactTokenApi.compactTokenUnitThreshold(units, state.locale);
+  return compactMoneyApi.formatCompactCurrencyFromUsd(usd, state.currency, units, state.locale, whole ? { fractionDigits: 0 } : {});
+}
+
+// Beside a token count written out in full. Cents are kept or dropped by where
+// the running amount ends, so its last digits do not vanish on the way there.
+function formatRecapCostInFull(usd, finalUsd) {
+  const whole = currencyApi.convertUsd(finalUsd, state.currency) >= 100;
+  return currencyApi.formatCurrencyAmount(currencyApi.convertUsd(usd, state.currency), state.currency, whole ? 0 : undefined);
 }
 
 function formatResetShort(resetsAt) {
@@ -4652,74 +4666,94 @@ function scopedRecapHistory() {
   return { effectiveDeviceId, history };
 }
 
-function renderRecap() {
-  if (!els.recapPane || !recapModelApi || !recapViewApi) return;
-  if (!recapController) {
-    const isLight = themePresetsApi.themePaletteKey(state.settings, nativeMaterialState.colorScheme) === 'light';
-    recapController = recapViewApi.createRecapController({
-      container: els.recapPane,
-      model: recapModelApi,
-      t,
-      getTodayKey: todayKey,
-      formatTokens: formatCompact,
-      formatDuration: formatDurationCompact,
-      formatCost: formatCostCompact,
-      clientLabel: modelApi.clientDisplayLabel,
-      vendorColor: modelApi.clientColor,
-      copyImage: window.tokenMonitor.dashboard?.copyImage,
-      saveImage: window.tokenMonitor.dashboard?.saveImage,
-      defaultFinish: isLight ? 'paper' : 'obsidian',
-      locale: state.locale,
-      currency: state.currency,
-      reduceMotion: prefersReducedMotion()
-    });
+// What a year's recap can only learn during that year, by device and year. Kept
+// on this device: losing it costs a finished year two of its figures.
+const RECAP_YEAR_NOTES_KEY = 'tokenMonitor.recapYearNotes';
+
+function storedRecapYearNotes() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(RECAP_YEAR_NOTES_KEY) || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (_) {
+    return {};
   }
+}
+
+function noteRecapYears(history) {
+  const noteYear = window.TokenMonitorRecapModel?.noteYear;
+  if (!noteYear) return;
+  const notes = storedRecapYearNotes();
+  let changed = false;
+  for (const { deviceId, history: own } of [{ deviceId: 'all', history }, ...(history?.deviceHistories || [])]) {
+    const kept = notes[deviceId];
+    const next = noteYear(own, kept);
+    if (!next || next === kept) continue;
+    notes[deviceId] = next;
+    changed = true;
+  }
+  if (!changed) return;
+  try {
+    localStorage.setItem(RECAP_YEAR_NOTES_KEY, JSON.stringify(notes));
+  } catch (_) {}
+}
+
+function renderRecap() {
+  if (!els.recapPane || !recapViewApi) return;
+  recapController ??= recapViewApi.createRecapController({
+    container: els.recapPane,
+    t,
+    getTodayKey: todayKey,
+    formatTokens: formatCompact,
+    formatDuration: formatDurationCompact,
+    formatCost: formatRecapCost,
+    formatCostInFull: formatRecapCostInFull,
+    clientLabel: modelApi.clientDisplayLabel,
+    clientIcon: (id) => (window.TokenMonitorVendorPresentation?.ROW_ICON_MASKS?.[id] ? `row-icon-${id}` : ''),
+    vendorColor: (id) => (Object.hasOwn(charts.clientColors, id) ? charts.clientColors[id] : charts.clientColors.default),
+    copyImage: window.tokenMonitor.dashboard?.copyImage,
+    saveImage: window.tokenMonitor.dashboard?.saveImage,
+    reduceMotion: prefersReducedMotion
+  });
   const { effectiveDeviceId, history } = scopedRecapHistory();
   allTimeSessions?.ensure?.();
   ensureSyncedSessionPages?.('allTime');
   const recapStats = state.stats?.allTimeProjectRevisions && readAllTimeProjects
     ? readAllTimeProjects(state.stats, state.settings)
     : state.stats;
-  const hasAllTime = Boolean(recapStats?.periods?.allTime);
-  const recapSessions = hasAllTime && modelApi?.buildSessionList
+  const periodData = recapStats?.periods?.allTime;
+  const recapSessions = periodData
     ? modelApi.buildSessionList({
         stats: recapStats,
-        periodData: recapStats.periods.allTime,
+        periodData,
         periodKey: 'allTime',
         selectedDeviceId: effectiveDeviceId,
         settings: state.settings,
         statsMode: state.statsMode
       })
     : [];
-  const recapProjects = hasAllTime && modelApi?.buildWorkspaceList
-    ? modelApi.buildWorkspaceList({
-        stats: recapStats,
-        periodData: recapStats.periods.allTime,
-        periodKey: 'allTime',
-        selectedDeviceId: effectiveDeviceId,
-        settings: state.settings,
-        statsMode: state.statsMode,
-        sessions: recapSessions
-      })
-    : [];
   /** @type {Record<string, string>} */
   const deviceNames = {};
   for (const dev of [...(state.stats?.devices || []), ...(state.overview?.fleet?.devices || [])]) {
     const id = String(dev?.deviceId || dev?.id || '').trim();
-    const nm = String(dev?.deviceName || dev?.name || '').trim();
-    if (id && nm && !deviceNames[id]) deviceNames[id] = nm;
+    const name = String(dev?.displayName || dev?.deviceName || dev?.name || '').trim();
+    if (id && name) deviceNames[id] ??= name;
   }
+  // Subscriptions are bought for every device, so one device has no return of its own.
+  const values = effectiveDeviceId === 'all' ? getDashboardSubscriptions()?.getYearValues() || {} : {};
+  const paletteKey = themePresetsApi.themePaletteKey(state.settings, nativeMaterialState.colorScheme);
   recapController.update({
     history,
     sessions: recapSessions,
-    projects: recapProjects,
+    titlesKey: String(state.settings?.sessionTitlesEnabled !== false),
     deviceNames,
-    detailKey: `${recapSessions.length > 0 ? 1 : 0}:${recapProjects.length > 0 ? 1 : 0}:${state.history?.deviceHistories?.length || 0}:${recapStats?.snapshot?.source ?? ''}`,
+    namesKey: JSON.stringify(deviceNames),
+    sourceKey: state.stats?.snapshot?.source ?? null,
     deviceId: effectiveDeviceId,
+    values,
+    yearNotes: storedRecapYearNotes()[effectiveDeviceId],
     locale: state.locale,
-    currency: state.currency,
-    vendorKey: `${effectiveCompactTokenUnits()}:${JSON.stringify(state.settings?.vendorColors || {})}`,
-    reduceMotion: prefersReducedMotion()
+    formatKey: `${state.currency}:${effectiveCompactTokenUnits()}`,
+    lookKey: JSON.stringify([themePresetsApi.themePalette(state.settings, paletteKey), state.settings?.vendorColors, state.settings?.textSize, document.documentElement.style.getPropertyValue('--display-font')])
   });
   recapController.setActive(!document.hidden && state.tab === 'recap');
 }
@@ -5376,6 +5410,7 @@ async function pullDashboardData({ manual = false } = {}) {
   if (seq > appliedHistoryRequestSeq && acceptHistory) {
     appliedHistoryRequestSeq = seq;
     state.history = history;
+    if (typeof noteRecapYears === 'function') noteRecapYears(history);
     state.motion = state.overview ? 'update' : 'entry';
     render();
   }

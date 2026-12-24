@@ -104,14 +104,15 @@
     }
 
     // Usage at API prices for one provider since `from`: the running month from
-    // the live stats, earlier months from the history's monthly rollup.
-    function providerUsageUsd(providerId, from) {
-      const today = subscriptionApi.todayString();
+    // the live stats, earlier months from the history's monthly rollup. A
+    // finished year stops at its last month.
+    function providerUsageUsd(providerId, from, finishedYear = 0) {
+      const today = finishedYear ? `${finishedYear + 1}-01-01` : subscriptionApi.todayString();
       return subscriptionApi.providerUsageUsd({
         providerId,
         from: from || `${today.slice(0, 7)}-01`,
         today,
-        monthClientCosts: deps.getStats()?.periods?.month?.clientCosts || {},
+        monthClientCosts: finishedYear ? {} : deps.getStats()?.periods?.month?.clientCosts || {},
         monthly: deps.getHistory?.()?.monthly,
         daily: deps.getHistory?.()?.daily,
         providerOf: (client) => limitProviders?.limitProviderForClient?.(client)
@@ -1153,7 +1154,20 @@
       view.chartMotion = false;
     }
 
-    return { render, saveList, getAccounts, getAccountChoices, getList, refreshTooltip };
+    /** Each year's subscriptions against the usage they covered. A year without a return is null. */
+    function getYearValues() {
+      const today = subscriptionApi.todayString();
+      const thisYear = Number(today.slice(0, 4));
+      const list = getList();
+      const years = new Set([thisYear, ...(deps.getHistory?.()?.monthly || []).map((bucket) => Number(String(bucket?.month).slice(0, 4)))]);
+      return Object.fromEntries([...years].filter((year) => year <= thisYear).map((year) => [year, year === thisYear
+        ? subscriptionValue(list, today, 'year')
+        : subscriptionApi.subscriptionValue(list, {
+            scope: 'year', today: `${year}-12-31`, currencyApi: deps.currencyApi, usageUsd: (id, from) => providerUsageUsd(id, from, year)
+          })]));
+    }
+
+    return { render, saveList, getAccounts, getAccountChoices, getList, getYearValues, refreshTooltip };
   }
 
   return { createDashboardSubscriptionsController };

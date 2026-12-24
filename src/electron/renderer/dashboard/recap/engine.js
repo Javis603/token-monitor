@@ -1,0 +1,684 @@
+// @ts-check
+'use strict';
+
+// Draws one field of particles in flight between two formations. A particle's
+// position is a pure function of the time since the last change, so nothing is
+// integrated per frame: the same moment always renders the same picture.
+(function exposeRecapEngine(root, factory) {
+  const isNode = typeof module === 'object' && module.exports;
+  /** @type {any} */
+  const win = root;
+  const api = factory();
+  if (isNode) module.exports = api;
+  if (win) win.TokenMonitorRecapEngine = api;
+})(typeof window !== 'undefined' ? window : null, function createRecapEngineApi() {
+  const FLIGHT_SECONDS = 1.9;
+  const STAGGER_SECONDS = 0.95;
+  // Out of a tunnel: how far behind the camera a particle is by the time it
+  // shines in its next place, and when the ones still ahead change over.
+  const BORN_OVER = 3;
+  const LATE = [1.4, 2.4];
+  const BLOOM_LEVELS = 6;
+  const SMEAR_PARTS = 6;
+  // Labels the picture makes room for, at most.
+  const PLATES = 12;
+
+  /** @param {number} a @param {number} b @param {number} v */
+  const smooth = (a, b, v) => { const x = Math.min(1, Math.max(0, (v - a) / (b - a))); return x * x * (3 - 2 * x); };
+
+  // ---- camera: column-major, the way the shaders read it
+  /** @param {any} cam @param {number} aspect */
+  function cameraMatrix(cam, aspect) {
+    const [ex, ey, ez] = cam.eye;
+    let fx = cam.look[0] - ex;
+    let fy = cam.look[1] - ey;
+    let fz = cam.look[2] - ez;
+    const fl = Math.hypot(fx, fy, fz) || 1;
+    fx /= fl; fy /= fl; fz /= fl;
+    // right = forward x up, then roll around the view axis
+    let rx = -fz;
+    let rz = fx;
+    const rl = Math.hypot(rx, rz) || 1;
+    rx /= rl; rz /= rl;
+    const ux0 = -rz * fy;
+    const uy0 = rz * fx - rx * fz;
+    const uz0 = rx * fy;
+    const c = Math.cos(cam.roll);
+    const s = Math.sin(cam.roll);
+    const r = [rx * c + ux0 * s, uy0 * s, rz * c + uz0 * s];
+    const u = [ux0 * c - rx * s, uy0 * c, uz0 * c - rz * s];
+    const f = 1 / Math.tan(cam.fov / 2);
+    const near = 0.02;
+    const [sx, sy] = cam.shift;
+    const tr = -(r[0] * ex + r[1] * ey + r[2] * ez);
+    const tu = -(u[0] * ex + u[1] * ey + u[2] * ez);
+    const tf = -(fx * ex + fy * ey + fz * ez);
+    const kx = f / aspect;
+    // clip = (kx*x + sx*w, f*y + sy*w, w - 2*near, w), w = distance ahead
+    return new Float32Array([
+      kx * r[0] + sx * fx, f * u[0] + sy * fx, fx, fx,
+      kx * r[1] + sx * fy, f * u[1] + sy * fy, fy, fy,
+      kx * r[2] + sx * fz, f * u[2] + sy * fz, fz, fz,
+      kx * tr + sx * tf, f * tu + sy * tf, tf - 2 * near, tf
+    ]);
+  }
+
+  /** The same camera further back along z. @param {any} cam @param {number} z */
+  const back = (cam, z) => ({ ...cam, eye: [cam.eye[0], cam.eye[1], cam.eye[2] + z], look: [cam.look[0], cam.look[1], cam.look[2] + z] });
+
+  /** @param {Float32Array} m @param {number[]} p @param {number} width @param {number} height */
+  function project(m, p, width, height) {
+    const w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
+    const x = (m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12]) / w;
+    const y = (m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13]) / w;
+    return { x: (x * 0.5 + 0.5) * width, y: (0.5 - y * 0.5) * height, depth: w };
+  }
+
+  const FLIGHT = `
+    layout(location=0) in vec4 aFrom; layout(location=1) in vec4 aFromCol;
+    layout(location=2) in vec4 aTo; layout(location=3) in vec4 aToCol;
+    layout(location=4) in float aDelay; layout(location=5) in vec4 aSeed;
+    uniform float uT, uSwirl, uGather, uPassed, uTint; uniform vec3 uFlow; uniform float uFlowT;
+    void flight(out vec4 p, out vec4 c) {
+      float life = clamp((uT - aDelay * ${STAGGER_SECONDS.toFixed(2)}) / (${FLIGHT_SECONDS.toFixed(2)} * (.82 + .36 * aSeed.x)), 0., 1.);
+      // Leaves promptly, lands softly.
+      life = 1. - pow(1. - life, 1.8);
+      float e = life * life * life * (life * (life * 6. - 15.) + 10.);
+      vec4 to = aTo;
+      if (uFlow.y > 0.) to.z = uFlow.x - uFlow.y + mod(aTo.z + uFlowT * uFlow.z * (.75 + .5 * fract(aTo.x * 7.3 + aTo.y * 3.1)) - uFlow.x, uFlow.y);
+      float mid = 4. * e * (1. - e);
+      c = mix(aFromCol, aToCol, e);
+      if (uGather > 0.) {
+        // Leaving a tunnel, nothing may overtake the camera. A particle streaks on
+        // until the camera has passed it and is then already ahead, in its next
+        // place. The few that are never passed give up their light in time.
+        float behind = aFrom.z - uPassed;
+        float late = smoothstep(${LATE.map((v) => v.toFixed(2)).join(', ')}, uT + aSeed.y * .4);
+        bool there = behind > 0. || late >= .5;
+        p = there ? to + vec4((aSeed.yzw - .5) * uGather * (1. - e), 0.) : aFrom;
+        c = there ? aToCol : aFromCol;
+        c.a *= there ? max(smoothstep(0., ${BORN_OVER.toFixed(1)}, behind), late * 2. - 1.) : 1. - late * 2.;
+        return;
+      }
+      // Racing out, the lanes take on the colours of what comes next.
+      if (uTint > 0.) { p = to; c = vec4(mix(aToCol.rgb, aFromCol.rgb, uTint), aToCol.a); return; }
+      p = mix(aFrom, to, e);
+      float reach = min(1., distance(aFrom.xyz, to.xyz) * .7);
+      // No component depends on its own axis, so the drift neither bunches nor thins the field.
+      vec3 q = p.xyz * 1.35 + aSeed.y * .35;
+      vec3 drift = vec3(sin(q.y * 1.7 + 1.3) + cos(q.z * 1.3), sin(q.z * 1.6 + 4.1) + cos(q.x * 1.4 + .7), sin(q.x * 1.5 + 2.2) + cos(q.y * 1.2 + 5.));
+      p.xyz += drift * mid * reach * uSwirl * (.55 + .9 * aSeed.z);
+      c.a *= 1. + mid * .35;
+    }`;
+  const CAPTURE_VS = `#version 300 es
+    precision highp float; ${FLIGHT}
+    uniform float uShift; out vec4 vPos; out vec4 vCol;
+    void main() { flight(vPos, vCol); vPos.z += uShift; }`;
+  const DRAW_VS = `#version 300 es
+    precision highp float; ${FLIGHT}
+    uniform mat4 uCam; uniform vec2 uView; uniform vec4 uLens, uPointer, uQuiet; uniform vec2 uEdge; uniform float uMirror, uMinPx, uPart;
+    out vec4 vCol; out float vSoft;
+    void main() {
+      vec4 p, c; flight(p, c);
+      if (uMirror > 0.) { c.a *= uMirror * exp(-p.y * 3.4); p.y = -p.y - .012; }
+      vec4 clip = uCam * vec4(p.xyz, 1.);
+      float w = clip.w;
+      // uLens: pixels per unit at distance one, focus distance, aperture, fog
+      float sharp = p.w * uLens.x / max(w, .05);
+      float blur = abs(w - uLens.y) / max(w, .05) * uLens.z * uLens.x * .34;
+      float px = min(sharp + blur, 96.);
+      float shown = max(px, uMinPx);
+      c.a *= (sharp * sharp) / (shown * shown) * exp(-max(0., w - .4) * uLens.w) * smoothstep(.04, .3, w);
+      vec2 ndc = clip.xy / w;
+      vec2 away = (ndc - uPointer.xy) * vec2(uView.x / uView.y, 1.);
+      float near = exp(-dot(away, away) * 26.) * uPointer.z;
+      clip.xy += normalize(away + 1e-5) * near * .005 * w / vec2(uView.x / uView.y, 1.);
+      c.a *= 1. + near * .9;
+      // The field thins out behind the words, so copy never fights the picture.
+      vec2 past = max(abs(ndc - uQuiet.xy) - uQuiet.zw, 0.) * vec2(uView.x / uView.y, 1.);
+      c.a *= mix(.1, 1., smoothstep(0., .3, length(past)));
+      c.a *= uPart * mix(.22, 1., smoothstep(0., .08, 1. - uEdge.x - ndc.y) * smoothstep(0., .08, ndc.y + 1. - uEdge.y));
+      gl_Position = c.a < .0004 ? vec4(2., 2., 2., 1.) : clip;
+      gl_PointSize = shown;
+      vSoft = clamp(blur / max(px, .001), 0., 1.);
+      vCol = vec4(c.rgb, c.a);
+    }`;
+  const DRAW_FS = `#version 300 es
+    precision highp float; in vec4 vCol; in float vSoft; out vec4 o;
+    void main() {
+      float d = length(gl_PointCoord - .5) * 2.;
+      float a = vCol.a * mix(1.7 * smoothstep(1., .1, d), smoothstep(1., .82, d) * (.82 + .3 * d * d), vSoft);
+      o = vec4(vCol.rgb * a, a);
+    }`;
+  const LINE_VS = `#version 300 es
+    precision highp float; layout(location=0) in vec4 aPos; uniform mat4 uCam; uniform float uFade; out float vA;
+    void main() { gl_Position = uCam * vec4(aPos.xyz, 1.); vA = aPos.w * uFade; }`;
+  const LINE_FS = `#version 300 es
+    precision highp float; in float vA; uniform vec3 uInk; uniform vec2 uView; uniform vec4 uQuiet; out vec4 o;
+    void main() {
+      // No line runs through the words.
+      vec2 past = max(abs(gl_FragCoord.xy / uView * 2. - 1. - uQuiet.xy) - uQuiet.zw, 0.) * vec2(uView.x / uView.y, 1.);
+      float a = vA * smoothstep(.02, .08, length(past));
+      o = vec4(uInk * a, a);
+    }`;
+  const QUAD_VS = `#version 300 es
+    out vec2 uv; void main() { uv = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.; gl_Position = vec4(uv * 2. - 1., 0., 1.); }`;
+  const DOWN_FS = `#version 300 es
+    precision highp float; in vec2 uv; uniform sampler2D uTex; uniform vec2 uPx; out vec4 o;
+    void main() {
+      o = texture(uTex, uv) * .25 + (texture(uTex, uv + uPx) + texture(uTex, uv - uPx) + texture(uTex, uv + vec2(uPx.x, -uPx.y)) + texture(uTex, uv + vec2(-uPx.x, uPx.y))) * .1875;
+    }`;
+  const UP_FS = `#version 300 es
+    precision highp float; in vec2 uv; uniform sampler2D uTex; uniform vec2 uPx; uniform float uGain; out vec4 o;
+    void main() {
+      vec4 s = texture(uTex, uv) * 4.;
+      s += (texture(uTex, uv + vec2(uPx.x, 0.)) + texture(uTex, uv - vec2(uPx.x, 0.)) + texture(uTex, uv + vec2(0., uPx.y)) + texture(uTex, uv - vec2(0., uPx.y))) * 2.;
+      s += texture(uTex, uv + uPx) + texture(uTex, uv - uPx) + texture(uTex, uv + vec2(uPx.x, -uPx.y)) + texture(uTex, uv + vec2(-uPx.x, uPx.y));
+      o = s / 16. * uGain;
+    }`;
+  // On a dark surface particles add light; on a light one they lay down ink.
+  const FINAL_FS = `#version 300 es
+    precision highp float; in vec2 uv; uniform sampler2D uTex, uBloom; uniform float uLight, uGain, uGlow; out vec4 o;
+    float noise(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    // How much of the picture stays behind the labels. The page behind the
+    // canvas can be glass, so there is no colour to paint over it with.
+    uniform vec4 uPlate[${PLATES}]; uniform float uPlateOn[${PLATES}]; uniform float uAspect;
+    float room() {
+      float left = 1.;
+      for (int i = 0; i < ${PLATES}; i++) {
+        vec2 past = max(abs(uv - uPlate[i].xy) - uPlate[i].zw, 0.) * vec2(uAspect, 1.);
+        left *= 1. - .84 * uPlateOn[i] * (1. - smoothstep(0., .02, length(past)));
+      }
+      return left;
+    }
+    void main() {
+      vec4 s = texture(uTex, uv); vec4 b = texture(uBloom, uv);
+      float n = (noise(gl_FragCoord.xy) - .5) / 255.;
+      if (uLight > .5) {
+        vec4 ink = s + b * uGlow;
+        float cover = clamp(1. - exp(-ink.a * uGain) + n * 1.6, 0., 1.);
+        o = vec4(ink.rgb / max(ink.a, 1e-5) * cover, cover);
+      } else {
+        vec3 light = 1. - exp(-(s.rgb + b.rgb * uGlow) * uGain);
+        float a = max(light.r, max(light.g, light.b));
+        o = vec4(max(light + n * 1.4 * step(.001, a), 0.), a);
+      }
+      o *= room();
+    }`;
+
+  /** @param {HTMLCanvasElement} canvas @returns {any} */
+  function createGpuEngine(canvas) {
+    const gl = /** @type {WebGL2RenderingContext | null} */ (canvas.getContext('webgl2', {
+      alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false, failIfMajorPerformanceCaveat: true, powerPreference: 'default'
+    }));
+    if (!gl || !gl.getExtension('EXT_color_buffer_float')) return null;
+
+    /** @param {string} vs @param {string} fs @param {string[]} [varyings] */
+    function program(vs, fs, varyings) {
+      const g = /** @type {WebGL2RenderingContext} */ (gl);
+      const p = /** @type {WebGLProgram} */ (g.createProgram());
+      for (const [type, source] of /** @type {Array<[number, string]>} */ ([[g.VERTEX_SHADER, vs], [g.FRAGMENT_SHADER, fs]])) {
+        const shader = /** @type {WebGLShader} */ (g.createShader(type));
+        g.shaderSource(shader, source.trim());
+        g.compileShader(shader);
+        g.attachShader(p, shader);
+        g.deleteShader(shader);
+      }
+      if (varyings) g.transformFeedbackVaryings(p, varyings, g.SEPARATE_ATTRIBS);
+      g.linkProgram(p);
+      if (!g.getProgramParameter(p, g.LINK_STATUS) && !g.isContextLost()) throw new Error(`Recap shader: ${g.getProgramInfoLog(p) || (g.getAttachedShaders(p) || []).map((s) => g.getShaderInfoLog(s)).join(' ')}`);
+      /** @type {Record<string, WebGLUniformLocation | null>} */
+      const at = {};
+      for (let i = 0; i < g.getProgramParameter(p, g.ACTIVE_UNIFORMS); i += 1) {
+        const info = g.getActiveUniform(p, i);
+        if (info) at[info.name] = g.getUniformLocation(p, info.name);
+      }
+      return { p, at };
+    }
+    const capture = program(CAPTURE_VS, '#version 300 es\nprecision lowp float; void main() {}', ['vPos', 'vCol']);
+    const draw = program(DRAW_VS, DRAW_FS);
+    const line = program(LINE_VS, LINE_FS);
+    const down = program(QUAD_VS, DOWN_FS);
+    const up = program(QUAD_VS, UP_FS);
+    const final = program(QUAD_VS, FINAL_FS);
+    const emptyVao = gl.createVertexArray();
+    const feedback = gl.createTransformFeedback();
+
+    let count = 0;
+    /** @type {any} */
+    let field = null;
+    /** @type {any} */
+    let aimed = null;
+    /** @type {Array<{ tex: WebGLTexture | null, fb: WebGLFramebuffer | null, w: number, h: number }>} */
+    let targets = [];
+
+    /** @param {Float32Array | number} data @param {number} usage */
+    function buffer(data, usage) {
+      const b = gl?.createBuffer() || null;
+      gl?.bindBuffer(gl.ARRAY_BUFFER, b);
+      gl?.bufferData(gl.ARRAY_BUFFER, /** @type {any} */ (data), usage);
+      return b;
+    }
+    /** @param {any[]} parts Six buffers in attribute order. */
+    function vertexArray(parts) {
+      const vao = gl?.createVertexArray() || null;
+      gl?.bindVertexArray(vao);
+      parts.forEach((b, i) => {
+        gl?.bindBuffer(gl.ARRAY_BUFFER, b);
+        gl?.enableVertexAttribArray(i);
+        gl?.vertexAttribPointer(i, i === 4 ? 1 : 4, gl.FLOAT, false, 0, 0);
+      });
+      gl?.bindVertexArray(null);
+      return vao;
+    }
+
+    /** @param {{ n: number, seed: Float32Array }} next */
+    function deal(next) {
+      if (field) for (const b of field.owned) gl?.deleteBuffer(b);
+      if (field) for (const v of field.vaos) gl?.deleteVertexArray(v);
+      count = next.n;
+      const g = /** @type {WebGL2RenderingContext} */ (gl);
+      const size = count * 16;
+      const from = [0, 1].map(() => [buffer(size, g.DYNAMIC_COPY), buffer(size, g.DYNAMIC_COPY)]);
+      const to = [buffer(size, g.DYNAMIC_DRAW), buffer(size, g.DYNAMIC_DRAW), buffer(count * 4, g.DYNAMIC_DRAW)];
+      const seed = buffer(next.seed, g.STATIC_DRAW);
+      field = {
+        from, to, seed, side: 0,
+        vaos: from.map((pair) => vertexArray([...pair, ...to, seed])),
+        owned: [...from.flat(), ...to, seed]
+      };
+      aimed = null;
+    }
+
+    /** @param {any} formation */
+    function upload(formation) {
+      const g = /** @type {WebGL2RenderingContext} */ (gl);
+      /** @type {Array<[any, Float32Array]>} */ ([[field.to[0], formation.pos], [field.to[1], formation.col], [field.to[2], formation.delay]]).forEach(([b, data]) => {
+        g.bindBuffer(g.ARRAY_BUFFER, b);
+        g.bufferSubData(g.ARRAY_BUFFER, 0, data);
+      });
+    }
+
+    /** @param {any} at @param {any} frame */
+    function flightUniforms(at, frame) {
+      gl?.uniform1f(at.uT, frame.t);
+      gl?.uniform1f(at.uSwirl, frame.swirl);
+      gl?.uniform1f(at.uGather, frame.gather);
+      gl?.uniform1f(at.uPassed, frame.passed);
+      gl?.uniform1f(at.uTint, frame.tint);
+      gl?.uniform1f(at.uFlowT, frame.flowT);
+      const flow = aimed?.flow;
+      gl?.uniform3f(at.uFlow, flow ? flow.near : 0, flow ? flow.length : 0, flow ? flow.speed : 0);
+    }
+
+    /**
+     * Sets off for a new formation from wherever every particle is right now.
+     * @param {any} formation @param {any} frame The moment being left, or null to start there.
+     * @param {number} [shift] Moves what is being left this far along z, to meet a camera moved with it.
+     */
+    function aim(formation, frame, shift = 0) {
+      const g = /** @type {WebGL2RenderingContext} */ (gl);
+      if (aimed && frame) {
+        const other = field.from[1 - field.side];
+        g.useProgram(capture.p);
+        flightUniforms(capture.at, frame);
+        g.uniform1f(capture.at.uShift, shift);
+        g.bindVertexArray(field.vaos[field.side]);
+        g.bindTransformFeedback(g.TRANSFORM_FEEDBACK, feedback);
+        g.bindBuffer(g.ARRAY_BUFFER, null);
+        g.bindBufferBase(g.TRANSFORM_FEEDBACK_BUFFER, 0, other[0]);
+        g.bindBufferBase(g.TRANSFORM_FEEDBACK_BUFFER, 1, other[1]);
+        g.enable(g.RASTERIZER_DISCARD);
+        g.beginTransformFeedback(g.POINTS);
+        g.drawArrays(g.POINTS, 0, count);
+        g.endTransformFeedback();
+        g.disable(g.RASTERIZER_DISCARD);
+        g.bindBufferBase(g.TRANSFORM_FEEDBACK_BUFFER, 0, null);
+        g.bindBufferBase(g.TRANSFORM_FEEDBACK_BUFFER, 1, null);
+        g.bindTransformFeedback(g.TRANSFORM_FEEDBACK, null);
+        g.bindVertexArray(null);
+        field.side = 1 - field.side;
+      } else {
+        const origin = frame === null && formation.origin ? formation.origin : formation.pos;
+        g.bindBuffer(g.ARRAY_BUFFER, field.from[field.side][0]);
+        g.bufferSubData(g.ARRAY_BUFFER, 0, origin);
+        g.bindBuffer(g.ARRAY_BUFFER, field.from[field.side][1]);
+        g.bufferSubData(g.ARRAY_BUFFER, 0, formation.originCol || formation.col);
+      }
+      upload(formation);
+      const lines = formation.lines?.length ? buffer(formation.lines, g.STATIC_DRAW) : null;
+      if (aimed?.lines) g.deleteBuffer(aimed.lines);
+      aimed = { flow: formation.flow || null, lines, lineCount: lines ? formation.lines.length / 4 : 0, mirror: formation.mirror || 0 };
+    }
+
+    /** Lends a settled formation the colours of the next one. @param {any} next */
+    function tint(next) {
+      gl?.bindBuffer(gl.ARRAY_BUFFER, field.from[field.side][1]);
+      gl?.bufferSubData(gl.ARRAY_BUFFER, 0, next.col);
+    }
+
+    function dropTargets() {
+      for (const target of targets) { gl?.deleteTexture(target.tex); gl?.deleteFramebuffer(target.fb); }
+      targets = [];
+    }
+
+    /** @param {number} w @param {number} h */
+    function ensureTargets(w, h) {
+      if (targets[0]?.w === w && targets[0]?.h === h) return;
+      const g = /** @type {WebGL2RenderingContext} */ (gl);
+      dropTargets();
+      for (let i = 0, tw = w, th = h; i <= BLOOM_LEVELS && tw > 2 && th > 2; i += 1, tw = Math.ceil(tw / 2), th = Math.ceil(th / 2)) {
+        const tex = g.createTexture();
+        g.bindTexture(g.TEXTURE_2D, tex);
+        g.texStorage2D(g.TEXTURE_2D, 1, g.RGBA16F, tw, th);
+        for (const [key, value] of [[g.TEXTURE_MIN_FILTER, g.LINEAR], [g.TEXTURE_MAG_FILTER, g.LINEAR], [g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE], [g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE]]) g.texParameteri(g.TEXTURE_2D, key, value);
+        const fb = g.createFramebuffer();
+        g.bindFramebuffer(g.FRAMEBUFFER, fb);
+        g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, tex, 0);
+        targets.push({ tex, fb, w: tw, h: th });
+      }
+    }
+
+    /** @param {any} pass @param {WebGLTexture | null} tex @param {number} w @param {number} h */
+    function quad(pass, tex, w, h) {
+      gl?.useProgram(pass.p);
+      gl?.activeTexture(gl.TEXTURE0);
+      gl?.bindTexture(gl.TEXTURE_2D, tex);
+      gl?.uniform1i(pass.at.uTex, 0);
+      if (pass.at.uPx) gl?.uniform2f(pass.at.uPx, 1 / w, 1 / h);
+    }
+
+    /** @param {any} frame */
+    function render(frame) {
+      if (!aimed || !gl || gl.isContextLost()) return;
+      const { width, height } = frame;
+      if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+      ensureTargets(width, height);
+      const cam = frame.camera;
+      const matrix = cameraMatrix(cam, width / height);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, targets[0].fb);
+      gl.viewport(0, 0, width, height);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE);
+      if (aimed.lines && frame.lineFade > 0) {
+        gl.useProgram(line.p);
+        gl.uniformMatrix4fv(line.at.uCam, false, matrix);
+        gl.uniform1f(line.at.uFade, frame.lineFade);
+        gl.uniform3fv(line.at.uInk, frame.ink);
+        gl.uniform2f(line.at.uView, width, height);
+        gl.uniform4fv(line.at.uQuiet, frame.quiet);
+        gl.bindVertexArray(emptyVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, aimed.lines);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+        gl.drawArrays(gl.LINES, 0, aimed.lineCount);
+        gl.disableVertexAttribArray(0);
+      }
+      gl.useProgram(draw.p);
+      flightUniforms(draw.at, frame);
+      gl.uniformMatrix4fv(draw.at.uCam, false, matrix);
+      gl.uniform2f(draw.at.uView, width, height);
+      gl.uniform4f(draw.at.uLens, height / 2 / Math.tan(cam.fov / 2), cam.focus, cam.aperture, cam.fog);
+      gl.uniform4f(draw.at.uPointer, frame.pointer[0], frame.pointer[1], frame.pointer[2], 0);
+      gl.uniform4fv(draw.at.uQuiet, frame.quiet);
+      gl.uniform2fv(draw.at.uEdge, frame.edge);
+      gl.uniform1f(draw.at.uMinPx, frame.minPx);
+      gl.bindVertexArray(field.vaos[field.side]);
+      gl.uniform1f(draw.at.uMirror, 0);
+      // At speed, a frame also shows where everything was a moment ago.
+      const parts = frame.smear > 0.02 ? SMEAR_PARTS : 1;
+      gl.uniform1f(draw.at.uPart, parts > 1 ? 1.5 / parts : 1);
+      for (let i = parts - 1; i >= 0; i -= 1) {
+        if (parts > 1) gl.uniformMatrix4fv(draw.at.uCam, false, cameraMatrix(back(cam, (frame.smear * i) / (parts - 1)), width / height));
+        gl.drawArrays(gl.POINTS, 0, count);
+      }
+      if (aimed.mirror * frame.mirrorFade > 0.01) {
+        gl.uniform1f(draw.at.uMirror, aimed.mirror * frame.mirrorFade);
+        gl.drawArrays(gl.POINTS, 0, count);
+      }
+      gl.bindVertexArray(emptyVao);
+
+      gl.disable(gl.BLEND);
+      for (let i = 1; i < targets.length; i += 1) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, targets[i].fb);
+        gl.viewport(0, 0, targets[i].w, targets[i].h);
+        quad(down, targets[i - 1].tex, targets[i - 1].w, targets[i - 1].h);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+      gl.enable(gl.BLEND);
+      for (let i = targets.length - 1; i > 1; i -= 1) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, targets[i - 1].fb);
+        gl.viewport(0, 0, targets[i - 1].w, targets[i - 1].h);
+        quad(up, targets[i].tex, targets[i].w, targets[i].h);
+        gl.uniform1f(up.at.uGain, 0.9);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+      gl.disable(gl.BLEND);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, width, height);
+      quad(final, targets[0].tex, width, height);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, targets[1].tex);
+      gl.uniform1i(final.at.uBloom, 1);
+      gl.uniform1f(final.at.uLight, frame.light ? 1 : 0);
+      gl.uniform1f(final.at.uGain, frame.gain);
+      gl.uniform1f(final.at.uGlow, frame.glow);
+      gl.uniform1f(final.at.uAspect, width / height);
+      const rooms = new Float32Array(PLATES * 4);
+      const on = new Float32Array(PLATES);
+      (frame.plates || []).slice(0, PLATES).forEach((/** @type {any} */ plate, /** @type {number} */ i) => {
+        rooms.set([plate.x + plate.w / 2, 1 - plate.y - plate.h / 2, plate.w / 2, plate.h / 2], i * 4);
+        on[i] = plate.on;
+      });
+      gl.uniform4fv(final.at['uPlate[0]'], rooms);
+      gl.uniform1fv(final.at['uPlateOn[0]'], on);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindVertexArray(null);
+    }
+
+    return {
+      kind: 'gpu', deal, aim, tint, render,
+      /** Gives up what only a picture on screen needs; the next render takes it back. */
+      rest() { dropTargets(); canvas.width = 1; canvas.height = 1; },
+      dispose() { gl.getExtension('WEBGL_lose_context')?.loseContext(); }
+    };
+  }
+
+  /**
+   * The same picture without a GPU: fewer, plainer marks on a 2D canvas.
+   * @param {HTMLCanvasElement} canvas @returns {any}
+   */
+  function createFlatEngine(canvas) {
+    const LARGE = 0.014;
+    const FEWEST = 5000;
+    const PLATE_SHEETS = 12;
+    let budget = 14_000;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    let seed = new Float32Array(0);
+    let count = 0;
+    let stride = 1;
+    /** @type {number[]} */
+    let picks = [];
+    /** @type {any} */
+    let from = null;
+    /** @type {any} */
+    let to = null;
+
+    /** @param {any} next */
+    function deal(next) {
+      seed = next.seed;
+      count = next.n;
+      stride = Math.max(1, Math.round(count / budget));
+      from = null;
+      to = null;
+    }
+
+    /** @param {number} i @param {any} frame @param {Float32Array} out */
+    function flight(i, frame, out) {
+      const j = i * 4;
+      const life = 1 - (1 - Math.min(1, Math.max(0, (frame.t - to.delay[i] * STAGGER_SECONDS) / (FLIGHT_SECONDS * (0.82 + 0.36 * seed[j]))))) ** 1.8;
+      const e = life * life * life * (life * (life * 6 - 15) + 10);
+      for (let k = 0; k < 4; k += 1) out[k] = from.pos[j + k] + (to.pos[j + k] - from.pos[j + k]) * e;
+      if (to.flow) {
+        const { near, length, speed } = to.flow;
+        const z = to.pos[j + 2] + frame.flowT * speed - near;
+        const wrapped = near - length + (((z % length) + length) % length);
+        out[2] = from.pos[j + 2] + (wrapped - from.pos[j + 2]) * e;
+      }
+      for (let k = 0; k < 4; k += 1) out[4 + k] = from.col[j + k] + (to.col[j + k] - from.col[j + k]) * e;
+      if (frame.gather > 0) {
+        const behind = from.pos[j + 2] - frame.passed;
+        const late = smooth(LATE[0], LATE[1], frame.t + seed[j + 1] * 0.4);
+        const there = behind > 0 || late >= 0.5;
+        for (let k = 0; k < 4; k += 1) {
+          out[k] = there ? to.pos[j + k] + (k < 3 ? (seed[j + 1 + k] - 0.5) * frame.gather * (1 - e) : 0) : from.pos[j + k];
+          out[4 + k] = there ? to.col[j + k] : from.col[j + k];
+        }
+        out[7] *= there ? Math.max(smooth(0, BORN_OVER, behind), late * 2 - 1) : 1 - late * 2;
+      } else if (frame.tint > 0) for (let k = 0; k < 3; k += 1) out[4 + k] = to.col[j + k] + (from.col[j + k] - to.col[j + k]) * frame.tint;
+    }
+
+    /** @param {any} formation @param {any} frame @param {number} [shift] */
+    function aim(formation, frame, shift = 0) {
+      if (to && frame) {
+        const pos = new Float32Array(count * 4);
+        const col = new Float32Array(count * 4);
+        const out = new Float32Array(8);
+        for (let i = 0; i < count; i += 1) {
+          flight(i, frame, out);
+          out[2] += shift;
+          pos.set(out.subarray(0, 4), i * 4);
+          col.set(out.subarray(4, 8), i * 4);
+        }
+        from = { pos, col };
+      } else from = { pos: formation.origin || formation.pos, col: formation.originCol || formation.col };
+      to = formation;
+      choose();
+    }
+
+    // Large dots are few and each one counts. Of the rest one in every stride
+    // is drawn, off the beat, so a regular lattice does not turn into stripes.
+    function choose() {
+      picks = [];
+      for (let i = 0; i < count; i += 1) {
+        const lead = i - (i % stride);
+        if (to.pos[i * 4 + 3] > LARGE || i === lead + Math.floor(seed[lead * 4 + 1] * Math.min(stride, count - lead))) picks.push(i);
+      }
+    }
+
+    // Marks go straight into a picture: asking the canvas for them one by one
+    // spends most of a frame on parsing colours.
+    /** @type {ImageData | null} */
+    let sheet = null;
+    /**
+     * A small square or a round dot, blended where it lands.
+     * @param {Uint8ClampedArray} data @param {number} width @param {number} height @param {number} x @param {number} y @param {number} size
+     * @param {Float32Array} c Colour in 4 to 6. @param {number} alpha @param {boolean} light Ink covers on a light surface; light adds on a dark one.
+     */
+    function stamp(data, width, height, x, y, size, c, alpha, light) {
+      const r = size / 2;
+      const round = size >= 4;
+      const [red, green, blue] = [c[4] * 255, c[5] * 255, c[6] * 255];
+      const left = Math.max(0, Math.floor(x - r));
+      const right = Math.min(width - 1, Math.ceil(x + r) - 1);
+      const bottom = Math.min(height - 1, Math.ceil(y + r) - 1);
+      for (let py = Math.max(0, Math.floor(y - r)); py <= bottom; py += 1) {
+        const dy = py + 0.5 - y;
+        const tall = round ? 1 : Math.min(y + r, py + 1) - Math.max(y - r, py);
+        for (let px = left; px <= right; px += 1) {
+          const dx = px + 0.5 - x;
+          const cover = round ? Math.min(1, r + 0.5 - Math.sqrt(dx * dx + dy * dy)) : tall * (Math.min(x + r, px + 1) - Math.max(x - r, px));
+          const add = alpha * cover;
+          if (add <= 0) continue;
+          const j = (py * width + px) * 4;
+          const kept = (data[j + 3] / 255) * (light ? 1 - add : 1);
+          const sum = Math.min(1, kept + add);
+          data[j] = (data[j] * kept + red * add) / sum;
+          data[j + 1] = (data[j + 1] * kept + green * add) / sum;
+          data[j + 2] = (data[j + 2] * kept + blue * add) / sum;
+          data[j + 3] = sum * 255;
+        }
+      }
+    }
+
+    /** @param {any} frame */
+    function render(frame) {
+      if (!to || !ctx) return;
+      const { width, height } = frame;
+      if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+      const page = sheet && sheet.width === width && sheet.height === height ? sheet : ctx.createImageData(width, height);
+      sheet = page;
+      const { data } = page;
+      data.fill(0);
+      const m = cameraMatrix(frame.camera, width / height);
+      const scale = height / 2 / Math.tan(frame.camera.fov / 2);
+      const grow = Math.sqrt(stride);
+      const out = new Float32Array(8);
+      const [qx, qy, qw, qh] = frame.quiet;
+      for (const i of picks) {
+        flight(i, frame, out);
+        const p = project(m, /** @type {any} */ (out), width, height);
+        if (p.depth < 0.1) continue;
+        const size = Math.min(14, Math.max(1, ((out[3] * scale) / p.depth) * (to.pos[i * 4 + 3] > LARGE ? 1 : grow)));
+        const past = Math.hypot(Math.max(0, Math.abs((p.x / width) * 2 - 1 - qx) - qw) * (width / height), Math.max(0, Math.abs(1 - (p.y / height) * 2 - qy) - qh));
+        const alpha = Math.min(1, out[7] * 0.95 * Math.exp(-p.depth * frame.camera.fog) * Math.min(1, 0.1 + past * 3));
+        if (alpha < 0.02) continue;
+        stamp(data, width, height, p.x, p.y, size, out, alpha, frame.light);
+      }
+      ctx.putImageData(page, 0, 0);
+      ctx.globalCompositeOperation = frame.light ? 'source-over' : 'lighter';
+      if (to.lines?.length && frame.lineFade > 0) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, 0, width, height);
+        if (qw > 0) ctx.rect((qx - qw + 1) * 0.5 * width - 12, (1 - qy - qh) * 0.5 * height - 12, qw * width + 24, qh * height + 24);
+        ctx.clip('evenodd');
+        ctx.lineWidth = 1;
+        for (let i = 0; i < to.lines.length; i += 8) {
+          const a = project(m, to.lines.subarray(i, i + 3), width, height);
+          const b = project(m, to.lines.subarray(i + 4, i + 7), width, height);
+          if (a.depth < 0.05 || b.depth < 0.05) continue;
+          ctx.strokeStyle = `rgba(${frame.ink.map((/** @type {number} */ v) => Math.round(v * 255)).join(',')},${to.lines[i + 3] * frame.lineFade})`;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+      ctx.globalCompositeOperation = 'destination-out';
+      // Nested sheets that together fade like a blurred one. A blur filter looks
+      // the same and costs more than every mark together.
+      const reach = height * 0.011;
+      for (const plate of frame.plates || []) {
+        let left = 1;
+        for (let i = 1; i <= PLATE_SHEETS; i += 1) {
+          const e = i / PLATE_SHEETS;
+          const next = 1 - 0.84 * plate.on * e * e * (3 - 2 * e);
+          const edge = reach * (1 - 2 * (e - 0.5 / PLATE_SHEETS));
+          ctx.fillStyle = `rgba(0,0,0,${1 - next / left})`;
+          ctx.fillRect(plate.x * width - edge, plate.y * height - edge, plate.w * width + edge * 2, plate.h * height + edge * 2);
+          left = next;
+        }
+      }
+    }
+
+    /** Fewer, larger marks for a machine that cannot keep up. False once there are as few as still make a picture. */
+    function thin() {
+      if (budget <= FEWEST) return false;
+      budget = Math.max(FEWEST, budget * 0.7);
+      stride = Math.max(1, Math.round(count / budget));
+      if (to) choose();
+      return true;
+    }
+
+    return {
+      kind: 'flat', deal, aim, tint: (/** @type {any} */ next) => { from = { pos: to.pos, col: next.col }; }, render, thin,
+      rest() { canvas.width = 1; canvas.height = 1; sheet = null; }, dispose() {} };
+  }
+
+  return { cameraMatrix, project, back, createGpuEngine, createFlatEngine };
+});
