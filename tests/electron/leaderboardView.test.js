@@ -111,7 +111,7 @@ async function openBoard(t, { people = 120, gone = [], me = 0, trend = [] } = {}
   t.after(() => { delete global.IntersectionObserver; });
   const settle = () => new Promise(resolve => { setImmediate(resolve); });
   const place = index => ({ id: index + 1, login: `dev-${index + 1}`, name: '', rank: index + 1, tokens: 1000 - index, cost: 1, trend, tools: [] });
-  const page = { offsets: [], time: 1e6, language: 'en', panel, headline, settle,
+  const page = { watched, offsets: [], time: 1e6, language: 'en', panel, headline, settle,
     rows: () => panel.querySelector('.leaderboard-list').children.filter(node => node.classList.contains('leaderboard-row')),
     scrollTo(top) { panel.querySelector('.leaderboard-list').scrollTop = top; },
     async scrollOn() { page.scrollTo(500); watched[0].seen([{ isIntersecting: true }]); await settle(); } };
@@ -184,8 +184,23 @@ test('places give every token, and a line once there are two ranks to join', asy
 test('the headline gives the distance to the place above, which first place does not have', async (t) => {
   for (const [me, people, line] of [[1, 3, ''], [3, 3, 'en:leaderboard.gap short 2']]) {
     const { headline } = await openBoard(t, { me, people });
-    assert.deepEqual(headline.querySelector('.leaderboard-foot').children.map(node => node.textContent), [...(line ? [line] : []), `${1001 - me} tokens · $1`]);
+    assert.deepEqual(headline.querySelector('.leaderboard-foot').children.map(node => node.textContent), line ? [line] : []);
   }
+});
+
+test('a person sees their own row below the list while the list does not show it', async (t) => {
+  const page = await openBoard(t, { me: 3, people: 3 });
+  const pin = () => page.panel.querySelector('.leaderboard-pin');
+  assert.equal(pin().hidden, true);
+  page.watched.at(-1).seen([{ isIntersecting: false }]);
+  assert.equal(pin().hidden, false);
+  assert.match(pin().textContent, /^3.*998 tokens\$1$/);
+  page.language = 'ja';
+  page.view.show();
+  assert.equal(pin().hidden, false, 'a repaint keeps it');
+  page.watched.at(-1).seen([{ isIntersecting: true }]);
+  assert.equal(pin().hidden, true);
+  assert.equal((await openBoard(t)).panel.querySelector('.leaderboard-pin'), null, 'nobody signed in');
 });
 
 test('another language or currency repaints an open page', async (t) => {

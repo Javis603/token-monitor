@@ -154,6 +154,8 @@
     let moreObserver = null;
     /** @type {IntersectionObserver | null} */
     let stuckObserver = null;
+    /** Whether this person's row in the App's list is out of sight. */
+    let ownRowAway = false;
     let boardScroll = 0;
     /** @type {ReturnType<typeof setTimeout> | undefined} */
     let rankingSoon;
@@ -372,8 +374,7 @@
       const value = /** @type {'tokens' | 'cost'} */ (sort);
       const distance = !mine ? (board?.rows ? t('leaderboard.notRanked') : '\u00a0')
         : rival && t('leaderboard.gap', { value: ranked(rival[value] - mine[value]), rank: rival.rank });
-      dom.reconcileChildren(parts.foot, [message() || (distance ? h('p', 'leaderboard-line', distance) : null),
-        mine ? h('span', '', figures(mine).join(' · ')) : null].filter(node => node !== null));
+      dom.reconcileChildren(parts.foot, [message() || (distance ? h('p', 'leaderboard-line', distance) : null)].filter(node => node !== null));
     }
 
     function closeHeadline() {
@@ -505,16 +506,20 @@
       const end = h('div', 'leaderboard-more');
       const more = board?.rows?.length && !board.done && !boardError;
       if (more) rows.push(end);
-      // Below the rows loaded so far, this person's own row waits at the bottom edge.
-      const mine = ownRow();
-      if (wide && scope === 'all' && mine && board?.rows?.length && !board.rows.some(isMe)) rows.push(rowNode(mine));
+      // This person's own row waits at the bottom edge while the list does not show it: in the
+      // Dashboard it sticks there, in the App the list ends above it.
+      const mine = scope === 'all' && board?.rows?.length ? ownRow() : null;
+      const listed = mine && board.rows.some(isMe);
+      if (wide && mine && !listed) rows.push(rowNode(mine));
+      const pin = !wide && mine ? h('div', 'leaderboard-pin', boardRow(mine)) : null;
+      if (pin) pin.hidden = Boolean(listed) && !ownRowAway;
 
       // Tabs already on the page stay there; a stand-in marks their place.
       const periods = els.panel.contains(els.tabs) ? els.tabs.cloneNode(false) : els.tabs;
       // The rows are matched on their own: putting them into a new list would take them off the page.
       const holder = h('div', 'leaderboard-list');
       holder.dataset.domIsland = 'rows';
-      fill(els.panel, h('div', 'leaderboard-tools', scopes, wide ? periods : order), holder);
+      fill(els.panel, h('div', 'leaderboard-tools', scopes, wide ? periods : order), holder, ...(pin ? [pin] : []));
       const list = dom.resolve(holder);
       dom.reconcileChildren(list, rows);
       if (more) {
@@ -523,7 +528,16 @@
         }, { root: scroller(), rootMargin: '400px' });
         moreObserver.observe(dom.resolve(end));
       }
-      const pinned = wide && list.querySelector('.is-me');
+      const own = list.querySelector('.is-me');
+      if (pin && own) {
+        const waiting = dom.resolve(pin);
+        stuckObserver = new IntersectionObserver(entries => {
+          ownRowAway = !entries.at(-1)?.isIntersecting;
+          waiting.hidden = !ownRowAway;
+        }, { root: scroller() });
+        stuckObserver.observe(own);
+      }
+      const pinned = wide && own;
       if (pinned) {
         // Stuck 14px above the edge (dashboard.css), it reaches one pixel past this root.
         stuckObserver = new IntersectionObserver(entries => {

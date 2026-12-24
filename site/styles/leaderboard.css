@@ -89,7 +89,7 @@ a.lb-row:focus-visible { outline-offset: -2px; }
 .lb-head .lb-figure { color: var(--ink-mute); font-size: 12.5px; font-weight: 400; }
 .lb-head button.lb-figure:hover, .lb-head .lb-figure.is-sorted { color: var(--ink); }
 .lb-head button.is-sorted::after { content: ""; display: inline-block; margin-left: 5px; border: 3.5px solid transparent; border-top-color: currentColor; border-bottom: 0; vertical-align: 2px; }
-.lb-rank { color: var(--ink-soft); font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+.lb-rank { color: var(--ink-soft); font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; text-align: center; }
 .lb-rank.is-top-1 { color: #f3cf74; }
 .lb-rank.is-top-2 { color: #d5dde8; }
 .lb-rank.is-top-3 { color: #dba07c; }
@@ -287,7 +287,7 @@ html:has(#lbPerson[open]) { overflow: hidden; scrollbar-gutter: stable; }
   .lb-row > .lb-figure { grid-column: -2; grid-row: 2; align-self: start; font-size: 12.5px; line-height: 1.35; }
   .lb-row > .lb-figure.is-sorted { grid-row: 1; align-self: end; font-size: 14.5px; line-height: 1.35; }
   .lb-head .lb-trend, .lb-head > .lb-figure, .lb-head > .lb-figure.is-sorted { font-size: 12px; }
-  .lb-rank { font-size: 14.5px; text-align: center; }
+  .lb-rank { font-size: 14.5px; }
   .lb-who { gap: 10px; }
   .lb-who b { font-size: 14.5px; }
   .lb-who .lb-icon { margin: 0 2px; font-size: 22px; }

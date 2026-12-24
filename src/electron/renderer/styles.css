@@ -12895,9 +12895,8 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-rise i { position: absolute; width: 7px; height: 7px; border-radius: 50%; background: var(--chart-color); box-shadow: 0 0 0 4px rgba(var(--chart-rgb), 0.2); transform: translate(-50%, -50%); }
 @keyframes leaderboard-rise { from { clip-path: inset(-8px 100% -8px 0); } to { clip-path: inset(-8px); } }
 :root[data-reduce-motion="on"] .leaderboard-rise { animation: none; }
-.leaderboard-foot { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 12px; margin-top: 6px; color: var(--readable-muted); font-size: 0.75rem; line-height: 1.55; font-variant-numeric: tabular-nums; }
-.leaderboard-foot > p { min-width: 0; margin: 0; }
-.leaderboard-foot > span { flex-shrink: 0; }
+.leaderboard-foot { margin-top: 6px; font-variant-numeric: tabular-nums; }
+.leaderboard-foot > p { margin: 0; }
 .leaderboard-line,
 .leaderboard-notice { margin: 6px 0 0; color: var(--readable-muted); font-size: 0.75rem; line-height: 1.55; }
 .leaderboard-notice { color: var(--text); }
@@ -12948,6 +12947,8 @@ button[data-icon=""]::before { content: none; }
 }
 .leaderboard-list::-webkit-scrollbar { display: none; }
 .leaderboard-list > * { grid-column: 1 / -1; }
+.leaderboard-pin { margin: 6px -8px 0; }
+.leaderboard-panel .leaderboard-pin > .leaderboard-row { padding-inline: 8px; border: 0; border-radius: 9px; }
 .leaderboard-panel .leaderboard-row {
   display: grid;
   grid-template-columns: minmax(20px, max-content) 24px minmax(0, 1fr) 44px minmax(58px, max-content);
@@ -12980,7 +12981,7 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-panel .leaderboard-row:hover { background-color: rgba(var(--overlay-rgb), 0.03); }
 .leaderboard-panel .leaderboard-row.is-me { background: rgba(var(--overlay-rgb), 0.075); }
 .leaderboard-panel .leaderboard-row.is-sample { grid-template-columns: 24px minmax(0, 1fr) max-content; margin-inline: 0; width: 100%; min-height: 48px; border: 0; }
-.leaderboard-rank { text-align: right; font-variant-numeric: tabular-nums; }
+.leaderboard-rank { text-align: center; font-variant-numeric: tabular-nums; }
 .leaderboard-rank.is-top-1 { color: color-mix(in srgb, #e9c767 72%, var(--text)); }
 .leaderboard-rank.is-top-2 { color: color-mix(in srgb, #b9c6d6 72%, var(--text)); }
 .leaderboard-rank.is-top-3 { color: color-mix(in srgb, #d39a72 72%, var(--text)); }
