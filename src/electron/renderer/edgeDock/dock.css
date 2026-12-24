@@ -238,13 +238,17 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
   stroke-width: 1.5;
 }
 /* Waiting takes priority over work in another session. A gentle pulse remains
-   visible throughout the wait; reduced motion keeps the complete ring still. */
+   visible throughout the wait. The keyframes approximate ease-in-out, with
+   four opacity steps per 300ms segment. Reduced motion keeps the ring still. */
 .edge-dock-cell[data-waiting="yes"] .edge-dock-ring-waiting {
   opacity: 1;
-  animation: edge-dock-waiting-pulse 2400ms ease-in-out infinite;
+  animation: edge-dock-waiting-pulse 2400ms steps(4) infinite;
 }
 @keyframes edge-dock-waiting-pulse {
   0%, 100% { opacity: 1; }
+  12.5%, 87.5% { opacity: 0.942; }
+  25%, 75% { opacity: 0.775; }
+  37.5%, 62.5% { opacity: 0.608; }
   50% { opacity: 0.55; }
 }
 

@@ -3146,6 +3146,7 @@ test('rail activity indicators animate an HTML wrapper, not the svg', () => {
   assert.match(ring, /const waiting = el\('span', 'edge-dock-ring-waiting'\);[\s\S]*?waiting\.append\(waitingSvg\);/);
   assert.doesNotMatch(ring, /setAttribute\('class', 'edge-dock-ring-(spinner|waiting)'\)/);
   assert.match(css, /\.edge-dock-cell\[data-running="yes"\]:not\(\[data-waiting="yes"\]\) \.edge-dock-ring-spinner \{[^}]*animation: edge-dock-running-spin 1400ms steps\(42\) infinite;/);
+  assert.match(css, /\.edge-dock-cell\[data-waiting="yes"\] \.edge-dock-ring-waiting \{[^}]*animation: edge-dock-waiting-pulse 2400ms steps\(4\) infinite;/);
   // The inner svg keeps the ring's static -90deg turn, so the wrapper sweeps
   // 0 to 360 and the arc travels the same -90 to 270 path as before.
   assert.match(css, /\.edge-dock-ring svg \{[^}]*transform: rotate\(-90deg\);/);
