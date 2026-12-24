@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 const { createRecapInvite, normalizeRecapYear, recapSeasonYear } = require('../../src/electron/dashboard/recapInvite.mts');
-const { create, visibleTints } = require('../../src/electron/renderer/recapInvite');
+const { create, createPicture, visibleTints } = require('../../src/electron/renderer/recapInvite');
 const { MESSAGES } = require('../../src/electron/renderer/i18n');
 
 /** @param {string} from @param {number} count */
@@ -262,6 +262,38 @@ test('the invitation waits for a clear page and does not ask main on every paint
   await early.consider();
   await early.consider();
   assert.deepEqual(early.calls, ['due', 'due', 'due'], 'another history source is asked about at once');
+});
+
+test('a picture is wiped to its last pixel when the display scale leaves half of one', (t) => {
+  /** @type {number[]} */
+  const wiped = [];
+  const context = () => {
+    let scale = 1;
+    return {
+      canvas: /** @type {any} */ (null),
+      setTransform: (/** @type {number} */ x) => { scale = x; },
+      clearRect: (/** @type {number} */ _x, /** @type {number} */ _y, /** @type {number} */ width) => { wiped.push(width * scale); },
+      measureText: () => ({ width: 10, actualBoundingBoxAscent: 5 }),
+      getImageData: (/** @type {number} */ _x, /** @type {number} */ _y, /** @type {number} */ w, /** @type {number} */ h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+      fillText() {}, beginPath() {}, arc() {}, fill() {}
+    };
+  };
+  const page = context();
+  /** @type {any} */
+  const canvas = { clientWidth: 150, clientHeight: 64, getContext: () => page, setAttribute() {} };
+  class Observer { observe() {} }
+  const globals = {
+    window: { devicePixelRatio: 1.75 },
+    document: { documentElement: {}, createElement: () => ({ getContext: context }) },
+    getComputedStyle: () => ({ color: 'rgb(255, 255, 255)', fontFamily: 'sans-serif' }),
+    ResizeObserver: Observer, MutationObserver: Observer, cancelAnimationFrame() {}
+  };
+  const before = Object.keys(globals).map((name) => /** @type {const} */ ([name, Object.getOwnPropertyDescriptor(globalThis, name)]));
+  t.after(() => { for (const [name, was] of before) { if (was) Object.defineProperty(globalThis, name, was); else Reflect.deleteProperty(globalThis, name); } });
+  for (const [name, value] of Object.entries(globals)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+  createPicture(canvas, { getColors: () => [], reduceMotion: () => true }).show('2026');
+  assert.equal(canvas.width, 263);
+  assert.ok(wiped.length > 0 && wiped.every((width) => width >= canvas.width), `wiped ${wiped} of ${canvas.width}`);
 });
 
 test('tool colours that would vanish into the page are left out', () => {

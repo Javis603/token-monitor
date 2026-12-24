@@ -112,8 +112,10 @@
     });
 
     return (at) => {
+      // In whole pixels: at 175% the last column is only half inside the scaled width.
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-      ctx.clearRect(0, 0, width, height);
       for (const dot of dots) {
         const travelled = clamp((at - dot.delay) / 0.45);
         if (!travelled) continue;
