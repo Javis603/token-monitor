@@ -35,6 +35,7 @@ const { catpawDatabaseName } = require('./providers/catpaw/paths');
 const { isDshSessionLogName } = require('./providers/dsh/sessionFiles');
 const { SELF_SYNC_KINDS } = require('./selfSyncThrottle');
 const { FSEVENTS_LIMIT_CODE } = require('./macFileWatcher');
+const { WINDOWS_WATCH_FAILED } = require('./winFileWatcher');
 
 // A volume root already ends with the platform separator ("/" or "D:\"), so
 // appending another one would build a prefix no descendant can match.
@@ -294,6 +295,7 @@ function watchAttributionRootsForClients(clientsCsv, watchRoots = null, options 
 function clientsForWatchPath(filePath, rootsByClient, ignoreByClient = null, copilotExporter = null, unlinkedExporter) {
   if (!filePath) return [];
   const resolved = path.resolve(filePath);
+  const key = comparablePath(resolved);
   const matched = [];
   for (const [client, roots] of Object.entries(rootsByClient || {})) {
     // The watcher may be the only matcher that saw this alias on disk.
@@ -305,7 +307,8 @@ function clientsForWatchPath(filePath, rootsByClient, ignoreByClient = null, cop
     if (ignoreByClient?.[client]?.(resolved)) continue;
     if (roots.some((root) => {
       const resolvedRoot = path.resolve(root);
-      return resolved === resolvedRoot || resolved.startsWith(descendantPrefix(resolvedRoot))
+      const rootKey = comparablePath(resolvedRoot);
+      return key === rootKey || key.startsWith(descendantPrefix(rootKey))
         || (client === 'copilot' && resolvedRoot === copilotExporter?.canonicalFile && copilotExporter.matches(resolved));
     })) matched.push(client);
   }
@@ -949,10 +952,10 @@ function watchIgnoreMatcher(clientsCsv, options = {}) {
   if (boundedCount === 0) return undefined;
   const policiesByRoot = new Map();
   for (const { root, policy } of entries) {
-    let list = policiesByRoot.get(root);
+    let list = policiesByRoot.get(comparablePath(root));
     if (!list) {
       list = [];
-      policiesByRoot.set(root, list);
+      policiesByRoot.set(comparablePath(root), list);
     }
     list.push(policy);
   }
@@ -961,12 +964,12 @@ function watchIgnoreMatcher(clientsCsv, options = {}) {
     // A watch root is a source in its own right — a Hermes profile dir inside
     // the Hermes home, the parent of a database created later — so it survives
     // whatever the roots around it would say about a path at that depth.
-    if (policiesByRoot.has(resolved)) return false;
+    if (policiesByRoot.has(comparablePath(resolved))) return false;
     let contained = false;
     let cursor = path.dirname(resolved);
     if (cursor !== resolved) {
       for (;;) {
-        const policies = policiesByRoot.get(cursor);
+        const policies = policiesByRoot.get(comparablePath(cursor));
         if (policies) {
           contained = true;
           const parts = path.relative(cursor, resolved).split(path.sep);
@@ -1035,7 +1038,7 @@ function resolveWatchUsePolling(preferred, env = process.env) {
 // override still does.
 // macOS can also refuse a directory stream with descriptors to spare; that keeps
 // its own code so the two are told apart in diagnostics.
-const WATCH_DESCRIPTOR_ERROR_CODES = new Set(['ENOSPC', 'EMFILE', 'ENFILE', FSEVENTS_LIMIT_CODE]);
+const WATCH_DESCRIPTOR_ERROR_CODES = new Set(['ENOSPC', 'EMFILE', 'ENFILE', FSEVENTS_LIMIT_CODE, WINDOWS_WATCH_FAILED]);
 
 // Polling needs no descriptors, but it holds a stat watcher per path and stats
 // every one of them each interval, so its cost grows with the tree rather than
@@ -1114,7 +1117,27 @@ const WATCH_POLLING_LIMIT_CODE = 'watch-polling-limit';
 const WATCH_POLLING_UNAVAILABLE_CODE = 'watch-polling-unavailable';
 const WATCH_REFUSAL_CODES = new Set([WATCH_POLLING_LIMIT_CODE, WATCH_POLLING_UNAVAILABLE_CODE]);
 
-// The one place a chokidar instance is created, in the watch process and in the
+// Only collapse backend subscriptions. The union matcher above still needs
+// every logical root. An explicit root can be allowed even though a directory
+// on the way to it is pruned, in which case it needs its own subscription.
+function watchBackendRoots(dirs, ignored) {
+  const roots = new Map();
+  for (const dir of dirs) {
+    const key = comparablePath(path.resolve(dir));
+    if (!roots.has(key)) roots.set(key, dir);
+  }
+  return [...roots.values()].filter(dir => {
+    let child = path.resolve(dir);
+    for (;;) {
+      const parent = path.dirname(child);
+      if (child === parent || ignored?.(child)) return true;
+      if (roots.has(comparablePath(parent))) return Boolean(ignored?.(parent));
+      child = parent;
+    }
+  });
+}
+
+// The one place a watcher instance is created, in the watch process and in the
 // in-process fallback alike. The bound lives here rather than in the collector
 // because the host can switch to polling on its own (a watch process that never
 // confirmed its exit), and a check the host can route around bounds nothing.
@@ -1151,13 +1174,14 @@ function openWatch(chokidar, config = {}, onEvent) {
     error.code = WATCH_POLLING_UNAVAILABLE_CODE;
     throw error;
   }
-  if (usePolling && watchEntriesExceed(config.dirs || [], ignored, limit)) {
+  const dirs = watchBackendRoots(config.dirs || [], ignored);
+  if (usePolling && watchEntriesExceed(dirs, ignored, limit)) {
     const error = new Error(`over ${limit} paths to poll`);
     error.code = WATCH_POLLING_LIMIT_CODE;
     throw error;
   }
   // ignoreInitial suppresses even writes made while the watcher child was
-  // starting. Both Chokidar versions pass file stats to the filter during
+  // starting. All backends pass file stats to the filter during
   // discovery. Reuse them after polling admission, without another tree walk.
   let startupChanges = onEvent && Number.isFinite(config.watchSinceMs) ? new Set() : null;
   const filter = startupChanges ? (file, stats) => {
@@ -1183,7 +1207,7 @@ function openWatch(chokidar, config = {}, onEvent) {
   if (emptyInterval) delete process.env.CHOKIDAR_INTERVAL;
   let watcher;
   try {
-    watcher = chokidar.watch(config.dirs, watcherOptions(usePolling, filter));
+    watcher = chokidar.watch(dirs, watcherOptions(usePolling, filter));
   } finally {
     if (emptyInterval) process.env.CHOKIDAR_INTERVAL = '';
   }
