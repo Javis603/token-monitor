@@ -6925,7 +6925,7 @@ input.tm-ui-input:focus,
 }
 .limit-windows {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 10px;
 }
 /* When a provider only exposes a single window (e.g. Grok Monthly), let it
@@ -6957,7 +6957,7 @@ input.tm-ui-input:focus,
 }
 .limit-window-group-items {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   min-width: 0;
   gap: 10px;
 }
@@ -7370,6 +7370,7 @@ html.is-windows .limit-live-badge {
 }
 
 .limit-reset {
+  min-width: 0;
   min-height: 11px;
   overflow: hidden;
   color: var(--readable-muted);
@@ -7480,7 +7481,9 @@ html.is-windows .limit-live-badge {
   display: grid;
   width: auto;
   height: auto;
+  min-width: 0;
   flex: initial;
+  place-items: stretch;
 }
 .limit-window.limit-detail-tooltip-wrap:focus-visible {
   outline: 1px solid var(--accent);
