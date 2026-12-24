@@ -450,6 +450,7 @@ test('sign-in returns to the App on this computer, and the code is useless to an
   const confirm = await service.call('GET', path, { headers: { cookie, 'accept-language': 'zh-HK' } });
   assert.match(confirm.text, /加入排行榜/);
   assert.match(confirm.headers.get('content-security-policy'), /form-action 'self' http:\/\/127\.0\.0\.1:51004;/);
+  assert.equal(confirm.headers.get('referrer-policy'), 'same-origin', 'no-referrer makes browsers send Origin: null');
   const post = (headers, target = path) => service.call('POST', target, { headers });
   assert.equal((await post({ cookie, origin: 'https://evil.example' })).status, 403);
   assert.match((await post({ cookie: `${cookie}0`, origin: ORIGIN })).headers.get('location'), /^https:\/\/github\.com/);

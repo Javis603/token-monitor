@@ -106,11 +106,13 @@ li::before{content:"";position:absolute;left:4px;top:4px;width:4px;height:8px;bo
 form{margin:0}form:first-of-type{margin-top:22px}form+form{margin-top:8px}button{width:100%}
 footer{display:flex;flex-wrap:wrap;justify-content:center;gap:6px 16px;margin-top:16px;color:#a3adbb;font-size:12.5px}`;
 
+// With `no-referrer` a browser also sends `Origin: null`, and requireSameOrigin then
+// refuses every button on these pages. `same-origin` still tells other sites nothing.
 export function htmlResponse(html, { status = 200, headers = {}, formTarget = '' } = {}) {
   return new Response(html, {
     status,
     headers: {
-      'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+      'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'same-origin',
       'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; img-src https://avatars.githubusercontent.com; form-action 'self' ${formTarget}; frame-ancestors 'none'; base-uri 'none'`,
       ...headers
     }
