@@ -2057,15 +2057,15 @@ span.settings-note.settings-item-desc {
 #diagnosticReportText {
   max-height: 260px;
   margin: 0;
-  padding: 8px;
+  padding: 8px 10px;
   overflow: auto;
   border: 1px solid rgba(var(--line-rgb), 0.12);
   border-radius: 7px;
-  background: rgba(var(--overlay-rgb), 0.18);
-  color: var(--muted);
-  font-family: var(--mono-font, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 0.5rem;
-  line-height: 1.45;
+  background: rgba(var(--overlay-rgb), 0.05);
+  color: var(--readable-muted);
+  font-family: var(--mono-font, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 0.6875rem;
+  line-height: 1.55;
   white-space: pre;
   tab-size: 2;
 }
