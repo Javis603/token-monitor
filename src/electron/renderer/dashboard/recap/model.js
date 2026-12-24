@@ -175,14 +175,14 @@
   }
 
   /**
-   * Whether a year's days hold what its months do. Without a full calendar only
-   * the latest days arrive, and a finished year loses its first ones.
+   * Whether a year's days hold all that its months do. Without a full calendar
+   * only the latest days arrive, and a finished year loses its first ones.
    * @param {any} history @param {any[]} days @param {string} year
    */
   function holdsYear(history, days, year) {
     /** @param {any} rows @param {string} key */
     const tokensOf = (rows, key) => (Array.isArray(rows) ? rows : []).reduce((sum, row) => sum + (String(row?.[key]).startsWith(year) ? num(row.tokens) : 0), 0);
-    return tokensOf(days, 'date') >= 0.99 * tokensOf(history?.monthly, 'month');
+    return knowsEveryDay(history) || tokensOf(days, 'date') >= tokensOf(history?.monthly, 'month');
   }
 
   /** @param {any} history @param {any[]} days @param {string} todayKey @param {string} [requested] */
@@ -471,9 +471,10 @@
       axes.push({ id: 'pace', first: 'burst', second: 'steady', position: 1 - burstPct / 100, value: burstPct });
     }
     const work = sessions.filter((/** @type {any} */ s) => !s.automated);
-    const workTokens = work.reduce((/** @type {number} */ s, /** @type {any} */ v) => s + v.tokens, 0);
-    if (work.length >= 10) {
-      const delegatedPct = (work.reduce((/** @type {number} */ s, /** @type {any} */ v) => s + (v.subagents > 0 ? v.tokens : 0), 0) / workTokens) * 100;
+    const booked = sessions.reduce((/** @type {number} */ s, /** @type {any} */ v) => s + v.tokens, 0);
+    // The share is of all usage, so the sessions have to account for most of it.
+    if (work.length >= 10 && booked >= totalTokens * 0.8) {
+      const delegatedPct = (work.reduce((/** @type {number} */ s, /** @type {any} */ v) => s + (v.subagents > 0 ? v.tokens : 0), 0) / Math.max(booked, totalTokens)) * 100;
       axes.push({ id: 'crew', first: 'solo', second: 'delegate', position: delegatedPct / 100, value: delegatedPct });
     }
     return axes.map((axis) => ({ ...axis, pole: axis.position >= 0.5 ? axis.second : axis.first }));

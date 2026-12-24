@@ -75,6 +75,11 @@ test('a finished year that lost its first days gives way to the last twelve mont
     assert.equal(cut.totalTokens, (10 + 40 + 20) * MILLION);
   }
   assert.equal(at('2026-03-01', true).rangeId, '2026');
+
+  // However little those days used, the days themselves are counted too.
+  contributions.splice(0, 30, ...run('2025-01-01', 30, () => 100));
+  assert.deepEqual(ids(at('2026-01-20', true)), ['2026', 'rolling365']);
+  assert.equal(at('2026-01-20', false).activeDays, 70);
 });
 
 test('days kept only as totals take their mix from the month', () => {
@@ -281,8 +286,20 @@ test('each axis sits where its own figure puts it', () => {
   assert.equal(by.focus.pole, 'focused');
   close(by.pace.value, 10);
   assert.equal(by.pace.pole, 'steady');
-  close(by.crew.position, 1 / 3);
-  assert.equal(by.crew.pole, 'solo');
+  // Those few thousand tokens cannot say who did a year of millions.
+  assert.equal(by.crew, undefined);
+  /** What each session used, and one automated run beside them. @param {number} each @param {number} [run] */
+  const crew = (each, run = 0) => {
+    const sessions = [...nights, ...days].map((row) => ({ ...row, totalTokens: each }));
+    if (run) sessions.push(session('2026-06-01', 3, { totalTokens: run, backgroundReview: true }));
+    return buildRecapSnapshot({ daily }, { todayKey: '2026-12-06', sessions }).axes.find((/** @type {any} */ axis) => axis.id === 'crew');
+  };
+  // Forked sessions can add up to more than the range did.
+  close(crew(MILLION).position, 1 / 3);
+  assert.equal(crew(MILLION).pole, 'solo');
+  close(crew(800_000).value, 32);
+  assert.equal(crew(600_000), undefined);
+  close(crew(600_000, 5_600_000).value, 24);
   // A few days and sessions support only the axis that needs neither.
   assert.deepEqual(buildRecapSnapshot({ daily: run('2026-06-01', 5) }, { todayKey: '2026-12-06' }).axes.map((/** @type {any} */ a) => a.id), ['focus']);
   // Usage nobody can be named for says nothing about how many tools there were.
