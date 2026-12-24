@@ -29,9 +29,11 @@ The shared metadata scanner still skips records above 64 KiB, so oversized user 
 
 ## Limits and quota
 
-`fetchWorkbuddyLimits()` in `src/shared/providers/workbuddy/limits.js` owns the request and the response mapping. The existing CN discovery/headless billing paths post to `https://copilot.tencent.com` — `/v2/billing/meter/get-user-resource` for personal accounts and `/v2/billing/meter/get-enterprise-user-usage` when an enterprise id is present. The personal request mirrors the official client's package selection (`ProductCode: p_tcaca`, `Status: [0, 3]`) but aggregates only `Status 0` rows, because the `Status 3` history packages are not part of the spendable balance.
+`fetchWorkbuddyLimits()` in `src/shared/providers/workbuddy/limits.js` owns the request and the response mapping. The existing CN discovery/headless billing paths post to `https://copilot.tencent.com` — `/v2/billing/meter/get-user-resource` for personal accounts and `/v2/billing/meter/get-enterprise-user-usage` when an enterprise id is present. The personal request mirrors the official client's package selection (`ProductCode: p_tcaca`, `Status: [0, 3]`) and aggregates both statuses. A reward package that runs out moves from `Status 0` to `Status 3`, while a spent monthly plan stays at `Status 0`. An unexpired `Status 3` package counts as fully used with nothing remaining, matching the official client's total; dropping it would make the meter jump backward. Other statuses are ignored.
 
-`parsePersonalUsage()` fails closed when any active package carries unusable quota data: a partial aggregate would look plausible while silently omitting a package. An account with no active package stays a configured row with zero resources instead of becoming an error.
+The request range uses device-local time, so the parser also drops `Status 3` packages whose reported end has passed. Numeric billing times are epoch milliseconds and zone-less strings are China Standard Time. A row without a readable end relies on the request filter.
+
+`parsePersonalUsage()` fails closed when any counted package carries unusable quota data: a partial aggregate would look plausible while silently omitting a package. An account with no counted package stays a configured row with zero resources instead of becoming an error. When every unexpired package is exhausted, the row keeps a meter at 0% remaining.
 
 ### Account sources
 
@@ -103,7 +105,8 @@ That distinction is the whole point: an encrypted credential is not a signed-out
 - both transcript roots, custom-title precedence and older ungrouped usage records;
 - streamed Session Detail, oversized-record errors and async WSL fallback;
 - personal and enterprise billing mapping, including the unlimited enterprise plan;
-- an empty active-package list staying visible as configured;
+- an empty package list staying visible as configured;
+- exhausted packages counted until they expire, including when every package is exhausted;
 - a sealed credential reporting `encrypted` rather than a missing sign-in;
 - the read reasons for absent, malformed, oversized, incomplete and expired sessions;
 - the widget lane refusing a legacy `.env` or settings token;

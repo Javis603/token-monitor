@@ -31,6 +31,21 @@ function response(body, status = 200) {
   };
 }
 
+function personalBody(accounts) {
+  return { data: { Response: { Data: { Accounts: accounts } } } };
+}
+
+function creditPackage(status, size, remain, extra = {}) {
+  return {
+    Status: status,
+    CycleCapacitySizePrecise: String(size),
+    CycleCapacityRemainPrecise: String(remain),
+    CycleCapacityUsedPrecise: String(size - remain),
+    ExpiredTime: '',
+    ...extra
+  };
+}
+
 test('parsePersonalUsage aggregates valid WorkBuddy resource packages', () => {
   const usage = parsePersonalUsage({
     data: {
@@ -60,19 +75,19 @@ test('parsePersonalUsage aggregates valid WorkBuddy resource packages', () => {
     }
   });
 
-  assert.equal(usage.used, 60);
-  assert.equal(usage.limit, 150);
+  assert.equal(usage.used, 960);
+  assert.equal(usage.limit, 1050);
   assert.equal(usage.remaining, 90);
-  assert.equal(usage.resourceCount, 2);
+  assert.equal(usage.resourceCount, 3);
   assert.equal(usage.resetsAt, null);
   assert.equal(usage.window.kind, 'billing');
   assert.equal(usage.window.label, 'Credits');
   assert.equal(usage.window.metric, 'credits');
   assert.equal(usage.window.currency, 'CREDITS');
-  assert.equal(usage.window.usedPercent, 40);
+  assert.equal(usage.window.usedPercent, (960 / 1050) * 100);
 });
 
-test('parsePersonalUsage prefers reported usage and excludes requested Status 3 history packages', () => {
+test('parsePersonalUsage prefers reported usage and counts exhausted packages', () => {
   const usage = parsePersonalUsage({
     data: { Response: { Data: { Accounts: [
       {
@@ -90,10 +105,10 @@ test('parsePersonalUsage prefers reported usage and excludes requested Status 3 
     ] } } }
   });
 
-  assert.equal(usage.limit, 100);
+  assert.equal(usage.limit, 600);
   assert.equal(usage.remaining, 68);
-  assert.equal(usage.used, 31.25);
-  assert.equal(usage.resourceCount, 1);
+  assert.equal(usage.used, 531.25);
+  assert.equal(usage.resourceCount, 2);
 });
 
 test('parsePersonalUsage accepts the daemon response wrapper and keeps zero-resource accounts visible as configured', () => {
@@ -103,13 +118,11 @@ test('parsePersonalUsage accepts the daemon response wrapper and keeps zero-reso
 });
 
 test('parsePersonalUsage distinguishes inactive packages from an unreadable active schema', () => {
-  const inactive = parsePersonalUsage({
-    data: { Response: { Data: { Accounts: [{
-      Status: 3,
-      CycleCapacitySizePrecise: 100,
-      CycleCapacityRemainPrecise: 0
-    }] } } }
-  });
+  const inactive = parsePersonalUsage(personalBody([
+    { Status: 1, CycleCapacitySizePrecise: 100, CycleCapacityRemainPrecise: 40 },
+    { Status: 2, CycleCapacitySizePrecise: 100, CycleCapacityRemainPrecise: 0 },
+    { Status: 4, RenamedCapacity: 100 }
+  ]), NOW);
   assert.equal(inactive.resourceCount, 0);
   assert.equal(inactive.window, null);
 
@@ -148,6 +161,112 @@ test('parsePersonalUsage fails closed when any active resource package has unusa
     }),
     /unusable active resource packages/
   );
+});
+
+test('the personal meter never moves backward as reward packages run out', () => {
+  // Issue #2243, Account A: 3602 credits, spent through 114, 100 and 10-credit rewards.
+  const end = { DeductionEndTime: NOW + 86_400_000 };
+  const read = (rewards, baseRemaining) => parsePersonalUsage(personalBody([
+    creditPackage(0, 3378, baseRemaining, end),
+    ...[114, 100, 10].map((size, index) => creditPackage(rewards[index] === 0 ? 3 : 0, size, rewards[index], end))
+  ]), NOW);
+  const readings = [
+    read([17.16, 100, 10], 3378),
+    read([0, 100, 10], 3378),
+    read([0, 0, 10], 3378),
+    read([0, 0, 0], 3371.21)
+  ];
+
+  for (const reading of readings) assert.equal(reading.limit, 3602);
+  const percentages = readings.map((reading) => reading.window.usedPercent);
+  assert.deepEqual(percentages, [...percentages].sort((a, b) => a - b));
+  assert.equal(readings.at(-1).remaining, 3371.21);
+  assert.equal((100 - percentages.at(-1)).toFixed(2), '93.59');
+});
+
+test('the personal total matches WorkBuddy when exhausted rewards sit beside a spent monthly plan', () => {
+  // Issue #2243, Account B: the spent monthly plan keeps Status 0 until it resets.
+  const end = { DeductionEndTime: NOW + 86_400_000 };
+  const usage = parsePersonalUsage(personalBody([
+    creditPackage(0, 500, 0, { DeductionEndTime: 2_054_864_603_000 }),
+    creditPackage(0, 2519, 2473.13, end),
+    creditPackage(3, 921, 0, end)
+  ]), NOW);
+
+  assert.equal(usage.limit, 3940);
+  assert.equal(usage.remaining, 2473.13);
+  assert.equal(usage.used.toFixed(2), '1466.87');
+  assert.equal((100 - usage.window.usedPercent).toFixed(1), '62.8');
+});
+
+test('exhausted packages have no spendable credits even when the row reports a remainder', () => {
+  const usage = parsePersonalUsage(personalBody([
+    creditPackage(0, 100, 60),
+    creditPackage(3, 50, 5)
+  ]), NOW);
+  assert.equal(usage.limit, 150);
+  assert.equal(usage.remaining, 60);
+  assert.equal(usage.used, 90);
+});
+
+test('expired exhausted packages stay out of the personal total', () => {
+  // Zone-less billing times are China Standard Time, whatever the device zone.
+  const at = '2026-08-09 18:00:00';
+  const before = '2026-08-09 17:59:59';
+  const cases = [
+    ['epoch in the past', { DeductionEndTime: NOW - 1 }, false],
+    ['epoch string in the past', { DeductionEndTime: String(NOW - 1) }, false],
+    ['epoch at now', { DeductionEndTime: NOW }, true],
+    ['package end in the past', { PackageEndTime: before }, false],
+    ['package end at now', { PackageEndTime: at }, true],
+    ['expired time in the past', { ExpiredTime: before }, false],
+    ['cycle end in the past', { CycleEndTime: before }, false],
+    ['cycle end at now', { CycleEndTime: at }, true],
+    ['package expiry outranks the cycle end', { DeductionEndTime: NOW + 1, CycleEndTime: before }, true],
+    ['unreadable expiry falls through', { DeductionEndTime: 0, ExpiredTime: '0000-00-00 00:00:00', CycleEndTime: before }, false],
+    ['no expiry relies on the request filter', {}, true]
+  ];
+  for (const [label, expiry, included] of cases) {
+    const usage = parsePersonalUsage(personalBody([
+      creditPackage(0, 100, 60),
+      creditPackage(3, 50, 0, expiry)
+    ]), NOW);
+    assert.equal(usage.limit, included ? 150 : 100, label);
+    assert.equal(usage.remaining, 60, label);
+  }
+});
+
+test('an unexpired exhausted package without a readable size fails closed', () => {
+  const broken = { Status: 3, CycleCapacitySizePrecise: 'invalid', DeductionEndTime: NOW + 1 };
+  assert.throws(() => parsePersonalUsage(personalBody([creditPackage(0, 100, 60), broken]), NOW),
+    /unusable active resource packages/);
+  assert.equal(parsePersonalUsage(personalBody([
+    creditPackage(0, 100, 60), { ...broken, DeductionEndTime: NOW - 1 }
+  ]), NOW).limit, 100);
+});
+
+test('fetchWorkbuddyLimits keeps an empty meter when every unexpired package is exhausted', async () => {
+  for (const workbuddyRealm of ['cn', 'ai']) {
+    const provider = await fetchWorkbuddyLimits(
+      { workbuddyAccessToken: 'fixture-access-token', workbuddyUserId: 'user-123', workbuddyRealm },
+      {
+        env: {},
+        now: () => NOW,
+        fetch: async () => response(personalBody([
+          creditPackage(3, 100, 0, { DeductionEndTime: NOW + 1 }),
+          creditPackage(3, 8, 0, { DeductionEndTime: NOW + 1 }),
+          creditPackage(3, 900, 0, { DeductionEndTime: NOW - 1 })
+        ]))
+      }
+    );
+    assert.equal(provider.status, 'ok');
+    assert.equal(provider.windows.length, 1);
+    assert.equal(provider.windows[0].limit, 108);
+    assert.equal(provider.windows[0].remaining, 0);
+    assert.equal(provider.windows[0].usedPercent, 100);
+    assert.equal(provider.windows[0].showMeter, true);
+    assert.equal(provider.balance.amount, 0);
+  }
 });
 
 test('fetchWorkbuddyLimits sends the private personal billing request without exposing credentials', async () => {
