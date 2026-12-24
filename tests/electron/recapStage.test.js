@@ -809,6 +809,7 @@ test('the card tells only what its history can', () => {
   const names = (/** @type {any} */ of) => tell('finale', { t, fmt, snap: of, field, revealed: true, guess: null, names: { project: String, session: String, device: String } }).stats.map((/** @type {any} */ stat) => stat.name);
   const always = ['Active days', 'Longest streak', 'Top tool', 'Top model'];
   assert.deepEqual(names(snap), [...always, 'Sessions', 'Busiest hour', 'Busiest day', 'Tokens that day']);
+  assert.equal(tell('finale', { t, fmt, snap: { ...snap, sessionCount: snap.clock.count + 209 }, field, revealed: true, guess: null, names: { project: String, session: String, device: String } }).stats[4].value, fmt.int(snap.clock.count + 209), 'sessions without a start time count too');
   assert.deepEqual(names({ ...snap, clock: null }), [...always, 'Busiest day', 'Tokens that day'], 'too few sessions to say when');
   assert.deepEqual(names({ ...snap, clock: null, activeDays: 1 }), always, 'one day is no busiest day');
 });

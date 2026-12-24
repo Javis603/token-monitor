@@ -204,7 +204,7 @@
         { name: t('dashboard.recap.stat.streak'), value: fmt.int(snap.streak.length) },
         ...(snap.tools.length ? [{ name: t('dashboard.recap.stat.tool'), value: snap.tools[0].label }] : []),
         ...(snap.models.length ? [{ name: t('dashboard.recap.stat.model'), value: snap.models[0].id }] : []),
-        ...(snap.clock ? [{ name: t('dashboard.work.sessions'), value: fmt.int(snap.clock.count) }, { name: t('dashboard.recap.stat.hour'), value: fmt.hour(snap.clock.peakHour) }] : []),
+        ...(snap.clock ? [{ name: t('dashboard.work.sessions'), value: fmt.int(snap.sessionCount) }, { name: t('dashboard.recap.stat.hour'), value: fmt.hour(snap.clock.peakHour) }] : []),
         ...(snap.activeDays > 1 ? [{ name: t('dashboard.recap.stat.peakDay'), value: fmt.day(snap.peak.date) }, { name: t('dashboard.recap.stat.peakTokens'), value: fmt.tokens(snap.peak.tokens) }] : [])
       ];
     }

@@ -136,6 +136,10 @@ test('sessions count once, by local start time, without subagents or automated r
   ];
   const snap = buildRecapSnapshot({ daily }, { todayKey: '2026-12-06', sessions });
   assert.equal(snap.clock.count, 24);
+  // One that only says when it was last used has no hour, but it was a session.
+  const undated = session('2026-06-04', 9, { startedAt: undefined, lastUsedAt: new Date('2026-06-04T09:30:00').toISOString() });
+  const { sessionCount, clock } = buildRecapSnapshot({ daily }, { todayKey: '2026-12-06', sessions: [...sessions, undated] });
+  assert.deepEqual([snap.sessionCount, sessionCount, clock.count], [24, 25, 24]);
   assert.equal(snap.clock.peakHour, 21);
   assert.equal(snap.clock.peakCount, 18);
   assert.equal(snap.clock.hours[3], 0);

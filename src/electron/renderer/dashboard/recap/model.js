@@ -597,6 +597,7 @@
         sessions: peakSessions.slice(0, PEAK_SESSIONS).map(({ title, tokens, cost: spent, client }) => ({ title, tokens, cost: spent, client }))
       },
       clock,
+      sessionCount: work.length,
       projects,
       devices,
       anatomy,
