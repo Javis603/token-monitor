@@ -303,3 +303,51 @@ test('a scoped Codex decode rechecks replacements and releases its bytes on thro
   assert.equal(readCompressedCodexTranscript(f.compressed).toString(), replacement);
   assert.equal(decode.mock.callCount(), 3);
 });
+
+test('declared Frame_Content_Size over the decode budget rejects before reading or decompressing', t => {
+  const f = fixture(t);
+  const decode = t.mock.method(zlib, 'zstdDecompressSync');
+  // Multi-frame declared sum > MAX_DECODED_BYTES fails with zero decode calls.
+  const half = zlib.zstdCompressSync(Buffer.alloc(MAX_DECODED_BYTES / 2, 0x61));
+  f.write(Buffer.concat([half, half, zlib.zstdCompressSync(Buffer.from('extra'))]));
+  assert.throws(() => readCompressedCodexTranscript(f.compressed), /decode budget/);
+  assert.equal(decode.mock.callCount(), 0);
+
+  // A large (> 64 KiB) compressed transcript declaring > MAX_DECODED_BYTES in frame 0
+  // rejects after peeking only the 18-byte Zstandard header.
+  const largeHeader = Buffer.alloc(128 * 1024, 0x42);
+  largeHeader.writeUInt32LE(0xFD2FB528, 0); // ZSTD_MAGIC
+  largeHeader.writeUInt8(0xE0, 4); // contentSizeFlag=3 (8 bytes), singleSegment=1
+  largeHeader.writeBigUInt64LE(BigInt(MAX_DECODED_BYTES + 1), 5);
+  f.write(largeHeader);
+  let bytesRead = 0;
+  const countedFs = {
+    ...fs,
+    readSync(...args) {
+      const count = fs.readSync(...args);
+      bytesRead += count;
+      return count;
+    }
+  };
+  assert.throws(() => readCompressedCodexTranscript(f.compressed, { fs: countedFs }), /decode budget/);
+  assert.equal(bytesRead, 18);
+  assert.equal(decode.mock.callCount(), 0);
+});
+
+test('a scoped Codex decode caches deterministic decode failures and retries on file replacement', t => {
+  const f = fixture(t);
+  const corrupt = zlib.zstdCompressSync(Buffer.from(text), { params: { [zlib.constants.ZSTD_c_checksumFlag]: 1 } });
+  corrupt[corrupt.length - 1] ^= 0xff;
+  f.write(corrupt);
+  const decode = t.mock.method(zlib, 'zstdDecompressSync');
+  withTranscriptRead(f.compressed, () => {
+    assert.throws(() => readCompressedCodexTranscript(f.compressed));
+    assert.throws(() => readCompressedCodexTranscript(f.compressed));
+    assert.equal(nativeIdForFile(f.compressed), '');
+    assert.equal(decode.mock.callCount(), 1, 'corrupt frame is decoded at most once inside one scope');
+    fs.unlinkSync(f.compressed);
+    f.write();
+    assert.equal(readCompressedCodexTranscript(f.compressed).toString(), text);
+    assert.equal(decode.mock.callCount(), 2, 'replacing the file invalidates the scoped failure');
+  });
+});
