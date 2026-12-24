@@ -4758,6 +4758,18 @@ test('the yearly recap plays whether or not the Dashboard is already open', () =
   assert.equal(fresh.loadedQuery.recap, 'play');
 });
 
+test('Play shows the whole year of every device, with nothing left open over it', () => {
+  const calls = [];
+  const state = { tab: 'overview', selectedDeviceId: 'laptop' };
+  const context = {
+    state, recapPlayWanted: false,
+    closeDrawer: (options) => calls.push(['closeDrawer', options?.restoreFocus]),
+    openTab: (id) => calls.push([id, state.selectedDeviceId, context.recapPlayWanted])
+  };
+  dashboardFunction('playRecap', '\nwindow.tokenMonitor.recap?.onPlay', context)();
+  assert.deepEqual(calls, [['closeDrawer', false], ['recap', 'all', true]]);
+});
+
 for (const [search, first] of [['', 'render'], ['?recap=play', 'playRecap']]) {
   test(`a Dashboard opened with "${search}" first draws through ${first}`, async () => {
     const drawn = [];

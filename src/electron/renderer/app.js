@@ -9900,6 +9900,8 @@ function applyFloatingBubbleState(payload = {}, options = {}) {
       }
     }
   }
+  // The recap invitation would cover it too, and is a card on Home afterwards.
+  if (state.floatingBubble.collapsed) recapInvite.putAside();
   const title = t('floatingBubble.expand');
   if (els.floatingBubbleTab) {
     els.floatingBubbleTab.setAttribute('aria-label', title);
@@ -17430,7 +17432,8 @@ const recapInvite = window.TokenMonitorRecapInvite.create({
   cardPlay: document.getElementById('recapCardPlay'),
   cardDismiss: document.getElementById('recapCardDismiss'),
   api: window.tokenMonitor.recap,
-  isClear: () => Boolean(state.stats) && visibleStatsSurface() === 'main' && !isSettingsPanelOpen() && !document.querySelector(':modal, :popover-open')
+  isClear: () => Boolean(state.stats) && visibleStatsSurface() === 'main' && !isSettingsPanelOpen() && !document.querySelector(':modal, :popover-open'),
+  historySource: () => JSON.stringify([state.settings?.hubMode, state.settings?.hubUrl, state.settings?.historyEnabled])
 });
 
 function renderStatsUpdate() {

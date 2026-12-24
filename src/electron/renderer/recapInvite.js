@@ -195,14 +195,17 @@
    *     due: () => Promise<Offer | null>, open: () => Promise<boolean>, later: () => void, seen: () => void,
    *     onSettled: (callback: () => void) => unknown
    *   },
-   *   isClear: () => boolean, now?: () => number
-   * }} deps `isClear` is true while the widget shows its views with nothing open over them.
+   *   isClear: () => boolean, historySource: () => string, now?: () => number
+   * }} deps `isClear` is true while the widget shows its views with nothing open over them;
+   *   `historySource` changes with where the history comes from.
    */
-  function create({ dialog, dialogPicture, play, later, card, cardPicture, cardPlay, cardDismiss, api, isClear, now = Date.now }) {
+  function create({ dialog, dialogPicture, play, later, card, cardPicture, cardPlay, cardDismiss, api, isClear, historySource, now = Date.now }) {
     /** @type {Offer | null} */
     let offer = null;
     let asking = false;
     let nextAskAt = 0;
+    /** @type {string | null} */
+    let askedOf = null;
 
     /** @param {Offer | null} next */
     function take(next) {
@@ -214,15 +217,17 @@
       else cardPicture.hide();
     }
 
-    /** Called whenever the widget has painted; asks main at most once per interval. */
+    /** Called whenever the widget has painted; asks main at most once per interval and history source. */
     async function consider() {
       if (asking || dialog.open || !isClear()) return;
-      const stale = now() >= nextAskAt;
+      const source = historySource();
+      const stale = now() >= nextAskAt || source !== askedOf;
       if (!stale && offer?.as !== 'dialog') return;
       asking = true;
       try {
         if (stale) {
           nextAskAt = now() + ASK_AGAIN_MS;
+          askedOf = source;
           take(await api.due());
         }
         if (offer?.as !== 'dialog') return;
@@ -236,6 +241,11 @@
       } finally {
         asking = false;
       }
+    }
+
+    /** An open dialog counts as "later" once the widget has to make way for something else. */
+    function putAside() {
+      if (dialog.open) dialog.close();
     }
 
     play.addEventListener('click', () => dialog.close('play'));
@@ -265,7 +275,7 @@
       take(null);
       if (dialog.open) dialog.close();
     });
-    return { consider };
+    return { consider, putAside };
   }
 
   return { create, createPicture, visibleTints };

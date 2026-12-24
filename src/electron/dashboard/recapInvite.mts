@@ -14,6 +14,8 @@ export type RecapInviteDeps = {
   saveSettings: () => unknown;
   getTodayKey: () => string;
   getHistory: () => Promise<unknown>;
+  /** Changes whenever `getHistory` starts to read from somewhere else. */
+  getHistorySource: () => string;
   /** False when no window may open right now. */
   openRecap: () => boolean;
   /** The year was watched or turned down, here or elsewhere, so nothing should offer it any more. */
@@ -32,21 +34,23 @@ export function recapSeasonYear(todayKey: string): string | null {
   return null;
 }
 
-export function createRecapInvite({ getSettings, saveSettings, getTodayKey, getHistory, openRecap, onSettled }: RecapInviteDeps) {
+export function createRecapInvite({ getSettings, saveSettings, getTodayKey, getHistory, getHistorySource, openRecap, onSettled }: RecapInviteDeps) {
   // The history may be a full download from a remote Hub, and whether the year
-  // qualifies changes by the day, so it is judged once a day.
-  let judged = { day: '', qualifies: false };
+  // qualifies changes by the day, so each source is judged once a day.
+  let judged = { day: '', source: '', qualifies: false };
 
   async function qualifies(year: string, todayKey: string): Promise<boolean> {
-    if (judged.day === todayKey) return judged.qualifies;
+    const source = getHistorySource();
+    if (judged.day === todayKey && judged.source === source) return judged.qualifies;
     const history = await getHistory().catch(() => null);
-    if (!history) return false;
+    // The source can change while it is being read.
+    if (!history || getHistorySource() !== source) return false;
     const recap = recapModel.buildRecapSnapshot(history, { todayKey });
     // Nothing at all may only mean that the first collection is still running.
     if (!recap.hasData) return false;
     // A January recap falls back to the last 365 days when days of the finished
     // year are missing. The invitation names a year, so it has to be that one.
-    judged = { day: todayKey, qualifies: recap.isYear && recap.rangeId === year && recap.activeDays >= MIN_ACTIVE_DAYS };
+    judged = { day: todayKey, source, qualifies: recap.isYear && recap.rangeId === year && recap.activeDays >= MIN_ACTIVE_DAYS };
     return judged.qualifies;
   }
 

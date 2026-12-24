@@ -5837,7 +5837,10 @@ function openTab(id) {
   render();
 }
 
+/** Asked for outside the Dashboard, where the year on offer is that of every device. */
 function playRecap() {
+  closeDrawer({ restoreFocus: false });
+  state.selectedDeviceId = 'all';
   recapPlayWanted = true;
   openTab('recap');
 }

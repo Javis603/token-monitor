@@ -5675,6 +5675,7 @@ const recapInvite = createRecapInvite({
   saveSettings: () => saveSettings(),
   getTodayKey: () => fixedPeriodRangesApi.localDayKey(),
   getHistory: () => getCompleteHistory(),
+  getHistorySource: () => `${hubModeGeneration}:${settings?.historyEnabled !== false}`,
   openRecap: () => {
     if (screenUiSuspended) return false;
     createDashboardWindow({ playRecap: true });

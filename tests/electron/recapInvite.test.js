@@ -18,15 +18,17 @@ function invitation({ todayKey, history = null, seen = '', later = '', opens = t
   const settings = { recapSeenYear: seen, recapLaterYear: later };
   const calls = { reads: 0, saves: 0, settled: 0 };
   const day = { key: todayKey };
+  const source = { id: 'one', history };
   const invite = createRecapInvite({
     getSettings: () => settings,
     saveSettings: () => { calls.saves += 1; },
     getTodayKey: () => day.key,
-    getHistory: async () => { calls.reads += 1; if (history instanceof Error) throw history; return history; },
+    getHistorySource: () => source.id,
+    getHistory: async () => { calls.reads += 1; if (source.history instanceof Error) throw source.history; return source.history; },
     openRecap: () => opens,
     onSettled: () => { calls.settled += 1; }
   });
-  return { invite, settings, calls, day };
+  return { invite, settings, calls, day, source };
 }
 
 test('the invitation season runs from 15 December through January and names the year it looks back on', () => {
@@ -87,6 +89,23 @@ test('a year with too little to tell, or one the January recap cannot show whole
   assert.equal(await invitation({ todayKey: '2027-01-05', history: missingDays }).invite.due(), null);
 });
 
+test('another history source is judged on its own, the same day', async () => {
+  const year = { daily: activeDays('2026-03-01', 60), summary: { activeDaysComplete: true } };
+  const nothing = { daily: [], summary: {} };
+  const switched = invitation({ todayKey: '2026-12-24', history: year, later: '2026' });
+  assert.deepEqual(await switched.invite.due(), { year: '2026', as: 'card' });
+  Object.assign(switched.source, { id: 'two', history: nothing });
+  assert.equal(await switched.invite.due(), null, 'an empty Hub, or History turned off, has no recap to offer');
+  Object.assign(switched.source, { id: 'three', history: year });
+  assert.deepEqual(await switched.invite.due(), { year: '2026', as: 'card' });
+
+  const during = invitation({ todayKey: '2026-12-24', history: year });
+  const asked = during.invite.due();
+  Object.assign(during.source, { id: 'two', history: nothing });
+  assert.equal(await asked, null, 'the answer belongs to the source it was asked of');
+  assert.equal(await during.invite.due(), null);
+});
+
 test('a recap that could not open stays on offer', () => {
   const blocked = invitation({ todayKey: '2026-12-24', opens: false });
   assert.equal(blocked.invite.open(), false);
@@ -100,7 +119,7 @@ test('a recap that could not open stays on offer', () => {
 function widget({ due = /** @type {any} */ ({ year: '2026', as: 'dialog' }), opens = true } = {}) {
   /** @type {string[]} */
   const calls = [];
-  const page = { clear: true, time: 0, due, settle: () => {} };
+  const page = { clear: true, time: 0, source: 'one', due, settle: () => {} };
   /** @type {any} */
   const dialog = Object.assign(new EventTarget(), {
     open: false,
@@ -125,7 +144,7 @@ function widget({ due = /** @type {any} */ ({ year: '2026', as: 'dialog' }), ope
       seen: () => { calls.push('seen'); page.settle(); },
       onSettled: (/** @type {() => void} */ callback) => { page.settle = callback; }
     },
-    isClear: () => page.clear, now: () => page.time
+    isClear: () => page.clear, historySource: () => page.source, now: () => page.time
   };
   return { ...create(deps), calls, page, dialog, play, later, card, cardPlay, cardDismiss };
 }
@@ -150,11 +169,12 @@ test('the dialog opens once; playing it leaves nothing on Home', async (t) => {
   assert.equal(played.card.hidden, true);
 });
 
-test('"Later" and Escape hand over to the card on Home', async (t) => {
+test('"Later", Escape and collapsing to the bubble hand over to the card on Home', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const leave of [
     (/** @type {ReturnType<typeof widget>} */ w) => w.later.dispatchEvent(new Event('click')),
-    (/** @type {ReturnType<typeof widget>} */ w) => w.dialog.close()
+    (/** @type {ReturnType<typeof widget>} */ w) => w.dialog.close(),
+    (/** @type {ReturnType<typeof widget>} */ w) => w.putAside()
   ]) {
     const w = widget();
     await settle(t, w);
@@ -163,6 +183,8 @@ test('"Later" and Escape hand over to the card on Home', async (t) => {
     await w.consider();
     assert.deepEqual(w.calls, ['due', 'shown', 'dialog 2026', 'card 2026', 'later']);
     assert.equal(w.card.hidden, false);
+    w.putAside();
+    assert.equal(w.calls.length, 5, 'nothing left to put aside');
   }
 });
 
@@ -236,6 +258,10 @@ test('the invitation waits for a clear page and does not ask main on every paint
   early.page.time = 10 * 60_000;
   await early.consider();
   assert.deepEqual(early.calls, ['due', 'due']);
+  early.page.source = 'two';
+  await early.consider();
+  await early.consider();
+  assert.deepEqual(early.calls, ['due', 'due', 'due'], 'another history source is asked about at once');
 });
 
 test('tool colours that would vanish into the page are left out', () => {
