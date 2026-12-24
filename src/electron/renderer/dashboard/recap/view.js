@@ -785,8 +785,11 @@
       ui.root.classList.toggle('is-blank', !snap.hasData);
       ui.empty.classList.toggle('is-off', snap.hasData);
       if (!snap.hasData) {
+        stage.clear();
         st.shape = null;
         st.field = null;
+        st.playing = false;
+        ui.liveTitle = null;
         ui.empty.replaceChildren(el('h2', 'recap-title', t('dashboard.recap.emptyTitle')), el('p', 'recap-note', t('dashboard.recap.emptyBody')));
         ui.caption.replaceChildren();
         ui.marks.replaceChildren();

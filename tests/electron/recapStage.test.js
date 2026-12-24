@@ -46,6 +46,25 @@ const pen = new Proxy({}, {
   get: (_target, name) => (name === 'createImageData' ? (/** @type {number} */ width, /** @type {number} */ height) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }) : () => {}),
   set: () => true
 });
+/** A canvas on a machine without WebGL. @returns {any} */
+function plainCanvas() {
+  /** @type {any} */
+  const canvas = {
+    width: 0, height: 0, on: {}, addEventListener: (/** @type {string} */ name, /** @type {any} */ run) => { canvas.on[name] = run; },
+    getContext: (/** @type {string} */ kind) => (kind === '2d' ? pen : null), cloneNode: () => canvas, replaceWith() {}
+  };
+  return canvas;
+}
+/** Frames on request. @param {any} context @returns {(frames: number) => void} */
+function handCrank(context) {
+  /** @type {Array<(now: number) => void>} */
+  const queue = [];
+  const real = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = (/** @type {any} */ run) => queue.push(run);
+  context.after(() => { globalThis.requestAnimationFrame = real; });
+  let now = 0;
+  return (frames) => { for (let i = 0; i < frames; i += 1) { now += 40; queue.shift()?.(now); } };
+}
 const glyph = new Float32Array([-1, -0.4, 1, 0.4, 0, 0]);
 const palette = { ink: [0.9, 0.9, 0.9], accent: [0.4, 0.7, 1], tools: field.toolIds.map(() => [0.2, 0.6, 0.6]) };
 /** @param {number} width @param {number} height @param {boolean} [revealed] @param {any} [of] */
@@ -350,8 +369,7 @@ test('the stage races out of the tunnel first, and a second request cuts the rac
   const real = globalThis.requestAnimationFrame;
   globalThis.requestAnimationFrame = (/** @type {any} */ run) => queue.push(run);
   context.after(() => { globalThis.requestAnimationFrame = real; });
-  /** @type {any} */
-  const canvas = { addEventListener() {}, getContext: (/** @type {string} */ kind) => (kind === '2d' ? pen : null) };
+  const canvas = plainCanvas();
   let seen = 0;
   const stage = createStage({ canvas, reduceMotion: () => false, onFrame: (/** @type {any} */ view) => { seen = view.t; return []; }, onDrawn() {} });
   let now = 0;
@@ -431,8 +449,7 @@ test('a stage out of sight lets go of its full-size picture and draws again on r
   const { requestAnimationFrame: ask, cancelAnimationFrame: drop } = globalThis;
   Object.assign(globalThis, { requestAnimationFrame: (/** @type {any} */ run) => queue.push(run), cancelAnimationFrame: () => { queue.length = 0; } });
   context.after(() => { Object.assign(globalThis, { requestAnimationFrame: ask, cancelAnimationFrame: drop }); });
-  /** @type {any} */
-  const canvas = { width: 0, height: 0, addEventListener() {}, getContext: (/** @type {string} */ kind) => (kind === '2d' ? pen : null) };
+  const canvas = plainCanvas();
   const stage = createStage({ canvas, reduceMotion: () => false, onFrame: () => [], onDrawn() {} });
   stage.resize(1280, 820);
   stage.setField(field);
@@ -461,8 +478,7 @@ test('the slowest machines trade detail for motion, and one covered window does 
   /** @param {(frame: number) => number} gap Milliseconds between frames. @param {number} frames */
   const widthAfter = (gap, frames) => {
     queue.length = 0;
-    /** @type {any} */
-    const canvas = { width: 0, height: 0, addEventListener() {}, getContext: (/** @type {string} */ kind) => (kind === '2d' ? pen : null) };
+    const canvas = plainCanvas();
     const stage = createStage({ canvas, reduceMotion: () => false, onFrame: () => [], onDrawn() {} });
     stage.resize(1280, 820);
     stage.setField(field);
@@ -474,6 +490,73 @@ test('the slowest machines trade detail for motion, and one covered window does 
   };
   assert.ok(widthAfter(() => 400, 40) < 1280, 'two frames a second');
   assert.equal(widthAfter((i) => (i === 20 ? 9000 : 16), 100), 1280);
+});
+
+test('a GPU without float targets hands over to a 2D canvas of its own', (context) => {
+  const run = handCrank(context);
+  /** Like a real one, it only ever gives out the first kind of context asked for. @returns {any} */
+  const sticky = () => {
+    let first = '';
+    return {
+      width: 0, height: 0, addEventListener() {}, cloneNode: sticky, replaceWith(/** @type {any} */ next) { shown = next; },
+      getContext(/** @type {string} */ kind) { first ||= kind; return first !== kind ? null : kind === '2d' ? pen : { getExtension: () => null }; }
+    };
+  };
+  /** @type {any} */
+  let shown = sticky();
+  const first = shown;
+  let frames = 0;
+  const stage = createStage({ canvas: shown, reduceMotion: () => false, onFrame: () => { frames += 1; return []; }, onDrawn() {} });
+  stage.resize(1280, 820);
+  stage.setField(field);
+  stage.setActive(true);
+  stage.show(BEATS.finale.at(-1)(field, env(1280, 820)));
+  run(3);
+  assert.notEqual(shown, first);
+  assert.deepEqual([frames, shown.width, shown.height], [3, 1280, 820]);
+});
+
+test('a cleared stage asks for no more frames until it has something to show', (context) => {
+  const run = handCrank(context);
+  let frames = 0;
+  const stage = createStage({ canvas: plainCanvas(), reduceMotion: () => false, onFrame: () => { frames += 1; return []; }, onDrawn() {} });
+  const picture = BEATS.finale.at(-1)(field, env(1280, 820));
+  stage.resize(1280, 820);
+  stage.setField(field);
+  stage.setActive(true);
+  stage.show(picture);
+  run(3);
+  stage.clear();
+  stage.point(40, 40);
+  stage.resize(1000, 700);
+  run(3);
+  assert.equal(frames, 3);
+  stage.setField(field);
+  stage.show(picture);
+  run(3);
+  assert.ok(frames > 3);
+});
+
+test('a GPU that comes back shows the chapter the story has moved on to', (context) => {
+  const run = handCrank(context);
+  const canvas = plainCanvas();
+  /** @type {string[]} */
+  const seen = [];
+  const stage = createStage({ canvas, reduceMotion: () => false, onFrame: () => [], onDrawn() {} });
+  /** @param {string} id */
+  const picture = (id) => { const shape = BEATS[id].at(-1)(field, env(1280, 820)); return { ...shape, camera: (/** @type {number} */ t) => { seen.push(id); return shape.camera(t); } }; };
+  stage.resize(1280, 820);
+  stage.setField(field);
+  stage.setActive(true);
+  stage.show(picture('tools'));
+  run(2);
+  canvas.on.webglcontextlost({ preventDefault() {} });
+  stage.show(picture('finale'));
+  run(2);
+  seen.length = 0;
+  canvas.on.webglcontextrestored();
+  run(2);
+  assert.deepEqual([...new Set(seen)], ['finale']);
 });
 
 test('every chapter speaks in every language with nothing left unfilled', () => {

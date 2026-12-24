@@ -36,6 +36,8 @@
 }
 
 .dash-recap-shell .is-off { display: none; }
+/* The last picture stays on its canvas, but it belongs to other data. */
+.dash-recap-shell.is-blank :is(.recap-canvas, .recap-core, .recap-hand) { visibility: hidden; }
 
 .recap-canvas {
   position: fixed;

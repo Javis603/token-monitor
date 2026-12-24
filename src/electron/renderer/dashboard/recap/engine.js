@@ -479,7 +479,7 @@
     }
 
     return {
-      kind: 'gpu', deal, aim, tint, render,
+      kind: 'gpu', canvas, deal, aim, tint, render,
       /** Gives up what only a picture on screen needs; the next render takes it back. */
       rest() { dropTargets(); canvas.width = 1; canvas.height = 1; },
       dispose() { gl.getExtension('WEBGL_lose_context')?.loseContext(); }
@@ -676,9 +676,22 @@
     }
 
     return {
-      kind: 'flat', deal, aim, tint: (/** @type {any} */ next) => { from = { pos: to.pos, col: next.col }; }, render, thin,
+      kind: 'flat', canvas, deal, aim, tint: (/** @type {any} */ next) => { from = { pos: to.pos, col: next.col }; }, render, thin,
       rest() { canvas.width = 1; canvas.height = 1; sheet = null; }, dispose() {} };
   }
 
-  return { cameraMatrix, project, back, createGpuEngine, createFlatEngine };
+  /**
+   * The GPU where it can do all of this, else the 2D canvas. A canvas keeps the
+   * first kind of context it gave out, so the second try gets a fresh one in its place.
+   * @param {HTMLCanvasElement} canvas @returns {any}
+   */
+  function createEngine(canvas) {
+    const gpu = createGpuEngine(canvas);
+    if (gpu) return gpu;
+    const fresh = /** @type {HTMLCanvasElement} */ (canvas.cloneNode());
+    canvas.replaceWith(fresh);
+    return createFlatEngine(fresh);
+  }
+
+  return { cameraMatrix, project, back, createEngine, createFlatEngine };
 });

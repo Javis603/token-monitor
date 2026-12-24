@@ -156,6 +156,12 @@ test('another source of usage starts the story over', () => {
   assert.match(read('src', 'electron', 'renderer', 'dashboard', 'recap', 'view.js'), /const scope = !was \|\| \['sourceKey', /);
 });
 
+test('a source without usage takes the last picture off the stage', () => {
+  // The running count would otherwise ask an absent picture how far it has come.
+  assert.match(read('src', 'electron', 'renderer', 'dashboard', 'recap', 'view.js'), /if \(!snap\.hasData\) \{\s*stage\.clear\(\);[\s\S]*?ui\.liveTitle = null;[\s\S]*?return;/);
+  assert.match(read('src', 'electron', 'renderer', 'dashboard', 'recap', 'recap.css'), /\.is-blank :is\(\.recap-canvas, \.recap-core, \.recap-hand\) \{ visibility: hidden; \}/);
+});
+
 test('the figure in the disc is scaled with the camera, never given a new font size', () => {
   // Every new size builds its own fonts: 360 MB of them over one ending.
   const view = read('src', 'electron', 'renderer', 'dashboard', 'recap', 'view.js');

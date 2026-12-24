@@ -97,6 +97,8 @@
   function createStage({ canvas, reduceMotion, onFrame, onDrawn }) {
     /** @type {any} */
     let engine = null;
+    // The GPU has dropped the picture and may yet give it back.
+    let lost = false;
     /** @type {any} */
     let field = null;
     /** @type {any} */
@@ -130,11 +132,12 @@
     const spin = { yaw: 0, pitch: 0, vy: 0, vp: 0, held: false };
 
     function boot() {
-      engine = engineApi.createGpuEngine(canvas) || engineApi.createFlatEngine(canvas);
+      engine = engineApi.createEngine(canvas);
       if (field) engine?.deal(field);
     }
-    canvas.addEventListener('webglcontextlost', (event) => { event.preventDefault(); engine = null; });
+    canvas.addEventListener('webglcontextlost', (event) => { event.preventDefault(); engine = null; lost = true; });
     canvas.addEventListener('webglcontextrestored', () => {
+      lost = false;
       boot();
       if (formation) { engine.aim(formation, undefined); t = SETTLED; lineT = SETTLED; wake(); }
     });
@@ -243,12 +246,14 @@
     return {
       /** @param {any} next */
       setField(next) {
-        if (!engine) boot();
+        if (!engine && !lost) boot();
         field = next;
         formation = null;
         rush = null;
         engine?.deal(field);
       },
+      /** Nothing to show, until the next field. */
+      clear() { formation = null; rush = null; },
       /** @param {any} next */
       setLook(next) { look = next; wake(); },
       /** Where the copy sits, in stage pixels. @param {{ left: number, top: number, right: number, bottom: number } | null} box */
@@ -266,7 +271,12 @@
        * @param {any} next @param {boolean} [hold] @param {boolean} [onward]
        */
       show(next, hold, onward) {
-        if (!engine) return 0;
+        if (!engine) {
+          // What a restored picture comes back to.
+          formation = next;
+          rush = null;
+          return 0;
+        }
         const still = reduceMotion();
         if (rush && !still) {
           // Asked for something else already: that is what the tunnel opens on.
@@ -342,7 +352,7 @@
        */
       still(shape, o) {
         const sheet = document.createElement('canvas');
-        const maker = engineApi.createGpuEngine(sheet) || engineApi.createFlatEngine(sheet);
+        const maker = engineApi.createEngine(sheet);
         if (!maker) return null;
         maker.deal(field);
         maker.aim(shape, undefined);
@@ -353,7 +363,7 @@
         const copy = document.createElement('canvas');
         copy.width = o.width;
         copy.height = o.height;
-        copy.getContext('2d')?.drawImage(sheet, 0, 0);
+        copy.getContext('2d')?.drawImage(maker.canvas, 0, 0);
         maker.dispose();
         return copy;
       },
