@@ -340,4 +340,4 @@ function readAntigravitySessionEvents({ sessionId, home = os.homedir(), env = pr
   }
 }
 
-module.exports = { PLANNER_RESPONSE, readAntigravitySessionEvents, resolveConversationDbs };
+module.exports = { MAX_RECORD_BYTES, PLANNER_RESPONSE, SESSION_ID, parseGeneration, readAntigravitySessionEvents, resolveConversationDbs };

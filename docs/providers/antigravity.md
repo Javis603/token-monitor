@@ -41,6 +41,12 @@ With Antigravity tracking enabled, these directories are read by the CLI scanner
 
 Normal scans include both database identities. A custom Antigravity root is passed only to `antigravity` and `antigravity-cli`: the CLI and extension use the same `*.db` parser, so passing one custom directory to both would count rows without response IDs twice. When a persisted custom root is inside the built-in extension directory — the pre-upgrade workaround for reading it — the `antigravity-cli` leg is dropped for that root so its files are not parsed a second time. A custom root that contains the extension directory keeps the leg because it may hold databases outside it; the shared subtree can still count rows without response IDs twice until Tokscale dedupes on canonical file paths.
 
+### Forked conversations
+
+Tokscale may assign all shared responses to a fork whose UUID sorts before its parent. The session archive links the missing parent to the fork only when both native databases are readable, their token totals match the accounting observations and the fork covers every parent response ID with the same token count. The archive stores the link without retaining response IDs. Missing or ambiguous evidence leaves the original history intact.
+
+On a Today-only refresh, the anchor can still attribute earlier days to the parent. Keep those contributions separate until a full scan transfers them to the fork. Existing daily History maxima are unchanged.
+
 ### Watch behavior
 
 The native roots are watched so that a change there triggers an Antigravity-targeted refresh. Read-only SQLite scans can rewrite `*.db-shm` wal-indexes and create and remove empty `*.db-wal` sidecars for quiescent conversations. The collector ignores SHM events and empty WAL additions and changes. It also ignores removal of a conversation WAL last observed at 0 bytes. Database writes, non-empty WAL changes and WAL removals without a prior empty observation still trigger a refresh. Runtime and summary-mirror files such as `agyhub_summaries_proto.pb` stay ignored. Summary updates use `conversation_summaries.db(-wal)` without requesting RPC self-sync.

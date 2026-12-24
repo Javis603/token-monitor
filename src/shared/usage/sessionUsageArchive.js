@@ -21,6 +21,7 @@ const { filterReasonixSyntheticSessions, isReasonixSyntheticSession } = require(
 const { isForkEraPromaSession } = require('../providers/proma/sessionGuard');
 const { CLIENT_IDENTITY_GENERATION, isPreSplitEntry, splitClientIdFor } = require('../clientIdentitySplits');
 const { resolveOmpForkParents } = require('../providers/omp/archiveReconciliation');
+const { isAntigravityForkLink, resolveAntigravityForks } = require('../providers/antigravity/archiveReconciliation');
 const {
   isLegacyCursorEntry,
   legacyCursorLookup,
@@ -186,6 +187,10 @@ function normalizeSessionUsageArchive(value) {
     if (!entry.client || !entry.sessionId || Object.keys(entry.periods).length === 0 && !entry.days) continue;
     const supersededBy = sessionKey('cursor', String(rawEntry.supersededBy || '').replace(/^cursor:/, ''));
     if (rawEntry.supersededBy && supersededBy && isLegacyCursorEntry(entry)) entry.supersededBy = supersededBy;
+    if (entry.client === 'antigravity' && isAntigravityForkLink(entry.sessionId, rawEntry.supersededBy)) {
+      entry.supersededBy = rawEntry.supersededBy;
+      if (rawEntry.forkPending === true) entry.forkPending = true;
+    }
     if (entry.client === 'pi' && isPreSplitEntry(entry) && typeof rawEntry.supersededBy === 'string'
       && rawEntry.supersededBy.startsWith('omp:')) {
       const parent = sessionKey('omp', rawEntry.supersededBy.slice(4));
@@ -299,6 +304,61 @@ function legacyPiForkParents(archive, deviceRecord, options) {
   return resolveOmpForkParents(candidates.map(entry => entry.sessionId), live, options);
 }
 
+// A watch replaces Today only. Earlier days can still belong to the parent
+// in the anchor, although the fork's database already contains those turns.
+function linkAntigravityForks(archive, allTime, watchToday, captureTime, changedKeys, homeDir) {
+  if (!allTime?.sessions) return;
+  const live = [];
+  for (const [key, session] of Object.entries(watchToday ? watchToday.sessions || {} : allTime.sessions)) {
+    if (session?.client !== 'antigravity' || !(session.totalTokens > 0)) continue;
+    const entry = archive.sessions[key];
+    if (entry?.supersededBy && Date.parse(entry.capturedAt) <= captureTime) {
+      delete entry.supersededBy;
+      delete entry.forkPending;
+      changedKeys.add(key);
+    }
+    const row = allTime.sessions[key];
+    if (row && (!watchToday || row.totalTokens !== entry?.periods.allTime?.totalTokens)) live.push(row);
+  }
+  if (!live.length) return;
+  const missing = [];
+  for (const [key, entry] of Object.entries(archive.sessions)) {
+    if (entry.client !== 'antigravity' || Date.parse(entry.capturedAt) > captureTime) continue;
+    if (entry.supersededBy) {
+      if (entry.forkPending && !watchToday && !allTime.sessions[key] && allTime.sessions[entry.supersededBy]?.totalTokens > 0) {
+        delete entry.forkPending;
+        changedKeys.add(key);
+      }
+      continue;
+    }
+    const totalTokens = entry.periods.allTime?.totalTokens;
+    if (!(totalTokens > 0)) continue;
+    const carried = allTime.sessions[key]?.totalTokens || 0;
+    if (watchToday) {
+      if (watchToday.sessions?.[key] || !(entry.periods.today?.totalTokens > 0)
+        || carried + entry.periods.today.totalTokens !== totalTokens) continue;
+    } else if (allTime.sessions[key]) continue;
+    missing.push({ sessionId: entry.sessionId, totalTokens, carried });
+  }
+  const owners = resolveAntigravityForks(missing, live, homeDir);
+  if (!owners.size) return;
+  // A fork may itself be superseded. Keep all links direct so replay does
+  // not depend on the order in which SQLite returns the retained rows.
+  for (const [key, entry] of Object.entries(archive.sessions)) {
+    const owner = owners.get(entry.supersededBy || key);
+    if (!owner || Date.parse(entry.capturedAt) > captureTime) continue;
+    entry.supersededBy = owner;
+    if (watchToday && allTime.sessions[key]?.totalTokens > 0) {
+      // Only Today moved. Until a full scan assigns the older days to the
+      // fork, both broader observations are disjoint and must survive deletion.
+      entry.forkPending = true;
+      delete entry.periods.today;
+      delete entry.periodWindows.today;
+    }
+    changedKeys.add(key);
+  }
+}
+
 function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = new Date(), options = {}) {
   const archive = canonicalSessionUsageArchive(existingArchive);
   const changedKeys = new Set();
@@ -323,6 +383,8 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
     ? (options.canonicalSummary === true
       ? deviceRecord.periods?.today || deviceRecord.today || {}
       : periodFor(deviceRecord, 'today')) : null;
+  linkAntigravityForks(archive, deviceRecord.periods?.allTime || deviceRecord.allTime,
+    watchToday, captureTime, changedKeys, options.homeDir);
   for (const periodName of PERIODS) {
     if (periodName === 'today' && archive.prunedDay && day < archive.prunedDay) continue;
     if (periodName === 'month' && archive.prunedMonth && month < archive.prunedMonth) continue;
@@ -696,7 +758,7 @@ function replayRetainedRows(retainedRows, forkParents, shareSessions = false) {
       mergedRows.push([period, archiveKey, entry, session]);
       continue;
     }
-    if (entry.supersededBy) {
+    if (entry.supersededBy && !entry.forkPending) {
       supersededRows.push([period, archiveKey, session, entry.supersededBy]);
       continue;
     }
@@ -720,8 +782,8 @@ function replayRetainedRows(retainedRows, forkParents, shareSessions = false) {
     addArchivedSession(period, session, archiveKey, shareSessions);
   }
 
-  // Legacy Cursor events and inherited Pi fork copies are judged after every
-  // other row has replayed. Without the replacement, retain the only record.
+  // Resolve linked copies after their owner, which can itself be archived.
+  // Without the replacement in this period, retain the only record.
   for (const [period, archiveKey, session, supersededBy] of supersededRows) {
     if (!period.sessions[supersededBy]) addArchivedSession(period, session, archiveKey, shareSessions);
   }
