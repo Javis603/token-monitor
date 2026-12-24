@@ -174,24 +174,35 @@
     return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
   }
 
-  /** @param {any[]} days @param {string} todayKey @param {string} [requested] */
-  function selectRange(days, todayKey, requested) {
+  /**
+   * Whether a year's days hold what its months do. Without a full calendar only
+   * the latest days arrive, and a finished year loses its first ones.
+   * @param {any} history @param {any[]} days @param {string} year
+   */
+  function holdsYear(history, days, year) {
+    /** @param {any} rows @param {string} key */
+    const tokensOf = (rows, key) => (Array.isArray(rows) ? rows : []).reduce((sum, row) => sum + (String(row?.[key]).startsWith(year) ? num(row.tokens) : 0), 0);
+    return tokensOf(days, 'date') >= 0.99 * tokensOf(history?.monthly, 'month');
+  }
+
+  /** @param {any} history @param {any[]} days @param {string} todayKey @param {string} [requested] */
+  function selectRange(history, days, todayKey, requested) {
     /** @type {Map<string, number>} */
     const perYear = new Map();
     for (const day of days) if (day.tokens > 0 && day.date <= todayKey) bump(perYear, day.date.slice(0, 4), 1);
-    const years = [...perYear.keys()].sort().reverse();
     const thisYear = todayKey.slice(0, 4);
+    const years = [...perYear.keys()].filter((year) => year === thisYear || holdsYear(history, days, year)).sort().reverse();
     const availableRanges = years.map((year) => ({ id: year, kind: 'year' }));
     const yearAgo = addDays(todayKey, -364);
     // Twelve months only tell a different story once they reach into last year.
-    const rolling = years.some((year) => year !== thisYear) && days.some((day) => day.tokens > 0 && day.date >= yearAgo && day.date <= todayKey);
+    const rolling = [...perYear.keys()].some((year) => year !== thisYear) && days.some((day) => day.tokens > 0 && day.date >= yearAgo && day.date <= todayKey);
     if (rolling) availableRanges.push({ id: 'rolling365', kind: 'rolling365' });
     let rangeId = String(requested || '');
     if (!availableRanges.some((range) => range.id === rangeId)) {
       // January looks back on the year that just ended.
       const lastYear = String(Number(thisYear) - 1);
-      if (todayKey.slice(5, 7) === '01' && (perYear.get(lastYear) || 0) >= 7) rangeId = lastYear;
-      else if (years.length === 1 || (perYear.get(thisYear) || 0) >= 7) rangeId = years.includes(thisYear) ? thisYear : years[0];
+      if (todayKey.slice(5, 7) === '01' && (perYear.get(lastYear) || 0) >= 7) rangeId = years.includes(lastYear) ? lastYear : 'rolling365';
+      else if (perYear.size === 1 || (perYear.get(thisYear) || 0) >= 7) rangeId = years.includes(thisYear) ? thisYear : years[0] || 'rolling365';
       else rangeId = rolling ? 'rolling365' : years[0] || thisYear;
     }
     const isYear = rangeId !== 'rolling365';
@@ -477,7 +488,7 @@
   function buildRecapSnapshot(history, options = {}) {
     const todayKey = dayMs(options.todayKey) === null ? String(usageCharts.localDayKey()) : String(options.todayKey);
     const allDays = readDays(history);
-    const range = selectRange(allDays, todayKey, options.rangeId);
+    const range = selectRange(history, allDays, todayKey, options.rangeId);
     const days = allDays.filter((day) => day.tokens > 0 && day.date >= range.startDate && day.date <= range.endDate);
     /** @param {(day: any) => number} pick */
     const total = (pick) => days.reduce((sum, day) => sum + pick(day), 0);

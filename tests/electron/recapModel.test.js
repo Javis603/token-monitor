@@ -4,6 +4,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
+const { mergeHistories, normalizeHistory } = require('../../src/shared/history');
 const { isGrokBotSession } = require('../../src/shared/sessionLive');
 const { addDays, buildRecapSnapshot, noteYear, shortModelLabel, weighSessions } = require('../../src/electron/renderer/dashboard/recap/model');
 
@@ -53,6 +54,27 @@ test('January looks back on the finished year, and then the range is this year',
   assert.deepEqual(buildRecapSnapshot({ daily: run('2026-03-01', 20) }, { todayKey: '2026-12-06' }).availableRanges, [{ id: '2026', kind: 'year' }]);
   // Rows dated ahead of today are not part of it.
   assert.equal(buildRecapSnapshot({ daily: run('2026-12-01', 10) }, { todayKey: '2026-12-06' }).activeDays, 6);
+});
+
+test('a finished year that lost its first days gives way to the last twelve months', () => {
+  const contributions = [...run('2025-01-01', 30), ...run('2025-11-01', 40), ...run('2026-01-01', 20)];
+  const at = (/** @type {string} */ todayKey, /** @type {boolean} */ oldDevice, rangeId = '') => {
+    const { dailyTotals, ...device } = normalizeHistory({ contributions }, { todayKey });
+    return buildRecapSnapshot(mergeHistories([oldDevice ? device : { ...device, dailyTotals }], { todayKey }), { todayKey, rangeId });
+  };
+  const ids = (/** @type {any} */ snap) => snap.availableRanges.map((/** @type {any} */ r) => r.id);
+
+  const full = at('2026-01-20', false);
+  assert.deepEqual([full.rangeId, full.totalTokens, ids(full)], ['2025', 70 * MILLION, ['2026', '2025', 'rolling365']]);
+  // The detailed days still reach 1 January.
+  assert.deepEqual([at('2026-01-03', true).rangeId, at('2026-01-03', true).totalTokens], ['2025', 70 * MILLION]);
+
+  for (const asked of ['', '2025']) {
+    const cut = at('2026-01-20', true, asked);
+    assert.deepEqual([cut.rangeId, cut.startDate, ids(cut)], ['rolling365', '2025-01-21', ['2026', 'rolling365']]);
+    assert.equal(cut.totalTokens, (10 + 40 + 20) * MILLION);
+  }
+  assert.equal(at('2026-03-01', true).rangeId, '2026');
 });
 
 test('days kept only as totals take their mix from the month', () => {
