@@ -77,6 +77,25 @@ test('two rejected saves leave the Cursor switch on the saved selection', async 
   assert.equal(input.checked, true);
 });
 
+test('a stale rejection leaves the newer Cursor switch state alone', async () => {
+  const { owner, input } = createOwner(true);
+  owner.setCursorCheckboxesEnabled(true);
+  const rejects = [];
+  const toggles = [false, true, false].map((checked) => {
+    input.checked = checked;
+    return assert.rejects(owner.onTrackToggle(input, () => new Promise((resolve, reject) => { rejects.push(reject); })), /save failed/);
+  });
+  rejects[0](new Error('save failed'));
+  await toggles[0];
+  assert.equal(input.checked, false);
+  rejects[2](new Error('save failed'));
+  await toggles[2];
+  assert.equal(input.checked, true);
+  rejects[1](new Error('save failed'));
+  await toggles[1];
+  assert.equal(input.checked, true);
+});
+
 test('a usable login leaves the Cursor switch available in both directions', async () => {
   const { owner, input } = createOwner(true);
   owner.setCursorCheckboxesEnabled(true);
