@@ -12,8 +12,11 @@ struct ProviderLimitCard: View {
         VStack(alignment: .leading, spacing: 14) {
             if let first = providers.first {
                 if providers.count == 1 {
-                    HeadingRow { name(of: first) } trailing: { LimitPlanLabel(provider: first).font(.footnote) }
-                    LimitAccountBody(provider: first, title: first.presentationLabel)
+                    LimitAccountBlock(provider: first) {
+                        name(of: first)
+                    } note: {
+                        if let label = first.presentationLabel { Text(verbatim: label).font(.footnote.weight(.semibold)) }
+                    }
                 } else {
                     HeadingRow { name(of: first) } trailing: {
                         Text(MetricFormatter.accountCount(providers.count, locale: locale))
@@ -27,16 +30,13 @@ struct ProviderLimitCard: View {
                         Divider()
                     }
                     ForEach(providers) { provider in
-                        VStack(alignment: .leading, spacing: 12) {
-                            HeadingRow {
-                                Text(provider.accountTitle(maskingEmails: preferences.masksAccountEmails))
-                                    .font(.footnote.weight(.semibold))
-                                    .lineLimit(2)
-                                    .privacySensitive()
-                            } trailing: {
-                                LimitPlanLabel(provider: provider).font(.footnote)
-                            }
-                            LimitAccountBody(provider: provider, title: nil)
+                        LimitAccountBlock(provider: provider) {
+                            Text(provider.accountTitle(maskingEmails: preferences.masksAccountEmails))
+                                .font(.footnote.weight(.semibold))
+                                .lineLimit(2)
+                                .privacySensitive()
+                        } note: {
+                            EmptyView()
                         }
                         if provider.id != providers.last?.id { Divider() }
                     }
@@ -73,16 +73,22 @@ private struct HeadingRow<Leading: View, Trailing: View>: View {
     }
 }
 
-/// An account's windows and the balances that go with them.
-private struct LimitAccountBody: View {
-    @Environment(\.locale) private var locale
+/// One account: who it is, its plan and freshness, then its windows and balances.
+private struct LimitAccountBlock<Name: View, Note: View>: View {
     let provider: LimitProvider
-    let title: String?
+    @ViewBuilder let name: Name
+    @ViewBuilder let note: Note
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { timeline in
             VStack(alignment: .leading, spacing: 12) {
-                if let title { Text(verbatim: title).font(.footnote.weight(.semibold)) }
+                VStack(alignment: .leading, spacing: 3) {
+                    HeadingRow { name } trailing: { LimitPlanLabel(provider: provider).font(.footnote) }
+                    note
+                    if let freshness = provider.freshness(now: timeline.date) {
+                        Text(verbatim: freshness).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 if provider.displayWindows.isEmpty {
                     Text("No quota windows available").font(.footnote).foregroundStyle(.secondary)
                 } else {
@@ -90,11 +96,6 @@ private struct LimitAccountBody: View {
                 }
                 ProviderSpendRow(provider: provider)
                 if let credits = provider.resetCredits { ResetCreditsRow(credits: credits, now: timeline.date) }
-                if let staleness = provider.staleness(now: timeline.date, locale: locale) {
-                    Label { Text(verbatim: staleness) } icon: { Image(systemName: "clock.badge.exclamationmark") }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
             }
         }
     }

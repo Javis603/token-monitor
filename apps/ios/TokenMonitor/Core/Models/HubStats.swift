@@ -3,7 +3,7 @@ import Foundation
 nonisolated struct HubStats: Decodable, Sendable {
     let updatedAt: String?
     var periods: [String: UsagePeriod]?
-    let devices: [DeviceSnapshot]?
+    var devices: [DeviceSnapshot]?
     var limits: LimitsSummary?
     let historyPreview: UsageHistory?
     let historyRevision: String?
@@ -122,6 +122,7 @@ extension HubStats {
                 row.startedAt = row.startedAt ?? observedAt
                 row.liveActivity = live
                 row.native = true
+                row.sourceDeviceID = device.id
                 row.sourceDeviceName = device.displayName
                 sessions[key] = row
             }
@@ -155,7 +156,7 @@ extension HubStats {
                    let missing, missing.count <= expected {
                     remaining -= missing.count
                     for (id, row) in missing {
-                        owners[id, default: []].append(device.displayName)
+                        owners[id, default: []].append(device.id)
                         if let prior = usage.sessions?[id] {
                             // A local pending overlay is not measured accounting.
                             var combined = prior.combiningUsage(with: row)

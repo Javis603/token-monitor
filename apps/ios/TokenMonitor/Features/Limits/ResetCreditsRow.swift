@@ -4,7 +4,6 @@ struct ResetCreditsRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showsDetails = false
 
-    @Environment(\.locale) private var locale
     let credits: ProviderResetCredits
     let now: Date
 
@@ -14,7 +13,7 @@ struct ResetCreditsRow: View {
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
                 : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
             layout {
-                Text(verbatim: MetricFormatter.resetCount(count, locale: locale))
+                Text(verbatim: MetricFormatter.resetCount(count))
                     .fixedSize(horizontal: true, vertical: false)
                 if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
                 if hasDetails { expiryDetail }
@@ -63,7 +62,7 @@ struct ResetCreditsRow: View {
         let dates = credits.expirationDates
         let displayedDates = dates.prefix(3)
         var parts = displayedDates.map {
-            MetricFormatter.limitCountdown(to: $0, now: now, locale: locale)
+            MetricFormatter.limitCountdown(to: $0, now: now)
         }
         if dates.count > 3 { parts.append("+\(dates.count - 3)") }
         return parts.joined(separator: " · ")

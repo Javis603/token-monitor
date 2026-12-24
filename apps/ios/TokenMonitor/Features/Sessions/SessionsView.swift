@@ -19,7 +19,7 @@ struct SessionsView: View {
                 HubUnavailableView(phase: store.phase, isRefreshing: store.isRefreshing) { Task { await store.refresh() } }
             }
         }
-        .background(DesignTokens.canvas)
+        .background(PageBackdrop())
         .navigationTitle("Sessions")
         .toolbarTitleDisplayMode(.inlineLarge)
         .toolbar {
@@ -60,7 +60,7 @@ struct SessionsView: View {
     private func list(now: Date) -> some View {
         let entries = store.sessionEntries(in: store.sessionsPeriod, filter: filter, query: query, now: now)
         let maximum = UsageRowPresentation.maximum(entries.map(\.tokens))
-        return List {
+        return PageList {
             if store.connectionNoticePhase != .live {
                 ConnectionStatusNotice(phase: store.connectionNoticePhase) { Task { await store.refresh() } }
                     .listRowInsets(EdgeInsets())

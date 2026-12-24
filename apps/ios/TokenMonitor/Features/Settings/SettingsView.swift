@@ -6,7 +6,7 @@ struct SettingsView: View {
     @Environment(AppPreferences.self) private var preferences
 
     var body: some View {
-        Form {
+        PageForm {
             Section {
                 NavigationLink(value: AppRoute.hub) {
                     SettingsLabel(title: "Hub", detail: hubHost, systemImage: "network", tint: .blue) {

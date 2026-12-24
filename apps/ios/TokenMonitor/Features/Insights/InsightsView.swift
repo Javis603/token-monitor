@@ -23,7 +23,7 @@ struct InsightsView: View {
                 HubUnavailableView(phase: store.phase, isRefreshing: store.isRefreshing, refresh: refresh)
             }
         }
-        .background(DesignTokens.canvas)
+        .background(PageBackdrop())
         .navigationTitle("Insights")
         .toolbarTitleDisplayMode(.inlineLarge)
     }

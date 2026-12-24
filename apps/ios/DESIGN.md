@@ -19,7 +19,7 @@ components:
 
 ## Overview
 
-A read-only companion for reading measured use, cost and quota headroom. The desktop app defines the information: which readings exist, what they mean and how accounts and windows relate. iOS conventions define everything else: navigation, controls, type and accessibility. When the two disagree on form, iOS wins; when they disagree on meaning, desktop wins.
+A read-only companion for reading measured use, cost and quota headroom. The desktop app defines the information: which readings exist, what they mean and how accounts and windows relate. It also defines how those readings look: a quota, a usage row or Live Flow should be recognizable from one to the other, so change a shared reading on both or on neither. iOS conventions define the rest: navigation, controls, type and accessibility.
 
 Numbers carry the screen. Everything around them stays quiet.
 
@@ -27,7 +27,7 @@ Numbers carry the screen. Everything around them stays quiet.
 
 **Glass belongs to bars and controls; content is opaque.** This follows Apple's guidance for Liquid Glass and avoids blending a blur behind every scrolling card. Tab bar, navigation bar, toolbar buttons and the bar-hosted period control get system glass by using system components. Never apply `glassEffect` or a material to content.
 
-- The canvas is `DesignTokens.canvas` (`systemGroupedBackground`). Cards are `SurfaceCard` on `DesignTokens.surface`, without borders or shadows, so they match the system's inset grouped lists.
+- Every page sits on `PageBackdrop`: a near-black or near-white canvas with a still wash of the app's blue at the top. Cards are `SurfaceCard` on `DesignTokens.surface` with a hairline and no shadow. `PageList` and `PageForm` put the system's inset grouped list on the same canvas and surface; use them instead of a bare `List` or `Form`.
 - The Overview headline and a session's heading sit on the canvas with no card. One element per page may do this.
 - The Live Activity customizer is the exception: its phone preview imitates the system host's glass because that is what it depicts.
 - The Lock Screen Live Activity exposes ActivityKit's own host material. Do not paint over it.
@@ -36,14 +36,14 @@ Numbers carry the screen. Everything around them stays quiet.
 
 Semantic system colors, plus the few tokens in `DesignTokens`.
 
-- **Vendor color appears only on meters, chart segments and the legend that names them.** Provider and tool marks, names and values stay monochrome. Colors, names and marks come from the generated vendor catalog, never from a literal.
+- **Vendor color appears only on meters, chart segments, Live Flow's links and light, and the legend that names them.** Provider and tool marks, names and values stay monochrome. Colors, names and marks come from the generated vendor catalog, never from a literal.
 - `usage` is for totals that have no vendor of their own: devices, projects, months, and charts whose Hub sends no split by tool.
 - Quota values turn `warning` at 15% or less remaining and `critical` only when nothing remains.
 - Pair status color with text or a symbol.
 
 ## Typography
 
-System text styles throughout. `rowTitle` and `rowValue` are the two row weights; captions carry supporting detail. The Overview total is the only custom size, scaled relative to large title. Measured values use monospaced digits. Totals show the exact number, as desktop does; compact forms are for secondary readings. Within a reading the number leads and its words stay small.
+System text styles throughout. `rowTitle` and `rowValue` are the two row weights; captions carry supporting detail. The Overview total is the only custom size, scaled relative to large title. Measured values use monospaced digits. Totals show the exact number, as desktop does; compact forms are for secondary readings.
 
 At accessibility sizes, paired values stack instead of shrinking.
 
@@ -64,9 +64,12 @@ Seven periods do not fit one control, so `PeriodBar` shows four scopes — day, 
 
 - **`UsageRow`** is the row for every usage list: mark, title, quiet detail, value and a meter ranked against the largest row. Tools, models, sessions, devices, projects and months all use it. Extend it rather than writing a new row.
 - **`UsageMeter`** draws every bar. An unknown value draws a track without a fill; a nonzero value is always visible.
+- **`CompositionBar`** splits one total by tool: the ribbon under the Overview total and on Live Flow's projects.
+- **`LiveFlowView`** links devices, projects and sessions, with desktop's timing and pulse shape in `FlowPulse`. Only links with a running or waiting session carry light. It holds the most active few, falls back to tools when no session names a project, and stands still under Reduce Motion. One `Canvas` draws all of the light, and it stops when the block leaves the screen; keep per-frame work out of the cards.
+- **`ActivitySkyline`** is the activity grid in three dimensions, using desktop's height curve. The card switches between it and the flat grid.
 - **`UsageBarChart`** draws every calendar chart, stacked by tool with a dashed average of the finished days. `UsageComposition` decides which tools it names and `UsageLegend` reads their values; four fit, so a longer list folds into Other. Bars outside the selected period recede, a missing day stays empty, and scrubbing replaces the caption and legend readings until the finger lifts.
-- **`ProviderLimitCard`** groups a provider's accounts. Keep the supplied account and window order: primary Session and Weekly windows sit side by side, and Monthly or additional pools take a full row. Overview uses the denser `LimitSummaryRow`, one line per window.
-- **`LimitMeter`** adds the pace tick to a quota meter. Explain it once, in the page footer.
+- **`ProviderLimitCard`** groups a provider's accounts. Keep the supplied account and window order: primary Session and Weekly windows sit side by side, and Monthly or additional pools take a full row. Each window reads as it does on desktop: name and what is left on one line, the meter, then `Reset 2d 2h`, with freshness under the account's name. Overview uses `LimitSummaryRow`, the row of the desktop dashboard's Limits panel.
+- **`LimitMeter`** draws a quota. Windows longer than a day recede slightly behind the session.
 - **`SettingsLabel`** is the only place for a colored icon tile. Elsewhere symbols are monochrome.
 - **`AgeText`** shows how old a reading is and changes by the minute. Do not use a ticking relative date.
 - **Popovers** share `PopoverHeader`.
@@ -80,8 +83,7 @@ Order-and-visibility editors are a list of toggles that reorders by touch and ho
 - Quota money keeps the provider's currency. The display currency applies to converted usage costs only.
 - During a brief reconnect the page keeps its last readings. An offline notice appears after three seconds and stays until new data arrives. Changing Hub clears the previous Hub's readings.
 - Never imply that a source is fresh because the Hub connection is, and never promise immediate Widget or Activity updates.
-- Freshness is an exception report: caption a quota only when it is old, and put the latest update in the page footer.
-- Quota window names (`Session`, `Weekly`) stay in English, as on desktop Home. Their readings are localized in the app; widgets and Live Activity keep the short English forms, which their fixed slots are sized for.
+- **Some text is English in every language on purpose**, as on desktop: quota window names and readings (`Session`, `36% left`, `Reset 2d 2h`, `3 resets`, `Updated 5m ago`), session `calls` and `Cache 12m`, and `tok/s`. Build these with `MetricFormatter` and `Text(verbatim:)`, and do not add them to the string catalog.
 
 ## Widgets and Live Activity
 

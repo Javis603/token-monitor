@@ -6,7 +6,7 @@ struct SubscriptionsView: View {
 
     var body: some View {
         let state = store.subscriptions
-        List {
+        PageList {
             if let error = state.errorMessage {
                 Section {
                     Label("Subscriptions unavailable", systemImage: "wifi.exclamationmark")
@@ -39,7 +39,7 @@ struct SubscriptionsView: View {
                 }
             }
         }
-        .background(DesignTokens.canvas)
+        .background(PageBackdrop())
         .overlay { if state.errorMessage == nil { placeholder(state) } }
         .navigationTitle("Subscriptions")
         .navigationBarTitleDisplayMode(.inline)

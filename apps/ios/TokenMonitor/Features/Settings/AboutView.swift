@@ -6,7 +6,7 @@ struct AboutView: View {
     private static let project = URL(string: "https://github.com/Javis603/token-monitor")!
 
     var body: some View {
-        Form {
+        PageForm {
             Section {
                 LabeledContent("Version", value: Self.version)
                 LabeledContent("Build", value: Self.build)

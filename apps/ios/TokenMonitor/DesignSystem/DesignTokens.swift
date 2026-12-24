@@ -13,8 +13,16 @@ enum DesignTokens {
     /// Minimum hit target.
     static let controlHeight = 44.0
 
-    static let canvas = Color(uiColor: .systemGroupedBackground)
-    static let surface = Color(uiColor: .secondarySystemGroupedBackground)
+    static let canvas = adaptive(light: UIColor(red: 0.949, green: 0.953, blue: 0.965, alpha: 1),
+                                 dark: UIColor(red: 0.027, green: 0.031, blue: 0.039, alpha: 1))
+    static let surface = adaptive(light: .white, dark: UIColor(red: 0.078, green: 0.086, blue: 0.102, alpha: 1))
+    /// The edge that separates a dark card from a dark canvas.
+    static let hairline = adaptive(light: UIColor(white: 0, alpha: 0.05), dark: UIColor(white: 1, alpha: 0.09))
+    /// The unlit side of a drawn solid.
+    static let shade = adaptive(light: UIColor(red: 0.07, green: 0.24, blue: 0.45, alpha: 1), dark: .black)
+    /// Light falling on the top of a page, from the app icon's blue.
+    static let glow = adaptive(light: UIColor(red: 0.36, green: 0.58, blue: 0.98, alpha: 0.16),
+                               dark: UIColor(red: 0.20, green: 0.40, blue: 0.86, alpha: 0.34))
     static let accent = Color.blue
     static let running = Color.mint
     static let warning = Color.orange

@@ -3,7 +3,9 @@ import SwiftUI
 /// Blocks of the Overview page, in their default order.
 enum OverviewSection: String, CaseIterable, Identifiable {
     case summary
+    case flow
     case limits
+    case trend
     case sessions
     case tools
     case models
@@ -14,7 +16,9 @@ enum OverviewSection: String, CaseIterable, Identifiable {
     var title: LocalizedStringKey {
         switch self {
         case .summary: "Usage summary"
+        case .flow: "Live Flow"
         case .limits: "AI Limits"
+        case .trend: "Trend"
         case .sessions: "Sessions"
         case .tools: "Tools"
         case .models: "Models"
@@ -25,7 +29,9 @@ enum OverviewSection: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .summary: "sum"
+        case .flow: "point.3.connected.trianglepath.dotted"
         case .limits: "gauge.with.needle"
+        case .trend: "chart.bar.xaxis"
         case .sessions: "bubble.left.and.bubble.right"
         case .tools: "square.grid.2x2"
         case .models: "cpu"
@@ -33,9 +39,15 @@ enum OverviewSection: String, CaseIterable, Identifiable {
         }
     }
 
+    /// A block missing from a saved order, such as one added since, takes its
+    /// default place after the block before it.
     static func ordered(by savedOrder: [String]) -> [Self] {
         var seen: Set<Self> = []
-        return (savedOrder.compactMap(Self.init(rawValue:)) + allCases)
-            .filter { seen.insert($0).inserted }
+        var order = savedOrder.compactMap(Self.init(rawValue:)).filter { seen.insert($0).inserted }
+        for (index, section) in allCases.enumerated() where !order.contains(section) {
+            let previous = index > 0 ? order.firstIndex(of: allCases[index - 1]) : nil
+            order.insert(section, at: previous.map { $0 + 1 } ?? 0)
+        }
+        return order
     }
 }

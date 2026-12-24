@@ -28,7 +28,7 @@ nonisolated struct UsageComposition: Equatable, Sendable {
         }
         let leaders = Array(ranked.prefix(ranked.count > 4 ? 3 : 4))
         let composition = UsageComposition(leaders: leaders, hasOther: false)
-        return UsageComposition(leaders: leaders, hasOther: bars.contains { bar in
+        return UsageComposition(leaders: leaders, hasOther: ranked.count > leaders.count || bars.contains { bar in
             composition.shares(of: bar, metric: metric).contains { $0.client == nil }
         })
     }

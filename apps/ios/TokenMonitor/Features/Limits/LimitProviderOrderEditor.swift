@@ -9,7 +9,7 @@ struct LimitProviderOrderEditor: View {
 
     var body: some View {
         @Bindable var preferences = preferences
-        List {
+        PageList {
             Section {
                 ForEach(rowIDs, id: \.self) { id in
                     row(for: id)

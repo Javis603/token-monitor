@@ -12,6 +12,7 @@ import Foundation
 ///     --sample-limit-layout         the dense quota fixture
 ///     --sample-empty-sessions       no session summaries
 ///     --sample-many-sessions=<n>    n generated sessions, for scrolling checks
+///     --sample-no-projects          sessions without project names
 ///     --sample-live-speed           a device generating output
 ///     --sample-limits-editor        open the provider order sheet
 ///     --sample-live-activity        start a Live Activity; --sample-live-single and

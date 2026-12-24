@@ -2,8 +2,8 @@ import Foundation
 
 nonisolated extension LimitProvider {
     /// The window's leading value: a share left, or money for balances and spend.
-    func headline(for window: LimitWindow, locale: Locale) -> String? {
-        let percent = remainingPercent(for: window).map { MetricFormatter.remaining($0, locale: locale) }
+    func headline(for window: LimitWindow) -> String? {
+        let percent = remainingPercent(for: window).map (MetricFormatter.remaining)
         if ["commandcode", "zed"].contains(normalizedProviderID), window.kind == "billing",
            window.showMeter != false, let percent { return percent }
         let currency = window.currency ?? balance?.currency ?? "USD"
@@ -36,11 +36,15 @@ nonisolated extension LimitProvider {
         return tightest.sorted().map { windows[$0] }
     }
 
-    /// Set once a reading is old enough to matter. A fresh one needs no caption.
-    func staleness(now: Date, locale: Locale) -> String? {
+    /// The line under an account's name, or nil when the Hub sent no timestamp.
+    func freshness(now: Date) -> String? {
         guard showsFreshnessLine else { return nil }
-        let date = Date.hubTimestamp(from: updatedAt)
-        guard stale == true || date.map({ now.timeIntervalSince($0) > 15 * 60 }) == true else { return nil }
-        return date?.limitFreshnessDescription(stale: stale == true, relativeTo: now, locale: locale) ?? Date.staleWord(for: locale)
+        let stale = stale == true
+        return Date.hubTimestamp(from: updatedAt)?.quotaFreshness(stale: stale, now: now) ?? (stale ? "Stale" : nil)
     }
+}
+
+nonisolated extension LimitWindow {
+    /// Longer windows recede behind the one that runs out first, as on desktop.
+    var meterTone: Double { ["session", "daily"].contains(kind) ? 0.95 : 0.68 }
 }

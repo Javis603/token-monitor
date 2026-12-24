@@ -7,7 +7,7 @@ struct ProjectsView: View {
         @Bindable var store = store
         let projects = ProjectEntry.ranked(store.currentPeriod.projects ?? [:])
         let maximum = UsageRowPresentation.maximum(projects.map(\.usage.tokens))
-        List {
+        PageList {
             Section {
                 ForEach(projects) { project in
                     NavigationLink(value: AppRoute.project(project.id)) {
@@ -71,7 +71,7 @@ struct ProjectDetailView: View {
 
     var body: some View {
         if let project = store.currentPeriod.projects?[projectKey] {
-            List {
+            PageList {
                 Section {
                     LabeledContent("Total tokens", value: MetricFormatter.exactTokens(project.tokens)).monospacedDigit()
                 }

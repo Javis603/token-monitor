@@ -8,7 +8,7 @@ struct HubConnectionView: View {
 
     var body: some View {
         @Bindable var settings = settings
-        Form {
+        PageForm {
             if !settings.savedURLs.isEmpty {
                 Section("Saved Hubs") {
                     ForEach(settings.savedURLs, id: \.self) { url in

@@ -1,39 +1,10 @@
 import Foundation
 
 nonisolated extension Date {
-    func updateDescription(
-        relativeTo referenceDate: Date = .now,
-        locale: Locale = .autoupdatingCurrent
-    ) -> String {
-        let seconds = max(0, referenceDate.timeIntervalSince(self))
-        if seconds < 45 { return localizedUpdate(value: 0, unit: "now", locale: locale) }
-        let (value, unit) = ageValue(seconds: seconds)
-        return localizedUpdate(value: value, unit: unit, locale: locale)
-    }
-
-    /// Limits rows read like the desktop app: "Updated …", or "Stale · …" once
-    /// the source report is stale.
-    func limitFreshnessDescription(
-        stale: Bool,
-        relativeTo referenceDate: Date = .now,
-        locale: Locale = .autoupdatingCurrent
-    ) -> String {
-        guard stale else {
-            return updateDescription(relativeTo: referenceDate, locale: locale)
-        }
-        return "\(Self.staleWord(for: locale)) · \(ageText(relativeTo: referenceDate, locale: locale))"
-    }
-
-    static func staleWord(for locale: Locale) -> String {
-        let identifier = locale.identifier.lowercased()
-        if identifier.hasPrefix("zh") {
-            return identifier.contains("hant")
-                || identifier.contains("tw")
-                || identifier.contains("hk") ? "已過期" : "已过期"
-        }
-        if identifier.hasPrefix("ja") { return "期限切れ" }
-        if identifier.hasPrefix("ko") { return "오래됨" }
-        return "Stale"
+    /// Age of a quota reading, in the desktop's English: "Updated 5m ago", or
+    /// "Stale · 5m ago" once the source report is stale.
+    func quotaFreshness(stale: Bool, now: Date) -> String {
+        (stale ? "Stale · " : "Updated ") + ageText(relativeTo: now, locale: Locale(identifier: "en"))
     }
 
     func ageText(relativeTo referenceDate: Date, locale: Locale) -> String {
@@ -73,37 +44,5 @@ nonisolated extension Date {
         let hours = Int((Double(minutes) / 60).rounded())
         if hours < 24 { return (hours, "h") }
         return (Int((Double(hours) / 24).rounded()), "d")
-    }
-
-    private func localizedUpdate(value: Int, unit: String, locale: Locale) -> String {
-        let identifier = locale.identifier.lowercased()
-        if identifier.hasPrefix("zh") {
-            let traditional = identifier.contains("hant")
-                || identifier.contains("tw")
-                || identifier.contains("hk")
-            if unit == "now" {
-                return traditional ? "剛剛更新" : "刚刚更新"
-            }
-            let localizedUnit: String = switch unit {
-            case "m": traditional ? "分鐘" : "分钟"
-            case "h": traditional ? "小時" : "小时"
-            default: "天"
-            }
-            return traditional
-                ? "\(value) \(localizedUnit)前更新"
-                : "\(value) \(localizedUnit)前更新"
-        }
-        if identifier.hasPrefix("ja") {
-            if unit == "now" { return "たった今更新" }
-            let localizedUnit = unit == "m" ? "分" : unit == "h" ? "時間" : "日"
-            return "\(value)\(localizedUnit)前に更新"
-        }
-        if identifier.hasPrefix("ko") {
-            if unit == "now" { return "방금 업데이트됨" }
-            let localizedUnit = unit == "m" ? "분" : unit == "h" ? "시간" : "일"
-            return "\(value)\(localizedUnit) 전 업데이트"
-        }
-        if unit == "now" { return "Updated just now" }
-        return "Updated \(value)\(unit) ago"
     }
 }

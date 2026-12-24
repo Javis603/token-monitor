@@ -17,8 +17,10 @@ enum SampleEnvironment {
         } else if let count = LaunchOptions.value("sample-many-sessions").flatMap(Int.init) {
             let generated = manySessions(count, now: .now)
             replaceSessions(in: &stats) { _ in generated }
+        } else {
+            showWorkInProgress(in: &stats, now: .now)
         }
-        store.stats = stats
+        store.showSample(stats)
         if let period = LaunchOptions.value("sample-period").flatMap(UsagePeriodKey.init(rawValue:)) {
             store.selectedPeriod = period
         }
@@ -44,6 +46,51 @@ enum SampleEnvironment {
         ]}
         """
         return try! JSONDecoder().decode(SubscriptionDocument.self, from: Data(json.utf8))
+    }
+
+    /// Three devices working on four projects, so every link of Live Flow is seen.
+    private static func showWorkInProgress(in stats: inout HubStats, now: Date) {
+        let rows: [(device: Int, client: String, model: String, project: String, title: String, tokens: Double, cost: Double, minutes: Double, ended: Bool)] = [
+            (0, "claude", "claude-opus-4-8", "checkout-web", "Migrate checkout to server actions", 34_800_000, 32.10, 1, false),
+            (0, "codex", "gpt-5.5", "checkout-web", "Fix checkout snapshot tests", 46_300_000, 36.40, 2, false),
+            (1, "hermes", "gemini-2.5-pro", "mobile-app", "Profile Android cold starts", 9_200_000, 6.72, 3, false),
+            (2, "codex", "gpt-5.6-sol", "data-pipeline", "Audit warehouse schema", 38_100_000, 30.25, 4, false),
+            (2, "opencode", "glm-5.1", "checkout-web", "Verify checkout rollback", 4_964_772, 3.65, 34, true),
+            (1, "claude", "claude-opus-4-8", "token-monitor", "Refactor billing calendar state", 12_200_000, 11.20, 52, true),
+            (0, "codex", "gpt-5.5", "token-monitor", "Refine usage dashboard", 19_600_000, 15.76, 95, true)
+        ]
+        let hosts = [("macbook-pro", "MacBook Pro", "darwin-arm64", "macOS", "26.0"), ("mac-mini", "Mac mini", "darwin-arm64", "macOS", "26.0"),
+                     ("windows-pc", "Windows PC", "win32-x64", "Windows", "11 24H2")]
+        func summary(_ chosen: [Int]) -> (sessions: [String: SessionUsage], projects: [String: ProjectUsage]) {
+            var sessions: [String: SessionUsage] = [:], projects: [String: ProjectUsage] = [:]
+            for index in chosen {
+                let row = rows[index], last = now.addingTimeInterval(-row.minutes * 60)
+                sessions["\(row.client):work-\(index)"] = SessionUsage(
+                    client: row.client, sessionId: "work-\(index)", title: row.title, projectLabel: LaunchOptions.has("sample-no-projects") ? nil : row.project, totalTokens: row.tokens,
+                    costUsd: row.cost, messageCount: 40 + index * 13, lastUsedAt: last.formatted(.iso8601),
+                    startedAt: last.addingTimeInterval(-7_200).formatted(.iso8601), models: [row.model: row.tokens], turnEnded: row.ended, latestModel: row.model
+                )
+                let usage = ProjectUsage(label: row.project, tokens: row.tokens, clients: [row.client: row.tokens], models: [row.model: row.tokens])
+                if projects[row.project] == nil { projects[row.project] = usage } else { projects[row.project]?.add(usage) }
+            }
+            return (sessions, projects)
+        }
+        let all = summary(Array(rows.indices))
+        stats.periods = stats.periods?.mapValues { period in
+            var period = period
+            (period.sessions, period.projects) = (all.sessions, all.projects)
+            return period
+        }
+        stats.devices = hosts.enumerated().map { index, host in
+            let chosen = rows.indices.filter { rows[$0].device == index }
+            let own = summary(chosen), clients = chosen.reduce(into: [String: Double]()) { $0[rows[$1].client, default: 0] += rows[$1].tokens }
+            var usage = UsagePeriod(totalTokens: chosen.reduce(0) { $0 + rows[$1].tokens }, costUsd: chosen.reduce(0) { $0 + rows[$1].cost },
+                                    cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0, clients: clients, clientCosts: [:])
+            (usage.sessions, usage.projects) = (own.sessions, own.projects)
+            return DeviceSnapshot(deviceId: host.0, name: host.1, hostname: host.0, platform: host.2, osName: host.3, osVersion: host.4,
+                                  agentVersion: "0.113.0", updatedAt: now.formatted(.iso8601), receivedAt: now.formatted(.iso8601), ageMs: 12_000, stale: false,
+                                  periods: ["today": usage, "month": usage, "allTime": usage])
+        }
     }
 
     static func manySessions(_ count: Int, now: Date) -> [String: SessionUsage] {

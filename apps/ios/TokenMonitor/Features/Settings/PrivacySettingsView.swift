@@ -5,7 +5,7 @@ struct PrivacySettingsView: View {
 
     var body: some View {
         @Bindable var preferences = preferences
-        Form {
+        PageForm {
             Section {
                 Toggle("Mask account emails", isOn: $preferences.masksAccountEmails)
             } footer: {

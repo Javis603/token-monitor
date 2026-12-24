@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The activity card body: a readout line, a width-filling weekday × week grid
-/// you can press and scrub, and a Less → More legend.
+/// you can press and scrub, flat or as a skyline, and a Less → More legend.
 struct ActivityHeatmap: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
@@ -11,6 +11,7 @@ struct ActivityHeatmap: View {
     let metric: UsageMetric
     let currency: AppCurrency
 
+    @AppStorage("activity.flat") private var isFlat = false
     @State private var selectedDay: Date?
     @State private var gridWidth = 0.0
 
@@ -21,8 +22,12 @@ struct ActivityHeatmap: View {
             readout
 
             VStack(alignment: .leading, spacing: 4) {
-                monthHeader
-                grid
+                if isFlat {
+                    monthHeader
+                    grid
+                } else {
+                    skyline
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .onGeometryChange(for: Double.self) { proxy in
@@ -31,7 +36,16 @@ struct ActivityHeatmap: View {
                 gridWidth = width
             }
 
-            legend
+            HStack(spacing: 12) {
+                Picker("View", selection: $isFlat) {
+                    Text(verbatim: "3D").tag(false)
+                    Text(verbatim: "2D").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .fixedSize()
+                .sensoryFeedback(.selection, trigger: isFlat)
+                legend
+            }
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: selectedDay)
     }
@@ -138,15 +152,20 @@ struct ActivityHeatmap: View {
                 }
             }
         }
-        .contentShape(.rect)
-        .gesture(pick)
-        .sensoryFeedback(.selection, trigger: selectedDay) { _, day in day != nil }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("Activity heatmap"))
-        .accessibilityValue(Text(verbatim: accessibilityReadout))
-        .accessibilityAdjustableAction { direction in
-            stepSelection(direction)
-        }
+        .modifier(picking(cell(at:)))
+    }
+
+    private var skyline: some View {
+        ActivitySkyline(model: model, selected: selectedCell?.date, color: color(for:), monthLabel: monthLabel(for:))
+            .modifier(picking { point in
+                let size = CGSize(width: gridWidth, height: gridWidth / SkylineGeometry.aspectRatio)
+                let place = SkylineGeometry(size: size, weeks: model.weeks.count).cell(at: point)
+                return place.flatMap { model.cell(atColumn: $0.week, row: $0.day) }.flatMap { $0.isFuture ? nil : $0 }
+            })
+    }
+
+    private func picking(_ cell: @escaping (CGPoint) -> HeatmapModel.Cell?) -> some ViewModifier {
+        DayPicking(selectedDay: $selectedDay, cell: cell, reading: accessibilityReadout, step: stepSelection)
     }
 
     private func dayCell(_ cell: HeatmapModel.Cell) -> some View {
@@ -164,20 +183,6 @@ struct ActivityHeatmap: View {
                 }
             }
             .frame(width: cellWidth, height: cellWidth)
-    }
-
-    /// Tap a day, or press and slide. A plain drag stays with the page's scroll.
-    private var pick: some Gesture {
-        let tap = SpatialTapGesture().onEnded { value in
-            guard let date = cell(at: value.location)?.date else { return }
-            selectedDay = selectedDay == date ? nil : date
-        }
-        let scrub = LongPressGesture(minimumDuration: 0.15)
-            .sequenced(before: DragGesture(minimumDistance: 0))
-            .onChanged { value in
-                if case let .second(true, drag?) = value, let cell = cell(at: drag.location) { selectedDay = cell.date }
-            }
-        return tap.exclusively(before: scrub)
     }
 
     private func cell(at point: CGPoint) -> HeatmapModel.Cell? {
@@ -272,5 +277,39 @@ struct ActivityHeatmap: View {
         default:
             Color(red: 180 / 255, green: 230 / 255, blue: 1)
         }
+    }
+}
+
+/// Tap a day, or press and slide. A plain drag stays with the page's scroll.
+private struct DayPicking: ViewModifier {
+    @Binding var selectedDay: Date?
+    let cell: (CGPoint) -> HeatmapModel.Cell?
+    let reading: String
+    let step: (AccessibilityAdjustmentDirection) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .contentShape(.rect)
+            .gesture(tap.exclusively(before: scrub))
+            .sensoryFeedback(.selection, trigger: selectedDay) { _, day in day != nil }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text("Activity heatmap"))
+            .accessibilityValue(Text(verbatim: reading))
+            .accessibilityAdjustableAction(step)
+    }
+
+    private var tap: some Gesture {
+        SpatialTapGesture().onEnded { value in
+            guard let date = cell(value.location)?.date else { return }
+            selectedDay = selectedDay == date ? nil : date
+        }
+    }
+
+    private var scrub: some Gesture {
+        LongPressGesture(minimumDuration: 0.15)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .onChanged { value in
+                if case let .second(true, drag?) = value, let cell = cell(drag.location) { selectedDay = cell.date }
+            }
     }
 }

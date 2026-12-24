@@ -11,6 +11,9 @@ struct SurfaceCard<Content: View>: View {
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(DesignTokens.surface, in: .rect(cornerRadius: DesignTokens.cardRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: DesignTokens.cardRadius).strokeBorder(DesignTokens.hairline, lineWidth: 0.75)
+            }
     }
 }
 

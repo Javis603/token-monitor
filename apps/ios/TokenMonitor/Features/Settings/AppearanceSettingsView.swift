@@ -5,7 +5,7 @@ struct AppearanceSettingsView: View {
 
     var body: some View {
         @Bindable var preferences = preferences
-        Form {
+        PageForm {
             Section {
                 Picker("Appearance", selection: $preferences.appearance) {
                     ForEach(AppAppearance.allCases) { Text($0.title).tag($0) }

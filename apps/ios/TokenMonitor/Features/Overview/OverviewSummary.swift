@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// The page's one headline: the period's total, what it cost, how it compares
-/// with the days around it, and which tools it came from. It sits on the canvas so the
-/// number, not a box, carries the weight.
+/// The page's one headline: the period's total, what it cost and which tools it
+/// came from. It sits on the canvas so the number, not a box, carries the weight.
 struct OverviewSummary: View {
     @Environment(AppPreferences.self) private var preferences
     @Environment(TokenMonitorStore.self) private var store
@@ -10,8 +9,6 @@ struct OverviewSummary: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.locale) private var locale
     @ScaledMetric(relativeTo: .largeTitle) private var totalSize = 46.0
-    @ScaledMetric(relativeTo: .body) private var chartHeight = 120.0
-    @State private var selectedBar: UsageBar?
     @State private var showsCacheNote = false
 
     private var period: UsagePeriod { store.currentPeriod }
@@ -37,12 +34,11 @@ struct OverviewSummary: View {
                     }
                 }
             }
-            chart
+            composition
             metrics
         }
         .padding(.horizontal, 4)
         .onChange(of: store.selectedPeriod) {
-            selectedBar = nil
             showsCacheNote = false
         }
     }
@@ -67,62 +63,26 @@ struct OverviewSummary: View {
             .font(.title3)
             .foregroundStyle(.secondary)
             .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
             .accessibilityLabel("Total cost")
             .accessibilityValue(period.costUsd.map {
                 MetricFormatter.currencyFromUSD($0, currency: preferences.currency)
             } ?? String(localized: "No data", locale: locale))
     }
 
-    @ViewBuilder private var chart: some View {
-        let live = store.selectedPeriod == .allTime ? store.displayPeriod(.month) : store.displayPeriod(.today)
-        let series = UsageBars.make(history: store.currentHistory, period: store.selectedPeriod, live: live)
-        if !series.isEmpty {
-            let composition = UsageComposition.make(bars: series.bars, metric: .tokens, period: period.clients)
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .firstTextBaseline) {
-                    if let selectedBar {
-                        Text(UsageBarChart.label(for: selectedBar, unit: series.unit, locale: locale))
-                        Spacer(minLength: 8)
-                        Text(verbatim: reading(of: selectedBar)).foregroundStyle(.primary)
-                    } else {
-                        Text(series.title)
-                        Spacer(minLength: 8)
-                        if let average = series.bars.average(.tokens) {
-                            Text(series.averageLabel(MetricFormatter.tokens(average)))
-                        }
-                    }
-                }
-                .font(.caption)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                UsageBarChart(bars: series.bars, unit: series.unit, composition: composition, selection: $selectedBar)
-                    .frame(height: chartHeight)
-                if !composition.isEmpty {
-                    UsageLegend(
-                        composition: composition,
-                        shares: selectedBar.map { composition.shares(of: $0, metric: .tokens) }
-                            ?? periodShares(composition, bars: series.bars),
-                        format: MetricFormatter.tokens
-                    )
+    /// Which tools the total came from.
+    @ViewBuilder private var composition: some View {
+        if let clients = period.clients, period.totalTokens != nil {
+            let composition = UsageComposition.make(bars: [], metric: .tokens, period: clients)
+            let shares = composition.shares(of: clients, total: period.totalTokens)
+            if !composition.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    CompositionBar(shares, of: composition)
+                    UsageLegend(composition: composition, shares: shares, format: MetricFormatter.tokens)
                 }
             }
         }
-    }
-
-    /// The charted days stand in until a fixed range has loaded.
-    private func periodShares(_ composition: UsageComposition, bars: [UsageBar]) -> [UsageComposition.Share] {
-        if let clients = period.clients, period.totalTokens != nil {
-            return composition.shares(of: clients, total: period.totalTokens)
-        }
-        return composition.shares(of: bars.filter(\.inPeriod), metric: .tokens)
-    }
-
-    private func reading(of bar: UsageBar) -> String {
-        guard let tokens = bar.value(.tokens) else { return "—" }
-        let cost = bar.value(.cost).map {
-            " · " + MetricFormatter.historyCostFromUSD($0, unpricedTokens: bar.unpricedTokens, currency: preferences.currency)
-        }
-        return MetricFormatter.tokens(tokens) + (cost ?? "")
     }
 
     /// Rates the period does not have are left out rather than dashed.

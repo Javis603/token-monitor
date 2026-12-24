@@ -52,7 +52,7 @@ struct AppPreferencesTests {
             snapshotStore: SharedSnapshotStore(fileURL: nil)
         )
         #expect(OverviewSection.ordered(by: reloaded.overviewSectionOrder).map(\.id) ==
-            ["models", "summary", "limits", "tools", "devices", "sessions"])
+            ["models", "summary", "flow", "limits", "trend", "sessions", "tools", "devices"])
         #expect(reloaded.hiddenOverviewSections == ["trend", "devices"])
     }
 
@@ -129,10 +129,7 @@ struct AppPreferencesTests {
         #expect(MetricFormatter.currencyFromUSD(48.4, currency: .usd) == "$48.40")
         #expect(MetricFormatter.currencyFromUSD(10, currency: .hkd) == "HK$78.00")
         #expect(
-            MetricFormatter.remaining(
-                35,
-                locale: Locale(identifier: "zh-Hant")
-            ) == "35% 剩餘"
+            MetricFormatter.remaining(35) == "35% left"
         )
         #expect(
             MetricFormatter.accountCount(

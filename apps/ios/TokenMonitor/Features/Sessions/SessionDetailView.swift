@@ -22,7 +22,7 @@ struct SessionDetailView: View {
     }
 
     private func page(_ entry: SessionListEntry, now: Date) -> some View {
-        List {
+        PageList {
             Section {} header: {
                 header(entry, now: now)
             }

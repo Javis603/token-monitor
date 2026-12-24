@@ -52,7 +52,7 @@ struct WidgetSettingsView: View {
 
     var body: some View {
         @Bindable var preferences = preferences
-        Form {
+        PageForm {
             previewSection
             contentSection(preferences: $preferences)
             appearanceSection(preferences: $preferences)

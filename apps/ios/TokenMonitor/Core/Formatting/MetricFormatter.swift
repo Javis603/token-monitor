@@ -76,65 +76,23 @@ nonisolated enum MetricFormatter {
         return (value / 100).formatted(.percent.precision(.fractionLength(0)))
     }
 
-    static func remaining(_ value: Double, locale: Locale) -> String {
-        let percentage = percent(value)
-        return switch language(for: locale) {
-        case "zh-Hant": "\(percentage) 剩餘"
-        case "zh-Hans": "\(percentage) 剩余"
-        case "ja": "残り \(percentage)"
-        case "ko": "\(percentage) 남음"
-        default: "\(percentage) left"
-        }
-    }
+    // Quota readings keep the desktop app's English vocabulary in every
+    // language: `36% left`, `Reset 2d 2h`, `3 resets`.
 
-    static func resetCount(_ count: Int, locale: Locale) -> String {
-        switch language(for: locale) {
-        case "zh-Hant": "\(count) 次重設"
-        case "zh-Hans": "\(count) 次重置"
-        case "ja": "リセット \(count) 回"
-        case "ko": "재설정 \(count)회"
-        default: count == 1 ? "1 reset" : "\(count) resets"
-        }
-    }
+    static func remaining(_ percent: Double) -> String { "\(Self.percent(percent)) left" }
 
-    static func limitCountdown(to date: Date, now: Date = .now, locale: Locale) -> String {
+    static func resetCount(_ count: Int) -> String { count == 1 ? "1 reset" : "\(count) resets" }
+
+    static func limitCountdown(to date: Date, now: Date = .now) -> String {
         let seconds = date.timeIntervalSince(now)
-        guard seconds > 0 else {
-            return switch language(for: locale) {
-            case "zh-Hant": "現在"
-            case "zh-Hans": "现在"
-            case "ja": "今"
-            case "ko": "지금"
-            default: "Now"
-            }
-        }
+        guard seconds > 0 else { return "Now" }
         let totalMinutes = Int((seconds / 60).rounded())
         let days = totalMinutes / 1440
         let hours = (totalMinutes % 1440) / 60
         let minutes = totalMinutes % 60
-        let units = countdownUnits(for: locale)
-        if days > 0 { return "\(days)\(units.0)" + (hours > 0 ? " \(hours)\(units.1)" : "") }
-        if hours > 0 { return "\(hours)\(units.1)" + (minutes > 0 ? " \(minutes)\(units.2)" : "") }
-        return minutes > 0 ? "\(minutes)\(units.2)" : "<1\(units.2)"
-    }
-
-    /// The leading unit alone, for a column of countdowns.
-    static func shortCountdown(to date: Date, now: Date, locale: Locale) -> String {
-        let minutes = Int((date.timeIntervalSince(now) / 60).rounded())
-        let units = countdownUnits(for: locale)
-        if minutes >= 1440 { return "\(minutes / 1440)\(units.0)" }
-        if minutes >= 60 { return "\(minutes / 60)\(units.1)" }
-        return limitCountdown(to: date, now: now, locale: locale)
-    }
-
-    private static func countdownUnits(for locale: Locale) -> (String, String, String) {
-        switch language(for: locale) {
-        case "zh-Hant": ("日", "小時", "分鐘")
-        case "zh-Hans": ("天", "小时", "分钟")
-        case "ja": ("日", "時間", "分")
-        case "ko": ("일", "시간", "분")
-        default: ("d", "h", "m")
-        }
+        if days > 0 { return "\(days)d \(hours)h" }
+        if hours > 0 { return "\(hours)h \(minutes)m" }
+        return minutes > 0 ? "\(minutes)m" : "<1m"
     }
 
     static func accountCount(_ count: Int, locale: Locale) -> String {

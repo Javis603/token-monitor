@@ -8,7 +8,7 @@ struct SubscriptionDetailView: View {
 
     var body: some View {
         let today = BillingDay.string(from: .now)
-        List {
+        PageList {
             if let record = store.subscriptions.document?.subscriptions.first(where: { $0.id == recordID }) {
                 Section { SubscriptionRow(record: record, today: today) }
                 Section {

@@ -11,7 +11,7 @@ struct BreakdownDetailView: View {
         let all = kind.entries(in: period)
         let entries = query.isEmpty ? all : all.filter { kind.displayName(for: $0.id).localizedStandardContains(query) }
         let maximum = UsageRowPresentation.maximum(all.map(\.value))
-        List {
+        PageList {
             Section {
                 ForEach(entries) { BreakdownRow(kind: kind, entry: $0, total: period.totalTokens, maximum: maximum) }
             } header: {

@@ -6,7 +6,7 @@ struct OverviewSettingsView: View {
 
     var body: some View {
         @Bindable var preferences = preferences
-        List {
+        PageList {
             Section {
                 ForEach(sections) { section in
                     Toggle(isOn: visibility(of: section)) {

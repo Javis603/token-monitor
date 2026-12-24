@@ -9,7 +9,7 @@ nonisolated struct SessionPreviewPresentation {
     let running: Int
 
     static func make(_ entries: [SessionListEntry], now: Date, limit: Int = 3) -> Self {
-        let sorted = entries.filter { $0.group == nil }.sorted { precedes($0, $1, now: now) }
+        let sorted = ranked(entries, now: now)
         let rows = sorted.enumerated().compactMap { index, entry -> SessionListEntry? in
             if index < max(1, min(50, limit)) { return entry }
             return switch entry.activityState(at: now) {
@@ -18,6 +18,10 @@ nonisolated struct SessionPreviewPresentation {
             }
         }
         return Self(rows: rows, running: sorted.count { $0.isRunning(at: now) })
+    }
+
+    static func ranked(_ entries: [SessionListEntry], now: Date) -> [SessionListEntry] {
+        entries.filter { $0.group == nil }.sorted { precedes($0, $1, now: now) }
     }
 
     private static func precedes(_ lhs: SessionListEntry, _ rhs: SessionListEntry, now: Date) -> Bool {

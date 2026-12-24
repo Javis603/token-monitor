@@ -8,7 +8,7 @@ struct DevicesView: View {
         let period = store.selectedPeriod
         let devices = store.usageDevices(for: period)
         let maximum = UsageRowPresentation.maximum(devices.map { $0.period(period).totalTokens })
-        List {
+        PageList {
             Section {
                 ForEach(devices) { DeviceRow(device: $0, period: period, maximum: maximum) }
             } header: {

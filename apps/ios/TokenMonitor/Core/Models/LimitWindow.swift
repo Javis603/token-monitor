@@ -49,15 +49,6 @@ nonisolated struct LimitWindow: Decodable, Identifiable, Sendable {
         metric == "credits"
     }
 
-    /// What an even burn through the window would leave now, as desktop's Home
-    /// marks it. Only a window of known length that resets has such a pace.
-    func paceRemainingPercent(now: Date) -> Double? {
-        guard showMeter != false, !isCredits, boundaryKind.map({ $0 == "reset" }) ?? true,
-              let windowMinutes, windowMinutes > 0, let reset = Date.hubTimestamp(from: resetsAt) else { return nil }
-        let share = reset.timeIntervalSince(now) / (windowMinutes * 60)
-        return (0...1).contains(share) ? share * 100 : nil
-    }
-
     var effectiveRemainingPercent: Double? {
         if let remainingPercent {
             return min(100, max(0, remainingPercent))

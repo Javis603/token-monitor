@@ -218,6 +218,7 @@ actor HubClient: HubDataClient, LiveActivityClient {
                     guard row.range == name else { throw HubClientError.invalidResponse }
                     if let project = row.project, projects.updateValue(project, forKey: row.key) != nil { throw HubClientError.invalidResponse }
                     if var session = row.session {
+                        session.sourceDeviceID = device.id
                         session.sourceDeviceName = device.displayName
                         guard sessions.updateValue(session, forKey: row.key) == nil else { throw HubClientError.invalidResponse }
                     }

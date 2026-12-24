@@ -153,6 +153,8 @@ nonisolated struct SessionUsage: Decodable, Sendable {
     /// (`SESSION_ACTIVITY_CLIENTS` in shared/sessionActivityProviders.js).
     static let activityClients: Set<String> = ["claude", "codex", "antigravity"]
     var native: Bool? = nil
+    /// The one device that reported the session; nil when several did.
+    var sourceDeviceID: String? = nil
     var sourceDeviceName: String? = nil
 
     /// The live observation that currently applies, if any. The period's

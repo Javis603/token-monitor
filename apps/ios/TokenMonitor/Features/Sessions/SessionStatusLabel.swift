@@ -20,7 +20,7 @@ struct SessionStatusLabel: View {
                 .accessibilityLabel("Context used")
                 .accessibilityValue(MetricFormatter.percent(used))
             } else if let minutes = session?.cacheMinutesRemaining(at: now) {
-                Text("Cache \(minutes)m").foregroundStyle(.secondary)
+                Text(verbatim: "Cache \(minutes)m").foregroundStyle(.secondary)
             }
             switch state {
             case .running: badge("Running", color: DesignTokens.running)

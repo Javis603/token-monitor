@@ -324,12 +324,13 @@ final class TokenMonitorStore {
         }
         let botIDs = SessionListEntry.grokBotIDs(stats.periods ?? [:], authoritative: stats.grokBotSessionIds)
         let resolver = modelAliases.resolver(modelIDs: modelIDs)
+        let deviceNames = Dictionary((stats.devices ?? []).map { ($0.id, $0.displayName) }, uniquingKeysWith: { first, _ in first })
         displayPeriods = [:]
         for (name, period) in periods {
             var owners = recoveredOwners[name] ?? [:]
             for device in stats.devices ?? [] {
                 for key in device.periods?[name]?.sessions?.keys ?? Dictionary<String, SessionUsage>().keys {
-                    owners[key, default: []].append(device.displayName)
+                    owners[key, default: []].append(device.id)
                 }
             }
             var result = period
@@ -343,7 +344,10 @@ final class TokenMonitorStore {
             result.modelUnpricedTokens = ModelAliasSettings.fold(period.modelUnpricedTokens, using: resolver)
             result.sessions = period.sessions?.map { key, session in
                 var result = session
-                if let names = owners[key] { result.sourceDeviceName = names.count == 1 ? names[0] : nil }
+                if let ids = owners[key] {
+                    result.sourceDeviceID = ids.count == 1 ? ids[0] : nil
+                    result.sourceDeviceName = result.sourceDeviceID.flatMap { deviceNames[$0] }
+                }
                 if session.client == "cursor" {
                     result.grokBotSession = session.isGrokBot(key: key) || botIDs.contains(session.identityKey(fallback: key))
                 }
@@ -582,15 +586,25 @@ extension TokenMonitorStore {
     }
 
     #if DEBUG
-    /// Two readings a moment apart, as a device generating output would send.
+    func showSample(_ sample: HubStats) {
+        stats = sample
+        projectModelNames()
+    }
+
+    /// Two readings a moment apart, as devices generating output would send.
     func showSampleSpeed() {
+        guard var stats else { return }
         for (elapsed, output) in [(-1.0, 0.0), (0, 1_440)] {
-            var today = UsagePeriod.unknown
-            today.timedTokens = output
-            today.timedOutputTokens = output
-            today.timedDurationMs = output / 0.24
-            liveRateTracker.observe(HubStats(updatedAt: nil, periods: ["today": today], devices: nil, limits: nil, historyPreview: nil,
-                                             historyRevision: nil, staleAfterMs: nil, projectsIncomplete: nil), at: .now.addingTimeInterval(elapsed))
+            stats.devices = stats.devices?.enumerated().map { index, device in
+                let speed = [0.123, 0.066, 0.062][index % 3]
+                var today = UsagePeriod.unknown, device = device
+                (today.timedTokens, today.timedOutputTokens, today.timedDurationMs) = (output, output, output / speed)
+                today.modelThroughput = [index == 0 ? "claude-opus-4-8" : "gpt-5.5":
+                    ModelThroughput(timedTokens: output, timedOutputTokens: output, timedDurationMs: output / speed)]
+                device.periods = ["today": today]
+                return device
+            }
+            liveRateTracker.observe(stats, at: .now.addingTimeInterval(elapsed))
         }
     }
     #endif

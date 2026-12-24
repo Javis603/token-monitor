@@ -26,7 +26,7 @@ struct OverviewView: View {
                 HubUnavailableView(phase: store.phase, isRefreshing: store.isRefreshing, refresh: refresh)
             }
         }
-        .background(DesignTokens.canvas)
+        .background(PageBackdrop())
         .navigationTitle("Overview")
         .toolbarTitleDisplayMode(.inlineLarge)
         .toolbar {
@@ -61,8 +61,12 @@ struct OverviewView: View {
         switch section {
         case .summary:
             OverviewSummary()
+        case .flow:
+            LiveFlowSection()
         case .limits:
             LimitPreviewSection { selectedTab = .limits }
+        case .trend:
+            TrendPreviewSection { selectedTab = .insights }
         case .sessions:
             SessionsPreviewSection { selectedTab = .sessions }
         case .tools:

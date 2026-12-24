@@ -5,7 +5,7 @@ struct RegionSettingsView: View {
 
     var body: some View {
         @Bindable var preferences = preferences
-        Form {
+        PageForm {
             Section {
                 Picker("Language", selection: $preferences.language) {
                     ForEach(AppLanguage.allCases) { languageName($0).tag($0) }
