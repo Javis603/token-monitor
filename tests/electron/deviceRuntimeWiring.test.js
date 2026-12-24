@@ -369,6 +369,7 @@ test('a replay check can veto one source without suppressing a clear for the sam
       queue.rememberPendingLimitInvalidation({ ...account, source }, 'account-removed', {
         clear: true, refresh: false, shouldReplay: async () => source === 'oauth'
       });
+      queue.rememberPendingLimitInvalidation({ ...account, source }, 'account-added');
     }
     queue.rememberPendingLimitInvalidation({ provider: 'example' }, 'credential-change');
     await queue.drainPendingLimitInvalidations(runtime);

@@ -87,19 +87,24 @@ function createLimitInvalidationQueue(getRuntime) {
   function rememberPendingLimitInvalidation(scope, reason, options = {}) {
     const refresh = options.refresh !== false;
     const normalized = { ...scope, provider: String(scope?.provider || '').trim().toLowerCase() };
-    const key = limitInvalidationKey(normalized);
+    let key = limitInvalidationKey(normalized);
     const broadKey = `${normalized.provider}:*`;
     const broad = pendingLimitInvalidations.get(broadKey);
     if (normalized.provider === 'minimax' && normalized.source === 'api' && broad?.clear) {
       broad.refresh ||= refresh;
       return;
     }
+    if (key !== broadKey && options.clear === true && !refresh) {
+      // Removing or disabling an account cancels its pending refresh. Keep
+      // the clear independent so re-enabling cannot widen it or lose its guard.
+      pendingLimitInvalidations.delete(key);
+      key = `clear:${key}`;
+    }
     let clear = options.clear === true || pendingLimitInvalidations.get(key)?.clear === true;
     if (key === broadKey) {
       for (const [pendingKey, pending] of pendingLimitInvalidations) {
         if (pending.scope.provider !== normalized.provider) continue;
-        // A broad refresh can replace narrower refreshes. A standalone
-        // clear must keep its original scope, reason and replay check.
+        // A broad refresh replaces narrower refreshes, not standalone clears.
         if (pendingKey !== broadKey && pending.clear && !pending.refresh) continue;
         clear ||= pending.clear;
         pendingLimitInvalidations.delete(pendingKey);

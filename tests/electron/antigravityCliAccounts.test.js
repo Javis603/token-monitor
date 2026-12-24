@@ -722,7 +722,7 @@ test('switch waits for its target renewal without blocking the credential commit
 
 // A replacement runtime inherits the last snapshot. Force its first refresh
 // offline so a fresh quota cannot hide a lost or over-broad clear.
-for (const oauthAction of ['remove', 'disable']) {
+for (const oauthAction of ['remove', 'disable', 'disable then re-enable']) {
   for (const cliAction of ['switch', 'add', 'remove', 'remove shared']) {
     test(`runtime replacement: OAuth ${oauthAction} and CLI ${cliAction} preserve unrelated quota`, async t => {
       const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
@@ -749,6 +749,9 @@ for (const oauthAction of ['remove', 'disable']) {
       const result = oauthAction === 'remove' ? await oauth.removeAntigravityManagedAccount('linked')
         : await oauth.setAntigravityManagedAccountEnabled('linked', false);
       assert.ok(result.ok);
+      if (oauthAction === 'disable then re-enable') {
+        assert.ok((await oauth.setAntigravityManagedAccountEnabled('linked', true)).ok);
+      }
       if (cliAction === 'switch') await limitInvalidations.queueLimitInvalidation({ provider }, 'system-account-switch');
       if (cliAction === 'add') await invoke('addCliAccount');
       if (cliAction === 'remove') await invoke('removeCliAccount', 'saved-b');
@@ -840,11 +843,17 @@ test('a deferred removal retries an unreadable login once after refresh and resp
     });
     await invoke('removeCliAccount', 'b');
     const cleared = [];
+    const refresh = Promise.withResolvers();
     const runtime = {
       clearLimits: scope => cleared.push(scope.accountKey),
-      async refreshLimits() { await Promise.resolve(); refreshes++; }
+      async refreshLimits() { await refresh.promise; refreshes++; }
     };
-    await activate(runtime);
+    const draining = activate(runtime);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(checks, 1);
+    assert.deepEqual(cleared, []);
+    refresh.resolve();
+    await draining;
     assert.equal(checks, 2);
     assert.equal(refreshes, 1);
     assert.deepEqual(cleared, outcome === 'removed' ? ['b'] : []);

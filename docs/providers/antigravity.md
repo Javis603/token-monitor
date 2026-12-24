@@ -133,7 +133,7 @@ In **CLI only**, desktop refreshes each saved, inactive account in a private tem
 
 In a multi-account Limits group, ✓ indicates the local CLI login when saved sign-ins are available. Hover or focus another saved account to switch. Linked or remote quota alone does not grant a switch target.
 
-On Linux, switching checks that the Secret Service collection still matches the one read before the switch and writes to that exact path. On CLI versions with unified sessions, the session marker selects the unified credential instead of the legacy one. A change of slot during a switch invalidates the operation.
+On Linux, switching checks that the Secret Service collection still matches the one read before the switch and writes to that exact path. On CLI versions with unified sessions, the session marker selects the unified credential instead of the legacy one. Token Monitor checks the selected slot before writing and verifies the login afterward. Avoid signing in or out through `agy` during a switch. Another process can change the login between the last check and the write, and the switch can overwrite that change.
 
 **Switch** saves the departing login, restores the selected login and checks the stored identity. Reopen running CLI sessions to use the new account. Saved sign-ins are encrypted with Electron’s system-backed safe storage in the local credential store. Removing a saved copy leaves the active CLI login intact.
 
