@@ -128,7 +128,7 @@ async function get(path) {
 }
 
 const listKey = () => (state.view === "people" ? `${state.period}|${state.sort}|${state.scope}` : `${state.period}|${state.view}`);
-const placeKey = () => `${state.period}|${state.sort}`;
+const placeKey = () => `${state.period}|${state.sort}|${me()}`;
 
 async function fetchList(offset) {
   const { period, sort, scope } = state;
@@ -291,7 +291,10 @@ function paintRows() {
   moreObserver?.disconnect();
   ownObserver?.disconnect();
   paintHead();
-  if (state.view === "people" && state.scope === "all" && list?.rows) byId("lbLede").textContent = list.people ? say("lede", { people: count(list.people), tokens: tokens(list.tokens), cost: cost(list.cost) }) : app("leaderboard.empty");
+  const ranking = lists.get(`${state.period}|${state.sort}|all`);
+  if (ranking?.rows) byId("lbLede").textContent = ranking.people ? say("lede", { people: count(ranking.people), tokens: tokens(ranking.tokens), cost: cost(ranking.cost) }) : app("leaderboard.empty");
+  // No ranking was read for this period, so there are no totals to show.
+  else if (state.view !== "people" || state.scope !== "all") byId("lbLede").textContent = "\u00a0";
   const signature = `${listKey()}|${locale()}|${me()}`;
   holder.classList.toggle("is-loading", !list?.rows && !list?.failed);
   if (!list?.rows) {
@@ -350,12 +353,14 @@ function setupSearch() {
   const input = box.querySelector("input");
   const found = box.querySelector("div");
   let timer;
-  const close = () => { found.hidden = true; };
+  let asked = 0;
+  const close = () => { asked += 1; found.hidden = true; };
   const run = async () => {
     const query = input.value.trim();
     if (!query) return close();
+    const own = asked += 1;
     const rows = await get(`/v1/search?q=${encodeURIComponent(query)}`).then(answer => answer.rows, () => null);
-    if (query !== input.value.trim()) return;
+    if (own !== asked || query !== input.value.trim()) return;
     found.replaceChildren(...(rows?.length ? rows.slice(0, 8).map(row => h("a", { href: addressOf({ ...state, user: row.login }), "data-person": row.login }, avatar(row, 26), h("b", {}, nameOf(row)), h("small", {}, `@${row.login}`)))
       : [h("p", {}, rows ? say("noMatch") : app("leaderboard.errorUnavailable"))]));
     found.hidden = false;
@@ -530,8 +535,11 @@ function asDataUrl(blob) {
 
 /** A 1200 × 630 picture of this period. An image inside an SVG cannot load anything, so the avatar goes in as data. */
 async function shareCard(detail) {
-  const standing = detail.periods[state.sort][state.period];
-  const second = SORTS.find(id => id !== state.sort);
+  // Read before waiting for the picture: the visitor may pick another period meanwhile.
+  const { sort, period } = state;
+  const heading = title();
+  const standing = detail.periods[sort][period];
+  const second = SORTS.find(id => id !== sort);
   const figure = (id) => (standing ? amount(standing, id) : "—");
   const face = await fetch(avatarUrl(detail.id, 160)).then(response => (response.ok ? response.blob() : Promise.reject())).then(asDataUrl).catch(() => "");
   const map = heatmap(detail, 16, 4.6);
@@ -544,9 +552,9 @@ async function shareCard(detail) {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang TC','Microsoft JhengHei',sans-serif">
 <defs><radialGradient id="g" cx="1" cy="0" r="1.1"><stop offset="0" stop-color="#1d3a63"/><stop offset=".55" stop-color="#0c1420"/><stop offset="1" stop-color="#080b10"/></radialGradient><clipPath id="c"><circle cx="112" cy="104" r="40"/></clipPath></defs>
 <rect width="1200" height="630" fill="url(#g)"/><circle cx="112" cy="104" r="40" fill="#ffffff14"/>${face ? `<image href="${face}" x="72" y="64" width="80" height="80" clip-path="url(#c)"/>` : ""}
-${text(174, 100, 34, "#f7faff", name, 'font-weight="600"')}${text(174, 133, 21, "#9aa7b8", `@${detail.login}`)}${text(1128, 112, 23, "#b4c0cf", `Token Monitor · ${title()}`, end)}
+${text(174, 100, 34, "#f7faff", name, 'font-weight="600"')}${text(174, 133, 21, "#9aa7b8", `@${detail.login}`)}${text(1128, 112, 23, "#b4c0cf", `Token Monitor · ${heading}`, end)}
 ${text(68, 338, 148, "#f7faff", standing ? count(standing.rank) : "—", 'font-weight="600" letter-spacing="-5" id="rank"')}${text(72, 386, 24, "#9aa7b8", standing ? `/ ${count(standing.people)}` : "")}
-${text(1128, 274, 56, "#f7faff", figure(state.sort), `${end} font-weight="600"`)}${text(1128, 306, 21, "#9aa7b8", app(`leaderboard.sort.${state.sort}`), end)}
+${text(1128, 274, 56, "#f7faff", figure(sort), `${end} font-weight="600"`)}${text(1128, 306, 21, "#9aa7b8", app(`leaderboard.sort.${sort}`), end)}
 ${text(1128, 364, 38, "#c3d6f2", figure(second), `${end} font-weight="600"`)}${text(1128, 393, 21, "#9aa7b8", app(`leaderboard.sort.${second}`), end)}
 <g transform="translate(72 438) scale(${scale})">${cells}</g></svg>`;
 }
@@ -563,10 +571,10 @@ async function asPng(svg) {
 async function openShare(detail) {
   const dialog = byId("lbShare");
   hideTip();
-  const png = await asPng(await shareCard(detail));
-  const file = new File([png], `${detail.login}-token-monitor.png`, { type: "image/png" });
   const link = new URL(addressOf(state), location.href);
   link.searchParams.delete("lang");
+  const png = await asPng(await shareCard(detail));
+  const file = new File([png], `${detail.login}-token-monitor.png`, { type: "image/png" });
   const picture = URL.createObjectURL(png);
   const copy = button("lb-button", say("copy"), () => navigator.clipboard.writeText(link.href).then(() => { copy.textContent = say("copied"); }, () => prompt(say("copy"), link.href)));
   // Phones hand the picture and the link to another app; elsewhere it is saved.
