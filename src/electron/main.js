@@ -678,6 +678,16 @@ function antigravityCliAccountService() {
     }
   });
 }
+function refreshCliProfiles(result) {
+  if (result.ok && normalizeAntigravityQuotaSource(settings?.antigravityQuotaSource) === 'cli') {
+    if (result.removedAccountKey) {
+      deviceRuntimeHandle?.clearLimits({ provider: 'antigravity', accountKey: result.removedAccountKey }, 'account-removed');
+    }
+    void queueLimitInvalidation({ provider: 'antigravity' }, 'credential-change').catch(() => {});
+  }
+  return result;
+}
+
 function antigravityAccountService() {
   return antigravityAccountsOwner ||= createAntigravityAccountService({
     slotPersistence: ordinarySlotPersistence('antigravity'),
@@ -889,7 +899,7 @@ function electronLimitsDeps() {
   return {
     fetch: electronLimitsFetch(),
     resolveLimitsCliEnv,
-    antigravityCliQuota: deps => antigravityCliAccountService().readQuota(deps),
+    antigravityCliQuota: (deps, includeSaved) => antigravityCliAccountService().readQuota(deps, includeSaved),
     mimoExchangeFetch: ensureMimoExchangeFetch(),
     museWebFetch: ensureMimoExchangeFetch(),
     claudeWebFetch: electronClaudeWebFetch,
@@ -8515,11 +8525,11 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('app:openUserData', () => shell.openPath(app.getPath('userData')));
   ipcMain.handle('antigravity:accounts', () => antigravityAccountsForRenderer());
-  ipcMain.handle('antigravity:cliAccounts', () => antigravityCliAccountService().state());
-  ipcMain.handle('antigravity:addCliAccount', () => antigravityCliAccountService().addAccount());
+  ipcMain.handle('antigravity:cliAccounts', (_event, savedOnly) => antigravityCliAccountService().state(savedOnly === true));
+  ipcMain.handle('antigravity:addCliAccount', () => antigravityCliAccountService().addAccount().then(refreshCliProfiles));
   ipcMain.handle('antigravity:cancelCliLogin', () => antigravityCliAccountsOwner?.cancelLogin());
   ipcMain.handle('antigravity:switchCliAccount', (_event, id) => antigravityCliAccountService().switchTo(id));
-  ipcMain.handle('antigravity:removeCliAccount', (_event, id) => antigravityCliAccountService().remove(id));
+  ipcMain.handle('antigravity:removeCliAccount', (_event, id) => antigravityCliAccountService().remove(id).then(refreshCliProfiles));
   ipcMain.handle('workbuddy:accounts', () => workbuddyAccountsForRenderer());
   ipcMain.handle('workbuddy:addAccount', (_event, realm) => workbuddyAccountOperation((service) => service.addAccount(realm)));
   ipcMain.handle('workbuddy:cancelLogin', () => workbuddyManagedAccountService?.cancelLogin() || false);

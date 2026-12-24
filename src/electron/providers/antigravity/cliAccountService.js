@@ -1,11 +1,17 @@
 // @ts-check
 'use strict';
 
-const { readAntigravityCliQuota } = require('../../../shared/providers/antigravity/cliQuota');
+const fs = require('node:fs/promises');
+const { rmSync } = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { isolatedEnvironment } = require('./cliLogin');
+const { findAgy, readAntigravityCliQuota } = require('../../../shared/providers/antigravity/cliQuota');
 const { accountKey } = require('../../../shared/providers/antigravity/oauth');
 const { hashKey } = require('../../../shared/hashKey');
 const { credentialError, createCliCredentialStore, parseCliCredential } = require('./cliCredentials');
 
+/** @typedef {NonNullable<Parameters<typeof readAntigravityCliQuota>[0]>} QuotaDeps */
 /** @typedef {NonNullable<ReturnType<typeof parseCliCredential>>} CliCredential */
 /** @typedef {ReturnType<typeof createCliCredentialStore>} CliCredentialStore */
 /** @typedef {InstanceType<typeof import('../../../shared/credentialStore').CredentialStore>} CredentialStore */
@@ -81,8 +87,9 @@ function createAntigravityCliAccountService({ storage, getCredentialStore, login
     };
   }
 
-  async function state() {
+  async function state(savedOnly = false) {
     const accounts = readAccounts();
+    if (savedOnly && !accounts.length) return stateFor([], null);
     // Opening settings should not request Keychain access before the
     // user has opted into saving CLI sign-ins.
     if (readEmail && !accounts.length) {
@@ -109,17 +116,88 @@ function createAntigravityCliAccountService({ storage, getCredentialStore, login
     return next;
   }
 
+  /** @param {CliCredential} account @param {QuotaDeps} deps */
+  async function probeSaved(account, deps) {
+    const command = findAgy(deps.env || process.env);
+    if (!command) return null;
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'tm-agy-quota-'));
+    // Immediate desktop exit does not wait for asynchronous cleanup.
+    const cleanup = () => {
+      try { rmSync(home, { recursive: true, force: true }); } catch { /* retry in finally */ }
+    };
+    deps.signal?.addEventListener('abort', cleanup, { once: true });
+    try {
+      deps.signal?.throwIfAborted();
+      const env = isolatedEnvironment(deps.env || process.env, home);
+      env.PATH = [path.dirname(command), env.PATH].filter(Boolean).join(path.delimiter);
+      const store = createCliCredentialStore({ home, env });
+      await store.replace(await store.read(), account.contents);
+      const seeded = await store.read();
+      const reading = await readAntigravityCliQuota({ ...deps, env, resolveLimitsCliEnv: undefined }, account.email);
+      const renewed = parseCliCredential((await store.read()).contents);
+      if (!renewed || renewed.email !== account.email) return null;
+      if (renewed.contents !== seeded.contents) {
+        // Queue only the compare-and-save, never the network request. A
+        // removal, re-login or switch while probing takes precedence.
+        const update = lane.then(() => {
+          if (deps.signal?.aborted) return;
+          const accounts = readAccounts();
+          if (accounts.some(item => item.contents === account.contents)) save(accounts, renewed);
+        });
+        lane = update.catch(() => {});
+        await update;
+      }
+      return reading;
+    } finally {
+      deps.signal?.removeEventListener('abort', cleanup);
+      await fs.rm(home, { recursive: true, force: true, maxRetries: 3 });
+    }
+  }
+
+  /** @param {QuotaDeps} deps @param {CliCredential[]} accounts */
+  async function readProfiles(deps, accounts) {
+    const live = await loginStore.read();
+    const current = parseCliCredential(live.contents);
+    if (live.contents !== null && !current) throw credentialError('cliNoLogin');
+    const profiles = accounts.filter(item => item.email !== current?.email);
+    if (current) profiles.unshift(current);
+    const env = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(deps.env || process.env, deps.signal) : deps.env;
+    const resolved = { ...deps, env, resolveLimitsCliEnv: undefined };
+    // Limit concurrent CLI processes regardless of the number of saved logins.
+    const readings = [];
+    for (let i = 0; i < profiles.length; i += 3) {
+      deps.signal?.throwIfAborted();
+      readings.push(...await Promise.all(profiles.slice(i, i + 3).map(async account => {
+        try {
+          const reading = account === current
+            ? await readAntigravityCliQuota(resolved)
+            : await probeSaved(account, resolved);
+          if (reading && 'accountEmail' in reading && reading.accountEmail === account.email) return reading;
+        } catch {
+          deps.signal?.throwIfAborted();
+        }
+        return { accountEmail: account.email, windows: [] };
+      })));
+    }
+    deps.signal?.throwIfAborted();
+    return readings;
+  }
+
   return {
     // Probes scheduled during a credential replacement must wait for it to settle.
-    readQuota: async (/** @type {Parameters<typeof readAntigravityCliQuota>[0]} */ deps) => {
+    readQuota: async (/** @type {QuotaDeps} */ deps, includeSaved = false) => {
       await lane;
+      if (includeSaved) {
+        const accounts = readAccounts();
+        if (accounts.length) return readProfiles(deps, accounts);
+      }
       return readAntigravityCliQuota(deps);
     },
     // A slow external login check must not block a user-initiated save.
     // The renderer discards observations superseded by a mutation.
-    state: async () => {
+    state: async (savedOnly = false) => {
       try {
-        return { ok: true, ...await state() };
+        return { ok: true, ...await state(savedOnly) };
       } catch {
         return { ok: false, errorCode: 'credentialStorageUnavailable' };
       }
@@ -159,10 +237,13 @@ function createAntigravityCliAccountService({ storage, getCredentialStore, login
     },
     remove: (/** @type {string} */ id) => run(async () => {
       const accounts = readAccounts();
-      const remaining = accounts.filter(account => accountId(account.email) !== id);
+      const removed = accounts.find(account => accountId(account.email) === id);
+      const remaining = accounts.filter(account => account !== removed);
       if (remaining.length !== accounts.length) writeAccounts(remaining);
       const live = await loginStore.read().catch(() => null);
-      return stateFor(remaining, parseCliCredential(live?.contents));
+      const current = parseCliCredential(live?.contents);
+      return { ...stateFor(remaining, current),
+        removedAccountKey: removed && live && removed.email !== current?.email ? accountKey(removed.email) : null };
     }),
     switchTo: (/** @type {string} */ id) => run(async () => {
       const accounts = readAccounts();

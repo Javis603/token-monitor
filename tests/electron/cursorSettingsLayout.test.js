@@ -578,7 +578,7 @@ test('Codex system account switching is exposed from limits account rows', () =>
   // The account control and the active-account/live derivation are the host's,
   // injected as `accountControl` and `codexAccounts`; the view never reads them
   // off the renderer's own state.
-  assert.match(renderHead, /accountControl\.render\(\{/);
+  assert.match(renderHead, /\(controlOptions\.control \|\| accountControl\)\.render\(\{/);
   // The ✓ tracks state.codexActiveAccount only (the account THIS device's Codex
   // is signed into). It must NOT re-derive "live" from the row being rendered:
   // in sync mode that row can be a remote device's record for a different account.
@@ -594,8 +594,8 @@ test('Codex system account switching is exposed from limits account rows', () =>
 
   const control = functionBodyBeforeMarker(
     accountControl,
-    'createCodexAccountControl',
-    '\n  return { createCodexAccountControl };'
+    'createAccountControl',
+    '\n  return { createAccountControl,'
   );
   assert.match(control, /zone\.className = 'limit-account-active-zone'/);
   assert.match(control, /popover\.className = 'limit-account-active-popover'/);

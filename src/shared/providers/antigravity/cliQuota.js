@@ -66,8 +66,8 @@ function runAgy(command, args, timeout, deps) {
   });
 }
 
-/** @param {CliDeps} [deps] */
-async function readAntigravityCliQuota(deps = {}) {
+/** @param {CliDeps} [deps] @param {string} [expectedEmail] */
+async function readAntigravityCliQuota(deps = {}, expectedEmail) {
   const env = deps.env || process.env;
   const command = findAgy(env);
   if (!command) return null;
@@ -82,6 +82,14 @@ async function readAntigravityCliQuota(deps = {}) {
   const usageArgs = major > 1 || minor > 5 || (minor === 5 && patch >= 22)
     ? ['usage', '--json']
     : ['-p', '/usage', '--output-format', 'json', '--log-file', os.devNull];
+  // Saved profiles require file-store isolation and the dedicated usage
+  // command. Serialize status and usage so token renewals cannot race.
+  if (expectedEmail) {
+    if (usageArgs[0] !== 'usage' || await readLoginEmail(command, cliDeps) !== expectedEmail) return null;
+    const reading = parseCliUsage(await runAgy(command, usageArgs, 20_000, cliDeps));
+    if (!reading || await readLoginEmail(command, cliDeps) !== expectedEmail) return null;
+    return { ...reading, accountEmail: expectedEmail };
+  }
   // The usage report has no identity. Ask the same CLI once alongside it.
   // An older or signed-out CLI can still supply device-scoped quota.
   const cancel = new AbortController();

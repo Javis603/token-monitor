@@ -9,6 +9,15 @@ const path = require('node:path');
 const { findAgy } = require('../../../shared/providers/antigravity/cliQuota');
 const { createCliCredentialStore, credentialError, parseCliCredential } = require('./cliCredentials');
 
+/** @param {NodeJS.ProcessEnv} env @param {string} home */
+function isolatedEnvironment(env, home) {
+  /** @type {NodeJS.ProcessEnv} */
+  const isolated = { ...env, HOME: home, USERPROFILE: home, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: 'true',
+    AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
+  delete isolated.GEMINI_HOME;
+  return isolated;
+}
+
 /**
  * agy opens the browser and owns the loopback callback. Keep both its login
  * file and working directory separate from the running CLI and user projects.
@@ -20,10 +29,7 @@ async function loginWithAgy(signal, { env = process.env, spawnCli = spawn, timeo
   if (!command) throw credentialError('cliMissing');
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'tm-agy-login-'));
   try {
-    /** @type {NodeJS.ProcessEnv} */
-    const isolated = { ...env, HOME: home, USERPROFILE: home, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: 'true',
-      AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
-    delete isolated.GEMINI_HOME;
+    const isolated = isolatedEnvironment(env, home);
     signal.throwIfAborted();
     await new Promise((resolve, reject) => {
       const child = spawnCli(command, ['login'], { cwd: home, env: isolated, stdio: 'ignore', windowsHide: true });
@@ -59,4 +65,4 @@ async function loginWithAgy(signal, { env = process.env, spawnCli = spawn, timeo
   }
 }
 
-module.exports = { loginWithAgy };
+module.exports = { loginWithAgy, isolatedEnvironment };

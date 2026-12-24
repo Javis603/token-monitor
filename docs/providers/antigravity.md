@@ -107,7 +107,7 @@ Antigravity quota collection starts in `fetchAntigravityLimits()` in `src/shared
 
 Settings → AI Tool Limits → Antigravity → Connection controls which sources this device queries.
 
-- **CLI only** (default) reads the currently signed-in CLI, even when managed accounts are enabled.
+- **CLI only** (default) reads the current CLI login and, on desktop, the other saved CLI sign-ins. Linked OAuth accounts do not participate.
 - **Auto** tries the signed-in `agy` CLI first when there are no enabled managed accounts, then falls back to local RPC. With enabled managed accounts, it uses local RPC (which may be anonymous) and OAuth readings concurrently, keeping identified accounts separate when identity is available.
 - **Linked accounts only** refreshes enabled OAuth accounts.
 
@@ -121,7 +121,7 @@ Local RPC probes try the running sources in this order. A desktop installation c
 
 In **Auto** with enabled managed accounts, a successful local RPC snapshot with a trusted email replaces the remote result for the matching account. When both sources return grouped windows for that account, groups present only in OAuth (such as `Gemini 4 Argon` when the local language server predates Hub 2.16.0) are retained alongside the live local groups.
 
-When linked-account collection is enabled, an account-scoped manual refresh fetches only the requested OAuth account. Under **Settings → AI Tool Limits → Antigravity → Connection**, **CLI only** is the default (including after upgrading from settings without `antigravityQuotaSource`), so undocumented local RPC and internal OAuth endpoints stay opt-in until explicitly confirmed in Settings, and adding standalone OAuth accounts is available only after switching to **Auto** or **Linked accounts only**. Switching to **Linked accounts only** stops both local quota readers on this device and removes their cached quota rows while saved OAuth accounts continue to refresh according to their enabled state; switching to **CLI only** reads only the signed-in `agy` CLI and pauses local OAuth and RPC polling on this device.
+When linked-account collection is enabled, an account-scoped manual refresh fetches only the requested OAuth account. Under **Settings → AI Tool Limits → Antigravity → Connection**, **CLI only** is the default (including after upgrading from settings without `antigravityQuotaSource`), so undocumented local RPC and internal OAuth endpoints stay opt-in until explicitly confirmed in Settings, and adding standalone OAuth accounts is available only after switching to **Auto** or **Linked accounts only**. Switching to **Linked accounts only** stops both local quota readers on this device and removes their cached quota rows while saved OAuth accounts continue to refresh according to their enabled state; switching to **CLI only** pauses local OAuth and RPC polling on this device.
 
 ### Switching the CLI account
 
@@ -129,11 +129,15 @@ Open **Settings → AI Tool Limits → Antigravity** to see the current personal
 
 In **CLI only**, choose **Add account** and complete Google sign-in in your browser. Token Monitor runs `agy login` in a temporary home with file storage forced. The CLI handles the browser callback. Token Monitor saves the new sign-in automatically and removes the temporary home. Adding another account leaves the live CLI unchanged until you choose **Switch**. Signing in again to the active account also renews the live CLI login. In **Auto** and **Linked accounts only**, **Add account** still adds a standalone OAuth account. If both sign-ins share an email, they appear on one row. **Remove** targets the saved CLI copy in **CLI only** and the linked OAuth account in the other modes. When only the linked account is saved, **CLI only** offers no **Remove** on the shared row.
 
+In **CLI only**, desktop refreshes each saved, inactive account in a private temporary home using file storage and `agy usage --json` (1.5.22 or newer). Up to three accounts are checked at once. The CLI must identify the expected email before and after usage. An identity mismatch or a failed check makes only that reading unavailable. A renewed sign-in replaces its encrypted copy only if the original copy is still current. The live login is read once, even if also saved.
+
+In a multi-account Limits group, ✓ indicates the local CLI login when saved sign-ins are available. Hover or focus another saved account to switch. Linked or remote quota alone does not grant a switch target.
+
 On CLI versions with unified sessions, the session marker selects the unified credential instead of the legacy one. A change of slot during a switch invalidates the operation.
 
 **Switch** saves the departing login, restores the selected login and checks the stored identity. Reopen running CLI sessions to use the new account. Saved sign-ins are encrypted with Electron’s system-backed safe storage in the local credential store. Removing a saved copy leaves the active CLI login intact.
 
-When the CLI supplies quota (**CLI only**, or **Auto** without enabled linked accounts), switching in Token Monitor cancels outstanding quota probes before replacing the login. New CLI probes wait for the switch to finish. A fresh reading then replaces the previous CLI quota. Otherwise switching leaves linked-account refreshes alone. Standalone OAuth account settings and saved sign-ins are independent of the CLI switcher.
+When the CLI supplies quota (**CLI only**, or **Auto** without enabled linked accounts), switching in Token Monitor cancels outstanding quota probes before replacing the login. New CLI probes wait for the switch to finish. A fresh probe then repopulates CLI quota for the selected mode. Otherwise switching leaves linked-account refreshes alone. Standalone OAuth account settings and saved sign-ins are independent of the CLI switcher.
 
 ### Local RPC
 

@@ -350,3 +350,122 @@ test('agy cancellation removes the temporary home before the child closes', asyn
   close();
   await assert.rejects(pending, { code: 'cancelled' });
 });
+
+function quotaFixture(t, onUsage = () => {}) {
+  const { service, tokenFile } = fixture(t);
+  const home = path.resolve(tokenFile, '../../..');
+  fs.writeFileSync(path.join(home, process.platform === 'win32' ? 'agy.exe' : 'agy'), '');
+  const homes = new Set();
+  const deps = {
+    env: { PATH: home, HOME: home, GEMINI_HOME: 'must-not-leak' },
+    execFile(_command, args, { env }, callback) {
+      queueMicrotask(() => {
+        if (args[0] === '--version') return callback(null, '1.6.1');
+        if (args[0] === 'help') return callback(null, '  --status  Check login');
+        const file = path.join(env.HOME, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+        const email = JSON.parse(fs.readFileSync(file)).id_token_email;
+        if (env.HOME !== home) {
+          homes.add(env.HOME);
+          assert.equal(env.HOME, env.USERPROFILE);
+          assert.equal(env.GEMINI_HOME, undefined);
+          assert.equal(env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, 'true');
+        }
+        if (args[0] === 'login') return callback(null, `Signed in as ${email} (Google OAuth).`);
+        assert.deepEqual(args, ['usage', '--json']);
+        const answer = () => callback(null, JSON.stringify({
+          status: 'SUCCESS', num_turns: 0, command: { data: { groups: [{
+            name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: email.startsWith('a') ? 0.3 : 0.8 }]
+          }] } }
+        }));
+        if (!onUsage(email, file, answer)) answer();
+      });
+      return { kill() {} };
+    }
+  };
+  const add = async email => {
+    writePrivateJsonAtomic(tokenFile, login(email));
+    return (await service.addAccount()).activeId;
+  };
+  return { service, tokenFile, homes, deps, add };
+}
+
+test('CLI only reads the live account once, isolates saved profiles and retains renewed logins', async t => {
+  const { service, tokenFile, homes, deps, add } = quotaFixture(t, (email, file) => {
+    if (email.startsWith('b')) writePrivateJsonAtomic(file, login(email, 'renewed'));
+  });
+  const b = await add('b@example.test');
+  await add('a@example.test');
+  const original = fs.readFileSync(tokenFile);
+  const rows = await service.readQuota(deps, true);
+  assert.deepEqual(rows.map(row => [row.accountEmail, row.windows[0].remainingFraction]),
+    [['a@example.test', 0.3], ['b@example.test', 0.8]]);
+  assert.equal(homes.size, 1);
+  assert.ok([...homes].every(home => !fs.existsSync(home)));
+  assert.deepEqual(fs.readFileSync(tokenFile), original);
+  assert.equal((await service.readQuota(deps, false)).accountEmail, 'a@example.test');
+  assert.equal(homes.size, 1);
+  assert.equal((await service.switchTo(b)).ok, true);
+  assert.equal(JSON.parse(fs.readFileSync(tokenFile)).token.access_token, 'renewed');
+});
+
+test('a changed identity discards the isolated reading and never replaces the saved login', async t => {
+  const { service, tokenFile, deps, add } = quotaFixture(t, (email, file) => {
+    if (email.startsWith('b')) writePrivateJsonAtomic(file, login('a@example.test'));
+  });
+  const b = await add('b@example.test');
+  await add('a@example.test');
+  const rows = await service.readQuota(deps, true);
+  assert.ok(rows[0].windows.length);
+  assert.deepEqual(rows[1], { accountEmail: 'b@example.test', windows: [] });
+  await service.switchTo(b);
+  assert.equal(JSON.parse(fs.readFileSync(tokenFile)).id_token_email, 'b@example.test');
+});
+
+test('a late CLI token renewal cannot recreate a removed account', async t => {
+  const started = Promise.withResolvers();
+  const { service, deps, add } = quotaFixture(t, (email, file, answer) => {
+    if (!email.startsWith('b')) return false;
+    writePrivateJsonAtomic(file, login(email, 'late'));
+    started.resolve(answer);
+    return true;
+  });
+  const b = await add('b@example.test');
+  await add('a@example.test');
+  const pending = service.readQuota(deps, true);
+  const finish = await started.promise;
+  await service.remove(b);
+  finish();
+  await pending;
+  assert.deepEqual((await service.state()).accounts.map(a => a.accountEmail), ['a@example.test']);
+});
+
+test('Limits marks only the local CLI identity and switches only saved targets in grouped rows', () => {
+  const cli = { activeAccountKey: 'a', accounts: [{ id: 'local-b', accountKey: 'b' }] };
+  const owner = require('../../src/electron/renderer/providers/antigravity/windows')({ antigravityAccounts: { state: () => cli } });
+  const options = key => owner.accountControlOptions({ accountKey: key }, { accountRow: true });
+  assert.equal(options('a').active, true);
+  assert.equal(options('b').switchAccount.id, 'local-b');
+  assert.equal(options('remote').switchAccount, undefined);
+  assert.equal(owner.accountControlOptions({ accountKey: 'a' }, {}), null);
+});
+
+test('a new login wins over an older CLI quota renewal still in flight', async t => {
+  const started = Promise.withResolvers();
+  const { service, tokenFile, deps, add } = quotaFixture(t, (email, file, answer) => {
+    if (!email.startsWith('b')) return false;
+    writePrivateJsonAtomic(file, login(email, 'late'));
+    started.resolve(answer);
+    return true;
+  });
+  const b = await add('b@example.test');
+  const a = await add('a@example.test');
+  const pending = service.readQuota(deps, true);
+  const finish = await started.promise;
+  writePrivateJsonAtomic(tokenFile, login('b@example.test', 'new-login'));
+  assert.equal((await service.addAccount()).ok, true);
+  await service.switchTo(a);
+  finish();
+  await pending;
+  await service.switchTo(b);
+  assert.equal(JSON.parse(fs.readFileSync(tokenFile)).token.access_token, 'new-login');
+});

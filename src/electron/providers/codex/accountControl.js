@@ -5,10 +5,11 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.TokenMonitorCodexAccountControl = api;
 })(typeof window !== 'undefined' ? window : null, function createCodexAccountControlApi() {
-  // Limits, Settings and Edge Dock share the same Codex account action.
+  // Each provider owns its switch state. Keep the Codex API for existing surfaces.
   // Keep its DOM, hover lifetime, global in-flight lock and failure state here;
   // each surface only supplies the switch transport and its post-switch update.
-  function createCodexAccountControl(options = {}) {
+  function createAccountControl(options = {}) {
+    const provider = options.providerLabel || 'Codex';
     const documentRef = options.document;
     const translate = typeof options.translate === 'function' ? options.translate : (key) => key;
     const requestRender = typeof options.requestRender === 'function' ? options.requestRender : () => {};
@@ -77,7 +78,7 @@
     }
 
     function failureMessage(resultOrError) {
-      return resultOrError?.error || resultOrError?.message || translate('limits.codex.switchFailed');
+      return resultOrError?.error || resultOrError?.message || translate('limits.codex.switchFailed', { provider });
     }
 
     async function switchTo(accountId) {
@@ -129,7 +130,7 @@
       button.className = 'limit-account-switch-button';
       button.disabled = Boolean(controlState.switchingAccountId);
       button.setAttribute('aria-label', failed || translate('limits.codex.switchAccountTitle', {
-        account: accountLabel || translate('settings.codex.unnamedAccount')
+        provider, account: accountLabel || translate('settings.codex.unnamedAccount', { provider })
       }));
       button.textContent = switching
         ? translate('limits.codex.switching')
@@ -173,5 +174,5 @@
     return { deferRender, render, stateSignature, switchTo };
   }
 
-  return { createCodexAccountControl };
+  return { createAccountControl, createCodexAccountControl: createAccountControl };
 });

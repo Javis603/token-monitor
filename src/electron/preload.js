@@ -149,7 +149,7 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   replayOnboarding: () => ipcRenderer.invoke('onboarding:replay'),
   antigravity: {
     accounts: () => ipcRenderer.invoke('antigravity:accounts'),
-    cliAccounts: () => ipcRenderer.invoke('antigravity:cliAccounts'),
+    cliAccounts: (savedOnly) => ipcRenderer.invoke('antigravity:cliAccounts', savedOnly),
     addCliAccount: () => ipcRenderer.invoke('antigravity:addCliAccount'),
     cancelCliLogin: () => ipcRenderer.invoke('antigravity:cancelCliLogin'),
     switchCliAccount: (id) => ipcRenderer.invoke('antigravity:switchCliAccount', id),

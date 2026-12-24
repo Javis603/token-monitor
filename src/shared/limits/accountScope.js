@@ -64,7 +64,7 @@
 
   function scheduledRefreshScope(row) {
     const provider = clean(row?.provider);
-    // The CLI can only probe the currently signed-in account, even after a switch.
+    // A CLI refresh discovers the current login and all saved profiles together.
     if (provider === 'antigravity' && row.source === 'cli') return { provider };
     return {
       provider,

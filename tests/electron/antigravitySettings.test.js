@@ -58,7 +58,7 @@ test('Antigravity settings manage linked quota accounts and expose CLI account s
   assert.match(antigravitySetup, /refreshStats\(\{ force: true \}\)\.catch\(\(\) => \{\}\)/);
   assert.doesNotMatch(antigravitySetup, /await refreshStats\(\{ force: true \}\);/);
   assert.doesNotMatch(antigravityRenderer, /managed-account-remove-label/);
-  assert.match(antigravityRenderer, /window\.tokenMonitor\.antigravity\.switchCliAccount\(id\)/);
+  assert.match(app, /window\.tokenMonitor\.antigravity\.switchCliAccount\(id\)/);
   assert.match(preload, /switchCliAccount: \(id\) => ipcRenderer\.invoke\('antigravity:switchCliAccount', id\)/);
   assert.match(preload, /addAccount: \(\) => ipcRenderer\.invoke\('antigravity:addAccount'\)/);
   assert.match(preload, /cancelLogin: \(\) => ipcRenderer\.invoke\('antigravity:cancelLogin'\)/);

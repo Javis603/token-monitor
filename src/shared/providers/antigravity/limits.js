@@ -190,10 +190,20 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
   if (quotaSource === 'cli' && scope) return [];
 
   if (!scope && antigravityReadsCli(quotaSource, accounts)) {
-    const readCli = deps.antigravityCliQuota || readAntigravityCliQuota;
     let cliStatus = 'notConfigured';
     try {
-      const cli = await readCli(deps);
+      const cli = deps.antigravityCliQuota
+        ? await deps.antigravityCliQuota(deps, quotaSource === 'cli')
+        : await readAntigravityCliQuota(deps);
+      if (Array.isArray(cli)) {
+        // A complete desktop profile inventory includes failed accounts too.
+        // Only retire identities absent from that inventory.
+        const rows = cli.map(snapshot => mapAntigravitySnapshot(snapshot, { nowMs, source: 'cli' }));
+        const keys = new Set(rows.map(row => row.accountKey));
+        return rows.concat(previousRows.filter(old => old.provider === 'antigravity'
+          && old.source === 'cli' && old.accountKey && !keys.has(old.accountKey))
+          .map(old => ({ provider: 'antigravity', accountKey: old.accountKey, removed: true })));
+      }
       if (cli) {
         const reading = mapAntigravitySnapshot(cli, { nowMs, source: 'cli', deviceId: options.deviceId });
         const removals = retireLocalSource(reading, 'cli');
@@ -203,6 +213,10 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
       if (deps.signal?.aborted) throw error;
       deps.noteLimitFailure?.(error, { source: 'cli' });
       cliStatus = providerStatusFromError(error);
+    }
+    if (quotaSource === 'cli') {
+      const previous = previousRows.filter(row => row.provider === 'antigravity' && row.source === 'cli' && row.windows?.length);
+      if (previous.length > 1) return previous.map(row => ({ ...row, status: 'unavailable' }));
     }
     const previousCli = previousRows.find(row => row.provider === 'antigravity'
       && row.source === 'cli' && row.windows?.length);

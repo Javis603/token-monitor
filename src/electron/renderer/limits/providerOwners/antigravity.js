@@ -26,13 +26,20 @@ function setAntigravityAccountExpanded(expanded) {
   if (expanded && !cliPending && !cliSigningIn) void refreshCliAccounts();
 }
 
-async function refreshCliAccounts() {
+async function refreshCliAccounts(savedOnly = false) {
+  if (savedOnly && (cliPending || cliSigningIn || (isSettingsSurfaceVisible() && state.antigravityAccountExpanded))) return;
   const request = ++cliRequest;
-  const result = await window.tokenMonitor.antigravity.cliAccounts?.().catch(() => null);
+  const result = await window.tokenMonitor.antigravity.cliAccounts?.(savedOnly).catch(() => null);
   if (request !== cliRequest) return;
+  if (savedOnly && result?.ok && !result.accounts.length && !cli.accounts.length) return;
   cli = result?.ok ? result : { accounts: [], activeId: null };
   cliStorageError = result?.errorCode === 'credentialStorageUnavailable';
   renderAntigravityStatus();
+  host.renderLimits?.();
+}
+
+function switchCli(id) {
+  return cliAction(id, () => window.tokenMonitor.antigravity.switchCliAccount(id));
 }
 
 async function cliAction(pending, action) {
@@ -63,6 +70,7 @@ async function cliAction(pending, action) {
   } finally {
     cliPending = '';
     renderAntigravityStatus();
+    host.renderLimits?.();
   }
 }
 
@@ -106,7 +114,7 @@ function renderAntigravityStatus() {
       const pending = cliPending === id;
       const label = t(pending ? 'limits.codex.switching' : 'limits.codex.switchAccount');
       return { label, ariaLabel: `${label} · ${name}`, pending,
-        run: () => cliAction(id, () => window.tokenMonitor.antigravity.switchCliAccount(id)) };
+        run: () => switchCli(id) };
     },
     setTooltip: host.setDetailTooltip && ((element, entries) => host.setDetailTooltip(element, entries, { centered: true })),
     changed: result => { if (result.accounts) state.settings.antigravityManagedAccounts = result.accounts; }, refresh: renderAntigravityStatus, busy: () => Boolean(cliPending || state.antigravitySignInBusy),
@@ -123,12 +131,14 @@ function renderAntigravityStatus() {
 function refreshReadings() {
   if (!accountList) return;
   const accounts = [...(state.settings?.antigravityManagedAccounts || [])];
-  const reading = state.settings?.antigravityQuotaSource !== 'oauth'
-    && host.strictLocalProviderStatuses('antigravity').find(row => row.source === 'cli' && row.accountKey
-      && (!row.accountEmail || !cli.activeEmail || row.accountEmail === cli.activeEmail));
+  const readings = state.settings?.antigravityQuotaSource === 'oauth' ? []
+    : host.strictLocalProviderStatuses('antigravity').filter(row => row.source === 'cli' && row.accountKey);
+  const reading = readings.find(row => !row.accountEmail || (cli.activeEmail
+    ? row.accountEmail === cli.activeEmail : !cli.accounts.length));
   const readingAliases = reading && !reading.accountEmail ? [reading.accountKey] : [];
   const rows = cli.accounts.map(account => ({
-    ...account, sourceIconKind: 'cli', hideStatus: account.id !== cli.activeId || !reading,
+    ...account, sourceIconKind: 'cli', hideStatus: !readings.some(row => row.accountKey === account.accountKey)
+      && !(account.id === cli.activeId && reading),
     accountKeyAliases: account.id === cli.activeId ? readingAliases : []
   }));
   if ((cli.activeEmail || reading) && !rows.some(account => account.id === cli.activeId)) rows.push({
@@ -197,6 +207,7 @@ async function startAntigravityLogin() {
   } else if (result?.ok && useCli) {
     cli = result;
     cliStorageError = false;
+    host.renderLimits?.();
     refreshStats({ force: true }).catch(() => {});
   } else if (result?.ok) {
     state.antigravityAccountError = '';
@@ -227,6 +238,7 @@ function setup() {
       renderAntigravityStatus();
     }).catch(() => {});
     document.defaultView?.addEventListener('focus', () => {
+      if (host.limitsVisible?.()) void refreshCliAccounts(true);
       if (isSettingsSurfaceVisible() && state.antigravityAccountExpanded && !cliPending && !cliSigningIn) void refreshCliAccounts();
     });
     document.getElementById('antigravityCancelLoginButton').addEventListener('click', async () => {
@@ -239,5 +251,5 @@ function setup() {
 
 
 }
- return { state, setAntigravityAccountExpanded, renderAntigravityStatus, refreshReadings, startAntigravityLogin, setup };
+ return { state, refreshCliAccounts, switchCli, get cli() { return cli; }, setAntigravityAccountExpanded, renderAntigravityStatus, refreshReadings, startAntigravityLogin, setup };
 });
