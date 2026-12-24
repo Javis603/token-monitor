@@ -258,16 +258,16 @@ test('Senpi Windows HOME redirects roots while scoped WSL detail ignores host ov
   assert.deepEqual(calls[1].env, {});
 });
 
-test('a Senpi parent watch tick installs newly discovered child roots before the next interval', async t => {
-  const { home, project, options } = fixture(t);
+test('a Senpi parent watch tick admits newly discovered child sessions before the next interval', async t => {
+  const { root, home, project, options } = fixture(t);
   const parent = header(home, project);
   const chokidar = require('../../src/shared/fileWatcher');
   const { EventEmitter } = require('node:events');
   const hosts = [];
-  t.mock.method(chokidar, 'watch', dirs => {
+  t.mock.method(chokidar, 'watch', (dirs, { ignored }) => {
     const host = new EventEmitter();
     host.close = () => {};
-    hosts.push({ dirs, host });
+    hosts.push({ dirs, ignored, host });
     return host;
   });
   const updates = [];
@@ -287,9 +287,19 @@ test('a Senpi parent watch tick installs newly discovered child roots before the
   };
   await until(() => updates.length > 0);
   const newProject = path.join(project, 'new-project');
+  const transcript = path.join(children(newProject), 'child.jsonl');
+  assert.equal(hosts.at(-1).ignored(transcript), true);
   fs.mkdirSync(children(newProject), { recursive: true });
   header(home, newProject, 'new-parent');
   hosts.at(-1).host.emit('all', 'add', parent);
   await until(() => updates.some(reason => reason.startsWith('watch:')));
-  assert.ok(hosts.at(-1).dirs.includes(children(newProject)), 'anchored watch ticks refresh the root snapshot');
+  const refreshed = hosts.at(-1);
+  // The shared subscription can stay the same, but traversal must now reach
+  // the child and attribution must route its next event to Senpi.
+  assert.deepEqual(refreshed.dirs, [root]);
+  for (let file = transcript; file !== root; file = path.dirname(file)) {
+    assert.equal(refreshed.ignored(file), false, file);
+  }
+  refreshed.host.emit('all', 'add', transcript);
+  await until(() => updates.includes('watch:add:child.jsonl'));
 });

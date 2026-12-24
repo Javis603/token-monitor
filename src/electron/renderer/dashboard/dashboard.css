@@ -367,6 +367,11 @@ body.desktop-mode .dash-header { -webkit-app-region: no-drag; }
 .dash-tab {
   padding: 4.5px 12px;
 }
+/* Beside a device picker the longest languages need every pixel of the narrowest window. */
+@media (max-width: 800px) {
+  .dash-tab { padding-inline: 7px; }
+  .dash-device-trigger { max-width: 132px; }
+}
 
 .dash-period-seg .seg-btn {
   letter-spacing: 0.02em;

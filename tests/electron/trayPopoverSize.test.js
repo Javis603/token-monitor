@@ -7,7 +7,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const { popoverBounds } = require('../../src/electron/tray');
-const { popoverSize } = require('../../src/electron/windowState');
+const { keepIntendedSize } = require('../../src/electron/windowState');
 
 const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
 const section = (first, next) => main.slice(main.indexOf(first), main.indexOf(next, main.indexOf(first)));
@@ -34,7 +34,7 @@ function fixture(scale, windowBounds) {
   let pixels = null;
   const settings = { trayMode: true, windowBounds };
   const context = vm.createContext({
-    settings, tray, popoverSize,
+    settings, tray, keepIntendedSize,
     popoverBounds: (icon, width, height, options) => popoverBounds(icon, width, height, { ...options, screen, platform: 'win32' }),
     restoredBounds: (saved) => (Number.isFinite(saved?.width) ? { width: saved.width, height: saved.height } : null),
     DEFAULT_WINDOW: { width: 340, height: 650 },

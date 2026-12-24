@@ -22,6 +22,8 @@ Use a transparent background for Windows document windows. `windowsBackdrop.js` 
 
 The tray popover uses a standard Windows host with a transparent background and native DWM transitions disabled. Electron's transparent host can still scale the popover content with that flag. Switching modes transfers the retained page to the appropriate host, so the popover can appear at full size as soon as the page paints. Tray clicks and the global shortcut can toggle a pending reveal before the new host becomes visible.
 
+Never save a widget or Dashboard size straight from `getBounds()`. At fractional display scales it reads back larger than the size that was set, so a window opened from it grows every time. `keepIntendedSize()` keeps the saved size unless the user resized the window.
+
 The Windows widget transfers a retained `WebContentsView` between `BaseWindow` hosts when the floating bubble changes frame. Dashboard and other platforms retain `BrowserWindow`.
 
 - Only the current host can close or resize the view. Resolve IPC senders through that host, count windows with `BaseWindow.getAllWindows()` and register listeners once per page.

@@ -413,6 +413,12 @@ test('a worker error reaches the owner with its code intact', async () => {
   FakeWorker.last().emit('message', { type: 'error', message: 'ENOSPC: no space left', code: 'ENOSPC' });
   assert.equal(seen.length, 1);
   assert.equal(seen[0].code, 'ENOSPC');
+  FakeWorker.last().emit('message', {
+    type: 'error', message: 'refused', code: 'FSEVENTS_LIMIT', directoryWatches: 4097, fileWatches: 12
+  });
+  assert.equal(seen[1].code, 'FSEVENTS_LIMIT');
+  assert.equal(seen[1].directoryWatches, 4097);
+  assert.equal(seen[1].fileWatches, 12);
 });
 
 // On macOS the worker can report the initial crawl complete before the native
