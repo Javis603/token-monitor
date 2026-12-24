@@ -655,13 +655,15 @@ function defaultLimitProviders() {
 }
 
 const { createAntigravityAccountService } = require('./providers/antigravity/accountService');
-const { createAntigravityCliAccountService } = require('./providers/antigravity/cliAccountService');
+const { createAntigravityCliAccountService, prepareQuotaHomes } = require('./providers/antigravity/cliAccountService');
+const quotaHomePrefix = gotLock ? prepareQuotaHomes(app.getPath('userData')) : undefined;
 let antigravityAccountsOwner;
 let antigravityCliAccountsOwner;
 function antigravityCliAccountService() {
   // Switching must not interrupt linked-account refreshes that never read the CLI.
   const readsCli = () => antigravityReadsCli(normalizeAntigravityQuotaSource(settings?.antigravityQuotaSource), antigravityAccountsForRenderer());
   return antigravityCliAccountsOwner ||= createAntigravityCliAccountService({
+    quotaHomePrefix,
     getCredentialStore: ensureCredentialStore,
     storage: require('electron').safeStorage,
     login: async signal => require('./providers/antigravity/cliLogin').loginWithAgy(signal, {
@@ -681,7 +683,9 @@ function antigravityCliAccountService() {
 function refreshCliProfiles(result) {
   if (result.ok && normalizeAntigravityQuotaSource(settings?.antigravityQuotaSource) === 'cli') {
     if (result.removedAccountKey) {
-      deviceRuntimeHandle?.clearLimits({ provider: 'antigravity', accountKey: result.removedAccountKey }, 'cli-account-removed');
+      const scope = { provider: 'antigravity', accountKey: result.removedAccountKey };
+      if (deviceRuntimeHandle) deviceRuntimeHandle.clearLimits(scope, 'cli-account-removed');
+      else rememberPendingLimitInvalidation(scope, 'cli-account-removed', { clear: true, refresh: false });
     }
     void queueLimitInvalidation({ provider: 'antigravity' }, 'credential-change').catch(() => {});
   }
@@ -2881,6 +2885,9 @@ function rememberPendingLimitInvalidation(scope, reason, options = {}) {
   if (key.endsWith(':*')) {
     for (const pendingKey of pendingLimitInvalidations.keys()) {
       if (pendingKey.startsWith(`${normalized.provider}:`)) {
+        // A provider refresh must not turn this targeted removal into a
+        // provider-wide clear or lose its distinct CLI retirement reason.
+        if (pendingLimitInvalidations.get(pendingKey).reason === 'cli-account-removed') continue;
         clear = clear || pendingLimitInvalidations.get(pendingKey).clear;
         pendingLimitInvalidations.delete(pendingKey);
       }

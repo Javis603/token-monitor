@@ -27,14 +27,14 @@ function fixture(t, options = {}) {
     isEncryptionAvailable: () => true, getSelectedStorageBackend: () => 'gnome_libsecret',
     encryptString: value => Buffer.from(value).reverse(), decryptString: bytes => bytes.reverse().toString()
   };
-  const service = createAntigravityCliAccountService({ storage, readEmail: options.readEmail, getCredentialStore: () => credentialStore, loginStore,
+  const restart = () => createAntigravityCliAccountService({ storage, readEmail: options.readEmail, getCredentialStore: () => credentialStore, loginStore,
     login: options.login || (async () => {
       const credential = parseCliCredential((await loginStore.read()).contents);
       if (!credential) throw credentialError('cliNoLogin');
       return credential;
     }),
     onSwitched: () => { refreshes++; } });
-  return { tokenFile, credentialStore, storage, service, refreshes: () => refreshes };
+  return { tokenFile, credentialStore, storage, service: restart(), restart, refreshes: () => refreshes };
 }
 
 test('saves CLI accounts, restores a selected login, and preserves the departing login', async (t) => {
@@ -352,7 +352,7 @@ test('agy cancellation removes the temporary home before the child closes', asyn
 });
 
 function quotaFixture(t, onUsage = () => {}) {
-  const { service, tokenFile } = fixture(t);
+  const { service, tokenFile, restart, storage } = fixture(t);
   const home = path.resolve(tokenFile, '../../..');
   fs.writeFileSync(path.join(home, process.platform === 'win32' ? 'agy.exe' : 'agy'), '');
   const homes = new Set();
@@ -363,7 +363,9 @@ function quotaFixture(t, onUsage = () => {}) {
         if (args[0] === '--version') return callback(null, '1.6.1');
         if (args[0] === 'help') return callback(null, '  --status  Check login');
         const file = path.join(env.HOME, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+        if (!fs.statSync(file).isFile()) return callback(new Error('live store unavailable'));
         const email = JSON.parse(fs.readFileSync(file)).id_token_email;
+        if (!email) return callback(new Error('unsupported login'));
         if (env.HOME !== home) {
           homes.add(env.HOME);
           assert.equal(env.HOME, env.USERPROFILE);
@@ -386,7 +388,7 @@ function quotaFixture(t, onUsage = () => {}) {
     writePrivateJsonAtomic(tokenFile, login(email));
     return (await service.addAccount()).activeId;
   };
-  return { service, tokenFile, homes, deps, add };
+  return { service, tokenFile, homes, deps, add, restart, storage };
 }
 
 test('CLI only reads the live account once, isolates saved profiles and retains renewed logins', async t => {
@@ -474,8 +476,10 @@ test('an unreadable or unsupported live login does not block saved CLI quota', a
   const { service, tokenFile, deps, add } = quotaFixture(t);
   await add('b@example.test');
   writePrivateJsonAtomic(tokenFile, { auth_method: 'unsupported' });
-  const read = async () => (await service.readQuota(deps, true)).map(row =>
-    [row.accountEmail, row.windows[0]?.remainingFraction]);
+  const read = async () => {
+    const { partialReadings } = await service.readQuota(deps, true);
+    return partialReadings.map(row => [row.accountEmail, row.windows[0]?.remainingFraction]);
+  };
   assert.deepEqual(await read(), [['b@example.test', 0.8]]);
   fs.unlinkSync(tokenFile);
   fs.mkdirSync(tokenFile);
@@ -550,4 +554,130 @@ test('removing the last inactive CLI copy retires only its quota even if the nex
   offline = true;
   await runtime.refresh(scope, 'credential-change');
   assert.ok(!rows().some(row => row.accountKey === key));
+});
+
+test('an incomplete CLI inventory refreshes saved B and retains unsaved A until confirmed logout', async t => {
+  const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
+  const { service, deps, tokenFile, add } = quotaFixture(t);
+  await add('b@example.test');
+  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
+  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'] }, {
+    ...deps, autoStart: false, autoRetry: false, antigravityCliQuota: service.readQuota
+  });
+  t.after(() => runtime.stop());
+  const read = async () => {
+    await runtime.refresh({ provider: 'antigravity' }, 'credential-change');
+    return runtime.getSnapshot().providers.map(row => [row.accountEmail, row.status, row.windows[0]?.remainingPercent]).sort();
+  };
+  assert.deepEqual(await read(), [['a@example.test', 'ok', 30], ['b@example.test', 'ok', 80]]);
+  fs.unlinkSync(tokenFile);
+  fs.mkdirSync(tokenFile);
+  assert.deepEqual(await read(), [['a@example.test', 'unavailable', 30], ['b@example.test', 'ok', 80]]);
+  fs.rmdirSync(tokenFile);
+  assert.deepEqual(await read(), [['b@example.test', 'ok', 80]]);
+});
+
+test('repeated isolated renewals survive restart and switching away from the unchanged live seed', async t => {
+  let generation = 0;
+  const { service, restart, tokenFile, deps, add } = quotaFixture(t, (email, file) => {
+    if (email.startsWith('a')) writePrivateJsonAtomic(file, login(email, 'renewal-' + ++generation));
+  });
+  const b = await add('b@example.test');
+  const a = await add('a@example.test');
+  fs.renameSync(tokenFile, tokenFile + '.held');
+  fs.mkdirSync(tokenFile);
+  await service.readQuota(deps, true);
+  await restart().readQuota(deps, true);
+  fs.rmdirSync(tokenFile);
+  fs.renameSync(tokenFile + '.held', tokenFile);
+  const resumed = restart();
+  const roundTrip = async () => {
+    assert.equal((await resumed.switchTo(b)).ok, true);
+    assert.equal((await resumed.switchTo(a)).ok, true);
+    return JSON.parse(fs.readFileSync(tokenFile)).token.access_token;
+  };
+  assert.equal(await roundTrip(), 'renewal-2');
+  writePrivateJsonAtomic(tokenFile, login('a@example.test', 'external'));
+  assert.equal(await roundTrip(), 'external');
+});
+
+test('an unreadable saved entry cannot suppress a working live CLI quota', async t => {
+  const { service, storage, deps, add, tokenFile } = quotaFixture(t);
+  await add('b@example.test');
+  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
+  storage.decryptString = () => { throw new Error('locked'); };
+  const { fetchAntigravityLimits } = require('../../src/shared/limits/collector');
+  const rows = await fetchAntigravityLimits({}, { ...deps, antigravityCliQuota: service.readQuota });
+  assert.equal(rows[0]?.accountEmail, 'a@example.test');
+  assert.equal(rows[0]?.windows[0]?.remainingPercent, 30);
+});
+
+test('Linux replacement checks the physical collection and hands the checked path to the writer', async t => {
+  let collection = '/default';
+  const writes = [];
+  const keyring = {
+    read: () => ({ contents: null, collection }),
+    write: (_contents, checked) => { writes.push(checked); }
+  };
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-collection-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const store = createCliCredentialStore({ home, platform: 'linux', env: { DBUS_SESSION_BUS_ADDRESS: 'fixture' }, keyring });
+  const initial = await store.read();
+  collection = '/login';
+  await assert.rejects(store.replace(initial, 'new'), { code: 'cliLoginChanged' });
+  assert.deepEqual(writes, []);
+  await store.replace(await store.read(), 'new');
+  assert.deepEqual(writes, ['/login']);
+});
+
+test('switch waits for its target renewal without blocking the credential commit', async t => {
+  const started = Promise.withResolvers();
+  const { service, tokenFile, deps, add } = quotaFixture(t, (email, file, answer) => {
+    if (!email.startsWith('b')) return false;
+    writePrivateJsonAtomic(file, login(email, 'renewed-before-switch'));
+    started.resolve(answer);
+    return true;
+  });
+  const b = await add('b@example.test');
+  await add('a@example.test');
+  const pending = service.readQuota(deps, true);
+  const finish = await started.promise;
+  const switched = service.switchTo(b);
+  await new Promise(resolve => setImmediate(resolve));
+  finish();
+  await pending;
+  assert.equal((await switched).ok, true);
+  assert.equal(JSON.parse(fs.readFileSync(tokenFile)).token.access_token, 'renewed-before-switch');
+});
+
+test('a CLI removal during runtime replacement clears only the removed key before the refresh', () => {
+  const main = fs.readFileSync(path.resolve(__dirname, '../../src/electron/main.js'), 'utf8');
+  const source = main.slice(main.indexOf('function refreshCliProfiles('), main.indexOf('function antigravityAccountService('))
+    + main.slice(main.indexOf('function limitInvalidationKey('), main.indexOf('function refreshUsageClient('));
+  const events = [];
+  const context = {
+    settings: {}, normalizeAntigravityQuotaSource: () => 'cli', pendingLimitInvalidations: new Map(),
+    deviceRuntimeHandle: null, runLimitInvalidation: async (_runtime, scope, reason, options) => {
+      events.push([scope.accountKey, reason, options.clear, options.refresh]);
+    }
+  };
+  require('node:vm').runInNewContext(source, context);
+  context.refreshCliProfiles({ ok: true, removedAccountKey: 'b' });
+  context.drainPendingLimitInvalidations({});
+  assert.deepEqual(events, [['b', 'cli-account-removed', true, false], [undefined, 'credential-change', false, true]]);
+});
+
+test('startup reclaims abandoned quota homes only for the locked app profile', t => {
+  const { prepareQuotaHomes } = require('../../src/electron/providers/antigravity/cliAccountService');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-cleanup-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const prefix = prepareQuotaHomes('first', tmp);
+  const abandoned = fs.mkdtempSync(prefix);
+  fs.writeFileSync(path.join(abandoned, 'fixture'), 'fixture');
+  const other = fs.mkdtempSync(prepareQuotaHomes('second', tmp));
+  fs.mkdirSync(prefix + 'unrelated');
+  prepareQuotaHomes('first', tmp);
+  assert.equal(fs.existsSync(abandoned), false);
+  assert.ok(fs.existsSync(other));
+  assert.ok(fs.existsSync(prefix + 'unrelated'));
 });

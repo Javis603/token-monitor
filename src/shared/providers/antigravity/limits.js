@@ -195,14 +195,14 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
       const cli = deps.antigravityCliQuota
         ? await deps.antigravityCliQuota(deps, quotaSource === 'cli')
         : await readAntigravityCliQuota(deps);
-      if (Array.isArray(cli)) {
-        // A complete desktop profile inventory includes failed accounts too.
-        // Only retire identities absent from that inventory.
-        const rows = cli.map(snapshot => mapAntigravitySnapshot(snapshot, { nowMs, source: 'cli', deviceId: options.deviceId }));
+      const profiles = cli?.partialReadings ?? cli;
+      if (Array.isArray(profiles)) {
+        const rows = profiles.map(snapshot => mapAntigravitySnapshot(snapshot, { nowMs, source: 'cli', deviceId: options.deviceId }));
         const keys = new Set(rows.map(row => row.accountKey));
         return rows.concat(previousRows.filter(old => old.provider === 'antigravity'
           && old.source === 'cli' && old.accountKey && !keys.has(old.accountKey))
-          .map(old => ({ provider: 'antigravity', accountKey: old.accountKey, removed: true })));
+          .map(old => cli.partialReadings ? { ...old, status: 'unavailable' }
+            : { provider: 'antigravity', accountKey: old.accountKey, removed: true }));
       }
       if (cli) {
         const reading = mapAntigravitySnapshot(cli, { nowMs, source: 'cli', deviceId: options.deviceId });

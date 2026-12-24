@@ -110,8 +110,9 @@ function windowsKeyring(username) {
   };
 }
 
-/** @typedef {{read: () => string | null | Promise<string | null>, write: (contents: string) => void | Promise<void>}} CredentialBackend */
-/** @typedef {{backend: CredentialBackend, contents: string | null}} LiveCredential */
+/** @typedef {string | null | {contents: string | null, collection: string}} KeyringRead */
+/** @typedef {{read: () => KeyringRead | Promise<KeyringRead>, write: (contents: string, collection?: string) => void | Promise<void>}} CredentialBackend */
+/** @typedef {{backend: CredentialBackend, contents: string | null, collection?: string}} LiveCredential */
 
 /** @param {{home?: string, platform?: NodeJS.Platform, env?: NodeJS.ProcessEnv, keyring?: CredentialBackend}} [options] */
 function createCliCredentialStore({ home = os.homedir(), platform = process.platform, env = process.env, keyring } = {}) {
@@ -150,6 +151,7 @@ function createCliCredentialStore({ home = os.homedir(), platform = process.plat
     }
   }
 
+  /** @returns {Promise<LiveCredential>} */
   async function read() {
     // agy 1.5.30 selects a separate slot by marker presence, even for an
     // empty marker. Re-evaluate on each read so a change invalidates replace.
@@ -161,21 +163,22 @@ function createCliCredentialStore({ home = os.homedir(), platform = process.plat
     const backend = keyrings[slot] ??= keyring ?? (platform === 'darwin' ? macKeyring(username)
       : platform === 'win32' ? windowsKeyring(username)
         : require('./linuxKeyring').createLinuxKeyring(username));
-    const contents = await backend.read();
+    const result = await backend.read();
     assertKeyringAvailable();
-    if (contents !== null) return { backend, contents };
+    const live = result && typeof result === 'object' ? { backend, ...result } : { backend, contents: result };
+    if (live.contents !== null) return live;
     const fallback = files[fileSlot].read();
-    return fallback === null ? { backend, contents: null } : { backend: files[fileSlot], contents: fallback };
+    return fallback === null ? live : { backend: files[fileSlot], contents: fallback };
   }
 
   return {
     read,
     async replace(/** @type {LiveCredential} */ expected, /** @type {string} */ contents) {
       const current = await read();
-      if (current.backend !== expected.backend || current.contents !== expected.contents) {
+      if (current.backend !== expected.backend || current.collection !== expected.collection || current.contents !== expected.contents) {
         throw credentialError('cliLoginChanged');
       }
-      await current.backend.write(contents);
+      await current.backend.write(contents, current.collection);
     }
   };
 }

@@ -82,21 +82,25 @@ function createLinuxKeyring(username) {
     read: () => withCollection(async (collection, attributes) => {
       // libsecret's combined search can load secrets without forwarding the cancellable.
       const matches = await call(search, collection, null, attributes, UNLOCK);
-      if (!matches) return null;
+      const location = collectionPath(collection);
+      if (!matches) return { contents: null, collection: location };
       let value;
       try {
         const item = koffi.decode(matches, listNode).data;
         if (!await call(loadSecret, item)) throw new Error('Secret Service item is locked');
         value = getValue(item);
         if (!value) throw new Error('Secret Service item is locked');
-        return text(value);
+        return { contents: text(value), collection: location };
       } finally {
         if (value) freeValue(value);
         freeList(matches, unrefPointer);
       }
     }),
-    write: (/** @type {string} */ contents) => withCollection(async (collection, attributes) => {
-      if (!await call(store, null, attributes, collectionPath(collection), `Password for ${username} on gemini`, contents)) {
+    write: (/** @type {string} */ contents, /** @type {string | undefined} */ checked = undefined) => withCollection(async (collection, attributes) => {
+      if (!checked || collectionPath(collection) !== checked) {
+        throw Object.assign(new Error('Secret Service collection changed'), { code: 'cliLoginChanged' });
+      }
+      if (!await call(store, null, attributes, checked, `Password for ${username} on gemini`, contents)) {
         throw new Error('Secret Service write failed');
       }
     })

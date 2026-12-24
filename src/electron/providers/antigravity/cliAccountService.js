@@ -2,7 +2,7 @@
 'use strict';
 
 const fs = require('node:fs/promises');
-const { rmSync } = require('node:fs');
+const { rmSync, readdirSync } = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { isolatedEnvironment } = require('./cliLogin');
@@ -12,11 +12,27 @@ const { hashKey } = require('../../../shared/hashKey');
 const { credentialError, createCliCredentialStore, parseCliCredential } = require('./cliCredentials');
 
 /** @typedef {NonNullable<Parameters<typeof readAntigravityCliQuota>[0]>} QuotaDeps */
-/** @typedef {NonNullable<ReturnType<typeof parseCliCredential>>} CliCredential */
+/** @typedef {NonNullable<ReturnType<typeof parseCliCredential>> & { renewalSeed?: string }} CliCredential */
 /** @typedef {ReturnType<typeof createCliCredentialStore>} CliCredentialStore */
 /** @typedef {InstanceType<typeof import('../../../shared/credentialStore').CredentialStore>} CredentialStore */
 
 const CLI_BATCH_SIZE = 3;
+
+/** Called after acquiring Electron's single-instance lock for this user data directory.
+ * @param {string} userData @param {string} [tmp]
+ */
+function prepareQuotaHomes(userData, tmp = os.tmpdir()) {
+  const prefix = 'tm-agy-quota-' + hashKey(userData).slice(7, 31) + '-';
+  // An abrupt exit skips the probe's finally. Never follow links or touch
+  // another app profile's homes. Normal operation uses a fresh random home.
+  try {
+    for (const entry of readdirSync(tmp, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !entry.name.startsWith(prefix) || !/^[a-zA-Z0-9]{6}$/.test(entry.name.slice(prefix.length))) continue;
+      try { rmSync(path.join(tmp, entry.name), { recursive: true, force: true }); } catch { /* retry next launch */ }
+    }
+  } catch { /* a missing or unreadable temp directory must not prevent startup */ }
+  return path.join(tmp, prefix);
+}
 
 /** @param {string} email */
 function accountId(email) {
@@ -25,9 +41,11 @@ function accountId(email) {
 
 /** @typedef {Pick<typeof import('electron').safeStorage, 'encryptString' | 'decryptString' | 'isEncryptionAvailable' | 'getSelectedStorageBackend'>} SecretStorage */
 
-/** @param {{storage: SecretStorage, getCredentialStore: () => CredentialStore, loginStore?: CliCredentialStore, login: (signal: AbortSignal) => Promise<CliCredential>, readEmail?: () => Promise<string | null>, onSwitching?: () => void, onSwitched: () => void}} options */
-function createAntigravityCliAccountService({ storage, getCredentialStore, loginStore = createCliCredentialStore(), login, readEmail, onSwitching, onSwitched }) {
+/** @param {{storage: SecretStorage, quotaHomePrefix?: string, getCredentialStore: () => CredentialStore, loginStore?: CliCredentialStore, login: (signal: AbortSignal) => Promise<CliCredential>, readEmail?: () => Promise<string | null>, onSwitching?: () => void, onSwitched: () => void}} options */
+function createAntigravityCliAccountService({ storage, quotaHomePrefix, getCredentialStore, loginStore = createCliCredentialStore(), login, readEmail, onSwitching, onSwitched }) {
   let lane = Promise.resolve();
+  /** @type {Map<string, Promise<unknown>>} */
+  const probing = new Map();
   /** @type {AbortController | undefined} */
   let signingIn;
 
@@ -47,9 +65,14 @@ function createAntigravityCliAccountService({ storage, getCredentialStore, login
     const saved = savedEntries();
     if (saved.length) checkStorage();
     return saved.map((entry) => {
+      /** @type {CliCredential | null} */
       let credential;
       try {
-        credential = parseCliCredential(storage.decryptString(Buffer.from(entry, 'base64')));
+        const plaintext = storage.decryptString(Buffer.from(entry, 'base64'));
+        const saved = JSON.parse(plaintext);
+        // Older entries contain the raw agy document.
+        credential = parseCliCredential(saved?.renewalSeed ? saved.contents : plaintext);
+        if (credential && typeof saved?.renewalSeed === 'string') credential.renewalSeed = saved.renewalSeed;
       } catch {
         throw credentialError('credentialStorageUnavailable');
       }
@@ -66,7 +89,10 @@ function createAntigravityCliAccountService({ storage, getCredentialStore, login
       const providers = document.credentials.providers ??= {};
       const antigravity = providers.antigravity ??= {};
       checkStorage();
-      antigravity.cliAccounts = accounts.map(account => storage.encryptString(account.contents).toString('base64'));
+      antigravity.cliAccounts = accounts.map(({ contents, renewalSeed }) => {
+        const plaintext = renewalSeed ? JSON.stringify({ contents, renewalSeed }) : contents;
+        return storage.encryptString(plaintext).toString('base64');
+      });
       store.writeDocument(document);
     } catch (_) {
       throw credentialError('credentialStorageUnavailable');
@@ -127,7 +153,7 @@ function createAntigravityCliAccountService({ storage, getCredentialStore, login
   async function probeSaved(account, deps) {
     const command = findAgy(deps.env || process.env);
     if (!command) return null;
-    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'tm-agy-quota-'));
+    const home = await fs.mkdtemp(quotaHomePrefix ?? path.join(os.tmpdir(), 'tm-agy-quota-'));
     // Immediate desktop exit does not wait for asynchronous cleanup.
     const cleanup = () => {
       try { rmSync(home, { recursive: true, force: true }); } catch { /* retry in finally */ }
@@ -149,7 +175,8 @@ function createAntigravityCliAccountService({ storage, getCredentialStore, login
         const update = lane.then(() => {
           if (deps.signal?.aborted) return;
           const accounts = readAccounts();
-          if (accounts.some(item => item.contents === account.contents)) save(accounts, renewed);
+          const previous = accounts.find(item => item.contents === account.contents);
+          if (previous) save(accounts, { ...renewed, renewalSeed: previous.renewalSeed ?? hashKey(previous.contents) });
         });
         lane = update.catch(() => {});
         await update;
@@ -161,24 +188,40 @@ function createAntigravityCliAccountService({ storage, getCredentialStore, login
     }
   }
 
+  /** @param {CliCredential} account @param {QuotaDeps} deps */
+  async function trackProbe(account, deps) {
+    const id = accountId(account.email);
+    const pending = probeSaved(account, deps);
+    probing.set(id, pending);
+    try { return await pending; }
+    finally { if (probing.get(id) === pending) probing.delete(id); }
+  }
+
   /** @param {QuotaDeps} deps @param {CliCredential[]} accounts */
   async function readProfiles(deps, accounts) {
     // The isolated copies do not depend on access to the live keyring.
     const live = await loginStore.read().catch(() => null);
     const current = parseCliCredential(live?.contents);
-    const profiles = accounts.filter(item => item.email !== current?.email);
-    if (current) profiles.unshift(current);
+
     const env = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(deps.env || process.env, deps.signal) : deps.env;
     const resolved = { ...deps, env, resolveLimitsCliEnv: undefined };
+    // The CLI may still read a fallback file while the native store is locked.
+    // Only a successful store read can confirm an actual logout.
+    const uncertain = !live || (live.contents !== null && !current);
+    const fallback = uncertain ? await readAntigravityCliQuota(resolved).catch(() => null) : null;
+    const email = current?.email ?? (fallback && 'accountEmail' in fallback ? fallback.accountEmail : null);
+    const profiles = accounts.filter(item => item.email !== email);
+    if (current) profiles.unshift(current);
     // Limit concurrent CLI processes regardless of the number of saved logins.
     const readings = [];
+    if (fallback) readings.push(fallback);
     for (let i = 0; i < profiles.length; i += CLI_BATCH_SIZE) {
       deps.signal?.throwIfAborted();
       readings.push(...await Promise.all(profiles.slice(i, i + CLI_BATCH_SIZE).map(async account => {
         try {
           const reading = account === current
             ? await readAntigravityCliQuota(resolved)
-            : await probeSaved(account, resolved);
+            : await trackProbe(account, resolved);
           if (reading && 'accountEmail' in reading && reading.accountEmail === account.email) return reading;
           // Only live usage may fall back to an anonymous device reading.
           if (account === current && reading && !('accountEmail' in reading)) return reading;
@@ -189,18 +232,26 @@ function createAntigravityCliAccountService({ storage, getCredentialStore, login
       })));
     }
     deps.signal?.throwIfAborted();
-    return readings;
+    return uncertain && !email ? { partialReadings: readings } : readings;
   }
 
   return {
     // The live login may not be among the encrypted copies. Count without
     // decrypting credentials or opening the keyring for deadline calculation.
-    quotaBatchCount: () => Math.ceil((savedEntries().length + 1) / CLI_BATCH_SIZE),
+    quotaBatchCount: () => {
+      try { return Math.ceil((savedEntries().length + 1) / CLI_BATCH_SIZE); }
+      catch { return 1; } // Only the live CLI can be queried without the saved inventory.
+    },
     // Probes scheduled during a credential replacement must wait for it to settle.
     readQuota: async (/** @type {QuotaDeps} */ deps, includeSaved = false) => {
       await lane;
       if (includeSaved) {
-        const accounts = readAccounts();
+        let accounts;
+        try { accounts = readAccounts(); }
+        catch {
+          const live = await readAntigravityCliQuota(deps);
+          return live ? { partialReadings: [live] } : null;
+        }
         if (accounts.length) return readProfiles(deps, accounts);
       }
       return readAntigravityCliQuota(deps);
@@ -257,29 +308,38 @@ function createAntigravityCliAccountService({ storage, getCredentialStore, login
       return { ...stateFor(remaining, current),
         removedAccountKey: removed && live && removed.email !== current?.email ? accountKey(removed.email) : null };
     }),
-    switchTo: (/** @type {string} */ id) => run(async () => {
-      const accounts = readAccounts();
-      const selected = accounts.find(account => accountId(account.email) === id);
-      if (!selected) throw credentialError('cliAccountMissing');
-      const live = await loginStore.read();
-      const current = parseCliCredential(live.contents);
-      if (live.contents !== null && !current) throw credentialError('cliNoLogin');
-      if (current && current.email === selected.email) return stateFor(accounts, current);
-      if (current) save(accounts, current);
-      try {
-        onSwitching?.();
-        await loginStore.replace(live, selected.contents);
-        const verified = await loginStore.read();
-        if (verified.backend !== live.backend) throw credentialError('cliLoginChanged');
-        const actual = parseCliCredential(verified.contents);
-        if (!actual || actual.email !== selected.email) throw credentialError('cliLoginChanged');
-        return stateFor(accounts, actual);
-      } finally {
-        // A backend can publish the login before its verification fails.
-        onSwitched();
-      }
-    })
+    async switchTo(/** @type {string} */ id) {
+      // Let a target probe commit its renewal before the switch cancels
+      // quota collection. Wait outside the lane that commits the renewal.
+      await probing.get(id)?.catch(() => {});
+      return run(async () => {
+        const accounts = readAccounts();
+        const selected = accounts.find(account => accountId(account.email) === id);
+        if (!selected) throw credentialError('cliAccountMissing');
+        const live = await loginStore.read();
+        const current = parseCliCredential(live.contents);
+        if (live.contents !== null && !current) throw credentialError('cliNoLogin');
+        if (current && current.email === selected.email) return stateFor(accounts, current);
+        // A temporary keyring failure can make the live account run in isolation.
+        // Preserve its renewal only while the departing login is still the seed.
+        if (current && accounts.find(item => item.email === current.email)?.renewalSeed !== hashKey(current.contents)) {
+          save(accounts, current);
+        }
+        try {
+          onSwitching?.();
+          await loginStore.replace(live, selected.contents);
+          const verified = await loginStore.read();
+          if (verified.backend !== live.backend || verified.collection !== live.collection) throw credentialError('cliLoginChanged');
+          const actual = parseCliCredential(verified.contents);
+          if (!actual || actual.email !== selected.email) throw credentialError('cliLoginChanged');
+          return stateFor(accounts, actual);
+        } finally {
+          // A backend can publish the login before its verification fails.
+          onSwitched();
+        }
+      });
+    }
   };
 }
 
-module.exports = { createAntigravityCliAccountService };
+module.exports = { createAntigravityCliAccountService, prepareQuotaHomes };
