@@ -99,7 +99,7 @@ struct LiveFlowView: View {
         }
         let sessions = metrics.frames(graph.sessions.map(\.id), column: 2)
         ForEach(graph.sessions) { session in
-            FlowCard(route: .session(id: session.id), value: session.tokens, title: session.title, frame: sessions[session.id],
+            FlowCard(route: .session(id: session.id, period: .today), value: session.tokens, title: session.title, frame: sessions[session.id],
                      isActive: session.isActive, titleLines: 2) {
                 BrandMark(asset: ClientPresentation.assetName(for: session.client))
             } footer: {
@@ -110,7 +110,7 @@ struct LiveFlowView: View {
 
     private func route(_ hub: LiveFlowGraph.Hub) -> AppRoute {
         switch hub.kind {
-        case let .project(key): key.map(AppRoute.project) ?? .projects
+        case let .project(key): key.map { .project($0, period: .today) } ?? .projects
         case .tool: .tools
         }
     }

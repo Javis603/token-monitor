@@ -12,6 +12,7 @@ struct InsightsView: View {
                 let history = store.currentHistory
                 CardPage {
                     ConnectionStatusNotice(phase: store.connectionNoticePhase, retry: refresh)
+                    LiveFlowSection()
                     PageSection("Lifetime") { LifetimeCard(summary: history.summary) }
                     PageSection("Activity") { activity(history) }
                     PageSection("Trend") { TrendCard(history: history) }.id("trend")
@@ -24,8 +25,7 @@ struct InsightsView: View {
             }
         }
         .background(PageBackdrop())
-        .navigationTitle("Insights")
-        .toolbarTitleDisplayMode(.inlineLarge)
+        .rootHeader("Insights")
     }
 
     private func activity(_ history: UsageHistory) -> some View {

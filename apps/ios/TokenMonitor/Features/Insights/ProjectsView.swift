@@ -68,9 +68,10 @@ private struct ProjectEntry: Identifiable {
 struct ProjectDetailView: View {
     @Environment(TokenMonitorStore.self) private var store
     let projectKey: String
+    var period: UsagePeriodKey?
 
     var body: some View {
-        if let project = store.currentPeriod.projects?[projectKey] {
+        if let project = store.displayPeriod(period ?? store.selectedPeriod).projects?[projectKey] {
             PageList {
                 Section {
                     LabeledContent("Total tokens", value: MetricFormatter.exactTokens(project.tokens)).monospacedDigit()

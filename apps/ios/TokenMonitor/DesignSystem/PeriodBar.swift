@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// Day / Week / Month / Total, pinned under the navigation bar. Each segment
-/// names the variant last used in its scope; `PeriodVariantMenu` switches it.
-struct PeriodBar: View {
+/// Day / Week / Month / Total, in desktop's short labels so four fit beside a
+/// title. Each segment names the variant last used in its scope;
+/// `PeriodVariantMenu` switches it.
+struct PeriodPicker: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Binding var selection: UsagePeriodKey
     var scopes = UsagePeriodScope.allCases
@@ -17,19 +18,17 @@ struct PeriodBar: View {
                 // Segments ignore Dynamic Type; a menu does not.
                 picker.pickerStyle(.menu)
             } else {
-                picker.pickerStyle(.segmented)
+                // A toolbar gives the control its ideal width, which cuts names short.
+                picker.pickerStyle(.segmented).frame(minWidth: Double(scopes.count) * 52, idealWidth: Double(scopes.count) * 62)
             }
         }
-        .frame(maxWidth: DesignTokens.readableWidth)
-        .padding(.horizontal, DesignTokens.screenPadding)
-        .padding(.vertical, 6)
         .onChange(of: selection, initial: true) { remember(selection) }
         .sensoryFeedback(.selection, trigger: selection)
     }
 
     private var picker: some View {
         Picker("Period", selection: scope) {
-            ForEach(scopes) { Text(variant(for: $0).title).tag($0) }
+            ForEach(scopes) { Text(variant(for: $0).shortTitle).accessibilityLabel(Text(variant(for: $0).title)).tag($0) }
         }
     }
 
@@ -90,7 +89,13 @@ struct PeriodVariantMenu: View {
 }
 
 extension View {
-    func periodBar(selection: Binding<UsagePeriodKey>, scopes: [UsagePeriodScope] = UsagePeriodScope.allCases) -> some View {
-        safeAreaBar(edge: .top) { PeriodBar(selection: selection, scopes: scopes) }
+    /// The picker under a pushed page's title, which leaves no room beside it.
+    func periodBar(selection: Binding<UsagePeriodKey>) -> some View {
+        safeAreaBar(edge: .top) {
+            PeriodPicker(selection: selection)
+                .frame(maxWidth: DesignTokens.readableWidth)
+                .padding(.horizontal, DesignTokens.screenPadding)
+                .padding(.vertical, 6)
+        }
     }
 }

@@ -251,9 +251,9 @@ final class TokenMonitorStore {
     }
 
     /// A list entry, or a session folded inside one.
-    func sessionEntry(id: String, now: Date) -> SessionListEntry? {
-        if let entry = sessionEntries(in: sessionsPeriod, now: now).first(where: { $0.id == id }) { return entry }
-        let usage = displayPeriod(sessionsPeriod)
+    func sessionEntry(id: String, in period: UsagePeriodKey, now: Date) -> SessionListEntry? {
+        if let entry = sessionEntries(in: period, now: now).first(where: { $0.id == id }) { return entry }
+        let usage = displayPeriod(period)
         return usage.sessions?[id].map { SessionListEntry(id: id, session: usage.sessionWithActivity(id, $0, now: now), reviews: []) }
     }
 

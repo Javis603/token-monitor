@@ -58,8 +58,7 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .contentMargins(.top, 8, for: .scrollContent)
-        .navigationTitle("Settings")
-        .toolbarTitleDisplayMode(.inlineLarge)
+        .rootHeader("Settings")
     }
 
     private var hubHost: Text {

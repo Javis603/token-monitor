@@ -29,9 +29,7 @@ struct LimitsView: View {
             }
         }
         .background(PageBackdrop())
-        .navigationTitle("AI Limits")
-        .toolbarTitleDisplayMode(.inlineLarge)
-        .toolbar {
+        .rootHeader("AI Limits") {
             if store.stats != nil {
                 ToolbarItem {
                     Button("Customize AI Limits", systemImage: "slider.horizontal.3") { showsEditor = true }

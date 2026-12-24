@@ -7,10 +7,11 @@ struct SessionDetailView: View {
     @Environment(TokenMonitorStore.self) private var store
     @Environment(\.locale) private var locale
     let entryID: String
+    var period: UsagePeriodKey?
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { timeline in
-            if let entry = store.sessionEntry(id: entryID, now: timeline.date) {
+            if let entry = store.sessionEntry(id: entryID, in: period ?? store.sessionsPeriod, now: timeline.date) {
                 page(entry, now: timeline.date)
             } else {
                 ContentUnavailableView("Session details unavailable", systemImage: "bubble.left.and.bubble.right",
@@ -138,7 +139,7 @@ struct SessionDetailView: View {
         if !sessions.isEmpty {
             Section(title) {
                 ForEach(sessions, id: \.0) { key, session in
-                    NavigationLink(value: AppRoute.session(id: key)) {
+                    NavigationLink(value: AppRoute.session(id: key, period: period)) {
                         SessionRow(entry: SessionListEntry(id: key, session: session, reviews: []), maximum: maximum, now: now)
                     }
                     .navigationLinkIndicatorVisibility(.hidden)

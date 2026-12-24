@@ -52,7 +52,7 @@ struct AppPreferencesTests {
             snapshotStore: SharedSnapshotStore(fileURL: nil)
         )
         #expect(OverviewSection.ordered(by: reloaded.overviewSectionOrder).map(\.id) ==
-            ["models", "summary", "flow", "limits", "trend", "sessions", "tools", "devices"])
+            ["models", "summary", "limits", "sessions", "tools", "devices", "trend"])
         #expect(reloaded.hiddenOverviewSections == ["trend", "devices"])
     }
 

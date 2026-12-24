@@ -54,7 +54,7 @@ Two kinds of page, and no third:
 - **`CardPage`** for pages composed of different blocks (Overview, Limits, Insights, the Live Activity customizer). Sections are a `PageSection`: a title above one or more cards. A section title that leads somewhere is itself the link and shows a chevron.
 - **`List` / `Form`** with the system's inset grouped style for uniform rows and settings (Sessions, breakdowns, Projects, Devices, Subscriptions, Settings).
 
-Content is capped at `readableWidth`. Root tabs use `.inlineLarge` titles; pushed pages use inline titles.
+Content is capped at `readableWidth`. Root tabs use `rootHeader`: one row with a compact title, or desktop's `Σ.` on Overview, and the page's controls beside it. Do not give a root tab a large title or a second row of chrome. Pushed pages use inline titles, with the period control under them.
 
 ### Choosing a period
 

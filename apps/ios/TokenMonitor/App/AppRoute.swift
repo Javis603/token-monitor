@@ -6,8 +6,9 @@ enum AppRoute: Hashable {
     case models
     case devices
     case projects
-    case project(String)
-    case session(id: String)
+    /// Without a period these follow the selected one.
+    case project(String, period: UsagePeriodKey? = nil)
+    case session(id: String, period: UsagePeriodKey? = nil)
     case subscriptions
     case subscription(id: String)
     case hub
@@ -34,8 +35,8 @@ enum AppRoute: Hashable {
         case .models: BreakdownDetailView(kind: .model)
         case .devices: DevicesView()
         case .projects: ProjectsView()
-        case let .project(key): ProjectDetailView(projectKey: key)
-        case let .session(id): SessionDetailView(entryID: id)
+        case let .project(key, period): ProjectDetailView(projectKey: key, period: period)
+        case let .session(id, period): SessionDetailView(entryID: id, period: period)
         case .subscriptions: SubscriptionsView()
         case let .subscription(id): SubscriptionDetailView(recordID: id)
         case .hub: HubConnectionView()

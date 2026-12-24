@@ -14,16 +14,16 @@ struct SessionsView: View {
                 }
                 .refreshable { await store.refresh() }
                 .searchable(text: $query, prompt: "Search sessions")
-                .periodBar(selection: sessionsPeriod, scopes: [.day, .week, .month])
             } else {
                 HubUnavailableView(phase: store.phase, isRefreshing: store.isRefreshing) { Task { await store.refresh() } }
             }
         }
         .background(PageBackdrop())
-        .navigationTitle("Sessions")
-        .toolbarTitleDisplayMode(.inlineLarge)
-        .toolbar {
+        .rootHeader("Sessions") {
             if store.stats != nil {
+                ToolbarItem { PeriodPicker(selection: sessionsPeriod, scopes: [.day, .week, .month]) }
+                    .sharedBackgroundVisibility(.hidden)
+                ToolbarSpacer(.fixed)
                 ToolbarItem { SessionFilterMenu(filter: $filter, clients: clients) }
             }
         }

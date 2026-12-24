@@ -3,39 +3,36 @@ import SwiftUI
 /// Blocks of the Overview page, in their default order.
 enum OverviewSection: String, CaseIterable, Identifiable {
     case summary
-    case flow
     case limits
-    case trend
     case sessions
     case tools
     case models
     case devices
+    case trend
 
     var id: String { rawValue }
 
     var title: LocalizedStringKey {
         switch self {
         case .summary: "Usage summary"
-        case .flow: "Live Flow"
         case .limits: "AI Limits"
-        case .trend: "Trend"
         case .sessions: "Sessions"
         case .tools: "Tools"
         case .models: "Models"
         case .devices: "Devices"
+        case .trend: "Trend"
         }
     }
 
     var symbol: String {
         switch self {
         case .summary: "sum"
-        case .flow: "point.3.connected.trianglepath.dotted"
         case .limits: "gauge.with.needle"
-        case .trend: "chart.bar.xaxis"
         case .sessions: "bubble.left.and.bubble.right"
         case .tools: "square.grid.2x2"
         case .models: "cpu"
         case .devices: "desktopcomputer"
+        case .trend: "chart.bar.xaxis"
         }
     }
 

@@ -42,6 +42,19 @@ nonisolated enum UsagePeriodKey: String, CaseIterable, Identifiable, Sendable {
 
     var id: Self { self }
 
+    /// Desktop's short labels, for the period control.
+    var shortTitle: LocalizedStringKey {
+        switch self {
+        case .today: "Day"
+        case .yesterday: "Yday"
+        case .week: "Week"
+        case .last7: "7D"
+        case .last30: "30D"
+        case .month: "Month"
+        case .allTime: "Total"
+        }
+    }
+
     var title: LocalizedStringKey {
         switch self {
         case .today: "Today"

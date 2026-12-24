@@ -19,21 +19,26 @@ struct OverviewView: View {
                     }
                     if sections.isEmpty { emptyPage }
                     SystemSurfacesHint(widgetCount: surfaces.widgetCount)
+                    if !sections.isEmpty {
+                        Button("Customize Overview") { showsSectionEditor = true }
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                            .tint(.gray)
+                            .frame(maxWidth: .infinity)
+                    }
                 }
                 .refreshable { await store.refresh() }
-                .periodBar(selection: $store.selectedPeriod)
             } else {
                 HubUnavailableView(phase: store.phase, isRefreshing: store.isRefreshing, refresh: refresh)
             }
         }
         .background(PageBackdrop())
-        .navigationTitle("Overview")
-        .toolbarTitleDisplayMode(.inlineLarge)
-        .toolbar {
+        .rootHeader("Overview", mark: "Σ.") {
             if store.stats != nil {
-                ToolbarItem {
-                    Button("Customize Overview", systemImage: "slider.horizontal.3") { showsSectionEditor = true }
-                }
+                ToolbarItem { PeriodPicker(selection: $store.selectedPeriod) }
+                    .sharedBackgroundVisibility(.hidden)
             }
         }
         .task { await surfaces.refresh() }
@@ -61,12 +66,8 @@ struct OverviewView: View {
         switch section {
         case .summary:
             OverviewSummary()
-        case .flow:
-            LiveFlowSection()
         case .limits:
             LimitPreviewSection { selectedTab = .limits }
-        case .trend:
-            TrendPreviewSection { selectedTab = .insights }
         case .sessions:
             SessionsPreviewSection { selectedTab = .sessions }
         case .tools:
@@ -75,6 +76,8 @@ struct OverviewView: View {
             BreakdownPreviewSection(kind: .model, limit: preferences.homeCount("model"))
         case .devices:
             DevicePreviewSection()
+        case .trend:
+            TrendPreviewSection { selectedTab = .insights }
         }
     }
 
