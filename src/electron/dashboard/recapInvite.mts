@@ -33,20 +33,21 @@ export function recapSeasonYear(todayKey: string): string | null {
 }
 
 export function createRecapInvite({ getSettings, saveSettings, getTodayKey, getHistory, openRecap, onSettled }: RecapInviteDeps) {
-  // The history may come from a remote Hub, and a card on Home is asked about
-  // for weeks, so a year that qualifies is not looked up again that day.
-  let qualifiedOn = '';
+  // The history may be a full download from a remote Hub, and whether the year
+  // qualifies changes by the day, so it is judged once a day.
+  let judged = { day: '', qualifies: false };
 
   async function qualifies(year: string, todayKey: string): Promise<boolean> {
-    if (qualifiedOn === todayKey) return true;
+    if (judged.day === todayKey) return judged.qualifies;
     const history = await getHistory().catch(() => null);
     if (!history) return false;
+    const recap = recapModel.buildRecapSnapshot(history, { todayKey });
+    // Nothing at all may only mean that the first collection is still running.
+    if (!recap.hasData) return false;
     // A January recap falls back to the last 365 days when days of the finished
     // year are missing. The invitation names a year, so it has to be that one.
-    const recap = recapModel.buildRecapSnapshot(history, { todayKey });
-    if (!recap.hasData || !recap.isYear || recap.rangeId !== year || recap.activeDays < MIN_ACTIVE_DAYS) return false;
-    qualifiedOn = todayKey;
-    return true;
+    judged = { day: todayKey, qualifies: recap.isYear && recap.rangeId === year && recap.activeDays >= MIN_ACTIVE_DAYS };
+    return judged.qualifies;
   }
 
   /** The year still on offer. History is read only while there is one. */

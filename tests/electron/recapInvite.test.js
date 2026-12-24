@@ -70,9 +70,15 @@ test('after "Later" the year stays on offer as a card until it is seen or Januar
 });
 
 test('a year with too little to tell, or one the January recap cannot show whole, is not offered', async () => {
-  const few = { daily: activeDays('2026-12-10', 6), summary: { activeDaysComplete: true } };
-  assert.equal(await invitation({ todayKey: '2026-12-24', history: few }).invite.due(), null);
-  assert.equal(await invitation({ todayKey: '2026-12-24', history: new Error('offline') }).invite.due(), null);
+  const few = invitation({ todayKey: '2026-12-24', history: { daily: activeDays('2026-12-10', 6), summary: { activeDaysComplete: true } } });
+  assert.deepEqual([await few.invite.due(), await few.invite.due(), few.calls.reads], [null, null, 1], 'a day is over before the answer can change');
+  few.day.key = '2026-12-25';
+  await few.invite.due();
+  assert.equal(few.calls.reads, 2);
+  for (const history of [new Error('offline'), { daily: [], summary: {} }]) {
+    const pending = invitation({ todayKey: '2026-12-24', history });
+    assert.deepEqual([await pending.invite.due(), await pending.invite.due(), pending.calls.reads], [null, null, 2], 'nothing to judge yet, so it looks again');
+  }
 
   const daily = activeDays('2026-06-01', 200);
   const whole = { daily, monthly: [], summary: { activeDaysComplete: true } };
