@@ -12914,6 +12914,8 @@ button[data-icon=""]::before { content: none; }
   scrollbar-width: none;
 }
 .leaderboard-panel::-webkit-scrollbar { display: none; }
+/* Room for the back button's focus ring, which this scrolling box would cut. */
+.shell.leaderboard-subpage .leaderboard-panel { margin-top: -3px; padding-top: 3px; }
 .leaderboard-panel > * { flex-shrink: 0; }
 :is(.leaderboard-panel, .leaderboard-waiting) > h2 { margin: 12px 0 8px; color: var(--number); font-family: var(--display-font, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif); font-size: 1.3125rem; font-weight: 620; line-height: 1.3; }
 .leaderboard-panel button:not(.leaderboard-primary, .leaderboard-retry) { border: 0; background: transparent; font: inherit; cursor: pointer; }
@@ -12933,7 +12935,8 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-panel .leaderboard-scopes button:hover { color: var(--text); }
 .leaderboard-panel .leaderboard-scopes button[aria-pressed="true"] { background: rgba(var(--overlay-rgb), 0.08); color: var(--text); }
 .leaderboard-panel .leaderboard-sort { margin-right: -7px; font-size: 0.75rem; }
-.leaderboard-list { border-top: 1px solid var(--row-divider); }
+.leaderboard-list { display: grid; grid-template-columns: minmax(20px, max-content) 24px minmax(0, 1fr) 44px minmax(58px, max-content); column-gap: 9px; border-top: 1px solid var(--row-divider); }
+.leaderboard-list > * { grid-column: 1 / -1; }
 .leaderboard-panel .leaderboard-row {
   display: grid;
   grid-template-columns: minmax(20px, max-content) 24px minmax(0, 1fr) 44px minmax(58px, max-content);
@@ -12947,6 +12950,8 @@ button[data-icon=""]::before { content: none; }
   font-size: 0.78125rem;
   text-align: left;
 }
+/* The list sizes the columns, so a long rank or amount moves every row alike. */
+.leaderboard-list > .leaderboard-row:not(.is-open, .is-wide) { grid-template-columns: subgrid; }
 .leaderboard-row.is-sample small { display: block; color: var(--muted); font-size: 0.71875rem; line-height: 1.4; }
 .leaderboard-panel .leaderboard-row:hover { background: rgba(var(--overlay-rgb), 0.03); }
 .leaderboard-panel .leaderboard-row.is-me { margin-inline: -8px; width: calc(100% + 16px); padding-inline: 8px; border-radius: 9px; background: rgba(var(--overlay-rgb), 0.075); }
@@ -13009,6 +13014,7 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-bar > span:last-child { color: var(--muted); }
 .leaderboard-bar .row-icon,
 .leaderboard-sent-row .row-icon { width: 13px; height: 13px; }
+:is(.leaderboard-bar, .leaderboard-sent-row) > .dot { justify-self: center; }
 .leaderboard-bar u { height: 5px; overflow: hidden; border-radius: 3px; background: rgba(var(--overlay-rgb), 0.08); }
 .leaderboard-bar u i { display: block; height: 100%; border-radius: 3px; background: color-mix(in srgb, var(--leaderboard-tool) 58%, light-dark(#a0a0a0, var(--text))); }
 .leaderboard-panel .leaderboard-github { display: inline-flex; align-self: flex-start; align-items: center; gap: 7px; margin: 14px 0 6px; }
@@ -13033,9 +13039,9 @@ button[data-icon=""]::before { content: none; }
 :is(.leaderboard-more, .leaderboard-row.is-open):hover .cursor-disclosure-icon { color: var(--text); }
 .leaderboard-json { margin: 0; color: var(--readable-muted); font: 0.6875rem/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .leaderboard-json + .leaderboard-line { margin-bottom: 14px; font-size: 0.6875rem; }
-.leaderboard-section hr { width: 100%; height: 1px; margin: 6px 0; border: 0; background: var(--row-divider); }
-.leaderboard-sent-row { display: grid; grid-template-columns: 13px minmax(0, 1fr) max-content 58px; align-items: center; gap: 9px; padding: 3px 0; font-size: 0.75rem; font-variant-numeric: tabular-nums; text-align: right; }
-.leaderboard-sent-row > .leaderboard-name:first-child { grid-column: span 2; }
+.leaderboard-sent-rows { display: grid; grid-template-columns: 13px minmax(0, 1fr) max-content max-content; column-gap: 9px; }
+.leaderboard-sent-rows hr { grid-column: 1 / -1; width: 100%; height: 1px; margin: 6px 0; border: 0; background: var(--row-divider); }
+.leaderboard-sent-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; padding: 3px 0; font-size: 0.75rem; font-variant-numeric: tabular-nums; text-align: right; }
 .leaderboard-sent-row .leaderboard-name { text-align: left; }
 .leaderboard-sent-row b { font-weight: 400; }
 .leaderboard-sent-row > span:last-child { color: var(--muted); }

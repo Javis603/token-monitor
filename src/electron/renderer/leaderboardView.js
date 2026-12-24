@@ -228,6 +228,15 @@
       return icon;
     }
 
+    /** @param {string} name */
+    function modelIcon(name) {
+      const vendor = charts.modelVendorFor(name);
+      if (vendor && options.hasToolIcon(vendor)) return h('span', `row-icon row-icon-${vendor}`);
+      const dot = h('span', 'dot');
+      dot.style.background = name === 'other' ? 'var(--muted)' : charts.modelColor(name);
+      return dot;
+    }
+
     /** @param {string} date */
     function shortDate(date) {
       const [year, month, day] = date.split('-').map(Number);
@@ -573,7 +582,7 @@
         if (ranks.length > 1) content.push(section(trendTitle(), t('leaderboard.best', { rank: Math.min(...ranks) }), rankChart(310, 46, ranks)));
         content.push(section(t('leaderboard.halfYear'), t('leaderboard.streak', { days: detail.streak.current }), heatmap(detail, HEATMAP_DAYS)));
         content.push(section(t('leaderboard.tools'), t('leaderboard.allTime'), bars(detail.tools, ({ name }) => [toolIcon(name), options.toolLabel(name), options.toolColor(name)])));
-        content.push(section(t('leaderboard.models'), t('leaderboard.allTime'), bars(detail.models, ({ name }) => [null, modelName(name), 'var(--muted)'])));
+        content.push(section(t('leaderboard.models'), t('leaderboard.allTime'), bars(detail.models, ({ name }) => [modelIcon(name), modelName(name), 'var(--muted)'])));
       }
       content.push(button('leaderboard-link leaderboard-github', 'GitHub', () => void api.leaderboard('openProfile', row.login), h('span', 'about-settings-github-mark'), `github.com/${row.login}`));
       els.panel.replaceChildren(...content);
@@ -640,10 +649,6 @@
       const parts = [['input', 'dashboard.anatomy.input'], ['cacheRead', 'dashboard.anatomy.cacheRead'], ['cacheWrite', 'dashboard.anatomy.cacheWrite'], ['output', 'leaderboard.output'], ['unclassified', 'dashboard.tooltip.unclassified']]
         .map(([key, label]) => ({ name: t(label), tokens: totals[key], cost: 0 })).filter(part => part.tokens > 0).sort((a, b) => b.tokens - a.tokens);
       const share = (/** @type {number} */ tokens) => new Intl.NumberFormat(getLocale(), { style: 'percent', maximumFractionDigits: 1 }).format(tokens / (totals.tokens || 1));
-      const modelIcon = (/** @type {string} */ name) => {
-        const vendor = charts.modelVendorFor(name);
-        return vendor && options.hasToolIcon(vendor) ? h('span', `row-icon row-icon-${vendor}`) : h('span');
-      };
       body.append(statCards(STATS.map((label, index) => [label, String(stats[index])])), calendar(detail),
         h('div', 'leaderboard-shares',
           card('', section(t('leaderboard.tools'), t('leaderboard.allTime'), bars(detail.tools, ({ name }) => [toolIcon(name), options.toolLabel(name), options.toolColor(name)], 8))),
@@ -752,7 +757,7 @@
       els.panel.replaceChildren(head(t(sentFrom === 'join' ? 'leaderboard.joinTitle' : 'leaderboard.manage'), '', sentFrom), h('h2', '', t('leaderboard.sentExact')),
         h('div', 'leaderboard-scope-lists', section(t('leaderboard.sentTitle'), '', marked('sent', 'Usage', 'Names', 'Profile')), section(t('leaderboard.keptTitle'), '', marked('kept', 'Text', 'Places', 'Names'))));
       if (!day) return;
-      const line = (/** @type {Share} */ row, /** @type {string} */ name, /** @type {Node[]} */ ...icon) => h('div', 'leaderboard-sent-row', ...icon, h('span', 'leaderboard-name', name),
+      const line = (/** @type {Share} */ row, /** @type {string} */ name, /** @type {Node} */ icon) => h('div', 'leaderboard-sent-row', icon, h('span', 'leaderboard-name', name),
         h('b', '', formatTokens(row.tokens)), h('span', '', formatCost(row.cost)));
       const body = { offset: -new Date().getTimezoneOffset(), sources: (devices || []).flatMap(device =>
         (device.included && device.latest?.date === day.date ? [{ id: device.source, days: [device.latest.exact] }] : [])) };
@@ -762,7 +767,8 @@
       fields.push(`${t('leaderboard.sort.cost')} (US$ / 1,000,000)`);
       els.panel.append(
         section(t('leaderboard.sent', { date: shortDate(day.date) }), `${t('leaderboard.sort.tokens')} / ${t('leaderboard.sort.cost')}`,
-          ...day.tools.map(row => line(row, options.toolLabel(row.name), toolIcon(row.name))), h('hr'), ...day.models.map(row => line(row, modelName(row.name)))),
+          h('div', 'leaderboard-sent-rows', ...day.tools.map(row => line(row, options.toolLabel(row.name), toolIcon(row.name))), h('hr'),
+            ...day.models.map(row => line(row, modelName(row.name), modelIcon(row.name))))),
         section('JSON', '', h('pre', 'leaderboard-json', json), h('p', 'leaderboard-line', `[${fields.join(', ')}]`)));
     }
 
