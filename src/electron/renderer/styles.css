@@ -7093,6 +7093,20 @@ input.tm-ui-input:focus,
   line-height: 1;
   white-space: nowrap;
 }
+.limit-remembered-badge {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border: 1px solid rgba(var(--line-rgb), 0.2);
+  border-radius: 999px;
+  background: rgba(var(--line-rgb), 0.12);
+  color: var(--readable-muted);
+  font-size: 0.5625rem;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.limit-row.is-remembered-local .limit-name-title {
+  color: var(--readable-muted);
+}
 html.is-windows .limit-live-badge {
   font-size: 8px;
 }
@@ -7296,6 +7310,11 @@ html.is-windows .limit-live-badge {
   border-radius: 3px;
   background: rgba(var(--sunken-rgb), 0.44);
 }
+.limit-window.is-unverified-reset .limit-meter {
+  box-sizing: border-box;
+  border: 1px dashed rgba(var(--line-rgb), 0.28);
+  background: rgba(var(--line-rgb), 0.06);
+}
 .limit-meter-fill {
   position: relative;
   width: 100%;
@@ -7304,6 +7323,29 @@ html.is-windows .limit-live-badge {
   transform: scaleX(var(--bar-scale, 0));
   transform-origin: left center;
   transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.limit-window.is-unverified-reset .limit-meter-fill::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(var(--overlay-rgb), 0.26) 0 4px,
+    transparent 4px 8px
+  );
+  pointer-events: none;
+}
+.limit-window.is-unverified-reset .limit-reset {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root[data-reduce-motion="on"] .limit-meter-fill,
+:root[data-reduce-motion="on"] .limit-account-switch-zone .limit-name-title,
+:root[data-reduce-motion="on"] .limit-account-active-zone .limit-name-title,
+:root[data-reduce-motion="on"] .limit-account-active-popover,
+:root[data-reduce-motion="on"] .limit-account-switch-popover {
+  transition: none;
 }
 .limit-meter-completion {
   position: absolute;
@@ -12885,6 +12927,7 @@ button[data-icon=""]::before { content: none; }
 .slot-invalid, .slot-unavailable { --slot-status-icon: url("icons/actions/circle-exclamation-point.svg"); }
 .slot-checking { --slot-status-icon: url("icons/actions/spinner.svg"); }
 .slot-stale { --slot-status-icon: url("icons/actions/clock.svg"); }
+.slot-cached { --slot-status-icon: url("icons/actions/clock.svg"); color: var(--readable-muted); }
 .slot-disabled { --slot-status-icon: url("icons/actions/circle-minus.svg"); }
 .slot-invalid { color: var(--red); }
 .slot-limited, .slot-usageApiLimited { color: var(--yellow); }

@@ -42,18 +42,35 @@ function renderAntigravityStatus() {
   cancelButton.classList.toggle('hidden', !state.antigravitySignInBusy);
 
   if (!accountList) accountList = window.TokenMonitorLegacyAccountList.create({
-      sourceLabel: account => t(account.source === 'local-cli' ? 'settings.limits.sources.cli' : 'settings.limits.sources.oauth'),
+      sourceLabel: account => {
+        if (account.source === 'remembered-local') {
+          return t(account.rememberedSource === 'rpc' ? 'settings.limits.sources.desktop' : 'settings.limits.sources.cli');
+        }
+        return t(account.source === 'local-cli' ? 'settings.limits.sources.cli' : 'settings.limits.sources.oauth');
+      },
       editor: { retryAvailable: () => Boolean(state.antigravityAccountError), isOpen: () => state.antigravitySignInBusy || Boolean(state.antigravityAccountError), allowBusyCancel: true, nodes: ['antigravityLoginStatus', 'antigravityAccountErrorMessage', 'antigravityCancelLoginButton'], cancel: () => { if (state.antigravitySignInBusy) document.getElementById('antigravityCancelLoginButton')?.click(); else { state.antigravityAccountError = ''; renderAntigravityStatus(); } } },
     document, provider: 'antigravity', label: host.providerLabel || 'Antigravity', add: startAntigravityLogin, hideAdd: isCliOnly, container: listEl, t, bridge: window.tokenMonitor,
     getContext: host.getAccountContext, preserveScroll: host.preserveScroll,
     enabled: (account, value) => window.tokenMonitor.antigravity.setAccountEnabled(account.id, value),
-    remove: account => window.tokenMonitor.antigravity.removeAccount(account.id),
-    changed: result => { if (result.accounts) state.settings.antigravityManagedAccounts = result.accounts; }, refresh: renderAntigravityStatus, busy: () => state.antigravitySignInBusy,
+    remove: async account => {
+      if (account.source === 'remembered-local') {
+        const result = await window.tokenMonitor.antigravity.forgetRememberedAccount(account.accountKey);
+        if (result?.ok !== false) {
+          if (Array.isArray(result?.accounts)) state.settings.antigravityRememberedAccounts = result.accounts;
+          refreshStats?.({ force: false }).catch(() => {});
+        }
+        return { ...result, rememberedLocal: true };
+      }
+      return window.tokenMonitor.antigravity.removeAccount(account.id);
+    },
+    changed: result => { if (!result?.rememberedLocal && result?.accounts) state.settings.antigravityManagedAccounts = result.accounts; }, refresh: renderAntigravityStatus, busy: () => state.antigravitySignInBusy,
     statusReading: (account, reading) => (
-      account.source !== 'local-cli' && account.source !== 'remote'
-        && isCliOnly()
-        ? { status: 'disabled' }
-        : reading
+      account.source === 'remembered-local'
+        ? (reading?.rememberedLocal === true ? reading : { ...(reading || {}), status: 'ok', rememberedLocal: true })
+        : account.source !== 'local-cli' && account.source !== 'remote'
+          && isCliOnly()
+          ? { status: 'disabled' }
+          : reading
     ),
     status: { element: () => document.getElementById('antigravityAccountStatus'), empty: () => t('settings.antigravity.notConfigured') }
   });
@@ -76,6 +93,26 @@ function refreshReadings() {
       accounts.push({
         id: 'local-cli', source: 'local-cli', accountKey: cli.accountKey, enabled: true,
         accountName: t('settings.sync.panel.thisDevice'), canPause: false, removable: false
+      });
+    }
+  }
+  if (state.settings?.antigravityQuotaSource !== 'oauth' && state.settings?.antigravityRememberSignedOutAccounts === true) {
+    for (const item of state.settings?.antigravityRememberedAccounts || []) {
+      if (!item?.accountKey) continue;
+      const exists = accounts.some(account => account.accountKey === item.accountKey
+        && (account.source === 'local-cli' || account.enabled !== false));
+      if (exists) continue;
+      accounts.push({
+        id: `remembered:${item.accountKey}`,
+        source: 'remembered-local',
+        rememberedSource: item.source,
+        accountKey: item.accountKey,
+        accountEmail: item.accountEmail,
+        accountLabel: item.accountLabel,
+        enabled: true,
+        canPause: false,
+        canReplace: false,
+        removable: true
       });
     }
   }

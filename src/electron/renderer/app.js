@@ -14909,6 +14909,12 @@ const LIMIT_PROVIDER_SETTINGS = {
     titleKey: 'settings.limits.opencodeLocalLimits',
     descKey: 'settings.limits.opencodeLocalLimitsDesc',
     defaultValue: false
+  }],
+  antigravity: [{
+    key: 'antigravityRememberSignedOutAccounts',
+    titleKey: 'settings.limits.antigravityRememberSignedOut',
+    descKey: 'settings.limits.antigravityRememberSignedOutDesc',
+    defaultValue: false
   }]
 };
 

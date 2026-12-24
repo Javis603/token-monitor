@@ -137,6 +137,7 @@
             remainingPercent: item.dataset.limitRemainingPercent,
             displayPercent: item.dataset.limitDisplayPercent,
             resetsAt: item.dataset.limitResetAt,
+            unverifiedReset: item.dataset.limitUnverifiedReset === 'true',
             motion: fillMotions.get(fill)
           };
           fillMotions.delete(fill);
@@ -167,7 +168,8 @@
           const current = {
             remainingPercent: item.dataset.limitRemainingPercent,
             displayPercent: item.dataset.limitDisplayPercent,
-            resetsAt: item.dataset.limitResetAt
+            resetsAt: item.dataset.limitResetAt,
+            unverifiedReset: item.dataset.limitUnverifiedReset === 'true'
           };
           if (!previous) continue;
           const fill = item.querySelector('.limit-meter-fill');

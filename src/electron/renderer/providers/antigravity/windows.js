@@ -6,7 +6,7 @@
   if (typeof module === 'object' && module.exports) module.exports = factory;
   if (root) (root.TokenMonitorProviderWindows ||= {}).antigravity = factory;
 })(/** @type {any} */ (typeof window !== 'undefined' ? window : globalThis), /** @param {Record<string, any>} deps */ function createWindows(deps) {
-  const { document, tagUsageItem, limitWindowNode, usageItems, windowsForKind, presentationApi, providerWindowLabel } = deps;
+  const { document, tagUsageItem, limitWindowNode, usageItems, windowsForKind, presentationApi, providerWindowLabel, t } = deps;
 
   /** @param {any} provider @param {any} color @param {any} windows @returns {any} */ function renderWindows(provider, color, windows) {
     windows.classList.add('limit-windows-antigravity');
@@ -25,8 +25,11 @@
         groupWindows.className = 'limit-window-group-items';
         for (const entry of group.windows) {
           const opacity = entry.window.kind === 'session' ? 0.95 : 0.78;
+          const evaluatedWindow = provider?.rememberedLocal
+            ? presentationApi.evaluateRememberedWindow(entry.window, provider.windows)
+            : entry.window;
           const displayWindow = {
-            ...presentationApi.antigravityWeeklyBlockedWindow(entry.window, provider.windows),
+            ...presentationApi.antigravityWeeklyBlockedWindow(evaluatedWindow, provider.windows),
             label: entry.windowLabel
           };
           groupWindows.append(tagUsageItem(
@@ -41,7 +44,10 @@
     } else {
       const visibleWindows = windowsForKind(provider, 'weekly').filter(presentationApi.antigravityQuotaWindowVisible);
       for (const quotaWindow of visibleWindows) {
-        const node = limitWindowNode(providerWindowLabel(provider, quotaWindow, 'Weekly'), quotaWindow, color, 0.78);
+        const displayWindow = provider?.rememberedLocal
+          ? presentationApi.evaluateRememberedWindow(quotaWindow, provider.windows)
+          : quotaWindow;
+        const node = limitWindowNode(providerWindowLabel(provider, displayWindow, 'Weekly'), displayWindow, color, 0.78);
         node.classList.add('limit-window-wide');
         windows.append(node);
       }
@@ -75,8 +81,17 @@
   }
 
   const rowPolicy = /** @param {any} provider @param {any} color @param {any} options2 @returns {any} */ (provider, color, { grouped }) => ({
-    options: grouped ? { showIcon: false } : {}
+    options: grouped ? { showIcon: false, showActiveBadge: true } : {}
   });
 
-  return { renderWindows, antigravityQuotaGroups, rowPolicy };
+  /** @param {any} provider @param {any} options */
+  function accountControlOptions(provider, options) {
+    return {
+      active: Boolean(options.showActiveBadge && provider?.localActive && !provider?.rememberedLocal),
+      activeHint: t('limits.antigravity.activeAccountHint'),
+      switchAccount: null
+    };
+  }
+
+  return { accountControlOptions, renderWindows, antigravityQuotaGroups, rowPolicy };
 });

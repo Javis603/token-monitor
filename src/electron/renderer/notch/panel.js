@@ -604,11 +604,14 @@
     function accountReadings(record, nowMs = Date.now()) {
       if (!record) return [];
       return orderedWindows(record).map((windowValue) => {
-        const credits = balance.isCreditsWindow(windowValue);
-        const remaining = credits && record.provider === 'codex' && windowValue.showMeter === false
-          ? balance.creditsMeterPercent(record, windowValue, { inferBalance: false })
-          : trayText.remainingPercent(windowValue, record);
-        return { window: windowValue, record, remaining: remaining === null ? null : Math.round(remaining), credits, nowMs };
+        const displayWindow = record.rememberedLocal === true
+          ? limitPresentation.evaluateRememberedWindow(windowValue, record.windows, nowMs)
+          : windowValue;
+        const credits = balance.isCreditsWindow(displayWindow);
+        const remaining = credits && record.provider === 'codex' && displayWindow.showMeter === false
+          ? balance.creditsMeterPercent(record, displayWindow, { inferBalance: false })
+          : trayText.remainingPercent(displayWindow, record);
+        return { window: displayWindow, record, remaining: remaining === null ? null : Math.round(remaining), credits, nowMs };
       });
     }
 
@@ -908,6 +911,7 @@
         // The Limits view's own word: its freshness line is English on every
         // locale, and the translated status tag belongs to Settings.
         if (freshness?.tone === 'stale') sub.append(text('notch-limit-stale', 'Stale', freshness.text));
+        else if (freshness?.tone === 'cached') sub.append(text('notch-limit-stale', t('limits.remembered.signedOutBadge'), freshness.text));
       } else if (freshness) {
         sub.append(text('notch-limit-updated', freshness.text));
       }
@@ -955,7 +959,9 @@
         }
         // The Limits view's own boundary line: an expiring grant says Expires
         // and a mixed one Changes in, never a Reset that implies a refill.
-        row.append(label, value, text('notch-limit-reset', limitPresentation.limitBoundaryText(reading.window)));
+        row.append(label, value, text('notch-limit-reset', limitPresentation.limitBoundaryText(reading.window, {
+          unverifiedResetText: t('limits.remembered.resetPassedReady')
+        })));
         list.append(row);
       }
       if (!readings.length) {

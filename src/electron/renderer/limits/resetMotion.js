@@ -99,6 +99,7 @@
   }
 
   function shouldAnimateReset(previous, current) {
+    if (current?.unverifiedReset === true) return false;
     const from = finitePercent(previous?.remainingPercent);
     const to = finitePercent(current?.remainingPercent);
     if (from === null || to === null || from >= FULL_PERCENT || to < FULL_PERCENT) return false;

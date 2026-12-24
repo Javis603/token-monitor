@@ -624,13 +624,30 @@
       limitFillPercent(remaining, used, showUsed)
     );
     const item = document.createElement('div');
-    item.className = 'limit-window';
+    const unverifiedReset = window?.unverifiedReset === true;
+    item.className = unverifiedReset ? 'limit-window is-unverified-reset' : 'limit-window';
     item.dataset.limitMotionKey = motion.windowKey(label, window);
     item.dataset.limitRemainingPercent = hasPercent && motionRemaining !== null
       ? String(Math.max(0, Math.min(100, motionRemaining)))
       : '';
     item.dataset.limitDisplayPercent = hasPercent && fillPercent !== null ? String(fillPercent) : '';
     item.dataset.limitResetAt = window?.resetsAt || '';
+    if (unverifiedReset) {
+      item.dataset.limitUnverifiedReset = 'true';
+      const rawUsed = optionalFiniteNumber(window.lastObservedUsedPercent);
+      const rawRemaining = optionalFiniteNumber(window.lastObservedRemainingPercent);
+      const lastPct = showUsed
+        ? (rawUsed !== null ? rawUsed : rawRemaining !== null ? 100 - rawRemaining : null)
+        : (rawRemaining !== null ? rawRemaining : rawUsed !== null ? 100 - rawUsed : null);
+      if (lastPct !== null) {
+        const clamped = Math.max(0, Math.min(100, lastPct));
+        const note = t('limits.remembered.lastSeenPercent', {
+          percent: `${formatPercent(clamped)} ${limitModeSuffix(showUsed)}`
+        });
+        item.title = note;
+        item.setAttribute('aria-description', note);
+      }
+    }
     const text = document.createElement('div');
     text.className = 'limit-window-text';
     const name = document.createElement('span');
@@ -642,12 +659,14 @@
       value.dataset.limitMotionSuffix = limitModeSuffix(showUsed);
     }
     text.append(name, value);
-    const meter = limitMeterNode(color, fillPercent, tone);
+    const meter = limitMeterNode(color, fillPercent, unverifiedReset ? 0.42 : tone);
     const reset = document.createElement('div');
     reset.className = 'limit-reset';
-    const resetText = window?.resetsAt
-      ? formatLimitBoundary(window)
-      : window?.resetDescription || '';
+    const resetText = unverifiedReset
+      ? formatLimitBoundary(window, { unverifiedResetText: t('limits.remembered.resetPassedReady') })
+      : window?.resetsAt
+        ? formatLimitBoundary(window)
+        : window?.resetDescription || '';
     if (detailText) {
       // Keep the reset text left-aligned (consistent with every other provider)
       // and add the absolute count on the right, under the top-line percentage.
@@ -869,6 +888,16 @@
     // The freshness wording is shared with the edge dock so a row cannot read as
     // stale on one surface and merely old on the other.
     const freshness = presentationApi.limitProviderFreshness(provider);
+    if (provider?.rememberedLocal === true) {
+      const parts = [freshness.age
+        ? t('limits.remembered.lastSeen', { age: freshness.age })
+        : t('limits.remembered.signedOutBadge')];
+      if (settings()?.showLimitSource) {
+        const sourceLabel = presentationApi.limitProviderSourceLabel(provider) || LIMIT_SOURCE_LABELS[provider.source];
+        if (sourceLabel) parts.push(sourceLabel);
+      }
+      return parts.join(' · ');
+    }
     if (provider.stale) {
       const parts = [freshness.text];
       if (sourceDevice) parts.push(sourceDevice);
@@ -1114,6 +1143,12 @@
     // A named row hands the title through the control (which returns it unchanged
     // when there is nothing to switch); an unnamed row appends nothing.
     if (control) name.append(control);
+    if (provider?.rememberedLocal === true) {
+      const badge = document.createElement('span');
+      badge.className = 'limit-remembered-badge';
+      badge.textContent = t('limits.remembered.signedOutBadge');
+      name.append(badge);
+    }
     titleBlock.append(name);
     // The multi-account group header has no quota of its own, and its accounts can
     // update at different times (different devices too), so it omits the meta line
@@ -1128,7 +1163,7 @@
       if (provider.status === 'ok' || provider.stale) metaParts.push(limitProviderMeta(provider, provenance));
       const metaText = metaParts.filter(Boolean).join(' · ');
       // A reading synced from another device can only be refreshed there.
-      const refreshControl = metaText && accountRefresh?.available(provider) && !provenance.selectedIsRemote
+      const refreshControl = metaText && !provider.rememberedLocal && accountRefresh?.available(provider) && !provenance.selectedIsRemote
         ? limitRefreshControl(provider, titleText || limitProviders.LIMIT_PROVIDER_LABELS?.[provider.provider] || provider.provider)
         : null;
       if (refreshControl) {
@@ -1158,6 +1193,7 @@
     const row = document.createElement('div');
     const classes = ['limit-row'];
     if (options.accountRow) classes.push('limit-account-row');
+    if (provider.rememberedLocal === true) classes.push('is-remembered-local');
     if (provider.stale) classes.push('stale');
     row.className = classes.join(' ');
     row.dataset.limitMotionKey = motion.providerKey(provider);

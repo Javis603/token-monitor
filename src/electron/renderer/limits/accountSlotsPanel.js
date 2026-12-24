@@ -59,6 +59,7 @@
   function accountStatus(slot, reading, providerEnabled = true, probing = false) {
     if (!slot.enabled) return 'paused';
     if (!providerEnabled) return 'disabled';
+    if (reading?.rememberedLocal === true) return 'cached';
     if (reading?.status === 'disabled') return 'disabled';
     if (reading?.status === 'unauthorized') return 'invalid';
     if (reading?.status === 'rateLimited') return 'limited';
@@ -179,6 +180,7 @@
       return '';
     }
     function statusLabel(status, slot, reading) {
+      if (status === 'cached') return t('limits.remembered.signedOutBadge');
       if (['disabled', 'limited', 'usageApiLimited'].includes(status)) return t(`settings.limits.status.${status}`);
       if (status !== 'invalid') return tr(status);
       if (form.id === 'antigravity' && reading?.actionRequired === 'accountVerification') {

@@ -48,7 +48,7 @@ test('Antigravity settings manage quota accounts without exposing a local accoun
   assert.equal(require('../../src/electron/renderer/providers/volcengine/windows')({}).groupCountKey, 'settings.volcengine.nPlans');
   assert.match(antigravityRenderer, /TokenMonitorLegacyAccountList\.create/);
   assert.match(antigravityRenderer, /accountList\.update\(accounts, host\.localProviderStatuses\('antigravity'\)\)/);
-  assert.match(antigravityRenderer, /remove: account => window\.tokenMonitor\.antigravity\.removeAccount\(account\.id\)/);
+  assert.match(antigravityRenderer, /remove: async account => \{[\s\S]*forgetRememberedAccount\(account\.accountKey\)[\s\S]*removeAccount\(account\.id\)/);
   const panel = read('src/electron/renderer/limits/accountSlotsPanel.js');
   assert.match(panel, /let confirmingRemove = false/);
   assert.match(panel, /if \(!confirmingRemove\)/);
@@ -111,6 +111,17 @@ test('Antigravity account copy is complete in every locale', () => {
   for (const locale of Object.keys(MESSAGES)) {
     for (const suffix of ['auto', 'autoDesc', 'cli', 'cliDesc', 'oauth', 'oauthDesc', 'confirmAuto', 'confirmOauth', 'confirmAction']) {
       const key = `settings.limits.antigravityQuotaSource.${suffix}`;
+      assert.ok(String(MESSAGES[locale][key] || '').trim(), `${locale} missing ${key}`);
+    }
+    for (const key of [
+      'settings.limits.antigravityRememberSignedOut',
+      'settings.limits.antigravityRememberSignedOutDesc',
+      'limits.antigravity.activeAccountHint',
+      'limits.remembered.signedOutBadge',
+      'limits.remembered.lastSeen',
+      'limits.remembered.resetPassedReady',
+      'limits.remembered.lastSeenPercent'
+    ]) {
       assert.ok(String(MESSAGES[locale][key] || '').trim(), `${locale} missing ${key}`);
     }
   }
@@ -225,7 +236,12 @@ test('Antigravity Connection card embeds the quota source selector and confirms 
     renderLimitProviderCheckboxes: () => renderCurrent()
   };
   vm.runInNewContext(`${settingsDef}\n${connectionDef}\nthis.LIMIT_PROVIDER_SETTINGS = LIMIT_PROVIDER_SETTINGS;\nthis.limitProviderConnectionDetail = limitProviderConnectionDetail;`, context);
-  assert.equal(context.LIMIT_PROVIDER_SETTINGS.antigravity, undefined);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.LIMIT_PROVIDER_SETTINGS.antigravity)), [{
+    key: 'antigravityRememberSignedOutAccounts',
+    titleKey: 'settings.limits.antigravityRememberSignedOut',
+    descKey: 'settings.limits.antigravityRememberSignedOutDesc',
+    defaultValue: false
+  }]);
 
   // Initial unset card defaults to CLI only inside the Connection card with no duplicate description.
   renderCurrent();
@@ -480,4 +496,100 @@ test('Antigravity settings use the device-specific key to rename and reorder the
   settings.antigravityQuotaSource = 'oauth';
   owner.refreshReadings();
   assert.deepEqual(rows, []);
+});
+
+test('Antigravity settings list, deduplicate, label, and forget remembered signed-out accounts', async () => {
+  const { create } = require('../../src/electron/renderer/limits/providerOwners/antigravity');
+  const { accountStatus } = require('../../src/electron/renderer/limits/accountSlotsPanel');
+  const node = { classList: { add() {}, toggle() {} } };
+  const forgotten = [];
+  let refreshed = 0;
+  const managedInitial = [{ id: 'oauth-1', accountKey: 'oauth-active-key', enabled: true }];
+  const settings = {
+    antigravityQuotaSource: 'cli',
+    antigravityRememberSignedOutAccounts: false,
+    antigravityManagedAccounts: [...managedInitial],
+    antigravityRememberedAccounts: [
+      { id: 'cli-key', accountKey: 'cli-key', accountEmail: 'work@gmail.com', source: 'cli' },
+      { id: 'oauth-active-key', accountKey: 'oauth-active-key', accountEmail: 'managed@gmail.com', source: 'cli' },
+      { id: 'parked-cli', accountKey: 'parked-cli', accountEmail: 'personal@gmail.com', source: 'cli' },
+      { id: 'parked-rpc', accountKey: 'parked-rpc', accountEmail: 'backup@gmail.com', source: 'rpc' }
+    ]
+  };
+  const cli = { source: 'cli', accountKey: 'cli-key', status: 'ok' };
+  let list, rows;
+  const owner = create({
+    initial: {},
+    document: { getElementById: () => node },
+    window: {
+      tokenMonitor: {
+        antigravity: {
+          forgetRememberedAccount: async (accountKey) => {
+            forgotten.push(accountKey);
+            return {
+              ok: true,
+              removed: true,
+              accounts: settings.antigravityRememberedAccounts.filter(item => item.accountKey !== accountKey)
+            };
+          },
+          removeAccount: async () => { throw new Error('should not remove managed account'); }
+        }
+      },
+      TokenMonitorLegacyAccountList: {
+        create(options) {
+          list = options;
+          return { update(accounts) { rows = accounts; } };
+        }
+      }
+    },
+    getSettings: () => settings,
+    isSettingsSurfaceVisible: () => true,
+    getAccountContext: () => ({}),
+    accountShellApi: { render() {} },
+    renderSettingsSummaries() {},
+    refreshStats: async () => { refreshed += 1; },
+    localProviderStatuses: () => [cli],
+    strictLocalProviderStatuses: () => [cli],
+    t: key => key
+  });
+
+  owner.renderAntigravityStatus();
+  assert.deepEqual(rows.filter(r => r.source === 'remembered-local'), []);
+
+  // Enabled in CLI mode: includes parked accounts, dedupes live CLI and enabled OAuth.
+  settings.antigravityRememberSignedOutAccounts = true;
+  owner.refreshReadings();
+  const rememberedCli = rows.filter(r => r.source === 'remembered-local');
+  assert.deepEqual(rememberedCli.map(r => r.id), ['remembered:parked-cli', 'remembered:parked-rpc']);
+  assert.equal(list.sourceLabel(rememberedCli[0]), 'settings.limits.sources.cli');
+  assert.equal(list.sourceLabel(rememberedCli[1]), 'settings.limits.sources.desktop');
+  assert.equal(rememberedCli[0].canPause, false);
+  assert.equal(rememberedCli[0].canReplace, false);
+  assert.equal(rememberedCli[0].removable, true);
+
+  // Cached reading passes through instead of becoming disabled in CLI mode.
+  const cachedReading = { status: 'ok', rememberedLocal: true, windows: [] };
+  assert.equal(list.statusReading(rememberedCli[0], cachedReading), cachedReading);
+  assert.deepEqual(list.statusReading(rememberedCli[0], undefined), { status: 'ok', rememberedLocal: true });
+  assert.equal(accountStatus({ enabled: true }, cachedReading, true, false), 'cached');
+
+  // Enabled in Auto mode: still lists remembered accounts.
+  settings.antigravityQuotaSource = 'auto';
+  owner.refreshReadings();
+  assert.equal(rows.filter(r => r.source === 'remembered-local').length, 2);
+
+  // Disabled in OAuth-only mode: hides remembered accounts.
+  settings.antigravityQuotaSource = 'oauth';
+  owner.refreshReadings();
+  assert.equal(rows.filter(r => r.source === 'remembered-local').length, 0);
+
+  // Forgetting a remembered account removes only from remembered list, never managed OAuth.
+  settings.antigravityQuotaSource = 'cli';
+  owner.refreshReadings();
+  const removeResult = await list.remove(rememberedCli[0]);
+  await list.changed(removeResult);
+  assert.deepEqual(forgotten, ['parked-cli']);
+  assert.equal(refreshed, 1);
+  assert.deepEqual(settings.antigravityManagedAccounts, managedInitial);
+  assert.deepEqual(settings.antigravityRememberedAccounts.map(item => item.accountKey), ['cli-key', 'oauth-active-key', 'parked-rpc']);
 });

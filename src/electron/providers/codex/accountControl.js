@@ -59,11 +59,11 @@
       zone.addEventListener('focusout', release);
     }
 
-    function activeControl(titleNode) {
+    function activeControl(titleNode, activeHint = '') {
       const zone = documentRef.createElement('span');
       const badge = documentRef.createElement('span');
       const popover = documentRef.createElement('span');
-      const hint = translate('limits.codex.activeAccountHint');
+      const hint = activeHint || translate('limits.codex.activeAccountHint');
       zone.className = 'limit-account-active-zone';
       zone.tabIndex = 0;
       zone.setAttribute('aria-label', hint);
@@ -146,9 +146,9 @@
       return zone;
     }
 
-    function render({ titleNode, active = false, switchAccount = null, accountLabel = '' } = {}) {
+    function render({ titleNode, active = false, activeHint = '', switchAccount = null, accountLabel = '' } = {}) {
       if (!titleNode) return null;
-      if (active) return activeControl(titleNode);
+      if (active) return activeControl(titleNode, activeHint);
       return switchControl(titleNode, switchAccount, accountLabel);
     }
 

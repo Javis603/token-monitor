@@ -30,6 +30,7 @@
   // the service supplies one, stays on the row beside the weekly reset.
   /** @param {any} window @param {any[]} windows */
   function antigravityWeeklyBlockedWindow(window, windows = []) {
+    if (window?.unverifiedReset === true) return window;
     if (window?.kind !== 'session' || window.showMeter !== false
       || !window.resetDescription?.startsWith(WEEKLY_BLOCK_NOTE)) return window;
     const groupLabel = antigravityQuotaWindow(window)?.groupLabel;
