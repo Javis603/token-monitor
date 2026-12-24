@@ -202,8 +202,8 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
 .edge-dock-cell[data-status="stale"] .edge-dock-ring-fill,
 .edge-dock-cell[data-status="error"] .edge-dock-ring-fill { opacity: 0.35; }
 
-/* Running work has its own inner arc, independent of the quota ring. Only
-   transform animates; reduced motion leaves the same short arc still. */
+/* Running work has its own inner arc, independent of the quota ring. Its
+   transform changes 30 times per second; reduced motion leaves the arc still. */
 .edge-dock-ring-spinner {
   position: absolute;
   inset: 0;
@@ -218,7 +218,7 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
 }
 .edge-dock-cell[data-running="yes"]:not([data-waiting="yes"]) .edge-dock-ring-spinner {
   opacity: 1;
-  animation: edge-dock-running-spin 1400ms linear infinite;
+  animation: edge-dock-running-spin 1400ms steps(42) infinite;
 }
 /* The inner <svg> keeps the ring's static -90deg turn, so the wrapper's 0 to
    360 sweep draws the same -90 to 270 path as before. */
@@ -717,10 +717,8 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
 }
 
 /* Running and ended are one ring, drawn the same way as the Sessions list (see
-   sessionStateMarkup). Running is the only perpetual animation in the dock, and
-   it is bounded by real work rather than by the card being open: the open ring
-   turns at a constant 1.4s per turn, the same pace as the rail's spinner. Only
-   transform animates, which keeps it on the compositor.
+   sessionStateMarkup). While running, the open ring turns once every 1.4s and
+   updates its angle 30 times per second, matching the rail's spinner.
    Ending a turn closes the ring and then draws the tick, so the check is the
    spinner coming to rest rather than a second picture. The other glyphs are
    hidden with opacity rather than display, so the ring can also fold into the
@@ -747,7 +745,7 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
 .edge-dock-session-spin-arc {
   stroke-dasharray: 80 20;
   transition: stroke-dasharray 0.5s cubic-bezier(0.3, 0.7, 0.2, 1);
-  animation: edge-dock-session-ring-turn 1.4s linear infinite paused;
+  animation: edge-dock-session-ring-turn 1.4s steps(42) infinite paused;
 }
 .edge-dock-session-dot[data-state="running"] .edge-dock-session-spin-arc { animation-play-state: running; }
 .edge-dock-session-check { stroke-dasharray: 1; stroke-dashoffset: 1; }
