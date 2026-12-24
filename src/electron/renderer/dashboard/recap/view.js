@@ -94,12 +94,11 @@
 
   /**
    * Usage arrives every few seconds. A story on screen keeps its figures until
-   * they would read differently; the next visit always starts from the latest.
-   * @param {number[]} next @param {number[]} last @param {boolean} onScreen
+   * they would read differently.
+   * @param {number[]} next @param {number[]} last
    */
-  function outgrown(next, last, onScreen) {
-    const slack = onScreen ? 0.05 : 0;
-    return next.some((v, i) => Math.abs(v - last[i]) > slack * Math.max(v, last[i]));
+  function outgrown(next, last) {
+    return next.some((v, i) => Math.abs(v - last[i]) > 0.05 * Math.max(v, last[i]));
   }
 
   /** Points inside big type, denser along its outline. @param {string} text @param {string} font */
@@ -878,7 +877,8 @@
         st.props = props;
         stage.resize(window.innerWidth, window.innerHeight);
         const scope = !was || ['sourceKey', 'deviceId', 'locale', 'formatKey', 'namesKey', 'titlesKey'].some((k) => was[k] !== props[k]);
-        if (scope || !st.snap.hasData || outgrown(weigh(props), st.weight, st.active)) rebuild();
+        // Every visit starts from the latest, names included.
+        if (scope || !st.snap.hasData || !st.active || outgrown(weigh(props), st.weight)) rebuild();
         else if (props.lookKey !== was.lookKey) { readPalette(); show({ hold: true }); }
         if (st.still === reduceMotion()) return;
         // Motion can be turned off, or back on, while the story plays.

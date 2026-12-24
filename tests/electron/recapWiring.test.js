@@ -204,6 +204,10 @@ test('another source of usage starts the story over', () => {
   assert.match(read('src', 'electron', 'renderer', 'dashboard', 'recap', 'view.js'), /const scope = !was \|\| \['sourceKey', /);
 });
 
+test('each visit tells the latest, also when only names have changed', () => {
+  assert.match(read('src', 'electron', 'renderer', 'dashboard', 'recap', 'view.js'), /if \(scope \|\| !st\.snap\.hasData \|\| !st\.active \|\| outgrown\(/);
+});
+
 test('a source without usage takes the last picture off the stage', () => {
   // The running count would otherwise ask an absent picture how far it has come.
   assert.match(read('src', 'electron', 'renderer', 'dashboard', 'recap', 'view.js'), /if \(!snap\.hasData\) \{\s*stage\.clear\(\);[\s\S]*?ui\.liveTitle = null;[\s\S]*?return;/);

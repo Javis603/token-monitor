@@ -647,6 +647,29 @@ test('a picture at rest keeps drawing for as long as the story plays', (context)
   assert.ok(frames <= settled + 301);
 });
 
+test('a story that moves on while drawing still draws once per frame', (context) => {
+  /** @type {Array<(now: number) => void>} */
+  let queue = [];
+  const { requestAnimationFrame: ask } = globalThis;
+  globalThis.requestAnimationFrame = (/** @type {any} */ run) => queue.push(run);
+  context.after(() => { globalThis.requestAnimationFrame = ask; });
+  let frames = 0;
+  const picture = BEATS.tools.at(-1)(field, env(1280, 820));
+  // As playback does it: the next chapter is asked for from inside a frame.
+  /** @type {any} */
+  const stage = createStage({ canvas: plainCanvas(), reduceMotion: () => false, onFrame: () => [], onDrawn() { frames += 1; if (frames % 5 === 0) stage.show(picture); } });
+  stage.resize(1280, 820);
+  stage.setField(field);
+  stage.setActive(true);
+  stage.show(picture);
+  for (let i = 1; i <= 20; i += 1) {
+    const due = queue;
+    queue = [];
+    for (const run of due) run(i * 16);
+  }
+  assert.equal(frames, 20);
+});
+
 test('a GPU that comes back shows the chapter the story has moved on to', (context) => {
   const run = handCrank(context);
   const canvas = plainCanvas();
@@ -783,13 +806,12 @@ test('money is on the card only while its owner leaves it there', () => {
 test('a story on screen holds its figures until they would read differently', () => {
   const props = (/** @type {number} */ tokens, /** @type {number} */ sessions = 100) => ({ history: { daily: [{ tokens }] }, sessions: Array.from({ length: sessions }, () => ({ totalTokens: 10 })), value: null });
   const last = weigh(props(1000));
-  assert.equal(outgrown(weigh(props(1000)), last, true), false);
-  assert.equal(outgrown(weigh(props(1010)), last, true), false, 'live usage does not interrupt');
-  assert.equal(outgrown(weigh(props(1010)), last, false), true, 'the next visit is current');
-  assert.equal(outgrown(weigh(props(1000, 160)), last, true), true, 'sessions still loading');
-  assert.equal(outgrown(weigh(props(0, 0)), last, true), true, 'another source');
-  assert.equal(outgrown(weigh({ ...props(1000), values: { 2026: { multiple: 3 } } }), last, true), true);
-  assert.equal(outgrown(weigh({ ...props(1000), history: { daily: [{ tokens: 1000, cost: 3 }] } }), last, true), true, 'prices have arrived');
+  assert.equal(outgrown(weigh(props(1000)), last), false);
+  assert.equal(outgrown(weigh(props(1010)), last), false, 'live usage does not interrupt');
+  assert.equal(outgrown(weigh(props(1000, 160)), last), true, 'sessions still loading');
+  assert.equal(outgrown(weigh(props(0, 0)), last), true, 'another source');
+  assert.equal(outgrown(weigh({ ...props(1000), values: { 2026: { multiple: 3 } } }), last), true);
+  assert.equal(outgrown(weigh({ ...props(1000), history: { daily: [{ tokens: 1000, cost: 3 }] } }), last), true, 'prices have arrived');
   assert.ok(weigh({}).every((/** @type {number} */ v) => v === 0));
 });
 

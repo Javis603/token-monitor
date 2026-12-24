@@ -237,7 +237,8 @@
       }
       const moving = busy() || calm > 0 || rush !== null || quiet.some((v, i) => Math.abs(v - quietTo[i]) > 0.004) || spin.held || Math.abs(spin.vy) + Math.abs(spin.vp) > 0.004
         || Math.abs(pointer.want - pointer.on) > 0.01 || Math.abs(pointer.x - pointer.sx) + Math.abs(pointer.y - pointer.sy) > 0.002;
-      if (moving && !reduceMotion()) raf = requestAnimationFrame(tick);
+      // Playback may have moved the story on while drawing, and asked for a frame.
+      if (moving && !reduceMotion()) raf ||= requestAnimationFrame(tick);
       else last = 0;
     }
 
