@@ -53,9 +53,9 @@ function period(id, totalTokens) {
   });
 }
 
-function scan(id, totalTokens) {
+function scan(id, totalTokens, offsetMs = 0) {
   return {
-    updatedAt: now.toISOString(), sessionUsageArchiveFullScan: true,
+    updatedAt: new Date(now.getTime() + offsetMs).toISOString(), sessionUsageArchiveFullScan: true,
     today: period(id, totalTokens), month: period(id, totalTokens), allTime: period(id, totalTokens),
     nativeRanges: { week: period(id, totalTokens) }, nativeRangeWindows: { week: { start: '2026-12-21', end: day } },
     periodWindows: { today: { key: day } }, dailySessionPeriods: { [day]: period(id, totalTokens) }
@@ -80,6 +80,50 @@ test('a smaller Antigravity fork UUID takes over all parent responses, including
   fs.rmSync(root, { recursive: true });
   assertForkOnly(transform(scan(), 'preview', { preview: true }));
   assertForkOnly(transform(scan()));
+});
+
+test('a delayed parent scan cannot undo a newer fork link across SQLite reloads', t => {
+  const { write, transform, store } = fixture(t);
+  write(parent, [['original', 100]]);
+  transform(scan(parent, 123));
+  write(fork, [['original', 100], ['new', 10]]);
+  assertForkOnly(transform(scan(fork, 156, 2000)));
+  store.release();
+
+  const late = transform(scan(parent, 123, 1000));
+  store.release();
+  const saved = store.read(now).sessions[key(parent)];
+  assert.equal(saved.supersededBy, key(fork));
+  assert.equal(saved.forkLinkedAt, new Date(now.getTime() + 2000).toISOString());
+  assert.equal(saved.capturedAt, now.toISOString());
+  assertForkOnly(late);
+  assertForkOnly(transform(scan(parent, 123, 2000)));
+  assertForkOnly(transform(scan(undefined, undefined, 2500)));
+
+  // A genuinely newer parent observation can still supersede the link.
+  transform(scan(parent, 33, 3000));
+  store.release();
+  const returned = store.read(now).sessions[key(parent)];
+  assert.equal(returned.supersededBy, undefined);
+  assert.equal(returned.forkLinkedAt, undefined);
+  assert.equal(returned.periods.allTime.totalTokens, 33);
+});
+
+test('an older fork of a fork keeps the newest link time when flattening the chain', t => {
+  const { write, transform, store } = fixture(t);
+  const next = '01879005-f0a2-466e-a9c8-f8f4773e7703';
+  write(fork, [['original', 100], ['new', 10]]);
+  transform(scan(fork, 156));
+  write(parent, [['original', 100]]);
+  transform(scan(parent, 123, 1000));
+  transform(scan(fork, 156, 3000));
+  write(next, [['original', 100], ['new', 10], ['latest', 10]]);
+  assert.equal(transform(scan(next, 189, 2000)).allTime.totalTokens, 189);
+  store.release();
+  const saved = store.read(now).sessions[key(parent)];
+  assert.equal(saved.supersededBy, key(next));
+  assert.equal(saved.forkLinkedAt, new Date(now.getTime() + 3000).toISOString());
+  assert.equal(transform(scan(parent, 123, 2500)).allTime.totalTokens, 189);
 });
 
 test('watch delta leaves a zero parent in broader periods but must not replay its Today', t => {

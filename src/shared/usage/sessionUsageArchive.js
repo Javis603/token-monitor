@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
-const { PERIODS, mergePeriods, normalizeClientName, normalizePeriod } = require('../usage');
+const { PERIODS, applyPeriodDelta, emptyPeriod, mergePeriods, normalizeClientName, normalizePeriod } = require('../usage');
 const { isSessionReasoningEffortClient } = require('../sessionLive');
 const {
   archivedSessionInput,
@@ -189,6 +189,8 @@ function normalizeSessionUsageArchive(value) {
     if (rawEntry.supersededBy && supersededBy && isLegacyCursorEntry(entry)) entry.supersededBy = supersededBy;
     if (entry.client === 'antigravity' && isAntigravityForkLink(entry.sessionId, rawEntry.supersededBy)) {
       entry.supersededBy = rawEntry.supersededBy;
+      const linkedAt = Date.parse(rawEntry.forkLinkedAt);
+      entry.forkLinkedAt = Number.isFinite(linkedAt) ? new Date(linkedAt).toISOString() : entry.capturedAt;
       if (rawEntry.forkPending === true) entry.forkPending = true;
     }
     if (entry.client === 'pi' && isPreSplitEntry(entry) && typeof rawEntry.supersededBy === 'string'
@@ -306,14 +308,22 @@ function legacyPiForkParents(archive, deviceRecord, options) {
 
 // A watch replaces Today only. Earlier days can still belong to the parent
 // in the anchor, although the fork's database already contains those turns.
-function linkAntigravityForks(archive, allTime, watchToday, captureTime, changedKeys, homeDir) {
+function linkAntigravityForks(archive, allTime, watchToday, captureTime, { changedKeys, homeDir, skippedKeys, liveKeys }) {
   if (!allTime?.sessions) return;
   const live = [];
   for (const [key, session] of Object.entries(watchToday ? watchToday.sessions || {} : allTime.sessions)) {
     if (session?.client !== 'antigravity' || !(session.totalTokens > 0)) continue;
     const entry = archive.sessions[key];
-    if (entry?.supersededBy && Date.parse(entry.capturedAt) <= captureTime) {
+    if (entry?.supersededBy) {
+      // The link can be newer than every observation of the missing parent.
+      // A late report must neither clear it nor write the parent back.
+      if (Date.parse(entry.forkLinkedAt || entry.capturedAt) >= captureTime || Date.parse(entry.capturedAt) > captureTime) {
+        skippedKeys.add(key);
+        liveKeys?.delete(key);
+        continue;
+      }
       delete entry.supersededBy;
+      delete entry.forkLinkedAt;
       delete entry.forkPending;
       changedKeys.add(key);
     }
@@ -325,8 +335,10 @@ function linkAntigravityForks(archive, allTime, watchToday, captureTime, changed
   for (const [key, entry] of Object.entries(archive.sessions)) {
     if (entry.client !== 'antigravity' || Date.parse(entry.capturedAt) > captureTime) continue;
     if (entry.supersededBy) {
-      if (entry.forkPending && !watchToday && !allTime.sessions[key] && allTime.sessions[entry.supersededBy]?.totalTokens > 0) {
+      if (entry.forkPending && !watchToday && Date.parse(entry.forkLinkedAt) <= captureTime
+        && !allTime.sessions[key] && allTime.sessions[entry.supersededBy]?.totalTokens > 0) {
         delete entry.forkPending;
+        entry.forkLinkedAt = new Date(captureTime).toISOString();
         changedKeys.add(key);
       }
       continue;
@@ -348,6 +360,10 @@ function linkAntigravityForks(archive, allTime, watchToday, captureTime, changed
     const owner = owners.get(entry.supersededBy || key);
     if (!owner || Date.parse(entry.capturedAt) > captureTime) continue;
     entry.supersededBy = owner;
+    // Flattening an older link must not move the parent's clock backwards.
+    if (!entry.forkLinkedAt || Date.parse(entry.forkLinkedAt) < captureTime) {
+      entry.forkLinkedAt = new Date(captureTime).toISOString();
+    }
     if (watchToday && allTime.sessions[key]?.totalTokens > 0) {
       // Only Today moved. Until a full scan assigns the older days to the
       // fork, both broader observations are disjoint and must survive deletion.
@@ -383,8 +399,9 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
     ? (options.canonicalSummary === true
       ? deviceRecord.periods?.today || deviceRecord.today || {}
       : periodFor(deviceRecord, 'today')) : null;
-  linkAntigravityForks(archive, deviceRecord.periods?.allTime || deviceRecord.allTime,
-    watchToday, captureTime, changedKeys, options.homeDir);
+  linkAntigravityForks(archive, deviceRecord.periods?.allTime || deviceRecord.allTime, watchToday, captureTime, {
+    changedKeys, homeDir: options.homeDir, skippedKeys: sourceArchivedKeys, liveKeys
+  });
   for (const periodName of PERIODS) {
     if (periodName === 'today' && archive.prunedDay && day < archive.prunedDay) continue;
     if (periodName === 'month' && archive.prunedMonth && month < archive.prunedMonth) continue;
@@ -672,6 +689,27 @@ function shouldApplyPeriod(periodName, entry, todayKey, monthKey) {
   return periodName === 'allTime';
 }
 
+function isStaleForkParent(entry, now) {
+  if (!entry.forkLinkedAt) return false;
+  const linkedAt = Date.parse(entry.forkLinkedAt);
+  // The watch that established a pending link still owns the earlier days.
+  return linkedAt > now.getTime() || (linkedAt === now.getTime() && !entry.forkPending);
+}
+
+// A late scan still contains the parent in its live totals. Remove that
+// contribution before normal replay selects the retained fork or its fallback.
+function withoutStaleForkParent(period, key) {
+  const removed = emptyPeriod();
+  addArchivedSession(removed, period.sessions[key], key, true);
+  // Subtract the aggregates without rebuilding unrelated session records.
+  const { sessions, ...totals } = period;
+  removed.sessions = {};
+  const result = applyPeriodDelta(totals, emptyPeriod(), removed);
+  result.sessions = { ...sessions };
+  delete result.sessions[key];
+  return result;
+}
+
 function applySessionUsageArchive(summary, archive, options = {}) {
   const normalizedArchive = options.canonical === true
     ? canonicalSessionUsageArchive(archive)
@@ -711,6 +749,13 @@ function applySessionUsageArchive(summary, archive, options = {}) {
   for (const [archiveKey, entry] of Object.entries(normalizedArchive.sessions)) {
     // Retained, not replayed: see providers/proma/sessionGuard.js.
     if (isForkEraPromaSession(entry.client, entry.sessionId)) continue;
+    if (isStaleForkParent(entry, now)) {
+      for (const name of PERIODS) {
+        if (!periodContainer[name]?.sessions?.[archiveKey]) continue;
+        const period = targetFor(name);
+        Object.assign(period, withoutStaleForkParent(period, archiveKey));
+      }
+    }
     for (const periodName of PERIODS) {
       const session = entry.periods?.[periodName];
       if (!session || !shouldApply(periodName, entry)) continue;
@@ -847,7 +892,7 @@ function writablePeriod(period) {
 // All Time take it from their retained periods. A session the range already
 // lists keeps its scanned row.
 function applySessionDayArchive(summary, archive, options = {}) {
-  const ranges = summary?.nativeRanges;
+  let ranges = summary?.nativeRanges;
   const windows = summary?.nativeRangeWindows;
   if (!ranges || typeof ranges !== 'object' || !windows || typeof windows !== 'object') return summary;
   const normalizedArchive = options.canonical === true ? canonicalSessionUsageArchive(archive) : normalizeSessionUsageArchive(archive);
@@ -859,11 +904,19 @@ function applySessionDayArchive(summary, archive, options = {}) {
   // Only entries with retained days or a retained Today can add to a range.
   const candidates = [];
   for (const [archiveKey, entry] of Object.entries(normalizedArchive.sessions)) {
+    if (isStaleForkParent(entry, now)) {
+      for (const [name, range] of Object.entries(ranges)) {
+        if (!range?.sessions?.[archiveKey]) continue;
+        if (ranges === summary.nativeRanges) ranges = { ...ranges };
+        ranges[name] = withoutStaleForkParent(range, archiveKey);
+      }
+    }
     if (!entry.days && !entry.periods?.today) continue;
     if (tracked.size && !tracked.has(normalizeClientName(entry.client))) continue;
     if (isForkEraPromaSession(entry.client, entry.sessionId)) continue;
     candidates.push([sessionKey(entry.client, entry.sessionId) || archiveKey, entry, archiveKey]);
   }
+  if (ranges !== summary.nativeRanges) summary = { ...summary, nativeRanges: ranges };
   if (!candidates.length) return summary;
   const dayCandidates = new Map();
   for (const window of Object.values(windows)) {
