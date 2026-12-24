@@ -7319,6 +7319,7 @@ html.is-windows .limit-live-badge {
   box-sizing: border-box;
   border: 1px dashed rgba(var(--line-rgb), 0.28);
   background: rgba(var(--line-rgb), 0.06);
+  opacity: 0.42;
 }
 .limit-meter-fill {
   position: relative;
@@ -7474,6 +7475,17 @@ html.is-windows .limit-live-badge {
   width: auto;
   height: auto;
   flex: 0 0 auto;
+}
+.limit-window.limit-detail-tooltip-wrap {
+  display: grid;
+  width: auto;
+  height: auto;
+  flex: initial;
+}
+.limit-window.limit-detail-tooltip-wrap:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 /* Compact rows truncate model text character by character, including when
    the label also opens the model breakdown popover. */

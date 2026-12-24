@@ -327,6 +327,7 @@ function collectorHarness(hubMode) {
     collectorWeekStartsOn: () => 0, SYNC_WEEK_STARTS_ON: 1,
     usageConfigFromSettings: require('../../src/electron/runtimeConfig').usageConfigFromSettings,
     primeLocalStatsFromAnchor(options, owner) { context.seed = { options, owner }; events.push('seed'); },
+    observeLocalCollectedLimits() {},
     lastCollectedDevice: { limits: { providers: [] } },
     electronDeviceEnvelope: () => ({ deviceId: 'fixture' }),
     electronLimitsConfig: () => ({ enabled: true }), electronLimitsDeps: () => ({ fetch: 'transport' }),

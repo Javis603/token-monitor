@@ -644,7 +644,7 @@
         const note = t('limits.remembered.lastSeenPercent', {
           percent: `${formatPercent(clamped)} ${limitModeSuffix(showUsed)}`
         });
-        item.title = note;
+        setDetailTooltip(item, [{ full: note }]);
         item.setAttribute('aria-description', note);
       }
     }
@@ -659,7 +659,7 @@
       value.dataset.limitMotionSuffix = limitModeSuffix(showUsed);
     }
     text.append(name, value);
-    const meter = limitMeterNode(color, fillPercent, unverifiedReset ? 0.42 : tone);
+    const meter = limitMeterNode(color, fillPercent, tone);
     const reset = document.createElement('div');
     reset.className = 'limit-reset';
     const resetText = unverifiedReset

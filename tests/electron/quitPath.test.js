@@ -112,6 +112,7 @@ test('an aborted updater handoff can reopen quota history after draining the pri
     resetMacWidgetReloadThrottle() {}, rateRefreshTimer: null, appUpdateBackgroundTimer: null,
     clearInterval() {}, stopTaskbarZOrderKeeper() {}, unregisterWindowToggleShortcut() {},
     dockSessionExpiry: { cancel() { events.push('session-expiry-cancel'); } },
+    antigravityAuthWatcher: null, clearRememberedBoundaryTimer() {},
     edgeDockController: null, notchController: { dispose() { events.push('notch-dispose'); } }, releaseStationarySpace() { events.push('space-release'); }, clearTimeout() {}, notchRateTimer: null,
     electronWorkbuddyLocalAuth: { dispose() {} }, disposePluginRuntime() {},
     performQuit() { throw new Error('the installer owns this quit'); }

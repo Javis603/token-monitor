@@ -69,7 +69,10 @@ function fixture({ stale = false, stats = true, initial = {}, collapsed = false,
     limitsHistoryController: { refresh: record('history') }, pluginRuntime: { settingsChanged: record('plugins') },
     edgeDockController: { notifyHistoryChanged: record('dockHistory') },
     settingsForRenderer: record('project'), syncDockSurfaces: record('sync'), repaintDockSurfaces: record('repaint'),
-    sendStatsPresentationToRenderer: record('stats')
+    sendStatsPresentationToRenderer: record('stats'),
+    getLocalAccountSnapshotsStore: () => ({ recordLiveLimits: noop }),
+    lastCollectedDevice: null,
+    syncAntigravityAuthWatcher: noop, scheduleRememberedBoundaryTimer: noop
   });
   const commit = vm.runInContext(helpers.join('\n') + `
     (function save(patch) {

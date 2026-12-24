@@ -248,7 +248,9 @@ test('Antigravity renders active badge on live row and cached states on remember
     assert.equal(gemini5h.dataset.limitUnverifiedReset, 'true');
     assert.equal(gemini5h.querySelector('.limit-reset')?.textContent, 'Reset passed · Ready (unverified)');
     const expectedNote = showLimitUsed ? 'Last seen 70% used before reset' : 'Last seen 30% left before reset';
-    assert.equal(gemini5h.title, expectedNote);
+    assert.equal(gemini5h.title, '');
+    assert.equal(gemini5h.tabIndex, 0);
+    assert.equal(gemini5h.querySelector('.limit-detail-tooltip')?.text, expectedNote);
     assert.equal(gemini5h.getAttribute('aria-description'), expectedNote);
     assert.equal(geminiWeekly.classList.contains('is-unverified-reset'), false);
     assert.match(geminiWeekly.querySelector('.limit-reset')?.textContent || '', /^Reset /);
