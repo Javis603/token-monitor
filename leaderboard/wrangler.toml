@@ -27,8 +27,9 @@ migrations_dir = "migrations"
 [limits]
 cpu_ms = 5000
 
+# Every minute the boards, once a day the price list (PRICE_CRON in src/index.js).
 [triggers]
-crons = ["* * * * *"]
+crons = ["* * * * *", "40 19 * * *"]
 
 [vars]
 # Database rows to write per day. The upload interval stretches near 70% of it, which

@@ -5,6 +5,7 @@ import { unpublish } from './account.js';
 import { requireSameOrigin, signedInUser, toGitHub } from './auth.js';
 import { HttpError } from './http.js';
 import { BASE_STYLE, MARK, escape, htmlResponse } from './pages.js';
+import { loadPrices } from './prices.js';
 import { HIGH_TOTAL_TOKENS, MAX_DAY_OUTPUT, MAX_DAY_TOKENS } from './review.js';
 import { parseRows } from './upload.js';
 import { addDays, localDay, mergeRows, summarize } from './usage.js';
@@ -121,6 +122,7 @@ async function accountReview(db, login, now, notice) {
     db.prepare('SELECT source, month, data FROM usage WHERE account_id = ?').bind(account.id),
     db.prepare("SELECT count(*) AS n FROM accounts WHERE status = 'ok' AND all_t > ?").bind(account.all_t)
   ]);
+  await loadPrices(db);
   const reasons = JSON.parse(account.reasons);
   // A rewrite carries the date of the upload, which is not itself an unusual day.
   const rewritten = reasons.some(reason => reason.startsWith('rewrite:'));

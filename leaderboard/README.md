@@ -11,13 +11,14 @@ printf 'GITHUB_CLIENT_ID=x\nGITHUB_CLIENT_SECRET=x\nSESSION_SECRET=x\n' > .dev.v
 npm run migrate:local
 npm run dev
 curl "http://localhost:8787/__scheduled"   # rebuild the boards now
+curl "http://localhost:8787/__scheduled?cron=40+19+*+*+*"   # update the prices now
 ```
 
 To try the App against it, start the App with `TOKEN_MONITOR_LEADERBOARD_URL=http://localhost:8787`. Without that variable the App shows nothing and sends nothing. Signing in needs a real GitHub OAuth App in `.dev.vars`.
 
 Tests are in `tests/leaderboard/` and `tests/electron/leaderboard*.test.js` and run with the repository's `npm test`. They use an in-memory SQLite database and a fake GitHub.
 
-`npm run update:prices` refreshes `src/prices.json` from LiteLLM's public list. After a deploy the rebuild job re-prices existing accounts a few at a time.
+`src/prices.json` is the price list a new database starts from. The service updates its own copy every day (see [Prices](#prices)), so `npm run update:prices` is only for replacing that copy by hand.
 
 ## Deploy
 
@@ -44,6 +45,16 @@ The checks in `src/review.js` hold back accounts with unusual usage. Open `<serv
 Approving clears the reasons on the page. A new unusual day can hold the account again.
 
 For a Discord message when someone is held back, create a webhook in a private channel (**Edit Channel > Integrations > Webhooks**) and store its address with `npx wrangler secret put DISCORD_WEBHOOK_URL`. Anyone with that address can post in the channel, so it never goes in the code. If it leaks, delete the webhook in Discord and store a new one.
+
+## Prices
+
+Every day the service reads LiteLLM's public price list and stores the result in the `prices` table. The rebuild job then prices existing accounts again, a few at a time. Nobody reads a list before it counts, so `src/priceList.js` is careful:
+
+- A model that left LiteLLM's list keeps its last price, so past usage keeps its cost.
+- A price that became more than three times higher or lower counts once three daily lists in a row have it.
+- A list that cannot be read, or has lost most of its models, is ignored until the next day. The failed run shows under **Workers > Cron Events** in the Cloudflare dashboard.
+
+To take a new price at once, run `npm run update:prices`, read the change and deploy: the newer of the deployed and the stored list is used.
 
 ## API
 
@@ -74,7 +85,7 @@ An upload is `{ offset, sources: [{ id, allTime?, days: [{ date, tools, models }
 - **Account-wide tools take the largest copy.** Every device reports the same Cursor account. Two Cursor accounts on two devices are therefore under-counted.
 - **Cost is the public list price.** The App allows custom prices, so the reported cost only splits a day's cost between tools. Only unlisted models and tokens of unknown type take the reported cost, capped in `modelCost()`.
 - **Old days of a synced device lose their token types.** Device sync carries them for 30 days. Such a day never replaces a fuller copy of the same usage. Its upload then carries `allTime`, the types of its whole history, for the personal page. Signing in on that device sends the full days.
-- **Model names without a public price never leave the computer.** Tools log internal names such as `gemini-4-neon-control`. The App asks its tokscale which model that is and uploads the public name, so nobody keeps a list of such names here. Tokscale can guess wrong from a name alone, so the App keeps a match only when its price gives the cost the App already shows. Otherwise the model is sent as `other` with the App's cost, which also covers a new model until `update:prices` adds it.
+- **Model names without a public price never leave the computer.** Tools log internal names such as `gemini-4-neon-control`. The App asks its tokscale which model that is and uploads the public name, so nobody keeps a list of such names here. Tokscale can guess wrong from a name alone, so the App keeps a match only when its price gives the cost the App already shows. Otherwise the model is sent as `other` with the App's cost, which also covers a new model until the daily price list has it.
 - **`accounts.rev` guards every usage write.** A concurrent upload makes the batch fail and retry from fresh data.
 - **Public reads come from Workers Cache.** The cache answers repeats without running the Worker and joins simultaneous misses into one run. An answer lives for 60 seconds, as long as a ranking, and leaving purges the `public` tag. Its key ignores headers, so a public answer must never depend on who asks.
 - **Every minute, everyone.** The job rebuilds all boards each minute, so nothing has to track who is new. For 10,000 people that is about a fifth of the CPU time the plan includes.

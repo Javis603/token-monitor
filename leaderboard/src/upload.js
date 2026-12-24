@@ -1,5 +1,5 @@
 import { HttpError, bearer, readJson, sha256 } from './http.js';
-import { PRICE_REV } from './prices.js';
+import { loadPrices, priceRev } from './prices.js';
 import { reviewReasons } from './review.js';
 import { addDays, addSummaries, localDay, mergeRows, parseUpload, saysLess, summarize, weekStart } from './usage.js';
 
@@ -55,7 +55,7 @@ export function accountFigures(byMonth, merged, months, today) {
   const week = summarize([...merged].filter(([date]) => date >= monday && date <= today).map(([, value]) => value));
   const all = addSummaries(Object.values(next));
   const current = next[month] || summarize([]);
-  const figures = { by_month: JSON.stringify(next), recent: JSON.stringify({ day, week }), price_rev: PRICE_REV };
+  const figures = { by_month: JSON.stringify(next), recent: JSON.stringify({ day, week }), price_rev: priceRev() };
   for (const [prefix, key, { t }] of [['day', today, day], ['week', monday, week], ['month', month, current], ['all', null, all]]) {
     if (key) figures[`${prefix}_key`] = key;
     [figures[`${prefix}_t`], figures[`${prefix}_c`], , figures[`${prefix}_u`]] = t;
@@ -178,6 +178,7 @@ export async function handleUpload(request, env, now) {
   const db = env.LEADERBOARD;
   const key = await requireKey(request, db);
   const upload = parseUpload(await readJson(request, MAX_BODY_BYTES), now);
+  await loadPrices(db);
   for (let attempt = 1; ; attempt += 1) {
     try {
       const result = await store(db, key, upload, now);

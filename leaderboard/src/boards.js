@@ -1,7 +1,7 @@
 // The job that runs every minute: one scan of the accounts table becomes ready-made boards, so
 // a page view reads a board row and the 50 people on it instead of ranking anyone.
 import { DEFAULT_INTERVAL, accountFigures, parseRows, updateAccount } from './upload.js';
-import { PRICE_REV } from './prices.js';
+import { loadPrices, priceRev } from './prices.js';
 import { addDays, addSummaries, localDay, mergeRows, weekStart } from './usage.js';
 
 // Cache tag on every public answer.
@@ -125,6 +125,8 @@ async function reprice(db, ids, now) {
 
 export async function rebuildBoards(env, now) {
   const db = env.LEADERBOARD;
+  await loadPrices(db);
+  const rev = priceRev();
   const meta = Object.fromEntries((await db.prepare('SELECT key, value FROM meta').all()).results
     .map(row => [row.key, row.value]));
   const utcDay = localDay(now, 0);
@@ -139,7 +141,7 @@ export async function rebuildBoards(env, now) {
     ${PERIODS.flatMap(period => ['t', 'c', 'u'].map(suffix => `${period}_${suffix}`)).join(', ')}${closingColumn}`,
   SCAN_PAGE, (row) => {
     if (row.uploads_day === utcDay) uploadsToday += row.uploads_n;
-    if (row.price_rev !== PRICE_REV && row.all_t && outdated.length < REPRICE_PER_RUN) outdated.push(row.id);
+    if (row.price_rev !== rev && row.all_t && outdated.length < REPRICE_PER_RUN) outdated.push(row.id);
     if (row.status !== 'ok') return;
     const ranks = lastRanks(row.newest);
     for (const period of PERIODS) entries[period].push({ id: row.id, ranks, figures: figuresFor(row, period, now) });

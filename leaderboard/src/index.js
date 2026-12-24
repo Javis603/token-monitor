@@ -4,7 +4,7 @@ import { PUBLIC_TAG, rebuildBoards } from './boards.js';
 import { deskPage } from './desk.js';
 import { HttpError, errorResponse, json, networkOf } from './http.js';
 import { reportHeld } from './notify.js';
-import { MODEL_NAMES } from './prices.js';
+import { loadPrices, modelNames, updatePrices } from './prices.js';
 import { getBoard, getMix, getPeople, getPerson, search } from './public.js';
 import { handleUpload } from './upload.js';
 
@@ -13,6 +13,8 @@ import { handleUpload } from './upload.js';
 // Do not keep it longer and count on a rebuild to refresh it: on the real service
 // invalidate() from the scheduled job left answers from several rankings ago.
 const PUBLIC_CACHE = { 'cache-control': 'public, max-age=60', 'cache-tag': PUBLIC_TAG };
+// The daily one of the two schedules in wrangler.toml.
+const PRICE_CRON = '40 19 * * *';
 
 async function publicRoute(url, path, env, now) {
   const db = env.LEADERBOARD;
@@ -23,7 +25,10 @@ async function publicRoute(url, path, env, now) {
   else if (path === '/search') payload = await search(url, db);
   else if (path === '/tools' || path === '/models') payload = await getMix(url, db, path.slice(1));
   // Names the App may send as they are; it replaces every other model name first.
-  else if (path === '/model-names') payload = { names: MODEL_NAMES };
+  else if (path === '/model-names') {
+    await loadPrices(db);
+    payload = { names: modelNames() };
+  }
   else if (person) payload = await getPerson(person, db, now);
   else throw new HttpError(404, 'not_found');
   return json(200, payload, PUBLIC_CACHE);
@@ -69,6 +74,10 @@ export default {
     }
   },
   scheduled(controller, env, ctx) {
+    if (controller.cron === PRICE_CRON) {
+      ctx.waitUntil(updatePrices(env.LEADERBOARD, Date.now()));
+      return;
+    }
     ctx.waitUntil(rebuildBoards(env, Date.now()));
     ctx.waitUntil(reportHeld(env));
   }

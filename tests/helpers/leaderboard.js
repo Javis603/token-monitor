@@ -66,11 +66,14 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
   let gitHubChallenge = '';
   // Messages the service sent to Discord. Set `status` to make Discord refuse them.
   const discord = { sent: [], status: 204 };
+  // LiteLLM's public price list, for the daily job.
+  const prices = { catalog: {}, status: 200 };
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (url === env.DISCORD_WEBHOOK_URL) {
       discord.sent.push(JSON.parse(init.body));
       return new Response(null, { status: discord.status });
     }
+    if (String(url).includes('model_prices')) return Response.json(prices.catalog, { status: prices.status });
     if (!String(url).includes('access_token')) return Response.json(gitHubUser);
     const { code_verifier: verifier } = JSON.parse(init.body);
     const fits = crypto.createHash('sha256').update(verifier).digest('base64url') === gitHubChallenge;
@@ -130,10 +133,10 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
   }
 
   return {
-    db, env, cacheCalls, discord, review, appFetch, call, signIn, startLogin, join,
+    db, env, cacheCalls, discord, prices, review, appFetch, call, signIn, startLogin, join,
     upload: (key, sources, extra = {}) => call('POST', '/v1/usage', { key, body: { offset: 480, sources, ...extra } }),
-    // One run of the scheduled job, as Cloudflare starts it.
-    async tick() { worker.scheduled({}, env, ctx); await Promise.all(background.splice(0)); },
+    // One run of a scheduled job, as Cloudflare starts it: every minute, or the given schedule.
+    async tick(cron = '* * * * *') { worker.scheduled({ cron }, env, ctx); await Promise.all(background.splice(0)); },
     rebuild: () => rebuildBoards(env, Date.now()),
     advance: (seconds) => t.mock.timers.setTime(Date.now() + seconds * 1000)
   };

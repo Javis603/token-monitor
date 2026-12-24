@@ -2,6 +2,7 @@
 // never spread an account row into a response.
 import { HttpError } from './http.js';
 import { PERIODS, SORTS, trendColumn } from './boards.js';
+import { loadPrices } from './prices.js';
 import { parseRows } from './upload.js';
 import { OTHER, addDays, addSummaries, allTimeTypes, localDay, mergeRows, streaks, summarize } from './usage.js';
 
@@ -142,6 +143,7 @@ export async function getPerson(login, db, now) {
     db.prepare('SELECT source, month, data FROM usage WHERE account_id = ?').bind(account.id),
     ...SORTS.flatMap(sort => PERIODS.map(period => db.prepare('SELECT data FROM boards WHERE key = ? AND sort = ?').bind(period, sort)))
   ]);
+  await loadPrices(db);
   const today = localDay(now, account.utc_offset);
   const rows = parseRows(usage.results);
   const merged = mergeRows(rows);
