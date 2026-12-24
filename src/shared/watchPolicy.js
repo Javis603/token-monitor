@@ -1,6 +1,6 @@
 'use strict';
 
-// Watch policy and the one chokidar instance factory.
+// Watch policy and the one watcher instance factory.
 //
 // The watcher child is deliberately a separate process so chokidar's
 // descriptors and native memory never sit in the owner. It must therefore load
@@ -34,6 +34,7 @@ const { cursorDesktopWatchRoots, isCursorDesktopStateWrite } = require('./provid
 const { catpawDatabaseName } = require('./providers/catpaw/paths');
 const { isDshSessionLogName } = require('./providers/dsh/sessionFiles');
 const { SELF_SYNC_KINDS } = require('./selfSyncThrottle');
+const { FSEVENTS_LIMIT_CODE } = require('./macFileWatcher');
 
 // A volume root already ends with the platform separator ("/" or "D:\"), so
 // appending another one would build a prefix no descendant can match.
@@ -1032,7 +1033,9 @@ function resolveWatchUsePolling(preferred, env = process.env) {
 // TOKEN_MONITOR_WATCH_POLLING=0 opts out: with native events now the default
 // everywhere, suppressing this fallback is the only thing that direction of the
 // override still does.
-const WATCH_DESCRIPTOR_ERROR_CODES = new Set(['ENOSPC', 'EMFILE', 'ENFILE']);
+// macOS can also refuse a directory stream with descriptors to spare; that keeps
+// its own code so the two are told apart in diagnostics.
+const WATCH_DESCRIPTOR_ERROR_CODES = new Set(['ENOSPC', 'EMFILE', 'ENFILE', FSEVENTS_LIMIT_CODE]);
 
 // Polling needs no descriptors, but it holds a stat watcher per path and stats
 // every one of them each interval, so its cost grows with the tree rather than
