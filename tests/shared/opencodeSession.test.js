@@ -978,4 +978,31 @@ maybe('readSessionMeta falls back when time_created is nullable or indexes are p
   assert.equal(mixedMeta.turnEnded, true);
   assert.equal(mixedMeta.lastUsedAt, new Date(T2).toISOString());
   assert.equal(mixedSql.some((sql) => /\bROW_NUMBER\s*\(/i.test(sql)), true, 'mixed-direction index must fall back for multi-column tie-breaking');
+
+  // Non-BINARY index collations (e.g. COLLATE NOCASE) cannot satisfy BINARY equality/order lookups.
+  const nocaseFile = path.join(tmp, 'nocase.db');
+  const ndb = new sqlite.DatabaseSync(nocaseFile);
+  withTransaction(ndb, () => {
+    ndb.exec(`
+      CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT, time_created INTEGER NOT NULL);
+      CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, time_created INTEGER NOT NULL, data TEXT NOT NULL);
+      CREATE INDEX message_nocase_idx ON message (session_id COLLATE NOCASE, time_created, id);
+    `);
+    ndb.prepare('INSERT INTO session VALUES (?,?,?)').run('s1', 'NoCase', T0);
+    ndb.prepare('INSERT INTO message VALUES (?,?,?,?)').run('m1', 's1', T2, JSON.stringify({ role: 'assistant', time: { created: T2 }, finish: 'stop' }));
+  });
+  ndb.close();
+
+  const nocaseSql = [];
+  class NoCaseObserver extends sqlite.DatabaseSync {
+    prepare(sql) {
+      nocaseSql.push(sql);
+      return super.prepare(sql);
+    }
+  }
+  const nocaseMeta = ocs.readSessionMeta(['s1'], { dbPaths: [nocaseFile], sqlite: { DatabaseSync: NoCaseObserver }, cache: false }).get('s1');
+  assert.equal(nocaseMeta.turnEnded, true);
+  assert.equal(nocaseMeta.lastUsedAt, new Date(T2).toISOString());
+  assert.equal(nocaseSql.some((sql) => /\bROW_NUMBER\s*\(/i.test(sql)), true, 'NOCASE index must fall back for turn boundary');
+  assert.equal(nocaseSql.some((sql) => /\bMAX\s*\(/i.test(sql)), true, 'NOCASE index must fall back for lastMessageMs');
 });

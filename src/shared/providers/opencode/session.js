@@ -63,8 +63,9 @@ function tableColumns(db, table) {
 }
 
 // True when `table` has a non-partial B-tree index whose leading key columns
-// match `prefixColumns`, with all trailing ORDER BY columns sharing one sort
-// direction so SQLite can stream the newest row in O(log N) without a temp sort.
+// match `prefixColumns` with default BINARY collation and all trailing ORDER BY
+// columns sharing one sort direction so SQLite can stream the newest row in
+// O(log N) without a temp sort.
 function hasLeadingOrderIndex(db, table, prefixColumns) {
   for (const index of db.prepare(`PRAGMA index_list(${table})`).all()) {
     if (index.partial) continue;
@@ -73,7 +74,8 @@ function hasLeadingOrderIndex(db, table, prefixColumns) {
       .filter((col) => col.key === 1)
       .sort((a, b) => a.seqno - b.seqno);
     if (keyColumns.length < prefixColumns.length) continue;
-    if (!prefixColumns.every((name, i) => keyColumns[i].name === name)) continue;
+    if (!prefixColumns.every((name, i) => keyColumns[i].name === name
+      && String(keyColumns[i].coll || 'BINARY').toUpperCase() === 'BINARY')) continue;
     const orderCols = keyColumns.slice(1, prefixColumns.length);
     if (orderCols.length <= 1 || orderCols.every((col) => col.desc === orderCols[0].desc)) {
       return true;
