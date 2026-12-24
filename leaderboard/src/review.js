@@ -2,9 +2,9 @@
 // own computer and cannot be proven, so these only hold an account back for review.
 // Starting values; tune them during the beta. In December 2026 the leader of a public
 // board with 2,700 people averaged 40e9 tokens a day, and ten people were above 1.8e12.
-const MAX_DAY_TOKENS = 100e9;
-const HIGH_TOTAL_TOKENS = 2e12;
-const MAX_DAY_OUTPUT = 10e9;
+export const MAX_DAY_TOKENS = 100e9;
+export const HIGH_TOTAL_TOKENS = 2e12;
+export const MAX_DAY_OUTPUT = 10e9;
 const OUTPUT_HEAVY_TOKENS = 1e9;
 const SURGE_TOKENS = 5e9;
 const SURGE_FACTOR = 20;

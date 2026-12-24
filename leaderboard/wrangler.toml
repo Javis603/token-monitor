@@ -35,11 +35,15 @@ crons = ["* * * * *"]
 # also keeps requests near half of the 10 million a month that the whole account shares.
 # Every App follows a change here without an update.
 DAILY_WRITE_BUDGET = "600000"
+# GitHub account number that may open /review.
+MAINTAINER_ID = "81982673"
+# This service's own address, for the links in Discord messages.
+SERVICE_URL = "https://token-monitor-leaderboard.javis603.workers.dev"
 
 # Secrets, set with `wrangler secret put <NAME>`:
 #   GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET  GitHub OAuth App
 #   SESSION_SECRET                          signs the browser login cookie
-#   ADMIN_TOKEN                             review endpoints
+#   DISCORD_WEBHOOK_URL                     optional, tells the maintainer who waits for review
 
 [[ratelimits]]
 name = "LIMITER"

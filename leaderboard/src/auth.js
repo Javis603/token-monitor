@@ -78,7 +78,7 @@ async function challengeFor(verifier) {
 // so nothing extra has to be stored or sent to the browser.
 const gitHubVerifier = (env, nonce) => hmac(env.SESSION_SECRET, `pkce:${nonce}`);
 
-async function toGitHub(request, env, next, now, chooseAccount = false) {
+export async function toGitHub(request, env, next, now, chooseAccount = false) {
   const nonce = randomToken(16);
   const state = await seal(env, 'state', { next, nonce, expires: now + SESSION_MS });
   const target = new URL('https://github.com/login/oauth/authorize');
@@ -127,9 +127,9 @@ export async function gitHubCallback(request, env, now) {
   return new Response(null, { status: 302, headers });
 }
 
-const signedInUser = (request, env, now) => unseal(env, 'session', readCookie(request, SESSION_COOKIE), now);
+export const signedInUser = (request, env, now) => unseal(env, 'session', readCookie(request, SESSION_COOKIE), now);
 
-function requireSameOrigin(request) {
+export function requireSameOrigin(request) {
   if (request.headers.get('origin') !== new URL(request.url).origin) throw new HttpError(403, 'cross_site');
 }
 

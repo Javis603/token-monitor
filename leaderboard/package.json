@@ -7,7 +7,6 @@
   "scripts": {
     "dev": "wrangler dev --test-scheduled",
     "migrate:local": "wrangler d1 migrations apply LEADERBOARD --local",
-    "review": "node scripts/review.mjs",
     "update:prices": "node scripts/update-prices.mjs"
   },
   "license": "MIT",

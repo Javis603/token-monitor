@@ -1,4 +1,5 @@
-// The two small pages the service itself shows: join from the App, manage an account.
+// The two small pages everyone can see: join from the App, manage an account. The
+// maintainer's pages in desk.js share their look.
 export const TEXT = {
   en: {
     privacy: 'Privacy', confirmTitle: 'Join the leaderboard?',
@@ -81,31 +82,45 @@ function pickLanguage(request) {
 
 const PRIVACY_URL = 'https://github.com/Javis603/token-monitor/blob/main/docs/privacy.md#community-leaderboard';
 
-const escape = (value) => String(value).replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
+export const escape = (value) => String(value).replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
 
 // The App's mark, assets/icons/token-monitor.svg.
-const MARK = `<svg aria-hidden="true" fill="currentColor" fill-rule="evenodd" height="1em" style="flex:none;line-height:1" viewBox="0 0 24 24" width="1em" xmlns="http://www.w3.org/2000/svg"><title>Token Monitor</title><text x="12" y="12.57" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-weight="700" font-size="30">&#931;</text></svg>`;
+export const MARK = `<svg aria-hidden="true" fill="currentColor" fill-rule="evenodd" height="1em" style="flex:none;line-height:1" viewBox="0 0 24 24" width="1em" xmlns="http://www.w3.org/2000/svg"><title>Token Monitor</title><text x="12" y="12.57" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-weight="700" font-size="30">&#931;</text></svg>`;
 
 // The App's look: its window surface, rows, ticks and buttons.
-const STYLE = `:root{color-scheme:dark}*{box-sizing:border-box}
-body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px 16px;font:14px/1.55 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif;background:#0c0d0e;color:#eef5fb;-webkit-font-smoothing:antialiased}
+export const BASE_STYLE = `:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0;min-height:100vh;font:14px/1.55 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif;background:#0c0d0e;color:#eef5fb;-webkit-font-smoothing:antialiased}
+.face{display:block;border-radius:50%;background:rgba(255,255,255,.08) center/cover}
+button{min-height:40px;padding:0 14px;border:1px solid rgba(232,238,244,.2);border-radius:9px;background:rgba(255,255,255,.05);color:inherit;font:inherit;font-weight:500;cursor:pointer}button:hover{background:rgba(255,255,255,.1)}
+button.primary{border:0;background:#f3fbf7;color:#101518;font-weight:600}button.primary:hover{background:#dfe8e4}button.danger{border-color:rgba(244,119,136,.4);color:#f47788}
+a{color:inherit;text-decoration:none}a:hover{text-decoration:underline;text-underline-offset:3px}:is(a,button,input,summary):focus-visible{outline:2px solid rgba(183,234,212,.6);outline-offset:2px}`;
+
+const STYLE = `${BASE_STYLE}body{display:grid;place-items:center;padding:24px 16px}
 main{width:min(416px,100%);padding:28px 26px 20px;border:1px solid rgba(232,238,244,.12);border-radius:18px;background:#1a1c1e;box-shadow:0 24px 70px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.05)}
 .brand{display:flex;align-items:center;justify-content:center;gap:8px;margin-bottom:20px;color:#a3adbb;font-size:13px}.brand svg{width:16px;height:16px;color:#eef5fb}
 h1{margin:0 0 4px;text-align:center;font-size:22px;font-weight:620;line-height:1.3;color:#f3fbf7;text-wrap:balance}p{margin:0 0 12px;color:#a3adbb;text-align:center;text-wrap:balance}
-.face{display:block;width:64px;height:64px;margin:0 auto 14px;border-radius:50%;background:rgba(255,255,255,.08) center/cover}.login{margin:0;overflow-wrap:anywhere}
+.face{width:64px;height:64px;margin:0 auto 14px}.login{margin:0;overflow-wrap:anywhere}
 .login~p{margin:18px 0 0}ul{display:grid;gap:8px;margin:20px 0 0;padding:0;list-style:none}li{position:relative;padding-left:22px;text-wrap:pretty}.kept{color:#a3adbb}
 li::before{content:"";position:absolute;left:4px;top:4px;width:4px;height:8px;border:solid #b7ead4;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
 .kept::before{left:2px;top:6px;width:9px;height:9px;border:0;background:linear-gradient(currentColor 0 0) center/100% 1.5px no-repeat,linear-gradient(currentColor 0 0) center/1.5px 100% no-repeat}
-form{margin:0}form:first-of-type{margin-top:22px}form+form{margin-top:8px}
-button{width:100%;min-height:40px;padding:0 14px;border:1px solid rgba(232,238,244,.2);border-radius:9px;background:rgba(255,255,255,.05);color:inherit;font:inherit;font-weight:500;cursor:pointer}button:hover{background:rgba(255,255,255,.1)}
-button.primary{border:0;background:#f3fbf7;color:#101518;font-weight:600}button.primary:hover{background:#dfe8e4}button.danger{border-color:rgba(244,119,136,.4);color:#f47788}
-a{color:inherit;text-decoration:none}a:hover{text-decoration:underline;text-underline-offset:3px}:is(a,button):focus-visible{outline:2px solid rgba(183,234,212,.6);outline-offset:2px}
+form{margin:0}form:first-of-type{margin-top:22px}form+form{margin-top:8px}button{width:100%}
 footer{display:flex;flex-wrap:wrap;justify-content:center;gap:6px 16px;margin-top:16px;color:#a3adbb;font-size:12.5px}`;
+
+export function htmlResponse(html, { status = 200, headers = {}, formTarget = '' } = {}) {
+  return new Response(html, {
+    status,
+    headers: {
+      'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+      'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; img-src https://avatars.githubusercontent.com; form-action 'self' ${formTarget}; frame-ancestors 'none'; base-uri 'none'`,
+      ...headers
+    }
+  });
+}
 
 // view(text) returns { title, user, body: [paragraphs], lists, actions: [{ path, label, kind }], link }.
 // `lists` shows what is uploaded and what never is. formTarget is the extra origin a
 // form may end up on after its redirect.
-export function page(request, view, { status = 200, headers = {}, formTarget = '' } = {}) {
+export function page(request, view, options) {
   const language = pickLanguage(request);
   const text = TEXT[language];
   const { title, user, body = [], lists = false, actions = [], link } = view(text);
@@ -115,12 +130,5 @@ export function page(request, view, { status = 200, headers = {}, formTarget = '
 ${body.map(line => `<p>${escape(line)}</p>`).join('')}${lists ? `<ul><li>${escape(text.sent)}</li><li class="kept">${escape(text.kept)}</li></ul>` : ''}
 ${actions.map(({ path, label, kind = '' }) => `<form method="post" action="${escape(path)}"><button class="${kind}">${escape(label)}</button></form>`).join('')}
 ${actions.length ? `<footer>${link ? `<a href="${escape(link.path)}">${escape(link.label)}</a>` : ''}<a href="${PRIVACY_URL}" target="_blank" rel="noopener">${escape(text.privacy)}</a></footer>` : ''}</main></html>`;
-  return new Response(html, {
-    status,
-    headers: {
-      'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
-      'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; img-src https://avatars.githubusercontent.com; form-action 'self' ${formTarget}; frame-ancestors 'none'; base-uri 'none'`,
-      ...headers
-    }
-  });
+  return htmlResponse(html, options);
 }

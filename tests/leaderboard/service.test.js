@@ -288,17 +288,72 @@ test('suspicious usage waits for review, and approval brings it back', async (t)
   const me = (await service.call('GET', '/v1/me', { key })).body;
   assert.deepEqual([me.status, me.reasons], ['review', [`limit:${TODAY}`]]);
 
-  assert.equal((await service.call('GET', '/v1/admin/review', { key: 'wrong' })).status, 401);
-  const queue = await service.call('GET', '/v1/admin/review', { key: 'admin' });
-  assert.deepEqual(queue.body.rows.map(row => row.login), ['ann']);
-  assert.equal((await service.call('GET', '/v1/admin/accounts/ann', { key })).status, 401);
-  const detail = (await service.call('GET', '/v1/admin/accounts/Ann', { key: 'admin' })).body;
-  assert.deepEqual([detail.id, detail.status, detail.devices, detail.days.length], [1, 'review', 1, 1]);
-  assert.deepEqual([detail.days[0].flagged, detail.days[0].tokens, detail.days[0].output], [true, 600e9, 60e9]);
-  await service.call('POST', '/v1/admin/accounts/1', { key: 'admin', body: { action: 'approve' } });
+  const { cookie, opened } = await service.review('Ann', 'approve');
+  assert.match(opened.text, /用了 600B，超過單日上限 100B；輸出 60B，超過單日上限 10B/);
+  assert.match((await service.call('GET', '/review', { headers: { cookie } })).text, /沒有帳號等待審核/);
   assert.equal((await board(service)).people, 1);
   service.advance(900);
   assert.equal((await service.upload(key, [source(A, usage(610e9))])).body.status, 'ok');
+});
+
+test('only the maintainer can open or use the review pages', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(600e9))]);
+  const signedOut = await service.call('GET', '/review/ann');
+  assert.match(signedOut.headers.get('location'), /^https:\/\/github\.com/);
+  const form = { 'content-type': 'application/x-www-form-urlencoded' };
+  const approve = String(new URLSearchParams({ id: '1', action: 'approve', reasons: JSON.stringify([`limit:${TODAY}`]) }));
+  const post = (headers) => service.call('POST', '/review/ann', { headers: { ...form, ...headers }, body: approve });
+  const { cookie: member } = await service.signIn('/review', { id: 1, login: 'ann' });
+  assert.equal((await service.call('GET', '/review', { headers: { cookie: member } })).status, 404);
+  assert.equal((await post({ cookie: member, origin: ORIGIN })).status, 404);
+  assert.equal((await post({ origin: ORIGIN })).status, 302);
+  const { cookie, opened } = await service.review('ann');
+  assert.equal(opened.status, 200);
+  assert.equal((await post({ cookie, origin: 'https://evil.example' })).status, 403);
+  service.env.MAINTAINER_ID = undefined;
+  assert.equal((await service.call('GET', '/review', { headers: { cookie } })).status, 404);
+  assert.equal((await service.call('GET', '/v1/me', { key })).body.status, 'review');
+});
+
+test('a reason that arrives while the page is open is not approved unseen', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(600e9))]);
+  const { press } = await service.review('ann');
+  service.advance(300);
+  await service.upload(key, [source(A, usage(600e9, '2026-12-22'))]);
+  const answer = await press('approve');
+  assert.equal(answer.status, 409);
+  assert.equal((await service.call('GET', '/v1/me', { key })).body.status, 'review');
+});
+
+test('Discord hears once about each held account, again after a failure, and never loses one', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(600e9))]);
+  await service.tick();
+  assert.equal(service.discord.sent.length, 0, 'no webhook, no message');
+
+  service.env.DISCORD_WEBHOOK_URL = 'https://discord.example/secret';
+  const errors = [];
+  t.mock.method(console, 'error', (...args) => errors.push(args.join(' ')));
+  service.discord.status = 500;
+  await service.tick();
+  service.discord.status = 204;
+  await service.tick();
+  await service.tick();
+  assert.equal(service.discord.sent.length, 2);
+  assert.doesNotMatch(errors.join(), /discord\.example/);
+  const [embed] = service.discord.sent[1].embeds;
+  assert.match(embed.description, /\[ann\]\(https:\/\/board\.example\/review\/ann\)\*\* · 600B tokens\n單日用量過高（12\/23）/);
+
+  await service.review('ann', 'approve');
+  service.advance(300);
+  await service.upload(key, [source(A, usage(600e9, '2026-12-22'))]);
+  await service.tick();
+  assert.equal(service.discord.sent.length, 3, 'held again for something new');
 });
 
 test('a lifetime total above nearly everyone is looked at, once per doubling', async (t) => {
@@ -308,7 +363,7 @@ test('a lifetime total above nearly everyone is looked at, once per doubling', a
   const send = async (...args) => { service.advance(300); return (await service.upload(key, [history(...args)])).body.status; };
   assert.equal(await send(70e9, '10'), 'ok');
   assert.equal(await send(70e9, '09'), 'review');
-  await service.call('POST', '/v1/admin/accounts/1', { key: 'admin', body: { action: 'approve' } });
+  await service.review('ann', 'approve');
   assert.equal(await send(10e9, '08'), 'ok');
   assert.equal(await send(70e9, '07'), 'review');
 });
@@ -327,6 +382,8 @@ test('a sudden jump and rewritten old days are both held for review', async (t) 
   service.advance(900);
   await service.upload(bob, [source(B, ...normal.map(item => usage(1e9, item.date)))]);
   assert.deepEqual((await service.call('GET', '/v1/me', { key: bob })).body.reasons, [`rewrite:${TODAY}`]);
+  assert.match((await service.review('ann')).opened.text, /用了 9B，約為平日 100M 的 90 倍/);
+  assert.match((await service.review('bob')).opened.text, /舊紀錄增加超過一倍/);
 });
 
 test('leaving removes every stored trace, including closed months', async (t) => {
@@ -350,7 +407,7 @@ test('leaving removes every stored trace, including closed months', async (t) =>
 test('hiding an account survives deleting and joining again', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);
-  await service.call('POST', '/v1/admin/accounts/1', { key: 'admin', body: { action: 'hide' } });
+  await service.review('ann', 'hide');
   await service.call('DELETE', '/v1/me', { key });
   const again = await service.join(1, 'ann', A);
   assert.equal((await service.upload(again, [source(A, usage(100))])).body.status, 'hidden');

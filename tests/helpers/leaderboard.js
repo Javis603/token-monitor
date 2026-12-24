@@ -56,7 +56,7 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
   const [{ default: worker }, { rebuildBoards }] = await Promise.all([load('index.js'), load('boards.js')]);
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse(now) });
   const db = createD1();
-  const env = { LEADERBOARD: db, SESSION_SECRET: 'session', ADMIN_TOKEN: 'admin', GITHUB_CLIENT_ID: 'client', GITHUB_CLIENT_SECRET: 'secret' };
+  const env = { LEADERBOARD: db, SESSION_SECRET: 'session', MAINTAINER_ID: '99', SERVICE_URL: ORIGIN, GITHUB_CLIENT_ID: 'client', GITHUB_CLIENT_SECRET: 'secret' };
   const cacheCalls = [];
   const background = [];
   const ctx = { waitUntil(work) { background.push(work); }, cache: {
@@ -65,7 +65,13 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
   } };
   let gitHubUser = null;
   let gitHubChallenge = '';
+  // Messages the service sent to Discord. Set `status` to make Discord refuse them.
+  const discord = { sent: [], status: 204 };
   t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url === env.DISCORD_WEBHOOK_URL) {
+      discord.sent.push(JSON.parse(init.body));
+      return new Response(null, { status: discord.status });
+    }
     if (!String(url).includes('access_token')) return Response.json(gitHubUser);
     const { code_verifier: verifier } = JSON.parse(init.body);
     const fits = crypto.createHash('sha256').update(verifier).digest('base64url') === gitHubChallenge;
@@ -114,8 +120,18 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
     return (await call('POST', '/v1/token', { body: { code, verifier } })).body.key;
   }
 
+  // The maintainer opens an account's review page and presses a button on it.
+  async function review(login, button) {
+    const { cookie } = await signIn('/review', { id: 99, login: 'maintainer' });
+    const opened = await call('GET', `/review/${login}`, { headers: { cookie } });
+    const field = (name) => new RegExp(`name="${name}" value="([^"]*)"`).exec(opened.text)[1].replace(/&#(\d+);/g, (_, code) => String.fromCharCode(code));
+    const press = (action) => call('POST', `/review/${login}`, { headers: { cookie, origin: ORIGIN, 'content-type': 'application/x-www-form-urlencoded' },
+      body: String(new URLSearchParams({ id: field('id'), reasons: field('reasons'), action })) });
+    return { cookie, opened, press, ...(button ? { answer: await press(button) } : {}) };
+  }
+
   return {
-    db, env, cacheCalls, appFetch, call, signIn, startLogin, join,
+    db, env, cacheCalls, discord, review, appFetch, call, signIn, startLogin, join,
     upload: (key, sources, extra = {}) => call('POST', '/v1/usage', { key, body: { offset: 480, sources, ...extra } }),
     // One run of the scheduled job, as Cloudflare starts it.
     async tick() { worker.scheduled({}, env, ctx); await Promise.all(background.splice(0)); },

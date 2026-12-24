@@ -7,7 +7,7 @@ Public community ranking for Token Monitor: a Cloudflare Worker with a D1 databa
 ```bash
 cd leaderboard
 npm install
-printf 'GITHUB_CLIENT_ID=x\nGITHUB_CLIENT_SECRET=x\nSESSION_SECRET=x\nADMIN_TOKEN=x\n' > .dev.vars
+printf 'GITHUB_CLIENT_ID=x\nGITHUB_CLIENT_SECRET=x\nSESSION_SECRET=x\n' > .dev.vars
 npm run migrate:local
 npm run dev
 curl "http://localhost:8787/__scheduled"   # rebuild the boards now
@@ -26,7 +26,7 @@ Once, from a computer signed in with `npx wrangler login`:
 1. `npx wrangler d1 create token-monitor-leaderboard`, then put the printed id in `wrangler.toml` as `database_id`. The id is not a secret.
 2. `npx wrangler d1 migrations apply LEADERBOARD --remote` and `npx wrangler deploy`. The second prints the service address.
 3. Create a GitHub OAuth App at <https://github.com/settings/applications/new>. The callback is `<service address>/auth/callback`; it needs no permissions.
-4. `npx wrangler secret put` for each of `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `SESSION_SECRET` and `ADMIN_TOKEN`. Use `openssl rand -hex 32` for the last two.
+4. `npx wrangler secret put` for each of `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `SESSION_SECRET`. Use `openssl rand -hex 32` for the last one. Set `SERVICE_URL` and your GitHub account number as `MAINTAINER_ID` in `wrangler.toml`.
 5. In the repository settings, add an environment named `leaderboard` limited to `main`, with the secrets `CLOUDFLARE_API_TOKEN` (permissions: Workers Scripts edit, D1 edit) and `CLOUDFLARE_ACCOUNT_ID` and the variable `TOKEN_MONITOR_LEADERBOARD_URL`.
 
 After that, run the **Deploy leaderboard** workflow from the Actions tab. It tests, migrates, deploys and checks that the service answers. Migrations run before the new code, so they must keep the running version working. `npx wrangler rollback` returns to the previous version but does not undo a migration.
@@ -39,15 +39,11 @@ Testers run a build that contains the leaderboard with the address in its enviro
 
 ## Review
 
-The checks in `src/review.js` hold back accounts with unusual usage. With `LEADERBOARD_URL` and `LEADERBOARD_ADMIN_TOKEN` set:
+The checks in `src/review.js` hold back accounts with unusual usage. Open `<service address>/review` and sign in with the GitHub account in `MAINTAINER_ID`: it lists who is waiting, and each account's page shows the reasons, the daily usage and the buttons to approve or hide. Any account can be looked up by name there.
 
-```bash
-npm run review                      # who is waiting, and why
-npm run review -- <login>           # latest and flagged days
-npm run review -- <login> approve   # or hide
-```
+Approving clears the reasons on the page. A new unusual day can hold the account again.
 
-Approving clears the reasons seen so far. A new unusual day can hold the account again.
+For a Discord message when someone is held back, create a webhook in a private channel (**Edit Channel > Integrations > Webhooks**) and store its address with `npx wrangler secret put DISCORD_WEBHOOK_URL`. Anyone with that address can post in the channel, so it never goes in the code. If it leaks, delete the webhook in Discord and store a new one.
 
 ## API
 
@@ -58,11 +54,11 @@ Approving clears the reasons seen so far. A new unusual day can hold the account
 | `POST /v1/usage` | App, upload key | Send changed days |
 | `GET, PATCH, DELETE /v1/me`, `DELETE /v1/me/devices/:id` | App, upload key | Status, live setting, leave, sign a device out |
 | `GET /account` | Browser | Sign out devices or erase data without the App |
+| `GET /review`, `GET, POST /review/:login` | Browser, maintainer | Accounts held back, one account's days, `approve` or `hide` |
 | `GET /v1/board?period=&sort=&offset=&near=` | Anyone | Ranking, 50 a page. `period` is `day`, `week`, `month`, `all` or `YYYY-MM` |
 | `GET /v1/people/:login`, `GET /v1/people?logins=`, `GET /v1/search?q=` | Anyone | Personal page, followed people, name search |
 | `GET /v1/tools`, `GET /v1/models` | Anyone | Totals by tool and model, rebuilt hourly |
 | `GET /v1/model-names` | App | Model names with a public price. The App replaces every other name before it uploads |
-| `GET /v1/admin/review`, `GET /v1/admin/accounts/:login`, `POST /v1/admin/accounts/:id` | Maintainer, `ADMIN_TOKEN` | Review queue, one account's days, `approve` or `hide` |
 
 An upload is `{ offset, sources: [{ id, days: [{ date, tools, models }] }] }`. `offset` is minutes east of UTC and `id` is a 32-digit hash, never a device name. Row layouts are at the top of `src/usage.js`.
 
