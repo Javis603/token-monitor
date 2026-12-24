@@ -170,6 +170,22 @@ test('an atomically replaced file is one change and keeps reporting open writes'
   assert.equal(events.includes(`unlink ${file}`), false);
 });
 
+test('openWatch preserves an explicit link to an ancestor while sharing ordinary child roots', macOnly, async t => {
+  const base = tempDir(t);
+  const tree = path.join(base, 'tree');
+  const nested = path.join(tree, 'nested');
+  const up = path.join(tree, 'up');
+  fs.mkdirSync(nested, { recursive: true });
+  fs.symlinkSync(base, up);
+  fs.writeFileSync(path.join(base, 'outside.jsonl'), 'x');
+  const watcher = openWatch(fileWatcher, { dirs: [tree, nested, up] });
+  t.after(() => watcher.close());
+  await new Promise((resolve, reject) => { watcher.once('ready', resolve); watcher.once('error', reject); });
+  assert.deepEqual([...watcher.roots], [tree, up]);
+  assert.deepEqual([...watcher.trees.keys()], [tree, up]);
+  assert.ok(watcher.getWatched()[up].includes('outside.jsonl'));
+});
+
 test('linked directories are followed, retargeted and never looped', macOnly, async (t) => {
   const root = tempDir(t);
   const outside = tempDir(t);

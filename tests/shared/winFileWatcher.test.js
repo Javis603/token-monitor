@@ -119,6 +119,81 @@ test('vanishing WALs and directory bursts never enumerate siblings', async t => 
   assert.equal(stats.mock.calls.filter(call => call.arguments[0].endsWith('-wal')).length, 1);
 });
 
+test('directory discovery retries failed listings without rereading healthy siblings', async t => {
+  const root = fixture(t);
+  const nested = path.join(root, 'nested');
+  const healthy = path.join(root, 'healthy');
+  fs.mkdirSync(nested);
+  fs.mkdirSync(healthy);
+  const wal = path.join(nested, 'chat.db-wal');
+  fs.writeFileSync(wal, 'frame');
+  const open = streams(t);
+  const read = fs.readdirSync;
+  const attempts = new Map();
+  t.mock.method(fs, 'readdirSync', dir => {
+    const count = (attempts.get(dir) || 0) + 1;
+    attempts.set(dir, count);
+    if (dir !== healthy && count === 1) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return read(dir);
+  });
+  const { watcher, events } = await start(t, root);
+  // No root event is required. A nested directory notification can also
+  // recover discovery before the next retry probe.
+  await until(() => attempts.has(nested));
+  open.get(root).notify('change', 'nested');
+  await until(() => watcher.getWatched()[nested]?.includes('chat.db-wal'));
+  fs.appendFileSync(wal, 'more');
+  await until(() => events.some(([event, file]) => event === 'change' && file === wal));
+  assert.equal(attempts.get(root), 2);
+  assert.equal(attempts.get(nested), 2);
+  assert.equal(attempts.get(healthy), 1);
+});
+
+test('a failed stability stat keeps the original event until recovery or close', async t => {
+  const root = fixture(t);
+  const file = path.join(root, 'session.jsonl');
+  const open = streams(t);
+  const { watcher, events } = await start(t, root, { awaitWriteFinish: { stabilityThreshold: 40 } });
+  const stat = fs.statSync;
+  let attempts = 0;
+  t.mock.method(fs, 'statSync', (name, ...args) => {
+    if (name === file && ++attempts !== 2) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return stat(name, ...args);
+  });
+  fs.writeFileSync(file, 'x');
+  const { notify } = open.get(root);
+  notify('rename', path.basename(file));
+  await until(() => events.length);
+  assert.deepEqual(events, [['add', file]]);
+  fs.appendFileSync(file, 'y');
+  notify('change', path.basename(file));
+  await until(() => attempts >= 3);
+  await watcher.close();
+  const closedAt = attempts;
+  await delay(120);
+  assert.equal(attempts, closedAt);
+  assert.equal(events.length, 1);
+});
+
+test('absolute notifications map real children back to the watched directory link', async t => {
+  const root = fixture(t);
+  const target = fixture(t);
+  const link = path.join(root, 'alias');
+  fs.symlinkSync(target, link, 'junction');
+  const open = streams(t);
+  const { events } = await start(t, root);
+  const { notify } = open.get(target);
+  fs.writeFileSync(path.join(root, 'outside.db'), 'x');
+  notify('rename', path.join(root, 'outside.db'));
+  for (const name of ['first.db', 'second.db']) {
+    const file = path.join(target, name);
+    fs.writeFileSync(file, 'x');
+    notify('rename', name === 'first.db' ? file : path.toNamespacedPath(file));
+  }
+  await until(() => events.length >= 2);
+  assert.deepEqual(events, [['add', path.join(link, 'first.db')], ['add', path.join(link, 'second.db')]]);
+});
+
 test('overflow rescans just the affected tree once and reconciles nested changes', async t => {
   const root = fixture(t);
   const other = fixture(t);

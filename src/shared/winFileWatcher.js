@@ -39,6 +39,8 @@ class WinFileWatcher extends EventEmitter {
     this.roots = new Map();
     /** @type {Map<string, string>} Directory links can outlive their targets. */
     this.links = new Map();
+    /** @type {Map<string, string>} Directories still missing a successful listing. */
+    this.unread = new Map();
     /** @type {Set<string>} */
     this.wals = new Set();
     /** @type {Map<string, Entry>} */
@@ -62,6 +64,7 @@ class WinFileWatcher extends EventEmitter {
       if (!this.ready) return;
       for (const file of this.roots.values()) this.enqueue(file);
       for (const file of this.links.values()) this.enqueue(file);
+      for (const file of this.unread.values()) this.enqueue(file);
       // synchronous=NORMAL can grow a WAL with no notification at all.
       // No work per database or historical transcript on an idle tree.
       for (const file of this.wals) this.enqueue(file);
@@ -152,14 +155,18 @@ class WinFileWatcher extends EventEmitter {
         if (linked) this.links.set(key, file);
       }
       // Windows also reports the containing directory for ordinary writes.
-      // Enumerate only new/moved-in trees and explicit overflow recovery.
+      // Only a successful listing establishes coverage. A failed overflow
+      // recovery must also revisit the descendants on its next attempt.
+      rescan ||= this.unread.has(key);
       if (previous && !rescan) return;
       if (!previous && this.ready) this.publish('addDir', file, stats);
       let names;
       try { names = fs.readdirSync(file); } catch (error) {
         if (GONE.has(codeOf(error))) this.remove(key);
+        else this.unread.set(key, file);
         return;
       }
+      this.unread.delete(key);
       const missing = new Set(entry.children.keys());
       for (const name of names) {
         const child = path.join(file, name);
@@ -203,12 +210,15 @@ class WinFileWatcher extends EventEmitter {
             }, RETRY_MS);
             return;
           }
-          // On root deletion libuv can repeatedly report the absolute,
-          // namespaced root as a rename until its handle is closed.
-          if (path.isAbsolute(name)) return this.enqueue(file);
-          let child = path.resolve(file, name);
-          const relative = path.relative(file, child);
-          if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return;
+          // Absolute notifications refer to the physical stream. Project
+          // them back through the watched alias, including namespaced paths.
+          const relative = path.isAbsolute(name)
+            ? path.relative(path.toNamespacedPath(real), path.toNamespacedPath(name))
+            : path.normalize(name);
+          // libuv repeats the root's own name on deletion until we close it.
+          if (!relative || relative === '.') return this.enqueue(file);
+          if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return;
+          let child = path.join(file, relative);
           // A directory can be moved in with all its contents. Discover the
           // first unknown component so a deep event cannot bypass pruning.
           while (keyOf(path.dirname(child)) !== key && !this.entries.has(keyOf(path.dirname(child)))) {
@@ -257,7 +267,7 @@ class WinFileWatcher extends EventEmitter {
       let stats;
       try { stats = fs.statSync(entry.file); } catch (error) {
         if (GONE.has(codeOf(error))) this.remove(key);
-        else entry.pending = undefined;
+        else entry.pending?.timer.refresh();
         return;
       }
       if (!stats.isFile() || !sameFile(entry.stats, stats) || stats.size !== entry.stats.size) {
@@ -283,6 +293,7 @@ class WinFileWatcher extends EventEmitter {
   /** @param {string} key @param {boolean} [publish] */
   remove(key, publish = true) {
     this.links.delete(key);
+    this.unread.delete(key);
     const entry = this.entries.get(key);
     if (!entry) return;
     this.detach(key);
@@ -319,6 +330,7 @@ class WinFileWatcher extends EventEmitter {
     for (const entry of this.entries.values()) clearTimeout(entry.pending?.timer);
     this.entries.clear();
     this.links.clear();
+    this.unread.clear();
     this.wals.clear();
     this.queue.clear();
     return this.closing;

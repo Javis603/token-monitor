@@ -1131,7 +1131,16 @@ function watchBackendRoots(dirs, ignored) {
     for (;;) {
       const parent = path.dirname(child);
       if (child === parent || ignored?.(child)) return true;
-      if (roots.has(comparablePath(parent))) return Boolean(ignored?.(parent));
+      if (roots.has(comparablePath(parent))) {
+        if (ignored?.(parent)) return true;
+        // A link on this route can lead outside the ancestor stream. In
+        // particular, macOS follows links back up the tree only for explicit
+        // roots. Keep the subscription unless ordinary coverage is proven.
+        try {
+          const expected = path.join(fs.realpathSync.native(parent), path.relative(parent, dir));
+          return comparablePath(fs.realpathSync.native(dir)) !== comparablePath(expected);
+        } catch (_) { return true; }
+      }
       child = parent;
     }
   });
