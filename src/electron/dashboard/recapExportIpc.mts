@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { IpcMain, SaveDialogOptions, SaveDialogReturnValue } from 'electron';
+import type { Clipboard, ClipboardItem, IpcMain, NativeImage, SaveDialogOptions, SaveDialogReturnValue } from 'electron';
 
 export const MAX_RECAP_PNG_DATA_URL_LENGTH = 16 * 1024 * 1024;
 const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
@@ -16,15 +16,13 @@ export type RecapDashboardWindow = {
   isDestroyed: () => boolean;
 };
 
-export type RecapNativeImage = {
-  isEmpty: () => boolean;
-  toPNG: () => Buffer;
-};
+export type RecapNativeImage = Pick<NativeImage, 'isEmpty' | 'toPNG'>;
 
 export type RecapExportDeps<TWindow extends RecapDashboardWindow = RecapDashboardWindow> = {
   getDashboardWindow: () => TWindow | null | undefined;
   nativeImage: { createFromDataURL: (dataUrl: string) => RecapNativeImage };
-  clipboard: { writeImage: (image: RecapNativeImage) => void };
+  clipboard: Pick<Clipboard, 'write'>;
+  ClipboardItem: typeof ClipboardItem;
   dialog: { showSaveDialog: (win: TWindow, options: SaveDialogOptions) => Promise<SaveDialogReturnValue> };
   getDownloadsPath: () => string;
   writeFile?: (filePath: string, data: Buffer) => Promise<void>;
@@ -75,7 +73,8 @@ export function registerDashboardRecapIpc<TWindow extends RecapDashboardWindow>(
 
   ipcMain.handle('dashboard:copyImage', async (event, dataUrl: unknown) => {
     const { image } = decodeDashboardRecapPng(event, dataUrl, deps);
-    deps.clipboard.writeImage(image);
+    const png = new Blob([new Uint8Array(image.toPNG())], { type: 'image/png' });
+    await deps.clipboard.write([new deps.ClipboardItem({ 'image/png': png })]);
     return { ok: true };
   });
 

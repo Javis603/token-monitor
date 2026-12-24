@@ -252,7 +252,7 @@ test('recapExportIpc enforces sender, PNG, size, and filename validation for das
   /** @type {Array<[string, string]>} */
   const writtenFiles = [];
   /** @type {any[]} */
-  const copiedImages = [];
+  const copied = [];
   /** @type {any} */
   let savedDialogOptions = null;
   let cancelNextDialog = false;
@@ -271,11 +271,8 @@ test('recapExportIpc enforces sender, PNG, size, and filename validation for das
           return { isEmpty: () => false, toPNG: () => Buffer.from('png-bytes') };
         }
       },
-      clipboard: {
-        writeImage(img) {
-          copiedImages.push(img);
-        }
-      },
+      clipboard: { async write(items) { copied.push(...items); } },
+      ClipboardItem: /** @type {any} */ (class { constructor(/** @type {any} */ data) { this.data = data; } }),
       dialog: {
         async showSaveDialog(_win, opts) {
           savedDialogOptions = opts;
@@ -305,7 +302,9 @@ test('recapExportIpc enforces sender, PNG, size, and filename validation for das
 
   const copyRes = await copyHandler({ sender: webContents, senderFrame: mainFrame }, 'data:image/png;base64,AAAA');
   assert.equal(copyRes.ok, true);
-  assert.equal(copiedImages.length, 1);
+  assert.deepEqual(copied.map((item) => Object.keys(item.data)), [['image/png']]);
+  assert.equal(copied[0].data['image/png'].type, 'image/png');
+  assert.equal(await copied[0].data['image/png'].text(), 'png-bytes');
 
   const saveRes = await saveHandler({ sender: webContents, senderFrame: mainFrame }, {
     dataUrl: 'data:image/png;base64,AAAA',
