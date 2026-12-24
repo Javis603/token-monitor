@@ -7400,10 +7400,12 @@ async function resolveSyncedPeriodForStats(stats, source, selection, { loadHisto
       );
     });
   };
+  let historyRead;
   const history = async (devices) => {
     if (!config.historyEnabled) return null;
     try {
-      const resolved = await (loadHistory ? loadHistory() : resolveCompleteHistoryWithDevices(config));
+      historyRead ??= loadHistory ? loadHistory() : resolveCompleteHistoryWithDevices(config);
+      const resolved = await historyRead;
       return resolved && historyFallbackForDevices(selection, devices, resolved.deviceHistories, options);
     } catch (_) { return null; }
   };
