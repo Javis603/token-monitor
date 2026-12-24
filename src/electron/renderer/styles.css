@@ -13018,10 +13018,16 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-bar u { height: 5px; overflow: hidden; border-radius: 3px; background: rgba(var(--overlay-rgb), 0.08); }
 .leaderboard-bar u i { display: block; height: 100%; border-radius: 3px; background: color-mix(in srgb, var(--leaderboard-tool) 58%, light-dark(#a0a0a0, var(--text))); }
 .leaderboard-panel .leaderboard-github { display: inline-flex; align-self: flex-start; align-items: center; gap: 7px; margin: 14px 0 6px; }
-.leaderboard-option { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 0; border-top: 1px solid var(--row-divider); color: var(--text); font-size: 0.75rem; }
-.leaderboard-option > span { min-width: 0; overflow-wrap: anywhere; }
-.leaderboard-option > :is(select, .select-control-trigger) { flex: none; width: auto; }
-.leaderboard-option small { display: block; color: var(--muted); font-size: 0.6875rem; line-height: 1.5; }
+/* As in Settings: the control sits on the title's line, the note runs below both,
+   and only the switch itself can be clicked. */
+.leaderboard-option { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: center; gap: 2px 14px; padding: 10px 0; border-top: 1px solid var(--row-divider); color: var(--text); font-size: 0.75rem; overflow-wrap: anywhere; }
+.leaderboard-option > span:first-child:not(.leaderboard-ghost-lines) { display: contents; }
+.leaderboard-option > :last-child { grid-area: 1 / 2; }
+.leaderboard-option > :is(select, .select-control-trigger) { width: auto; }
+.leaderboard-option small { color: var(--muted); font-size: 0.6875rem; line-height: 1.5; }
+.leaderboard-option > span > small { grid-area: 2 / 1 / auto / -1; }
+label.leaderboard-option { pointer-events: none; }
+label.leaderboard-option > input { pointer-events: auto; }
 .leaderboard-identity + .leaderboard-option,
 .leaderboard-section > h3 + .leaderboard-option { border-top: 0; }
 .leaderboard-section .leaderboard-option { padding: 6px 0; }
@@ -13034,7 +13040,7 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-marks li::before { content: ""; width: 4px; height: 8px; margin: 3px 0 0 3px; border: solid var(--accent); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
 .leaderboard-marks.is-kept { color: var(--readable-muted); }
 .leaderboard-marks.is-kept li::before { width: 9px; height: 9px; margin: 4px 0 0 1px; border: 0; background: linear-gradient(currentColor 0 0) center / 100% 1.5px no-repeat, linear-gradient(currentColor 0 0) center / 1.5px 100% no-repeat; opacity: 0.75; }
-.leaderboard-panel .leaderboard-more { width: 100%; border-top: 1px solid var(--row-divider); text-align: left; }
+.leaderboard-panel button.leaderboard-more { width: 100%; height: auto; text-align: left; }
 :is(.leaderboard-more, .leaderboard-row.is-open) .cursor-disclosure-icon { transform: rotate(-90deg); }
 :is(.leaderboard-more, .leaderboard-row.is-open):hover .cursor-disclosure-icon { color: var(--text); }
 .leaderboard-json { max-height: 260px; margin: 14px 0 0; padding: 8px 10px; overflow: auto; border: 1px solid rgba(var(--line-rgb), 0.12); border-radius: 7px; background: rgba(var(--overlay-rgb), 0.05); color: var(--readable-muted); font: 0.6875rem/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre; user-select: text; -webkit-user-select: text; }
