@@ -234,8 +234,8 @@
         }
         if (offer?.as !== 'dialog') return;
         await new Promise((resolve) => { setTimeout(resolve, SETTLE_MS); });
-        // Meanwhile something else may have opened, or the recap been played.
-        if (offer?.as !== 'dialog' || !isClear()) return;
+        // Meanwhile something else may have opened, the recap been played, or the history changed hands.
+        if (offer?.as !== 'dialog' || !isClear() || historySource() !== askedOf) return;
         dialog.showModal();
         dialogPicture.show(offer.year);
       } catch (_) {

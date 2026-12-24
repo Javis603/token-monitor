@@ -252,6 +252,16 @@ test('the invitation waits for a clear page and does not ask main on every paint
   await again;
   assert.deepEqual(busy.calls, ['due', 'shown', 'dialog 2026'], 'the answer is kept, not asked for again');
 
+  const moved = widget();
+  const switching = moved.consider();
+  await Promise.resolve(); await Promise.resolve();
+  moved.page.source = 'two';
+  moved.page.due = null;
+  t.mock.timers.tick(600);
+  await switching;
+  await moved.consider();
+  assert.deepEqual(moved.calls, ['due', 'due'], 'the history source changed while the page settled');
+
   const early = widget({ due: null });
   await early.consider();
   await early.consider();
