@@ -126,7 +126,7 @@ async function openBoard(t, { people = 120, gone = [], me = 0, trend = [] } = {}
   page.view = createLeaderboardView({
     document, api: { leaderboard: (action, query) => calls[action](query), onLeaderboardPush() {} }, storage: { getItem: () => null }, charts: {}, counters: { animate() {}, cancel() {} }, domApi,
     els: { panel, headline, tabs, shell }, translate: (key, { value, rank } = {}) => `${page.language}:${key}${rank ? ` ${value} ${rank}` : ''}`, getLocale: () => page.language,
-    formatTokens: () => 'short', formatFullTokens: value => `${value} tokens`, formatCost: value => `$${value}`, toolColor: () => '', now: () => page.time
+    formatTokens: value => `${value} short`, formatFullTokens: value => `${value} tokens`, formatCost: value => `$${value}`, toolColor: () => '', now: () => page.time
   });
   page.view.show();
   await settle();
@@ -181,8 +181,8 @@ test('places give every token, and a line once there are two ranks to join', asy
   }
 });
 
-test('the headline gives the distance to the place above, which first place does not have', async (t) => {
-  for (const [me, people, line] of [[1, 3, ''], [3, 3, 'en:leaderboard.gap short 2']]) {
+test('the headline gives the distance to the place above, or below for first place', async (t) => {
+  for (const [me, people, line] of [[1, 1, ''], [1, 3, 'en:leaderboard.lead 1 short 2'], [3, 3, 'en:leaderboard.gap 1 short 2']]) {
     const { headline } = await openBoard(t, { me, people });
     assert.deepEqual(headline.querySelector('.leaderboard-foot').children.map(node => node.textContent), line ? [line] : []);
   }

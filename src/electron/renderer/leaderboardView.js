@@ -369,11 +369,11 @@
       if (line !== standing.line) parts.chart.replaceChildren(...(line ? riseChart(line) : []));
       standing.line = line;
 
-      // First place has nobody to pass.
-      const rival = mine && nearRows().find((/** @type {any} */ row) => row.rank === mine.rank - 1);
+      // The place above, or for first place the one below.
+      const rival = mine && nearRows().find((/** @type {any} */ row) => row.rank === (mine.rank - 1 || 2));
       const value = /** @type {'tokens' | 'cost'} */ (sort);
       const distance = !mine ? (board?.rows ? t('leaderboard.notRanked') : '\u00a0')
-        : rival && t('leaderboard.gap', { value: ranked(rival[value] - mine[value]), rank: rival.rank });
+        : rival && t(mine.rank === 1 ? 'leaderboard.lead' : 'leaderboard.gap', { value: ranked(Math.abs(rival[value] - mine[value])), rank: rival.rank });
       dom.reconcileChildren(parts.foot, [message() || (distance ? h('p', 'leaderboard-line', distance) : null)].filter(node => node !== null));
     }
 

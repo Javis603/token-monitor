@@ -331,9 +331,9 @@ function paintPin() {
     pin.replaceChildren(h("span", {}, say("invite")), h("a", { class: "lb-button is-primary", href: "../#download" }, say("get")));
     return;
   }
-  // First place has nobody to pass.
-  const rival = rows.find(row => row.rank === mine.rank - 1);
-  const distance = rival && app("leaderboard.gap", { value: short(rival[state.sort] - mine[state.sort]), rank: rival.rank });
+  // The place above, or for first place the one below.
+  const rival = rows.find(row => row.rank === (mine.rank - 1 || 2));
+  const distance = rival && app(mine.rank === 1 ? "leaderboard.lead" : "leaderboard.gap", { value: short(Math.abs(rival[state.sort] - mine[state.sort])), rank: rival.rank });
   pin.className = "lb-glass";
   pin.replaceChildren(personRow(mine, distance));
   const inList = byId("lbRows").querySelector(".is-me");
