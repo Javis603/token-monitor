@@ -76,7 +76,7 @@ const tokensOf = (day) => day ? Object.values(day[1]).reduce((sum, row) => sum +
 
 async function store(db, key, upload, now) {
   const [accounts, keys] = await db.batch([
-    db.prepare(`SELECT id, rev, status, reasons, cleared, by_month, all_time, upload_log, uploads_day, uploads_n, show_live
+    db.prepare(`SELECT id, rev, price_rev, status, reasons, cleared, by_month, all_time, upload_log, uploads_day, uploads_n, show_live
       FROM accounts WHERE id = ?`).bind(key.account_id),
     db.prepare('SELECT source FROM keys WHERE account_id = ?').bind(key.account_id)
   ]);
@@ -159,7 +159,10 @@ async function store(db, key, upload, now) {
   const topTool = Object.entries(merged.get(today)?.[0] || {}).sort((a, b) => b[1][0] - a[1][0])[0]?.[0] || '';
   await db.batch([
     updateAccount(db, account, {
-      ...figures, all_time: JSON.stringify(allTime), status, reasons: JSON.stringify([...reasons].slice(-MAX_REASONS)),
+      ...figures,
+      // Months this upload did not touch may have other prices; '' has reprice() do them all.
+      price_rev: account.price_rev === figures.price_rev || account.by_month === '{}' ? figures.price_rev : '',
+      all_time: JSON.stringify(allTime), status, reasons: JSON.stringify([...reasons].slice(-MAX_REASONS)),
       utc_offset: upload.offset, updated_at: now,
       ...(account.show_live && usedToday ? { live_at: now, live_tool: topTool } : {}),
       upload_log: JSON.stringify(log.slice(-LOG_ENTRIES)),

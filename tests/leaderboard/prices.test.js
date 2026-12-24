@@ -94,6 +94,29 @@ test('everything that prices usage first looks for a newer list', async (t) => {
   }
 });
 
+test('an upload right after a price change does not leave older months at the old price', async (t) => {
+  const { service, nextDay } = await start(t);
+  const today = START.slice(0, 10);
+  const older = new Date(Date.parse(today) - 60 * 86_400_000).toISOString().slice(0, 10);
+  const key = await service.join(1, 'ann', device('a'));
+  const upload = (...days) => service.upload(key, [{ id: device('a'), days: days.map(([date, tokens]) => day(date, { codex: tokens }, { [SOL]: tokens })) }]);
+  const cost = () => service.db.sqlite.prepare('SELECT all_c FROM accounts').get().all_c;
+  await upload([older, 1e8], [today, 1e8]);
+  await service.tick();
+  const before = cost();
+  service.prices.catalog['gpt-6.1-sol'] = times(2);
+  await nextDay();
+  assert.equal((await upload([today, 2e8])).body.changedDays, 1);
+  await service.tick();
+  assert.equal(cost(), before * 3);
+
+  // The job priced the account from a newer list while this upload still used the last one.
+  service.db.sqlite.exec("UPDATE accounts SET price_rev = 'newer'");
+  service.advance(900);
+  await upload([today, 3e8]);
+  assert.equal(service.db.sqlite.prepare('SELECT price_rev FROM accounts').get().price_rev, '');
+});
+
 test('an unchanged list keeps its revision, so nobody is priced again', async (t) => {
   const { price, priceRev, nextDay } = await start(t);
   const before = priceRev();

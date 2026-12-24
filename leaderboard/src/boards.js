@@ -117,8 +117,7 @@ async function reprice(db, ids, now) {
     const merged = mergeRows(parseRows(results));
     const months = new Set([...merged.keys()].map(date => date.slice(0, 7)));
     const figures = accountFigures({}, merged, months, localDay(now, account.utc_offset));
-    // Losing a race is fine: the upload that won has already used the new prices
-    // for its months, and the next run picks the account up again if needed.
+    // Losing a race to an upload is fine: the next run picks the account up again.
     await updateAccount(db, account, figures).run().catch(() => {});
   }
 }

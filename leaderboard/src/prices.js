@@ -32,7 +32,7 @@ export async function updatePrices(db, now) {
 }
 
 // Change the suffix with the rules in modelCost(), so existing accounts are priced again.
-export const priceRev = () => `${list.rev}.3`;
+export const priceRev = () => `${list.rev}.4`;
 export const modelNames = () => list.names;
 
 // Returns [display name, input, output, cache read, cache write, then the dearest price of
