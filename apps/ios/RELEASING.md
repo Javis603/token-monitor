@@ -2,7 +2,7 @@
 
 Use TestFlight for the first distribution, then submit the tested build to the App Store. The iOS version is independent of the Electron/Worker release. Do not run the desktop npm version/tag workflow to publish iOS.
 
-This document describes preparation and local export. None of the commands below upload a build or publish a release.
+None of the commands below upload a build or publish a release.
 
 ## Current release decision
 
@@ -10,25 +10,22 @@ The extension currently compiles `Widgets/WidgetHostSurface.mm` into Release. It
 
 Apple publicly supports Liquid Glass in the **system-selected Clear/Tinted appearance**, using `widgetRenderingMode`, `widgetAccentable(_:)`, image accented rendering and removable container backgrounds. That is a supported glass presentation, but it does not establish a public way to force this project's current full-color host treatment. A third-party app's appearance alone is not evidence that it uses the same private implementation.
 
-Before distribution, choose the production Widget presentation and implement it with public API. Do not merely hide a setting, disable the bridge at runtime, or disguise private selector names. Inspect the final Release binary with the verifier after the change. The existing experimental appearance has deliberately not been changed as part of preparation.
+Before distribution, choose the production Widget presentation and implement it with public API. Do not merely hide a setting, disable the bridge at runtime, or disguise private selector names. Inspect the final Release binary with the verifier after the change.
 
 Sources: [Apple's Widget Liquid Glass guidance](https://developer.apple.com/documentation/widgetkit/optimizing-your-widget-for-accented-rendering-mode-and-liquid-glass), [App Review Guidelines §2.5.1 and TestFlight §2.2](https://developer.apple.com/app-store/review/guidelines/).
 
 ## Freeze a candidate
 
-1. Integrate current `main` into the iOS branch in isolation. Inspect Hub/Worker API and generated-build changes, then run `npm run verify` and native tests on the combined candidate. Regenerate shared Worker files and the Hub marker only when their source changes, following the repository guidance.
-2. Review and push the intended iOS commits after approval. Uncommitted localization edits, screenshots, signing credentials and Xcode user state do not belong in the candidate automatically.
-3. Freeze the commit SHA, iOS marketing version and build number. Use a new build number for the next App Store Connect upload. Keep the app and extension versions identical. Do not infer an available build number from the local project alone.
-
-The source integration prepared on 2026-10-22 includes main `c83ee3aeb6d23505257113c29ef010040deb52f7`. This records the reviewed baseline only; resolve fresh remote SHAs and inspect subsequent changes before freezing an upload candidate.
+1. Start from current `main` and run `npm run verify` and the native tests.
+2. Freeze the commit SHA, iOS marketing version and build number. Use a new build number for the next App Store Connect upload. Keep the app and extension versions identical. Do not infer an available build number from the local project alone.
 
 ## GitHub setup and delivery channels
 
 Source, the Xcode project, privacy manifests, documentation and the unsigned iOS CI belong in this repository. Merging them does not require an App Store Connect account, Apple signing secrets or a GitHub Release. The root MIT license covers the iOS source; do not commit provisioning profiles or private keys.
 
-After the workflow is pushed, check **Actions → iOS** on the PR. If branch rules require checks, select `build-and-test` only after it has run successfully; path-filtered workflows do not run on unrelated PRs, so a required check needs a matching ruleset strategy. No branch protection is changed by this preparation.
+The iOS workflow is path-filtered, so it does not run on unrelated pull requests. Making `build-and-test` a required check needs a ruleset that allows for this.
 
-For the first beta, create the App Store Connect record and use Xcode Organizer for the reviewed signed build. GitHub Actions can later automate signed builds and App Store Connect uploads, or Xcode Cloud can perform that role; either needs a separately configured signing and credential flow. The existing Electron `v*` workflow publishes desktop installers only and must not be used as an iOS upload trigger. A GitHub Release or CI artifact is not a generally installable iPhone app.
+For the first beta, create the App Store Connect record and use Xcode Organizer for the reviewed signed build. GitHub Actions can later automate signed builds and App Store Connect uploads, or Xcode Cloud can perform that role; either needs a separately configured signing and credential flow. The existing Electron `v*` workflow publishes desktop installers only. A GitHub Release or CI artifact is not a generally installable iPhone app.
 
 ## Signing and account setup
 
@@ -59,7 +56,7 @@ Data flow to review with the owner before publishing the privacy policy:
 - If remote Live Activities are enabled, their push token and the chosen source/account preferences are registered with the selected Hub, which sends updates through Apple Push Notification service.
 - There is no analytics/advertising SDK or developer telemetry endpoint in the reviewed iOS source. A developer-operated review or production Hub would need its own data-retention and access policy and may change the store privacy answers.
 
-Publish a real privacy-policy URL and support/contact URL, then expose the privacy policy inside the app. These public URLs and the owner's final App Store Connect privacy declaration are still pending. Answer export-compliance questions for the actual binary; current HTTPS/Keychain usage relies on OS encryption. `ITSAppUsesNonExemptEncryption` has deliberately not been guessed or pre-approved by this preparation.
+Publish a real privacy-policy URL and support/contact URL, then expose the privacy policy inside the app. These public URLs and the owner's final App Store Connect privacy declaration are still pending. Answer export-compliance questions for the actual binary; current HTTPS/Keychain usage relies on OS encryption. `ITSAppUsesNonExemptEncryption` is not set yet.
 
 Sources: [Required-reason API declarations](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api), [approved reason values](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitypereasons), [App privacy](https://developer.apple.com/help/app-store-connect/reference/app-information/app-privacy), [encryption export regulations](https://developer.apple.com/documentation/security/complying-with-encryption-export-regulations).
 
@@ -117,6 +114,6 @@ Suggested beta test focus:
 
 Prepare App Store Connect name/subtitle/description, category, age-rating answers, supported languages, support/privacy URLs, feedback and review contacts, real Release screenshots, and review connection instructions. Only claim the final production Widget appearance and actually verified background-update behaviour.
 
-After local validation and owner approval, upload through Organizer/Transporter, start internal TestFlight, then external testing (which can require Beta App Review), then submit the accepted build to App Review. Upload, tester invitations and App Store publication are separate owner actions; none have been authorized or performed by this preparation.
+After local validation and owner approval, upload through Organizer/Transporter, start internal TestFlight, then external testing (which can require Beta App Review), then submit the accepted build to App Review. Upload, tester invitations and App Store publication are separate owner actions.
 
 Sources: [TestFlight overview](https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview/), [TestFlight](https://developer.apple.com/testflight/), [App Review access requirements](https://developer.apple.com/app-store/review/guidelines/#before-you-submit).

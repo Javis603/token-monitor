@@ -4,8 +4,8 @@ description: Measured instruments for usage and quota headroom, in native iOS ch
 rounded:
   card: "24pt"
 spacing:
-  screen: "16pt"
-  section: "28pt"
+  screen: "20pt"
+  section: "24pt"
   card: "16pt"
 components:
   surface-card:
@@ -25,7 +25,7 @@ Numbers carry the screen. Everything around them stays quiet.
 
 ## Materials
 
-Use one regular Liquid Glass surface per `SurfaceCard`. Keep section navigation outside the glass surface. Keep rows, meters and charts on their card’s surface. Navigation and tab bars use the system appearance.
+Use one regular Liquid Glass surface per `SurfaceCard`; `CardPage` groups them in one `GlassEffectContainer`. This is a deliberate departure from Apple's guidance, which reserves the material for controls and navigation. Keep section navigation outside the glass surface. Keep rows, meters and charts on their card’s surface. Navigation and tab bars use the system appearance.
 
 - Keep `DesignTokens.canvas` flat. With Reduce Transparency enabled, cards use `DesignTokens.surface` with a hairline. `PageList` and `PageForm` retain their opaque inset grouped rows.
 - Overview groups the date menu, total, cost, live rate and supporting metrics in one card. Keep the period picker in the toolbar. The session detail heading sits directly on the canvas.
@@ -54,11 +54,11 @@ Two kinds of page, and no third:
 - **`CardPage`** for pages composed of different blocks (Overview, Limits, Insights, the Live Activity customizer). Sections are a `PageSection`: a title above one or more cards. For previews, the entire heading opens the collection. Place a secondary chevron beside the title and reserve the trailing edge for status. Keep the tap target at least 44 pt tall.
 - **`List` / `Form`** with the system's inset grouped style for uniform rows and settings (Sessions, breakdowns, Projects, Devices, Subscriptions, Settings).
 
-Content is capped at `readableWidth`. Root tabs use `rootHeader`: one row with a compact title, or desktop's `Σ.` on Overview, and the page's controls beside it. The tab bar shows icons only; each keeps its title for VoiceOver. Do not give a root tab a large title or a second row of chrome. Pushed pages use inline titles, with the period control under them.
+Content is capped at `readableWidth`. Root tabs use `rootHeader`: one row with a compact title, or desktop's `Σ.` on Overview, and the page's controls beside it. The tab bar shows icons only; each keeps its title for VoiceOver. Do not give a root tab a large title or a second row of chrome. Pushed pages use inline titles.
 
 ### Choosing a period
 
-Seven periods do not fit one control, so `PeriodBar` shows four scopes — day, week, month and total — as a native segmented control under the navigation bar. A scope holds up to two variants, such as This week and Last 7 days. The segment is named after the variant in use, and the date line under the control names the exact days and offers the other one. Every page that depends on a period uses this pair; do not add another period control. Accessibility sizes use a menu, because segments ignore Dynamic Type.
+Seven periods do not fit one control, so `PeriodPicker` shows four scopes — day, week, month and total — as a native segmented control. A scope holds up to two variants, such as This week and Last 7 days. The segment is named after the variant in use, and `PeriodVariantMenu` names the exact days beside the reading and offers the other one. Every page that depends on a period uses this pair; do not add another period control. Root tabs hold the picker in the toolbar, and pushed pages place it under the title with `periodBar`. Accessibility sizes use a menu, because segments ignore Dynamic Type.
 
 ## Loading
 
