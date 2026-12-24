@@ -72,9 +72,20 @@ test('numberValue coerces unusable input to zero', () => {
 });
 
 test('cloneJson detaches nested values from the source', () => {
-  const source = { periods: { today: { clients: { codex: 1 } } } };
+  const source = {
+    periods: { today: { clients: { codex: 1 } } },
+    omitted: undefined,
+    fn: () => {},
+    nan: NaN,
+    inf: Infinity,
+    when: new Date('2026-06-07T00:00:00.000Z'),
+    arr: [1, undefined, NaN, { keep: true, drop: undefined }],
+    nullProto: Object.assign(Object.create(null), { a: 2 })
+  };
   const copy = cloneJson(source);
 
+  assert.deepEqual(copy, JSON.parse(JSON.stringify(source)));
+  assert.equal(Object.getPrototypeOf(copy.nullProto), Object.prototype);
   copy.periods.today.clients.codex = 99;
   assert.equal(source.periods.today.clients.codex, 1);
   assert.deepEqual(cloneJson(null), {});
