@@ -140,7 +140,7 @@ const TRAY_ICON_PROVIDERS = [
 const DEFAULT_LIMIT_PROVIDER_ORDER = LIMIT_PROVIDERS.map((provider) => provider.id).join(',');
 const limitProviderOrderApi = window.TokenMonitorLimitProviderOrder;
 const limitProviderPresentationApi = window.TokenMonitorLimitProviderPresentation;
-const codexAccountControlApi = window.TokenMonitorCodexAccountControl;
+const accountControlApi = window.TokenMonitorAccountControl;
 
 function limitProviderColor(providerId) {
   const module = state.pluginCatalog?.limits?.modules?.find(module => module.id === providerId);
@@ -829,13 +829,14 @@ function t(key, params) {
   return i18n.translate(currentLocale(), key, params, state.appInfo?.platform);
 }
 
-const antigravityAccountControl = codexAccountControlApi.createAccountControl({
+const antigravityAccountControl = accountControlApi.createAccountControl({
   document, requestAnimationFrame, translate: t, providerLabel: 'Antigravity CLI',
   switchAccount: id => legacyAccountOwners.antigravity.switchCli(id),
   requestRender: () => renderLimits()
 });
 
-const codexAccountControl = codexAccountControlApi.createCodexAccountControl({
+const codexAccountControl = accountControlApi.createAccountControl({
+  providerLabel: 'Codex',
   document,
   requestAnimationFrame,
   translate: t,

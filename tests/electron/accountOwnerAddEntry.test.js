@@ -7,7 +7,7 @@ const { createDocument } = require('./accountOwnerDom.fixture.cjs');
 const legacyList = require('../../src/electron/renderer/limits/legacyAccountList');
 const accountShellApi = require('../../src/electron/renderer/limits/accountShell');
 const accountIdentityApi = require('../../src/electron/renderer/accountIdentity');
-const { createCodexAccountControl } = require('../../src/electron/providers/codex/accountControl');
+const { createAccountControl } = require('../../src/electron/renderer/limits/accountControl');
 const renderer = path.resolve(__dirname, '../../src/electron/renderer');
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function harness(provider, overrides = {}, context = {}, localReadings = []) {
@@ -49,7 +49,8 @@ function harness(provider, overrides = {}, context = {}, localReadings = []) {
     strictLocalProviderStatuses: () => localReadings, limitProviderEnabled: () => true,
     accountShellApi, setCursorStatusText(element, text) { element.textContent = text; }, setCursorCheckboxesEnabled() {}, setSettingsSectionExpanded() {}, accountShellErrors: {},
     accountIdentityApi, getActiveAccount: () => activeAccount,
-    accountControl: createCodexAccountControl({
+    accountControl: createAccountControl({
+      providerLabel: 'Codex',
       switchAccount: id => api.switchSystemAccount(id),
       requestRender: () => owner.renderCodexAccounts(),
       onSwitchSuccess: result => { activeAccount = result.activeAccount; }
@@ -644,7 +645,7 @@ test('Codex settings switch the chosen workspace and preserve the active account
   assert.equal(action('paused').hidden, true);
   assert.equal(action('remote:other:remote').hidden, true);
   assert.equal(action('team').hidden, false);
-  assert.match(action('team').getAttribute('aria-label'), /^limits\.codex\.switchAccount · s\*\*\*e@example\.com/);
+  assert.match(action('team').getAttribute('aria-label'), /^limits\.account\.switchAccount · s\*\*\*e@example\.com/);
 
   const failed = action('team').click();
   assert.equal(action('team').classList.contains('is-pending'), true);

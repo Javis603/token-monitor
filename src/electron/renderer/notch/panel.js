@@ -895,8 +895,8 @@
           sub.append(accountName);
         }
         if (account?.active) {
-          const live = text('notch-limit-active', '✓', t('limits.codex.activeAccountHint'));
-          live.setAttribute('aria-label', t('limits.codex.activeAccountHint'));
+          const live = text('notch-limit-active', '✓', t('limits.account.activeAccountHint'));
+          live.setAttribute('aria-label', t('limits.account.activeAccountHint'));
           sub.append(live);
         }
       }

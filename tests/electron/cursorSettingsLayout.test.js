@@ -572,7 +572,7 @@ test('Codex account email masking is an opt-in display-only setting', () => {
 
 test('Codex system account switching is exposed from limits account rows', () => {
   const app = readRendererFile('app.js');
-  const accountControl = fs.readFileSync(path.join(rendererDir, '..', 'providers', 'codex', 'accountControl.js'), 'utf8');
+  const { createAccountControl } = require('../../src/electron/renderer/limits/accountControl');
   const renderHead = viewBody('renderLimitProviderHead');
   assert.doesNotMatch(renderHead, /showActiveAccount/);
   // The account control and the active-account/live derivation are the host's,
@@ -592,11 +592,7 @@ test('Codex system account switching is exposed from limits account rows', () =>
   assert.doesNotMatch(renderHead, /refreshStats\(\{ force: true \}/);
   assert.doesNotMatch(renderHead, /titleButton\.className = 'limit-account-title-button'/);
 
-  const control = functionBodyBeforeMarker(
-    accountControl,
-    'createAccountControl',
-    '\n  return { createAccountControl,'
-  );
+  const control = createAccountControl.toString();
   assert.match(control, /zone\.className = 'limit-account-active-zone'/);
   assert.match(control, /popover\.className = 'limit-account-active-popover'/);
   assert.match(control, /badge\.textContent = '\\u2713';/);
@@ -651,12 +647,12 @@ test('Codex system account switching is exposed from limits account rows', () =>
   assert.doesNotMatch(css, /\.limit-account-title-button\s*\{/);
 
   const i18n = fs.readFileSync(path.join(rendererDir, 'i18n.js'), 'utf8');
-  assert.match(i18n, /'limits\.codex\.switchAccount': 'Switch'/);
-  assert.match(i18n, /'limits\.codex\.activeAccountHint': 'Local'/);
-  assert.match(i18n, /'limits\.codex\.switchAccount': '切換帳號'/);
-  assert.match(i18n, /'limits\.codex\.activeAccountHint': '本機'/);
-  assert.match(i18n, /'limits\.codex\.switchAccount': '切换账号'/);
-  assert.match(i18n, /'limits\.codex\.activeAccountHint': '本机'/);
+  assert.match(i18n, /'limits\.account\.switchAccount': 'Switch'/);
+  assert.match(i18n, /'limits\.account\.activeAccountHint': 'Local'/);
+  assert.match(i18n, /'limits\.account\.switchAccount': '切換帳號'/);
+  assert.match(i18n, /'limits\.account\.activeAccountHint': '本機'/);
+  assert.match(i18n, /'limits\.account\.switchAccount': '切换账号'/);
+  assert.match(i18n, /'limits\.account\.activeAccountHint': '本机'/);
 
   const preload = fs.readFileSync(path.join(rendererDir, '..', 'preload.js'), 'utf8');
   assert.match(preload, /switchSystemAccount: \(id\) => ipcRenderer\.invoke\('codex:switchSystemAccount', id\)/);
@@ -668,9 +664,8 @@ test('Codex system account switching is exposed from limits account rows', () =>
   assert.match(main, /ipcMain\.handle\('codex:switchSystemAccount',[\s\S]*?switchCodexSystemAccount\(id\)/);
   assert.match(main, /ipcMain\.handle\('codex:refreshAccountLimits'/);
   assert.match(main, /refreshCodexManagedAccountLimits\(id\)/);
-  assert.match(accountControl, /createCodexAccountControl/);
-  assert.match(readRendererFile('index.html'), /<script src="\.\.\/providers\/codex\/accountControl\.js"><\/script>/);
-  assert.match(readRendererFile(path.join('edgeDock', 'index.html')), /<script src="\.\.\/\.\.\/providers\/codex\/accountControl\.js"><\/script>/);
+  assert.match(readRendererFile('index.html'), /<script src="\.\/limits\/accountControl\.js"><\/script>/);
+  assert.match(readRendererFile(path.join('edgeDock', 'index.html')), /<script src="\.\.\/limits\/accountControl\.js"><\/script>/);
   assert.match(app, /const CODEX_PENDING_ACTIVE_GRACE_MS = 30000;/);
   assert.match(app, /codexPendingActiveAccount: null/);
   assert.match(app, /codexPendingActiveAccountUntil: 0/);

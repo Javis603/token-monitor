@@ -112,7 +112,7 @@ function renderAntigravityStatus() {
       if (id === cli.activeId && (account.cliId || ['saved-cli', 'local-cli'].includes(account.source))) return { current: true, label: t('settings.codex.currentAccount') };
       if (!account.savedCli && account.source !== 'saved-cli') return null;
       const pending = cliPending === id;
-      const label = t(pending ? 'limits.codex.switching' : 'limits.codex.switchAccount');
+      const label = t(pending ? 'limits.account.switching' : 'limits.account.switchAccount');
       return { label, ariaLabel: `${label} · ${name}`, pending,
         run: () => switchCli(id) };
     },

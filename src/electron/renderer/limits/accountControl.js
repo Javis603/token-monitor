@@ -1,15 +1,15 @@
 'use strict';
 
-(function exposeCodexAccountControl(root, factory) {
+(function exposeAccountControl(root, factory) {
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
-  if (root) root.TokenMonitorCodexAccountControl = api;
-})(typeof window !== 'undefined' ? window : null, function createCodexAccountControlApi() {
-  // Each provider owns its switch state. Keep the Codex API for existing surfaces.
+  if (root) root.TokenMonitorAccountControl = api;
+})(typeof window !== 'undefined' ? window : null, function createAccountControlApi() {
+  // Each provider owns its switch state.
   // Keep its DOM, hover lifetime, global in-flight lock and failure state here;
   // each surface only supplies the switch transport and its post-switch update.
   function createAccountControl(options = {}) {
-    const provider = options.providerLabel || 'Codex';
+    const provider = options.providerLabel;
     const documentRef = options.document;
     const translate = typeof options.translate === 'function' ? options.translate : (key) => key;
     const requestRender = typeof options.requestRender === 'function' ? options.requestRender : () => {};
@@ -64,7 +64,7 @@
       const zone = documentRef.createElement('span');
       const badge = documentRef.createElement('span');
       const popover = documentRef.createElement('span');
-      const hint = translate('limits.codex.activeAccountHint');
+      const hint = translate('limits.account.activeAccountHint');
       zone.className = 'limit-account-active-zone';
       zone.tabIndex = 0;
       zone.setAttribute('aria-label', hint);
@@ -78,7 +78,7 @@
     }
 
     function failureMessage(resultOrError) {
-      return resultOrError?.error || resultOrError?.message || translate('limits.codex.switchFailed', { provider });
+      return resultOrError?.error || resultOrError?.message || translate('limits.account.switchFailed', { provider });
     }
 
     async function switchTo(accountId) {
@@ -129,14 +129,14 @@
       button.type = 'button';
       button.className = 'limit-account-switch-button';
       button.disabled = Boolean(controlState.switchingAccountId);
-      button.setAttribute('aria-label', failed || translate('limits.codex.switchAccountTitle', {
-        provider, account: accountLabel || translate('settings.codex.unnamedAccount', { provider })
+      button.setAttribute('aria-label', failed || translate('limits.account.switchAccountTitle', {
+        provider, account: accountLabel || translate('settings.account.unnamedAccount', { provider })
       }));
       button.textContent = switching
-        ? translate('limits.codex.switching')
+        ? translate('limits.account.switching')
         : failed
-          ? translate('limits.codex.switchFailedShort')
-          : translate('limits.codex.switchAccount');
+          ? translate('limits.account.switchFailedShort')
+          : translate('limits.account.switchAccount');
       wirePopoverLifetime(zone);
       button.addEventListener('click', (event) => {
         event.stopPropagation();
@@ -174,5 +174,5 @@
     return { deferRender, render, stateSignature, switchTo };
   }
 
-  return { createAccountControl, createCodexAccountControl: createAccountControl };
+  return { createAccountControl };
 });

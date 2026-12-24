@@ -1,11 +1,8 @@
 // @ts-check
 'use strict';
 
-const fs = require('node:fs/promises');
-const { rmSync, readdirSync } = require('node:fs');
 const path = require('node:path');
-const os = require('node:os');
-const { isolatedEnvironment } = require('./cliLogin');
+const { isolatedEnvironment, createCliHome } = require('./cliLogin');
 const { findAgy, readAntigravityCliQuota } = require('../../../shared/providers/antigravity/cliQuota');
 const { accountKey } = require('../../../shared/providers/antigravity/oauth');
 const { hashKey } = require('../../../shared/hashKey');
@@ -18,22 +15,6 @@ const { credentialError, createCliCredentialStore, parseCliCredential } = requir
 
 const CLI_BATCH_SIZE = 3;
 
-/** Called after acquiring Electron's single-instance lock for this user data directory.
- * @param {string} userData @param {string} [tmp]
- */
-function prepareQuotaHomes(userData, tmp = os.tmpdir()) {
-  const prefix = 'tm-agy-quota-' + hashKey(userData).slice(7, 31) + '-';
-  // An abrupt exit skips the probe's finally. Never follow links or touch
-  // another app profile's homes. Normal operation uses a fresh random home.
-  try {
-    for (const entry of readdirSync(tmp, { withFileTypes: true })) {
-      if (!entry.isDirectory() || !entry.name.startsWith(prefix) || !/^[a-zA-Z0-9]{6}$/.test(entry.name.slice(prefix.length))) continue;
-      try { rmSync(path.join(tmp, entry.name), { recursive: true, force: true }); } catch { /* retry next launch */ }
-    }
-  } catch { /* a missing or unreadable temp directory must not prevent startup */ }
-  return path.join(tmp, prefix);
-}
-
 /** @param {string} email */
 function accountId(email) {
   return hashKey('antigravity', 'agy-login', email);
@@ -41,8 +22,8 @@ function accountId(email) {
 
 /** @typedef {Pick<typeof import('electron').safeStorage, 'encryptString' | 'decryptString' | 'isEncryptionAvailable' | 'getSelectedStorageBackend'>} SecretStorage */
 
-/** @param {{storage: SecretStorage, quotaHomePrefix?: string, getCredentialStore: () => CredentialStore, loginStore?: CliCredentialStore, login: (signal: AbortSignal) => Promise<CliCredential>, readEmail?: () => Promise<string | null>, onSwitching?: () => void, onSwitched: () => void}} options */
-function createAntigravityCliAccountService({ storage, quotaHomePrefix, getCredentialStore, loginStore = createCliCredentialStore(), login, readEmail, onSwitching, onSwitched }) {
+/** @param {{storage: SecretStorage, cliHomePrefix?: string, getCredentialStore: () => CredentialStore, loginStore?: CliCredentialStore, login: (signal: AbortSignal) => Promise<CliCredential>, readEmail?: () => Promise<string | null>, onSwitching?: () => void, onSwitched: () => void}} options */
+function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredentialStore, loginStore = createCliCredentialStore(), login, readEmail, onSwitching, onSwitched }) {
   let lane = Promise.resolve();
   /** @type {Map<string, Promise<unknown>>} */
   const probing = new Map();
@@ -133,7 +114,7 @@ function createAntigravityCliAccountService({ storage, quotaHomePrefix, getCrede
     return stateFor(accounts, parseCliCredential(current?.contents));
   }
 
-  /** @param {() => Promise<ReturnType<typeof stateFor>>} operation */
+  /** @param {() => Promise<ReturnType<typeof stateFor> & {removedAccountKey?: string | null}>} operation */
   function run(operation) {
     const next = lane.then(async () => {
       try {
@@ -153,12 +134,8 @@ function createAntigravityCliAccountService({ storage, quotaHomePrefix, getCrede
   async function probeSaved(account, deps) {
     const command = findAgy(deps.env || process.env);
     if (!command) return null;
-    const home = await fs.mkdtemp(quotaHomePrefix ?? path.join(os.tmpdir(), 'tm-agy-quota-'));
-    // Immediate desktop exit does not wait for asynchronous cleanup.
-    const cleanup = () => {
-      try { rmSync(home, { recursive: true, force: true }); } catch { /* retry in finally */ }
-    };
-    deps.signal?.addEventListener('abort', cleanup, { once: true });
+    const { home, cleanup, cleanupSync } = await createCliHome(cliHomePrefix);
+    deps.signal?.addEventListener('abort', cleanupSync, { once: true });
     try {
       deps.signal?.throwIfAborted();
       const env = isolatedEnvironment(deps.env || process.env, home);
@@ -183,8 +160,8 @@ function createAntigravityCliAccountService({ storage, quotaHomePrefix, getCrede
       }
       return reading;
     } finally {
-      deps.signal?.removeEventListener('abort', cleanup);
-      await fs.rm(home, { recursive: true, force: true, maxRetries: 3 });
+      deps.signal?.removeEventListener('abort', cleanupSync);
+      await cleanup();
     }
   }
 
@@ -342,4 +319,4 @@ function createAntigravityCliAccountService({ storage, quotaHomePrefix, getCrede
   };
 }
 
-module.exports = { createAntigravityCliAccountService, prepareQuotaHomes };
+module.exports = { createAntigravityCliAccountService };

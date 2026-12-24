@@ -183,8 +183,13 @@ test('browser login isolates the agy home, saves the new account and leaves the 
   const { loginWithAgy } = require('../../src/electron/providers/antigravity/cliLogin');
   const { accountKey } = require('../../src/shared/providers/antigravity/oauth');
   let temporaryHome;
+  const { prepareCliHomes } = require('../../src/electron/providers/antigravity/cliLogin');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-login-test-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const prefix = prepareCliHomes('login-test', tmp);
   const { service, tokenFile, credentialStore, refreshes } = fixture(t, {
     login: signal => loginWithAgy(signal, {
+      cliHomePrefix: prefix,
       env: { PATH: path.dirname(tokenFile), GEMINI_HOME: 'live', AGY_CLI_FORCE_FILE_TOKEN_STORAGE: 'false' },
       spawnCli(command, args, { cwd, env }) {
         assert.equal(path.dirname(command), path.dirname(tokenFile));
@@ -209,6 +214,7 @@ test('browser login isolates the agy home, saves the new account and leaves the 
   fs.writeFileSync(path.join(path.dirname(tokenFile), process.platform === 'win32' ? 'agy.exe' : 'agy'), '');
   const result = await service.addAccount();
   assert.equal(result.ok, true);
+  assert.ok(temporaryHome.startsWith(prefix));
   assert.equal(fs.existsSync(temporaryHome), false);
   assert.equal(result.activeAccountKey, accountKey(a.id_token_email));
   assert.deepEqual(result.accounts.map(row => row.accountEmail), ['bob@example.test']);
@@ -522,9 +528,39 @@ test('the CLI deadline counts saved batches and reserves space for an unsaved li
   assert.equal(bound('oauth'), base);
 });
 
+function cliIpc(service, runtime = null) {
+  const { registerCliAccounts } = require('../../src/electron/providers/antigravity/cliIpc');
+  const { createLimitInvalidationQueue } = require('../../src/electron/deviceRuntimeCoordinator');
+  const limitInvalidations = createLimitInvalidationQueue(() => runtime);
+  const handlers = new Map();
+  const sender = { mainFrame: {} };
+  const event = { sender, senderFrame: sender.mainFrame };
+  const win = { webContents: sender, isDestroyed: () => false };
+  registerCliAccounts({
+    ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
+    getWindow: () => win, getService: () => service, getQuotaSource: () => 'cli', limitInvalidations
+  });
+  const invoke = (name, ...args) => handlers.get('antigravity:' + name)(event, ...args);
+  return { handlers, event, win, invoke, limitInvalidations };
+}
+
+test('only the main window top frame can access any CLI account handler', async () => {
+  const { handlers, event, win, invoke } = cliIpc({ state: async () => 'allowed' });
+  assert.equal(await invoke('cliAccounts'), 'allowed');
+  const dashboard = { mainFrame: {} };
+  assert.equal(handlers.size, 5);
+  for (const handler of handlers.values()) {
+    for (const denied of [{ sender: dashboard, senderFrame: dashboard.mainFrame },
+      { ...event, senderFrame: {} }, { ...event, senderFrame: null }]) {
+      assert.throws(() => handler(denied), /requires the main window/);
+    }
+  }
+  win.isDestroyed = () => true;
+  assert.throws(() => invoke('cliAccounts'), /requires the main window/);
+});
+
 test('removing the last inactive CLI copy retires only its quota even if the next probe fails', async t => {
   const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
-  const { normalizeAntigravityQuotaSource } = require('../../src/shared/providers/antigravity/quotaSource');
   const { service, deps, add } = quotaFixture(t);
   const b = await add('b@example.test');
   const settings = { limitProviders: ['antigravity'], antigravityQuotaSource: 'cli' };
@@ -539,17 +575,12 @@ test('removing the last inactive CLI copy retires only its quota even if the nex
   const key = rows()[0].accountKey;
   runtime.clear({ ...scope, accountKey: key }, 'account-removed');
   assert.equal(rows()[0].accountKey, key);
-  const source = fs.readFileSync(path.resolve(__dirname, '../../src/electron/main.js'), 'utf8');
-  const fn = source.slice(source.indexOf('function refreshCliProfiles('), source.indexOf('function antigravityAccountService('));
-  const refresh = require('node:vm').runInNewContext(fn + '\nrefreshCliProfiles', {
-    settings, normalizeAntigravityQuotaSource, deviceRuntimeHandle: { clearLimits: runtime.clear },
-    queueLimitInvalidation: async () => {}
-  });
+  const { invoke } = cliIpc(service, { clearLimits: runtime.clear, refreshLimits: async () => {} });
   const home = deps.env.HOME;
   writePrivateJsonAtomic(path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), login('a@example.test'));
   await runtime.refresh(scope, 'credential-change');
   assert.equal(rows().length, 2);
-  refresh(await service.remove(b));
+  await invoke('removeCliAccount', b);
   assert.deepEqual(rows().map(row => row.accountEmail), ['a@example.test']);
   offline = true;
   await runtime.refresh(scope, 'credential-change');
@@ -650,38 +681,37 @@ test('switch waits for its target renewal without blocking the credential commit
   assert.equal(JSON.parse(fs.readFileSync(tokenFile)).token.access_token, 'renewed-before-switch');
 });
 
-test('runtime replacement clears only CLI accounts still removed after re-adding and switching', () => {
-  const main = fs.readFileSync(path.resolve(__dirname, '../../src/electron/main.js'), 'utf8');
-  const source = main.slice(main.indexOf('function refreshCliProfiles('), main.indexOf('function antigravityAccountService('))
-    + main.slice(main.indexOf('function limitInvalidationKey('), main.indexOf('function refreshUsageClient('));
+test('runtime replacement clears only CLI accounts still removed after re-adding and switching', async () => {
   const events = [];
-  const context = {
-    settings: {}, normalizeAntigravityQuotaSource: () => 'cli', pendingLimitInvalidations: new Map(),
-    deviceRuntimeHandle: null, runLimitInvalidation: async (_runtime, scope, reason, options) => {
-      events.push([scope.accountKey, reason, options.clear, options.refresh]);
+  const { invoke, limitInvalidations } = cliIpc({
+    remove: async key => ({ ok: true, removedAccountKey: key, accounts: [] }),
+    addAccount: async () => ({ ok: true, accounts: [{ accountKey: 'c' }], activeAccountKey: 'a' }),
+    switchTo: async () => {
+      await limitInvalidations.queueLimitInvalidation({ provider: 'antigravity' }, 'system-account-switch');
+      return { ok: true, accounts: [{ accountKey: 'c' }, { accountKey: 'a' }], activeAccountKey: 'c' };
     }
-  };
-  require('node:vm').runInNewContext(source, context);
-  context.refreshCliProfiles({ ok: true, removedAccountKey: 'b', accounts: [{ accountKey: 'c' }] });
-  context.refreshCliProfiles({ ok: true, removedAccountKey: 'c', accounts: [] });
-  context.refreshCliProfiles({ ok: true, accounts: [{ accountKey: 'c' }], activeAccountKey: 'a' });
-  assert.equal(context.pendingLimitInvalidations.has('antigravity:c'), false);
-  context.queueLimitInvalidation({ provider: 'antigravity' }, 'system-account-switch');
-  context.reconcileCliRemovals({ ok: true, accounts: [{ accountKey: 'c' }, { accountKey: 'a' }], activeAccountKey: 'c' });
-  context.drainPendingLimitInvalidations({});
-  assert.deepEqual(events, [['b', 'cli-account-removed', true, false], [undefined, 'system-account-switch', false, true]]);
+  });
+  await invoke('removeCliAccount', 'b');
+  await invoke('removeCliAccount', 'c');
+  await invoke('addCliAccount');
+  await invoke('switchCliAccount', 'c');
+  limitInvalidations.drainPendingLimitInvalidations({
+    clearLimits: (scope, reason) => events.push(['clear', scope.accountKey, reason]),
+    refreshLimits: (scope, reason) => events.push(['refresh', scope.provider, reason])
+  });
+  assert.deepEqual(events, [['clear', 'b', 'cli-account-removed'], ['refresh', 'antigravity', 'system-account-switch']]);
 });
 
 test('startup reclaims abandoned quota homes only for the locked app profile', t => {
-  const { prepareQuotaHomes } = require('../../src/electron/providers/antigravity/cliAccountService');
+  const { prepareCliHomes } = require('../../src/electron/providers/antigravity/cliLogin');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-cleanup-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
-  const prefix = prepareQuotaHomes('first', tmp);
+  const prefix = prepareCliHomes('first', tmp);
   const abandoned = fs.mkdtempSync(prefix);
   fs.writeFileSync(path.join(abandoned, 'fixture'), 'fixture');
-  const other = fs.mkdtempSync(prepareQuotaHomes('second', tmp));
+  const other = fs.mkdtempSync(prepareCliHomes('second', tmp));
   fs.mkdirSync(prefix + 'unrelated');
-  prepareQuotaHomes('first', tmp);
+  prepareCliHomes('first', tmp);
   assert.equal(fs.existsSync(abandoned), false);
   assert.ok(fs.existsSync(other));
   assert.ok(fs.existsSync(prefix + 'unrelated'));
