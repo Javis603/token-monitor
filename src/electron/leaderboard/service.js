@@ -1,8 +1,9 @@
 // @ts-check
 'use strict';
 
+const { resolveModelKey } = require('../../shared/leaderboardModel');
 const { signIn } = require('./login');
-const { allTimeTypes, buildDay, deviceSource, markSent, planUpload } = require('./payload');
+const { allTimeTypes, buildDay, deviceSource, markSent, modelUsage, planUpload } = require('./payload');
 
 const DEFAULT_INTERVAL_S = 300;
 const MIN_SPACING_MS = 61_000;
@@ -14,6 +15,8 @@ const RETRY_BASE_MS = 60_000;
 const RETRY_MAX_MS = 6 * 60 * 60_000;
 const MODEL_NAMES_MS = 24 * 60 * 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
+/** How far a matched model's price may be from what the App charged. */
+const PRICE_TOLERANCE = 0.25;
 
 /**
  * @typedef {{
@@ -47,6 +50,7 @@ const dayTokens = (day) => Object.values(day.tools).reduce((sum, row) => sum + r
  *   writeState: (state: Membership | null) => void,
  *   localDeviceId: () => string,
  *   loadDevices: () => Promise<DeviceHistory[]>,
+ *   lookupPrice: (model: string) => Promise<any>,
  *   onChange?: () => void,
  *   now?: () => number, random?: () => number,
  *   setTimer?: (run: () => void, ms: number) => any, clearTimer?: (timer: any) => void
@@ -77,8 +81,8 @@ function createLeaderboardService(options) {
   let stopped = false;
   // Changes with every join and leave, so an answer meant for an earlier one is dropped.
   let session = 0;
-  /** @type {{ at: number, names: Map<string, string> }} */
-  let models = { at: 0, names: new Map() };
+  /** @type {{ at: number, names: Map<string, string>, keys: Map<string, string> }} */
+  let models = { at: 0, names: new Map(), keys: new Map() };
 
   /** @param {string} path @param {{ method?: string, body?: object, authorized?: boolean }} [request] */
   async function call(path, { method = 'GET', body, authorized = true } = {}) {
@@ -103,9 +107,38 @@ function createLeaderboardService(options) {
     if (now() - models.at > MODEL_NAMES_MS || !models.names.size) {
       const names = new Map(Object.entries((await call('/v1/model-names', { authorized: false })).names || {}));
       if (!names.size) throw Object.assign(new Error('Leaderboard model list'), { code: 'unavailable' });
-      models = { at: now(), names };
+      models = { at: now(), names, keys: new Map() };
     }
     return models.names;
+  }
+
+  /**
+   * The service's key for each model these devices used, or ''. Tools also log internal
+   * names no list has, such as gemini-4-neon-control. Those go out as the public model
+   * tokscale matches them to. It only sees the name here and can guess wrong, so the
+   * match counts when its price gives the cost the App already shows.
+   * @param {Array<{ days: any[] }>} rows
+   */
+  async function publicModels(rows) {
+    const names = await modelNames();
+    const { keys } = models;
+    const isListed = (/** @type {string} */ key) => names.has(key);
+    for (const [model, [input, output, cacheRead, cacheWrite, cost]] of Object.entries(modelUsage(rows))) {
+      if (keys.has(model)) continue;
+      let key = resolveModelKey(model, isListed);
+      if (!key && cost > 0) {
+        // Rejects when tokscale knows no such model.
+        const match = await options.lookupPrice(model).catch(() => null);
+        const price = match?.pricing || {};
+        const expected = input * price.inputCostPerToken + output * price.outputCostPerToken
+          + cacheRead * (price.cacheReadInputTokenCost ?? price.inputCostPerToken)
+          + cacheWrite * (price.cacheCreationInputTokenCost ?? price.inputCostPerToken);
+        if (Math.abs(expected / cost - 1) <= PRICE_TOLERANCE) key = resolveModelKey(match.matchedKey, isListed);
+      }
+      // Without one it is sent as "other" with the App's cost, and checked again with the next list.
+      keys.set(model, key);
+    }
+    return (/** @type {string} */ model) => keys.get(model) || '';
   }
 
   async function devices() {
@@ -140,7 +173,8 @@ function createLeaderboardService(options) {
     const startedIn = session;
     dirty = false;
     try {
-      const [names, rows] = [await modelNames(), await devices()];
+      const rows = await devices();
+      const publicModel = await publicModels(rows);
       const plan = planUpload({
         devices: [
           ...rows.map(row => ({ ...row, included: row.local || !current.excluded.includes(row.source) })),
@@ -148,7 +182,7 @@ function createLeaderboardService(options) {
           ...current.excluded.filter(source => !rows.some(row => row.source === source))
             .map(source => ({ source, included: false, days: [] }))
         ],
-        sent: current.sent, since: current.since, isListed: name => names.has(name)
+        sent: current.sent, since: current.since, publicModel
       });
       let waitMs = DEFAULT_INTERVAL_S * 1000;
       if (plan.sources.length) {
@@ -288,10 +322,12 @@ function createLeaderboardService(options) {
 
     /** Exactly what joining would send for each device, for the person to check first. */
     async preview() {
-      const names = await modelNames();
+      const rows = await devices();
+      const publicModel = await publicModels(rows);
+      const { names } = models;
       const today = localDate(now());
-      return (await devices()).map(({ source, local, name, days, period }) => {
-        const built = days.map(day => buildDay(day, model => names.has(model))).filter(day => Object.keys(day.tools).length);
+      return rows.map(({ source, local, name, days, period }) => {
+        const built = days.map(day => buildDay(day, publicModel)).filter(day => Object.keys(day.tools).length);
         const latest = built.at(-1);
         // The App's own figures. The board prices the same tokens from the public list.
         const cost = (/** @type {any} */ day) => Object.values(day?.perClient || {}).reduce((sum, row) => sum + (Number(/** @type {any} */ (row).cost) || 0), 0);

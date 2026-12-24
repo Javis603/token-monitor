@@ -130,12 +130,19 @@ test('a device whose days lost their token types takes them from its all-time to
   assert.deepEqual(await totals(), [1400, 350, 1750, 0, 0], 'full days replace the total');
 });
 
-test('a model without a public price keeps its tokens, loses its name and is marked unpriced', async (t) => {
+test('a model without a public price loses its name and takes the reported cost, up to a ceiling', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);
-  await service.upload(key, [source(A, day(TODAY, { codex: 1000 }, { 'acme-secret-model': 600, constructor: 400 }))]);
-  const { rows: [row] } = await board(service);
-  assert.deepEqual([row.tokens, row.cost, row.unpricedTokens, row.model], [1000, 0, 1000, 'other']);
+  // 40% input, 10% output and 50% cache reads of 100 million tokens at $15, $75 and $1.50.
+  const most = 600 + 750 + 75;
+  for (const [reported, cost, unpricedTokens] of [[0, 0, 1e8], [31e6, 31, 0], [9e15, most, 0]]) {
+    const value = day(TODAY, { codex: 1e8 }, { 'acme-secret-model': 6e7, constructor: 4e7 });
+    value.models['acme-secret-model'][5] = value.models.constructor[5] = reported / 2;
+    service.advance(900);
+    await service.upload(key, [source(A, value)]);
+    const { rows: [row] } = await board(service);
+    assert.deepEqual([row.tokens, row.cost, row.unpricedTokens, row.model], [1e8, cost, unpricedTokens, 'other'], `reported ${reported}`);
+  }
   const person = await service.call('GET', '/v1/people/ann');
   assert.doesNotMatch(person.text, /acme|constructor/);
 });
@@ -148,8 +155,7 @@ test('model names resolve across provider paths, dates and effort suffixes', asy
     ['gpt-oss-120b-medium', 'gpt-oss-120b'],
     ['Claude-Opus-5-5', 'claude-opus-5-5'],
     ['deepseek-3.2', 'deepseek-v3.2'],
-    ['gemini-3.8-flash-n', 'gemini-3.8-flash'],
-    ['codex-auto-review', 'codex-auto-review']
+    ['gemini-3.8-flash-n', 'gemini-3.8-flash']
   ]) assert.equal(priceFor(name)?.[0], expected, name);
   for (const name of ['constructor', 'acme-gemini-3.8-flash', 'gemini-3.8-flash-acme']) assert.equal(priceFor(name), null, name);
 });

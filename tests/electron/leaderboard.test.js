@@ -16,9 +16,9 @@ const historyDay = (date, tokens, model = 'gpt-6.1-sol') => ({
 const deviceHistory = (deviceId, ...daily) => ({ deviceId, displayName: `${deviceId} name`, historyAvailable: true, history: { daily } });
 
 // The App's service talking to the real leaderboard code, with a scripted browser.
-async function createApp(t, { devices, browser } = {}) {
+async function createApp(t, { devices, browser, prices = {} } = {}) {
   const server = await createService(t);
-  const store = { key: '', state: null, devices, requests: [], reads: [] };
+  const store = { key: '', state: null, devices, requests: [], reads: [], lookups: [] };
   const timers = new Map();
   let nextTimer = 1;
   async function finishInBrowser(url) {
@@ -44,6 +44,11 @@ async function createApp(t, { devices, browser } = {}) {
     writeState: (state) => { store.state = state && JSON.parse(JSON.stringify(state)); },
     localDeviceId: () => 'laptop',
     loadDevices: async () => store.devices,
+    lookupPrice: async (model) => {
+      store.lookups.push(model);
+      if (!prices[model]) throw new Error('tokscale exited with code 1: Model not found');
+      return prices[model];
+    },
     random: () => 0,
     setTimer: (run, ms) => { timers.set(nextTimer, { run, ms }); return nextTimer++; },
     clearTimer: (id) => timers.delete(id)
@@ -153,7 +158,7 @@ test('a synced device sends its all-time token types only when its days lack the
   const { totals } = (await server.call('GET', '/v1/people/ann')).body;
   assert.deepEqual([totals.cacheRead, totals.unclassified], [50 + 900, 0]);
   const plan = planUpload({ devices: devices.map(({ deviceId, history }) => ({ source: deviceSource(deviceId), included: true, days: history.daily, period: periods.allTime })),
-    sent: {}, isListed: () => true, since: '2026-11-01' });
+    sent: {}, publicModel: String, since: '2026-11-01' });
   assert.deepEqual([plan.sources.length, ...sent(plan.sources)], [2, undefined, undefined], 'the total would reveal what was left out');
 });
 
@@ -184,6 +189,30 @@ test('nothing that names a device, a project or a private model is sent', async 
   const { body } = store.requests.find(request => request.path === '/v1/usage');
   assert.doesNotMatch(JSON.stringify(body), /laptop|acme|internal|company|secret|project/);
   assert.deepEqual(Object.keys(body.sources[0].days[0].models), ['gpt-5-5', 'other']);
+});
+
+test('an internal model name goes out as the public model only when that explains the cost, else as other', async (t) => {
+  const pricing = { inputCostPerToken: 0.02, outputCostPerToken: 0.1, cacheReadInputTokenCost: 0.002 };
+  const prices = {
+    'gemini-4-neon-control': { matchedKey: 'google/gemini-4-neon', pricing },
+    'codex-auto-review': { matchedKey: 'openai/gpt-5.3-codex', pricing: { ...pricing, inputCostPerToken: 0.2 } },
+    'acme-llm': { matchedKey: 'acme-llm', pricing }
+  };
+  // 40% input, 10% output and 50% cache reads come to 0.019 a token.
+  const row = (tokens, cost = tokens * 0.019) => ({ tokens, cost, outputTokens: tokens / 10, cacheReadTokens: tokens / 2, unclassifiedTokens: 0 });
+  const perModel = { 'gemini-4-neon': row(100), 'gemini-4-neon-control': row(200), 'codex-auto-review': row(300), 'acme-llm': row(400), 'grok-bot': row(500), 'swe-2-max': row(600, 0) };
+  const day = { date: '2026-12-23', perClient: { codex: { ...row(2100), messages: 1 } }, perModel };
+  // A synced day without token types cannot check a price, so it follows what the full day showed.
+  const synced = { date: '2026-11-02', perClient: { codex: { tokens: 50, cost: 9, messages: 1 } }, perModel: { 'gemini-4-neon-control': { tokens: 50, cost: 9 } } };
+  const { app, store, runTimer } = await createApp(t, { prices, devices: [deviceHistory('laptop', synced, day)] });
+  const { latest } = (await app.preview())[0];
+  assert.deepEqual(latest.models.map(model => [model.name, model.tokens]), [['gemini-4-neon', 300], ['other', 1800]]);
+  await app.join();
+  await runTimer();
+  const { days } = store.requests.find(request => request.path === '/v1/usage').body.sources[0];
+  assert.deepEqual(days.find(({ date }) => date === day.date).models, latest.exact.models);
+  assert.deepEqual(Object.keys(days.find(({ date }) => date === synced.date).models), ['gemini-4-neon']);
+  assert.deepEqual(store.lookups, ['gemini-4-neon-control', 'codex-auto-review', 'acme-llm', 'grok-bot'], 'once per unknown name with a cost');
 });
 
 test('only changed days are sent, at the pace the service asks for', async (t) => {
@@ -247,11 +276,10 @@ test('leaving a device out withdraws its days and keeps the rest', async (t) => 
 });
 
 test('a day or device that goes missing locally is not withdrawn', () => {
-  const isListed = () => true;
-  const first = planUpload({ devices: [{ source: 'a', included: true, days: [historyDay('2026-12-22', 100)] }], sent: {}, isListed });
+  const first = planUpload({ devices: [{ source: 'a', included: true, days: [historyDay('2026-12-22', 100)] }], sent: {}, publicModel: String });
   assert.equal(first.batch.length, 1);
   const sent = { a: { '2026-12-22': first.batch[0].hash }, gone: { '2026-12-22': 'x' } };
-  assert.equal(planUpload({ devices: [{ source: 'a', included: true, days: [] }], sent, isListed }).batch.length, 0);
+  assert.equal(planUpload({ devices: [{ source: 'a', included: true, days: [] }], sent, publicModel: String }).batch.length, 0);
 });
 
 test('without past history, only days from joining onwards are sent', async (t) => {

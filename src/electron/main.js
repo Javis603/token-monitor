@@ -7657,6 +7657,7 @@ app.whenReady().then(() => {
     language: trayMenuLocale,
     localDeviceId: () => settings.deviceId,
     loadDevices: async () => (await resolveCompleteHistoryWithDevices(historyResolverOptions())).deviceHistories,
+    lookupPrice: lookupModelPricing,
     push: (status) => {
       sendMainWindowEvent('leaderboard:push', status);
       if (dashboardWindow && !dashboardWindow.isDestroyed()) sendWhenRendererReady(dashboardWindow.webContents, 'leaderboard:push', status);

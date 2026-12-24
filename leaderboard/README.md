@@ -59,7 +59,7 @@ For a Discord message when someone is held back, create a webhook in a private c
 | `GET /v1/board?period=&sort=&offset=&near=` | Anyone | Ranking, 50 a page. `period` is `day`, `week`, `month`, `all` or `YYYY-MM` |
 | `GET /v1/people/:login`, `GET /v1/people?logins=`, `GET /v1/search?q=` | Anyone | Personal page, followed people, name search |
 | `GET /v1/tools`, `GET /v1/models` | Anyone | Totals by tool and model, rebuilt hourly |
-| `GET /v1/model-names` | App | Model names with a public price. The App replaces every other name before it uploads |
+| `GET /v1/model-names` | App | Model names with a public price. The App never uploads any other name |
 
 An upload is `{ offset, sources: [{ id, allTime?, days: [{ date, tools, models }] }] }`. `offset` is minutes east of UTC and `id` is a 32-digit hash, never a device name. Row layouts are at the top of `src/usage.js`.
 
@@ -72,9 +72,9 @@ An upload is `{ offset, sources: [{ id, allTime?, days: [{ date, tools, models }
 - **Uploads replace, never add.** A day belongs to one account, source device and date. Totals are recomputed from stored days, so a repeated or late upload cannot drift.
 - **A signed-in device speaks for itself.** Copies of its usage relayed by another device are ignored.
 - **Account-wide tools take the largest copy.** Every device reports the same Cursor account. Two Cursor accounts on two devices are therefore under-counted.
-- **Cost is the public list price.** The App allows custom prices, so the reported cost only splits a day's cost between tools. Only tokens of unknown type take the reported cost, capped in `modelCost()`.
+- **Cost is the public list price.** The App allows custom prices, so the reported cost only splits a day's cost between tools. Only unlisted models and tokens of unknown type take the reported cost, capped in `modelCost()`.
 - **Old days of a synced device lose their token types.** Device sync carries them for 30 days. Such a day never replaces a fuller copy of the same usage. Its upload then carries `allTime`, the types of its whole history, for the personal page. Signing in on that device sends the full days.
-- **Model names without a public price are never published.** They appear as `other`, their tokens count and their cost is marked as missing. `STANDS_FOR` in `src/prices.js` prices routing names such as `codex-auto-review` as the model tokscale picks for them, so the board agrees with the App.
+- **Model names without a public price never leave the computer.** Tools log internal names such as `gemini-4-neon-control`. The App asks its tokscale which model that is and uploads the public name, so nobody keeps a list of such names here. Tokscale can guess wrong from a name alone, so the App keeps a match only when its price gives the cost the App already shows. Otherwise the model is sent as `other` with the App's cost, which also covers a new model until `update:prices` adds it.
 - **`accounts.rev` guards every usage write.** A concurrent upload makes the batch fail and retry from fresh data.
 - **Public reads come from Workers Cache.** The cache answers repeats without running the Worker and joins simultaneous misses into one run. An answer lives for 60 seconds, as long as a ranking, and leaving purges the `public` tag. Its key ignores headers, so a public answer must never depend on who asks.
 - **Every minute, everyone.** The job rebuilds all boards each minute, so nothing has to track who is new. For 10,000 people that is about a fifth of the CPU time the plan includes.

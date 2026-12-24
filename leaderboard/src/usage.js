@@ -131,18 +131,22 @@ function mergeDay(versions) {
   return [tools, models];
 }
 
+// What Claude Opus 4.1 costs, the dearest model in wide use. An unlisted model never counts for more.
+const CEILING = ['', 15e6, 75e6, 1.5e6, 18.75e6];
+
 // The public list price, because the reported cost can come from a price the user typed
-// in. Tokens of unknown type have no list price: they take what the App reported for
-// them, up to the price of half of them being output, the most review.js finds normal.
+// in. A model the list does not have, and tokens of unknown type, take what the App
+// reported for them instead. That is limited to CEILING, and to half of the unknown
+// tokens being output, the most review.js finds normal.
 // Returns [micro-USD, tokens left out because no price applies].
 function modelCost(name, [tokens, output, cacheRead, cacheWrite, unclassified, reported]) {
   const price = priceFor(name);
-  if (!price) return [0, tokens];
   const input = tokens - output - cacheRead - cacheWrite - unclassified;
-  const [, inputPrice, outputPrice, readPrice, writePrice] = price;
-  const listed = (input * inputPrice + output * outputPrice + cacheRead * readPrice + cacheWrite * writePrice) / 1e6;
-  const rest = Math.min(reported - listed, unclassified * (inputPrice + outputPrice) / 2e6);
-  return rest > 0 ? [Math.round(listed + rest), 0] : [Math.round(listed), unclassified];
+  const [, inputPrice, outputPrice, readPrice, writePrice] = price || CEILING;
+  const typed = (input * inputPrice + output * outputPrice + cacheRead * readPrice + cacheWrite * writePrice) / 1e6;
+  const listed = price ? typed : 0;
+  const cost = Math.min(reported, typed + unclassified * (inputPrice + outputPrice) / 2e6);
+  return cost > listed ? [Math.round(cost), 0] : [Math.round(listed), price ? unclassified : tokens];
 }
 
 // Summary: { t: [tokens, cost, output, unpriced, cache read, cache write, unclassified, messages],

@@ -3,7 +3,6 @@
 
 const crypto = require('node:crypto');
 const { CLIENT_IDS } = require('../../shared/clientCatalog');
-const { resolveModelKey } = require('../../shared/leaderboardModel');
 
 // Turns the History the App already keeps for each device into the numbers the
 // leaderboard accepts. Nothing here reads sessions, projects, titles or names: a
@@ -43,6 +42,24 @@ function add(rows, name, row) {
   rows[name] = rows[name] ? rows[name].map((value, index) => value + row[index]) : row;
 }
 
+/**
+ * What each model used on days that know its token types: input, output, cache read,
+ * cache write and the App's cost in US dollars. Other days leave the model at zero.
+ * @param {Array<{ days: any[] }>} devices
+ */
+function modelUsage(devices) {
+  /** @type {Record<string, number[]>} */
+  const models = Object.create(null);
+  for (const day of devices.flatMap(device => device.days)) {
+    for (const [model, value] of Object.entries(day.perModel || {})) {
+      const [tokens, output, cacheRead, cacheWrite, unclassified] = parts(value, day.tokenComponentsAvailable === true);
+      add(models, model, unclassified ? [0, 0, 0, 0, 0]
+        : [tokens - output - cacheRead - cacheWrite, output, cacheRead, cacheWrite, Number(value.cost) || 0]);
+    }
+  }
+  return models;
+}
+
 /** @param {Record<string, number[]>} rows */
 const total = (rows) => Object.values(rows).reduce((sum, row) => sum + row[0], 0);
 /** @param {Record<string, number[]>} rows */
@@ -50,9 +67,9 @@ const sorted = (rows) => Object.fromEntries(Object.entries(rows).sort(([a], [b])
 
 /**
  * @param {any} day one History day
- * @param {(key: string) => boolean} isListed
+ * @param {(model: string) => string} publicModel the listed key a model goes by, or ''
  */
-function buildDay(day, isListed) {
+function buildDay(day, publicModel) {
   /** @type {Record<string, number[]>} */
   const tools = Object.create(null);
   /** @type {Record<string, number[]>} */
@@ -67,7 +84,7 @@ function buildDay(day, isListed) {
     const next = row(value);
     // The listed key, not the raw name: a private path in front of a public model
     // ("my-company/gpt-5.5") must not leave the computer either.
-    if (next[0]) add(models, resolveModelKey(model, isListed) || OTHER, next);
+    if (next[0]) add(models, publicModel(model) || OTHER, next);
   }
   // Older records can attribute less to models than to tools, or the reverse.
   const gap = total(tools) - total(models);
@@ -99,11 +116,11 @@ const dayHash = (day) => crypto.createHash('sha256').update(JSON.stringify([day.
  * @param {{
  *   devices: Array<{ source: string, included: boolean, days: any[], period?: any }>,
  *   sent: Record<string, Record<string, string>>,
- *   isListed: (key: string) => boolean,
+ *   publicModel: (model: string) => string,
  *   since?: string
  * }} input
  */
-function planUpload({ devices, sent, isListed, since = '' }) {
+function planUpload({ devices, sent, publicModel, since = '' }) {
   /** @type {Array<{ source: string, day: any, hash: string }>} */
   const changes = [];
   /** @type {Map<string, { allTime?: number[] }>} */
@@ -115,7 +132,7 @@ function planUpload({ devices, sent, isListed, since = '' }) {
     for (const raw of included ? days : []) {
       const date = String(raw?.date || '');
       if (date < since) continue;
-      const day = buildDay(raw, isListed);
+      const day = buildDay(raw, publicModel);
       built.push(day);
       const hash = dayHash(day);
       if (known[date] ? known[date] !== hash : Object.keys(day.tools).length) changes.push({ source, day, hash });
@@ -152,4 +169,4 @@ function markSent(sent, batch) {
   return next;
 }
 
-module.exports = { allTimeTypes, buildDay, deviceSource, markSent, planUpload };
+module.exports = { allTimeTypes, buildDay, deviceSource, markSent, modelUsage, planUpload };
