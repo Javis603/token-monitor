@@ -108,7 +108,7 @@ function createLimitsHistoryStore(filePath, { now = Date.now, onError = () => {}
     return mappings;
   }
   async function record(scope, limits) {
-    const providers = limits?.providers || [];
+    const providers = (limits?.providers || []).filter(provider => provider?.rememberedLocal !== true);
     if (closed || !providers.length) return;
     const stamp = now();
     const key = providers.some(p => p.status === 'ok' && !p.stale && Date.parse(p.updatedAt) > stamp)

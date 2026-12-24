@@ -15,7 +15,7 @@ function rendererSettings(settings = {}, runtime = {}, env = {}) {
     syncContentStatus: { enabled: {} }, locale: 'en', calendarLocale: 'en-GB',
     hub: '', subscriptions: [], subscriptionsShared: false, subscriptionsUpdatedAt: '',
     subscriptionsOrphaned: [], claudeManagedAccounts: [], codexManagedAccounts: [],
-    antigravityManagedAccounts: [], workbuddyManagedAccounts: [], mimoManagedAccounts: [],
+    antigravityManagedAccounts: [], antigravityRememberedAccounts: [], workbuddyManagedAccounts: [], mimoManagedAccounts: [],
     claudeWebLegacyAccount: null, claudeWebLoginStatuses: {},
     effectiveRates: { USD: 1 }, rateCache: null, windowToggleShortcutStatus: {},
     ...runtime

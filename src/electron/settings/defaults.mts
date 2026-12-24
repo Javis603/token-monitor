@@ -235,6 +235,7 @@ export function createDefaultSettings({ env, platform, getDefaultDeviceId }: Def
     claudePrepaidBalanceEnabled: parseBoolean(env.TOKEN_MONITOR_CLAUDE_PREPAID_BALANCE, true),
     claudeCliFallbackEnabled: true,
     antigravityQuotaSource: 'cli',
+    antigravityRememberSignedOutAccounts: false,
     // The key OpenCode stores for itself needs no setup, so tracking it is the
     // default. This turns that off for a machine that is signed in to an account
     // the user does not want reported.

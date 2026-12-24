@@ -320,6 +320,8 @@ const {
 } = require('./macWidget/historyStore');
 const { createMacWidgetLaunchServicesRecovery } = require('./macWidget/launchServicesRecovery');
 const { projectLimitStatsForDisplay } = require('./limits/statsPresentation');
+const { REMEMBERED_LOCAL_ACCOUNT_POLICIES, createLocalAccountSnapshotsStore } = require('./limits/localAccountSnapshots');
+const { createAntigravityAuthWatcher } = require('./providers/antigravity/authWatch');
 const { normalizeAntigravityQuotaSource } = require('../shared/providers/antigravity/quotaSource');
 const { DEFAULT_WIDGET_KIND, requestMacWidgetReload, resetMacWidgetReloadThrottle } = require('./macWidget/reloader');
 const { WIDGET_DEMAND_MARKER, WIDGET_DEMAND_PROVISIONAL_MARKER, createMacWidgetDemandState } = require('./macWidget/demand');
@@ -1941,6 +1943,7 @@ function readSettings() {
     homeLimitDisplayModePending = view.homeLimitDisplayModePending;
     merged.claudeCliFallbackEnabled = parseBoolean(merged.claudeCliFallbackEnabled, true);
     merged.antigravityQuotaSource = normalizeAntigravityQuotaSource(saved.antigravityQuotaSource);
+    merged.antigravityRememberSignedOutAccounts = parseBoolean(saved.antigravityRememberSignedOutAccounts, false);
     delete merged.antigravityLocalLimitsEnabled;
     merged.codexResetForecastEnabled = parseBoolean(merged.codexResetForecastEnabled, false);
     merged.workbuddyQuotaTotalEnabled = parseBoolean(merged.workbuddyQuotaTotalEnabled, false);
@@ -2422,6 +2425,71 @@ let cachedOnboardingWslInstalled = null;
 let suppressInitialMainWindowReveal = false;
 let onboardingDeferredInitialReveal = false;
 let limitsHistoryStore = null;
+let localAccountSnapshotsStore = null;
+let antigravityAuthWatcher = null;
+let rememberedBoundaryTimer = null;
+let rememberedPresentationRevision = 0;
+
+function getLocalAccountSnapshotsStore() {
+  if (!localAccountSnapshotsStore) {
+    localAccountSnapshotsStore = createLocalAccountSnapshotsStore({
+      filePath: path.join(app.getPath('userData'), 'local-account-snapshots.json')
+    });
+  }
+  return localAccountSnapshotsStore;
+}
+
+function clearRememberedBoundaryTimer() {
+  if (rememberedBoundaryTimer) {
+    clearTimeout(rememberedBoundaryTimer);
+    rememberedBoundaryTimer = null;
+  }
+}
+
+function scheduleRememberedBoundaryTimer() {
+  clearRememberedBoundaryTimer();
+  if (quitRequested || settings?.limitsEnabled === false) return;
+  const nowMs = Date.now();
+  const boundaryMs = getLocalAccountSnapshotsStore().nextResetBoundaryMs(settings, nowMs);
+  if (!Number.isFinite(boundaryMs)) return;
+  const delayMs = Math.max(250, Math.min(boundaryMs - nowMs + 250, 60_000));
+  rememberedBoundaryTimer = setTimeout(() => {
+    rememberedBoundaryTimer = null;
+    rememberedPresentationRevision += 1;
+    if (latestStats) refreshLimitStatsPresentation();
+    scheduleRememberedBoundaryTimer();
+  }, delayMs);
+  rememberedBoundaryTimer.unref?.();
+}
+
+function syncAntigravityAuthWatcher() {
+  const shouldWatch = !quitRequested
+    && settings?.limitsEnabled !== false
+    && parseLimitProviders(settings?.limitProviders).includes('antigravity')
+    && settings?.antigravityRememberSignedOutAccounts === true
+    && normalizeAntigravityQuotaSource(settings?.antigravityQuotaSource) !== 'oauth';
+  if (!shouldWatch) {
+    antigravityAuthWatcher?.stop();
+    return;
+  }
+  if (!antigravityAuthWatcher) {
+    antigravityAuthWatcher = createAntigravityAuthWatcher({
+      onSwitch: () => {
+        Promise.resolve(deviceRuntimeHandle?.refreshLimits?.({ provider: 'antigravity' }, 'identity-switch'))
+          .catch((error) => console.log(`[limits-runtime] auth-switch refresh failed: ${error?.message || error}`));
+      }
+    });
+  }
+  antigravityAuthWatcher.start();
+}
+
+function observeLocalCollectedLimits(limits) {
+  if (!limits) return;
+  if (getLocalAccountSnapshotsStore().recordLiveLimits(limits, settings)) {
+    scheduleRememberedBoundaryTimer();
+    pushSettingsToRenderer();
+  }
+}
 
 function settingsWithOnboardingPreview(base = settings) {
   return onboardingPreviewOverrides ? { ...base, ...onboardingPreviewOverrides } : base;
@@ -2612,14 +2680,26 @@ function electronPresentationStats(stats) {
     opencodeLocalLimitsEnabled: settings?.opencodeLocalLimitsEnabled === true,
     antigravityQuotaSource: settings?.antigravityQuotaSource
   };
+  const snapshotsStore = getLocalAccountSnapshotsStore();
   const accountPresentation = settings?.limitAccountPresentation;
   const aliases = settings?.modelAliases;
   const grouping = settings?.modelAliasGrouping;
-  const key = JSON.stringify([limitOptions, accountPresentation?.antigravity?.planLabels, aliases ?? null, grouping ?? null, settings?.sessionTitlesEnabled !== false]);
+  const rememberEnabled = settings?.antigravityRememberSignedOutAccounts === true;
+  const key = JSON.stringify([
+    limitOptions,
+    accountPresentation?.antigravity?.planLabels,
+    aliases ?? null,
+    grouping ?? null,
+    settings?.sessionTitlesEnabled !== false,
+    rememberEnabled,
+    snapshotsStore.getRevision(),
+    rememberedPresentationRevision
+  ]);
   return presentationCache.get(stats, key, () => {
     const sourced = projectSessionDeviceStats(stats, settings?.deviceId);
+    const limited = projectLimitStatsForDisplay(settings?.sessionTitlesEnabled === false ? withoutSessionTitleStats(sourced) : sourced, { ...limitOptions, accountPresentation });
     return projectModelAliasStats(
-      projectLimitStatsForDisplay(settings?.sessionTitlesEnabled === false ? withoutSessionTitleStats(sourced) : sourced, { ...limitOptions, accountPresentation }),
+      snapshotsStore.projectStats(limited, settings, { localDeviceId: settings?.deviceId, nowMs: Date.now() }),
       aliases,
       { grouping }
     );
@@ -3419,6 +3499,7 @@ async function startIcloudCollector() {
           syncUploadIntervalMs: 0
         };
         lastCollectedDevice = localDisplayRecord(visibleSummary);
+        observeLocalCollectedLimits(lastCollectedDevice?.limits);
         const retiredDeviceIds = settings.icloudRetiredDeviceIds || [];
         const written = await runtime.writeDevice(visibleSummary, { retiredDeviceIds });
         if (written && icloudRequestIsCurrent() && settings.deviceId === visibleSummary.deviceId) {
@@ -3486,6 +3567,7 @@ function startSyncCollector() {
         syncUploadIntervalMs: syncUploadIntervalMs()
       };
       lastCollectedDevice = localDisplayRecord(visibleSummary);
+      observeLocalCollectedLimits(lastCollectedDevice?.limits);
       requestSyncDisplayStats({
         reason: 'local',
         at: new Date().toISOString(),
@@ -3552,6 +3634,7 @@ function startHostCollector() {
     enqueue(summary, revision, deferUpload) {
       seedInitialLimitProviders(summary);
       lastCollectedDevice = localDisplayRecord(summary);
+      observeLocalCollectedLimits(lastCollectedDevice?.limits);
       if (!embeddedHub) return;
       return uploads.enqueue(summary, revision, deferUpload);
     },
@@ -4315,6 +4398,7 @@ function startLocalCollector() {
       const record = { ...summary, receivedAt: new Date().toISOString() };
       localDevice = record;
       lastCollectedDevice = record;
+      observeLocalCollectedLimits(record?.limits);
       // A late pull must use the device and history policy of this publication.
       const historyEnabled = settings.historyEnabled !== false;
       localStats = composeLocalOnlySummary(record, (stats) => {
@@ -4606,6 +4690,7 @@ function settingsForRenderer() {
     claudeManagedAccounts: claude.accounts(),
     codexManagedAccounts: codexAccountsForRenderer(),
     antigravityManagedAccounts: antigravityAccountsForRenderer(),
+    antigravityRememberedAccounts: getLocalAccountSnapshotsStore().list('antigravity', effectiveSettings),
     workbuddyManagedAccounts: workbuddyAccountsForRenderer(),
     mimoManagedAccounts: mimoAccountsForRenderer(),
     claudeWebLegacyAccount: claude.legacyAccount(),
@@ -7600,6 +7685,8 @@ app.whenReady().then(() => {
   regenerateTokscalePricing();
   if (widgetRuntimeSupported) ensureMacWidgetDemand();
   startMode();
+  syncAntigravityAuthWatcher();
+  scheduleRememberedBoundaryTimer();
   void widgetRecovery.then((result) => {
     if (result.status !== 'completed' || widgetRecoveryAbort?.signal.aborted) return;
     const config = macWidgetConfiguration();
@@ -7946,6 +8033,7 @@ app.whenReady().then(() => {
       claudePrepaidBalanceEnabled: parseBoolean(patch.claudePrepaidBalanceEnabled ?? settings.claudePrepaidBalanceEnabled, true),
       claudeCliFallbackEnabled: parseBoolean(patch.claudeCliFallbackEnabled ?? settings.claudeCliFallbackEnabled, true),
       antigravityQuotaSource: normalizeAntigravityQuotaSource(patch.antigravityQuotaSource ?? settings.antigravityQuotaSource),
+      antigravityRememberSignedOutAccounts: parseBoolean(patch.antigravityRememberSignedOutAccounts ?? settings.antigravityRememberSignedOutAccounts, false),
       codexResetForecastEnabled: parseBoolean(patch.codexResetForecastEnabled ?? settings.codexResetForecastEnabled, false),
       workbuddyQuotaTotalEnabled: parseBoolean(patch.workbuddyQuotaTotalEnabled ?? settings.workbuddyQuotaTotalEnabled, false),
       showCodexAdditionalLimits: parseBoolean(patch.showCodexAdditionalLimits ?? settings.showCodexAdditionalLimits, true),
@@ -8081,6 +8169,9 @@ app.whenReady().then(() => {
       void startStatsStream();
     }
     applySavedTraySettings(windowChange);
+    getLocalAccountSnapshotsStore().recordLiveLimits(lastCollectedDevice?.limits || latestStats?.limits, settings);
+    syncAntigravityAuthWatcher();
+    scheduleRememberedBoundaryTimer();
     publishSettingsChange(publication);
   }
   ipcMain.handle('appearance:preview', (event, patch) => {
@@ -8528,6 +8619,19 @@ app.whenReady().then(() => {
   // account where the provider supports it.
   ipcMain.handle('limits:probes', settingsLimitState);
   ipcMain.handle('limits:refresh', (_event, providerId, account) => refreshLimitProvider(providerId, account));
+  ipcMain.handle('limits:forgetRememberedAccount', (_event, provider, accountKey) => {
+    const providerId = String(provider || '').trim().toLowerCase();
+    const key = typeof accountKey === 'string' ? accountKey.trim() : '';
+    if (!Object.hasOwn(REMEMBERED_LOCAL_ACCOUNT_POLICIES, providerId) || !key) {
+      return { ok: false, removed: false, accounts: [] };
+    }
+    const result = getLocalAccountSnapshotsStore().forget(providerId, key);
+    rememberedPresentationRevision += 1;
+    scheduleRememberedBoundaryTimer();
+    pushSettingsToRenderer();
+    if (latestStats) refreshLimitStatsPresentation();
+    return result;
+  });
   registerProviderAccountIpc(ipcMain, {
     cursor: cursorAccountService,
     opencode: opencodeAccountService,
@@ -9000,6 +9104,8 @@ app.on('before-quit', () => {
   limitsHistoryStore?.closeSync();
   // An updater can abort this quit; subsequent reads need an open store.
   limitsHistoryStore = null;
+  antigravityAuthWatcher?.stop();
+  clearRememberedBoundaryTimer();
   cancelAntigravityManagedAccountLogin();
   workbuddyManagedAccountService?.cancelLogin();
   void cursorAccountsOwner?.cancelBrowserLogin();

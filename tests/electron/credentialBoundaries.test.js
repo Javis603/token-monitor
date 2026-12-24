@@ -165,6 +165,7 @@ test('main projects the current Hub, locale and accounts for settings reads and 
     getSyncContentRuntime: () => ({ status: () => ({ enabled: {} }) }),
     trayMenuLocale: () => locale, collectorCalendarLocale: () => 'en-GB', windowsFontContext: () => undefined,
     codexAccountsForRenderer: () => [], antigravityAccountsForRenderer: () => [],
+    getLocalAccountSnapshotsStore: () => ({ list: () => [] }),
     workbuddyAccountsForRenderer: () => [], mimoAccountsForRenderer: () => [],
     claudeAccountService: () => ({ accounts: () => [{ id }], legacyAccount: () => null, loginStatuses: () => ({ [id]: 'ok' }) }),
     effectiveRates: {}, rateCache: null, currentWindowToggleShortcutStatus: () => ({})

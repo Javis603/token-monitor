@@ -153,6 +153,7 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     cancelLogin: () => ipcRenderer.invoke('antigravity:cancelLogin'),
     removeAccount: (id) => ipcRenderer.invoke('antigravity:removeAccount', id),
     setAccountEnabled: (id, enabled) => ipcRenderer.invoke('antigravity:setAccountEnabled', id, enabled),
+    forgetRememberedAccount: (accountKey) => ipcRenderer.invoke('limits:forgetRememberedAccount', 'antigravity', accountKey),
     onAccounts: (callback) => {
       const handler = (_event, accounts) => callback(accounts);
       ipcRenderer.on('antigravity:accounts', handler);
@@ -252,6 +253,7 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     listOrganizationChoices: (providerId) => ipcRenderer.invoke('limits:listOrganizationChoices', providerId),
     clearCredential: (providerId) => ipcRenderer.invoke('limits:clearCredential', providerId),
     refresh: (providerId, account) => ipcRenderer.invoke('limits:refresh', providerId, account),
+    forgetRememberedAccount: (provider, accountKey) => ipcRenderer.invoke('limits:forgetRememberedAccount', provider, accountKey),
     probes: () => ipcRenderer.invoke('limits:probes'),
     onProbes: callback => {
       const listener = (_event, probes) => callback(probes);

@@ -1,0 +1,248 @@
+// @ts-check
+'use strict';
+
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+const { createAntigravityAuthWatcher } = require('../../src/electron/providers/antigravity/authWatch');
+const { createLimitsHistoryStore } = require('../../src/electron/limits/historyStore');
+const { createDefaultSettings } = require('../../src/electron/settings/defaults.mts');
+const { rendererSettings } = require('../fixtures/rendererSettings');
+
+/** @param {Record<string, string>} [env] */
+function makeFakeWatchEnv(env = {}) {
+  /** @type {Map<string, { listener: (eventType: string, filename: string | Buffer | null) => void, emitter: EventEmitter, closed: boolean }>} */
+  const watched = new Map();
+  /** @param {string} dir */
+  const missing = new Set();
+  /** @param {string} dir @param {any} optsOrListener @param {any} maybeListener */
+  function watch(dir, optsOrListener, maybeListener) {
+    if (missing.has(dir)) {
+      /** @type {NodeJS.ErrnoException} */
+      const err = new Error(`ENOENT: ${dir}`);
+      err.code = 'ENOENT';
+      throw err;
+    }
+    const listener = typeof optsOrListener === 'function' ? optsOrListener : maybeListener;
+    const emitter = new EventEmitter();
+    const record = { listener, emitter, closed: false };
+    watched.set(dir, record);
+    return Object.assign(emitter, {
+      close() {
+        record.closed = true;
+      }
+    });
+  }
+  return { env, watched, missing, watch };
+}
+
+/** @param {number} ms */
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test('auth watcher admits only exact auth filenames and ignores unrelated or missing filenames', async () => {
+  const homeDir = path.join(os.tmpdir(), 'fake-home');
+  const geminiDir = path.join(homeDir, '.gemini');
+  const antigravityDir = path.join(geminiDir, 'antigravity');
+  const daemonDir = path.join(antigravityDir, 'daemon');
+  const cliDir = path.join(geminiDir, 'antigravity-cli');
+  const fake = makeFakeWatchEnv();
+  let calls = 0;
+
+  const watcher = createAntigravityAuthWatcher({
+    env: fake.env,
+    homeDir,
+    watch: /** @type {any} */ (fake.watch),
+    debounceMs: 20,
+    cooldownMs: 40,
+    onSwitch: () => { calls += 1; }
+  });
+  watcher.start();
+  assert.equal(watcher.isActive(), true);
+  assert.deepEqual([...fake.watched.keys()].sort(), [geminiDir, antigravityDir, daemonDir, cliDir].sort());
+
+  // Ignored noise.
+  fake.watched.get(geminiDir)?.listener('change', 'cli.log');
+  fake.watched.get(geminiDir)?.listener('change', 'conversation_summaries.db-wal');
+  fake.watched.get(geminiDir)?.listener('change', null);
+  fake.watched.get(daemonDir)?.listener('change', 'hub_abc.json');
+  fake.watched.get(antigravityDir)?.listener('change', 'other.pbtxt');
+  fake.watched.get(cliDir)?.listener('change', 'other_state.pbtxt');
+  await sleep(50);
+  assert.equal(calls, 0);
+
+  // Admitted auth-state files across all four directories.
+  /** @type {Array<[string, string]>} */
+  const admitted = [
+    [geminiDir, 'antigravity-unified-session'],
+    [geminiDir, 'google_accounts.json'],
+    [geminiDir, 'oauth_creds.json'],
+    [antigravityDir, 'antigravity_state.pbtxt'],
+    [daemonDir, 'hub_12345.json'],
+    [cliDir, 'jetski_state.pbtxt']
+  ];
+  for (const [dir, file] of admitted) {
+    /** @type {number} */
+    const before = calls;
+    fake.watched.get(dir)?.listener('rename', file);
+    await sleep(60);
+    assert.equal(calls, before + 1, `expected ${file} in ${dir} to trigger onSwitch`);
+  }
+
+  watcher.stop();
+  assert.equal(watcher.isActive(), false);
+  for (const entry of fake.watched.values()) assert.equal(entry.closed, true);
+});
+
+test('auth watcher coalesces burst writes, schedules one trailing cooldown call, and cancels on stop', async () => {
+  const homeDir = path.join(os.tmpdir(), 'fake-home-burst');
+  const geminiDir = path.join(homeDir, '.gemini');
+  const fake = makeFakeWatchEnv();
+  const firedAt = [];
+  let fakeNow = 1000;
+
+  const watcher = createAntigravityAuthWatcher({
+    env: fake.env,
+    homeDir,
+    watch: /** @type {any} */ (fake.watch),
+    debounceMs: 25,
+    cooldownMs: 120,
+    now: () => fakeNow,
+    onSwitch: () => { firedAt.push(fakeNow); }
+  });
+  watcher.start();
+  const emit = (/** @type {string} */ file) => fake.watched.get(geminiDir)?.listener('change', file);
+
+  // Burst within debounce -> single call.
+  emit('google_accounts.json');
+  emit('oauth_creds.json');
+  emit('antigravity-unified-session');
+  await sleep(45);
+  assert.equal(firedAt.length, 1);
+
+  // Multiple events inside cooldown -> one trailing call at cooldown expiry.
+  fakeNow = 1030;
+  emit('google_accounts.json');
+  await sleep(35);
+  assert.equal(firedAt.length, 1);
+  fakeNow = 1050;
+  emit('oauth_creds.json');
+  await sleep(120);
+  assert.equal(firedAt.length, 2);
+
+  // Pending event cancelled on stop().
+  fakeNow = 2000;
+  emit('google_accounts.json');
+  watcher.stop();
+  await sleep(60);
+  assert.equal(firedAt.length, 2);
+});
+
+test('auth watcher tolerates ENOENT directories and watcher error events', () => {
+  const homeDir = path.join(os.tmpdir(), 'fake-home-missing');
+  const geminiDir = path.join(homeDir, '.gemini');
+  const antigravityDir = path.join(geminiDir, 'antigravity');
+  const daemonDir = path.join(antigravityDir, 'daemon');
+  const cliDir = path.join(geminiDir, 'antigravity-cli');
+  const fake = makeFakeWatchEnv();
+  fake.missing.add(daemonDir);
+  fake.missing.add(cliDir);
+
+  const watcher = createAntigravityAuthWatcher({
+    env: fake.env,
+    homeDir,
+    watch: /** @type {any} */ (fake.watch),
+    onSwitch: () => {}
+  });
+  assert.doesNotThrow(() => watcher.start());
+  assert.equal(fake.watched.has(geminiDir), true);
+  assert.equal(fake.watched.has(daemonDir), false);
+  assert.doesNotThrow(() => fake.watched.get(geminiDir)?.emitter.emit('error', new Error('EPERM')));
+  watcher.stop();
+});
+
+test('historyStore skips rememberedLocal rows without recording points or failure markers', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-hist-remembered-'));
+  const store = createLimitsHistoryStore(path.join(dir, 'history.sqlite'), {
+    now: () => Date.parse('2026-12-24T01:00:00.000Z')
+  });
+  t.after(async () => {
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const rememberedRow = {
+    provider: 'antigravity',
+    accountKey: 'agy-rem',
+    accountEmail: 'rem@example.com',
+    source: 'cli',
+    status: 'ok',
+    stale: false,
+    rememberedLocal: true,
+    updatedAt: '2026-12-24T00:55:00.000Z',
+    windows: [
+      { label: 'Gemini Weekly', kind: 'weekly', usedPercent: 50, remainingPercent: 50, resetsAt: '2026-12-28T00:00:00.000Z' }
+    ]
+  };
+  await store.record('local', { providers: [rememberedRow] });
+  const queried = await store.query('local', rememberedRow);
+  assert.deepEqual(queried.windows[0].points, []);
+});
+
+test('defaults, renderer projection, and preload expose remembered signed-out account settings and forget IPC', async () => {
+  const defaults = createDefaultSettings({
+    env: {},
+    platform: 'win32',
+    getDefaultDeviceId: () => 'dev-1'
+  });
+  assert.equal(defaults.antigravityRememberSignedOutAccounts, false);
+
+  const sampleAccounts = [
+    {
+      id: 'agy-a',
+      provider: 'antigravity',
+      accountKey: 'agy-a',
+      accountEmail: 'a@example.com',
+      accountLabel: 'Pro',
+      source: 'cli',
+      sourceDetail: '',
+      lastSeenAt: '2026-12-24T00:00:00.000Z',
+      active: false
+    }
+  ];
+  const projected = rendererSettings(
+    { ...defaults, antigravityRememberSignedOutAccounts: true },
+    { antigravityRememberedAccounts: sampleAccounts }
+  );
+  assert.equal(projected.antigravityRememberSignedOutAccounts, true);
+  assert.deepEqual(projected.antigravityRememberedAccounts, sampleAccounts);
+
+  /** @type {Array<unknown[]>} */
+  const calls = [];
+  const bridges = new Map();
+  const preload = require.resolve('../../src/electron/preload.js');
+  vm.runInNewContext(fs.readFileSync(preload, 'utf8'), {
+    require(/** @type {string} */ name) {
+      assert.equal(name, 'electron');
+      return {
+        contextBridge: { exposeInMainWorld: bridges.set.bind(bridges) },
+        ipcRenderer: {
+          invoke: async (/** @type {unknown[]} */ ...args) => {
+            calls.push(args);
+            return { ok: true, removed: true, accounts: [] };
+          }
+        }
+      };
+    }
+  });
+  const api = bridges.get('tokenMonitor');
+  await api.antigravity.forgetRememberedAccount('agy-a');
+  await api.limits.forgetRememberedAccount('antigravity', 'agy-b');
+  assert.deepEqual(calls, [
+    ['limits:forgetRememberedAccount', 'antigravity', 'agy-a'],
+    ['limits:forgetRememberedAccount', 'antigravity', 'agy-b']
+  ]);
+});

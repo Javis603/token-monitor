@@ -29,6 +29,7 @@ type RendererContext = {
   claudeManagedAccounts: readonly unknown[];
   codexManagedAccounts: readonly unknown[];
   antigravityManagedAccounts: readonly unknown[];
+  antigravityRememberedAccounts: readonly unknown[];
   workbuddyManagedAccounts: readonly unknown[];
   mimoManagedAccounts: readonly unknown[];
   claudeWebLegacyAccount: object | null;
@@ -105,6 +106,7 @@ export function projectRendererSettings(settings: Settings, runtime: RendererCon
     claudeManagedAccounts: runtime.claudeManagedAccounts,
     codexManagedAccounts: runtime.codexManagedAccounts,
     antigravityManagedAccounts: runtime.antigravityManagedAccounts,
+    antigravityRememberedAccounts: runtime.antigravityRememberedAccounts,
     workbuddyManagedAccounts: runtime.workbuddyManagedAccounts,
     mimoManagedAccounts: runtime.mimoManagedAccounts,
     ...accounts.accountStatusProjection(settings, env),
