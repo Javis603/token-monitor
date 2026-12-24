@@ -24,13 +24,15 @@ Tests are in `tests/leaderboard/` and `tests/electron/leaderboard*.test.js` and 
 
 Once, from a computer signed in with `npx wrangler login`:
 
-1. `npx wrangler d1 create token-monitor-leaderboard`, then put the printed id in `wrangler.toml` as `database_id`. The id is not a secret.
-2. `npx wrangler d1 migrations apply LEADERBOARD --remote` and `npx wrangler deploy`. The second prints the service address.
+1. `npx wrangler d1 create token-monitor-leaderboard`, then put the printed id in `wrangler.toml` as `database_id`. The id is not a secret. Set the service address, a subdomain of a domain in the same Cloudflare account, in `routes` and `SERVICE_URL`.
+2. `npx wrangler d1 migrations apply LEADERBOARD --remote` and `npx wrangler deploy`. The second creates the subdomain.
 3. Create a GitHub OAuth App at <https://github.com/settings/applications/new>. The callback is `<service address>/auth/callback`; it needs no permissions.
-4. `npx wrangler secret put` for each of `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `SESSION_SECRET`. Use `openssl rand -hex 32` for the last one. Set `SERVICE_URL` and your GitHub account number as `MAINTAINER_ID` in `wrangler.toml`.
-5. In the repository settings, add an environment named `leaderboard` limited to `main`, with the secrets `CLOUDFLARE_API_TOKEN` (permissions: Workers Scripts edit, D1 edit) and `CLOUDFLARE_ACCOUNT_ID` and the variable `TOKEN_MONITOR_LEADERBOARD_URL`.
+4. `npx wrangler secret put` for each of `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `SESSION_SECRET`. Use `openssl rand -hex 32` for the last one. Set your GitHub account number as `MAINTAINER_ID` in `wrangler.toml`.
+5. In the repository settings, add an environment named `leaderboard` limited to `main`, with the secrets `CLOUDFLARE_API_TOKEN` (permissions: Workers Scripts edit, D1 edit and, for the domain, Workers Routes edit) and `CLOUDFLARE_ACCOUNT_ID` and the variable `TOKEN_MONITOR_LEADERBOARD_URL`.
 
 After that, run the **Deploy leaderboard** workflow from the Actions tab. It tests, migrates, deploys and checks that the service answers. Migrations run before the new code, so they must keep the running version working. `npx wrangler rollback` returns to the previous version but does not undo a migration.
+
+Apps in use keep the service address they were released with. To change it, add the new one to `routes` and leave the old one there until those Apps are gone.
 
 The website shows the ranking once the repository itself, not only that environment, has the variable `TOKEN_MONITOR_LEADERBOARD_URL` and the Pages workflow runs again. Leave it unset during a private trial.
 

@@ -2,6 +2,8 @@ name = "token-monitor-leaderboard"
 main = "src/index.js"
 compatibility_date = "2026-12-17"
 keep_vars = true
+routes = [{ pattern = "leaderboard.javis-ai.com", custom_domain = true }]
+workers_dev = false
 
 # Workers Cache: https://developers.cloudflare.com/workers/cache/
 [cache]
@@ -39,7 +41,7 @@ DAILY_WRITE_BUDGET = "600000"
 # GitHub account number that may open /review.
 MAINTAINER_ID = "81982673"
 # This service's own address, for the links in Discord messages.
-SERVICE_URL = "https://token-monitor-leaderboard.javis603.workers.dev"
+SERVICE_URL = "https://leaderboard.javis-ai.com"
 
 # Secrets, set with `wrangler secret put <NAME>`:
 #   GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET  GitHub OAuth App
