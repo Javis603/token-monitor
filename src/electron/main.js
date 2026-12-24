@@ -2448,7 +2448,7 @@ function clearRememberedBoundaryTimer() {
 
 function scheduleRememberedBoundaryTimer() {
   clearRememberedBoundaryTimer();
-  if (quitRequested || settings?.limitsEnabled === false) return;
+  if (quitRequested || !settings || settings.limitsEnabled === false) return;
   const nowMs = Date.now();
   const boundaryMs = getLocalAccountSnapshotsStore().nextResetBoundaryMs(settings, nowMs);
   if (!Number.isFinite(boundaryMs)) return;
@@ -6151,7 +6151,7 @@ const updateInstallQuit = createUpdateInstallQuitGuard({
   ...updateInstallQuitPolicy(),
   watchdogEnabled: () => updateHandoffObserved,
   claim: () => { quitRequested = true; skipForcedQuit = true; },
-  release: () => { quitRequested = false; skipForcedQuit = false; },
+  release: () => { quitRequested = false; skipForcedQuit = false; syncAntigravityAuthWatcher(); scheduleRememberedBoundaryTimer(); },
   onStalled: () => {
     // The bound is far enough out that reaching it means the install genuinely
     // stalled, which is exactly what the user is looking at: they pressed Install

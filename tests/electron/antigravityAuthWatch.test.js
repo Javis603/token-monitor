@@ -246,3 +246,138 @@ test('defaults, renderer projection, and preload expose remembered signed-out ac
     ['limits:forgetRememberedAccount', 'antigravity', 'agy-b']
   ]);
 });
+
+test('auth watcher attaches missing child dir when parent reports its creation', async () => {
+  const homeDir = path.join(os.tmpdir(), 'fake-home-child-create');
+  const geminiDir = path.join(homeDir, '.gemini');
+  const cliDir = path.join(geminiDir, 'antigravity-cli');
+  const fake = makeFakeWatchEnv();
+  fake.missing.add(cliDir);
+  let calls = 0;
+
+  const watcher = createAntigravityAuthWatcher({
+    env: fake.env,
+    homeDir,
+    watch: /** @type {any} */ (fake.watch),
+    debounceMs: 15,
+    cooldownMs: 10,
+    retryMs: 0,
+    onSwitch: () => { calls += 1; }
+  });
+  watcher.start();
+  assert.equal(fake.watched.has(cliDir), false);
+
+  fake.missing.delete(cliDir);
+  fake.watched.get(geminiDir)?.listener('rename', 'antigravity-cli');
+  await sleep(40);
+  assert.equal(fake.watched.has(cliDir), true);
+  assert.equal(calls, 1);
+
+  fake.watched.get(cliDir)?.listener('change', 'jetski_state.pbtxt');
+  await sleep(40);
+  assert.equal(calls, 2);
+
+  watcher.stop();
+  for (const entry of fake.watched.values()) assert.equal(entry.closed, true);
+});
+
+test('auth watcher watches ancestor when .gemini is missing and closes ancestor once attached', async () => {
+  const homeDir = path.join(os.tmpdir(), 'fake-home-top-missing');
+  const geminiDir = path.join(homeDir, '.gemini');
+  const antigravityDir = path.join(geminiDir, 'antigravity');
+  const daemonDir = path.join(antigravityDir, 'daemon');
+  const cliDir = path.join(geminiDir, 'antigravity-cli');
+  const fake = makeFakeWatchEnv();
+  fake.missing.add(geminiDir);
+  fake.missing.add(antigravityDir);
+  fake.missing.add(daemonDir);
+  fake.missing.add(cliDir);
+  let calls = 0;
+
+  const watcher = createAntigravityAuthWatcher({
+    env: fake.env,
+    homeDir,
+    watch: /** @type {any} */ (fake.watch),
+    debounceMs: 15,
+    cooldownMs: 10,
+    retryMs: 0,
+    onSwitch: () => { calls += 1; }
+  });
+  watcher.start();
+  assert.equal(fake.watched.has(homeDir), true);
+  assert.equal(fake.watched.has(geminiDir), false);
+
+  fake.missing.clear();
+  fake.watched.get(homeDir)?.listener('rename', '.gemini');
+  await sleep(40);
+  assert.equal(fake.watched.has(geminiDir), true);
+  assert.equal(fake.watched.has(antigravityDir), true);
+  assert.equal(fake.watched.has(daemonDir), true);
+  assert.equal(fake.watched.has(cliDir), true);
+  assert.equal(fake.watched.get(homeDir)?.closed, true);
+  assert.equal(calls, 1);
+
+  watcher.stop();
+});
+
+test('auth watcher retries missing directories on timer, cancels on stop, and rethrows unexpected errors', async () => {
+  const homeDir = path.join(os.tmpdir(), 'fake-home-retry');
+  const geminiDir = path.join(homeDir, '.gemini');
+  const antigravityDir = path.join(geminiDir, 'antigravity');
+  const daemonDir = path.join(antigravityDir, 'daemon');
+  const cliDir = path.join(geminiDir, 'antigravity-cli');
+  const fake = makeFakeWatchEnv();
+  fake.missing.add(daemonDir);
+  let calls = 0;
+
+  const watcher = createAntigravityAuthWatcher({
+    env: fake.env,
+    homeDir,
+    watch: /** @type {any} */ (fake.watch),
+    debounceMs: 10,
+    cooldownMs: 10,
+    retryMs: 25,
+    onSwitch: () => { calls += 1; }
+  });
+  watcher.start();
+  assert.equal(fake.watched.has(daemonDir), false);
+  fake.missing.delete(daemonDir);
+  await sleep(65);
+  assert.equal(fake.watched.has(daemonDir), true);
+  assert.equal(calls, 1);
+  watcher.stop();
+
+  // Stopping cancels retry timer so subsequent creation never attaches or fires.
+  const fakeCancel = makeFakeWatchEnv();
+  fakeCancel.missing.add(cliDir);
+  let cancelCalls = 0;
+  const cancelWatcher = createAntigravityAuthWatcher({
+    env: fakeCancel.env,
+    homeDir,
+    watch: /** @type {any} */ (fakeCancel.watch),
+    debounceMs: 10,
+    cooldownMs: 10,
+    retryMs: 25,
+    onSwitch: () => { cancelCalls += 1; }
+  });
+  cancelWatcher.start();
+  cancelWatcher.stop();
+  fakeCancel.missing.delete(cliDir);
+  await sleep(65);
+  assert.equal(fakeCancel.watched.has(cliDir), false);
+  assert.equal(cancelCalls, 0);
+
+  // Unexpected watch error still throws.
+  const boomWatcher = createAntigravityAuthWatcher({
+    env: {},
+    homeDir,
+    watch: /** @type {any} */ (() => {
+      /** @type {NodeJS.ErrnoException} */
+      const err = new Error('EMFILE');
+      err.code = 'EMFILE';
+      throw err;
+    }),
+    onSwitch: () => {}
+  });
+  assert.throws(() => boomWatcher.start(), /EMFILE/);
+});

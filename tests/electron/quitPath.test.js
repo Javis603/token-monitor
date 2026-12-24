@@ -149,3 +149,47 @@ test('an aborted updater handoff can reopen quota history after draining the pri
   assert.deepEqual(history.points.map(point => point.value), [20, 25]);
   assert.equal(history.distribution.buckets.at(-1).value, 5);
 });
+
+test('aborted updater quit restores auth watcher and remembered boundary timer while real quit leaves them stopped', () => {
+  const vm = require('node:vm');
+  const { createUpdateInstallQuitGuard } = require('../../src/electron/updateInstallQuit');
+  const events = [];
+  let beforeQuit;
+  const context = {
+    createUpdateInstallQuitGuard,
+    updateInstallQuitPolicy: () => ({ graceMs: 1000, setTimeoutFn: () => ({ unref() {} }), clearTimeoutFn() {} }),
+    updateHandoffObserved: true,
+    quitRequested: false,
+    skipForcedQuit: false,
+    setNativeAppUpdateState() {},
+    installFailureErrorKind: () => 'retryable',
+    antigravityAuthWatcher: { stop() { events.push('watcher-stop'); } },
+    clearRememberedBoundaryTimer() { events.push('boundary-clear'); },
+    syncAntigravityAuthWatcher() { events.push('watcher-sync'); },
+    scheduleRememberedBoundaryTimer() { events.push('boundary-schedule'); },
+    app: { on: (_event, callback) => { beforeQuit = callback; } },
+    idleHeapCollector: null, cancelMainWindowHibernate() {}, limitsHistoryController: null, limitsHistoryStore: null,
+    cancelAntigravityManagedAccountLogin() {}, workbuddyManagedAccountService: null, cursorAccountsOwner: null,
+    resetMacWidgetReloadThrottle() {}, rateRefreshTimer: null, appUpdateBackgroundTimer: null,
+    clearInterval() {}, stopTaskbarZOrderKeeper() {}, unregisterWindowToggleShortcut() {},
+    dockSessionExpiry: { cancel() {} }, edgeDockController: null, notchController: null,
+    releaseStationarySpace() {}, clearTimeout() {}, notchRateTimer: null,
+    electronWorkbuddyLocalAuth: { dispose() {} }, disposePluginRuntime() {},
+    performQuit() { events.push('perform-quit'); }
+  };
+  const guardDecl = main.slice(main.indexOf('const updateInstallQuit = createUpdateInstallQuitGuard({'), main.indexOf('// The single quit path.'));
+  const beforeQuitStart = main.indexOf("app.on('before-quit'");
+  const beforeQuitHandler = main.slice(beforeQuitStart, main.indexOf('\n});', beforeQuitStart) + 4);
+  vm.runInNewContext(`${guardDecl}\nthis.updateInstallQuit = updateInstallQuit;\n${beforeQuitHandler}`, context);
+
+  // Real updater quit stops watcher and clears boundary timer without restarting.
+  assert.equal(context.updateInstallQuit.request(), true);
+  beforeQuit();
+  assert.deepEqual(events, ['watcher-stop', 'boundary-clear']);
+
+  // Aborting the updater quit resets flags and restores watcher + boundary timer.
+  assert.equal(context.updateInstallQuit.abort(), true);
+  assert.equal(context.quitRequested, false);
+  assert.equal(context.skipForcedQuit, false);
+  assert.deepEqual(events, ['watcher-stop', 'boundary-clear', 'watcher-sync', 'boundary-schedule']);
+});

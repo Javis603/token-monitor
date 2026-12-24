@@ -53,6 +53,7 @@ function buildWatchSpecs(env, homeDir) {
  *   watch?: typeof fs.watch,
  *   debounceMs?: number,
  *   cooldownMs?: number,
+ *   retryMs?: number,
  *   now?: () => number,
  *   onSwitch?: () => void
  * }} [options]
@@ -63,17 +64,26 @@ function createAntigravityAuthWatcher({
   watch = fs.watch,
   debounceMs = 2500,
   cooldownMs = 15000,
+  retryMs = 30000,
   now = Date.now,
   onSwitch
 } = {}) {
   const specs = buildWatchSpecs(env, homeDir);
+  /** @type {Map<string, { dir: string, admits: (name: string) => boolean }>} */
+  const specByDir = new Map(specs.map((spec) => [path.resolve(spec.dir), spec]));
   let active = false;
-  /** @type {fs.FSWatcher[]} */
-  let watchers = [];
+  /** @type {Map<string, fs.FSWatcher>} */
+  const activeWatchers = new Map();
+  /** @type {Set<string>} */
+  const missingSpecDirs = new Set();
+  /** @type {Map<string, Set<string>>} */
+  const ancestorChildNames = new Map();
   /** @type {ReturnType<typeof setTimeout> | null} */
   let debounceTimer = null;
   /** @type {ReturnType<typeof setTimeout> | null} */
   let cooldownTimer = null;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let retryTimer = null;
   let pendingDuringCooldown = false;
   let lastFiredAt = Number.NEGATIVE_INFINITY;
 
@@ -114,26 +124,122 @@ function createAntigravityAuthWatcher({
     debounceTimer.unref?.();
   }
 
-  function start() {
-    if (active) return;
-    active = true;
-    for (const spec of specs) {
+  /**
+   * @param {string} resolvedDir
+   * @param {string} rawDir
+   * @returns {boolean}
+   */
+  function attachDir(resolvedDir, rawDir) {
+    if (activeWatchers.has(resolvedDir)) return true;
+    const watcher = watch(rawDir, { persistent: false }, (_eventType, filename) => {
+      const name = typeof filename === 'string'
+        ? filename
+        : (filename ? String(filename) : '');
+      const spec = specByDir.get(resolvedDir);
+      if (spec && name && spec.admits(name)) {
+        schedule();
+      }
+      const expectedChildren = ancestorChildNames.get(resolvedDir);
+      if (expectedChildren && expectedChildren.size > 0 && (!name || expectedChildren.has(name))) {
+        reconcile({ fromCreation: true });
+      }
+    });
+    watcher.on?.('error', () => {});
+    activeWatchers.set(resolvedDir, watcher);
+    return true;
+  }
+
+  /** @param {{ fromCreation?: boolean }} [options] */
+  function reconcile({ fromCreation = false } = {}) {
+    if (!active) return;
+    let attachedPreviouslyMissing = false;
+
+    for (const [resolvedDir, spec] of specByDir) {
+      if (activeWatchers.has(resolvedDir)) {
+        if (missingSpecDirs.delete(resolvedDir)) attachedPreviouslyMissing = true;
+        continue;
+      }
       try {
-        const watcher = watch(spec.dir, { persistent: false }, (_eventType, filename) => {
-          const name = typeof filename === 'string'
-            ? filename
-            : (filename ? String(filename) : '');
-          if (!name || !spec.admits(name)) return;
-          schedule();
-        });
-        watcher.on?.('error', () => {});
-        watchers.push(watcher);
+        attachDir(resolvedDir, spec.dir);
+        if (missingSpecDirs.delete(resolvedDir)) attachedPreviouslyMissing = true;
       } catch (error) {
         const code = /** @type {NodeJS.ErrnoException} */ (error)?.code;
-        if (code === 'ENOENT' || code === 'EACCES' || code === 'ENOTDIR') continue;
+        if (code === 'ENOENT') {
+          missingSpecDirs.add(resolvedDir);
+          continue;
+        }
+        if (code === 'EACCES' || code === 'ENOTDIR') {
+          missingSpecDirs.delete(resolvedDir);
+          continue;
+        }
         throw error;
       }
     }
+
+    ancestorChildNames.clear();
+    for (const missingResolved of missingSpecDirs) {
+      let child = missingResolved;
+      let parent = path.dirname(child);
+      while (parent !== child) {
+        let attached = activeWatchers.has(parent);
+        if (!attached) {
+          try {
+            attached = attachDir(parent, parent);
+          } catch (error) {
+            const code = /** @type {NodeJS.ErrnoException} */ (error)?.code;
+            if (code === 'ENOENT') {
+              child = parent;
+              parent = path.dirname(child);
+              continue;
+            }
+            if (code === 'EACCES' || code === 'ENOTDIR') break;
+            throw error;
+          }
+        }
+        if (attached) {
+          let expected = ancestorChildNames.get(parent);
+          if (!expected) {
+            expected = new Set();
+            ancestorChildNames.set(parent, expected);
+          }
+          expected.add(path.basename(child));
+          break;
+        }
+      }
+    }
+
+    for (const [resolvedDir, watcher] of [...activeWatchers]) {
+      if (specByDir.has(resolvedDir)) continue;
+      if (ancestorChildNames.has(resolvedDir)) continue;
+      activeWatchers.delete(resolvedDir);
+      try {
+        watcher.close();
+      } catch {
+        // Ignore teardown errors from already-closed watchers.
+      }
+    }
+
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    if (missingSpecDirs.size > 0 && retryMs > 0) {
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        reconcile({ fromCreation: true });
+      }, retryMs);
+      retryTimer.unref?.();
+    }
+
+    if (fromCreation && attachedPreviouslyMissing) {
+      schedule();
+    }
+  }
+
+  function start() {
+    if (active) return;
+    active = true;
+    reconcile();
   }
 
   function stop() {
@@ -147,14 +253,20 @@ function createAntigravityAuthWatcher({
       clearTimeout(cooldownTimer);
       cooldownTimer = null;
     }
-    for (const watcher of watchers) {
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    for (const watcher of activeWatchers.values()) {
       try {
         watcher.close();
       } catch {
         // Ignore teardown errors from already-closed watchers.
       }
     }
-    watchers = [];
+    activeWatchers.clear();
+    missingSpecDirs.clear();
+    ancestorChildNames.clear();
   }
 
   function isActive() {
