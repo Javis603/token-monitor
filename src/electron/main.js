@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { contentSecurityPolicyForRequest } = require('./contentSecurityPolicy');
 const { initializeHubProfiles, prepareHubProfilePatch } = require('./hubProfiles');
-const { app, BaseWindow, BrowserWindow, WebContentsView, clipboard, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, screen, session, shell, systemPreferences, webContents } = require('electron');
+const { app, BaseWindow, BrowserWindow, WebContentsView, clipboard, ClipboardItem, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, screen, session, shell, systemPreferences, webContents } = require('electron');
 // The renderer's 8 MiB semi-space keeps the long-lived widget lean.
 const RENDERER_JS_FLAGS = '--max-semi-space-size=8 --expose-gc';
 const existingJsFlags = app.commandLine.getSwitchValue('js-flags').trim();
@@ -742,6 +742,7 @@ function removeCodexManagedAccount(...args) { return codexAccountService().remov
 function setCodexManagedAccountEnabled(...args) { return codexAccountService().setCodexManagedAccountEnabled(...args); }
 
 
+const { registerDashboardRecapIpc } = require('./dashboard/recapExportIpc.mts');
 const { registerProviderAccountIpc } = require('./limits/providerAccountIpc.mts');
 const { createCursorAccountService } = require('./providers/cursor/accountService');
 let cursorAccountsOwner;
@@ -7404,10 +7405,12 @@ async function resolveSyncedPeriodForStats(stats, source, selection, { loadHisto
       );
     });
   };
+  let historyRead;
   const history = async (devices) => {
     if (!config.historyEnabled) return null;
     try {
-      const resolved = await (loadHistory ? loadHistory() : resolveCompleteHistoryWithDevices(config));
+      historyRead ??= loadHistory ? loadHistory() : resolveCompleteHistoryWithDevices(config);
+      const resolved = await historyRead;
       return resolved && historyFallbackForDevices(selection, devices, resolved.deviceHistories, options);
     } catch (_) { return null; }
   };
@@ -8842,6 +8845,15 @@ app.whenReady().then(() => {
     ensureOnboardingController().open({ mode: onboardingDecision.mode });
   }
   ipcMain.handle('dashboard:getHistory', (_event, options) => getDashboardHistory(options));
+  registerDashboardRecapIpc(ipcMain, {
+    getDashboardWindow: () => dashboardWindow,
+    nativeImage,
+    clipboard,
+    ClipboardItem,
+    dialog,
+    getDownloadsPath: () => app.getPath('downloads'),
+    writeFile: (filePath, data) => fs.promises.writeFile(filePath, data)
+  });
   ipcMain.handle('stats:fixedPeriod', (_event, ...args) => getSyncedFixedPeriod(...args));
   ipcMain.on('dashboard:ready', (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
