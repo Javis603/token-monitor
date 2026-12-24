@@ -860,7 +860,7 @@ const diagnosticsPanel = window.TokenMonitorDiagnosticsPanel?.createDiagnosticsP
 });
 
 const leaderboardView = window.TokenMonitorLeaderboardView?.createLeaderboardView({
-  document, api: window.tokenMonitor, storage: localStorage, charts: window.TokenMonitorUsageCharts,
+  document, api: window.tokenMonitor, storage: localStorage, charts: window.TokenMonitorUsageCharts, domApi: window.TokenMonitorDomReconcile,
   els: { panel: els.leaderboardPanel, headline: els.leaderboardTotalPanel, tabs: els.leaderboardScopeTabs, shell: els.shell },
   translate: t, getLocale: currentLocale, formatTokens: value => formatCompact(value),
   formatCost: window.TokenMonitorLeaderboardView.costFormatter(currencyApi, currentCurrency),
@@ -8794,7 +8794,7 @@ function renderAppContent({ fromSearch = false } = {}) {
   if (messageKey && !state.periodLoadingReason) {
     // Leaving Subscriptions for a held view still swaps its scope tabs back.
     els.shell.classList.toggle('subscriptions-mode', state.breakdown === 'subscriptions');
-  syncLeaderboardMode();
+    syncLeaderboardMode();
     els.sessionSortToggle.classList.add('hidden');
     els.sessionSearchToggle.classList.add('hidden');
     els.sessionSearchHost.classList.add('hidden');

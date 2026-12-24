@@ -273,7 +273,7 @@ function createLeaderboardService(options) {
         scope === 'near' ? near : scope === 'following' ? read('/v1/people', { logins: logins.join(',') }) : read('/v1/board', { offset: String(offset) }),
         near
       ]);
-      return { rows: page?.rows || [], people: page?.people || mine?.people || 0, tokens: page?.tokens || 0, cost: page?.cost || 0, near: mine?.rows || [] };
+      return { builtAt: page?.builtAt || mine?.builtAt || 0, rows: page?.rows || [], people: page?.people || mine?.people || 0, tokens: page?.tokens || 0, cost: page?.cost || 0, near: mine?.rows || [] };
     },
 
     /** @param {string} login */

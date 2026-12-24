@@ -4645,7 +4645,7 @@ function connectDashboardLeaderboard() {
   const selects = window.TokenMonitorAppSelects.mount({ document, t, fonts: fontSettingsApi, root: document.getElementById('leaderboardBody') });
   window.addEventListener('unload', () => selects.destroy(), { once: true });
   dashboardLeaderboard = window.TokenMonitorLeaderboardView.createLeaderboardView({
-    document, api: window.tokenMonitor, storage: localStorage, charts,
+    document, api: window.tokenMonitor, storage: localStorage, charts, domApi: window.TokenMonitorDomReconcile,
     els: { panel: document.getElementById('leaderboardBody'), headline: document.getElementById('leaderboardHeadline'), tabs, shell: els.leaderboardPane, scroller: els.stage },
     translate: t, getLocale: () => state.locale, formatTokens: formatCompact, formatCost: window.TokenMonitorLeaderboardView.costFormatter(currencyApi, () => state.currency),
     toolLabel: id => window.TokenMonitorClientCatalog.CLIENT_LABELS[id] || id, toolColor: id => charts.clientColors[id] || charts.clientColors.default,

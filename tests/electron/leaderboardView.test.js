@@ -6,8 +6,10 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { connectLeaderboard, leaderboardUrl } = require('../../src/electron/leaderboard');
-const { costFormatter, latestDay, noticeKey, rankLine } = require('../../src/electron/renderer/leaderboardView');
+const domApi = require('../../src/electron/renderer/domReconcile');
+const { costFormatter, createLeaderboardView, latestDay, noticeKey, rankLine } = require('../../src/electron/renderer/leaderboardView');
 const { translate } = require('../../src/electron/renderer/i18n');
+const { Element } = require('../helpers/notchPanel');
 
 test('only https, or http on this computer, turns the leaderboard on', () => {
   assert.equal(leaderboardUrl('https://board.example/path'), 'https://board.example');
@@ -79,4 +81,99 @@ test('the rank line puts the best rank on top and needs two points', () => {
   assert.equal(rankLine([4], 44, 16), '');
   assert.equal(rankLine([5, 1], 44, 16), 'M2,13.5C21.5,13.5 21.5,2.5 41,2.5');
   assert.match(rankLine([3, 3], 44, 16), /^M2,8C.* 41,8$/);
+});
+
+/** The page over a ranking of `people` places; those in `gone` left since it was built. */
+async function openBoard(t, { people = 120, gone = [] } = {}) {
+  const document = { activeElement: null, hidden: false };
+  document.createElementNS = (_space, tag) => document.createElement(tag);
+  document.createElement = tag => {
+    const node = new Element(tag, document);
+    const append = node.append.bind(node);
+    node.append = (...children) => append(...children.map(child => {
+      if (typeof child !== 'string') return child;
+      const text = new Element('#text', document);
+      text.nodeValue = child;
+      return text;
+    }));
+    return node;
+  };
+  const [panel, headline, tabs, shell] = ['main', 'header', 'nav', 'div'].map(document.createElement);
+  const watched = [];
+  global.IntersectionObserver = class {
+    constructor(seen) { this.seen = seen; }
+    observe() { watched.push(this); }
+    disconnect() { watched.splice(0); }
+  };
+  t.after(() => { delete global.IntersectionObserver; });
+  const settle = () => new Promise(resolve => { setImmediate(resolve); });
+  const place = index => ({ id: index + 1, login: `dev-${index + 1}`, name: '', rank: index + 1, tokens: 1000 - index, cost: 1, trend: [], tools: [] });
+  const page = { offsets: [], time: 1e6, language: 'en', panel, settle,
+    rows: () => panel.querySelector('.leaderboard-list').children.filter(node => node.classList.contains('leaderboard-row')),
+    scrollTo(top) { panel.querySelector('.leaderboard-list').scrollTop = top; },
+    async scrollOn() { page.scrollTo(500); watched[0].seen([{ isIntersecting: true }]); await settle(); } };
+  const calls = {
+    status: async () => ({ available: true, phase: 'out', error: '', status: 'ok' }), opened: async () => {}, avatar: async () => 'data:,', preview: async () => [],
+    async board({ offset }) {
+      page.offsets.push(offset);
+      const rows = Array.from({ length: Math.min(50, people - offset) }, (_, index) => place(offset + index)).filter(row => !gone.includes(row.rank));
+      return { builtAt: 1, rows, people, tokens: 1, cost: 1, near: [] };
+    }
+  };
+  page.view = createLeaderboardView({
+    document, api: { leaderboard: (action, query) => calls[action](query), onLeaderboardPush() {} }, storage: { getItem: () => null }, charts: {}, domApi,
+    els: { panel, headline, tabs, shell }, translate: key => `${page.language}:${key}`, getLocale: () => page.language,
+    formatTokens: String, formatCost: String, toolColor: () => '', now: () => page.time
+  });
+  page.view.show();
+  await settle();
+  return page;
+}
+
+test('a longer list keeps its rows and pictures, and does not end where someone left', async (t) => {
+  const page = await openBoard(t, { gone: [10, 60] });
+  const [first] = page.rows();
+  const picture = first.querySelector('img');
+  assert.ok(picture);
+  await page.scrollOn();
+  await page.scrollOn();
+  assert.deepEqual(page.offsets, [0, 50, 100]);
+  assert.equal(page.rows().length, 118);
+  assert.equal(page.rows()[0], first);
+  assert.equal(first.querySelector('img'), picture);
+  assert.equal(page.panel.querySelector('.leaderboard-more'), null);
+});
+
+test('a refresh waits while someone is further down a long list', async (t) => {
+  const page = await openBoard(t);
+  await page.scrollOn();
+  page.time += 3_600_000;
+  page.view.show();
+  await page.settle();
+  assert.equal(page.rows().length, 100);
+  page.scrollTo(0);
+  page.view.show();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50, 0]);
+  assert.equal(page.rows().length, 50);
+});
+
+test('a pressed switch stays in place while the page around it changes', async (t) => {
+  const page = await openBoard(t);
+  page.view.openAccount();
+  await page.settle();
+  const past = page.panel.querySelector('.settings-switch');
+  past.checked = false;
+  past.fire('change');
+  assert.equal(page.panel.querySelector('.settings-switch'), past);
+  assert.equal(past.checked, false);
+  assert.match(page.panel.querySelector('.is-sample').textContent, /trayComposer\.period\.today/);
+});
+
+test('another language or currency repaints an open page', async (t) => {
+  const page = await openBoard(t);
+  page.language = 'ja';
+  page.view.show();
+  assert.match(page.panel.textContent, /ja:leaderboard\.scope\.all/);
+  assert.doesNotMatch(page.panel.textContent, /en:/);
 });

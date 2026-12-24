@@ -137,7 +137,9 @@ async function fetchList(offset) {
   }
   if (scope === "near") return { ...await fetchNearby(), done: true };
   const board = await get(`/v1/board?${place}&offset=${offset}`);
-  return { ...board, done: board.rows.length < PAGE_SIZE };
+  // Counted in places, because someone who just left the ranking is missing from the rows.
+  const end = offset + PAGE_SIZE;
+  return { ...board, end, done: end >= board.people };
 }
 
 /** Not being ranked in this period is an answer, not a failure. */
@@ -158,9 +160,9 @@ async function loadList({ more = false } = {}) {
   const entry = held || { rows: null };
   lists.set(key, Object.assign(entry, { loading: true, failed: false }));
   try {
-    const next = await fetchList(more ? entry.rows.length : 0);
+    const next = await fetchList(more ? entry.end : 0);
     const rows = more ? [...entry.rows, ...next.rows.filter(row => !entry.rows.some(old => old.id === row.id))] : next.rows;
-    Object.assign(entry, more ? { rows, done: next.done } : { ...next, at: Date.now() });
+    Object.assign(entry, more ? { rows, end: next.end, done: next.done } : { ...next, at: Date.now() });
   } catch {
     entry.failed = true;
   }
@@ -223,8 +225,10 @@ function paintBoard() {
   const input = byId("lbSearch").querySelector("input");
   input.placeholder = say("search");
   input.setAttribute("aria-label", say("search"));
+  // A new reading starts with the first page again, so it waits while someone is further down.
+  const readingOn = painted.key.startsWith(`${listKey()}|`) && painted.rows > PAGE_SIZE && scrollY > 0;
   paintRows();
-  void loadList();
+  if (!readingOn) void loadList();
   if (me() && state.view === "people") void fetchNearby().then(paintPin, () => {});
 }
 

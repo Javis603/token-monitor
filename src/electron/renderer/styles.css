@@ -12922,20 +12922,31 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-panel button:focus-visible,
 .leaderboard-join:focus-visible { outline: 2px solid rgba(var(--accent-rgb), 0.5); outline-offset: 1px; }
 .leaderboard-tools {
-  position: sticky;
-  top: 0;
-  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding-bottom: 6px;
+  border-bottom: 1px solid var(--row-divider);
 }
 .leaderboard-scopes { display: flex; margin-left: -7px; }
 .leaderboard-panel .leaderboard-scopes button { padding: 5px 8px; border-radius: 7px; color: var(--muted); font-size: 0.75rem; }
 .leaderboard-panel .leaderboard-scopes button:hover { color: var(--text); }
 .leaderboard-panel .leaderboard-scopes button[aria-pressed="true"] { background: rgba(var(--overlay-rgb), 0.08); color: var(--text); }
 .leaderboard-panel .leaderboard-sort { margin-right: -7px; font-size: 0.75rem; }
-.leaderboard-list { display: grid; grid-template-columns: minmax(20px, max-content) 24px minmax(0, 1fr) 44px minmax(58px, max-content); column-gap: 9px; border-top: 1px solid var(--row-divider); }
+/* The rows scroll here, not under the tabs: the window is see-through, so nothing could cover them there. */
+.leaderboard-list {
+  display: grid;
+  flex: 1 1 0;
+  grid-template-columns: minmax(20px, max-content) 24px minmax(0, 1fr) 44px minmax(58px, max-content);
+  align-content: start;
+  column-gap: 9px;
+  min-height: 0;
+  margin-inline: -10px;
+  padding-inline: 10px;
+  overflow: hidden auto;
+  scrollbar-width: none;
+}
+.leaderboard-list::-webkit-scrollbar { display: none; }
 .leaderboard-list > * { grid-column: 1 / -1; }
 .leaderboard-panel .leaderboard-row {
   display: grid;
@@ -12972,6 +12983,7 @@ button[data-icon=""]::before { content: none; }
   color: var(--muted);
   font-size: 0.6875rem;
 }
+.leaderboard-avatar > [data-dom-island] { display: contents; }
 .leaderboard-avatar img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
 .leaderboard-avatar.is-large { width: 36px; height: 36px; font-size: 0.9375rem; }
 .leaderboard-live { position: absolute; right: -1px; bottom: -1px; width: 8px; height: 8px; border: 2px solid rgb(var(--panel-rgb)); border-radius: 50%; background: var(--success); }
@@ -13028,6 +13040,8 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-option > span > small { grid-area: 2 / 1 / auto / -1; }
 label.leaderboard-option { pointer-events: none; }
 label.leaderboard-option > input { pointer-events: auto; }
+/* A switch waits for the service. It dims only if that takes long enough to notice. */
+.leaderboard-option > input.settings-switch:disabled { transition: background 180ms ease, border-color 180ms ease, opacity 180ms ease 400ms; }
 .leaderboard-identity + .leaderboard-option,
 .leaderboard-section > h3 + .leaderboard-option { border-top: 0; }
 .leaderboard-section .leaderboard-option { padding: 6px 0; }

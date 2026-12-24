@@ -3716,11 +3716,11 @@ body.flat .dash-drawer {
 /* Community leaderboard: the shared page (styles.css) as a table */
 .dash-leaderboard .leaderboard-panel { flex: none; gap: var(--dash-card-gap); margin: 0; padding: 0; overflow: visible; }
 .dash-leaderboard.leaderboard-subpage > .dash-leaderboard-hero { display: none; }
-.dash-leaderboard .leaderboard-tools { position: static; padding: 0; }
+.dash-leaderboard .leaderboard-tools { padding: 0; border: 0; }
 .dash-leaderboard .leaderboard-scopes { margin-left: 0; }
 .dash-leaderboard .leaderboard-rise { max-width: none; height: 62px; margin-left: 28px; }
 .dash-leaderboard .leaderboard-label .leaderboard-link { margin-left: auto; border: 0; background: transparent; font: inherit; cursor: pointer; }
-.dash-leaderboard .leaderboard-list { display: block; margin-inline: -10px; border: 0; }
+.dash-leaderboard .leaderboard-list { display: block; padding: 0; overflow: visible; }
 .dash-leaderboard .leaderboard-row.is-wide {
   grid-template-columns: 30px 28px 32px minmax(150px, 1.3fr) minmax(90px, 0.8fr) minmax(170px, 1.7fr) repeat(2, minmax(74px, 0.5fr));
   column-gap: 12px;

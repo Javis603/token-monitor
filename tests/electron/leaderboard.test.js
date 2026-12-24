@@ -95,6 +95,15 @@ test('joining signs in through the browser and uploads exactly what the preview 
   for (const row of preview) assert.deepEqual(sources.find(source => source.id === row.source).days.find(day => day.date === row.latest.date), JSON.parse(JSON.stringify(row.latest.exact)));
 });
 
+test('a ranking says when it was built, so the App can tell whether it holds the last upload', async (t) => {
+  const { app, server } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 1000))] });
+  await app.join();
+  server.advance(60);
+  await server.rebuild();
+  const board = await app.board({ period: 'month', sort: 'tokens' });
+  assert.ok(board.builtAt > app.status().lastUploadAt);
+});
+
 test('the browser page and the App promise the same things in every language', async () => {
   const [{ TEXT }, { MESSAGES }] = [await load('pages.js'), require('../../src/electron/renderer/i18n.js')];
   assert.deepEqual(Object.keys(TEXT).sort(), Object.keys(MESSAGES).sort());
