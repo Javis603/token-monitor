@@ -766,13 +766,19 @@ test('an incomplete CLI inventory refreshes saved B and retains unsaved A until 
   assert.deepEqual(await read(), [['b@example.test', 'ok', 80]]);
 });
 
-test('the newest expiry for the same grant survives restart but an external sign-in wins', async t => {
+async function checkIsolatedRenewals(t, rotate) {
   let generation = 0;
   const { service, restart, tokenFile, deps, add } = quotaFixture(t, (email, file) => {
     if (email.startsWith('a')) {
       const updated = login(email, 'renewal-' + ++generation);
-      updated.token.expiry = '2030-01-0' + generation + 'T12:00:00Z';
-      writePrivateJsonAtomic(file, updated);
+      if (rotate) {
+        updated.token.refresh_token = 'rotated-' + generation;
+        // A CLI can serialize the same login differently from the file store.
+        fs.writeFileSync(file, JSON.stringify(updated));
+      } else {
+        updated.token.expiry = '2030-01-0' + generation + 'T12:00:00Z';
+        writePrivateJsonAtomic(file, updated);
+      }
     }
   });
   const b = await add('b@example.test');
@@ -780,25 +786,34 @@ test('the newest expiry for the same grant survives restart but an external sign
   initial.token.expiry = '2029-12-31T00:00:00Z';
   writePrivateJsonAtomic(tokenFile, initial);
   const a = (await service.addAccount()).activeId;
-  fs.renameSync(tokenFile, tokenFile + '.held');
-  fs.mkdirSync(tokenFile);
-  await service.readQuota(deps, true);
-  await restart().readQuota(deps, true);
-  fs.rmdirSync(tokenFile);
-  fs.renameSync(tokenFile + '.held', tokenFile);
+  const renewWhileLocked = async () => {
+    fs.renameSync(tokenFile, tokenFile + '.held');
+    fs.mkdirSync(tokenFile);
+    await service.readQuota(deps, true);
+    await restart().readQuota(deps, true);
+    fs.rmdirSync(tokenFile);
+    fs.renameSync(tokenFile + '.held', tokenFile);
+  };
   const resumed = restart();
   const roundTrip = async () => {
     assert.equal((await resumed.switchTo(b)).ok, true);
     assert.equal((await resumed.switchTo(a)).ok, true);
     return JSON.parse(fs.readFileSync(tokenFile)).token.access_token;
   };
+  await renewWhileLocked();
   assert.equal(await roundTrip(), 'renewal-2');
+  await renewWhileLocked();
+  assert.equal(await roundTrip(), 'renewal-4');
+  await renewWhileLocked();
   const external = login('a@example.test', 'external');
   external.token.expiry = initial.token.expiry;
   external.token.refresh_token = 'external-grant';
   writePrivateJsonAtomic(tokenFile, external);
   assert.equal(await roundTrip(), 'external');
-});
+}
+
+test('the newest expiry for the same grant survives restart but an external sign-in wins', t => checkIsolatedRenewals(t, false));
+test('isolated grant rotations survive restart and repeated switches but an external sign-in wins', t => checkIsolatedRenewals(t, true));
 
 test('an unreadable saved entry cannot suppress a working live CLI quota', async t => {
   const { service, storage, deps, add, tokenFile } = quotaFixture(t);
@@ -1079,6 +1094,24 @@ test('startup reclaims abandoned quota homes only for the locked app profile', t
   assert.equal(fs.existsSync(abandoned), false);
   assert.ok(fs.existsSync(other));
   assert.ok(fs.existsSync(prefix + 'unrelated'));
+});
+
+test('removing a CLI login locked since Settings listed it survives restart and clears only its quota', async t => {
+  const { service, restart, storage, tokenFile, add } = quotaFixture(t);
+  const a = await add('a@example.test');
+  const b = await add('b@example.test');
+  const cleared = [];
+  const { invoke } = cliIpc(service, { clearLimits: scope => cleared.push(scope), refreshLimits: async () => {} });
+  const [listed] = (await invoke('cliAccounts')).accounts;
+  assert.equal(listed.id, a);
+  const decrypt = storage.decryptStringAsync;
+  storage.decryptStringAsync = async () => { throw new Error('locked'); };
+  const result = await invoke('removeCliAccount', listed.id, listed.accountEmail);
+  assert.ok(result.ok && result.hasUnreadable);
+  storage.decryptStringAsync = decrypt;
+  assert.deepEqual((await restart().state()).accounts.map(row => row.id), [b]);
+  assert.deepEqual(cleared, [{ provider: 'antigravity', source: 'cli', accountKey: listed.accountKey }]);
+  assert.equal(JSON.parse(fs.readFileSync(tokenFile)).id_token_email, 'b@example.test');
 });
 
 test('an older locked copy cannot restore a removed account when storage recovers', async t => {

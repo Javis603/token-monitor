@@ -444,7 +444,7 @@ test('Antigravity switches a shared row by CLI id and removes only the selected 
       calls.push(['switch', id]);
       return { ok: true, accounts, activeId: id, activeEmail: shared.accountEmail, activeAccountKey: 'a' };
     },
-    removeCliAccount: async id => { calls.push(['cli', id]); return { ok: true, accounts: [] }; },
+    removeCliAccount: async (id, email) => { calls.push(['cli', id, email]); return { ok: true, accounts: [] }; },
     removeAccount: async id => { calls.push(['oauth', id]); return { ok: true, accounts: [] }; }
   });
   h.owner.setup();
@@ -472,7 +472,7 @@ test('Antigravity switches a shared row by CLI id and removes only the selected 
   await h.render();
   await remove();
   await remove();
-  assert.deepEqual(calls, [['switch', 'cli-a'], ['cli', 'cli-a'], ['oauth', 'oauth-a']]);
+  assert.deepEqual(calls, [['switch', 'cli-a'], ['cli', 'cli-a', shared.accountEmail], ['oauth', 'oauth-a']]);
 });
 
 test('MiMo preserves a newer draft entered while refreshing saved accounts', async () => {

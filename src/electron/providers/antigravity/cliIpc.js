@@ -42,7 +42,7 @@ function registerCliAccounts({ ipcMain, getWindow, getService, getQuotaSource, c
   ipcMain.handle('antigravity:addCliAccount', event => service(event).addAccount().then(refresh));
   ipcMain.handle('antigravity:cancelCliLogin', event => service(event).cancelLogin());
   ipcMain.handle('antigravity:switchCliAccount', (event, id) => service(event).switchTo(id));
-  ipcMain.handle('antigravity:removeCliAccount', (event, id) => service(event).remove(id).then(refresh));
+  ipcMain.handle('antigravity:removeCliAccount', (event, id, email) => service(event).remove(id, email).then(refresh));
 }
 
 module.exports = { registerCliAccounts };

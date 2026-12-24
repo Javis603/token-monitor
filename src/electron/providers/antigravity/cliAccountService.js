@@ -53,19 +53,19 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
   async function readAccounts() {
     const { saved, removedIds } = savedEntries();
     if (saved?.length) await checkStorage();
-    /** @type {Map<string, CliCredential & { encrypted: string }>} */
+    /** @type {Map<string, CliCredential & { encrypted: string, renewalSeed?: string }>} */
     const accounts = new Map();
     const unreadable = [];
     for (const encrypted of saved ?? []) {
       try {
         const { result } = await storage.decryptStringAsync(Buffer.from(encrypted, 'base64'));
-        // Accept older encrypted wrappers, but only write plain agy documents.
         const data = JSON.parse(result);
-        const account = parseCliCredential(data?.renewalSeed ? data.contents : result);
+        const renewalSeed = typeof data?.renewalSeed === 'string' ? data.renewalSeed : undefined;
+        const account = parseCliCredential(renewalSeed ? data.contents : result);
         if (account) {
           // A sign-in saved while an older entry was locked wins on recovery.
           const id = accountId(account.email);
-          if (!removedIds.has(id)) accounts.set(id, { ...account, encrypted });
+          if (!removedIds.has(id)) accounts.set(id, { ...account, encrypted, renewalSeed });
           continue;
         }
       } catch { /* Preserve opaque entries even if only one key is unavailable. */ }
@@ -96,23 +96,26 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
     }
   }
 
-  /** @param {CliCredential} credential */
-  async function encrypt(credential) {
-    const bytes = await storage.encryptStringAsync(credential.contents).catch(() => { throw credentialError('credentialStorageUnavailable'); });
+  /** @param {CliCredential} credential @param {string} [renewalSeed] */
+  async function encrypt(credential, renewalSeed) {
+    const value = renewalSeed ? JSON.stringify({ contents: credential.contents, renewalSeed }) : credential.contents;
+    const bytes = await storage.encryptStringAsync(value).catch(() => { throw credentialError('credentialStorageUnavailable'); });
     // Electron 45's async Linux providers select their own key. Accept only
     // Secret Service (v11) and Secret Portal (v12), never the POSIX fallback.
     if (platform === 'linux' && !['v11', 'v12'].includes(bytes.toString('latin1', 0, 3))) {
       throw credentialError('credentialStorageUnavailable');
     }
-    return { ...credential, encrypted: bytes.toString('base64') };
+    return { ...credential, renewalSeed, encrypted: bytes.toString('base64') };
   }
 
-  /** @param {Inventory} inventory @param {Awaited<ReturnType<typeof encrypt>>} account */
-  function save(inventory, account) {
-    const id = accountId(account.email);
-    inventory.removedIds.delete(id);
-    inventory.accounts.set(id, account);
-    writeAccounts(inventory);
+  /** @param {Inventory} inventory @param {Awaited<ReturnType<typeof encrypt>>[]} updates */
+  function save(inventory, ...updates) {
+    for (const account of updates) {
+      const id = accountId(account.email);
+      inventory.removedIds.delete(id);
+      inventory.accounts.set(id, account);
+    }
+    if (updates.length) writeAccounts(inventory);
   }
 
   /** @param {Inventory} inventory @param {{email: string} | null} current */
@@ -199,8 +202,8 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
     return next;
   }
 
-  /** @param {CliCredential} account @param {QuotaDeps} deps */
-  async function probeSaved(account, deps) {
+  /** @param {CliCredential} account @param {QuotaDeps} deps @param {boolean} mayBeLive */
+  async function probeSaved(account, deps, mayBeLive) {
     const command = findAgy(deps.env || process.env);
     if (!command) return null;
     const { home, cleanup, cleanupSync } = await createCliHome(cliHomePrefix);
@@ -221,8 +224,12 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
         const update = lane.then(async () => {
           if (deps.signal?.aborted) return;
           const inventory = await readAccounts();
-          if (inventory.accounts.get(accountId(account.email))?.contents !== account.contents) return;
-          const next = await encrypt(renewed);
+          const previous = inventory.accounts.get(accountId(account.email));
+          if (previous?.contents !== account.contents) return;
+          // A locked live store can hide the exact login we just renewed.
+          // Follow that original copy even across multiple grant rotations.
+          const seed = mayBeLive ? previous.renewalSeed ?? previous.tokenFingerprint : undefined;
+          const next = await encrypt(renewed, seed);
           if (!deps.signal?.aborted) save(inventory, next);
         });
         lane = update.catch(() => {});
@@ -235,10 +242,10 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
     }
   }
 
-  /** @param {CliCredential} account @param {QuotaDeps} deps */
-  async function trackProbe(account, deps) {
+  /** @param {CliCredential} account @param {QuotaDeps} deps @param {boolean} mayBeLive */
+  async function trackProbe(account, deps, mayBeLive) {
     const id = accountId(account.email);
-    const pending = probeSaved(account, deps);
+    const pending = probeSaved(account, deps, mayBeLive);
     probing.set(id, pending);
     try { return await pending; }
     finally { if (probing.get(id) === pending) probing.delete(id); }
@@ -274,7 +281,7 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
         try {
           const reading = account === current
             ? await probeLiveQuota(resolved)
-            : await trackProbe(account, resolved);
+            : await trackProbe(account, resolved, uncertain && !email);
           if (reading && 'accountEmail' in reading && reading.accountEmail === account.email) return reading;
           // Only live usage may fall back to an anonymous device reading.
           if (account === current && reading && !('accountEmail' in reading)) return reading;
@@ -364,17 +371,21 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
         signingIn = undefined;
       }
     },
-    remove: (/** @type {string} */ id) => run(async () => {
+    remove: (/** @type {string} */ id, /** @type {string | undefined} */ listedEmail = undefined) => run(async () => {
+      if (typeof id !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(id)) throw credentialError('cliAccountMissing');
       const inventory = await readAccounts();
-      const removed = inventory.accounts.get(id);
-      if (inventory.accounts.delete(id)) {
+      // A sign-in may have locked since Settings listed it. Only use the
+      // displayed email for quota eviction if it matches the requested ID.
+      let email = inventory.accounts.get(id)?.email;
+      if (inventory.accounts.delete(id) || inventory.unreadable.length) {
+        if (!email && typeof listedEmail === 'string' && accountId(listedEmail) === id) email = listedEmail;
         inventory.removedIds.add(id);
         writeAccounts(inventory);
       }
       const live = await loginStore.read().catch(() => null);
       const current = parseCliCredential(live?.contents);
       return { ...stateFor(inventory, current),
-        removedAccountKey: removed && removed.email !== current?.email ? accountKey(removed.email) : null };
+        removedAccountKey: email && email !== current?.email ? accountKey(email) : null };
     }),
     async switchTo(/** @type {string} */ id) {
       // Let a target probe commit its renewal before the switch cancels
@@ -395,15 +406,20 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
         for (const controller of liveProbes.keys()) controller.abort();
         const live = running.length ? await recheckAfterProbes(initial, running) : initial;
         const departing = live === initial ? current : parseCliCredential(live.contents);
-        // Prefer a newer access token only within the same refresh grant.
-        // A new external login takes precedence, including on older CLI formats.
+        const updates = [];
+        // An unchanged seed is older even if the refresh grant rotated.
+        // Unrelated external sign-ins still take precedence.
         if (departing) {
           const saved = accounts.get(accountId(departing.email));
           const newer = saved && saved.refreshToken === departing.refreshToken && saved.expiresAt > departing.expiresAt;
-          if (!newer && saved?.contents !== departing.contents) {
-            save(inventory, await encrypt(departing));
+          if (!newer && saved?.contents !== departing.contents && saved?.renewalSeed !== departing.tokenFingerprint) {
+            updates.push(await encrypt(departing));
           }
         }
+        // The selected login becomes the starting point for future renewals.
+        // Drop its old seed in the same write as the departing credential.
+        if (selected.renewalSeed) updates.push(await encrypt(selected));
+        save(inventory, ...updates);
         try {
           onSwitching?.();
           await loginStore.replace(live, selected.contents);

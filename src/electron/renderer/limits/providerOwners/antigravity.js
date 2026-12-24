@@ -106,7 +106,7 @@ function renderAntigravityStatus() {
     getContext: host.getAccountContext, preserveScroll: host.preserveScroll,
     enabled: (account, value) => window.tokenMonitor.antigravity.setAccountEnabled(account.id, value),
     remove: account => account.source === 'saved-cli'
-      ? cliAction('remove', () => window.tokenMonitor.antigravity.removeCliAccount(account.id))
+      ? cliAction('remove', () => window.tokenMonitor.antigravity.removeCliAccount(account.id, account.accountEmail))
       : window.tokenMonitor.antigravity.removeAccount(account.id),
     inlineAction: (account, name) => {
       const id = account.cliId || account.id;
