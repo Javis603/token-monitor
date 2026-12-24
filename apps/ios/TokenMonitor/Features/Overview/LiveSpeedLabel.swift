@@ -12,7 +12,7 @@ struct LiveSpeedLabel: View {
             if let reading, reading.tokensPerSecond > 0 {
                 Button { showsModels = true } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "bolt.fill").imageScale(.small).foregroundStyle(reading.isIdle ? Color.secondary : DesignTokens.running)
+                        Image(systemName: "bolt.fill").imageScale(.small)
                         Text(verbatim: "\(Self.text(for: reading.tokensPerSecond)) tok/s")
                             .monospacedDigit()
                             .contentTransition(.numericText())
