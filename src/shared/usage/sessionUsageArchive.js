@@ -3,7 +3,14 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
-const { PERIODS, mergePeriods, normalizeClientName, normalizePeriod } = require('../usage');
+const {
+  PERIODS,
+  mergePeriods,
+  normalizeClientName,
+  normalizeSessionEntry,
+  normalizeSessionId
+} = require('../usage');
+const { REASONIX_CLIENT } = require('../providers/reasonix/paths');
 const { isSessionReasoningEffortClient } = require('../sessionLive');
 const {
   archivedSessionInput,
@@ -65,13 +72,11 @@ function sessionKey(client, sessionId) {
 }
 
 function computeSessionKey(client, sessionId) {
-  const normalized = normalizePeriod({
-    sessions: {
-      candidate: { client, sessionId, totalTokens: 1 }
-    }
-  });
-  const session = Object.values(normalized.sessions)[0];
-  return session ? `${session.client}:${session.sessionId}` : null;
+  const normalizedClient = normalizeClientName(client);
+  const normalizedId = normalizeSessionId(sessionId);
+  if (!normalizedClient || normalizedClient === REASONIX_CLIENT || !normalizedId) return null;
+  const key = `${normalizedClient}:${normalizedId}`;
+  return isReasonixSyntheticSession({ client: normalizedClient, sessionId: normalizedId }, key) ? null : key;
 }
 
 function isPlainRecord(value) {
@@ -96,13 +101,17 @@ function sameJsonValue(left, right) {
     return true;
   }
   if (!isPlainRecord(left) || !isPlainRecord(right)) return isDeepStrictEqual(left, right);
-  const keys = Object.keys(left);
-  if (keys.length !== Object.keys(right).length) return false;
-  for (let i = 0; i < keys.length; i += 1) {
-    const key = keys[i];
+  let leftCount = 0;
+  for (const key in left) {
+    if (!Object.hasOwn(left, key)) continue;
+    leftCount += 1;
     if (!Object.hasOwn(right, key) || !sameJsonValue(left[key], right[key])) return false;
   }
-  return true;
+  let rightCount = 0;
+  for (const key in right) {
+    if (Object.hasOwn(right, key)) rightCount += 1;
+  }
+  return leftCount === rightCount;
 }
 
 function sameJson(left, right) {
@@ -111,8 +120,7 @@ function sameJson(left, right) {
 
 function normalizedSessionFrom(value, fallbackKey) {
   if (isReasonixSyntheticSession(value, fallbackKey)) return null;
-  const period = normalizePeriod({ sessions: { [fallbackKey || 'session']: value } });
-  return Object.values(period.sessions)[0] || null;
+  return normalizeSessionEntry(value, fallbackKey || 'session');
 }
 
 function hasSessionUsage(session) {
@@ -122,13 +130,96 @@ function hasSessionUsage(session) {
 // A title/catalog miss on an unchanged observation is not a new turn. Keep
 // its saved setting, but never fill an explicit clear or a newer observation.
 function sessionWithRetainedSettings(session, previous) {
+  if (!previous) return session;
+  const checkEffort = isSessionReasoningEffortClient(session.client);
+  const canRetainModel = !Object.hasOwn(session, 'latestModel') && Object.hasOwn(previous, 'latestModel');
+  const canRetainEffort = checkEffort && !Object.hasOwn(session, 'reasoningEffort') && Object.hasOwn(previous, 'reasoningEffort');
+  if (!canRetainModel && !canRetainEffort) return session;
   const timestamp = Date.parse(session.lastUsedAt);
-  if (!previous || !Number.isFinite(timestamp) || timestamp !== Date.parse(previous.lastUsedAt)) return session;
-  const retained = {};
-  for (const field of ['latestModel', ...(isSessionReasoningEffortClient(session.client) ? ['reasoningEffort'] : [])]) {
-    if (!Object.hasOwn(session, field) && Object.hasOwn(previous, field)) retained[field] = previous[field];
+  if (!Number.isFinite(timestamp) || timestamp !== Date.parse(previous.lastUsedAt)) return session;
+  const next = { ...session };
+  if (canRetainModel) next.latestModel = previous.latestModel;
+  if (canRetainEffort) next.reasoningEffort = previous.reasoningEffort;
+  return next;
+}
+
+function normalizeSessionUsageArchiveEntry(rawKey, rawEntry) {
+  if (!rawEntry || typeof rawEntry !== 'object') return null;
+  if (isReasonixSyntheticSession(rawEntry, rawKey)) return null;
+  const rawPeriods = rawEntry.periods && typeof rawEntry.periods === 'object'
+    ? rawEntry.periods
+    : rawEntry;
+  const capturedDate = toDate(rawEntry.capturedAt);
+  const capturedAtIso = capturedDate.toISOString();
+  const defaultDay = rawEntry.day ? String(rawEntry.day) : localDay(capturedDate);
+  const defaultMonth = rawEntry.month ? String(rawEntry.month) : localMonth(capturedDate);
+  const entry = {
+    client: '',
+    sessionId: '',
+    capturedAt: capturedAtIso,
+    day: defaultDay,
+    month: defaultMonth,
+    ...(rawEntry.clientIdentityGeneration !== undefined
+      ? { clientIdentityGeneration: numberValue(rawEntry.clientIdentityGeneration) }
+      : {}),
+    periodWindows: {},
+    periods: {}
+  };
+
+  if (rawEntry.days && typeof rawEntry.days === 'object') {
+    for (const [day, rawDay] of Object.entries(rawEntry.days)) {
+      const session = DAY_KEY_RE.test(day) ? normalizedSessionFrom(rawDay?.session, rawKey) : null;
+      if (!session || !hasSessionUsage(session) || !sessionKey(session.client, session.sessionId)) continue;
+      delete session.liveActivity;
+      delete session.waitingForInput;
+      entry.client = session.client;
+      entry.sessionId = session.sessionId;
+      (entry.days ||= {})[day] = {
+        capturedAt: rawDay.capturedAt ? toDate(rawDay.capturedAt).toISOString() : capturedAtIso,
+        session
+      };
+    }
   }
-  return Object.keys(retained).length ? { ...session, ...retained } : session;
+
+  let periodCount = 0;
+  for (const periodName of PERIODS) {
+    const rawPeriod = rawPeriods?.[periodName];
+    if (!rawPeriod) continue;
+    const session = normalizedSessionFrom(rawPeriod, rawKey);
+    if (!session || isReasonixSyntheticSession(session, rawKey)
+      || !hasSessionUsage(session) && rawPeriod.totalTokens !== 0) continue;
+    delete session.liveActivity;
+    delete session.waitingForInput;
+    const key = sessionKey(session.client, session.sessionId);
+    if (!key) continue;
+    entry.client = session.client;
+    entry.sessionId = session.sessionId;
+    entry.periods[periodName] = session;
+    periodCount += 1;
+    const rawWindow = rawEntry.periodWindows?.[periodName];
+    entry.periodWindows[periodName] = {
+      capturedAt: rawWindow?.capturedAt ? toDate(rawWindow.capturedAt).toISOString() : capturedAtIso
+    };
+    if (periodName === 'today') entry.periodWindows[periodName].day = String(rawWindow?.day || defaultDay);
+    if (periodName === 'month') entry.periodWindows[periodName].month = String(rawWindow?.month || defaultMonth);
+  }
+
+  if (!entry.client || !entry.sessionId || periodCount === 0 && !entry.days) return null;
+  if (rawEntry.supersededBy) {
+    if (isLegacyCursorEntry(entry)) {
+      const supersededBy = sessionKey('cursor', String(rawEntry.supersededBy).replace(/^cursor:/, ''));
+      if (supersededBy) entry.supersededBy = supersededBy;
+    } else if (entry.client === 'pi' && isPreSplitEntry(entry) && typeof rawEntry.supersededBy === 'string'
+      && rawEntry.supersededBy.startsWith('omp:')) {
+      const parent = sessionKey('omp', rawEntry.supersededBy.slice(4));
+      if (parent) entry.supersededBy = parent;
+    } else if (entry.client === 'antigravity' && typeof rawEntry.supersededBy === 'string'
+      && rawEntry.supersededBy.startsWith('antigravity:')) {
+      const fork = sessionKey('antigravity', rawEntry.supersededBy.slice('antigravity:'.length));
+      if (fork) entry.supersededBy = fork;
+    }
+  }
+  return entry;
 }
 
 function normalizeSessionUsageArchive(value) {
@@ -137,66 +228,8 @@ function normalizeSessionUsageArchive(value) {
   if (!source || typeof source !== 'object') return normalized;
 
   for (const [rawKey, rawEntry] of Object.entries(source)) {
-    if (!rawEntry || typeof rawEntry !== 'object') continue;
-    if (isReasonixSyntheticSession(rawEntry, rawKey)) continue;
-    const rawPeriods = rawEntry.periods && typeof rawEntry.periods === 'object'
-      ? rawEntry.periods
-      : rawEntry;
-    const entry = {
-      client: '',
-      sessionId: '',
-      capturedAt: toDate(rawEntry.capturedAt).toISOString(),
-      day: String(rawEntry.day || localDay(rawEntry.capturedAt)),
-      month: String(rawEntry.month || localMonth(rawEntry.capturedAt)),
-      ...(rawEntry.clientIdentityGeneration !== undefined
-        ? { clientIdentityGeneration: numberValue(rawEntry.clientIdentityGeneration) }
-        : {}),
-      periodWindows: {},
-      periods: {}
-    };
-
-    for (const [day, rawDay] of Object.entries(rawEntry.days && typeof rawEntry.days === 'object' ? rawEntry.days : {})) {
-      const session = DAY_KEY_RE.test(day) ? normalizedSessionFrom(rawDay?.session, rawKey) : null;
-      if (!session || !hasSessionUsage(session) || !sessionKey(session.client, session.sessionId)) continue;
-      delete session.liveActivity;
-      delete session.waitingForInput;
-      entry.client = session.client;
-      entry.sessionId = session.sessionId;
-      (entry.days ||= {})[day] = { capturedAt: toDate(rawDay.capturedAt || rawEntry.capturedAt).toISOString(), session };
-    }
-
-    for (const periodName of PERIODS) {
-      const session = normalizedSessionFrom(rawPeriods?.[periodName], rawKey);
-      if (!session || isReasonixSyntheticSession(session, rawKey)
-        || !hasSessionUsage(session) && rawPeriods?.[periodName]?.totalTokens !== 0) continue;
-      delete session.liveActivity;
-      delete session.waitingForInput;
-      const key = sessionKey(session.client, session.sessionId);
-      if (!key) continue;
-      entry.client = session.client;
-      entry.sessionId = session.sessionId;
-      entry.periods[periodName] = session;
-      const rawWindow = rawEntry.periodWindows?.[periodName] || {};
-      entry.periodWindows[periodName] = {
-        capturedAt: toDate(rawWindow.capturedAt || rawEntry.capturedAt).toISOString()
-      };
-      if (periodName === 'today') entry.periodWindows[periodName].day = String(rawWindow.day || rawEntry.day || localDay(rawEntry.capturedAt));
-      if (periodName === 'month') entry.periodWindows[periodName].month = String(rawWindow.month || rawEntry.month || localMonth(rawEntry.capturedAt));
-    }
-
-    if (!entry.client || !entry.sessionId || Object.keys(entry.periods).length === 0 && !entry.days) continue;
-    const supersededBy = sessionKey('cursor', String(rawEntry.supersededBy || '').replace(/^cursor:/, ''));
-    if (rawEntry.supersededBy && supersededBy && isLegacyCursorEntry(entry)) entry.supersededBy = supersededBy;
-    if (entry.client === 'pi' && isPreSplitEntry(entry) && typeof rawEntry.supersededBy === 'string'
-      && rawEntry.supersededBy.startsWith('omp:')) {
-      const parent = sessionKey('omp', rawEntry.supersededBy.slice(4));
-      if (parent) entry.supersededBy = parent;
-    }
-    if (entry.client === 'antigravity' && typeof rawEntry.supersededBy === 'string'
-      && rawEntry.supersededBy.startsWith('antigravity:')) {
-      const fork = sessionKey('antigravity', rawEntry.supersededBy.slice('antigravity:'.length));
-      if (fork) entry.supersededBy = fork;
-    }
+    const entry = normalizeSessionUsageArchiveEntry(rawKey, rawEntry);
+    if (!entry) continue;
     const key = `${entry.client}:${entry.sessionId}`;
     const previous = normalized.sessions[key];
     if (!previous) normalized.sessions[key] = entry;
@@ -968,6 +1001,7 @@ module.exports = {
   captureSessionUsageArchive,
   clearSessionUsageArchive,
   normalizeSessionUsageArchive,
+  normalizeSessionUsageArchiveEntry,
   readSessionUsageArchive,
   sessionUsageArchiveDate,
   sessionUsageArchivePath,
