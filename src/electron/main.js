@@ -2485,7 +2485,7 @@ function syncAntigravityAuthWatcher() {
 
 function observeLocalCollectedLimits(limits) {
   if (!limits) return;
-  if (getLocalAccountSnapshotsStore().recordLiveLimits(limits, settings)) {
+  if (getLocalAccountSnapshotsStore().recordLiveLimits(limits, settings, { localDeviceId: settings?.deviceId })) {
     scheduleRememberedBoundaryTimer();
     pushSettingsToRenderer();
   }
@@ -8169,7 +8169,9 @@ app.whenReady().then(() => {
       void startStatsStream();
     }
     applySavedTraySettings(windowChange);
-    getLocalAccountSnapshotsStore().recordLiveLimits(lastCollectedDevice?.limits || latestStats?.limits, settings);
+    if (lastCollectedDevice?.limits) {
+      getLocalAccountSnapshotsStore().recordLiveLimits(lastCollectedDevice.limits, settings, { localDeviceId: settings?.deviceId });
+    }
     syncAntigravityAuthWatcher();
     scheduleRememberedBoundaryTimer();
     publishSettingsChange(publication);

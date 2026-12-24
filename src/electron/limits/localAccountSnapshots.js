@@ -178,10 +178,15 @@ function createLocalAccountSnapshotsStore({ filePath, now = Date.now }) {
     return state.providers[provider];
   }
 
-  /** @param {any} limitsSummary @param {any} settings */
-  function recordLiveLimits(limitsSummary, settings) {
+  /**
+   * @param {any} limitsSummary
+   * @param {any} settings
+   * @param {{ localDeviceId?: string }} [options]
+   */
+  function recordLiveLimits(limitsSummary, settings, { localDeviceId } = {}) {
     const rows = Array.isArray(limitsSummary?.providers) ? limitsSummary.providers : [];
     if (!rows.length) return false;
+    const localId = String(localDeviceId || settings?.deviceId || '').trim();
     const nowMs = now();
     const seenIso = new Date(nowMs).toISOString();
     let changed = false;
@@ -196,6 +201,7 @@ function createLocalAccountSnapshotsStore({ filePath, now = Date.now }) {
         && !row.stale
         && !row.rememberedLocal
         && policy.allowedSources.has(row.source)
+        && (!localId || !row.sourceDeviceId || String(row.sourceDeviceId).trim() === localId)
         && typeof row.accountKey === 'string'
         && row.accountKey.trim().length > 0
         && (!policy.requiresEmail || Boolean(String(row.accountEmail || '').trim()))
@@ -340,51 +346,75 @@ function createLocalAccountSnapshotsStore({ filePath, now = Date.now }) {
       if (!policy.isEnabled(settings) || !enabledProviders.has(provider)) continue;
       const bucket = state.providers[provider];
       const storedEntries = bucket ? sortNewestFirst(Object.values(bucket.accounts)) : [];
+      const storedByKey = new Map(storedEntries.map((entry) => [entry.accountKey, entry]));
       /** @type {any[]} */
       const current = nextProviders || stats.limits.providers;
       const providerRows = current.filter((/** @type {any} */ row) => row?.provider === provider);
+      const isLocalRow = (/** @type {any} */ row) => !row?.sourceDeviceId || (Boolean(localDeviceId) && row.sourceDeviceId === localDeviceId);
+      const isRetainedUnavailableLocal = (/** @type {any} */ row) => Boolean(
+        row?.accountKey
+        && isLocalRow(row)
+        && policy.allowedSources.has(row.source)
+        && !row.rememberedLocal
+        && row.status === 'unavailable'
+        && storedByKey.has(row.accountKey)
+      );
+      const toRememberedRow = (/** @type {StoredSnapshot} */ entry) => ({
+        provider,
+        accountKey: entry.accountKey,
+        accountEmail: entry.accountEmail,
+        accountLabel: entry.accountLabel,
+        source: entry.source,
+        sourceDetail: entry.sourceDetail,
+        sourceDeviceId: localDeviceId || '',
+        status: 'ok',
+        stale: false,
+        rememberedLocal: true,
+        rememberedAt: entry.lastSeenAt,
+        updatedAt: entry.updatedAt,
+        windows: entry.windows.map((window) => evaluateRememberedWindow(window, entry.windows, nowMs)),
+        resetCredits: entry.resetCredits ? structuredClone(entry.resetCredits) : null
+      });
       const existingKeys = new Set(
         providerRows
-          .filter((/** @type {any} */ row) => row?.accountKey && (row.status === 'ok' || (Array.isArray(row.windows) && row.windows.length > 0)))
+          .filter((/** @type {any} */ row) => row?.accountKey
+            && !isRetainedUnavailableLocal(row)
+            && (row.status === 'ok' || (Array.isArray(row.windows) && row.windows.length > 0)))
           .map((/** @type {any} */ row) => row.accountKey)
       );
+      /** @type {Set<string>} */
+      const replacedKeys = new Set();
 
-      const rememberedRows = storedEntries
-        .filter((entry) => !existingKeys.has(entry.accountKey))
-        .map((entry) => ({
-          provider,
-          accountKey: entry.accountKey,
-          accountEmail: entry.accountEmail,
-          accountLabel: entry.accountLabel,
-          source: entry.source,
-          sourceDetail: entry.sourceDetail,
-          sourceDeviceId: localDeviceId || '',
-          status: 'ok',
-          stale: false,
-          rememberedLocal: true,
-          rememberedAt: entry.lastSeenAt,
-          updatedAt: entry.updatedAt,
-          windows: entry.windows.map((window) => evaluateRememberedWindow(window, entry.windows, nowMs)),
-          resetCredits: entry.resetCredits ? structuredClone(entry.resetCredits) : null
-        }));
-
-      const dropPlaceholder = rememberedRows.length > 0
+      const dropPlaceholder = storedEntries.some((entry) => !existingKeys.has(entry.accountKey))
         && providerRows.length === 1
         && !providerRows[0].accountKey
         && (!Array.isArray(providerRows[0].windows) || providerRows[0].windows.length === 0)
         && (providerRows[0].status === 'notConfigured' || providerRows[0].status === 'unavailable');
 
-      let mutated = rememberedRows.length > 0;
+      let mutated = false;
       const tagged = current.map((/** @type {any} */ row) => {
         if (row?.provider !== provider) return row;
         if (dropPlaceholder && row === providerRows[0]) return null;
-        const isLocalRow = !row.sourceDeviceId || (Boolean(localDeviceId) && row.sourceDeviceId === localDeviceId);
-        if (isLocalRow && policy.allowedSources.has(row.source) && row.status === 'ok' && !row.stale && !row.localActive) {
+        if (isRetainedUnavailableLocal(row)) {
+          if (replacedKeys.has(row.accountKey)) {
+            mutated = true;
+            return null;
+          }
+          replacedKeys.add(row.accountKey);
+          mutated = true;
+          const entry = /** @type {StoredSnapshot} */ (storedByKey.get(row.accountKey));
+          return toRememberedRow(entry);
+        }
+        if (isLocalRow(row) && policy.allowedSources.has(row.source) && row.status === 'ok' && !row.stale && !row.localActive) {
           mutated = true;
           return { ...row, localActive: true };
         }
         return row;
       });
+      const rememberedRows = storedEntries
+        .filter((entry) => !existingKeys.has(entry.accountKey) && !replacedKeys.has(entry.accountKey))
+        .map(toRememberedRow);
+      if (rememberedRows.length > 0) mutated = true;
       if (!mutated) continue;
 
       const rebuilt = [];

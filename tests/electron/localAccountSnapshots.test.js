@@ -400,3 +400,60 @@ test('coalesces identical multi-row live writes within 60s without flapping acti
   assert.equal(store.recordLiveLimits({ providers: [rowA, rowB] }, enabledCliSettings), false);
   assert.equal(store.getRevision(), rev1);
 });
+
+test('recordLiveLimits rejects foreign sourceDeviceId rows and main.js avoids aggregate fallback', (t) => {
+  const dir = makeTempDir(t);
+  const filePath = path.join(dir, 'local-account-snapshots.json');
+  const store = createLocalAccountSnapshotsStore({ filePath, now: () => Date.parse('2026-12-24T00:00:00.000Z') });
+  const localSettings = { ...enabledCliSettings, deviceId: 'dev-local' };
+
+  // Foreign row rejected via explicit localDeviceId or settings.deviceId.
+  const remoteRow = antigravityRow({ accountKey: 'agy-remote', accountEmail: 'remote@example.com', sourceDeviceId: 'dev-remote' });
+  assert.equal(store.recordLiveLimits({ providers: [remoteRow] }, localSettings, { localDeviceId: 'dev-local' }), false);
+  assert.equal(store.recordLiveLimits({ providers: [remoteRow] }, localSettings), false);
+  assert.deepEqual(store.list('antigravity', localSettings), []);
+
+  // Matching device and device-less local rows accepted.
+  const localRow = antigravityRow({ accountKey: 'agy-local', accountEmail: 'local@example.com', sourceDeviceId: 'dev-local' });
+  const unsetRow = antigravityRow({ accountKey: 'agy-unset', accountEmail: 'unset@example.com', sourceDeviceId: '' });
+  assert.equal(store.recordLiveLimits({ providers: [remoteRow, localRow, unsetRow] }, localSettings, { localDeviceId: 'dev-local' }), true);
+  assert.deepEqual(
+    store.list('antigravity', localSettings).map((entry) => entry.accountKey).sort(),
+    ['agy-local', 'agy-unset']
+  );
+
+  // main.js must never fall back to aggregate latestStats?.limits when seeding snapshots.
+  const mainSource = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
+  assert.doesNotMatch(mainSource, /recordLiveLimits\([^)]*latestStats\?\.limits/);
+});
+
+test('projectStats replaces retained unavailable local CLI/RPC rows with reset-evaluated remembered row', (t) => {
+  const dir = makeTempDir(t);
+  const filePath = path.join(dir, 'local-account-snapshots.json');
+  const store = createLocalAccountSnapshotsStore({ filePath, now: () => Date.parse('2026-12-24T00:00:00.000Z') });
+  const cliRow = antigravityRow({ accountKey: 'agy-cli', accountEmail: 'cli@example.com', source: 'cli', sourceDeviceId: 'dev-1' });
+  const rpcRow = antigravityRow({ accountKey: 'agy-rpc', accountEmail: 'rpc@example.com', source: 'rpc', sourceDeviceId: 'dev-1' });
+  store.recordLiveLimits({ providers: [cliRow, rpcRow] }, enabledCliSettings, { localDeviceId: 'dev-1' });
+
+  const afterResetMs = Date.parse('2026-12-24T03:00:00.000Z');
+  const retainedCli = { ...cliRow, status: 'unavailable' };
+  const retainedCliDup = { ...cliRow, status: 'unavailable' };
+  const retainedRpc = { ...rpcRow, status: 'unavailable' };
+  const remoteUnavailable = antigravityRow({ accountKey: 'agy-cli', accountEmail: 'cli@example.com', source: 'cli', sourceDeviceId: 'dev-remote', status: 'unavailable' });
+  const oauthUnavailable = antigravityRow({ accountKey: 'agy-cli', accountEmail: 'cli@example.com', source: 'oauth', sourceDeviceId: 'dev-1', status: 'unavailable' });
+
+  const projected = store.projectStats(
+    { limits: { providers: [retainedCli, retainedCliDup, retainedRpc, remoteUnavailable, oauthUnavailable] } },
+    enabledCliSettings,
+    { localDeviceId: 'dev-1', nowMs: afterResetMs }
+  );
+
+  const agyCliRemembered = projected.limits.providers.filter((/** @type {any} */ r) => r.accountKey === 'agy-cli' && r.rememberedLocal);
+  const agyRpcRemembered = projected.limits.providers.filter((/** @type {any} */ r) => r.accountKey === 'agy-rpc' && r.rememberedLocal);
+  assert.equal(agyCliRemembered.length, 1);
+  assert.equal(agyRpcRemembered.length, 1);
+  assert.equal(agyCliRemembered[0].windows[0].unverifiedReset, true);
+  assert.equal(agyRpcRemembered[0].windows[0].unverifiedReset, true);
+  assert.equal(projected.limits.providers.some((/** @type {any} */ r) => r.sourceDeviceId === 'dev-remote' && r.status === 'unavailable' && !r.rememberedLocal), true);
+  assert.equal(projected.limits.providers.some((/** @type {any} */ r) => r.source === 'oauth' && r.status === 'unavailable' && !r.rememberedLocal), true);
+});
