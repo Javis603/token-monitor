@@ -104,6 +104,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
       getPrimaryDisplay: () => displays[0]
     },
     canPositionWindow: () => true,
+    keepIntendedSize: require('../../src/electron/windowState').keepIntendedSize,
     normalWindowBounds: require('../../src/electron/windowState').normalWindowBounds,
     saveSettings() {},
     updateDesktopLiveRate() {}, dashboardLiveRates: { all: null, devices: {} }, dashboardLiveRatesSent: null,

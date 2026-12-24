@@ -67,9 +67,9 @@ const {
 } = require('./networkProxy');
 const {
   expandedBoundsForCollapse,
+  keepIntendedSize,
   normalWindowBounds,
   persistWindowState,
-  popoverSize,
   restoreWindowMaximized,
   restoreWindowMaximizedForReveal,
   setWindowMaximizable,
@@ -1575,7 +1575,7 @@ function maybeCollapseFloatingBubble(bounds) {
   const display = displayForBounds(bounds);
   if (!display) return false;
   const collapsedArea = collapsedAreaForDisplay(display);
-  const plan = floatingBubbleCollapsePlan(expandedBoundsForCollapse(mainWindow, bounds), display.workArea, settings, {
+  const plan = floatingBubbleCollapsePlan(intendedWindowBounds(expandedBoundsForCollapse(mainWindow, bounds)), display.workArea, settings, {
     collapsed: floatingBubbleState.collapsed,
     suppressNextCollapse: floatingBubbleState.suppressNextCollapse,
     collapsedArea,
@@ -1724,9 +1724,9 @@ function persistBoundsSoon() {
     const prev = settings.windowBounds || {};
     if (settings?.trayMode) {
       // Popover x/y is anchored to the tray icon each open; only the size carries over.
-      const size = popoverSize(next, restoredBounds(prev) || DEFAULT_WINDOW);
-      if (prev.width === size.width && prev.height === size.height) return;
-      settings.windowBounds = { ...prev, ...size };
+      const { width, height } = intendedWindowBounds(next);
+      if (prev.width === width && prev.height === height) return;
+      settings.windowBounds = { ...prev, width, height };
     } else if (floatingBubbleState.collapsed && floatingBubbleState.expandedBounds) {
       const bubbleBounds = floatingBubbleLayoutBounds(next, floatingBubbleState.contentSize, floatingBubbleState.collapsedBounds);
       const display = displayForBounds(bubbleBounds);
@@ -1737,11 +1737,17 @@ function persistBoundsSoon() {
         next.x = prev.x;
         next.y = prev.y;
       }
-      if (prev.x === next.x && prev.y === next.y && prev.width === next.width && prev.height === next.height) return;
-      settings.windowBounds = next;
+      persistWindowBounds(intendedWindowBounds(next));
+      return;
     }
     saveSettings();
   }, 400);
+}
+
+// The live size decides only when the user changed it, which also keeps a resize
+// whose debounced save is still pending.
+function intendedWindowBounds(bounds) {
+  return bounds && keepIntendedSize(bounds, restoredBounds(settings.windowBounds) || DEFAULT_WINDOW);
 }
 
 function applyZoomFactor(target = mainWindow, zoomFactor = settings.zoomFactor) {
@@ -4480,7 +4486,7 @@ function revealPopover(clickPoint, summon) {
   applyMacActivationPolicy();
   applyMacSpaceBehavior(true);
   applyWindowSettings();
-  const size = popoverSize(mainWindow.getBounds(), restoredBounds(settings.windowBounds) || DEFAULT_WINDOW);
+  const size = intendedWindowBounds(mainWindow.getBounds());
   const target = popoverBounds(tray, size.width, size.height, { clickPoint });
   mainWindow.setBounds(target);
   suppressNextBlurHide = true;
@@ -6928,6 +6934,9 @@ function createWindow(boundsOverride, options = {}) {
       beforeReveal: refreshWindowsBackdrop
     })
     : new BrowserWindow(windowOptions);
+  // Windows applies a size and a position in several rounded steps while creating
+  // the window, up to 8 DIP too large at 125%. Setting both at once does not.
+  if (process.platform === 'win32' && !collapsedFloatingBubble && typeof bounds.x === 'number') win.setBounds(bounds);
   mainWindow = win;
   mainWindowHibernated = false;
   const popoverReveal = options.popoverReveal;
@@ -6945,11 +6954,11 @@ function createWindow(boundsOverride, options = {}) {
       return;
     }
     stopPersistBoundsTimer();
-    persistWindowState(settings, saveSettings, normalWindowBounds(win), true);
+    persistWindowState(settings, saveSettings, intendedWindowBounds(normalWindowBounds(win)), true);
   });
   win.on('unmaximize', () => {
     if (!shouldTrackWindowMaximized(settings, floatingBubbleState)) return;
-    persistWindowState(settings, saveSettings, normalWindowBounds(win), false);
+    persistWindowState(settings, saveSettings, intendedWindowBounds(normalWindowBounds(win)), false);
     persistBoundsSoon();
   });
   if (!options.previousWindow) win.webContents.setWindowOpenHandler(({ url }) => {
@@ -7114,7 +7123,7 @@ function replaceMainWindow(bounds, options = {}) {
     const wasFocused = old && !old.isDestroyed() ? old.isFocused() : false;
     // Build the new window first so total window count never drops to 0
     // (otherwise window-all-closed fires and quits the app on Windows).
-    createWindow(bounds ?? old.getBounds(), {
+    createWindow(bounds ?? intendedWindowBounds(old.getBounds()), {
       previousWindow: process.platform === 'win32' ? old : undefined,
       collapsedFloatingBubble: options.collapsedFloatingBubble === true,
       suppressInitialNumberAnimation: options.suppressInitialNumberAnimation === true,
@@ -7217,7 +7226,7 @@ function persistDashboardWindowBounds(win) {
     bounds.x = settings.dashboardWindowBounds?.x;
     bounds.y = settings.dashboardWindowBounds?.y;
   }
-  persistWindowBounds(bounds, 'dashboardWindowBounds');
+  persistWindowBounds(keepIntendedSize(bounds, restoredDashboardBounds()), 'dashboardWindowBounds');
 }
 
 function restoredDashboardBounds() {
