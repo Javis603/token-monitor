@@ -117,12 +117,12 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
     return { verifier, path: `/login?${query}` };
   }
 
-  async function join(id, login, source, name = '') {
+  async function join(id, login, source, name = '', fresh = false) {
     const { verifier, path: loginPath } = startLogin(source);
     const { cookie } = await signIn(loginPath, { id, login, name });
     const done = await call('POST', loginPath, { headers: { cookie, origin: ORIGIN } });
     const code = new URL(done.headers.get('location')).searchParams.get('code');
-    return (await call('POST', '/v1/token', { body: { code, verifier } })).body.key;
+    return (await call('POST', '/v1/token', { body: { code, verifier, fresh } })).body.key;
   }
 
   // The maintainer opens an account's review page and presses a button on it.

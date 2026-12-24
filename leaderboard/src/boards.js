@@ -174,9 +174,17 @@ export async function rebuildBoards(env, now) {
     putMeta(db, 'trend_day', utcDay),
     db.prepare('DELETE FROM logins WHERE expires_at < ?').bind(now));
   }
-  const written = await db.batch([...writes, db.prepare("SELECT value FROM meta WHERE key = 'removals'")]);
-  // Someone removed since the scan is on these boards again.
-  if (written.at(-1).results[0]?.value !== meta.removals) return rebuildBoards(env, now);
+  // Turns NULL when someone was removed since the scan. The NOT NULL column then fails the whole
+  // batch, so nobody who is gone gets published again.
+  writes.push(db.prepare(`INSERT INTO meta (key, value)
+    VALUES ('removals', CASE WHEN (SELECT value FROM meta WHERE key = 'removals') IS ?1 THEN coalesce(?1, '0') END)
+    ON CONFLICT (key) DO UPDATE SET value = excluded.value`).bind(meta.removals ?? null));
+  try {
+    await db.batch(writes);
+  } catch (error) {
+    if (!/NOT NULL constraint failed: meta\.value/.test(String(error?.message))) throw error;
+    return rebuildBoards(env, now);
+  }
   await refresh(db, outdated, now);
 }
 

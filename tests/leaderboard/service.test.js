@@ -69,6 +69,20 @@ test('joining again after leaving never repeats a revision that a running job ma
   assert.ok(revision() > before);
 });
 
+test('a failed count does not cost a device its new key, and is made up for within a minute', async (t) => {
+  const service = await createService(t);
+  const relay = await service.join(1, 'ann', A);
+  await service.upload(relay, [source(A, usage(1000)), source(B, usage(500, '2026-12-01'))]);
+  const { prepare } = service.db;
+  t.mock.method(console, 'error', () => {});
+  service.db.prepare = (sql) => { if (sql.startsWith('SELECT source, month, data')) throw new Error('D1 is busy'); return prepare(sql); };
+  const key = await service.join(1, 'ann', B, '', true);
+  service.db.prepare = prepare;
+  assert.match(key, /^[a-f0-9]{64}$/);
+  await service.rebuild();
+  assert.equal((await board(service)).rows[0].tokens, 1000);
+});
+
 test('a renamed device with identical numbers is counted once', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);
@@ -309,11 +323,10 @@ test('usage a device further east sent early stays in the week and is ranked onc
   assert.equal(await tokens('month'), 800);
   assert.equal(await tokens('week'), 1000);
 
-  const written = service.db.written.rows;
+  const revision = () => service.db.sqlite.prepare('SELECT rev FROM accounts').get().rev;
+  const before = revision();
   await service.rebuild();
-  const usual = service.db.written.rows - written;
-  await service.rebuild();
-  assert.equal(service.db.written.rows, written + 2 * usual, 'the account is refreshed once, not every minute');
+  assert.equal(revision(), before, 'the account is refreshed once, not every minute');
 });
 
 test('a finished month stays open for late uploads, then its ranking is fixed', async (t) => {
@@ -651,6 +664,20 @@ test('someone who leaves while the ranking is built is not put back, not even in
   await service.rebuild();
   await Promise.all([bob, cy].map(key => service.call('DELETE', '/v1/me', { key })));
   assert.deepEqual(ranked(), [], 'two people leaving at once');
+});
+
+test('a ranking built from before someone left is never stored, even when the job stops there', async (t) => {
+  const service = await createService(t);
+  const [ann, bob] = [await service.join(1, 'ann', A), await service.join(2, 'bob', B)];
+  await service.upload(ann, [source(A, usage(100))]);
+  await service.upload(bob, [source(B, usage(200))]);
+  await service.rebuild();
+  service.interrupt('before', async () => {
+    await service.call('DELETE', '/v1/me', { key: ann });
+    service.interrupt('before', () => { throw new Error('stopped'); });
+  });
+  await assert.rejects(service.rebuild(), /stopped/);
+  assert.deepEqual(JSON.parse(service.db.sqlite.prepare("SELECT data FROM boards WHERE key = 'month' AND sort = 'tokens'").get().data).ids, [2]);
 });
 
 test('hiding an account survives deleting and joining again', async (t) => {

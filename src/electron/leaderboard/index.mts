@@ -80,7 +80,7 @@ export function connectLeaderboard({ url, userData, fetch: request, ipcMain, ope
     openProfile: (login) => (/^[\w-]{1,50}$/.test(login) ? openExternal(`https://github.com/${login}`) : undefined),
     join: async (choice?: JoinChoice) => { await service?.join(choice); return currentStatus(); },
     cancelJoin: () => service?.cancelJoin(),
-    setDeviceIncluded: (source, included) => { service?.setDeviceIncluded(String(source), included === true); return currentStatus(); },
+    setDeviceIncluded: async (source, included) => { await service?.setDeviceIncluded(String(source), included === true); return currentStatus(); },
     setPaused: (paused) => { service?.setPaused(paused === true); return currentStatus(); },
     setPace: (every) => { service?.setPace(Number(every)); return currentStatus(); },
     setShowLive: async (showLive) => { await service?.setShowLive(showLive === true); return currentStatus(); },

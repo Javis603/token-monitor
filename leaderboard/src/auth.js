@@ -4,10 +4,8 @@
 // together with the PKCE verifier the App kept, and buys an upload-only key. The App
 // never sees a GitHub token.
 import { HttpError, hmac, randomToken, readJson, sameSecret, sha256 } from './http.js';
-import { deleteAccount } from './account.js';
-import { refresh } from './boards.js';
+import { deleteAccount, dropDevice, recount } from './account.js';
 import { TEXT, page } from './pages.js';
-import { loadPrices } from './prices.js';
 
 const CODE_MS = 60_000;
 // Signing in again replaces the oldest device beyond these.
@@ -69,21 +67,14 @@ export async function exchangeCode(request, env, now) {
     db.prepare(`DELETE FROM keys WHERE hash IN (SELECT hash FROM keys WHERE account_id = (SELECT account_id FROM keys WHERE hash = ?)
       ORDER BY created_at DESC LIMIT -1 OFFSET ?)`).bind(hash, MAX_KEYS),
     // Without past usage, what another device relayed for this one goes as well.
-    ...(fresh === true ? [
-      db.prepare('DELETE FROM usage WHERE (account_id, source) = (SELECT account_id, source FROM keys WHERE hash = ?)').bind(hash),
-      db.prepare(`UPDATE accounts SET price_rev = '', all_time = json_remove(all_time, '$."' || (SELECT source FROM keys WHERE hash = ?1) || '"')
-        WHERE id = (SELECT account_id FROM keys WHERE hash = ?1)`).bind(hash)
-    ] : []),
+    ...(fresh === true ? dropDevice(db, 'SELECT account_id, source FROM keys WHERE hash = ?', hash) : []),
     // A relayed copy already on its way has to notice that this device now speaks for itself.
     db.prepare('UPDATE accounts SET rev = rev + 1 WHERE id = (SELECT account_id FROM keys WHERE hash = ?)').bind(hash),
     db.prepare('SELECT id, created_at FROM accounts WHERE id = (SELECT account_id FROM keys WHERE hash = ?)').bind(hash)
   ]);
   const [account] = done.at(-1).results;
   if (!account) throw new HttpError(400, 'invalid_code');
-  if (fresh === true) {
-    await loadPrices(db);
-    await refresh(db, [account.id], now);
-  }
+  if (fresh === true) await recount(db, account.id, now);
   // Tells the App whether this is the membership it knew: joining again after leaving is a new one.
   return { key, account: `${account.id}-${account.created_at}` };
 }

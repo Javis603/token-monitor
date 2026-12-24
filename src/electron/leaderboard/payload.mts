@@ -121,6 +121,8 @@ export function allTimeTypes(period: AllTime | undefined, days: Day[]): { allTim
 
 const dayHash = (day: Day) => crypto.createHash('sha256').update(JSON.stringify([day.tools, day.models])).digest('base64url').slice(0, 12);
 
+const withdrawal = (source: string, date: string): Change => ({ source, day: { date, tools: {}, models: {} }, hash: '' });
+
 /**
  * What to send next, newest month first, given what the service already has.
  * A day is only withdrawn when the person chose to leave it out; one that merely went
@@ -141,10 +143,15 @@ export function planUpload({ devices, sent, publicModel, since = '' }: PlanInput
       if (known[date] ? known[date] !== hash : Object.keys(day.tools).length) changes.push({ source, day, hash });
     }
     for (const date of Object.keys(known)) {
-      if (!included || date < since) changes.push({ source, day: { date, tools: {}, models: {} }, hash: '' });
+      if (!included || date < since) changes.push(withdrawal(source, date));
     }
     // Someone who left out past usage would send it with the total.
     if (!since) totals.set(source, allTimeTypes(period, built));
+  }
+  // A device that went missing keeps its days, but not those from before the start.
+  for (const [source, known] of Object.entries(sent)) {
+    if (devices.some(device => device.source === source)) continue;
+    for (const date of Object.keys(known)) if (date < since) changes.push(withdrawal(source, date));
   }
   changes.sort((a, b) => (a.day.date < b.day.date ? 1 : a.day.date > b.day.date ? -1 : 0));
   const months = [...new Set(changes.map(change => change.day.date.slice(0, 7)))];

@@ -16,10 +16,10 @@ const historyDay = (date, tokens, model = 'gpt-6.1-sol') => ({
 const deviceHistory = (deviceId, ...daily) => ({ deviceId, displayName: `${deviceId} name`, historyAvailable: true, history: { daily } });
 
 // The App's service talking to the real leaderboard code, with a scripted browser.
-async function createApp(t, { devices, browser, prices = {} } = {}) {
+async function createApp(t, { devices, browser, prices = {}, key = '' } = {}) {
   // Noon on this computer, so 23 December is today in every time zone.
   const server = await createService(t, { now: new Date(2026, 11, 23, 12).toISOString() });
-  const store = { key: '', state: null, devices, requests: [], reads: [], lookups: [], finish: finishInBrowser };
+  const store = { key, state: null, devices, requests: [], reads: [], lookups: [], finish: finishInBrowser };
   const timers = new Map();
   let nextTimer = 1;
   async function finishInBrowser(url, user = { id: 1, login: 'ann', name: 'Ann' }) {
@@ -42,7 +42,7 @@ async function createApp(t, { devices, browser, prices = {} } = {}) {
     },
     openExternal: browser ? (url) => browser(url, store) : (url) => { store.page = finishInBrowser(url); },
     language: () => 'ja',
-    credentials: { read: () => store.key, write: (key) => { store.savedFirst = store.state; store.key = key; }, remove: () => { store.key = ''; } },
+    credentials: { read: () => store.key, write: (key) => { store.savedFirst = { ...store.state, key: store.key }; store.key = key; }, remove: () => { store.key = ''; } },
     readState: () => store.state,
     writeState: (state) => { store.state = state && JSON.parse(JSON.stringify(state)); },
     localDeviceId: () => 'laptop',
@@ -281,7 +281,7 @@ test('leaving a device out withdraws its days and keeps the rest', async (t) => 
   await runTimer();
   assert.equal((await board())[0].tokens, 500);
   store.devices = store.devices.slice(0, 1);
-  app.setDeviceIncluded(deviceSource('desktop'), false);
+  await app.setDeviceIncluded(deviceSource('desktop'), false);
   await runTimer();
   assert.equal((await board())[0].tokens, 200);
 });
@@ -296,15 +296,15 @@ test('a choice made while an upload is prepared or sent counts for it', async (t
   assert.equal((await board()).length, 0, 'paused');
   assert.deepEqual(waits(), []);
 
-  store.reading = async () => { store.reading = null; app.setDeviceIncluded(deviceSource('desktop'), false); };
+  store.reading = async () => { store.reading = null; await app.setDeviceIncluded(deviceSource('desktop'), false); };
   app.setPaused(false);
   await runTimer();
   await runTimer();
   assert.equal((await board())[0].tokens, 200, 'left out while the history was read');
 
   app.setPace(86_400);
-  app.setDeviceIncluded(deviceSource('desktop'), true);
-  store.answer = () => { store.answer = null; app.setDeviceIncluded(deviceSource('desktop'), false); };
+  await app.setDeviceIncluded(deviceSource('desktop'), true);
+  store.answer = () => { store.answer = null; void app.setDeviceIncluded(deviceSource('desktop'), false); };
   await runTimer();
   assert.equal((await board())[0].tokens, 500);
   assert.deepEqual(waits(), [300_000], 'left out while it was sent, which does not wait a day');
@@ -322,7 +322,7 @@ test('a device left out after an upload whose answer got lost is still withdrawn
   assert.equal(app.status().error, 'unavailable');
   assert.equal((await board())[0].tokens, 500);
   store.lost = false;
-  app.setDeviceIncluded(deviceSource('desktop'), false);
+  await app.setDeviceIncluded(deviceSource('desktop'), false);
   server.advance(60);
   await runTimer();
   assert.equal((await board())[0].tokens, 200);
@@ -333,6 +333,52 @@ test('a day or device that goes missing locally is not withdrawn', () => {
   assert.equal(first.batch.length, 1);
   const sent = { a: { '2026-12-22': first.batch[0].hash }, gone: { '2026-12-22': 'x' } };
   assert.equal(planUpload({ devices: [{ source: 'a', included: true, days: [] }], sent, publicModel: String }).batch.length, 0);
+});
+
+test('leaving out the past also withdraws the past of a device that went missing', () => {
+  const sent = { gone: { '2026-12-22': 'a', '2026-12-23': 'b' } };
+  const plan = (since) => planUpload({ devices: [], sent, publicModel: () => '', since }).batch.map(change => change.day.date);
+  assert.deepEqual([plan(''), plan('2026-12-23')], [[], ['2026-12-22']]);
+});
+
+test('a device left out stays out when it was missing while signing in again', async (t) => {
+  const [laptop, desktop] = [deviceHistory('laptop', historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-23', 300))];
+  const { app, server, store, runTimer, board } = await createApp(t, { devices: [laptop, desktop] });
+  await app.join({ excluded: [deviceSource('desktop')] });
+  await runTimer();
+  server.advance(300);
+  server.db.sqlite.exec('DELETE FROM keys');
+  await app.refreshAccount();
+  store.devices = [laptop];
+  await app.preview();
+  await app.join({ excluded: [] });
+  store.devices = [laptop, desktop];
+  await runTimer();
+  assert.equal((await board())[0].tokens, 200);
+});
+
+test('signing in with a lost state file never pairs the old key with the new choices', async (t) => {
+  const { app, store } = await createApp(t, { key: 'a'.repeat(64), devices: [deviceHistory('laptop', historyDay('2026-12-23', 200))] });
+  await app.join();
+  assert.equal(store.savedFirst.key, '');
+});
+
+test('leaving out a device that signed in itself removes its usage and signs it out', async (t) => {
+  const { app, server, store, runTimer, board } = await createApp(t, { devices: [
+    deviceHistory('laptop', historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-23', 300))
+  ] });
+  const desktop = await server.join(1, 'ann', deviceSource('desktop'));
+  const own = (tokens) => planUpload({ sent: {}, publicModel: () => 'gpt-6-1-sol',
+    devices: [{ source: deviceSource('desktop'), included: true, days: [historyDay('2026-12-21', 40), historyDay('2026-12-23', tokens)] }] }).sources;
+  await server.upload(desktop, own(300));
+  await app.join();
+  await runTimer();
+  assert.equal((await board())[0].tokens, 540);
+  await app.setDeviceIncluded(deviceSource('desktop'), false);
+  assert.equal((await board())[0].tokens, 200);
+  assert.equal((await server.upload(desktop, own(350))).status, 401);
+  store.offline = true;
+  await assert.rejects(app.setDeviceIncluded(deviceSource('desktop'), false), 'not shown as left out when the service did not hear of it');
 });
 
 test('without past history, only days from joining onwards are sent', async (t) => {
@@ -469,7 +515,7 @@ test('a chosen pace holds uploads back, but not a withdrawn device or missed usa
   assert.deepEqual(waits(), [18_000_000], 'opening the board does not skip the pace');
   assert.equal(uploads(), 1);
 
-  app.setDeviceIncluded(deviceSource('desktop'), false);
+  await app.setDeviceIncluded(deviceSource('desktop'), false);
   assert.deepEqual(waits(), [0]);
   await runTimer();
   assert.equal(uploads(), 2);
@@ -519,6 +565,7 @@ test('signing in again sends everything again and withdraws what is no longer sh
   assert.equal(await total(), 200, 'the past left out');
 
   await signedOut('DELETE FROM usage; DELETE FROM accounts; DELETE FROM keys');
+  await app.preview();
   await app.join();
   await runTimer();
   assert.equal(await total(), 540, 'an account that starts from nothing');

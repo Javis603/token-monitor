@@ -108,6 +108,8 @@ export function createLeaderboardService(options: ServiceOptions) {
   let timer: any = null;
   let running: Promise<void> | null = null;
   let stopped = false;
+  // The devices the person could choose from before joining.
+  let offered: string[] = [];
   // Changes with every join and leave, so an answer meant for an earlier one is dropped.
   let session = 0;
   let models: { at: number; names: Map<string, string>; keys: Map<string, string> } = { at: 0, names: new Map(), keys: new Map() };
@@ -369,6 +371,7 @@ export function createLeaderboardService(options: ServiceOptions) {
     /** Exactly what joining would send for each device, for the person to check first. */
     async preview() {
       const rows = await devices();
+      offered = rows.map(row => row.source);
       const publicModel = await publicModels(rows);
       const { names } = models;
       const today = localDate(now());
@@ -400,8 +403,12 @@ export function createLeaderboardService(options: ServiceOptions) {
         const { key: next, account: joined } = await signIn({ url, source, fresh: !includePast, fetch: options.fetch, openExternal: options.openExternal, language: options.language(), signal: joining.signal });
         // Another GitHub account, or one joined anew, holds nothing from this App.
         const known = member?.account === joined ? member : null;
-        const joinedAs: Membership = { source, account: joined, login: '', name: '', since: includePast ? '' : known?.since || localDate(now()), excluded, paused: false, sent: markUnsure(known?.sent || {}), lastUploadAt: 0, every: member?.every || 0 };
-        // First, so a key can never be found next to someone else's choices.
+        // A device left out before stays out when it was not there to choose.
+        const stillOut = (member?.excluded || []).filter(id => !offered.includes(id) && !excluded.includes(id));
+        const joinedAs: Membership = { source, account: joined, login: '', name: '', since: includePast ? '' : known?.since || localDate(now()), excluded: [...excluded, ...stillOut], paused: false, sent: markUnsure(known?.sent || {}), lastUploadAt: 0, every: member?.every || 0 };
+        // First, so a key can never be found next to someone else's choices. One is still there
+        // when only the state file was lost.
+        if (key) credentials.remove();
         options.writeState(joinedAs);
         credentials.write(next);
         session += 1;
@@ -424,7 +431,9 @@ export function createLeaderboardService(options: ServiceOptions) {
 
     cancelJoin() { joining?.abort(); },
 
-    setDeviceIncluded(source: string, included: boolean) {
+    async setDeviceIncluded(source: string, included: boolean) {
+      // Also ends the uploads of a device that signed in itself.
+      if (!included) await call('/v1/me', { method: 'PATCH', body: { leaveOut: source } });
       if (!member) return status();
       const excluded = member.excluded.filter(id => id !== source);
       member = { ...member, excluded: included ? excluded : [...excluded, source] };
