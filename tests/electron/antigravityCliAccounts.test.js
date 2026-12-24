@@ -357,8 +357,8 @@ test('agy cancellation removes the temporary home before the child closes', asyn
   await assert.rejects(pending, { code: 'cancelled' });
 });
 
-function quotaFixture(t, onUsage = () => {}) {
-  const { service, tokenFile, restart, storage } = fixture(t);
+function quotaFixture(t, onUsage = () => {}, options = {}) {
+  const { service, tokenFile, restart, storage } = fixture(t, options);
   const home = path.resolve(tokenFile, '../../..');
   fs.writeFileSync(path.join(home, process.platform === 'win32' ? 'agy.exe' : 'agy'), '');
   const homes = new Set();
@@ -455,6 +455,64 @@ test('Limits marks only the local CLI identity and switches only saved targets i
   assert.equal(options('b').switchAccount.id, 'local-b');
   assert.equal(options('remote').switchAccount, undefined);
   assert.equal(owner.accountControlOptions({ accountKey: 'a' }, {}), null);
+});
+
+test('re-signing in updates both copies after an older live quota command finishes renewing', async t => {
+  const email = 'a@example.test';
+  const started = Promise.withResolvers();
+  const { service, tokenFile, deps } = quotaFixture(t, (_, file, answer) => {
+    started.resolve(() => {
+      writePrivateJsonAtomic(file, login(email, 'quota-renewal'));
+      answer();
+    });
+    return true;
+  }, { login: async () => parseCliCredential(JSON.stringify(login(email, 'browser'))) });
+  writePrivateJsonAtomic(tokenFile, login(email, 'old'));
+  const quota = service.readQuota(deps, true);
+  const finish = await started.promise;
+  const adding = service.addAccount();
+  await new Promise(resolve => setImmediate(resolve));
+  finish();
+  await quota;
+  const result = await adding;
+  assert.ok(result.ok);
+  assert.equal(JSON.parse(fs.readFileSync(tokenFile)).token.access_token, 'browser');
+  fs.unlinkSync(tokenFile);
+  assert.ok((await service.switchTo(result.activeId)).ok);
+  assert.equal(JSON.parse(fs.readFileSync(tokenFile)).token.access_token, 'browser');
+});
+
+test('a failed usage command waits for status to exit and re-sign-in respects an external switch', async t => {
+  const email = 'a@example.test';
+  const { service, tokenFile, deps } = quotaFixture(t, undefined, {
+    login: async () => parseCliCredential(JSON.stringify(login(email, 'browser')))
+  });
+  writePrivateJsonAtomic(tokenFile, login(email, 'old'));
+  const stopped = Promise.withResolvers();
+  const execFile = deps.execFile;
+  let failUsage;
+  deps.execFile = (command, args, options, callback) => {
+    if (args[0] === 'usage') {
+      failUsage = () => callback(new Error('offline'));
+      return { kill() {} };
+    }
+    if (args[0] === 'login') {
+      queueMicrotask(failUsage);
+      return { kill: () => stopped.resolve(() => callback(new Error('killed'))) };
+    }
+    return execFile(command, args, options, callback);
+  };
+  const failed = assert.rejects(service.readQuota(deps), /offline/);
+  const close = await stopped.promise;
+  const adding = service.addAccount();
+  await new Promise(resolve => setImmediate(resolve));
+  const external = login('b@example.test');
+  writePrivateJsonAtomic(tokenFile, external);
+  close();
+  await failed;
+  assert.deepEqual(await adding, { ok: false, errorCode: 'cliLoginChanged' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), external);
+  assert.deepEqual((await service.state()).accounts, []);
 });
 
 test('a new login wins over an older CLI quota renewal still in flight', async t => {

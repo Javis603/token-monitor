@@ -25,6 +25,8 @@ function accountId(email) {
 /** @param {{storage: SecretStorage, cliHomePrefix?: string, getCredentialStore: () => CredentialStore, loginStore?: CliCredentialStore, login: (signal: AbortSignal) => Promise<CliCredential>, readEmail?: () => Promise<string | null>, onSwitching?: () => void, onSwitched: () => void}} options */
 function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredentialStore, loginStore = createCliCredentialStore(), login, readEmail, onSwitching, onSwitched }) {
   let lane = Promise.resolve();
+  /** @type {Set<Promise<unknown>>} */
+  const liveProbes = new Set();
   /** @type {Map<string, Promise<unknown>>} */
   const probing = new Map();
   /** @type {AbortController | undefined} */
@@ -101,13 +103,26 @@ function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredent
     };
   }
 
+  // Even read-only agy commands can renew the live credential. Register
+  // only commands that have passed the mutation lane to avoid waiting on
+  // commands queued behind the very sign-in that is draining them.
+  /** @template T @param {() => Promise<T>} read */
+  function probeLive(read) {
+    return lane.then(async () => {
+      const pending = read();
+      liveProbes.add(pending);
+      try { return await pending; }
+      finally { liveProbes.delete(pending); }
+    });
+  }
+
   async function state(savedOnly = false) {
     const accounts = readAccounts();
     if (savedOnly && !accounts.length) return stateFor([], null);
     // Opening settings should not request Keychain access before the
     // user has opted into saving CLI sign-ins.
     if (readEmail && !accounts.length) {
-      const email = await readEmail().catch(() => null);
+      const email = await probeLive(readEmail).catch(() => null);
       return stateFor(accounts, email ? { email } : null);
     }
     const current = await loginStore.read().catch(() => null);
@@ -185,7 +200,7 @@ function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredent
     // The CLI may still read a fallback file while the native store is locked.
     // Only a successful store read can confirm an actual logout.
     const uncertain = !live || (live.contents !== null && !current);
-    const fallback = uncertain ? await readAntigravityCliQuota(resolved).catch(() => null) : null;
+    const fallback = uncertain ? await probeLive(() => readAntigravityCliQuota(resolved)).catch(() => null) : null;
     const email = current?.email ?? (fallback && 'accountEmail' in fallback ? fallback.accountEmail : null);
     // An anonymous fallback may already have used any saved login. Avoid
     // probing (and potentially renewing) that credential a second time.
@@ -203,7 +218,7 @@ function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredent
       readings.push(...await Promise.all(profiles.slice(i, i + CLI_BATCH_SIZE).map(async account => {
         try {
           const reading = account === current
-            ? await readAntigravityCliQuota(resolved)
+            ? await probeLive(() => readAntigravityCliQuota(resolved))
             : await trackProbe(account, resolved);
           if (reading && 'accountEmail' in reading && reading.accountEmail === account.email) return reading;
           // Only live usage may fall back to an anonymous device reading.
@@ -246,14 +261,13 @@ function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredent
         let accounts;
         try { accounts = readAccounts(); }
         catch {
-          const live = await readAntigravityCliQuota(deps);
+          const live = await probeLive(() => readAntigravityCliQuota(deps));
           return live ? { partialReadings: [live] } : null;
         }
         if (accounts.length) return readProfiles(deps, accounts);
       }
-      return readAntigravityCliQuota(deps);
+      return probeLive(() => readAntigravityCliQuota(deps));
     },
-    // A slow external login check must not block a user-initiated save.
     // The renderer discards observations superseded by a mutation.
     state: async (savedOnly = false) => {
       try {
@@ -275,11 +289,20 @@ function createAntigravityCliAccountService({ storage, cliHomePrefix, getCredent
         const credential = await login(controller.signal);
         return await run(async () => {
           // An unreadable login may be an older one for this same account.
-          const live = await loginStore.read().finally(() => {
+          const readLive = () => loginStore.read().finally(() => {
             if (controller.signal.aborted) throw credentialError('cancelled');
           });
-          const accounts = readAccounts();
+          const running = [...liveProbes];
+          let live = await readLive();
           const current = parseCliCredential(live.contents);
+          if (current?.email === credential.email && running.length) {
+            await Promise.allSettled(running);
+            const latest = await readLive();
+            if (latest.backend !== live.backend || latest.collection !== live.collection
+              || parseCliCredential(latest.contents)?.email !== credential.email) throw credentialError('cliLoginChanged');
+            live = latest;
+          }
+          const accounts = readAccounts();
           // Signing in again renews the active login too. Otherwise the next
           // switch would save the old login over the new one.
           if (current?.email === credential.email && live.contents !== credential.contents) await loginStore.replace(live, credential.contents);

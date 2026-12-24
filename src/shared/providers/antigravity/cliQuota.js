@@ -94,10 +94,14 @@ async function readAntigravityCliQuota(deps = {}, expectedEmail) {
   // An older or signed-out CLI can still supply device-scoped quota.
   const cancel = new AbortController();
   const signal = deps.signal ? AbortSignal.any([deps.signal, cancel.signal]) : cancel.signal;
-  const [stdout, accountEmail] = await Promise.all([
-    runAgy(command, usageArgs, 20_000, cliDeps),
-    readLoginEmail(command, { ...cliDeps, signal }).catch(() => null)
-  ]).finally(() => cancel.abort());
+  const usage = runAgy(command, usageArgs, 20_000, cliDeps);
+  const status = readLoginEmail(command, { ...cliDeps, signal }).catch(() => null);
+  const [stdout, accountEmail] = await Promise.all([usage, status]).finally(() => {
+    // On usage failure wait for the status process to exit before allowing
+    // a new sign-in to replace the live credential.
+    cancel.abort();
+    return status;
+  });
   deps.signal?.throwIfAborted();
   const reading = parseCliUsage(stdout);
   if (!reading) throw new Error('Antigravity CLI returned no usable quota');
