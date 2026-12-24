@@ -167,6 +167,9 @@ test('aborted updater quit restores auth watcher and remembered boundary timer w
     clearRememberedBoundaryTimer() { events.push('boundary-clear'); },
     syncAntigravityAuthWatcher() { events.push('watcher-sync'); },
     scheduleRememberedBoundaryTimer() { events.push('boundary-schedule'); },
+    rememberedPresentationRevision: 0,
+    latestStats: { limits: { providers: [] } },
+    refreshLimitStatsPresentation() { events.push('presentation-refresh'); },
     app: { on: (_event, callback) => { beforeQuit = callback; } },
     idleHeapCollector: null, cancelMainWindowHibernate() {}, limitsHistoryController: null, limitsHistoryStore: null,
     cancelAntigravityManagedAccountLogin() {}, workbuddyManagedAccountService: null, cursorAccountsOwner: null,
@@ -177,19 +180,21 @@ test('aborted updater quit restores auth watcher and remembered boundary timer w
     electronWorkbuddyLocalAuth: { dispose() {} }, disposePluginRuntime() {},
     performQuit() { events.push('perform-quit'); }
   };
+  const restoreDecl = main.slice(main.indexOf('function restoreRememberedAfterAbortedQuit()'), main.indexOf('\nfunction syncAntigravityAuthWatcher()'));
   const guardDecl = main.slice(main.indexOf('const updateInstallQuit = createUpdateInstallQuitGuard({'), main.indexOf('// The single quit path.'));
   const beforeQuitStart = main.indexOf("app.on('before-quit'");
   const beforeQuitHandler = main.slice(beforeQuitStart, main.indexOf('\n});', beforeQuitStart) + 4);
-  vm.runInNewContext(`${guardDecl}\nthis.updateInstallQuit = updateInstallQuit;\n${beforeQuitHandler}`, context);
+  vm.runInNewContext(`${restoreDecl}\n${guardDecl}\nthis.updateInstallQuit = updateInstallQuit;\n${beforeQuitHandler}`, context);
 
   // Real updater quit stops watcher and clears boundary timer without restarting.
   assert.equal(context.updateInstallQuit.request(), true);
   beforeQuit();
   assert.deepEqual(events, ['watcher-stop', 'boundary-clear']);
 
-  // Aborting the updater quit resets flags and restores watcher + boundary timer.
+  // Aborting the updater quit resets flags, bumps revision, refreshes presentation, and restores watcher + timer.
   assert.equal(context.updateInstallQuit.abort(), true);
   assert.equal(context.quitRequested, false);
   assert.equal(context.skipForcedQuit, false);
-  assert.deepEqual(events, ['watcher-stop', 'boundary-clear', 'watcher-sync', 'boundary-schedule']);
+  assert.equal(context.rememberedPresentationRevision, 1);
+  assert.deepEqual(events, ['watcher-stop', 'boundary-clear', 'watcher-sync', 'presentation-refresh', 'boundary-schedule']);
 });

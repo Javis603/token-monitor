@@ -695,7 +695,63 @@ test('Antigravity settings recognize live RPC as connected, skip remembered rows
   await actions[0].run(pausedRows[0]);
   assert.deepEqual(forgotten, ['paused-key']);
   assert.equal(refreshed, 1);
+  assert.equal(owner.state.antigravityAccountError, '');
   assert.deepEqual(settings.antigravityManagedAccounts, [managedPaused]);
   assert.equal(rows.filter(r => r.accountKey === 'paused-key').length, 1);
   assert.equal(rows.find(r => r.accountKey === 'paused-key').hasRememberedSnapshot, undefined);
+
+  // Failed forget (ok: false or rejection) surfaces an error; successful retry clears it.
+  let forgetMode = 'false';
+  settings.antigravityRememberedAccounts = [
+    { id: 'paused-key', accountKey: 'paused-key', accountEmail: 'paused@gmail.com', source: 'cli' }
+  ];
+  const origForget = owner.renderAntigravityStatus;
+  let errorRefreshes = 0;
+  const errOwner = create({
+    initial: {},
+    document: { getElementById: () => node },
+    window: {
+      tokenMonitor: {
+        antigravity: {
+          forgetRememberedAccount: async () => {
+            if (forgetMode === 'false') return { ok: false };
+            if (forgetMode === 'throw') throw new Error('disk full');
+            return { ok: true, removed: true, accounts: [] };
+          },
+          removeAccount: async () => { throw new Error('should not remove managed account'); }
+        }
+      },
+      TokenMonitorLegacyAccountList: {
+        create(options) {
+          list = options;
+          return { update(accounts) { rows = accounts; } };
+        }
+      }
+    },
+    getSettings: () => settings,
+    isSettingsSurfaceVisible: () => true,
+    getAccountContext: () => ({}),
+    accountShellApi: { render() {} },
+    renderSettingsSummaries() {},
+    refreshStats: async () => { errorRefreshes += 1; },
+    localProviderStatuses: () => [],
+    strictLocalProviderStatuses: () => [],
+    t: key => key
+  });
+  errOwner.renderAntigravityStatus();
+  const errActions = list.actions();
+  await errActions[0].run(rows.find(r => r.accountKey === 'paused-key'));
+  assert.equal(errOwner.state.antigravityAccountError, 'settings.slots.failed');
+  assert.equal(errorRefreshes, 0);
+
+  forgetMode = 'throw';
+  await errActions[0].run(rows.find(r => r.accountKey === 'paused-key'));
+  assert.equal(errOwner.state.antigravityAccountError, 'settings.slots.failed');
+  assert.equal(errorRefreshes, 0);
+
+  forgetMode = 'ok';
+  await errActions[0].run(rows.find(r => r.accountKey === 'paused-key'));
+  assert.equal(errOwner.state.antigravityAccountError, '');
+  assert.equal(errorRefreshes, 1);
+  assert.ok(origForget);
 });

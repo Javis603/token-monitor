@@ -382,3 +382,78 @@ test('auth watcher retries missing directories on timer, cancels on stop, and re
   assert.throws(() => boomWatcher.start(), /EMFILE/);
   assert.equal(boomWatcher.isActive(), false);
 });
+
+test('auth watcher reattaches when a watched directory is removed and recreated', async () => {
+  const homeDir = path.join(os.tmpdir(), 'fake-home-replace');
+  const geminiDir = path.join(homeDir, '.gemini');
+  const cliDir = path.join(geminiDir, 'antigravity-cli');
+  const fake = makeFakeWatchEnv();
+  let calls = 0;
+
+  const watcher = createAntigravityAuthWatcher({
+    env: fake.env,
+    homeDir,
+    watch: /** @type {any} */ (fake.watch),
+    debounceMs: 10,
+    cooldownMs: 10,
+    retryMs: 0,
+    onSwitch: () => { calls += 1; }
+  });
+  watcher.start();
+  const firstCliWatcher = fake.watched.get(cliDir);
+  assert.ok(firstCliWatcher);
+
+  // Remove cliDir -> parent rename invalidates and closes the stale watcher.
+  fake.missing.add(cliDir);
+  fake.watched.get(geminiDir)?.listener('rename', 'antigravity-cli');
+  assert.equal(firstCliWatcher.closed, true);
+
+  // Recreate cliDir -> parent rename attaches a fresh watcher and subsequent writes fire onSwitch.
+  fake.missing.delete(cliDir);
+  fake.watched.get(geminiDir)?.listener('rename', 'antigravity-cli');
+  const secondCliWatcher = fake.watched.get(cliDir);
+  assert.ok(secondCliWatcher);
+  assert.notEqual(secondCliWatcher, firstCliWatcher);
+  assert.equal(secondCliWatcher.closed, false);
+
+  await sleep(30);
+  const callsBeforeEdit = calls;
+  secondCliWatcher.listener('change', 'jetski_state.pbtxt');
+  await sleep(35);
+  assert.equal(calls, callsBeforeEdit + 1);
+  watcher.stop();
+});
+
+test('auth watcher tracks real directory replacement on disk', async (t) => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-auth-replace-'));
+  const geminiDir = path.join(tempRoot, 'gemini');
+  const cliDir = path.join(geminiDir, 'antigravity-cli');
+  fs.mkdirSync(cliDir, { recursive: true });
+  let calls = 0;
+  const watcher = createAntigravityAuthWatcher({
+    env: { GEMINI_CLI_HOME: geminiDir, ANTIGRAVITY_HOME: path.join(geminiDir, 'antigravity') },
+    homeDir: tempRoot,
+    debounceMs: 20,
+    cooldownMs: 20,
+    retryMs: 50,
+    onSwitch: () => { calls += 1; }
+  });
+  t.after(() => {
+    watcher.stop();
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  watcher.start();
+  fs.writeFileSync(path.join(cliDir, 'jetski_state.pbtxt'), 'a=1\n');
+  await sleep(100);
+  assert.ok(calls >= 1, 'expected initial write to trigger onSwitch');
+
+  fs.rmSync(cliDir, { recursive: true, force: true });
+  await sleep(60);
+  fs.mkdirSync(cliDir, { recursive: true });
+  await sleep(100);
+  const callsAfterRecreate = calls;
+  fs.writeFileSync(path.join(cliDir, 'jetski_state.pbtxt'), 'a=2\n');
+  await sleep(150);
+  assert.ok(calls > callsAfterRecreate, 'expected write after directory replacement to trigger onSwitch');
+});

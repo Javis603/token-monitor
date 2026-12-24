@@ -60,10 +60,17 @@ function renderAntigravityStatus() {
         label: t('settings.antigravity.forgetCachedSnapshot'),
         visible: account => Boolean(account?.hasRememberedSnapshot && account?.source !== 'remembered-local'),
         run: async account => {
-          const result = await window.tokenMonitor.antigravity.forgetRememberedAccount(account.accountKey);
-          if (result?.ok !== false) {
-            if (Array.isArray(result?.accounts)) state.settings.antigravityRememberedAccounts = result.accounts;
-            refreshStats?.({ force: false }).catch(() => {});
+          try {
+            const result = await window.tokenMonitor.antigravity.forgetRememberedAccount(account.accountKey);
+            if (result?.ok === false) {
+              state.antigravityAccountError = t('settings.slots.failed');
+            } else {
+              state.antigravityAccountError = '';
+              if (Array.isArray(result?.accounts)) state.settings.antigravityRememberedAccounts = result.accounts;
+              refreshStats?.({ force: false }).catch(() => {});
+            }
+          } catch (_) {
+            state.antigravityAccountError = t('settings.slots.failed');
           }
           renderAntigravityStatus();
         }
