@@ -636,10 +636,16 @@ function applyLongLineFragments(state, lineTerminated = false) {
   }
   if (/"type"\s*:\s*"tool_result"/.test(after.slice(0, 400))) return;
   if (/"type"\s*:\s*"(text|image)"/.test(after.slice(0, 400))) {
+    if (track) {
+      // A chunk-split oversized array-content user record could contain a later
+      // `tool_result` block past the 400-char prefix; fall back to the full scan
+      // so the tail path cannot diverge from full-line JSON classification.
+      track.ambiguousLongUserRecord = true;
+    }
     state.userSinceStop = true;
     if (lineTerminated && !/"isSidechain"\s*:\s*true/.test(flags)) {
       state.reasoningEffort = null;
-      if (track && hadCaveatBoundary) track.effortResolved = true;
+      if (track && hadCaveatBoundary && !track.ambiguousLongUserRecord) track.effortResolved = true;
     }
   }
 }
@@ -658,10 +664,10 @@ function findFirstNewline(fd, start, limit, fsApi) {
 }
 
 function readTitleLineAround(fd, matchOffset, endOffset, fsApi) {
-  const winStart = Math.max(0, matchOffset - MAX_METADATA_LINE_BYTES - 1);
-  const winEnd = Math.min(endOffset, matchOffset + MAX_METADATA_LINE_BYTES + 1);
+  const winStart = Math.max(0, matchOffset - TITLE_READ_CHUNK_BYTES);
+  const winEnd = Math.min(endOffset, matchOffset + TITLE_READ_CHUNK_BYTES);
   const length = winEnd - winStart;
-  if (length <= 0) return { entry: null, lineStart: matchOffset };
+  if (length <= 0) return { entry: null, lineStart: matchOffset, unresolved: false };
   const buf = Buffer.allocUnsafe(length);
   let totalRead = 0;
   while (totalRead < length) {
@@ -671,29 +677,27 @@ function readTitleLineAround(fd, matchOffset, endOffset, fsApi) {
   }
   const view = buf.subarray(0, totalRead);
   const relMatch = matchOffset - winStart;
-  if (relMatch >= view.length) return { entry: null, lineStart: matchOffset };
+  if (relMatch >= view.length) return { entry: null, lineStart: matchOffset, unresolved: false };
   const prevNl = relMatch > 0 ? view.lastIndexOf(0x0a, relMatch - 1) : -1;
   if (prevNl === -1 && winStart > 0) {
-    // No newline within MAX_METADATA_LINE_BYTES before match: oversized line.
-    return { entry: null, lineStart: winStart };
+    // Line extends beyond the bounded window before the marker; let caller fall back.
+    return { entry: null, lineStart: winStart, unresolved: true };
   }
   const relStart = prevNl === -1 ? 0 : prevNl + 1;
   const nextNl = view.indexOf(0x0a, relMatch);
   if (nextNl === -1 && winEnd < endOffset) {
-    return { entry: null, lineStart: winStart + relStart };
+    return { entry: null, lineStart: winStart + relStart, unresolved: true };
   }
   let relEnd = nextNl === -1 ? view.length : nextNl;
   if (relEnd > relStart && view[relEnd - 1] === 0x0d) relEnd -= 1;
-  if (relEnd - relStart > MAX_METADATA_LINE_BYTES) {
-    return { entry: null, lineStart: winStart + relStart };
-  }
   try {
     return {
-      entry: JSON.parse(view.subarray(relStart, relEnd).toString('utf8')),
-      lineStart: winStart + relStart
+      entry: JSON.parse(view.toString('utf8', relStart, relEnd)),
+      lineStart: winStart + relStart,
+      unresolved: false
     };
   } catch (_) {
-    return { entry: null, lineStart: winStart + relStart };
+    return { entry: null, lineStart: winStart + relStart, unresolved: false };
   }
 }
 
@@ -701,20 +705,39 @@ function scanMarkerInChunk(fd, view, chunkStart, endOffset, marker, expectedType
   let searchFrom = view.length - 1;
   while (searchFrom >= 0) {
     const idx = view.lastIndexOf(marker, searchFrom);
-    if (idx === -1) return '';
+    if (idx === -1) return { title: '', unresolved: false };
+    const prevNl = idx > 0 ? view.lastIndexOf(0x0a, idx - 1) : -1;
+    const hasStart = prevNl !== -1 || chunkStart === 0;
+    const nextNl = view.indexOf(0x0a, idx);
+    const hasEnd = nextNl !== -1 || chunkStart + view.length === endOffset;
+    if (hasStart && hasEnd) {
+      const relStart = prevNl === -1 ? 0 : prevNl + 1;
+      let relEnd = nextNl === -1 ? view.length : nextNl;
+      if (relEnd > relStart && view[relEnd - 1] === 0x0d) relEnd -= 1;
+      try {
+        const entry = JSON.parse(view.toString('utf8', relStart, relEnd));
+        if (entry?.type === expectedType) {
+          const candidate = cleanTitle(entry[fieldName]);
+          if (candidate) return { title: candidate, unresolved: false };
+        }
+      } catch (_) { /* skip non-JSON lines */ }
+      searchFrom = relStart - 1;
+      continue;
+    }
     const matchOffset = chunkStart + idx;
-    const { entry, lineStart } = readTitleLineAround(fd, matchOffset, endOffset, fsApi);
+    const { entry, lineStart, unresolved } = readTitleLineAround(fd, matchOffset, endOffset, fsApi);
+    if (unresolved) return { title: '', unresolved: true };
     if (entry?.type === expectedType) {
       const candidate = cleanTitle(entry[fieldName]);
-      if (candidate) return candidate;
+      if (candidate) return { title: candidate, unresolved: false };
     }
     searchFrom = lineStart - chunkStart - 1;
   }
-  return '';
+  return { title: '', unresolved: false };
 }
 
 function scanTitlesBackward(fd, endOffset, state, fsApi) {
-  if (endOffset <= 0 || state.customTitle) return;
+  if (endOffset <= 0 || state.customTitle) return true;
   const step = TITLE_READ_CHUNK_BYTES - TITLE_MARKER_OVERLAP_BYTES;
   let chunkEnd = endOffset;
   while (chunkEnd > 0 && !state.customTitle) {
@@ -725,22 +748,26 @@ function scanTitlesBackward(fd, endOffset, state, fsApi) {
     if (bytesRead <= 0) break;
     const view = TITLE_READ_BUFFER.subarray(0, bytesRead);
     const custom = scanMarkerInChunk(fd, view, chunkStart, endOffset, BUF_CUSTOM_TITLE, 'custom-title', 'customTitle', fsApi);
-    if (custom) {
-      state.customTitle = custom;
-      return;
+    if (custom.unresolved) return false;
+    if (custom.title) {
+      state.customTitle = custom.title;
+      return true;
     }
     if (!state.aiTitle) {
       const ai = scanMarkerInChunk(fd, view, chunkStart, endOffset, BUF_AI_TITLE, 'ai-title', 'aiTitle', fsApi);
-      if (ai) state.aiTitle = ai;
+      if (ai.unresolved) return false;
+      if (ai.title) state.aiTitle = ai.title;
     }
     chunkEnd = chunkStart;
   }
+  return true;
 }
 
 function tailStateIsComplete(state) {
   const track = state._tailTrack;
   return Boolean(
     track
+    && !track.ambiguousLongUserRecord
     && state.stopReason !== ''
     && Object.hasOwn(state, 'latestModel')
     && state.contextObserved === true
@@ -766,12 +793,13 @@ function scanLargeCold(fd, fileSize, fsApi) {
       seenCaveatBoundary: false,
       effortResolved: false,
       promptCacheResolved: false,
+      ambiguousLongUserRecord: false,
       seenPromptCacheMessage: ''
     };
     scanRange(fd, alignedStart, fileSize - alignedStart, state, fsApi);
     if (tailStateIsComplete(state)) {
       delete state._tailTrack;
-      scanTitlesBackward(fd, alignedStart, state, fsApi);
+      if (!scanTitlesBackward(fd, alignedStart, state, fsApi)) return null;
       return state;
     }
   }

@@ -2133,26 +2133,92 @@ test('large cold Claude transcripts resolve metadata from the tail and backward 
   assert.equal(bytesRead, Buffer.byteLength(followUp));
 
   // 2) custom-title in the prefix still overrides a newer ai-title in the tail,
-  // even when custom-title straddles a TITLE_READ_CHUNK_BYTES boundary.
+  // even when the custom-title marker genuinely straddles a backward-scan chunk boundary.
   const prefixCustom = fixture([]);
   t.after(() => fs.rmSync(prefixCustom.dir, { recursive: true, force: true }));
   const customLine = `${JSON.stringify({ type: 'custom-title', customTitle: 'Prefix custom wins' })}\n`;
-  const boundaryPad = 'a'.repeat(Math.max(0, TITLE_READ_CHUNK_BYTES - 60));
-  fs.writeFileSync(prefixCustom.file, [
-    JSON.stringify({ type: 'progress', pad: boundaryPad }),
-    customLine.trimEnd(),
+  const markerInLine = Buffer.from(customLine).indexOf('custom-title');
+  const suffixLines = [
     JSON.stringify({ type: 'progress', note: 'mentions custom-title in unrelated text' }),
     padBlock.trimEnd(),
     JSON.stringify({ type: 'ai-title', aiTitle: 'Tail AI title' }),
     assistant('msg_a', '2026-07-01T11:00:00.000Z', 'tool_use', 'claude-opus-5', 'low', 100),
     assistant('msg_b', '2026-07-01T11:01:00.000Z', 'end_turn', 'claude-opus-5', 'medium', 200)
-  ].join('\n') + '\n');
+  ].join('\n') + '\n';
+  const backwardStep = TITLE_READ_CHUNK_BYTES - 64; // TITLE_READ_CHUNK_BYTES - TITLE_MARKER_OVERLAP_BYTES
+  // Size the leading pad so the `custom-title` marker crosses the exact backward grid
+  // `alignedStart - k * backwardStep`.
+  const probeTailBytes = Buffer.byteLength(suffixLines);
+  const probeBuf = Buffer.from(suffixLines);
+  const tailBudget = 1024 * 1024;
+  const alignedInSuffix = probeBuf.indexOf(0x0a, probeTailBytes - tailBudget) + 1;
+  const distFromLineEndToAligned = alignedInSuffix;
+  const distFromMarkerToAligned = (Buffer.byteLength(customLine) - markerInLine) + distFromLineEndToAligned;
+  const k = Math.ceil(distFromMarkerToAligned / backwardStep);
+  const extraAfterCustom = k * backwardStep - distFromMarkerToAligned + 6; // place boundary 6 bytes into `custom-title`
+  const spacer = `${JSON.stringify({ type: 'progress', s: 's'.repeat(Math.max(1, extraAfterCustom - 30)) })}\n`;
+  const exactAdjust = k * backwardStep - ((Buffer.byteLength(customLine) - markerInLine) + Buffer.byteLength(spacer) + alignedInSuffix) + 6;
+  const spacerAdjusted = exactAdjust >= 0
+    ? `${JSON.stringify({ type: 'progress', s: 's'.repeat(Math.max(1, extraAfterCustom - 30 + exactAdjust)) })}\n`
+    : spacer;
+  const leadPad = `${JSON.stringify({ type: 'progress', pad: 'a'.repeat(1024) })}\n`;
+  const fullPrefixDoc = leadPad + customLine + spacerAdjusted + suffixLines;
+  fs.writeFileSync(prefixCustom.file, fullPrefixDoc);
+  // Sanity-check that the marker truly straddles a backward chunk boundary.
+  const fullBuf = Buffer.from(fullPrefixDoc);
+  const actualAligned = fullBuf.indexOf(0x0a, fullBuf.length - tailBudget) + 1;
+  const actualMarker = Buffer.byteLength(leadPad) + markerInLine;
+  const gridOffset = (actualAligned - actualMarker) % backwardStep;
+  assert.ok(gridOffset > 0 && gridOffset < 'custom-title'.length, `expected marker to straddle backward grid, got offset=${gridOffset}`);
   const cache2 = new Map();
   assert.equal(readSessionTitle(prefixCustom.file, { cache: cache2 }), 'Prefix custom wins');
   assert.equal(cache2.get(prefixCustom.file).aiTitle, 'Tail AI title');
   assert.equal(cache2.get(prefixCustom.file).reasoningEffort, 'medium');
 
-  // 3) When the tail has no assistant evidence (e.g. >1 MiB of trailing noise),
+  // 3) Oversized (70 KiB) newline-terminated custom-title in the prefix is still preserved,
+  // and many unrelated lines mentioning "custom-title" reuse the scanned chunk without extra reads.
+  const bigTitle = fixture([]);
+  t.after(() => fs.rmSync(bigTitle.dir, { recursive: true, force: true }));
+  const hugeCustomLine = JSON.stringify({ type: 'custom-title', customTitle: 'Big custom title', pad: 'x'.repeat(70 * 1024) });
+  const noisyMentions = Array.from({ length: 2000 }, () => JSON.stringify({ type: 'progress', note: 'mentions custom-title in unrelated text' })).join('\n');
+  fs.writeFileSync(bigTitle.file, [
+    hugeCustomLine,
+    noisyMentions,
+    padBlock.trimEnd(),
+    JSON.stringify({ type: 'ai-title', aiTitle: 'Tail AI' }),
+    assistant('msg_c', '2026-07-01T11:10:00.000Z', 'tool_use', 'claude-opus-5', 'low', 100),
+    assistant('msg_d', '2026-07-01T11:11:00.000Z', 'end_turn', 'claude-opus-5', 'high', 200)
+  ].join('\n') + '\n');
+  bytesRead = 0;
+  const cacheBig = new Map();
+  assert.equal(readSessionTitle(bigTitle.file, { cache: cacheBig, fs: measuredFs }), 'Big custom title');
+  assert.ok(bytesRead < fs.statSync(bigTitle.file).size * 1.5, `expected bounded chunk reads without per-line re-reads, read ${bytesRead} bytes`);
+
+  // 4) A large array-content user record starting with text and ending with tool_result
+  // that splits across a tail chunk boundary falls back cleanly instead of misclassifying as a prompt.
+  const splitTool = fixture([]);
+  t.after(() => fs.rmSync(splitTool.dir, { recursive: true, force: true }));
+  const longUserWithToolResult = JSON.stringify({
+    type: 'user',
+    message: {
+      role: 'user',
+      content: [
+        { type: 'text', text: 't'.repeat(200 * 1024) },
+        { type: 'tool_result', tool_use_id: 'tu_1', content: 'ok' }
+      ]
+    }
+  });
+  fs.writeFileSync(splitTool.file, [
+    padBlock.trimEnd(),
+    assistant('msg_t1', '2026-07-01T12:00:00.000Z', 'tool_use', 'claude-opus-5', 'medium', 100),
+    assistant('msg_t2', '2026-07-01T12:01:00.000Z', 'end_turn', 'claude-opus-5', 'high', 200),
+    longUserWithToolResult
+  ].join('\n') + '\n');
+  const cacheSplit = new Map();
+  assert.equal(readSessionTurnEnded(splitTool.file, { cache: cacheSplit }), true);
+  assert.equal(cacheSplit.get(splitTool.file).reasoningEffort, 'high');
+
+  // 5) When the tail has no assistant evidence (e.g. >1 MiB of trailing noise),
   // widening/fallback still recovers earlier metadata accurately.
   const fallback = fixture([]);
   t.after(() => fs.rmSync(fallback.dir, { recursive: true, force: true }));
