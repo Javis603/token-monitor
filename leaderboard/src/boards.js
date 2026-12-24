@@ -123,7 +123,7 @@ async function reprice(db, ids, now) {
   }
 }
 
-export async function rebuildBoards(env, ctx, now) {
+export async function rebuildBoards(env, now) {
   const db = env.LEADERBOARD;
   const meta = Object.fromEntries((await db.prepare('SELECT key, value FROM meta').all()).results
     .map(row => [row.key, row.value]));
@@ -171,8 +171,6 @@ export async function rebuildBoards(env, ctx, now) {
     db.prepare('DELETE FROM logins WHERE expires_at < ?').bind(now));
   }
   await db.batch(writes);
-  // Visitors keep getting the old copy while the first of them refreshes it.
-  await ctx.cache?.invalidate({ tags: [PUBLIC_TAG] });
   await reprice(db, outdated, now);
 }
 

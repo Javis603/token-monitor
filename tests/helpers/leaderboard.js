@@ -60,8 +60,7 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
   const cacheCalls = [];
   const background = [];
   const ctx = { waitUntil(work) { background.push(work); }, cache: {
-    async purge(options) { cacheCalls.push(['purge', options]); },
-    async invalidate(options) { cacheCalls.push(['invalidate', options]); }
+    async purge(options) { cacheCalls.push(options); return { success: true, errors: [] }; }
   } };
   let gitHubUser = null;
   let gitHubChallenge = '';
@@ -135,7 +134,7 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
     upload: (key, sources, extra = {}) => call('POST', '/v1/usage', { key, body: { offset: 480, sources, ...extra } }),
     // One run of the scheduled job, as Cloudflare starts it.
     async tick() { worker.scheduled({}, env, ctx); await Promise.all(background.splice(0)); },
-    rebuild: () => rebuildBoards(env, ctx, Date.now()),
+    rebuild: () => rebuildBoards(env, Date.now()),
     advance: (seconds) => t.mock.timers.setTime(Date.now() + seconds * 1000)
   };
 }
@@ -143,9 +142,16 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
 // One day in the upload format. tools: { id: tokens }, models: { id: tokens }.
 // A tenth of the tokens is output and half is cache reads.
 function day(date, tools, models) {
-  const parts = (tokens) => [tokens, tokens / 10, tokens / 2, 0, 0];
-  const rows = (source, tail) => Object.fromEntries(Object.entries(source).map(([name, tokens]) => [name, [...parts(tokens), ...tail]]));
-  return { date, tools: rows(tools, [3, 100]), models: rows(models, []) };
+  const row = (tokens) => [tokens, tokens / 10, tokens / 2, 0, 0, 100];
+  const rows = (source, ...tail) => Object.fromEntries(Object.entries(source).map(([name, tokens]) => [name, [...row(tokens), ...tail]]));
+  return { date, tools: rows(tools, 3), models: rows(models) };
 }
 
-module.exports = { ORIGIN, createService, day, device, load };
+// The same day as a synced device sends it after a month: the kinds of token are gone.
+function dayWithoutParts(value, reported) {
+  const rows = (source) => Object.fromEntries(Object.entries(source)
+    .map(([name, [tokens, , , , , , ...tail]]) => [name, [tokens, 0, 0, 0, tokens, reported, ...tail]]));
+  return { ...value, tools: rows(value.tools), models: rows(value.models) };
+}
+
+module.exports = { ORIGIN, createService, day, dayWithoutParts, device, load };

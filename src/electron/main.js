@@ -7654,7 +7654,6 @@ app.whenReady().then(() => {
     url: leaderboardUrl(process.env.TOKEN_MONITOR_LEADERBOARD_URL),
     userData: app.getPath('userData'), fetch: electronLimitsFetch(), ipcMain,
     openExternal: (url) => shell.openExternal(url), getCredentialStore: ensureCredentialStore,
-    pageText: () => ({ title: translate(trayMenuLocale(), 'leaderboard.browserDone'), body: translate(trayMenuLocale(), 'leaderboard.browserDoneBody') }),
     language: trayMenuLocale,
     localDeviceId: () => settings.deviceId,
     loadDevices: async () => (await resolveCompleteHistoryWithDevices(historyResolverOptions())).deviceHistories,

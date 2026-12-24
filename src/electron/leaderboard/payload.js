@@ -22,13 +22,19 @@ function deviceSource(deviceId) {
 /** @param {unknown} value */
 const count = (value) => Math.max(0, Math.round(Number(value) || 0));
 
-/** @param {any} value */
-function parts(value) {
+/**
+ * A synced device keeps token types for its last 30 days only. As in the App's History,
+ * a row that does not say how many tokens are unclassified is complete only when its
+ * day is; otherwise the type of its other tokens is unknown.
+ * @param {any} value @param {boolean} complete
+ */
+function parts(value, complete) {
   const tokens = count(value.tokens);
   const output = Math.min(count(value.outputTokens), tokens);
   const cacheRead = Math.min(count(value.cacheReadTokens), tokens - output);
   const cacheWrite = Math.min(count(value.cacheWriteTokens), tokens - output - cacheRead);
-  const unclassified = Math.min(count(value.unclassifiedTokens), tokens - output - cacheRead - cacheWrite);
+  const rest = tokens - output - cacheRead - cacheWrite;
+  const unclassified = Object.hasOwn(value, 'unclassifiedTokens') ? Math.min(count(value.unclassifiedTokens), rest) : complete ? 0 : rest;
   return [tokens, output, cacheRead, cacheWrite, unclassified];
 }
 
@@ -51,22 +57,35 @@ function buildDay(day, isListed) {
   const tools = Object.create(null);
   /** @type {Record<string, number[]>} */
   const models = Object.create(null);
+  const complete = day.tokenComponentsAvailable === true;
+  const row = (/** @type {any} */ value) => [...parts(value, complete), count(value.cost * 1e6)];
   for (const [tool, value] of Object.entries(day.perClient || {})) {
-    const row = parts(value);
-    const messages = count(/** @type {any} */ (value).messages);
-    if (row[0] || messages) add(tools, TOOLS.has(tool) ? tool : OTHER, [...row, messages, count(/** @type {any} */ (value).cost * 1e6)]);
+    const next = [...row(value), count(/** @type {any} */ (value).messages)];
+    if (next[0] || next[6]) add(tools, TOOLS.has(tool) ? tool : OTHER, next);
   }
   for (const [model, value] of Object.entries(day.perModel || {})) {
-    const row = parts(value);
+    const next = row(value);
     // The listed key, not the raw name: a private path in front of a public model
     // ("my-company/gpt-5.5") must not leave the computer either.
-    if (row[0]) add(models, resolveModelKey(model, isListed) || OTHER, row);
+    if (next[0]) add(models, resolveModelKey(model, isListed) || OTHER, next);
   }
   // Older records can attribute less to models than to tools, or the reverse.
   const gap = total(tools) - total(models);
-  if (gap > 0) add(models, OTHER, [gap, 0, 0, 0, gap]);
+  if (gap > 0) add(models, OTHER, [gap, 0, 0, 0, gap, 0]);
   if (gap < 0) add(tools, OTHER, [-gap, 0, 0, 0, -gap, 0, 0]);
   return { date: String(day.date), tools: sorted(tools), models: sorted(models) };
+}
+
+/** @param {{ models: Record<string, number[]> }} day */
+const lacksTypes = (day) => Object.values(day.models).some(row => row[4] > 0);
+
+/**
+ * A device's all-time tokens by type, for when its days no longer have them.
+ * @param {any} period the device's all-time figures @param {Array<{ models: Record<string, number[]> }>} days
+ */
+function allTimeTypes(period, days) {
+  if (!period || !days.some(lacksTypes)) return {};
+  return { allTime: parts({ ...period, tokens: period.totalTokens }, period.capabilities?.tokenComponents === true) };
 }
 
 /** @param {{ date: string, tools: object, models: object }} day */
@@ -78,7 +97,7 @@ const dayHash = (day) => crypto.createHash('sha256').update(JSON.stringify([day.
  * to leave it out; one that merely went missing locally stays as it was.
  *
  * @param {{
- *   devices: Array<{ source: string, included: boolean, days: any[] }>,
+ *   devices: Array<{ source: string, included: boolean, days: any[], period?: any }>,
  *   sent: Record<string, Record<string, string>>,
  *   isListed: (key: string) => boolean,
  *   since?: string
@@ -87,18 +106,25 @@ const dayHash = (day) => crypto.createHash('sha256').update(JSON.stringify([day.
 function planUpload({ devices, sent, isListed, since = '' }) {
   /** @type {Array<{ source: string, day: any, hash: string }>} */
   const changes = [];
-  for (const { source, included, days } of devices) {
+  /** @type {Map<string, { allTime?: number[] }>} */
+  const totals = new Map();
+  for (const { source, included, days, period } of devices) {
     const known = sent[source] || {};
+    /** @type {Array<ReturnType<typeof buildDay>>} */
+    const built = [];
     for (const raw of included ? days : []) {
       const date = String(raw?.date || '');
       if (date < since) continue;
       const day = buildDay(raw, isListed);
+      built.push(day);
       const hash = dayHash(day);
       if (known[date] ? known[date] !== hash : Object.keys(day.tools).length) changes.push({ source, day, hash });
     }
     for (const date of Object.keys(known)) {
       if (!included || date < since) changes.push({ source, day: { date, tools: {}, models: {} }, hash: '' });
     }
+    // Someone who left out past usage would send it with the total.
+    if (!since) totals.set(source, allTimeTypes(period, built));
   }
   changes.sort((a, b) => (a.day.date < b.day.date ? 1 : a.day.date > b.day.date ? -1 : 0));
   const months = [...new Set(changes.map(change => change.day.date.slice(0, 7)))];
@@ -110,7 +136,7 @@ function planUpload({ devices, sent, isListed, since = '' }) {
     batch = batch.concat(next);
   }
   const sources = [...new Set(batch.map(change => change.source))].map(id => ({
-    id, days: batch.filter(change => change.source === id).map(change => change.day)
+    id, ...totals.get(id), days: batch.filter(change => change.source === id).map(change => change.day)
   }));
   return { sources, batch, remaining: changes.length - batch.length };
 }
@@ -126,4 +152,4 @@ function markSent(sent, batch) {
   return next;
 }
 
-module.exports = { buildDay, deviceSource, markSent, planUpload };
+module.exports = { allTimeTypes, buildDay, deviceSource, markSent, planUpload };

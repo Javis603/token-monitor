@@ -5,7 +5,8 @@ import { requireKey, uploadInterval } from './upload.js';
 
 export async function unpublish(db, ctx, id) {
   await removeFromBoards(db, id);
-  await ctx.cache?.purge({ tags: [PUBLIC_TAG] });
+  const cleared = await ctx.cache?.purge({ tags: [PUBLIC_TAG] });
+  if (cleared && !cleared.success) console.error('Clearing public answers failed:', JSON.stringify(cleared.errors));
 }
 
 export async function deleteAccount(db, ctx, id) {

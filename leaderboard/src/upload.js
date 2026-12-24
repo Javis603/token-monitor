@@ -1,7 +1,7 @@
 import { HttpError, bearer, readJson, sha256 } from './http.js';
 import { PRICE_REV } from './prices.js';
 import { reviewReasons } from './review.js';
-import { addDays, addSummaries, localDay, mergeRows, parseUpload, summarize, weekStart } from './usage.js';
+import { addDays, addSummaries, localDay, mergeRows, parseUpload, saysLess, summarize, weekStart } from './usage.js';
 
 export const DEFAULT_INTERVAL = 300;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -76,7 +76,7 @@ const tokensOf = (day) => day ? Object.values(day[1]).reduce((sum, row) => sum +
 
 async function store(db, key, upload, now) {
   const [accounts, keys] = await db.batch([
-    db.prepare(`SELECT id, rev, status, reasons, cleared, by_month, upload_log, uploads_day, uploads_n, show_live
+    db.prepare(`SELECT id, rev, status, reasons, cleared, by_month, all_time, upload_log, uploads_day, uploads_n, show_live
       FROM accounts WHERE id = ?`).bind(key.account_id),
     db.prepare('SELECT source FROM keys WHERE account_id = ?').bind(key.account_id)
   ]);
@@ -110,7 +110,7 @@ async function store(db, key, upload, now) {
       let row = rows.find(item => item.source === source && item.month === month);
       const before = row?.data[dayOfMonth];
       const empty = !Object.keys(day[0]).length;
-      if (empty ? !before : JSON.stringify(before) === JSON.stringify(day)) continue;
+      if (empty ? !before : before && (JSON.stringify(before) === JSON.stringify(day) || saysLess(day, before))) continue;
       if (!row) rows.push(row = { source, month, data: {} });
       if (empty) delete row.data[dayOfMonth];
       else row.data[dayOfMonth] = day;
@@ -141,6 +141,12 @@ async function store(db, key, upload, now) {
   const changedMonths = new Set([...changedDates].map(date => date.slice(0, 7)));
   const figures = accountFigures(JSON.parse(account.by_month), merged, changedMonths, today);
 
+  const allTime = JSON.parse(account.all_time);
+  for (const [source] of sources) {
+    if (upload.allTime.has(source)) allTime[source] = upload.allTime.get(source);
+    else delete allTime[source];
+  }
+
   const cleared = new Set(JSON.parse(account.cleared));
   const reasons = new Set(JSON.parse(account.reasons));
   for (const reason of reviewReasons({ merged, changed: changedDates, rewritten, today, total: figures.all_t })) {
@@ -153,7 +159,7 @@ async function store(db, key, upload, now) {
   const topTool = Object.entries(merged.get(today)?.[0] || {}).sort((a, b) => b[1][0] - a[1][0])[0]?.[0] || '';
   await db.batch([
     updateAccount(db, account, {
-      ...figures, status, reasons: JSON.stringify([...reasons].slice(-MAX_REASONS)),
+      ...figures, all_time: JSON.stringify(allTime), status, reasons: JSON.stringify([...reasons].slice(-MAX_REASONS)),
       utc_offset: upload.offset, updated_at: now,
       ...(account.show_live && usedToday ? { live_at: now, live_tool: topTool } : {}),
       upload_log: JSON.stringify(log.slice(-LOG_ENTRIES)),

@@ -18,7 +18,7 @@ const deviceHistory = (deviceId, ...daily) => ({ deviceId, displayName: `${devic
 // The App's service talking to the real leaderboard code, with a scripted browser.
 async function createApp(t, { devices, browser } = {}) {
   const server = await createService(t);
-  const store = { key: '', state: null, devices, requests: [] };
+  const store = { key: '', state: null, devices, requests: [], reads: [] };
   const timers = new Map();
   let nextTimer = 1;
   async function finishInBrowser(url) {
@@ -27,17 +27,17 @@ async function createApp(t, { devices, browser } = {}) {
     store.confirm = (await server.call('GET', path, { headers: { cookie, 'accept-language': 'en' } })).text;
     const done = await server.call('POST', path, { headers: { cookie, origin: ORIGIN } });
     store.callback = done.headers.get('location');
-    store.page = await get(store.callback);
+    return get(store.callback);
   }
   const app = createLeaderboardService({
     url: ORIGIN,
     fetch: async (url, init) => {
       if (store.offline) throw new TypeError('fetch failed');
       if (init.body) store.requests.push({ path: url.slice(ORIGIN.length), body: JSON.parse(init.body) });
-      return server.appFetch(url, { ...init, signal: undefined });
+      if (init.method === 'GET') store.reads.push(url.slice(ORIGIN.length));
+      return store.answer?.(url) || server.appFetch(url, { ...init, signal: undefined });
     },
-    openExternal: browser ? (url) => browser(url, store) : finishInBrowser,
-    pageText: () => ({ title: 'Done', body: 'Back to the App' }),
+    openExternal: browser ? (url) => browser(url, store) : (url) => { store.page = finishInBrowser(url); },
     language: () => 'ja',
     credentials: { read: () => store.key, write: (key) => { store.key = key; }, remove: () => { store.key = ''; } },
     readState: () => store.state,
@@ -72,7 +72,7 @@ const get = (url) => new Promise((resolve, reject) => {
   http.get(url, (response) => {
     let text = '';
     response.on('data', (chunk) => { text += chunk; });
-    response.on('end', () => resolve({ status: response.statusCode, text }));
+    response.on('end', () => resolve({ status: response.statusCode, location: response.headers.location, text }));
   }).on('error', reject);
 });
 
@@ -85,7 +85,7 @@ test('joining signs in through the browser and uploads exactly what the preview 
   assert.deepEqual(preview.map(row => [row.name, row.local, row.days, row.tokens]), [['laptop name', true, 2, 1200], ['desktop name', false, 1, 300]]);
   assert.deepEqual(preview.map(row => row.today.tokens), [200, 300], 'what counts when past usage is left out');
   const status = await app.join();
-  assert.deepEqual([status.phase, status.login, store.page.status], ['joined', 'ann', 200]);
+  assert.deepEqual([status.phase, status.login, (await store.page).location], ['joined', 'ann', `${ORIGIN}/joined?lang=ja`]);
   assert.match(store.confirm, /<html lang="ja">/, 'the browser page speaks the language of the App');
   assert.match(store.key, /^[a-f0-9]{64}$/);
   assert.equal(JSON.stringify([store.state, status]).includes(store.key), false, 'the key stays in the credential store');
@@ -102,6 +102,66 @@ test('a ranking says when it was built, so the App can tell whether it holds the
   await server.rebuild();
   const board = await app.board({ period: 'month', sort: 'tokens' });
   assert.ok(board.builtAt > app.status().lastUploadAt);
+});
+
+test('a list older than the own place is read again from the same ranking', async (t) => {
+  const { app, server, store, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 1000))] });
+  await server.rebuild();
+  const old = await (await server.appFetch(`${ORIGIN}/v1/board?period=month&sort=tokens&offset=0`, { method: 'GET' })).json();
+  await app.join();
+  await runTimer();
+  server.advance(60);
+  await server.rebuild();
+  // The cache in front of the service still holds the list from before this person joined.
+  store.answer = (url) => (url.endsWith('&offset=0') ? Response.json(old) : null);
+  store.reads = [];
+  const board = await app.board({ period: 'month', sort: 'tokens' });
+  assert.deepEqual([board.people, board.rows.map(row => row.login), board.near.map(row => row.login)], [1, ['ann'], ['ann']]);
+  assert.equal(store.reads.length, 3);
+  store.answer = null;
+  store.reads = [];
+  await app.board({ period: 'month', sort: 'tokens' });
+  assert.equal(store.reads.length, 2, 'nothing is read twice when both agree');
+});
+
+test('a day synced without token types says so, with the cost the App shows', async (t) => {
+  const cost = { tokens: 1000, cost: 2.5 };
+  const synced = { date: '2026-11-02', tokens: 1000, perClient: { codex: { ...cost, messages: 4 } }, perModel: { 'gpt-6.1-sol': cost } };
+  const { app, server, runTimer } = await createApp(t, { devices: [deviceHistory('laptop'), deviceHistory('desktop', synced)] });
+  const exact = (await app.preview())[1].latest.exact;
+  assert.deepEqual([exact.tools.codex, exact.models['gpt-6-1-sol']], [[1000, 0, 0, 0, 1000, 2_500_000, 4], [1000, 0, 0, 0, 1000, 2_500_000]]);
+  synced.tokenComponentsAvailable = true;
+  assert.deepEqual((await app.preview())[1].latest.exact.tools.codex.slice(0, 5), [1000, 0, 0, 0, 0], 'a complete day has only input left');
+  delete synced.tokenComponentsAvailable;
+  await app.join();
+  await runTimer();
+  const { totals } = (await server.call('GET', '/v1/people/ann')).body;
+  assert.deepEqual([totals.input, totals.unclassified], [0, 1000]);
+});
+
+test('a synced device sends its all-time token types only when its days lack them and past usage is shared', async (t) => {
+  const row = { tokens: 1000, cost: 1 };
+  const synced = { date: '2026-11-02', tokens: 1000, perClient: { codex: { ...row, messages: 4 } }, perModel: { 'gpt-6.1-sol': row } };
+  const periods = { allTime: { totalTokens: 1000, outputTokens: 20, cacheReadTokens: 900, cacheWriteTokens: 30, unclassifiedTokens: 0 } };
+  const devices = [{ ...deviceHistory('laptop', historyDay('2026-12-23', 100)), periods }, { ...deviceHistory('desktop', synced), periods }];
+  const { app, store, server, runTimer } = await createApp(t, { devices });
+  assert.deepEqual((await app.preview()).map(device => device.allTime), [undefined, [1000, 20, 900, 30, 0]]);
+  await app.join();
+  await runTimer();
+  const sent = (/** @type {any[]} */ sources) => devices.map(({ deviceId }) => sources.find(({ id }) => id === deviceSource(deviceId))?.allTime);
+  assert.deepEqual(sent(store.requests.find(request => request.path === '/v1/usage').body.sources), [undefined, [1000, 20, 900, 30, 0]]);
+  const { totals } = (await server.call('GET', '/v1/people/ann')).body;
+  assert.deepEqual([totals.cacheRead, totals.unclassified], [50 + 900, 0]);
+  const plan = planUpload({ devices: devices.map(({ deviceId, history }) => ({ source: deviceSource(deviceId), included: true, days: history.daily, period: periods.allTime })),
+    sent: {}, isListed: () => true, since: '2026-11-01' });
+  assert.deepEqual([plan.sources.length, ...sent(plan.sources)], [2, undefined, undefined], 'the total would reveal what was left out');
+});
+
+test('the browser is told to start again when the service refuses the code', async (t) => {
+  const { app, store } = await createApp(t, { devices: [] });
+  store.answer = (url) => (url.endsWith('/v1/token') ? Response.json({ error: 'expired' }, { status: 400 }) : null);
+  const status = await app.join();
+  assert.deepEqual([status.phase, status.error, (await store.page).location], ['out', 'rejected', `${ORIGIN}/login?lang=ja`]);
 });
 
 test('the browser page and the App promise the same things in every language', async () => {

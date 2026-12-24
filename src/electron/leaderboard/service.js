@@ -2,8 +2,7 @@
 'use strict';
 
 const { signIn } = require('./login');
-const { resolveModelKey } = require('../../shared/leaderboardModel');
-const { buildDay, deviceSource, markSent, planUpload } = require('./payload');
+const { allTimeTypes, buildDay, deviceSource, markSent, planUpload } = require('./payload');
 
 const DEFAULT_INTERVAL_S = 300;
 const MIN_SPACING_MS = 61_000;
@@ -21,7 +20,7 @@ const REQUEST_TIMEOUT_MS = 30_000;
  *   source: string, login: string, name: string, since: string,
  *   excluded: string[], paused: boolean, sent: Record<string, Record<string, string>>, lastUploadAt: number, every?: number
  * }} Membership
- * @typedef {{ deviceId: string, displayName: string, historyAvailable: boolean, history: { daily?: any[] } | null }} DeviceHistory
+ * @typedef {{ deviceId: string, displayName: string, historyAvailable: boolean, history: { daily?: any[] } | null, periods?: { allTime?: any } }} DeviceHistory
  */
 
 /** @param {number} time */
@@ -42,7 +41,6 @@ const dayTokens = (day) => Object.values(day.tools).reduce((sum, row) => sum + r
  *   url: string,
  *   fetch: typeof fetch,
  *   openExternal: (url: string) => Promise<unknown> | void,
- *   pageText: () => { title: string, body: string },
  *   language: () => string,
  *   credentials: { read: () => string, write: (key: string) => void, remove: () => void },
  *   readState: () => Membership | null,
@@ -117,7 +115,7 @@ function createLeaderboardService(options) {
       const local = row.deviceId === localId;
       // The key belongs to the id this computer signed in with, even if it is renamed.
       const source = local && member ? member.source : deviceSource(row.deviceId);
-      return { source, local, name: row.displayName || row.deviceId, days: row.history?.daily || [] };
+      return { source, local, name: row.displayName || row.deviceId, days: row.history?.daily || [], period: row.periods?.allTime };
     });
   }
 
@@ -267,12 +265,21 @@ function createLeaderboardService(options) {
       const read = (/** @type {string} */ path, /** @type {Record<string, string>} */ query) =>
         call(`${path}?${new URLSearchParams({ ...base, ...query })}`, { authorized: false });
       const login = key && member?.login;
-      const near = login && !offset ? read('/v1/board', { near: login })
-        .catch(error => { if (error.status === 404) return null; throw error; }) : null;
-      const [page, mine] = await Promise.all([
-        scope === 'near' ? near : scope === 'following' ? read('/v1/people', { logins: logins.join(',') }) : read('/v1/board', { offset: String(offset) }),
+      const list = (/** @type {object} */ query = {}) => read('/v1/board', { offset: String(offset), ...query });
+      const place = (/** @type {object} */ query = {}) => read('/v1/board', { near: login || '', ...query })
+        .catch(error => { if (error.status === 404) return null; throw error; });
+      const near = login && !offset ? place() : null;
+      let [page, mine] = await Promise.all([
+        scope === 'near' ? near : scope === 'following' ? read('/v1/people', { logins: logins.join(',') }) : list(),
         near
       ]);
+      // The service's cache keeps each address on its own, so the list can be a ranking older
+      // than this person's place in it. A new address passes that cache.
+      if (scope === 'all' && page && mine && page.builtAt !== mine.builtAt) {
+        const at = String(Math.max(page.builtAt, mine.builtAt));
+        if (page.builtAt < mine.builtAt) page = await list({ at });
+        else mine = await place({ at });
+      }
       return { builtAt: page?.builtAt || mine?.builtAt || 0, rows: page?.rows || [], people: page?.people || mine?.people || 0, tokens: page?.tokens || 0, cost: page?.cost || 0, near: mine?.rows || [] };
     },
 
@@ -283,26 +290,20 @@ function createLeaderboardService(options) {
     async preview() {
       const names = await modelNames();
       const today = localDate(now());
-      return (await devices()).map(({ source, local, name, days }) => {
+      return (await devices()).map(({ source, local, name, days, period }) => {
         const built = days.map(day => buildDay(day, model => names.has(model))).filter(day => Object.keys(day.tools).length);
         const latest = built.at(-1);
         // The App's own figures. The board prices the same tokens from the public list.
         const cost = (/** @type {any} */ day) => Object.values(day?.perClient || {}).reduce((sum, row) => sum + (Number(/** @type {any} */ (row).cost) || 0), 0);
-        /** @type {Record<string, number>} */
-        const modelCosts = Object.create(null);
-        for (const [model, row] of Object.entries(days.find(day => day.date === latest?.date)?.perModel || {})) {
-          const key = resolveModelKey(model, id => names.has(id)) || 'other';
-          modelCosts[key] = (modelCosts[key] || 0) + (Number(/** @type {any} */ (row).cost) || 0);
-        }
         return {
-          source, local, name, included: local || !member?.excluded.includes(source),
+          source, local, name, ...allTimeTypes(period, built), included: local || !member?.excluded.includes(source),
           days: built.length, firstDate: built[0]?.date || '',
           tokens: built.reduce((sum, day) => sum + dayTokens(day), 0),
           cost: days.reduce((sum, day) => sum + cost(day), 0),
           today: { tokens: dayTokens(built.find(day => day.date === today) || { tools: {} }), cost: cost(days.find(day => day.date === today)) },
           latest: latest ? { date: latest.date, exact: latest,
-            tools: Object.entries(latest.tools).map(([tool, row]) => ({ name: tool, tokens: row[0], cost: row[6] / 1e6 })),
-            models: Object.entries(latest.models).map(([model, row]) => ({ name: names.get(model) || model, tokens: row[0], cost: modelCosts[model] || 0 })) } : null
+            tools: Object.entries(latest.tools).map(([tool, row]) => ({ name: tool, tokens: row[0], cost: row[5] / 1e6 })),
+            models: Object.entries(latest.models).map(([model, row]) => ({ name: names.get(model) || model, tokens: row[0], cost: row[5] / 1e6 })) } : null
         };
       });
     },
@@ -315,7 +316,7 @@ function createLeaderboardService(options) {
       onChange();
       const source = member?.source || deviceSource(options.localDeviceId());
       try {
-        const next = await signIn({ url, source, fetch: options.fetch, openExternal: options.openExternal, pageText: options.pageText(), language: options.language(), signal: joining.signal });
+        const next = await signIn({ url, source, fetch: options.fetch, openExternal: options.openExternal, language: options.language(), signal: joining.signal });
         session += 1;
         credentials.write(next);
         key = next;

@@ -1,5 +1,5 @@
 import { handleMe } from './account.js';
-import { accountPage, exchangeCode, gitHubCallback, loginPage } from './auth.js';
+import { accountPage, exchangeCode, gitHubCallback, joinedPage, loginPage } from './auth.js';
 import { PUBLIC_TAG, rebuildBoards } from './boards.js';
 import { deskPage } from './desk.js';
 import { HttpError, errorResponse, json, networkOf } from './http.js';
@@ -9,13 +9,10 @@ import { getBoard, getMix, getPeople, getPerson, search } from './public.js';
 import { handleUpload } from './upload.js';
 
 // Workers Cache answers repeat reads without running this Worker, and runs it once
-// when many people ask for the same thing. Each rebuild refreshes it and leaving
-// clears it, so the edge may keep answers longer than a browser does.
-const PUBLIC_CACHE = {
-  'cache-control': 'public, max-age=60',
-  'cloudflare-cdn-cache-control': 'public, max-age=600, stale-while-revalidate=600',
-  'cache-tag': PUBLIC_TAG
-};
+// when many people ask for the same thing. An answer lives as long as a ranking does.
+// Do not keep it longer and count on a rebuild to refresh it: on the real service
+// invalidate() from the scheduled job left answers from several rankings ago.
+const PUBLIC_CACHE = { 'cache-control': 'public, max-age=60', 'cache-tag': PUBLIC_TAG };
 
 async function publicRoute(url, path, env, now) {
   const db = env.LEADERBOARD;
@@ -40,6 +37,7 @@ async function route(request, env, ctx, now) {
 
   if (pathname === '/login' && (method === 'GET' || method === 'POST')) return loginPage(request, env, now);
   if (pathname === '/auth/callback' && method === 'GET') return gitHubCallback(request, env, now);
+  if (pathname === '/joined' && method === 'GET') return joinedPage(request, env, now);
   const account = /^\/account(?:\/(delete|sign-out))?$/.exec(pathname);
   if (account && method === (account[1] ? 'POST' : 'GET')) return accountPage(request, env, ctx, account[1], now);
   const desk = /^\/review(?:\/([\w-]{1,50}))?$/.exec(pathname);
@@ -71,7 +69,7 @@ export default {
     }
   },
   scheduled(controller, env, ctx) {
-    ctx.waitUntil(rebuildBoards(env, ctx, Date.now()));
+    ctx.waitUntil(rebuildBoards(env, Date.now()));
     ctx.waitUntil(reportHeld(env));
   }
 };

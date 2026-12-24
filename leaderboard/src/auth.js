@@ -168,6 +168,14 @@ export async function loginPage(request, env, now) {
   } });
 }
 
+// Where the App sends the browser once it holds its key.
+export async function joinedPage(request, env, now) {
+  const user = await signedInUser(request, env, now);
+  return page(request, text => ({
+    title: text.joined, user, done: true, body: [text.joinedBody], link: { path: '/account', label: text.manageTitle }
+  }));
+}
+
 // Lets someone who no longer has the computer remove their data.
 export async function accountPage(request, env, ctx, action, now) {
   const db = env.LEADERBOARD;

@@ -3,7 +3,7 @@
 import { HttpError } from './http.js';
 import { PERIODS, SORTS, trendColumn } from './boards.js';
 import { parseRows } from './upload.js';
-import { OTHER, addDays, addSummaries, localDay, mergeRows, streaks, summarize } from './usage.js';
+import { OTHER, addDays, addSummaries, allTimeTypes, localDay, mergeRows, streaks, summarize } from './usage.js';
 
 const PAGE = 50;
 const NEAR = 3;
@@ -134,17 +134,19 @@ export async function getMix(url, db, kind) {
 }
 
 export async function getPerson(login, db, now) {
-  const account = await accountByLogin(db, login, `${PERSON}, trend`);
+  const account = await accountByLogin(db, login, `${PERSON}, trend, all_time`);
   if (!account || account.by_month === '{}') throw new HttpError(404, 'not_found');
   const [usage, ...boards] = await db.batch([
     db.prepare('SELECT source, month, data FROM usage WHERE account_id = ?').bind(account.id),
     ...SORTS.flatMap(sort => PERIODS.map(period => db.prepare('SELECT data FROM boards WHERE key = ? AND sort = ?').bind(period, sort)))
   ]);
   const today = localDay(now, account.utc_offset);
-  const merged = mergeRows(parseRows(usage.results));
+  const rows = parseRows(usage.results);
+  const merged = mergeRows(rows);
   const days = [...merged].map(([date, day]) => [date, summarize([day]).t]).filter(([, t]) => t[0] > 0);
   const all = summaryFor(account, 'all', now);
-  const [tokens, cost, output, unpricedTokens, cacheRead, cacheWrite, unclassified, messages] = all.t;
+  const [tokens, cost, , unpricedTokens, , , , messages] = all.t;
+  const [input, output, cacheRead, cacheWrite, unclassified] = allTimeTypes(all, rows, JSON.parse(account.all_time));
   const peak = days.reduce((best, [date, [value]]) => value > best.tokens ? { date, tokens: value } : best, { date: null, tokens: 0 });
   const bySort = (list) => Object.fromEntries(SORTS.map(sort => [sort, Object.fromEntries(list(sort))]));
   const periods = bySort(sort => PERIODS.flatMap((period, index) => {
@@ -157,8 +159,7 @@ export async function getPerson(login, db, now) {
   const list = (rows) => byTokens(rows).map(([name, [value, micro]]) => ({ name, tokens: value, cost: dollars(micro) }));
   return {
     ...identity(account, now), today, periods,
-    totals: { tokens, cost: dollars(cost), output, unpricedTokens, cacheRead, cacheWrite, unclassified,
-      input: tokens - output - cacheRead - cacheWrite - unclassified, messages },
+    totals: { tokens, cost: dollars(cost), unpricedTokens, input, output, cacheRead, cacheWrite, unclassified, messages },
     activeDays: days.length, streak: streaks(days.map(([date]) => date), today), peak,
     tools: list(all.c), models: list(all.m),
     days: days.filter(([date]) => date > since).map(([date, t]) => [date, t[0], dollars(t[1])]),

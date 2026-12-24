@@ -50,6 +50,7 @@ For a Discord message when someone is held back, create a webhook in a private c
 | Route | Caller | Purpose |
 |---|---|---|
 | `GET, POST /login`, `GET /auth/callback` | Browser | GitHub sign-in, then a redirect to the App on `127.0.0.1` with a one-time code |
+| `GET /joined` | Browser | Where the App sends the browser once it holds its key |
 | `POST /v1/token` | App | Swap that code and the PKCE verifier for an upload key |
 | `POST /v1/usage` | App, upload key | Send changed days |
 | `GET, PATCH, DELETE /v1/me`, `DELETE /v1/me/devices/:id` | App, upload key | Status, live setting, leave, sign a device out |
@@ -60,7 +61,7 @@ For a Discord message when someone is held back, create a webhook in a private c
 | `GET /v1/tools`, `GET /v1/models` | Anyone | Totals by tool and model, rebuilt hourly |
 | `GET /v1/model-names` | App | Model names with a public price. The App replaces every other name before it uploads |
 
-An upload is `{ offset, sources: [{ id, days: [{ date, tools, models }] }] }`. `offset` is minutes east of UTC and `id` is a 32-digit hash, never a device name. Row layouts are at the top of `src/usage.js`.
+An upload is `{ offset, sources: [{ id, allTime?, days: [{ date, tools, models }] }] }`. `offset` is minutes east of UTC and `id` is a 32-digit hash, never a device name. Row layouts are at the top of `src/usage.js`.
 
 ## App side
 
@@ -71,10 +72,11 @@ An upload is `{ offset, sources: [{ id, days: [{ date, tools, models }] }] }`. `
 - **Uploads replace, never add.** A day belongs to one account, source device and date. Totals are recomputed from stored days, so a repeated or late upload cannot drift.
 - **A signed-in device speaks for itself.** Copies of its usage relayed by another device are ignored.
 - **Account-wide tools take the largest copy.** Every device reports the same Cursor account. Two Cursor accounts on two devices are therefore under-counted.
-- **Cost is always the public list price.** The App allows custom prices. The reported cost only splits a day's cost between tools.
+- **Cost is the public list price.** The App allows custom prices, so the reported cost only splits a day's cost between tools. Only tokens of unknown type take the reported cost, capped in `modelCost()`.
+- **Old days of a synced device lose their token types.** Device sync carries them for 30 days. Such a day never replaces a fuller copy of the same usage. Its upload then carries `allTime`, the types of its whole history, for the personal page. Signing in on that device sends the full days.
 - **Model names without a public price are never published.** They appear as `other`, their tokens count and their cost is marked as missing. `STANDS_FOR` in `src/prices.js` prices routing names such as `codex-auto-review` as the model tokscale picks for them, so the board agrees with the App.
 - **`accounts.rev` guards every usage write.** A concurrent upload makes the batch fail and retry from fresh data.
-- **Public reads come from Workers Cache.** The cache answers repeats without running the Worker and joins simultaneous misses into one run. Each rebuild invalidates the `public` tag and leaving purges it. Its key ignores headers, so a public answer must never depend on who asks.
+- **Public reads come from Workers Cache.** The cache answers repeats without running the Worker and joins simultaneous misses into one run. An answer lives for 60 seconds, as long as a ranking, and leaving purges the `public` tag. Its key ignores headers, so a public answer must never depend on who asks.
 - **Every minute, everyone.** The job rebuilds all boards each minute, so nothing has to track who is new. For 10,000 people that is about a fifth of the CPU time the plan includes.
 - **Unchanged uploads write nothing.** `chooseInterval()` stretches the upload interval as `DAILY_WRITE_BUDGET` gets close. That budget is set by requests, not rows: the plan's 10 million a month are shared by every Worker in the account, so this one slows down early.
 - **One account cannot fill the database.** `upload.js` caps its devices, stored size and uploads per hour, and `ACCOUNT_LIMITER` caps its sign-ins. The visitor limit counts an IPv6 /64 as one address.

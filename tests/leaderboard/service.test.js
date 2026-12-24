@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { ORIGIN, createService, day, device, load } = require('../helpers/leaderboard');
+const { ORIGIN, createService, day, dayWithoutParts, device, load } = require('../helpers/leaderboard');
 
 const TODAY = '2026-12-23';
 const A = device('a');
@@ -72,13 +72,62 @@ test('cost comes from list prices, not from the reported cost', async (t) => {
   const { priceFor } = await load('prices.js');
   const key = await service.join(1, 'ann', A);
   const honest = day(TODAY, { codex: 1e8 }, { 'gpt-6.1-sol': 1e8 });
-  honest.tools.codex[6] = 9e15;
+  honest.tools.codex[5] = honest.models['gpt-6.1-sol'][5] = 9e15;
   await service.upload(key, [source(A, honest)]);
   const [, input, output, read] = priceFor('gpt-6.1-sol');
   const expected = (4e7 * input + 1e7 * output + 5e7 * read) / 1e12;
   const { rows: [row] } = await board(service);
   assert.equal(row.cost, Math.round(expected * 100) / 100);
   assert.equal(row.unpricedTokens, 0);
+});
+
+test('tokens of unknown type take the reported cost, within what public prices allow', async (t) => {
+  const service = await createService(t);
+  const { priceFor } = await load('prices.js');
+  const [, input, output] = priceFor('gpt-6.1-sol');
+  const most = 1e8 * (input + output) / 2 / 1e12;
+  const key = await service.join(1, 'ann', A);
+  for (const [reported, cost, unpricedTokens] of [[31e6, 31, 0], [9e15, most, 0], [0, 0, 1e8]]) {
+    service.advance(900);
+    await service.upload(key, [source(B, dayWithoutParts(usage(1e8), reported))]);
+    const { rows: [row] } = await board(service);
+    assert.deepEqual([row.tokens, row.cost, row.unpricedTokens], [1e8, cost, unpricedTokens], `reported ${reported}`);
+  }
+});
+
+test('a synced day that lost its token types neither replaces nor repeats the full one', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(B, usage(1000))]);
+  const full = (await service.call('GET', '/v1/people/ann')).body.totals;
+  service.advance(900);
+  assert.equal((await service.upload(key, [source(B, dayWithoutParts(usage(1000), 100))])).body.changedDays, 0);
+  await service.upload(key, [source(device('c'), dayWithoutParts(usage(1000), 100))]);
+  const renamed = (await service.call('GET', '/v1/people/ann')).body.totals;
+  assert.deepEqual([full.output, full.cacheRead, full.unclassified], [100, 500, 0]);
+  assert.deepEqual(renamed, full);
+});
+
+test('a device whose days lost their token types takes them from its all-time total', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const totals = async () => {
+    const { input, output, cacheRead, cacheWrite, unclassified } = (await service.call('GET', '/v1/people/ann')).body.totals;
+    return [input, output, cacheRead, cacheWrite, unclassified];
+  };
+  const lost = [dayWithoutParts(usage(1000, '2026-10-01'), 100), dayWithoutParts(usage(1000, '2026-10-02'), 100)];
+  const synced = { ...source(B, usage(1000), ...lost), allTime: [3000, 250, 2200, 50, 0] };
+  await service.upload(key, [source(A, usage(500)), synced]);
+  assert.deepEqual(await totals(), [200 + 500, 50 + 250, 250 + 2200, 50, 0]);
+
+  service.advance(900);
+  assert.equal((await service.upload(key, [{ ...source(device('c'), usage(1000), ...lost), allTime: synced.allTime }])).status, 200);
+  assert.deepEqual(await totals(), [700, 300, 2450, 50, 0], 'a renamed device adds nothing');
+  assert.equal((await service.upload(key, [{ ...synced, allTime: [10, 20, 0, 0, 0] }])).status, 400);
+
+  service.advance(900);
+  await service.upload(await service.join(1, 'ann', B), [source(B, usage(1000), usage(1000, '2026-10-01'), usage(1000, '2026-10-02'))]);
+  assert.deepEqual(await totals(), [1400, 350, 1750, 0, 0], 'full days replace the total');
 });
 
 test('a model without a public price keeps its tokens, loses its name and is marked unpriced', async (t) => {
@@ -469,6 +518,16 @@ test('sign-in returns to the App on this computer, and the code is useless to an
   assert.equal((await exchange(late.searchParams.get('code'), verifier)).status, 400);
 });
 
+test('the page after joining shows who joined, and works without the login cookie', async (t) => {
+  const service = await createService(t);
+  const { cookie } = await service.signIn(service.startLogin(A).path, { id: 7, login: 'ann', name: 'Ann' });
+  const page = await service.call('GET', '/joined?lang=ja', { headers: { cookie, 'accept-language': 'en' } });
+  assert.match(page.text, /ランキングに参加しました[^]*@ann[^]*Token Monitor に戻って/);
+  assert.match(page.text, /u\/7\?/);
+  const bare = await service.call('GET', '/joined?lang=ja');
+  assert.deepEqual([bare.status, /参加しました/.test(bare.text), /@/.test(bare.text.split('</style>')[1])], [200, true, false]);
+});
+
 test('a GitHub code from another sign-in is refused and reported without the code', async (t) => {
   const service = await createService(t);
   const errors = t.mock.method(console, 'error', () => {});
@@ -494,18 +553,18 @@ test('a malformed sign-in link cannot redirect elsewhere', async (t) => {
   assert.ok(!unknown.text.includes('lang=%22'), 'an unknown language is dropped');
 });
 
-test('public answers are cached at the edge, refreshed by a rebuild and cleared when someone leaves', async (t) => {
+test('public answers are kept no longer than a ranking and cleared when someone leaves', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);
   await service.upload(key, [source(A, usage(100))]);
   await service.rebuild();
   const answer = await service.call('GET', '/v1/board');
-  assert.match(answer.headers.get('cloudflare-cdn-cache-control'), /stale-while-revalidate/);
+  assert.equal(answer.headers.get('cache-control'), 'public, max-age=60');
+  assert.equal(answer.headers.get('cloudflare-cdn-cache-control'), null, 'nothing keeps it longer at the edge');
   assert.equal((await service.call('GET', '/v1/me', { key })).headers.get('cache-control'), 'no-store');
   assert.equal((await service.call('GET', '/v1/people/nobody')).headers.get('cache-control'), 'no-store');
   await service.call('DELETE', '/v1/me', { key });
-  const tags = [answer.headers.get('cache-tag')];
-  assert.deepEqual(service.cacheCalls, [['invalidate', { tags }], ['purge', { tags }]]);
+  assert.deepEqual(service.cacheCalls, [{ tags: [answer.headers.get('cache-tag')] }]);
 });
 
 test('a rename keeps the account, and a lost computer can be signed out or erased from the web', async (t) => {

@@ -26,7 +26,7 @@
   /**
    * @typedef {{ name: string, tokens: number, cost: number }} Share
    * @typedef {{
-   *   source: string, local: boolean, name: string, included: boolean, days: number, firstDate: string, tokens: number, cost: number,
+   *   source: string, local: boolean, name: string, included: boolean, days: number, firstDate: string, tokens: number, cost: number, allTime?: number[],
    *   today: { tokens: number, cost: number }, latest: { date: string, exact: object, tools: Share[], models: Share[] } | null
    * }} Device
    */
@@ -809,10 +809,11 @@
       const line = (/** @type {Share} */ row, /** @type {string} */ name, /** @type {Node} */ icon) => h('div', 'leaderboard-sent-row', icon, h('span', 'leaderboard-name', name),
         h('b', '', formatTokens(row.tokens)), h('span', '', formatCost(row.cost)));
       const body = { offset: -new Date().getTimezoneOffset(), sources: (devices || []).flatMap(device =>
-        (device.included && device.latest?.date === day.date ? [{ id: device.source, days: [device.latest.exact] }] : [])) };
+        (device.included && device.latest?.date === day.date
+          ? [{ id: device.source, ...(past && device.allTime ? { allTime: device.allTime } : {}), days: [device.latest.exact] }] : [])) };
       const json = JSON.stringify(body, null, 2).replace(/\[[\d,\s]+\]/g, numbers => numbers.replace(/\s+/g, '').replaceAll(',', ', '));
       // The order of the numbers in each row (leaderboard/src/usage.js).
-      const fields = ['leaderboard.sort.tokens', 'leaderboard.output', 'dashboard.anatomy.cacheRead', 'dashboard.anatomy.cacheWrite', 'dashboard.tooltip.unclassified', 'dashboard.stat.messages', 'leaderboard.sort.cost'].map(key => t(key));
+      const fields = ['leaderboard.sort.tokens', 'leaderboard.output', 'dashboard.anatomy.cacheRead', 'dashboard.anatomy.cacheWrite', 'dashboard.tooltip.unclassified', 'leaderboard.sort.cost', 'dashboard.stat.messages'].map(key => t(key));
       const code = h('pre', 'leaderboard-json', json);
       code.tabIndex = 0;
       code.setAttribute('role', 'region');
@@ -821,7 +822,8 @@
         section(t('leaderboard.sent', { date: shortDate(day.date) }), `${t('leaderboard.sort.tokens')} / ${t('leaderboard.sort.cost')}`,
           h('div', 'leaderboard-sent-rows', ...day.tools.map(row => line(row, options.toolLabel(row.name), toolIcon(row.name))), h('hr'),
             ...day.models.map(row => line(row, modelName(row.name), modelIcon(row.name))))),
-        code, h('p', 'leaderboard-line', t('leaderboard.sentOrder', { fields: new Intl.ListFormat(getLocale()).format(fields) })));
+        code, h('p', 'leaderboard-line', t('leaderboard.sentOrder', { fields: new Intl.ListFormat(getLocale()).format(fields) })),
+        ...(body.sources.some(source => source.allTime) ? [h('p', 'leaderboard-line', t('leaderboard.sentAllTime'))] : []));
     }
 
     function paintJoin() {
