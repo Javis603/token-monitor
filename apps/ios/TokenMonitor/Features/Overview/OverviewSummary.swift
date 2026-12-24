@@ -70,20 +70,18 @@ struct OverviewSummary: View {
             } ?? String(localized: "No data", locale: locale))
     }
 
-    /// How much was done, then how efficiently. Readings the period does not
-    /// have are left out rather than dashed.
+    /// How much was done, then how efficiently, on one row. Readings the period
+    /// does not have are left out rather than dashed.
     @ViewBuilder private var metrics: some View {
         let activity = store.currentHistory.activity(
             for: store.selectedPeriod, usedToday: (store.displayPeriod(.today).totalTokens ?? 0) > 0
         )
-        let speed = period.averageOutputTokensPerSecond
-        let count = [activity.messages, activity.activeTimeMs, period.cacheHitPercent, speed].count { $0 != nil }
-        if count > 0 {
-            // Four captions do not fit one row, so amounts and rates get one each.
-            let columns = dynamicTypeSize.isAccessibilitySize ? 1 : count == 4 ? 2 : count
+        if activity != .init() || period.cacheHitPercent != nil {
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
             Divider()
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .topLeading), count: columns),
-                      alignment: .leading, spacing: 12) {
+            layout {
                 if let messages = activity.messages {
                     MetricCell(title: "Messages", value: MetricFormatter.tokens(messages),
                                accessibleValue: MetricFormatter.exactTokens(messages))
@@ -92,10 +90,6 @@ struct OverviewSummary: View {
                     MetricCell(title: "Active time", value: MetricFormatter.hoursAndMinutes(milliseconds: time))
                 }
                 if period.cacheHitPercent != nil { cacheHitRate }
-                if let speed {
-                    MetricCell(title: "Average speed", value: speed.formatted(.number.precision(.fractionLength(0...1))) + " tok/s")
-                        .accessibilityHint("Average output speed for requests with reported timing in the selected period.")
-                }
             }
         }
     }

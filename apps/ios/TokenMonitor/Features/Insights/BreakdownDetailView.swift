@@ -18,7 +18,15 @@ struct BreakdownDetailView: View {
                 PeriodSectionHeader(store: store)
             }
             if kind == .model, query.isEmpty {
-                Section { ModelLiveRatesView() }
+                Section {
+                    if let speed = period.averageOutputTokensPerSecond {
+                        LabeledContent("Average speed", value: speed.formatted(.number.precision(.fractionLength(0...1))) + " tok/s")
+                            .font(.subheadline)
+                            .monospacedDigit()
+                            .accessibilityHint("Average output speed for requests with reported timing in the selected period.")
+                    }
+                    ModelLiveRatesView()
+                }
             }
         }
         .overlay {
