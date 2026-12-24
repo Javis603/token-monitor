@@ -543,7 +543,7 @@ function cliIpc(service, runtime = null, getQuotaSource = () => 'cli') {
   const invoke = (name, ...args) => handlers.get('antigravity:' + name)(event, ...args);
   return { handlers, event, win, invoke, limitInvalidations, activate(next) {
     runtime = next;
-    return limitInvalidations.drainPendingLimitInvalidations(next);
+    if (next) return limitInvalidations.drainPendingLimitInvalidations(next);
   } };
 }
 
@@ -738,4 +738,51 @@ test('startup reclaims abandoned quota homes only for the locked app profile', t
   assert.equal(fs.existsSync(abandoned), false);
   assert.ok(fs.existsSync(other));
   assert.ok(fs.existsSync(prefix + 'unrelated'));
+});
+
+test('a deferred removal follows runtime replacement during its live-login check', async () => {
+  for (const gap of [false, true]) {
+    const first = Promise.withResolvers();
+    let checks = 0;
+    const { invoke, activate } = cliIpc({
+      remove: async () => ({ ok: true, removedAccountKey: 'removed' }),
+      isRetired: () => ++checks === 1 ? first.promise : true
+    });
+    await invoke('removeCliAccount', 'removed');
+    const cleared = [];
+    const old = activate({ clearLimits: () => cleared.push('old'), refreshLimits() {} });
+    const next = { clearLimits: scope => cleared.push(scope.accountKey), refreshLimits() {} };
+    if (gap) await activate(null);
+    else await activate(next);
+    first.resolve(true);
+    await old;
+    if (gap) await activate(next);
+    assert.deepEqual(cleared, ['removed']);
+    assert.equal(checks, 2);
+  }
+});
+
+test('a concurrent save retries the retirement check and protects only the restored account', async t => {
+  const { accountKey } = require('../../src/shared/providers/antigravity/oauth');
+  const active = JSON.stringify(login('active@example.test'));
+  for (const email of ['other@example.test', 'removed@example.test']) {
+    const started = Promise.withResolvers();
+    const first = Promise.withResolvers();
+    let reads = 0;
+    const { service } = fixture(t, {
+      platform: 'darwin', env: {},
+      keyring: { read() {
+        if (++reads !== 1) return active;
+        started.resolve();
+        return first.promise;
+      } },
+      login: async () => parseCliCredential(JSON.stringify(login(email)))
+    });
+    const check = service.isRetired(accountKey('removed@example.test'));
+    await started.promise;
+    assert.ok((await service.addAccount()).ok);
+    first.resolve(active);
+    assert.equal(await check, email !== 'removed@example.test');
+    assert.equal(reads, 3);
+  }
 });

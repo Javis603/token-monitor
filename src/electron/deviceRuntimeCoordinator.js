@@ -119,12 +119,15 @@ function createLimitInvalidationQueue(getRuntime) {
   }
 
   function drainPendingLimitInvalidations(runtime) {
-    const pending = [...pendingLimitInvalidations.values()];
-    pendingLimitInvalidations.clear();
-    return Promise.all(pending.map(async entry => {
+    return Promise.all([...pendingLimitInvalidations].map(async ([key, entry]) => {
       try {
-        if (entry.shouldReplay && (!await entry.shouldReplay() || getRuntime() !== runtime)) return;
-        await runLimitInvalidation(runtime, entry.scope, entry.reason, entry);
+        // Leave guarded entries visible until the active runtime finishes
+        // checking them. A successor can then start its own fresh check.
+        const replay = entry.shouldReplay ? await entry.shouldReplay() : true;
+        if (entry.shouldReplay && getRuntime() !== runtime) return;
+        if (pendingLimitInvalidations.get(key) !== entry) return;
+        pendingLimitInvalidations.delete(key);
+        if (replay) await runLimitInvalidation(runtime, entry.scope, entry.reason, entry);
       } catch (error) {
         console.log(`[limits-runtime] pending refresh failed: ${error.message}`);
       }
