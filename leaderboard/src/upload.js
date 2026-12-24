@@ -40,7 +40,7 @@ function checkSpacing(log, tag, now) {
 export const parseRows = (results) => results.map(row => ({ ...row, data: JSON.parse(row.data) }));
 
 // Everything on the account row that follows from its usage rows. `merged` must
-// cover the current month and week plus every month listed in `months`.
+// cover the current month and week, any later day, and every month listed in `months`.
 export function accountFigures(byMonth, merged, months, today) {
   const next = { ...byMonth };
   for (const month of months) {
@@ -51,12 +51,14 @@ export function accountFigures(byMonth, merged, months, today) {
   const monday = weekStart(today);
   const month = today.slice(0, 7);
   const day = summarize(merged.has(today) ? [merged.get(today)] : []);
-  // Tomorrow counts already, like in the month: a synced device may be further east.
+  // A synced device further east may be in tomorrow. That counts already, like in the month,
+  // and `ahead` has the figures worked out again once the date changes here.
+  const ahead = [...merged.keys()].some(date => date > today);
   const nextMonday = addDays(monday, 7);
   const week = summarize([...merged].filter(([date]) => date >= monday && date < nextMonday).map(([, value]) => value));
   const all = addSummaries(Object.values(next));
   const current = next[month] || summarize([]);
-  const figures = { by_month: JSON.stringify(next), recent: JSON.stringify({ day, week }), price_rev: priceRev() };
+  const figures = { by_month: JSON.stringify(next), recent: JSON.stringify({ day, week, ahead }), price_rev: priceRev() };
   for (const [prefix, key, { t }] of [['day', today, day], ['week', monday, week], ['month', month, current], ['all', null, all]]) {
     if (key) figures[`${prefix}_key`] = key;
     [figures[`${prefix}_t`], figures[`${prefix}_c`], , figures[`${prefix}_u`]] = t;
@@ -93,7 +95,8 @@ async function store(db, key, upload, now) {
   const touched = new Set(sources.flatMap(([, days]) => [...days.keys()].map(date => date.slice(0, 7))));
   // The month before gives a sudden jump early in a month something to be compared with.
   const lastMonth = addDays(`${today.slice(0, 7)}-01`, -1).slice(0, 7);
-  const months = [...new Set([...touched, today.slice(0, 7), weekStart(today).slice(0, 7), lastMonth])];
+  // A device further east can already hold days up to two dates ahead of this one.
+  const months = [...new Set([...touched, ...[today, weekStart(today), addDays(today, 2)].map(date => date.slice(0, 7)), lastMonth])];
   const [{ results }, { results: devices }] = await db.batch([
     db.prepare(`SELECT source, month, data FROM usage
       WHERE account_id = ? AND month IN (${months.map(() => '?').join(',')})`).bind(account.id, ...months),
@@ -164,7 +167,7 @@ async function store(db, key, upload, now) {
   await db.batch([
     updateAccount(db, account, {
       ...figures,
-      // Months this upload did not touch may have other prices; '' has reprice() do them all.
+      // Months this upload did not touch may have other prices; '' has refresh() do them all.
       price_rev: account.price_rev === figures.price_rev || account.by_month === '{}' ? figures.price_rev : '',
       all_time: JSON.stringify(allTime), status, reasons: JSON.stringify([...reasons].slice(-MAX_REASONS)),
       utc_offset: upload.offset, updated_at: now,

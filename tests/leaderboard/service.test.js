@@ -266,6 +266,33 @@ test('tomorrow, as a synced device further east has it, counts for the week and 
   assert.deepEqual([await tokens('day'), await tokens('week'), await tokens('month')], [100, 900, 900]);
 });
 
+test('usage a device further east sent early stays in the week and is ranked once its day begins', async (t) => {
+  const service = await createService(t, { now: '2026-12-31T20:00:00Z' });
+  const tokens = async (period) => (await board(service, `period=${period}`)).rows[0]?.tokens;
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100, '2026-12-31')), source(B, usage(800, '2027-01-01'))], { offset: -480 });
+  assert.equal(await tokens('week'), 900);
+
+  // This upload does not touch January.
+  service.advance(900);
+  await service.upload(key, [source(A, usage(200, '2026-12-31'))], { offset: -480 });
+  assert.equal(await tokens('week'), 1000);
+  assert.equal(await tokens('month'), 200);
+
+  // Midnight passes at UTC-8 and nothing is uploaded.
+  service.advance(12 * 3600);
+  await service.rebuild();
+  assert.equal(await tokens('day'), 800);
+  assert.equal(await tokens('month'), 800);
+  assert.equal(await tokens('week'), 1000);
+
+  const written = service.db.written.rows;
+  await service.rebuild();
+  const usual = service.db.written.rows - written;
+  await service.rebuild();
+  assert.equal(service.db.written.rows, written + 2 * usual, 'the account is refreshed once, not every minute');
+});
+
 test('a finished month stays open for late uploads, then its ranking is fixed', async (t) => {
   const service = await createService(t, { now: '2026-12-31T12:00:00Z' });
   const key = await service.join(1, 'ann', A);

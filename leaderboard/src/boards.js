@@ -10,7 +10,7 @@ export const PERIODS = ['day', 'week', 'month', 'all'];
 export const SORTS = ['tokens', 'cost'];
 const SCAN_PAGE = 5000;
 const MIX_PAGE = 500;
-const REPRICE_PER_RUN = 100;
+const REFRESH_PER_RUN = 100;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 // The last time zone ends its month 12 hours after UTC; allow 48 more for late uploads.
@@ -108,8 +108,9 @@ async function buildMixes(db, now) {
       .map(([name, [tokens, cost, people]]) => ({ name, tokens, cost, people })))));
 }
 
-// Applies a new price list to accounts that have not uploaded since it changed.
-async function reprice(db, ids, now) {
+// Works out the figures of accounts again without an upload: after a new price list, or once a
+// day that a device further east already sent begins.
+async function refresh(db, ids, now) {
   for (const id of ids) {
     const account = await db.prepare('SELECT id, rev, utc_offset FROM accounts WHERE id = ?').bind(id).first();
     if (!account) continue;
@@ -136,11 +137,12 @@ export async function rebuildBoards(env, now) {
   const outdated = [];
   let uploadsToday = 0;
   const closingColumn = closing ? `, json_extract(by_month, '$."${previousMonth}".t') AS closing` : '';
-  await scan(db, `status, utc_offset, day_key, week_key, month_key, price_rev, uploads_day, uploads_n, substr(trend, -${NEWEST_CHARS}) AS newest,
+  await scan(db, `status, utc_offset, day_key, week_key, month_key, price_rev, uploads_day, uploads_n, substr(trend, -${NEWEST_CHARS}) AS newest, json_extract(recent, '$.ahead') AS ahead,
     ${PERIODS.flatMap(period => ['t', 'c', 'u'].map(suffix => `${period}_${suffix}`)).join(', ')}${closingColumn}`,
   SCAN_PAGE, (row) => {
     if (row.uploads_day === utcDay) uploadsToday += row.uploads_n;
-    if (row.price_rev !== rev && row.all_t && outdated.length < REPRICE_PER_RUN) outdated.push(row.id);
+    const newDay = row.ahead && row.day_key !== localDay(now, row.utc_offset);
+    if ((row.price_rev !== rev || newDay) && row.all_t && outdated.length < REFRESH_PER_RUN) outdated.push(row.id);
     if (row.status !== 'ok') return;
     const ranks = lastRanks(row.newest);
     for (const period of PERIODS) entries[period].push({ id: row.id, ranks, figures: figuresFor(row, period, now) });
@@ -175,7 +177,7 @@ export async function rebuildBoards(env, now) {
   const written = await db.batch([...writes, db.prepare("SELECT value FROM meta WHERE key = 'removals'")]);
   // Someone removed since the scan is on these boards again.
   if (written.at(-1).results[0]?.value !== meta.removals) return rebuildBoards(env, now);
-  await reprice(db, outdated, now);
+  await refresh(db, outdated, now);
 }
 
 // Boards keep account ids, including months that are closed for good, so leaving
