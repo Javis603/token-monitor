@@ -4,6 +4,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
+const { isGrokBotSession } = require('../../src/shared/sessionLive');
 const { addDays, buildRecapSnapshot, noteYear, shortModelLabel, weighSessions } = require('../../src/electron/renderer/dashboard/recap/model');
 
 const MILLION = 1_000_000;
@@ -358,4 +359,10 @@ test('sessions are weighed for the device on show without building their rows', 
   assert.deepEqual(weighSessions(stats, 'mac'), [3, 31], 'one without a device was made here');
   assert.deepEqual(weighSessions(stats, 'pc'), [1, 400]);
   assert.deepEqual(weighSessions(null, 'all'), [0, 0]);
+  // Runs nobody began outnumber the rest, and would hide twice as many sessions as before.
+  const automated = {
+    review: { totalTokens: 2, sessionKind: 'background-review' }, part: { totalTokens: 3, parentSessionId: 'a' },
+    'cursor:sand-subagent-1': { client: 'cursor', totalTokens: 5 }
+  };
+  assert.deepEqual(weighSessions({ periods: { allTime: { sessions: { a: { totalTokens: 10 }, ...automated } } } }, 'all', isGrokBotSession), [1, 20]);
 });

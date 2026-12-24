@@ -96,7 +96,7 @@ test('dashboard.js feeds the recap controller all-time sessions, device names an
   assert.match(body, /yearNotes: storedRecapYearNotes\(\)\[recapNotesKey\(effectiveDeviceId\)\]/);
   // A row for every session ever takes longer than a frame, and usage arrives every few seconds.
   assert.match(body, /const recapSessions = \(\) => \(periodData\n\s*\? modelApi\.buildSessionList\(/, 'rows are built when the story is, not at every push');
-  assert.match(body, /sessionWeight: window\.TokenMonitorRecapModel\.weighSessions\(recapStats, effectiveDeviceId\)/);
+  assert.match(body, /sessionWeight: window\.TokenMonitorRecapModel\.weighSessions\(recapStats, effectiveDeviceId, window\.TokenMonitorSessionLive\?\.isGrokBotSession\)/);
   assert.match(body, /recapController\.update\(\{[\s\S]*sessions: recapSessions[\s\S]*titlesKey:[\s\S]*sessionTitlesEnabled/);
   assert.match(body, /reduceMotion: prefersReducedMotion\n/, 'the preference is read when it is needed, not once');
 });

@@ -286,18 +286,20 @@
   }
 
   /**
-   * How many sessions a device has and what they add up to. Building a row for
-   * each takes far longer than a frame, and usage arrives every few seconds.
-   * @param {any} stats @param {string} deviceId @returns {[number, number]}
+   * How many sessions a device's owner began and what all of its sessions add up
+   * to. Building a row for each takes far longer than a frame, and usage arrives
+   * every few seconds. Automated runs can outnumber the rest many times over, so
+   * they are left out of the count.
+   * @param {any} stats @param {string} deviceId @param {(session: any, key: string) => boolean} [isBot] @returns {[number, number]}
    */
-  function weighSessions(stats, deviceId) {
+  function weighSessions(stats, deviceId, isBot = () => false) {
     let count = 0;
     let tokens = 0;
     for (const sessions of [stats?.periods?.allTime?.sessions, stats?.nativeSessions?.allTime]) {
-      for (const session of Object.values(sessions || {})) {
+      for (const [key, session] of Object.entries(sessions || {})) {
         if (deviceId !== 'all' && (session?.sourceDevice?.deviceId || stats.localDeviceId) !== deviceId) continue;
-        count += 1;
         tokens += num(session?.totalTokens);
+        if (!session?.parentSessionId && session?.sessionKind !== 'background-review' && !isBot(session, key)) count += 1;
       }
     }
     return [count, tokens];
@@ -373,6 +375,11 @@
     return devices.sort((a, b) => b.tokens - a.tokens || a.name.localeCompare(b.name));
   }
 
+  /** @param {any[]} days */
+  const pricedTokens = (days) => days.reduce((sum, day) => sum + Math.max(0, day.tokens - day.unpriced), 0);
+  /** Money says something about a year only once most of its usage has a price. @param {any[]} days @param {number} tokens */
+  const mostlyPriced = (days, tokens) => pricedTokens(days) >= tokens * 0.8;
+
   /**
    * What the usage comes to at API prices. A year that is mostly unpriced has
    * no honest total, so it says nothing about money at all.
@@ -383,8 +390,8 @@
     const sum = (rows, pick) => rows.reduce((acc, day) => acc + pick(day), 0);
     const total = sum(days, (d) => d.cost);
     const tokens = sum(days, (d) => d.tokens);
-    const priced = sum(days, (d) => Math.max(0, d.tokens - d.unpriced));
-    if (total < LEAST_MONEY || priced < tokens * 0.8) return null;
+    const priced = pricedTokens(days);
+    if (total < LEAST_MONEY || !mostlyPriced(days, tokens)) return null;
     /** @type {Map<string, any[]>} */
     const byMonth = new Map();
     for (const day of days) byMonth.set(day.date.slice(0, 7), [...(byMonth.get(day.date.slice(0, 7)) || []), day]);

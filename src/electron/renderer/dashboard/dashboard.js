@@ -4754,7 +4754,7 @@ function renderRecap() {
   recapController.update({
     history,
     sessions: recapSessions,
-    sessionWeight: window.TokenMonitorRecapModel.weighSessions(recapStats, effectiveDeviceId),
+    sessionWeight: window.TokenMonitorRecapModel.weighSessions(recapStats, effectiveDeviceId, window.TokenMonitorSessionLive?.isGrokBotSession),
     titlesKey: String(state.settings?.sessionTitlesEnabled !== false),
     deviceNames,
     namesKey: JSON.stringify(deviceNames),
