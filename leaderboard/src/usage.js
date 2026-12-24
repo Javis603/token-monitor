@@ -1,5 +1,5 @@
 // Pure usage rules: what an upload may contain, how several devices become one
-// day, and what that day costs at public prices. No database access here.
+// day, and what that day costs. No database access here.
 import catalog from '../../src/shared/clientCatalog.js';
 import { HttpError } from './http.js';
 import { priceFor } from './prices.js';
@@ -132,21 +132,23 @@ function mergeDay(versions) {
 }
 
 // What Claude Opus 4.1 costs, the dearest model in wide use. An unlisted model never counts for more.
-const CEILING = ['', 15e6, 75e6, 1.5e6, 18.75e6];
+const CEILING = [15e6, 75e6, 1.5e6, 18.75e6];
 
-// The public list price, because the reported cost can come from a price the user typed
-// in. A model the list does not have, and tokens of unknown type, take what the App
-// reported for them instead. That is limited to CEILING, and to half of the unknown
-// tokens being output, the most review.js finds normal.
+// The cost the App reported, which knows what each request cost: a long one, faster service
+// and a longer cache are dearer, and a day's totals no longer show them. A price the user
+// typed in could make it anything, so the model's dearest public prices are the limit, with
+// half of the tokens of unknown type being output, the most review.js finds normal.
+// Without a reported cost it is the plain public price.
 // Returns [micro-USD, tokens left out because no price applies].
 function modelCost(name, [tokens, output, cacheRead, cacheWrite, unclassified, reported]) {
   const price = priceFor(name);
   const input = tokens - output - cacheRead - cacheWrite - unclassified;
-  const [, inputPrice, outputPrice, readPrice, writePrice] = price || CEILING;
-  const typed = (input * inputPrice + output * outputPrice + cacheRead * readPrice + cacheWrite * writePrice) / 1e6;
-  const listed = price ? typed : 0;
-  const cost = Math.min(reported, typed + unclassified * (inputPrice + outputPrice) / 2e6);
-  return cost > listed ? [Math.round(cost), 0] : [Math.round(listed), price ? unclassified : tokens];
+  const typed = (rates) => (input * rates[0] + output * rates[1] + cacheRead * rates[2] + cacheWrite * rates[3]) / 1e6;
+  if (reported) {
+    const most = price ? price.slice(5) : CEILING;
+    return [Math.round(Math.min(reported, typed(most) + unclassified * (most[0] + most[1]) / 2e6)), 0];
+  }
+  return price ? [Math.round(typed(price.slice(1))), unclassified] : [0, tokens];
 }
 
 // Summary: { t: [tokens, cost, output, unpriced, cache read, cache write, unclassified, messages],

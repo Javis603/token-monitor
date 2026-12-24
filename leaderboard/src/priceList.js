@@ -21,11 +21,20 @@ export async function fetchCatalog() {
   return response.json();
 }
 
+const FIELDS = ['input_cost_per_token', 'output_cost_per_token', 'cache_read_input_token_cost', 'cache_creation_input_token_cost'];
 const isPrice = (value) => typeof value === 'number' && value >= 0 && value < TOO_DEAR;
 const micro = (perToken) => Math.round(perToken * 1e12);
 
-// Returns { key: [display name, input, output, cache read, cache write] } with prices in
-// micro-USD per million tokens.
+// The dearest price for one kind of token: long requests, faster service and longer caches
+// are fields that start with the plain price's name.
+function dearest(entry, field, plain) {
+  const prices = Object.entries(entry).filter(([name, value]) => name.startsWith(field) && isPrice(value)).map(([, value]) => value);
+  const { fast } = entry.provider_specific_entry || {};
+  return Math.min(Math.max(plain, ...prices) * (fast > 1 ? fast : 1), TOO_DEAR);
+}
+
+// Returns { key: [display name, input, output, cache read, cache write, then the dearest
+// price of each] } in micro-USD per million tokens.
 function buildModels(catalog) {
   const candidates = new Map();
   for (const [name, entry] of Object.entries(catalog)) {
@@ -60,15 +69,16 @@ function buildModels(catalog) {
       .replace(/-20\d{2}-?\d{2}-?\d{2}(?:-v\d+)?$/, '').toLowerCase();
     if (!MODEL_NAME.test(label)) continue;
     const input = entry.input_cost_per_token;
-    const orInput = (value) => micro(isPrice(value) ? value : input);
-    models[key] = [label, micro(input), micro(entry.output_cost_per_token),
+    const orInput = (value) => isPrice(value) ? value : input;
+    const plain = [input, entry.output_cost_per_token,
       orInput(entry.cache_read_input_token_cost), orInput(entry.cache_creation_input_token_cost)];
+    models[key] = [label, ...plain.map(micro), ...plain.map((price, index) => micro(dearest(entry, FIELDS[index], price)))];
   }
   return models;
 }
 
-const isJump = ([, ...before], [, ...after]) => before.some((price, index) =>
-  Math.max(price, after[index]) > JUMP * Math.min(price, after[index]));
+const isJump = (before, after) => FIELDS.some((_, index) =>
+  Math.max(before[index + 1], after[index + 1]) > JUMP * Math.min(before[index + 1], after[index + 1]));
 
 // The list that follows `current`. Nobody reads it before it counts, so a model that left
 // LiteLLM's list keeps its last price, and a price that jumped waits in `held` until

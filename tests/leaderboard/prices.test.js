@@ -17,9 +17,13 @@ const listing = (input, output, cacheRead, cacheWrite) => ({
   mode: 'chat', litellm_provider: 'azure', input_cost_per_token: input / 1e12, output_cost_per_token: output / 1e12,
   cache_read_input_token_cost: cacheRead / 1e12, cache_creation_input_token_cost: cacheWrite / 1e12
 });
+const TIERED = ['input_cost_per_token', 'output_cost_per_token', 'cache_read_input_token_cost', 'cache_creation_input_token_cost'];
+const withDearest = (entry, dearest) => ({ ...entry,
+  ...Object.fromEntries(TIERED.map((field, index) => [`${field}_above_272k_tokens`, dearest[index] / 1e12])) });
 // LiteLLM's list as it would look with the deployed prices.
-const catalog = () => Object.fromEntries(Object.values(deployed.models).map(([name, ...prices]) => [name, listing(...prices)]));
-const times = (factor) => listing(...deployed.models[SOL].slice(1).map(price => price * factor));
+const catalog = () => Object.fromEntries(Object.values(deployed.models).map(([name, ...prices]) =>
+  [name, withDearest(listing(...prices), prices.slice(4))]));
+const times = (factor) => listing(...deployed.models[SOL].slice(1, 5).map(price => price * factor));
 
 async function start(t) {
   const service = await createService(t, { now: START });
@@ -146,7 +150,18 @@ test('values that cannot be a price are left out', async (t) => {
   await nextDay();
   for (const name of ['per-million', 'text-price', 'free-model', '<b>name', 'b>name']) assert.ok(Number.isNaN(await price(name)), name);
   const { priceFor } = await load('prices.js');
-  assert.deepEqual(priceFor('odd-cache'), ['odd-cache', 1e6, 2e6, 1e6, 1e6]);
+  assert.deepEqual(priceFor('odd-cache'), ['odd-cache', 1e6, 2e6, 1e6, 1e6, 1e6, 2e6, 1e6, 1e6]);
+});
+
+test('the dearest price covers long requests, faster service and longer caches', async (t) => {
+  const { service, nextDay } = await start(t);
+  service.prices.catalog['tiered-1'] = { ...listing(1e6, 2e6, 1e5, 1e6), provider_specific_entry: { fast: 2, us: 1.1 },
+    input_cost_per_token_above_272k_tokens: 2e-6, input_cost_per_token_batches: 5e-7, output_cost_per_token_priority: 5e-6,
+    cache_creation_input_token_cost_above_1hr: 3e-6, cache_read_input_token_cost_priority: 'none' };
+  await nextDay();
+  const { loadPrices, priceFor } = await load('prices.js');
+  await loadPrices(service.db);
+  assert.deepEqual(priceFor('tiered-1').slice(5), [4e6, 1e7, 2e5, 6e6]);
 });
 
 test('a list deployed later replaces the stored one, and so does removing that', async (t) => {

@@ -143,9 +143,10 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
 }
 
 // One day in the upload format. tools: { id: tokens }, models: { id: tokens }.
-// A tenth of the tokens is output and half is cache reads.
+// A tenth of the tokens is output and half is cache reads. The App reports no cost, so
+// public prices apply.
 function day(date, tools, models) {
-  const row = (tokens) => [tokens, tokens / 10, tokens / 2, 0, 0, 100];
+  const row = (tokens) => [tokens, tokens / 10, tokens / 2, 0, 0, 0];
   const rows = (source, ...tail) => Object.fromEntries(Object.entries(source).map(([name, tokens]) => [name, [...row(tokens), ...tail]]));
   return { date, tools: rows(tools, 3), models: rows(models) };
 }

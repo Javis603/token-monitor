@@ -32,11 +32,11 @@ export async function updatePrices(db, now) {
 }
 
 // Change the suffix with the rules in modelCost(), so existing accounts are priced again.
-export const priceRev = () => `${list.rev}.2`;
+export const priceRev = () => `${list.rev}.3`;
 export const modelNames = () => list.names;
 
-// Returns [display name, input, output, cache read, cache write] with prices in
-// micro-USD per million tokens, or null when no public price is known.
+// Returns [display name, input, output, cache read, cache write, then the dearest price of
+// each] in micro-USD per million tokens, or null when no public price is known.
 export function priceFor(name) {
   return list.prices.get(resolveModelKey(name, key => list.prices.has(key))) || null;
 }

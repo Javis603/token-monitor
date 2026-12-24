@@ -67,31 +67,41 @@ test('Cursor usage takes the largest device copy instead of adding them', async 
   ]);
 });
 
-test('cost comes from list prices, not from the reported cost', async (t) => {
+test('cost is what the App reported, up to the dearest public price, and the plain price without one', async (t) => {
   const service = await createService(t);
   const { priceFor } = await load('prices.js');
+  const [, ...prices] = priceFor('gpt-6.1-sol');
+  // 40% input, 10% output and 50% cache reads.
+  const at = ([input, output, read]) => Math.round((4e7 * input + 1e7 * output + 5e7 * read) / 1e10) / 100;
+  const [plain, most] = [at(prices), at(prices.slice(4))];
+  assert.ok(most > plain * 2);
   const key = await service.join(1, 'ann', A);
-  const honest = day(TODAY, { codex: 1e8 }, { 'gpt-6.1-sol': 1e8 });
-  honest.tools.codex[5] = honest.models['gpt-6.1-sol'][5] = 9e15;
-  await service.upload(key, [source(A, honest)]);
-  const [, input, output, read] = priceFor('gpt-6.1-sol');
-  const expected = (4e7 * input + 1e7 * output + 5e7 * read) / 1e12;
-  const { rows: [row] } = await board(service);
-  assert.equal(row.cost, Math.round(expected * 100) / 100);
-  assert.equal(row.unpricedTokens, 0);
+  for (const [reported, cost] of [[0, plain], [31e6, 31], [plain * 2e6, plain * 2], [9e15, most]]) {
+    const value = usage(1e8);
+    value.tools.codex[5] = value.models['gpt-6.1-sol'][5] = Math.round(reported);
+    service.advance(900);
+    await service.upload(key, [source(A, value)]);
+    const { rows: [row] } = await board(service);
+    assert.deepEqual([row.cost, row.unpricedTokens], [Math.round(cost * 100) / 100, 0], `reported ${reported}`);
+  }
 });
 
-test('tokens of unknown type take the reported cost, within what public prices allow', async (t) => {
+test('a synced day costs the same before and after its token types arrive', async (t) => {
   const service = await createService(t);
   const { priceFor } = await load('prices.js');
-  const [, input, output] = priceFor('gpt-6.1-sol');
-  const most = 1e8 * (input + output) / 2 / 1e12;
+  const [, , , , , input, output] = priceFor('gpt-6.1-sol');
+  const most = Math.round(1e8 * (input + output) / 2 / 1e10) / 100;
   const key = await service.join(1, 'ann', A);
-  for (const [reported, cost, unpricedTokens] of [[31e6, 31, 0], [9e15, most, 0], [0, 0, 1e8]]) {
+  const full = usage(1e8);
+  full.tools.codex[5] = full.models['gpt-6.1-sol'][5] = 31e6;
+  for (const [value, cost, unpricedTokens] of [
+    [dayWithoutParts(usage(1e8), 0), 0, 1e8], [dayWithoutParts(usage(1e8), 9e15), most, 0],
+    [dayWithoutParts(usage(1e8), 31e6), 31, 0], [full, 31, 0]
+  ]) {
     service.advance(900);
-    await service.upload(key, [source(B, dayWithoutParts(usage(1e8), reported))]);
+    await service.upload(key, [source(B, value)]);
     const { rows: [row] } = await board(service);
-    assert.deepEqual([row.tokens, row.cost, row.unpricedTokens], [1e8, cost, unpricedTokens], `reported ${reported}`);
+    assert.deepEqual([row.tokens, row.cost, row.unpricedTokens], [1e8, cost, unpricedTokens]);
   }
 });
 
