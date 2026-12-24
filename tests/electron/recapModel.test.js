@@ -158,7 +158,7 @@ test('projects merge by name and never show an id as one', () => {
   ];
   const { projects } = buildRecapSnapshot({ daily: run('2026-06-01', 10) }, { todayKey: '2026-12-06', sessions });
   assert.equal(projects.count, 2);
-  assert.deepEqual(projects.top.map((/** @type {any} */ p) => [p.name, p.tokens, p.pct]), [['App', 600, 60], ['site', 200, 20]]);
+  assert.deepEqual(projects.top.map((/** @type {any} */ p) => [p.name, p.tokens, p.pct]), [['App', 600, 0.006], ['site', 200, 0.002]], 'shares are of all usage');
 });
 
 test('the output share only speaks when most of the year is classified', () => {
@@ -239,6 +239,11 @@ test('each axis sits where its own figure puts it', () => {
   assert.equal(by.crew.pole, 'solo');
   // A few days and sessions support only the axis that needs neither.
   assert.deepEqual(buildRecapSnapshot({ daily: run('2026-06-01', 5) }, { todayKey: '2026-12-06' }).axes.map((/** @type {any} */ a) => a.id), ['focus']);
+  // Usage nobody can be named for says nothing about how many tools there were.
+  for (const [named, ids] of /** @type {Array<[number, string[]]>} */ ([[0, []], [100, []], [790, []], [800, ['focus']]])) {
+    const few = run('2026-06-01', 5).map((row) => ({ ...row, tokens: 1000, perClient: { codex: { tokens: named }, unknown: { tokens: 1000 - named } } }));
+    assert.deepEqual(buildRecapSnapshot({ daily: few }, { todayKey: '2026-12-06' }).axes.map((/** @type {any} */ a) => a.id), ids, `${named} of 1000 named`);
+  }
 });
 
 test('devices are named and share the range\'s usage', () => {
@@ -326,5 +331,6 @@ test('projects and hours never add up to more than the year', () => {
   // Books that fall short are left as they are.
   const partial = buildRecapSnapshot({ daily }, { todayKey: '2026-12-06', sessions: sessions.map((s) => ({ ...s, totalTokens: 10, costUsd: 0.1 })) });
   close(partial.projects.totalTokens, 240);
+  close(partial.projects.top[0].pct, 100 * (160 / totalTokens));
   close(partial.clock.peakCost, 2.4);
 });

@@ -327,9 +327,11 @@
     }
     const all = [...byName.values()].sort((a, b) => b.tokens - a.tokens || a.name.localeCompare(b.name));
     if (!all.length) return null;
-    const top = all.slice(0, MAX_PROJECTS).map((p) => ({
-      name: p.name, tokens: p.tokens * fitInto(total, totalTokens), cost: p.cost * fitInto(spent, totalCost), pct: (p.tokens / total) * 100
-    }));
+    const top = all.slice(0, MAX_PROJECTS).map((p) => {
+      const tokens = p.tokens * fitInto(total, totalTokens);
+      return { name: p.name, tokens, cost: p.cost * fitInto(spent, totalCost), pct: (tokens / totalTokens) * 100 };
+    });
+    // The picture compares projects with one another, the shares are of the year.
     return { top, count: all.length, totalTokens: total * fitInto(total, totalTokens) };
   }
 
@@ -405,7 +407,7 @@
   }
 
   /**
-   * Four axes that place this year on its own evidence. `position` runs 0..1
+   * Up to four axes that place this year on its own evidence. `position` runs 0..1
    * from the first pole to the second, with 0.5 at the stated break-even.
    * @param {any} input
    */
@@ -419,7 +421,7 @@
         : 0.5 - ((clock.nightPct - even) / (100 - even)) * 0.5;
       axes.push({ id: 'time', first: 'night', second: 'day', position, value: clock.nightPct });
     }
-    axes.push({ id: 'focus', first: 'broad', second: 'focused', position: topToolPct / 100, value: topToolPct });
+    if (topToolPct) axes.push({ id: 'focus', first: 'broad', second: 'focused', position: topToolPct / 100, value: topToolPct });
     if (days.length >= 10) {
       const top = days.map((/** @type {any} */ d) => d.tokens).sort((/** @type {number} */ a, /** @type {number} */ b) => b - a).slice(0, Math.ceil(days.length / 10));
       const burstPct = (top.reduce((/** @type {number} */ s, /** @type {number} */ v) => s + v, 0) / totalTokens) * 100;
@@ -527,7 +529,9 @@
       ? { multiple: num(earned.multiple), paidUsd: num(earned.paidUsd), usageUsd: num(earned.usageUsd) }
       : null;
     const relay = buildRelay(days);
-    const axes = buildAxes({ days, totalTokens, topToolPct: tools[0]?.pct || 100, clock, sessions });
+    // How spread out the tools are is known only once most usage has one.
+    const topToolPct = sumOf(clientTokens) >= totalTokens * 0.8 ? tools[0].pct : 0;
+    const axes = buildAxes({ days, totalTokens, topToolPct, clock, sessions });
 
     const chapterIds = ['open', 'year'];
     if (agent) chapterIds.push('agent');

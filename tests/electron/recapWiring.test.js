@@ -190,7 +190,12 @@ test('a running cost is written out in full beside the running token count', () 
 
 test('playback keeps time when motion is turned off or on along the way', () => {
   const view = read('src', 'electron', 'renderer', 'dashboard', 'recap', 'view.js');
-  assert.match(view, /if \(st\.still === reduceMotion\(\)\) return;[\s\S]*?if \(st\.still\) st\.beat = beats\(\)\.length - 1;[\s\S]*?keepTime\(\);/);
+  const update = view.slice(view.indexOf('update(props) {'), view.indexOf('setActive(on) {'));
+  // The timer reads the new preference, so it has to be taken up first.
+  assert.match(update, /if \(st\.still === reduceMotion\(\)\) return;[\s\S]*?st\.still = !st\.still;[\s\S]*?if \(st\.still\) st\.beat = beats\(\)\.length - 1;[\s\S]*?keepTime\(\);/);
+  assert.equal(update.match(/keepTime\(\)/g)?.length, 1);
+  // Frames drawn for a moving pointer must not count the same seconds again.
+  assert.match(view, /if \(!st\.playing \|\| !st\.still\) clockwork\(dt\);/);
   assert.match(view, /stage\.wake\(\);\s*keepTime\(\);/);
 });
 

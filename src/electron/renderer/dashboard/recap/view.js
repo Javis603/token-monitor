@@ -318,7 +318,7 @@
       if (told.list && !live) copy.push(listOf(told.list));
       if (id === 'open') copy.push(actions(button(t('dashboard.recap.start'), () => { play(true); go(1); }, 'is-primary')));
       if (id === 'clock' && !revealed()) copy.push(actions(button(t('dashboard.recap.clock.reveal'), reveal, 'is-primary')));
-      if (id === 'finale' && !alone) copy.push(axesOf(told.axes), cardControls());
+      if (id === 'finale' && !alone) copy.push(...(told.axes.length ? [axesOf(told.axes)] : []), cardControls());
       ui.caption.replaceChildren(...(alone ? [] : copy));
       // The running figure would otherwise be read out on every frame.
       ui.caption.setAttribute('aria-live', live ? 'off' : 'polite');
@@ -602,7 +602,8 @@
       const now = performance.now();
       const dt = Math.min(0.1, st.lastTime ? (now - st.lastTime) / 1000 : 0);
       st.lastTime = now;
-      clockwork(dt);
+      // keepTime() is counting already; a moving pointer still draws frames.
+      if (!st.playing || !st.still) clockwork(dt);
     }
 
     /** Names the tower under the pointer. @param {any} view */
