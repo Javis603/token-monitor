@@ -2262,6 +2262,13 @@ test('normalizeSessionEntry matches single-session normalizePeriod across edge c
     assert.equal(merged.sessions['mimo:same'].totalTokens, 30);
     assert.equal(merged.sessions['mimo:same'].archived, undefined);
     assert.deepEqual(merged.sessions['mimo:same'].models, { a: 10, b: 20 });
+
+    // Truncating on a space boundary must stay idempotent without a second merge pass.
+    const boundaryTitle = `${'a'.repeat(159)} b`;
+    const once = api.normalizePeriod({ sessions: { 'codex:t': { client: 'codex', sessionId: 't', totalTokens: 1, title: boundaryTitle } } });
+    const twice = api.normalizePeriod(once);
+    assert.equal(once.sessions['codex:t'].title, 'a'.repeat(159));
+    assert.deepEqual(twice, once);
   }
 });
 

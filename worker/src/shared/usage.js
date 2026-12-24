@@ -143,7 +143,8 @@ function normalizeIsoTimestamp(value) {
 function normalizeSessionTitle(value) {
   return Array.from(String(value || '').replace(/\s+/g, ' ').trim())
     .slice(0, SESSION_TITLE_MAX_LENGTH)
-    .join('');
+    .join('')
+    .trimEnd();
 }
 
 function normalizeSessionKind(value) {
