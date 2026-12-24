@@ -713,6 +713,7 @@ test('every chapter speaks in every language with nothing left unfilled', () => 
     const others = [
       snap, { ...snap, isYear: false, rangeId: 'rolling365' },
       { ...snap, activeDays: 1, streak: { ...snap.streak, length: 1 }, tools: snap.tools.slice(0, 1), relay: { ...snap.relay, switches: 1 }, devices: [{ name: 'A', pct: 60 }, { name: 'B', pct: 40 }], peak: { ...snap.peak, beatenMonth: null, sessionCount: 1 } },
+      ...[3, 30].map((maxConcurrent) => ({ ...snap, agent: { ...snap.agent, maxConcurrent }, devices: [{ name: 'A', pct: 60 }, { name: 'B', pct: 40 }] })),
       { ...snap, relay: { ...snap.relay, switches: 0 }, peak: { ...snap.peak, beatenMonth: { month: '2026-05', tokens: 5 } } }
     ];
     for (const id of snap.chapterIds) {
@@ -725,6 +726,20 @@ test('every chapter speaks in every language with nothing left unfilled', () => 
           assert.doesNotMatch(words, /[{]\w+[}]|undefined|NaN|dashboard\.recap/, `${locale} ${id}: ${words}`);
         }
       }
+    }
+  }
+});
+
+test('with several devices the busiest moment is one device\'s', () => {
+  for (const locale of Object.keys(MESSAGES)) {
+    const t = (/** @type {string} */ key, /** @type {any} */ vars) => translate(locale, key, vars);
+    const fmt = createFormat({ locale, formatTokens: String, formatDuration: String, formatMoney: String, clientLabel: String });
+    /** @param {number} maxConcurrent @param {any[]} devices */
+    const notes = (maxConcurrent, devices) => tell('agent', { t, fmt, snap: { ...snap, agent: { hours: 1, maxConcurrent, longestMs: 0 }, devices, cost: null }, field, revealed: true, guess: null, names: {} }).notes;
+    for (const count of [3, 30]) {
+      const [[one], [several]] = [notes(count, [{}]), notes(count, [{}, {}])];
+      assert.ok(one.includes(count) && several.includes(count), locale);
+      assert.notEqual(one, several, `${locale} ${count}`);
     }
   }
 });

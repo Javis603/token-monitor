@@ -215,19 +215,37 @@
   const knowsEveryDay = (history) => history?.summary?.activeDaysComplete === true;
 
   /**
+   * The most sessions at once and the longest run. Merging devices keeps
+   * neither, so they come from each device's own history. Peaks on two devices
+   * need not have met, so the most at once is that of a single device.
+   * @param {any} history @returns {{ maxConcurrent: number, longestMs: number } | null}
+   */
+  function lifetimeRecords(history) {
+    const own = history?.summary?.timeMetrics;
+    const metrics = own ? [own] : (Array.isArray(history?.deviceHistories) ? history.deviceHistories : [])
+      .filter((/** @type {any} */ entry) => readDays(entry?.history).some((day) => day.tokens > 0))
+      .map((/** @type {any} */ entry) => entry.history.summary?.timeMetrics);
+    // A used device without them could hold the record.
+    if (!metrics.length || !metrics.every(Boolean)) return null;
+    /** @param {string} key */
+    const most = (key) => Math.max(...metrics.map((/** @type {any} */ m) => num(m[key])));
+    return { maxConcurrent: Math.round(most('maxConcurrentSessions')), longestMs: most('longestContinuousMs') };
+  }
+
+  /**
    * Concurrency and the longest run are lifetime figures that cannot be split
    * by year afterwards, so a year's are noted while it is still all there is.
    * @param {any} history @param {Record<string, any>} [kept] the notes so far, by year
    * @returns {Record<string, any>} `kept` itself when there is nothing new
    */
   function noteYear(history, kept = {}) {
-    const metrics = history?.summary?.timeMetrics;
-    if (!metrics || !knowsEveryDay(history)) return kept;
+    const records = knowsEveryDay(history) ? lifetimeRecords(history) : null;
+    if (!records) return kept;
     const active = readDays(history).filter((day) => day.tokens > 0);
     const year = active[0]?.date.slice(0, 4);
     const lastDay = active[active.length - 1]?.date;
     if (!year || lastDay.slice(0, 4) !== year) return kept;
-    const note = { lastDay, maxConcurrent: Math.round(num(metrics.maxConcurrentSessions)), longestMs: num(metrics.longestContinuousMs) };
+    const note = { lastDay, ...records };
     const old = kept[year];
     if (old && old.lastDay === note.lastDay && old.maxConcurrent === note.maxConcurrent && old.longestMs === note.longestMs) return kept;
     return { ...kept, [year]: note };
@@ -555,7 +573,7 @@
     // Lifetime figures belong to this range only when it is the whole history
     // they were measured over. A finished year has what was noted during it,
     // as long as nothing later in that year could have outdone it.
-    const metrics = history?.summary?.timeMetrics;
+    const records = lifetimeRecords(history);
     const note = range.isYear ? options.yearNotes?.[range.rangeId] : null;
     const wholeHistory = knowsEveryDay(history) && !allDays.some((day) => day.tokens > 0 && (day.date < range.startDate || day.date > range.endDate));
     /** @param {number} lifetime @param {unknown} noted */
@@ -563,8 +581,8 @@
       : note && note.lastDay >= lastActiveDate ? num(noted) : 0);
     const agent = activeTimeMs >= 3_600_000 ? {
       hours: activeTimeMs / 3_600_000,
-      maxConcurrent: inRange(Math.round(num(metrics?.maxConcurrentSessions)), note?.maxConcurrent),
-      longestMs: inRange(num(metrics?.longestContinuousMs), note?.longestMs)
+      maxConcurrent: inRange(num(records?.maxConcurrent), note?.maxConcurrent),
+      longestMs: inRange(num(records?.longestMs), note?.longestMs)
     } : null;
 
     // The subscriptions' return is worked out by calendar year.
