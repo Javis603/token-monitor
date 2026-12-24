@@ -482,6 +482,28 @@ test('re-signing in updates both copies after an older live quota command finish
   assert.equal(JSON.parse(fs.readFileSync(tokenFile)).token.access_token, 'browser');
 });
 
+test('cancelling a re-login releases the account lane while live quota continues', async t => {
+  const email = 'a@example.test';
+  const started = Promise.withResolvers();
+  const { service, tokenFile, deps } = quotaFixture(t, (_, file, answer) => {
+    started.resolve(answer);
+    return true;
+  }, { login: async () => parseCliCredential(JSON.stringify(login(email, 'browser'))) });
+  const original = login(email);
+  writePrivateJsonAtomic(tokenFile, original);
+  const quota = service.readQuota(deps);
+  const finish = await started.promise;
+  const adding = service.addAccount();
+  await new Promise(resolve => setImmediate(resolve));
+  service.cancelLogin();
+  const result = await Promise.race([adding, new Promise(resolve => setImmediate(resolve))]);
+  finish();
+  assert.equal((await quota).accountEmail, email);
+  assert.deepEqual(result, { ok: false, errorCode: 'cancelled' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), original);
+  assert.deepEqual((await service.state()).accounts, []);
+});
+
 test('a failed usage command waits for status to exit and re-sign-in respects an external switch', async t => {
   const email = 'a@example.test';
   const { service, tokenFile, deps } = quotaFixture(t, undefined, {
@@ -756,6 +778,34 @@ test('Linux replacement checks the physical collection and hands the checked pat
   assert.deepEqual(writes, []);
   await store.replace(await store.read(), 'new');
   assert.deepEqual(writes, ['/login']);
+});
+
+test('switch waits for a Settings login check and saves the departing login after renewal', async t => {
+  const started = Promise.withResolvers();
+  const status = Promise.withResolvers();
+  const a = 'a@example.test';
+  const b = 'b@example.test';
+  const { service, tokenFile } = fixture(t, {
+    readEmail: () => { started.resolve(); return status.promise; },
+    login: async () => parseCliCredential(JSON.stringify(login(b)))
+  });
+  writePrivateJsonAtomic(tokenFile, login(a));
+  const reading = service.state();
+  await started.promise;
+  const saved = await service.addAccount();
+  const switching = service.switchTo(saved.accounts[0].id);
+  await new Promise(resolve => setImmediate(resolve));
+  // The status process started before the first saved account. It can
+  // renew A even after the quota runtime has cancelled its own probes.
+  const renewed = login(a, 'renewed-during-status');
+  writePrivateJsonAtomic(tokenFile, renewed);
+  status.resolve(a);
+  await reading;
+  const switched = await switching;
+  assert.equal(switched.activeEmail, b);
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), login(b));
+  assert.ok((await service.switchTo(saved.activeId)).ok);
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), renewed);
 });
 
 test('switch waits for its target renewal without blocking the credential commit', async t => {
