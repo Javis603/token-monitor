@@ -2410,6 +2410,8 @@ function startCollector(options) {
   let lastTickReasonCode = null;
   let lastTickFailureCode = null;
   let watchFallbackCode = null;
+  let watchFallbackDirectoryWatches;
+  let watchFallbackFileWatches;
   let lastWatchFailureCode = null;
   let tickHadFailure = false;
   let antigravitySourceScanDue = false;
@@ -3562,6 +3564,9 @@ function startCollector(options) {
     if (!WATCH_DESCRIPTOR_ERROR_CODES.has(error?.code)) return;
     watchDescriptorFallback = true;
     watchFallbackCode = error.code;
+    // Only the macOS native watcher counts its watches.
+    watchFallbackDirectoryWatches = error.directoryWatches;
+    watchFallbackFileWatches = error.fileWatches;
     emitDiagnosticEvent({
       subsystem: 'watcher',
       code: 'watcher-polling-fallback',
@@ -3935,6 +3940,8 @@ function startCollector(options) {
       watchEnabled,
       watchMode,
       watchFallbackCode,
+      watchFallbackDirectoryWatches,
+      watchFallbackFileWatches,
       lastWatchFailureCode,
       tickInFlight,
       tickPending,

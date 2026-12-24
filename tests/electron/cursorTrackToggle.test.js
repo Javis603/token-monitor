@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
-function createOwner(checked) {
+function createOwner(checked, settings = { clients: checked ? 'claude,cursor' : 'claude' }) {
   const attributes = {};
   const classes = new Set();
   const input = { checked, disabled: false, setAttribute: (name, value) => { attributes[name] = value; } };
@@ -14,7 +14,7 @@ function createOwner(checked) {
     querySelector: () => input
   };
   const owner = require('../../src/electron/renderer/limits/providerOwners/cursor').create({
-    initial: {}, getSettings: () => ({}), t: key => key,
+    initial: {}, getSettings: () => settings, t: key => key,
     document: { querySelector: () => row }
   });
   return { owner, input, classes, attributes };
@@ -59,6 +59,22 @@ test('a rejected opt-out restores the Cursor switch and keeps it usable', async 
   assert.equal(input.checked, true);
   assert.equal(input.disabled, false);
   assert.equal(classes.has('disabled'), false);
+});
+
+test('two rejected saves leave the Cursor switch on the saved selection', async () => {
+  const { owner, input } = createOwner(true);
+  owner.setCursorCheckboxesEnabled(true);
+  const rejects = [];
+  const save = () => new Promise((resolve, reject) => { rejects.push(reject); });
+  input.checked = false;
+  const first = assert.rejects(owner.onTrackToggle(input, save), /save failed/);
+  input.checked = true;
+  const second = assert.rejects(owner.onTrackToggle(input, save), /save failed/);
+  rejects[0](new Error('save failed'));
+  await first;
+  rejects[1](new Error('save failed'));
+  await second;
+  assert.equal(input.checked, true);
 });
 
 test('a usable login leaves the Cursor switch available in both directions', async () => {

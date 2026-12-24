@@ -533,7 +533,7 @@ test('Home omits reset rows that have no visible reset content', () => {
 test('capability tags explain how each provider is collected in settings', () => {
   assert.deepEqual(limitProviderCapabilityTags('claude'), ["OAuth/CLI/Web"]);
   assert.deepEqual(limitProviderCapabilityTags('codex'), ["OAuth/Desktop app/CLI"]);
-  assert.deepEqual(limitProviderCapabilityTags('cursor'), ["Desktop app/Web"]);
+  assert.deepEqual(limitProviderCapabilityTags('cursor'), ["Desktop app/OAuth/Web"]);
   assert.deepEqual(limitProviderCapabilityTags('antigravity'), ["CLI/Desktop app/OAuth"]);
   assert.deepEqual(limitProviderCapabilityTags('opencode'), ["API key/OAuth/Web/Local"]);
   assert.deepEqual(limitProviderCapabilityTags('grok'), ["CLI/Web"]);
@@ -3420,9 +3420,8 @@ test('Kimi, Droid and MiMo limits reuse their tracked-client colors; Gemini keep
   );
   assert.equal(dockColor('mimo'), '#111111');
   assert.equal(dockColor('factory'), '#333333');
-  // Gemini CLI paints its usage rows near-black; the Gemini app limits row is
-  // the vendor's product and keeps the Gemini blue.
-  assert.equal(usageCharts.clientColors.gemini, '#1E1E2E');
+  // Gemini CLI usage rows and the Gemini app limits row share the Gemini blue.
+  assert.equal(usageCharts.clientColors.gemini, '#4285f4');
   assert.equal(usageCharts.limitProviderBrandColor('gemini'), usageCharts.modelColors.gemini);
   assert.equal(usageCharts.limitProviderBrandColor('mimo'), usageCharts.clientColors.mimo);
 });

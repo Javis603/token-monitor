@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { createCursorAccountService } = require('../../src/electron/providers/cursor/accountService');
-const { canonicalCursorUserId } = require('../../src/shared/providers/cursor/auth');
+const { canonicalCursorUserId, cursorSessionClaims } = require('../../src/shared/providers/cursor/auth');
 const { fetchCursorLimits } = require('../../src/shared/providers/cursor/limits');
 const { hashKey } = require('../../src/shared/hashKey');
 
@@ -22,6 +22,7 @@ function createService(accounts, result, { disabled = [], manual = accounts.map(
     auth: {
       listAccounts: () => accounts,
       canonicalCursorUserId,
+      cursorSessionClaims,
       readCursorDesktopSignIn: () => desktop,
       runCursorDiscover: forbidden,
       runCursorLogin: forbidden,
