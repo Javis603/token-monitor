@@ -131,14 +131,14 @@ test('a connected reading whose lane is unknown names every source without claim
   // Cursor reads desktop and manual accounts through the same Web API.
   const { live, names, list } = renderConnection('cursor', [{ source: 'web', status: 'ok' }]);
   assert.deepEqual(live, []);
-  assert.deepEqual(names, ['Desktop app', 'Web']);
+  assert.deepEqual(names, ['Desktop app', 'OAuth', 'Web']);
   assert.equal(list.className.includes('is-idle'), false);
 });
 
 test('lanes the account rows attribute light the card even when readings cannot', () => {
-  const { live, names } = renderConnection('cursor', [{ source: 'web', status: 'ok' }], new Set(['desktop', 'manual']));
-  assert.deepEqual(live, ['desktop', 'web']);
-  assert.deepEqual(names, ['Desktop app', 'Web']);
+  const { live, names } = renderConnection('cursor', [{ source: 'web', status: 'ok' }], new Set(['desktop', 'oauth']));
+  assert.deepEqual(live, ['desktop', 'oauth']);
+  assert.deepEqual(names, ['Desktop app', 'OAuth', null]);
   // Only declared ids count; a row lane alone is enough to leave the idle state.
   const rowOnly = renderConnection('cursor', [], new Set(['desktop', 'unknown']));
   assert.deepEqual(rowOnly.live, ['desktop']);

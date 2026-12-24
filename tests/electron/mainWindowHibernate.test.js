@@ -6,8 +6,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
-const { popoverToggleAction, trayToggleAction } = require('../../src/electron/trayModeSettings.mts');
+const { popoverBlurMatchesPress, popoverToggleAction, trayToggleAction } = require('../../src/electron/trayModeSettings.mts');
 const { windowToggleShortcutAction } = require('../../src/electron/windowShortcut');
+const { shouldQuitOnWindowClosed } = require('../../src/electron/windowLifecycle');
 
 const electronDir = path.join(__dirname, '../../src/electron');
 const main = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
@@ -36,25 +37,31 @@ function fixture(platform = 'linux', configure = null) {
       this.loading = false;
       this.crashed = false;
       const events = new EventEmitter();
+      const loadQueries = [];
+      let pageDestroyed = false;
       this.webContents = Object.assign(events, {
+        loadQueries,
         getProcessId: () => this.rendererId,
         getURL: () => this.url,
         isLoadingMainFrame: () => this.loading,
-        isDestroyed: () => this.isDestroyed(),
+        isDestroyed: () => pageDestroyed,
+        close: () => { pageDestroyed = true; },
         isCrashed: () => this.crashed,
         /** @param {string} channel */
         send: channel => events.emit(channel, {}),
         setWindowOpenHandler() {},
         /** @param {string} _file @param {{ query: Record<string, string> }} loadOptions */
         loadFile: (_file, loadOptions) => {
-          this.query = loadOptions.query;
+          loadQueries.push(loadOptions.query);
           return Promise.resolve();
         }
       });
     }
+    get query() { return this.webContents.loadQueries.at(-1); }
     isDestroyed() { return !windows.has(this); }
     isVisible() { return this.visible; }
     isFocused() { return this.visible; }
+    focus() {}
     getBounds() { return this.bounds; }
     setBounds(bounds) { this.bounds = bounds; }
     show() { this.visible = true; if (!this.silentVisibility) this.emit('show'); }
@@ -63,6 +70,7 @@ function fixture(platform = 'linux', configure = null) {
     setBackgroundColor(color) { this.backgroundColors = [...(this.backgroundColors || []), color]; }
     destroy() {
       windows.delete(this);
+      if (![...windows].some(win => win.webContents === this.webContents)) this.webContents.close();
       this.emit('closed');
       if (!windows.size) app.emit('window-all-closed');
     }
@@ -89,8 +97,9 @@ function fixture(platform = 'linux', configure = null) {
     setLocked: value => surfaceEvents.push(`notch:locked:${value}`)
   };
   const context = vm.createContext({
-    app, powerMonitor, path, console, __dirname: electronDir, process: { platform },
+    app, powerMonitor, path, console, performance, __dirname: electronDir, process: { platform },
     mainWindow: null, quitRequested: false, lastRendererStatsFingerprint: 'old',
+    previewZoomFactor: null,
     idleHeapCollector: null,
     rendererSnapshots: require('../../src/electron/statsPublisher').createRendererSnapshots({ source: () => 1 }),
     settings: { trayMode: true, showTrayIcon: true, notchEnabled: true, zoomFactor: 1.25 },
@@ -106,7 +115,7 @@ function fixture(platform = 'linux', configure = null) {
         for (const win of windows) if (this.isIdleWindow(win)) win.destroy();
       }
     },
-    ensureTray: () => true, updateTrayDisplay() {},
+    ensureTray: () => true, updateTrayDisplay() {}, destroyTray() {},
     suspendWindowMaximized() {}, setWindowMaximizable() {},
     ensureEdgeDockController: () => edgeDockController,
     ensureNotchController: () => notchController,
@@ -124,18 +133,30 @@ function fixture(platform = 'linux', configure = null) {
     trayLayoutApi: require('../../src/shared/trayLayout'), trayIconSources: new WeakMap(),
     isBarsTrayIconMode: () => false, providerTrayIcons: {}, trayShowsTitle: () => platform === 'darwin',
     pickUsageTrayIconId() {}, getDefaultTrayIcon() {},
-    pluginWindowActions: { hide: win => win.hide() }, popoverToggleAction, trayToggleAction, windowToggleShortcutAction,
-    activateWindowAction: () => 'none',
+    pluginWindowActions: { hide: win => win.hide() }, popoverBlurMatchesPress, popoverToggleAction, trayToggleAction, windowToggleShortcutAction,
+    activateWindowAction: () => 'none', shouldQuitOnWindowClosed,
     ...require('../../src/electron/statsPushPolicy'),
     isGeneratedTrayIconMode: require('../../src/shared/trayText').isGeneratedTrayIconMode,
+    popoverSize: require('../../src/electron/windowState').popoverSize,
     popoverBounds: (_tray, width, height, { clickPoint }) => ({ width, height, x: clickPoint?.x }),
     restoredBounds: () => ({ width: 420, height: 660 }),
     clampZoom: value => value, applyZoomFactor() {}, ensureSettingsLoaded() {}, skipTaskbarForSettings: () => true,
-    createRetainedWindow: (_electron, options) => new Window(options), WebContentsView: {},
+    createRetainedWindow: (_electron, options, previous) => {
+      const win = new Window(options);
+      if (previous) win.webContents = previous.webContents;
+      return win;
+    },
+    WebContentsView: {},
+    mainWindowReplacementTask: Promise.resolve(), mainWindowReplacementEpoch: 0,
+    captureRetainedWindowState: async () => {}, restoreRetainedWindowState: async () => {},
+    windowsBackdropFallback: () => false, windowsAppliedBackdrop: () => 'acrylic',
+    handoffWindow: require('../../src/electron/windowLifecycle').handoffWindow,
+    restoreWindowMaximized() {},
     refreshWindowsBackdrop() {}, stopFloatingBubbleAutoCollapseTimer() {},
     appWindowIcon: () => ({}), floatingBubbleWindowChrome: () => ({}),
     floatingBubbleInitialRendererQuery: (_state, { viewState }) => ({ breakdown: viewState.breakdown }),
-    applyMacActivationPolicy() {}, applyMacSpaceBehavior() {}, applyWindowsChrome() {}, suppressLinuxSystemContextMenu() {},
+    applyMacActivationPolicy() {}, applyMacSpaceBehavior() {}, suppressLinuxSystemContextMenu() {},
+    applyWindowsChrome(win, options) { win.windowsChrome = options; },
     applyWindowSettings() {}, attachNativeMaterialVisibility() {}, applyNativeMaterial() {},
     syncTaskbarZOrder() {}, stopTaskbarZOrderKeeper() {}, syncPluginWindowVisibility() {}, handleZoomShortcut() {},
     scheduleMainWindowShowSync() {}, sendFloatingBubbleState() {}, sendMainWindowVisibility() {},
@@ -159,8 +180,9 @@ function fixture(platform = 'linux', configure = null) {
     section('function canUseNotch(', '// The dock renderer'),
     section('function syncDockSurfaces(', 'function sendStatsPresentationToRenderer('),
     section('function handleWindowToggleShortcut(', 'function trayMenuLocale('),
-    section('function enterTrayMode(', 'function exitTrayMode()'),
+    section('function enterTrayMode(', 'const sourceLifecycle'),
     section('function loadWindowFile(', 'function handleZoomShortcut('),
+    section('function replaceMainWindow(', 'function discardFailedDashboardWindow('),
     section("app.on('activate',", '  startPluginRuntime();'),
     section('function suspendScreenUi(', 'app.whenReady().then('),
     section("powerMonitor.on('lock-screen', suspendScreenUi)", 'void sessionProxy.apply()'),
@@ -191,6 +213,117 @@ function fixture(platform = 'linux', configure = null) {
 
 const HIBERNATE_MS = 600_000;
 const RETRY_MS = 60_000;
+
+test('switching Windows tray mode changes hosts without reloading the page', async () => {
+  const { context, original, summons, windows } = fixture('win32', ctx => { ctx.settings.trayMode = false; });
+  original.show();
+  const page = original.webContents;
+  assert.equal(page.loadQueries.length, 1);
+  assert.equal(original.options.transparent, true);
+  assert.equal(original.windowsChrome.disableTransitions, false);
+
+  context.settings.trayMode = true;
+  context.enterTrayMode();
+  context.showPopover({ x: 50 }, true);
+  context.showPopover({ x: 75 });
+  await context.mainWindowReplacementTask;
+  const trayHost = context.mainWindow;
+  assert.equal(trayHost.options.transparent, false);
+  assert.equal(trayHost.options.backgroundColor, '#00000000');
+  assert.equal(trayHost.windowsChrome.disableTransitions, true);
+  assert.equal(trayHost.webContents, page);
+  assert.equal(page.loadQueries.length, 1, 'entering tray mode must keep the page loaded');
+  assert.equal(trayHost.isVisible(), true);
+  assert.equal(trayHost.getBounds().x, 75);
+  assert.deepEqual(summons, ['window:summoned']);
+  assert.equal(original.isDestroyed(), true);
+  assert.equal(page.isDestroyed(), false);
+
+  context.settings.trayMode = false;
+  context.exitTrayMode();
+  await context.mainWindowReplacementTask;
+  const next = context.mainWindow;
+  assert.equal(next.options.transparent, true);
+  assert.equal(next.windowsChrome.disableTransitions, false);
+  assert.equal(next.webContents, page);
+  assert.equal(page.loadQueries.length, 1, 'leaving tray mode must keep the page loaded');
+  assert.equal(next.isVisible(), true);
+  assert.equal(next.getBounds().width, 420);
+  assert.equal(trayHost.isDestroyed(), true);
+  assert.equal(page.isDestroyed(), false);
+  assert.equal(windows.size, 1);
+  next.destroy();
+  assert.equal(page.isDestroyed(), true);
+});
+
+test('a second Windows tray click cancels an open queued during host replacement', async () => {
+  const { context, original } = fixture('win32', ctx => { ctx.settings.trayMode = false; });
+  original.show();
+  context.tray.isPointerOverIcon = () => true;
+  let finishCapture;
+  context.captureRetainedWindowState = () => new Promise(resolve => { finishCapture = resolve; });
+
+  context.settings.trayMode = true;
+  context.enterTrayMode();
+  context.handleTrayToggle(context.tray, { x: 50 });
+  await Promise.resolve();
+  context.handleTrayToggle(context.tray, { x: 75 });
+  finishCapture();
+  await context.mainWindowReplacementTask;
+  const trayHost = context.mainWindow;
+  assert.equal(trayHost.options.transparent, false);
+  assert.equal(trayHost.isVisible(), false);
+
+  context.handleTrayToggle(context.tray, { x: 90 });
+  assert.equal(trayHost.isVisible(), true);
+  assert.equal(trayHost.getBounds().x, 90);
+});
+
+test('the Windows shortcut can hide a regular window before its host replacement completes', async () => {
+  const { context, original } = fixture('win32');
+  let finishCapture;
+  context.captureRetainedWindowState = () => new Promise(resolve => { finishCapture = resolve; });
+
+  context.settings.trayMode = false;
+  context.exitTrayMode();
+  await Promise.resolve();
+  context.handleWindowToggleShortcut();
+  finishCapture();
+  await context.mainWindowReplacementTask;
+
+  const desktopHost = context.mainWindow;
+  assert.equal(desktopHost.options.transparent, true);
+  assert.equal(desktopHost.webContents, original.webContents);
+  assert.equal(desktopHost.isVisible(), false);
+  context.handleWindowToggleShortcut();
+  assert.equal(desktopHost.isVisible(), true);
+});
+
+for (const [description, hideWithShortcut] of [
+  ['opens the regular host', false],
+  ['keeps the regular host hidden if the shortcut cancels its reveal', true]
+]) {
+  test(`leaving Windows tray mode during its initial load ${description}`, async () => {
+    const { context, original, windows } = fixture('win32');
+    original.destroy();
+    context.mainWindow = null;
+    context.showPopover();
+    const loading = context.mainWindow;
+    assert.equal(loading.options.transparent, false);
+    context.settings.trayMode = false;
+    context.exitTrayMode();
+    assert.equal(loading.isVisible(), false);
+    if (hideWithShortcut) context.handleWindowToggleShortcut();
+    context.ipcMain.emit('window:appearanceReady', { sender: loading.webContents });
+    await context.mainWindowReplacementTask;
+    assert.equal(context.mainWindow.options.transparent, true);
+    assert.equal(context.mainWindow.webContents, loading.webContents);
+    assert.equal(loading.webContents.isDestroyed(), false);
+    assert.equal(loading.webContents.loadQueries.length, 1, 'initial-load replacement must not reload the page');
+    assert.equal(context.mainWindow.isVisible(), !hideWithShortcut);
+    assert.equal(windows.size, 1);
+  });
+}
 
 test('screen lock destroys the tray UI and unlock rebuilds the dock and notch while keeping main hibernated', () => {
   const run = fixture('darwin');
@@ -815,4 +948,38 @@ test('a wake without an appearance signal falls back in 800 ms', () => {
   run.fire(800);
   assert.equal(next.visible, true);
   assert.equal(run.context.ipcMain.listenerCount('window:appearanceReady'), 0);
+});
+
+test('closing main window quits on Windows when only auxiliary surfaces and a parked history window remain', () => {
+  const run = fixture('win32');
+  run.addWindow('dock');
+  run.addWindow('parked-history');
+  run.original.destroy();
+  assert.equal(run.quits(), 0, 'the check waits for the other closed listeners');
+  run.fire(0);
+  assert.equal(run.quits(), 1);
+});
+
+test('closing main window quits once a history card it owned releases it in a later closed listener', () => {
+  const run = fixture('win32');
+  run.addWindow('dock');
+  const history = run.addWindow('limits-history');
+  let owned = true;
+  run.context.limitsHistoryController.isIdleWindow = win => win === history && !owned;
+  // The card attaches its owner listeners on open, after createWindow's own.
+  run.original.on('closed', () => { owned = false; });
+  run.original.destroy();
+  run.fire(0);
+  assert.equal(run.quits(), 1);
+});
+
+test('closing main window leaves quitting to the Dashboard while the Dashboard is open', () => {
+  const win = fixture('win32');
+  win.addWindow('dock');
+  const dashboard = win.addWindow('dashboard');
+  win.original.destroy();
+  win.fire(0);
+  assert.equal(win.quits(), 0);
+  dashboard.destroy();
+  assert.equal(win.quits(), 0, 'dashboard cleanup itself is handled by dashboardWindow');
 });

@@ -78,6 +78,45 @@ test('discovery accepts the immutable chunk layout muse.ai serves today', async 
   assert.equal(row.windows[0].usedPercent, 4);
 });
 
+test('discovery finds the action in page chunks and falls back to the settings loader', async () => {
+  const dir = '/_next/static/immutable/chunks';
+  const actionChunk = immutableChunks[`${dir}/settings.js`];
+  const page = (positions) => {
+    const names = Array.from({ length: 119 }, (_, i) => `page${i}`);
+    for (const [name, index] of Object.entries(positions)) names[index] = name;
+    return names.map((name) => `<script src="${dir}/${name}.js"></script>`).join('');
+  };
+  for (const [name, positions, settingsRequested] of [
+    ['action only in the settings module', { app: 2, loader: 3 }, true],
+    ['action at 81, loader at 95', { action: 81, app: 94, loader: 95 }, false],
+    ['action at 81, loader at 3', { app: 2, loader: 3, action: 81 }, false],
+    ['action at 118, loader at 95', { app: 94, loader: 95, action: 118 }, false]
+  ]) {
+    const requests = [];
+    const layout = {
+      ...immutableChunks, '/': page(positions), [`${dir}/action.js`]: actionChunk,
+      [`${dir}/settings.js`]: settingsRequested ? actionChunk : 'preloadHatchSettingsData'
+    };
+    const row = await fetchMuseWebLimits(options, { env: {}, fetch: fixtureFetch({ chunks: layout, onRequest: (path) => requests.push(path) }) });
+    assert.equal(row.status, 'ok', name);
+    assert.equal(row.windows[0].usedPercent, 4, name);
+    assert.equal(requests.includes(`${dir}/settings.js`), settingsRequested, name);
+  }
+});
+
+test('a logged-out page served with status 200 is unauthorized without fetching chunks', async () => {
+  const state = new Map();
+  let requests = 0;
+  const row = await fetchMuseWebLimits(options, { env: {}, providerRuntimeState: state, fetch: async () => {
+    requests++;
+    return new Response(immutableChunks['/'], { headers: { 'x-matched-path': '/oidc/logged-out' } });
+  } });
+  assert.equal(row.status, 'unauthorized');
+  assert.deepEqual(row.windows, []);
+  assert.equal(requests, 1);
+  assert.equal(state.size, 0);
+});
+
 test('stale actions answered with 400, 404 or 409 rediscover once and cache the new id', async () => {
   for (const status of [400, 404, 409]) {
     const state = new Map([['muse:web:actionID', 'stale']]);
@@ -137,10 +176,10 @@ test('action discovery is bounded and a second stale action is not cached', asyn
   const result = await fetchMuseWebLimits(options, { fetch: async (_url) => {
     requests++;
     return new Response(new URL(_url).pathname === '/'
-      ? Array.from({ length: 120 }, (_, i) => `<script src="/_next/static/chunks/${i}.js"></script>`).join('') : '');
+      ? Array.from({ length: 240 }, (_, i) => `<script src="/_next/static/chunks/${i}.js"></script>`).join('') : '');
   } });
   assert.equal(result.status, 'unavailable');
-  assert.equal(requests, 97);
+  assert.equal(requests, 193);
   const state = new Map([['muse:web:actionID', 'old']]);
   const row = await fetchMuseWebLimits(options, { providerRuntimeState: state, fetch: fixtureFetch({ action: 'Server action not found.', actionStatus: 404 }) });
   assert.equal(row.status, 'unavailable');

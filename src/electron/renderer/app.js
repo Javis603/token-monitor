@@ -7365,6 +7365,8 @@ function homeLimitRows() {
         const product = mimoProductLabel(provider);
         if (product) return showProviderTitle ? `${providerTitle} · ${product}` : product;
       }
+      const soleTitle = limitWindowsView.soleAccountTitle(provider);
+      if (soleTitle) return showProviderTitle ? `${providerTitle} · ${soleTitle}` : soleTitle;
       return providerTitle;
     }
   });
@@ -13021,7 +13023,8 @@ function patchRenderedNode(current, next) {
     if (current.getAttribute(name) !== value) current.setAttribute(name, value);
   }
   if (current instanceof HTMLInputElement && current.type === 'checkbox'
-    && (current.id.startsWith('codexDots') || current.id.startsWith('toolTrackEnabled-qoder') || current.id === 'qoderSeparateDisplay')) {
+    && (current.id.startsWith('codexDots') || current.id === 'codexCloudInput'
+      || current.id.startsWith('toolTrackEnabled-qoder') || current.id === 'qoderSeparateDisplay')) {
     current.checked = next.checked;
   }
   const currentChildren = Array.from(current.childNodes);
@@ -13031,6 +13034,11 @@ function patchRenderedNode(current, next) {
     const nextChild = nextChildren[index];
     if (!currentChild) {
       current.append(nextChild);
+    } else if (currentChild.dataset?.codexSettingHelp
+      && currentChild.dataset.codexSettingHelp === nextChild.dataset?.codexSettingHelp
+      && currentChild.textContent === nextChild.textContent) {
+      // Keep focus and the open tooltip's measured position on health refresh.
+      continue;
     } else if (sameRenderedNode(currentChild, nextChild)) {
       patchRenderedNode(currentChild, nextChild);
     } else {
@@ -13153,7 +13161,7 @@ async function removeCustomScanPath(clientId, dir) {
 // Values are formatted here and nowhere else — the presentation helper returns
 // three semantic groups containing only raw numbers, timestamps and i18n keys.
 function codexDotsSettingState(key) {
-  let checked = key === 'codexDotsEnabled' ? state.settings?.[key] === true : state.settings?.[key] !== false;
+  let checked = key === 'codexDotsVisible' ? state.settings?.[key] !== false : state.settings?.[key] === true;
   let pending = false;
   for (const patch of pendingSettingsPatches) {
     if (!Object.prototype.hasOwnProperty.call(patch, key)) continue;
@@ -13179,6 +13187,44 @@ function qoderCollectionControls(group) {
     onVisibility: onClientVisibilityToggle, onPin: onClientPinnedToggle,
     formatTime: stamp => formatAgo(Math.max(0, Date.now() - (Date.parse(stamp) || Date.now())))
   });
+}
+
+function codexCollectionSetting(setting, inputId, labelKey) {
+  const row = document.createElement('div');
+  row.className = 'checkbox-label codex-dots-setting';
+  const heading = document.createElement('span');
+  heading.className = 'settings-help-heading';
+  const label = document.createElement('label');
+  label.htmlFor = inputId;
+  label.textContent = t(`settings.tools.${labelKey}`);
+  const info = limitWindowsView.limitDetailInfoNode([{ full: t(`settings.tools.${labelKey}Note`) }]);
+  info.setAttribute('data-codex-setting-help', inputId);
+  const tooltip = info.querySelector('[role="tooltip"]');
+  tooltip.id = `${inputId}Help`;
+  tooltip.classList.add('is-centered');
+  heading.append(label, info);
+
+  const input = document.createElement('input');
+  input.id = inputId;
+  input.type = 'checkbox';
+  input.setAttribute('aria-describedby', tooltip.id);
+  const { checked, pending } = codexDotsSettingState(setting);
+  input.checked = checked;
+  input.disabled = pending;
+  input.addEventListener('change', async () => {
+    if (codexDotsSettingState(setting).pending) return;
+    input.disabled = true;
+    try {
+      await saveSettings({ [setting]: input.checked });
+    } catch (_) {
+      input.checked = codexDotsSettingState(setting).checked;
+    } finally {
+      input.disabled = false;
+      refillOpenClientHealthPanel();
+    }
+  });
+  row.append(heading, input);
+  return row;
 }
 
 function clientHealthGroup(group, notes, clientId) {
@@ -13258,61 +13304,13 @@ function clientHealthGroup(group, notes, clientId) {
     if (clientId === 'qoder') body.append(qoderCollectionControls(group));
     else body.append(summary);
     if (clientId === 'codex') {
-      const row = document.createElement('label');
-      row.className = 'checkbox-label codex-dots-setting';
-      const label = document.createElement('span');
-      label.textContent = t('settings.tools.codexDots');
-      const input = document.createElement('input');
-      input.id = 'codexDotsInput';
-      input.type = 'checkbox';
-      const collectionState = codexDotsSettingState('codexDotsEnabled');
-      input.checked = collectionState.checked;
-      input.disabled = collectionState.pending;
-      input.setAttribute('aria-describedby', 'codexDotsNote');
-      input.addEventListener('change', async () => {
-        if (codexDotsSettingState('codexDotsEnabled').pending) return;
-        input.disabled = true;
-        try {
-          await saveSettings({ codexDotsEnabled: input.checked });
-        } catch (_) {
-          input.checked = state.settings?.codexDotsEnabled === true;
-        } finally {
-          input.disabled = false;
-          refillOpenClientHealthPanel();
-        }
-      });
-      const note = document.createElement('div');
-      note.id = 'codexDotsNote';
-      note.className = 'tool-health-group-meta';
-      note.textContent = t('settings.tools.codexDotsNote');
-      row.append(label, input);
-      const visibility = document.createElement('label');
-      visibility.className = 'checkbox-label codex-dots-setting';
-      const visibilityLabel = document.createElement('span');
-      visibilityLabel.textContent = t('settings.tools.codexDotsVisible');
-      const visibilityInput = document.createElement('input');
-      visibilityInput.id = 'codexDotsVisibleInput';
-      visibilityInput.type = 'checkbox';
-      const visibilityState = codexDotsSettingState('codexDotsVisible');
-      visibilityInput.checked = visibilityState.checked;
-      visibilityInput.disabled = visibilityState.pending;
-      visibilityInput.setAttribute('aria-describedby', 'codexDotsNote');
-      visibilityInput.addEventListener('change', async () => {
-        if (codexDotsSettingState('codexDotsVisible').pending) return;
-        visibilityInput.disabled = true;
-        try {
-          await saveSettings({ codexDotsVisible: visibilityInput.checked });
-        } catch (_) {
-          visibilityInput.checked = state.settings?.codexDotsVisible !== false;
-        } finally {
-          visibilityInput.disabled = false;
-          refillOpenClientHealthPanel();
-        }
-      });
-      visibility.append(visibilityLabel, visibilityInput);
       const dots = document.createElement('div');
       dots.className = 'codex-dots-settings';
-      dots.append(row, visibility, note);
+      dots.append(
+        codexCollectionSetting('codexDotsEnabled', 'codexDotsInput', 'codexDots'),
+        codexCollectionSetting('codexCloudEnabled', 'codexCloudInput', 'codexCloud'),
+        codexCollectionSetting('codexDotsVisible', 'codexDotsVisibleInput', 'codexDotsVisible')
+      );
       body.append(dots);
     }
     const stamps = [
@@ -13690,7 +13688,7 @@ function settingsListIcon(id, label, iconSet, extraClass = '') {
   icon.setAttribute('aria-hidden', 'true');
   const pluginModule = iconSet.has(id) ? null : pluginLimitMetadata(id);
   if (iconSet.has(id)) {
-    icon.className = `settings-list-icon ink-icon row-icon-${id}${extraClass ? ` ${extraClass}` : ''}`;
+    icon.className = `settings-list-icon row-icon-${id}${extraClass ? ` ${extraClass}` : ''}`;
   } else if (pluginModule?.presentation?.icon || pluginModule?.identityIcon) {
     icon.className = 'settings-list-icon settings-list-plugin-icon';
     const mark = window.TokenMonitorPluginViews.navigationIcon(document, pluginModule, 14);
@@ -13779,10 +13777,7 @@ function restoreSettingsListFocus(focusedId) {
     || (focusedId.endsWith('-trigger') ? document.getElementById(focusedId.slice(0, -'-trigger'.length)) : null);
   const group = target?.closest('.settings-list-group');
   const toggle = group?.inert ? document.getElementById(`${group.id}Toggle`) : null;
-  const control = target?.hidden && target.matches('.settings-reset-button')
-    ? settingResetControl(target.closest('.settings-item'))
-    : target;
-  (toggle || control)?.focus({ preventScroll: true });
+  (toggle || target)?.focus({ preventScroll: true });
   // The toggle can sit below the fold of a long list. Reveal it after the
   // repaint's scroll preservation, by id since a later repaint may replace it,
   // and as an interaction so a pending restore does not scroll it away again.
@@ -13877,6 +13872,7 @@ function toolPreferenceRenderSignature(untrackedTags) {
       state.settings?.compactTokenUnits || '',
       state.settings?.codexDotsEnabled === true,
       state.settings?.codexDotsVisible !== false,
+      state.settings?.codexCloudEnabled === true,
       JSON.stringify(state.settings?.customScanPaths || {})
     ],
     query: toolPreferenceQuery(),
@@ -14483,6 +14479,9 @@ function renderLimitProviderCheckboxesNow() {
     if (usageItems.length) optionsInner?.append(limitProviderUsageItemsList(id, usageItems, reusableSettingInputs));
     const settingsList = settings ? limitProviderSettingsList(id, settings, reusableSettingInputs) : null;
     if (settingsList) optionsInner.append(settingsList);
+    // An account owner's own switch sits with the provider's other settings, not
+    // inside its account list. Its listeners live on the node, so it is moved.
+    moveLimitProviderLiveNode(optionsInner, document.querySelector(`[data-live-provider-settings="${id}"]`));
     if (pluginModule) {
       const authorSettings = pluginLimitSettings?.node(pluginModule);
       if (authorSettings?.isConnected) moveLimitProviderLiveNode(optionsInner, authorSettings);
@@ -14974,8 +14973,7 @@ function limitProviderSettingsList(providerId, settings, reusableInputs = null) 
     // not part of the title cell, so the switch stays on the title's line and
     // the note wraps full-width underneath instead of squeezing it onto its own
     // row.
-    const canReset = setting.key === 'workbuddyQuotaTotalEnabled';
-    const item = document.createElement(canReset ? 'div' : 'label');
+    const item = document.createElement('label');
     item.className = 'checkbox-label settings-item';
     const copy = document.createElement('span');
     copy.className = 'settings-item-text';
@@ -15008,14 +15006,6 @@ function limitProviderSettingsList(providerId, settings, reusableInputs = null) 
     desc.className = 'settings-note settings-item-desc';
     desc.textContent = t(setting.descKey);
     item.append(copy, input, desc);
-    if (canReset) {
-      desc.id = 'workbuddyQuotaTotalNote';
-      input.setAttribute('aria-describedby', desc.id);
-      input.setAttribute('aria-label', title.textContent);
-      addRenderedSettingReset(item, copy, title, setting.key);
-      const reset = copy.querySelector('.settings-reset-button');
-      if (reset) reset.id = 'resetWorkbuddyQuotaTotalButton';
-    }
     list.append(item);
   }
   return list;

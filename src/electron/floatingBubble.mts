@@ -1,4 +1,4 @@
-import type { BrowserWindow, Display, Point, Rectangle } from 'electron';
+import type { BrowserWindow, Display, Point, Rectangle, Size } from 'electron';
 import placements from '../shared/plugins/placements.js';
 
 type View = { period?: unknown, breakdown?: unknown };
@@ -202,6 +202,33 @@ export function restoreFloatingBubbleWindow(win: ResizableWindow | null, bounds:
   if (typeof win.setResizable === 'function') win.setResizable(true);
   applyWindowSizeLimits(win, limits);
   win.setBounds(bounds);
+  return true;
+}
+
+function positiveSize(size: Partial<Size> | null | undefined): Size | null {
+  if (!size) return null;
+  const width = Math.round(Number(size.width));
+  const height = Math.round(Number(size.height));
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
+  return { width, height };
+}
+
+export function floatingBubbleLayoutBounds(
+  bounds: Rectangle,
+  contentSize?: Partial<Size> | null,
+  collapsedBounds?: Partial<Size> | null
+): Rectangle {
+  const size = positiveSize(contentSize) || positiveSize(collapsedBounds);
+  return size ? { ...bounds, ...size } : bounds;
+}
+
+export function applyFloatingBubbleBounds(win: ResizableWindow | null, bounds: Rectangle) {
+  if (!liveWindow(win) || !bounds || typeof win.setBounds !== 'function') return false;
+  // Pass the authoritative layout size via setBounds(..., false) instead of
+  // setPosition(): at fractional display scales (e.g. XWayland or Windows
+  // DPI scaling), setPosition round-trips the enclosing DIP getBounds() and
+  // can grow the window by 1-2 DIP on every drag event.
+  win.setBounds(bounds, false);
   return true;
 }
 

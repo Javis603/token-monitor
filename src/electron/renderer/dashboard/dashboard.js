@@ -574,6 +574,7 @@ function applyFontSettings(settings) {
   });
   root.setProperty('--ui-font', interfaceFont);
   root.setProperty('--display-font', displayFont);
+  root.setProperty('--ui-text-scale', String(fontSettingsApi.textScaleForSize(settings?.textSize)));
 }
 
 function applyThemeColors(overrides) {

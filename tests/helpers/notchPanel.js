@@ -196,6 +196,7 @@ function panelFixture(t, settings = {}, { viaRenderer = false, pluginHost = null
         node.setAttribute('aria-label', entries.map(entry => Array.isArray(entry) ? entry.join(': ') : entry.full).join(', '));
       },
       limitAccountPlan: (...args) => plans.limitAccountPlan(...args),
+      soleAccountTitle: (...args) => plans.soleAccountTitle(...args),
       limitDetailInfoNode: (...args) => plans.limitDetailInfoNode(...args)
     },
     markNode: id => el('span', 'edge-dock-mark', id), hasMask: () => true, pluginHost,

@@ -47,20 +47,55 @@ function resolvePaths(deps) {
 // prompt and its paid summary with one compaction row that omits usage, and drops
 // task assistants. Restore only verified omitted usage; the two histories cannot
 // simply be added together. Unmigrated sessions still use the legacy triple.
+function tableColumnInfo(db, table) {
+  const columns = new Set();
+  const notNullColumns = new Set();
+  for (const column of db.prepare(`PRAGMA table_info(${table})`).all()) {
+    const name = String(column.name);
+    columns.add(name);
+    if (column.notnull) notNullColumns.add(name);
+  }
+  return { columns, notNullColumns };
+}
+
 function tableColumns(db, table) {
-  return new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((column) => String(column.name)));
+  return tableColumnInfo(db, table).columns;
+}
+
+// True when `table` has a non-partial B-tree index whose leading key columns
+// match `prefixColumns` with default BINARY collation and all trailing ORDER BY
+// columns sharing one sort direction so SQLite can stream the newest row in
+// O(log N) without a temp sort.
+function hasLeadingOrderIndex(db, table, prefixColumns) {
+  for (const index of db.prepare(`PRAGMA index_list(${table})`).all()) {
+    if (index.partial) continue;
+    const quoted = String(index.name).replace(/"/g, '""');
+    const keyColumns = db.prepare(`PRAGMA index_xinfo("${quoted}")`).all()
+      .filter((col) => col.key === 1)
+      .sort((a, b) => a.seqno - b.seqno);
+    if (keyColumns.length < prefixColumns.length) continue;
+    if (!prefixColumns.every((name, i) => keyColumns[i].name === name
+      && String(keyColumns[i].coll || 'BINARY').toUpperCase() === 'BINARY')) continue;
+    const orderCols = keyColumns.slice(1, prefixColumns.length);
+    if (orderCols.length <= 1 || orderCols.every((col) => col.desc === orderCols[0].desc)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function openCodeShapes(db) {
   const shapes = [];
   const sessionV2 = tableColumns(db, 'session_v2');
-  const sessionMessage = tableColumns(db, 'session_message');
+  const sessionMessageInfo = tableColumnInfo(db, 'session_message');
+  const sessionMessage = sessionMessageInfo.columns;
   if (sessionV2.has('id')) {
     shapes.push({
       sessionTable: 'session_v2',
       messageTable: 'session_message',
       sessionColumns: sessionV2,
       messageColumns: sessionMessage,
+      messageNotNullColumns: sessionMessageInfo.notNullColumns,
       role: 'type',
       contentInRow: true,
       // Metadata is readable from the session row alone; a database that never
@@ -71,13 +106,15 @@ function openCodeShapes(db) {
     });
   }
   const session = tableColumns(db, 'session');
-  const message = tableColumns(db, 'message');
+  const messageInfo = tableColumnInfo(db, 'message');
+  const message = messageInfo.columns;
   if (session.has('id')) {
     shapes.push({
       sessionTable: 'session',
       messageTable: 'message',
       sessionColumns: session,
       messageColumns: message,
+      messageNotNullColumns: messageInfo.notNullColumns,
       role: "json_extract(data,'$.role')",
       contentInRow: false,
       readsMessages: message.has('session_id') && message.has('data')
@@ -93,13 +130,44 @@ function createdMsExpr(columns) {
   return `CAST(COALESCE(${jsonCreated}, ${columns.has('time_created') ? 'time_created' : 'NULL'}) AS INTEGER)`;
 }
 
+function applyTurnBoundary(turnEndedBySession, shape, sessionId, rawRole, rawFinish) {
+  const role = String(rawRole || '');
+  const finish = String(rawFinish || '');
+  if (role === 'assistant') {
+    // Missing finish is an active v2 assistant; older stores may never have
+    // recorded this field, so preserve their unknown state.
+    if (!finish) {
+      if (shape.contentInRow) turnEndedBySession.set(sessionId, false);
+      return;
+    }
+    // Only a pause to run tools leaves the turn open. Every other
+    // reason OpenCode can record is terminal — it stops the loop and
+    // waits for the next prompt — including `length` (the output
+    // budget ran out) and `content-filter`. Treating those as
+    // "still generating" held the running mark for the whole recency
+    // window after the model had already stopped.
+    turnEndedBySession.set(sessionId, finish !== 'tool-calls');
+  } else if (role === 'user' || (shape.contentInRow && role === 'compaction')) {
+    // A prompt or explicitly running compaction starts work. Completed/failed
+    // compactions are excluded above; they are not conversation terminals.
+    turnEndedBySession.set(sessionId, false);
+  } else if (role === 'idle') {
+    // The turn loop has stopped, including after a tool-calls pause.
+    turnEndedBySession.set(sessionId, true);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Session metadata (for the list-row timestamps + title)
 // ---------------------------------------------------------------------------
-function readMessageActivity(db, shape, ids, placeholders) {
+const QUERY_CHUNK_SIZE = 400;
+
+function readMessageActivity(db, shape, ids) {
   const lastMessageBySession = new Map();
   const turnEndedBySession = new Map();
+  if (!ids.length) return { lastMessageBySession, turnEndedBySession };
   const columns = shape.messageColumns || tableColumns(db, shape.messageTable);
+  const notNullColumns = shape.messageNotNullColumns || new Set();
   if (!columns.has('session_id') || !columns.has('data') || (shape.contentInRow && !columns.has('type'))) {
     return { lastMessageBySession, turnEndedBySession };
   }
@@ -109,61 +177,105 @@ function readMessageActivity(db, shape, ids, placeholders) {
   // work and must not renew the running window of an otherwise idle session.
   const activityFilter = shape.contentInRow
     ? "AND type NOT IN ('model-switched', 'agent-switched', 'location-switched')" : '';
-  const messageSql = `SELECT session_id AS sessionId,
-                             MAX(${createdMs}) AS lastMessageMs
-                      FROM ${shape.messageTable}
-                      WHERE session_id IN (${placeholders})
-                        ${activityFilter}
-                      GROUP BY session_id`;
-  for (const row of db.prepare(messageSql).all(...ids)) {
-    lastMessageBySession.set(String(row.sessionId), row.lastMessageMs);
+
+  // Real OpenCode schemas index (session_id, time_created, id) with time_created
+  // NOT NULL (matching $.time.created). Stepping backward with LIMIT 1 avoids
+  // scanning and JSON-parsing every historical message blob in multi-GB DBs.
+  const canUseTimeIndex = columns.has('time_created')
+    && notNullColumns.has('time_created')
+    && hasLeadingOrderIndex(db, shape.messageTable, ['session_id', 'time_created']);
+  if (canUseTimeIndex) {
+    const latestMessageStmt = db.prepare(`SELECT ${createdMs} AS lastMessageMs
+                                          FROM ${shape.messageTable}
+                                          WHERE session_id = ?
+                                            ${activityFilter}
+                                          ORDER BY time_created DESC
+                                          LIMIT 1`);
+    for (const id of ids) {
+      const row = latestMessageStmt.get(id);
+      if (row) lastMessageBySession.set(String(id), row.lastMessageMs);
+    }
+  } else {
+    for (let offset = 0; offset < ids.length; offset += QUERY_CHUNK_SIZE) {
+      const chunk = ids.slice(offset, offset + QUERY_CHUNK_SIZE);
+      const placeholders = chunk.map(() => '?').join(',');
+      const messageSql = `SELECT session_id AS sessionId,
+                                 MAX(${createdMs}) AS lastMessageMs
+                          FROM ${shape.messageTable}
+                          WHERE session_id IN (${placeholders})
+                            ${activityFilter}
+                          GROUP BY session_id`;
+      for (const row of db.prepare(messageSql).all(...chunk)) {
+        lastMessageBySession.set(String(row.sessionId), row.lastMessageMs);
+      }
+    }
   }
 
   // v2's durable seq, not the clock or message id, defines conversation order.
   // Non-boundary messages leave the last real boundary intact. An unfinished
   // assistant or running manual compaction clears a prior idle without a prompt.
-  const orderId = columns.has('id') ? 'id' : 'rowid';
-  const order = shape.contentInRow && columns.has('seq') ? 'seq DESC' : `${createdMs} DESC, ${orderId} DESC`;
-  const boundaryFilter = shape.contentInRow
-    ? "AND (type IN ('user', 'assistant', 'idle') OR (type = 'compaction' AND json_extract(data,'$.status') = 'running'))" : '';
-  const finishSql = `SELECT sessionId, role, finish FROM (
-                       SELECT session_id AS sessionId,
-                              ${shape.role} AS role,
-                              json_extract(data,'$.finish') AS finish,
-                              ROW_NUMBER() OVER (
-                                PARTITION BY session_id
-                                ORDER BY ${order}
-                              ) AS rank
-                       FROM ${shape.messageTable}
-                       WHERE session_id IN (${placeholders})
-                         AND json_valid(data)
-                         ${boundaryFilter}
-                     ) WHERE rank = 1`;
-  for (const row of db.prepare(finishSql).all(...ids)) {
-    const sessionId = String(row.sessionId);
-    const role = String(row.role || '');
-    const finish = String(row.finish || '');
-    if (role === 'assistant') {
-      // Missing finish is an active v2 assistant; older stores may never have
-      // recorded this field, so preserve their unknown state.
-      if (!finish) {
-        if (shape.contentInRow) turnEndedBySession.set(sessionId, false);
-        continue;
+  const canUseSeqBoundaryIndex = shape.contentInRow
+    && columns.has('seq')
+    && hasLeadingOrderIndex(db, shape.messageTable, ['session_id', 'seq']);
+  const canUseLegacyBoundaryIndex = !shape.contentInRow
+    && canUseTimeIndex
+    && columns.has('id')
+    && hasLeadingOrderIndex(db, shape.messageTable, ['session_id', 'time_created', 'id']);
+
+  if (canUseSeqBoundaryIndex) {
+    // Evaluate `type` before `json_valid(data)` / `json_extract()` so trailing
+    // non-boundary rows never decode large JSON payloads.
+    const latestBoundaryStmt = db.prepare(`SELECT ${shape.role} AS role,
+                                                  CASE WHEN json_valid(data) THEN json_extract(data,'$.finish') END AS finish
+                                           FROM ${shape.messageTable}
+                                           WHERE session_id = ?
+                                             AND CASE
+                                               WHEN type IN ('user', 'assistant', 'idle') THEN json_valid(data)
+                                               WHEN type = 'compaction' THEN CASE WHEN json_valid(data) THEN json_extract(data,'$.status') = 'running' ELSE 0 END
+                                               ELSE 0
+                                             END
+                                           ORDER BY seq DESC
+                                           LIMIT 1`);
+    for (const id of ids) {
+      const row = latestBoundaryStmt.get(id);
+      if (row) applyTurnBoundary(turnEndedBySession, shape, String(id), row.role, row.finish);
+    }
+  } else if (canUseLegacyBoundaryIndex) {
+    const latestBoundaryStmt = db.prepare(`SELECT ${shape.role} AS role,
+                                                  json_extract(data,'$.finish') AS finish
+                                           FROM ${shape.messageTable}
+                                           WHERE session_id = ?
+                                             AND json_valid(data)
+                                           ORDER BY time_created DESC, id DESC
+                                           LIMIT 1`);
+    for (const id of ids) {
+      const row = latestBoundaryStmt.get(id);
+      if (row) applyTurnBoundary(turnEndedBySession, shape, String(id), row.role, row.finish);
+    }
+  } else {
+    const orderId = columns.has('id') ? 'id' : 'rowid';
+    const order = shape.contentInRow && columns.has('seq') ? 'seq DESC' : `${createdMs} DESC, ${orderId} DESC`;
+    const boundaryFilter = shape.contentInRow
+      ? "AND (type IN ('user', 'assistant', 'idle') OR (type = 'compaction' AND json_extract(data,'$.status') = 'running'))" : '';
+    for (let offset = 0; offset < ids.length; offset += QUERY_CHUNK_SIZE) {
+      const chunk = ids.slice(offset, offset + QUERY_CHUNK_SIZE);
+      const placeholders = chunk.map(() => '?').join(',');
+      const finishSql = `SELECT sessionId, role, finish FROM (
+                           SELECT session_id AS sessionId,
+                                  ${shape.role} AS role,
+                                  json_extract(data,'$.finish') AS finish,
+                                  ROW_NUMBER() OVER (
+                                    PARTITION BY session_id
+                                    ORDER BY ${order}
+                                  ) AS rank
+                           FROM ${shape.messageTable}
+                           WHERE session_id IN (${placeholders})
+                             AND json_valid(data)
+                             ${boundaryFilter}
+                         ) WHERE rank = 1`;
+      for (const row of db.prepare(finishSql).all(...chunk)) {
+        applyTurnBoundary(turnEndedBySession, shape, String(row.sessionId), row.role, row.finish);
       }
-      // Only a pause to run tools leaves the turn open. Every other
-      // reason OpenCode can record is terminal — it stops the loop and
-      // waits for the next prompt — including `length` (the output
-      // budget ran out) and `content-filter`. Treating those as
-      // "still generating" held the running mark for the whole recency
-      // window after the model had already stopped.
-      turnEndedBySession.set(sessionId, finish !== 'tool-calls');
-    } else if (role === 'user' || (shape.contentInRow && role === 'compaction')) {
-      // A prompt or explicitly running compaction starts work. Completed/failed
-      // compactions are excluded above; they are not conversation terminals.
-      turnEndedBySession.set(sessionId, false);
-    } else if (role === 'idle') {
-      // The turn loop has stopped, including after a tool-calls pause.
-      turnEndedBySession.set(sessionId, true);
     }
   }
   return { lastMessageBySession, turnEndedBySession };
@@ -262,15 +374,24 @@ function readSessionMeta(sessionIds, deps = {}) {
       for (const shape of shapes) {
         const missing = queryIds.filter((id) => !foundInDb.has(id));
         if (missing.length === 0) break;
-        const placeholders = missing.map(() => '?').join(',');
         const columns = shape.sessionColumns;
         const title = columns.has('title') ? "COALESCE(title,'')" : "''";
         const directory = columns.has('directory') ? "COALESCE(directory,'')" : "''";
         const created = columns.has('time_created') ? 'time_created' : 'NULL';
-        const { lastMessageBySession, turnEndedBySession } = readMessageActivity(db, shape, missing, placeholders);
-        const sql = `SELECT id, ${title} AS title, ${directory} AS directory, ${created} AS created
-                     FROM ${shape.sessionTable} WHERE id IN (${placeholders})`;
-        for (const r of db.prepare(sql).all(...missing)) {
+        const sessionRows = [];
+        for (let offset = 0; offset < missing.length; offset += QUERY_CHUNK_SIZE) {
+          const chunk = missing.slice(offset, offset + QUERY_CHUNK_SIZE);
+          const placeholders = chunk.map(() => '?').join(',');
+          const sql = `SELECT id, ${title} AS title, ${directory} AS directory, ${created} AS created
+                       FROM ${shape.sessionTable} WHERE id IN (${placeholders})`;
+          for (const r of db.prepare(sql).all(...chunk)) {
+            if (!foundInDb.has(String(r.id))) sessionRows.push(r);
+          }
+        }
+        if (sessionRows.length === 0) continue;
+        const matchedIds = sessionRows.map((r) => String(r.id));
+        const { lastMessageBySession, turnEndedBySession } = readMessageActivity(db, shape, matchedIds);
+        for (const r of sessionRows) {
           const id = String(r.id);
           if (foundInDb.has(id)) continue;
           const startedAt = isoFromMs(r.created);

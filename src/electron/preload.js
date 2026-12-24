@@ -227,6 +227,8 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     isKeychainEnabled: () => ipcRenderer.invoke('cursor:isKeychainEnabled'),
     setKeychainEnabled: enabled => ipcRenderer.invoke('cursor:setKeychainEnabled', enabled),
     loginManual: (token) => ipcRenderer.invoke('cursor:loginManual', token),
+    loginBrowser: () => ipcRenderer.invoke('cursor:loginBrowser'),
+    cancelBrowserLogin: () => ipcRenderer.invoke('cursor:cancelBrowserLogin'),
     setAccountEnabled: (accountId, enabled) => ipcRenderer.invoke('cursor:setAccountEnabled', accountId, enabled),
     logout: (accountId) => ipcRenderer.invoke('cursor:logout', accountId),
     status: (options = {}) => ipcRenderer.invoke('cursor:status', options)

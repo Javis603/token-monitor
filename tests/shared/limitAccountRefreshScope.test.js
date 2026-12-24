@@ -90,3 +90,19 @@ test('the Limits renderer refreshes only the selected Alibaba plan for a shared 
   assert.equal((await refreshLimitAccount({ provider: 'alibaba', accountKey: 'same-uid', region: 'cn-personal' })).ok, true);
   assert.deepEqual(rows, [slots[1]]);
 });
+
+test('a sole third-party account is titled by rename, then Custom profile name, then the provider', () => {
+  const { soleAccountTitle } = accountScope;
+  const row = (adapterId, extra = {}) => ({ provider: 'thirdparty', adapterId, accountName: 'work', ...extra });
+  assert.equal(soleAccountTitle(row('custom', { accountName: 'Kimi' })), 'Kimi');
+  assert.equal(soleAccountTitle(row('custom', { accountName: 'Kimi', accountDisplayName: 'Moonshot' })), 'Moonshot');
+  for (const adapterId of ['newapi-account', 'newapi-token', 'sub2api', '']) {
+    assert.equal(soleAccountTitle(row(adapterId)), '', `${adapterId} profile names keep the provider name`);
+    assert.equal(soleAccountTitle(row(adapterId, { accountDisplayName: 'Relay' })), 'Relay');
+  }
+  assert.equal(soleAccountTitle(row('custom', { accountName: 'environment' })), '');
+  assert.equal(soleAccountTitle(row('newapi-token', { accountName: 'environment' })), '');
+  assert.equal(soleAccountTitle({ provider: 'thirdparty', status: 'notConfigured' }), '');
+  assert.equal(soleAccountTitle({ ...row('custom'), provider: 'openrouter', accountDisplayName: 'Work' }), '');
+  assert.equal(soleAccountTitle(null), '');
+});

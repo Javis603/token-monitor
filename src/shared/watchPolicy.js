@@ -1,6 +1,6 @@
 'use strict';
 
-// Watch policy and the one chokidar instance factory.
+// Watch policy and the one watcher instance factory.
 //
 // The watcher child is deliberately a separate process so chokidar's
 // descriptors and native memory never sit in the owner. It must therefore load
@@ -34,6 +34,8 @@ const { cursorDesktopWatchRoots, isCursorDesktopStateWrite } = require('./provid
 const { catpawDatabaseName } = require('./providers/catpaw/paths');
 const { isDshSessionLogName } = require('./providers/dsh/sessionFiles');
 const { SELF_SYNC_KINDS } = require('./selfSyncThrottle');
+const { FSEVENTS_LIMIT_CODE } = require('./macFileWatcher');
+const { WINDOWS_WATCH_FAILED } = require('./winFileWatcher');
 
 // A volume root already ends with the platform separator ("/" or "D:\"), so
 // appending another one would build a prefix no descendant can match.
@@ -293,6 +295,7 @@ function watchAttributionRootsForClients(clientsCsv, watchRoots = null, options 
 function clientsForWatchPath(filePath, rootsByClient, ignoreByClient = null, copilotExporter = null, unlinkedExporter) {
   if (!filePath) return [];
   const resolved = path.resolve(filePath);
+  const key = comparablePath(resolved);
   const matched = [];
   for (const [client, roots] of Object.entries(rootsByClient || {})) {
     // The watcher may be the only matcher that saw this alias on disk.
@@ -304,7 +307,8 @@ function clientsForWatchPath(filePath, rootsByClient, ignoreByClient = null, cop
     if (ignoreByClient?.[client]?.(resolved)) continue;
     if (roots.some((root) => {
       const resolvedRoot = path.resolve(root);
-      return resolved === resolvedRoot || resolved.startsWith(descendantPrefix(resolvedRoot))
+      const rootKey = comparablePath(resolvedRoot);
+      return key === rootKey || key.startsWith(descendantPrefix(rootKey))
         || (client === 'copilot' && resolvedRoot === copilotExporter?.canonicalFile && copilotExporter.matches(resolved));
     })) matched.push(client);
   }
@@ -370,7 +374,8 @@ const GROK_UNIFIED_LOG_FILE = 'unified.jsonl';
 const CODEBUDDY_EXTENSION_SOURCE_DIRS = new Set(['CodeBuddyIDE', 'VSCode']);
 // Which parts of an Antigravity IDE home are worth an event. Not "what tokscale
 // parses" — tokscale gets the token data over RPC from the running language
-// server and only reads `brain/`+`conversations/` to enumerate session ids.
+// server or from `conversations/*.db`, and falls back to the transcript under
+// `brain/<id>/` only for a conversation neither of those covers.
 // These are the paths the IDE touches while a turn is in progress, so they are
 // what tells us the synced cache went stale. Everything else — runtime dirs and
 // summary mirrors like `agyhub_summaries_proto.pb` — stays pruned; session
@@ -383,7 +388,8 @@ const ANTIGRAVITY_SOURCE_DIRS = new Set(['annotations', 'brain', 'conversations'
 // descriptor per directory on Linux, which is what makes the ENOSPC fallback to
 // polling (sticky for the process) more likely, and once polling that whole tree
 // gets stat'd every interval — the Hermes runaway of issue #38 in miniature.
-// Watching `brain/` itself still catches a new session directory appearing.
+// Watching `brain/` itself still catches a new session directory appearing;
+// later growth of a transcript-only conversation waits for the next full scan.
 const ANTIGRAVITY_SHALLOW_SOURCE_DIRS = new Set(['brain']);
 
 // A watch policy answers one question about one source root: given a path
@@ -824,6 +830,9 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   bound('mimo', candidates.mimo || [], directChildOnly((name) => MIMO_DB_WATCH_PATTERN.test(name)));
   bound('junie', sourceRoots('junie', 'junie-sessions'), recursiveSourceFiles(name => name === 'events.jsonl'));
   bound('opencodereview', sourceRoots('opencodereview', 'opencodereview-sessions'), recursiveSourceFiles(name => name.endsWith('.jsonl')));
+  bound('raven', sourceRoots('raven', 'raven-telemetry'),
+    directChildOnly(name => /^usage-\d{4}-\d{2}-\d{2}\.jsonl$/.test(name)));
+  bound('augment', sourceRoots('augment', 'augment-sessions'), recursiveSourceFiles(name => name.endsWith('.json')));
   bound('omp', sourceRoots('omp', 'omp-sessions'), recursiveSourceFiles(name => name.endsWith('.jsonl')));
   bound('pi', sourceRoots('pi', 'pi-sessions'), recursiveSourceFiles(name => name.endsWith('.jsonl')));
   bound('goose', candidates.goose || [], directChildOnly((name) => GOOSE_DB_WATCH_PATTERN.test(name)));
@@ -943,10 +952,10 @@ function watchIgnoreMatcher(clientsCsv, options = {}) {
   if (boundedCount === 0) return undefined;
   const policiesByRoot = new Map();
   for (const { root, policy } of entries) {
-    let list = policiesByRoot.get(root);
+    let list = policiesByRoot.get(comparablePath(root));
     if (!list) {
       list = [];
-      policiesByRoot.set(root, list);
+      policiesByRoot.set(comparablePath(root), list);
     }
     list.push(policy);
   }
@@ -955,12 +964,12 @@ function watchIgnoreMatcher(clientsCsv, options = {}) {
     // A watch root is a source in its own right — a Hermes profile dir inside
     // the Hermes home, the parent of a database created later — so it survives
     // whatever the roots around it would say about a path at that depth.
-    if (policiesByRoot.has(resolved)) return false;
+    if (policiesByRoot.has(comparablePath(resolved))) return false;
     let contained = false;
     let cursor = path.dirname(resolved);
     if (cursor !== resolved) {
       for (;;) {
-        const policies = policiesByRoot.get(cursor);
+        const policies = policiesByRoot.get(comparablePath(cursor));
         if (policies) {
           contained = true;
           const parts = path.relative(cursor, resolved).split(path.sep);
@@ -1027,7 +1036,9 @@ function resolveWatchUsePolling(preferred, env = process.env) {
 // TOKEN_MONITOR_WATCH_POLLING=0 opts out: with native events now the default
 // everywhere, suppressing this fallback is the only thing that direction of the
 // override still does.
-const WATCH_DESCRIPTOR_ERROR_CODES = new Set(['ENOSPC', 'EMFILE', 'ENFILE']);
+// macOS can also refuse a directory stream with descriptors to spare; that keeps
+// its own code so the two are told apart in diagnostics.
+const WATCH_DESCRIPTOR_ERROR_CODES = new Set(['ENOSPC', 'EMFILE', 'ENFILE', FSEVENTS_LIMIT_CODE, WINDOWS_WATCH_FAILED]);
 
 // Polling needs no descriptors, but it holds a stat watcher per path and stats
 // every one of them each interval, so its cost grows with the tree rather than
@@ -1106,7 +1117,36 @@ const WATCH_POLLING_LIMIT_CODE = 'watch-polling-limit';
 const WATCH_POLLING_UNAVAILABLE_CODE = 'watch-polling-unavailable';
 const WATCH_REFUSAL_CODES = new Set([WATCH_POLLING_LIMIT_CODE, WATCH_POLLING_UNAVAILABLE_CODE]);
 
-// The one place a chokidar instance is created, in the watch process and in the
+// Only collapse backend subscriptions. The union matcher above still needs
+// every logical root. An explicit root can be allowed even though a directory
+// on the way to it is pruned, in which case it needs its own subscription.
+function watchBackendRoots(dirs, ignored) {
+  const roots = new Map();
+  for (const dir of dirs) {
+    const key = comparablePath(path.resolve(dir));
+    if (!roots.has(key)) roots.set(key, dir);
+  }
+  return [...roots.values()].filter(dir => {
+    let child = path.resolve(dir);
+    for (;;) {
+      const parent = path.dirname(child);
+      if (child === parent || ignored?.(child)) return true;
+      if (roots.has(comparablePath(parent))) {
+        if (ignored?.(parent)) return true;
+        // A link on this route can lead outside the ancestor stream. In
+        // particular, macOS follows links back up the tree only for explicit
+        // roots. Keep the subscription unless ordinary coverage is proven.
+        try {
+          const expected = path.join(fs.realpathSync.native(parent), path.relative(parent, dir));
+          return comparablePath(fs.realpathSync.native(dir)) !== comparablePath(expected);
+        } catch (_) { return true; }
+      }
+      child = parent;
+    }
+  });
+}
+
+// The one place a watcher instance is created, in the watch process and in the
 // in-process fallback alike. The bound lives here rather than in the collector
 // because the host can switch to polling on its own (a watch process that never
 // confirmed its exit), and a check the host can route around bounds nothing.
@@ -1143,13 +1183,14 @@ function openWatch(chokidar, config = {}, onEvent) {
     error.code = WATCH_POLLING_UNAVAILABLE_CODE;
     throw error;
   }
-  if (usePolling && watchEntriesExceed(config.dirs || [], ignored, limit)) {
+  const dirs = watchBackendRoots(config.dirs || [], ignored);
+  if (usePolling && watchEntriesExceed(dirs, ignored, limit)) {
     const error = new Error(`over ${limit} paths to poll`);
     error.code = WATCH_POLLING_LIMIT_CODE;
     throw error;
   }
   // ignoreInitial suppresses even writes made while the watcher child was
-  // starting. Both Chokidar versions pass file stats to the filter during
+  // starting. All backends pass file stats to the filter during
   // discovery. Reuse them after polling admission, without another tree walk.
   let startupChanges = onEvent && Number.isFinite(config.watchSinceMs) ? new Set() : null;
   const filter = startupChanges ? (file, stats) => {
@@ -1175,7 +1216,7 @@ function openWatch(chokidar, config = {}, onEvent) {
   if (emptyInterval) delete process.env.CHOKIDAR_INTERVAL;
   let watcher;
   try {
-    watcher = chokidar.watch(config.dirs, watcherOptions(usePolling, filter));
+    watcher = chokidar.watch(dirs, watcherOptions(usePolling, filter));
   } finally {
     if (emptyInterval) process.env.CHOKIDAR_INTERVAL = '';
   }

@@ -913,7 +913,8 @@ body.is-windows.floating-bubble-collapsed-right .floating-bubble-tab {
   align-items: center;
   gap: 2px;
 }
-.settings-panel :is([data-reset-setting], [data-inspector-reset]) > label.settings-item-title { color: var(--text); }
+.settings-panel :is([data-reset-setting], [data-inspector-reset]) > label.settings-item-title,
+.settings-panel label.settings-item-title.is-prominent { color: var(--text); }
 .settings-panel .settings-reset-button {
   display: grid;
   place-items: center;
@@ -3157,8 +3158,8 @@ button.tool-preference-main:focus-visible {
 .settings-panel .codex-dots-setting > input[type="checkbox"]:checked::before {
   transform: translateX(12px);
 }
-.codex-dots-settings .tool-health-group-meta {
-  margin-top: 3px;
+.codex-dots-setting .limit-detail-tooltip-wrap {
+  pointer-events: auto;
 }
 .tool-health-group-meta {
   color: var(--muted);
@@ -6316,18 +6317,14 @@ input.tm-ui-input:focus,
 /* Grok and Gemini are the marks that differ between the two sizes. Grok's
    tracked client reuses the vendor mask (.row-icon-grok is xai.svg) while the
    limits provider has its own. Gemini's tracked client is Gemini CLI's
-   full-colour artwork, while its limits provider reads Gemini app quotas and
+   artwork, while its limits provider reads Gemini app quotas and
    takes the Gemini vendor mark. Everything else shares the .row-icon-<id> mask
    that renderLimitProviderMark asks for, so there is one mask table, not two. */
 .limit-icon.row-icon-grok {
   -webkit-mask-image: url(../../../assets/icons/grok.svg);
   mask-image: url(../../../assets/icons/grok.svg);
 }
-/* .ink-icon: the settings list's monochrome variant, installed later by
-   rowIconMasks.js at the same specificity, so the override needs one more class. */
-.limit-icon.row-icon-gemini,
-.limit-icon.row-icon-gemini.ink-icon {
-  background: currentColor;
+.limit-icon.row-icon-gemini {
   -webkit-mask-image: url(../../../assets/icons/gemini.svg);
   mask-image: url(../../../assets/icons/gemini.svg);
 }
@@ -11234,8 +11231,10 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .plugin-location-count.limit-detail-tooltip-wrap, .plugin-location-count { display: inline-flex; width: auto; height: auto; flex: 0 0 auto; min-height: 28px; padding: 3px 0; border: 0; background: transparent; color: var(--muted); font: inherit; cursor: pointer; }
 .plugin-location-count:hover { color: var(--text); }
 .plugin-location-count:focus-visible, .plugin-views:focus-visible, .settings-actions button.plugin-installed-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
+.codex-dots-setting .limit-detail-tooltip,
 .plugin-experimental-tooltip .limit-detail-tooltip,
 .plugin-location-count .limit-detail-tooltip { right: auto; left: anchor(center); translate: calc(-50% + var(--tooltip-shift, 0px)) 0; max-width: min(240px, calc(100vw - 32px)); grid-template-columns: minmax(0, 1fr); text-align: left; font-size: .6875rem; font-weight: 400; line-height: 1.45; white-space: normal; }
+.codex-dots-setting .limit-detail-tooltip::after,
 .plugin-experimental-tooltip .limit-detail-tooltip::after,
 .plugin-location-count .limit-detail-tooltip::after { right: auto; left: calc(50% - 4px - var(--tooltip-shift, 0px)); }
 .plugin-location-count .is-heading { color: var(--text); }
