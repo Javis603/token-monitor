@@ -580,14 +580,19 @@ test('the slowest machines trade detail for motion, and one covered window does 
   assert.equal(widthAfter((i) => (i === 20 ? 9000 : 16), 100), 1280);
 });
 
-test('a GPU without float targets hands over to a 2D canvas of its own', (context) => {
+for (const [why, gpu] of /** @type {Array<[string, any]>} */ ([
+  ['without float targets', { getExtension: () => null }],
+  // Every call answers with nothing, so no program ever links.
+  ['that refuses a shader', new Proxy({}, { get: (_target, name) => (name === 'getExtension' ? () => ({}) : name === 'isContextLost' ? () => false : () => null) })]
+])) test(`a GPU ${why} hands over to a 2D canvas of its own`, (context) => {
+  context.mock.method(console, 'warn', () => {});
   const run = handCrank(context);
   /** Like a real one, it only ever gives out the first kind of context asked for. @returns {any} */
   const sticky = () => {
     let first = '';
     return {
       width: 0, height: 0, addEventListener() {}, cloneNode: sticky, replaceWith(/** @type {any} */ next) { shown = next; },
-      getContext(/** @type {string} */ kind) { first ||= kind; return first !== kind ? null : kind === '2d' ? pen : { getExtension: () => null }; }
+      getContext(/** @type {string} */ kind) { first ||= kind; return first !== kind ? null : kind === '2d' ? pen : gpu; }
     };
   };
   /** @type {any} */

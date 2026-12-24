@@ -776,8 +776,13 @@
    * @param {HTMLCanvasElement} canvas @returns {any}
    */
   function createEngine(canvas) {
-    const gpu = createGpuEngine(canvas);
-    if (gpu) return gpu;
+    try {
+      const gpu = createGpuEngine(canvas);
+      if (gpu) return gpu;
+    } catch (error) {
+      // A driver may offer WebGL and still refuse a shader.
+      console.warn('Recap is drawn without the GPU.', error);
+    }
     const fresh = /** @type {HTMLCanvasElement} */ (canvas.cloneNode());
     canvas.replaceWith(fresh);
     return createFlatEngine(fresh);
