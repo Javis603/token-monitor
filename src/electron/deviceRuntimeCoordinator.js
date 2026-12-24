@@ -119,8 +119,9 @@ function createLimitInvalidationQueue(getRuntime) {
     return runLimitInvalidation(deviceRuntimeHandle, scope, reason, { clear, refresh });
   }
 
-  function drainPendingLimitInvalidations(runtime) {
-    return Promise.all([...pendingLimitInvalidations].map(async ([key, entry]) => {
+  async function drainPendingLimitInvalidations(runtime) {
+    const batch = [...pendingLimitInvalidations];
+    async function apply([key, entry]) {
       try {
         // Leave guarded entries visible until the active runtime finishes
         // checking them. A successor can then start its own fresh check.
@@ -132,7 +133,13 @@ function createLimitInvalidationQueue(getRuntime) {
       } catch (error) {
         console.log(`[limits-runtime] pending refresh failed: ${error.message}`);
       }
-    }));
+    }
+    await Promise.all(batch.map(apply));
+    if (getRuntime() !== runtime) return;
+    // A rejected check leaves its entry pending. Retry once after refresh,
+    // without replaying completed work or touching a replacement entry.
+    const retry = batch.filter(([key, entry]) => entry.shouldReplay && pendingLimitInvalidations.get(key) === entry);
+    await Promise.all(retry.map(apply));
   }
 
   return { queueLimitInvalidation, rememberPendingLimitInvalidation, drainPendingLimitInvalidations };

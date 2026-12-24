@@ -827,6 +827,35 @@ test('startup reclaims abandoned quota homes only for the locked app profile', t
   assert.ok(fs.existsSync(prefix + 'unrelated'));
 });
 
+test('a deferred removal retries an unreadable login once after refresh and respects the new identity', async () => {
+  for (const outcome of ['removed', 'restored', 'locked']) {
+    let checks = 0;
+    let refreshes = 0;
+    const { invoke, activate } = cliIpc({
+      remove: async () => ({ ok: true, removedAccountKey: 'b' }),
+      async isRetired() {
+        if (++checks === 1 || (outcome === 'locked' && checks === 2)) throw credentialError('cliStoreUnavailable');
+        return refreshes === 1 && outcome !== 'restored';
+      }
+    });
+    await invoke('removeCliAccount', 'b');
+    const cleared = [];
+    const runtime = {
+      clearLimits: scope => cleared.push(scope.accountKey),
+      async refreshLimits() { await Promise.resolve(); refreshes++; }
+    };
+    await activate(runtime);
+    assert.equal(checks, 2);
+    assert.equal(refreshes, 1);
+    assert.deepEqual(cleared, outcome === 'removed' ? ['b'] : []);
+    // Only a still-locked store leaves work for the next runtime.
+    await activate({ ...runtime });
+    assert.equal(checks, outcome === 'locked' ? 3 : 2);
+    assert.equal(refreshes, 1);
+    assert.deepEqual(cleared, outcome === 'restored' ? [] : ['b']);
+  }
+});
+
 test('a deferred removal follows runtime replacement during its live-login check', async () => {
   for (const gap of [false, true]) {
     const first = Promise.withResolvers();
