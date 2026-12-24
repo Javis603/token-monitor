@@ -228,7 +228,12 @@
         normalizeId(candidate?.kind) === 'weekly'
         && candidate?.showMeter !== false
         && antigravityQuotaWindow(candidate)?.groupLabel === quota.groupLabel
-        && (candidate?.usedPercent === 100 || candidate?.remainingPercent === 0)
+        && (
+          candidate?.usedPercent === 100
+          || candidate?.remainingPercent === 0
+          || (candidate?.unverifiedReset === true
+            && (candidate?.lastObservedUsedPercent === 100 || candidate?.lastObservedRemainingPercent === 0))
+        )
       ));
       const weeklyResetMs = Date.parse(weekly?.resetsAt || '');
       if (weekly && Number.isFinite(weeklyResetMs)) {

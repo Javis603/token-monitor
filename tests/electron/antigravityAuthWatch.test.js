@@ -380,4 +380,5 @@ test('auth watcher retries missing directories on timer, cancels on stop, and re
     onSwitch: () => {}
   });
   assert.throws(() => boomWatcher.start(), /EMFILE/);
+  assert.equal(boomWatcher.isActive(), false);
 });

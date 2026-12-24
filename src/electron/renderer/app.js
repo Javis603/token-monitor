@@ -7406,10 +7406,13 @@ function homeLimitWindowLabel(window, providerId = '', visibleWindows = []) {
 // 23d 1h") remains the accessible name and the Limits page keeps the wording.
 // A provider's own description has no time to count down, so it stays as is.
 function homeLimitResetText(window, nowMs = Date.now()) {
-  const full = (window?.unverifiedReset === true || window?.resetsAt)
+  const unverifiedReset = window?.unverifiedReset === true;
+  const full = unverifiedReset
     ? formatLimitBoundary(window, { unverifiedResetText: t('limits.remembered.resetPassedReady') }) || ''
-    : window?.resetDescription ? t('home.reset', { value: window.resetDescription }) : '';
-  const remainingMs = full && window?.unverifiedReset !== true && window.resetsAt
+    : window?.resetsAt
+      ? formatLimitBoundary(window) || ''
+      : window?.resetDescription ? t('home.reset', { value: window.resetDescription }) : '';
+  const remainingMs = full && !unverifiedReset && window.resetsAt
     ? limitProviderPresentationApi.limitResetRemainingMs(window.resetsAt, nowMs)
     : null;
   return { text: remainingMs ? limitProviderPresentationApi.limitDurationText(remainingMs) : full, full };
@@ -7688,9 +7691,11 @@ function renderClassicHomeLimits(module, body, rows, showBars, applyWarning) {
         meter.setAttribute('aria-hidden', 'true');
         metric.append(meter);
       }
-      const resetLabel = (window.unverifiedReset === true || window.resetsAt)
+      const resetLabel = window?.unverifiedReset === true
         ? formatLimitBoundary(window, { unverifiedResetText: t('limits.remembered.resetPassedReady') }) || ''
-        : window.resetDescription ? t('home.reset', { value: window.resetDescription }) : '';
+        : window.resetsAt
+          ? formatLimitBoundary(window) || ''
+          : window.resetDescription ? t('home.reset', { value: window.resetDescription }) : '';
       if (resetLabel) {
         const resetText = document.createElement('span');
         resetText.className = 'home-limit-reset';

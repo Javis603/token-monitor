@@ -456,6 +456,17 @@ test('projectStats replaces retained unavailable local CLI/RPC rows with reset-e
   assert.equal(agyRpcRemembered[0].windows[0].unverifiedReset, true);
   assert.equal(projected.limits.providers.some((/** @type {any} */ r) => r.sourceDeviceId === 'dev-remote' && r.status === 'unavailable' && !r.rememberedLocal), true);
   assert.equal(projected.limits.providers.some((/** @type {any} */ r) => r.source === 'oauth' && r.status === 'unavailable' && !r.rememberedLocal), true);
+
+  // When a live ok OAuth or remote row exists for the same accountKey, drop the retained unavailable local row.
+  const oauthLive = antigravityRow({ accountKey: 'agy-cli', accountEmail: 'cli@example.com', source: 'oauth', sourceDeviceId: 'dev-1', status: 'ok' });
+  const deduped = store.projectStats(
+    { limits: { providers: [retainedCli, oauthLive] } },
+    enabledCliSettings,
+    { localDeviceId: 'dev-1', nowMs: afterResetMs }
+  );
+  assert.equal(deduped.limits.providers.filter((/** @type {any} */ r) => r.accountKey === 'agy-cli').length, 1);
+  assert.equal(deduped.limits.providers[0].source, 'oauth');
+  assert.equal(deduped.limits.providers[0].rememberedLocal, undefined);
 });
 
 test('untimed weekly-blocked 5-hour session follows sibling weekly reset and preserves unrelated untimed windows', () => {

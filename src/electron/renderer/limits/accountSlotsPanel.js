@@ -1046,6 +1046,7 @@
         for (const { node, entry } of item.extraActionItems) {
           const visible = !entry.visible || Boolean(entry.visible(slot));
           node.classList.toggle('hidden', !visible);
+          node.disabled = Boolean(isBusy());
           if (visible) hasVisibleExtraActions = true;
         }
         item.planLabelAction?.classList.toggle('hidden', !canEditPlan);

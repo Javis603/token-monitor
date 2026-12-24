@@ -172,6 +172,7 @@ function createAntigravityAuthWatcher({
           missingSpecDirs.delete(resolvedDir);
           continue;
         }
+        if (fromCreation) continue;
         throw error;
       }
     }
@@ -193,6 +194,7 @@ function createAntigravityAuthWatcher({
               continue;
             }
             if (code === 'EACCES' || code === 'ENOTDIR') break;
+            if (fromCreation) break;
             throw error;
           }
         }
@@ -239,7 +241,12 @@ function createAntigravityAuthWatcher({
   function start() {
     if (active) return;
     active = true;
-    reconcile();
+    try {
+      reconcile();
+    } catch (error) {
+      stop();
+      throw error;
+    }
   }
 
   function stop() {

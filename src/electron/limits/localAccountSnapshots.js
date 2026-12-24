@@ -382,6 +382,13 @@ function createLocalAccountSnapshotsStore({ filePath, now = Date.now }) {
             && (row.status === 'ok' || (Array.isArray(row.windows) && row.windows.length > 0)))
           .map((/** @type {any} */ row) => row.accountKey)
       );
+      const liveKeys = new Set(
+        providerRows
+          .filter((/** @type {any} */ row) => row?.accountKey
+            && !isRetainedUnavailableLocal(row)
+            && row.status === 'ok')
+          .map((/** @type {any} */ row) => row.accountKey)
+      );
       /** @type {Set<string>} */
       const replacedKeys = new Set();
 
@@ -396,7 +403,7 @@ function createLocalAccountSnapshotsStore({ filePath, now = Date.now }) {
         if (row?.provider !== provider) return row;
         if (dropPlaceholder && row === providerRows[0]) return null;
         if (isRetainedUnavailableLocal(row)) {
-          if (replacedKeys.has(row.accountKey)) {
+          if (liveKeys.has(row.accountKey) || replacedKeys.has(row.accountKey)) {
             mutated = true;
             return null;
           }
