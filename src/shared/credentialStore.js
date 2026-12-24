@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { LIMIT_PROVIDER_ACCOUNTS, providerCredentialSettingPaths } = require('./limits/accounts');
+const { replaceFileSync } = require('./replaceFile');
 
 const CREDENTIALS_VERSION = 1;
 const SETTINGS_MIGRATION_VERSION = 1;
@@ -170,7 +171,7 @@ function writePrivateJsonAtomic(filePath, value, options = {}) {
     fsApi.fsyncSync(descriptor);
     fsApi.closeSync(descriptor);
     descriptor = null;
-    fsApi.renameSync(temporary, filePath);
+    replaceFileSync(temporary, filePath, fsApi);
     renamed = true;
     if (process.platform !== 'win32') {
       directoryDescriptor = fsApi.openSync(directory, constants.O_RDONLY);

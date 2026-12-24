@@ -811,6 +811,10 @@
       {
         "revision": 24,
         "buildId": "sha256:82c4ec685ae4e48b22205ac49620eba4b3ae1cae7a6e7d96aee3fe263cc0e493"
+      },
+      {
+        "revision": 25,
+        "buildId": "sha256:4fc53cb71bcd811a1d9554134560ddca1f810e2e377cca007872c723ba0632a5"
       }
     ],
     "cloudflare-worker": [
