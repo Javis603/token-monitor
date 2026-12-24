@@ -165,8 +165,9 @@ export async function rebuildBoards(env, now) {
       (ranks[id] ||= RANKED.map(() => 0))[column] = index + 1;
     }));
     const lines = Object.fromEntries(Object.entries(ranks).map(([id, list]) => [id, list.join()]));
+    // The first ranking of a day is how the day before ended.
     writes.push(db.prepare(`UPDATE accounts SET trend = substr(trend || ?1 || ',' || j.value || ';', -${TREND_CHARS})
-      FROM json_each(?2) AS j WHERE accounts.id = CAST(j.key AS INTEGER)`).bind(utcDay, JSON.stringify(lines)),
+      FROM json_each(?2) AS j WHERE accounts.id = CAST(j.key AS INTEGER)`).bind(addDays(utcDay, -1), JSON.stringify(lines)),
     putMeta(db, 'trend_day', utcDay),
     db.prepare('DELETE FROM logins WHERE expires_at < ?').bind(now));
   }

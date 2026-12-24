@@ -63,17 +63,19 @@ async function hydrate(db, board, positions, { period, sort }, now) {
       ...identity(account, now), ...figures(board, position),
       tools: byTokens(mix.c).slice(0, 4).map(([name, [tokens]]) => ({ name, tokens })),
       model: byTokens(mix.m)[0]?.[0] || OTHER,
-      ...(PERIODS.indexOf(period) >= 2 ? { trend: trendOf(account.trend, sort, period).slice(-14).map(([, rank]) => rank) } : {})
+      ...(PERIODS.indexOf(period) >= 2 ? { trend: trendOf(account.trend, sort, period, position + 1, now).slice(-14).map(([, rank]) => rank) } : {})
     }];
   });
 }
 
-// The oldest entry may be cut short. A closed month shows how its people do by the month.
-function trendOf(text, sort, period) {
-  const column = trendColumn(sort, period === 'all' ? 'all' : 'month');
-  return text.split(';').map(entry => entry.split(','))
+// How each day ended, then the rank right now, so a line starts the day after joining.
+// The oldest entry may be cut short.
+function trendOf(text, sort, period, rank, now) {
+  const column = trendColumn(sort, period);
+  const ended = text.split(';').map(entry => entry.split(','))
     .filter(entry => entry[0].length === 10 && Number(entry[column]) > 0)
     .map(entry => [entry[0], Number(entry[column])]);
+  return rank ? [...ended, [localDay(now, 0), rank]] : ended;
 }
 
 const accountByLogin = (db, login, columns) => db.prepare(`SELECT ${columns} FROM accounts
@@ -163,6 +165,6 @@ export async function getPerson(login, db, now) {
     activeDays: days.length, streak: streaks(days.map(([date]) => date), today), peak,
     tools: list(all.c), models: list(all.m),
     days: days.filter(([date]) => date > since).map(([date, t]) => [date, t[0], dollars(t[1])]),
-    trend: bySort(sort => ['month', 'all'].map(period => [period, trendOf(account.trend, sort, period)]))
+    trend: bySort(sort => ['month', 'all'].map(period => [period, trendOf(account.trend, sort, period, periods[sort][period]?.rank, now)]))
   };
 }
