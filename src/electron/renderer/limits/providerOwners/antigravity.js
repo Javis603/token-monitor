@@ -31,7 +31,7 @@ async function refreshCliAccounts(savedOnly = false) {
   const request = ++cliRequest;
   const result = await window.tokenMonitor.antigravity.cliAccounts?.(savedOnly).catch(() => null);
   if (request !== cliRequest) return;
-  if (savedOnly && result?.ok && !result.accounts.length && !cli.accounts.length) return;
+  if (savedOnly && result?.ok && !result.accounts.length && !cli.accounts.length && !result.hasUnreadable && !cli.hasUnreadable) return;
   cli = result?.ok ? result : { accounts: [], activeId: null };
   cliStorageError = result?.errorCode === 'credentialStorageUnavailable';
   renderAntigravityStatus();
@@ -84,7 +84,8 @@ function renderAntigravityStatus() {
   const cancelButton = document.getElementById('antigravityCancelLoginButton');
   if (!statusEl || !listEl || !errorEl || !addButton || !cancelButton) return;
   accountShellApi.render({ error: document.getElementById('antigravityCliAccountError'),
-    errorText: cliError || (cliStorageError ? t('settings.antigravity.credentialStorageUnavailable') : '') });
+    errorText: cliError || (cliStorageError ? t('settings.antigravity.credentialStorageUnavailable')
+      : cli.hasUnreadable ? t('settings.antigravity.unreadableLogins') : '') });
   accountShellApi.render({
     error: errorEl,
     errorText: state.antigravityAccountError,

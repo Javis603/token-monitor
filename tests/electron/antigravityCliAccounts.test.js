@@ -24,8 +24,9 @@ function fixture(t, options = {}) {
   const loginStore = createCliCredentialStore({ home: root, env: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: 'true' }, ...options });
   let refreshes = 0;
   const storage = {
-    isEncryptionAvailable: () => true, getSelectedStorageBackend: () => 'gnome_libsecret',
-    encryptString: value => Buffer.from(value).reverse(), decryptString: bytes => bytes.reverse().toString()
+    isAsyncEncryptionAvailable: async () => true, getSelectedStorageBackend: () => 'gnome_libsecret',
+    encryptStringAsync: async value => Buffer.from(value).reverse(),
+    decryptStringAsync: async bytes => ({ result: bytes.reverse().toString() })
   };
   const restart = () => createAntigravityCliAccountService({ storage, readEmail: options.readEmail, getCredentialStore: () => credentialStore, loginStore,
     login: options.login || (async () => {
@@ -152,14 +153,14 @@ test('an unavailable encryption backend never replaces the CLI login or stores a
   const { service, tokenFile, storage, credentialStore } = fixture(t);
   const first = login('alice@example.test');
   writePrivateJsonAtomic(tokenFile, first);
-  storage.isEncryptionAvailable = () => false;
+  storage.isAsyncEncryptionAvailable = async () => false;
   assert.deepEqual(await service.addAccount(), { ok: false, errorCode: 'credentialStorageUnavailable' });
   assert.equal(fs.existsSync(credentialStore.filePath), false);
-  storage.isEncryptionAvailable = () => true;
+  storage.isAsyncEncryptionAvailable = async () => true;
   const saved = await service.addAccount();
   const second = login('bob@example.test');
   writePrivateJsonAtomic(tokenFile, second);
-  storage.isEncryptionAvailable = () => false;
+  storage.isAsyncEncryptionAvailable = async () => false;
   assert.deepEqual(await service.switchTo(saved.activeId), { ok: false, errorCode: 'credentialStorageUnavailable' });
   assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile, 'utf8')), second);
 });
@@ -270,16 +271,17 @@ test('cancelling while the active login is being read reports cancelled even if 
 });
 
 test('cancelling an isolated login rejects a duplicate and discards even a late success', async t => {
-  let finish;
+  const started = Promise.withResolvers();
   const { service, credentialStore } = fixture(t, {
     login: signal => new Promise(resolve => {
-      finish = () => {
+      started.resolve(() => {
         assert.equal(signal.aborted, true);
         resolve(parseCliCredential(JSON.stringify(login('alice@example.test'))));
-      };
+      });
     })
   });
   const pending = service.addAccount();
+  const finish = await started.promise;
   assert.deepEqual(await service.addAccount(), { ok: false, errorCode: 'loginInProgress' });
   service.cancelLogin();
   finish();
@@ -654,7 +656,9 @@ function cliIpc(service, runtime = null, getQuotaSource = () => 'cli') {
   const win = { webContents: sender, isDestroyed: () => false };
   registerCliAccounts({
     ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
-    getWindow: () => win, getService: () => service, getQuotaSource, limitInvalidations
+    getWindow: () => win, getService: () => service, getQuotaSource,
+    queueLimitInvalidation: limitInvalidations.queueLimitInvalidation,
+    clearLimits: (scope, reason) => runtime?.clearLimits(scope, reason)
   });
   const invoke = (name, ...args) => handlers.get('antigravity:' + name)(event, ...args);
   return { handlers, event, win, invoke, limitInvalidations, activate(next) {
@@ -727,13 +731,20 @@ test('an incomplete CLI inventory refreshes saved B and retains unsaved A until 
   assert.deepEqual(await read(), [['b@example.test', 'ok', 80]]);
 });
 
-test('repeated isolated renewals survive restart and switching away from the unchanged live seed', async t => {
+test('the newest expiry for the same grant survives restart but an external sign-in wins', async t => {
   let generation = 0;
   const { service, restart, tokenFile, deps, add } = quotaFixture(t, (email, file) => {
-    if (email.startsWith('a')) writePrivateJsonAtomic(file, login(email, 'renewal-' + ++generation));
+    if (email.startsWith('a')) {
+      const updated = login(email, 'renewal-' + ++generation);
+      updated.token.expiry = '2030-01-0' + generation + 'T12:00:00Z';
+      writePrivateJsonAtomic(file, updated);
+    }
   });
   const b = await add('b@example.test');
-  const a = await add('a@example.test');
+  const initial = login('a@example.test');
+  initial.token.expiry = '2029-12-31T00:00:00Z';
+  writePrivateJsonAtomic(tokenFile, initial);
+  const a = (await service.addAccount()).activeId;
   fs.renameSync(tokenFile, tokenFile + '.held');
   fs.mkdirSync(tokenFile);
   await service.readQuota(deps, true);
@@ -747,7 +758,10 @@ test('repeated isolated renewals survive restart and switching away from the unc
     return JSON.parse(fs.readFileSync(tokenFile)).token.access_token;
   };
   assert.equal(await roundTrip(), 'renewal-2');
-  writePrivateJsonAtomic(tokenFile, login('a@example.test', 'external'));
+  const external = login('a@example.test', 'external');
+  external.token.expiry = initial.token.expiry;
+  external.token.refresh_token = 'external-grant';
+  writePrivateJsonAtomic(tokenFile, external);
   assert.equal(await roundTrip(), 'external');
 });
 
@@ -755,7 +769,7 @@ test('an unreadable saved entry cannot suppress a working live CLI quota', async
   const { service, storage, deps, add, tokenFile } = quotaFixture(t);
   await add('b@example.test');
   writePrivateJsonAtomic(tokenFile, login('a@example.test'));
-  storage.decryptString = () => { throw new Error('locked'); };
+  storage.decryptStringAsync = () => { throw new Error('locked'); };
   const { fetchAntigravityLimits } = require('../../src/shared/limits/collector');
   const rows = await fetchAntigravityLimits({}, { ...deps, antigravityCliQuota: service.readQuota });
   assert.equal(rows[0]?.accountEmail, 'a@example.test');
@@ -927,11 +941,14 @@ for (const oauthAction of ['remove', 'disable', 'disable then re-enable']) {
       const shared = cliAction === 'remove shared';
       const a = 'a@example.test';
       const b = 'b@example.test';
-      const { invoke, activate, limitInvalidations } = cliIpc({
-        addAccount: async () => ({ ok: true }),
-        remove: async () => ({ ok: true, removedAccountKey: accountKey(b) }),
-        isRetired: async key => key === accountKey(b)
-      });
+      const { service, add, deps, tokenFile } = quotaFixture(t);
+      const target = await add(b);
+      writePrivateJsonAtomic(tokenFile, login(a));
+      const { invoke, activate, limitInvalidations } = cliIpc(service);
+      deps.execFile = (_, args, options, callback) => {
+        queueMicrotask(() => callback(new Error('offline')));
+        return { kill() {} };
+      };
       let linked = [{ id: 'linked', accountEmail: shared ? b : 'linked@example.test' }];
       const oauth = createAntigravityAccountService({
         slotPersistence: { accounts: () => linked, commit: async rows => { linked = rows; } },
@@ -940,7 +957,7 @@ for (const oauthAction of ['remove', 'disable', 'disable then re-enable']) {
       });
 
       // Removing the CLI copy first exposes the linked copy on a shared row.
-      if (shared) await invoke('removeCliAccount', 'saved-b');
+      if (shared) await invoke('removeCliAccount', target);
       const result = oauthAction === 'remove' ? await oauth.removeAntigravityManagedAccount('linked')
         : await oauth.setAntigravityManagedAccountEnabled('linked', false);
       assert.ok(result.ok);
@@ -949,14 +966,14 @@ for (const oauthAction of ['remove', 'disable', 'disable then re-enable']) {
       }
       if (cliAction === 'switch') await limitInvalidations.queueLimitInvalidation({ provider }, 'system-account-switch');
       if (cliAction === 'add') await invoke('addCliAccount');
-      if (cliAction === 'remove') await invoke('removeCliAccount', 'saved-b');
+      if (cliAction === 'remove') await invoke('removeCliAccount', target);
 
       const previousLimits = { providers: [a, b].map((accountEmail, i) => ({
         provider, source: 'cli', status: 'ok', accountEmail, accountKey: accountKey(accountEmail),
         windows: [{ kind: 'weekly', label: 'Gemini', usedPercent: i ? 20 : 70 }]
       })) };
       const runtime = createLimitsRuntime({ limitProviders: [provider], antigravityQuotaSource: 'cli', previousLimits }, {
-        autoStart: false, autoRetry: false, antigravityCliQuota: async () => null
+        ...deps, autoStart: false, autoRetry: false, antigravityCliQuota: service.readQuota
       });
       t.after(() => runtime.stop());
       assert.deepEqual(runtime.getSnapshot().providers.map(row => row.windows[0].remainingPercent).sort(), [30, 80]);
@@ -969,29 +986,33 @@ for (const oauthAction of ['remove', 'disable', 'disable then re-enable']) {
   }
 }
 
-test('runtime replacement rechecks saved and external logins before retiring CLI quota', async t => {
-  const { accountKey } = require('../../src/shared/providers/antigravity/oauth');
-  const { service, add, tokenFile } = quotaFixture(t);
+test('a queued refresh reconciles removals with saved and external logins even offline', async t => {
+  const { service, add, tokenFile, deps } = quotaFixture(t);
   const b = await add('b@example.test');
   const c = await add('c@example.test');
   const d = await add('d@example.test');
-  await add('a@example.test');
+  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
   const { invoke, activate } = cliIpc(service);
   for (const id of [b, c, d]) await invoke('removeCliAccount', id);
   writePrivateJsonAtomic(tokenFile, login('c@example.test'));
   assert.ok((await invoke('addCliAccount')).ok);
-  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
-  assert.ok((await invoke('switchCliAccount', c)).ok);
-  // A separate agy process signs in without sending a mutation through IPC.
   writePrivateJsonAtomic(tokenFile, login('d@example.test'));
-  const cleared = [];
-  let refreshed = false;
-  await activate({
-    clearLimits: (scope, reason) => cleared.push([scope.accountKey, reason]),
-    refreshLimits: () => { refreshed = true; }
+  const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
+  const { accountKey } = require('../../src/shared/providers/antigravity/oauth');
+  const previousLimits = { providers: ['b', 'c', 'd'].map(name => ({
+    provider: 'antigravity', source: 'cli', status: 'ok', accountEmail: name + '@example.test',
+    accountKey: accountKey(name + '@example.test'), windows: [{ kind: 'weekly', usedPercent: 20 }]
+  })) };
+  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'], previousLimits }, {
+    ...deps, autoStart: false, autoRetry: false, antigravityCliQuota: service.readQuota,
+    execFile(_, args, options, callback) {
+      queueMicrotask(() => callback(new Error('offline')));
+      return { kill() {} };
+    }
   });
-  assert.deepEqual(cleared, [[accountKey('b@example.test'), 'cli-account-removed']]);
-  assert.equal(refreshed, true);
+  t.after(() => runtime.stop());
+  await activate({ clearLimits: () => assert.fail('obsolete removal'), refreshLimits: runtime.refresh });
+  assert.deepEqual(runtime.getSnapshot().providers.map(row => row.accountEmail).sort(), ['c@example.test', 'd@example.test']);
 });
 
 test('deferred CLI removal preserves an unknown login or a successor using OAuth', async t => {
@@ -1025,84 +1046,61 @@ test('startup reclaims abandoned quota homes only for the locked app profile', t
   assert.ok(fs.existsSync(prefix + 'unrelated'));
 });
 
-test('a deferred removal retries an unreadable login once after refresh and respects the new identity', async () => {
-  for (const outcome of ['removed', 'restored', 'locked']) {
-    let checks = 0;
-    let refreshes = 0;
-    const { invoke, activate } = cliIpc({
-      remove: async () => ({ ok: true, removedAccountKey: 'b' }),
-      async isRetired() {
-        if (++checks === 1 || (outcome === 'locked' && checks === 2)) throw credentialError('cliStoreUnavailable');
-        return refreshes === 1 && outcome !== 'restored';
-      }
-    });
-    await invoke('removeCliAccount', 'b');
-    const cleared = [];
-    const refresh = Promise.withResolvers();
-    const runtime = {
-      clearLimits: scope => cleared.push(scope.accountKey),
-      async refreshLimits() { await refresh.promise; refreshes++; }
-    };
-    const draining = activate(runtime);
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(checks, 1);
-    assert.deepEqual(cleared, []);
-    refresh.resolve();
-    await draining;
-    assert.equal(checks, 2);
-    assert.equal(refreshes, 1);
-    assert.deepEqual(cleared, outcome === 'removed' ? ['b'] : []);
-    // Only a still-locked store leaves work for the next runtime.
-    await activate({ ...runtime });
-    assert.equal(checks, outcome === 'locked' ? 3 : 2);
-    assert.equal(refreshes, 1);
-    assert.deepEqual(cleared, outcome === 'restored' ? [] : ['b']);
+test('a corrupt saved login stays encrypted while healthy CLI accounts remain usable', async t => {
+  const { service, credentialStore, add, deps, tokenFile } = quotaFixture(t);
+  const a = await add('a@example.test');
+  await add('b@example.test');
+  const document = credentialStore.readDocument();
+  // Mix a previous-version renewal wrapper with an unreadable entry.
+  const records = document.credentials.providers.antigravity.cliAccounts;
+  const contents = Buffer.from(records[0], 'base64').reverse().toString();
+  records[0] = Buffer.from(JSON.stringify({ contents, renewalSeed: 'legacy' })).reverse().toString('base64');
+  const opaque = Buffer.from('unreadable fixture').toString('base64');
+  document.credentials.providers.antigravity.cliAccounts[1] = opaque;
+  credentialStore.writeDocument(document);
+  writePrivateJsonAtomic(tokenFile, login('c@example.test'));
+  const state = await service.state();
+  assert.equal(state.ok, true);
+  assert.equal(state.hasUnreadable, true);
+  assert.deepEqual(state.accounts.map(row => row.id), [a]);
+  assert.ok(!JSON.stringify(state).includes(opaque));
+  const quota = await service.readQuota(deps, true);
+  assert.deepEqual(quota.partialReadings.map(row => row.accountEmail), ['c@example.test', 'a@example.test']);
+  assert.ok((await service.switchTo(a)).ok);
+  assert.ok((await service.remove(a)).ok);
+  assert.ok(await add('d@example.test'));
+  assert.ok(credentialStore.readDocument().credentials.providers.antigravity.cliAccounts.includes(opaque));
+  assert.deepEqual((await service.state()).accounts.map(row => row.accountEmail), ['c@example.test', 'd@example.test']);
+});
+
+test('one capability check per refresh and one status per CLI login across batches', async t => {
+  const { service, add, deps, tokenFile } = quotaFixture(t);
+  for (let i = 0; i < 6; i++) await add('member' + i + '@example.test');
+  writePrivateJsonAtomic(tokenFile, login('live@example.test'));
+  const counts = {};
+  const execFile = deps.execFile;
+  deps.execFile = (file, args, ...rest) => {
+    counts[args[0]] = (counts[args[0]] || 0) + 1;
+    return execFile(file, args, ...rest);
+  };
+  for (let i = 1; i <= 2; i++) {
+    const rows = await service.readQuota(deps, true);
+    assert.equal(rows.filter(row => row.windows.length).length, 7);
+    assert.deepEqual(counts, { '--version': i, help: i, login: 7 * i, usage: 7 * i });
   }
 });
 
-test('a deferred removal follows runtime replacement during its live-login check', async () => {
-  for (const gap of [false, true]) {
-    const first = Promise.withResolvers();
-    let checks = 0;
-    const { invoke, activate } = cliIpc({
-      remove: async () => ({ ok: true, removedAccountKey: 'removed' }),
-      isRetired: () => ++checks === 1 ? first.promise : true
-    });
-    await invoke('removeCliAccount', 'removed');
-    const cleared = [];
-    const old = activate({ clearLimits: () => cleared.push('old'), refreshLimits() {} });
-    const next = { clearLimits: scope => cleared.push(scope.accountKey), refreshLimits() {} };
-    if (gap) await activate(null);
-    else await activate(next);
-    first.resolve(true);
-    await old;
-    if (gap) await activate(next);
-    assert.deepEqual(cleared, ['removed']);
-    assert.equal(checks, 2);
-  }
-});
-
-test('a concurrent save retries the retirement check and protects only the restored account', async t => {
-  const { accountKey } = require('../../src/shared/providers/antigravity/oauth');
-  const active = JSON.stringify(login('active@example.test'));
-  for (const email of ['other@example.test', 'removed@example.test']) {
-    const started = Promise.withResolvers();
-    const first = Promise.withResolvers();
-    let reads = 0;
-    const { service } = fixture(t, {
-      platform: 'darwin', env: {},
-      keyring: { read() {
-        if (++reads !== 1) return active;
-        started.resolve();
-        return first.promise;
-      } },
-      login: async () => parseCliCredential(JSON.stringify(login(email)))
-    });
-    const check = service.isRetired(accountKey('removed@example.test'));
-    await started.promise;
-    assert.ok((await service.addAccount()).ok);
-    first.resolve(active);
-    assert.equal(await check, email !== 'removed@example.test');
-    assert.equal(reads, 3);
-  }
+test('cancelling during async encryption never publishes a late login', async t => {
+  const { service, storage, tokenFile, credentialStore } = fixture(t);
+  writePrivateJsonAtomic(tokenFile, login('alice@example.test'));
+  const started = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  storage.encryptStringAsync = () => { started.resolve(); return pending.promise; };
+  const adding = service.addAccount();
+  await started.promise;
+  service.cancelLogin();
+  assert.deepEqual(await adding, { ok: false, errorCode: 'cancelled' });
+  pending.resolve(Buffer.from('late'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fs.existsSync(credentialStore.filePath), false);
 });

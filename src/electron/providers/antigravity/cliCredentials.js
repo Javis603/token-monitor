@@ -31,7 +31,7 @@ function parseCliCredential(value) {
     const rawEmail = data.id_token_email || (claims?.email_verified === true ? claims.email : '');
     const email = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
     if (!/^[^\s@]+@[^\s@]+$/.test(email) || email.length > 254) return null;
-    return { contents: value, email };
+    return { contents: value, email, expiresAt: Date.parse(token.expiry), refreshToken: token.refresh_token };
   } catch (_) {
     return null;
   }

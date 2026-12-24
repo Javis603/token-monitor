@@ -355,7 +355,7 @@ test('a pending Claude fallback refresh cannot discard an earlier credential cle
   }
 });
 
-test('a replay check can veto one source without suppressing a clear for the same account on another source', async () => {
+test('a queued clear stays scoped to each source for accounts with the same key', async () => {
   for (const order of [['cli', 'oauth'], ['oauth', 'cli']]) {
     const cleared = [];
     const refreshed = [];
@@ -367,13 +367,13 @@ test('a replay check can veto one source without suppressing a clear for the sam
     const account = { provider: 'example', accountKey: 'shared' };
     for (const source of order) {
       queue.rememberPendingLimitInvalidation({ ...account, source }, 'account-removed', {
-        clear: true, refresh: false, shouldReplay: async () => source === 'oauth'
+        clear: true, refresh: false
       });
       queue.rememberPendingLimitInvalidation({ ...account, source }, 'account-added');
     }
     queue.rememberPendingLimitInvalidation({ provider: 'example' }, 'credential-change');
     await queue.drainPendingLimitInvalidations(runtime);
-    assert.deepEqual(cleared, [{ ...account, source: 'oauth' }]);
+    assert.deepEqual(cleared, order.map(source => ({ ...account, source })));
     assert.deepEqual(refreshed, [{ provider: 'example' }]);
   }
 });

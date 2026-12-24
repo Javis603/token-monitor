@@ -8,9 +8,10 @@ const { normalizeAntigravityQuotaSource } = require('../../../shared/providers/a
  * @param {{ipcMain: Pick<import('electron').IpcMain, 'handle'>,
  *   getWindow: () => import('electron').BrowserWindow | null, getService: () => Service,
  *   getQuotaSource: () => unknown,
- *   limitInvalidations: ReturnType<typeof import('../../deviceRuntimeCoordinator').createLimitInvalidationQueue>}} options
+ *   clearLimits: (scope: {provider: string, source: string, accountKey: string}, reason: string) => void,
+ *   queueLimitInvalidation: ReturnType<typeof import('../../deviceRuntimeCoordinator').createLimitInvalidationQueue>['queueLimitInvalidation']}} options
  */
-function registerCliAccounts({ ipcMain, getWindow, getService, getQuotaSource, limitInvalidations }) {
+function registerCliAccounts({ ipcMain, getWindow, getService, getQuotaSource, clearLimits, queueLimitInvalidation }) {
   // Dashboard shares the preload, but account management belongs to Settings and Limits.
   /** @param {import('electron').IpcMainInvokeEvent} event */
   function service(event) {
@@ -27,12 +28,10 @@ function registerCliAccounts({ ipcMain, getWindow, getService, getQuotaSource, l
   /** @param {Awaited<ReturnType<Service['remove']>>} result */
   function refresh(result) {
     if (result.ok && cliOnly()) {
-      const { queueLimitInvalidation } = limitInvalidations;
+      // A replacement runtime reconciles its snapshot from the latest logins.
+      // Never replay a removal that may have been undone in the meantime.
       if ('removedAccountKey' in result && result.removedAccountKey) {
-        const scope = { provider: 'antigravity', source: 'cli', accountKey: result.removedAccountKey };
-        // A successor in Auto or OAuth mode may own a linked row with the same key.
-        const shouldReplay = async () => cliOnly() && await getService().isRetired(scope.accountKey) && cliOnly();
-        void queueLimitInvalidation(scope, 'cli-account-removed', { clear: true, refresh: false, shouldReplay }).catch(() => {});
+        clearLimits({ provider: 'antigravity', source: 'cli', accountKey: result.removedAccountKey }, 'cli-account-removed');
       }
       void queueLimitInvalidation({ provider: 'antigravity' }, 'credential-change').catch(() => {});
     }

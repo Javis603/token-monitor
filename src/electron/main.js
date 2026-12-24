@@ -2731,8 +2731,7 @@ function getDefaultTrayIcon() {
 let embeddedHub = null;
 let embeddedHubError = null;
 let embeddedHubUnsub = null;
-const limitInvalidations = createLimitInvalidationQueue(() => deviceRuntimeHandle);
-const { queueLimitInvalidation, rememberPendingLimitInvalidation, drainPendingLimitInvalidations } = limitInvalidations;
+const { queueLimitInvalidation, rememberPendingLimitInvalidation, drainPendingLimitInvalidations } = createLimitInvalidationQueue(() => deviceRuntimeHandle);
 const pendingUsageClientRefreshes = new Map();
 
 function hubModeRequestIsCurrent(generation, expectedMode, expectedIdentity = null) {
@@ -8468,7 +8467,9 @@ app.whenReady().then(() => {
   ipcMain.handle('antigravity:accounts', () => antigravityAccountsForRenderer());
   require('./providers/antigravity/cliIpc').registerCliAccounts({
     ipcMain, getWindow: () => mainWindow, getService: antigravityCliAccountService,
-    getQuotaSource: () => settings?.antigravityQuotaSource, limitInvalidations
+    getQuotaSource: () => settings?.antigravityQuotaSource,
+    queueLimitInvalidation,
+    clearLimits: (scope, reason) => deviceRuntimeHandle?.clearLimits(scope, reason)
   });
   ipcMain.handle('workbuddy:accounts', () => workbuddyAccountsForRenderer());
   ipcMain.handle('workbuddy:addAccount', (_event, realm) => workbuddyAccountOperation((service) => service.addAccount(realm)));

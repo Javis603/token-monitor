@@ -96,7 +96,7 @@ function createLimitInvalidationQueue(getRuntime) {
     }
     if (key !== broadKey && options.clear === true && !refresh) {
       // Removing or disabling an account cancels its pending refresh. Keep
-      // the clear independent so re-enabling cannot widen it or lose its guard.
+      // the clear independent so re-enabling cannot widen it or change its source.
       pendingLimitInvalidations.delete(key);
       key = `clear:${key}`;
     }
@@ -110,41 +110,26 @@ function createLimitInvalidationQueue(getRuntime) {
         pendingLimitInvalidations.delete(pendingKey);
       }
     }
-    pendingLimitInvalidations.set(key, { scope: normalized, reason, clear, refresh, shouldReplay: options.shouldReplay });
+    pendingLimitInvalidations.set(key, { scope: normalized, reason, clear, refresh });
   }
 
   function queueLimitInvalidation(scope, reason = 'credential-change', options = {}) {
-    const clear = options.clear === true;
-    const refresh = options.refresh !== false;
     const deviceRuntimeHandle = getRuntime();
     if (!deviceRuntimeHandle) {
       rememberPendingLimitInvalidation(scope, reason, options);
       return Promise.resolve({ queued: true });
     }
-    return runLimitInvalidation(deviceRuntimeHandle, scope, reason, { clear, refresh });
+    return runLimitInvalidation(deviceRuntimeHandle, scope, reason, options);
   }
 
-  async function drainPendingLimitInvalidations(runtime) {
-    const batch = [...pendingLimitInvalidations];
-    async function apply([key, entry]) {
-      try {
-        // Leave guarded entries visible until the active runtime finishes
-        // checking them. A successor can then start its own fresh check.
-        const replay = entry.shouldReplay ? await entry.shouldReplay() : true;
-        if (entry.shouldReplay && getRuntime() !== runtime) return;
-        if (pendingLimitInvalidations.get(key) !== entry) return;
-        pendingLimitInvalidations.delete(key);
-        if (replay) await runLimitInvalidation(runtime, entry.scope, entry.reason, entry);
-      } catch (error) {
+  function drainPendingLimitInvalidations(runtime) {
+    const pending = [...pendingLimitInvalidations.values()];
+    pendingLimitInvalidations.clear();
+    return Promise.all(pending.map(entry =>
+      runLimitInvalidation(runtime, entry.scope, entry.reason, entry).catch(error => {
         console.log(`[limits-runtime] pending refresh failed: ${error.message}`);
-      }
-    }
-    await Promise.all(batch.map(apply));
-    if (getRuntime() !== runtime) return;
-    // A rejected check leaves its entry pending. Retry once after refresh,
-    // without replaying completed work or touching a replacement entry.
-    const retry = batch.filter(([key, entry]) => entry.shouldReplay && pendingLimitInvalidations.get(key) === entry);
-    await Promise.all(retry.map(apply));
+      })
+    ));
   }
 
   return { queueLimitInvalidation, rememberPendingLimitInvalidation, drainPendingLimitInvalidations };

@@ -8,7 +8,8 @@ const { execFile } = require('node:child_process');
 const { abortError } = require('../../probeDeadline');
 const { _quotaSummaryWindows } = require('./probe');
 
-/** @typedef {{ env?: NodeJS.ProcessEnv, signal?: AbortSignal, execFile?: typeof execFile, resolveLimitsCliEnv?: (env: NodeJS.ProcessEnv, signal?: AbortSignal) => Promise<NodeJS.ProcessEnv> }} CliDeps */
+/** @typedef {{version?: Promise<string>, help?: Promise<string>, signal?: AbortSignal}} CliCapabilities */
+/** @typedef {{ capabilities?: CliCapabilities, env?: NodeJS.ProcessEnv, signal?: AbortSignal, execFile?: typeof execFile, resolveLimitsCliEnv?: (env: NodeJS.ProcessEnv, signal?: AbortSignal) => Promise<NodeJS.ProcessEnv> }} CliDeps */
 
 function parseCliUsage(/** @type {string} */ stdout) {
   const report = JSON.parse(stdout);
@@ -73,7 +74,10 @@ async function readAntigravityCliQuota(deps = {}, expectedEmail) {
   if (!command) return null;
   const childEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env;
   const cliDeps = { ...deps, env: childEnv };
-  const version = await runAgy(command, ['--version'], 3000, cliDeps);
+  // Share only executable metadata within a refresh. The lifetime of these
+  // commands belongs to the batch, not the first account that needs them.
+  const capabilities = deps.capabilities ?? { signal: deps.signal };
+  const version = await (capabilities.version ??= runAgy(command, ['--version'], 3000, { ...cliDeps, signal: capabilities.signal }));
   const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version.trim());
   if (!match) return null;
   const [major, minor, patch] = match.slice(1).map(Number);
@@ -87,8 +91,8 @@ async function readAntigravityCliQuota(deps = {}, expectedEmail) {
   if (expectedEmail) {
     if (usageArgs[0] !== 'usage' || await readLoginEmail(command, cliDeps) !== expectedEmail) return null;
     const reading = parseCliUsage(await runAgy(command, usageArgs, 20_000, cliDeps));
-    if (!reading || await readLoginEmail(command, cliDeps) !== expectedEmail) return null;
-    return { ...reading, accountEmail: expectedEmail };
+    // The isolated caller re-reads the actual credential after usage.
+    return reading && { ...reading, accountEmail: expectedEmail };
   }
   // The usage report has no identity. Ask the same CLI once alongside it.
   // An older or signed-out CLI can still supply device-scoped quota.
@@ -120,7 +124,8 @@ async function readAntigravityCliEmail(deps = {}) {
 /** @param {string} command @param {CliDeps} cliDeps */
 async function readLoginEmail(command, cliDeps) {
   // Never start interactive login on builds without the status flag.
-  const help = await runAgy(command, ['help', 'login'], 3000, cliDeps);
+  const capabilities = cliDeps.capabilities ?? { signal: cliDeps.signal };
+  const help = await (capabilities.help ??= runAgy(command, ['help', 'login'], 3000, { ...cliDeps, signal: capabilities.signal }));
   if (!/^\s*--status\b/m.test(help)) return null;
   const status = await runAgy(command, ['login', '--status'], 12000, cliDeps);
   const match = /^Signed in as ([^@\s]+@[^@\s]+) \(Google OAuth\)\.?$/i.exec(status.trim());
