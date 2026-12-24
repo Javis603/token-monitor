@@ -439,6 +439,12 @@ function sanitizeCollector(collector = {}, platform) {
     watchEnabled: collector.watchEnabled === true,
     watchMode: safeChoice(collector.watchMode, new Set(['native', 'polling', 'interval', 'disabled'])),
     watchFallbackCode: collector.watchFallbackCode ? identifier(collector.watchFallbackCode) : 'none',
+    ...(Number.isInteger(collector.watchFallbackDirectoryWatches)
+      ? { watchFallbackDirectoryWatches: boundedCount(collector.watchFallbackDirectoryWatches) }
+      : {}),
+    ...(Number.isInteger(collector.watchFallbackFileWatches)
+      ? { watchFallbackFileWatches: boundedCount(collector.watchFallbackFileWatches) }
+      : {}),
     lastWatchFailureCode: collector.lastWatchFailureCode ? identifier(collector.lastWatchFailureCode) : 'none',
     tickInFlight: collector.tickInFlight === true,
     tickPending: collector.tickPending === true,

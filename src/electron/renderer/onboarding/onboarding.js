@@ -366,7 +366,7 @@
       mark.className = 'arrival-tool-mark is-lit';
       mark.style.setProperty('--stagger-delay', `${idx * 28}ms`);
       const icon = document.createElement('span');
-      icon.className = `row-icon row-icon-${tool.clientId} ink-icon`;
+      icon.className = `row-icon row-icon-${tool.clientId}`;
       mark.appendChild(icon);
       els.arrivalToolStrip.appendChild(mark);
     });
@@ -471,7 +471,7 @@
       idWrap.className = 'tool-bento-id';
 
       const icon = document.createElement('span');
-      icon.className = `row-icon row-icon-${tool.clientId} ink-icon`;
+      icon.className = `row-icon row-icon-${tool.clientId}`;
       icon.setAttribute('aria-hidden', 'true');
       idWrap.appendChild(icon);
 
@@ -545,7 +545,7 @@
       iconsRow.setAttribute('aria-hidden', 'true');
       for (const extra of overflowTools.slice(0, 4)) {
         const icon = document.createElement('span');
-        icon.className = `row-icon row-icon-${extra.clientId} ink-icon`;
+        icon.className = `row-icon row-icon-${extra.clientId}`;
         iconsRow.appendChild(icon);
       }
       moreCard.appendChild(iconsRow);

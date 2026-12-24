@@ -435,15 +435,10 @@
   function applyVendorColors(colors) {
     Object.assign(modelColors, colors);
     Object.assign(clientColors, colors);
-    for (const [client, style] of Object.entries(vendorPresentation.CLIENT_PRESENTATION)) {
-      clientColors[client] = style.color;
-    }
   }
   applyVendorColors(modelColors);
 
-  // A limits provider is the vendor's product, so it takes the vendor colour
-  // even where a client of the same id paints its usage rows with its own
-  // artwork colour (Gemini CLI's near-black mark against the Gemini app).
+  // A limits provider is the vendor's product, so it takes the vendor colour.
   function limitProviderBrandColor(id) {
     return modelColors[id] || clientColors[id] || clientColors.default;
   }

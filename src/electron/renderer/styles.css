@@ -6317,19 +6317,15 @@ input.tm-ui-input:focus,
 /* Grok and Gemini are the marks that differ between the two sizes. Grok's
    tracked client reuses the vendor mask (.row-icon-grok is xai.svg) while the
    limits provider has its own. Gemini's tracked client is Gemini CLI's
-   full-colour artwork, while its limits provider reads Gemini app quotas and
+   artwork, while its limits provider reads Gemini app quotas and
    takes the Gemini vendor mark. Everything else shares the .row-icon-<id> mask
    that renderLimitProviderMark asks for, so there is one mask table, not two. */
 .limit-icon.row-icon-grok {
   -webkit-mask-image: url(../../../assets/icons/grok.svg);
   mask-image: url(../../../assets/icons/grok.svg);
 }
-/* .ink-icon: the settings list's monochrome variant, installed later by
-   rowIconMasks.js at the same specificity, so the override needs one more class. */
 .limit-icon.row-icon-gemini,
-.limit-icon.row-icon-gemini.ink-icon,
 :is(.leaderboard-mix-icons, .leaderboard-bar, .leaderboard-sent-row) .row-icon-gemini {
-  background: currentColor;
   -webkit-mask-image: url(../../../assets/icons/gemini.svg);
   mask-image: url(../../../assets/icons/gemini.svg);
 }

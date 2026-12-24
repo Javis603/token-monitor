@@ -230,6 +230,17 @@ test('findings mark a collector stale after the effective interval threshold', (
   assert.deepEqual(findings, [{ code: 'collector-stale' }]);
 });
 
+test('the watch fallback reports directory and file watches separately', () => {
+  const report = (counts) => formatDiagnosticReport(sanitizeDiagnosticSnapshot(baseSnapshot({
+    collector: { detailsAvailable: true, watchMode: 'polling', watchFallbackCode: 'FSEVENTS_LIMIT', ...counts }
+  }))).text;
+  const counted = report({ watchFallbackDirectoryWatches: 4097, watchFallbackFileWatches: 12 });
+  assert.match(counted, /watchFallbackCode: fsevents_limit/);
+  assert.match(counted, /watchFallbackDirectoryWatches: 4097/);
+  assert.match(counted, /watchFallbackFileWatches: 12/);
+  assert.doesNotMatch(report({}), /watchFallback(?:Directory|File)Watches/);
+});
+
 test('a watcher dropped for interval collection is a finding, not a polling one', () => {
   const now = Date.parse('2026-08-05T10:00:00.000Z');
   const snapshot = (watchFallbackCode) => ({

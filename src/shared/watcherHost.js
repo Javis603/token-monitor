@@ -249,6 +249,8 @@ function createWatcherCoordinator(deps = {}) {
       // Rebuild the code so the descriptor-exhaustion check sees what chokidar
       // would have given it directly.
       if (message.code) error.code = message.code;
+      error.directoryWatches = message.directoryWatches;
+      error.fileWatches = message.fileWatches;
       handlers.onError?.(error);
     }
   }
