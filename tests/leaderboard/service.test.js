@@ -474,10 +474,14 @@ test('an account has an hourly limit however many devices it signs in, and keeps
   const devices = [];
   for (let index = 0; index < 31; index += 1) {
     const id = (index + 16).toString(16).repeat(16);
-    devices.push([id, await service.join(1, 'ann', id)]);
+    // The last one signs in, but its App has not used the key yet.
+    devices.push([id, await (index < 30 ? service.join : service.token)(1, 'ann', id)]);
     service.advance(1);
   }
-  assert.equal((await service.call('GET', '/v1/me', { key: devices[0][1] })).status, 401);
+  const works = async (index) => (await service.call('GET', '/v1/me', { key: devices[index][1] })).status === 200;
+  await service.token(1, 'ann', 'f'.repeat(32));
+  assert.ok(await works(0), 'a sign-in that broke off takes no place');
+  assert.deepEqual([await works(30), await works(0), await works(1)], [true, false, true]);
   let accepted = 0;
   for (let round = 0; round < 3; round += 1) {
     for (const [id, key] of devices.slice(1)) accepted += (await service.upload(key, [source(id, usage(100 * (round + 1)))])).status === 200;

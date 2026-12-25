@@ -9,7 +9,7 @@ import { TEXT, page } from './pages.js';
 import { isSource } from './usage.js';
 
 const CODE_MS = 60_000;
-// Signing in again replaces the oldest device beyond these.
+// The device that signed in longest ago makes room for one beyond these.
 const MAX_KEYS = 30;
 // Control and text-direction characters, which could disguise a name or its neighbours.
 const DISGUISE = /[\p{Cc}\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
@@ -66,8 +66,6 @@ export async function exchangeCode(request, env, now) {
   const done = await db.batch([
     db.prepare(`INSERT INTO keys (hash, account_id, source, created_at, choice) SELECT ?4, account_id, source, ?3, ?5 ${fitting}`).bind(...fits, hash, choice),
     db.prepare('DELETE FROM logins WHERE code_hash = ?').bind(codeHash),
-    db.prepare(`DELETE FROM keys WHERE hash IN (SELECT hash FROM keys WHERE account_id = (SELECT account_id FROM keys WHERE hash = ?)
-      ORDER BY created_at DESC LIMIT -1 OFFSET ?)`).bind(hash, MAX_KEYS),
     db.prepare('SELECT id, created_at FROM accounts WHERE id = (SELECT account_id FROM keys WHERE hash = ?)').bind(hash)
   ]);
   const [account] = done.at(-1).results;
@@ -96,6 +94,9 @@ async function startUsing(db, { hash, account_id: id, choice }, now) {
       db.prepare("UPDATE keys SET choice = CASE WHEN choice <> '' THEN '' END WHERE hash = ?").bind(hash),
       // Signing in again on a device replaces its key.
       db.prepare('DELETE FROM keys WHERE hash <> ?1 AND (account_id, source) = (SELECT account_id, source FROM keys WHERE hash = ?1)').bind(hash),
+      // The devices that signed in longest ago make room.
+      db.prepare(`DELETE FROM keys WHERE hash IN (SELECT hash FROM keys WHERE hash <> ?1 AND choice = ''
+        AND account_id = (SELECT account_id FROM keys WHERE hash = ?1) ORDER BY created_at DESC LIMIT -1 OFFSET ?2)`).bind(hash, MAX_KEYS - 1),
       // Without past usage, what another device relayed for this one goes as well.
       ...(fresh ? dropDevices(db, 'SELECT account_id, source FROM keys WHERE hash = ?1', hash) : []),
       // This also raises rev, so a relayed copy already on its way notices that this device now

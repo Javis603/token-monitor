@@ -75,7 +75,7 @@ To take a new price at once, run `npm run update:prices`, read the change and de
 | `GET /v1/tools`, `GET /v1/models` | Anyone | Totals by tool and model, rebuilt hourly |
 | `GET /v1/model-names` | App | Model names with a public price. The App never uploads any other name |
 
-`HEAD` is answered wherever `GET` is. Another method gets `405` and an `Allow` header.
+`HEAD` is answered wherever `GET` is, and `OPTIONS` everywhere, for browsers on another site. Any other method gets `405` and an `Allow` header.
 
 An upload is `{ offset, sources: [{ id, allTime?, days: [{ date, tools, models }] }] }`. `offset` is minutes east of UTC and `id` is a 32-digit hash, never a device name. Row layouts are at the top of `src/usage.js`.
 
