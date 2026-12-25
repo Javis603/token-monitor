@@ -1021,7 +1021,7 @@ function limitsRefreshSummaryLabel(settings) {
     : refreshIntervalLabel(settings.limitsRefreshMs);
 }
 
-// The saved order covers every view; only the settings lists leave out one that is not open yet.
+// The saved order covers every view; only the settings lists leave out one that is turned off.
 function viewDisplayOptions() {
   return VIEW_DISPLAY_OPTIONS.filter(({ id }) => id !== 'leaderboard' || state.appInfo?.leaderboardAvailable);
 }

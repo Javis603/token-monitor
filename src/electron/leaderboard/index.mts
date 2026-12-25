@@ -16,13 +16,17 @@ type Host = Pick<ServiceOptions, 'url' | 'fetch' | 'openExternal' | 'language' |
   push: (status: object) => void;
 };
 
+/** Released Apps keep this address, so the service has to go on answering it. */
+const SERVICE_URL = 'https://leaderboard.javis-ai.com';
+
 /**
- * The service address, or '' while the leaderboard is not open yet. Plain http is
- * for a service running on this computer.
+ * The service address, or '' to leave the leaderboard out. `value` replaces the public
+ * service, and an empty one turns it off. Plain http is for a service running on this
+ * computer.
  */
-export function leaderboardUrl(value: string | undefined): string {
+export function leaderboardUrl(value: string = SERVICE_URL): string {
   try {
-    const url = new URL(String(value || ''));
+    const url = new URL(value);
     const local = url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname);
     return url.protocol === 'https:' || local ? url.origin : '';
   } catch {

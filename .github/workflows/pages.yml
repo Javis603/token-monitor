@@ -73,7 +73,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      # Unset until the public launch, which leaves the leaderboard page out.
+      # Without it the build leaves the leaderboard page out.
       TOKEN_MONITOR_LEADERBOARD_URL: ${{ vars.TOKEN_MONITOR_LEADERBOARD_URL }}
     permissions:
       contents: read
