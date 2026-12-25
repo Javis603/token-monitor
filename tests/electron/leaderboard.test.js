@@ -273,6 +273,17 @@ test('a long history goes out in several requests, newest first', async (t) => {
   assert.equal((await board()).length, 1);
 });
 
+test('a long history of heavy use in several requests is not held as a rewritten past', async (t) => {
+  const start = Date.parse('2026-12-23');
+  const days = Array.from({ length: 510 }, (_, index) => historyDay(new Date(start - index * 86_400_000).toISOString().slice(0, 10), 2e9)).reverse();
+  const { app, store, waits, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', ...days), deviceHistory('desktop', ...days)] });
+  await app.join();
+  while (waits().length) await runTimer();
+  assert.ok(store.requests.filter(request => request.path === '/v1/usage').length > 1);
+  const { status, reasons } = await app.refreshAccount();
+  assert.deepEqual(reasons.filter(reason => !reason.startsWith('total:')), [], status);
+});
+
 test('a very detailed history is split before the service finds it too long', () => {
   const perModel = Object.fromEntries(Array.from({ length: 200 }, (_, model) => [`model-with-a-long-name-${model}`, { tokens: 1_000_000, cost: 1.234567, outputTokens: 123_456, cacheReadTokens: 654_321, unclassifiedTokens: 0 }]));
   const history = (days) => Array.from({ length: days }, (_, index) => ({
