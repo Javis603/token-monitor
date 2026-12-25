@@ -800,11 +800,7 @@
             device.included = checked;
             return paint();
           }
-          void run(async () => {
-            const next = await api.leaderboard('setDeviceIncluded', device.source, checked);
-            device.included = checked;
-            return next;
-          });
+          void run(() => api.leaderboard('setDeviceIncluded', device.source, checked));
         }));
       });
     }
@@ -963,6 +959,8 @@
       if (changed && next.phase === 'signed_out') choices.includePast = !next.since;
       const uploaded = next.lastUploadAt !== status.lastUploadAt;
       status = next;
+      // Another computer can leave a device out while this page is open. Before joining, the switches are choices made here.
+      if (joined) for (const device of devices || []) device.included = device.local || !status.excluded.includes(device.source);
       onStatus(status);
       const from = page === 'sent' ? sentFrom : page;
       if (changed && ((joined && from === 'join') || (!joined && from === 'manage'))) {

@@ -227,9 +227,11 @@ export function createLeaderboardService(options: ServiceOptions) {
         const result = await call('/v1/usage', { method: 'POST', body: { offset: -new Date(now()).getTimezoneOffset(), sources: plan.sources } });
         if (session !== startedIn || !member) return;
         // Days sent while a device was left out or included again may be gone, so they stay unsure.
-        const confirmed = member.excluded === current.excluded ? plan.batch : [];
-        member = { ...member, sent: markSent(member.sent, confirmed), lastUploadAt: now() };
+        const unchanged = member.excluded === current.excluded;
+        member = { ...member, sent: markSent(member.sent, unchanged ? plan.batch : []), lastUploadAt: now() };
         options.writeState(member);
+        // So a device left out on another computer is not sent from here again.
+        if (unchanged) setExcluded(result.leftOut);
         const interval = Number(result.nextUploadAfter) || DEFAULT_INTERVAL_S;
         stretched = interval > DEFAULT_INTERVAL_S;
         waitMs = Math.max(MIN_SPACING_MS, interval * 1000);
@@ -277,7 +279,7 @@ export function createLeaderboardService(options: ServiceOptions) {
       phase: joining ? 'joining' : !member ? 'out' : key ? 'joined' : 'signed_out',
       error, login: member?.login || '', name: member?.name || '', since: member?.since || '', every: member?.every || 0,
       lastUploadAt: member?.lastUploadAt || 0, status: account?.status || 'ok', reasons: account?.reasons || [],
-      showLive: Boolean(account?.showLive), paused: Boolean(member?.paused)
+      showLive: Boolean(account?.showLive), paused: Boolean(member?.paused), excluded: member?.excluded || []
     };
   }
 

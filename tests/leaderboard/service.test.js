@@ -22,7 +22,7 @@ test('sending the same day again replaces it and an unchanged upload writes noth
 
   const before = service.db.written.rows;
   const repeat = await service.upload(key, [source(A, usage(1000))]);
-  assert.deepEqual(repeat.body, { changedDays: 0, status: 'ok', nextUploadAfter: 300 });
+  assert.deepEqual(repeat.body, { changedDays: 0, status: 'ok', leftOut: [], nextUploadAfter: 300 });
   assert.equal(service.db.written.rows, before);
 
   service.advance(900);

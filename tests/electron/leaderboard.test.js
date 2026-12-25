@@ -345,17 +345,33 @@ test('a device left out on one computer stays out on the others', async (t) => {
   await choose({ leaveOut: [deviceSource('desktop')] });
   desktop.history.daily.push(historyDay('2026-12-22', 50));
   assert.equal(await total(), 200, 'this App has not heard of it yet');
-  assert.deepEqual(await included(), [true, true]);
-  await app.refreshAccount();
-  assert.deepEqual(await included(), [true, false]);
+  assert.deepEqual(await included(), [true, false], 'the answer to its upload said so');
+  desktop.history.daily.push(historyDay('2026-12-21', 50));
+  laptop.history.daily.push(historyDay('2026-12-22', 10));
+  assert.equal(await total(), 210);
+  assert.deepEqual(store.requests.at(-1).body.sources.map(({ id }) => id), [deviceSource('laptop')]);
 
   await choose({ include: [deviceSource('desktop')] });
   await app.refreshAccount();
-  assert.equal(await total(), 550);
+  assert.equal(await total(), 610);
 
   await choose({ leaveOut: [deviceSource('desktop')] });
   await server.upload(await server.join(1, 'ann', deviceSource('desktop')), store.requests.at(-1).body.sources.filter(({ id }) => id === deviceSource('desktop')));
-  assert.equal((await board())[0].tokens, 550, 'signing in on the device itself includes it again');
+  assert.equal((await board())[0].tokens, 610, 'signing in on the device itself includes it again');
+});
+
+test('the answer to an upload does not undo a choice made while it was on its way', async (t) => {
+  const { app, server, store, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-23', 300))] });
+  await app.join();
+  store.answer = async (url, init) => {
+    const answer = await server.appFetch(url, init);
+    if (!url.endsWith('/v1/usage')) return answer;
+    store.answer = null;
+    await app.setDeviceIncluded(deviceSource('desktop'), false);
+    return answer;
+  };
+  await runTimer();
+  assert.deepEqual(store.state.excluded, [deviceSource('desktop')]);
 });
 
 test('a choice about a device does not reach the account joined meanwhile', async (t) => {

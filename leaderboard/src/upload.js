@@ -88,7 +88,8 @@ async function store(db, key, upload, now) {
   if (!account || !keys.results.some(row => row.hash === key.hash)) throw new HttpError(401, 'signed_out');
 
   // A device that uploads for itself is the authority on its own usage, and one left out does not count.
-  const ignored = new Set([...keys.results.map(row => row.source), ...JSON.parse(account.left_out)]);
+  const leftOut = JSON.parse(account.left_out);
+  const ignored = new Set([...keys.results.map(row => row.source), ...leftOut]);
   const sources = [...upload.sources].filter(([source]) => source === key.source || !ignored.has(source));
 
   const today = localDay(now, upload.offset);
@@ -130,7 +131,7 @@ async function store(db, key, upload, now) {
       }
     }
   }
-  if (!changedRows.size) return { changedDays: 0, status: account.status };
+  if (!changedRows.size) return { changedDays: 0, status: account.status, leftOut };
 
   const log = JSON.parse(account.upload_log);
   const tag = key.source.slice(0, 8);
@@ -183,7 +184,7 @@ async function store(db, key, upload, now) {
       ON CONFLICT (account_id, month, source) DO UPDATE SET data = excluded.data`)
       .bind(account.id, source, month, text))
   ]);
-  return { changedDays: changedDates.size, status };
+  return { changedDays: changedDates.size, status, leftOut };
 }
 
 export async function handleUpload(request, env, now) {

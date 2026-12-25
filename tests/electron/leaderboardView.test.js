@@ -88,7 +88,7 @@ test('the rank line puts the best rank on top and needs two points', () => {
 });
 
 /** The page over a ranking of `people` places; those in `gone` left since it was built. `me` is this person's place. */
-async function openBoard(t, { people = 120, gone = [], me = 0, trend = [] } = {}) {
+async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devices = [] } = {}) {
   const document = { activeElement: null, hidden: false };
   document.createElementNS = (_space, tag) => document.createElement(tag);
   document.createElement = tag => {
@@ -117,7 +117,8 @@ async function openBoard(t, { people = 120, gone = [], me = 0, trend = [] } = {}
     scrollTo(top) { panel.querySelector('.leaderboard-list').scrollTop = top; },
     async scrollOn() { page.scrollTo(500); watched[0].seen([{ isIntersecting: true }]); await settle(); } };
   const calls = {
-    status: async () => ({ available: true, phase: me ? 'joined' : 'out', login: `dev-${me}`, error: '', status: 'ok' }), opened: async () => {}, avatar: async () => 'data:,', preview: async () => [],
+    status: async () => ({ available: true, phase: me ? 'joined' : 'out', login: `dev-${me}`, error: '', status: 'ok', excluded: [] }), opened: async () => {}, avatar: async () => 'data:,', preview: async () => devices,
+    refresh: () => calls.status(),
     async board({ offset }) {
       page.offsets.push(offset);
       const rows = Array.from({ length: Math.min(50, people - offset) }, (_, index) => place(offset + index)).filter(row => !gone.includes(row.rank));
@@ -125,7 +126,7 @@ async function openBoard(t, { people = 120, gone = [], me = 0, trend = [] } = {}
     }
   };
   page.view = createLeaderboardView({
-    document, api: { leaderboard: (action, query) => calls[action](query), onLeaderboardPush() {} }, storage: { getItem: () => null }, charts: {}, counters: { animate() {}, cancel() {} }, domApi,
+    document, api: { leaderboard: (action, query) => calls[action](query), onLeaderboardPush(run) { page.push = run; } }, storage: { getItem: () => null }, charts: {}, counters: { animate() {}, cancel() {} }, domApi,
     els: { panel, headline, tabs, shell }, translate: (key, { value, rank } = {}) => `${page.language}:${key}${rank ? ` ${value} ${rank}` : ''}`, getLocale: () => page.language,
     formatTokens: value => `${value} short`, formatFullTokens: value => `${value} tokens`, formatCost: value => `$${value}`, toolColor: () => '', now: () => page.time
   });
@@ -172,6 +173,17 @@ test('a pressed switch stays in place while the page around it changes', async (
   assert.equal(page.panel.querySelector('.settings-switch'), past);
   assert.equal(past.checked, false);
   assert.match(page.panel.querySelector('.is-sample').textContent, /trayComposer\.period\.today/);
+});
+
+test('a device left out on another computer switches off while its page is open', async (t) => {
+  const device = { source: 'desktop', local: false, name: 'Desktop', included: true, days: 1, tokens: 5, today: { tokens: 5, cost: 1 }, latest: null };
+  const page = await openBoard(t, { me: 1, devices: [device] });
+  page.view.openAccount();
+  await page.settle();
+  const isOn = () => page.panel.querySelectorAll('.settings-switch').at(-1).checked;
+  assert.equal(isOn(), true);
+  page.push({ available: true, phase: 'joined', login: 'dev-1', error: '', status: 'ok', excluded: ['desktop'] });
+  assert.equal(isOn(), false);
 });
 
 test('places give every token, and a line once there are two ranks to join', async (t) => {
