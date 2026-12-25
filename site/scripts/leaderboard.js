@@ -18,7 +18,6 @@ const SORTS = ["tokens", "cost"];
 const PAGE_SIZE = 50;
 /** A ranking shorter than this shows its free places. */
 const SHORT_BOARD = 7;
-const PRIVACY_URL = "https://github.com/Javis603/token-monitor/blob/main/docs/privacy.md#community-leaderboard";
 // The service rebuilds its boards every minute.
 const FRESH_MS = 60_000;
 const YEAR_DAYS = 369;
@@ -327,7 +326,6 @@ function paintBoard() {
   periodChoices("period");
   choices("view", [["people", say("members")], ["tools", app("leaderboard.tools")], ["models", app("leaderboard.models")]], state.view, next => go({ view: next, scope: "all" }));
   choices("scope", state.view !== "people" ? [] : SCOPES.filter(id => id !== "near" || me()).map(id => [id, app(`leaderboard.scope.${id}`)]), state.scope, scope => go({ scope }));
-  Object.assign(byId("lbPrivacy"), { href: PRIVACY_URL, textContent: say("privacy") });
   // It finds people, so it stays with their list.
   byId("lbSearch").hidden = state.view !== "people";
   const input = byId("lbSearch").querySelector("input");
