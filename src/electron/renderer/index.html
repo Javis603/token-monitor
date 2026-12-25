@@ -1693,7 +1693,18 @@
       <section id="fixedPeriodMessage" class="fixed-period-message hidden" role="status" aria-live="polite"></section>
 
       <section id="pluginMainPanel" class="plugin-main-panel hidden"></section>
-      <section id="homePanel" class="home-panel hidden"></section>
+      <section id="homePanel" class="home-panel hidden">
+        <div id="recapCard" class="recap-card" hidden>
+          <button id="recapCardPlay" class="recap-card-play" type="button">
+            <span class="recap-card-copy">
+              <strong data-i18n="recapInvite.cardTitle">Your yearly recap</strong>
+              <span data-i18n="recapInvite.play">Play</span>
+            </span>
+            <canvas id="recapCardPicture" class="recap-picture" role="img"></canvas>
+          </button>
+          <button id="recapCardDismiss" class="recap-card-dismiss" type="button" data-icon="x" aria-label="Don't show again" data-i18n-aria-label="recapInvite.dismiss"></button>
+        </div>
+      </section>
       <div id="sessionSearchHost" class="session-search-host hidden">
         <div class="session-search" role="search">
           <span class="session-search-field-icon" aria-hidden="true"></span>
@@ -1801,6 +1812,15 @@
         <button id="syncContentCancel" type="button" data-i18n="settings.common.cancel" autofocus>Cancel</button>
         <button id="syncContentDialogRetry" type="button" data-i18n="settings.sync.content.retry" hidden>Reload sync status</button>
         <button id="syncContentConfirm" class="sync-content-primary" type="button" data-i18n="settings.sync.content.enableTitles">Enable title sync</button>
+      </div>
+    </dialog>
+    <dialog id="recapInvite" class="sync-content-dialog recap-invite" aria-labelledby="recapInviteTitle" aria-describedby="recapInviteCopy">
+      <canvas id="recapInvitePicture" class="recap-invite-picture recap-picture" role="img"></canvas>
+      <strong id="recapInviteTitle" data-i18n="recapInvite.title">Your yearly recap is ready</strong>
+      <p id="recapInviteCopy" data-i18n="recapInvite.copy">Watch your year in one short animation. Also in the Dashboard, under Recap.</p>
+      <div class="settings-actions">
+        <button id="recapInviteLater" type="button" data-i18n="recapInvite.later">Later</button>
+        <button id="recapInvitePlay" class="sync-content-primary" type="button" data-i18n="recapInvite.play" autofocus>Play</button>
       </div>
     </dialog>
     <button id="floatingBubbleTab" class="floating-bubble-tab" type="button" aria-label="Show Token Monitor" data-i18n-aria-label="floatingBubble.expand">
@@ -1999,6 +2019,7 @@
     <script src="notch/pageSettings.js"></script>
     <script src="displaySettings.js"></script>
     <script src="contentBlur.js"></script>
+    <script src="recapInvite.js"></script>
     <script src="limits/legacyAccountList.js"></script>
     <script src="limits/automaticAccountList.js"></script>
   <script src="limits/providerOwners/antigravity.js"></script>

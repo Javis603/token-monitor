@@ -102,7 +102,12 @@
       const days = agent.hours / 24;
       out.headline = t('dashboard.recap.agent.title', { hours: agent.hours >= 10 ? fmt.int(agent.hours) : fmt.one(agent.hours) });
       if (days >= 2) out.notes.push(t('dashboard.recap.agent.days', { days: fmt.int(days) }));
-      if (agent.maxConcurrent > 1) out.notes.push(t(agent.maxConcurrent < 8 ? 'dashboard.recap.agent.lanesFew' : 'dashboard.recap.agent.lanes', { count: fmt.int(agent.maxConcurrent) }));
+      if (agent.maxConcurrent > 1) {
+        const [few, many] = snap.devices.length > 1
+          ? ['dashboard.recap.agent.lanesFewOneDevice', 'dashboard.recap.agent.lanesOneDevice']
+          : ['dashboard.recap.agent.lanesFew', 'dashboard.recap.agent.lanes'];
+        out.notes.push(t(agent.maxConcurrent < 8 ? few : many, { count: fmt.int(agent.maxConcurrent) }));
+      }
       if (agent.longestMs > 0) out.notes.push(t('dashboard.recap.agent.longest', { duration: fmt.duration(agent.longestMs) }));
       if (cost && priced(cost.total / agent.hours)) out.notes.push(t('dashboard.recap.agent.cost', { cost: fmt.money(cost.total / agent.hours) }));
     } else if (id === 'tools') {

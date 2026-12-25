@@ -4272,6 +4272,69 @@ input.tm-ui-input,
   -webkit-backdrop-filter: blur(28px) saturate(115%);
   backdrop-filter: blur(28px) saturate(115%);
 }
+/* The same material as the menus, so like them it does not dim the page. */
+.recap-invite { width: min(300px, calc(100vw - 32px)); padding: 0 14px 14px; }
+.recap-invite::backdrop { background: transparent; }
+.recap-invite-picture { width: calc(100% + 28px); height: 148px; margin: 0 -14px; }
+.recap-picture { display: block; color: var(--text); font-family: var(--display-font, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif); }
+.recap-invite > strong { font-size: 0.875rem; }
+.recap-invite > p { margin: 4px 0 14px; color: var(--muted); white-space: pre-line; }
+.recap-invite .settings-actions { justify-content: flex-end; }
+@media (max-height: 320px) {
+  .recap-invite { padding-top: 14px; }
+  .recap-invite-picture { display: none; }
+}
+/* What "Later" leaves at the top of Home. */
+.recap-card { position: relative; }
+.recap-card-play {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 126px;
+  align-items: center;
+  width: 100%;
+  min-height: 64px;
+  padding: 6px 26px 6px 12px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.6875rem;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgba(var(--line-rgb), 0.22);
+  transition: background 140ms ease;
+}
+.recap-card-play:hover { background: rgba(var(--overlay-rgb), 0.04); }
+.recap-card-play:focus-visible { outline: 2px solid rgba(var(--accent-rgb), 0.32); outline-offset: -2px; }
+.recap-card-copy { display: grid; gap: 3px; }
+.recap-card-copy > strong { color: var(--text); font-size: 0.8125rem; font-weight: 600; line-height: 1.3; hyphens: auto; overflow-wrap: anywhere; }
+.recap-card-copy > span::before {
+  content: "";
+  display: inline-block;
+  margin-right: 5px;
+  border-block: 4px solid transparent;
+  border-left: 6px solid currentColor;
+}
+/* Room for stray particles, which may pass behind the text. */
+.recap-card-play > .recap-picture { width: 150px; height: 64px; margin: -6px 0 -6px -24px; pointer-events: none; }
+.recap-card-dismiss {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.recap-card-dismiss:hover { background: rgba(var(--overlay-rgb), 0.07); color: var(--text); }
+@media (max-width: 270px) {
+  .recap-card-play { grid-template-columns: minmax(0, 1fr); }
+  .recap-card-play > .recap-picture { display: none; }
+}
 .select-control-popup {
   box-sizing: border-box;
   position: fixed;

@@ -106,20 +106,38 @@ the same reason — a second pass per tick for a field in the same file is waste
   conversation content rather than persisted title metadata — the same call
   `providers/codex/sessionMetadata.js` makes about `preview` /
   `first_user_message`.
-- **Turn boundary**: the `status` on the newest assistant response —
-  `completed` is a finished turn, `incomplete` one that was dropped or
-  superseded. A prompt accepted after a completion clears it, so a session that
-  was just prompted does not keep reading as finished until the model answers.
+- **Turn boundary**: the newest turn record decides. An assistant response with
+  `status: completed` is a finished turn, `incomplete` one that was dropped or
+  superseded. Text written before a tool call is a `completed` message too, so a
+  later `reasoning`, `function_call` or `function_call_result` reopens the turn.
+  WorkBuddy Desktop also closes a turn with `acp-terminal-state`; any
+  `stopReason` ends it, and a tool result landing after it does not reopen it.
+  Transcripts without that record still end on the final `completed` message.
+  Between an intermediate message and the next record the turn briefly reads as
+  finished, because nothing distinguishes that message yet. A prompt accepted
+  after a completion clears it, so a session that was just prompted does not
+  keep reading as finished until the model answers.
   The three states are forwarded as they are: `undefined` means the transcript
   said nothing, and only that may leave an earlier reading in place.
 - The cache keeps a tick at one `stat` per session: it is keyed on file
   identity, size and mtime, and a transcript that changed is re-read in full
   rather than resumed from an offset (one file per tick, the session being
-  written right now).
+  written right now). If a changed transcript cannot be read, its title is kept
+  but its turn state is not, since the new records may have reopened the turn.
 - Records over 64 KiB are dropped rather than retained. In one sample, 313 of
   53248 records exceeded the bound, including 3 `message` records. Skipping an
-  oversized user prompt or assistant response can leave the previous turn
-  status in place. This is a known metadata limitation shared with WorkBuddy.
+  oversized user prompt, assistant response or `function_call` can leave the
+  previous turn status in place. This is a known metadata limitation shared with
+  WorkBuddy.
+
+Sub-agent transcripts miss the name lookup, so the metadata pass has a second,
+bounded one shared with WorkBuddy. It covers only Today sessions without their
+own transcript and with activity inside the ten-minute running window, opens
+only transcripts written inside that window, and caches the session id each file
+states. A located sub-agent costs one `stat` per tick. Keep these bounds: the
+tree holds every past sub-agent. Only the turn state is taken from the
+transcript, because a title, time or project read only while the session is
+recent would change when it leaves the window.
 
 Timestamps and project attribution need no CodeBuddy-specific code: the shared
 `fileSessionMetadata()` reads `cwd` out of the same transcript for the shared
@@ -147,9 +165,9 @@ A scan-reported sub-agent session resolves through
 `agent-*.jsonl` under any `subagents` directory — depth-agnostic, bounded to
 one 256 KiB read and 16 lines per candidate, and uncached, because Session
 Detail is opened on demand rather than per tick. The parent's own file always
-wins first, so a parent session never resolves to a sub-agent transcript, and
-the per-tick metadata path, which calls `findSessionFiles` directly, is
-untouched. The resolved sub-agent transcript then feeds the same
+wins first, so a parent session never resolves to a sub-agent transcript. The
+per-tick metadata path uses the [bounded lookup](#titles-and-the-turn-boundary)
+instead. The resolved sub-agent transcript then feeds the same
 `parseCodebuddyTranscript()` as any other, so its exchanges, tools and tokens
 read exactly like a session's.
 
@@ -245,9 +263,8 @@ credential planes in [workbuddy.md](workbuddy.md).
   carries no agent id or session id referencing the sub-agent transcript, so a
   parent's detail rows cannot jump to the sub-agent conversation. Sub-agent
   sessions open from the session list like any other.
-- **No title or turn boundary for sub-agent sessions.** Sub-agent transcripts
-  carry no `ai-title` record, so the metadata scanner has nothing to add for
-  them and the per-tick path deliberately does not scan `subagents/`.
+- **No title for sub-agent sessions.** Sub-agent transcripts carry no
+  `ai-title` record.
 - **No context window.** CodeBuddy records no window size anywhere, and
   `turn-metrics.tokenDelta` is a per-turn delta rather than an occupancy, so
   CodeBuddy has no context gauge — the `contextTokens`/`contextWindow` pair is

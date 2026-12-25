@@ -168,6 +168,8 @@ export function createDefaultSettings({ env, platform, getDefaultDeviceId }: Def
     pluginContentSelections: {},
     pluginContentOrder: {},
     lastViewState: { period: 'today', breakdown: 'home' },
+    recapSeenYear: '',
+    recapLaterYear: '',
     discordRpcEnabled: false,
     deviceId: env.TOKEN_MONITOR_DEVICE_ID || getDefaultDeviceId(),
     deviceIconOverrides: {},

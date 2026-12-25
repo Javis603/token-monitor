@@ -4,8 +4,10 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
+const { resolveCompleteHistoryWithDevices } = require('../../src/electron/historySource');
 const { mergeHistories, normalizeHistory } = require('../../src/shared/history');
 const { isGrokBotSession } = require('../../src/shared/sessionLive');
+const { aggregateHistory } = require('../../src/shared/usage');
 const { addDays, buildRecapSnapshot, noteYear, shortModelLabel, weighSessions } = require('../../src/electron/renderer/dashboard/recap/model');
 
 const MILLION = 1_000_000;
@@ -228,6 +230,35 @@ test('lifetime records are only quoted for the whole history', () => {
   const gaps = { daily, summary: { ...summary, activeDaysComplete: false } };
   assert.deepEqual(buildRecapSnapshot(gaps, { todayKey: '2026-12-06' }).agent, { hours: 10, maxConcurrent: 0, longestMs: 0 });
   assert.deepEqual(noteYear(gaps), {});
+});
+
+test('the history the app loads keeps the records of its devices', async () => {
+  const todayKey = '2026-12-06';
+  /** @param {string} deviceId @param {[number, number] | null} records @param {number} [tokens] */
+  const device = (deviceId, records, tokens = MILLION) => {
+    const daily = run('2026-06-01', 10, () => tokens).map((row) => ({ ...row, activeTimeMs: 3_600_000 }));
+    const timeMetrics = records && { maxConcurrentSessions: records[0], longestContinuousMs: records[1] };
+    return { deviceId, historyAvailable: true, history: { daily, dailyTotals: daily, monthly: [], summary: { activeDaysComplete: true, ...(timeMetrics ? { timeMetrics } : {}) } } };
+  };
+  /** @param {any[]} devices */
+  const load = async (...devices) => {
+    const history = await resolveCompleteHistoryWithDevices({
+      hubMode: 'host', embeddedHub: { hub: { getDevices: async () => devices } },
+      aggregateHistory: (/** @type {any[]} */ records) => aggregateHistory(records, { todayKey })
+    }).then((loaded) => ({ ...loaded.history, deviceHistories: loaded.deviceHistories }));
+    const { agent } = buildRecapSnapshot(history, { todayKey });
+    return { records: [agent.maxConcurrent, agent.longestMs], noted: noteYear(history)[2026] };
+  };
+  const alone = await load(device('a', [47, 7_200_000]));
+  assert.deepEqual(alone.records, [47, 7_200_000]);
+  assert.deepEqual(alone.noted, { lastDay: '2026-06-10', maxConcurrent: 47, longestMs: 7_200_000 });
+
+  // Peaks on two devices need not have met, so they are never added up.
+  const pair = [device('a', [47, 7_200_000]), device('b', [6, 9_000_000])];
+  assert.deepEqual((await load(...pair)).records, [47, 9_000_000]);
+  assert.deepEqual((await load(...pair, device('unused', null, 0))).records, [47, 9_000_000]);
+  const older = await load(...pair, device('older', null));
+  assert.deepEqual([older.records, older.noted], [[0, 0], undefined], 'a device without them could hold the record');
 });
 
 test('a finished year keeps the records noted while it was all there was', () => {
