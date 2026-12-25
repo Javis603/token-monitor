@@ -1192,14 +1192,14 @@ test('holding a formation uses its settled positions and colours on both engines
     t: 0, flowT: 0, swirl: 0, width: 80, height: 80, light: false, ink: [1, 1, 1], quiet: [0, 0, -9, -9],
     camera: { eye: [0, 0, 3], look: [0, 0, 0], roll: 0, fov: 0.7, focus: 3, aperture: 0, shift: [0, 0], fog: 0 }
   };
-  const visible = { pos: new Float32Array([0, 0, 0, 0.08]), col: new Float32Array([1, 1, 1, 1]), delay: new Float32Array([0]), origin: new Float32Array([0, 0, 0, 0.08]), originCol: new Float32Array([1, 1, 1, 0]) };
+  const visible = { pos: new Float32Array([0, 0, 0, 0.08]), col: new Float32Array([1, 1, 1, 1]), delay: new Float32Array([0]), origin: new Float32Array([5, 0, 0, 0.08]), originCol: new Float32Array([1, 1, 1, 0]) };
   flatHeld.deal({ n: 1, seed: new Float32Array(4) });
   flatHeld.aim(visible, null);
   flatHeld.render(frame);
   flatHeld.aim(visible, undefined);
   flatHeld.render(frame);
   assert.equal(seen[0], 0, 'flat flight starts from originCol alpha 0');
-  assert.ok(seen[1] > 0, 'flat hold renders settled col immediately');
+  assert.ok(seen[1] > 0, 'flat hold renders settled pos and col immediately');
   assert.ok(flat);
 });
 
@@ -1460,7 +1460,13 @@ test('opening particle assembly survives late session loads and replays when ret
     assert.deepEqual(h.calls.filter((c) => c[0] === 'show').map((c) => c[1]), [false]);
     assert.equal(h.root.classList.contains('is-held'), false);
     assert.equal(w.terminated, true, 'retire the worker once opening lands so next beat gets the new snap');
-    assert.ok(h.dots().length >= 5, 'opening bar already includes session chapters');
+    const expectedChapters = buildRecapSnapshot({ daily: h.daily }, { todayKey: TODAY, sessions: h.sessions }).chapterIds;
+    assert.ok(expectedChapters.includes('clock') && expectedChapters.includes('projects'), 'fixture unlocks clock and projects chapters');
+    assert.deepEqual(
+      h.dots().map((/** @type {any} */ node) => node.children[0]?.textContent),
+      expectedChapters.map((/** @type {string} */ id) => translate('en', /** @type {any} */ (CHAPTER_NAMES)[id], {})),
+      'opening bar already includes session chapters'
+    );
   }
 
   // 3. Genuine history growth during mid-flight open does not snap to digits; after settling it holds.
