@@ -723,6 +723,7 @@ function setupTips() {
   });
   document.addEventListener("keydown", event => {
     const chart = event.target;
+    if (!chart.dataset?.across || event.metaKey || event.ctrlKey || event.altKey) return;
     const move = { ArrowLeft: -chart.dataset.across, ArrowRight: +chart.dataset.across, ArrowUp: -1, ArrowDown: 1, Home: -Infinity, End: Infinity }[event.key];
     if (!move) return;
     event.preventDefault();
