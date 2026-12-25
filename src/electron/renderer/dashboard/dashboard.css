@@ -2629,7 +2629,7 @@ html.native-liquid-glass .dash-skyline-reset-btn {
 .axis-base { stroke: rgba(var(--line-rgb), 0.18); stroke-width: 1; }
 .grid-line { stroke: rgba(var(--line-rgb), 0.07); stroke-width: 1; }
 .axis-label, .heat-month { fill: rgba(var(--line-rgb), 0.55); font-size: calc(10px * var(--ui-text-scale, 1)); }
-.bar-divider { stroke: rgb(var(--glass-rgb)); stroke-width: 1px; pointer-events: none; vector-effect: non-scaling-stroke; }
+.bar-divider { stroke: rgb(var(--glass-rgb)); stroke-opacity: 0.15; stroke-width: 1px; pointer-events: none; vector-effect: non-scaling-stroke; }
 .bar-seg { transition: opacity 0.1s ease; }
 .bar-seg.is-dimmed { opacity: 0.16; }
 .bar-stack { transform-box: fill-box; transform-origin: center bottom; }
