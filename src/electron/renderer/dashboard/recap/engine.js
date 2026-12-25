@@ -338,13 +338,16 @@
     /** @param {Float32Array | number} data @param {number} usage */
     function buffer(data, usage) {
       const b = gl?.createBuffer() || null;
+      if (!b) return null;
       gl?.bindBuffer(gl.ARRAY_BUFFER, b);
       gl?.bufferData(gl.ARRAY_BUFFER, /** @type {any} */ (data), usage);
       return b;
     }
     /** @param {any[]} parts Six buffers in attribute order. */
     function vertexArray(parts) {
+      if (parts.includes(null)) return null;
       const vao = gl?.createVertexArray() || null;
+      if (!vao) return null;
       gl?.bindVertexArray(vao);
       parts.forEach((b, i) => {
         gl?.bindBuffer(gl.ARRAY_BUFFER, b);
@@ -357,14 +360,18 @@
 
     /** @param {{ n: number, seed: Float32Array }} next */
     function deal(next) {
-      if (field) for (const b of field.owned) gl?.deleteBuffer(b);
-      if (field) for (const v of field.vaos) gl?.deleteVertexArray(v);
+      if (field) {
+        dropDestination(field.current);
+        if (field.spare) dropDestination(field.spare);
+        for (const b of field.from.flat()) gl?.deleteBuffer(b);
+        gl?.deleteBuffer(field.seed);
+      }
       count = next.n;
       const g = /** @type {WebGL2RenderingContext} */ (gl);
       const size = count * 16;
       const from = [0, 1].map(() => [buffer(size, g.DYNAMIC_COPY), buffer(size, g.DYNAMIC_COPY)]);
       const seed = buffer(next.seed, g.STATIC_DRAW);
-      field = { from, seed, side: 0, vaos: [], owned: [...from.flat(), seed] };
+      field = { from, seed, side: 0, spare: null, preloadFailed: false };
       field.current = destination();
       aimed = null;
     }
@@ -375,9 +382,13 @@
       const g = /** @type {WebGL2RenderingContext} */ (gl);
       const to = [buffer(count * 16, g.DYNAMIC_DRAW), buffer(count * 16, g.DYNAMIC_DRAW), buffer(count * 4, g.DYNAMIC_DRAW)];
       const vaos = field.from.map((/** @type {any[]} */ pair) => vertexArray([...pair, ...to, field.seed]));
-      field.owned.push(...to);
-      field.vaos.push(...vaos);
       return { to, vaos };
+    }
+
+    /** @param {ReturnType<typeof destination>} dest */
+    function dropDestination(dest) {
+      for (const vao of dest.vaos) gl?.deleteVertexArray(vao);
+      for (const b of dest.to) gl?.deleteBuffer(b);
     }
 
     /** @param {any} dest @param {any} formation */
@@ -391,9 +402,21 @@
 
     /** @param {any} layout */
     function preload(layout) {
-      field.spare ||= destination();
-      upload(field.spare, layout);
-      field.prepared = layout.pos;
+      if (!gl || field.preloadFailed) return;
+      field.prepared = null;
+      const spare = field.spare ||= destination();
+      if (spare.vaos.every(Boolean)) {
+        upload(spare, layout);
+        // WebGL reports failed allocations and writes through its error flag.
+        // Check the whole batch once at idle, never in aim() or render().
+        if (gl.getError() === gl.NO_ERROR) {
+          field.prepared = layout.pos;
+          return;
+        }
+      }
+      dropDestination(spare);
+      field.spare = null;
+      field.preloadFailed = true;
     }
 
     /** @param {any} at @param {any} frame */

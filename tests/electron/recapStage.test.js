@@ -223,18 +223,26 @@ test('preparation keeps only the requested beat and falls back on misses or work
   assert.ok(!broken.opening);
 });
 
-test('preloaded GPU destinations switch only on a match, after capturing the outgoing picture', () => {
+function gpuFixture() {
   const { createGpuEngine } = require(`${recap}/engine`);
   const writes = /** @type {any[]} */ ([]);
   const bindings = /** @type {any[]} */ ([]);
   const gl = new Proxy(/** @type {any} */ ({
     LINK_STATUS: 1, getExtension: () => ({}), getProgramParameter: (/** @type {unknown} */ _p, /** @type {number} */ key) => key === 1,
+    NO_ERROR: 0, getError: () => 0,
     createBuffer: () => ({}), createVertexArray: () => ({}),
     bindVertexArray: (/** @type {unknown} */ vao) => { if (vao) bindings.push(vao); },
     bufferSubData: (/** @type {unknown[]} */ ...args) => writes.push(args[2])
   }), { get: (target, key) => target[key] ?? (() => {}) });
   const engine = createGpuEngine(/** @type {any} */ ({ getContext: () => gl }));
   const shape = () => ({ pos: new Float32Array(4), col: new Float32Array(4), delay: new Float32Array(1) });
+  return { engine, gl, writes, bindings, shape };
+}
+
+test('preloaded GPU destinations switch only on a match, after capturing the outgoing picture', () => {
+  const { engine, gl, writes, bindings, shape } = gpuFixture();
+  let checks = 0;
+  gl.getError = () => { checks++; return gl.NO_ERROR; };
   const a = shape(), b = shape(), c = shape();
   engine.deal({ n: 1, seed: new Float32Array(4) });
   engine.aim(a, null);
@@ -250,6 +258,58 @@ test('preloaded GPU destinations switch only on a match, after capturing the out
   assert.equal(bindings.at(-1), bindings[3]);
   assert.equal(writes.length, 3);
   assert.equal(writes[0], c.pos, 'a skipped prediction uses the requested picture');
+  assert.equal(checks, 2, 'one error check per idle upload, none on the transition');
+});
+
+for (const failure of ['createBuffer', 'createVertexArray', 'bufferData', 'bufferSubData']) {
+  test(`a failed spare ${failure} keeps the working GPU destination`, () => {
+    const { engine, gl, shape, writes } = gpuFixture();
+    const particles = { n: 1, seed: new Float32Array(4) };
+    const bound = /** @type {any[]} */ ([]);
+    const deleted = new Set();
+    gl.bindBuffer = (/** @type {number} */ _target, /** @type {any} */ b) => { if (b) bound.push(b); };
+    gl.deleteBuffer = gl.deleteVertexArray = (/** @type {any} */ b) => { if (b) deleted.add(b); };
+    engine.deal(particles);
+    engine.aim(shape(), null);
+    const active = bound.slice(-3);
+    const next = shape();
+    const original = gl[failure];
+    let error = 0;
+    gl.getError = () => { const code = error; error = 0; return code; };
+    gl[failure] = () => {
+      gl[failure] = original;
+      if (failure.startsWith('create')) return null;
+      error = failure === 'bufferData' ? 0x0505 : 0x0501;
+    };
+    engine.preload(next);
+    writes.length = 0;
+    engine.aim(next, {});
+    assert.deepEqual(writes, [next.pos, next.col, next.delay]);
+    assert.ok(active.every((b, i) => bound.at(i - 3) === b && !deleted.has(b)));
+    assert.ok(deleted.size > 0, 'release partial staging resources');
+    engine.preload(shape());
+    assert.equal(writes.length, 3, 'do not retry a failed spare on every transition');
+
+    engine.deal(particles);
+    engine.aim(shape(), null);
+    engine.preload(next);
+    writes.length = 0;
+    engine.aim(next, {});
+    assert.equal(writes.length, 0, 'a new field can preload again');
+  });
+}
+
+test('a failed replacement upload invalidates the earlier prediction', () => {
+  const { engine, gl, shape, writes } = gpuFixture();
+  engine.deal({ n: 1, seed: new Float32Array(4) });
+  engine.aim(shape(), null);
+  const next = shape();
+  engine.preload(next);
+  gl.getError = () => 0x0501;
+  engine.preload(shape());
+  writes.length = 0;
+  engine.aim(next, {});
+  assert.deepEqual(writes, [next.pos, next.col, next.delay]);
 });
 
 test('one particle is a round number of tokens and the field fits its budget', () => {
