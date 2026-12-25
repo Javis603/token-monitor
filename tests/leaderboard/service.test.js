@@ -1058,6 +1058,16 @@ test('an upload that ends after its account was deleted is not reported as store
   assert.equal(service.db.sqlite.prepare('SELECT count(*) AS n FROM usage').get().n, 0);
 });
 
+test('one account can change its devices only so often', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const asked = [];
+  service.env.ACCOUNT_LIMITER = { limit: async ({ key: account }) => { asked.push(account); return { success: asked.length < 2 }; } };
+  const change = (body) => service.call('PATCH', '/v1/me', { key, body });
+  assert.deepEqual([(await change({ leaveOut: [B] })).status, (await change({ source: device('c') })).status, (await change({ showLive: true })).status], [200, 429, 200]);
+  assert.deepEqual(asked, ['1', '1']);
+});
+
 test('more than one page of followed people is found', async (t) => {
   const service = await createService(t);
   const logins = Array.from({ length: 60 }, (_, index) => `user${index}`);

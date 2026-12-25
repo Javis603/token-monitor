@@ -3,7 +3,7 @@
 // and continues, and the browser hands the App a one-time code. The code only works
 // together with the PKCE verifier the App kept, and buys an upload-only key. The App
 // never sees a GitHub token.
-import { HttpError, bearer, hmac, randomToken, readJson, sameSecret, sha256 } from './http.js';
+import { HttpError, bearer, hmac, limitAccount, randomToken, readJson, sameSecret, sha256 } from './http.js';
 import { chooseDevices, deleteAccount, deviceChoice, dropDevices, recount } from './account.js';
 import { TEXT, page } from './pages.js';
 import { isSource } from './usage.js';
@@ -188,10 +188,7 @@ export async function loginPage(request, env, now) {
     }), { formTarget: `http://127.0.0.1:${login.port}` });
   }
   requireSameOrigin(request);
-  // Absent in tests. By account, so changing address does not help.
-  if (env.ACCOUNT_LIMITER && !(await env.ACCOUNT_LIMITER.limit({ key: String(user.id) })).success) {
-    throw new HttpError(429, 'too_often', { retryAfter: 60 });
-  }
+  await limitAccount(env, user.id);
   const code = randomToken();
   const db = env.LEADERBOARD;
   await db.batch([

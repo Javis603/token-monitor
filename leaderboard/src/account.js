@@ -1,5 +1,5 @@
 // What the signed-in person can do with their account.
-import { HttpError, readJson } from './http.js';
+import { HttpError, limitAccount, readJson } from './http.js';
 import { PUBLIC_TAG, refresh, removeFromBoards } from './boards.js';
 import { loadPrices } from './prices.js';
 import { isSource } from './usage.js';
@@ -99,6 +99,7 @@ export async function handleMe(request, env, ctx, { account_id: id, hash }) {
     if (showLive === undefined) {
       if (source !== undefined && !isSource(source)) throw new HttpError(400, 'invalid_setting');
       const choice = deviceChoice(devices);
+      await limitAccount(env, id);
       const done = await db.batch([...(source ? renameDevice(db, hash, source) : chooseDevices(db, hash, choice)),
         db.prepare('SELECT left_out FROM accounts WHERE id = (SELECT account_id FROM keys WHERE hash = ?)').bind(hash)]);
       const [account] = done.at(-1).results;

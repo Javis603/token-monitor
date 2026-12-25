@@ -43,6 +43,11 @@ export function networkOf(request) {
   return groups.slice(0, 4).map(group => group.replace(/^0+(?=.)/, '')).join(':');
 }
 
+/** For what is dear to do. By account, so changing address does not help. Absent in tests. */
+export async function limitAccount(env, id) {
+  if (env.ACCOUNT_LIMITER && !(await env.ACCOUNT_LIMITER.limit({ key: String(id) })).success) throw new HttpError(429, 'too_often', { retryAfter: 60 });
+}
+
 // Stops reading as soon as the limit is passed, whatever content-length claims.
 export async function readJson(request, maxBytes) {
   const chunks = [];
