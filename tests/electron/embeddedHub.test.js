@@ -29,7 +29,12 @@ test('embedded worker shares live HTTP, title consent, fixed ranges and persiste
   const hub = open();
   const port = await hub.start();
   const events = [];
-  const unsubscribe = hub.onStats((stats, reason) => events.push({ stats, reason }));
+  let ingested;
+  const published = new Promise(resolve => { ingested = resolve; });
+  const unsubscribe = hub.onStats((stats, reason) => {
+    events.push({ stats, reason });
+    if (reason === 'ingest') ingested();
+  });
   const policy = await hub.setSyncTitlePolicy('local', true);
   const window = { start: '2026-11-19', end: '2026-11-25' };
   const period = { totalTokens: 7, sessions: {
@@ -42,9 +47,11 @@ test('embedded worker shares live HTTP, title consent, fixed ranges and persiste
     nativeRanges: { last7: period }, nativeRangeWindows: { last7: window }
   };
   await hub.ingest({ summary, options: { syncSessionTitles: true, sessionTitleSyncGeneration: policy.generation } });
-  assert.ok(events.some(event => event.reason === 'ingest'));
+  await published;
   const revision = (await hub.getStats()).fixedRangeRevisions.local;
   assert.ok(revision);
+  assert.deepEqual(events.map(event => event.reason), ['sync-titles', 'ingest']);
+  assert.equal(events[1].stats.fixedRangeRevisions.local, revision);
   assert.equal((await hub.readFixedRange('local', 'last7', window, revision)).sessions['codex:test'].title, 'Visible title');
   const result = await fetch('http://127.0.0.1:' + port + '/api/ingest', {
     method: 'POST', body: JSON.stringify({ deviceId: 'remote', today: { totalTokens: 3 } })

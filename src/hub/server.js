@@ -35,6 +35,7 @@ const { CURRENCY_CODES, normalizeCurrency } = require('../shared/currency');
 const { currentHubBuild } = require('../shared/hubBuildIdentity');
 const {
   SSE_BACKLOG_LIMIT_BYTES,
+  devicesForRequest,
   encodeSseEvent,
   prepareSseFanout,
   sseClientKinds,
@@ -150,8 +151,7 @@ function createHub({
       else delete store.projectPages[id];
       throw error;
     }
-    if (statsListeners.size > 0) notifyStatsListeners('all-time-projects');
-    queueStatsBroadcast();
+    queueStatsBroadcast('all-time-projects');
     return result;
   }
 
@@ -208,8 +208,7 @@ function createHub({
       else delete store.fixedRanges[id];
       throw error;
     }
-    if (statsListeners.size > 0) notifyStatsListeners('fixed-ranges');
-    queueStatsBroadcast();
+    queueStatsBroadcast('fixed-ranges');
   }
   const bindHost = resolveBindHost(host, secret);
   const uploadBaselines = createUploadBaselines();
@@ -280,6 +279,7 @@ function createHub({
   const sseClients = new Set();
   const statsListeners = new Set();
   let broadcastTimer = null;
+  let queuedListenerReason = '';
   let lastSseContentKey = '';
   let lastSseStats = null;
   let streamRevision = 0;
@@ -312,17 +312,20 @@ function createHub({
     }
   }
 
-  function notifyStatsListeners(reason, stats = getStats(), at = new Date().toISOString()) {
+  function notifyStatsListeners(reason, stats, at) {
     for (const listener of statsListeners) {
       try { listener(stats, reason, at); } catch (_) { /* listener errors must not break ingest */ }
     }
   }
 
-  function broadcastStats(reason = 'update') {
-    if (broadcastTimer) {
-      clearTimeout(broadcastTimer);
-      broadcastTimer = null;
-    }
+  function cancelQueuedBroadcast() {
+    clearTimeout(broadcastTimer);
+    broadcastTimer = null;
+    queuedListenerReason = '';
+  }
+
+  function broadcastStats(reason = 'update', { listenerReason = reason, allowFreshness = false } = {}) {
+    cancelQueuedBroadcast();
     if (sseClients.size === 0 && statsListeners.size === 0) return;
     const stats = getStats();
     const at = new Date().toISOString();
@@ -335,39 +338,28 @@ function createHub({
         previousStats: lastSseStats,
         revision: ++streamRevision,
         ...sseClientKinds(sseClients),
-        allowFreshness: false
+        allowFreshness
       });
       lastSseContentKey = frames.contentKey;
       lastSseStats = stats;
       fanoutSseFrames(frames);
     }
+    if (statsListeners.size === 0) return;
     // Embedded widgets add local presentation metadata to their snapshot. Do
     // not expose the immutable SSE delta baseline to those observers.
-    notifyStatsListeners(reason, sseClients.size > 0 && statsListeners.size > 0 ? getStats() : stats, at);
+    notifyStatsListeners(listenerReason, sseClients.size > 0 ? structuredClone(stats) : stats, at);
   }
 
-  function flushQueuedStatsBroadcast() {
-    broadcastTimer = null;
-    if (sseClients.size === 0) return;
-    const stats = getStats();
-    const at = new Date().toISOString();
-    const frames = prepareSseFanout({
-      reason: 'ingest',
-      stats,
-      at,
-      lastContentKey: lastSseContentKey,
-      previousStats: lastSseStats,
-      revision: ++streamRevision,
-      ...sseClientKinds(sseClients)
-    });
-    lastSseContentKey = frames.contentKey;
-    lastSseStats = stats;
-    fanoutSseFrames(frames);
-  }
-
-  function queueStatsBroadcast() {
-    if (sseClients.size === 0 || broadcastTimer) return;
-    broadcastTimer = setTimeout(flushQueuedStatsBroadcast, Math.max(0, Number(broadcastDelayMs) || 0));
+  // One usage update can commit a device record, project pages and fixed ranges.
+  // Share one aggregation between them. Streams always report queued updates as
+  // 'ingest'; listeners get the narrower reason when no device record changed.
+  function queueStatsBroadcast(reason) {
+    if (stopping || (sseClients.size === 0 && statsListeners.size === 0)) return;
+    if (!queuedListenerReason || reason === 'ingest') queuedListenerReason = reason;
+    if (broadcastTimer) return;
+    broadcastTimer = setTimeout(() => {
+      broadcastStats('ingest', { listenerReason: queuedListenerReason, allowFreshness: true });
+    }, Math.max(0, Number(broadcastDelayMs) || 0));
   }
 
   // Transport-agnostic core: both the HTTP POST handler and the same-process
@@ -410,8 +402,7 @@ function createHub({
     }
     if (previous?.updatedAt !== record.updatedAt || dayChanged || projectsChanged) fixedRangeUploads.discard(deviceId);
     if (previous?.allTimeProjectsRevision !== record.allTimeProjectsRevision) projectUploads.discard(deviceId);
-    if (statsListeners.size > 0) notifyStatsListeners('ingest');
-    queueStatsBroadcast();
+    queueStatsBroadcast('ingest');
     return withoutFixedRangeObservation(record);
   }
 
@@ -678,7 +669,7 @@ function createHub({
 
     if (req.method === 'GET' && url.pathname === '/api/stats') return sendJson(res, 200, getStats());
     if (req.method === 'GET' && url.pathname === '/api/devices') {
-      return sendJson(res, 200, projectLimitPlanLabels({ devices: getDevices() }, getSyncSettings('limitAccountPresentation').value));
+      return sendJson(res, 200, projectLimitPlanLabels({ devices: devicesForRequest(getDevices(), url.searchParams) }, getSyncSettings('limitAccountPresentation').value));
     }
     if (req.method === 'GET' && url.pathname === '/api/history') return sendJson(res, 200, getHistory());
 
@@ -699,8 +690,7 @@ function createHub({
         if (sseClients.size === 0) {
           lastSseContentKey = '';
           lastSseStats = null;
-          if (broadcastTimer) clearTimeout(broadcastTimer);
-          broadcastTimer = null;
+          if (statsListeners.size === 0) cancelQueuedBroadcast();
         }
       };
       client.onDrain = () => {
@@ -855,8 +845,7 @@ function createHub({
     const operation = new Promise((resolve, reject) => {
       clearTimeout(persistTimer);
       persistTimer = null;
-      if (broadcastTimer) clearTimeout(broadcastTimer);
-      broadcastTimer = null;
+      cancelQueuedBroadcast();
       for (const client of sseClients) {
         client.cleanup();
         try { client.res.end(); } catch (_) {}

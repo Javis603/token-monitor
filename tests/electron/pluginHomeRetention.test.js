@@ -115,7 +115,7 @@ function fixture(t, mode = 'replace', selector = '.home-module-tool > .home-modu
   const settingsButton = document.createElement('button');
   settingsPanel.classList.add('hidden');
   const navigations = [];
-  context = vm.createContext({ document, state, els: { ...roots, homePanel: home, shell, settingsPanel, settingsButton },
+  context = vm.createContext({ document, state, els: { ...roots, homePanel: home, recapCard: document.createElement('div'), shell, settingsPanel, settingsButton },
     pluginContent: composition, mainPluginContentRestoreBreakdown: null,
     pluginViewHost: { refreshContext() {}, mount(node, ref) {
       const control = document.createElement('input'); control.value = ref + ' draft'; node.append(control);

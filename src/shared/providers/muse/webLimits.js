@@ -58,6 +58,14 @@ function parseMuseWebSubscription(text) {
 
 const chunkPaths = (text) => [...new Set((text.match(/static\/(?:immutable\/)?chunks\/[\w~.-]+\.js/gu) || []).map((path) => `/_next/${path}`))];
 
+function findActionId(bodies) {
+  for (const body of bodies) {
+    const id = /"([0-9a-f]{40,})",[^"]{0,200}"fetchSubscriptionAction"/u.exec(body)?.[1];
+    if (id) return id;
+  }
+  return '';
+}
+
 async function fetchMuseWebLimits(options = {}, deps = {}) {
   const base = { provider: 'muse', source: 'web', updatedAt: new Date((deps.now || Date.now)()).toISOString(), windows: [] };
   const cookie = museWebCookie(deps.env || process.env, options);
@@ -75,7 +83,9 @@ async function fetchMuseWebLimits(options = {}, deps = {}) {
         });
         signal.throwIfAborted();
         const location = response.headers?.get?.('location') || '';
-        if (init.headers?.Cookie && (response.status === 401 || response.status === 403 || location.startsWith('https://auth.muse.ai/'))) {
+        // A rejected session gets the logged-out landing page with status 200.
+        const loggedOut = response.headers?.get?.('x-matched-path') === '/oidc/logged-out';
+        if (init.headers?.Cookie && (response.status === 401 || response.status === 403 || loggedOut || location.startsWith('https://auth.muse.ai/'))) {
           const challenge = response.headers?.get?.('cf-mitigated') === 'challenge';
           throw errorWithStatus(challenge ? 'unavailable' : 'unauthorized', 'Muse session rejected');
         }
@@ -93,22 +103,25 @@ async function fetchMuseWebLimits(options = {}, deps = {}) {
       const discover = async () => {
         const page = await request('/', { headers: { Cookie: cookie, Accept: 'text/html' } });
         if (page.status !== 200) throw errorWithStatus(statusForHttp(page.status), 'Muse page unavailable');
-        const paths = chunkPaths(page.text).slice(0, 96);
+        // Deploys move the action between page chunks and the lazy settings module,
+        // so an early settings loader must not end the page-chunk scan.
+        const paths = chunkPaths(page.text).slice(0, 192);
         let text = '';
+        let loader;
         for (let i = 0; i < paths.length; i += 8) {
-          text += '\n' + (await chunks(paths.slice(i, i + 8))).join('\n');
-          if (text.length > 8 * 1024 * 1024) throw invalidResponse();
+          const bodies = await chunks(paths.slice(i, i + 8));
+          const id = findActionId(bodies);
+          if (id) return id;
+          if (loader) continue;
+          text += '\n' + bodies.join('\n');
+          if (text.length > 12 * 1024 * 1024) throw invalidResponse();
           const moduleId = /\.A\((\d+)\)\.then\(\(\{[^}]*Settings/u.exec(text)?.[1];
-          const loader = moduleId && new RegExp(`[,{\\[]${moduleId},\\w+=>\\{\\w+\\.v\\(\\w+=>Promise\\.all\\(\\[([^\\]]*)`).exec(text);
-          if (!loader) continue;
-          const settingsPaths = chunkPaths(loader[1]).slice(0, 32);
-          for (let j = 0; j < settingsPaths.length; j += 8) {
-            for (const body of await chunks(settingsPaths.slice(j, j + 8))) {
-              const id = /"([0-9a-f]{40,})",[^"]{0,200}"fetchSubscriptionAction"/u.exec(body)?.[1];
-              if (id) return id;
-            }
-          }
-          break;
+          loader = moduleId && new RegExp(`[,{\\[]${moduleId},\\w+=>\\{\\w+\\.v\\(\\w+=>Promise\\.all\\(\\[([^\\]]*)`).exec(text);
+        }
+        const settingsPaths = loader ? chunkPaths(loader[1]).slice(0, 32) : [];
+        for (let i = 0; i < settingsPaths.length; i += 8) {
+          const id = findActionId(await chunks(settingsPaths.slice(i, i + 8)));
+          if (id) return id;
         }
         throw invalidResponse();
       };

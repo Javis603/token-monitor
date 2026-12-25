@@ -337,12 +337,15 @@ function serializeSyncPayload(summary, options = {}) {
     if (payload.allTime) delete payload.allTime.modelThroughput;
     body = JSON.stringify(payload);
   }
-  if (!buildOptions.omitHistoryTokenComponents && Buffer.byteLength(body, 'utf8') > maxBytes
-    && Array.isArray(payload.history?.daily)) {
-    payload.history = historyWithoutTokenComponents(payload.history);
-    body = JSON.stringify(payload);
-  }
-  if (Buffer.byteLength(body, 'utf8') > maxBytes && projectEntries(payload?.allTime) > 0) {
+  // Paging Hubs recover omitted sessions, but nothing resends the components, so
+  // they yield only when trimming Month sessions cannot make room without also
+  // losing the Month project rollup. The all-time rollup still goes only when
+  // dropping the components would not have saved it.
+  const componentBytes = !buildOptions.omitHistoryTokenComponents
+    && Buffer.byteLength(body, 'utf8') > maxBytes && Array.isArray(payload.history?.daily)
+    ? jsonBytes(payload.history) - jsonBytes(historyWithoutTokenComponents(payload.history))
+    : 0;
+  if (Buffer.byteLength(body, 'utf8') - componentBytes > maxBytes && projectEntries(payload?.allTime) > 0) {
     // Paged records append session omissions after the project revision.
     const omissions = payload.sessionDetailsOmitted;
     if (omissions) delete payload.sessionDetailsOmitted;
@@ -356,6 +359,9 @@ function serializeSyncPayload(summary, options = {}) {
     for (const periodName of ['month', 'today']) {
       fitPeriodSessions(payload, summary, periodName, maxBytes);
       body = JSON.stringify(payload);
+      if (componentBytes > 0 && (Buffer.byteLength(body, 'utf8') > maxBytes || payload.periodProjectsOmitted)) {
+        return serializeSyncPayload(summary, { ...options, omitHistoryTokenComponents: true });
+      }
       if (Buffer.byteLength(body, 'utf8') <= maxBytes) break;
     }
   }

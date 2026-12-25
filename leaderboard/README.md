@@ -1,0 +1,101 @@
+# Leaderboard service
+
+Public community ranking for Token Monitor: a Cloudflare Worker with a D1 database. Only the maintainer deploys it. It shares nothing with the self-hosted Hub in `worker/`, and it may import dependency-free modules from `src/shared/`.
+
+## Run locally
+
+```bash
+cd leaderboard
+npm install
+printf 'GITHUB_CLIENT_ID=x\nGITHUB_CLIENT_SECRET=x\nSESSION_SECRET=x\n' > .dev.vars
+npm run migrate:local
+npm run dev
+curl "http://localhost:8787/__scheduled"   # rebuild the boards now
+curl "http://localhost:8787/__scheduled?cron=40+19+*+*+*"   # update the prices now
+```
+
+To try the App against it, start the App with `TOKEN_MONITOR_LEADERBOARD_URL=http://localhost:8787`. Without that variable the App uses the public service, and with an empty one it shows nothing and sends nothing. Signing in needs a real GitHub OAuth App in `.dev.vars`.
+
+Tests are in `tests/leaderboard/` and `tests/electron/leaderboard*.test.js` and run with the repository's `npm test`. They use an in-memory SQLite database and a fake GitHub.
+
+`src/prices.json` is the price list a new database starts from. The service updates its own copy every day (see [Prices](#prices)), so `npm run update:prices` is only for replacing that copy by hand.
+
+## Deploy
+
+Once, from a computer signed in with `npx wrangler login`:
+
+1. `npx wrangler d1 create token-monitor-leaderboard`, then put the printed id in `wrangler.toml` as `database_id`. The id is not a secret. Set the service address, a subdomain of a domain in the same Cloudflare account, in `routes` and `SERVICE_URL`.
+2. `npx wrangler d1 migrations apply LEADERBOARD --remote` and `npx wrangler deploy`. The second creates the subdomain.
+3. Create a GitHub OAuth App at <https://github.com/settings/applications/new>. The callback is `<service address>/auth/callback`; it needs no permissions.
+4. `npx wrangler secret put` for each of `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `SESSION_SECRET`. Use `openssl rand -hex 32` for the last one. Set your GitHub account number as `MAINTAINER_ID` in `wrangler.toml`.
+5. In the repository settings, add an environment named `leaderboard` limited to `main`, with the secrets `CLOUDFLARE_API_TOKEN` (permissions: Workers Scripts edit, D1 edit and, for the domain, Workers Routes edit) and `CLOUDFLARE_ACCOUNT_ID` and the variable `TOKEN_MONITOR_LEADERBOARD_URL`.
+
+After that, the **Deploy leaderboard** workflow runs on every merge to `main` that changes the service, including the shared files it imports. It can also be run from the Actions tab. It tests, migrates, deploys and checks that the service answers. Migrations run before the new code, so they must keep the running version working. `npx wrangler rollback` returns to the previous version but does not undo a migration.
+
+Apps in use keep the service address they were released with, `SERVICE_URL` in `src/electron/leaderboard/index.mts`. To change it, add the new one to `routes` and leave the old one there until those Apps are gone.
+
+The website shows the ranking once the repository itself, not only that environment, has the variable `TOKEN_MONITOR_LEADERBOARD_URL` and the Pages workflow runs again. Without it the site is built without the page.
+
+## Review
+
+The checks in `src/review.js` hold back accounts with unusual usage. Open `<service address>/review` and sign in with the GitHub account in `MAINTAINER_ID`: it lists who is waiting, and each account's page shows the reasons, the daily usage and the buttons to approve or hide. Any account can be looked up by name there.
+
+Approving clears the reasons on the page. A new unusual day can hold the account again, and so can an approved one that doubles.
+
+For a Discord message when someone is held back, create a webhook in a private channel (**Edit Channel > Integrations > Webhooks**) and store its address with `npx wrangler secret put DISCORD_WEBHOOK_URL`. Anyone with that address can post in the channel, so it never goes in the code. If it leaks, delete the webhook in Discord and store a new one.
+
+## Prices
+
+Every day the service reads LiteLLM's public price list and stores the result in the `prices` table. The rebuild job then prices existing accounts again, a few at a time. Nobody reads a list before it counts, so `src/priceList.js` is careful:
+
+- A model that left LiteLLM's list keeps its last price, so past usage keeps its cost.
+- A price that became more than three times higher or lower counts once three daily lists in a row have it.
+- A list that cannot be read, or has lost most of its models, is ignored until the next day. The failed run shows under **Workers > Cron Events** in the Cloudflare dashboard.
+
+To take a new price at once, run `npm run update:prices`, read the change and deploy: the newer of the deployed and the stored list is used.
+
+## API
+
+| Route | Caller | Purpose |
+|---|---|---|
+| `GET, POST /login`, `GET /auth/callback` | Browser | GitHub sign-in, then a redirect to the App on `127.0.0.1` with a one-time code |
+| `GET /joined` | Browser | Where the App sends the browser once it holds its key |
+| `GET /signin` | Website | GitHub sign-in, then back to `SITE_URL` with the account number, username and display name. No key, nothing stored |
+| `POST /v1/token` | App | Swap that code and the PKCE verifier for an upload key. `fresh` drops the days stored for this device. `leaveOut` and `include` list the devices to leave out and to count again. All three wait for the first request with that key |
+| `POST /v1/usage` | App, upload key | Send changed days |
+| `GET, PATCH, DELETE /v1/me` | App, upload key | Status, live setting, devices to leave out or include, a new `source` for this device, leave |
+| `GET /account` | Browser | Sign out devices or erase data without the App |
+| `GET /review`, `GET, POST /review/:login` | Browser, maintainer | Accounts held back, one account's days, `approve` or `hide` |
+| `GET /v1/board?period=&sort=&offset=&near=` | Anyone | Ranking, 50 a page. `period` is `day`, `week`, `month` or `all` |
+| `GET /v1/people/:login`, `GET /v1/people?logins=`, `GET /v1/search?q=` | Anyone | Personal page, followed people, name search |
+| `GET /v1/tools`, `GET /v1/models` | Anyone | Totals by tool and model, rebuilt hourly |
+| `GET /v1/model-names` | App | Model names with a public price. The App never uploads any other name |
+
+`HEAD` is answered wherever `GET` is, and `OPTIONS` everywhere, for browsers on another site. Any other method gets `405` and an `Allow` header.
+
+An upload is `{ offset, sources: [{ id, allTime?, days: [{ date, tools, models }] }] }`. `offset` is minutes east of UTC and `id` is a 32-digit hash, never a device name. Row layouts are at the top of `src/usage.js`.
+
+## App side
+
+`src/electron/renderer/leaderboardView.js` draws the page in both the widget and the Dashboard, which uses its `wide` layout. `src/electron/leaderboard/` signs in, decides when to upload and leaves. The upload key is in the App's credential store. `userData/leaderboard.json` remembers what was sent, so only changed days go out. Usage changes trigger an upload, never a timer alone, and never sooner than the interval the service last returned or the slower pace the person chose. A device included again and the rest of a long history do not wait for that pace. Opening the page may send as early as a minute after the last upload, unless the service has stretched its interval. Days are marked before they are sent, so one whose answer got lost can still be withdrawn.
+
+## Rules worth keeping
+
+- **Uploads replace, never add.** A day belongs to one account, source device and date. Totals are recomputed from stored days, so a repeated or late upload cannot drift.
+- **A signed-in device speaks for itself.** Copies of its usage relayed by another device are ignored.
+- **A key counts from its first use.** The answer that carries it can get lost. Until the App has used it, `keys.choice` holds what was chosen while signing in, no usage is deleted and the key this device had before still works. If it had none, other devices can still send for it.
+- **A device left out is left out of the account.** `accounts.left_out` lists them. Its days go, it is signed out and copies relayed by any other device are ignored, until one of them includes it again or it signs in itself. Each App keeps a copy of the list and follows the one that `/v1/me` and `/v1/usage` answer with.
+- **Signing in again keeps the start date.** Someone who left out past usage goes on from the day they first joined, and the App shows that date. Another account starts from today.
+- **A device follows its Device ID.** Its source is a hash of that ID, by which the other devices know it too. After a change the App gives its key the new source. The stored days move along, and the old one is left out, so that a late copy does not count twice.
+- **Account-wide tools take the largest copy.** Every device reports the same Cursor account. Two Cursor accounts on two devices are therefore under-counted.
+- **Cost is what the App reported.** Only the App sees each request, and long requests, faster service and longer caches are dearer. Priced from a day's totals instead, the same usage would change its cost when its token types arrive by sync. The model's dearest public prices are the limit, see `modelCost()`, because the App allows custom prices. Without a reported cost the plain public price applies.
+- **Old days of a synced device lose their token types.** Device sync carries them for 30 days. Such a day never replaces a fuller copy of the same usage. Its upload then carries `allTime`, the types of its whole history, for the personal page. Signing in on that device sends the full days.
+- **Model names without a public price never leave the computer.** Tools log internal names such as `gemini-4-neon-control`. The App asks its tokscale which model that is and uploads the public name, so nobody keeps a list of such names here. Tokscale can guess wrong from a name alone, so the App keeps a match only when its price gives the cost the App already shows. Otherwise the model is sent as `other` with the App's cost, which also covers a new model until the daily price list has it.
+- **`accounts.rev` guards every usage write.** A concurrent upload, sign-in or review decision makes the batch fail and retry from fresh data. So does signing out, which then refuses the upload.
+- **Public reads come from Workers Cache.** The cache answers repeats without running the Worker and joins simultaneous misses into one run. An answer lives for 60 seconds, as long as a ranking, and leaving purges the `public` tag. Its key ignores headers, so a public answer must never depend on who asks.
+- **Every minute, everyone.** The job rebuilds all boards each minute, so nothing has to track who is new. For 10,000 people that is about a fifth of the CPU time the plan includes.
+- **Unchanged uploads write nothing.** `chooseInterval()` stretches the upload interval as `DAILY_WRITE_BUDGET` gets close. That budget is set by requests, not rows: the plan's 10 million a month are shared by every Worker in the account, so this one slows down early.
+- **One account cannot fill the database.** `upload.js` caps its devices, stored size and uploads per hour, and `ACCOUNT_LIMITER` caps its sign-ins. The visitor limit counts an IPv6 /64 as one address.
+- **Leaving edits the boards.** They store account ids. A rebuild that was under way fails on the changed `removals` count and starts again. A maintainer-hidden account leaves only its numeric id, so it cannot rejoin to reset the decision.
+
+The service needs the Workers Paid plan ($5 a month). On the free plan a run may use 10 ms of CPU, which a rebuild passes at a few hundred people and a long first upload passes at once. Set a spending alert or limit under **Billing > Spend Management**: requests beyond the included amount are billed, also when they come from the cache. A board is one database row of at most 2 MB, which holds about 40,000 people; split it before the ranking gets there.

@@ -621,7 +621,7 @@ test('before the first snapshot Home ghosts its usage modules and keeps Limits l
   const calls = [];
   const context = {
     state: { stats: null, period: 'week', settings: {}, periodLoadingReason: 'home.usageCollecting' },
-    els: { homePanel }, pluginContent: null, t: (key) => key,
+    els: { homePanel, recapCard: node('recap') }, pluginContent: null, t: (key) => key,
     homeModuleIds: () => ['limits', 'tool', 'model', 'session', 'device', 'trends'],
     homeModulePreferencesApi: { homeModuleCount: () => 5 },
     homeGhostModule: (id, title, viewId, options) => { ghosts.push([id, title, options.reason, options.pending]); return node(id); },
@@ -641,7 +641,7 @@ test('before the first snapshot Home ghosts its usage modules and keeps Limits l
     ['device', 'home.devices', 'home.usageCollecting', true],
     ['trends', 'home.activity', 'home.usageCollecting', true]
   ]);
-  assert.deepEqual(homePanel.children.map((child) => child.id), ['limits', 'tool', 'model', 'session', 'device', 'trends']);
+  assert.deepEqual(homePanel.children.map((child) => child.id), ['recap', 'limits', 'tool', 'model', 'session', 'device', 'trends']);
 });
 
 test('a transcript still loading ghosts its exchanges under the loading line', () => {

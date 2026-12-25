@@ -171,6 +171,24 @@ test('health exposes the Node Hub build identity and App deployment without auth
   }
 });
 
+test('the device list leaves sessions out on request and keeps the totals', async () => {
+  const dataFile = tempDataFile();
+  const hub = createHub({ host: '127.0.0.1', port: 0, secret: '', dataFile, silent: true });
+  try {
+    await hub.start();
+    hub.ingest({ deviceId: 'dev-a', today: { totalTokens: 5, sessions: { a: { client: 'codex', sessionId: 'a', totalTokens: 5 } } } });
+    const origin = `http://127.0.0.1:${hub.server.address().port}`;
+    const read = async (query) => (await (await fetch(`${origin}/api/devices${query}`)).json()).devices[0];
+    const [full, light] = [await read(''), await read('?sessions=0')];
+    assert.equal(Object.keys(full.periods.today.sessions).length, 1);
+    for (const period of Object.values(full.periods)) delete period.sessions;
+    assert.deepEqual(light, full);
+  } finally {
+    await hub.stop();
+    fs.rmSync(dataFile, { force: true });
+  }
+});
+
 test('ingest inserts a device and is visible in getStats', () => {
   const dataFile = tempDataFile();
   const hub = createHub({ port: 0, host: '127.0.0.1', secret: '', dataFile, logger: { error() {} } });
@@ -285,7 +303,8 @@ test('ingest without a deviceId throws', () => {
   }
 });
 
-test('onStats fires on ingest and on deleteDevice, and unsubscribe stops it', () => {
+test('onStats fires on ingest and on deleteDevice, and unsubscribe stops it', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const dataFile = tempDataFile();
   const hub = createHub({ port: 0, host: '127.0.0.1', secret: '', dataFile, logger: { error() {} } });
   try {
@@ -293,6 +312,7 @@ test('onStats fires on ingest and on deleteDevice, and unsubscribe stops it', ()
     let lastDeviceCount = -1;
     const unsub = hub.onStats((stats) => { calls += 1; lastDeviceCount = stats.devices.length; });
     hub.ingest({ deviceId: 'dev-a', today: { totalTokens: 5 } });
+    t.mock.timers.tick(100);
     assert.equal(calls, 1);
     assert.equal(lastDeviceCount, 1);
     hub.deleteDevice('dev-a');
@@ -300,6 +320,7 @@ test('onStats fires on ingest and on deleteDevice, and unsubscribe stops it', ()
     assert.equal(lastDeviceCount, 0);
     unsub();
     hub.ingest({ deviceId: 'dev-b', today: { totalTokens: 1 } });
+    t.mock.timers.tick(100);
     assert.equal(calls, 2);
   } finally {
     fs.rmSync(dataFile, { force: true });
