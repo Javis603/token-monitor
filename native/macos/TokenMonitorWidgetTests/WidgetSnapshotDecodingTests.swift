@@ -539,6 +539,15 @@ final class WidgetSnapshotDecodingTests: XCTestCase {
         }
     }
 
+    func testCompactTokensMoveToTheNextUnitInsteadOfAThousandOfOne() {
+        for (value, expected) in [
+            (999, "999"), (1_000, "1.0K"), (999_949, "999.9K"), (999_950, "1.0M"),
+            (999_950_000, "1.0B"), (999_949_999_999, "999.9B"), (999_950_000_000, "1.0T")
+        ] {
+            XCTAssertEqual(WidgetFormat.tokens(value), expected)
+        }
+    }
+
     func testUsageCostRoundsConvertedAmountsToTheNearestCent() {
         for (code, symbol, rate) in [("HKD", "HK$", 7.8), ("USD", "$", 1.0)] {
             let presentation = WidgetPresentation(

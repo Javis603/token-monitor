@@ -424,13 +424,10 @@ enum WidgetFormat {
         let isJapanese = language == "ja" || language.hasPrefix("ja-")
         let isKorean = language == "ko" || language.hasPrefix("ko-")
         guard unitSystem == "localized", isChinese || isJapanese || isKorean else {
-            switch value {
-            case 1_000_000_000_000...: return String(format: "%.1fT", Double(value) / 1_000_000_000_000)
-            case 1_000_000_000...: return String(format: "%.1fB", Double(value) / 1_000_000_000)
-            case 1_000_000...: return String(format: "%.1fM", Double(value) / 1_000_000)
-            case 1_000...: return String(format: "%.1fK", Double(value) / 1_000)
-            default: return value.formatted()
-            }
+            // A unit starts where the one below it would round to 1000.0.
+            let units: [(size: Double, suffix: String)] = [(1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "K")]
+            guard let unit = units.first(where: { Double(value) >= $0.size * 0.99995 }) else { return value.formatted() }
+            return String(format: "%.1f", Double(value) / unit.size) + unit.suffix
         }
 
         let suffixes: [String]
