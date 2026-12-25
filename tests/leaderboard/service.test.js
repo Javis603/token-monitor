@@ -922,6 +922,20 @@ test('a sign-in whose key never reached the App changes nothing', async (t) => {
   assert.equal((await board(service)).rows[0].tokens, 100);
 });
 
+test('signing in again on a device replaces its key once the App has the new one', async (t) => {
+  const service = await createService(t);
+  const relay = await service.join(1, 'ann', A);
+  const old = await service.join(1, 'ann', B);
+  await service.upload(old, [source(B, usage(1000))]);
+  const key = await service.token(1, 'ann', B);
+  await service.upload(relay, [source(A, usage(100)), source(B, usage(500))]);
+  service.advance(300);
+  assert.equal((await service.upload(old, [source(B, usage(1100))])).status, 200);
+  assert.equal((await board(service)).rows[0].tokens, 1200, 'it still speaks for itself');
+  assert.equal((await service.call('GET', '/v1/me', { key })).status, 200);
+  assert.deepEqual([(await service.call('GET', '/v1/me', { key: old })).status, (await service.call('GET', '/v1/me', { key: relay })).status], [401, 200]);
+});
+
 test('two first requests with the same key start over once', async (t) => {
   const service = await createService(t);
   await service.upload(await service.join(1, 'ann', A), [source(A, usage(100)), source(B, usage(300, '2026-12-22'))]);

@@ -64,7 +64,6 @@ export async function exchangeCode(request, env, now) {
   // One batch, so signing out everywhere cannot fall between the code and its key. The code
   // goes whether or not the verifier fits.
   const done = await db.batch([
-    db.prepare(`DELETE FROM keys WHERE (account_id, source) = (SELECT account_id, source ${fitting})`).bind(...fits),
     db.prepare(`INSERT INTO keys (hash, account_id, source, created_at, choice) SELECT ?4, account_id, source, ?3, ?5 ${fitting}`).bind(...fits, hash, choice),
     db.prepare('DELETE FROM logins WHERE code_hash = ?').bind(codeHash),
     db.prepare(`DELETE FROM keys WHERE hash IN (SELECT hash FROM keys WHERE account_id = (SELECT account_id FROM keys WHERE hash = ?)
@@ -95,6 +94,8 @@ async function startUsing(db, { hash, account_id: id, choice }, now) {
       // Turns NULL when another request with this key got here first. The NOT NULL column then
       // fails the whole batch, or this one would drop the days that request has just stored.
       db.prepare("UPDATE keys SET choice = CASE WHEN choice <> '' THEN '' END WHERE hash = ?").bind(hash),
+      // Signing in again on a device replaces its key.
+      db.prepare('DELETE FROM keys WHERE hash <> ?1 AND (account_id, source) = (SELECT account_id, source FROM keys WHERE hash = ?1)').bind(hash),
       // Without past usage, what another device relayed for this one goes as well.
       ...(fresh ? dropDevices(db, 'SELECT account_id, source FROM keys WHERE hash = ?1', hash) : []),
       // This also raises rev, so a relayed copy already on its way notices that this device now

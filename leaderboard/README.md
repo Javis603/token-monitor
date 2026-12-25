@@ -85,7 +85,7 @@ An upload is `{ offset, sources: [{ id, allTime?, days: [{ date, tools, models }
 
 - **Uploads replace, never add.** A day belongs to one account, source device and date. Totals are recomputed from stored days, so a repeated or late upload cannot drift.
 - **A signed-in device speaks for itself.** Copies of its usage relayed by another device are ignored.
-- **A key counts from its first use.** The answer that carries it can get lost. Until the App has used it, `keys.choice` holds what was chosen while signing in, nothing is deleted and other devices can still send for this one.
+- **A key counts from its first use.** The answer that carries it can get lost. Until the App has used it, `keys.choice` holds what was chosen while signing in, no usage is deleted and the key this device had before still works. If it had none, other devices can still send for it.
 - **A device left out is left out of the account.** `accounts.left_out` lists them. Its days go, it is signed out and copies relayed by any other device are ignored, until one of them includes it again or it signs in itself. Each App keeps a copy of the list and follows the one that `/v1/me` and `/v1/usage` answer with.
 - **A device follows its Device ID.** Its source is a hash of that ID, by which the other devices know it too. After a change the App gives its key the new source. The stored days move along, and the old one is left out, so that a late copy does not count twice.
 - **Account-wide tools take the largest copy.** Every device reports the same Cursor account. Two Cursor accounts on two devices are therefore under-counted.
