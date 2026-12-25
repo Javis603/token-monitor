@@ -54,7 +54,8 @@ const account = () => { const saved = readSaved(ME_KEY, null); return typeof sav
 const me = () => account()?.login || "";
 const following = () => { const list = readSaved(FOLLOWING_KEY, []); return Array.isArray(list) ? list.filter(login => typeof login === "string") : []; };
 const sameLogin = (a, b) => a.toLowerCase() === b.toLowerCase();
-const isMe = (row) => Boolean(me()) && sameLogin(row.login, me());
+/** By number: a GitHub name can be given up and taken by someone else. */
+const isMe = (row) => row.id === account()?.id;
 
 /** @returns {any} An element; strings become text, never markup. */
 function h(tag, attributes = {}, ...children) {
@@ -394,7 +395,7 @@ function paintRows() {
 function paintPin() {
   const pin = byId("lbPin");
   const rows = nearby.get(placeKey())?.rows || [];
-  const mine = me() ? rows.find(isMe) : null;
+  const mine = rows.find(isMe);
   pin.hidden = state.view !== "people" || state.scope === "near" || (Boolean(me()) && !mine && !people.get(me().toLowerCase())?.missing);
   if (pin.hidden) return;
   if (!mine) {

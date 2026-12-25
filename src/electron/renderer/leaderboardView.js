@@ -271,7 +271,7 @@
     }
 
     /** @param {any} row */
-    const isMe = row => status.phase === 'joined' && row.login === status.login;
+    const isMe = row => status.phase === 'joined' && row.id === status.id;
     /** @param {any} row */
     const nameOf = row => row.name || row.login;
     /** @param {any} row Two figures: the one being ranked, then its companion. */

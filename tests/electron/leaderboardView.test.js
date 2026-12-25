@@ -119,7 +119,7 @@ async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devic
     scrollTo(top) { panel.querySelector('.leaderboard-list').scrollTop = top; },
     async scrollOn() { page.scrollTo(500); watched[0].seen([{ isIntersecting: true }]); await settle(); } };
   const calls = {
-    status: async () => ({ available: true, phase: me ? 'joined' : 'out', login: `dev-${me}`, error: '', status: 'ok', excluded: [] }), opened: async () => {}, avatar: async () => 'data:,', preview: async () => { page.previews += 1; return page.preview ? page.preview() : devices; },
+    status: async () => ({ available: true, phase: me ? 'joined' : 'out', id: me, login: `dev-${me}`, error: '', status: 'ok', excluded: [] }), opened: async () => {}, avatar: async () => 'data:,', preview: async () => { page.previews += 1; return page.preview ? page.preview() : devices; },
     join: async (choice) => { page.joined = choice; return calls.status(); },
     refresh: () => calls.status(),
     async board({ offset }) {
@@ -220,7 +220,7 @@ test('a device left out on another computer switches off while its page is open'
   await page.settle();
   const isOn = () => page.panel.querySelectorAll('.settings-switch').at(-1).checked;
   assert.equal(isOn(), true);
-  page.push({ available: true, phase: 'joined', login: 'dev-1', error: '', status: 'ok', excluded: ['desktop'] });
+  page.push({ available: true, phase: 'joined', id: 1, login: 'dev-1', error: '', status: 'ok', excluded: ['desktop'] });
   assert.equal(isOn(), false);
 });
 
@@ -252,6 +252,8 @@ test('a person sees their own row below the list while the list does not show it
   page.watched.at(-1).seen([{ isIntersecting: true }]);
   assert.equal(pin().hidden, true);
   assert.equal((await openBoard(t)).panel.querySelector('.leaderboard-pin'), null, 'nobody signed in');
+  page.push({ available: true, phase: 'joined', id: 2, login: 'dev-3', error: '', status: 'ok', excluded: [] });
+  assert.match(page.panel.querySelector('.is-me').textContent, /dev-2/, 'known by number, as someone else can take the old name');
 });
 
 test('another language or currency repaints an open page', async (t) => {

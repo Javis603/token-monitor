@@ -292,7 +292,7 @@ export function createLeaderboardService(options: ServiceOptions) {
   function status() {
     return {
       phase: joining ? 'joining' : !member ? 'out' : key ? 'joined' : 'signed_out',
-      error, login: member?.login || '', name: member?.name || '', since: member?.since || '', every: member?.every || 0,
+      error, id: Number.parseInt(member?.account || '', 10) || 0, login: member?.login || '', name: member?.name || '', since: member?.since || '', every: member?.every || 0,
       lastUploadAt: member?.lastUploadAt || 0, status: account?.status || 'ok', reasons: account?.reasons || [],
       showLive: Boolean(account?.showLive), paused: Boolean(member?.paused), excluded: member?.excluded || []
     };

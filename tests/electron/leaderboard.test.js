@@ -799,4 +799,5 @@ test('signing in with another account under a new Device ID leaves its other com
   await app.join();
   await runTimer();
   assert.deepEqual([(await board())[0].tokens, (await server.call('GET', '/v1/me', { key: other })).status], [900, 200]);
+  assert.equal(app.status().id, 2);
 });
