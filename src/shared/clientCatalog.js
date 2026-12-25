@@ -98,7 +98,9 @@
     { id: 'junie', label: 'Junie' },
     { id: 'opencodereview', label: 'OpenCodeReview' },
     { id: 'raven', label: 'Raven' },
-    { id: 'augment', label: 'Augment Code' }
+    { id: 'augment', label: 'Augment Code' },
+    { id: 'deeptutor', label: 'DeepTutor (reported)', defaultTracked: false, forkOnly: true },
+    { id: 'deeptutor-estimated', label: 'DeepTutor (estimated)', defaultTracked: false, forkOnly: true }
   ].map((client) => Object.freeze({
     defaultTracked: true,
     forkOnly: false,

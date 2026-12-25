@@ -64,6 +64,16 @@ const DSH_MODEL_CONTRACT_CASES = Object.freeze([
 // makes a new catalog id fail locally until its real binary output and Token
 // Monitor normalization are both exercised by this release gate.
 const TOKEN_CONTRACT_CASES = Object.freeze([
+  ...['deeptutor', 'deeptutor-estimated'].map((client) => ({
+    client,
+    expectedRow: { model: 'fixture-model', input: 70, output: 25, cacheRead: 40, cacheWrite: 10, reasoning: 5 },
+    hasExplicitTotal: false,
+    expectedPeriod: { totalTokens: 150, clientTokens: 150, clientOutputTokens: 30 },
+    expectedSession: { id: new RegExp(`^${client}:dt-fixture-session@[0-9a-f]{12}$`), totalTokens: 150, outputTokens: 30, reasoningTokens: 5 },
+    writeFixture(home) {
+      require('../tests/fixtures/deeptutor').writeDeepTutorLedger(home);
+    }
+  })),
   {
     client: 'raven',
     expectedRow: { model: 'gpt-5', input: 100, output: 45, cacheRead: 20, cacheWrite: 10, reasoning: 5, cost: 0.25 },
@@ -836,10 +846,12 @@ function hermeticEnv(home) {
     'QODER_CONFIG_DIR', 'TOKEN_MONITOR_QODER_CN_PROJECTS_PATH', 'QODERCN_CONFIG_DIR',
     'VIBE_HOME', 'MINIMAX_DATA_DIR', 'MAVIS_DATA_DIR', 'TOKSCALE_HEADLESS_DIR',
     'JCODE_HOME', 'GEMINI_CLI_HOME', 'PRIME_AGENT_SESSION_DIR', 'PRIME_AGENT_CODING_AGENT_SESSION_DIR', 'PRIME_AGENT_CODING_AGENT_DIR',
-    'SENPI_CODING_AGENT_DIR', 'SENPI_CODING_AGENT_SESSION_DIR', 'RAVEN_HOME'
+    'SENPI_CODING_AGENT_DIR', 'SENPI_CODING_AGENT_SESSION_DIR', 'RAVEN_HOME',
+    'TOKEN_MONITOR_DEEPTUTOR_DB_PATH', 'DEEPTUTOR_HOME'
   ]) {
     delete env[key];
   }
+  env.DEEPTUTOR_HOME = path.join(home, 'deeptutor-fixture');
   return env;
 }
 
@@ -1372,4 +1384,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { main, verifyVibeArchiveContract, TOKEN_CONTRACT_CASES, KIMI_NATIVE_TIMING_CONTRACT, KIMI_UNTIMED_CONTRACT_CASES, DSH_MODEL_CONTRACT_CASES, applicableTokenContracts, writeFixtureHome, assertExpected, assertTokenContract, hermeticEnv, verifyKimiTimingContracts, verifyGooseScannerContract, verifyCodexOutputRateContract, verifyReportTimezoneContract, verifyClaudeCompressedTranscript };
+module.exports = { main, verifyVibeArchiveContract, TOKEN_CONTRACT_CASES, KIMI_NATIVE_TIMING_CONTRACT, KIMI_UNTIMED_CONTRACT_CASES, DSH_MODEL_CONTRACT_CASES, applicableTokenContracts, writeFixtureHome, assertExpected, assertTokenContract, runAgainstFixture, hermeticEnv, verifyKimiTimingContracts, verifyGooseScannerContract, verifyCodexOutputRateContract, verifyReportTimezoneContract, verifyClaudeCompressedTranscript };

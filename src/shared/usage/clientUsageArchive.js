@@ -2,6 +2,7 @@
 
 const { PERIODS, isPeriodExpired, normalizeClientName, normalizePeriod } = require('../usage');
 const { normalizeTokscaleModelNameForClient } = require('../history');
+const { DEEPTUTOR_CLIENTS } = require('../providers/deeptutor/paths');
 const {
   CLIENT_IDENTITY_GENERATION, CLIENT_IDENTITY_SPLITS, isPreSplitEntry
 } = require('../clientIdentitySplits');
@@ -137,6 +138,7 @@ function captureArchivedClientUsage(existingArchive, deviceRecord, clients, capt
   const captureDate = toDate(capturedAt);
   const ledgerKeys = new Set(deviceRecord.codexLocalSessionKeys || []);
   for (const client of clientSet(clients)) {
+    if (DEEPTUTOR_CLIENTS.includes(client)) continue;
     const periods = {};
     let includesUsage = false;
     for (const periodName of PERIODS) {

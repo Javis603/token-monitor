@@ -287,6 +287,8 @@ function emptyPeriod() {
 function normalizeClientName(value) {
   const raw = normalizeTokscaleClientName(value);
   if (!raw) return null;
+  if (raw === 'deeptutor (reported)') return 'deeptutor';
+  if (raw === 'deeptutor (estimated)') return 'deeptutor-estimated';
   if (raw.includes('claude')) return 'claude';
   if (raw.includes('codex')) return 'codex';
   if (raw.includes('hermes')) return 'hermes';
@@ -1623,6 +1625,8 @@ function preserveUntrackedClientUsage(existingRecord, incomingRecord, trackedCli
     incomingRecord.periods[periodName] = target;
     for (const [client, tokens] of Object.entries(source.clients || {})) {
       if (active.has(client) || hasOwn(target.clients, client)) continue;
+      // The DeepTutor ledger can move calls between these partitions.
+      if (client === 'deeptutor' || client === 'deeptutor-estimated') continue;
       const cost = source.clientCosts?.[client] || 0;
       target.totalTokens += tokens;
       target.costUsd += cost;

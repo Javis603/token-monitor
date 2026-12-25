@@ -80,6 +80,8 @@
     { id: 'opencodereview', color: '#2BDE5E' },
     { id: 'raven', color: '#D99400' },
     { id: 'augment', color: '#1AA049' },
+    { id: 'deeptutor', color: '#247BA0' },
+    { id: 'deeptutor-estimated', color: '#8471A3', icon: 'deeptutor' },
     // Not tracked clients: model vendors and limits providers. A vendor shares
     // the colour of the client it names (moonshot/kimi, zai/zaiteam, xai/grok).
     { id: 'openrouter', label: 'OpenRouter', color: '#6566F1' },

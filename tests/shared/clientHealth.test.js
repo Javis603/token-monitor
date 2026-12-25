@@ -314,6 +314,7 @@ test('countOverall tallies by headline state', () => {
 test('every source-root id the collector emits is in the allowlist', () => {
   const roots = clientSourceRoots(KNOWN_CLIENTS, {
     antigravityAcpPaths: [path.resolve('tmp', 'antigravity-acp')],
+    env: { ...process.env, TOKEN_MONITOR_DEEPTUTOR_DB_PATH: path.resolve('tmp', 'tutor', 'usage.sqlite3') },
     customScanPaths: { codex: [path.resolve('tmp', 'codex-extra')] }
   });
   const emitted = new Set();

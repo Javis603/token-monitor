@@ -31,7 +31,7 @@
 
 ## Token Monitor란?
 
-Claude Code, Codex, Cursor, GitHub Copilot, Cherry Studio 등 59개 이상의 AI 코딩 도구의 실시간 토큰 사용량과 AI 도구 한도를 보여 주는 데스크톱 앱입니다. 여러 기기 간 실시간 동기화, 사용 추세 기록, 도구·기기·모델·세션·프로젝트별 분류 보기를 지원합니다. 메인 창, MacBook 노치, 메뉴 막대나 시스템 트레이, 화면 가장자리, 플로팅 버블, 네이티브 macOS 위젯 등 시선이 닿는 곳 어디서나 확인할 수 있습니다.
+Claude Code, Codex, Cursor, GitHub Copilot, Cherry Studio 등 61개 이상의 AI 코딩 도구의 실시간 토큰 사용량과 AI 도구 한도를 보여 주는 데스크톱 앱입니다. 여러 기기 간 실시간 동기화, 사용 추세 기록, 도구·기기·모델·세션·프로젝트별 분류 보기를 지원합니다. 메인 창, MacBook 노치, 메뉴 막대나 시스템 트레이, 화면 가장자리, 플로팅 버블, 네이티브 macOS 위젯 등 시선이 닿는 곳 어디서나 확인할 수 있습니다.
 
 ## 지원 도구
 
@@ -84,6 +84,8 @@ Claude Code, Codex, Cursor, GitHub Copilot, Cherry Studio 등 59개 이상의 AI
     <img src=".github/assets/tools-icon/opencodereview.png" width="40" alt="OpenCodeReview" title="OpenCodeReview" />
     <img src=".github/assets/tools-icon/raven.png" width="40" alt="Raven" title="Raven" />
     <img src=".github/assets/tools-icon/augment.png" width="40" alt="Augment Code" title="Augment Code" />
+    <img src=".github/assets/tools-icon/deeptutor.svg" width="40" alt="DeepTutor (reported)" title="DeepTutor (reported)" />
+    <img src=".github/assets/tools-icon/deeptutor-estimated.svg" width="40" alt="DeepTutor (estimated)" title="DeepTutor (estimated)" />
     <img src=".github/assets/tools-icon/gemini.png" width="40" alt="Gemini" title="Gemini" />
     <img src=".github/assets/tools-icon/typesafe.png" width="40" alt="TypeSafe" title="TypeSafe" />
     <img src=".github/assets/tools-icon/openrouter.png" width="40" alt="OpenRouter" title="OpenRouter" />
@@ -185,7 +187,7 @@ brew install --cask token-monitor
 
 ### 사용량 추적
 
-- **실시간 토큰 추적** — Claude Code, Codex, Cursor, GitHub Copilot, Antigravity, OpenCode 등 46개 이상의 AI 도구, 턴당 수 초 내 UI 갱신 (전체 목록은 위 표 참고)
+- **실시간 토큰 추적** — Claude Code, Codex, Cursor, GitHub Copilot, Antigravity, OpenCode 등 48개 이상의 AI 도구, 턴당 수 초 내 UI 갱신 (전체 목록은 위 표 참고)
 - **실시간 토큰 속도** — 생성 속도를 `tok/s`로, 총 소모를 `tok/min`으로 보여주는 선택형 실시간 표시
 - **세션별 상세** — 세션을 열면 프롬프트별 토큰, 응답별 토큰 분할·사용 도구까지 확장 (로컬 transcript/DB를 필요할 때만 읽으며 동기화하지 않음)
 - **세션 검색과 필터** — 제목, 도구, 모델, ID로 세션 검색, 도구별 필터, 동기화된 세션이 어느 기기에서 왔는지 표시
@@ -290,6 +292,8 @@ Token Monitor는 **토큰 사용량**, **계정 한도**, **세션 상세**를 �
 | <img src=".github/assets/tools-icon/opencodereview.png" width="28" alt="OpenCodeReview" /> | OpenCodeReview | `~/.opencodereview/sessions/**/*.jsonl` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/raven.png" width="28" alt="Raven" /> | Raven | `~/.raven/telemetry/usage-*.jsonl` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/augment.png" width="28" alt="Augment Code" /> | Augment Code | `~/.augment/sessions/*.json` | ✅ | — | — |
+| <img src=".github/assets/tools-icon/deeptutor.svg" width="28" alt="DeepTutor" /> | DeepTutor (reported) | `TOKEN_MONITOR_DEEPTUTOR_DB_PATH` | ✅ | — | — |
+| <img src=".github/assets/tools-icon/deeptutor-estimated.svg" width="28" alt="DeepTutor estimates" /> | DeepTutor (estimated) | `TOKEN_MONITOR_DEEPTUTOR_DB_PATH` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/gemini.png" width="28" alt="Gemini" /> | Gemini | Gemini 앱 5시간 / 주간 한도; 수동 Cookie | — | ✅ | — |
 | <img src=".github/assets/tools-icon/typesafe.png" width="28" alt="TypeSafe" /> | TypeSafe | TypeSafe Console Cookie (청구 잔액 및 토큰 사용량 기반 예상 지출) | — | ✅ | — |
 | <img src=".github/assets/tools-icon/openrouter.png" width="28" alt="OpenRouter" /> | OpenRouter | OpenRouter API 키 (사용량/키 한도, credits 접근 승인 시 잔액 표시; 공식 문서는 Management 키 지정) | — | ✅ | — |
@@ -319,6 +323,7 @@ Token Monitor는 **토큰 사용량**, **계정 한도**, **세션 상세**를 �
 - Unsloth Studio는 `studio.db`에서 Studio 채팅과 로컬 API의 추론 사용량을 추적합니다. 로컬 추론의 API 비용은 0이며, 식별 가능한 종량제 제공업체에는 Tokscale의 추정 가격을 사용합니다. 학습 토큰은 포함하지 않습니다. [Unsloth 데이터 소스 설명](docs/providers/unsloth.md)을 참고하세요.
 - Devin은 CLI 세션 로그와 기존 CLI 데이터베이스, Desktop의 ACP SQLite 및 NDJSON 기록을 읽습니다. 기본 `devin-cloud` 에이전트는 서버에서 사용량을 측정하므로 Desktop 사용량을 표시하려면 로컬에 토큰 수가 기록되어야 합니다. [데이터 소스 및 중복 처리 규칙](docs/providers/devin.md)을 참고하세요.
 - Notion AI는 내부 API를 사용합니다. `token_v2` Cookie를 수동으로 붙여넣고 Business/Enterprise 워크스페이스 ID를 명시해야 합니다. Token Monitor는 익명화된 Standard 및 Select 응답을 포함한 테스트 데이터로 검증합니다. 자세한 내용은 [Notion 데이터 소스 설명](docs/providers/notion.md)을 참고하세요.
+- [DeepTutor 설정 및 정확도](docs/providers/deeptutor.md): 같은 도구의 보고된 값과 추정값을 별도로 선택합니다. 기본적으로 꺼져 있으며 호환되는 파서 릴리스가 필요합니다.
 - Manus는 macOS/Windows 데스크톱 세션을 자동으로 읽으며 Linux를 포함한 모든 OS에서 수동 웹 세션도 지원합니다. 월간 크레딧, 리프레시 한도와 잔액은 같은 비공개 내부 API를 사용하며 호환성을 보장하지 않습니다. [Manus 데이터 소스 설명](docs/providers/manus.md)을 참고하세요.
 - Hark는 macOS에서 로그인된 데스크톱 세션을 읽거나, 모든 OS에서 세션 쿠키를 붙여넣을 수 있습니다. 계정 단위의 일간·월간 토큰 풀을 표시합니다. [Hark 데이터 소스 설명](docs/providers/hark.md)을 참고하세요.
 - MiniMax Code는 CLI가 기록하는 로컬 세션 기록(`~/.minimax` 또는 `MINIMAX_DATA_DIR` / `MAVIS_DATA_DIR`, `~/.mavis`와 `~/.minimax-<profile>` / `~/.mavis-<profile>` 포함)과 `tokscale headless mcode`로 캡처한 실행을 읽습니다. 양쪽에 모두 있는 같은 턴은 한 번만 집계됩니다.

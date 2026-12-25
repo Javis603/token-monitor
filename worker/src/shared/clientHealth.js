@@ -201,6 +201,7 @@ const CLIENT_SOURCE_CHECK_IDS = Object.freeze([
   'copilot-otel-exporter',
   'copilot-session-store',
   'copilot-session-state',
+  'deeptutor-ledger',
   DEVIN_CLI_SOURCE_CHECK_ID,
   DEVIN_CLI_SESSIONS_CHECK_ID,
   DEVIN_DESKTOP_SOURCE_CHECK_ID,

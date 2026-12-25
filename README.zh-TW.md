@@ -31,7 +31,7 @@
 
 ## 什麼是 Token Monitor？
 
-一款桌面應用程式，即時顯示 Claude Code、Codex、Cursor、GitHub Copilot、Cherry Studio 等 59+ 種 AI 編程工具的 Token 用量與 AI 工具額度，具備即時多裝置同步與歷史使用趨勢功能，並支援依工具、裝置、模型、會話或專案分項顯示。它會出現在你目光所及之處：主視窗、MacBook 瀏海、選單列或系統匣、螢幕邊緣、懸浮小窗，以及原生 macOS 小工具。
+一款桌面應用程式，即時顯示 Claude Code、Codex、Cursor、GitHub Copilot、Cherry Studio 等 61+ 種 AI 編程工具的 Token 用量與 AI 工具額度，具備即時多裝置同步與歷史使用趨勢功能，並支援依工具、裝置、模型、會話或專案分項顯示。它會出現在你目光所及之處：主視窗、MacBook 瀏海、選單列或系統匣、螢幕邊緣、懸浮小窗，以及原生 macOS 小工具。
 
 ## 支援的工具
 
@@ -84,6 +84,8 @@
     <img src=".github/assets/tools-icon/opencodereview.png" width="40" alt="OpenCodeReview" title="OpenCodeReview" />
     <img src=".github/assets/tools-icon/raven.png" width="40" alt="Raven" title="Raven" />
     <img src=".github/assets/tools-icon/augment.png" width="40" alt="Augment Code" title="Augment Code" />
+    <img src=".github/assets/tools-icon/deeptutor.svg" width="40" alt="DeepTutor (reported)" title="DeepTutor (reported)" />
+    <img src=".github/assets/tools-icon/deeptutor-estimated.svg" width="40" alt="DeepTutor (estimated)" title="DeepTutor (estimated)" />
     <img src=".github/assets/tools-icon/gemini.png" width="40" alt="Gemini" title="Gemini" />
     <img src=".github/assets/tools-icon/typesafe.png" width="40" alt="TypeSafe" title="TypeSafe" />
     <img src=".github/assets/tools-icon/openrouter.png" width="40" alt="OpenRouter" title="OpenRouter" />
@@ -185,7 +187,7 @@ brew install --cask token-monitor
 
 ### 用量追蹤
 
-- **即時 Token 追蹤**：Claude Code、Codex、Cursor、GitHub Copilot、Antigravity、OpenCode 等 46+ 種 AI 工具，每輪對話後 UI 在數秒內更新（完整清單見上方表格）
+- **即時 Token 追蹤**：Claude Code、Codex、Cursor、GitHub Copilot、Antigravity、OpenCode 等 48+ 種 AI 工具，每輪對話後 UI 在數秒內更新（完整清單見上方表格）
 - **即時 Token 速率**：可選顯示的即時讀數，以 `tok/s` 顯示生成速度或以 `tok/min` 顯示總消耗
 - **單一會話明細**：點進某個會話，可看每則提問的 Token 消耗，並展開查看每次回覆的 Token 拆分與用到的工具（開啟時才即時讀取本機 transcript 或資料庫，絕不同步）
 - **會話搜尋與篩選**：可依標題、工具、模型或 ID 搜尋會話、依工具篩選，並看出同步過來的會話來自哪部裝置
@@ -290,6 +292,8 @@ Token Monitor 對 Token 用量、帳戶額度與會話明細分別支援：
 | <img src=".github/assets/tools-icon/opencodereview.png" width="28" alt="OpenCodeReview" /> | OpenCodeReview | `~/.opencodereview/sessions/**/*.jsonl` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/raven.png" width="28" alt="Raven" /> | Raven | `~/.raven/telemetry/usage-*.jsonl` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/augment.png" width="28" alt="Augment Code" /> | Augment Code | `~/.augment/sessions/*.json` | ✅ | — | — |
+| <img src=".github/assets/tools-icon/deeptutor.svg" width="28" alt="DeepTutor" /> | DeepTutor (reported) | `TOKEN_MONITOR_DEEPTUTOR_DB_PATH` | ✅ | — | — |
+| <img src=".github/assets/tools-icon/deeptutor-estimated.svg" width="28" alt="DeepTutor estimates" /> | DeepTutor (estimated) | `TOKEN_MONITOR_DEEPTUTOR_DB_PATH` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/gemini.png" width="28" alt="Gemini" /> | Gemini | Gemini app 的 5 小時／每週額度；手動 Cookie | — | ✅ | — |
 | <img src=".github/assets/tools-icon/typesafe.png" width="28" alt="TypeSafe" /> | TypeSafe | TypeSafe Console Cookie（帳單餘額及根據 token 用量估算花費） | — | ✅ | — |
 | <img src=".github/assets/tools-icon/openrouter.png" width="28" alt="OpenRouter" /> | OpenRouter | OpenRouter API 金鑰（查詢用量／金鑰上限；獲授權存取 credits 時顯示餘額，官方文件指定 Management 金鑰） | — | ✅ | — |
@@ -319,6 +323,7 @@ Token Monitor 對 Token 用量、帳戶額度與會話明細分別支援：
 - Unsloth Studio 從 `studio.db` 追蹤 Studio 對話與本機 API 的推論用量。本機推論的 API 費用為零；可識別的按量計費供應商使用 Tokscale 的價格估算。不包含訓練 Token。詳見 [Unsloth 資料來源說明](docs/providers/unsloth.md)。
 - Devin 讀取 CLI 會話日誌、舊版 CLI 資料庫，以及 Desktop 的 ACP SQLite 與 NDJSON 記錄。預設的 `devin-cloud` 代理在伺服器端計量；Desktop 需要本機記錄的 token 數才能回報用量。詳見 [Devin 資料來源與重疊計算規則](docs/providers/devin.md)。
 - Notion AI 使用內部 API，需手動貼上 `token_v2` Cookie 與明確的 Business/Enterprise 工作區 ID。Token Monitor 使用包含已去識別化標準與自選積分回應的測試樣本驗證。詳見 [Notion 資料來源說明](docs/providers/notion.md)。
+- [DeepTutor 設定與計數精度](docs/providers/deeptutor.md)：同一工具分為「回報值」與「估算值」兩個可選統計項，預設關閉；需要配套解析器版本。
 - Manus 支援 macOS／Windows 桌面工作階段自動讀取，所有 OS（含 Linux）也可手動輸入網頁工作階段。每日／每月額度與點數餘額使用相同的未公開內部介面，不保證相容性。詳見 [Manus 資料來源說明](docs/providers/manus.md)。
 - Hark 在 macOS 上讀取已登入的桌面工作階段，任何系統都可以貼上工作階段 cookie。顯示帳戶級的每日與每月 token 池。詳見 [Hark 資料來源說明](docs/providers/hark.md)。
 - MiniMax Code 讀取 CLI 寫入的本機工作階段記錄，位於 `~/.minimax` 或 `MINIMAX_DATA_DIR` / `MAVIS_DATA_DIR`（亦包括 `~/.mavis` 與 `~/.minimax-<profile>` / `~/.mavis-<profile>`），並加上以 `tokscale headless mcode` 擷取的執行；兩邊都有的同一輪只計一次。

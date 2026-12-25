@@ -32,6 +32,7 @@ const { antigravityConversationSummaryCandidates } = require('./providers/antigr
 const { cliContextPath } = require('./providers/antigravity/cliContext');
 const { cursorDesktopWatchRoots, isCursorDesktopStateWrite } = require('./providers/cursor/desktopState');
 const { catpawDatabaseName } = require('./providers/catpaw/paths');
+const { DEEPTUTOR_CLIENTS } = require('./providers/deeptutor/paths');
 const { isDshSessionLogName } = require('./providers/dsh/sessionFiles');
 const { SELF_SYNC_KINDS } = require('./selfSyncThrottle');
 const { FSEVENTS_LIMIT_CODE } = require('./macFileWatcher');
@@ -837,6 +838,16 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   bound('pi', sourceRoots('pi', 'pi-sessions'), recursiveSourceFiles(name => name.endsWith('.jsonl')));
   bound('goose', candidates.goose || [], directChildOnly((name) => GOOSE_DB_WATCH_PATTERN.test(name)));
   bound('cherrystudio', withBasename('cherrystudio', 'Data'), directChildOnly((name) => CHERRY_STUDIO_DB_WATCH_PATTERN.test(name)));
+  for (const client of DEEPTUTOR_CLIENTS) {
+    for (const root of rootsByClient[client] || []) {
+      if (root.id !== 'deeptutor-ledger' || !root.sourcePath) continue;
+      const ledger = comparablePath(path.basename(root.sourcePath));
+      bound(client, [root.dir], directChildOnly((name) => {
+        const file = comparablePath(name);
+        return file === ledger || file === ledger + '-wal';
+      }));
+    }
+  }
   bound('catpaw', candidates.catpaw || [], directChildOnly((name) => catpawDatabaseName(name.replace(/-wal$/, ''))));
   bound('unsloth', candidates.unsloth || [], directChildOnly((name) => UNSLOTH_DB_WATCH_PATTERN.test(name)));
   bound('devin', sourceRoots('devin', 'devin-cli-db'), (parts) => {
