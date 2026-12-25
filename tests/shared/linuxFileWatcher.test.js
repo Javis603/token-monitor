@@ -269,7 +269,7 @@ test('replaced target parent directory reattaches shared file-symlink watch to n
     fs.symlinkSync(target, link, 'file');
 
     const open = streams(t);
-    const { events } = await start(t, root);
+    const { watcher, events } = await start(t, root);
     const oldStream = open.get(outside);
     assert.ok(oldStream);
 
@@ -283,10 +283,14 @@ test('replaced target parent directory reattaches shared file-symlink watch to n
     const newStream = open.get(outside);
     assert.notEqual(newStream, oldStream);
 
-    // Writes delivered on the replacement directory watch still reach `link`.
+    // Stop the 1s retry timer and drain pending work so this assertion proves
+    // the replacement directory watch callback itself delivers the write.
+    clearInterval(watcher.retry);
+    await delay(30);
+    const before = events.filter(([event, f]) => event === 'change' && f === link).length;
     fs.appendFileSync(target, 'v3\n');
     newStream.notify('change', 'a.jsonl');
-    await until(() => events.filter(([event, f]) => event === 'change' && f === link).length >= 2);
+    await until(() => events.filter(([event, f]) => event === 'change' && f === link).length === before + 1);
   });
 
 test('a failed stability stat keeps the original event until recovery or close', async t => {
