@@ -37,9 +37,7 @@ const count = (value) => Number(value).toLocaleString("en-US");
 /** A distance, in the unit people are ranked by. */
 const short = (value) => (state.sort === "cost" ? cost : tokens)(value);
 /** What someone is ranked by, with every token. Everything else is short. */
-// Without a known price there is no cost to show, which is not the same as free.
-const costOf = (row) => (row.cost === null ? "—" : cost(row.cost));
-const amount = (row, id) => (id === "cost" ? costOf(row) : count(row.tokens));
+const amount = (row, id) => (id === "cost" ? cost(row.cost) : count(row.tokens));
 const nameOf = (person) => person.name || person.login;
 const avatarUrl = (id, size) => `https://avatars.githubusercontent.com/u/${id}?s=${size}&v=4`;
 const toolColor = (id) => charts.clientColors[id] || charts.clientColors.default;
@@ -566,6 +564,8 @@ function paintPerson() {
   const share = (value, total) => new Intl.NumberFormat(locale(), { style: "percent", maximumFractionDigits: 1 }).format(value / (total || 1));
   const parts = [["cacheRead", "dashboard.anatomy.cacheRead"], ["cacheWrite", "dashboard.anatomy.cacheWrite"], ["input", "dashboard.anatomy.input"], ["output", "leaderboard.output"], ["unclassified", "dashboard.tooltip.unclassified"]].filter(([key]) => totals[key] > 0);
   const largest = (rows) => rows[0]?.tokens || 1;
+  // What has no public name is many things at once, so it comes last at any size.
+  const shown = (rows) => rows.slice(0, 8).sort((a, b) => (a.name === "other") - (b.name === "other"));
   const prompt = totals.cacheRead + totals.cacheWrite + totals.input;
 
   const rise = view.rankLine(ranks, 560, 120);
@@ -592,8 +592,8 @@ function paintPerson() {
     statList(stats),
     h("section", { class: "lb-card" }, h("h3", {}, app("dashboard.heatmap.title"), metric), canvas, legend),
     h("div", { class: "lb-shares" },
-      section(app("leaderboard.tools"), app("leaderboard.allTime"), detail.tools.slice(0, 8).map(row => shareRow(icon(row.name), catalog.CLIENT_LABELS[row.name] || row.name, tokens(row.tokens), costOf(row), row.tokens / largest(detail.tools) * 100, toolColor(row.name)))),
-      section(app("leaderboard.models"), app("leaderboard.allTime"), detail.models.slice(0, 8).map(row => shareRow(modelIcon(row.name), modelName(row.name), tokens(row.tokens), costOf(row), row.tokens / largest(detail.models) * 100, charts.modelColor(row.name)))),
+      section(app("leaderboard.tools"), app("leaderboard.allTime"), shown(detail.tools).map(row => shareRow(icon(row.name), catalog.CLIENT_LABELS[row.name] || row.name, tokens(row.tokens), cost(row.cost), row.tokens / largest(detail.tools) * 100, toolColor(row.name)))),
+      section(app("leaderboard.models"), app("leaderboard.allTime"), shown(detail.models).map(row => shareRow(modelIcon(row.name), modelName(row.name), tokens(row.tokens), cost(row.cost), row.tokens / largest(detail.models) * 100, charts.modelColor(row.name)))),
       section(app("dashboard.anatomy.title"), prompt ? `${say("hitRate")} ${share(totals.cacheRead, prompt)}` : "", parts.map(([key, label]) => shareRow(null, app(label), tokens(totals[key]), share(totals[key], totals.tokens), totals[key] / totals.tokens * 100, "var(--sky)")))));
   periodChoices("person-period");
   if (focused) holder.querySelector(`[data-focus="${focused}"], [data-id="${focused}"]`)?.focus({ preventScroll: true });

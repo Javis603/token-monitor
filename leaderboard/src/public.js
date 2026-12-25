@@ -13,8 +13,6 @@ const LIVE_MS = 30 * 60_000;
 const HEATMAP_DAYS = 370;
 const USD = 1e6;
 const dollars = (micro) => Math.round(micro / USD * 100) / 100;
-// No model with a public price is free, so nothing at all means that no price is known.
-const knownCost = (micro) => micro ? dollars(micro) : null;
 const PERSON = 'id, login, name, status, utc_offset, by_month, recent, show_live, live_at, live_tool, day_key, week_key';
 
 async function readBoard(db, key, sort) {
@@ -133,7 +131,7 @@ export async function getMix(url, db, kind) {
   const period = checkPeriod(url.searchParams.get('period') || 'month');
   const row = await db.prepare('SELECT built_at, data FROM boards WHERE key = ? AND sort = ?').bind(period, kind).first();
   return { period, builtAt: row?.built_at ?? null,
-    rows: row ? JSON.parse(row.data).map(item => ({ ...item, cost: knownCost(item.cost) })) : [] };
+    rows: row ? JSON.parse(row.data).map(item => ({ ...item, cost: dollars(item.cost) })) : [] };
 }
 
 export async function getPerson(login, db, now) {
@@ -161,7 +159,7 @@ export async function getPerson(login, db, now) {
     return position < 0 ? [] : [[period, { ...figures(board, position), people: board.ids.length }]];
   }));
   const since = addDays(today, -HEATMAP_DAYS);
-  const list = (rows) => byTokens(rows).map(([name, [value, micro]]) => ({ name, tokens: value, cost: knownCost(micro) }));
+  const list = (rows) => byTokens(rows).map(([name, [value, micro]]) => ({ name, tokens: value, cost: dollars(micro) }));
   return {
     ...identity(account, now), today, periods,
     totals: { tokens, cost: dollars(cost), unpricedTokens, input, output, cacheRead, cacheWrite, unclassified, messages },

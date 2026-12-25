@@ -54,6 +54,9 @@ test('the preview adds up the newest day of the devices that count', () => {
   const device = (included, date, tokens) => ({ included, latest: { date, tools: [{ name: 'codex', tokens, cost: tokens / 10 }], models: [{ name: 'other', tokens, cost: 0 }] } });
   const day = latestDay([device(true, '2026-12-23', 5), device(true, '2026-12-23', 7), device(true, '2026-12-20', 100), device(false, '2026-12-23', 1000)]);
   assert.deepEqual(day, { date: '2026-12-23', tools: [{ name: 'codex', tokens: 12, cost: 1.2 }], models: [{ name: 'other', tokens: 12, cost: 0 }] });
+  const mixed = device(true, '2026-12-23', 5);
+  mixed.latest.models.push({ name: 'gpt-5.5', tokens: 3, cost: 0 }, { name: 'gpt-5.4', tokens: 4, cost: 0 });
+  assert.deepEqual(latestDay([mixed]).models.map(row => row.name), ['gpt-5.4', 'gpt-5.5', 'other'], 'what has no public name comes last');
   assert.equal(latestDay([device(false, '2026-12-23', 5)]), null);
   assert.equal(latestDay([device(true, '2026-12-23', 5)], '2026-12-24'), null, 'from before joining');
 });
