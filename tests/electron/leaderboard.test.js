@@ -711,8 +711,32 @@ test('a synced device sends for itself while it is signed in, and through this A
   await server.call('DELETE', '/v1/token', { key: own });
   await changed(desktop, historyDay('2026-12-23', 400));
   await runTimer();
-  assert.deepEqual(sent(), [[deviceSource('desktop'), ['2026-12-23']]], 'only what changed since it signed in');
+  assert.deepEqual(sent(), [[deviceSource('desktop'), ['2026-12-23', '2026-12-22']]], 'from the start, as the service may hold other days by now');
   assert.equal((await board())[0].tokens, 650);
+});
+
+test('an App without past usage does not withdraw days a synced device sent for itself', async (t) => {
+  const desktop = deviceHistory('desktop', historyDay('2026-12-22', 40), historyDay('2026-12-23', 300));
+  const { app, server, store, runTimer, board } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200)), desktop] });
+  await app.join();
+  await runTimer();
+  const { sources } = store.requests.at(-1).body;
+  server.db.sqlite.exec('DELETE FROM keys');
+  await app.refreshAccount();
+  const own = await server.join(1, 'ann', deviceSource('desktop'));
+  await server.upload(own, sources.filter(({ id }) => id === deviceSource('desktop')));
+  server.advance(300);
+  await app.join({ includePast: false });
+  await runTimer();
+  await server.call('DELETE', '/v1/token', { key: own });
+  for (const tokens of [310, 320]) {
+    desktop.history.daily[1] = historyDay('2026-12-23', tokens);
+    server.advance(300);
+    app.usageChanged();
+    await runTimer();
+  }
+  await runTimer().catch(() => {});
+  assert.equal((await board())[0].tokens, 200 + 40 + 320);
 });
 
 test('leaving deletes the account, and a failed request keeps the App signed in', async (t) => {

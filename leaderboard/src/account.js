@@ -76,7 +76,8 @@ function renameDevice(db, hash, source) {
     `UPDATE usage SET source = ?2 WHERE (account_id, source) = (${mine})`,
     `UPDATE accounts SET rev = rev + 1, price_rev = '',
       all_time = (SELECT json_group_object(iif(key = mine.source, ?2, key), json(value)) FROM json_each(accounts.all_time) WHERE key <> ?2),
-      left_out = (SELECT json_group_array(value) FROM (SELECT value FROM json_each(accounts.left_out) UNION SELECT mine.source) WHERE value <> ?2)
+      left_out = (SELECT json_group_array(value) FROM (SELECT value FROM json_each(accounts.left_out) UNION SELECT mine.source) WHERE value <> ?2),
+      starts = json_patch(starts, json_object(mine.source, NULL, ?2, json_extract(starts, '$."' || mine.source || '"')))
       FROM (${mine}) AS mine WHERE id = mine.account_id`,
     'UPDATE keys SET source = ?2 WHERE hash = ?1'
   ].map(sql => db.prepare(sql).bind(hash, source));

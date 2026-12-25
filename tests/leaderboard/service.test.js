@@ -71,10 +71,38 @@ test('signing out with a key that was never used drops the choices that came wit
   const service = await createService(t);
   const own = await service.join(1, 'ann', A);
   await service.upload(own, [source(A, usage(1000)), source(B, usage(500))]);
-  const unused = await service.token(1, 'ann', A, '', { fresh: true, leaveOut: [B] });
+  const unused = await service.token(1, 'ann', A, '', { since: TODAY, leaveOut: [B] });
   assert.equal((await service.call('DELETE', '/v1/token', { key: unused })).status, 200);
   assert.equal((await board(service)).rows[0].tokens, 1500);
   assert.equal((await service.call('GET', '/v1/me', { key: own })).status, 200, 'the key from before still works');
+});
+
+test('a device that left out past usage keeps its start when another one sends for it', async (t) => {
+  const service = await createService(t);
+  const relay = await service.join(1, 'ann', A);
+  const past = dayWithoutParts(usage(1000, '2026-10-01'), 100);
+  const relayed = async (...days) => {
+    service.advance(900);
+    await service.upload(relay, [source(A, usage(100)), { ...source(B, ...days), allTime: [1500, 150, 1100, 50, 0] }]);
+    return (await board(service, 'period=all')).rows[0].tokens;
+  };
+  const signOut = (key) => service.call('DELETE', '/v1/token', { key });
+  assert.equal(await relayed(past, usage(500)), 1600);
+
+  await signOut(await service.join(1, 'ann', B, '', { since: TODAY }));
+  assert.equal(await relayed(past, usage(500)), 600);
+  assert.equal(service.db.sqlite.prepare('SELECT all_time FROM accounts').get().all_time, '{}');
+
+  const again = await service.join(1, 'ann', B, '', { since: '2026-12-24' });
+  const C = device('c');
+  await service.call('PATCH', '/v1/me', { key: again, body: { source: C } });
+  assert.deepEqual(JSON.parse(service.db.sqlite.prepare('SELECT starts FROM accounts').get().starts), { [C]: TODAY }, 'the first start, under its new name');
+
+  await signOut(await service.join(1, 'ann', C));
+  service.advance(900);
+  await service.upload(relay, [source(C, past, usage(500))]);
+  assert.equal((await board(service, 'period=all')).rows[0].tokens, 1600, 'signing in with past usage lifts it');
+  assert.equal((await service.call('POST', '/v1/token', { body: { code: 'x', verifier: 'y', since: 'today' } })).status, 400);
 });
 
 test('a device that signs in is not overwritten by a relayed copy already on its way', async (t) => {
@@ -107,7 +135,7 @@ test('a failed count does not cost a device its new key, and is made up for with
   const { prepare } = service.db;
   t.mock.method(console, 'error', () => {});
   service.db.prepare = (sql) => { if (sql.startsWith('SELECT source, month, data')) throw new Error('D1 is busy'); return prepare(sql); };
-  const key = await service.join(1, 'ann', B, '', { fresh: true });
+  const key = await service.join(1, 'ann', B, '', { since: TODAY });
   service.db.prepare = prepare;
   assert.match(key, /^[a-f0-9]{64}$/);
   await service.rebuild();
@@ -992,7 +1020,7 @@ test('a sign-in whose key never reached the App changes nothing', async (t) => {
   const relay = await service.join(1, 'ann', A);
   const [C, past] = [device('c'), usage(1000, '2026-12-22')];
   await service.upload(relay, [source(A, usage(100)), source(B, past, usage(300)), source(C, usage(50))]);
-  const key = await service.token(1, 'ann', B, '', { fresh: true, leaveOut: [C] });
+  const key = await service.token(1, 'ann', B, '', { since: TODAY, leaveOut: [C] });
   service.advance(300);
   await service.upload(relay, [source(B, usage(400)), source(C, usage(60))]);
   assert.equal((await board(service)).rows[0].tokens, 1560, 'the others still speak for it');
@@ -1021,7 +1049,7 @@ test('signing in again on a device replaces its key once the App has the new one
 test('two first requests with the same key start over once', async (t) => {
   const service = await createService(t);
   await service.upload(await service.join(1, 'ann', A), [source(A, usage(100)), source(B, usage(300, '2026-12-22'))]);
-  const key = await service.token(1, 'ann', B, '', { fresh: true });
+  const key = await service.token(1, 'ann', B, '', { since: TODAY });
   service.interrupt('before', () => service.upload(key, [source(B, usage(70))]));
   assert.equal((await service.call('GET', '/v1/me', { key })).status, 200);
   assert.equal((await board(service)).rows[0].tokens, 170);
