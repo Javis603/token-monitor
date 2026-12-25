@@ -76,7 +76,7 @@ test('a failed count does not cost a device its new key, and is made up for with
   const { prepare } = service.db;
   t.mock.method(console, 'error', () => {});
   service.db.prepare = (sql) => { if (sql.startsWith('SELECT source, month, data')) throw new Error('D1 is busy'); return prepare(sql); };
-  const key = await service.join(1, 'ann', B, '', true);
+  const key = await service.join(1, 'ann', B, '', { fresh: true });
   service.db.prepare = prepare;
   assert.match(key, /^[a-f0-9]{64}$/);
   await service.rebuild();
@@ -175,6 +175,18 @@ test('a device whose days lost their token types takes them from its all-time to
   service.advance(900);
   await service.upload(await service.join(1, 'ann', B), [source(B, usage(1000), usage(1000, '2026-10-01'), usage(1000, '2026-10-02'))]);
   assert.deepEqual(await totals(), [1400, 350, 1750, 0, 0], 'full days replace the total');
+});
+
+test('leaving out devices while signing in keeps the all-time total of the others', async (t) => {
+  const service = await createService(t);
+  const lost = (tokens) => [dayWithoutParts(usage(tokens, '2026-10-01'), 100), dayWithoutParts(usage(tokens, '2026-10-02'), 100)];
+  const total = [2000, 250, 1200, 50, 0];
+  await service.upload(await service.join(1, 'ann', A), [source(A, usage(500)), { ...source(B, ...lost(700)), allTime: [1400, 90, 900, 10, 0] },
+    { ...source(device('c'), ...lost(1000)), allTime: total }, { ...source(device('d'), ...lost(800)), allTime: [1600, 90, 900, 10, 0] }]);
+  const key = await service.join(1, 'ann', A, '', { leaveOut: [A, B, device('d')] });
+  assert.equal((await service.call('GET', '/v1/me', { key })).status, 200, 'never the device that signs in');
+  const { all_t: tokens, all_time: allTime } = service.db.sqlite.prepare('SELECT all_t, all_time FROM accounts').get();
+  assert.deepEqual([tokens, JSON.parse(allTime)], [2500, { [device('c')]: total }]);
 });
 
 test('a model without a public price loses its name and takes the reported cost, up to a ceiling', async (t) => {

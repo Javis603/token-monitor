@@ -65,7 +65,7 @@ To take a new price at once, run `npm run update:prices`, read the change and de
 | `GET, POST /login`, `GET /auth/callback` | Browser | GitHub sign-in, then a redirect to the App on `127.0.0.1` with a one-time code |
 | `GET /joined` | Browser | Where the App sends the browser once it holds its key |
 | `GET /signin` | Website | GitHub sign-in, then back to `SITE_URL` with the account number, username and display name. No key, nothing stored |
-| `POST /v1/token` | App | Swap that code and the PKCE verifier for an upload key. `fresh` drops the days stored for this device |
+| `POST /v1/token` | App | Swap that code and the PKCE verifier for an upload key. `fresh` drops the days stored for this device, `leaveOut` lists the devices to leave out |
 | `POST /v1/usage` | App, upload key | Send changed days |
 | `GET, PATCH, DELETE /v1/me` | App, upload key | Status, live setting, leaving out another device, leave |
 | `GET /account` | Browser | Sign out devices or erase data without the App |

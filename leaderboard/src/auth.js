@@ -4,8 +4,9 @@
 // together with the PKCE verifier the App kept, and buys an upload-only key. The App
 // never sees a GitHub token.
 import { HttpError, hmac, randomToken, readJson, sameSecret, sha256 } from './http.js';
-import { deleteAccount, dropDevice, recount } from './account.js';
+import { deleteAccount, dropDevices, leaveOutDevices, recount } from './account.js';
 import { TEXT, page } from './pages.js';
+import { isSource } from './usage.js';
 
 const CODE_MS = 60_000;
 // Signing in again replaces the oldest device beyond these.
@@ -45,15 +46,16 @@ function parseLogin(url) {
   const value = (name) => url.searchParams.get(name) || '';
   const port = Number(value('port'));
   if (!Number.isInteger(port) || port < 1024 || port > 65_535 || !/^[\w-]{16,128}$/.test(value('state'))
-    || !/^[\w-]{43}$/.test(value('challenge')) || !/^[a-f0-9]{32}$/.test(value('source'))) return null;
+    || !/^[\w-]{43}$/.test(value('challenge')) || !isSource(value('source'))) return null;
   const login = { port, state: value('state'), challenge: value('challenge'), source: value('source'),
     ...(Object.hasOwn(TEXT, value('lang')) ? { lang: value('lang') } : {}) };
   return { ...login, path: `/login?${new URLSearchParams(login)}` };
 }
 
 export async function exchangeCode(request, env, now) {
-  const { code, verifier, fresh } = await readJson(request, 1024);
+  const { code, verifier, fresh, leaveOut = [] } = await readJson(request, 8192);
   if (typeof code !== 'string' || typeof verifier !== 'string') throw new HttpError(400, 'invalid_code');
+  if (!Array.isArray(leaveOut) || !leaveOut.every(isSource)) throw new HttpError(400, 'invalid_setting');
   const db = env.LEADERBOARD;
   const key = randomToken();
   const [codeHash, hash] = [await sha256(code), await sha256(key)];
@@ -68,14 +70,17 @@ export async function exchangeCode(request, env, now) {
     db.prepare(`DELETE FROM keys WHERE hash IN (SELECT hash FROM keys WHERE account_id = (SELECT account_id FROM keys WHERE hash = ?)
       ORDER BY created_at DESC LIMIT -1 OFFSET ?)`).bind(hash, MAX_KEYS),
     // Without past usage, what another device relayed for this one goes as well.
-    ...(fresh === true ? dropDevice(db, 'SELECT account_id, source FROM keys WHERE hash = ?', hash) : []),
+    ...(fresh === true ? dropDevices(db, 'SELECT account_id, source FROM keys WHERE hash = ?1', hash) : []),
+    // With the key, so that nobody joins without the choice they made.
+    ...(leaveOut.length ? leaveOutDevices(db, `SELECT mine.account_id, value AS source FROM keys AS mine, json_each(?2)
+      WHERE mine.hash = ?1 AND value <> mine.source`, hash, JSON.stringify(leaveOut)) : []),
     // A relayed copy already on its way has to notice that this device now speaks for itself.
     db.prepare('UPDATE accounts SET rev = rev + 1 WHERE id = (SELECT account_id FROM keys WHERE hash = ?)').bind(hash),
     db.prepare('SELECT id, created_at FROM accounts WHERE id = (SELECT account_id FROM keys WHERE hash = ?)').bind(hash)
   ]);
   const [account] = done.at(-1).results;
   if (!account) throw new HttpError(400, 'invalid_code');
-  if (fresh === true) await recount(db, account.id, now);
+  if (fresh === true || leaveOut.length) await recount(db, account.id, now);
   // Tells the App whether this is the membership it knew: joining again after leaving is a new one.
   return { key, account: `${account.id}-${account.created_at}` };
 }

@@ -57,6 +57,8 @@ function checkRows(value, fields, field, rename) {
 }
 
 const toolName = (name) => TOOLS.has(name) ? name : OTHER;
+// The App's hash that tells one device from another.
+export const isSource = (value) => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 const modelName = (name) => /^[a-z0-9][\w.:/@+ -]{0,79}$/i.test(name) ? name : OTHER;
 const sumTokens = (rows) => Object.values(rows).reduce((sum, row) => sum + row[0], 0);
 
@@ -70,7 +72,7 @@ export function parseUpload(body, now) {
   const allTime = new Map();
   let days = 0;
   for (const source of body.sources) {
-    if (!/^[a-f0-9]{32}$/.test(source?.id) || sources.has(source.id)) throw invalid('source');
+    if (!isSource(source?.id) || sources.has(source.id)) throw invalid('source');
     if (!Array.isArray(source.days)) throw invalid('days');
     if ((days += source.days.length) > MAX_DAYS) throw invalid('days');
     const byDate = new Map();

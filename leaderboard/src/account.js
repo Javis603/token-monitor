@@ -3,6 +3,7 @@ import { HttpError, readJson } from './http.js';
 import { PUBLIC_TAG, refresh, removeFromBoards } from './boards.js';
 import { loadPrices } from './prices.js';
 import { requireKey } from './upload.js';
+import { isSource } from './usage.js';
 
 export async function purgePublic(ctx) {
   const cleared = await ctx.cache?.purge({ tags: [PUBLIC_TAG] });
@@ -21,15 +22,22 @@ export async function deleteAccount(db, ctx, id) {
   await purgePublic(ctx);
 }
 
-// Statements that remove everything stored for one device, whichever device sent it. `which`
-// selects its account_id and source.
-export const dropDevice = (db, which, ...values) => [
+// Statements that remove everything stored for some devices of one account, whichever device sent
+// it. `which` selects their account_id and source, with numbered parameters as it is used twice.
+export const dropDevices = (db, which, ...values) => [
   db.prepare(`DELETE FROM usage WHERE (account_id, source) IN (${which})`).bind(...values),
-  db.prepare(`UPDATE accounts SET rev = rev + 1, price_rev = '', all_time = json_remove(all_time, '$."' || gone.source || '"')
-    FROM (${which}) AS gone WHERE accounts.id = gone.account_id`).bind(...values)
+  db.prepare(`UPDATE accounts SET rev = rev + 1, price_rev = '', all_time = (SELECT json_group_object(kept.key, json(kept.value))
+    FROM json_each(accounts.all_time) AS kept WHERE (accounts.id, kept.key) NOT IN (${which}))
+    WHERE id IN (SELECT account_id FROM (${which}))`).bind(...values)
 ];
 
-/** Counts again after dropDevice(). If this fails, the job that runs every minute does it. */
+// Signed out as well: a device that uploads for itself would bring its usage back.
+export const leaveOutDevices = (db, which, ...values) => [
+  db.prepare(`DELETE FROM keys WHERE (account_id, source) IN (${which})`).bind(...values),
+  ...dropDevices(db, which, ...values)
+];
+
+/** Counts again after dropDevices(). If this fails, the job that runs every minute does it. */
 export async function recount(db, id, now) {
   try {
     await loadPrices(db);
@@ -50,10 +58,8 @@ export async function handleMe(request, env, ctx, path) {
   if (path === '' && request.method === 'PATCH') {
     const { showLive, leaveOut } = await readJson(request, 1024);
     if (leaveOut !== undefined) {
-      if (!/^[a-f0-9]{32}$/.test(leaveOut) || leaveOut === own) throw new HttpError(400, 'invalid_setting');
-      // Signed out as well: a device that uploads for itself would bring its usage back.
-      await db.batch([db.prepare('DELETE FROM keys WHERE account_id = ? AND source = ?').bind(id, leaveOut),
-        ...dropDevice(db, 'SELECT ? AS account_id, ? AS source', id, leaveOut)]);
+      if (!isSource(leaveOut) || leaveOut === own) throw new HttpError(400, 'invalid_setting');
+      await db.batch(leaveOutDevices(db, 'SELECT ?1 AS account_id, ?2 AS source', id, leaveOut));
       await recount(db, id, Date.now());
       return { leaveOut };
     }

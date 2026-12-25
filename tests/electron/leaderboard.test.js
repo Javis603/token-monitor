@@ -36,7 +36,7 @@ async function createApp(t, { devices, browser, prices = {}, key = '' } = {}) {
       if (store.offline) throw new TypeError('fetch failed');
       if (init.body) store.requests.push({ path: url.slice(ORIGIN.length), body: JSON.parse(init.body) });
       if (init.method === 'GET') store.reads.push(url.slice(ORIGIN.length));
-      const answer = store.answer?.(url) || await server.appFetch(url, { ...init, signal: undefined });
+      const answer = await store.answer?.(url) || await server.appFetch(url, { ...init, signal: undefined });
       if (store.lost && init.body) throw new TypeError('fetch failed');
       return answer;
     },
@@ -304,7 +304,7 @@ test('a choice made while an upload is prepared or sent counts for it', async (t
 
   app.setPace(86_400);
   await app.setDeviceIncluded(deviceSource('desktop'), true);
-  store.answer = () => { store.answer = null; void app.setDeviceIncluded(deviceSource('desktop'), false); };
+  store.answer = async () => { store.answer = null; await app.setDeviceIncluded(deviceSource('desktop'), false); };
   await runTimer();
   assert.equal((await board())[0].tokens, 500);
   assert.deepEqual(waits(), [300_000], 'left out while it was sent, which does not wait a day');
@@ -379,6 +379,26 @@ test('leaving out a device that signed in itself removes its usage and signs it 
   assert.equal((await server.upload(desktop, own(350))).status, 401);
   store.offline = true;
   await assert.rejects(app.setDeviceIncluded(deviceSource('desktop'), false), 'not shown as left out when the service did not hear of it');
+});
+
+test('joining without a device that signed in itself does the same', async (t) => {
+  const [laptop, desktop, tablet] = [200, 300, 400].map((tokens, index) => deviceHistory(['laptop', 'desktop', 'tablet'][index], historyDay('2026-12-23', tokens)));
+  const { app, server, store, runTimer, board } = await createApp(t, { devices: [laptop, desktop, tablet] });
+  const keys = {};
+  for (const { deviceId, history } of [desktop, tablet]) {
+    const source = deviceSource(deviceId);
+    keys[deviceId] = await server.join(1, 'ann', source);
+    await server.upload(keys[deviceId], planUpload({ devices: [{ source, included: true, days: history.daily }], sent: {}, publicModel: () => 'gpt-6-1-sol' }).sources);
+  }
+  assert.equal((await board())[0].tokens, 700);
+
+  await app.preview();
+  await app.join({ excluded: [deviceSource('desktop')] });
+  assert.equal((await board())[0].tokens, 400, 'gone at once');
+  await runTimer();
+  assert.equal((await board())[0].tokens, 600);
+  const status = async (key) => (await server.call('GET', '/v1/me', { key })).status;
+  assert.deepEqual([await status(keys.desktop), await status(keys.tablet), await status(store.key)], [401, 200, 200]);
 });
 
 test('without past history, only days from joining onwards are sent', async (t) => {

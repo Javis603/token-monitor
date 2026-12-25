@@ -400,7 +400,7 @@ export function createLeaderboardService(options: ServiceOptions) {
       onChange();
       const source = member?.source || deviceSource(options.localDeviceId());
       try {
-        const { key: next, account: joined } = await signIn({ url, source, fresh: !includePast, fetch: options.fetch, openExternal: options.openExternal, language: options.language(), signal: joining.signal });
+        const { key: next, account: joined } = await signIn({ url, source, fresh: !includePast, leaveOut: excluded, fetch: options.fetch, openExternal: options.openExternal, language: options.language(), signal: joining.signal });
         // Another GitHub account, or one joined anew, holds nothing from this App.
         const known = member?.account === joined ? member : null;
         // A device left out before stays out when it was not there to choose.

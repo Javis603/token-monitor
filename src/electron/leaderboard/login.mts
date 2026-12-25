@@ -9,6 +9,8 @@ type SignInOptions = {
   source: string;
   /** The service drops what other devices sent for this one. */
   fresh: boolean;
+  /** Devices whose days the service drops and which it signs out. */
+  leaveOut: string[];
   fetch: typeof fetch;
   openExternal: (url: string) => Promise<unknown> | void;
   language: string;
@@ -24,7 +26,7 @@ const loginError = (code: string) => Object.assign(new Error(`Leaderboard sign-i
  * The browser ends on the service's own page, once it is known whether joining worked.
  * Gives the upload key and the membership it is for.
  */
-export async function signIn({ url, source, fresh, fetch: request, openExternal, language, signal, timeoutMs = TIMEOUT_MS }: SignInOptions): Promise<{ key: string; account: string }> {
+export async function signIn({ url, source, fresh, leaveOut, fetch: request, openExternal, language, signal, timeoutMs = TIMEOUT_MS }: SignInOptions): Promise<{ key: string; account: string }> {
   const state = crypto.randomBytes(24).toString('base64url');
   const verifier = crypto.randomBytes(32).toString('base64url');
   const stop = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
@@ -56,7 +58,7 @@ export async function signIn({ url, source, fresh, fetch: request, openExternal,
     try {
       const response = await request(`${url}/v1/token`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, redirect: 'error',
-        body: JSON.stringify({ code, verifier, fresh }), signal: stop
+        body: JSON.stringify({ code, verifier, fresh, leaveOut }), signal: stop
       });
       const { key = '', account = '' } = response.ok ? await response.json() : {};
       joined = /^[a-f0-9]{64}$/.test(key);
