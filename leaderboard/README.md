@@ -67,7 +67,7 @@ To take a new price at once, run `npm run update:prices`, read the change and de
 | `GET /signin` | Website | GitHub sign-in, then back to `SITE_URL` with the account number, username and display name. No key, nothing stored |
 | `POST /v1/token` | App | Swap that code and the PKCE verifier for an upload key. `fresh` drops the days stored for this device. `leaveOut` and `include` list the devices to leave out and to count again. All three wait for the first request with that key |
 | `POST /v1/usage` | App, upload key | Send changed days |
-| `GET, PATCH, DELETE /v1/me` | App, upload key | Status, live setting, devices to leave out or include, leave |
+| `GET, PATCH, DELETE /v1/me` | App, upload key | Status, live setting, devices to leave out or include, a new `source` for this device, leave |
 | `GET /account` | Browser | Sign out devices or erase data without the App |
 | `GET /review`, `GET, POST /review/:login` | Browser, maintainer | Accounts held back, one account's days, `approve` or `hide` |
 | `GET /v1/board?period=&sort=&offset=&near=` | Anyone | Ranking, 50 a page. `period` is `day`, `week`, `month` or `all` |
@@ -87,6 +87,7 @@ An upload is `{ offset, sources: [{ id, allTime?, days: [{ date, tools, models }
 - **A signed-in device speaks for itself.** Copies of its usage relayed by another device are ignored.
 - **A key counts from its first use.** The answer that carries it can get lost. Until the App has used it, `keys.choice` holds what was chosen while signing in, nothing is deleted and other devices can still send for this one.
 - **A device left out is left out of the account.** `accounts.left_out` lists them. Its days go, it is signed out and copies relayed by any other device are ignored, until one of them includes it again or it signs in itself. Each App keeps a copy of the list and follows the one that `/v1/me` and `/v1/usage` answer with.
+- **A device follows its Device ID.** Its source is a hash of that ID, by which the other devices know it too. After a change the App gives its key the new source. The stored days move along, and the old one is left out, so that a late copy does not count twice.
 - **Account-wide tools take the largest copy.** Every device reports the same Cursor account. Two Cursor accounts on two devices are therefore under-counted.
 - **Cost is what the App reported.** Only the App sees each request, and long requests, faster service and longer caches are dearer. Priced from a day's totals instead, the same usage would change its cost when its token types arrive by sync. The model's dearest public prices are the limit, see `modelCost()`, because the App allows custom prices. Without a reported cost the plain public price applies.
 - **Old days of a synced device lose their token types.** Device sync carries them for 30 days. Such a day never replaces a fuller copy of the same usage. Its upload then carries `allTime`, the types of its whole history, for the personal page. Signing in on that device sends the full days.

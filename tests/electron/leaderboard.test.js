@@ -19,7 +19,7 @@ const deviceHistory = (deviceId, ...daily) => ({ deviceId, displayName: `${devic
 async function createApp(t, { devices, browser, prices = {}, key = '' } = {}) {
   // Noon on this computer, so 23 December is today in every time zone.
   const server = await createService(t, { now: new Date(2026, 11, 23, 12).toISOString() });
-  const store = { key, state: null, devices, requests: [], reads: [], lookups: [], finish: finishInBrowser };
+  const store = { key, state: null, devices, deviceId: 'laptop', requests: [], reads: [], lookups: [], finish: finishInBrowser };
   const timers = new Map();
   let nextTimer = 1;
   async function finishInBrowser(url, user = { id: 1, login: 'ann', name: 'Ann' }) {
@@ -45,7 +45,7 @@ async function createApp(t, { devices, browser, prices = {}, key = '' } = {}) {
     credentials: { read: () => store.key, write: (key) => { store.savedFirst = { ...store.state, key: store.key }; store.key = key; }, remove: () => { store.key = ''; } },
     readState: () => store.state,
     writeState: (state) => { store.state = state && JSON.parse(JSON.stringify(state)); },
-    localDeviceId: () => 'laptop',
+    localDeviceId: () => store.deviceId,
     loadDevices: async () => { await store.reading?.(); return store.devices; },
     lookupPrice: async (model) => {
       store.lookups.push(model);
@@ -284,6 +284,32 @@ test('leaving a device out removes its days and keeps the rest', async (t) => {
   await app.setDeviceIncluded(deviceSource('desktop'), false);
   await runTimer();
   assert.equal((await board())[0].tokens, 200);
+});
+
+test('a new Device ID moves the days along, and another computer can still leave this one out', async (t) => {
+  const laptop = (id, tokens) => deviceHistory(id, historyDay('2026-12-22', 1000), historyDay('2026-12-23', tokens));
+  const { app, server, store, runTimer, board } = await createApp(t, { devices: [laptop('laptop', 200)] });
+  await app.join();
+  await runTimer();
+  const desktop = await server.join(1, 'ann', deviceSource('desktop'));
+
+  store.requests = [];
+  store.deviceId = 'studio';
+  store.devices = [laptop('laptop', 210), laptop('studio', 250)];
+  assert.deepEqual((await app.preview()).map(row => [row.source, row.local]), [[deviceSource('laptop'), false], [deviceSource('studio'), true]]);
+  app.usageChanged();
+  while (store.requests.length < 2) await runTimer();
+  assert.deepEqual(store.requests.map(({ path, body }) => [path, body.source || body.sources.map(({ id, days }) => [id, days.map(day => day.date)])]), [
+    ['/v1/me', deviceSource('studio')], ['/v1/usage', [[deviceSource('studio'), ['2026-12-23']]]]
+  ], 'only what changed is sent, and nothing for the old name');
+  assert.equal((await board())[0].tokens, 1250);
+
+  app.setPaused(true);
+  store.deviceId = 'office';
+  await app.refreshAccount();
+  await server.call('PATCH', '/v1/me', { key: desktop, body: { leaveOut: [deviceSource('office')] } });
+  assert.equal((await board()).length, 0);
+  assert.equal((await app.refreshAccount()).phase, 'signed_out');
 });
 
 test('a choice made while an upload is prepared or sent counts for it', async (t) => {

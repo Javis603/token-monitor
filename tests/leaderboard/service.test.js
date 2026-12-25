@@ -90,6 +90,64 @@ test('a renamed device with identical numbers is counted once', async (t) => {
   assert.equal((await board(service)).rows[0].tokens, 1000);
 });
 
+test('a device with a new Device ID keeps its days, and what others sent for it does not add to them', async (t) => {
+  const service = await createService(t);
+  const C = device('c');
+  const relay = await service.join(1, 'ann', A);
+  const key = await service.join(1, 'ann', B);
+  const lost = dayWithoutParts(usage(1000, '2026-10-01'), 100);
+  await service.upload(key, [{ ...source(B, lost, usage(500)), allTime: [1500, 150, 1100, 50, 0] }]);
+  await service.upload(relay, [source(A, usage(100)), { ...source(C, usage(450)), allTime: [450, 0, 0, 0, 0] }]);
+  assert.equal((await board(service, 'period=all')).rows[0].tokens, 2050, 'counted under both names');
+  const totals = (await service.call('GET', '/v1/people/ann')).body.totals;
+
+  const rename = (id) => service.call('PATCH', '/v1/me', { key, body: { source: id } });
+  assert.deepEqual((await rename(C)).body, { leftOut: [B] });
+  assert.deepEqual((await rename(C)).body, { leftOut: [B] }, 'asked again after a lost answer');
+  assert.equal((await board(service, 'period=all')).rows[0].tokens, 1600);
+  const { unclassified, output } = (await service.call('GET', '/v1/people/ann')).body.totals;
+  assert.deepEqual([unclassified, output], [0, totals.output - 45], 'its all-time total moved along');
+
+  service.advance(900);
+  await service.upload(relay, [source(A, usage(100)), source(B, usage(510)), source(C, usage(460))]);
+  assert.equal((await board(service, 'period=all')).rows[0].tokens, 1600, 'late copies under either name');
+  await service.upload(key, [source(C, usage(600))]);
+  assert.equal((await board(service, 'period=all')).rows[0].tokens, 1700);
+
+  assert.deepEqual((await rename(B)).body, { leftOut: [C] }, 'back to the first name');
+  assert.equal((await board(service, 'period=all')).rows[0].tokens, 1700);
+  assert.equal((await rename('desktop')).status, 400);
+  assert.deepEqual((await service.call('PATCH', '/v1/me', { key: relay, body: { leaveOut: [B] } })).body, { leftOut: [B, C] });
+  assert.equal((await board(service, 'period=all')).rows[0].tokens, 100);
+  assert.equal((await rename(C)).status, 401);
+});
+
+test('a device that takes the Device ID of another one replaces it, also when counting again fails', async (t) => {
+  const service = await createService(t);
+  const first = await service.join(1, 'ann', A);
+  await service.upload(first, [source(A, usage(100))]);
+  const key = await service.join(1, 'ann', B);
+  await service.upload(key, [source(B, usage(300))]);
+  const { prepare } = service.db;
+  t.mock.method(console, 'error', () => {});
+  service.db.prepare = (sql) => { if (sql.startsWith('SELECT source, month, data')) throw new Error('D1 is busy'); return prepare(sql); };
+  assert.equal((await service.call('PATCH', '/v1/me', { key, body: { source: A } })).status, 200);
+  service.db.prepare = prepare;
+  assert.equal((await service.upload(first, [source(A, usage(200))])).status, 401);
+  await service.rebuild();
+  assert.equal((await board(service)).rows[0].tokens, 300);
+});
+
+test('an upload under way while its device gets a new Device ID adds nothing under the old one', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  service.advance(900);
+  service.interrupt('after', () => service.call('PATCH', '/v1/me', { key, body: { source: B } }));
+  await service.upload(key, [source(A, usage(200))]);
+  assert.equal((await board(service)).rows[0].tokens, 100);
+});
+
 test('Cursor usage takes the largest device copy instead of adding them', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);

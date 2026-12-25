@@ -178,9 +178,7 @@ export function createLeaderboardService(options: ServiceOptions) {
     const latest = new Date(now() + 14 * 60 * 60_000).toISOString().slice(0, 10);
     return rows.filter(row => row.historyAvailable).map(row => {
       const local = row.deviceId === localId;
-      // The key belongs to the id this computer signed in with, even if it is renamed.
-      const source = local && member ? member.source : deviceSource(row.deviceId);
-      return { source, local, name: row.displayName || row.deviceId, days: (row.history?.daily || []).filter(day => day.date <= latest), period: row.periods?.allTime };
+      return { source: deviceSource(row.deviceId), local, name: row.displayName || row.deviceId, days: (row.history?.daily || []).filter(day => day.date <= latest), period: row.periods?.allTime };
     });
   }
 
@@ -200,6 +198,20 @@ export function createLeaderboardService(options: ServiceOptions) {
     timer = setTimer(upload, Math.max(0, nextAt - now(), paceAt() - now()));
   }
 
+  /** Other devices know this one by its Device ID, so the service has to follow a new one. */
+  async function followDeviceId() {
+    const source = deviceSource(options.localDeviceId());
+    if (!member || member.source === source) return;
+    const startedIn = session;
+    const { leftOut } = await call('/v1/me', { method: 'PATCH', body: { source } });
+    if (session !== startedIn || !member) return;
+    // The service keeps the days under the new name, so they are not sent again.
+    const own = member.sent[member.source] || {};
+    setExcluded(leftOut);
+    member = { ...member, source, sent: { ...member.sent, [source]: own } };
+    options.writeState(member);
+  }
+
   async function uploadOnce() {
     const current = member as Membership;
     const startedIn = session;
@@ -207,6 +219,7 @@ export function createLeaderboardService(options: ServiceOptions) {
     dirty = false;
     pressing = false;
     try {
+      await followDeviceId();
       const rows = await devices();
       const publicModel = await publicModels(rows);
       const plan = planUpload({
@@ -214,7 +227,7 @@ export function createLeaderboardService(options: ServiceOptions) {
         sent: current.sent, since: current.since, publicModel
       });
       if (member !== current) {
-        // The person paused, left out a device or signed in again since: start over.
+        // The person paused, left out a device, renamed this one or signed in again since: start over.
         dirty = true;
         pressing ||= wasPressing;
         return;
@@ -298,8 +311,9 @@ export function createLeaderboardService(options: ServiceOptions) {
   async function refreshAccount() {
     if (!key || !member) return status();
     const startedIn = session;
-    const { excluded } = member;
     try {
+      await followDeviceId();
+      const excluded = member?.excluded;
       const me = await call('/v1/me');
       if (session !== startedIn) return status();
       // An upload that failed keeps its message until one works.

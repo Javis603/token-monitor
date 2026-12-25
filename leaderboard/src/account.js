@@ -57,7 +57,26 @@ export function chooseDevices(db, hash, { leaveOut, include }) {
   ];
 }
 
-/** Counts again after dropDevices(). If this fails, the job that runs every minute does it. */
+/**
+ * Statements that give the device with the key `hash` another source, with everything stored for it.
+ * The other devices know it by that one from now on, so what they already sent for it goes, and its
+ * old name is left out. Asked again after a lost answer, they change nothing.
+ */
+function renameDevice(db, hash, source) {
+  const mine = 'SELECT account_id, source FROM keys WHERE hash = ?1 AND source <> ?2';
+  const account = `SELECT account_id FROM (${mine})`;
+  return [
+    ...['usage', 'keys'].map(table => `DELETE FROM ${table} WHERE source = ?2 AND account_id = (${account})`),
+    `UPDATE usage SET source = ?2 WHERE (account_id, source) = (${mine})`,
+    `UPDATE accounts SET rev = rev + 1, price_rev = '',
+      all_time = (SELECT json_group_object(iif(key = mine.source, ?2, key), json(value)) FROM json_each(accounts.all_time) WHERE key <> ?2),
+      left_out = (SELECT json_group_array(value) FROM (SELECT value FROM json_each(accounts.left_out) UNION SELECT mine.source) WHERE value <> ?2)
+      FROM (${mine}) AS mine WHERE id = mine.account_id`,
+    'UPDATE keys SET source = ?2 WHERE hash = ?1'
+  ].map(sql => db.prepare(sql).bind(hash, source));
+}
+
+/** Counts again after the days of a device went. If this fails, the job that runs every minute does it. */
 export async function recount(db, id, now) {
   try {
     await loadPrices(db);
@@ -75,14 +94,15 @@ export async function handleMe(request, env, ctx, { account_id: id, hash }, path
     return { login: account.login, name: account.name, status: account.status, reasons: JSON.parse(account.reasons), showLive: Boolean(account.show_live), leftOut: JSON.parse(account.left_out) };
   }
   if (path === '' && request.method === 'PATCH') {
-    const { showLive, ...devices } = await readJson(request, 8192);
+    const { showLive, source, ...devices } = await readJson(request, 8192);
     if (showLive === undefined) {
+      if (source !== undefined && !isSource(source)) throw new HttpError(400, 'invalid_setting');
       const choice = deviceChoice(devices);
-      const done = await db.batch([...chooseDevices(db, hash, choice),
+      const done = await db.batch([...(source ? renameDevice(db, hash, source) : chooseDevices(db, hash, choice)),
         db.prepare('SELECT left_out FROM accounts WHERE id = (SELECT account_id FROM keys WHERE hash = ?)').bind(hash)]);
       const [account] = done.at(-1).results;
       if (!account) throw new HttpError(401, 'signed_out');
-      if (choice.leaveOut.length) await recount(db, id, Date.now());
+      if (source || choice.leaveOut.length) await recount(db, id, Date.now());
       return { leftOut: JSON.parse(account.left_out) };
     }
     if (typeof showLive !== 'boolean') throw new HttpError(400, 'invalid_setting');

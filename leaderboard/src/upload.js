@@ -79,12 +79,13 @@ async function store(db, key, upload, now) {
     db.prepare("SELECT hash, source FROM keys WHERE account_id = ? AND choice = ''").bind(key.account_id)
   ]);
   const account = accounts.results[0];
-  if (!account || !keys.results.some(row => row.hash === key.hash)) throw new HttpError(401, 'signed_out');
+  const own = keys.results.find(row => row.hash === key.hash)?.source;
+  if (!account || !own) throw new HttpError(401, 'signed_out');
 
   // A device that uploads for itself is the authority on its own usage, and one left out does not count.
   const leftOut = JSON.parse(account.left_out);
   const ignored = new Set([...keys.results.map(row => row.source), ...leftOut]);
-  const sources = [...upload.sources].filter(([source]) => source === key.source || !ignored.has(source));
+  const sources = [...upload.sources].filter(([source]) => source === own || !ignored.has(source));
 
   const today = localDay(now, upload.offset);
   const touched = new Set(sources.flatMap(([, days]) => [...days.keys()].map(date => date.slice(0, 7))));
@@ -128,7 +129,7 @@ async function store(db, key, upload, now) {
   if (!changedRows.size) return { changedDays: 0, status: account.status, leftOut };
 
   const log = JSON.parse(account.upload_log);
-  const tag = key.source.slice(0, 8);
+  const tag = own.slice(0, 8);
   checkSpacing(log, tag, now);
   log.push([now, tag, changedDates.size, growth]);
 
