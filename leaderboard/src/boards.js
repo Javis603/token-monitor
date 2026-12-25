@@ -2,7 +2,7 @@
 // a page view reads a board row and the 50 people on it instead of ranking anyone.
 import { DEFAULT_INTERVAL, accountFigures, isRaceLost, parseRows, updateAccount } from './upload.js';
 import { loadPrices, priceRev } from './prices.js';
-import { addDays, addSummaries, localDay, mergeRows, weekStart } from './usage.js';
+import { addDays, addSummaries, byTokens, localDay, mergeRows, weekStart } from './usage.js';
 
 // Cache tag on every public answer.
 export const PUBLIC_TAG = 'public';
@@ -104,7 +104,7 @@ async function buildMixes(db, now) {
     }
   });
   return PERIODS.flatMap(period => ['tools', 'models'].map(kind => putBoard(db, period, kind, now,
-    Object.entries(mixes[period][kind]).sort((a, b) => b[1][0] - a[1][0]).slice(0, 100)
+    byTokens(mixes[period][kind]).slice(0, 100)
       .map(([name, [tokens, cost, people]]) => ({ name, tokens, cost, people })))));
 }
 

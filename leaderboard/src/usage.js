@@ -2,9 +2,11 @@
 // day, and what that day costs. No database access here.
 import catalog from '../../src/shared/clientCatalog.js';
 import { HttpError } from './http.js';
-import { priceFor } from './prices.js';
+import { priceFor, publicName } from './prices.js';
 
 export const OTHER = 'other';
+// What has no public name is many things at once, so it comes after everything that has one.
+export const byTokens = (rows) => Object.entries(rows).sort((a, b) => (a[0] === OTHER) - (b[0] === OTHER) || b[1][0] - a[1][0]);
 const TOOLS = new Set(catalog.CLIENT_IDS);
 // These tools report the whole account on every device, so devices are not added.
 const ACCOUNT_WIDE_TOOLS = new Set(['cursor']);
@@ -173,8 +175,8 @@ export function summarize(days) {
       const [cost, unpriced] = modelCost(name, row);
       dayCost += cost;
       [row[0], cost, row[1], unpriced, row[2], row[3], row[4]].forEach((value, index) => { totals[index] += value; });
-      // A name without a public price may be private, so it is never listed.
-      addInto(m, priceFor(name)?.[0] || OTHER, [row[0], cost]);
+      // Any other name may be private, so it is never listed.
+      addInto(m, publicName(name) || OTHER, [row[0], cost]);
     }
     // The day's cost is split between tools by what they reported.
     const rows = Object.entries(tools);

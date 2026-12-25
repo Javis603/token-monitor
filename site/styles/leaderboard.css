@@ -301,6 +301,7 @@ html:has(#lbPerson[open]) { overflow: hidden; scrollbar-gutter: stable; }
   .lb-who { gap: 10px; }
   .lb-who b { font-size: 14.5px; }
   .lb-who .lb-icon { margin: 0 2px; font-size: 22px; }
+  .lb-who .lb-icon.is-dot { margin: 0 8px; }
   #lbPin { bottom: max(10px, env(safe-area-inset-bottom)); margin-inline: -8px; padding: 0 7px; }
   #lbPin.is-invite { padding: 11px 11px 11px 16px; font-size: 13.5px; line-height: 1.45; }
   /* A sheet from the bottom edge, with the ranking still showing above it. */

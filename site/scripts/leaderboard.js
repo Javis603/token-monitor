@@ -331,10 +331,14 @@ function personRow(row, note = `@${row.login}`) {
 
 function mixRow(row, index, most) {
   const isTool = state.view === "tools";
+  // Many models at once, so the row has no place of its own.
+  const isRest = !isTool && row.name === "other";
   return h("div", { class: "lb-row is-mix", style: { "--c": isTool ? toolColor(row.name) : charts.modelColor(row.name) } },
-    h("span", { class: `lb-rank${index < 3 ? ` is-top-${index + 1}` : ""}` }, String(index + 1)),
-    h("span", { class: "lb-who" }, isTool ? icon(row.name) : modelIcon(row.name), h("span", {}, h("b", {}, isTool ? catalog.CLIENT_LABELS[row.name] || row.name : modelName(row.name)), h("small", {}, say("users", { count: count(row.people) })))),
-    h("span", { class: "lb-mix is-share" }, h("i", { style: { width: `${row.people / most * 100}%` } })), figure(row, "tokens"), figure(row, "cost"));
+    h("span", { class: `lb-rank${index < 3 && !isRest ? ` is-top-${index + 1}` : ""}` }, isRest ? "" : String(index + 1)),
+    h("span", { class: "lb-who" }, isTool ? icon(row.name) : modelIcon(row.name), h("span", {}, h("b", {}, isTool ? catalog.CLIENT_LABELS[row.name] || row.name : modelName(row.name)), h("small", {}, isRest ? say("unlisted") : say("users", { count: count(row.people) })))),
+    h("span", { class: "lb-mix is-share" }, h("i", { style: { width: `${row.people / most * 100}%` } })), figure(row, "tokens"),
+    // Without a price there is no cost to show, which is not the same as free.
+    row.cost ? figure(row, "cost") : h("span", { class: figureClass("cost") }, "—"));
 }
 
 const ghost = (kind = "", width = null) => h("i", { class: `lb-ghost ${kind}`, style: width ? { width } : {} });
