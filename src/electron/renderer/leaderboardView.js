@@ -347,7 +347,7 @@
       const label = (/** @type {string} */ text) => h('div', 'label-row', h('span', '', text));
       if (status.phase === 'joined') return ownHeadline(board);
       closeHeadline();
-      dom.reconcileChildren(els.headline, [label('DEVELOPERS'),
+      dom.reconcileChildren(els.headline, [label('USERS'),
         h('div', 'leaderboard-mine', h('strong', 'total-number', board?.rows ? Number(board.people).toLocaleString('en-US') : boardError ? '—' : h('span', 'leaderboard-ghost-total ghost-fill')),
           status.phase === 'joining' ? button('leaderboard-join', t('leaderboard.waiting'), () => open('join'))
             : button('leaderboard-join', t(status.phase === 'signed_out' ? 'leaderboard.signInAgain' : 'leaderboard.joinShort'), () => open('join'))),
