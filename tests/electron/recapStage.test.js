@@ -1293,7 +1293,7 @@ test('opening particle assembly survives late session loads and replays when ret
     const workers = [];
     /** @type {Array<() => void>} */
     const idles = [];
-    /** @type {any[]} */
+    /** @type {any[][]} */
     const calls = [];
     let stageTime = 0;
     const stage = {
@@ -1413,7 +1413,7 @@ test('opening particle assembly survives late session loads and replays when ret
     h.setTime(0.2);
     h.calls.length = 0;
     h.controller.update(h.props({ sessions: h.sessions }));
-    assert.deepEqual(h.calls, [], 'late sessions must not reset the field or call show({ hold: true })');
+    assert.equal(h.calls.length, 0, 'late sessions must not reset the field or call show({ hold: true })');
     assert.equal(h.dealCount, 0, 'existing particle field is reused without re-dealing');
     assert.equal(h.root.classList.contains('is-held'), false);
     assert.ok(h.dots().length > initialDots, 'chapter bar adds newly available session chapters');
