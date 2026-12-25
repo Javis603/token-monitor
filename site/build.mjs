@@ -1,5 +1,6 @@
 import { buildReferences, references } from "./build-docs.mjs";
 import { buildAppDemo } from "./app-demo/buildAppDemo.mjs";
+import { addLeaderboardLink, buildLeaderboard } from "./build-leaderboard.mjs";
 import { mkdir, rm, writeFile, copyFile, readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { build as bundle, transform } from "esbuild";
@@ -7,6 +8,8 @@ import { build as bundle, transform } from "esbuild";
 const siteRoot = new URL("./", import.meta.url);
 const outputRoot = new URL("../_site/", import.meta.url);
 const siteOrigin = "https://javis-ai.com/token-monitor/";
+// Without it the site has no leaderboard page and no link to one.
+const leaderboardUrl = (process.env.TOKEN_MONITOR_LEADERBOARD_URL || "").replace(/\/+$/, "");
 const rootPkg = JSON.parse(await readFile(new URL("../package.json", siteRoot), "utf8"));
 const appVersion = String(rootPkg.version || "").trim();
 
@@ -49,6 +52,8 @@ const assets = [
   ...actionIconNames.map((name) => [`assets/icons/actions/${name}.svg`, `assets/icons/actions/${name}.svg`]),
   ...deviceIconNames.map((name) => [`assets/icons/devices/${name}.svg`, `assets/icons/devices/${name}.svg`]),
 ];
+
+const withLeaderboardLink = (page) => (leaderboardUrl ? addLeaderboardLink(page) : page);
 
 async function concat(files) {
   const parts = [];
@@ -110,7 +115,7 @@ await bundle({
 const rawLanguageScript = await readFile(new URL(languageFile, siteRoot), "utf8");
 const languageScript = await minifyJs(rawLanguageScript);
 const html = await readFile(new URL("index.html", siteRoot), "utf8");
-await writeFile(new URL("index.html", outputRoot), rewriteHtml(html, languageScript));
+await writeFile(new URL("index.html", outputRoot), withLeaderboardLink(rewriteHtml(html, languageScript)));
 
 for (const [src, dest] of assets) await copyFile(new URL(src, siteRoot), new URL(dest, outputRoot));
 
@@ -123,7 +128,7 @@ await writeFile(new URL("docs.js", outputRoot), await minifyJs(await readFile(ne
 const docPages = ["index", "app", "plugins", "plugin-quickstart", "plugin-ui", "plugin-data", "plugin-share"];
 for (const page of docPages) {
   const source = await readFile(new URL(`docs/${page}.html`, siteRoot), "utf8");
-  const docsHtml = rewriteDocs(source, languageScript);
+  const docsHtml = withLeaderboardLink(rewriteDocs(source, languageScript));
   await writeFile(new URL(`docs/${page}.html`, outputRoot), docsHtml);
 }
 
@@ -134,12 +139,14 @@ function rewriteDocs(source, langBoot) {
     .replace(/\s*<script src="\.\.\/scripts\/i18n\.js[^"]*" defer><\/script>[\s\S]*?<script src="\.\.\/scripts\/docs\.js[^"]*" defer><\/script>/, `\n    <script src="../app.js?v=${assetVersion}" defer></script>\n    <script src="../docs.js?v=${assetVersion}" defer></script>`);
 }
 
-await buildReferences({ siteRoot, outputRoot, rewrite: source => rewriteDocs(source, languageScript) });
+await buildReferences({ siteRoot, outputRoot, rewrite: source => withLeaderboardLink(rewriteDocs(source, languageScript)) });
 // The App's own renderer pages, embedded by the landing page (see app-demo/).
 await buildAppDemo({ siteRoot, outputRoot, assetVersion });
+if (leaderboardUrl) await buildLeaderboard({ siteRoot, outputRoot, assetVersion, languageScript, landing: html, api: leaderboardUrl });
 
 const sitemapPaths = [
   "",
+  ...(leaderboardUrl ? ["leaderboard/"] : []),
   "docs/",
   "docs/app.html",
   "docs/plugins.html",
