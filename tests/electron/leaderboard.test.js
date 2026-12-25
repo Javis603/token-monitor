@@ -658,6 +658,38 @@ test('leaving deletes the account, and a failed request keeps the App signed in'
   assert.deepEqual([store.key, store.state, await board()], ['', null, []]);
 });
 
+test('a late answer about an earlier membership leaves the one joined meanwhile alone', async (t) => {
+  const { app, server, store } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200))] });
+  await app.join();
+  const meanwhile = (act) => {
+    store.answer = async (url, init) => {
+      store.answer = null;
+      const answer = await server.appFetch(url, init);
+      await act();
+      return answer;
+    };
+  };
+  const rejoin = async () => {
+    assert.equal((await app.refreshAccount()).phase, 'signed_out');
+    await app.join();
+  };
+  const joined = async (status) => {
+    assert.deepEqual([status.phase, status.error, status.login], ['joined', '', 'ann']);
+    assert.ok(store.key && store.state);
+    assert.equal((await app.refreshAccount()).phase, 'joined', 'the service knows the key');
+  };
+  // Deleted, but the answer comes after the person signed in again.
+  meanwhile(rejoin);
+  await joined(await app.leave());
+  // The same for a key that had stopped working.
+  const { cookie } = await server.signIn('/account', { id: 1, login: 'ann', name: 'Ann' });
+  await server.call('POST', '/account/sign-out', { headers: { cookie, origin: ORIGIN } });
+  meanwhile(rejoin);
+  await joined(await app.leave());
+  meanwhile(async () => { await app.leave(); await app.join(); });
+  assert.equal((await app.setShowLive(true)).showLive, false);
+});
+
 test('leaving with a key that stopped working does not claim the data is gone', async (t) => {
   const { app, server, store, runTimer, board } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 100))] });
   await app.join();

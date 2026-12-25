@@ -492,18 +492,21 @@ export function createLeaderboardService(options: ServiceOptions) {
     },
 
     async setShowLive(showLive: boolean) {
+      const startedIn = session;
       await call('/v1/me', { method: 'PATCH', body: { showLive } });
-      if (account) account = { ...account, showLive };
+      if (session === startedIn && account) account = { ...account, showLive };
       onChange();
       return status();
     },
 
     /** Deletes everything the service holds. Local state goes only once that worked. */
     async leave() {
+      const startedIn = session;
       try {
         await call('/v1/me', { method: 'DELETE' });
       } catch (cause) {
         if ((cause as Failure).status !== 401) throw cause;
+        if (session !== startedIn) return status();
         // The key stopped working, so nothing was deleted. Signing in again makes that possible.
         session += 1;
         forget();
@@ -511,6 +514,8 @@ export function createLeaderboardService(options: ServiceOptions) {
         onChange();
         return status();
       }
+      // The person has joined again since, and that membership still exists.
+      if (session !== startedIn) return status();
       session += 1;
       forget();
       member = null;
