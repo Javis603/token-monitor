@@ -36,6 +36,12 @@
             <button class="tab" type="button" data-scope="year" aria-label="This year" data-i18n-aria-label="subscriptions.hero.scopeYear">YEAR</button>
             <button class="tab" type="button" data-scope="all" aria-label="All time" data-i18n-aria-label="subscriptions.hero.scopeAll">TOTAL</button>
           </nav>
+          <nav id="leaderboardScopeTabs" class="tabs leaderboard-scope-tabs" aria-label="Ranking period" data-i18n-aria-label="periodRange.tabsTitle">
+            <span class="tab-indicator" aria-hidden="true"></span>
+            <button class="tab" type="button" data-scope="day">DAY</button>
+            <button class="tab" type="button" data-scope="month">MONTH</button>
+            <button class="tab" type="button" data-scope="all">TOTAL</button>
+          </nav>
           <div id="monthPeriodMenu" class="view-switcher-menu period-menu hidden" popover="manual" role="menu" aria-labelledby="monthPeriodTab">
             <button class="view-switcher-menu-item" type="button" role="menuitemradio" data-fixed-period="month"><span class="view-switcher-menu-label" data-i18n="periodRange.month">This month</span></button>
             <button class="view-switcher-menu-item" type="button" role="menuitemradio" data-fixed-period="yesterday"><span class="view-switcher-menu-label" data-i18n="periodRange.yesterday">Yesterday</span></button>
@@ -125,6 +131,11 @@
                 <input id="discordRpcInput" type="checkbox" aria-describedby="discordRpcDescription" />
                 <span id="discordRpcDescription" class="settings-item-desc" data-i18n="settings.integrations.discordDescription">Show today's tokens, cost, and most-used AI tool in your Discord activity.</span>
               </div>
+              <button id="leaderboardSettingsRow" class="settings-item leaderboard-settings-row hidden" type="button">
+                <span class="settings-item-text settings-item-title is-prominent" data-i18n="leaderboard.title">Community leaderboard</span>
+                <span id="leaderboardSettingsValue" class="settings-item-value"></span>
+                <span class="settings-section-disclosure" aria-hidden="true"></span>
+              </button>
             </div>
             <div id="advancedSettingsGroup" class="settings-subgroup settings-page-card advanced-settings">
               <button id="advancedSettingsToggle" class="settings-group-header advanced-settings-toggle" type="button" aria-expanded="false" aria-controls="advancedSettingsDetails">
@@ -192,8 +203,10 @@
                   <div class="about-settings-diagnostics-heading" data-i18n="settings.about.diagnostics.title">Diagnostics &amp; support</div>
                   <p class="settings-note" data-i18n="settings.about.diagnostics.description">Create a redacted system diagnostic to help report issues.</p>
                   <div class="diagnostic-actions">
-                    <button id="generateDiagnosticButton" type="button" data-i18n="settings.about.diagnostics.generate">Generate report</button>
-                    <button id="copyDiagnosticButton" type="button" class="hidden" data-i18n="settings.about.diagnostics.copy" hidden>Copy report</button>
+                    <div class="settings-actions">
+                      <button id="generateDiagnosticButton" type="button" data-i18n="settings.about.diagnostics.generate">Generate report</button>
+                      <button id="copyDiagnosticButton" type="button" class="hidden" data-i18n="settings.about.diagnostics.copy" hidden>Copy report</button>
+                    </div>
                     <button id="previewDiagnosticButton" type="button" class="inline-link hidden" data-i18n="settings.about.diagnostics.preview" aria-expanded="false" aria-controls="diagnosticPreview" hidden>View report</button>
                     <button id="regenerateDiagnosticButton" type="button" class="inline-link hidden" data-i18n="settings.about.diagnostics.regenerate" hidden>Regenerate</button>
                   </div>
@@ -646,7 +659,7 @@
               <div class="settings-group-header"><span data-i18n="settings.appearance.group.usage">Usage display</span></div>
               <div class="checkbox-label settings-item"><span class="settings-item-text" data-reset-setting="showCompactTotalTokens"><label for="showCompactTotalTokensInput" class="settings-item-title" data-i18n="settings.appearance.compactTotalTokens">Show compact token total</label></span><input id="showCompactTotalTokensInput" type="checkbox" /></div>
               <div class="checkbox-label settings-item"><span class="settings-item-text" data-reset-setting="detailTokensUseCompactUnits"><label for="detailTokensUseCompactUnitsInput" class="settings-item-title" data-i18n="settings.appearance.detailCompactTokens">Compact detail tokens</label></span><input id="detailTokensUseCompactUnitsInput" type="checkbox" aria-describedby="detailTokensUseCompactUnitsNote" /><span id="detailTokensUseCompactUnitsNote" class="settings-note settings-item-desc" data-i18n="settings.appearance.detailCompactTokensNote">Use compact units in breakdown views and session details. Click any number to temporarily view the exact count.</span></div>
-              <div id="compactTokenUnitsRow" class="settings-item hidden"><span class="settings-item-text" data-reset-setting="compactTokenUnits"><label for="compactTokenUnitsInput" class="settings-item-title" data-i18n="settings.appearance.compactTokenUnits">Compact token units</label></span><select id="compactTokenUnitsInput"><option value="western" data-i18n="settings.appearance.compactTokenUnitsWestern">International (K/M/B)</option><option value="localized" data-i18n="settings.appearance.compactTokenUnitsLocalized">East Asian (萬/億)</option></select></div>
+              <div id="compactTokenUnitsRow" class="settings-item hidden"><span class="settings-item-text" data-reset-setting="compactTokenUnits"><label for="compactTokenUnitsInput" class="settings-item-title" data-i18n="settings.appearance.compactTokenUnits">Compact token units</label></span><select id="compactTokenUnitsInput"><option value="western" data-i18n="settings.appearance.compactTokenUnitsWestern">International (K/M/B/T)</option><option value="localized" data-i18n="settings.appearance.compactTokenUnitsLocalized">East Asian (萬/億/兆)</option></select></div>
               <div class="checkbox-label settings-item"><span class="settings-item-text" data-reset-setting="showLiveTokenRate"><label for="showLiveTokenRateInput" class="settings-item-title" data-i18n="settings.appearance.liveTokenRate">Show live token rate</label></span><input id="showLiveTokenRateInput" type="checkbox" aria-describedby="showLiveTokenRateNote" /><span id="showLiveTokenRateNote" class="settings-note settings-item-desc" data-i18n="settings.appearance.liveTokenRateNote">Show the latest generation speed in the footer. Click it to switch between tok/s and TPM.</span></div>
               <div id="liveTokenRateScopeRow" class="settings-item hidden"><span class="settings-item-text" data-reset-setting="liveTokenRateScope"><label for="liveTokenRateScopeInput" class="settings-item-title" data-i18n="settings.appearance.liveTokenRateScope">Live rate scope</label></span><select id="liveTokenRateScopeInput"><option value="all" data-i18n="settings.appearance.liveTokenRateScopeAll">All devices</option><option value="device" data-i18n="settings.appearance.liveTokenRateScopeDevice">This device</option></select></div>
             </div>
@@ -1654,6 +1667,8 @@
         </div>
       </section>
 
+      <section id="leaderboardTotalPanel" class="total-panel leaderboard-total-panel"></section>
+
       <section class="total-panel">
         <div class="label-row"><span>TOTAL TOKENS</span></div>
         <div class="total-number-row"><div id="totalTokens" class="total-number">0</div><div id="totalTokensCompact" class="total-compact hidden" aria-hidden="true"></div></div>
@@ -1678,7 +1693,18 @@
       <section id="fixedPeriodMessage" class="fixed-period-message hidden" role="status" aria-live="polite"></section>
 
       <section id="pluginMainPanel" class="plugin-main-panel hidden"></section>
-      <section id="homePanel" class="home-panel hidden"></section>
+      <section id="homePanel" class="home-panel hidden">
+        <div id="recapCard" class="recap-card" hidden>
+          <button id="recapCardPlay" class="recap-card-play" type="button">
+            <span class="recap-card-copy">
+              <strong data-i18n="recapInvite.cardTitle">Your yearly recap</strong>
+              <span data-i18n="recapInvite.play">Play</span>
+            </span>
+            <canvas id="recapCardPicture" class="recap-picture" role="img"></canvas>
+          </button>
+          <button id="recapCardDismiss" class="recap-card-dismiss" type="button" data-icon="x" aria-label="Don't show again" data-i18n-aria-label="recapInvite.dismiss"></button>
+        </div>
+      </section>
       <div id="sessionSearchHost" class="session-search-host hidden">
         <div class="session-search" role="search">
           <span class="session-search-field-icon" aria-hidden="true"></span>
@@ -1706,6 +1732,7 @@
       <section id="limitsPanel" class="limits-panel hidden"></section>
       <section id="trendsPanel" class="trends-panel hidden"></section>
       <section id="subscriptionsPanel" class="subscriptions-panel hidden"></section>
+      <section id="leaderboardPanel" class="leaderboard-panel hidden"></section>
       <div id="sessionToolFilter" class="session-tool-filter hidden" role="group">
         <button id="sessionToolPrevious" class="session-tool-scroll" type="button" disabled><span class="session-page-icon" aria-hidden="true"></span></button>
         <div id="sessionToolFilterItems" class="session-tool-filter-items"></div>
@@ -1785,6 +1812,15 @@
         <button id="syncContentCancel" type="button" data-i18n="settings.common.cancel" autofocus>Cancel</button>
         <button id="syncContentDialogRetry" type="button" data-i18n="settings.sync.content.retry" hidden>Reload sync status</button>
         <button id="syncContentConfirm" class="sync-content-primary" type="button" data-i18n="settings.sync.content.enableTitles">Enable title sync</button>
+      </div>
+    </dialog>
+    <dialog id="recapInvite" class="sync-content-dialog recap-invite" aria-labelledby="recapInviteTitle" aria-describedby="recapInviteCopy">
+      <canvas id="recapInvitePicture" class="recap-invite-picture recap-picture" role="img"></canvas>
+      <strong id="recapInviteTitle" data-i18n="recapInvite.title">Your yearly recap is ready</strong>
+      <p id="recapInviteCopy" data-i18n="recapInvite.copy">Watch your year in one short animation. Also in the Dashboard, under Recap.</p>
+      <div class="settings-actions">
+        <button id="recapInviteLater" type="button" data-i18n="recapInvite.later">Later</button>
+        <button id="recapInvitePlay" class="sync-content-primary" type="button" data-i18n="recapInvite.play" autofocus>Play</button>
       </div>
     </dialog>
     <button id="floatingBubbleTab" class="floating-bubble-tab" type="button" aria-label="Show Token Monitor" data-i18n-aria-label="floatingBubble.expand">
@@ -1979,9 +2015,11 @@
     <script src="trayTypography.js"></script>
     <script src="trayComposer.js"></script>
     <script src="diagnosticsPanel.js"></script>
+    <script src="leaderboardView.js"></script>
     <script src="notch/pageSettings.js"></script>
     <script src="displaySettings.js"></script>
     <script src="contentBlur.js"></script>
+    <script src="recapInvite.js"></script>
     <script src="limits/legacyAccountList.js"></script>
     <script src="limits/automaticAccountList.js"></script>
   <script src="limits/providerOwners/antigravity.js"></script>

@@ -59,7 +59,7 @@ let schema: ReturnType<typeof accountSchema> | undefined;
 const mainOnly = new Set([
   'edgeDockAllDisplaysSide', 'edgeDockDisplayPlacements', 'icloudRetiredDeviceIds', 'icloudWriterId',
   'limitAccountPresentationCacheIdentity', 'limitAccountPresentationPending', 'syncContentState',
-  'pluginSkinRef', 'antigravityLocalAccount', 'archivedClientUsage', ...accounts.rendererOmittedAccountKeys()
+  'pluginSkinRef', 'antigravityLocalAccount', 'archivedClientUsage', 'recapSeenYear', 'recapLaterYear', ...accounts.rendererOmittedAccountKeys()
 ]);
 
 function localAntigravityAccount(settings: Settings) {

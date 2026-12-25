@@ -3868,6 +3868,7 @@ test('TOKEN_MONITOR_WATCH_POLLING overrides the native watch default', () => {
 
 for (const { code, counts } of [
   { code: 'ENOSPC', counts: {} },
+  { code: 'WINDOWS_WATCH_FAILED', counts: {} },
   { code: 'FSEVENTS_LIMIT', counts: { directoryWatches: 4097, fileWatches: 12 } }
 ]) test(`${code} degrades to polling and stays there`, async () => {
   const tmp = withTmpHome([path.join('.claude', 'projects')]);
@@ -4126,7 +4127,7 @@ function withAliasedTmpHome(prepare) {
   return { base, alias, real };
 }
 
-test('watch roots reach chokidar canonicalised on Windows and untouched elsewhere', async () => {
+test('watch roots reach the backend canonicalised on Windows and untouched elsewhere', async () => {
   const { base, alias, real } = withAliasedTmpHome([path.join('.claude', 'projects')]);
   const originalHomedir = os.homedir;
   const originalSharedDir = process.env.TOKEN_MONITOR_SHARED_DIR;
@@ -4169,12 +4170,12 @@ test('watch roots reach chokidar canonicalised on Windows and untouched elsewher
       // The junction must have been resolved away. Handing libuv a path it will
       // report events under in a different form is what fires the fs-event
       // assert, and that abort is not something the watcher can recover from.
-      assert.deepEqual(watchedDirs, [path.join(real, '.claude', 'projects'), path.join(real, '.claude')]);
+      assert.deepEqual(watchedDirs, [path.join(real, '.claude')]);
       assert.equal(watchOptions.ignored(path.join(real, '.claude', 'sessions', '123.json')), false);
     } else {
       // Off Windows this must be identity: resolving here would make the watch
       // roots disagree with the paths tokscale is pointed at.
-      assert.deepEqual(watchedDirs, [path.join(alias, '.claude', 'projects'), path.join(alias, '.claude')]);
+      assert.deepEqual(watchedDirs, [path.join(alias, '.claude')]);
       assert.equal(watchOptions.ignored(path.join(alias, '.claude', 'sessions', '123.json')), false);
     }
   } finally {

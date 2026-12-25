@@ -425,11 +425,16 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
       const archiveKey = sessionKey(observation.client, observation.sessionId);
       if (!archiveKey) continue;
       if (sourceArchivedKeys.has(archiveKey)) continue;
-      const session = sessionWithRetainedSettings(observation, archive.sessions[archiveKey]?.periods?.[periodName]);
-      // An empty Today scan can leave zero rows in broader anchor deltas.
-      // Only a still-identified Today row proves a watch zero was observed.
-      if (watchToday && periodName !== 'today' && !hasUsage && !watchToday.sessions?.[archiveKey]) continue;
-      const entry = archive.sessions[archiveKey] || {
+      const retained = archive.sessions[archiveKey];
+      // When Today drops a session, the anchor delta leaves only its earlier
+      // days (possibly zero). That remainder cannot replace a whole period.
+      if (watchToday && periodName !== 'today' && !watchToday.sessions?.[archiveKey]) {
+        if (!hasUsage) continue;
+        const priorToday = retained?.periods?.today;
+        if (priorToday && hasSessionUsage(priorToday) && shouldApplyPeriod('today', retained, day)) continue;
+      }
+      const session = sessionWithRetainedSettings(observation, retained?.periods?.[periodName]);
+      const entry = retained || {
         client: session.client,
         sessionId: session.sessionId,
         capturedAt: capturedAtIso,
@@ -633,6 +638,10 @@ function addArchivedSession(period, session, archiveKey = null, shareSessions = 
 
   const archived = shareSessions ? { ...session, archived: true } : { ...cloneJson(session), archived: true };
   period.sessions[key] = archived;
+  addArchivedUsage(period, archived);
+}
+
+function addArchivedUsage(period, archived) {
   const tokens = Math.max(0, Math.round(numberValue(archived.totalTokens)));
   const cost = numberValue(archived.costUsd);
   const cacheRead = Math.max(0, Math.round(numberValue(archived.cacheReadTokens)));
@@ -669,6 +678,15 @@ function addArchivedSession(period, session, archiveKey = null, shareSessions = 
   }
 
   addSessionBreakdown(period, archived);
+}
+
+// An anchored row already contributes every day before Today. Restore only
+// the missing slice, using the same breakdown accounting as whole-row replay.
+function restoreWatchToday(period, key, today) {
+  const past = period.sessions[key];
+  const merged = mergePeriods({ sessions: { [key]: past } }, { sessions: { [key]: today } });
+  period.sessions[key] = { ...merged.sessions[key], archived: true };
+  addArchivedUsage(period, today);
 }
 
 // The session id is product-owned: the Pi-format header id is written by the
@@ -775,6 +793,17 @@ function applySessionUsageArchive(summary, archive, options = {}) {
     }
   }
   replayRetainedRows(retainedRows, forkParents, options.shareSessions === true);
+  if (next.sessionUsageArchiveFullScan === false) {
+    // Use only Today rows that survived alias and fork reconciliation. Absent
+    // broader rows already received their whole archived period above.
+    for (const { periodName, period, key } of retainedRows.values()) {
+      if (periodName !== 'today' || !period.sessions[key]?.archived) continue;
+      for (const name of ['month', 'allTime']) {
+        const past = periodContainer[name]?.sessions?.[key];
+        if (past && !past.archived) restoreWatchToday(targetFor(name), key, period.sessions[key]);
+      }
+    }
+  }
   return next;
 }
 
@@ -889,8 +918,8 @@ function writablePeriod(period) {
 
 // Native ranges hold only what the scan still finds, so a session whose source
 // files are gone is added back from its retained days, like Today, Month and
-// All Time take it from their retained periods. A session the range already
-// lists keeps its scanned row.
+// All Time take it from their retained periods. An anchored past row can
+// still need the Today contribution restored by applySessionUsageArchive.
 function applySessionDayArchive(summary, archive, options = {}) {
   let ranges = summary?.nativeRanges;
   const windows = summary?.nativeRangeWindows;
@@ -937,8 +966,16 @@ function applySessionDayArchive(summary, archive, options = {}) {
     const window = windows[name];
     if (!range || typeof range !== 'object' || !window?.start || !window?.end) continue;
     const relevant = window.start === window.end ? dayCandidates.get(window.start) : candidates;
+    const watchSessions = summary.sessionUsageArchiveFullScan === false && window.end === today
+      ? summary.today?.sessions : null;
     for (const [key, entry, archiveKey] of relevant) {
-      if (range.sessions?.[key]) continue;
+      if (range.sessions?.[key]) {
+        if (!watchSessions?.[key]?.archived) continue;
+        if (!targets.has(name)) targets.set(name, writablePeriod(range));
+        const target = targets.get(name);
+        if (!target.sessions[key].archived) restoreWatchToday(target, key, watchSessions[key]);
+        continue;
+      }
       const restored = sessionForRange(entry, window, today, key);
       if (!restored) continue;
       // Copied only once a row can reach the range, never written in place.

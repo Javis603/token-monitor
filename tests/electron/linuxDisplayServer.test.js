@@ -103,7 +103,8 @@ test('window positioning is available on X11 but not native Wayland', () => {
 
 test('native Wayland resizes preserve saved coordinates in the actual persistence callback', () => {
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const source = main.slice(main.indexOf('function persistBoundsSoon()'), main.indexOf('function applyZoomFactor'));
+  const source = main.slice(main.indexOf('function persistWindowBounds('), main.indexOf('function collapseFloatingBubble('))
+    + main.slice(main.indexOf('function persistBoundsSoon()'), main.indexOf('function applyZoomFactor'));
   for (const positionable of [false, true]) {
     let pending;
     let saves = 0;
@@ -113,6 +114,7 @@ test('native Wayland resizes preserve saved coordinates in the actual persistenc
       shouldPersistWindowBounds: () => true, stopPersistBoundsTimer: () => {},
       setTimeout: (fn) => { pending = fn; }, persistBoundsTimer: null,
       canPositionWindow: () => positionable, floatingBubbleState: { collapsed: false },
+      keepIntendedSize: require('../../src/electron/windowState').keepIntendedSize, restoredBounds: saved => saved,
       saveSettings: () => { saves++; }
     };
     vm.runInNewContext(source + '\npersistBoundsSoon();', context);

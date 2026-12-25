@@ -51,7 +51,7 @@ function recoveryFixture() {
     getSyncContentRuntime: () => ({ notifyStats: noop }), getAccountPresentationSync: () => ({ notifyStats: noop }),
     getLimitsHistoryStore: () => ({ record: () => effects.push('history') }), limitsHistoryController: null,
     migrateCodexAdditionalLimits: noop, syncCodexPresentationActiveAccount: noop,
-    scheduleMacWidgetSnapshot: () => effects.push('widget'), pluginRuntime: { publishStats: () => effects.push('plugins') },
+    scheduleMacWidgetSnapshot: () => effects.push('widget'), leaderboard: null, pluginRuntime: { publishStats: () => effects.push('plugins') },
     updateEdgeDockCells: () => effects.push('dock'), updateTrayDisplay: () => effects.push('tray'),
     maybeAdoptSharedSubscriptionRevision: noop,
     mode: 'sync',
