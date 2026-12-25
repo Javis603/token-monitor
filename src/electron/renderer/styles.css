@@ -13056,6 +13056,9 @@ button[data-icon=""]::before { content: none; }
   font-size: 0.78125rem;
   text-align: left;
 }
+/* Today and this week have no rank trend. */
+.leaderboard-list.is-plain,
+.leaderboard-panel .leaderboard-row.is-plain { grid-template-columns: minmax(20px, max-content) 24px minmax(0, 1fr) minmax(58px, max-content); }
 /* The list sizes the columns, so a long rank or amount moves every row alike.
    A highlight reaches past the text on both sides, the line under it does not. */
 .leaderboard-list > .leaderboard-row:not(.is-open, .is-wide) {

@@ -168,6 +168,8 @@ const listKey = (of = state) => (of.view === "people" ? `${of.period}|${of.sort}
 const everyone = () => ({ ...state, view: "people", scope: "all" });
 /** What everyone together used, drawn above every list. */
 const everyTool = () => ({ ...state, view: "tools" });
+/** Without a rank trend a row has neither its line nor its arrow. */
+const hasTrend = () => state.view === "people" && view.hasRankTrend(state.period);
 const placeKey = () => `${state.period}|${state.sort}|${me()}`;
 
 async function fetchList({ view, period, sort, scope }, offset) {
@@ -354,9 +356,12 @@ function paintHead() {
   const head = byId("lbHead");
   const isPeople = state.view === "people";
   const focused = head.contains(document.activeElement) ? document.activeElement.dataset.id : "";
-  head.className = `lb-row lb-head${isPeople ? "" : " is-mix"}`;
-  put(head, h("span"), isPeople ? h("span") : null, h("span", {}, isPeople ? say("members") : app(`leaderboard.${state.view}`)),
-    isPeople ? h("span", { class: "lb-trend" }, app("leaderboard.rankTrend")) : null, h("span", { class: "lb-mix" }, say(isPeople ? "mix" : "people")),
+  // While another period loads, the rows of the last one are still below it.
+  const shown = isPeople && byId("lbRows").querySelector("a.lb-row");
+  const trends = shown ? !shown.matches(".is-plain") : hasTrend();
+  head.className = `lb-row lb-head${trends ? "" : " is-plain"}`;
+  put(head, h("span"), trends ? h("span") : null, h("span", {}, isPeople ? say("members") : app(`leaderboard.${state.view}`)),
+    trends ? h("span", { class: "lb-trend" }, app("leaderboard.rankTrend")) : null, h("span", { class: "lb-mix" }, say(isPeople ? "mix" : "people")),
     ...SORTS.map(id => (isPeople
       ? button(figureClass(id), app(`leaderboard.sort.${id}`), () => { if (state.sort !== id) go({ sort: id }); }, { "data-id": id, "aria-label": `${app("leaderboard.sort")}: ${app(`leaderboard.sort.${id}`)}`, "aria-pressed": String(state.sort === id) })
       : h("span", { class: figureClass(id) }, app(`leaderboard.sort.${id}`)))));
@@ -368,17 +373,17 @@ const figure = (row, id) => h("span", { class: figureClass(id) }, amount(row, id
 function personRow(row, note = `@${row.login}`) {
   const mix = h("span", { class: "lb-mix" }, row.tools.map(tool => h("i", { style: { "flex-grow": tool.tokens, "--c": toolColor(tool.name) } })));
   mix.dataset.tip = row.tools.map(tool => `${toolName(tool.name)}\t${tokens(tool.tokens)}`).join("\n");
-  return h("a", { class: `lb-row${isMe(row) ? " is-me" : ""}`, href: addressOf({ ...state, user: row.login }), "data-person": row.login, style: { "--c": toolColor(row.tools[0]?.name) } },
-    h("span", { class: `lb-rank${row.rank <= 3 ? ` is-top-${row.rank}` : ""}` }, count(row.rank)), move(row.move),
+  return h("a", { class: `lb-row${hasTrend() ? "" : " is-plain"}${isMe(row) ? " is-me" : ""}`, href: addressOf({ ...state, user: row.login }), "data-person": row.login, style: { "--c": toolColor(row.tools[0]?.name) } },
+    h("span", { class: `lb-rank${row.rank <= 3 ? ` is-top-${row.rank}` : ""}` }, count(row.rank)), hasTrend() ? move(row.move) : null,
     h("span", { class: "lb-who" }, avatar(row, 36), h("span", {}, h("b", {}, nameOf(row), liveNote(row)), h("small", {}, note))),
-    rankChart(row.trend || [], 130, 24), mix, SORTS.map(id => figure(row, id)));
+    hasTrend() ? rankChart(row.trend || [], 130, 24) : null, mix, SORTS.map(id => figure(row, id)));
 }
 
 function mixRow(row, index, most) {
   const isTool = state.view === "tools";
   // Many tools or models at once, so the row has no place of its own.
   const isRest = row.name === "other";
-  return h("div", { class: "lb-row is-mix", style: { "--c": isTool ? toolColor(row.name) : modelColor(row.name) } },
+  return h("div", { class: "lb-row is-plain", style: { "--c": isTool ? toolColor(row.name) : modelColor(row.name) } },
     h("span", { class: `lb-rank${index < 3 && !isRest ? ` is-top-${index + 1}` : ""}` }, isRest ? "" : String(index + 1)),
     h("span", { class: "lb-who" }, isTool ? icon(row.name) : modelIcon(row.name), h("span", {}, h("b", {}, isTool ? toolName(row.name) : modelName(row.name)), h("small", {}, isRest && !isTool ? say("unlisted") : say("users", { count: count(row.people) })))),
     h("span", { class: "lb-mix is-share" }, h("i", { style: { width: `${row.people / most * 100}%` } })), figure(row, "tokens"), figure(row, "cost"));
@@ -389,9 +394,9 @@ const ghost = (kind = "", width = null) => h("i", { class: `lb-ghost ${kind}`, s
 /** The places of a list that is loading, or that nobody has taken yet. */
 function ghostRows(length = 12, taken = 0) {
   const isPeople = state.view === "people";
-  return Array.from({ length }, (_, index) => h("div", { class: `lb-row is-pending${isPeople ? "" : " is-mix"}`, "aria-hidden": "true", style: { opacity: 1 - index / (length + 1) } },
-    h("span", { class: "lb-rank" }, String(taken + index + 1)), isPeople ? move(0) : null,
-    h("span", { class: "lb-who" }, ghost("is-face"), ghost("", "46%")), isPeople ? h("span", { class: "lb-trend" }, ghost()) : null, h("span", { class: "lb-mix" }, ghost()),
+  return Array.from({ length }, (_, index) => h("div", { class: `lb-row is-pending${hasTrend() ? "" : " is-plain"}`, "aria-hidden": "true", style: { opacity: 1 - index / (length + 1) } },
+    h("span", { class: "lb-rank" }, String(taken + index + 1)), hasTrend() ? move(0) : null,
+    h("span", { class: "lb-who" }, ghost("is-face"), ghost("", "46%")), hasTrend() ? h("span", { class: "lb-trend" }, ghost()) : null, h("span", { class: "lb-mix" }, ghost()),
     ...SORTS.map(id => h("span", { class: figureClass(id) }, ghost("is-end")))));
 }
 
@@ -445,7 +450,6 @@ function paintRows() {
   const holder = byId("lbRows");
   moreObserver?.disconnect();
   ownObserver?.disconnect();
-  paintHead();
   paintTotals();
   const signature = `${listKey()}|${locale()}|${me()}`;
   holder.classList.toggle("is-loading", !list?.rows && !list?.failed);
@@ -473,6 +477,7 @@ function paintRows() {
       if (list.rows.length) moreObserver.observe(holder.lastElementChild);
     }
   }
+  paintHead();
   paintPin();
 }
 

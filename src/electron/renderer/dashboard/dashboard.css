@@ -3727,12 +3727,14 @@ body.flat .dash-drawer {
 .dash-leaderboard .leaderboard-label .leaderboard-link { margin-left: auto; border: 0; background: transparent; font: inherit; cursor: pointer; }
 .dash-leaderboard .leaderboard-list { display: block; padding: 0; overflow: visible; }
 .dash-leaderboard .leaderboard-row.is-wide {
-  grid-template-columns: 30px 28px 32px minmax(150px, 1.3fr) minmax(90px, 0.8fr) minmax(150px, 1.7fr) repeat(2, minmax(126px, 0.5fr));
+  grid-template-columns: 30px 32px 32px minmax(150px, 1.3fr) minmax(90px, 0.8fr) minmax(150px, 1.7fr) repeat(2, minmax(126px, 0.5fr));
   column-gap: 12px;
   min-height: 52px;
   padding-inline: 10px;
   border-radius: 0;
 }
+/* No arrow and no line: the name takes their place, so the bars stay where they are in every period. */
+.dash-leaderboard .leaderboard-row.is-wide.is-plain > :nth-child(3) { grid-column: 3 / span 3; }
 .dash-leaderboard .leaderboard-row.is-open { margin: 0; width: 100%; border-radius: 10px; }
 .dash-leaderboard .leaderboard-row.is-open > .cursor-disclosure-icon { grid-column: -2; justify-self: end; }
 .dash-leaderboard .leaderboard-row.is-head { min-height: 32px; border-bottom: 1px solid var(--row-divider); color: var(--muted); font-size: calc(11px * var(--ui-text-scale, 1)); }
@@ -3801,8 +3803,10 @@ body.flat .dash-drawer {
 .leaderboard-float-head > .seg { flex: none; }
 .dash-leaderboard .leaderboard-panel:is([data-page="join"], [data-page="manage"], [data-page="sent"]) { gap: 0; width: 100%; max-width: 440px; margin-inline: auto; }
 @media (max-width: 960px) {
-  .dash-leaderboard .leaderboard-row.is-wide { grid-template-columns: 30px 30px 32px minmax(130px, 1.3fr) 90px repeat(2, minmax(126px, 0.5fr)); }
-  .dash-leaderboard .leaderboard-row.is-wide > :nth-child(6) { display: none; }
+  .dash-leaderboard .leaderboard-row.is-wide { grid-template-columns: 30px 32px 32px minmax(130px, 1.3fr) 90px repeat(2, minmax(126px, 0.5fr)); }
+  .dash-leaderboard .leaderboard-row.is-wide:not(.is-plain) > :nth-child(6) { display: none; }
+  .dash-leaderboard .leaderboard-row.is-wide.is-plain > :nth-child(3) { grid-column: 3 / span 2; }
+  .dash-leaderboard .is-plain .leaderboard-mix-bar { display: none; }
   .leaderboard-panel > .dash-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); row-gap: 14px; }
   .leaderboard-panel > .dash-cards > :nth-child(4n)::after { display: none; }
   .leaderboard-shares { grid-template-columns: repeat(2, minmax(0, 1fr)); }

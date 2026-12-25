@@ -85,6 +85,9 @@
     return currencyApi.formatCurrencyAmount(amount, currency, amount >= 100 ? 0 : undefined);
   };
 
+  /** Ranks are kept once a day, too few to draw today or this week. @param {string} period */
+  const hasRankTrend = (period) => period === 'month' || period === 'all';
+
   /**
    * A smooth line through ranks, best rank on top. '' when there is nothing to connect.
    * @param {number[]} ranks @param {number} width @param {number} height
@@ -410,12 +413,15 @@
       return h('span', `leaderboard-move ${places > 0 ? 'is-up' : ''}`, `${places > 0 ? '▲' : '▼'}${Math.abs(places)}`);
     }
 
+    /** Without the columns that say how ranks moved. */
+    const plain = () => (hasRankTrend(period) ? '' : ' is-plain');
+
     /** @param {any} row */
     function boardRow(row) {
       const [main, second] = figures(row);
-      const node = button(`leaderboard-row${isMe(row) ? ' is-me' : ''}`, `#${row.rank} ${nameOf(row)}, ${main}, ${second}`, () => openPerson(row),
+      const node = button(`leaderboard-row${plain()}${isMe(row) ? ' is-me' : ''}`, `#${row.rank} ${nameOf(row)}, ${main}, ${second}`, () => openPerson(row),
         h('span', `leaderboard-rank${row.rank <= 3 ? ` is-top-${row.rank}` : ''}`, String(row.rank)), avatar(row),
-        h('span', 'leaderboard-name', nameOf(row)), rankChart(44, 16, row.trend || []),
+        h('span', 'leaderboard-name', nameOf(row)), ...(plain() ? [] : [rankChart(44, 16, row.trend || [])]),
         h('span', 'leaderboard-figures', h('b', '', main), h('span', '', second)));
       node.style.setProperty('--leaderboard-tool', options.toolColor(row.tools[0]?.name));
       node.dataset.key = row.login;
@@ -424,9 +430,9 @@
 
     /** The same person as a table row. @param {any} row */
     function wideRow(row) {
-      const node = button(`leaderboard-row is-wide${isMe(row) ? ' is-me' : ''}`, `#${row.rank} ${nameOf(row)}, ${figures(row).join(', ')}`, () => openPerson(row),
-        h('span', `leaderboard-rank${row.rank <= 3 ? ` is-top-${row.rank}` : ''}`, String(row.rank)), move(row.move) || h('span'), avatar(row),
-        h('span', 'leaderboard-who', h('b', '', nameOf(row)), h('span', '', `@${row.login}`)), rankChart(120, 22, row.trend || []), toolMix(row.tools),
+      const node = button(`leaderboard-row is-wide${plain()}${isMe(row) ? ' is-me' : ''}`, `#${row.rank} ${nameOf(row)}, ${figures(row).join(', ')}`, () => openPerson(row),
+        h('span', `leaderboard-rank${row.rank <= 3 ? ` is-top-${row.rank}` : ''}`, String(row.rank)), ...(plain() ? [] : [move(row.move) || h('span')]), avatar(row),
+        h('span', 'leaderboard-who', h('b', '', nameOf(row)), h('span', '', `@${row.login}`)), ...(plain() ? [] : [rankChart(120, 22, row.trend || [])]), toolMix(row.tools),
         ...SORTS.map(id => h('span', `leaderboard-figure${id === sort ? ' is-sorted' : ''}`, id === 'cost' ? formatCost(row.cost) : formatFullTokens(row.tokens))));
       node.style.setProperty('--leaderboard-tool', options.toolColor(row.tools[0]?.name));
       node.dataset.key = row.login;
@@ -459,7 +465,7 @@
     }
 
     function columnHeads() {
-      return h('div', 'leaderboard-row is-wide is-head', h('span'), h('span'), h('span'), h('span'), h('span', '', t('leaderboard.rankTrend')), h('span', '', t('leaderboard.tools')),
+      return h('div', `leaderboard-row is-wide is-head${plain()}`, h('span'), h('span'), h('span'), ...(plain() ? [] : [h('span'), h('span', '', t('leaderboard.rankTrend'))]), h('span', '', t('leaderboard.tools')),
         ...SORTS.map(id => {
           const head_ = button('leaderboard-column', `${t('leaderboard.sort')}: ${t(`leaderboard.sort.${id}`)}`, () => { if (sort !== id) choose(() => { sort = id; }); }, t(`leaderboard.sort.${id}`));
           head_.setAttribute('aria-pressed', String(sort === id));
@@ -475,12 +481,12 @@
 
     /** The places of a list that is loading or has nobody yet. @param {boolean} pending @param {boolean} [offered] whether first place is offered to a visitor */
     function places(pending, offered = false) {
-      const lead = (/** @type {number} */ rank) => [h('span', `leaderboard-rank${rank <= 3 ? ` is-top-${rank}` : ''}`, String(rank)), ...(wide ? [h('span')] : [])];
-      const shape = `leaderboard-row${wide ? ' is-wide' : ''}`;
+      const lead = (/** @type {number} */ rank) => [h('span', `leaderboard-rank${rank <= 3 ? ` is-top-${rank}` : ''}`, String(rank)), ...(wide && !plain() ? [h('span')] : [])];
+      const shape = `leaderboard-row${wide ? ' is-wide' : ''}${plain()}`;
       const first = offered ? [button(`${shape} is-open`, t('leaderboard.joinTitle'), () => open('join'), ...lead(1),
         h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark')), h('span', 'leaderboard-name', t('leaderboard.yourName')), h('span', 'cursor-disclosure-icon'))] : [];
       const rows = Array.from({ length: 9 - first.length }, (_, index) => h('div', `${shape} is-ghost`, ...lead(index + 1 + first.length), h('span', 'leaderboard-avatar ghost-fill'), h('span', '', ghost('name')),
-        ...(wide ? [h('span', '', ghost('name')), h('span', '', ghost('title')), ...SORTS.map(() => h('span', 'leaderboard-figure', ghost('num')))] : [h('span'), h('span', 'leaderboard-figures', ghost('num'))])));
+        ...(plain() ? [] : [h('span', '', wide ? ghost('name') : '')]), ...(wide ? [h('span', '', ghost('title')), ...SORTS.map(() => h('span', 'leaderboard-figure', ghost('num')))] : [h('span', 'leaderboard-figures', ghost('num'))])));
       const list = h('div', `ghost-list${pending ? ' is-pending' : ''}`, ...rows);
       list.setAttribute('aria-hidden', 'true');
       return [...first, list];
@@ -525,7 +531,7 @@
       // Tabs already on the page stay there; a stand-in marks their place.
       const periods = els.panel.contains(els.tabs) ? els.tabs.cloneNode(false) : els.tabs;
       // The rows are matched on their own: putting them into a new list would take them off the page.
-      const holder = h('div', 'leaderboard-list');
+      const holder = h('div', `leaderboard-list${plain()}`);
       holder.dataset.domIsland = 'rows';
       fill(els.panel, h('div', 'leaderboard-tools', scopes, wide ? periods : order), holder, ...(pin ? [pin] : []));
       const list = dom.resolve(holder);
@@ -1046,5 +1052,5 @@
     };
   }
 
-  return { costFormatter, createLeaderboardView, latestDay, noticeKey, rankLine };
+  return { costFormatter, createLeaderboardView, hasRankTrend, latestDay, noticeKey, rankLine };
 });
