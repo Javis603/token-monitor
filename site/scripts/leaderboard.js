@@ -16,6 +16,8 @@ const VIEWS = ["people", "tools", "models"];
 const SCOPES = ["all", "near", "following"];
 const SORTS = ["tokens", "cost"];
 const PAGE_SIZE = 50;
+/** A ranking shorter than this shows its free places. */
+const SHORT_BOARD = 7;
 const PRIVACY_URL = "https://github.com/Javis603/token-monitor/blob/main/docs/privacy.md#community-leaderboard";
 // The service rebuilds its boards every minute.
 const FRESH_MS = 60_000;
@@ -40,7 +42,12 @@ const short = (value) => (state.sort === "cost" ? cost : tokens)(value);
 const amount = (row, id) => (id === "cost" ? cost(row.cost) : count(row.tokens));
 const nameOf = (person) => person.name || person.login;
 const avatarUrl = (id, size) => `https://avatars.githubusercontent.com/u/${id}?s=${size}&v=4`;
-const toolColor = (id) => charts.clientColors[id] || charts.clientColors.default;
+/** Brands drawn in black would vanish on this page, so they take the light one of its bars. */
+const darkBrands = new Set(vendors.VENDOR_PRESENTATION.filter(vendor => vendor.widgetInk).map(vendor => vendor.id));
+const LIGHT_BRAND = "#aab5c4";
+const toolColor = (id) => (darkBrands.has(id) ? LIGHT_BRAND : charts.clientColors[id] || charts.clientColors.default);
+const modelColor = (name) => (darkBrands.has(vendors.modelVendorFor(name)) ? LIGHT_BRAND : charts.modelColor(name));
+const toolName = (id) => (id === "other" ? say("otherTools") : catalog.CLIENT_LABELS[id] || id);
 const modelName = (name) => (name === "other" ? app("leaderboard.other") : name);
 
 function readSaved(key, fallback, from = "localStorage") {
@@ -84,9 +91,11 @@ function avatar(person, size) {
   const node = h("span", { class: "lb-avatar", style: { "--size": `${size}px` }, "aria-hidden": "true" }, nameOf(person).slice(0, 1).toUpperCase());
   const image = h("img", { src: avatarUrl(person.id, size * 2), alt: "", width: size, height: size, loading: size > 40 ? "eager" : "lazy", decoding: "async", on: { error: () => image.remove() } });
   node.append(image);
-  if (person.live) node.append(h("i", { class: "lb-live" }));
+  if (person.live) node.append(h("i", { class: "lb-live", "data-tip": say("live") }));
   return node;
 }
+/** The green dot in words, for a screen reader. */
+const liveNote = (person) => (person.live ? h("span", { class: "lb-unseen" }, say("live")) : null);
 
 function rankChart(ranks, width, height) {
   const holder = h("span", { class: "lb-trend", "aria-hidden": "true" });
@@ -158,6 +167,8 @@ async function get(path) {
 const listKey = (of = state) => (of.view === "people" ? `${of.period}|${of.sort}|${of.scope}` : `${of.period}|${of.view}`);
 /** The ranking of everyone, which also has the totals above every list. */
 const everyone = () => ({ ...state, view: "people", scope: "all" });
+/** What everyone together used, drawn above every list. */
+const everyTool = () => ({ ...state, view: "tools" });
 const placeKey = () => `${state.period}|${state.sort}|${me()}`;
 
 async function fetchList({ view, period, sort, scope }, offset) {
@@ -200,7 +211,7 @@ async function loadList({ more = false, of = state } = {}) {
   }
   entry.loading = false;
   if (key === listKey()) paintRows();
-  else if (key === listKey(everyone())) paintTotals();
+  else if (key === listKey(everyone()) || key === listKey(everyTool())) paintTotals();
 }
 
 const asked = new Map();
@@ -242,10 +253,44 @@ function leavePerson() {
 
 // ---- Ranking -----------------------------------------------------------------
 
+const SLIDE_MS = 320;
+/** The last move of each group's selection. A group drawn again meanwhile carries on with it. */
+const slides = new Map();
+const pillObserver = new ResizeObserver(entries => { for (const { target } of entries) slidePill(target, false); });
+/** The App's sliding selection, in the look and timing the site already copies from it. */
+function slidePill(holder, animate = true) {
+  const active = holder.querySelector('[aria-pressed="true"]');
+  let pill = holder.querySelector(".seg-indicator");
+  if (!active?.offsetWidth) return pill?.remove();
+  const to = [active.offsetLeft, active.offsetWidth];
+  const look = ([left, width]) => ({ width: `${width}px`, transform: `translateX(${left}px)` });
+  let slide = slides.get(holder.dataset.group);
+  const isThere = String(slide?.to) === String(to);
+  if (isThere && pill) return;
+  if (!isThere) {
+    // Where the selection is at this moment, also when its group was just drawn again.
+    const done = slide?.motion?.effect.getComputedTiming().progress ?? 1;
+    slide = { from: animate && slide ? slide.from.map((start, index) => start + (slide.to[index] - start) * done) : to, to, at: performance.now() };
+    slides.set(holder.dataset.group, slide);
+  }
+  if (!pill) holder.prepend(pill = h("span", { class: "seg-indicator is-ready is-instant", "aria-hidden": "true" }));
+  Object.assign(pill.style, look(to));
+  const passed = performance.now() - slide.at;
+  if (passed < SLIDE_MS && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    slide.motion = pill.animate([look(slide.from), look(to)], { duration: SLIDE_MS, easing: "cubic-bezier(0.22, 1, 0.36, 1)" });
+    slide.motion.currentTime = passed;
+  }
+}
+
 function choices(group, entries, current, pick) {
   const holder = document.querySelector(`[data-group="${group}"]`);
   const focused = holder.contains(document.activeElement) ? document.activeElement.dataset.id : "";
-  holder.replaceChildren(...entries.map(([id, label]) => button("", label, () => { if (id !== current) pick(id); }, { "aria-pressed": String(id === current), "data-id": id })));
+  for (const old of holder.querySelectorAll("button")) old.remove();
+  holder.append(...entries.map(([id, label]) => button("", label, () => { if (id !== current) pick(id); }, { "aria-pressed": String(id === current), "data-id": id })));
+  if (!holder.matches(".lb-kinds")) {
+    slidePill(holder);
+    pillObserver.observe(holder);
+  }
   if (focused) holder.querySelector(`[data-id="${focused}"]`)?.focus({ preventScroll: true });
 }
 const periodChoices = (group) => choices(group, PERIODS.map(id => [id, app(PERIOD_LABELS[id])]), state.period, period => go({ period }));
@@ -280,9 +325,11 @@ function paintAccount() {
 function paintBoard() {
   document.title = `${title()} · Token Monitor`;
   periodChoices("period");
-  choices("view", [["people", say("developers")], ["tools", app("leaderboard.tools")], ["models", app("leaderboard.models")]], state.view, next => go({ view: next, scope: "all" }));
+  choices("view", [["people", say("members")], ["tools", app("leaderboard.tools")], ["models", app("leaderboard.models")]], state.view, next => go({ view: next, scope: "all" }));
   choices("scope", state.view !== "people" ? [] : SCOPES.filter(id => id !== "near" || me()).map(id => [id, app(`leaderboard.scope.${id}`)]), state.scope, scope => go({ scope }));
-  byId("lbNote").replaceChildren(h("span", {}, say("note"), " ", h("a", { href: PRIVACY_URL }, say("privacy"))), h("span", {}, h("i", { class: "lb-live" }), say("live")));
+  Object.assign(byId("lbPrivacy"), { href: PRIVACY_URL, textContent: say("privacy") });
+  // It finds people, so it stays with their list.
+  byId("lbSearch").hidden = state.view !== "people";
   const input = byId("lbSearch").querySelector("input");
   input.placeholder = say("search");
   input.setAttribute("aria-label", say("search"));
@@ -290,7 +337,7 @@ function paintBoard() {
   const readingOn = painted.key.startsWith(`${listKey()}|`) && painted.rows > PAGE_SIZE && scrollY > 0;
   paintRows();
   if (!readingOn) void loadList();
-  if (listKey() !== listKey(everyone())) void loadList({ of: everyone() });
+  for (const of of [everyone(), everyTool()]) if (listKey(of) !== listKey()) void loadList({ of });
   paintAccount();
   if (me() && state.view === "people") void findMe();
 }
@@ -310,7 +357,7 @@ function paintHead() {
   const isPeople = state.view === "people";
   const focused = head.contains(document.activeElement) ? document.activeElement.dataset.id : "";
   head.className = `lb-row lb-head${isPeople ? "" : " is-mix"}`;
-  put(head, h("span"), isPeople ? h("span") : null, h("span", {}, isPeople ? say("developers") : app(`leaderboard.${state.view}`)),
+  put(head, h("span"), isPeople ? h("span") : null, h("span", {}, isPeople ? say("members") : app(`leaderboard.${state.view}`)),
     isPeople ? h("span", { class: "lb-trend" }, app("leaderboard.rankTrend")) : null, h("span", { class: "lb-mix" }, say(isPeople ? "mix" : "people")),
     ...SORTS.map(id => (isPeople
       ? button(figureClass(id), app(`leaderboard.sort.${id}`), () => { if (state.sort !== id) go({ sort: id }); }, { "data-id": id, "aria-label": `${app("leaderboard.sort")}: ${app(`leaderboard.sort.${id}`)}`, "aria-pressed": String(state.sort === id) })
@@ -322,10 +369,10 @@ const figure = (row, id) => h("span", { class: figureClass(id) }, amount(row, id
 
 function personRow(row, note = `@${row.login}`) {
   const mix = h("span", { class: "lb-mix" }, row.tools.map(tool => h("i", { style: { "flex-grow": tool.tokens, "--c": toolColor(tool.name) } })));
-  mix.dataset.tip = row.tools.map(tool => `${catalog.CLIENT_LABELS[tool.name] || tool.name}\t${tokens(tool.tokens)}`).join("\n");
+  mix.dataset.tip = row.tools.map(tool => `${toolName(tool.name)}\t${tokens(tool.tokens)}`).join("\n");
   return h("a", { class: `lb-row${isMe(row) ? " is-me" : ""}`, href: addressOf({ ...state, user: row.login }), "data-person": row.login, style: { "--c": toolColor(row.tools[0]?.name) } },
     h("span", { class: `lb-rank${row.rank <= 3 ? ` is-top-${row.rank}` : ""}` }, count(row.rank)), move(row.move),
-    h("span", { class: "lb-who" }, avatar(row, 36), h("span", {}, h("b", {}, nameOf(row)), h("small", {}, note))),
+    h("span", { class: "lb-who" }, avatar(row, 36), h("span", {}, h("b", {}, nameOf(row), liveNote(row)), h("small", {}, note))),
     rankChart(row.trend || [], 130, 24), mix, SORTS.map(id => figure(row, id)));
 }
 
@@ -333,19 +380,19 @@ function mixRow(row, index, most) {
   const isTool = state.view === "tools";
   // Many tools or models at once, so the row has no place of its own.
   const isRest = row.name === "other";
-  return h("div", { class: "lb-row is-mix", style: { "--c": isTool ? toolColor(row.name) : charts.modelColor(row.name) } },
+  return h("div", { class: "lb-row is-mix", style: { "--c": isTool ? toolColor(row.name) : modelColor(row.name) } },
     h("span", { class: `lb-rank${index < 3 && !isRest ? ` is-top-${index + 1}` : ""}` }, isRest ? "" : String(index + 1)),
-    h("span", { class: "lb-who" }, isTool ? icon(row.name) : modelIcon(row.name), h("span", {}, h("b", {}, isTool ? catalog.CLIENT_LABELS[row.name] || row.name : modelName(row.name)), h("small", {}, isRest && !isTool ? say("unlisted") : say("users", { count: count(row.people) })))),
+    h("span", { class: "lb-who" }, isTool ? icon(row.name) : modelIcon(row.name), h("span", {}, h("b", {}, isTool ? toolName(row.name) : modelName(row.name)), h("small", {}, isRest && !isTool ? say("unlisted") : say("users", { count: count(row.people) })))),
     h("span", { class: "lb-mix is-share" }, h("i", { style: { width: `${row.people / most * 100}%` } })), figure(row, "tokens"), figure(row, "cost"));
 }
 
 const ghost = (kind = "", width = null) => h("i", { class: `lb-ghost ${kind}`, style: width ? { width } : {} });
 
-/** The places of a list that is loading or has nobody yet. */
-function ghostRows() {
+/** The places of a list that is loading, or that nobody has taken yet. */
+function ghostRows(length = 12, taken = 0) {
   const isPeople = state.view === "people";
-  return Array.from({ length: 12 }, (_, index) => h("div", { class: `lb-row is-pending${isPeople ? "" : " is-mix"}`, "aria-hidden": "true", style: { opacity: 1 - index / 13 } },
-    h("span", { class: `lb-rank${index < 3 ? ` is-top-${index + 1}` : ""}` }, String(index + 1)), isPeople ? move(0) : null,
+  return Array.from({ length }, (_, index) => h("div", { class: `lb-row is-pending${isPeople ? "" : " is-mix"}`, "aria-hidden": "true", style: { opacity: 1 - index / (length + 1) } },
+    h("span", { class: "lb-rank" }, String(taken + index + 1)), isPeople ? move(0) : null,
     h("span", { class: "lb-who" }, ghost("is-face"), ghost("", "46%")), isPeople ? h("span", { class: "lb-trend" }, ghost()) : null, h("span", { class: "lb-mix" }, ghost()),
     ...SORTS.map(id => h("span", { class: figureClass(id) }, ghost("is-end")))));
 }
@@ -354,13 +401,40 @@ const unavailable = (retry) => h("div", { class: "lb-empty" }, h("p", {}, app("l
 
 /** What everyone used in this period. The last totals stay until the next ones arrive. */
 function paintTotals() {
+  paintTools();
   const ranking = lists.get(listKey(everyone()));
   const holder = byId("lbTotals");
   holder.classList.toggle("is-loading", !ranking?.rows && !ranking?.failed);
   if (ranking?.rows && !ranking.people) return put(holder, h("p", {}, app("leaderboard.empty")));
   if (!ranking?.rows && !ranking?.failed && holder.childElementCount) return;
   const total = (label, value) => h("div", {}, h("span", {}, label), h("b", {}, ranking?.rows ? value() : ranking?.failed ? "—" : ghost("is-figure")));
-  put(holder, total(app("leaderboard.sort.tokens"), () => tokens(ranking.tokens)), total(say("estimated"), () => cost(ranking.cost)), total(say("developers"), () => count(ranking.people)));
+  put(holder, total(app("leaderboard.sort.tokens"), () => tokens(ranking.tokens)), total(say("estimated"), () => cost(ranking.cost)), total(say("members"), () => count(ranking.people)));
+}
+
+const LEGEND_TOOLS = 6;
+const BAND_TOOLS = 12;
+/** Which tools everyone's tokens went to. The last picture stays until the next one arrives. */
+function paintTools() {
+  const list = lists.get(listKey(everyTool()));
+  const holder = byId("lbTools");
+  holder.classList.toggle("is-loading", !list?.rows && !list?.failed);
+  if (!list?.rows && !list?.failed) {
+    if (holder.childElementCount) return;
+    holder.dataset.of = "";
+    return holder.replaceChildren(h("div", { class: "lb-mix" }, ghost()));
+  }
+  // Drawn once, so more rows arriving below take neither the focus nor the note away.
+  const of = `${listKey(everyTool())}|${list.at}|${locale()}`;
+  if (holder.dataset.of === of) return;
+  holder.dataset.of = of;
+  const rows = list.rows || [];
+  const named = rows.filter(row => row.name !== "other").slice(0, BAND_TOOLS);
+  const rest = { name: "other", tokens: 0, cost: 0 };
+  for (const row of rows) if (!named.includes(row)) { rest.tokens += row.tokens; rest.cost += row.cost; }
+  const parts = [...named, ...(rest.tokens ? [rest] : [])];
+  const part = (row) => h("i", { style: { "flex-grow": row.tokens, "--c": toolColor(row.name) }, "data-tip": `${toolName(row.name)}\n${app("leaderboard.sort.tokens")}\t${tokens(row.tokens)}\n${app("leaderboard.sort.cost")}\t${cost(row.cost)}` });
+  holder.replaceChildren(...(parts.length ? [h("div", { class: "lb-mix", ...stepped(app("leaderboard.tools")), "aria-valuenow": "0" }, parts.map(part)),
+    h("ul", {}, parts.slice(0, LEGEND_TOOLS).map(row => h("li", { style: { "--c": toolColor(row.name) } }, toolName(row.name), h("b", {}, tokens(row.tokens)))))] : []));
 }
 
 let moreObserver;
@@ -388,8 +462,10 @@ function paintRows() {
     if (!appending) holder.replaceChildren();
     holder.querySelector(".lb-empty")?.remove();
     holder.append(...fresh);
-    if (!list.rows.length && state.view === "people" && state.scope === "all") holder.replaceChildren(...ghostRows());
+    const isWholeBoard = state.view === "people" && state.scope === "all";
+    if (!list.rows.length && isWholeBoard) holder.replaceChildren(...ghostRows());
     else if (!list.rows.length) holder.replaceChildren(h("p", { class: "lb-empty" }, app(state.scope === "following" ? "leaderboard.followingEmpty" : "leaderboard.empty")));
+    else if (!appending && isWholeBoard && list.done && list.people < SHORT_BOARD) holder.append(...ghostRows(SHORT_BOARD - list.people, list.people));
     painted = { key: signature, rows: list.rows.length, at: list.at };
     // Watching again right after a failure would ask the service without pause.
     if (list.failed && !list.done) holder.append(unavailable(() => void loadList({ more: true })));
@@ -443,7 +519,7 @@ function setupSearch() {
     const rows = await get(`/v1/search?q=${encodeURIComponent(query)}`).then(answer => answer.rows, () => null);
     if (own !== asked || query !== input.value.trim()) return;
     shown = query;
-    found.replaceChildren(...(rows?.length ? rows.slice(0, 8).map(row => h("a", { href: addressOf({ ...state, user: row.login }), "data-person": row.login }, avatar(row, 26), h("b", {}, nameOf(row)), h("small", {}, `@${row.login}`)))
+    found.replaceChildren(...(rows?.length ? rows.slice(0, 8).map(row => h("a", { href: addressOf({ ...state, user: row.login }), "data-person": row.login }, avatar(row, 26), h("b", {}, nameOf(row), liveNote(row)), h("small", {}, `@${row.login}`)))
       : [h("p", {}, rows ? say("noMatch") : app("leaderboard.errorUnavailable"))]));
     found.hidden = false;
   };
@@ -463,7 +539,7 @@ function setupSearch() {
     else return;
     event.preventDefault();
   });
-  document.addEventListener("pointerdown", event => { if (!box.contains(event.target)) close(); });
+  document.addEventListener("pointerdown", event => { if (box.contains(event.target)) return; close(); input.blur(); });
   box.addEventListener("click", event => { if (event.target.closest("a")) { close(); input.value = ""; } });
 }
 
@@ -575,14 +651,14 @@ function paintPerson() {
 
   const canvas = h("div", { class: "lb-heat", "data-focus": "heat", ...stepped(app("dashboard.heatmap.title"), 7) });
   canvas.innerHTML = charts.heatmapSvg(heatmap(detail, 16, 4), { radius: 3.5, monthLabel });
-  const metric = h("div", { class: "lb-tabs" }, SORTS.map(id => button("", app(`leaderboard.sort.${id}`), () => { heatMetric = id; paintPerson(); }, { "aria-pressed": String(heatMetric === id), "data-focus": `heat-${id}` })));
+  const metric = h("div", { class: "lb-tabs", "data-group": "heat" });
   const legend = h("div", { class: "lb-legend" }, app("home.less"), [0, 1, 2, 3, 4].map(level => h("i", { class: `lvl-${level}` })), app("home.more"));
 
   const own = nearby.get(placeKey())?.rows.find(isMe);
   const difference = own && standing && !mine ? standing[state.sort] - own[state.sort] : 0;
   const focused = holder.contains(document.activeElement) ? document.activeElement.dataset.focus || document.activeElement.dataset.id : "";
   put(holder, close,
-    h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, nameOf(detail)), h("a", { href: `https://github.com/${login}`, rel: "noopener" }, `github.com/${login}`)), actions),
+    h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, nameOf(detail), liveNote(detail)), h("a", { href: `https://github.com/${login}`, rel: "noopener" }, `github.com/${login}`)), actions),
     h("div", { class: "lb-standing" },
       h("div", {}, h("span", {}, title()), h("strong", {}, standing ? count(standing.rank) : "—", standing ? h("small", {}, `/ ${count(standing.people)}`) : null, standing?.move ? move(standing.move) : null)),
       SORTS.map(id => h("div", {}, h("span", {}, app(`leaderboard.sort.${id}`)), h("b", {}, standing ? amount(standing, id) : "—"))),
@@ -592,10 +668,11 @@ function paintPerson() {
     statList(stats),
     h("section", { class: "lb-card" }, h("h3", {}, app("dashboard.heatmap.title"), metric), canvas, legend),
     h("div", { class: "lb-shares" },
-      section(app("leaderboard.tools"), app("leaderboard.allTime"), topRows(detail.tools).map(row => shareRow(icon(row.name), catalog.CLIENT_LABELS[row.name] || row.name, tokens(row.tokens), cost(row.cost), row.tokens / largest(detail.tools) * 100, toolColor(row.name)))),
-      section(app("leaderboard.models"), app("leaderboard.allTime"), topRows(detail.models).map(row => shareRow(modelIcon(row.name), modelName(row.name), tokens(row.tokens), cost(row.cost), row.tokens / largest(detail.models) * 100, charts.modelColor(row.name)))),
+      section(app("leaderboard.tools"), app("leaderboard.allTime"), topRows(detail.tools).map(row => shareRow(icon(row.name), toolName(row.name), tokens(row.tokens), cost(row.cost), row.tokens / largest(detail.tools) * 100, toolColor(row.name)))),
+      section(app("leaderboard.models"), app("leaderboard.allTime"), topRows(detail.models).map(row => shareRow(modelIcon(row.name), modelName(row.name), tokens(row.tokens), cost(row.cost), row.tokens / largest(detail.models) * 100, modelColor(row.name)))),
       section(app("dashboard.anatomy.title"), prompt ? `${say("hitRate")} ${share(totals.cacheRead, prompt)}` : "", parts.map(([key, label]) => shareRow(null, app(label), tokens(totals[key]), share(totals[key], totals.tokens), totals[key] / totals.tokens * 100, "var(--sky)")))));
   periodChoices("person-period");
+  choices("heat", SORTS.map(id => [id, app(`leaderboard.sort.${id}`)]), heatMetric, id => { heatMetric = id; paintPerson(); });
   if (focused) holder.querySelector(`[data-focus="${focused}"], [data-id="${focused}"]`)?.focus({ preventScroll: true });
   // The newest weeks matter most on a narrow screen.
   canvas.scrollLeft = canvas.scrollWidth;
