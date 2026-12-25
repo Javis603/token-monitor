@@ -9,7 +9,8 @@ export const PUBLIC_TAG = 'public';
 export const PERIODS = ['day', 'week', 'month', 'all'];
 export const SORTS = ['tokens', 'cost'];
 const SCAN_PAGE = 5000;
-const MIX_PAGE = 500;
+// Small enough for a page of the longest summaries: D1 answers at most 50 MB at once.
+const MIX_PAGE = 100;
 const REFRESH_PER_RUN = 100;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
@@ -155,7 +156,11 @@ export async function rebuildBoards(env, now) {
     (now % DAY_MS) / DAY_MS, Number(env.DAILY_WRITE_BUDGET) || 600_000);
   // Step at most hourly so one busy moment does not jump to the longest interval.
   const hourly = now - (Number(meta.hourly_at) || 0) >= HOUR_MS;
-  if (hourly) writes.push(...await buildMixes(db, now), putMeta(db, 'interval', interval), putMeta(db, 'hourly_at', now));
+  if (hourly) {
+    // The totals of an hour ago are better than no new ranking.
+    const mixes = await buildMixes(db, now).catch((error) => { console.error('Totals by tool and model failed:', error); return []; });
+    writes.push(...mixes, putMeta(db, 'interval', interval), putMeta(db, 'hourly_at', now));
+  }
 
   if (meta.trend_day !== utcDay) {
     const ranks = {};

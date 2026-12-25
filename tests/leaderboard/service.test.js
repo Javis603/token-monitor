@@ -1050,6 +1050,22 @@ test('an upload that arrives while a device left out is taken off does not bring
   assert.equal((await service.call('GET', '/v1/people/ann')).body.totals.tokens, 700);
 });
 
+test('totals by tool that cannot be counted do not hold up the ranking', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  await service.rebuild();
+  service.advance(3600);
+  await service.upload(key, [source(A, usage(200))]);
+  const { prepare } = service.db;
+  const errors = t.mock.method(console, 'error', () => {});
+  service.db.prepare = (sql) => { if (sql.includes('by_month, recent FROM')) throw new Error('D1 is busy'); return prepare(sql); };
+  assert.equal((await board(service)).rows[0].tokens, 200);
+  service.db.prepare = prepare;
+  assert.equal(errors.mock.callCount(), 1);
+  assert.equal((await service.call('GET', '/v1/tools')).body.rows[0].tokens, 100, 'those of an hour ago');
+});
+
 test('an upload that ends after its account was deleted is not reported as stored', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);
