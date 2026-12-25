@@ -22,7 +22,7 @@ test('sending the same day again replaces it and an unchanged upload writes noth
 
   const before = service.db.written.rows;
   const repeat = await service.upload(key, [source(A, usage(1000))]);
-  assert.deepEqual(repeat.body, { changedDays: 0, status: 'ok', leftOut: [], nextUploadAfter: 300 });
+  assert.deepEqual(repeat.body, { changedDays: 0, status: 'ok', leftOut: [], signedIn: [], nextUploadAfter: 300 });
   assert.equal(service.db.written.rows, before);
 
   service.advance(900);
@@ -44,6 +44,27 @@ test('devices add up, and a signed-in device outranks a relayed copy of itself',
   const { people, rows } = await board(service);
   assert.equal(people, 1);
   assert.equal(rows[0].tokens, 1800);
+});
+
+test('signing out one device keeps its days, and another device can send for it again', async (t) => {
+  const service = await createService(t);
+  const relay = await service.join(1, 'ann', A);
+  const own = await service.join(1, 'ann', B);
+  await service.upload(own, [source(B, usage(500))]);
+  const relayed = async (tokens) => {
+    service.advance(900);
+    return (await service.upload(relay, [source(A, usage(1000)), source(B, usage(tokens))])).body.signedIn;
+  };
+  assert.deepEqual(await relayed(900), [B]);
+  assert.equal((await board(service)).rows[0].tokens, 1500);
+
+  assert.deepEqual((await service.call('DELETE', '/v1/token', { key: own })).body, { signedOut: true });
+  assert.equal((await service.call('GET', '/v1/me', { key: own })).status, 401);
+  assert.equal((await service.call('DELETE', '/v1/token', { key: own })).status, 401);
+  assert.deepEqual((await service.call('GET', '/v1/me', { key: relay })).body.signedIn, []);
+  assert.equal((await board(service)).rows[0].tokens, 1500, 'its days stay');
+  assert.deepEqual(await relayed(900), []);
+  assert.equal((await board(service)).rows[0].tokens, 1900);
 });
 
 test('a device that signs in is not overwritten by a relayed copy already on its way', async (t) => {
@@ -102,8 +123,8 @@ test('a device with a new Device ID keeps its days, and what others sent for it 
   const totals = (await service.call('GET', '/v1/people/ann')).body.totals;
 
   const rename = (id) => service.call('PATCH', '/v1/me', { key, body: { source: id } });
-  assert.deepEqual((await rename(C)).body, { leftOut: [B] });
-  assert.deepEqual((await rename(C)).body, { leftOut: [B] }, 'asked again after a lost answer');
+  assert.deepEqual((await rename(C)).body, { leftOut: [B], signedIn: [A] });
+  assert.deepEqual((await rename(C)).body, { leftOut: [B], signedIn: [A] }, 'asked again after a lost answer');
   assert.equal((await board(service, 'period=all')).rows[0].tokens, 1600);
   const { unclassified, output } = (await service.call('GET', '/v1/people/ann')).body.totals;
   assert.deepEqual([unclassified, output], [0, totals.output - 45], 'its all-time total moved along');
@@ -114,10 +135,10 @@ test('a device with a new Device ID keeps its days, and what others sent for it 
   await service.upload(key, [source(C, usage(600))]);
   assert.equal((await board(service, 'period=all')).rows[0].tokens, 1700);
 
-  assert.deepEqual((await rename(B)).body, { leftOut: [C] }, 'back to the first name');
+  assert.deepEqual((await rename(B)).body, { leftOut: [C], signedIn: [A] }, 'back to the first name');
   assert.equal((await board(service, 'period=all')).rows[0].tokens, 1700);
   assert.equal((await rename('desktop')).status, 400);
-  assert.deepEqual((await service.call('PATCH', '/v1/me', { key: relay, body: { leaveOut: [B] } })).body, { leftOut: [B, C] });
+  assert.deepEqual((await service.call('PATCH', '/v1/me', { key: relay, body: { leaveOut: [B] } })).body, { leftOut: [B, C], signedIn: [] });
   assert.equal((await board(service, 'period=all')).rows[0].tokens, 100);
   assert.equal((await rename(C)).status, 401);
 });

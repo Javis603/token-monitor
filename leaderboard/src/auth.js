@@ -85,6 +85,12 @@ export async function requireKey(request, db, now) {
   return key;
 }
 
+/** Ends one device's sign-in. Its days stay, and the account's other devices can send for it from now on. */
+export async function signOut(db, { hash }) {
+  await db.prepare('DELETE FROM keys WHERE hash = ?').bind(hash).run();
+  return { signedOut: true };
+}
+
 async function startUsing(db, { hash, account_id: id, choice }, now) {
   const { fresh, ...devices } = JSON.parse(choice);
   try {

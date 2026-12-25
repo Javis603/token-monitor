@@ -13184,7 +13184,8 @@ label.leaderboard-option > input { pointer-events: auto; }
 .leaderboard-retry.is-danger { border-color: color-mix(in srgb, var(--red) 45%, transparent); color: var(--red); }
 .leaderboard-waiting { display: grid; justify-items: start; }
 .leaderboard-waiting .leaderboard-retry { margin-top: 14px; }
-.leaderboard-panel .leaderboard-leave { align-self: flex-start; margin: 16px 0 6px; color: var(--red); }
+.leaderboard-panel .leaderboard-sign-out { align-self: flex-start; margin-top: 16px; }
+.leaderboard-panel .leaderboard-leave { align-self: flex-start; margin: 4px 0 6px; color: var(--red); }
 .leaderboard-confirm { margin-top: 14px; padding-top: 6px; border-top: 1px solid var(--row-divider); }
 .leaderboard-confirm > div { display: flex; gap: 8px; margin: 10px 0 6px; }
 @media (max-height: 240px) { .leaderboard-panel { display: none; } }

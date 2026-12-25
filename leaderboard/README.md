@@ -62,6 +62,7 @@ To take a new price at once, run `npm run update:prices`, read the change and de
 | `GET /joined` | Browser | Where the App sends the browser once it holds its key |
 | `GET /signin` | Website | GitHub sign-in, then back to `SITE_URL` with the account number, username and display name. No key, nothing stored |
 | `POST /v1/token` | App | Swap that code and the PKCE verifier for an upload key. `fresh` drops the days stored for this device. `leaveOut` and `include` list the devices to leave out and to count again. All three wait for the first request with that key |
+| `DELETE /v1/token` | App, upload key | Sign out this device. Its days stay |
 | `POST /v1/usage` | App, upload key | Send changed days |
 | `GET, PATCH, DELETE /v1/me` | App, upload key | Status, live setting, devices to leave out or include, a new `source` for this device, leave |
 | `GET /account` | Browser | Sign out devices or erase data without the App |
@@ -77,12 +78,12 @@ An upload is `{ offset, sources: [{ id, allTime?, days: [{ date, tools, models }
 
 ## App side
 
-`src/electron/renderer/leaderboardView.js` draws the page in both the widget and the Dashboard, which uses its `wide` layout. `src/electron/leaderboard/` signs in, decides when to upload and leaves. The upload key is in the App's credential store. `userData/leaderboard.json` remembers what was sent, so only changed days go out. Usage changes trigger an upload, never a timer alone, and never sooner than the interval the service last returned or the slower pace the person chose. A device included again and the rest of a long history do not wait for that pace. Opening the page may send as early as a minute after the last upload, unless the service has stretched its interval. Days are marked before they are sent, so one whose answer got lost can still be withdrawn.
+`src/electron/renderer/leaderboardView.js` draws the page in both the widget and the Dashboard, which uses its `wide` layout. `src/electron/leaderboard/` signs in, decides when to upload, signs out and leaves. The upload key is in the App's credential store. `userData/leaderboard.json` remembers what was sent, so only changed days go out. Usage changes trigger an upload, never a timer alone, and never sooner than the interval the service last returned or the slower pace the person chose. A device included again and the rest of a long history do not wait for that pace. Opening the page may send as early as a minute after the last upload, unless the service has stretched its interval. Days are marked before they are sent, so one whose answer got lost can still be withdrawn.
 
 ## Rules worth keeping
 
 - **Uploads replace, never add.** A day belongs to one account, source device and date. Totals are recomputed from stored days, so a repeated or late upload cannot drift.
-- **A signed-in device speaks for itself.** Copies of its usage relayed by another device are ignored.
+- **A signed-in device speaks for itself.** Copies of its usage relayed by another device are ignored. `/v1/me` and `/v1/usage` list the devices this goes for as `signedIn`, so the Apps do not send for them. Once one signs out, its days that changed since then go out from another device.
 - **A key counts from its first use.** The answer that carries it can get lost. Until the App has used it, `keys.choice` holds what was chosen while signing in, no usage is deleted and the key this device had before still works. If it had none, other devices can still send for it.
 - **A device left out is left out of the account.** `accounts.left_out` lists them. Its days go, it is signed out and copies relayed by any other device are ignored, until one of them includes it again or it signs in itself. Each App keeps a copy of the list and follows the one that `/v1/me` and `/v1/usage` answer with.
 - **Signing in again keeps the start date.** Someone who left out past usage goes on from the day they first joined, and the App shows that date. Another account starts from today.

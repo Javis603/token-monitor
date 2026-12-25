@@ -90,6 +90,7 @@ export function connectLeaderboard({ url, userData, fetch: request, ipcMain, ope
     setPaused: (paused) => { service?.setPaused(paused === true); return currentStatus(); },
     setPace: (every) => { service?.setPace(Number(every)); return currentStatus(); },
     setShowLive: async (showLive) => { await service?.setShowLive(showLive === true); return currentStatus(); },
+    signOut: async () => { await service?.signOut(); return currentStatus(); },
     leave: async () => { await service?.leave(); return currentStatus(); }
   };
   ipcMain.handle('leaderboard:call', async (event, action, ...args) => {

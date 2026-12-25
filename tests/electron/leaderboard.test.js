@@ -657,6 +657,55 @@ test('reading the account again clears its own error, and an answer from before 
   assert.deepEqual([app.status().phase, Boolean(store.key)], ['joined', true]);
 });
 
+test('signing out keeps the days and the choices, and a failed request keeps the App signed in', async (t) => {
+  const { app, server, store, runTimer, waits, board } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-22', 1000), historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-23', 300))] });
+  await app.join({ includePast: false, excluded: [deviceSource('desktop')] });
+  await runTimer();
+  store.offline = true;
+  await assert.rejects(app.signOut());
+  assert.equal(app.status().phase, 'joined');
+  store.offline = false;
+  const status = await app.signOut();
+  assert.deepEqual([status.phase, status.since, status.excluded, store.key, waits()], ['signed_out', '2026-12-23', [deviceSource('desktop')], '', []]);
+  assert.equal(server.db.sqlite.prepare('SELECT count(*) AS n FROM keys').get().n, 0);
+  assert.equal((await board())[0].tokens, 200);
+
+  server.advance(300);
+  store.devices[0].history.daily[1] = historyDay('2026-12-23', 250);
+  assert.equal((await app.join({ includePast: false, excluded: [deviceSource('desktop')] })).phase, 'joined');
+  await runTimer();
+  assert.equal((await board())[0].tokens, 250);
+});
+
+test('signing out works when the key had already stopped working', async (t) => {
+  const { app, server, store } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200))] });
+  await app.join();
+  server.db.sqlite.exec('DELETE FROM keys');
+  assert.deepEqual([(await app.signOut()).phase, store.key], ['signed_out', '']);
+});
+
+test('a synced device sends for itself while it is signed in, and through this App once it signs out', async (t) => {
+  const [laptop, desktop] = [deviceHistory('laptop', historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-22', 40), historyDay('2026-12-23', 300))];
+  const { app, server, store, runTimer, board } = await createApp(t, { devices: [laptop, desktop] });
+  const uploads = () => store.requests.filter(request => request.path === '/v1/usage');
+  const sent = () => uploads().at(-1).body.sources.map(({ id, days }) => [id, days.map(day => day.date)]);
+  const changed = async (device, ...daily) => { device.history.daily.splice(-daily.length, daily.length, ...daily); server.advance(300); app.usageChanged(); await runTimer(); };
+  await app.join();
+  await runTimer();
+  const own = await server.join(1, 'ann', deviceSource('desktop'));
+  await changed(desktop, historyDay('2026-12-23', 350));
+  assert.equal((await board())[0].tokens, 540, 'the App has not heard of it yet');
+  await changed(desktop, historyDay('2026-12-23', 400));
+  await changed(laptop, historyDay('2026-12-23', 210));
+  assert.deepEqual([uploads().length, sent()], [3, [[deviceSource('laptop'), ['2026-12-23']]]], 'nothing is sent for it');
+
+  await server.call('DELETE', '/v1/token', { key: own });
+  await changed(desktop, historyDay('2026-12-23', 400));
+  await runTimer();
+  assert.deepEqual(sent(), [[deviceSource('desktop'), ['2026-12-23']]], 'only what changed since it signed in');
+  assert.equal((await board())[0].tokens, 650);
+});
+
 test('leaving deletes the account, and a failed request keeps the App signed in', async (t) => {
   const { app, store, runTimer, board } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200))] });
   await app.join();

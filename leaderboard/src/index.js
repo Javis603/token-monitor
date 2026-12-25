@@ -1,5 +1,5 @@
 import { handleMe } from './account.js';
-import { accountPage, exchangeCode, gitHubCallback, joinedPage, loginPage, requireKey, webSignIn } from './auth.js';
+import { accountPage, exchangeCode, gitHubCallback, joinedPage, loginPage, requireKey, signOut, webSignIn } from './auth.js';
 import { PUBLIC_TAG, rebuildBoards } from './boards.js';
 import { deskPage } from './desk.js';
 import { HttpError, errorResponse, json, networkOf } from './http.js';
@@ -30,7 +30,9 @@ const ROUTES = [
   [/^\/review$/, 'GET', ({ request, env, ctx, now }) => deskPage(request, env, ctx, '', now)],
   [/^\/review\/([\w-]{1,50})$/, 'GET POST', ({ request, env, ctx, now, part }) => deskPage(request, env, ctx, part, now)],
   [/^\/v1\/usage$/, 'POST', signedIn(({ request, env, now }, key) => handleUpload(request, env, key, now))],
-  [/^\/v1\/token$/, 'POST', async ({ request, env, now }) => json(200, await exchangeCode(request, env, now))],
+  [/^\/v1\/token$/, 'POST DELETE', async ({ request, env, now }) => json(200, request.method === 'POST'
+    ? await exchangeCode(request, env, now)
+    : await signOut(env.LEADERBOARD, await requireKey(request, env.LEADERBOARD, now)))],
   [/^\/v1\/me$/, 'GET PATCH DELETE', signedIn(({ request, env, ctx }, key) => handleMe(request, env, ctx, key))],
   [/^\/v1\/board$/, 'GET', publicRead(getBoard)],
   [/^\/v1\/people$/, 'GET', publicRead(getPeople)],
