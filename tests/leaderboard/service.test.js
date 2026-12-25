@@ -329,17 +329,15 @@ test('usage a device further east sent early stays in the week and is ranked onc
   assert.equal(revision(), before, 'the account is refreshed once, not every minute');
 });
 
-test('a finished month stays open for late uploads, then its ranking is fixed', async (t) => {
+test('a new month starts empty and late usage of the last one only counts in total', async (t) => {
   const service = await createService(t, { now: '2026-12-31T12:00:00Z' });
   const key = await service.join(1, 'ann', A);
   await service.upload(key, [source(A, usage(100, '2026-12-31'))]);
+  assert.equal((await board(service, 'period=month')).rows[0].tokens, 100);
   service.advance(2 * 86400);
   await service.upload(key, [source(A, usage(150, '2026-12-31'))]);
-  assert.equal((await board(service, 'period=2026-12')).rows[0].tokens, 150);
   assert.equal((await board(service, 'period=month')).people, 0);
-  service.advance(2 * 86400);
-  await service.upload(key, [source(A, usage(900, '2026-12-31'))]);
-  assert.equal((await board(service, 'period=2026-12')).rows[0].tokens, 150);
+  assert.equal((await board(service, 'period=all')).rows[0].tokens, 150);
 });
 
 test('boards sort three ways, page by 50, and find neighbours, names and followed people', async (t) => {
@@ -617,16 +615,16 @@ test('a sudden jump and rewritten old days are both held for review', async (t) 
   assert.match((await service.review('bob')).opened.text, /舊紀錄增加超過一倍/);
 });
 
-test('leaving removes every stored trace, including closed months', async (t) => {
+test('leaving removes every stored trace', async (t) => {
   const service = await createService(t, { now: '2027-01-02T00:00:00Z' });
   const ann = await service.join(424242, 'ann', A);
   const bob = await service.join(2, 'bob', B);
   await service.upload(ann, [source(A, usage(900, '2026-12-30'), usage(100, '2027-01-01'))]);
-  await service.upload(bob, [source(B, usage(500, '2026-12-30'))]);
+  await service.upload(bob, [source(B, usage(500, '2027-01-01'))]);
   await service.rebuild();
   assert.equal((await service.call('DELETE', '/v1/me', { key: ann })).body.deleted, true);
 
-  const month = (await service.call('GET', '/v1/board?period=2026-12')).body;
+  const month = (await service.call('GET', '/v1/board?period=month')).body;
   assert.deepEqual([month.people, month.rows[0].login, month.rows[0].rank], [1, 'bob', 1]);
   assert.equal((await service.call('GET', '/v1/people/ann')).status, 404);
   assert.equal((await service.upload(ann, [source(A, usage(1))])).status, 401);
@@ -649,15 +647,15 @@ test('a review decision made while an upload is under way stands', async (t) => 
   }
 });
 
-test('someone who leaves while the ranking is built is not put back, not even in a closing month', async (t) => {
-  const service = await createService(t, { now: '2027-01-02T00:00:00Z' });
+test('someone who leaves while the ranking is built is not put back', async (t) => {
+  const service = await createService(t);
   const join = async (id, login) => {
     const key = await service.join(id, login, A);
-    await service.upload(key, [source(A, usage(100 * id, '2026-12-30'))]);
+    await service.upload(key, [source(A, usage(100 * id))]);
     return key;
   };
   const [ann, bob, cy] = [await join(1, 'ann'), await join(2, 'bob'), await join(3, 'cy')];
-  const ranked = () => JSON.parse(service.db.sqlite.prepare("SELECT data FROM boards WHERE key = '2026-12' AND sort = 'tokens'").get().data).ids;
+  const ranked = () => JSON.parse(service.db.sqlite.prepare("SELECT data FROM boards WHERE key = 'month' AND sort = 'tokens'").get().data).ids;
   service.interrupt('before', () => service.call('DELETE', '/v1/me', { key: ann }));
   await service.rebuild();
   assert.deepEqual(ranked(), [3, 2]);

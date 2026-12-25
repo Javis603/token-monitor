@@ -69,7 +69,7 @@ To take a new price at once, run `npm run update:prices`, read the change and de
 | `GET, PATCH, DELETE /v1/me` | App, upload key | Status, live setting, leaving out another device, leave |
 | `GET /account` | Browser | Sign out devices or erase data without the App |
 | `GET /review`, `GET, POST /review/:login` | Browser, maintainer | Accounts held back, one account's days, `approve` or `hide` |
-| `GET /v1/board?period=&sort=&offset=&near=` | Anyone | Ranking, 50 a page. `period` is `day`, `week`, `month`, `all` or `YYYY-MM` |
+| `GET /v1/board?period=&sort=&offset=&near=` | Anyone | Ranking, 50 a page. `period` is `day`, `week`, `month` or `all` |
 | `GET /v1/people/:login`, `GET /v1/people?logins=`, `GET /v1/search?q=` | Anyone | Personal page, followed people, name search |
 | `GET /v1/tools`, `GET /v1/models` | Anyone | Totals by tool and model, rebuilt hourly |
 | `GET /v1/model-names` | App | Model names with a public price. The App never uploads any other name |
@@ -93,6 +93,6 @@ An upload is `{ offset, sources: [{ id, allTime?, days: [{ date, tools, models }
 - **Every minute, everyone.** The job rebuilds all boards each minute, so nothing has to track who is new. For 10,000 people that is about a fifth of the CPU time the plan includes.
 - **Unchanged uploads write nothing.** `chooseInterval()` stretches the upload interval as `DAILY_WRITE_BUDGET` gets close. That budget is set by requests, not rows: the plan's 10 million a month are shared by every Worker in the account, so this one slows down early.
 - **One account cannot fill the database.** `upload.js` caps its devices, stored size and uploads per hour, and `ACCOUNT_LIMITER` caps its sign-ins. The visitor limit counts an IPv6 /64 as one address.
-- **Leaving edits closed boards too.** They store account ids. A rebuild that was under way fails on the changed `removals` count and starts again. A maintainer-hidden account leaves only its numeric id, so it cannot rejoin to reset the decision.
+- **Leaving edits the boards.** They store account ids. A rebuild that was under way fails on the changed `removals` count and starts again. A maintainer-hidden account leaves only its numeric id, so it cannot rejoin to reset the decision.
 
 The service needs the Workers Paid plan ($5 a month). On the free plan a run may use 10 ms of CPU, which a rebuild passes at a few hundred people and a long first upload passes at once. Set a spending alert or limit under **Billing > Spend Management**: requests beyond the included amount are billed, also when they come from the cache. A board is one database row of at most 2 MB, which holds about 40,000 people; split it before the ranking gets there.

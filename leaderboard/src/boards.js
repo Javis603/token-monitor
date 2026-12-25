@@ -13,8 +13,6 @@ const MIX_PAGE = 500;
 const REFRESH_PER_RUN = 100;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
-// The last time zone ends its month 12 hours after UTC; allow 48 more for late uploads.
-const MONTH_CLOSE_MS = 60 * HOUR_MS;
 const TREND_CHARS = 5000;
 const ROWS_PER_UPLOAD = 3;
 // Doubling keeps a stretched interval above the point where it would relax again.
@@ -130,15 +128,12 @@ export async function rebuildBoards(env, now) {
   const meta = Object.fromEntries((await db.prepare('SELECT key, value FROM meta').all()).results
     .map(row => [row.key, row.value]));
   const utcDay = localDay(now, 0);
-  const previousMonth = addDays(`${utcDay.slice(0, 7)}-01`, -1).slice(0, 7);
-  const closing = now < Date.parse(`${utcDay.slice(0, 7)}-01`) + MONTH_CLOSE_MS;
 
-  const entries = Object.fromEntries([...PERIODS, 'closing'].map(period => [period, []]));
+  const entries = Object.fromEntries(PERIODS.map(period => [period, []]));
   const outdated = [];
   let uploadsToday = 0;
-  const closingColumn = closing ? `, json_extract(by_month, '$."${previousMonth}".t') AS closing` : '';
   await scan(db, `status, utc_offset, day_key, week_key, month_key, price_rev, uploads_day, uploads_n, substr(trend, -${NEWEST_CHARS}) AS newest, json_extract(recent, '$.ahead') AS ahead,
-    ${PERIODS.flatMap(period => ['t', 'c', 'u'].map(suffix => `${period}_${suffix}`)).join(', ')}${closingColumn}`,
+    ${PERIODS.flatMap(period => ['t', 'c', 'u'].map(suffix => `${period}_${suffix}`)).join(', ')}`,
   SCAN_PAGE, (row) => {
     if (row.uploads_day === utcDay) uploadsToday += row.uploads_n;
     const newDay = row.ahead && row.day_key !== localDay(now, row.utc_offset);
@@ -146,15 +141,10 @@ export async function rebuildBoards(env, now) {
     if (row.status !== 'ok') return;
     const ranks = lastRanks(row.newest);
     for (const period of PERIODS) entries[period].push({ id: row.id, ranks, figures: figuresFor(row, period, now) });
-    if (row.closing) {
-      const [tokens, cost, , unpriced] = JSON.parse(row.closing);
-      entries.closing.push({ id: row.id, ranks: [], figures: [tokens, cost, unpriced] });
-    }
   });
 
   const boards = Object.fromEntries(PERIODS.map(period => [period, SORTS.map(sort => buildBoard(entries[period], sort, period))]));
   const writes = PERIODS.flatMap(period => SORTS.map((sort, index) => putBoard(db, period, sort, now, boards[period][index])));
-  if (closing) writes.push(...SORTS.map(sort => putBoard(db, previousMonth, sort, now, buildBoard(entries.closing, sort))));
 
   const interval = chooseInterval(Number(meta.interval) || DEFAULT_INTERVAL, uploadsToday,
     (now % DAY_MS) / DAY_MS, Number(env.DAILY_WRITE_BUDGET) || 600_000);
@@ -188,9 +178,9 @@ export async function rebuildBoards(env, now) {
   await refresh(db, outdated, now);
 }
 
-// Boards keep account ids, including months that are closed for good, so leaving
-// has to edit them as well. In SQL, so that two people leaving at once both go. Returns
-// statements for the batch that takes the account off the ranking, so neither happens alone.
+// Boards keep account ids, so leaving has to edit them as well. In SQL, so that two people
+// leaving at once both go. Returns statements for the batch that takes the account off the
+// ranking, so neither happens alone.
 export function removeFromBoards(db, id) {
   const columns = ['ids', 't', 'c', 'u', 'prev'].map(name => `'$.${name}[' || found.place || ']'`).join(', ');
   return [

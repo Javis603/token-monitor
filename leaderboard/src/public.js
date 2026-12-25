@@ -20,8 +20,8 @@ async function readBoard(db, key, sort) {
   return row && { builtAt: row.built_at, ...JSON.parse(row.data) };
 }
 
-function checkPeriod(value, allowPast = true) {
-  if (PERIODS.includes(value) || (allowPast && /^20\d{2}-(0[1-9]|1[0-2])$/.test(value))) return value;
+function checkPeriod(value) {
+  if (PERIODS.includes(value)) return value;
   throw new HttpError(400, 'invalid_period');
 }
 
@@ -38,11 +38,10 @@ function identity(account, now) {
 }
 
 function summaryFor(account, period, now) {
-  const today = localDay(now, account.utc_offset);
   const byMonth = JSON.parse(account.by_month);
   if (period === 'all') return addSummaries(Object.values(byMonth));
   if (period === 'day' || period === 'week') return JSON.parse(account.recent)[period];
-  return byMonth[period === 'month' ? today.slice(0, 7) : period];
+  return byMonth[localDay(now, account.utc_offset).slice(0, 7)];
 }
 
 const figures = (board, index) => ({
@@ -130,7 +129,7 @@ export async function search(url, db) {
 }
 
 export async function getMix(url, db, kind) {
-  const period = checkPeriod(url.searchParams.get('period') || 'month', false);
+  const period = checkPeriod(url.searchParams.get('period') || 'month');
   const row = await db.prepare('SELECT built_at, data FROM boards WHERE key = ? AND sort = ?').bind(period, kind).first();
   return { period, builtAt: row?.built_at ?? null,
     rows: row ? JSON.parse(row.data).map(item => ({ ...item, cost: dollars(item.cost) })) : [] };
