@@ -22,17 +22,21 @@ const GONE = new Set(['ENOENT', 'ENOTDIR', 'ELOOP']);
 const UNREADABLE = new Set(['EACCES', 'EPERM']);
 const DESCRIPTOR_CODES = new Set(['EMFILE', 'ENFILE', 'ENOSPC']);
 const RETRY_MS = 1000;
+const RECONCILE_INTERVAL_MS = 30000;
 const SLICE_MS = 12;
 
 /**
  * @typedef {{persistent?: boolean, ignored?: (file: string, stats?: fs.Stats) => boolean,
- *   awaitWriteFinish?: false | {stabilityThreshold?: number}}} WatchOptions
+ *   awaitWriteFinish?: false | {stabilityThreshold?: number},
+ *   reconcileIntervalMs?: number}} WatchOptions
+ * @typedef {{mtimeMs: number, ctimeMs: number, nlink: number}} DirListing
  * @typedef {{file: string, stats: fs.Stats, link: fs.Stats, children?: Set<string>,
- *   targetReal?: string, pending?: {event: 'add' | 'change', timer: NodeJS.Timeout}}} Entry
+ *   listed?: DirListing, pendingAddDir?: boolean, targetReal?: string,
+ *   pending?: {event: 'add' | 'change', timer: NodeJS.Timeout}}} Entry
  * @typedef {{watcher: fs.FSWatcher, real: string, overflow?: NodeJS.Timeout}} DirWatch
- * @typedef {{watcher: fs.FSWatcher, links: Map<string, Set<string>>, allLinks: Set<string>,
- *   overflow?: NodeJS.Timeout}} TargetDirWatch
- * @typedef {{notified: boolean, rescan: boolean}} Work
+ * @typedef {{watcher: fs.FSWatcher, dirStats: fs.Stats, links: Map<string, Set<string>>,
+ *   allLinks: Set<string>, overflow?: NodeJS.Timeout}} TargetDirWatch
+ * @typedef {{notified: boolean, rescan: boolean, membership: boolean}} Work
  */
 
 /** @param {unknown} error */
@@ -82,18 +86,34 @@ class LinuxFileWatcher extends EventEmitter {
       for (const file of this.unread) this.enqueue(file);
     }, RETRY_MS);
     if (options.persistent === false) this.retry.unref();
+
+    // libuv discards kernel IN_Q_OVERFLOW events (wd == -1) without invoking
+    // fs.watch callbacks. Periodically check tracked directories' metadata and
+    // reconcile only changed directory memberships so missed creations/removals
+    // (especially new subdirectories) recover without re-statting unchanged files.
+    const reconcileMs = typeof options.reconcileIntervalMs === 'number'
+      ? options.reconcileIntervalMs
+      : RECONCILE_INTERVAL_MS;
+    /** @type {NodeJS.Timeout | undefined} */
+    this.reconcileTimer = reconcileMs > 0 ? setInterval(() => {
+      if (!this.ready || this.closing) return;
+      for (const dir of this.dirWatches.keys()) this.enqueue(dir, false, false, true);
+    }, reconcileMs) : undefined;
+    if (this.reconcileTimer && options.persistent === false) this.reconcileTimer.unref();
+
     for (const file of this.roots) this.enqueue(file);
     this.schedule();
   }
 
-  /** @param {string} file @param {boolean} [notified] @param {boolean} [rescan] */
-  enqueue(file, notified = false, rescan = false) {
+  /** @param {string} file @param {boolean} [notified] @param {boolean} [rescan] @param {boolean} [membership] */
+  enqueue(file, notified = false, rescan = false, membership = false) {
     if (this.closing) return;
     const work = this.queue.get(file);
     if (work) {
       work.notified ||= notified;
       work.rescan ||= rescan;
-    } else this.queue.set(file, { notified, rescan });
+      work.membership ||= membership;
+    } else this.queue.set(file, { notified, rescan, membership });
     this.schedule();
   }
 
@@ -117,13 +137,14 @@ class LinuxFileWatcher extends EventEmitter {
   }
 
   /** @param {string} file @param {Work} work */
-  examine(file, { notified, rescan }) {
+  examine(file, { notified, rescan, membership }) {
     let entry = this.entries.get(file);
     const root = this.roots.has(file);
     const parentDir = path.dirname(file);
     const parent = parentDir !== file ? this.entries.get(parentDir) : undefined;
     if (!root && (!parent?.children || (!entry && this.options.ignored?.(file)))) {
       this.links.delete(file);
+      this.unread.delete(file);
       return;
     }
     let link;
@@ -140,7 +161,8 @@ class LinuxFileWatcher extends EventEmitter {
         if (!root && link?.isSymbolicLink() && !this.options.ignored?.(file, link)) {
           this.links.add(file);
         }
-      } else if (root && !entry) this.fail(error);
+      } else if (UNREADABLE.has(codeOf(error)) && !root) this.unread.add(file);
+      else if (root && !entry) this.fail(error);
       return;
     }
     const directory = stats.isDirectory();
@@ -153,13 +175,22 @@ class LinuxFileWatcher extends EventEmitter {
       this.remove(file);
       entry = undefined;
     }
-    if ((!directory && !stats.isFile()) || ((!entry || linkChanged) && this.options.ignored?.(file, link))) {
+    // Before `ready`, also pass updated file stats through `ignored` so
+    // openWatch()'s startupChanges filter observes writes landing between slices.
+    if ((!directory && !stats.isFile())
+      || ((!entry || linkChanged || (!this.ready && !directory)) && this.options.ignored?.(file, link))) {
       return this.remove(file);
     }
 
     const previous = entry?.stats;
     if (!entry) {
-      entry = { file, stats, link, children: directory ? new Set() : undefined };
+      entry = {
+        file,
+        stats,
+        link,
+        children: directory ? new Set() : undefined,
+        pendingAddDir: directory && this.ready ? true : undefined
+      };
       this.entries.set(file, entry);
       if (parent?.children) parent.children.add(path.basename(file));
     } else {
@@ -182,9 +213,37 @@ class LinuxFileWatcher extends EventEmitter {
         }
         if (linkedDir) this.links.add(file);
       }
+      if (entry.pendingAddDir) {
+        entry.pendingAddDir = false;
+        this.publish('addDir', file, stats);
+      }
       rescan ||= this.unread.has(file);
-      if (previous && !rescan) return;
-      if (!previous && this.ready) this.publish('addDir', file, stats);
+      if (previous && !rescan) {
+        if (!membership) return;
+        if (entry.listed && entry.listed.mtimeMs === stats.mtimeMs
+          && entry.listed.ctimeMs === stats.ctimeMs && entry.listed.nlink === stats.nlink) {
+          return;
+        }
+        // Membership-only reconciliation after directory metadata changed:
+        // inspect only untracked additions and missing entries without re-statting
+        // unchanged siblings.
+        let names;
+        try { names = fs.readdirSync(file); } catch (error) {
+          if (GONE.has(codeOf(error))) this.remove(file);
+          else this.unread.add(file);
+          return;
+        }
+        entry.listed = { mtimeMs: stats.mtimeMs, ctimeMs: stats.ctimeMs, nlink: stats.nlink };
+        const missing = new Set(entry.children);
+        for (const name of names) {
+          missing.delete(name);
+          if (entry.children.has(name)) continue;
+          const child = path.join(file, name);
+          if (!this.options.ignored?.(child)) this.enqueue(child);
+        }
+        for (const name of missing) this.remove(path.join(file, name));
+        return;
+      }
       let names;
       try { names = fs.readdirSync(file); } catch (error) {
         if (GONE.has(codeOf(error))) this.remove(file);
@@ -192,6 +251,7 @@ class LinuxFileWatcher extends EventEmitter {
         return;
       }
       this.unread.delete(file);
+      entry.listed = { mtimeMs: stats.mtimeMs, ctimeMs: stats.ctimeMs, nlink: stats.nlink };
       const missing = new Set(entry.children);
       for (const name of names) {
         missing.delete(name);
@@ -200,6 +260,8 @@ class LinuxFileWatcher extends EventEmitter {
       for (const name of missing) this.remove(path.join(file, name));
       return;
     }
+
+    this.unread.delete(file);
 
     // Track external file symlink targets via their target parent directory
     // so writes and unlinks on the target surface under the watched link path.
@@ -211,6 +273,10 @@ class LinuxFileWatcher extends EventEmitter {
           if (!root) this.links.add(file);
         }
         return;
+      }
+      const targetDir = path.dirname(real);
+      if (entry.targetReal === real && this.isTargetDirStale(targetDir)) {
+        this.reconcileTargetDirWatch(targetDir);
       }
       if (entry.targetReal !== real) {
         this.unwatchFileTarget(file, entry);
@@ -301,6 +367,39 @@ class LinuxFileWatcher extends EventEmitter {
     }
   }
 
+  /** @param {string} targetDir */
+  isTargetDirStale(targetDir) {
+    const watch = this.targetDirWatches.get(targetDir);
+    if (!watch) return false;
+    try {
+      const current = fs.statSync(targetDir);
+      return !sameFile(watch.dirStats, current);
+    } catch (_) {
+      return true;
+    }
+  }
+
+  /**
+   * Close a target-parent watch whose underlying directory inode disappeared
+   * or was replaced, and re-examine its mapped links so they reattach or unlink.
+   * @param {string} targetDir
+   */
+  reconcileTargetDirWatch(targetDir) {
+    const current = this.targetDirWatches.get(targetDir);
+    if (!current || !this.isTargetDirStale(targetDir)) return false;
+    this.targetDirWatches.delete(targetDir);
+    clearTimeout(current.overflow);
+    current.watcher.close();
+    for (const logical of current.allLinks) {
+      const linkedEntry = this.entries.get(logical);
+      if (linkedEntry && linkedEntry.targetReal && path.dirname(linkedEntry.targetReal) === targetDir) {
+        linkedEntry.targetReal = undefined;
+      }
+      this.enqueue(logical, true);
+    }
+    return true;
+  }
+
   /** @param {string} file @param {Entry} entry @param {string} real */
   watchFileTarget(file, entry, real) {
     const targetDir = path.dirname(real);
@@ -308,6 +407,7 @@ class LinuxFileWatcher extends EventEmitter {
     let watch = this.targetDirWatches.get(targetDir);
     if (!watch) {
       try {
+        const dirStats = fs.statSync(targetDir);
         const targetDirBase = path.basename(targetDir);
         const links = new Map();
         const allLinks = new Set();
@@ -324,13 +424,14 @@ class LinuxFileWatcher extends EventEmitter {
           }
           const nameStr = typeof name === 'string' ? name : String(name);
           if (event === 'rename' && nameStr === targetDirBase) {
+            if (this.reconcileTargetDirWatch(targetDir)) return;
             for (const logical of current.allLinks) this.enqueue(logical, true);
           }
           const matched = current.links.get(nameStr);
           if (!matched) return;
           for (const logical of matched) this.enqueue(logical, true);
         });
-        watch = { watcher, links, allLinks };
+        watch = { watcher, dirStats, links, allLinks };
         this.targetDirWatches.set(targetDir, watch);
         watcher.on('error', error => {
           const current = this.targetDirWatches.get(targetDir);
@@ -481,6 +582,7 @@ class LinuxFileWatcher extends EventEmitter {
     this.closing = Promise.resolve();
     this.removeAllListeners();
     clearInterval(this.retry);
+    clearInterval(this.reconcileTimer);
     if (this.drainTimer) clearImmediate(this.drainTimer);
     for (const file of [...this.dirWatches.keys()]) this.detachDir(file);
     for (const watch of this.targetDirWatches.values()) {

@@ -150,6 +150,145 @@ test('unreadable non-root watch errors retry without failing the whole watcher',
   assert.equal(lockedAttempts, 2);
 });
 
+test('post-ready unreadable directory emits addDir once attachment recovers', async t => {
+  const root = fixture(t);
+  const locked = path.join(root, 'late-locked');
+  const open = new Map();
+  let lockedAttempts = 0;
+  t.mock.method(fs, 'watch', (dir, _options, notify) => {
+    if (dir === locked && ++lockedAttempts === 1) {
+      throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    }
+    const stream = new EventEmitter();
+    stream.close = () => { if (open.get(dir) === stream) open.delete(dir); };
+    stream.notify = notify;
+    open.set(dir, stream);
+    return stream;
+  });
+  const { events } = await start(t, root);
+  fs.mkdirSync(locked);
+  open.get(root).notify('rename', 'late-locked');
+  await until(() => events.some(([event, file]) => event === 'addDir' && file === locked));
+  assert.equal(events.filter(([event, file]) => event === 'addDir' && file === locked).length, 1);
+  assert.equal(lockedAttempts, 2);
+});
+
+test('transient non-root lstat EACCES retries until readable and clears unread', async t => {
+  const root = fixture(t);
+  const file = path.join(root, 'late.jsonl');
+  const open = streams(t);
+  const { watcher, events } = await start(t, root);
+  const origLstat = fs.lstatSync;
+  let attempts = 0;
+  t.mock.method(fs, 'lstatSync', (target, ...args) => {
+    if (target === file && ++attempts === 1) {
+      throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    }
+    return origLstat(target, ...args);
+  });
+  fs.writeFileSync(file, 'hello\n');
+  open.get(root).notify('rename', 'late.jsonl');
+  await until(() => watcher.unread.has(file));
+  await until(() => events.some(([event, f]) => event === 'add' && f === file));
+  assert.equal(watcher.unread.has(file), false);
+});
+
+test('writes arriving to an already-discovered file before ready reach openWatch startup replay', async t => {
+  const root = fixture(t);
+  const file = path.join(root, 'old.jsonl');
+  fs.writeFileSync(file, 'initial\n');
+  const past = new Date(Date.now() - 60_000);
+  fs.utimesSync(file, past, past);
+  const open = streams(t);
+  const watchSinceMs = Date.now() - 1000;
+  const replayed = [];
+  // Inject a pre-ready write right after the first slice examines `file` (when
+  // discovery is still draining another entry before emitting `ready`).
+  const slow = path.join(root, 'z-other.jsonl');
+  fs.writeFileSync(slow, 'x\n');
+  fs.utimesSync(slow, past, past);
+  let triggered = false;
+  const origLstat = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (target, ...args) => {
+    if (!triggered && target === slow && open.has(root)) {
+      triggered = true;
+      fs.appendFileSync(file, 'startup-write\n');
+      open.get(root).notify('change', 'old.jsonl');
+    }
+    return origLstat(target, ...args);
+  });
+  const watcher = openWatch({ watch }, {
+    dirs: [root],
+    watchSinceMs,
+    usePolling: false
+  }, (event, f) => replayed.push([event, f]));
+  t.after(() => watcher.close());
+  await once(watcher, 'ready');
+  assert.deepEqual(replayed, [['change', file]]);
+});
+
+test('periodic membership check recovers from silent inotify queue overflow without re-statting unchanged siblings', async t => {
+  const root = fixture(t);
+  const existing = path.join(root, 'existing.db');
+  fs.writeFileSync(existing, 'keep');
+  const open = streams(t);
+  const { watcher, events } = await start(t, root, { reconcileIntervalMs: 60 });
+  const reads = t.mock.method(fs, 'readdirSync');
+  const stats = t.mock.method(fs, 'lstatSync');
+
+  // While idle (directory metadata unchanged), periodic checks must not re-read.
+  await delay(150);
+  assert.equal(reads.mock.callCount(), 0);
+
+  // Simulate silent IN_Q_OVERFLOW: create a new subdirectory and file WITHOUT
+  // delivering any fs.watch notification.
+  const missedDir = path.join(root, 'missed-subdir');
+  const missedFile = path.join(missedDir, 'session.jsonl');
+  fs.mkdirSync(missedDir);
+  fs.writeFileSync(missedFile, 'data\n');
+
+  await until(() => events.some(([event, f]) => event === 'addDir' && f === missedDir)
+    && events.some(([event, f]) => event === 'add' && f === missedFile));
+  assert.ok(open.has(missedDir), 'recovered subdirectory must acquire its own fs.watch');
+  assert.equal(stats.mock.calls.some(call => call.arguments[0] === existing), false,
+    'unchanged siblings must not be re-statted during membership reconciliation');
+  assert.equal(watcher.getWatched()[missedDir]?.includes('session.jsonl'), true);
+});
+
+test('replaced target parent directory reattaches shared file-symlink watch to new inode',
+  { skip: process.platform === 'win32' }, async t => {
+    const base = fixture(t);
+    const root = path.join(base, 'root');
+    const outside = path.join(base, 'outside');
+    const outsideOld = path.join(base, 'outside-old');
+    fs.mkdirSync(root);
+    fs.mkdirSync(outside);
+    const target = path.join(outside, 'a.jsonl');
+    const link = path.join(root, 'link-a.jsonl');
+    fs.writeFileSync(target, 'v1\n');
+    fs.symlinkSync(target, link, 'file');
+
+    const open = streams(t);
+    const { events } = await start(t, root);
+    const oldStream = open.get(outside);
+    assert.ok(oldStream);
+
+    // Rename `/outside` away and create a replacement `/outside` with the same path.
+    fs.renameSync(outside, outsideOld);
+    fs.mkdirSync(outside);
+    fs.writeFileSync(target, 'v2\n');
+    oldStream.notify('rename', 'outside');
+
+    await until(() => open.get(outside) && open.get(outside) !== oldStream);
+    const newStream = open.get(outside);
+    assert.notEqual(newStream, oldStream);
+
+    // Writes delivered on the replacement directory watch still reach `link`.
+    fs.appendFileSync(target, 'v3\n');
+    newStream.notify('change', 'a.jsonl');
+    await until(() => events.filter(([event, f]) => event === 'change' && f === link).length >= 2);
+  });
+
 test('a failed stability stat keeps the original event until recovery or close', async t => {
   const root = fixture(t);
   const file = path.join(root, 'session.jsonl');
