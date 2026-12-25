@@ -45,7 +45,8 @@
 /* ---------- Heading and controls ---------- */
 .lb-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px 40px; margin-bottom: 34px; }
 .ranking h1 { font-size: clamp(32px, 4vw, 44px); line-height: 1.12; }
-.lb-lede { min-height: 1.55em; margin-top: 10px; color: var(--ink-soft); font-size: 16.5px; font-variant-numeric: tabular-nums; text-wrap: balance; }
+.lb-totals { display: flex; flex-wrap: wrap; gap: 12px 52px; min-height: 56px; margin-top: 18px; }
+.lb-totals p { color: var(--ink-soft); }
 .lb-periods { display: flex; flex: none; padding: 3px; border-radius: 11px; background: var(--row); }
 .ranking .lb-periods button { padding: 5px 14px; border-radius: 8px; color: var(--ink-mute); font-size: 13.5px; white-space: nowrap; transition: color 0.15s, background 0.15s; }
 .ranking .lb-periods button:hover { color: var(--ink); }
@@ -88,7 +89,7 @@
 .lb-row.is-mix { grid-template-columns: 44px minmax(190px, 1.25fr) minmax(110px, 1.4fr) 150px 116px; }
 /* Rows far from the screen are skipped, so a long list keeps scrolling smoothly. */
 #lbRows > .lb-row { content-visibility: auto; contain-intrinsic-size: auto 63px; }
-#lbRows.is-loading:not(:has(.is-pending)) { opacity: 0.45; transition: opacity 0.2s 0.15s; }
+:is(#lbRows, #lbTotals).is-loading:not(:has(.is-pending, .lb-ghost)) { opacity: 0.45; transition: opacity 0.2s 0.15s; }
 a.lb-row::before { content: ""; position: absolute; inset: 0; border-radius: 10px; opacity: 0; background: var(--row); transition: opacity 0.12s; }
 a.lb-row:is(:hover, .is-me)::before { opacity: 1; }
 a.lb-row:focus-visible { outline-offset: -2px; }
@@ -130,7 +131,7 @@ span.lb-mix { display: flex; gap: 2px; padding: 0 6px; }
 .lb-figure.is-sorted { color: var(--ink); font-size: 15.5px; font-weight: 600; }
 .lb-row .lb-ghost, .lb-ghost { display: block; max-width: 180px; height: 10px; border-radius: 5px; background: var(--row); }
 /* As in the App: data on its way breathes, an empty list stays still. */
-:is(#lbRows.is-loading, #lbPerson) .lb-ghost { animation: lb-ghost 1.4s ease-in-out infinite alternate; }
+:is(#lbRows.is-loading, #lbTotals, #lbPerson) .lb-ghost { animation: lb-ghost 1.4s ease-in-out infinite alternate; }
 @keyframes lb-ghost { to { opacity: 0.45; } }
 .lb-ghost.is-face { flex: none; width: 36px; height: 36px; border-radius: 50%; }
 .lb-ghost.is-end { width: 48px; margin-left: auto; }
@@ -197,8 +198,8 @@ html:has(#lbPerson[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .lb-profile h2 + a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 .lb-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 .lb-standing { display: grid; grid-template-columns: repeat(3, auto) 1fr; align-items: end; gap: 18px 52px; padding: 24px 0; border-top: 1px solid var(--hair); font-variant-numeric: tabular-nums; }
-.lb-standing > div > span { display: block; color: var(--ink-mute); font-size: 13.5px; }
-.lb-standing :is(strong, b) { display: block; font-size: 27px; font-weight: 600; line-height: 1.3; letter-spacing: -0.015em; }
+:is(.lb-standing, .lb-totals) > div > span { display: block; color: var(--ink-mute); font-size: 13.5px; }
+.lb-standing strong, :is(.lb-standing, .lb-totals) b { display: block; font-size: 27px; font-weight: 600; line-height: 1.3; letter-spacing: -0.015em; }
 .lb-standing strong { font-size: 52px; line-height: 1.12; }
 .lb-standing strong small { margin-left: 9px; color: var(--ink-mute); font-size: 18px; font-weight: 400; letter-spacing: 0; }
 .lb-standing strong .lb-move { margin-left: 10px; font-size: 14px; font-weight: 500; letter-spacing: 0; vertical-align: 3px; }
@@ -275,7 +276,8 @@ html:has(#lbPerson[open]) { overflow: hidden; scrollbar-gutter: stable; }
   .ranking main { padding-top: 88px; }
   .lb-rays { background-image: url("../assets/hero-rays-mobile.webp"); opacity: 0.3; }
   .lb-top { flex-direction: column; align-items: stretch; gap: 20px; margin-bottom: 22px; }
-  .lb-lede { font-size: 15.5px; }
+  .lb-totals { column-gap: clamp(18px, 9vw, 44px); min-height: 51px; margin-top: 12px; }
+  .lb-totals b { font-size: 23px; }
   .ranking .lb-periods button { flex: 1; padding-block: 7px; }
   .lb-controls { gap: 14px 12px; }
   .lb-kinds { gap: 16px; }

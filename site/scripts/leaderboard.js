@@ -154,12 +154,13 @@ async function get(path) {
   return response.json();
 }
 
-const listKey = () => (state.view === "people" ? `${state.period}|${state.sort}|${state.scope}` : `${state.period}|${state.view}`);
+const listKey = (of = state) => (of.view === "people" ? `${of.period}|${of.sort}|${of.scope}` : `${of.period}|${of.view}`);
+/** The ranking of everyone, which also has the totals above every list. */
+const everyone = () => ({ ...state, view: "people", scope: "all" });
 const placeKey = () => `${state.period}|${state.sort}|${me()}`;
 
-async function fetchList(offset) {
-  const { period, sort, scope } = state;
-  if (state.view !== "people") return { ...await get(`/v1/${state.view}?period=${period}`), done: true };
+async function fetchList({ view, period, sort, scope }, offset) {
+  if (view !== "people") return { ...await get(`/v1/${view}?period=${period}`), done: true };
   const place = `period=${period}&sort=${sort}`;
   if (scope === "following") {
     const logins = following();
@@ -183,14 +184,14 @@ async function fetchNearby() {
   return nearby.get(key);
 }
 
-async function loadList({ more = false } = {}) {
-  const key = listKey();
+async function loadList({ more = false, of = state } = {}) {
+  const key = listKey(of);
   const held = lists.get(key);
   if (held?.loading || (more ? held?.done : held?.rows && Date.now() - held.at < FRESH_MS)) return;
   const entry = held || { rows: null };
   lists.set(key, Object.assign(entry, { loading: true, failed: false }));
   try {
-    const next = await fetchList(more ? entry.end : 0);
+    const next = await fetchList(of, more ? entry.end : 0);
     const rows = more ? [...entry.rows, ...next.rows.filter(row => !entry.rows.some(old => old.id === row.id))] : next.rows;
     Object.assign(entry, more ? { rows, end: next.end, done: next.done } : { ...next, at: Date.now() });
   } catch {
@@ -198,6 +199,7 @@ async function loadList({ more = false } = {}) {
   }
   entry.loading = false;
   if (key === listKey()) paintRows();
+  else if (key === listKey(everyone())) paintTotals();
 }
 
 async function loadPerson(login) {
@@ -266,7 +268,6 @@ function paintAccount() {
 }
 
 function paintBoard() {
-  byId("lbTitle").textContent = title();
   document.title = `${title()} · Token Monitor`;
   periodChoices("period");
   choices("view", [["people", say("developers")], ["tools", app("leaderboard.tools")], ["models", app("leaderboard.models")]], state.view, next => go({ view: next, scope: "all" }));
@@ -279,6 +280,7 @@ function paintBoard() {
   const readingOn = painted.key.startsWith(`${listKey()}|`) && painted.rows > PAGE_SIZE && scrollY > 0;
   paintRows();
   if (!readingOn) void loadList();
+  if (listKey() !== listKey(everyone())) void loadList({ of: everyone() });
   paintAccount();
   if (me() && state.view === "people") void findMe();
 }
@@ -338,6 +340,17 @@ function ghostRows() {
 
 const unavailable = (retry) => h("div", { class: "lb-empty" }, h("p", {}, app("leaderboard.errorUnavailable")), button("lb-button", app("leaderboard.retry"), retry));
 
+/** What everyone used in this period. The last totals stay until the next ones arrive. */
+function paintTotals() {
+  const ranking = lists.get(listKey(everyone()));
+  const holder = byId("lbTotals");
+  holder.classList.toggle("is-loading", !ranking?.rows && !ranking?.failed);
+  if (ranking?.rows && !ranking.people) return put(holder, h("p", {}, app("leaderboard.empty")));
+  if (!ranking?.rows && !ranking?.failed && holder.childElementCount) return;
+  const total = (label, value) => h("div", {}, h("span", {}, label), h("b", {}, ranking?.rows ? value() : ranking?.failed ? "—" : ghost("is-figure")));
+  put(holder, total(app("leaderboard.sort.tokens"), () => tokens(ranking.tokens)), total(say("estimated"), () => cost(ranking.cost)), total(say("developers"), () => count(ranking.people)));
+}
+
 let moreObserver;
 let ownObserver;
 /** Rows already on the page stay there; only a new list replaces them. */
@@ -349,10 +362,7 @@ function paintRows() {
   moreObserver?.disconnect();
   ownObserver?.disconnect();
   paintHead();
-  const ranking = lists.get(`${state.period}|${state.sort}|all`);
-  if (ranking?.rows) byId("lbLede").textContent = ranking.people ? say("lede", { people: count(ranking.people), tokens: tokens(ranking.tokens), cost: cost(ranking.cost) }) : app("leaderboard.empty");
-  // No ranking was read for this period, so there are no totals to show.
-  else if (state.view !== "people" || state.scope !== "all") byId("lbLede").textContent = "\u00a0";
+  paintTotals();
   const signature = `${listKey()}|${locale()}|${me()}`;
   holder.classList.toggle("is-loading", !list?.rows && !list?.failed);
   if (!list?.rows) {
