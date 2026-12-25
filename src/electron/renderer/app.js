@@ -483,7 +483,9 @@ Object.assign(els, {
 });
 Object.assign(els, {
   appTitleMark: document.querySelector('.app-title-mark'),
+  totalCostRow: document.getElementById('totalCostRow'),
   viewBackRow: document.getElementById('viewBackRow'),
+  viewListActions: document.querySelector('.view-list-actions'),
   backHomeButton: document.getElementById('backHomeButton'),
   systemGlassInputs: Array.from(document.querySelectorAll('input[name="systemGlassOption"]')),
   floatingBubbleOptions: document.getElementById('floatingBubbleOptions'),
@@ -716,6 +718,19 @@ Object.assign(els, {
   sessionDetail: document.getElementById('session-detail'),
   sessionDetailHead: document.getElementById('session-detail-head')
 });
+
+// Matches the styles.css breakpoint that drops Back to Home from short windows.
+const backHomeCollapsedMedia = window.matchMedia('(max-height: 240px)');
+
+// Sort and search share the return row only while Back to Home is on it. Alone
+// there they would cost the list a row, so they otherwise sit beside the cost.
+function placeListActions() {
+  const backShown = !els.backHomeButton.classList.contains('hidden') && !backHomeCollapsedMedia.matches;
+  const row = backShown ? els.viewBackRow : els.totalCostRow;
+  // moveBefore keeps focus on the control when a resize crosses the breakpoint.
+  if (els.viewListActions.parentElement !== row) row.moveBefore(els.viewListActions, null);
+}
+backHomeCollapsedMedia.addEventListener('change', placeListActions);
 
 const SYNC_MODE_DESCRIPTIONS = {
   local: 'settings.sync.localOnlyDesc',
@@ -8690,7 +8705,6 @@ function renderStatsPending() {
   els.shell.classList.toggle('subscriptions-mode', state.breakdown === 'subscriptions');
   syncLeaderboardMode();
   renderViewSwitcher();
-  els.viewBackRow?.classList.toggle('hidden', state.breakdown === 'home' || !state.homeReturnVisible);
   const panels = { home: els.homePanel, limits: els.limitsPanel, trends: els.trendsPanel, subscriptions: els.subscriptionsPanel, leaderboard: els.leaderboardPanel, status: els.serviceStatusPanel };
   for (const [id, panel] of Object.entries(panels)) panel?.classList.toggle('hidden', id !== state.breakdown);
   els.breakdown.classList.toggle('hidden', Boolean(panels[state.breakdown]));
@@ -8711,6 +8725,7 @@ function renderAppContent({ fromSearch = false } = {}) {
   }
   state.searchRowsCache = null;
   ensureBreakdownVisible();
+  els.backHomeButton?.classList.toggle('hidden', state.breakdown === 'home' || !state.homeReturnVisible);
   if (state.breakdown !== 'session') sessionRowLabelCache.entries = null;
   loadReasonixSessionList();
   syncSessionSearchChrome();
@@ -8726,11 +8741,12 @@ function renderAppContent({ fromSearch = false } = {}) {
     cancelNumberAnimation();
     state.openSession = null;
     for (const panel of [els.homePanel, els.breakdown, els.limitsPanel, els.trendsPanel, els.subscriptionsPanel, els.serviceStatusPanel,
-      els.sessionDetail, els.sessionDetailHead, els.sessionPagerHost, els.sessionSearchHost, els.toolDetailFooter, els.projectBreakdownFooter, els.fixedPeriodMessage, els.viewBackRow]) panel?.classList.add('hidden');
+      els.sessionDetail, els.sessionDetailHead, els.sessionPagerHost, els.sessionSearchHost, els.toolDetailFooter, els.projectBreakdownFooter, els.fixedPeriodMessage, els.backHomeButton]) panel?.classList.add('hidden');
     els.shell.classList.remove('home-mode', 'session-mode');
     renderViewSwitcher(); signalContentReady();
     return;
   }
+  placeListActions();
   if (!state.stats) {
     renderStatsPending();
     return;
@@ -8852,7 +8868,6 @@ function renderAppContent({ fromSearch = false } = {}) {
   syncLeaderboardMode();
   syncSessionSearchChrome();
   if (state.breakdown !== 'session' || state.openSession) els.sessionPagerHost.classList.add('hidden');
-  els.viewBackRow?.classList.toggle('hidden', state.breakdown === 'home' || !state.homeReturnVisible);
   // Leaving Home only CSS-hides the panel, so its charts may not see pointerleave.
   if (state.breakdown !== 'home') { hideHomeActivityTooltip(); hideHomeTrendTooltip(); }
   if (state.breakdown !== 'trends') hideTrendTooltip();
