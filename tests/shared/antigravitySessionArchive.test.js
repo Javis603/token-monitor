@@ -7,7 +7,8 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const test = require('node:test');
 const { generation } = require('../helpers/antigravityGeneration');
-const { normalizePeriod, applyPeriodDelta } = require('../../src/shared/usage');
+const { normalizePeriod, applyPeriodDelta, mergePeriods } = require('../../src/shared/usage');
+const { applySessionUsageArchive, applySessionDayArchive } = require('../../src/shared/usage/sessionUsageArchive');
 const { createSessionUsageArchiveStore } = require('../../src/shared/usage/sessionUsageArchiveStore');
 const { createUsageTransform } = require('../../src/shared/usage/usageTransform');
 
@@ -169,27 +170,106 @@ test('a fork of a fork covers both earlier archived identities', t => {
   assert.equal(transform(scan()).allTime.totalTokens, 189);
 });
 
-test('a cross-day watch transfers Today while the anchor still attributes yesterday to the parent', t => {
-  const { write, transform, store } = fixture(t);
+const yesterday = '2026-12-23';
+
+function crossDayWatch(t) {
+  const setup = fixture(t);
+  const { write, transform } = setup;
   write(parent, [['yesterday', 100], ['today', 10]]);
   const anchor = scan(parent, 33);
   anchor.month = period(parent, 156);
   anchor.allTime = period(parent, 156);
+  anchor.nativeRangeDays = { [yesterday]: period(parent, 123) };
   transform(structuredClone(anchor));
   write(fork, [['yesterday', 100], ['today', 10], ['new', 10]]);
-  const watch = scan(fork, 66);
+  const watch = scan(fork, 66, 1000);
   watch.sessionUsageArchiveFullScan = false;
   for (const name of ['month', 'allTime']) watch[name] = applyPeriodDelta(anchor[name], watch.today, anchor.today);
-  const result = transform(watch);
+  watch.nativeRanges.week = structuredClone(watch.month);
+  const result = transform(structuredClone(watch));
+  const full = scan(fork, 66, 3000);
+  full.month = period(fork, 189);
+  full.allTime = period(fork, 189);
+  full.nativeRanges.week = period(fork, 189);
+  full.nativeRangeDays = { [yesterday]: period(fork, 123) };
+  return { ...setup, result, watch, full };
+}
+
+test('a cross-day watch transfers Today while the anchor still attributes yesterday to the parent', t => {
+  const { transform, store, result, full } = crossDayWatch(t);
   assert.equal(result.today.totalTokens, 66);
   assert.equal(result.month.totalTokens, 189);
   assert.equal(result.allTime.totalTokens, 189);
   store.release();
-  const absent = transform(scan());
+  const absent = transform(scan(undefined, undefined, 2000));
   assert.equal(absent.today.totalTokens, 66);
   assert.equal(absent.allTime.totalTokens, 189);
-  const full = scan(fork, 66);
-  full.month = period(fork, 189);
-  full.allTime = period(fork, 189);
   assert.equal(transform(full).allTime.totalTokens, 189);
+});
+
+for (const overlap of [false, true]) {
+  test('a delayed ' + (overlap ? 'overlapping scan' : 'disjoint watch') + ' uses the complete archived fork', t => {
+    const { transform, store, watch, full } = crossDayWatch(t);
+    transform(full);
+    store.release();
+    watch.updatedAt = new Date(now.getTime() + 2000).toISOString();
+    if (overlap) {
+      watch.sessionUsageArchiveFullScan = true;
+      for (const name of ['month', 'allTime']) watch[name] = mergePeriods(period(parent, 123), period(fork, 189));
+      watch.nativeRanges.week = structuredClone(watch.month);
+    }
+    const delayed = transform(watch);
+    assert.equal(delayed.today.totalTokens, 66);
+    for (const row of [delayed.month, delayed.allTime, delayed.nativeRanges.week]) {
+      assert.equal(row.totalTokens, 189);
+      assert.ok(Math.abs(row.costUsd - 1.89) < 1e-9);
+      assert.equal(row.clients.antigravity, 189);
+      assert.equal(row.models.gemini, 189);
+      assert.deepEqual(Object.keys(row.sessions), [key(fork)]);
+    }
+    assert.equal(store.read(now).sessions[key(fork)].periods.allTime.totalTokens, 189);
+  });
+}
+
+test('a full scan starting after the carried days cannot retire the retained All Time parent', t => {
+  const { transform, store, root, full } = crossDayWatch(t);
+  full.allTime = period(fork, 66);
+  const shorter = transform(full);
+  assert.equal(shorter.allTime.totalTokens, 189);
+  assert.equal(shorter.month.totalTokens, 189);
+  assert.equal(shorter.nativeRanges.week.totalTokens, 189);
+  store.release();
+  fs.rmSync(root, { recursive: true });
+  const restored = transform(scan(undefined, undefined, 4000));
+  assert.equal(restored.allTime.totalTokens, 189);
+  assert.equal(restored.month.totalTokens, 189);
+  assert.equal(restored.nativeRanges.week.totalTokens, 189);
+});
+
+test('a widened scan completes the All Time transfer exactly once', t => {
+  const { transform, store, root, full } = crossDayWatch(t);
+  transform({ ...structuredClone(full), allTime: period(fork, 66) });
+  store.release();
+  full.updatedAt = new Date(now.getTime() + 4000).toISOString();
+  const complete = transform(full);
+  assert.equal(complete.allTime.totalTokens, 189);
+  assert.deepEqual(Object.keys(complete.allTime.sessions), [key(fork)]);
+  store.release();
+  fs.rmSync(root, { recursive: true });
+  const restored = transform(scan(undefined, undefined, 5000));
+  assert.equal(restored.allTime.totalTokens, 189);
+  assert.deepEqual(Object.keys(restored.allTime.sessions), [key(fork)]);
+});
+
+test('a stale summary keeps its live fork when no archived replacement exists', t => {
+  const { transform, store, watch, full } = crossDayWatch(t);
+  transform(full);
+  const archive = structuredClone(store.read(now));
+  delete archive.sessions[key(fork)];
+  const options = { now: new Date(now.getTime() + 4000) };
+  const delayed = applySessionDayArchive(applySessionUsageArchive(watch, archive, options), archive, options);
+  for (const row of [delayed.month, delayed.allTime, delayed.nativeRanges.week]) {
+    assert.equal(row.totalTokens, 66);
+    assert.deepEqual(Object.keys(row.sessions), [key(fork)]);
+  }
 });

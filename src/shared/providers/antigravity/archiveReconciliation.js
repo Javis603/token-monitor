@@ -44,17 +44,8 @@ function readUsage(file) {
   }
 }
 
-/**
- * Tokscale assigns a shared response to the first conversation in scan order.
- * A missing parent and a larger new session alone are not evidence of a fork.
- * @param {(Observation & {carried: number})[]} missing
- * @param {Observation[]} live
- * @param {string} [homeDir]
- */
-function resolveAntigravityForks(missing, live, homeDir) {
-  /** @type {Map<string, string>} */
-  const owners = new Map();
-  if (!missing.length || !live.length) return owners;
+/** @param {string} [homeDir] */
+function createAntigravityForkVerifier(homeDir) {
   const home = homeDir || os.homedir();
   const env = homeDir ? {} : process.env;
   const acpPaths = discoverAntigravityAcpPaths({ homeDir: home, env });
@@ -70,21 +61,41 @@ function resolveAntigravityForks(missing, live, homeDir) {
     const result = cache.get(id);
     return result?.total === row.totalTokens + carried ? result : null;
   }
-  for (const parent of missing) {
-    const original = usage(parent);
-    if (!original) continue;
-    candidates: for (const fork of live) {
-      if (fork.sessionId >= parent.sessionId || fork.totalTokens + parent.carried < original.total) continue;
-      const copy = usage(fork, parent.carried);
-      if (!copy) continue;
-      for (const [id, total] of original.responses) {
-        if (copy.responses.get(id) !== total) continue candidates;
-      }
-      owners.set('antigravity:' + parent.sessionId, 'antigravity:' + fork.sessionId);
-      break;
-    }
+
+  // The original watch already verified the shared responses. A later
+  // report must account for the entire fork without the parent's carry.
+  /** @param {Observation} fork */
+  function isComplete(fork) {
+    return usage(fork) !== null;
   }
-  return owners;
+
+  /**
+   * Tokscale assigns a shared response to the first conversation in scan order.
+   * A missing parent and a larger new session alone are not evidence of a fork.
+   * @param {(Observation & {carried: number})[]} missing
+   * @param {Observation[]} live
+   */
+  function resolveOwners(missing, live) {
+    /** @type {Map<string, string>} */
+    const owners = new Map();
+    for (const parent of missing) {
+      const original = usage(parent);
+      if (!original) continue;
+      candidates: for (const fork of live) {
+        if (fork.sessionId >= parent.sessionId || fork.totalTokens + parent.carried < original.total) continue;
+        const copy = usage(fork, parent.carried);
+        if (!copy) continue;
+        for (const [id, total] of original.responses) {
+          if (copy.responses.get(id) !== total) continue candidates;
+        }
+        owners.set('antigravity:' + parent.sessionId, 'antigravity:' + fork.sessionId);
+        break;
+      }
+    }
+    return owners;
+  }
+
+  return { isComplete, resolveOwners };
 }
 
 /** @param {string} id @param {unknown} target */
@@ -94,4 +105,4 @@ function isAntigravityForkLink(id, target) {
   return SESSION_ID.test(id) && SESSION_ID.test(fork) && fork < id;
 }
 
-module.exports = { isAntigravityForkLink, resolveAntigravityForks };
+module.exports = { createAntigravityForkVerifier, isAntigravityForkLink };

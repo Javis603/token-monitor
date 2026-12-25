@@ -45,9 +45,9 @@ Normal scans include both database identities. A custom Antigravity root is pass
 
 Tokscale may assign all shared responses to a fork whose UUID sorts before its parent. The session archive links the missing parent to the fork only when both native databases are readable, their token totals match the accounting observations and the fork covers every parent response ID with the same token count. The archive stores the link without retaining response IDs. Missing or ambiguous evidence leaves the original history intact.
 
-The archive records when the scan established the link, independently of the parent's last usage observation. Only a later scan that observes the parent again can clear the link. A delayed parent scan must preserve the link and exclude the overlapping parent contribution during replay.
+The archive records when the scan established the link, independently of the parent's last usage observation. Only a later scan that observes the parent again can clear the link. If a delayed scan still splits usage between the parent and fork, replay replaces the pair with the complete archived fork for that period or range. Without a replacement, keep the live fork.
 
-On a Today-only refresh, the anchor can still attribute earlier days to the parent. Keep those contributions separate until a full scan transfers them to the fork. Existing daily History maxima are unchanged.
+On a Today-only refresh, the anchor can still attribute earlier days to the parent. A full scan can transfer Month and native days while a narrower All Time start date excludes those days. Keep the parent's separate All Time contribution until the reported fork accounts for the entire native conversation without it. Existing daily History maxima are unchanged.
 
 ### Watch behavior
 

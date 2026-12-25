@@ -21,7 +21,7 @@ const { filterReasonixSyntheticSessions, isReasonixSyntheticSession } = require(
 const { isForkEraPromaSession } = require('../providers/proma/sessionGuard');
 const { CLIENT_IDENTITY_GENERATION, isPreSplitEntry, splitClientIdFor } = require('../clientIdentitySplits');
 const { resolveOmpForkParents } = require('../providers/omp/archiveReconciliation');
-const { isAntigravityForkLink, resolveAntigravityForks } = require('../providers/antigravity/archiveReconciliation');
+const { createAntigravityForkVerifier, isAntigravityForkLink } = require('../providers/antigravity/archiveReconciliation');
 const {
   isLegacyCursorEntry,
   legacyCursorLookup,
@@ -191,7 +191,7 @@ function normalizeSessionUsageArchive(value) {
       entry.supersededBy = rawEntry.supersededBy;
       const linkedAt = Date.parse(rawEntry.forkLinkedAt);
       entry.forkLinkedAt = Number.isFinite(linkedAt) ? new Date(linkedAt).toISOString() : entry.capturedAt;
-      if (rawEntry.forkPending === true) entry.forkPending = true;
+      if (rawEntry.forkPending === true || rawEntry.forkPending === 'allTime') entry.forkPending = rawEntry.forkPending;
     }
     if (entry.client === 'pi' && isPreSplitEntry(entry) && typeof rawEntry.supersededBy === 'string'
       && rawEntry.supersededBy.startsWith('omp:')) {
@@ -332,15 +332,22 @@ function linkAntigravityForks(archive, allTime, watchToday, captureTime, { chang
   }
   if (!live.length) return;
   const missing = [];
+  let verifier;
   for (const [key, entry] of Object.entries(archive.sessions)) {
     if (entry.client !== 'antigravity' || Date.parse(entry.capturedAt) > captureTime) continue;
     if (entry.supersededBy) {
-      if (entry.forkPending && !watchToday && Date.parse(entry.forkLinkedAt) <= captureTime
-        && !allTime.sessions[key] && allTime.sessions[entry.supersededBy]?.totalTokens > 0) {
-        delete entry.forkPending;
-        entry.forkLinkedAt = new Date(captureTime).toISOString();
-        changedKeys.add(key);
-      }
+      if (!entry.forkPending || !liveKeys || Date.parse(entry.forkLinkedAt) > captureTime || allTime.sessions[key]) continue;
+      const fork = allTime.sessions[entry.supersededBy];
+      const savedAt = archive.sessions[entry.supersededBy]?.periodWindows.allTime?.capturedAt;
+      if (!(fork?.totalTokens > 0) || Date.parse(savedAt) > captureTime) continue;
+      // Month and native days have their own windows. A shorter --since can
+      // still omit the parent's days from an otherwise complete full scan.
+      verifier ??= createAntigravityForkVerifier(homeDir);
+      if (verifier.isComplete(fork)) delete entry.forkPending;
+      else if (entry.forkPending === true) entry.forkPending = 'allTime';
+      else continue;
+      entry.forkLinkedAt = new Date(captureTime).toISOString();
+      changedKeys.add(key);
       continue;
     }
     const totalTokens = entry.periods.allTime?.totalTokens;
@@ -352,7 +359,9 @@ function linkAntigravityForks(archive, allTime, watchToday, captureTime, { chang
     } else if (allTime.sessions[key]) continue;
     missing.push({ sessionId: entry.sessionId, totalTokens, carried });
   }
-  const owners = resolveAntigravityForks(missing, live, homeDir);
+  if (!missing.length) return;
+  verifier ??= createAntigravityForkVerifier(homeDir);
+  const owners = verifier.resolveOwners(missing, live);
   if (!owners.size) return;
   // A fork may itself be superseded. Keep all links direct so replay does
   // not depend on the order in which SQLite returns the retained rows.
@@ -711,20 +720,27 @@ function isStaleForkParent(entry, now) {
   if (!entry.forkLinkedAt) return false;
   const linkedAt = Date.parse(entry.forkLinkedAt);
   // The watch that established a pending link still owns the earlier days.
-  return linkedAt > now.getTime() || (linkedAt === now.getTime() && !entry.forkPending);
+  return linkedAt > now.getTime() || (linkedAt === now.getTime() && entry.forkPending !== true);
 }
 
-// A late scan still contains the parent in its live totals. Remove that
-// contribution before normal replay selects the retained fork or its fallback.
-function withoutStaleForkParent(period, key) {
+// A delayed watch can carry past days under the parent and only Today under
+// the fork. Replace that pair together, regardless of archive iteration order.
+// An overlapping scan may already have the complete fork in its live rows.
+function withoutStaleForkParent(period, key, forkKey, retainedFork) {
   const removed = emptyPeriod();
-  addArchivedSession(removed, period.sessions[key], key, true);
+  addArchivedUsage(removed, period.sessions[key]);
+  const liveFork = period.sessions[forkKey];
+  const replaceFork = liveFork && retainedFork?.totalTokens > liveFork.totalTokens;
+  if (replaceFork) addArchivedUsage(removed, liveFork);
   // Subtract the aggregates without rebuilding unrelated session records.
   const { sessions, ...totals } = period;
-  removed.sessions = {};
   const result = applyPeriodDelta(totals, emptyPeriod(), removed);
   result.sessions = { ...sessions };
   delete result.sessions[key];
+  if (replaceFork) {
+    delete result.sessions[forkKey];
+    addArchivedSession(result, retainedFork, forkKey);
+  }
   return result;
 }
 
@@ -734,6 +750,7 @@ function applySessionUsageArchive(summary, archive, options = {}) {
     : normalizeSessionUsageArchive(archive);
   const forkParents = legacyPiForkParents(normalizedArchive, summary, options);
   const now = toDate(options.now);
+  const capturedAt = sessionUsageArchiveDate(summary, now);
   let todayKey = null;
   let monthKey = null;
   const shouldApply = (periodName, entry) => {
@@ -767,11 +784,13 @@ function applySessionUsageArchive(summary, archive, options = {}) {
   for (const [archiveKey, entry] of Object.entries(normalizedArchive.sessions)) {
     // Retained, not replayed: see providers/proma/sessionGuard.js.
     if (isForkEraPromaSession(entry.client, entry.sessionId)) continue;
-    if (isStaleForkParent(entry, now)) {
+    if (isStaleForkParent(entry, capturedAt)) {
+      const fork = normalizedArchive.sessions[entry.supersededBy];
       for (const name of PERIODS) {
         if (!periodContainer[name]?.sessions?.[archiveKey]) continue;
         const period = targetFor(name);
-        Object.assign(period, withoutStaleForkParent(period, archiveKey));
+        const replacement = fork && shouldApply(name, fork) ? fork.periods[name] : null;
+        Object.assign(period, withoutStaleForkParent(period, archiveKey, entry.supersededBy, replacement));
       }
     }
     for (const periodName of PERIODS) {
@@ -821,7 +840,7 @@ function selectRetainedRow(retainedRows, row) {
 function replayRetainedRows(retainedRows, forkParents, shareSessions = false) {
   const supersededRows = [];
   const mergedRows = [];
-  for (const { period, key: archiveKey, entry, session } of retainedRows.values()) {
+  for (const { periodName, period, key: archiveKey, entry, session } of retainedRows.values()) {
     if (!hasSessionUsage(session)) continue;
     // A row keyed under a merged id replays only after every other row: an
     // archived split-id copy of the same session is the same usage twice, and
@@ -832,7 +851,7 @@ function replayRetainedRows(retainedRows, forkParents, shareSessions = false) {
       mergedRows.push([period, archiveKey, entry, session]);
       continue;
     }
-    if (entry.supersededBy && !entry.forkPending) {
+    if (entry.supersededBy && entry.forkPending !== true && entry.forkPending !== periodName) {
       supersededRows.push([period, archiveKey, session, entry.supersededBy]);
       continue;
     }
@@ -926,6 +945,7 @@ function applySessionDayArchive(summary, archive, options = {}) {
   if (!ranges || typeof ranges !== 'object' || !windows || typeof windows !== 'object') return summary;
   const normalizedArchive = options.canonical === true ? canonicalSessionUsageArchive(archive) : normalizeSessionUsageArchive(archive);
   const now = toDate(options.now);
+  const capturedAt = sessionUsageArchiveDate(summary, now);
   const today = localDay(now);
   // A client that is no longer tracked keeps its own archive; its retained
   // days never fill the ranges.
@@ -933,11 +953,14 @@ function applySessionDayArchive(summary, archive, options = {}) {
   // Only entries with retained days or a retained Today can add to a range.
   const candidates = [];
   for (const [archiveKey, entry] of Object.entries(normalizedArchive.sessions)) {
-    if (isStaleForkParent(entry, now)) {
+    if (isStaleForkParent(entry, capturedAt)) {
+      const fork = normalizedArchive.sessions[entry.supersededBy];
       for (const [name, range] of Object.entries(ranges)) {
         if (!range?.sessions?.[archiveKey]) continue;
         if (ranges === summary.nativeRanges) ranges = { ...ranges };
-        ranges[name] = withoutStaleForkParent(range, archiveKey);
+        const replacement = fork && windows[name] && range.sessions[entry.supersededBy]
+          ? sessionForRange(fork, windows[name], today, entry.supersededBy)?.session : null;
+        ranges[name] = withoutStaleForkParent(range, archiveKey, entry.supersededBy, replacement);
       }
     }
     if (!entry.days && !entry.periods?.today) continue;
