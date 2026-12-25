@@ -94,6 +94,8 @@ function avatar(person, size) {
   if (person.live) node.append(h("i", { class: "lb-live", "data-tip": say("live") }));
   return node;
 }
+/** The green dot in words, for a screen reader. */
+const liveNote = (person) => (person.live ? h("span", { class: "lb-unseen" }, say("live")) : null);
 
 function rankChart(ranks, width, height) {
   const holder = h("span", { class: "lb-trend", "aria-hidden": "true" });
@@ -260,19 +262,24 @@ function slidePill(holder, animate = true) {
   const active = holder.querySelector('[aria-pressed="true"]');
   let pill = holder.querySelector(".seg-indicator");
   if (!active?.offsetWidth) return pill?.remove();
-  const to = { width: `${active.offsetWidth}px`, transform: `translateX(${active.offsetLeft}px)` };
+  const to = [active.offsetLeft, active.offsetWidth];
+  const look = ([left, width]) => ({ width: `${width}px`, transform: `translateX(${left}px)` });
   let slide = slides.get(holder.dataset.group);
-  const isThere = slide?.to.width === to.width && slide.to.transform === to.transform;
+  const isThere = String(slide?.to) === String(to);
   if (isThere && pill) return;
   if (!isThere) {
-    const { width, transform } = pill ? getComputedStyle(pill) : slide?.to || to;
-    slide = { from: animate ? { width, transform } : to, to, at: performance.now() };
+    // Where the selection is at this moment, also when its group was just drawn again.
+    const done = slide?.motion?.effect.getComputedTiming().progress ?? 1;
+    slide = { from: animate && slide ? slide.from.map((start, index) => start + (slide.to[index] - start) * done) : to, to, at: performance.now() };
     slides.set(holder.dataset.group, slide);
   }
   if (!pill) holder.prepend(pill = h("span", { class: "seg-indicator is-ready is-instant", "aria-hidden": "true" }));
-  Object.assign(pill.style, to);
+  Object.assign(pill.style, look(to));
   const passed = performance.now() - slide.at;
-  if (passed < SLIDE_MS && !matchMedia("(prefers-reduced-motion: reduce)").matches) pill.animate([slide.from, to], { duration: SLIDE_MS, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }).currentTime = passed;
+  if (passed < SLIDE_MS && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    slide.motion = pill.animate([look(slide.from), look(to)], { duration: SLIDE_MS, easing: "cubic-bezier(0.22, 1, 0.36, 1)" });
+    slide.motion.currentTime = passed;
+  }
 }
 
 function choices(group, entries, current, pick) {
@@ -363,7 +370,7 @@ function personRow(row, note = `@${row.login}`) {
   mix.dataset.tip = row.tools.map(tool => `${toolName(tool.name)}\t${tokens(tool.tokens)}`).join("\n");
   return h("a", { class: `lb-row${isMe(row) ? " is-me" : ""}`, href: addressOf({ ...state, user: row.login }), "data-person": row.login, style: { "--c": toolColor(row.tools[0]?.name) } },
     h("span", { class: `lb-rank${row.rank <= 3 ? ` is-top-${row.rank}` : ""}` }, count(row.rank)), move(row.move),
-    h("span", { class: "lb-who" }, avatar(row, 36), h("span", {}, h("b", {}, nameOf(row)), h("small", {}, note))),
+    h("span", { class: "lb-who" }, avatar(row, 36), h("span", {}, h("b", {}, nameOf(row), liveNote(row)), h("small", {}, note))),
     rankChart(row.trend || [], 130, 24), mix, SORTS.map(id => figure(row, id)));
 }
 
@@ -410,16 +417,22 @@ function paintTools() {
   const holder = byId("lbTools");
   holder.classList.toggle("is-loading", !list?.rows && !list?.failed);
   if (!list?.rows && !list?.failed) {
-    if (!holder.childElementCount) holder.replaceChildren(h("div", { class: "lb-mix" }, ghost()));
-    return;
+    if (holder.childElementCount) return;
+    holder.dataset.of = "";
+    return holder.replaceChildren(h("div", { class: "lb-mix" }, ghost()));
   }
+  // Drawn once, so more rows arriving below take neither the focus nor the note away.
+  const of = `${listKey(everyTool())}|${list.at}|${locale()}`;
+  if (holder.dataset.of === of) return;
+  holder.dataset.of = of;
   const rows = list.rows || [];
   const named = rows.filter(row => row.name !== "other").slice(0, BAND_TOOLS);
   const rest = { name: "other", tokens: 0, cost: 0 };
   for (const row of rows) if (!named.includes(row)) { rest.tokens += row.tokens; rest.cost += row.cost; }
+  const parts = [...named, ...(rest.tokens ? [rest] : [])];
   const part = (row) => h("i", { style: { "flex-grow": row.tokens, "--c": toolColor(row.name) }, "data-tip": `${toolName(row.name)}\n${app("leaderboard.sort.tokens")}\t${tokens(row.tokens)}\n${app("leaderboard.sort.cost")}\t${cost(row.cost)}` });
-  holder.replaceChildren(...(named.length ? [h("div", { class: "lb-mix" }, [...named, ...(rest.tokens ? [rest] : [])].map(part)),
-    h("ul", {}, named.slice(0, LEGEND_TOOLS).map(row => h("li", { style: { "--c": toolColor(row.name) } }, toolName(row.name), h("b", {}, tokens(row.tokens)))))] : []));
+  holder.replaceChildren(...(parts.length ? [h("div", { class: "lb-mix", ...stepped(app("leaderboard.tools")), "aria-valuenow": "0" }, parts.map(part)),
+    h("ul", {}, parts.slice(0, LEGEND_TOOLS).map(row => h("li", { style: { "--c": toolColor(row.name) } }, toolName(row.name), h("b", {}, tokens(row.tokens)))))] : []));
 }
 
 let moreObserver;
@@ -450,7 +463,7 @@ function paintRows() {
     const isWholeBoard = state.view === "people" && state.scope === "all";
     if (!list.rows.length && isWholeBoard) holder.replaceChildren(...ghostRows());
     else if (!list.rows.length) holder.replaceChildren(h("p", { class: "lb-empty" }, app(state.scope === "following" ? "leaderboard.followingEmpty" : "leaderboard.empty")));
-    else if (!appending && isWholeBoard && list.done && list.rows.length < SHORT_BOARD) holder.append(...ghostRows(SHORT_BOARD - list.rows.length, list.rows.length));
+    else if (!appending && isWholeBoard && list.done && list.people < SHORT_BOARD) holder.append(...ghostRows(SHORT_BOARD - list.people, list.people));
     painted = { key: signature, rows: list.rows.length, at: list.at };
     // Watching again right after a failure would ask the service without pause.
     if (list.failed && !list.done) holder.append(unavailable(() => void loadList({ more: true })));
@@ -504,7 +517,7 @@ function setupSearch() {
     const rows = await get(`/v1/search?q=${encodeURIComponent(query)}`).then(answer => answer.rows, () => null);
     if (own !== asked || query !== input.value.trim()) return;
     shown = query;
-    found.replaceChildren(...(rows?.length ? rows.slice(0, 8).map(row => h("a", { href: addressOf({ ...state, user: row.login }), "data-person": row.login }, avatar(row, 26), h("b", {}, nameOf(row)), h("small", {}, `@${row.login}`)))
+    found.replaceChildren(...(rows?.length ? rows.slice(0, 8).map(row => h("a", { href: addressOf({ ...state, user: row.login }), "data-person": row.login }, avatar(row, 26), h("b", {}, nameOf(row), liveNote(row)), h("small", {}, `@${row.login}`)))
       : [h("p", {}, rows ? say("noMatch") : app("leaderboard.errorUnavailable"))]));
     found.hidden = false;
   };
@@ -643,7 +656,7 @@ function paintPerson() {
   const difference = own && standing && !mine ? standing[state.sort] - own[state.sort] : 0;
   const focused = holder.contains(document.activeElement) ? document.activeElement.dataset.focus || document.activeElement.dataset.id : "";
   put(holder, close,
-    h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, nameOf(detail)), h("a", { href: `https://github.com/${login}`, rel: "noopener" }, `github.com/${login}`)), actions),
+    h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, nameOf(detail), liveNote(detail)), h("a", { href: `https://github.com/${login}`, rel: "noopener" }, `github.com/${login}`)), actions),
     h("div", { class: "lb-standing" },
       h("div", {}, h("span", {}, title()), h("strong", {}, standing ? count(standing.rank) : "—", standing ? h("small", {}, `/ ${count(standing.people)}`) : null, standing?.move ? move(standing.move) : null)),
       SORTS.map(id => h("div", {}, h("span", {}, app(`leaderboard.sort.${id}`)), h("b", {}, standing ? amount(standing, id) : "—"))),

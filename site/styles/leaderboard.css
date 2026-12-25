@@ -54,6 +54,7 @@
 .lb-tools:empty { display: none; }
 .lb-tools .lb-mix { display: flex; gap: 2px; }
 .lb-tools .lb-mix i { height: 8px; }
+.lb-tools .is-at { background: var(--ink); }
 .lb-tools .lb-ghost { max-width: none; }
 .lb-tools ul { display: flex; flex-wrap: wrap; gap: 7px 28px; margin: 14px 0 0; padding: 0; color: var(--ink-mute); font-size: 13.5px; line-height: 1.55; list-style: none; }
 .lb-tools li { display: flex; align-items: center; gap: 8px; }
@@ -130,6 +131,7 @@ a.lb-row:focus-visible { outline-offset: -2px; }
 .lb-live { width: 9px; height: 9px; border-radius: 50%; background: var(--up); box-shadow: 0 0 0 2.5px var(--bg); }
 .lb-avatar .lb-live { position: absolute; right: -1px; bottom: -1px; }
 .lb-avatar .lb-live::after { content: ""; position: absolute; inset: -8px; border-radius: 50%; }
+.lb-unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .lb-icon { display: inline-block; flex: none; width: 1em; height: 1em; background: #dbe4ef; font-size: 17px; -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat; }
 .lb-icon.is-dot { width: 8px; height: 8px; margin: 4px; border-radius: 50%; -webkit-mask: none; mask: none; background: var(--ink-faint); }
 .lb-who .lb-icon { margin: 0 5px; font-size: 26px; }
