@@ -27,7 +27,7 @@
   top: 0;
   left: 50%;
   width: 100vw;
-  height: 860px;
+  height: min(860px, 100%);
   background: url("../assets/hero-rays.webp") center / 100% 100% no-repeat;
   opacity: 0.32;
   -webkit-mask-image: linear-gradient(#000 40%, transparent);

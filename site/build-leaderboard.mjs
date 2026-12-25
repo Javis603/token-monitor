@@ -49,7 +49,7 @@ export async function buildLeaderboard({ siteRoot, outputRoot, assetVersion, lan
     <script type="module" src="leaderboard.js?v=${assetVersion}"></script>`,
     header: addLeaderboardLink(landingPart(landing, "header")).replace(/href="\.\.\/leaderboard\/"/, 'href="./" aria-current="page"')
       .replace(/<a class="nav-cta"[^]*?<\/a>/, `${SIGN_IN}\n          ${ACCOUNT}`),
-    footer: landingPart(landing, "footer").replace(/<nav class="footer-links"[^>]*>/, `$&\n          <a id="lbPrivacy"></a>`)
+    footer: landingPart(landing, "footer").replace("docs/privacy.md", "$&#community-leaderboard")
   };
   const page = (await read("leaderboard.html")).replace(/<!-- build:(\w+) -->/g, (_, name) => parts[name]);
   await writeFile(new URL("leaderboard/index.html", outputRoot), page);
