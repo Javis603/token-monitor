@@ -159,7 +159,7 @@ async function store(db, key, upload, now) {
   const utcDay = localDay(now, 0);
   const usedToday = changedDates.has(today);
   const topTool = Object.entries(merged.get(today)?.[0] || {}).sort((a, b) => b[1][0] - a[1][0])[0]?.[0] || '';
-  await db.batch([
+  const [{ meta }] = await db.batch([
     updateAccount(db, account, {
       ...figures,
       // Months this upload did not touch may have other prices; '' has refresh() do them all.
@@ -178,6 +178,7 @@ async function store(db, key, upload, now) {
       ON CONFLICT (account_id, month, source) DO UPDATE SET data = excluded.data`)
       .bind(account.id, source, month, text))
   ]);
+  if (!meta.changes) throw new HttpError(401, 'signed_out');
   return { changedDays: changedDates.size, status, leftOut };
 }
 

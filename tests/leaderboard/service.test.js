@@ -1050,6 +1050,14 @@ test('an upload that arrives while a device left out is taken off does not bring
   assert.equal((await service.call('GET', '/v1/people/ann')).body.totals.tokens, 700);
 });
 
+test('an upload that ends after its account was deleted is not reported as stored', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  service.interrupt('after', () => service.interrupt('after', () => service.call('DELETE', '/v1/me', { key })));
+  assert.equal((await service.upload(key, [source(A, usage(100))])).status, 401);
+  assert.equal(service.db.sqlite.prepare('SELECT count(*) AS n FROM usage').get().n, 0);
+});
+
 test('more than one page of followed people is found', async (t) => {
   const service = await createService(t);
   const logins = Array.from({ length: 60 }, (_, index) => `user${index}`);
