@@ -356,8 +356,8 @@ function paintHead() {
   const head = byId("lbHead");
   const isPeople = state.view === "people";
   const focused = head.contains(document.activeElement) ? document.activeElement.dataset.id : "";
-  // While another period loads, the rows of the last one are still below it.
-  const shown = isPeople && byId("lbRows").querySelector("a.lb-row");
+  // While another list loads, the rows of the last one are still below it, or its free places.
+  const shown = isPeople && byId("lbRows").querySelector(".lb-row");
   const trends = shown ? !shown.matches(".is-plain") : hasTrend();
   head.className = `lb-row lb-head${trends ? "" : " is-plain"}`;
   put(head, h("span"), trends ? h("span") : null, h("span", {}, isPeople ? say("members") : app(`leaderboard.${state.view}`)),
