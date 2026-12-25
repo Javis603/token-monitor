@@ -49,8 +49,8 @@
     const reset = Date.parse(window.resetsAt);
     // Daily/weekly kinds identify a fixed duration even if minutes are absent.
     // Session duration is provider-specific. Reuse the providers explicitly
-    // named five-hour by the shared labels; Claude's five_hour mapper also
-    // emits a session window without explicit minutes.
+    // named five-hour by the shared labels, plus Claude rows recorded or
+    // synced before its mapper emitted explicit minutes.
     const fiveHour = provider === 'claude' || windowLabels.FIVE_HOUR_WINDOW_PROVIDERS.has(provider);
     const knownMinutes = window.kind === 'weekly' ? 10080 : window.kind === 'daily' ? 1440
       : fiveHour && window.kind === 'session' ? 300 : 0;

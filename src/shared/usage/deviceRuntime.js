@@ -32,6 +32,12 @@ function createDeviceRuntime(options = {}, deps = {}) {
   const deviceState = makeDeviceState({
     epoch,
     envelope: options.envelope,
+    hasRetainedSnapshots: options.hasRetainedSnapshots,
+    // A sink and an observer receive the same record. Keep mixed consumers
+    // detached even if the sink alone accepts frozen accounting trees.
+    readOnlyPeriods: sink
+      ? sink.readOnlyPeriods === true && !options.onRecord
+      : options.readOnlyPeriods === true,
     ...(Object.prototype.hasOwnProperty.call(options, 'initialLimits')
       ? { initialLimits: options.initialLimits }
       : {}),

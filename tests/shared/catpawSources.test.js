@@ -69,9 +69,10 @@ test('CatPaw discovers both editions and watches only direct account database fa
   const ignored = watchIgnoreMatcher('catpaw', f.options);
   for (const root of f.roots) {
     assert.equal(ignored(root), false);
-    for (const suffix of ['', '-wal', '-shm']) {
+    for (const suffix of ['', '-wal']) {
       assert.equal(ignored(path.join(root, `catpaw-memory-future.db${suffix}`)), false);
     }
+    assert.equal(ignored(path.join(root, 'catpaw-memory-future.db-shm')), true);
     for (const name of ['catpaw-memory-anon.db', 'auth.db', 'settings.json', 'logs', 'logs/catpaw-memory-nested.db']) {
       assert.equal(ignored(path.join(root, name)), true, name);
     }

@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 const assert = require('node:assert/strict');
@@ -8,11 +9,38 @@ const vm = require('node:vm');
 const animationApi = require('../../src/electron/tokenNumberAnimation');
 const { MESSAGES } = require('../../src/electron/renderer/i18n');
 
+/**
+ * @typedef {{left: number, top: number, width: number, height: number}} Box
+ * @typedef {{transform: string, offset: number, opacity: number, filter: string}} GlyphFrame
+ * @typedef {{frames: GlyphFrame[], options: {duration: number, delay: number}, startTime?: number,
+ *   cancelled: boolean, cancel(): void}} RecordedAnimation
+ * @typedef {{ children: TestElement[], animations: RecordedAnimation[], className: string,
+ *   parentElement?: TestElement, nextElementSibling?: TestElement, rightAligned?: boolean,
+ *   visualStyle?: {opacity?: string, filter?: string}, visualRect?: Box, dataset: Record<string,string>,
+ *   style: Record<string,string> & {setProperty(name: string, value: string): void},
+ *   _text: string, textContent: string, fontSize(): number, width(): number, overhang(side: string): number,
+ *   getBoundingClientRect(): Box, setAttribute(key: string, value: string): void,
+ *   getAttribute(key: string): string | null, removeAttribute(key: string): void,
+ *   append(child: TestElement): void, replaceChildren(...children: TestElement[]): void,
+ *   animate(frames: GlyphFrame[], options: RecordedAnimation['options']): RecordedAnimation,
+ *   ownerDocument: {createElement: typeof element, timeline: {currentTime: number},
+ *     defaultView: {getComputedStyle(node: TestElement): Record<string, string>}}
+ * }} TestElement
+ */
+
+// Only the DOM boundary needs a cast. Tests keep the recorded frames and
+// synthetic geometry while calls into the real animation API stay checked.
+/** @returns {TestElement & HTMLElement} */
 function element() {
+  /** @type {Map<string, string>} */
   const attributes = new Map();
+  /** @type {TestElement} */
   const el = {
-    children: [], animations: [], dataset: {}, _text: '',
-    style: { setProperty(name, value) { this[name] = value; } },
+    children: [], animations: [], dataset: {}, className: '', _text: '',
+    style: Object.assign(/** @type {Record<string, string>} */ ({}), {
+      /** @param {string} name @param {string} value */
+      setProperty(name, value) { Object.assign(this, { [name]: value }); }
+    }),
     ownerDocument: { createElement: element, timeline: { currentTime: 0 },
       defaultView: { getComputedStyle: (node) => ({ fontSize: `${node.fontSize()}px`, lineHeight: `${node.fontSize()}px`, opacity: '1', filter: 'blur(0px)', ...node.visualStyle }) } },
     fontSize() { return parseFloat(this.style.fontSize) || this.parentElement?.fontSize() || 20; },
@@ -53,51 +81,79 @@ function element() {
       return animation;
     }
   };
-  return el;
+  return /** @type {TestElement & HTMLElement} */ (el);
 }
 
-function harness(style = 'roll') {
-  const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
-  const start = source.indexOf('function easeOutQuart(');
-  const end = source.indexOf('const rowNumberAnimations', start);
+/** @template T @param {T | null | undefined} value @returns {T} */
+function required(value) {
+  assert.ok(value != null);
+  return value;
+}
+
+function frameClock() {
+  /** @type {Map<number, FrameRequestCallback>} */
   const frames = new Map();
   let handle = 0;
   let now = 0;
-  const compactValues = [];
-  const context = {
-    tokenNumberAnimationApi: animationApi,
-    state: { settings: { tokenNumberAnimation: style } },
-    performance: { now: () => now },
-    requestAnimationFrame(callback) { frames.set(++handle, callback); return handle; },
-    cancelAnimationFrame(id) { frames.delete(id); },
-    prefersReducedMotion: () => false,
-    formatNumber: (value) => Math.round(value).toLocaleString('en-US'),
-    formatDetailTokens: (value) => Math.round(value).toLocaleString('en-US'),
-    updateTotalCompact: (value) => compactValues.push(value)
-  };
-  const rowStart = source.indexOf('function animateRowNumber(');
-  const rowEnd = source.indexOf('function animateBreakdownFrom(', rowStart);
-  const settleStart = source.indexOf('function settleRowNumberAnimations(');
-  const settleEnd = source.indexOf('function applyReduceMotionPreference(', settleStart);
-  vm.runInNewContext(`${source.slice(start, end)}
-  const rowNumberAnimations = new Map();
-  ${source.slice(rowStart, rowEnd)}
-  ${source.slice(settleStart, settleEnd)}
-  this.api = {
-    animateTotalNumber, cancelNumberAnimation, headlineNumberIsAnimatingTo,
-    animateRowNumber, cancelRowNumberAnimation, settleRowNumberAnimations,
-    rowMotion: (el) => rowNumberAnimations.get(el),
-    value: () => numberAnimValue
-  };`, context);
   return {
-    context, api: context.api, compactValues,
-    tick(time) {
+    performance: { now: () => now },
+    requestAnimationFrame(/** @type {FrameRequestCallback} */ callback) { frames.set(++handle, callback); return handle; },
+    cancelAnimationFrame(/** @type {number} */ id) { frames.delete(id); },
+    pendingFrames: () => frames.size,
+    tick(/** @type {number} */ time) {
       now = time;
       const pending = [...frames.values()];
       frames.clear();
       for (const callback of pending) callback(now);
     }
   };
+}
+
+function harness(style = 'roll') {
+  const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
+  const start = source.indexOf('function easeOutQuart(');
+  const end = source.indexOf('const rowBarAnimations', start);
+  const clock = frameClock();
+  /** @type {number[]} */
+  const compactValues = [];
+  const context = {
+    ...require('../../src/electron/renderer/breakdownRenderPolicy'),
+    tokenNumberAnimationApi: animationApi,
+    state: { settings: { tokenNumberAnimation: style }, breakdown: '', currentTotal: 0 },
+    ...clock,
+    prefersReducedMotion: () => false,
+    formatNumber: (/** @type {number} */ value) => Math.round(value).toLocaleString('en-US'),
+    formatDetailTokens: (/** @type {number} */ value) => Math.round(value).toLocaleString('en-US'),
+    updateTotalCompact: (/** @type {number} */ value) => compactValues.push(value)
+  };
+  const rows = require('../../src/electron/renderer/rowNumberMotion').create({
+    numbers: animationApi,
+    mode: () => context.state.settings.tokenNumberAnimation,
+    reducedMotion: () => context.prefersReducedMotion(),
+    format: context.formatDetailTokens,
+    clock
+  });
+  /** @type {{
+   *   animateTotalNumber(el: HTMLElement, from: number, to: number, duration?: number, options?: {synchronized: boolean}): void,
+   *   cancelNumberAnimation(): void, headlineNumberIsAnimatingTo(value: number): boolean,
+   *   value(): number
+   * }} */
+  const renderer = vm.runInNewContext(`${source.slice(start, end)}
+  ({
+    animateTotalNumber, cancelNumberAnimation, headlineNumberIsAnimatingTo,
+    value: () => numberAnimValue
+  });`, context);
+  const api = { ...renderer, animateRowNumber: rows.animate, cancelRowNumberAnimation: rows.cancel,
+    settleRowNumberAnimations: rows.settleAll, rowMotion: rows.active.get.bind(rows.active) };
+  /** @param {object} list @param {Parameters<typeof import('../../src/electron/renderer/breakdownMotion').create>[0]['animateBar']} animateBar */
+  function bindList(list, animateBar) {
+    return require('../../src/electron/renderer/breakdownMotion').create({
+      list: /** @type {HTMLElement} */ (list), policy: require('../../src/electron/renderer/breakdownRenderPolicy'),
+      numbers: animationApi, counters: rows, mode: () => context.state.settings.tokenNumberAnimation,
+      isSession: () => context.state.breakdown === 'session', reducedMotion: context.prefersReducedMotion, animateBar
+    });
+  }
+  return { context, api, bindList, compactValues, pendingFrames: clock.pendingFrames, tick: clock.tick };
 }
 
 test('missing or unknown animation preferences use digit roll and preserve an explicit counter choice', () => {
@@ -112,7 +168,7 @@ test('digit roll keeps unchanged places still and exposes only the target to acc
   assert.equal(el.children[0].textContent, '1,235');
   assert.equal(el.children[1].getAttribute('aria-hidden'), 'true');
   assert.deepEqual(places.slice(0, 4).map((place) => place.children.length), [1, 1, 1, 1]);
-  const changed = [places[4].children[0], el.children[1].children.find((child) => child.className.includes('previous'))];
+  const changed = [places[4].children[0], required(el.children[1].children.find((child) => child.className.includes('previous')))];
   assert.equal(changed[0].textContent, '5');
   assert.equal(changed[1].textContent, '4');
   assert.equal(changed[0].animations[0].options.duration, 650);
@@ -127,12 +183,13 @@ test('digit roll keeps unchanged places still and exposes only the target to acc
 });
 
 test('digit roll preserves leading digit identity and rolls separators with the digits', () => {
-  for (const [from, to, increasing] of [['999', '1,000', true], ['1,000', '999', false], ['9', '0', false]]) {
+  for (const [from, to, increasing] of /** @type {const} */ ([['999', '1,000', true], ['1,000', '999', false], ['9', '0', false]])) {
     const el = element();
     const settle = animationApi.beginRoll(el, from, to, increasing);
     const places = el.children[1].children.filter((child) => child.className === 'token-number-place');
     assert.equal(places.map((place) => place.children[0].textContent).join(''), to);
     const incoming = places.flatMap((place) => place.children.slice(0, 1)).find((glyph) => glyph.animations.length);
+    assert.ok(incoming);
     assert.equal(incoming.animations[0].frames[0].transform, increasing ? 'translate(0px, 0px) translateY(0.4275em) scale(0.3984375)' : 'translate(0px, 0px) translateY(-0.4275em) scale(0.3984375)');
     const separators = places.filter((place) => place.children[0].textContent === ',');
     for (const separator of separators) assert.equal(separator.children[0].animations[0].frames[0].transform, increasing ? 'translate(0px, 0px) translateY(0.4275em) scale(1)' : 'translate(0px, 0px) translateY(-0.4275em) scale(1)');
@@ -144,12 +201,13 @@ test('digit roll preserves leading digit identity and rolls separators with the 
 });
 
 test('regrouping replaces equal digits at different character positions instead of carrying them sideways', () => {
-  for (const [from, to, increasing] of [['1,234', '12,340', true], ['12,340', '1,234', false]]) {
+  for (const [from, to, increasing] of /** @type {const} */ ([['1,234', '12,340', true], ['12,340', '1,234', false]])) {
     const el = element();
     const settle = animationApi.beginRoll(el, from, to, increasing);
     const places = el.children[1].children.filter((child) => child.className === 'token-number-place');
     assert.equal(places[0].children[0].animations.length, 0, 'the unchanged leading 1 stays sharp');
     const movedTwo = places.find((place) => place.children[0].textContent === '2');
+    assert.ok(movedTwo);
     assert.equal(movedTwo.children[0].animations.length, 1, 'the same 2 at another position is replaced');
     assert.equal(movedTwo.animations.length, 0, 'no sideways carry from its previous position');
     assert.equal(movedTwo.children[0].animations[0].frames[0].opacity, 0);
@@ -172,12 +230,13 @@ test('equal digits after the first changed character roll as part of the changed
 });
 
 test('a trailing unit stays sharp and follows the layout while the digits before it roll', () => {
-  for (const [from, to] of [['191.8M', '223.4M'], ['99%', '100%']]) {
+  for (const [from, to] of /** @type {const} */ ([['191.8M', '223.4M'], ['99%', '100%']])) {
     const el = element();
     const settle = animationApi.beginRoll(el, from, to, true);
     const wrapper = el.children[1];
     const places = wrapper.children.filter((child) => child.className === 'token-number-place');
     const unitPlace = places.at(-1);
+    assert.ok(unitPlace);
     assert.equal(unitPlace.children[0].animations.length, 0, `${from} → ${to}: the unit does not roll`);
     assert.ok(!wrapper.children.some((child) => child.className.includes('previous') && child.textContent === to.at(-1)),
       `${from} → ${to}: no outgoing copy of the unit`);
@@ -268,17 +327,14 @@ test('incoming digits keep a small final movement after becoming legible', () =>
   assert.equal(glyph.animations[0].options.delay, 0, 'a live increment does not wait for unchanged leading digits');
   const crossing = frames.find((frame) => frame.opacity > 0.98 && /translateY\((-[\d.]+)em\)/.test(frame.transform));
   assert.ok(crossing, 'legible digit crosses its baseline before returning to rest');
-  assert.equal(frames.at(-1).transform, 'translate(0px, 0px) translateY(0em) scale(1)');
-  assert.equal(frames.at(-1).opacity, 1);
+  assert.equal(required(frames.at(-1)).transform, 'translate(0px, 0px) translateY(0em) scale(1)');
+  assert.equal(required(frames.at(-1)).opacity, 1);
   assert.ok(frames.every((frame) => frame.opacity >= 0 && frame.opacity <= 1));
   settle();
 });
 
 test('sparse envelopes stay close to the original spring, crossfade and blur at intermediate times', () => {
-  const source = fs.readFileSync(path.join(__dirname, '../../src/electron/tokenNumberAnimation.js'), 'utf8');
-  const context = { module: { exports: {} } };
-  vm.runInNewContext(source.replace('return { normalize, beginRoll, beginCount, currentCountValue, capture, duration, layoutDuration };',
-    'return { glyphFrames };'), context);
+  /** @param {number} seconds @param {number} damping @param {number} period */
   const spring = (seconds, damping, period) => {
     const frequency = 2 * Math.PI / period;
     if (damping === 1) return 1 - (1 + frequency * seconds) * Math.exp(-frequency * seconds);
@@ -286,8 +342,9 @@ test('sparse envelopes stay close to the original spring, crossfade and blur at 
     return 1 - Math.exp(-damping * frequency * seconds)
       * (Math.cos(damped * seconds) + damping * frequency / damped * Math.sin(damped * seconds));
   };
+  /** @param {GlyphFrame} frame */
   const values = frame => [
-    ...frame.transform.match(/translateY\(([^)]+)em\) scale\(([^)]+)\)/).slice(1).map(Number),
+    ...required(frame.transform.match(/translateY\(([^)]+)em\) scale\(([^)]+)\)/)).slice(1).map(Number),
     frame.opacity,
     ...['px', 'em'].map(unit => Array.from(frame.filter.matchAll(/blur\(([\d.]+)(px|em)\)/g))
       .filter(match => match[2] === unit).reduce((sum, match) => sum + Number(match[1]), 0))
@@ -295,11 +352,15 @@ test('sparse envelopes stay close to the original spring, crossfade and blur at 
   for (const age of [0, 0.05, 0.1, 0.2, 0.4, 0.6, 0.649]) {
     for (const outgoing of [false, true]) {
       if (!outgoing && age) continue;
-      const frames = context.module.exports.glyphFrames({ age, outgoing, numeric: true, direction: 1,
-        ink: 0.72, opacity: 0.7, filter: 'blur(2px)' });
+      const el = element();
+      const previous = { key: 'digit:0', char: '1', numeric: true, rect: /** @type {DOMRect} */ (el.getBoundingClientRect()),
+        fontSize: 20, opacity: 0.7, filter: 'blur(2px)', departedAt: -age * 1000 };
+      animationApi.beginRoll(el, '1', '2', true, null, [previous]);
+      const [place, leaving] = el.children[1].children;
+      const frames = (outgoing ? leaving : place.children[0]).animations[0].frames;
       assert.ok(frames.length < 49);
       assert.equal(frames[0].offset, 0);
-      assert.equal(frames.at(-1).offset, 1);
+      assert.equal(required(frames.at(-1)).offset, 1);
       const body0 = spring(age, 1, 0.278);
       const position0 = spring(age, 0.55, 0.353);
       const smear0 = Math.min(0.999999, spring(age, 1, 0.22));
@@ -339,10 +400,11 @@ test('period bars use the layout duration while count mode retains its existing 
   const start = source.indexOf('function periodBreakdownMotionDuration(');
   const end = source.indexOf('\nfunction animateBarBetween(', start);
   const context = { tokenNumberAnimationApi: animationApi, state: { settings: { tokenNumberAnimation: 'roll' } } };
-  vm.runInNewContext(source.slice(start, end), context);
-  assert.equal(context.periodBreakdownMotionDuration(), 250);
+  /** @type {() => number} */
+  const duration = vm.runInNewContext(source.slice(start, end) + '\nperiodBreakdownMotionDuration;', context);
+  assert.equal(duration(), 250);
   context.state.settings.tokenNumberAnimation = 'count';
-  assert.equal(context.periodBreakdownMotionDuration(), 800);
+  assert.equal(duration(), 800);
 });
 
 test('retargeting preserves visible incoming and outgoing glyphs with no target flash', () => {
@@ -350,11 +412,12 @@ test('retargeting preserves visible incoming and outgoing glyphs with no target 
   const settleOld = animationApi.beginRoll(el, '1', '2', true);
   const incoming = el.children[1].children[0].children[0];
   const outgoing = el.children[1].children.find((child) => child.className.includes('previous'));
+  assert.ok(outgoing);
   incoming.visualStyle = { opacity: '0.3', filter: 'blur(1px)' };
   outgoing.visualStyle = { opacity: '0.7', filter: 'blur(0.5px)' };
   incoming.visualRect = { left: 100, top: 8, width: 10, height: 20 };
   outgoing.visualRect = { left: 100, top: -4, width: 10, height: 20 };
-  const snapshot = animationApi.capture(el);
+  const snapshot = required(animationApi.capture(el));
   assert.deepEqual(snapshot.map(({ char, opacity }) => [char, opacity]), [['2', 0.3], ['1', 0.7]]);
   settleOld();
   const settleNew = animationApi.beginRoll(el, '2', '3', true, null, snapshot);
@@ -379,16 +442,16 @@ test('progressive digit transitions retain equal lifetimes and leave unchanged d
   assert.ok(timings[0].delay < timings[1].delay && timings[1].delay < timings[2].delay);
   assert.ok(timings.every((timing) => timing.delay <= 150 && timing.duration === 650));
   assert.equal(places[4].children[0].animations[0].frames[0].filter, 'blur(0.1152em)');
-  assert.equal(places[4].children[0].animations[0].frames.at(-1).filter, 'blur(0em)');
-  const departing = el.children[1].children.find((child) => child.className.includes('previous')).animations[0].frames;
-  const em = (frame) => parseFloat(frame.filter.match(/blur\(([\d.]+)em\)/)[1]);
+  assert.equal(required(places[4].children[0].animations[0].frames.at(-1)).filter, 'blur(0em)');
+  const departing = required(el.children[1].children.find((child) => child.className.includes('previous'))).animations[0].frames;
+  const em = (/** @type {GlyphFrame} */ frame) => parseFloat(required(frame.filter.match(/blur\(([\d.]+)em\)/))[1]);
   const arriving = places[4].children[0].animations[0].frames;
   assert.ok(em(departing[4]) > 0.1152 - em(arriving[4]), 'old glyphs smear before new ones sharpen');
   settle();
 });
 
 test('live regrouping rolls both readings in place under one spatial wave', () => {
-  for (const [from, to] of [['533,940,381', '5,791,220,226'], ['5,791,220,226', '533,940,381']]) {
+  for (const [from, to] of /** @type {const} */ ([['533,940,381', '5,791,220,226'], ['5,791,220,226', '533,940,381']])) {
     for (const rightAligned of [false, true]) {
       const el = element();
       el.rightAligned = rightAligned;
@@ -407,7 +470,7 @@ test('live regrouping rolls both readings in place under one spatial wave', () =
           delay: glyph.animations[0].options.delay }))
       ].sort((a, b) => a.x - b.x);
       assert.equal(timed[0].delay, 0);
-      assert.equal(timed.at(-1).delay, 150);
+      assert.equal(required(timed.at(-1)).delay, 150);
       for (let index = 1; index < timed.length; index++) {
         assert.ok(timed[index].delay >= timed[index - 1].delay, 'the wave only moves rightward');
         if (timed[index].x === timed[index - 1].x) assert.equal(timed[index].delay, timed[index - 1].delay,
@@ -420,6 +483,7 @@ test('live regrouping rolls both readings in place under one spatial wave', () =
   }
 });
 
+/** @param {TestElement} el */
 function spatialTimings(el) {
   const wrapper = el.children[1];
   const left = wrapper.getBoundingClientRect().left;
@@ -436,7 +500,7 @@ function spatialTimings(el) {
       return { x: left + parseFloat(glyph.style.left) + parseFloat(glyph.style.width) / 2,
         delay, end: delay + duration, outgoing: true, char: glyph.textContent };
     });
-  return [...places, ...previous].sort((a, b) => a.x - b.x || a.outgoing - b.outgoing);
+  return [...places, ...previous].sort((a, b) => a.x - b.x || Number(a.outgoing) - Number(b.outgoing));
 }
 
 test('a period switch sweeps the whole reading from its first changed glyph to its last', () => {
@@ -459,7 +523,7 @@ test('a period switch sweeps the whole reading from its first changed glyph to i
       }
       const timed = spatialTimings(el);
       assert.equal(timed[0].delay, 0, `${from} → ${to} starts at its first changed glyph`);
-      assert.ok(timed.at(-1).delay > 0, `${from} → ${to} does not swap as one block`);
+      assert.ok(required(timed.at(-1)).delay > 0, `${from} → ${to} does not swap as one block`);
       for (let index = 1; index < timed.length; index++) {
         assert.ok(timed[index].delay >= timed[index - 1].delay, `${from} → ${to}: the sweep only moves rightward`);
         if (timed[index].x === timed[index - 1].x) assert.equal(timed[index].delay, timed[index - 1].delay,
@@ -480,7 +544,7 @@ test('a period sweep keeps the old tail in place until the sweep reaches it', ()
   // Day → Month grows by two places; Month → Day shrinks. Either way every
   // old glyph stays where it stood, and the glyphs past the shorter reading's
   // edge change last.
-  for (const [from, to] of [['533,940,381', '5,791,220,226'], ['5,791,220,226', '533,940,381']]) {
+  for (const [from, to] of /** @type {const} */ ([['533,940,381', '5,791,220,226'], ['5,791,220,226', '533,940,381']])) {
     const el = element();
     const settle = animationApi.beginRoll(el, from, to, to.length > from.length, null, null, { period: true });
     const wrapper = el.children[1];
@@ -489,11 +553,13 @@ test('a period sweep keeps the old tail in place until the sweep reaches it', ()
     const timed = spatialTimings(el);
     const growing = to.length > from.length;
     const last = timed.at(-1);
+    assert.ok(last);
     assert.equal(last.outgoing, !growing, `${from} → ${to}: the wider reading owns the right edge`);
     assert.equal(last.delay, Math.max(...timed.map((timing) => timing.delay)), 'the right edge changes last');
     // The old tail is still drawn at full strength until its turn comes.
     const oldTail = wrapper.children.filter((child) => child.className.includes('previous'))
       .sort((a, b) => parseFloat(a.style.left) - parseFloat(b.style.left)).at(-1);
+    assert.ok(oldTail);
     assert.ok(oldTail.animations[0].options.delay > 100);
     assert.equal(oldTail.animations[0].frames[0].opacity, 1);
     assert.equal(parseFloat(oldTail.style.left), Array.from(from.slice(0, -1), (char) => char === ',' ? 4 : 10)
@@ -506,26 +572,108 @@ test('a period switch interrupting a live wave keeps departing clocks and reswee
   const el = element();
   animationApi.beginRoll(el, '38,225,113,098', '533,940,381', false);
   el.ownerDocument.timeline.currentTime = 60;
-  const snapshot = animationApi.capture(el);
-  const waiting = snapshot.filter((glyph) => glyph.departedAt > 60);
+  const snapshot = required(animationApi.capture(el));
+  const waiting = snapshot.filter((glyph) => glyph.departedAt != null && glyph.departedAt > 60);
   const leaving = snapshot.filter((glyph) => glyph.departedAt != null && glyph.departedAt <= 60);
   assert.ok(waiting.length && leaving.length);
   const settle = animationApi.beginRoll(el, '533,940,381', '5,791', false, null, snapshot, { period: true });
-  const retained = animationApi.capture(el).filter((glyph) => glyph.departedAt != null);
+  const retained = required(animationApi.capture(el)).filter((glyph) => glyph.departedAt != null);
   for (const glyph of leaving) {
     assert.ok(retained.some((next) => next.key === glyph.key && next.char === glyph.char && next.departedAt === glyph.departedAt),
       'an already departing glyph keeps its deadline');
   }
   for (const glyph of waiting) {
     const next = retained.find((candidate) => candidate.key === glyph.key && candidate.char === glyph.char);
-    assert.ok(next.departedAt <= glyph.departedAt, 'the sweep never delays a waiting glyph');
+    assert.ok(required(next?.departedAt) <= required(glyph.departedAt), 'the sweep never delays a waiting glyph');
   }
   const timed = spatialTimings(el).filter((timing) => !timing.outgoing);
   assert.equal(timed[0].delay, 0);
-  assert.ok(timed.at(-1).delay > 0, 'an interrupting period switch still sweeps');
+  assert.ok(required(timed.at(-1)).delay > 0, 'an interrupting period switch still sweeps');
   for (let index = 1; index < timed.length; index++) assert.ok(timed[index].delay >= timed[index - 1].delay);
   settle();
   assert.equal(el.textContent, '5,791');
+});
+
+/** @param {number} count */
+function rollList(count) {
+  const { api, context, tick, bindList } = harness();
+  context.state.breakdown = 'session';
+  let dirty = false;
+  let layouts = 0;
+  /** @type {string[]} */
+  const moves = [];
+  /** @type {number[][]} */
+  const bars = [];
+  const rows = Array.from({ length: count }, (_, index) => {
+    const value = element();
+    /** @type {TestElement} */
+    const el = value;
+    el.textContent = String(100 + index);
+    const replace = el.replaceChildren.bind(el);
+    el.replaceChildren = (...nodes) => { dirty = true; replace(...nodes); };
+    const fill = { style: { getPropertyValue: () => String((index + 1) / count) },
+      parentElement: { getBoundingClientRect: () => ({ width: 100 }) }, getBoundingClientRect: () => ({ width: index }) };
+    const row = {
+      dataset: { key: String(index), motionValue: el.textContent }, value, top: index * 20,
+      getBoundingClientRect() {
+        if (dirty) layouts++;
+        dirty = false;
+        return { top: this.top, bottom: this.top + 20, left: 0, right: 80, width: 80, height: 20 };
+      },
+      querySelector: (/** @type {string} */ selector) => selector === '.row-value' ? value : fill,
+      animate(/** @type {Keyframe[]} */ frames) { moves.push(String(frames[0].transform)); }
+    };
+    el.getBoundingClientRect = () => row.getBoundingClientRect();
+    return row;
+  });
+  const motion = bindList({
+    querySelectorAll: () => rows,
+    getBoundingClientRect: () => ({ top: 0, bottom: 100, left: 0, right: 100 })
+  }, (_fill, from, to) => bars.push([from, to]));
+  return { api: { ...api, ...motion }, rows, tick, moves, bars, layouts: () => layouts };
+}
+
+test('compact rows keep independent offsets and bars while sharing both roll layout passes', () => {
+  const { api, rows, tick, moves, bars, layouts } = rollList(5);
+  const snapshot = required(api.capture());
+  for (const [index, row] of rows.entries()) row.dataset.motionValue = String(200 + index);
+  [rows[0].top, rows[4].top] = [rows[4].top, rows[0].top];
+  api.animateFrom(snapshot);
+  assert.equal(layouts(), 2);
+  assert.deepEqual(moves, ['translate3d(0, -80px, 0)', 'translate3d(0, 80px, 0)']);
+  assert.deepEqual(bars, [[0, 0.2], [0.01, 0.4], [0.02, 0.6], [0.03, 0.8], [0.04, 1]]);
+  tick(animationApi.duration);
+  assert.deepEqual(rows.map(row => row.value.textContent), ['200', '201', '202', '203', '204']);
+});
+
+test('large session pages measure visible roll endpoints in two passes and settle each row independently', () => {
+  const { api, rows, tick, moves, bars, layouts } = rollList(100);
+  api.animateFrom(new Map());
+  assert.equal(layouts(), 2, 'the old and new readings each require one layout for all visible rows');
+  assert.equal(moves.length, 0);
+  assert.equal(bars.length, 0);
+  const values = rows.map(row => row.value);
+  for (const [index, el] of values.entries()) {
+    assert.equal(Boolean(animationApi.capture(el)), index < 5);
+  }
+  api.cancelRowNumberAnimation(values[0]);
+  assert.equal(animationApi.capture(values[0]), null);
+  assert.ok(animationApi.capture(values[1]));
+  const snapshot = new Map(values.slice(0, 5).map((el, index) => [String(index),
+    { layout: null, value: 100 + index, rollSnapshot: animationApi.capture(el) }]));
+  api.cancelRowNumberAnimation(values[1]);
+  values[1].textContent = '88';
+  rows[1].dataset.motionValue = '88';
+  api.animateFrom(snapshot, { synchronized: true });
+  assert.equal(values[1].children[0].textContent, '88');
+  const glyphs = required(animationApi.capture(values[1]));
+  assert.ok(glyphs.some(glyph => glyph.key === 'reading:0' && glyph.char === '88'), 'period changes roll the whole value');
+  assert.ok(glyphs.some(glyph => glyph.key === 'digit:0' && glyph.char === '0'), 'the captured departure survives the DOM replacement');
+  tick(animationApi.duration);
+  for (const [index, el] of values.entries()) {
+    assert.equal(el.textContent, rows[index].dataset.motionValue);
+    assert.equal(animationApi.capture(el), null);
+  }
 });
 
 test('period switches start headline and breakdown together; rows roll as whole readings', () => {
@@ -538,7 +686,7 @@ test('period switches start headline and breakdown together; rows roll as whole 
   assert.ok(places.every((place) => place.animations.length === 0));
   const timed = spatialTimings(headline);
   assert.equal(timed[0].delay, 0);
-  assert.ok(timed.at(-1).delay > 0, 'the headline sweeps glyph by glyph');
+  assert.ok(required(timed.at(-1)).delay > 0, 'the headline sweeps glyph by glyph');
   // Every row changes every glyph on a period switch; per-glyph layers there
   // made the switch heavy, so a row moves as two layers on the headline's frame.
   const [incoming, outgoing] = row.children[1].children;
@@ -565,14 +713,16 @@ test('a shorter reading retires its old tail after the wave reaches the survivin
   const settle = animationApi.beginRoll(el, '38,225,113,098', '533,940,381', false);
   const wrapper = el.children[1];
   const places = wrapper.children.filter((child) => child.className === 'token-number-place');
-  const lastIncoming = places.at(-1).children[0].animations[0];
+  const lastIncoming = required(places.at(-1)).children[0].animations[0];
   const removedTail = wrapper.children.findLast((child) => child.className.includes('previous') && child.textContent === '8');
+  assert.ok(removedTail);
   assert.ok(removedTail.animations[0].options.delay > lastIncoming.options.delay,
     'the removed right edge remains visible until the changing suffix reaches it');
   assert.equal(removedTail.animations[0].frames[0].opacity, 1);
   assert.equal(removedTail.animations[0].options.delay + removedTail.animations[0].options.duration, 800,
     'a live wave spans 150ms on top of the 650ms glyph envelope');
   const comma = places.find((place) => place.children[0].textContent === ',');
+  assert.ok(comma);
   assert.ok(comma.children[0].animations[0].options.delay > places[2].children[0].animations[0].options.delay,
     'regrouped punctuation follows its neighbours rather than appearing all at once');
   settle();
@@ -595,7 +745,7 @@ test('the mask room covers a wider outgoing reading without moving the new one',
     const box = wrapper.getBoundingClientRect();
     const lefts = previous.map((glyph) => box.left + parseFloat(glyph.style.left)).sort((a, b) => a - b);
     assert.equal(lefts[0], oldComma, 'each old glyph rolls where it stood');
-    assert.ok(lefts.every((left) => left >= box.left) && lefts.at(-1) + 10 <= box.left + box.width);
+    assert.ok(lefts.every((left) => left >= box.left) && required(lefts.at(-1)) + 10 <= box.left + box.width);
     settle();
   }
 });
@@ -605,7 +755,7 @@ test('outgoing glyphs roll where they stood while a companion follows the layout
   el.rightAligned = true;
   const companion = element();
   let companionLeft = 300;
-  companion.getBoundingClientRect = () => {
+  /** @type {TestElement} */ (companion).getBoundingClientRect = () => {
     assert.ok(!el.children[1]?.children.some((glyph) => glyph.className?.includes('token-number-previous')),
       'companion layout is measured before inserting outgoing layers');
     return { left: companionLeft, top: 0, width: 10, height: 20 };
@@ -633,7 +783,8 @@ test('added and removed places roll with the reading and old glyphs crossfade wi
   assert.equal(places[4].children[0].animations[0].frames[0].transform, places[0].children[0].animations[0].frames[0].transform,
     'native 999 → 1,000 raises the new rightmost 0 with its neighbours');
   const incoming = places[0].children[0].animations[0];
-  const outgoing = wrapper.children.find((child) => child.className.includes('previous')).animations[0];
+  const outgoing = required(wrapper.children.find((child) => child.className.includes('previous'))).animations[0];
+  assert.ok(outgoing);
   for (let index = 0; index < incoming.frames.length; index++) {
     assert.ok(Math.abs(incoming.frames[index].opacity + outgoing.frames[index].opacity - 1) < 1e-12,
       'paired glyphs keep their combined opacity through the crossing');
@@ -645,7 +796,7 @@ test('a period sweep moves every replaced glyph on one vertical track', () => {
   // Digits landing on an old separator, places past the old length and the
   // separators themselves all share one track, so no glyph sits high while
   // its neighbours are still low.
-  for (const [from, to, increasing] of [['533,940,381', '5,791,220,226', true], ['5,791,220,226', '533,940,381', false]]) {
+  for (const [from, to, increasing] of /** @type {const} */ ([['533,940,381', '5,791,220,226', true], ['5,791,220,226', '533,940,381', false]])) {
     const el = element();
     const settle = animationApi.beginRoll(el, from, to, increasing, null, null, { period: true });
     const wrapper = el.children[1];
@@ -655,11 +806,11 @@ test('a period sweep moves every replaced glyph on one vertical track', () => {
     assert.equal(incoming.length, to.length - 1, 'only the unchanged leading 5 stays');
     assert.equal(outgoing.length, from.length - 1);
     for (const layer of [incoming, outgoing]) {
-      const tracks = layer.map((glyph) => glyph.animations[0].frames.map((frame) => frame.transform.match(/translateY\(([^)]+)\)/)[1]).join());
+      const tracks = layer.map((glyph) => glyph.animations[0].frames.map((frame) => required(frame.transform.match(/translateY\(([^)]+)\)/))[1]).join());
       assert.equal(new Set(tracks).size, 1);
     }
     const removedAt = increasing ? -1 : 1;
-    assert.equal(outgoing[0].animations[0].frames.at(-1).transform.includes(removedAt > 0 ? 'translateY(0.' : 'translateY(-0.'), true,
+    assert.equal(required(outgoing[0].animations[0].frames.at(-1)).transform.includes(removedAt > 0 ? 'translateY(0.' : 'translateY(-0.'), true,
       'old glyphs leave the opposite way to the arriving reading');
     settle();
     assert.equal(el.textContent, to);
@@ -669,15 +820,17 @@ test('a period sweep moves every replaced glyph on one vertical track', () => {
 test('already departing layers retain their deadline and direction across reversals', () => {
   const el = element();
   const settle = animationApi.beginRoll(el, '1', '2', true);
-  const firstSnapshot = animationApi.capture(el);
+  const firstSnapshot = required(animationApi.capture(el));
   settle();
   el.ownerDocument.timeline.currentTime = 200;
   const settleNext = animationApi.beginRoll(el, '2', '1', false, null, firstSnapshot);
   const oldOne = el.children[1].children.find((child) => child.className.includes('previous') && child.textContent === '1');
+  assert.ok(oldOne);
   assert.equal(oldOne.animations[0].options.duration, 450, 'an old departure does not restart its 650ms fade');
-  const retained = animationApi.capture(el).find((glyph) => glyph.char === '1' && glyph.departedAt === 0);
+  const retained = required(animationApi.capture(el)).find((glyph) => glyph.char === '1' && glyph.departedAt === 0);
+  assert.ok(retained);
   assert.equal(retained.exitDirection, 1, 'original increasing direction is retained');
-  assert.equal(oldOne.animations[0].frames[0].opacity, firstSnapshot.find((glyph) => glyph.char === '1').opacity);
+  assert.equal(oldOne.animations[0].frames[0].opacity, required(firstSnapshot.find((glyph) => glyph.char === '1')).opacity);
   settleNext();
 });
 
@@ -687,6 +840,7 @@ test('breakdown retargets retain the captured glyphs after metadata replaced the
   api.animateRowNumber(row, 1, 2);
   const incoming = row.children[1].children[0].children[0];
   const outgoing = row.children[1].children.find((child) => child.className.includes('previous'));
+  assert.ok(outgoing);
   incoming.visualStyle = { opacity: '0.3' };
   outgoing.visualStyle = { opacity: '0.7' };
   const snapshot = animationApi.capture(row);
@@ -759,21 +913,20 @@ test('a pushed animation preference settles the current headline before the next
   const { api, context, tick, compactValues } = harness();
   const el = element();
   const row = element();
-  context.els = { totalTokens: el };
+  Object.assign(context, { els: { totalTokens: el }, settleRowNumberAnimations: api.settleRowNumberAnimations });
   context.state.currentTotal = 2000;
   let pluginRefreshes = 0;
-  context.pluginViewHost = { refreshMotion: () => { pluginRefreshes++; } };
-  context.invalidateHubPairingQr = () => {};
-  context.detailTokenDisplayApi = { reset() {} };
-  context.currentLocale = () => 'en';
+  Object.assign(context, { pluginViewHost: { refreshMotion: () => { pluginRefreshes++; } },
+    detailTokenDisplayApi: { reset() {} }, currentLocale: () => 'en', invalidateHubPairingQr() {} });
   api.animateTotalNumber(el, 1000, 2000, 1000);
   api.animateRowNumber(row, 100, 200, 600);
   const start = source.indexOf('function setRendererSettings(');
   const end = source.indexOf('\nfunction render(', start);
-  vm.runInNewContext(`${source.slice(start, end)}\nthis.setSettings = setRendererSettings;`, context);
-  context.setSettings({ tokenNumberAnimation: 'roll' });
+  /** @type {(settings: {tokenNumberAnimation: string}) => void} */
+  const setSettings = vm.runInNewContext(`${source.slice(start, end)}\nsetRendererSettings;`, context);
+  setSettings({ tokenNumberAnimation: 'roll' });
   assert.ok(api.headlineNumberIsAnimatingTo(2000), 'matching settings leave the roll running');
-  context.setSettings({ tokenNumberAnimation: 'count' });
+  setSettings({ tokenNumberAnimation: 'count' });
   assert.equal(pluginRefreshes, 1, 'preference changes also settle plugin readouts');
   assert.equal(api.headlineNumberIsAnimatingTo(2000), false);
   assert.equal(el.textContent, '2,000');
@@ -827,6 +980,83 @@ test('row rolls cancel before changed targets, unavailable labels, or reduced mo
   assert.equal(row.getAttribute('data-token-number-animation'), null);
 });
 
+test('concurrent row animations share one frame and retain independent deadlines', () => {
+  for (const style of ['roll', 'count']) {
+    const { api, tick, pendingFrames } = harness(style);
+    const [first, second, third] = [element(), element(), element()];
+    const duration = style === 'roll' ? animationApi.duration : 600;
+    api.animateRowNumber(first, 100, 200, duration);
+    api.animateRowNumber(second, 200, 300, duration);
+    assert.equal(pendingFrames(), 1);
+    tick(100);
+    api.animateRowNumber(third, 300, 400, duration);
+    api.cancelRowNumberAnimation(second);
+    second.textContent = 'Unavailable';
+    assert.equal(pendingFrames(), 1);
+    tick(duration);
+    assert.equal(first.textContent, '200');
+    assert.equal(api.rowMotion(first), undefined);
+    assert.equal(second.textContent, 'Unavailable');
+    assert.ok(api.rowMotion(third));
+    assert.equal(pendingFrames(), 1);
+    tick(duration + 100);
+    assert.equal(third.textContent, '400');
+    assert.equal(pendingFrames(), 0);
+    api.animateRowNumber(first, 200, 300);
+    api.cancelRowNumberAnimation(first);
+    assert.equal(pendingFrames(), 0, 'cancelling the last row releases the frame');
+  }
+});
+
+test('a refreshed list restarts Count from the unrounded snapshot after replacing the target', () => {
+  const { api, bindList, tick, pendingFrames } = harness('count');
+  const value = element();
+  const row = {
+    dataset: { key: 'session:1', motionValue: '100' },
+    getBoundingClientRect: () => ({ top: 0 }),
+    querySelector: (/** @type {string} */ selector) => selector === '.row-value' ? value : null
+  };
+  const motion = bindList({ querySelectorAll: () => [row] }, () => {});
+  api.animateRowNumber(value, 0, 100, 600);
+  tick(300);
+  assert.equal(value.textContent, '94');
+  const snapshot = required(motion.capture());
+  assert.equal(snapshot.get(row.dataset.key)?.value, 93.75);
+
+  // updateRow cancels a changed target before animateBreakdownFrom runs.
+  api.cancelRowNumberAnimation(value);
+  row.dataset.motionValue = value.dataset.motionValue = value.textContent = '310';
+  motion.animateFrom(snapshot);
+  assert.equal(value.textContent, '94');
+  assert.equal(api.rowMotion(value)?.from, 93.75);
+  assert.equal(pendingFrames(), 1);
+  tick(900);
+  assert.equal(value.textContent, '310');
+  assert.equal(pendingFrames(), 0);
+});
+
+test('retargeted counters continue from their visible value and settle together on reduced motion', () => {
+  const { api, context, tick, pendingFrames } = harness('count');
+  const first = element();
+  const second = element();
+  api.animateRowNumber(first, 0, 160, 600);
+  api.animateRowNumber(second, 0, 320, 600);
+  tick(300);
+  assert.equal(first.textContent, '150');
+  api.animateRowNumber(first, 160, 310, 600);
+  api.animateRowNumber(second, 0, 320, 600);
+  assert.equal(first.textContent, '150');
+  assert.equal(pendingFrames(), 1);
+  tick(600);
+  assert.equal(first.textContent, '300');
+  assert.equal(api.rowMotion(second), undefined, 'a matching target kept the original deadline');
+  api.animateRowNumber(second, 320, 440, 600);
+  context.prefersReducedMotion = () => true;
+  tick(616);
+  assert.deepEqual([first.textContent, second.textContent], ['310', '440']);
+  assert.equal(pendingFrames(), 0);
+});
+
 test('the count preference retains numeric tweening for every breakdown row', () => {
   const { api, tick } = harness('count');
   const row = element();
@@ -841,7 +1071,7 @@ test('the count preference retains numeric tweening for every breakdown row', ()
 
 test('every bundled locale labels both token number animation options', () => {
   for (const [locale, messages] of Object.entries(MESSAGES)) {
-    for (const suffix of ['', '.count', '.roll']) {
+    for (const suffix of /** @type {const} */ (['', '.count', '.roll'])) {
       assert.ok(messages[`settings.appearance.tokenNumberAnimation${suffix}`], locale);
     }
   }
@@ -849,17 +1079,40 @@ test('every bundled locale labels both token number animation options', () => {
 
 
 test('shared Count keeps semantic values, retargets and cancels stale frames', () => {
-  const el = element(); let now = 0, nextId = 0; const frames = new Map();
-  Object.assign(el.ownerDocument.defaultView, { performance: { now: () => now },
-    requestAnimationFrame: fn => { frames.set(++nextId, fn); return nextId; }, cancelAnimationFrame: id => frames.delete(id) });
-  const tick = time => { now = time; const pending = [...frames.values()]; frames.clear(); pending.forEach(fn => fn(time)); };
+  const el = element();
+  const clock = frameClock();
+  Object.assign(el.ownerDocument.defaultView, clock);
+  const { tick, pendingFrames } = clock;
   const first = animationApi.beginCount(el, 100, 200, value => `${Math.round(value)}%`);
   assert.equal(el.textContent, '100%'); tick(100);
-  const visible = animationApi.currentCountValue(el);
+  const visible = required(animationApi.currentCountValue(el));
   assert.ok(visible > 100 && visible < 200); assert.equal(el.children.length, 0);
   const second = animationApi.beginCount(el, visible, 50, value => `${Math.round(value)}%`);
   first(); tick(200);
-  assert.ok(animationApi.currentCountValue(el) < visible && animationApi.currentCountValue(el) > 50);
-  second(); assert.equal(el.textContent, '50%'); assert.equal(frames.size, 0);
+  const next = required(animationApi.currentCountValue(el));
+  assert.ok(next < visible && next > 50);
+  second(); assert.equal(el.textContent, '50%'); assert.equal(pendingFrames(), 0);
   tick(2000); assert.equal(el.textContent, '50%'); assert.equal(animationApi.currentCountValue(el), undefined);
+});
+
+test('live digits reuse both strips, leave the prefix still and cancel both sides of a roll', () => {
+  const rate = element();
+  rate.append(element());
+  const places = [element(), element(), element()];
+  for (const place of places) {
+    place.append(element());
+    place.append(element());
+    rate.append(place);
+  }
+  const settle = animationApi.beginDigitRoll(rate, '125', '154', true);
+  assert.equal(places[0].children[0].animations.length, 0);
+  assert.equal(places[1].style['--prior'], '2');
+  assert.equal(places[2].style['--prior'], '5');
+  const [leaving, entering, last] = places.slice(1).flatMap(place => place.children.map(child => child.animations[0]));
+  assert.ok(last.options.delay > entering.options.delay);
+  assert.equal(leaving.frames[0].opacity, 1);
+  assert.equal(entering.frames[0].opacity, 0);
+  assert.ok(entering.frames.every(frame => !('filter' in frame)));
+  settle();
+  assert.ok(places.slice(1).every(place => place.children.every(child => child.animations[0].cancelled)));
 });

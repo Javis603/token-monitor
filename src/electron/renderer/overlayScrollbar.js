@@ -21,12 +21,13 @@
       '.notch-limits-composer .edge-dock-composer-rail'
     ].join(', '),
     dashboard: [
-      SELECTS, '.dash-device-menu', '.dash-trend-filter-options', '.dash-ledger',
+      SELECTS, '.leaderboard-float', '.dash-device-menu', '.dash-trend-filter-options', '.dash-ledger',
       '.dash-drawer-body', '.dash-settings'
     ].join(', '),
     notch: '.notch-active-list, .notch-recent-list',
     spend: '#spendTooltip .limit-detail-tooltip',
-    plugin: `${SELECTS}, #pageContent`
+    plugin: `${SELECTS}, #pageContent`,
+    onboarding: SELECTS
   };
   const TOP_LAYER = '[popover]:popover-open, dialog[open]';
   const LAYER = '.tm-overlay-scrollbar-layer';

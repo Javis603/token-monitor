@@ -385,6 +385,7 @@ test('sparse rate charts form one consistent line with one endpoint', () => {
   assert.match(svg.attributes['aria-label'], /tok\/s/);
   const dots = svg.children.filter(child => child.tag === 'circle');
   assert.equal(dots.length, 1, 'isolated old readings must not become a scatter plot');
+  assert.equal(dots[0].attributes.r, '2.3', 'the resting radius matches both ends of the pulse');
   assert.equal(Number(dots[0].attributes.cx), 144, 'the latest sample ends at the right edge');
   const paths = svg.children.filter(child => child.tag === 'path');
   assert.equal(paths.length, 2, 'a baseline and a single continuous plot');
@@ -394,7 +395,7 @@ test('sparse rate charts form one consistent line with one endpoint', () => {
   assert.equal(empty.children.length, 1, 'an empty chart has only the baseline');
 });
 
-test('live rate card scrolls between updates and resumes an interrupted endpoint transition', async () => {
+test('live rate card joins observed readings and holds the last point while waiting', async () => {
   const { render } = require('../../src/electron/renderer/liveRateCard');
   const node = () => ({
     ownerDocument: document, dataset: {}, classList: { toggle() {} },
@@ -402,13 +403,16 @@ test('live rate card scrolls between updates and resumes an interrupted endpoint
   });
   const document = { createElement: node, createElementNS: node };
   const animations = [];
+  /** @type {Array<{ frames: Keyframe[], timing: number | KeyframeAnimationOptions, cancelled?: boolean }>} */
+  const pulses = [];
   const svg = { querySelector: () => ({
     setAttribute() {},
     /** @param {Keyframe[]} frames @param {number | KeyframeAnimationOptions} timing */
     animate(frames, timing) {
       const animation = { frames, timing,
         cancel() { this.cancelled = true; } };
-      animations.push(animation);
+      if (frames[0].r) pulses.push(animation);
+      else animations.push(animation);
       return animation;
     }
   }) };
@@ -424,94 +428,52 @@ test('live rate card scrolls between updates and resumes an interrupted endpoint
   };
   const first = [[0, 10], [4000, 20], [8000, 10]];
   await draw(first);
-  const [line] = animations;
-  assert.equal(line.timing.duration, 34_000);
-  assert.equal(line.frames[1].offset, 500 / 34_000);
-  assert.match(line.frames[0].d, /M124.80,34.00 C126.14,34.00 133.06,10.00 134.40,10.00 C135.74,10.00 142.66,34.00 144.00,34.00 H144/);
-  assert.match(line.frames[1].d, /M123.60,34.00 .*142.80,34.00 H144/);
-  assert.equal(line.frames.at(-2).offset, 30_000 / 34_000);
-  assert.match(line.frames.at(-2).easing, /cubic-bezier/);
-  assert.match(line.frames.at(-2).d, / 72.00,34.00 H144/, 'short histories have at least one minute of space');
-  assert.match(line.frames.at(-1).d, / 67.20,34.00 H144/);
+  assert.equal(animations.length, 0, 'opening shows the latest observations immediately');
   await draw(first, true, false, 8000);
-  assert.equal(animations.length, 2, 'idle repaint keeps the same scrolling timeline');
-  assert.ok(!line.cancelled);
-  await draw(first);
-  assert.equal(animations.length, 2, 'duplicate renders keep the scroll clock running');
-  await draw([...first, [12000, 20]]);
-  assert.ok(line.cancelled);
-  assert.deepEqual(animations[3].frames, [{ cy: '34px' }, { cy: '10px' }]);
-  animations[2].currentTime = 250;
-  await draw([...first, [12000, 20], [12250, 5]]);
-  assert.deepEqual(animations[5].frames, [{ cy: '22px' }, { cy: '46px' }]);
+  assert.equal(animations.length, 0, 'the idle repaint does not extend the last reading');
+  assert.equal(pulses.length, 0, 'opening and waiting stay still');
+  const next = [...first, [12000, 20]];
+  await draw(next);
+  assert.equal(pulses.length, 1);
+  assert.deepEqual(pulses[0].timing, { duration: 480, easing: 'ease-in-out' });
+  assert.deepEqual(pulses[0].frames.map(frame => frame.r), ['2.3px', '3.55px', '2.3px']);
+  const [line, dot] = animations;
+  assert.equal(line.timing.duration, 500);
+  assert.match(line.frames[0].d, /M124.80,34.00 .*144.00,34.00 C144.00,34.00 144.00,34.00 144.00,34.00/);
+  assert.match(line.frames.at(-1).d, /M115.20,34.00 .*144.00,10.00/);
+  assert.deepEqual(dot.frames, [{ cy: '34px' }, { cy: '10px' }]);
+  await draw(next);
+  assert.equal(animations.length, 2, 'a duplicate reading does not restart the transition');
+  assert.equal(pulses.length, 1, 'duplicates do not restart the pulse');
+  line.currentTime = 250;
+  await draw([...next, [12250, 5]]);
+  assert.ok(line.cancelled && dot.cancelled && pulses[0].cancelled);
+  assert.equal(pulses.length, 2);
+  assert.deepEqual(animations[3].frames, [{ cy: '22px' }, { cy: '46px' }]);
   await draw(first, false);
-  assert.ok(animations[4].cancelled && animations[5].cancelled);
-  assert.equal(animations.length, 6, 'reduced motion stays still');
-  await draw(first, true, false, 15_000);
-  assert.equal(animations[6].currentTime, 15_000, 'opening mid-gap resumes at the real sample age');
-  animations[6].currentTime = 34_000;
-  await draw([...first, [46_000, 20]]);
-  assert.match(animations[7].frames[0].d, / 67.20,34.00 H141.60/, 'resume from the stopped position');
+  assert.ok(animations[2].cancelled && animations[3].cancelled && pulses[1].cancelled);
+  assert.equal(pulses.length, 2);
+  assert.equal(animations.length, 4, 'reduced motion stays still');
   await draw(first, true, false, 38_000);
-  assert.equal(animations.length, 9, 'opening after the stop does not replay motion');
+  assert.equal(animations.length, 4, 'waiting does not animate the history');
+  await draw([...first, [46_000, 20]]);
+  assert.match(animations[4].frames[0].d, /M124.80,34.00 .*144.00,34.00/);
+  assert.match(animations[4].frames[1].d, /M33.60,34.00 .*52.80,34.00 C.*144.00,10.00/);
+  assert.equal(pulses.length, 3);
+  await draw([...first, [46_000, 20]], true, false);
+  assert.ok(pulses[2].cancelled, 'idle cancels a pulse even when the plot is unchanged');
+  assert.ok(animations[4].frames.every(frame => !frame.d.includes('H')), 'no horizontal hold across long gaps');
+  await draw([[1000, 10], [151000, 15]], false);
   await draw([[1000, 10], [151000, 15], [301000, 20]]);
-  assert.match(animations[9].frames[0].d, /M0.00,34.00 .* 72.00,22.00 .* 144.00,10.00 H144/,
+  assert.match(animations.at(-2).frames.at(-1).d, /M0.00,34.00 .* 72.00,22.00 .* 144.00,10.00/,
     'five minutes of samples still span the full chart');
-  await draw([[400000, 10], [404000, 15], [408000, 20]]);
-  assert.match(animations[11].frames[0].d, /133.06,23.68 134.40,22.00 C135.74,20.32/,
-    'a steady climb continues through the middle sample without a flat spot');
   const series = Array.from({ length: 60 }, (_, i) => [500000 + i * 3000, 10]);
-  await draw(series.slice(0, 40));
-  assert.match(animations.at(-2).frames[2].d, /M0.00,10.00 /, 'growing history keeps its left edge');
-  await draw(series);
-  assert.match(animations.at(-2).frames[0].d, /M0.00,10.00 /, '177 seconds of history fill the width');
-  animations.at(-2).currentTime = 3000;
+  await draw(series, false);
   await draw([...series, [680000, 10]]);
-  assert.match(animations.at(-2).frames[0].d, /M-2.44,10.00 C.* 0.00,10.00 C/, 'the retained point arrives at the left edge on rollover');
-  assert.match(animations.at(-2).frames[1].d, /M-0.41,10.00 /, 'a full window scrolls at the observed scale');
-  await draw([[0, 10], [8000, 20]]);
-  const stopped = animations.at(-2).frames.at(-1).d;
-  assert.match(stopped, / H64\.80 C/);
-  animations.at(-2).currentTime = 34000;
-  await draw([[0, 10], [8000, 20], [299000, 15]]);
-  const resumed = animations.at(-2).frames;
-  assert.ok(resumed[0].d.startsWith(stopped.split(' H144')[0]), 'the retained gap keeps its stopped curve');
-  assert.match(resumed[0].d, / H143\.52 C/, 'the new gap uses the expanded time scale');
-});
-
-test('live rate chart resumes from the displayed frame and retires visible segments smoothly', () => {
-  const { updatePlot } = require('../../src/electron/renderer/liveRateCard');
-  const svg = {};
-  const path = {
-    setAttribute() {},
-    animate(frames) {
-      this.motion = { frames, cancel() {} };
-      return this.motion;
-    }
-  };
-  const draw = (points, opening = false) => {
-    updatePlot(svg, { mode: 'speed', points }, {
-      now: points.at(-1).at, live: false, animate: true, opening, path, circle: {}
-    });
-    return path.motion;
-  };
-  const samples = Array.from({ length: 60 }, (_, i) => ({ at: i * 3000, y: i % 2 ? 10 : 40 }));
-  const short = draw(samples.slice(0, 18));
-  const boundary = short.frames.find(frame => frame.offset === 9000 / 34000);
-  assert.match(boundary.d, /M0.00,40.00 /, 'the first point reaches the edge at one minute');
-  short.currentTime = 6500;
-  const resumed = draw([...samples.slice(0, 18), { at: 60000, y: 15 }]);
-  assert.match(resumed.frames[0].d, /M6.00,40.00 /, 'use the animation clock even when the sample clock differs');
-
-  const full = draw(samples, true);
-  full.currentTime = 1000;
-  const next = [...samples.slice(1), { at: 178000, y: 25 }];
-  const rollover = draw(next);
-  assert.match(rollover.frames[0].d, /M-0.82,40.00 C.* 1.62,10.00 C/, 'the outgoing slope remains visible');
-  assert.match(rollover.frames[1].d, /M-0.41,10.00 C-0.41,10.00 -0.41,10.00 -0.41,10.00 /);
-  rollover.currentTime = 250;
-  const interrupted = draw([...next.slice(1), { at: 178250, y: 15 }]);
-  assert.match(interrupted.frames[0].d, /M-0.61,25.00 /, 'a second reading keeps the half-finished exit');
+  assert.equal(pulses.length, 5, 'a new timestamp pulses even at the same speed');
+  assert.match(animations.at(-2).frames[0].d, /M0.00,10.00 C.* 2.44,10.00 C/, 'retain the old left edge');
+  assert.match(animations.at(-2).frames[1].d, /M0.00,10.00 C0.00,10.00 0.00,10.00 0.00,10.00 /,
+    'the outgoing segment contracts into the new left edge');
 });
 
 test('interrupted live charts retain cubic controls, exit deadlines and the displayed playback position', () => {
@@ -527,13 +489,13 @@ test('interrupted live charts retain cubic controls, exit deadlines and the disp
   const append = (points, delta) => [...points.slice(1), { at: points.at(-1).at + delta, y: 20 }];
   const coords = frame => frame.d.match(/-?[\d.]+/g).map(Number);
   const first = draw(initial);
-  first.line.currentTime = 1000;
+  assert.equal(first.line, undefined);
   const roll = draw(append(initial, 1000));
   roll.line.currentTime = 250;
   let plot = draw(append(roll.points, 250));
   const [a, b] = roll.line.frames.map(coords);
   const resumed = coords(plot.line.frames[0]);
-  a.slice(0, -1).forEach((v, i) => assert.ok(Math.abs((v + b[i]) / 2 - resumed[i]) < 0.006,
+  a.forEach((v, i) => assert.ok(Math.abs((v + b[i]) / 2 - resumed[i]) < 0.006,
     `coordinate ${i} must resume from the interpolated path`));
   for (let i = 0; i < 100; i++) {
     plot.line.currentTime = 250;
@@ -544,14 +506,13 @@ test('interrupted live charts retain cubic controls, exit deadlines and the disp
   const settled = draw(append(plot.points, 750));
   assert.equal(settled.frames[0].vertices.length, 61, 'completed exits stay retired after the transition');
   const fresh = draw(initial, 0, true);
-  fresh.line.currentTime = 3250;
+  assert.equal(fresh.line, undefined);
   const delayed = draw(append(initial, 3000), 250);
-  assert.equal(delayed.line.frames[0].offset * 34000, delayed.line.currentTime);
-  assert.equal(delayed.dot.currentTime, 0);
-  assert.match(delayed.line.frames[0].d, / -0\.20,25\.00 C/);
+  assert.equal(delayed.line.frames[0].offset, 0);
+  assert.match(delayed.line.frames[0].d, / 2.44,25.00 C/);
   const opened = draw(initial, 250, true);
-  assert.equal(opened.line.currentTime, 250);
-  assert.equal(opened.line.frames[0].offset, 0);
+  assert.equal(opened.line, undefined);
+  assert.equal(opened.frames[0].vertices.at(-1).x, 144);
 });
 
 test('Dashboard keeps its gradient and halo aligned with the scrolling rate chart', () => {
@@ -586,8 +547,10 @@ test('Dashboard keeps its gradient and halo aligned with the scrolling rate char
   const area = svg.querySelector('.dash-velocity-area');
   const dot = svg.querySelector('.dash-velocity-endpoint');
   const halo = svg.querySelector('.dash-velocity-endpoint-halo');
-  assert.ok(line.motion, 'Dashboard scrolls between readings');
-  assert.equal(area.motion.timing.duration, 34000);
+  assert.equal(line.motion, undefined);
+  assert.equal(dot.attrs['data-rate-motion'], 'live');
+  draw([10, 20, 15]);
+  assert.equal(area.motion.timing.duration, 500);
   line.motion.frames.forEach((frame, i) => {
     const fill = area.motion.frames[i];
     assert.equal(fill.offset, frame.offset);
@@ -597,16 +560,18 @@ test('Dashboard keeps its gradient and halo aligned with the scrolling rate char
   assert.deepEqual(halo.motion.frames, dot.motion.frames);
   assert.equal(halo.attrs.opacity, '0.25');
   const original = line.motion;
-  draw([10, 20], true);
+  draw([10, 20, 15], true);
+  assert.equal(dot.attrs['data-rate-motion'], 'idle');
   assert.equal(halo.attrs.opacity, '0');
   assert.equal(line.motion, original);
   state.selectedDeviceId = 'other';
   draw([20, 10]);
   assert.ok(original.cancelled);
-  assert.equal(dot.motion.frames[0].cy, '34px', 'device changes do not interpolate between sources');
+  assert.equal(dot.attrs.cy, '34.00', 'device changes do not interpolate between sources');
   reduced = true;
   draw([10, 20]);
   assert.ok(area.motion.cancelled && halo.motion.cancelled);
+  assert.equal(dot.attrs['data-rate-motion'], 'off');
   assert.match(line.attrs.d, /^M134\.40,34\.00 C/);
   draw([10]);
   assert.equal(area.attrs.d, '');

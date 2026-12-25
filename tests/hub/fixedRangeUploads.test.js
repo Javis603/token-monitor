@@ -465,7 +465,9 @@ test('Worker reuses unchanged fixed range pages and replaces legacy storage on p
       today: daily[today], month, allTime: month, dailySessionPeriods: daily,
       nativeRanges: { yesterday: daily[yesterday] }, nativeRangeWindows: { yesterday: { start: yesterday, end: yesterday } } };
   };
-  const publish = async (summary, pagePuts, pageDeletes, pageReads, metadataPuts = [indexKey, `fixedRangeRevision:${deviceId}`]) => {
+  let hub = { base, send, values, gets, puts, deletes };
+  const publish = async (summary, pagePuts, pageDeletes, pageReads, metadataPuts = [indexKey]) => {
+    const { send, puts, deletes, gets } = hub;
     puts.length = deletes.length = gets.length = 0;
     const { response } = await upload(send, base + '/api/ingest', { headers, summary });
     assert.equal(response.status, 200);
@@ -475,13 +477,15 @@ test('Worker reuses unchanged fixed range pages and replaces legacy storage on p
     assert.deepEqual(puts.filter(key => !key.startsWith(pagePrefix)), [`dev:${deviceId}`, ...metadataPuts]);
     const current = await (await send(endpoint, { headers })).json();
     assert.equal(current.pageCount, 31);
-    assert.equal(Object.hasOwn(current, 'pageHashes'), false);
+    for (const field of ['pageHashes', 'pageKeys', 'day']) assert.equal(Object.hasOwn(current, field), false);
     const day = await fetchFixedRange(send, base, deviceId, 'today', { start: today, end: today }, headers, current.revision);
     assert.equal(day.sessions[`claude:${today}`].totalTokens, summary.today.totalTokens - 1);
     return current;
   };
+  const rangeRevision = async () => (await (await hub.send(base + '/api/stats', { headers })).json()).fixedRangeRevisions[deviceId];
 
   const first = await publish(makeSummary('00', 4), 31, 0);
+  assert.equal(await rangeRevision(), first.revision);
   // An empty delta must not let the sender substitute another day with the
   // same row count, or claim a different number of rows for an unchanged page.
   for (const wrongDay of [true, false]) {
@@ -495,7 +499,9 @@ test('Worker reuses unchanged fixed range pages and replaces legacy storage on p
     assert.equal((await send(endpoint, { method: 'PUT', headers, body })).status, 400);
     assert.equal(values.get(indexKey).revision, first.revision);
   }
-  const changed = await publish(makeSummary('01', 5), 1, 1, 1);
+  // A changed day replaces its own row; nothing is deleted.
+  const changed = await publish(makeSummary('01', 5), 1, 0, 1);
+  assert.equal(await rangeRevision(), changed.revision);
   assert.equal((await send(`${endpoint}&page=0&revision=${first.revision}`, { headers })).status, 409);
   await publish(makeSummary('02', 5), 0, 0, 0);
   // Reordered JSON may send explicit row patches, but hashes remain stable.
@@ -503,24 +509,34 @@ test('Worker reuses unchanged fixed range pages and replaces legacy storage on p
   const same = await publish(sameRows, 0, 0);
   assert.notEqual(same.revision, changed.revision);
   await publish(sameRows, 0, 0, 0, []);
+  assert.equal([...values.keys()].filter(key => key.startsWith(pagePrefix)).length, 31);
 
-  // Seed revision-addressed rows as they were stored by an older Worker.
-  const { pageHashes, ...legacyIndex } = values.get(indexKey);
-  for (const [page, hash] of pageHashes.entries()) {
-    const key = `${pagePrefix}sha256:${hash}`;
-    values.set(`${pagePrefix}${same.revision}:${page}`, values.get(key));
-    values.delete(key);
+  // Reload rows as stored by older Workers: content-addressed pages with a
+  // separate revision stamp, and before that revision-addressed pages.
+  const { pageHashes, pageKeys: _keys, day: _day, ...hashIndex } = values.get(indexKey);
+  const rows = Object.entries(hashIndex.ranges).map(([name]) => values.get(`${pagePrefix}range:${name}:0`));
+  for (const format of ['sha256', 'revision']) {
+    hub = await backend('Worker', t);
+    for (const [key, value] of values) if (!key.startsWith('fixedRange')) hub.values.set(key, value);
+    for (const [page, hash] of pageHashes.entries()) {
+      hub.values.set(`${pagePrefix}${format === 'sha256' ? `sha256:${hash}` : `${same.revision}:${page}`}`, rows[page]);
+    }
+    hub.values.set(indexKey, format === 'sha256' ? { ...hashIndex, pageHashes } : hashIndex);
+    hub.values.set(`fixedRangeRevision:${deviceId}`, { observedAt: same.observedAt, revision: same.revision, day: today, daily: true });
+    assert.equal(await rangeRevision(), same.revision);
+    const legacyPage = await hub.send(`${endpoint}&page=30&revision=${same.revision}`, { headers });
+    assert.equal(legacyPage.status, 200);
+    assert.equal((await legacyPage.json()).rows[0][3].totalTokens, 5);
+    const migrated = await publish(makeSummary('04', 6), 31, 31);
+    assert.equal(hub.values.has(`fixedRangeRevision:${deviceId}`), false);
+    assert.equal(await rangeRevision(), migrated.revision);
+    assert.equal([...hub.values.keys()].filter(key => key.startsWith(pagePrefix)).length, 31);
   }
-  values.set(indexKey, legacyIndex);
-  const legacyPage = await send(`${endpoint}&page=30&revision=${same.revision}`, { headers });
-  assert.equal(legacyPage.status, 200);
-  assert.equal((await legacyPage.json()).rows[0][3].totalTokens, 5);
-  await publish(makeSummary('04', 6), 31, 31);
-  assert.equal([...values.keys()].some(key => key.startsWith(`${pagePrefix}${same.revision}:`)), false);
 
-  const removed = await send(`${base}/api/devices/${deviceId}`, { method: 'DELETE', headers });
+  const removed = await hub.send(`${base}/api/devices/${deviceId}`, { method: 'DELETE', headers });
   assert.equal(removed.status, 200);
-  assert.equal([...values.keys()].some(key => key.startsWith(pagePrefix)), false);
+  assert.equal([...hub.values.keys()].some(key => key.startsWith('fixedRange')), false);
+  assert.equal(await rangeRevision(), undefined);
 });
 
 for (const kind of ['Node', 'Worker']) test(`${kind} preserves the calendar and reconstructs Month from a 31-day upload`, async (t) => {

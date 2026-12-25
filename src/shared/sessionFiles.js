@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { normalizeCustomScanPaths } = require('./customScanPaths');
-const { claudeSessionRoots } = require('./providers/claude/paths');
+const { claudeExtraSessionRoots, claudeSessionRoots } = require('./providers/claude/paths');
 const { codebuddyProjectsRoot } = require('./providers/codebuddy/paths');
 const { resolvePiSessionsDir } = require('./providers/pi/paths');
 const { resolveOmpSessionsDir } = require('./providers/omp/paths');
@@ -34,7 +34,7 @@ function isPathInside(root, candidate) {
   return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
 }
 
-function findSessionFiles(root, sessionIds) {
+function findSessionFiles(root, sessionIds, { maxDepth = Infinity, maxEntries = Infinity, skipDirectories } = {}) {
   const wanted = new Set();
   for (const sessionId of sessionIds) {
     if (!isSafeSessionId(sessionId)) continue;
@@ -43,23 +43,33 @@ function findSessionFiles(root, sessionIds) {
   const found = new Map();
   if (wanted.size === 0) return found;
 
-  function walk(dir) {
-    if (found.size >= wanted.size) return;
+  let entriesLeft = maxEntries;
+  function walk(dir, depth) {
+    if (depth > maxDepth || entriesLeft <= 0) return;
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
     for (const entry of entries) {
-      if (found.size >= wanted.size) return;
-      const nextPath = path.join(dir, entry.name);
+      if (wanted.size === 0 || entriesLeft-- <= 0) return;
       if (entry.isDirectory()) {
-        walk(nextPath);
-      } else if (entry.isFile() && wanted.has(entry.name)) {
-        found.set(entry.name.slice(0, -'.jsonl'.length), nextPath);
+        if (!skipDirectories?.has(entry.name)) walk(path.join(dir, entry.name), depth + 1);
+      } else if (entry.isFile() && wanted.delete(entry.name)) {
+        found.set(entry.name.slice(0, -'.jsonl'.length), path.join(dir, entry.name));
       }
     }
   }
 
-  walk(root);
+  walk(root, 0);
   return found;
+}
+
+const CLAUDE_EXTRA_WALK_OPTIONS = {
+  maxDepth: 32,
+  maxEntries: 100_000,
+  skipDirectories: new Set(['subagents', 'model-calls'])
+};
+
+function findClaudeExtraSessionFiles(root, sessionIds) {
+  return findSessionFiles(root, sessionIds, CLAUDE_EXTRA_WALK_OPTIONS);
 }
 
 // Pi and OMP name transcripts `<ISO-timestamp>_<sessionId>.jsonl`, so the id
@@ -190,9 +200,20 @@ function resolveSessionFile(client, sessionId, home, options = {}) {
       env: options.env,
       useEnvRoots: options.useEnvRoots
     });
-    const projectFile = findSessionFiles(projects, [id]).get(id);
-    if (projectFile) return projectFile;
-    return findSessionFiles(transcripts, [id]).get(id) || '';
+    const extraRoots = claudeExtraSessionRoots({
+      env: options.env,
+      useEnvRoots: options.useEnvRoots,
+      customScanPaths: options.customScanPaths
+    });
+    for (const root of [projects, transcripts]) {
+      const file = findSessionFiles(root, [id]).get(id);
+      if (file) return file;
+    }
+    for (const root of extraRoots) {
+      const file = findClaudeExtraSessionFiles(root, [id]).get(id);
+      if (file) return file;
+    }
+    return '';
   }
   if (client === 'codebuddy') {
     const projectsRoot = codebuddyProjectsRoot({ homeDir: home });
@@ -200,8 +221,8 @@ function resolveSessionFile(client, sessionId, home, options = {}) {
     // is named after the agent id, so the name-based lookup cannot find it. The
     // fallback reads the first record of each sub-agent transcript and runs only
     // when the session's own file is absent — a parent session always resolves
-    // to its own transcript, and the collector's per-tick path, which calls
-    // findSessionFiles directly, is untouched. Sub-agent usage stays the scan's
+    // to its own transcript. The collector's per-tick path has its own bounded
+    // lookup in the same module. Sub-agent usage stays the scan's
     // separate sessions; nothing here merges it into the parent.
     return findSessionFiles(projectsRoot, [id]).get(id)
       || findSubagentSessionFile(projectsRoot, id, { fs: options.fs })
@@ -249,4 +270,4 @@ function resolveSessionFile(client, sessionId, home, options = {}) {
   return '';
 }
 
-module.exports = { findSessionFiles, findTimestampedSessionFiles, findCodexSessionFiles, preferredCodexSessionFile, codexSessionFile, codexHomeDir, codexSessionHomes, resolveSessionFile, isSafeSessionId };
+module.exports = { findSessionFiles, findClaudeExtraSessionFiles, findTimestampedSessionFiles, findCodexSessionFiles, preferredCodexSessionFile, codexSessionFile, codexHomeDir, codexSessionHomes, resolveSessionFile, isSafeSessionId };

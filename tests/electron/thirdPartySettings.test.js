@@ -1,5 +1,7 @@
 'use strict';
 
+const { rendererSettings: renderSettings } = require('../fixtures/rendererSettings');
+
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -100,17 +102,16 @@ test('third-party credentials stay local while renderer metadata is redacted', (
   const main = read('src/electron/main.js') + '\n' + read('src/electron/providers/thirdparty/accountService.js');
   const accountSettings = read('src/electron/limits/accountSettings.js');
   const { CREDENTIAL_SETTING_PATHS } = require('../../src/shared/credentialStore');
-  const { accountFieldProjection, normalizeAccountPatch } = require('../../src/electron/limits/accountSettings');
+  const { normalizeAccountPatch } = require('../../src/electron/limits/accountSettings');
 
   assert.deepEqual(CREDENTIAL_SETTING_PATHS.thirdPartyProfiles, ['providers', 'thirdparty', 'profiles']);
-  assert.match(main, /\.\.\.accountFieldProjection\(settings, process\.env\)/);
   assert.match(accountSettings, /function redactThirdPartyProfilesForRenderer[\s\S]*?const out = Object\.create\(null\)/);
   assert.match(accountSettings, /const adapter = thirdPartyLimits\.normalizeAdapterId\(profile\?\.adapter\)/);
   assert.match(accountSettings, /baseUrl: thirdPartyLimits\.normalizeThirdPartyBaseUrl\(profile\?\.baseUrl, \{/);
   assert.match(accountSettings, /accessToken: profile\?\.accessToken \? 'set' : ''/);
   assert.match(accountSettings, /apiKey: profile\?\.apiKey \? 'set' : ''/);
   assert.match(accountSettings, /refreshToken: profile\?\.refreshToken \? 'set' : ''/);
-  const projected = accountFieldProjection({ thirdPartyProfiles: { example: { accessToken: 'secret', apiKey: 'secret', refreshToken: 'secret' } } });
+  const projected = renderSettings({ thirdPartyProfiles: { example: { accessToken: 'secret', apiKey: 'secret', refreshToken: 'secret' } } });
   assert.equal(projected.thirdPartyProfiles.example.accessToken, 'set');
   assert.equal(projected.thirdPartyProfiles.example.apiKey, 'set');
   assert.equal(projected.thirdPartyProfiles.example.refreshToken, 'set');

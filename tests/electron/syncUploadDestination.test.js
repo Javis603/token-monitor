@@ -135,6 +135,7 @@ test('actual main destination commit journals old context and OFF before saving 
     const next = { hubUrl: 'https://new.example', secret: 'new', syncContentState: previous.syncContentState };
     const events = [];
     const sandbox = vm.createContext({ settings: next, previousSettingsState: previous,
+      previousRuntimeSettings: previous, queueWindowChange() {},
       persistedSettingsSnapshot: previous, normalizeSyncContentState: value => structuredClone(value),
       syncContentContext: value => value,
       contentRuntime: {
@@ -218,8 +219,9 @@ for (const failure of ['cleanup', 'preferences', 'bind']) test(`host ${failure} 
   const originalState = { identity: 'old', enabled: { sessionTitles: true }, pendingTitleCleanup: [] };
   const sandbox = vm.createContext({
     settings: { hubMode: 'host', hubHostPort: 17321, hubHostSecret: '', syncContentState: originalState },
-    embeddedHub: null, embeddedHubError: null, modeQueue: Promise.resolve(), hubModeGeneration: 0,
-    console: { log: () => {} }, normalizeHubPort: value => value,
+    embeddedHub: null, embeddedHubError: null, createSourceLifecycle: require('../../src/electron/sourceLifecycle.mts').createSourceLifecycle,
+    startIcloudCollector() {}, getAccountPresentationSync: () => ({ refresh() {} }), hubModeGeneration: 0,
+    console: { log: () => {} }, normalizeHubPort: value => value, URL,
     normalizeSyncContentState: value => structuredClone(value), generateHubSecret: () => 'generated-secret',
     syncContentContext: value => value,
     getSyncContentRuntime: () => ({
@@ -249,10 +251,11 @@ for (const failure of ['cleanup', 'preferences', 'bind']) test(`host ${failure} 
     startLocalCollector: () => events.push('local'), startHostStats: () => events.push('hostStats'),
     startHostCollector: () => events.push('hostCollector'), reconcileSharedSubscriptions: () => {}
   });
-  vm.runInContext(extract('async function startEmbeddedHub() {', '\nfunction ownsUsageRuntime()')
-    + extract('function startMode() {', '\n// Reconciled on every mode change'), sandbox);
+  vm.runInContext(extract('function normalizeHubHostHttpsUrl(', '\nfunction isBoundsOnScreen(')
+    + extract('function createEmbeddedHost(', '\nfunction ownsUsageRuntime()')
+    + extract('const sourceLifecycle = createSourceLifecycle(', '\n// Reconciled on every mode change') + '\nthis.lifecycle = sourceLifecycle;', sandbox);
   sandbox.startMode();
-  await sandbox.modeQueue;
+  await sandbox.lifecycle.pending;
   assert.ok(events.includes('local'), 'failed Hub must reach the real mode reconciliation fallback');
   assert.equal(sandbox.embeddedHub, null);
   assert.equal(sandbox.embeddedHubError.code, { cleanup: 'cleanup_pending', preferences: 'ENOSPC', bind: 'EADDRINUSE' }[failure]);
@@ -267,7 +270,7 @@ for (const failure of ['cleanup', 'preferences', 'bind']) test(`host ${failure} 
   }
   failing = false;
   sandbox.startMode();
-  await sandbox.modeQueue;
+  await sandbox.lifecycle.pending;
   assert.ok(sandbox.embeddedHub);
   assert.equal(sandbox.embeddedHubError, null);
   assert.ok(events.includes('hostCollector'));

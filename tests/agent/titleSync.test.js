@@ -285,6 +285,11 @@ test('bounded cleanup rotates unreachable rows and eventually scrubs reachable l
   await n.negotiate({ ...request, hubUrl: 'https://b.example', headers: { authorization: 'Bearer private-b' } });
   assert.equal(f.calls[start].url.endsWith('/old-4'), true);
   assert.equal(f.state().pending.length, 1);
+  f.offline(['a.example']);
+  let writes = 0;
+  f.failWrites(() => { writes += 1; return false; });
+  await n.negotiate({ ...request, hubUrl: 'https://b.example', headers: { authorization: 'Bearer private-b' } });
+  assert.equal(writes, 0);
 });
 
 test('real process exit after remote admission leaves durable cleanup recovered over authenticated HTTP', async t => {

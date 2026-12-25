@@ -767,6 +767,34 @@ test('Hark daily, period, feature, and top-up rows render and hide independently
   }
 });
 
+test('Hermes daily, weekly, monthly and large-model allowances all render beside the top-up balance', () => {
+  // The generic layout draws only session and weekly windows, which would drop
+  // three of the four Nous Portal allowances.
+  const { parseHermesAccount } = require('../../src/shared/providers/hermes/limits');
+  const now = Date.parse('2026-12-17T08:00:00.000Z');
+  const provider = normalizeLimitProvider({ provider: 'hermes', status: 'ok', ...parseHermesAccount({
+    paid_service_access: { purchased_credits_remaining: 12.5 },
+    usage_window: { gauges: [
+      { id: 'day', scope: 'all', used_bp: 3100 },
+      { id: 'week', scope: 'all', used_bp: 5800 },
+      { id: 'month', scope: 'all', used_bp: 2200 },
+      { id: 'top_tier', scope: 'top_tier', used_bp: 7400 }
+    ] }
+  }, now) });
+  const card = dockView().renderProviderWindows(provider, '#D4AF37');
+  assert.deepEqual(
+    [...card.children].map((row) => row.children[0].children[0].textContent),
+    ['Daily', 'Weekly', 'Monthly', 'Large models', 'Top-up credits']
+  );
+  assert.match(card.children[4].text, /\$12\.50/);
+  const items = dockView().limitProviderUsageItems([provider]);
+  assert.equal(items.length, 5);
+  for (const item of items) {
+    const hidden = dockView({ limitProviderHiddenItems: { hermes: [item.id] } });
+    assert.equal(hidden.renderProviderWindows(provider, '#D4AF37').children.length, 4);
+  }
+});
+
 test('MiniMax API balances reach the shared Limits and dock renderer in both currencies', async () => {
   for (const [region, currency, symbol] of [['cn', 'CNY', '¥'], ['intl', 'USD', '$']]) {
     for (const amount of [98.25, 0, -1.5]) {
@@ -967,7 +995,8 @@ test('Home rows, text and bars use the plan text rendered by Limits account rows
           limitWindowsView: view,
           limitAccountTitle: view.limitAccountTitle,
           ...limitWindowLabels,
-          clientColors: {}
+          clientColors: {},
+          modelColors: {}
         });
         assert.deepEqual(Array.from(home, (row) => row.plan), limitsPlans, `${id}: ${homeLimitDisplayMode}, mask=${maskLimitAccountEmails}`);
         const body = new FakeElement('div');
@@ -2752,6 +2781,7 @@ for (const state of ['available', 'blocked by weekly quota', 'unavailable']) for
       { kind: 'session', label: 'Gemini 5-hour', usedPercent: 2 },
       { kind: 'weekly', label: 'Gemini weekly', usedPercent: 1 },
       { kind: 'session', label: 'Claude/GPT 5-hour', usedPercent: disabled ? null : 0, showMeter: !disabled,
+        resetsAt: blocked ? new Date(Date.now() + 4 * 3_600_000).toISOString() : undefined,
         resetDescription: disabled ? description : '' },
       { kind: 'weekly', label: 'Claude/GPT weekly', usedPercent: 100 - weeklyRemaining,
         resetsAt: new Date(Date.now() + 20 * 3_600_000).toISOString() }
@@ -2794,7 +2824,8 @@ for (const state of ['available', 'blocked by weekly quota', 'unavailable']) for
       assert.equal(Number(fill.style['--bar-scale']), percent / 100);
     }
   });
-  assert.equal(rows[2].find('limit-reset').textContent, state === 'unavailable' ? description : '');
+  if (blocked) assert.match(rows[2].find('limit-reset').textContent, /^Reset /);
+  else assert.equal(rows[2].find('limit-reset').textContent, state === 'unavailable' ? description : '');
   assert.match(rows[3].find('limit-reset').textContent, /^Reset /);
   assert.deepEqual(record, before, 'display ordering does not mutate the normalized quota record');
 });
@@ -3412,7 +3443,7 @@ test('Muse additional tokens follow the existing compact-unit setting without ch
 
 test('Muse additional balance keeps the money fallback only when the website omits token text', () => {
   const { parseMuseWebSubscription } = require('../../src/shared/providers/muse/webLimits');
-  const { paid, free } = require('../fixtures/museWeb');
+  const { paid, freeNoTopup } = require('../fixtures/museWeb');
   const withSummary = normalizeLimitProvider({ provider: 'muse', source: 'web', status: 'ok', ...parseMuseWebSubscription(paid) });
   const before = JSON.stringify(withSummary);
   const fallback = normalizeLimitProvider({ ...withSummary, windows: withSummary.windows.map(window => ({ ...window, resetDescription: '' })) });
@@ -3422,7 +3453,7 @@ test('Muse additional balance keeps the money fallback only when the website omi
   assert.doesNotMatch(row.text, /Additional tokens/);
   dockView().renderProviderWindows(withSummary, '#0866FF');
   assert.equal(JSON.stringify(withSummary), before, 'presentation does not change the synced reading');
-  const noTopup = normalizeLimitProvider({ provider: 'muse', source: 'web', status: 'ok', ...parseMuseWebSubscription(free) });
+  const noTopup = normalizeLimitProvider({ provider: 'muse', source: 'web', status: 'ok', ...parseMuseWebSubscription(freeNoTopup) });
   assert.equal(dockView().renderProviderWindows(noTopup, '#0866FF').children.length, 1);
 });
 
@@ -3444,6 +3475,50 @@ test('Muse names its product sources without numbered accounts or repeated row i
     assert.equal(solo.find('limit-name-title').textContent, provider.source === 'cli' ? 'Muse Code' : 'Muse');
     assert.equal(provider.accountKey, '');
   }
+});
+
+test('Muse hides an unconfigured Code lane when Web already has a reading', () => {
+  const view = dockView();
+  const group = view.renderLimitProviderGroup('muse', 'Muse', [
+    { provider: 'muse', source: 'cli', status: 'notConfigured', windows: [] },
+    { provider: 'muse', source: 'web', status: 'ok', planLabel: 'Free', windows: [{ kind: 'weekly', remainingPercent: 97 }] }
+  ], '#0866FF');
+  assert.equal(group.find('limit-name-title').textContent, 'Muse');
+  assert.equal(group.find('limit-account-list'), null);
+  assert.doesNotMatch(group.text, /Not signed in/);
+});
+
+test('Muse account display names do not replace the provider title', () => {
+  const view = dockView();
+  const webRow = view.renderLimitProviderSolo('muse', 'Muse', {
+    provider: 'muse', source: 'web', accountDisplayName: '112', status: 'ok',
+    planLabel: 'Free', windows: [{ kind: 'weekly', remainingPercent: 97 }]
+  }, '#0866FF');
+  assert.equal(webRow.find('limit-name-title').textContent, 'Muse');
+  const cliRow = view.renderLimitProviderSolo('muse', 'Muse', {
+    provider: 'muse', source: 'cli', accountDisplayName: '112', status: 'ok',
+    windows: [{ kind: 'weekly', remainingPercent: 97 }]
+  }, '#0866FF');
+  assert.equal(cliRow.find('limit-name-title').textContent, 'Muse Code');
+  const owner = require('../../src/electron/renderer/providers/muse/windows')({});
+  assert.equal(owner.rowPolicy({ source: 'web', accountDisplayName: '112' }, '#0866FF', { grouped: false }).options.title, 'Muse');
+  assert.equal(owner.rowPolicy({ source: 'cli', accountDisplayName: '112' }, '#0866FF', { grouped: false }).options.title, 'Muse Code');
+});
+
+test('Muse keeps a group subscription when the empty Code lane is hidden', () => {
+  const subscription = {
+    id: 'muse-sub-hidden-code', provider: 'muse', kind: 'subscription', planName: 'Maximum',
+    amountMinor: 2000, currency: 'USD', intervalCount: 1, interval: 'month',
+    startDate: '2026-08-01', autoRenew: true, topUps: []
+  };
+  const providers = [
+    { provider: 'muse', source: 'cli', status: 'notConfigured', windows: [] },
+    { provider: 'muse', source: 'web', status: 'ok', planLabel: 'Free', windows: [{ kind: 'weekly', remainingPercent: 97 }] }
+  ];
+  const group = dockView({ subscriptions: [subscription], accounts: providers })
+    .renderLimitProviderGroup('muse', 'Muse', providers, '#0866FF');
+  assert.ok(group.find('limit-account-list'));
+  assert.ok(group.find('subscription-plan-wrap'));
 });
 
 test('Muse duplicate product rows identify their devices with source display off', () => {
@@ -3766,6 +3841,7 @@ test('rail quota rings preserve the selected vendor color against either glass t
       getComputedStyle: () => ({ getPropertyValue: () => glass }),
       state: {},
       clientColors: { opencode: selected },
+      limitProviderBrandColor: (id) => ({ opencode: selected })[id],
       presentation: { displayPercent: value => value, waitingSessionSummary: () => ({ count: 0 }) },
       runningSessionSummary: () => ({ count: 0 }),
       el: tag => new FakeElement(tag),
@@ -3888,4 +3964,30 @@ test('Codex credits render as a note row, appear on the visible usage items chec
     usageItems.limitWindowKey({ kind: 'session', label: 'Session' }),
     'credits'
   ]);
+});
+
+test('Limits and the dock card title a sole third-party account by name, including after hiding its siblings', () => {
+  const row = (accountName, adapterId = 'custom', extra = {}) => ({
+    provider: 'thirdparty', adapterId, accountKey: `key-${accountName}`, accountName, accountLabel: accountName,
+    planLabel: 'Custom', status: 'ok',
+    windows: [{ kind: 'billing', metric: 'credits', label: 'Balance', remaining: 45.99, currency: 'CNY', showMeter: false }], ...extra
+  });
+  const view = dockView();
+  const solo = (provider) => view.renderLimitProviderSolo('thirdparty', 'Third-party APIs', provider, '#8090A6');
+  assert.deepEqual(solo(row('Kimi')).textOf('limit-name-title'), ['Kimi']);
+  assert.deepEqual(solo(row('Kimi')).textOf('limit-plan'), ['Custom']);
+  assert.deepEqual(solo(row('work', 'newapi-account')).textOf('limit-name-title'), ['Third-party APIs']);
+  assert.deepEqual(solo(row('work', 'newapi-account', { accountDisplayName: 'Relay' })).textOf('limit-name-title'), ['Relay']);
+  assert.deepEqual(solo({ provider: 'thirdparty', status: 'unavailable', windows: [] }).textOf('limit-name-title'), ['Third-party APIs']);
+
+  const card = (hiddenAccounts) => {
+    const [cell] = buildEdgeDockCells({ limits: { providers: [row('Kimi'), row('DeepSeek')] } },
+      { items: [{ type: 'limit', provider: 'thirdparty', hiddenAccounts }] });
+    const records = cell.accounts.map((account) => account.record);
+    return (records.length > 1
+      ? view.renderLimitProviderGroup('thirdparty', 'Third-party APIs', records, '#8090A6')
+      : solo(records[0])).textOf('limit-name-title');
+  };
+  assert.deepEqual(card([]), ['Third-party APIs', 'Kimi', 'DeepSeek']);
+  assert.deepEqual(card(['key-Kimi']), ['DeepSeek']);
 });

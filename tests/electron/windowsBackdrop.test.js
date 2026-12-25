@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { normalizeAppearancePatch } = require('../../src/electron/settings/appearance.mts');
 const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 
@@ -262,14 +263,14 @@ test('native Accent adapter rejects failed DWM setup before applying the Accent 
   });
 });
 
-test('Windows material preferences keep transparent document hosts instead of replacing them', () => {
+test('Windows material preferences update document hosts in place', () => {
   assert.equal(desktopSettings().windowsBackdrop, 'acrylic');
-  assert.match(main, /windowsBackdrop: normalizeWindowsBackdropMode\(patch\.windowsBackdrop \?\? settings\.windowsBackdrop\)/);
+  assert.equal(normalizeAppearancePatch({ windowsBackdrop: 'mica' }, desktopSettings()).windowsBackdrop, 'mica');
   assert.match(main, /syncWindowsBackdrop\(mainWindow,/);
   assert.match(main, /windowsBackdropFallback: windowsBackdropFallback\(mainWindow\)/);
   assert.doesNotMatch(main, /previousNativeMaterial|nextNativeMaterial|replaceDashboardWindow|function rebuildWindow/);
-  assert.doesNotMatch(main, /transparent: !/);
-  assert.match(main, /function createDashboardWindow\(\)[\s\S]*?transparent: true,[\s\S]*?new BrowserWindow\(windowOptions\)/);
+  assert.match(main, /transparent: !windowsTrayPopover,/);
+  assert.match(main, /function createDashboardWindow\([\s\S]*?transparent: true,[\s\S]*?new BrowserWindow\(windowOptions\)/);
   assert.doesNotMatch(main, /windowsBackdropChanged/);
   assert.doesNotMatch(main, /windowsLayeredBlur/);
 });

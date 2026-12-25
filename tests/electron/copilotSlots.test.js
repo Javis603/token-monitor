@@ -128,7 +128,7 @@ test('real Copilot device-flow IPC fences cancelled flow and stale cancel, and r
     copilotLoginController: null, copilotLoginFlowId: '', settings: {}, process: { env: {} },
     runCopilotDeviceFlowLogin: options => new Promise(resolve => { pending.push({ resolve, options }); }),
     copilotAccounts: f.api, copilotLoginErrorMessage: () => 'Sign-in cancelled',
-    shell: { openExternal() {} }, clipboard: { writeText() {} }, fetch() {} };
+    shell: { openExternal() {} }, clipboard: { writeText() {} }, electronLimitsFetch: () => async () => ({}) };
   vm.runInNewContext(main.slice(main.indexOf("  ipcMain.handle('copilot:signIn'"), main.indexOf("  ipcMain.on('window:minimize'")), context);
   const event = { sender: { isDestroyed: () => false, send: (name, payload) => events.push([name, payload]) } };
   const first = handlers.get('copilot:signIn')(event, { flowId: 'first' });

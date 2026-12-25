@@ -1,62 +1,111 @@
-# Token Monitor CLI
+<p align="center">
+  <a href="https://github.com/Javis603/token-monitor"><img src="https://raw.githubusercontent.com/Javis603/token-monitor/main/.github/assets/app.png" width="96" alt="Token Monitor"></a>
+</p>
 
-Run the [Token Monitor](https://github.com/Javis603/token-monitor) Agent and Hub separately or together with Node.js 22.22.0 or newer. No Electron or checkout is required. Both `tm` and `token-monitor-cli` launch the same program. If another tool uses `tm`, use the full command.
+<h1 align="center">Token Monitor CLI</h1>
 
-Install a local build with `npm install -g /path/to/token-monitor-cli.tgz`, substituting the actual file path. Run `tm` to start the saved role. Without one, a saved Agent profile or a Hub URL identifies an Agent. A Hub host, port, data file or nonempty default Hub database identifies a Hub. A secret alone does not determine the role. If both or neither match, the terminal prompts for a role. For unattended use, specify `tm agent` or `tm hub` explicitly. Use `tm setup` to switch roles.
+<p align="center"><em>One terminal dashboard for AI coding usage across your machines.</em></p>
 
-In **Agent + Hub**, the Agent sends to the Hub in the same process over loopback. Your separate Agent destination stays saved. Press Tab to switch dashboards, ← or → to change periods, ↑ or ↓ to select a device and inspect its usage, and q to stop both. Explicit commands such as `tm agent` and `tm hub` override the role for one run. Agent commands such as `tm once` and `tm doctor` use the independent Agent settings.
+<p align="center">
+  <a href="https://github.com/Javis603/token-monitor"><img src="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&amp;style=flat&amp;logo=github&amp;logoColor=eceff4&amp;labelColor=3b4252&amp;color=5e81ac" alt="GitHub Stars"></a>
+  <a href="https://www.npmjs.com/package/token-monitor-cli"><img src="https://img.shields.io/npm/v/token-monitor-cli?label=npm&amp;logo=npm&amp;logoColor=white&amp;color=4c566a&amp;labelColor=3b4252" alt="npm version"></a>
+  <a href="https://www.npmjs.com/package/token-monitor-cli"><img src="https://img.shields.io/npm/dm/token-monitor-cli?color=4c566a&amp;labelColor=3b4252" alt="Monthly npm downloads"></a>
+  <a href="https://nodejs.org/en/download"><img src="https://img.shields.io/badge/Node.js-22.22.0%2B-4c566a?logo=nodedotjs&amp;logoColor=white&amp;labelColor=3b4252" alt="Node.js 22.22.0 or later"></a>
+  <a href="https://github.com/Javis603/token-monitor/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-4c566a?labelColor=3b4252" alt="MIT license"></a>
+</p>
 
-## Settings
+Track tokens, estimated API costs and available usage limits for Claude Code, Codex, Gemini CLI, Cursor and [other supported tools](https://github.com/Javis603/token-monitor#supported-tools). Run it on a laptop, a server or both. No desktop app required.
 
-Use `tm settings` in a terminal to edit the saved role. Select an item with ↑ or ↓ and Enter. Choose **Save changes** to apply your edits on the next start, or **Discard changes** to leave the files untouched. An inferred Hub can be edited directly. With no identifiable profile the command opens setup. Use `tm setup` to switch roles.
+## Quick start
 
-Session titles are private by default. The Hub must allow title sync and each Agent must opt in to sharing. Agent + Hub keeps the local sharing choice separate from the remote Agent. An explicit `TOKEN_MONITOR_SYNC_SESSION_TITLES` overrides both choices in combined mode. Changing the Agent’s Hub URL or device ID resets saved sharing consent.
+Install [Node.js](https://nodejs.org/en/download) 22.22.0 or later. On each Agent machine, quit the desktop widget and stop any running Agent or Agent service.
 
-Advanced settings cover file watching, usage limits, history, project statistics, session archives and WSL scanning on Windows. Hub settings accept an absolute `.sqlite` path. Stop the old Hub before reusing its file. Flags take precedence over environment variables, then saved settings.
+Switching from **Agent** to **Agent + Hub**? The first combined setup starts with your saved tools and collection settings. Choose title sharing separately for the new Hub. The two roles keep separate settings after setup.
 
-## Switching from a Git checkout
-
-You can keep updating the same checkout and running `npm run agent` or `npm run hub`. These commands still load the checkout’s `.env`. Use `npm run tm` for the role selector and `npm run tm -- settings` for saved preferences. The dedicated `npm run hub` always starts the Hub and shares its saved preferences with `npm run tm -- hub`. Flags and the checkout environment take priority. Use `npm run hub -- --plain` for logs. Installing the CLI does not move any data.
-
-- **Agent** — Stop the old Agent before starting the new one. The same OS user and Token Monitor data directory share Agent settings and local state. If you used `TOKEN_MONITOR_SHARED_DIR`, keep the same absolute path. Pass your old environment variables to the new process or use `tm setup` for the Hub URL, secret, device ID and tools. Keep the same device ID on the same Hub to continue the existing device record.
-- **Hub** — Stop the checkout Hub first. To keep its database, run `tm hub --dataFile "/absolute/path/to/checkout/data/devices.sqlite"` with the actual database path and the same network and authentication settings. For subsequent launches, set `TOKEN_MONITOR_DATA_FILE` in the shell or service environment. The flag applies to one launch. Keep the original file if you still use it.
-
-## Dashboards
-
-On larger terminals, each section has its own rounded frame. Press `b` to hide or show the frames. When history is visible, press `c` to switch between the filled and line charts.
-
-The Agent shows local usage, recent sessions and sync status. With enough space it adds available percentage quotas and a history chart. The time next to a quota is the time until reset. The chart uses daily totals on Today and Month, and monthly totals on Total. The figures cover the displayed range.
-
-The Hub ranks devices by tokens for the selected period. A filled dot marks a recent report. A half circle means the Hub considers the report stale, and an empty circle means the stale report is at least a day old. These are sync indicators, not network probes. The activity log highlights changes and skips repeated heartbeats. Small windows keep the device list and hide secondary details.
-
-## Hub
-
-Run `tm hub` to receive usage without scanning. Use `tm hub --plain` for service logs. With no secret the Hub listens only on localhost. For remote access, set `TOKEN_MONITOR_SECRET` and use a trusted private network or HTTPS proxy. The Hub reads its own settings and environment and does not use saved Agent credentials.
-
-The default database is `hub/devices.sqlite` under the user's Token Monitor data directory. To reuse an existing standalone database, stop its previous server and pass `--dataFile /absolute/path/to/devices.sqlite`. See `tm hub --help` for options.
-
-## Agent
-
-Run `tm setup` and choose Agent to configure the Hub URL, shared secret, device ID and tracked tools. Use `tm agent` to start the Agent regardless of the saved role.
+Reusing a Hub database? [Check title sync before starting](https://github.com/Javis603/token-monitor/blob/main/docs/headless-agent.md#switching-from-a-git-checkout). Starting with sync off removes stored titles.
 
 ```sh
-tm setup     # Choose a role and configure it
-tm settings  # Edit settings for the saved role
-tm version   # Print the CLI version (also --version or -v)
-tm doctor    # Check local tools and Hub access without uploading
-tm preview   # Scan locally and print usage JSON without uploading
-tm once      # Collect and upload once
-tm run       # Run continuously with plain logs
+npm install -g token-monitor-cli
+tm setup
 ```
 
-Quit the desktop collector before scanning in the same user environment. The first scan may download a pinned Tokscale build from GitHub Releases. The Agent checks its SHA-256 and caches it in the user's Token Monitor data directory. Setup, doctor and Hub do not download this build.
+For one machine, choose **Agent + Hub** and keep the Hub local. Save, then run `tm` to open the dashboard.
 
-The data directory holds the role and Hub settings in `cli-config.json` and the separate Agent settings in `agent-config.json`. Protect both files because they can contain plain-text secrets. Environment variables take priority. The CLI ignores the working directory's `.env`. Costs are estimates at API rates. A trailing `+ ?` excludes tokens with unknown prices.
+The first scan may download and verify Tokscale from GitHub Releases.
+
+![Agent dashboard showing a 30-day token trend, top tools and models, recent sessions and remaining limits](https://raw.githubusercontent.com/Javis603/token-monitor/main/.github/assets/cli-agent.png)
+
+## Choose a mode
+
+| Mode | Where to run it | What it does |
+| --- | --- | --- |
+| **Agent + Hub** | Your main computer | Tracks this machine and receives reports from others. |
+| **Agent** | Each additional machine | Scans local usage and sends it to your Hub. |
+| **Hub** | A dedicated server | Receives reports without scanning the server. |
+
+For multiple machines, enable network access on one Hub and set a shared secret. Use a trusted private network or HTTPS proxy. On each additional machine, choose **Agent** in `tm setup`, enter the Hub URL, secret and a unique device ID, then run `tm`.
+
+![Hub dashboard ranking nine devices by token usage, with last sync times and activity](https://raw.githubusercontent.com/Javis603/token-monitor/main/.github/assets/cli-hub.png)
+
+*Both dashboards show sample data.*
+
+## Commands
+
+| Command | Action |
+| --- | --- |
+| `tm` | Start the saved role or open setup if the role is unclear. |
+| `tm setup` | Choose a role and configure it. |
+| `tm settings` | Edit the current role, then save and restart to apply changes. |
+| `tm agent` / `tm hub` | Override the role for one run. |
+| `tm doctor` | Check local tools and Hub access without uploading. |
+| `tm preview` | Scan locally and print usage as JSON without uploading. |
+| `tm once` | Upload once to the standalone Agent’s configured Hub. |
+| `tm run` / `tm hub --plain` | Run a standalone Agent or Hub with plain service logs. |
+| `tm update --check` / `tm update` | Check for or install a newer release. |
+| `tm --help` / `tm --version` | Show help or the installed version. |
+
+If another tool uses `tm`, use `token-monitor-cli` instead.
+
+**Agent + Hub** starts with `tm`. The commands `tm doctor`, `tm preview`, `tm once` and `tm run` use standalone Agent settings and never start the local Hub.
+
+## Dashboard shortcuts
+
+| Key | Action |
+| --- | --- |
+| `Tab` | Switch between Hub and This device in Agent + Hub. |
+| `←` / `→` | Cycle through Today, Month and Total. |
+| `↑` / `↓` | Select a device on the Hub. |
+| `b` / `c` | Toggle panel borders or switch between filled and line charts. |
+| `q` | Quit and restore the terminal. In combined mode this stops both services. |
+
+Costs are estimates at API rates. `+ ?` marks tokens excluded because their price is unknown.
+
+## Settings and privacy
+
+Use `tm settings` to choose tools, control collection or change Hub settings. **Session titles are private by default.** Sharing requires permission from the Hub and consent from each Agent. In combined mode, `TOKEN_MONITOR_SYNC_SESSION_TITLES` overrides both choices.
+
+Standalone consent applies to one Hub URL and device ID. Saving a change to either resets consent. A temporary override suspends saved consent for that run.
+
+**Changing the device ID, even temporarily, can delete previously shared titles from the original Hub.** Switching back does not restore them. [Title cleanup guide](https://github.com/Javis603/token-monitor/blob/main/docs/headless-agent.md#title-sync-state-and-migration)
+
+### Configuration and storage
+
+Flags take priority over environment variables, then saved settings. The npm CLI ignores the working directory’s `.env`. Protect `cli-config.json` (role and Hub) and `agent-config.json` (standalone Agent). Both can contain plain-text secrets.
+
+| Platform | Default data directory |
+| --- | --- |
+| macOS | `~/Library/Application Support/Token Monitor` |
+| Windows | `%APPDATA%\Token Monitor` |
+| Linux | `$XDG_CONFIG_HOME/Token Monitor` or `~/.config/Token Monitor` |
+
+The Hub stores its database in `hub/devices.sqlite` under this directory. Set `TOKEN_MONITOR_SHARED_DIR` to override the data directory.
 
 ## Updates
 
-Run `tm update --check` to check your npm registry without installing. For a global npm installation, stop the Agent and Hub, run `tm update`, then restart them. Both commands use the registry’s `latest` tag. The CLI only installs a newer version. Check the result with `tm --version`. For unpublished local builds, install the newer tarball instead. Settings and databases live outside the installation.
+Stop the Agent and Hub, back up your Hub database, then run `tm update`. Restart the processes you stopped, using your service manager for background services.
 
-The interactive Agent, Hub and Agent + Hub dashboards check npm for updates 15 seconds after launch, then every two hours while current or hourly when an update is available. A footer hint appears when a newer version is available. Set `TOKEN_MONITOR_UPDATE_CHECK=0` or `NO_UPDATE_NOTIFIER=1` to disable automatic checks. Plain logs (including `tm hub --plain`), non-interactive runs and one-shot commands do not check automatically.
+Keep data outside the global package directory, which npm may replace. The default data directory is separate.
 
-See the [headless guide](https://github.com/Javis603/token-monitor/blob/main/docs/headless-agent.md) for environment variables and service settings. Replace `npm run agent --` with `tm` in source examples.
+Set `TOKEN_MONITOR_UPDATE_CHECK=0` to disable dashboard update checks.
+
+[GitHub](https://github.com/Javis603/token-monitor) · [Headless setup and environment variables](https://github.com/Javis603/token-monitor/blob/main/docs/headless-agent.md) · [Report an issue](https://github.com/Javis603/token-monitor/issues)

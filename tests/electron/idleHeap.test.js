@@ -72,6 +72,26 @@ test('a large committed heap is collected and raises the next threshold', async 
   assert.equal(await harness.collector.run(), true, 'growth past the retained headroom is collected');
 });
 
+test('releasing a large live set rechecks the heap on one eligible idle tick', async () => {
+  let idle = true;
+  const harness = collectorFor({ heapTotal: 90 * MiB, heapUsed: 60 * MiB }, {
+    overrides: { isIdle: () => idle }
+  });
+  const { collector } = harness;
+  assert.equal(await collector.run(), true);
+  assert.equal(await collector.run(), false, 'the heap is below the raised threshold');
+  idle = false;
+  collector.resetThreshold();
+  assert.equal(await collector.run(), false);
+  assert.equal(harness.collections(), 1, 'reset neither runs GC nor overrides focus');
+  idle = true;
+  assert.equal(await collector.run(), true);
+  assert.equal(await collector.run(), false, 'the next collection restores adaptive headroom');
+  collector.resetThreshold();
+  harness.setHeap({ heapTotal: MIN_HEAP_TOTAL_BYTES - 1, heapUsed: 10 * MiB });
+  assert.equal(await collector.run(), false, 'the minimum still applies');
+});
+
 test('a focused window defers collection', async () => {
   const harness = collectorFor({ heapTotal: 120 * MiB, heapUsed: 56 * MiB }, {
     overrides: { isIdle: () => false }

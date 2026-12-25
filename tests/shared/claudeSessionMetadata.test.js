@@ -985,6 +985,89 @@ test('Claude session metadata indexes title records appended before a large writ
   assert.equal(readSessionTitle(file, { cache }), 'Renamed title');
 });
 
+test('Claude resolver keeps a turn open while a background subagent is still working', (t) => {
+  const { resolveSessionMetadata } = require('../../src/shared/providers/claude/sessionMetadata');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-claude-subagent-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const project = path.join(home, '.claude', 'projects', 'p');
+  const subagents = path.join(project, 's', 'subagents');
+  fs.mkdirSync(subagents, { recursive: true });
+  const main = path.join(project, 's.jsonl');
+  fs.writeFileSync(main, `${JSON.stringify({ type: 'assistant', message: { id: 'm1', stop_reason: 'end_turn' } })}\n`);
+  const agent = path.join(subagents, 'agent-a.jsonl');
+  const meta = path.join(subagents, 'agent-a.meta.json');
+  const at = (file, seconds) => fs.utimesSync(file, seconds, seconds);
+  const turnEnded = () => resolveSessionMetadata(new Set(['s']), {
+    home,
+    deps: { scopedHome: true, claudeMetadataDeps: { cache: new Map() } },
+    metadata: new Map(),
+    fileSessionMetadata: (_id, _file, cached) => ({ ...cached })
+  }).get('s').turnEnded;
+
+  assert.equal(turnEnded(), true, 'no subagents: the main turn end stands');
+  fs.writeFileSync(agent, '{}\n');
+  fs.writeFileSync(meta, JSON.stringify({ agentType: 'worker', finished: false }));
+  at(main, 1000); at(agent, 2000);
+  assert.equal(turnEnded(), false, 'an unfinished subagent wrote after the turn ended');
+  fs.writeFileSync(meta, JSON.stringify({ agentType: 'worker', finished: true }));
+  assert.equal(turnEnded(), true, 'a finished subagent does not hold the turn open');
+  fs.rmSync(meta);
+  assert.equal(turnEnded(), false, 'without meta, the newer subagent transcript is the evidence');
+  at(agent, 500);
+  assert.equal(turnEnded(), true, 'a subagent older than the main transcript is not current work');
+});
+
+test('Claude resolver checks background subagents only inside the running window', (t) => {
+  const { resolveSessionMetadata } = require('../../src/shared/providers/claude/sessionMetadata');
+  const { RUNNING_WINDOW_MS } = require('../../src/shared/sessionLive');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-claude-subagent-window-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const project = path.join(home, '.claude', 'projects', 'p');
+  const subagents = path.join(project, 's', 'subagents');
+  fs.mkdirSync(subagents, { recursive: true });
+  const main = path.join(project, 's.jsonl');
+  fs.writeFileSync(main, `${JSON.stringify({ type: 'assistant', message: { id: 'm1', stop_reason: 'end_turn' } })}\n`);
+  const agent = path.join(subagents, 'agent-a.jsonl');
+  fs.writeFileSync(agent, '{}\n');
+  fs.writeFileSync(path.join(subagents, 'agent-a.meta.json'), JSON.stringify({ agentType: 'worker' }));
+  fs.utimesSync(main, 1000, 1000);
+  fs.utimesSync(agent, 2000, 2000);
+  const now = Date.parse('2026-12-01T12:00:00.000Z');
+  const iso = (ms) => new Date(ms).toISOString();
+  const calls = [];
+  const spyFs = {
+    ...fs,
+    statSync: (file, ...rest) => { calls.push(['stat', file]); return fs.statSync(file, ...rest); },
+    readdirSync: (dir, ...rest) => { calls.push(['readdir', dir]); return fs.readdirSync(dir, ...rest); }
+  };
+  const resolve = ({ transcriptAt, rowAt }) => {
+    calls.length = 0;
+    return resolveSessionMetadata(new Set(['s']), {
+      home,
+      now,
+      deps: { scopedHome: true, claudeMetadataDeps: { cache: new Map(), fs: spyFs } },
+      metadata: new Map([['claude:s', { lastUsedAt: iso(transcriptAt) }]]),
+      periods: { today: { sessions: { 'claude:s': { client: 'claude', sessionId: 's', lastUsedAt: iso(rowAt) } } } },
+      fileSessionMetadata: (_id, _file, cached) => ({ ...cached })
+    }).get('s').turnEnded;
+  };
+  const count = (kind, file) => calls.filter(([k, f]) => k === kind && f === file).length;
+
+  const old = now - RUNNING_WINDOW_MS - 1;
+  assert.equal(resolve({ transcriptAt: old, rowAt: old }), true,
+    'a session already idle keeps the transcript turn end');
+  assert.equal(count('readdir', subagents), 0, 'an idle session does not list subagents/');
+  assert.equal(count('stat', main), 1, 'only the title index stats the main transcript');
+
+  assert.equal(resolve({ transcriptAt: old, rowAt: now - 1000 }), false,
+    'subagent usage in the scanned row keeps the window open after the main transcript went quiet');
+  assert.equal(count('readdir', subagents), 1);
+  assert.equal(count('stat', main), 1, 'the subagent check reuses the indexed mtime');
+
+  assert.equal(resolve({ transcriptAt: now + 60_000, rowAt: now + 60_000 }), false,
+    'a timestamp ahead of the clock still counts as recent');
+});
+
 test('Claude resolver falls back to the Desktop sidebar title when the transcript has none', (t) => {
   const { resolveSessionMetadata } = require('../../src/shared/providers/claude/sessionMetadata');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-claude-desktop-title-'));
@@ -1946,4 +2029,207 @@ test('cleared retained Cowork rows stay empty on repeated Today-only ticks', asy
     await collect();
     assert.deepEqual(periods().map(p => p.sessions['claude:matched'].projectLabel || ''), ['real', '', '']);
   }
+});
+
+test('Claude session titles resolve from custom scan paths but not for scoped homes', (t) => {
+  const { applySessionMetadata } = require('../../src/shared/sessionMetadata');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-claude-extra-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const id = 'team-session-1';
+  const dir = path.join(home, '.claude-team', 'projects', '-team-project');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${id}.jsonl`), `${JSON.stringify({ type: 'ai-title', aiTitle: 'Team title' })}\n`);
+  const run = (deps) => {
+    const periods = { allTime: { sessions: { [`claude:${id}`]: { client: 'claude', sessionId: id, totalTokens: 1 } } } };
+    applySessionMetadata(periods, home, {
+      env: {},
+      readT3Meta: () => new Map(),
+      resolveProjects: false,
+      customScanPaths: { claude: [path.join(home, '.claude-team')] },
+      ...deps
+    });
+    return periods.allTime.sessions[`claude:${id}`].title;
+  };
+
+  assert.equal(run({}), 'Team title');
+  assert.ok(!run({ scopedHome: true }));
+});
+
+test('Claude metadata and detail select the same extra-root transcript in a batch with a miss', (t) => {
+  const { resolveSessionMetadata } = require('../../src/shared/providers/claude/sessionMetadata');
+  const { resolveSessionFile } = require('../../src/shared/sessionFiles');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-claude-duplicate-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const extra = path.join(home, '.claude-team', 'projects');
+  const id = 'team-id';
+  for (const title of ['First project', 'Second project']) {
+    const dir = path.join(extra, title);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${id}.jsonl`), JSON.stringify({ type: 'custom-title', customTitle: title }) + '\n');
+  }
+  const deps = { env: {}, customScanPaths: { claude: [extra] }, claudeMetadataDeps: { cache: new Map() } };
+  const detailFile = resolveSessionFile('claude', id, home, deps);
+  const titles = resolveSessionMetadata(new Set([id, 'missing-id']), {
+    home, deps, metadata: new Map(), fileSessionMetadata: () => ({})
+  });
+  assert.equal(titles.get(id).title, path.basename(path.dirname(detailFile)));
+  assert.equal(titles.has('missing-id'), false);
+});
+
+test('large cold Claude transcripts resolve metadata from the tail and backward title scan', (t) => {
+  const { readSessionPromptCache, readSessionTurnEnded } = require('../../src/shared/providers/claude/sessionMetadata');
+  const noiseLine = JSON.stringify({ type: 'progress', payload: 'p'.repeat(16 * 1024) });
+  const padBlock = `${Array.from({ length: 160 }, () => noiseLine).join('\n')}\n`; // ~2.6 MiB
+  const assistant = (id, ts, stopReason, model, effort, inputTokens) => JSON.stringify({
+    type: 'assistant',
+    timestamp: ts,
+    effort,
+    message: {
+      id,
+      model,
+      stop_reason: stopReason,
+      usage: {
+        input_tokens: inputTokens,
+        cache_creation_input_tokens: 1000,
+        cache_read_input_tokens: 5000,
+        cache_creation: { ephemeral_5m_input_tokens: 1000, ephemeral_1h_input_tokens: 0 }
+      }
+    }
+  });
+
+  // 1) custom-title in the tail skips scanning the 2.6 MiB prefix completely.
+  const tailCustom = fixture([]);
+  t.after(() => fs.rmSync(tailCustom.dir, { recursive: true, force: true }));
+  fs.writeFileSync(tailCustom.file, [
+    JSON.stringify({ type: 'custom-title', customTitle: 'Earlier title' }),
+    padBlock.trimEnd(),
+    assistant('msg_1', '2026-07-01T10:00:00.000Z', 'tool_use', 'claude-sonnet-4-5', 'medium', 1000),
+    JSON.stringify({ type: 'custom-title', customTitle: 'Newest tail title' }),
+    assistant('msg_2', '2026-07-01T10:01:00.000Z', 'end_turn', 'claude-opus-5', 'high', 2500)
+  ].join('\n') + '\n');
+  let bytesRead = 0;
+  const measuredFs = {
+    ...fs,
+    readSync(...args) {
+      const count = fs.readSync(...args);
+      bytesRead += count;
+      return count;
+    }
+  };
+  const cache1 = new Map();
+  assert.equal(readSessionTitle(tailCustom.file, { cache: cache1, fs: measuredFs }), 'Newest tail title');
+  assert.ok(bytesRead < fs.statSync(tailCustom.file).size * 0.6, `expected tail-only read, read ${bytesRead} bytes`);
+  assert.equal(readSessionTurnEnded(tailCustom.file, { cache: cache1 }), true);
+  assert.deepEqual(readSessionContext(tailCustom.file, { cache: cache1 }), { contextTokens: 8500, contextWindow: 1_000_000 });
+  assert.deepEqual(readSessionPromptCache(tailCustom.file, { cache: cache1 }), { observedAt: '2026-07-01T10:01:00.000Z', ttlSeconds: 300 });
+  assert.equal(cache1.get(tailCustom.file).latestModel, 'claude-opus-5');
+  assert.equal(cache1.get(tailCustom.file).reasoningEffort, 'high');
+
+  // Append-only resume after a large cold scan reads only appended bytes.
+  const followUp = `${JSON.stringify({ type: 'user', message: { content: 'continue' } })}\n`;
+  fs.appendFileSync(tailCustom.file, followUp);
+  bytesRead = 0;
+  assert.equal(readSessionTurnEnded(tailCustom.file, { cache: cache1, fs: measuredFs }), false);
+  assert.equal(bytesRead, Buffer.byteLength(followUp));
+
+  // 2) custom-title in the prefix still overrides a newer ai-title in the tail,
+  // even when the custom-title marker genuinely straddles a backward-scan chunk boundary.
+  const prefixCustom = fixture([]);
+  t.after(() => fs.rmSync(prefixCustom.dir, { recursive: true, force: true }));
+  const customLine = `${JSON.stringify({ type: 'custom-title', customTitle: 'Prefix custom wins' })}\n`;
+  const markerInLine = Buffer.from(customLine).indexOf('custom-title');
+  const suffixLines = [
+    JSON.stringify({ type: 'progress', note: 'mentions custom-title in unrelated text' }),
+    padBlock.trimEnd(),
+    JSON.stringify({ type: 'ai-title', aiTitle: 'Tail AI title' }),
+    assistant('msg_a', '2026-07-01T11:00:00.000Z', 'tool_use', 'claude-opus-5', 'low', 100),
+    assistant('msg_b', '2026-07-01T11:01:00.000Z', 'end_turn', 'claude-opus-5', 'medium', 200)
+  ].join('\n') + '\n';
+  const backwardStep = TITLE_READ_CHUNK_BYTES - 64; // TITLE_READ_CHUNK_BYTES - TITLE_MARKER_OVERLAP_BYTES
+  // Size the leading pad so the `custom-title` marker crosses the exact backward grid
+  // `alignedStart - k * backwardStep`.
+  const probeTailBytes = Buffer.byteLength(suffixLines);
+  const probeBuf = Buffer.from(suffixLines);
+  const tailBudget = 1024 * 1024;
+  const alignedInSuffix = probeBuf.indexOf(0x0a, probeTailBytes - tailBudget) + 1;
+  const distFromLineEndToAligned = alignedInSuffix;
+  const distFromMarkerToAligned = (Buffer.byteLength(customLine) - markerInLine) + distFromLineEndToAligned;
+  const k = Math.ceil(distFromMarkerToAligned / backwardStep);
+  const extraAfterCustom = k * backwardStep - distFromMarkerToAligned + 6; // place boundary 6 bytes into `custom-title`
+  const spacer = `${JSON.stringify({ type: 'progress', s: 's'.repeat(Math.max(1, extraAfterCustom - 30)) })}\n`;
+  const exactAdjust = k * backwardStep - ((Buffer.byteLength(customLine) - markerInLine) + Buffer.byteLength(spacer) + alignedInSuffix) + 6;
+  const spacerAdjusted = exactAdjust >= 0
+    ? `${JSON.stringify({ type: 'progress', s: 's'.repeat(Math.max(1, extraAfterCustom - 30 + exactAdjust)) })}\n`
+    : spacer;
+  const leadPad = `${JSON.stringify({ type: 'progress', pad: 'a'.repeat(1024) })}\n`;
+  const fullPrefixDoc = leadPad + customLine + spacerAdjusted + suffixLines;
+  fs.writeFileSync(prefixCustom.file, fullPrefixDoc);
+  // Sanity-check that the marker truly straddles a backward chunk boundary.
+  const fullBuf = Buffer.from(fullPrefixDoc);
+  const actualAligned = fullBuf.indexOf(0x0a, fullBuf.length - tailBudget) + 1;
+  const actualMarker = Buffer.byteLength(leadPad) + markerInLine;
+  const gridOffset = (actualAligned - actualMarker) % backwardStep;
+  assert.ok(gridOffset > 0 && gridOffset < 'custom-title'.length, `expected marker to straddle backward grid, got offset=${gridOffset}`);
+  const cache2 = new Map();
+  assert.equal(readSessionTitle(prefixCustom.file, { cache: cache2 }), 'Prefix custom wins');
+  assert.equal(cache2.get(prefixCustom.file).aiTitle, 'Tail AI title');
+  assert.equal(cache2.get(prefixCustom.file).reasoningEffort, 'medium');
+
+  // 3) Oversized (70 KiB) newline-terminated custom-title in the prefix is still preserved,
+  // and many unrelated lines mentioning "custom-title" reuse the scanned chunk without extra reads.
+  const bigTitle = fixture([]);
+  t.after(() => fs.rmSync(bigTitle.dir, { recursive: true, force: true }));
+  const hugeCustomLine = JSON.stringify({ type: 'custom-title', customTitle: 'Big custom title', pad: 'x'.repeat(70 * 1024) });
+  const noisyMentions = Array.from({ length: 2000 }, () => JSON.stringify({ type: 'progress', note: 'mentions custom-title in unrelated text' })).join('\n');
+  fs.writeFileSync(bigTitle.file, [
+    hugeCustomLine,
+    noisyMentions,
+    padBlock.trimEnd(),
+    JSON.stringify({ type: 'ai-title', aiTitle: 'Tail AI' }),
+    assistant('msg_c', '2026-07-01T11:10:00.000Z', 'tool_use', 'claude-opus-5', 'low', 100),
+    assistant('msg_d', '2026-07-01T11:11:00.000Z', 'end_turn', 'claude-opus-5', 'high', 200)
+  ].join('\n') + '\n');
+  bytesRead = 0;
+  const cacheBig = new Map();
+  assert.equal(readSessionTitle(bigTitle.file, { cache: cacheBig, fs: measuredFs }), 'Big custom title');
+  assert.ok(bytesRead < fs.statSync(bigTitle.file).size * 1.5, `expected bounded chunk reads without per-line re-reads, read ${bytesRead} bytes`);
+
+  // 4) A large array-content user record starting with text and ending with tool_result
+  // that splits across a tail chunk boundary falls back cleanly instead of misclassifying as a prompt.
+  const splitTool = fixture([]);
+  t.after(() => fs.rmSync(splitTool.dir, { recursive: true, force: true }));
+  const longUserWithToolResult = JSON.stringify({
+    type: 'user',
+    message: {
+      role: 'user',
+      content: [
+        { type: 'text', text: 't'.repeat(200 * 1024) },
+        { type: 'tool_result', tool_use_id: 'tu_1', content: 'ok' }
+      ]
+    }
+  });
+  fs.writeFileSync(splitTool.file, [
+    padBlock.trimEnd(),
+    assistant('msg_t1', '2026-07-01T12:00:00.000Z', 'tool_use', 'claude-opus-5', 'medium', 100),
+    assistant('msg_t2', '2026-07-01T12:01:00.000Z', 'end_turn', 'claude-opus-5', 'high', 200),
+    longUserWithToolResult
+  ].join('\n') + '\n');
+  const cacheSplit = new Map();
+  assert.equal(readSessionTurnEnded(splitTool.file, { cache: cacheSplit }), true);
+  assert.equal(cacheSplit.get(splitTool.file).reasoningEffort, 'high');
+
+  // 5) When the tail has no assistant evidence (e.g. >1 MiB of trailing noise),
+  // widening/fallback still recovers earlier metadata accurately.
+  const fallback = fixture([]);
+  t.after(() => fs.rmSync(fallback.dir, { recursive: true, force: true }));
+  fs.writeFileSync(fallback.file, [
+    JSON.stringify({ type: 'ai-title', aiTitle: 'Early AI title' }),
+    assistant('msg_old', '2026-07-01T09:00:00.000Z', 'end_turn', 'claude-sonnet-4-5', 'high', 500),
+    padBlock.trimEnd()
+  ].join('\n') + '\n');
+  const cache3 = new Map();
+  assert.equal(readSessionTitle(fallback.file, { cache: cache3 }), 'Early AI title');
+  assert.equal(readSessionTurnEnded(fallback.file, { cache: cache3 }), true);
+  assert.equal(cache3.get(fallback.file).latestModel, 'claude-sonnet-4-5');
+  assert.equal(cache3.get(fallback.file).reasoningEffort, 'high');
 });

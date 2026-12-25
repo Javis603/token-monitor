@@ -35,12 +35,16 @@ function summaryStore(t, source = '.gemini/antigravity') {
   const dbPath = path.join(dir, 'conversation_summaries.db');
   const db = new sqlite.DatabaseSync(dbPath);
   let closed = false;
+  // Hooks run in registration order, so databases opened later in a test are
+  // closed here before Windows is asked to remove the directory holding them.
+  const handles = [];
   const close = () => {
     if (closed) return;
     db.close();
     closed = true;
   };
   t.after(() => {
+    for (const handle of handles.splice(0)) handle.close();
     close();
     assert.ok(path.resolve(home).startsWith(path.resolve(temp) + path.sep));
     fs.rmSync(home, { recursive: true, force: true });
@@ -51,7 +55,7 @@ function summaryStore(t, source = '.gemini/antigravity') {
     workspace_uris TEXT, last_modified_time TEXT
   )`);
   const put = db.prepare('INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, ?, ?, ?)');
-  return { home, dir, db, dbPath, put, close, deps: { sqlite, env: {}, antigravityTitleCache: new Map() } };
+  return { home, dir, db, dbPath, put, close, handles, deps: { sqlite, env: {}, antigravityTitleCache: new Map() } };
 }
 
 test('cleanTitle strips whitespace and limits code points', () => {
@@ -1093,7 +1097,12 @@ test('Antigravity CLI summary candidates follow GEMINI_CLI_HOME while scoped hom
   const home = path.resolve('/fixture/home');
   const relocated = path.resolve('/fixture/relocated-gemini');
   const candidates = antigravityConversationSummaryCandidates({ home, env: { GEMINI_CLI_HOME: relocated } });
-  assert.ok(candidates.includes(path.join(relocated, 'antigravity-cli', 'conversation_summaries.db')));
+  for (const app of ['antigravity-cli', 'antigravity', 'antigravity-insiders']) {
+    assert.ok(candidates.includes(path.join(relocated, app, 'conversation_summaries.db')));
+  }
+  const scoped = antigravityConversationSummaryCandidates({ home, env: { GEMINI_CLI_HOME: relocated }, useEnvRoot: false });
+  assert.ok(scoped.includes(path.join(home, '.gemini', 'antigravity-insiders', 'conversation_summaries.db')));
+  assert.equal(scoped.some(dir => dir.startsWith(relocated)), false);
   assert.ok(candidates.includes(path.join(home, '.gemini', 'antigravity', 'conversation_summaries.db')));
   assert.equal(candidates.includes(path.join(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db')), false);
 });
@@ -1605,4 +1614,550 @@ test('Antigravity reads and watches T3 Code ACP conversation_summaries.db withou
   assert.deepEqual(clientsForWatchPath(`${dbPath}-wal`, attribution, { antigravity: ignore }), ['antigravity']);
   assert.deepEqual(clientsForWatchPath(path.join(convDir, 'acp-parent.db-wal'), attribution, { antigravity: ignore }), ['antigravity']);
   assert.deepEqual(clientsForWatchPath(path.join(acpRoot, 'jetski_state.pbtxt'), attribution, { antigravity: ignore }), []);
+});
+
+// Side questions (`/btw`) record usage and their own conversation database but
+// no conversation_summaries row, so only the conversation's newest step can end them.
+function uncataloguedConversation(store, id = '6a1f8c2e-3b4d-4e5f-8a9b-0c1d2e3f4a5b') {
+  const dir = path.join(store.dir, 'conversations');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${id}.db`);
+  const db = new sqlite.DatabaseSync(file);
+  store.handles.push(db);
+  db.exec('PRAGMA journal_mode = WAL');
+  db.exec(`CREATE TABLE trajectory_meta (trajectory_id TEXT, cascade_id TEXT, trajectory_type INTEGER, source INTEGER);
+    CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER);
+    INSERT INTO trajectory_meta VALUES ('${id}', '${id}', 22, 1);`);
+  const step = db.prepare('INSERT OR REPLACE INTO steps VALUES (?, ?, ?)');
+  return { id, file, key: `antigravity:${id}`, step };
+}
+
+function countingSqlite(file) {
+  const counter = { opens: 0 };
+  counter.sqlite = { DatabaseSync: class {
+    constructor(target, options) {
+      if (target === file) counter.opens += 1;
+      return new sqlite.DatabaseSync(target, options);
+    }
+  } };
+  return counter;
+}
+
+function sideQuestionPeriods(key, id, lastUsedAt) {
+  return { today: { sessions: { [key]: { client: 'antigravity', sessionId: id, lastUsedAt } } } };
+}
+
+test('Antigravity ends an uncatalogued side question only on a finished planner response', { skip: !sqlite }, (t) => {
+  const store = summaryStore(t);
+  const conversation = uncataloguedConversation(store);
+  const now = Date.now();
+  const lastUsedAt = new Date(now - 5_000).toISOString();
+  conversation.step.run(0, 14, 3);
+  // The collector decorates the same Today rows again within one scan.
+  const periods = sideQuestionPeriods(conversation.key, conversation.id, lastUsedAt);
+  const read = () => {
+    applySessionMetadata(periods, store.home, { ...store.deps, now, antigravityConversationTurnCache: new Map() });
+    const session = periods.today.sessions[conversation.key];
+    return [session.turnEnded, sessionActivityState(session, now)];
+  };
+  // In progress, tool or trailing system steps, and a reply that failed stay on the estimate.
+  for (const [type, status] of [[15, 2], [15, 6], [23, 3], [17, 3], [14, 3]]) {
+    conversation.step.run(1, type, status);
+    assert.deepEqual(read(), [undefined, 'running'], `${type}/${status}`);
+  }
+  conversation.step.run(1, 15, 3);
+  assert.deepEqual(read(), [true, 'ended']);
+  conversation.step.run(2, 14, 3);
+  assert.deepEqual(read(), [undefined, 'running'], 'a follow-up prompt reopens the turn');
+  conversation.step.run(3, 15, 3);
+  assert.deepEqual(read(), [true, 'ended']);
+  conversation.step.run(4, 15, 2);
+  assert.deepEqual(read(), [undefined, 'running'], 'an in-progress reply revokes the completion');
+});
+
+test('Antigravity side question follow-up during a full scan does not publish a stale completion', { skip: !sqlite }, async (t) => {
+  const store = summaryStore(t);
+  const conversation = uncataloguedConversation(store);
+  conversation.step.run(0, 14, 3);
+  conversation.step.run(1, 15, 3);
+  const now = Date.now();
+  const lastUsedAt = new Date(now - 5_000).toISOString();
+  const progress = [];
+  const summary = await collectUsageOnce({
+    clients: 'antigravity', homeDir: store.home, projectsEnabled: false,
+    historyEnabled: false, dailyHistoryArchiveEnabled: false, codexLocalUsageEnabled: false,
+    wslScanEnabled: false, osInfo: {}, allTimeSince: '2024-01-01',
+    deviceId: 'fixture-device', agentVersion: 'fixture', commandTimeoutMs: 1000,
+    sessionMetadataDeps: { ...store.deps, antigravityConversationTurnCache: new Map() }, runAntigravitySync: async () => {},
+    // Progress decorates Today after its scan; the final pass decorates the same rows.
+    onProgress: (partial) => progress.push(partial.today.sessions[conversation.key].turnEnded),
+    runTokscale: async ({ flags }) => {
+      if (flags.includes('--month')) conversation.step.run(2, 14, 3);
+      return { entries: [{ client: 'antigravity', sessionId: conversation.id, input: 10, output: 2, cost: 0.5, lastUsedAt }] };
+    }
+  });
+  assert.equal(progress[0], true);
+  for (const period of ['today', 'month', 'allTime']) {
+    const session = summary[period].sessions[conversation.key];
+    assert.equal(session.turnEnded, undefined, period);
+    assert.equal(sessionActivityState(session, now), 'running', period);
+  }
+});
+
+test('Antigravity reads a conversation database only for a recent uncatalogued today session', { skip: !sqlite }, (t) => {
+  const store = summaryStore(t);
+  const conversation = uncataloguedConversation(store);
+  conversation.step.run(0, 15, 3);
+  const now = Date.now();
+  const run = (periods, catalogued = false) => {
+    const counter = countingSqlite(conversation.file);
+    const deps = { ...store.deps, sqlite: counter.sqlite, now, antigravityTitleCache: new Map(), antigravityConversationTurnCache: new Map() };
+    if (catalogued) store.put.run(conversation.id, 'Main', '', null, null);
+    const meta = resolveSessionMetadata(new Set([conversation.id]), { deps, home: store.home, now, periods });
+    store.db.prepare('DELETE FROM conversation_summaries').run();
+    return [counter.opens, meta.get(conversation.id)?.turnEnded];
+  };
+  const recent = new Date(now - 60_000).toISOString();
+  assert.deepEqual(run(sideQuestionPeriods(conversation.key, conversation.id, recent)), [1, true]);
+  assert.deepEqual(run(sideQuestionPeriods(conversation.key, conversation.id, recent), true), [0, undefined], 'catalog rows keep their own reading');
+  const stale = new Date(now - 11 * 60_000).toISOString();
+  assert.deepEqual(run(sideQuestionPeriods(conversation.key, conversation.id, stale)), [0, undefined], 'outside the running window');
+  const month = { month: sideQuestionPeriods(conversation.key, conversation.id, recent).today };
+  assert.deepEqual(run(month), [0, undefined], 'not in today');
+});
+
+test('Antigravity caches uncatalogued turn readings per database fingerprint and fails open', { skip: !sqlite }, (t) => {
+  const store = summaryStore(t);
+  const conversation = uncataloguedConversation(store);
+  conversation.step.run(0, 15, 2);
+  const now = Date.now();
+  const periods = sideQuestionPeriods(conversation.key, conversation.id, new Date(now - 5_000).toISOString());
+  const counter = countingSqlite(conversation.file);
+  const cache = new Map();
+  const deps = { ...store.deps, sqlite: counter.sqlite, now, antigravityConversationTurnCache: cache };
+  const turnEnded = () => resolveSessionMetadata(new Set([conversation.id]), { deps, home: store.home, now, periods }).get(conversation.id)?.turnEnded;
+  // A readable unfinished step is an explicit unknown that revokes a completion.
+  assert.equal(turnEnded(), null);
+  assert.equal(turnEnded(), null);
+  assert.equal(counter.opens, 1, 'an unchanged fingerprint reuses the reading');
+  conversation.step.run(1, 15, 3);
+  assert.equal(turnEnded(), true);
+  assert.equal(counter.opens, 2, 'a WAL write revalidates the reading');
+
+  const failing = { ...deps, antigravityConversationTurnCache: new Map(), sqlite: { DatabaseSync: class {
+    constructor(target, options) {
+      if (target === conversation.file) throw new Error('SQLITE_BUSY');
+      return new sqlite.DatabaseSync(target, options);
+    }
+  } } };
+  assert.equal(resolveSessionMetadata(new Set([conversation.id]), { deps: failing, home: store.home, now, periods }).get(conversation.id)?.turnEnded, undefined);
+
+  const other = '7b2e9d3f-4c5e-4f60-9bac-1d2e3f4a5b6c';
+  const otherPeriods = sideQuestionPeriods(`antigravity:${other}`, other, new Date(now - 5_000).toISOString());
+  const otherFile = path.join(store.dir, 'conversations', `${other}.db`);
+  const read = () => resolveSessionMetadata(new Set([other]), { deps: { ...deps, sqlite, antigravityConversationTurnCache: new Map() }, home: store.home, now, periods: otherPeriods }).get(other)?.turnEnded;
+  assert.equal(read(), undefined, 'missing database');
+  fs.writeFileSync(otherFile, 'not a database');
+  assert.equal(read(), undefined, 'corrupt database');
+  fs.rmSync(otherFile);
+  const empty = new sqlite.DatabaseSync(otherFile);
+  empty.exec('CREATE TABLE trajectory_meta (trajectory_type INTEGER)');
+  empty.close();
+  assert.equal(read(), undefined, 'no steps table');
+});
+
+test('Antigravity side question finishes on a watch tick before the running window expires', { skip: !sqlite }, async (t) => {
+  const store = summaryStore(t);
+  const conversation = uncataloguedConversation(store);
+  conversation.step.run(0, 14, 3);
+  conversation.step.run(1, 15, 2);
+  const now = Date.now();
+  const lastUsedAt = new Date(now - 5_000).toISOString();
+  let captured;
+  const options = {
+    clients: 'antigravity', homeDir: store.home, projectsEnabled: false,
+    historyEnabled: false, dailyHistoryArchiveEnabled: false, codexLocalUsageEnabled: false,
+    wslScanEnabled: false, osInfo: {}, allTimeSince: '2024-01-01',
+    deviceId: 'fixture-device', agentVersion: 'fixture', commandTimeoutMs: 1000,
+    sessionMetadataDeps: { ...store.deps, antigravityConversationTurnCache: new Map() }, runAntigravitySync: async () => {},
+    runTokscale: async () => ({ entries: [{ client: 'antigravity', sessionId: conversation.id, input: 10, output: 2, cost: 0.5, lastUsedAt }] }),
+    onAnchorComputed: (value) => { captured = value; }
+  };
+  const initial = await collectUsageOnce(options);
+  for (const period of ['today', 'month', 'allTime']) {
+    assert.equal(sessionActivityState(initial[period].sessions[conversation.key], now), 'running', period);
+  }
+  conversation.step.run(1, 15, 3);
+  const anchor = { dateKey: localTodayKey(), today: initial.today, month: initial.month, allTime: initial.allTime,
+    todayPartitions: captured.todayPartitions };
+  const finished = await collectUsageOnce({ ...options, todayOnlyAnchor: anchor, targetClients: ['antigravity'] });
+  for (const period of ['today', 'month', 'allTime']) {
+    const session = finished[period].sessions[conversation.key];
+    assert.equal(session.turnEnded, true, period);
+    assert.equal(session.lastUsedAt, lastUsedAt, period);
+    assert.equal(sessionActivityState(session, now), 'ended', period);
+    assert.equal(finished[period].totalTokens, 12, period);
+  }
+});
+
+test('Antigravity ends an uncatalogued conversation only when every copied store has finished', { skip: !sqlite }, (t) => {
+  const store = summaryStore(t, '.gemini/antigravity-cli');
+  const cli = uncataloguedConversation(store);
+  // Orca keeps a copy of the CLI conversation and either copy can take new turns.
+  const orca = uncataloguedConversation({ dir: path.join(store.home, 'orca-profile'), handles: store.handles }, cli.id);
+  cli.step.run(0, 14, 3);
+  cli.step.run(1, 15, 3);
+  orca.step.run(0, 14, 3);
+  orca.step.run(1, 15, 3);
+  orca.step.run(2, 14, 3);
+  const now = Date.now();
+  const periods = sideQuestionPeriods(cli.key, cli.id, new Date(now - 5_000).toISOString());
+  const read = (deps = store.deps) => {
+    applySessionMetadata(periods, store.home, {
+      ...deps, now, antigravityConversationTurnCache: new Map(),
+      antigravityAcpPaths: [path.join(store.home, 'orca-profile', 'conversations')]
+    });
+    return periods.today.sessions[cli.key].turnEnded;
+  };
+  assert.equal(read(), undefined, 'the copy taking the follow-up keeps the turn open');
+  orca.step.run(3, 15, 3);
+  assert.equal(read(), true);
+  orca.step.run(4, 14, 3);
+  assert.equal(read(), undefined, 'a follow-up in either copy revokes the completion');
+  orca.step.run(5, 15, 3);
+  assert.equal(read(), true);
+  const busy = { ...store.deps, sqlite: { DatabaseSync: class {
+    constructor(target, options) {
+      if (target === orca.file) throw new Error('SQLITE_BUSY');
+      return new sqlite.DatabaseSync(target, options);
+    }
+  } } };
+  delete periods.today.sessions[cli.key].turnEnded;
+  assert.equal(read(busy), undefined, 'an unreadable copy cannot vouch for a finished turn');
+});
+
+function encodeVarint(value) {
+  const bytes = [];
+  let n = BigInt(value);
+  while (n >= 0x80n) {
+    bytes.push(Number((n & 0x7fn) | 0x80n));
+    n >>= 7n;
+  }
+  bytes.push(Number(n));
+  return Buffer.from(bytes);
+}
+
+function encodeFieldBytes(fieldNumber, payload) {
+  const buf = Buffer.isBuffer(payload) ? payload : Buffer.from(payload, 'utf8');
+  return Buffer.concat([encodeVarint((fieldNumber << 3) | 2), encodeVarint(buf.length), buf]);
+}
+
+// Encodes a minimal synthetic CascadeTrajectorySummary: field #15 embeds the
+// parent annotation carrying repeated field #18 `{ 1: id, 2: title }` map
+// entries. Sibling varint (0), fixed64 (1) and fixed32 (5) fields are included
+// to exercise wire-type skipping in readProtoFields().
+function encodeParentRawSummary(parentTitle, sideQuestionTitles) {
+  const annotationParts = [
+    encodeFieldBytes(1, parentTitle),
+    Buffer.from([2 << 3, 1]),
+    Buffer.concat([Buffer.from([(3 << 3) | 1]), Buffer.alloc(8)]),
+    Buffer.concat([Buffer.from([(4 << 3) | 5]), Buffer.alloc(4)]),
+    ...Object.entries(sideQuestionTitles).map(([id, title]) => encodeFieldBytes(18, Buffer.concat([
+      encodeFieldBytes(1, id),
+      encodeFieldBytes(2, title)
+    ])))
+  ];
+  return Buffer.concat([
+    encodeFieldBytes(1, parentTitle),
+    Buffer.from([2 << 3, 10]),
+    encodeFieldBytes(15, Buffer.concat(annotationParts))
+  ]);
+}
+
+function addParentSummaryColumns(db) {
+  db.exec(`
+    ALTER TABLE conversation_summaries ADD COLUMN parent_conversation_id TEXT;
+    ALTER TABLE conversation_summaries ADD COLUMN agent_name TEXT;
+    ALTER TABLE conversation_summaries ADD COLUMN status TEXT;
+    ALTER TABLE conversation_summaries ADD COLUMN not_fully_idle INTEGER;
+    ALTER TABLE conversation_summaries ADD COLUMN last_user_input_time TEXT;
+    ALTER TABLE conversation_summaries ADD COLUMN raw_summary BLOB;
+    CREATE TABLE conversation_parents (
+      conversation_id TEXT PRIMARY KEY,
+      parent_id TEXT NOT NULL
+    ) WITHOUT ROWID;
+  `);
+  return {
+    putSummary: db.prepare(`
+      INSERT INTO conversation_summaries
+      (conversation_id, title, preview, workspace_uris, last_modified_time, parent_conversation_id, agent_name, status, not_fully_idle, last_user_input_time, raw_summary)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `),
+    putParent: db.prepare('INSERT INTO conversation_parents (conversation_id, parent_id) VALUES (?, ?)')
+  };
+}
+
+test('Antigravity resolves multiple side question titles and projects from parent raw_summary without parentSessionId', { skip: !sqlite }, (t) => {
+  const store = summaryStore(t);
+  const { putSummary, putParent } = addParentSummaryColumns(store.db);
+  const parentId = '11111111-1111-4111-8111-111111111111';
+  const sideA = '22222222-2222-4222-8222-222222222222';
+  const sideB = '33333333-3333-4333-8333-333333333333';
+  const workspaceDir = path.join(store.home, 'side-project');
+  const expectedProject = projectIdentity(workspaceDir);
+  const workspaceUris = JSON.stringify([pathToFileURL(workspaceDir).href]);
+  const rawSummary = encodeParentRawSummary('Main Task', {
+    [sideA]: '  Side   Question A  ',
+    [sideB]: 'Side Question B - Debug'
+  });
+
+  putSummary.run(parentId, 'Main Task', 'Main preview', workspaceUris, '2026-10-10T10:00:00Z', '', '', 'CASCADE_RUN_STATUS_IDLE', 0, '2026-10-10T10:00:00Z', rawSummary);
+  putParent.run(sideA, parentId);
+  putParent.run(sideB, parentId);
+
+  const context = { home: store.home, deps: store.deps, resolveProjects: true, projectIdentity };
+  const resolved = resolveSessionMetadata(new Set([sideA, sideB]), context);
+
+  assert.equal(resolved.get(sideA)?.title, 'Side Question A');
+  assert.equal(resolved.get(sideA)?.catalogTitle, 'Side Question A');
+  assert.equal(resolved.get(sideA)?.parentSessionId, undefined);
+  assert.equal(resolved.get(sideA)?.projectId, expectedProject.projectId);
+  assert.equal(resolved.get(sideA)?.projectLabel, 'side-project');
+  assert.equal(resolved.get(sideA)?.catalogTitleSource, store.dbPath);
+
+  assert.equal(resolved.get(sideB)?.title, 'Side Question B - Debug');
+  assert.equal(resolved.get(sideB)?.catalogTitle, 'Side Question B - Debug');
+  assert.equal(resolved.get(sideB)?.parentSessionId, undefined);
+  assert.equal(resolved.get(sideB)?.projectId, expectedProject.projectId);
+  assert.equal(resolved.get(sideB)?.projectLabel, 'side-project');
+  assert.equal(resolved.get(sideB)?.catalogTitleSource, store.dbPath);
+
+  // Renaming a side question updates the parent's raw_summary blob; reusing the cache must pick it up.
+  const renamedRawSummary = encodeParentRawSummary('Main Task', {
+    [sideA]: 'Renamed Side Question A',
+    [sideB]: 'Side Question B - Debug'
+  });
+  store.db.prepare('UPDATE conversation_summaries SET raw_summary = ? WHERE conversation_id = ?').run(renamedRawSummary, parentId);
+  const updated = resolveSessionMetadata(new Set([sideA, sideB]), context);
+  assert.equal(updated.get(sideA)?.title, 'Renamed Side Question A');
+  assert.equal(updated.get(sideB)?.title, 'Side Question B - Debug');
+});
+
+test('Antigravity side question does not inherit parent IDLE state and still reads its own conversation DB', { skip: !sqlite }, (t) => {
+  const store = summaryStore(t);
+  const { putSummary, putParent } = addParentSummaryColumns(store.db);
+  const parentId = '44444444-4444-4444-8444-444444444444';
+  const side = uncataloguedConversation(store, '55555555-5555-4555-8555-555555555555');
+  const now = Date.now();
+  const recent = new Date(now - 5_000).toISOString();
+  const rawSummary = encodeParentRawSummary('Main Task', { [side.id]: 'Active Side Question' });
+
+  // Keep the parent IDLE with a recent prompt while the side question's own DB
+  // moves from an in-progress planner step (15, 2) to a completed planner response (15, 3).
+  putSummary.run(parentId, 'Main Task', '', null, recent, '', '', 'CASCADE_RUN_STATUS_IDLE', 0, recent, rawSummary);
+  putParent.run(side.id, parentId);
+
+  side.step.run(0, 14, 3);
+  side.step.run(1, 15, 2);
+
+  const periods = sideQuestionPeriods(side.key, side.id, recent);
+  const deps = { ...store.deps, now, antigravityConversationTurnCache: new Map() };
+  const unfinished = resolveSessionMetadata(new Set([side.id]), { home: store.home, deps, now, periods });
+  assert.equal(unfinished.get(side.id)?.title, 'Active Side Question');
+  assert.equal(unfinished.get(side.id)?.parentSessionId, undefined);
+  assert.equal(unfinished.get(side.id)?.turnEnded, null, 'unfinished side question must not inherit parent IDLE');
+  assert.equal(unfinished.get(side.id)?.lastUsedAt, undefined, 'side question must not inherit parent last_user_input_time');
+
+  side.step.run(1, 15, 3);
+  const finished = resolveSessionMetadata(new Set([side.id]), { home: store.home, deps, now, periods });
+  assert.equal(finished.get(side.id)?.title, 'Active Side Question');
+  assert.equal(finished.get(side.id)?.turnEnded, true, 'completed side question ends via its own conversation DB');
+});
+
+test('Antigravity side question edge cases and legacy schemas fail gracefully', { skip: !sqlite }, (t) => {
+  const store = summaryStore(t);
+  const { putSummary, putParent } = addParentSummaryColumns(store.db);
+  const parentNoEntry = '66666666-6666-4666-8666-666666666666';
+  const parentNullRaw = '77777777-7777-4777-8777-777777777777';
+  const parentMalformed = '88888888-8888-4888-8888-888888888888';
+  const deletedParent = '99999999-9999-4999-8999-999999999999';
+  const sideNoEntry = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const sideNullRaw = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const sideMalformed = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const sideOrphan = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const sideSelf = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  const workspaceDir = path.join(store.home, 'edge-project');
+  const workspaceUris = JSON.stringify([pathToFileURL(workspaceDir).href]);
+
+  // Empty side_question_titles map, NULL raw_summary, truncated top-level bytes,
+  // valid annotation followed by a truncated annotation, valid entry followed by
+  // a truncated entry, and valid repeated #15 annotations.
+  const parentBadSecondAnnotation = '12121212-1212-4212-8212-121212121212';
+  const parentBadEntry = '34343434-3434-4434-8434-343434343434';
+  const parentRepeated = '56565656-5656-4656-8656-565656565656';
+  const sideBadSecondAnnotation = '13131313-1313-4313-8313-131313131313';
+  const sideBadEntry = '35353535-3535-4535-8535-353535353535';
+  const sideRepeatA = '57575757-5757-4757-8757-575757575757';
+  const sideRepeatB = '58585858-5858-4858-8858-585858585858';
+
+  const badSecondRaw = Buffer.concat([
+    encodeParentRawSummary('Parent Bad Second', { [sideBadSecondAnnotation]: 'Valid First Title' }),
+    Buffer.from([0x7a, 0x01, 0x80])
+  ]);
+  const badEntryRaw = encodeFieldBytes(15, Buffer.concat([
+    encodeFieldBytes(18, Buffer.concat([
+      encodeFieldBytes(1, sideBadEntry),
+      encodeFieldBytes(2, 'Valid First Entry')
+    ])),
+    encodeFieldBytes(18, Buffer.from([0x0a, 0x05]))
+  ]));
+  const repeatedRaw = Buffer.concat([
+    encodeFieldBytes(15, encodeFieldBytes(18, Buffer.concat([
+      encodeFieldBytes(1, sideRepeatA),
+      encodeFieldBytes(2, 'Repeated A')
+    ]))),
+    encodeFieldBytes(15, encodeFieldBytes(18, Buffer.concat([
+      encodeFieldBytes(1, sideRepeatB),
+      encodeFieldBytes(2, 'Repeated B')
+    ])))
+  ]);
+
+  putSummary.run(parentNoEntry, 'Parent No Entry', '', workspaceUris, null, '', '', null, 0, null, encodeParentRawSummary('Parent No Entry', {}));
+  putSummary.run(parentNullRaw, 'Parent Null Raw', '', workspaceUris, null, '', '', null, 0, null, null);
+  putSummary.run(parentMalformed, 'Parent Malformed', '', workspaceUris, null, '', '', null, 0, null, Buffer.from([0x7a, 0xff, 0xff]));
+  putSummary.run(parentBadSecondAnnotation, 'Parent Bad Second', '', workspaceUris, null, '', '', null, 0, null, badSecondRaw);
+  putSummary.run(parentBadEntry, 'Parent Bad Entry', '', workspaceUris, null, '', '', null, 0, null, badEntryRaw);
+  putSummary.run(parentRepeated, 'Parent Repeated', '', workspaceUris, null, '', '', null, 0, null, repeatedRaw);
+
+  putParent.run(sideNoEntry, parentNoEntry);
+  putParent.run(sideNullRaw, parentNullRaw);
+  putParent.run(sideMalformed, parentMalformed);
+  putParent.run(sideBadSecondAnnotation, parentBadSecondAnnotation);
+  putParent.run(sideBadEntry, parentBadEntry);
+  putParent.run(sideRepeatA, parentRepeated);
+  putParent.run(sideRepeatB, parentRepeated);
+  // Deleted parent row (orphan) and self-parent cycle.
+  putParent.run(sideOrphan, deletedParent);
+  putParent.run(sideSelf, sideSelf);
+
+  const resolved = resolveSessionMetadata(
+    new Set([
+      sideNoEntry,
+      sideNullRaw,
+      sideMalformed,
+      sideBadSecondAnnotation,
+      sideBadEntry,
+      sideRepeatA,
+      sideRepeatB,
+      sideOrphan,
+      sideSelf
+    ]),
+    { home: store.home, deps: store.deps, resolveProjects: true, projectIdentity }
+  );
+
+  for (const id of [sideNoEntry, sideNullRaw, sideMalformed, sideBadSecondAnnotation, sideBadEntry]) {
+    assert.equal(resolved.get(id)?.parentSessionId, undefined);
+    assert.equal(resolved.get(id)?.projectLabel, 'edge-project');
+    assert.equal(resolved.get(id)?.catalogTitle, null);
+    assert.equal(resolved.get(id)?.title, undefined);
+  }
+  assert.equal(resolved.get(sideRepeatA)?.title, 'Repeated A');
+  assert.equal(resolved.get(sideRepeatB)?.title, 'Repeated B');
+  assert.equal(resolved.has(sideOrphan), false, 'orphan side question without parent summary is a miss');
+  assert.equal(resolved.has(sideSelf), false, 'self-parent link is ignored');
+
+  // Legacy store without raw_summary column but with conversation_parents table.
+  const noRawStore = summaryStore(t);
+  noRawStore.db.exec('CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL) WITHOUT ROWID');
+  noRawStore.put.run(parentNoEntry, 'Legacy Parent', '', workspaceUris, null);
+  noRawStore.db.prepare('INSERT INTO conversation_parents VALUES (?, ?)').run(sideNoEntry, parentNoEntry);
+  const noRawResolved = resolveSessionMetadata(new Set([sideNoEntry]), {
+    home: noRawStore.home, deps: noRawStore.deps, resolveProjects: true, projectIdentity
+  });
+  assert.equal(noRawResolved.get(sideNoEntry)?.parentSessionId, undefined);
+  assert.equal(noRawResolved.get(sideNoEntry)?.projectLabel, 'edge-project');
+  assert.equal(noRawResolved.get(sideNoEntry)?.catalogTitle, null);
+
+  // Legacy store without conversation_parents table still resolves main rows and ignores missing side rows.
+  const noParentsStore = summaryStore(t);
+  noParentsStore.put.run(parentNoEntry, 'Oldest Parent', '', workspaceUris, null);
+  const noParentsResolved = resolveSessionMetadata(new Set([parentNoEntry, sideNoEntry]), {
+    home: noParentsStore.home, deps: noParentsStore.deps, resolveProjects: true, projectIdentity
+  });
+  assert.equal(noParentsResolved.get(parentNoEntry)?.title, 'Oldest Parent');
+  assert.equal(noParentsResolved.has(sideNoEntry), false);
+});
+
+function createIdeSummaryStore(store) {
+  const ideDir = path.join(store.home, '.gemini', 'antigravity-ide');
+  fs.mkdirSync(ideDir, { recursive: true });
+  const idePath = path.join(ideDir, 'conversation_summaries.db');
+  const ideDb = new sqlite.DatabaseSync(idePath);
+  store.handles.push(ideDb);
+  ideDb.exec('PRAGMA journal_mode = WAL');
+  ideDb.exec(`CREATE TABLE conversation_summaries (
+    conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT,
+    workspace_uris TEXT, last_modified_time TEXT
+  )`);
+  return addParentSummaryColumns(ideDb);
+}
+
+test('Antigravity multi-store side question aligns direct catalog turn precedence with winning row', { skip: !sqlite }, (t) => {
+  const now = Date.now();
+  const recent = new Date(now - 5_000).toISOString();
+
+  // Case A: a stale unvalidated direct row in store A (priority 4) loses to a
+  // validated synthesized side-question row in store B (priority 6). Because
+  // store B wins, readUncataloguedTurns() must still inspect conversations/<id>.db.
+  const staleStore = summaryStore(t);
+  const sideA = uncataloguedConversation(staleStore, '71717171-7171-4717-8717-717171717171');
+  sideA.step.run(0, 14, 3);
+  sideA.step.run(1, 15, 3);
+  const ideA = createIdeSummaryStore(staleStore);
+  const parentA = '70707070-7070-4707-8707-707070707070';
+  ideA.putSummary.run(parentA, 'Main A', '', null, recent, '', '', 'CASCADE_RUN_STATUS_IDLE', 0, recent, encodeParentRawSummary('Main A', { [sideA.id]: 'Fresh Side Title' }));
+  ideA.putParent.run(sideA.id, parentA);
+
+  staleStore.close();
+  fs.rmSync(staleStore.dbPath, { force: true });
+  fs.rmSync(`${staleStore.dbPath}-wal`, { force: true });
+  fs.rmSync(`${staleStore.dbPath}-shm`, { force: true });
+  staleStore.deps.antigravityTitleCache.set(staleStore.dbPath, {
+    stamp: 'old',
+    summaries: new Map([[sideA.id, { title: 'Stale Direct Title', preview: '', workspace_uris: null }]]),
+    validatedIds: new Set(),
+    misses: new Set()
+  });
+
+  const resolvedA = resolveSessionMetadata(new Set([sideA.id]), {
+    home: staleStore.home,
+    deps: { ...staleStore.deps, now, antigravityConversationTurnCache: new Map() },
+    now,
+    periods: sideQuestionPeriods(sideA.key, sideA.id, recent)
+  });
+  assert.equal(resolvedA.get(sideA.id)?.title, 'Fresh Side Title');
+  assert.equal(resolvedA.get(sideA.id)?.turnEnded, true, 'winning synthesized row reads turn completion from its own conversation DB');
+
+  // Case B: a validated untitled direct row in store A (priority 2) supplies
+  // turnEnded = false, while a validated synthesized row in store B (priority 6)
+  // wins the title. The fallback conversation-DB read must not overwrite store A's turn.
+  const directTurnStore = summaryStore(t);
+  const { putSummary: putDirectA } = addParentSummaryColumns(directTurnStore.db);
+  const sideB = uncataloguedConversation(directTurnStore, '81818181-8181-4818-8818-818181818181');
+  sideB.step.run(0, 14, 3);
+  sideB.step.run(1, 15, 3);
+  putDirectA.run(sideB.id, '', '', null, recent, '', '', 'CASCADE_RUN_STATUS_RUNNING', 1, recent, null);
+  const ideB = createIdeSummaryStore(directTurnStore);
+  const parentB = '80808080-8080-4808-8808-808080808080';
+  ideB.putSummary.run(parentB, 'Main B', '', null, recent, '', '', 'CASCADE_RUN_STATUS_IDLE', 0, recent, encodeParentRawSummary('Main B', { [sideB.id]: 'Winning Side Title' }));
+  ideB.putParent.run(sideB.id, parentB);
+
+  const resolvedB = resolveSessionMetadata(new Set([sideB.id]), {
+    home: directTurnStore.home,
+    deps: { ...directTurnStore.deps, now, antigravityConversationTurnCache: new Map() },
+    now,
+    periods: sideQuestionPeriods(sideB.key, sideB.id, recent)
+  });
+  assert.equal(resolvedB.get(sideB.id)?.title, 'Winning Side Title');
+  assert.equal(resolvedB.get(sideB.id)?.turnEnded, false, 'validated direct turn must not be overwritten by fallback conversation DB');
 });

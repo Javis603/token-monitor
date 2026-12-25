@@ -1833,6 +1833,25 @@ test('Claude OAuth usage adds a Fable-only weekly window from the limits array',
   assert.equal(fable.resetsAt, '2026-07-03T09:59:59.000Z');
 });
 
+test('Claude OAuth usage windows carry their fixed lengths', () => {
+  const provider = mapClaudeUsageToProvider({
+    five_hour: { utilization: 62, resets_at: '2026-07-02T14:00:00Z' },
+    seven_day: { utilization: 38, resets_at: '2026-07-03T10:00:00Z' },
+    limits: [{
+      kind: 'weekly_scoped',
+      group: 'weekly',
+      percent: 1,
+      resets_at: '2026-07-03T09:59:59Z',
+      scope: { model: { id: null, display_name: 'Fable' }, surface: null }
+    }]
+  });
+
+  assert.deepEqual(
+    provider.windows.map((window) => [window.kind, window.label, window.windowMinutes]),
+    [['session', '', 300], ['weekly', '', 10080], ['weekly', 'Fable', 10080]]
+  );
+});
+
 test('Claude OAuth usage omits the Fable window when no scoped model limit is present', () => {
   const provider = mapClaudeUsageToProvider({
     five_hour: { utilization: 40, resets_at: '2026-07-02T14:00:00Z' },

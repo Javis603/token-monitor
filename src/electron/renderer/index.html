@@ -36,6 +36,12 @@
             <button class="tab" type="button" data-scope="year" aria-label="This year" data-i18n-aria-label="subscriptions.hero.scopeYear">YEAR</button>
             <button class="tab" type="button" data-scope="all" aria-label="All time" data-i18n-aria-label="subscriptions.hero.scopeAll">TOTAL</button>
           </nav>
+          <nav id="leaderboardScopeTabs" class="tabs leaderboard-scope-tabs" aria-label="Ranking period" data-i18n-aria-label="periodRange.tabsTitle">
+            <span class="tab-indicator" aria-hidden="true"></span>
+            <button class="tab" type="button" data-scope="day">DAY</button>
+            <button class="tab" type="button" data-scope="month">MONTH</button>
+            <button class="tab" type="button" data-scope="all">TOTAL</button>
+          </nav>
           <div id="monthPeriodMenu" class="view-switcher-menu period-menu hidden" popover="manual" role="menu" aria-labelledby="monthPeriodTab">
             <button class="view-switcher-menu-item" type="button" role="menuitemradio" data-fixed-period="month"><span class="view-switcher-menu-label" data-i18n="periodRange.month">This month</span></button>
             <button class="view-switcher-menu-item" type="button" role="menuitemradio" data-fixed-period="yesterday"><span class="view-switcher-menu-label" data-i18n="periodRange.yesterday">Yesterday</span></button>
@@ -61,7 +67,7 @@
           <div id="generalSettingsDetails" class="settings-section-details hidden">
             <div class="settings-subgroup settings-page-card settings-general-preferences">
               <div class="settings-group-header"><span data-i18n="settings.general.preferences">Preferences</span></div>
-              <div class="settings-item"><span class="settings-item-text" data-reset-setting="language"><label for="languageInput" class="settings-item-title" data-i18n="settings.language.label">Interface language</label></span>
+              <div class="settings-item"><span class="settings-item-text"><label for="languageInput" class="settings-item-title is-prominent" data-i18n="settings.language.label">Interface language</label></span>
                 <select id="languageInput">
                   <option value="auto" data-i18n="settings.language.auto">Auto (system)</option>
                   <option value="en" data-i18n="settings.language.english">English</option>
@@ -74,8 +80,8 @@
                 </select>
               </div>
               <div id="startupGroup" class="checkbox-label settings-item">
-                <span class="settings-item-text" data-reset-setting="startAtLogin">
-                  <label for="startAtLoginInput" class="settings-item-title" data-i18n="settings.startup.startAtLogin">Start at login</label>
+                <span class="settings-item-text">
+                  <label for="startAtLoginInput" class="settings-item-title is-prominent" data-i18n="settings.startup.startAtLogin">Start at login</label>
                 </span>
                 <input id="startAtLoginInput" type="checkbox" aria-describedby="startupNote" />
                 <span id="startupNote" class="settings-note settings-item-desc" data-i18n="settings.startup.available">Available in packaged builds.</span>
@@ -97,8 +103,8 @@
                 </span>
               </div>
               <div id="automaticAppUpdatesRow" class="checkbox-label settings-item">
-                <span class="settings-item-text" data-reset-setting="automaticAppUpdates">
-                  <label for="automaticAppUpdatesInput" class="settings-item-title" data-i18n="settings.appUpdate.automatic">Download updates automatically</label>
+                <span class="settings-item-text">
+                  <label for="automaticAppUpdatesInput" class="settings-item-title is-prominent" data-i18n="settings.appUpdate.automatic">Download updates automatically</label>
                 </span>
                 <input id="automaticAppUpdatesInput" type="checkbox" aria-describedby="automaticAppUpdatesNote" />
                 <span id="automaticAppUpdatesNote" class="settings-note settings-item-desc" data-i18n="settings.appUpdate.automaticDescription">Download new versions in the background. You'll be prompted to restart when ready.</span>
@@ -119,12 +125,17 @@
             <div class="settings-subgroup settings-page-card">
               <div class="settings-group-header"><span data-i18n="settings.integrations.title">Integrations</span></div>
               <div class="checkbox-label settings-item">
-                <span class="settings-item-text" data-reset-setting="discordRpcEnabled">
-                  <label for="discordRpcInput" class="settings-item-title" data-i18n="settings.integrations.discord">Discord Rich Presence</label>
+                <span class="settings-item-text">
+                  <label for="discordRpcInput" class="settings-item-title is-prominent" data-i18n="settings.integrations.discord">Discord Rich Presence</label>
                 </span>
                 <input id="discordRpcInput" type="checkbox" aria-describedby="discordRpcDescription" />
                 <span id="discordRpcDescription" class="settings-item-desc" data-i18n="settings.integrations.discordDescription">Show today's tokens, cost, and most-used AI tool in your Discord activity.</span>
               </div>
+              <button id="leaderboardSettingsRow" class="settings-item leaderboard-settings-row hidden" type="button">
+                <span class="settings-item-text settings-item-title is-prominent" data-i18n="leaderboard.title">Community leaderboard</span>
+                <span id="leaderboardSettingsValue" class="settings-item-value"></span>
+                <span class="settings-section-disclosure" aria-hidden="true"></span>
+              </button>
             </div>
             <div id="advancedSettingsGroup" class="settings-subgroup settings-page-card advanced-settings">
               <button id="advancedSettingsToggle" class="settings-group-header advanced-settings-toggle" type="button" aria-expanded="false" aria-controls="advancedSettingsDetails">
@@ -157,6 +168,12 @@
                       <button id="openConfigButton" type="button" data-i18n="settings.advanced.openConfig">Open Config</button>
                     </div>
                   </div>
+                  <div class="settings-group advanced-settings-block advanced-config-row">
+                    <p class="settings-note" data-i18n="settings.general.onboardingTitle">First-launch walkthrough</p>
+                    <div class="settings-actions">
+                      <button id="replayOnboardingButton" type="button" data-i18n="settings.general.replayOnboarding">Replay setup</button>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -186,8 +203,10 @@
                   <div class="about-settings-diagnostics-heading" data-i18n="settings.about.diagnostics.title">Diagnostics &amp; support</div>
                   <p class="settings-note" data-i18n="settings.about.diagnostics.description">Create a redacted system diagnostic to help report issues.</p>
                   <div class="diagnostic-actions">
-                    <button id="generateDiagnosticButton" type="button" data-i18n="settings.about.diagnostics.generate">Generate report</button>
-                    <button id="copyDiagnosticButton" type="button" class="hidden" data-i18n="settings.about.diagnostics.copy" hidden>Copy report</button>
+                    <div class="settings-actions">
+                      <button id="generateDiagnosticButton" type="button" data-i18n="settings.about.diagnostics.generate">Generate report</button>
+                      <button id="copyDiagnosticButton" type="button" class="hidden" data-i18n="settings.about.diagnostics.copy" hidden>Copy report</button>
+                    </div>
                     <button id="previewDiagnosticButton" type="button" class="inline-link hidden" data-i18n="settings.about.diagnostics.preview" aria-expanded="false" aria-controls="diagnosticPreview" hidden>View report</button>
                     <button id="regenerateDiagnosticButton" type="button" class="inline-link hidden" data-i18n="settings.about.diagnostics.regenerate" hidden>Regenerate</button>
                   </div>
@@ -252,7 +271,7 @@
                 </select>
                 <span id="periodMonthModeNote" class="settings-note settings-item-desc" data-i18n="periodRange.settingsNote">Choose the default usage range shown on Home. On Home, click the selected period at the top again to open the menu and switch quickly.</span>
               </div>
-              <div class="settings-item"><span class="settings-item-text" data-reset-setting="currency"><label for="currencyInput" class="settings-item-title" data-i18n="settings.currency.label">Currency</label></span>
+              <div class="settings-item"><span class="settings-item-text"><label for="currencyInput" class="settings-item-title is-prominent" data-i18n="settings.currency.label">Currency</label></span>
                 <select id="currencyInput">
                   <option value="USD" data-i18n="settings.currency.usd">USD - US Dollar</option>
                   <option value="AUD" data-i18n="settings.currency.aud">AUD - Australian Dollar</option>
@@ -525,7 +544,7 @@
                   <div id="trayOptions" class="presence-feature-body hidden">
                     <p class="settings-note" data-i18n="settings.display.trayNote">Hide the main window; show a popover from the system tray.</p>
                   </div>
-                  <div id="hideAppIconRow" class="checkbox-label settings-item hidden"><span class="settings-item-text" data-reset-setting="hideAppIcon"><label for="hideAppIconInput" class="settings-item-title" data-i18n="settings.display.hideAppIcon">Hide taskbar icon</label></span><input id="hideAppIconInput" type="checkbox" /></div>
+                  <div id="hideAppIconRow" class="checkbox-label settings-item hidden"><span class="settings-item-text"><label for="hideAppIconInput" class="settings-item-title is-prominent" data-i18n="settings.display.hideAppIcon">Hide taskbar icon</label></span><input id="hideAppIconInput" type="checkbox" /></div>
                   <div id="hideAppIconOptions" class="presence-feature-body hidden">
                     <p class="settings-note" data-i18n="settings.display.hideAppIconNote">The widget stays on the desktop; use the tray icon or the shortcut to bring it to the front.</p>
                   </div>
@@ -640,7 +659,7 @@
               <div class="settings-group-header"><span data-i18n="settings.appearance.group.usage">Usage display</span></div>
               <div class="checkbox-label settings-item"><span class="settings-item-text" data-reset-setting="showCompactTotalTokens"><label for="showCompactTotalTokensInput" class="settings-item-title" data-i18n="settings.appearance.compactTotalTokens">Show compact token total</label></span><input id="showCompactTotalTokensInput" type="checkbox" /></div>
               <div class="checkbox-label settings-item"><span class="settings-item-text" data-reset-setting="detailTokensUseCompactUnits"><label for="detailTokensUseCompactUnitsInput" class="settings-item-title" data-i18n="settings.appearance.detailCompactTokens">Compact detail tokens</label></span><input id="detailTokensUseCompactUnitsInput" type="checkbox" aria-describedby="detailTokensUseCompactUnitsNote" /><span id="detailTokensUseCompactUnitsNote" class="settings-note settings-item-desc" data-i18n="settings.appearance.detailCompactTokensNote">Use compact units in breakdown views and session details. Click any number to temporarily view the exact count.</span></div>
-              <div id="compactTokenUnitsRow" class="settings-item hidden"><span class="settings-item-text" data-reset-setting="compactTokenUnits"><label for="compactTokenUnitsInput" class="settings-item-title" data-i18n="settings.appearance.compactTokenUnits">Compact token units</label></span><select id="compactTokenUnitsInput"><option value="western" data-i18n="settings.appearance.compactTokenUnitsWestern">International (K/M/B)</option><option value="localized" data-i18n="settings.appearance.compactTokenUnitsLocalized">East Asian (萬/億)</option></select></div>
+              <div id="compactTokenUnitsRow" class="settings-item hidden"><span class="settings-item-text" data-reset-setting="compactTokenUnits"><label for="compactTokenUnitsInput" class="settings-item-title" data-i18n="settings.appearance.compactTokenUnits">Compact token units</label></span><select id="compactTokenUnitsInput"><option value="western" data-i18n="settings.appearance.compactTokenUnitsWestern">International (K/M/B/T)</option><option value="localized" data-i18n="settings.appearance.compactTokenUnitsLocalized">East Asian (萬/億/兆)</option></select></div>
               <div class="checkbox-label settings-item"><span class="settings-item-text" data-reset-setting="showLiveTokenRate"><label for="showLiveTokenRateInput" class="settings-item-title" data-i18n="settings.appearance.liveTokenRate">Show live token rate</label></span><input id="showLiveTokenRateInput" type="checkbox" aria-describedby="showLiveTokenRateNote" /><span id="showLiveTokenRateNote" class="settings-note settings-item-desc" data-i18n="settings.appearance.liveTokenRateNote">Show the latest generation speed in the footer. Click it to switch between tok/s and TPM.</span></div>
               <div id="liveTokenRateScopeRow" class="settings-item hidden"><span class="settings-item-text" data-reset-setting="liveTokenRateScope"><label for="liveTokenRateScopeInput" class="settings-item-title" data-i18n="settings.appearance.liveTokenRateScope">Live rate scope</label></span><select id="liveTokenRateScopeInput"><option value="all" data-i18n="settings.appearance.liveTokenRateScopeAll">All devices</option><option value="device" data-i18n="settings.appearance.liveTokenRateScopeDevice">This device</option></select></div>
             </div>
@@ -1107,6 +1126,16 @@
                 </span>
               </button>
               <div id="cursorSettingsDetails" class="cursor-settings-details hidden">
+                <div id="cursorKeychainRow" class="settings-nested-list limit-provider-settings-list hidden" data-live-provider-settings="cursor">
+                  <div class="checkbox-label settings-item">
+                    <span class="settings-item-text">
+                      <label for="cursorKeychainInput" class="settings-item-title is-prominent" data-i18n="settings.cursor.keychain">Use macOS Keychain</label>
+                    </span>
+                    <input id="cursorKeychainInput" type="checkbox" aria-describedby="cursorKeychainNote" />
+                    <span id="cursorKeychainNote" class="settings-note settings-item-desc" data-i18n="settings.cursor.keychainNote">Detects the account signed in to the Cursor desktop app. macOS may ask for permission when that sign-in changes.</span>
+                  </div>
+                </div>
+                <p id="cursorDiscoveryNotice" class="settings-note hidden" data-i18n="settings.cursor.encryptedStorageNote">Cursor desktop sign-in uses encrypted storage and cannot be detected automatically. Use Add account below to sign in with your browser.</p>
                 <div id="cursorAccountList" class="managed-account-list"></div>
                 <div id="cursorManualPanel" class="opencode-add-form">
                   <button id="cursorAddAccountButton" class="opencode-add-summary" type="button" aria-expanded="false" aria-controls="cursorManualDetails">
@@ -1117,21 +1146,25 @@
                   </button>
                   <div id="cursorManualDetails" class="opencode-add-details accordion-animated-container hidden">
                     <div class="accordion-animation-inner opencode-add-body">
-                      <p class="settings-note" data-i18n="settings.cursor.accountsNote">Token Monitor automatically detects accounts signed in to the Cursor desktop app.</p>
-                      <div class="settings-actions">
-                        <button id="cursorLoginButton" data-i18n="settings.cursor.openBrowser">Open Cursor dashboard</button>
+                      <p id="cursorBrowserLoginStatus" class="settings-note hidden" role="status" aria-live="polite" data-i18n="settings.cursor.browserLoginStatus">Complete sign-in in your browser. Token Monitor will continue automatically.</p>
+                      <div id="cursorCookieDetails" class="opencode-add-body hidden">
+                        <div class="settings-actions">
+                          <button id="cursorLoginButton" data-i18n="settings.cursor.openBrowser">Open Cursor dashboard</button>
+                        </div>
+                        <p class="settings-note">
+                          <strong>1.</strong> <span data-i18n="settings.cursor.step1Before">Open</span> <code>cursor.com</code> <span data-i18n="settings.cursor.step1After">in your browser using “Open Cursor dashboard”, then sign in.</span><br>
+                          <strong>2.</strong> <span data-i18n="settings.cursor.cookiePage">If sign-in redirects to grok.com/dashboard, click “Open Cursor dashboard” again to return to cursor.com in the same browser. Copy the Cursor cookie, not a Grok cookie.</span><br>
+                          <strong>3.</strong> <span data-i18n="settings.cursor.step2Before">Open DevTools (F12) -> Application/Storage -> Cookies -></span> cursor.com.<br>
+                          <strong>4.</strong> <span data-i18n="settings.cursor.step3Before">Copy the</span> <code>WorkosCursorSessionToken</code> <span data-i18n="settings.cursor.step3After">value.</span><br>
+                          <strong>5.</strong> <span data-i18n="settings.cursor.step4">Paste it below and click Save.</span>
+                        </p>
+                        <p id="cursorCookieMissing" class="settings-note" data-i18n="settings.cursor.cookieMissing">If the cookie is missing, sign in to the Cursor desktop app, then reopen this account section to detect the account.</p>
+                        <textarea id="cursorManualInput" rows="3" spellcheck="false" placeholder="WorkosCursorSessionToken=..." data-i18n-placeholder="settings.cursor.manualPlaceholder" aria-label="Cursor token" data-i18n-aria-label="settings.cursor.tokenLabel"></textarea>
                       </div>
-                      <p class="settings-note">
-                        <strong>1.</strong> <span data-i18n="settings.cursor.step1Before">Open</span> <code>cursor.com</code> <span data-i18n="settings.cursor.step1After">in your browser using “Open Cursor dashboard”, then sign in.</span><br>
-                        <strong>2.</strong> <span data-i18n="settings.cursor.cookiePage">If sign-in redirects to grok.com/dashboard, click “Open Cursor dashboard” again to return to cursor.com in the same browser. Copy the Cursor cookie, not a Grok cookie.</span><br>
-                        <strong>3.</strong> <span data-i18n="settings.cursor.step2Before">Open DevTools (F12) -> Application/Storage -> Cookies -></span> cursor.com.<br>
-                        <strong>4.</strong> <span data-i18n="settings.cursor.step3Before">Copy the</span> <code>WorkosCursorSessionToken</code> <span data-i18n="settings.cursor.step3After">value.</span><br>
-                        <strong>5.</strong> <span data-i18n="settings.cursor.step4">Paste it below and click Save.</span>
-                      </p>
-                      <p class="settings-note" data-i18n="settings.cursor.cookieMissing">If the cookie is missing, sign in to the Cursor desktop app, then reopen this account section to detect the account.</p>
-                      <textarea id="cursorManualInput" rows="3" spellcheck="false" placeholder="WorkosCursorSessionToken=..." data-i18n-placeholder="settings.cursor.manualPlaceholder" aria-label="Cursor token" data-i18n-aria-label="settings.cursor.tokenLabel"></textarea>
                       <div class="settings-actions">
-                        <button id="cursorManualSubmit" data-i18n="settings.cursor.saveToken">Save token</button>
+                        <button id="cursorBrowserLoginButton" type="button" data-i18n="settings.cursor.browserLogin">Sign in with browser</button>
+                        <button id="cursorCookieToggle" type="button" aria-expanded="false" aria-controls="cursorCookieDetails" data-i18n="settings.cursor.useCookie">Use browser cookie</button>
+                        <button id="cursorManualSubmit" class="hidden" data-i18n="settings.cursor.saveToken">Save token</button>
                       </div>
                     </div>
                   </div>
@@ -1528,7 +1561,23 @@
                     </div>
                   </div>
                   <label class="sync-port-field"><span data-i18n="settings.sync.port">Port</span><input id="hubPortInput" type="number" min="1" max="65535" spellcheck="false" /></label>
-                  <p class="settings-note" data-i18n="settings.sync.hostNote">Other devices connect using one of the URLs above with the shared secret. For cross-network use, run Tailscale or ZeroTier on both sides - the virtual IP works the same.</p>
+                  <p id="hubLegacyHostNote" class="settings-note" data-i18n="settings.sync.hostNote">Other devices connect using one of the URLs above with the shared secret. For cross-network use, run Tailscale or ZeroTier on both sides - the virtual IP works the same.</p>
+                  <div id="hubHttpsSection" class="sync-https-advanced">
+                    <button id="hubHttpsToggle" type="button" class="sync-https-advanced-toggle" aria-expanded="false" aria-controls="hubHttpsBody">
+                      <span data-i18n="settings.sync.httpsProxyTitle">HTTPS reverse proxy</span>
+                      <span class="sync-https-advanced-meta">
+                        <span id="hubHttpsSummary" class="settings-note"></span>
+                        <span class="cursor-disclosure-icon" aria-hidden="true"></span>
+                      </span>
+                    </button>
+                    <div id="hubHttpsBody" class="sync-https-advanced-body" hidden>
+                      <div class="settings-field sync-share-secret">
+                        <label for="hubHttpsUrlInput" data-i18n="settings.sync.httpsHubUrl">HTTPS address</label>
+                        <input id="hubHttpsUrlInput" type="text" inputmode="url" spellcheck="false" placeholder="https://hub.example.com" aria-describedby="hubHttpsUrlNote" />
+                      </div>
+                      <p id="hubHttpsUrlNote" class="settings-note" data-i18n="settings.sync.httpsHubNote">Enter the HTTPS address of a reverse proxy on this computer. Forward it to the Hub’s local port. Leave this blank for direct LAN access.</p>
+                    </div>
+                  </div>
                 </div>
               </div>
               <dialog id="hubPairingDialog" class="sync-content-dialog hub-pairing-dialog" aria-labelledby="hubPairingTitle">
@@ -1632,22 +1681,26 @@
         </div>
       </section>
 
+      <section id="leaderboardTotalPanel" class="total-panel leaderboard-total-panel"></section>
+
       <section class="total-panel">
         <div class="label-row"><span>TOTAL TOKENS</span></div>
         <div class="total-number-row"><div id="totalTokens" class="total-number">0</div><div id="totalTokensCompact" class="total-compact hidden" aria-hidden="true"></div></div>
-        <div class="total-cost-row">
+        <div id="totalCostRow" class="total-cost-row">
           <div id="cost" class="cost">$0.00</div>
-          <button id="sessionSortToggle" class="session-sort-toggle hidden" type="button" aria-controls="breakdown">Newest</button>
-          <button id="sessionSearchToggle" class="session-search-toggle hidden" type="button" aria-label="Search sessions" aria-controls="sessionSearchHost" aria-expanded="false">
-            <span class="session-search-toggle-icon" aria-hidden="true"></span>
-          </button>
+          <div class="view-list-actions">
+            <button id="sessionSortToggle" class="session-sort-toggle hidden" type="button" aria-controls="breakdown">Newest</button>
+            <button id="sessionSearchToggle" class="session-search-toggle hidden" type="button" aria-label="Search sessions" aria-controls="sessionSearchHost" aria-expanded="false">
+              <span class="session-search-toggle-icon" aria-hidden="true"></span>
+            </button>
+          </div>
         </div>
       </section>
 
       <section id="subscriptionTotalPanel" class="total-panel subscription-total-panel hidden"></section>
 
-      <div id="viewBackRow" class="view-back-row hidden">
-        <button id="backHomeButton" type="button" class="back-home-button" aria-label="Back to Home" data-i18n-aria-label="views.backHome">
+      <div id="viewBackRow" class="view-back-row">
+        <button id="backHomeButton" type="button" class="back-home-button hidden" aria-label="Back to Home" data-i18n-aria-label="views.backHome">
           <span class="back-home-icon" aria-hidden="true"></span>
           <span data-i18n="views.backHome">Back to Home</span>
         </button>
@@ -1656,7 +1709,18 @@
       <section id="fixedPeriodMessage" class="fixed-period-message hidden" role="status" aria-live="polite"></section>
 
       <section id="pluginMainPanel" class="plugin-main-panel hidden"></section>
-      <section id="homePanel" class="home-panel hidden"></section>
+      <section id="homePanel" class="home-panel hidden">
+        <div id="recapCard" class="recap-card" hidden>
+          <button id="recapCardPlay" class="recap-card-play" type="button">
+            <span class="recap-card-copy">
+              <strong data-i18n="recapInvite.cardTitle">Your yearly recap</strong>
+              <span data-i18n="recapInvite.play">Play</span>
+            </span>
+            <canvas id="recapCardPicture" class="recap-picture" role="img"></canvas>
+          </button>
+          <button id="recapCardDismiss" class="recap-card-dismiss" type="button" data-icon="x" aria-label="Don't show again" data-i18n-aria-label="recapInvite.dismiss"></button>
+        </div>
+      </section>
       <div id="sessionSearchHost" class="session-search-host hidden">
         <div class="session-search" role="search">
           <span class="session-search-field-icon" aria-hidden="true"></span>
@@ -1684,6 +1748,7 @@
       <section id="limitsPanel" class="limits-panel hidden"></section>
       <section id="trendsPanel" class="trends-panel hidden"></section>
       <section id="subscriptionsPanel" class="subscriptions-panel hidden"></section>
+      <section id="leaderboardPanel" class="leaderboard-panel hidden"></section>
       <div id="sessionToolFilter" class="session-tool-filter hidden" role="group">
         <button id="sessionToolPrevious" class="session-tool-scroll" type="button" disabled><span class="session-page-icon" aria-hidden="true"></span></button>
         <div id="sessionToolFilterItems" class="session-tool-filter-items"></div>
@@ -1765,6 +1830,15 @@
         <button id="syncContentConfirm" class="sync-content-primary" type="button" data-i18n="settings.sync.content.enableTitles">Enable title sync</button>
       </div>
     </dialog>
+    <dialog id="recapInvite" class="sync-content-dialog recap-invite" aria-labelledby="recapInviteTitle" aria-describedby="recapInviteCopy">
+      <canvas id="recapInvitePicture" class="recap-invite-picture recap-picture" role="img"></canvas>
+      <strong id="recapInviteTitle" data-i18n="recapInvite.title">Your yearly recap is ready</strong>
+      <p id="recapInviteCopy" data-i18n="recapInvite.copy">Watch your year in one short animation. Also in the Dashboard, under Recap.</p>
+      <div class="settings-actions">
+        <button id="recapInviteLater" type="button" data-i18n="recapInvite.later">Later</button>
+        <button id="recapInvitePlay" class="sync-content-primary" type="button" data-i18n="recapInvite.play" autofocus>Play</button>
+      </div>
+    </dialog>
     <button id="floatingBubbleTab" class="floating-bubble-tab" type="button" aria-label="Show Token Monitor" data-i18n-aria-label="floatingBubble.expand">
       <span id="floatingBubbleContent" aria-hidden="true">Σ</span>
     </button>
@@ -1806,6 +1880,7 @@
     <script src="providers/hark/windows.js"></script>
     <script src="providers/manus/windows.js"></script>
     <script src="providers/mistral/windows.js"></script>
+    <script src="providers/hermes/windows.js"></script>
     <script src="providers/notion/windows.js"></script>
     <script src="providers/cline/windows.js"></script>
     <script src="providers/muse/windows.js"></script>
@@ -1838,6 +1913,7 @@
     <script src="providers/factory/presentation.js"></script>
     <script src="providers/grok/presentation.js"></script>
     <script src="providers/hark/presentation.js"></script>
+    <script src="providers/hermes/presentation.js"></script>
     <script src="providers/kimi/presentation.js"></script>
     <script src="providers/kiro/presentation.js"></script>
     <script src="providers/manus/presentation.js"></script>
@@ -1892,6 +1968,8 @@
     <script src="sessionRows.js"></script>
     <script src="overflowText.js"></script>
     <script src="breakdownRenderPolicy.js"></script>
+    <script src="breakdownSearch.js"></script>
+    <script src="sessionToolFilter.js"></script>
     <script src="statsRenderScheduler.js"></script>
     <script src="allTimeSessions.js"></script>
     <script src="../../shared/statsDelta.js"></script>
@@ -1936,7 +2014,10 @@
     <script src="liveRateCard.js"></script>
     <script src="../motionPreference.js"></script>
     <script src="../tokenNumberAnimation.js"></script>
+    <script src="rowNumberMotion.js"></script>
+    <script src="breakdownMotion.js"></script>
     <script src="edgeDock/railNumberRoll.js"></script>
+    <script src="pluginUiKit.js"></script>
     <script src="pluginUi.js"></script><script src="pluginContent.js"></script><script src="pluginViews.js"></script>
     <script src="pluginSettings.js"></script>
 
@@ -1950,9 +2031,11 @@
     <script src="trayTypography.js"></script>
     <script src="trayComposer.js"></script>
     <script src="diagnosticsPanel.js"></script>
+    <script src="leaderboardView.js"></script>
     <script src="notch/pageSettings.js"></script>
     <script src="displaySettings.js"></script>
     <script src="contentBlur.js"></script>
+    <script src="recapInvite.js"></script>
     <script src="limits/legacyAccountList.js"></script>
     <script src="limits/automaticAccountList.js"></script>
   <script src="limits/providerOwners/antigravity.js"></script>

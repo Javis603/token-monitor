@@ -1,5 +1,7 @@
 'use strict';
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
+
+ipcRenderer.on('window:mainHibernated', () => webFrame.clearCache());
 
 function subscribe(channel, callback) {
   const listener = (_event, payload) => callback(payload);

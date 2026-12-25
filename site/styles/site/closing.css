@@ -66,20 +66,24 @@
 .platform-card strong { font-size: 16px; }
 .platform-card span { color: var(--ink-mute); font-size: 13px; }
 
-.site-footer { border-top: 1px solid var(--hair); padding: 36px 0 44px; }
-.footer-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 20px 32px; }
-.footer-brand { display: flex; align-items: center; gap: 12px; }
-.footer-brand img { width: 28px; height: 28px; border-radius: 8px; }
-.footer-brand strong { font-size: 14.5px; }
-.footer-brand p { color: var(--ink-mute); font-size: 13px; }
-.footer-links { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 13.5px; }
-.footer-links a { color: var(--ink-mute); transition: color 0.2s ease; }
+.site-footer { border-top: 1px solid var(--hair); padding: 26px 0; }
+.footer-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; color: var(--ink-mute); font-size: 13.5px; line-height: 24px; }
+.footer-copy { display: flex; align-items: center; gap: 7px; }
+/* The picture has a clear edge; without it the sign lines up with the page. */
+.footer-copy img { width: 20px; height: 20px; margin-left: -4px; }
+.footer-links { display: flex; flex-wrap: wrap; gap: 6px 24px; }
+.footer-links a { transition: color 0.2s ease; }
 .footer-links a:hover { color: var(--ink); }
-.footer-copy { color: var(--ink-mute); font-size: 12.5px; }
+
+/* Always one line in every language: first without what GitHub also leads to, then smaller. */
+@media (max-width: 600px) { .footer-extra { display: none; } }
+@media (max-width: 400px) {
+  .footer-inner { column-gap: 10px; font-size: 12px; }
+  .footer-links { column-gap: 14px; }
+}
 
 @media (max-width: 760px) {
   .platform-grid { grid-template-columns: minmax(0, 1fr); }
-  .footer-inner { flex-direction: column; align-items: flex-start; }
 }
 
 @media (max-width: 520px) {

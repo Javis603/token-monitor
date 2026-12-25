@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { entries } = require('../../src/electron/renderer/pluginMainPages');
 const { placementPatch, placementsFor, removePluginPlacements } = require('../../src/electron/plugins/placementSettings');
-const { normalizeInitialRendererViewState } = require('../../src/electron/floatingBubble');
+const { normalizeInitialRendererViewState } = require('../../src/electron/floatingBubble.mts');
 const { createSurfaceDemand } = require('../../src/electron/plugins/surfaceDemand');
 
 test('main menu requires declared page capability, explicit placement and active plugin', () => {

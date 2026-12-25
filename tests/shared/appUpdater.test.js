@@ -644,6 +644,41 @@ test('latestFromUpdaterInfo carries the full changelog alongside the latest note
   assert.equal(latest.releaseHistoryTruncated, false);
 });
 
+test('extractUpdaterReleaseNotes reads the last locale of a long rendered release', () => {
+  // A busy release renders each PR reference as a long hovercard link, which
+  // pushed the Japanese section of v0.110.0 past a 128 KB bound.
+  const link = (n) => `<a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="7118783654" data-permission-text="Title is private" data-url="https://github.com/Javis603/token-monitor/issues/${n}" data-hovercard-type="pull_request" data-hovercard-url="/Javis603/token-monitor/pull/${n}/hovercard" href="https://github.com/Javis603/token-monitor/pull/${n}">#${n}</a>`;
+  const items = Array.from({ length: 30 }, (_, index) =>
+    `<li><strong>Item ${index}:</strong> Fixes something. (${Array.from({ length: 12 }, (_, n) => link(2000 + n)).join(', ')})</li>`).join('\n');
+  const locale = (heading, update, fixed, text, download) => `
+<details><summary><strong>${heading}</strong></summary>
+<h2>${heading}</h2>
+<h2>${update}</h2>
+<h3>${fixed}</h3>
+<ul><li>${text} (${link(2165)})</li></ul>
+<h2>${download}</h2>
+</details>`;
+  const note = `
+<h1>English</h1>
+<h2>What's changed</h2>
+<h3>Fixed</h3>
+<ul>
+${items}
+</ul>
+<h2>Download</h2>
+<details><summary>繁體中文 · 한국어 · 日本語</summary>
+${locale('繁體中文', '更新內容', '修復', '修復更新卡。', '下載')}
+${locale('한국어', '업데이트 내용', '수정', '업데이트 카드를 수정합니다.', '다운로드')}
+${locale('日本語', '更新内容', '修正', '更新カードを修正しました。', 'ダウンロード')}
+</details>`;
+  assert.ok(note.indexOf('<h2>日本語</h2>') > 128 * 1024);
+  const notes = extractUpdaterReleaseNotes(note, '0.110.0');
+  assert.equal(notes.en[0].items.length, 30);
+  assert.deepEqual(notes['zh-TW'], [{ title: '修復', items: ['修復更新卡。'] }]);
+  assert.deepEqual(notes.ko, [{ title: '수정', items: ['업데이트 카드를 수정합니다.'] }]);
+  assert.deepEqual(notes.ja, [{ title: '修正', items: ['更新カードを修正しました。'] }]);
+});
+
 test('latestFromUpdaterInfo reads every locale from the Atom feed\'s full changelog', () => {
   // electron-updater's fullChangelog hands over each release body through the
   // releases Atom feed as escaped HTML. Comments are stripped there, so the
@@ -955,8 +990,8 @@ test('release template exposes marked summaries for every bundled locale', () =>
   assert.doesNotMatch(template, /其他語言|user-content-release-notes-/);
   assert.doesNotMatch(
     template,
-    /^- \*\*[^*\n]+\*\*\S/gm,
-    'bold release-note labels should be separated from their body text'
+    /^- \*\*[^*\n]+[:：]\*\*\S/gm,
+    'a bold label ending in a colon should be followed by a space'
   );
   assert.match(template, /## 繁體中文[\s\S]*## 下載/);
   assert.match(template, /## 한국어[\s\S]*## 다운로드/);

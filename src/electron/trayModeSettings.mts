@@ -1,6 +1,7 @@
-'use strict';
+type TraySettings = { showTrayIcon?: unknown, trayMode?: unknown, hideAppIcon?: unknown };
+type Point = { x: number, y: number };
 
-function parseBoolean(value, fallback = false) {
+function parseBoolean(value: unknown, fallback = false) {
   if (typeof value === 'boolean') return value;
   if (value === undefined || value === null || value === '') return fallback;
   const normalized = String(value).trim().toLowerCase();
@@ -14,7 +15,7 @@ function parseBoolean(value, fallback = false) {
 // would leave a background window with no way to focus or quit it. The DOM
 // nests both controls under the tray toggle, but a hand-edited settings.json
 // has to fail the same way, so the guard lives here rather than in the UI.
-function normalizeTrayModeSettings(settings = {}) {
+export function normalizeTrayModeSettings(settings: TraySettings = {}) {
   const showTrayIcon = parseBoolean(settings.showTrayIcon, true);
   return {
     showTrayIcon,
@@ -26,22 +27,24 @@ function normalizeTrayModeSettings(settings = {}) {
 // Windows counterpart of the accessory policy above. Electron exposes
 // skipTaskbar on Windows and macOS only, so Linux has no way to express this
 // setting at all and the renderer does not offer it there.
-function skipTaskbarForSettings(settings = {}) {
+export function skipTaskbarForSettings(settings: TraySettings = {}) {
   const normalized = normalizeTrayModeSettings(settings);
   return normalized.trayMode || normalized.hideAppIcon;
 }
 
-function shouldCreateTray(settings = {}) {
+export function shouldCreateTray(settings: TraySettings = {}) {
   return normalizeTrayModeSettings(settings).showTrayIcon;
 }
 
-function trayToggleAction(settings = {}) {
+export function trayToggleAction(settings: TraySettings = {}) {
   const normalized = normalizeTrayModeSettings(settings);
   if (!normalized.showTrayIcon) return 'none';
   return normalized.trayMode ? 'togglePopover' : 'focusWindow';
 }
 
-function popoverBlurMatchesPress({ recentBlur, pressPoint, now }) {
+export function popoverBlurMatchesPress({ recentBlur, pressPoint, now }: {
+  recentBlur?: { point: Point, at: number } | null, pressPoint?: Point | null, now: number
+}) {
   if (!recentBlur || !pressPoint) return false;
   const elapsed = now - recentBlur.at;
   const dx = pressPoint.x - recentBlur.point.x;
@@ -49,7 +52,9 @@ function popoverBlurMatchesPress({ recentBlur, pressPoint, now }) {
   return elapsed >= 0 && elapsed <= 750 && dx * dx + dy * dy <= 24 * 24;
 }
 
-function popoverToggleAction({ visible, focused, visibleAtMouseDown = null, blurMatchedAtMouseDown = false }) {
+export function popoverToggleAction({ visible, focused, visibleAtMouseDown = null, blurMatchedAtMouseDown = false }: {
+  visible?: boolean, focused?: boolean, visibleAtMouseDown?: boolean | null, blurMatchedAtMouseDown?: boolean
+}) {
   if (typeof visibleAtMouseDown === 'boolean' || blurMatchedAtMouseDown) {
     return visible || visibleAtMouseDown === true || blurMatchedAtMouseDown ? 'hide' : 'show';
   }
@@ -62,7 +67,7 @@ function popoverToggleAction({ visible, focused, visibleAtMouseDown = null, blur
 // It has to be tested before the mainWindowVisible branch: focusExistingWindow()
 // passes { mainWindowVisible: true }, and answering 'regular' there would pop
 // the Dock icon back on the next tray click.
-function macActivationPolicyMode(settings = {}, state = {}) {
+export function macActivationPolicyMode(settings: TraySettings = {}, state: { mainWindowVisible?: boolean } = {}) {
   const normalized = normalizeTrayModeSettings(settings);
   if (normalized.trayMode) return 'accessory';
   if (normalized.hideAppIcon) return 'accessory';
@@ -70,20 +75,9 @@ function macActivationPolicyMode(settings = {}, state = {}) {
   return 'regular';
 }
 
-function mainWindowCloseAction(settings = {}, _state = {}) {
+export function mainWindowCloseAction(settings: TraySettings = {}, _state: { platform?: NodeJS.Platform } = {}) {
   const normalized = normalizeTrayModeSettings(settings);
   if (normalized.trayMode) return 'hidePopover';
   if (normalized.showTrayIcon) return 'hideWindow';
   return 'closeWindow';
 }
-
-module.exports = {
-  macActivationPolicyMode,
-  mainWindowCloseAction,
-  normalizeTrayModeSettings,
-  popoverBlurMatchesPress,
-  popoverToggleAction,
-  shouldCreateTray,
-  skipTaskbarForSettings,
-  trayToggleAction
-};

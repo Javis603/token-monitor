@@ -72,7 +72,7 @@ test('Muse keeps CLI and web quotas in one provider throughout runtime, sync and
   const rows = runtime.getSnapshot().providers;
   assert.equal(rows.length, 2);
   assert.deepEqual(rows.map((row) => row.provider), ['muse', 'muse']);
-  assert.deepEqual(rows.map((row) => [row.source, row.windows[0].usedPercent]).sort(), [['cli', 80], ['web', 28]]);
+  assert.deepEqual(rows.map((row) => [row.source, row.windows[0].usedPercent]).sort(), [['cli', 80], ['web', 4]]);
   const devices = ['a', 'b'].map((deviceId) => ({ deviceId, limits: { providers: rows } }));
   const synced = aggregateLimits(devices).providers;
   assert.equal(synced.length, 3);
@@ -83,7 +83,7 @@ test('Muse keeps CLI and web quotas in one provider throughout runtime, sync and
   deps.museWebFetch = async () => new Response('', { status: 500 });
   await runtime.refresh({ provider: 'muse' }, 'credential-save');
   assert.deepEqual(runtime.getSnapshot().providers.map((row) => [row.source, row.status]).sort(), [['cli', 'ok'], ['web', 'unavailable']]);
-  assert.equal(runtime.getSnapshot().providers.find((row) => row.source === 'web').windows[0].usedPercent, 28);
+  assert.equal(runtime.getSnapshot().providers.find((row) => row.source === 'web').windows[0].usedPercent, 4);
   deps.museWebFetch = fixtureFetch();
   deps.existsSync = () => false;
   await runtime.refresh({ provider: 'muse' }, 'credential-save');

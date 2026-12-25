@@ -1,6 +1,8 @@
 'use strict';
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
+
+ipcRenderer.on('window:mainHibernated', () => webFrame.clearCache());
 
 // The dock is a glance surface floating over other apps, so its renderer gets a
 // deliberately narrow bridge for pushed readings and dock actions and reports.

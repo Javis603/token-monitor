@@ -215,12 +215,17 @@ function createWatcherCoordinator(deps = {}) {
     worker = null;
     workerDisabled = true;
     if (!current) return;
-    current.handlers.onHostFallback?.(error, { usePolling: fallbackConfig(current.config).usePolling === true });
+    // Before ready, discovery still owes the collector its initial writes.
+    // After ready, replay only the handoff gap, not days of delivered events.
+    const config = fallbackConfig(current.ready && Number.isFinite(current.config.watchSinceMs)
+      ? { ...current.config, watchSinceMs: Date.now() }
+      : current.config);
+    current.handlers.onHostFallback?.(error, { usePolling: config.usePolling === true });
     // A rejected terminate does not prove the old worker released its native
     // descriptors. Polling is the only safe fallback on that path; ordinary
     // startup/crash failures still retain the configured native mode because
     // their exit event already confirmed release.
-    inProcessHost = createInProcessWatcherHost(fallbackConfig(current.config), current.handlers);
+    inProcessHost = createInProcessWatcherHost(config, current.handlers);
   }
 
   function onMessage(message) {
@@ -235,6 +240,7 @@ function createWatcherCoordinator(deps = {}) {
       return;
     }
     if (message?.type === 'ready') {
+      owner.ready = true;
       handlers.onReady?.();
       return;
     }
@@ -243,6 +249,8 @@ function createWatcherCoordinator(deps = {}) {
       // Rebuild the code so the descriptor-exhaustion check sees what chokidar
       // would have given it directly.
       if (message.code) error.code = message.code;
+      error.directoryWatches = message.directoryWatches;
+      error.fileWatches = message.fileWatches;
       handlers.onError?.(error);
     }
   }
@@ -280,7 +288,7 @@ function createWatcherCoordinator(deps = {}) {
   function acquire(config = {}, handlers = {}) {
     revision += 1;
     const owned = revision;
-    current = { revision: owned, config, handlers };
+    current = { revision: owned, config, handlers, ready: false };
     if (inProcessHost) {
       inProcessHost.close();
       inProcessHost = null;

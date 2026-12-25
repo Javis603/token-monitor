@@ -59,6 +59,19 @@ test('Home carries Ollama wallet and spending amounts without inferred quota per
   }
 });
 
+test('Home lists Hermes allowances in Portal order with the top-up balance last', () => {
+  const { parseHermesAccount } = require('../../src/shared/providers/hermes/limits');
+  const now = Date.parse('2026-06-01T00:00:00Z');
+  const gauge = (id, scope, hours) => ({ id, scope, label: id, used_bp: 5000, resets_at_ms: now + hours * 3_600_000 });
+  const parsed = parseHermesAccount({
+    subscription: { plan: 'Ultra' },
+    paid_service_access: { purchased_credits_remaining: 12.5 },
+    usage_window: { gauges: [gauge('day', 'all', 4), gauge('week', 'all', 72), gauge('month', 'all', 300), gauge('top_tier', 'top_tier', 300)] }
+  }, now);
+  const [row] = homeLimitAccounts([{ providerId: 'hermes', windows: parsed.windows }]);
+  assert.deepEqual(row.windows.map((w) => w.label), ['Daily', 'Weekly', 'Monthly', 'Large models', 'Top-up credits']);
+});
+
 test('Home keeps Ollama included quota before balance and folds monthly spend into the balance tooltip', () => {
   const { parseOllamaBalance } = require('../../src/shared/providers/ollama/limits');
   const parsed = parseOllamaBalance({ included: { balance_usd: 52.5, allowance_usd: 60 }, purchased: { balance_usd: 18.25 } });
@@ -470,6 +483,7 @@ for (const { name, settings, mode = 'local', expected, pending } of [
         settings: () => settings
       }),
       clientColors: {},
+      modelColors: {},
       hiddenHomeLimitProviderSet: () => new Set(),
       homeModuleShell,
       document: { createElement: fakeElement },
@@ -565,22 +579,39 @@ for (const { breakdown, pending, expected } of [
   });
 }
 
-test('a loading range pulses its list ghosts under the loading reason and keeps them across ticks', () => {
+test('a loading range keeps its list or transcript placeholders across ticks', () => {
   let rebuilt = 0;
   const breakdown = { dataset: {}, children: [],
     replaceChildren(...children) { rebuilt++; this.children = children; },
-    querySelector() { return this.children.find((child) => child.className.includes('breakdown-ghost-list')) || null; } };
-  const context = { state: { breakdown: 'session', rowSignature: 'old', sessionRowsCache: {} }, els: { breakdown },
+    querySelector() { return this.children.find((child) => child.className.includes('ghost-list')) || null; } };
+  const context = { state: { breakdown: 'session', rowSignature: 'old', searchRowsCache: {} }, els: { breakdown },
     document: { createElement: fakeElement }, t: (key) => key, renderSessionPager() {},
     setSessionSearchStatus: (query, count) => { context.searchStatus = [query, count]; } };
-  vm.runInNewContext(`${appConstants(['BREAKDOWN_EMPTY_KEYS', 'BREAKDOWN_GHOST_ROWS'])}\n${appFunctions(['ghostCell', 'ghostBar', 'breakdownGhostRow', 'breakdownGhostNodes', 'renderPeriodLoadingRows'])}\nrenderPeriodLoadingRows('Loading session details…');\nrenderPeriodLoadingRows('Loading session details…');`, context);
+  const loading = vm.runInNewContext(`${appConstants(['BREAKDOWN_EMPTY_KEYS', 'BREAKDOWN_GHOST_ROWS', 'SESSION_DETAIL_GHOST_ROWS'])}
+${appFunctions(['ghostCell', 'ghostBar', 'breakdownGhostRow', 'breakdownGhostNodes', 'sessionDetailGhostNodes', 'renderPeriodLoadingRows'])}
+renderPeriodLoadingRows`, context);
+  loading('Loading session details…');
+  loading('Loading session details…');
   const [reason, list] = breakdown.children;
   assert.equal(reason.textContent, 'Loading session details…');
   assert.equal(list.className.split(' ').includes('is-pending'), true);
   assert.equal(rebuilt, 1);
   assert.equal(context.state.rowSignature, '');
-  assert.equal(context.state.sessionRowsCache, null);
+  assert.equal(context.state.searchRowsCache, null);
   assert.deepEqual(context.searchStatus, ['', 0]);
+
+  context.state.openSession = { kind: 'session', period: 'today' };
+  loading('Loading session details…');
+  loading('Loading session details…');
+  assert.equal(rebuilt, 2, 'the transcript skeleton replaces the list once');
+  assert.equal(breakdown.children[0].textContent, 'Loading session details…');
+  assert.ok(breakdown.children[1].children.length > 0);
+  assert.ok(breakdown.children[1].children.every(row => row.className === 'detail-exchange is-ghost'));
+  context.state.openSession = { kind: 'session-group' };
+  loading('Loading session details…');
+  assert.equal(rebuilt, 3);
+  assert.ok(breakdown.children[1].children.length > 0);
+  assert.ok(breakdown.children[1].children.every(row => row.className === 'row is-ghost'));
 });
 
 test('before the first snapshot Home ghosts its usage modules and keeps Limits live', () => {
@@ -590,7 +621,7 @@ test('before the first snapshot Home ghosts its usage modules and keeps Limits l
   const calls = [];
   const context = {
     state: { stats: null, period: 'week', settings: {}, periodLoadingReason: 'home.usageCollecting' },
-    els: { homePanel }, pluginContent: null, t: (key) => key,
+    els: { homePanel, recapCard: node('recap') }, pluginContent: null, t: (key) => key,
     homeModuleIds: () => ['limits', 'tool', 'model', 'session', 'device', 'trends'],
     homeModulePreferencesApi: { homeModuleCount: () => 5 },
     homeGhostModule: (id, title, viewId, options) => { ghosts.push([id, title, options.reason, options.pending]); return node(id); },
@@ -610,7 +641,7 @@ test('before the first snapshot Home ghosts its usage modules and keeps Limits l
     ['device', 'home.devices', 'home.usageCollecting', true],
     ['trends', 'home.activity', 'home.usageCollecting', true]
   ]);
-  assert.deepEqual(homePanel.children.map((child) => child.id), ['limits', 'tool', 'model', 'session', 'device', 'trends']);
+  assert.deepEqual(homePanel.children.map((child) => child.id), ['recap', 'limits', 'tool', 'model', 'session', 'device', 'trends']);
 });
 
 test('a transcript still loading ghosts its exchanges under the loading line', () => {
@@ -678,7 +709,7 @@ test('Home keeps both MiniMax readings named and in their own units', () => {
       homeModulePreferencesApi: require('../../src/electron/renderer/homeModulePreferences'),
       desktopLimitProviders: () => [{ id: 'minimax', label: 'Minimax' }], desktopLimitRecords: () => providers,
       LIMIT_PROVIDERS: [{ id: 'minimax', label: 'Minimax' }],
-      clientColors: {}, enabledLimitProviderSet: () => new Set(['minimax']), hiddenHomeLimitProviderSet: () => new Set(),
+      clientColors: {}, modelColors: {}, enabledLimitProviderSet: () => new Set(['minimax']), hiddenHomeLimitProviderSet: () => new Set(),
       limitProviderOrderApi, limitWindowsView: view, limitProviderPresentationApi: presentation,
       limitUsageItemsApi: require('../../src/shared/limits/usageItems'),
       limitAccountTitle: (...args) => view.limitAccountTitle(...args),

@@ -8,13 +8,7 @@ const presentation = require('../renderer/edgeDock/presentation');
 const { notchWeek } = require('./panel');
 const { normalizeNotchPluginPages, normalizeNotchBuiltinPages, normalizeNotchPageOrder } = require('../../shared/plugins/placements');
 
-const NOTCH_SUMMARY_MODES = Object.freeze(['auto', 'sessions', 'tray', 'custom']);
-
-// `auto` adapts to what is happening; `sessions` stays quiet between sessions;
-// `tray` mirrors the menu-bar preset; `custom` reads the notch's own layout.
-function notchSummaryMode(settings = {}) {
-  return NOTCH_SUMMARY_MODES.includes(settings.notchSummaryMode) ? settings.notchSummaryMode : 'sessions';
-}
+const { NOTCH_SUMMARY_MODES, notchSummaryMode } = require('./preferences.mts');
 
 // Ordinary tray presets select canonical provider/account pairs before layout.
 // Custom layouts continue to use their own source selectors unchanged.
@@ -196,7 +190,8 @@ function buildNotchData(stats, cells, settings, options = {}) {
   const iconProviders = [...new Set(resolved.items.map(item => item.type === 'icon' ? item.provider : item.iconProvider)
     .filter(provider => provider && provider !== 'app').map(provider => limitProviderForClient(provider) || provider))];
   const missingIconProviders = iconProviders.filter(provider => !cells.some(cell => cell.provider === provider));
-  const iconCells = missingIconProviders.length ? presentation.buildEdgeDockCells(stats, {
+  const buildCells = options.buildCells || (cellOptions => presentation.buildEdgeDockCells(stats, cellOptions));
+  const iconCells = missingIconProviders.length ? buildCells({
     ...settings, localDeviceId: settings.deviceId, ...(options.cellOptions || {}),
     items: missingIconProviders.map((provider) => ({ type: 'limit', provider }))
   }) : [];

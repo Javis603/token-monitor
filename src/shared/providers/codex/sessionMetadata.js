@@ -6,6 +6,7 @@ const { resolveSqlite, openDb } = require('../../sqliteReadOnly');
 const { findCodexSessionFiles, codexSessionFile, codexHomeDir, codexSessionHomes } = require('../../sessionFiles');
 const t3SessionMetadata = require('../../t3/sessionMetadata');
 const { expandHomePath, t3HomeDir, discoverT3DbPaths } = t3SessionMetadata;
+const { withTranscriptRead } = require('./transcript');
 const { nativeIdForFile } = require('./sessionIdentity');
 const { shouldReadSessionContext } = require('../../sessionContext');
 const { normalizeReasoningEffort } = require('../../sessionLive');
@@ -276,7 +277,7 @@ function resolveSessionMetadata(sessionIds, context) {
     return turnEnded === undefined ? decorated : { ...decorated, turnEnded };
   };
   for (const [sessionId, filePath] of filesForSessionIds(sessionIds, context)) {
-    result.set(sessionId, decorate(sessionId, filePath));
+    result.set(sessionId, withTranscriptRead(filePath, () => decorate(sessionId, filePath)));
   }
   return result;
 }

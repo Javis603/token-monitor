@@ -32,7 +32,7 @@ const subscriptionTextApi = window.TokenMonitorSubscriptionText;
 const { limitFillPercent, limitModeSuffix } = window.TokenMonitorLimitDisplayMode;
 const codexAccountControlApi = window.TokenMonitorCodexAccountControl;
 const { activateOnPress } = window.TokenMonitorPressActivation;
-const { clientColors, modelColor, modelVendorFor } = window.TokenMonitorUsageCharts;
+const { clientColors, limitProviderBrandColor, modelColor, modelVendorFor } = window.TokenMonitorUsageCharts;
 const { UNATTRIBUTED_KEY } = window.TokenMonitorUsageAttributionRows;
 const { LIMIT_PROVIDER_IDS, LIMIT_PROVIDER_LABELS } = window.TokenMonitorLimitProviders;
 const { CLIENT_LABELS } = window.TokenMonitorClientCatalog;
@@ -294,7 +294,7 @@ function limitProviderColor(id) {
   const module = pluginQuotaMetadata(id);
   if (module) return pluginViewsApi.presentationColor(module.presentation, clientColors);
   if (id === 'factory') return clientColors.droid;
-  return clientColors[id] || clientColors.default;
+  return limitProviderBrandColor(id);
 }
 
 function providerLabel(id) {
@@ -323,11 +323,13 @@ function hasMask(id) {
   return supported;
 }
 
-function markNode(id, color, model = false) {
+// limit: the mark stands for a limits provider, whose mark can differ from the
+// tracked client sharing the id (Grok, Gemini); styles.css keys that off .limit-icon.
+function markNode(id, color, model = false, { limit = false } = {}) {
   const mark = el('span', 'edge-dock-mark');
   const module = pluginQuotaMetadata(id);
   if (module) { mark.classList.add('is-plugin'); mark.append(pluginViewsApi.navigationIcon(document, module, 14)); return mark; }
-  if (hasMask(id)) mark.classList.add(`row-icon-${id}`);
+  if (hasMask(id)) mark.classList.add(`row-icon-${id}`, ...(limit ? ['limit-icon'] : []));
   else mark.classList.add('is-fallback');
   if (model) mark.classList.add('model-icon');
   if (color) mark.style.setProperty('--ring-color', color);
@@ -587,11 +589,13 @@ async function readDockHistory(key, interactive, expansion = null) {
   const pending = { ...request, expansion };
   pendingHistory = pending;
   try {
-    // A quota publication can supersede a read without invalidating the account.
+    // A quota publication or settings change can supersede a read without
+    // invalidating the account.
     while (pendingHistory === pending && (!expansion || inlineHistory === expansion)) {
+      pending.invalidated = false;
       const data = await bridge.readLimitHistory(request);
       if (pendingHistory !== pending || (expansion && inlineHistory !== expansion)) return;
-      if (data === undefined) continue;
+      if (pending.invalidated || data === undefined) continue;
       if (data && expansion) expansion.data = data;
       else if (data) inlineHistory = { data, interactive };
       else if (inlineHistory?.data.key === key) inlineHistory = null;
@@ -1030,7 +1034,7 @@ function providerCellNode(cell) {
   value.dataset.severity = (hasCreditsAmount || unlimited) && (severitySource === null || severitySource === undefined)
     ? 'ok'
     : displaySeverity(severitySource);
-  node.append(ringNode(cell.remainingPercent, color, markNode(cell.provider)), value);
+  node.append(ringNode(cell.remainingPercent, color, markNode(cell.provider, null, false, { limit: true })), value);
   // The spinner is decorative and carries no text, so the state it announces is
   // spoken here instead, from the same reading it is drawn from.
   const spoken = [providerLabel(cell.provider), unlimited || value.textContent];
@@ -1087,6 +1091,7 @@ function formatRailCost(value, unpricedTokens) {
   }
   const symbol = currencyApi.CURRENCY_RATES[code].symbol;
   const digits = Math.min(currencyApi.currencyFractionDigits(code), amount >= 100 ? 0 : amount >= 10 ? 1 : 2);
+  if (digits === 2) return currencyApi.formatCurrencyAmount(amount, code);
   return `${symbol}${amount.toFixed(digits)}`;
 }
 
@@ -1143,15 +1148,33 @@ function runningMarksNode(cell, now = Date.now()) {
 // Caption, tokens, and the period's cost in a smaller line beneath: one item
 // per period rather than separate token and cost items, since the two are read
 // together. Usage has no quota to measure against, so it gets text, not a ring.
-function statCellNode(cell) {
+function statCellNode(cell, rollSnapshot) {
   const node = el('div', 'edge-dock-cell edge-dock-cell-stat');
   node.dataset.metric = cell.metric;
   node.append(el('span', 'edge-dock-stat-label', statShortLabel(cell)));
   if (cell.metric === 'liveRate') {
     node.classList.toggle('is-idle', cell.idle === true);
     node.setAttribute('aria-description', t('edgeDock.rate.switch'));
-    node.append(markRoll(el('span', 'edge-dock-stat-value', cell.rate === null || cell.rate === undefined ? '—' : formatRate(cell.rate)),
-      `${cell.id}:value`, cell.rate, formatRate));
+    const rate = markRoll(el('span', 'edge-dock-stat-value', cell.rate === null || cell.rate === undefined ? '—' : formatRate(cell.rate)),
+      `${cell.id}:value`, cell.rate, formatRate);
+    // Keep the integer reels across comparable updates. The normal roll owns
+    // its text nodes, so give that path a separate reconciliation identity.
+    const previous = rollSnapshot.get(rate.dataset.rollKey)?.text;
+    if (state.payload?.platform === 'darwin' && !cell.idle && !prefersReducedMotion()
+      && tokenNumberAnimationApi.normalize(appearance().tokenNumberAnimation) === 'roll'
+      && /^\d{1,4}$/.test(rate.dataset.rollText)
+      && (!previous || (/^\d+$/.test(previous) && previous.length === rate.dataset.rollText.length))) {
+      rate.dataset.domKind = 'rate-digits';
+      rate.replaceChildren(el('span', 'sr-only', rate.dataset.rollText));
+      for (const digit of rate.dataset.rollText) {
+        const place = el('span', 'rail-digit');
+        place.setAttribute('aria-hidden', 'true');
+        place.style.setProperty('--reading', digit);
+        place.append(el('span', 'rail-out'), el('span', 'rail-in'));
+        rate.append(place);
+      }
+    }
+    node.append(rate);
   } else if (cell.metric === presentation.SESSIONS_METRIC) {
     // Nothing running is a real reading, not a missing one, so the zero is
     // shown - muted, exactly as the live-rate cell mutes its own idle state.
@@ -1560,7 +1583,7 @@ function renderRail(payload) {
   const rollSnapshot = railNumberRoll.capture(railNode);
   const nodes = [];
   (payload.cells || []).forEach((cell, index) => {
-    const node = cell.kind === 'stat' ? statCellNode(cell) : cell.kind === 'plugin' ? pluginCellNode(cell, retainedPlugins.get(cell.id)?.dataset.pluginRef === cell.ref ? retainedPlugins.get(cell.id) : null) : providerCellNode(cell);
+    const node = cell.kind === 'stat' ? statCellNode(cell, rollSnapshot) : cell.kind === 'plugin' ? pluginCellNode(cell, retainedPlugins.get(cell.id)?.dataset.pluginRef === cell.ref ? retainedPlugins.get(cell.id) : null) : providerCellNode(cell);
     node.dataset.cellId = cell.id;
     node.dataset.key = cell.id;
     node.dataset.index = String(index);
@@ -2615,7 +2638,11 @@ reducedMotionMedia?.addEventListener?.('change', () => {
 });
 if (dockHistory) {
   bridge.onLimitHistoryChanged(() => {
-    if (!inlineHistory || pendingHistory) return;
+    if (pendingHistory) {
+      pendingHistory.invalidated = true;
+      return;
+    }
+    if (!inlineHistory) return;
     const { data, interactive } = inlineHistory;
     void readDockHistory(data.key, interactive, inlineHistory).catch(() => {});
   });

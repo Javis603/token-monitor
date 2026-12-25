@@ -2,7 +2,7 @@ import limits from '../../shared/limits/collector.js';
 import macBackdrop from '../macBackdropMode.js';
 import pluginLimits from '../plugins/limits.js';
 import periods from '../renderer/fixedPeriodRanges.js';
-import windowBehavior from '../windowBehavior.js';
+import { normalizeWindowBehavior } from '../windowBehavior.mts';
 import type { createDefaultSettings } from './defaults.mts';
 
 const toggles = [
@@ -55,7 +55,7 @@ export function normalizeDashboardPatch(input: Input, fallback: Toggles, platfor
     result.dashboardHeatmapMetric = dashboardHeatmapMetric === null ? null : normalizeHeatmapMetric(dashboardHeatmapMetric);
   }
   if (input.dashboardWindowBehavior !== undefined) {
-    result.dashboardWindowBehavior = windowBehavior.normalizeWindowBehavior(input.dashboardWindowBehavior, 'normal');
+    result.dashboardWindowBehavior = normalizeWindowBehavior(input.dashboardWindowBehavior, 'normal');
   }
   if (input.dashboardBackdrop !== undefined) result.dashboardBackdrop = normalizeDashboardBackdrop(input.dashboardBackdrop, platform);
   if (dashboardStageView !== undefined) {

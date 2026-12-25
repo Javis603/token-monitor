@@ -8,7 +8,7 @@ The headless agent runs the collector independently of the desktop app. It scans
 
 From a checkout, run `npm run tm` to choose or start a role. Use `npm run tm -- setup` to change roles and `npm run tm -- settings` to edit the saved role. The checkout reads its `.env` and defaults to `data/devices.sqlite` for the Hub. The dedicated `npm run hub` command starts the Hub with the same saved Hub preferences and opens the dashboard in an interactive terminal. Use `npm run hub -- --plain` for logs. Redirected output stays plain.
 
-Build a standalone CLI with `npm run pack:cli` in the checkout. Copy the resulting tarball from `dist/cli/` to the target machine and run `npm install -g /path/to/token-monitor-cli.tgz` with its actual path. Without a saved role, `tm` and `npm run tm` recognize an Agent profile or Hub URL as an Agent and a Hub host, port, data path or nonempty default database as a Hub. Both or neither prompt for a choice in a terminal. A secret alone is insufficient. In the source examples below, replace `npm run agent --` or `npm run --silent agent --` with `tm`. The installed command ignores the working directory’s `.env`.
+Install the CLI with `npm install -g token-monitor-cli`. Without a saved role, `tm` and `npm run tm` recognize an Agent profile or Hub URL as an Agent and a Hub host, port, data path or nonempty default database as a Hub. Both or neither prompt for a choice in a terminal. A secret alone is insufficient. In the source examples below, replace `npm run agent --` or `npm run --silent agent --` with `tm`. The installed command ignores the working directory’s `.env`.
 
 Use `tm setup` to choose Agent, Hub or Agent + Hub. Then `tm` starts the saved role. In combined mode the Agent syncs to the local Hub. Press Tab to switch dashboards or q to stop both.
 
@@ -18,9 +18,23 @@ For a global npm installation, use `tm update --check` to check the registry and
 
 ### Switching from a Git checkout
 
-You can keep using the checkout and its `.env` after updating. The installed CLI shares Agent state for the same user and data directory. Stop the old Agent and pass the same environment variables to the new process, including any custom `TOKEN_MONITOR_SHARED_DIR`. Keep the Hub URL and device ID to continue the same device record.
+You can keep using `npm run tm`, `npm run agent` and `npm run hub` with the checkout’s `.env`. Installing the npm CLI does not move your data.
 
-The CLI does not copy the checkout Hub database. Stop the old Hub, preserve its connection settings and run `tm hub --dataFile "/absolute/path/to/checkout/data/devices.sqlite"`. To keep using this file across launches, set `TOKEN_MONITOR_DATA_FILE` in the service or shell environment.
+- **Agent** · Stop the old Agent first. Use the same OS user, data directory and device ID to keep your local state and Hub record. If you set `TOKEN_MONITOR_SHARED_DIR`, keep the same absolute path. Pass your environment variables to the new process or run `tm setup`.
+- **Hub or Agent + Hub** · Stop the old server and back up its data file. **Check title sync before the first start.** Starting the Hub with title sync off removes stored session titles. The installed CLI does not load the checkout’s `.env`. If title sync was enabled there, keep it enabled during setup or set `TOKEN_MONITOR_SYNC_SESSION_TITLES=1` for the standalone Hub before its first start. In **Agent + Hub**, the environment variable `TOKEN_MONITOR_SYNC_SESSION_TITLES` overrides both the Hub and local Agent choices. Leave it unset if they differ.
+
+#### Reuse the Hub data file
+
+Run `tm setup` and select **Hub** for a standalone server or **Agent + Hub** if this machine also collects usage. In combined mode, keep the local device ID and the local Agent’s title-sharing choice. At **Allow devices to sync session titles?**, match the old Hub’s setting.
+
+Before starting `tm`, check the port and access settings under **Hub connection** in `tm settings`. Setup offers **This machine only** (`127.0.0.1`) or **Other devices** (all IPv4 interfaces). Remote Agents need the original shared secret.
+
+- **Specific network address** · For a standalone Hub bound to one network interface, set `TOKEN_MONITOR_HOST` to the original address on every start. **Agent + Hub** requires a loopback or wildcard address.
+- **Local Hub with a shared secret** · Choose **This machine only**, then enter the original secret at the optional prompt (stored in plain text in `cli-config.json`), or leave it blank and supply `TOKEN_MONITOR_SECRET` on every start.
+- **SQLite** · In `tm settings`, set **Hub database** to the absolute path of the original `.sqlite` file. Save before starting `tm`.
+- **Legacy JSON** · **Hub database** only accepts SQLite paths. Set `TOKEN_MONITOR_DATA_FILE` to the absolute path of the original `.json` file on every start.
+
+For a standalone Hub service, set `TOKEN_MONITOR_DATA_FILE`, `TOKEN_MONITOR_HOST`, `TOKEN_MONITOR_PORT`, `TOKEN_MONITOR_SECRET` and `TOKEN_MONITOR_SYNC_SESSION_TITLES` in the service environment. For a one-off standalone Hub, `tm hub --dataFile "/absolute/path/to/checkout/data/devices.sqlite"` overrides the data path only for that run. Keep the same network and title settings in effect.
 
 ## When to use it
 
@@ -31,12 +45,28 @@ A machine that already runs the widget does not need the agent: the widget contr
 
 Run **one collector at a time** per user environment. Quit the desktop app before running the agent and stop any agent service or scheduled jobs before opening the app. This includes `once`, `preview` and `--dry-run`, which all start a scan. You can still run `setup`, `doctor` and a standalone Hub. Switching collectors keeps the archives if you use the same data directory. Stop older versions before upgrading both components. Older releases cannot enforce this rule.
 
+### Connect the desktop app over SSH
+
+On a remote server, you can run a local Hub and connect the desktop app over a manual SSH tunnel (use a trusted desktop and server; the desktop app also uploads its own usage).
+
+1. On the server, stop any existing collector. As the user running the AI tools, run `tm setup`, choose **Agent + Hub** → **This machine only**, keep port `17321` and set a shared secret.
+2. Unset any conflicting `TOKEN_MONITOR_HOST`, `TOKEN_MONITOR_PORT`, `TOKEN_MONITOR_SECRET` or `TOKEN_MONITOR_SYNC_SESSION_TITLES` overrides (and check the checkout’s `.env` if running from source), then run `tm` and confirm the Hub listens on `127.0.0.1:17321`.
+3. On your computer, forward the port to the server (`dev-host`):
+
+   ```sh
+   ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:17322:127.0.0.1:17321 dev-host
+   ```
+
+4. In the desktop app, open **Settings → Multi-device Sync → Connect to a hub** (or **Add Hub…** from the Hub menu if a Hub is already configured). Enter `http://127.0.0.1:17322` in **Hub URL** and the shared secret in **Secret**, then click **Save**.
+
+Before stopping the Hub or closing SSH, quit the desktop app (**Quit Token Monitor**) and stop any clients using the tunnel, then close the SSH forward before stopping the Hub.
+
 ## Requirements
 
-- Node.js 22.22.0 or newer, plus npm and git.
+- Node.js 22.22.0 or later and npm. Only source installs require Git.
 - A running hub the agent can reach: the in-widget hub, a Node hub, or a Cloudflare Worker (see [Multi-device sync](../README.md#multi-device-sync)), with its URL and shared secret.
 
-## Install
+## Install from source
 
 ```bash
 node --version   # must report v22.22.0 or newer
@@ -83,43 +113,59 @@ Restart the agent after changing `TZ` in its service environment. If `TZ` is uns
 
 Title sync is off by default and needs opt-in on both the Hub and agent. For the agent, use `TOKEN_MONITOR_SYNC_SESSION_TITLES=1` or `--sync-session-titles`. The widget's title-display setting is independent. See the [title-sync API](API.md#put-apisynctitlesdeviceid) for protocol and legacy-agent cleanup details.
 
-Before deleting or moving the agent's state directory (`TOKEN_MONITOR_SHARED_DIR`, if set), stop the agent/service and run `npm run agent:once -- --sync-session-titles=false` with the original Hub URL, credentials, Device ID and state directory. Keep the state until revocation is confirmed; pending cleanup or state warnings mean it must be retained. This command still collects and uploads usage without titles after cleanup.
+**Agent + Hub** · Stop the combined process. In `tm settings` (Git checkout: `npm run tm -- settings`), turn off **Share session titles** for the local Agent. To preserve other devices’ titles, make sure **Allow title sync** is on for the Hub, even if an environment variable previously enabled it. Select **Save changes** before removing the override.
 
-To avoid another usage upload, delete the old device on the old Hub instead. Keep the original agent stopped so it cannot recreate the device. Revocation does not remove exported copies or backups.
+Unset `TOKEN_MONITOR_SYNC_SESSION_TITLES` in the launch environment, including the service configuration or checkout’s `.env`. Restart the saved combined role with `tm` (Git checkout: `npm run tm`) using the original device ID, Hub connection and state directory. Keep the state until the Hub confirms revocation. If you see pending cleanup or state warnings, leave the process running to retry and resolve any connection or storage errors.
+
+**Standalone Agent only.** Before deleting or moving the agent's state directory (`TOKEN_MONITOR_SHARED_DIR`, if set), stop the agent/service and run `tm once --sync-session-titles=false` (Git checkout: `npm run agent:once -- --sync-session-titles=false`) with the original Hub URL, credentials, Device ID and state directory. Keep the state until revocation is confirmed; pending cleanup or state warnings mean it must be retained. This command still collects and uploads usage without titles after cleanup.
+
+To avoid another usage upload, delete the old device on the old Hub instead. Keep the original agent stopped so it cannot recreate the device. Revocation does not remove exported copies or backups. Deleting the device also removes its usage record.
 
 ## Verify
+
+**Agent + Hub** · Start the saved role with `tm` (`npm run tm` in a checkout). Check that the local device appears on the Hub dashboard. Skip the standalone examples below.
+
+**Standalone Agent** · `tm preview`, `tm once` and `tm run` use the standalone Agent settings. They do not start the local Hub or use the combined role’s port and secret. Check the destination with `tm doctor` before uploading.
 
 Print the summary the agent would send, without posting it to the hub:
 
 ```bash
-npm run agent:once -- --dry-run
+tm preview
+# Git checkout
+# npm run agent:once -- --dry-run
 ```
 
 Then post one real snapshot and check that the device appears in a connected widget:
 
 ```bash
-npm run agent:once
+tm once
+# Git checkout
+# npm run agent:once
 ```
 
 ## Run continuously
 
+For **Agent + Hub**, use `tm` (`npm run tm` in a checkout) in both terminals and service managers. For a **standalone Agent**, use the following command.
+
 ```bash
-npm run agent
+tm run
+# Git checkout
+# npm run agent -- run
 ```
 
 The long-running agent watches tool data and posts updates within seconds, with a periodic rescan as a fallback. Stop it with Ctrl-C.
 
 To keep it running unattended, start it from your platform's service manager, such as a systemd user service, a launchd agent, or Task Scheduler. Whichever you use:
 
-- Run it as your own user, from the checkout directory. The agent reads tool data from the home directory of the account it runs as.
-- Put Node on its `PATH`. Service managers start with a minimal `PATH`; add the directory that contains `node` (`dirname "$(command -v node)"` on macOS and Linux). Version managers such as nvm put the Node version in that path, so update it after upgrading Node.
+- Run the service as the user whose tool data the Agent reads. For a Git checkout, set the working directory to the checkout root.
+- Include the directories containing `node` and either `tm` (global install) or `npm` (checkout) in the service’s `PATH`. On macOS and Linux, use `command -v node && command -v tm` to locate the installed commands. Check these paths after upgrading Node with a version manager such as nvm.
 - Restart it whenever it exits. The agent exits with status 0 on SIGTERM and SIGHUP, so a restart-on-failure policy such as systemd's `Restart=on-failure` leaves it stopped; use `Restart=always` or your manager's equivalent.
 
 On a Windows desktop, the widget is usually the better choice.
 
-Where a long-running process is not an option, run `npm run agent:once` from a scheduler such as cron instead. Each run does a full scan, so updates arrive only as often as the schedule fires.
+For a standalone Agent without a long-running process, run `tm once` (Git checkout: `npm run agent:once`) from a scheduler such as cron instead. Each run does a full scan, so updates arrive only as often as the schedule fires.
 
-## Update
+## Update a Git checkout
 
 Stop the agent or its service first: `npm ci` replaces `node_modules`, including the tokscale binary the agent runs.
 
@@ -135,7 +181,7 @@ Then start it again. The next start fetches the pinned tokscale build if it chan
 
 Before removing the state directory, complete [title-sync cleanup](#title-sync-state-and-migration) if this agent has ever shared titles. Deleting the local journal alone does not revoke titles on old Hubs.
 
-Stop and remove the service, delete the checkout, and delete the agent's state directory: `~/.config/Token Monitor/` on Linux, `~/Library/Application Support/Token Monitor/` on macOS, `%APPDATA%\Token Monitor\` on Windows (or `TOKEN_MONITOR_SHARED_DIR` if you set it). On a machine that also has the widget installed, this is the widget's data directory too. tokscale keeps its settings and pricing cache in `%APPDATA%\tokscale\` on Windows and `~/.config/tokscale/` elsewhere; delete it too unless you also use the tokscale CLI. To remove the device from the dashboard, delete it from a connected widget's device list.
+Stop and remove the service. Back up the Hub database and any other data you need before removing a checkout or state directory. Uninstall the global CLI with `npm uninstall -g token-monitor-cli` or remove the checkout. Keep the state directory if the widget or Hub still uses it. The default npm Hub database is in `hub/devices.sqlite` inside this directory. State directory locations: `$XDG_CONFIG_HOME/Token Monitor/` (default `~/.config/Token Monitor/`) on Linux, `~/Library/Application Support/Token Monitor/` on macOS, `%APPDATA%\Token Monitor\` on Windows (or `TOKEN_MONITOR_SHARED_DIR` if you set it). Keep the Tokscale directory. The widget and Tokscale CLI may still use its custom pricing and settings. To remove the device from the dashboard, delete it from a connected widget's device list.
 
 ## Troubleshooting
 
@@ -144,4 +190,4 @@ Stop and remove the service, delete the checkout, and delete the agent's state d
 - **Requests go through a proxy:** add the hub host to `NO_PROXY` and `no_proxy`, or unset the proxy variables for the agent.
 - **Two devices replace each other:** give each machine its own `TOKEN_MONITOR_DEVICE_ID`.
 - **Totals are doubled:** two collectors are reading the same tool data, for example the Windows widget's WSL scan and an agent inside WSL. Narrow `TOKEN_MONITOR_CLIENTS` on one of them; the hub adds device totals and does not deduplicate sessions across devices.
-- **A tool reports no usage:** run `npm run agent:once -- --dry-run` and check whether the tool appears in the summary; if not, make sure it is listed in `TOKEN_MONITOR_CLIENTS` (or that the variable is unset) and that its data lives under this user's home directory.
+- **A tool reports no usage:** run `tm preview` (Git checkout: `npm run agent:once -- --dry-run`) and check whether the tool appears in the summary; if not, make sure it is listed in `TOKEN_MONITOR_CLIENTS` (or that the variable is unset) and that its data lives under this user's home directory.

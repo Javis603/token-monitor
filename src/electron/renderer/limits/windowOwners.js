@@ -30,6 +30,7 @@
     ollama: require('../providers/ollama/windows'),
     claude: require('../providers/claude/windows'),
     hark: require('../providers/hark/windows'),
+    hermes: require('../providers/hermes/windows'),
     manus: require('../providers/manus/windows'),
     mistral: require('../providers/mistral/windows'),
     notion: require('../providers/notion/windows'),
@@ -69,6 +70,7 @@
     owners.ollama = factories.ollama(capabilities);
     owners.claude = factories.claude(capabilities);
     owners.hark = factories.hark(capabilities);
+    owners.hermes = factories.hermes(capabilities);
     owners.manus = factories.manus(capabilities);
     owners.mistral = factories.mistral(capabilities);
     owners.notion = factories.notion(capabilities);

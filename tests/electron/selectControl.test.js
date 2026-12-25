@@ -183,6 +183,18 @@ test('enhancement preserves source interface and links accessible name and descr
   f.control.destroy();
 });
 
+test('the visible trigger follows hint changes independently of its accessible description', () => {
+  const f = harness();
+  f.select.setAttribute('interestfor', 'period-hint');
+  f.control.sync();
+  assert.equal(f.trigger.getAttribute('interestfor'), 'period-hint');
+  f.select.removeAttribute('interestfor');
+  f.control.sync();
+  assert.equal(f.trigger.getAttribute('interestfor'), null);
+  assert.equal(f.trigger.getAttribute('aria-describedby'), 'mode-description');
+  f.control.destroy();
+});
+
 test('option confirmation emits input and change once; same value emits neither', () => {
   const f = harness();
   const events = [];
@@ -349,6 +361,20 @@ test('option annotations sit beside the label and remain part of its accessible 
   assert.equal(row.children[1].children[1].hidden, true);
   assert.equal(row.children[2].textContent, 'Detected');
   assert.equal(row.getAttribute('aria-describedby'), row.children[2].id);
+  f.control.destroy();
+});
+
+test('a custom value label replaces only the trigger text and falls back to the option label', () => {
+  let resolved = 'This device';
+  const f = harness({ controlOptions: { getValueLabel: option => (option.value === 'local' ? resolved : '') } });
+  assert.equal(f.trigger.children[1].textContent, 'This device');
+  assert.equal(f.popup.children[0].getAttribute('aria-label'), f.select.options[0].textContent.trim());
+  resolved = 'Another device';
+  f.control.sync();
+  assert.equal(f.trigger.children[1].textContent, 'Another device');
+  f.select.value = 'client';
+  f.control.sync();
+  assert.equal(f.trigger.children[1].textContent, f.select.options[1].textContent.trim());
   f.control.destroy();
 });
 

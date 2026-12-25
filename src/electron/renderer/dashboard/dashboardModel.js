@@ -23,11 +23,12 @@
     isNode ? require('../tokenRatePresentation') : win?.TokenMonitorTokenRate,
     isNode ? require('../accountIdentity') : win?.TokenMonitorAccountIdentity,
     isNode ? require('../sessionRows') : win?.TokenMonitorSessionRows,
-    isNode ? require('../../../shared/providers/reasonix/sessionGuard') : win?.TokenMonitorReasonixSessionGuard
+    isNode ? require('../../../shared/providers/reasonix/sessionGuard') : win?.TokenMonitorReasonixSessionGuard,
+    isNode ? require('../../../shared/limits/accountScope') : win?.TokenMonitorLimitAccountScope
   );
   if (isNode) module.exports = api;
   if (win) win.TokenMonitorDashboardModel = api;
-})(typeof window !== 'undefined' ? window : null, /** @param {typeof import('../../../shared/dashboardUsage')} dashboardUsage @param {any} usageCharts @param {any} vendorPresentation @param {any} deviceKindApi @param {any} deviceBreakdown @param {any} projectRowsApi @param {any} homeOverviewApi @param {any} balanceDisplay @param {any} sessionLive @param {any} clientCatalog @param {any} fixedPeriodRanges @param {any} limitProvidersApi @param {any} limitUsageItemsApi @param {any} limitProviderOrderApi @param {any} tokenRateApi @param {any} accountIdentityApi @param {any} sessionRowsApi @param {any} reasonixSessionGuard */ function createDashboardModelApi(
+})(typeof window !== 'undefined' ? window : null, /** @param {typeof import('../../../shared/dashboardUsage')} dashboardUsage @param {any} usageCharts @param {any} vendorPresentation @param {any} deviceKindApi @param {any} deviceBreakdown @param {any} projectRowsApi @param {any} homeOverviewApi @param {any} balanceDisplay @param {any} sessionLive @param {any} clientCatalog @param {any} fixedPeriodRanges @param {any} limitProvidersApi @param {any} limitUsageItemsApi @param {any} limitProviderOrderApi @param {any} tokenRateApi @param {any} accountIdentityApi @param {any} sessionRowsApi @param {any} reasonixSessionGuard @param {typeof import('../../../shared/limits/accountScope')} accountScope */ function createDashboardModelApi(
   dashboardUsage,
   usageCharts,
   vendorPresentation,
@@ -45,7 +46,8 @@
   tokenRateApi,
   accountIdentityApi,
   sessionRowsApi,
-  reasonixSessionGuard
+  reasonixSessionGuard,
+  accountScope
 ) {
   const { summarizeHeroActivity, computeTokenAnatomy } = dashboardUsage;
 
@@ -1013,7 +1015,7 @@
     if (providerOptions.length === 0) return [];
     const showUsed = Boolean(settings?.showLimitUsed);
 
-    const colors = { ...(usageCharts?.clientColors || {}), factory: usageCharts?.clientColors?.droid || '#888888' };
+    const colors = { ...(usageCharts?.clientColors || {}), ...(usageCharts?.modelColors || {}), factory: usageCharts?.clientColors?.droid || '#888888' };
     const maskEmail = settings?.maskLimitAccountEmails === true;
     const showProviderTitle = settings?.showHomeLimitProviderNames === true || settings?.showToolIcons === false;
     /** @param {unknown} value */
@@ -1048,9 +1050,20 @@
             const id = String(provider?.provider || '').trim().toLowerCase();
             const option = providerOptions.find(entry => entry.id === id);
             const label = option?.label || String(provider?.provider || id);
-            if (!Array.isArray(providerEntries) || providerEntries.length <= 1) return label;
+            if (!Array.isArray(providerEntries) || providerEntries.length <= 1) {
+              // Stats reach this page without the user's renames, which the settings hold.
+              const [named] = accountIdentityApi.withAccountDisplayNames([provider], settings);
+              const soleTitle = accountScope.soleAccountTitle(named);
+              if (!soleTitle) return label;
+              return showProviderTitle ? `${label} · ${soleTitle}` : soleTitle;
+            }
+            const source = String(provider?.source || '').trim().toLowerCase();
+            const museSource = id === 'muse'
+              ? (source === 'cli' ? 'Code' : source === 'web' ? 'Web' : '')
+              : '';
             const accountTitle = accountIdentityApi?.accountTitleLabel?.(provider, providerEntries, { maskEmail, index })
-              || String(provider?.accountLabel || provider?.accountName || provider?.label || provider?.region || '').trim();
+              || String(provider?.accountLabel || provider?.accountName || provider?.label || provider?.region || '').trim()
+              || museSource;
             if (!accountTitle) return label;
             return showProviderTitle ? `${label} · ${accountTitle}` : accountTitle;
           }
@@ -1060,7 +1073,7 @@
     return accounts.map(/** @param {any} account */ (account) => {
       const providerId = String(account.providerId || '').toLowerCase();
       const iconId = String(account.iconId || providerId || '').toLowerCase();
-      const iconClass = hasBrandMask(iconId) ? `home-list-mark row-icon row-icon-${iconId}` : '';
+      const iconClass = hasBrandMask(iconId) ? `home-list-mark row-icon row-icon-${iconId} limit-icon` : '';
       const rawWindows = Array.isArray(account.windows) ? account.windows : [];
       const windows = rawWindows.map(/** @param {any} win */ (win) => {
         const isCredits = balanceDisplay ? balanceDisplay.isCreditsWindow(win) : win.metric === 'credits';

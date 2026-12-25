@@ -8,7 +8,8 @@ const placements = require('../../shared/plugins/placements');
 const trayLayout = require('../../shared/trayLayout');
 const { defaultEdgeDockItems, normalizeEdgeDockItems, MAX_ITEMS: MAX_EDGE_DOCK_ITEMS } = require('../renderer/edgeDock/items');
 
-const PLACEMENT_SURFACES = Object.freeze(['home', 'edgeDock', 'tray', 'notch', 'page']);
+const DASHBOARD_SURFACES = ['dashboard', 'dashboardPage'];
+const PLACEMENT_SURFACES = Object.freeze(['home', 'edgeDock', 'tray', 'notch', 'page', ...DASHBOARD_SURFACES]);
 
 function summaryBitmapRefs(settings) {
   if (settings.notchSummaryEnabled === false) return [];
@@ -25,6 +26,8 @@ function placementsFor(settings, ref) {
   const token = placements.homeToken(ref);
   const hidden = new Set(splitList(settings?.hiddenHomeModules));
   return {
+    dashboard: settings?.pluginDashboard?.dashboard.includes(ref) || false,
+    dashboardPage: settings?.pluginDashboard?.dashboardPage.includes(ref) || false,
     page: placements.normalizeRefList(settings?.pluginMainPages, 32).includes(ref),
     home: splitList(settings?.homeModuleOrder).includes(token) && !hidden.has(token),
     edgeDock: (normalizeEdgeDockItems(settings?.edgeDockItems) || []).some((item) => item.type === 'plugin' && item.ref === ref),
@@ -44,6 +47,16 @@ function trayItemId(ref) {
 function placementPatch(settings, { ref, surface, placed }, context = {}) {
   if (!placements.isRef(ref)) throw new Error('invalid plugin view');
   if (!PLACEMENT_SURFACES.includes(surface)) throw new Error('unknown surface');
+  if (DASHBOARD_SURFACES.includes(surface)) {
+    const layout = placements.normalizeDashboard(settings.pluginDashboard);
+    const refs = layout[surface];
+    if (placed && !refs.includes(ref)) {
+      if (refs.length >= 32) throw new Error('page-full');
+      refs.push(ref);
+    }
+    if (!placed) layout[surface] = refs.filter(entry => entry !== ref);
+    return { pluginDashboard: placements.normalizeDashboard(layout) };
+  }
   if (surface === 'page') {
     const pages = placements.normalizeRefList(settings.pluginMainPages, 32).filter(entry => entry !== ref);
     if (placed) {
@@ -105,8 +118,12 @@ function removePluginPlacements(settings, id) {
     trayCustomLayout: { ...trayLayout.normalizeTrayLayout(settings.trayCustomLayout), items: trayLayout.normalizeTrayLayout(settings.trayCustomLayout).items.filter(item => !(item.type === 'plugin' && owns(item.ref))) },
     ...(Object.hasOwn(settings, 'pluginContentOrder') ? { pluginContentOrder: Object.fromEntries(Object.entries(placements.normalizeContentOrder(settings.pluginContentOrder)).map(([target, refs]) => [target, refs.filter(ref => !owns(ref))])) } : {}),
     pluginContentSelections: Object.fromEntries(Object.entries(placements.normalizeContentSelections(settings.pluginContentSelections)).filter(([, ref]) => !owns(ref))),
+    ...(Object.hasOwn(settings, 'pluginDashboard') ? {
+      pluginDashboard: Object.fromEntries(Object.entries(placements.normalizeDashboard(settings.pluginDashboard))
+        .map(([key, refs]) => [key, refs.filter(ref => !owns(ref))]))
+    } : {}),
     pluginMainPages: placements.normalizeRefList(settings.pluginMainPages, 32).filter(ref => !owns(ref)),
     notchPluginPages: placements.normalizeNotchPluginPages(settings.notchPluginPages).filter(ref => !owns(ref))
   };
 }
-module.exports = { summaryBitmapRefs, PLACEMENT_SURFACES, placementPatch, placementsFor, removePluginPlacements };
+module.exports = { DASHBOARD_SURFACES, summaryBitmapRefs, PLACEMENT_SURFACES, placementPatch, placementsFor, removePluginPlacements };

@@ -85,7 +85,7 @@
     const owner = slotOwner(candidates, row.accountKey, row.accountKeyAliases);
     return owner?.credentialFor ? candidates.find(slot => slot.id === owner.credentialFor) : owner;
   }
-  function applyAccountOrder(records, slotsByProvider, localDeviceId = '', presentation = {}) {
+  function applyAccountOrder(records, slotsByProvider, localDeviceId = '', presentation = {}, maskEmails = false) {
     const result = records.map(row => {
       const slots = slotsByProvider[row.provider] || [];
       const owner = readingOwner(slots, row);
@@ -94,7 +94,7 @@
       const key = selectionKey(row.provider, owner || row, owner?.accountKey || row.accountKey);
       const group = presentation[row.provider];
       const label = presentationLabel(owner, key, group);
-      if (label) return { ...row, accountDisplayName: label };
+      if (label) return { ...row, accountDisplayName: accountIdentity.maskEmailName(label, maskEmails) };
       if (Object.hasOwn(group?.labels || {}, key)) {
         const { accountDisplayName: _previous, ...cleared } = row;
         return cleared;
@@ -235,7 +235,8 @@
         try {
           const result = await operation();
           if (result.ok === false) {
-            if (result.errorCode !== 'slotLimit') error();
+            // A refused name is shown on its field, not as a failed operation.
+            if (!['slotLimit', 'invalidName'].includes(result.errorCode)) error();
             return result;
           }
           if (result.presentation) presentation = result.presentation[form.id] || {};
@@ -273,8 +274,9 @@
       const permission = permissions(slot);
       if (isBusy() || (slot && permission[operation] === false)) return Promise.resolve({ ok: false });
       if (operation === 'planLabel') {
-        if (!slot || !supportsManualPlanLabel(accountReading(slot))) return Promise.resolve({ ok: false });
-        return enqueue(() => ipc.presentation(form.id, selectionKey(form.id, slot), operation, args[1]));
+        const reading = slot && accountReading(slot);
+        if (!supportsManualPlanLabel(reading)) return Promise.resolve({ ok: false });
+        return enqueue(() => ipc.presentation(form.id, selectionKey(form.id, reading), operation, args[1]));
       }
       if (operation === 'move') {
         if (presentationPending || (operationsPending > 0 && remoteAccounts().some(slot => slot.id === args[0])) || rowDrag.isDragging()) return;
@@ -289,12 +291,14 @@
           return ipc.presentation(form.id, key, 'order', keys);
         }).finally(() => { presentationPending--; preserveScroll(render); });
       }
-      const remote = remoteAccounts().find(slot => slot.id === args[0])
-        || (operation === 'rename' && slots.find(slot => slot.id === args[0] && slot.source === 'environment'));
+      // A local CLI row can change owners before a queued rename runs.
+      const presentationSlot = remoteAccounts().find(row => row.id === args[0])
+        || (operation === 'rename' && ['environment', 'local-cli'].includes(slot?.source) && slot);
+      const renameKey = presentationSlot && selectionKey(form.id, presentationSlot);
       operationsPending++;
       preserveScroll(render);
-      return enqueue(() => remote
-        ? ipc.presentation(form.id, selectionKey(form.id, remote), 'rename', args[1])
+      return enqueue(() => presentationSlot
+        ? ipc.presentation(form.id, renameKey, 'rename', args[1])
         : ipc[operation](form.id, ...args)).finally(() => { operationsPending--; preserveScroll(render); });
     };
     const rowDrag = dragController.createRowDragController({
@@ -310,6 +314,8 @@
         const group = activeAccounts().filter(account => account.accountKey && !account.credentialFor);
         const previous = group.map(slot => slot.id);
         if (previous.length !== order.length || previous.some(key => !order.includes(key))) return { changed: false };
+        // Rendering is frozen during a drag, but a stable slot can change owners.
+        if (group.some(slot => rows.get(slot.id)?.renderedKey !== selectionKey(form.id, slot))) return { changed: false };
         const previousOrder = presentation.order;
         const next = [...new Set(order.map(id => selectionKey(form.id, group.find(slot => slot.id === id))))];
         const changed = order.some((key, index) => key !== previous[index]);
@@ -581,6 +587,11 @@
       const fits = declared.filter(source => !['apiKey', 'web'].includes(source.kind));
       return fits.length === 1 ? fits[0] : null;
     }
+    function cancelInlineEdit(item) {
+      const edit = item.editing;
+      item.editing = null;
+      edit?.input.remove();
+    }
     function rowFor({ id, source }) {
       if (rows.has(id)) return rows.get(id);
       const el = make('div', 'slot-row');
@@ -605,14 +616,13 @@
         rowDrag.startRowDrag(event, id);
       });
       // Each row owns its inline editor, so one row cannot invalidate another's.
-      const item = { el, name, status, sourceIcon, actions, editing: false, renameRevision: 0, slot: null };
+      const item = { el, name, status, sourceIcon, actions, editing: null, slot: null, renderedKey: null };
       const editLabel = (plan) => {
         const allowed = plan ? supportsManualPlanLabel(accountReading(item.slot)) : permissions(item.slot).rename !== false;
         if (item.editing || isBusy() || !allowed) return;
-        item.editing = true;
-        const revision = ++item.renameRevision;
         const input = make('input', 'slot-rename');
         const key = selectionKey(form.id, item.slot);
+        item.editing = { input, key };
         const initialValue = plan ? effectivePlanLabel(item.slot, accountReading(item.slot)) : presentationLabel(item.slot, key, presentation);
         input.value = initialValue;
         if (plan) input.maxLength = 256;
@@ -626,14 +636,12 @@
         item.renameButton.classList.add('hidden');
         let saving = false;
         let composing = false;
-        const current = () => item.editing && revision === item.renameRevision;
+        const current = () => item.editing?.input === input;
         const finish = () => {
           if (!current()) return;
           const restoreFocus = document.activeElement === input;
           // Invalidate before removing the input: its resulting blur must not save.
-          item.renameRevision++;
-          item.editing = false;
-          if (plan) input.remove();
+          cancelInlineEdit(item);
           preserveScroll(render);
           if (restoreFocus) (plan ? item.menuTrigger : item.renameButton).focus({ preventScroll: true });
         };
@@ -691,7 +699,7 @@
         };
         const up = action('up', () => run('move', id, 'up'));
         const down = action('down', () => run('move', id, 'down'));
-        const pause = action('pause', () => run('setEnabled', id, !item.slot.enabled));
+        const pause = action('pause', () => run('setEnabled', id, !(item.slot.managedEnabled ?? item.slot.enabled)));
         let confirmingRemove = false;
         const updateRemove = () => {
           localized(remove, `settings.slots.${confirmingRemove ? 'confirmRemove' : 'remove'}`);
@@ -829,6 +837,21 @@
       return candidates.find(row => row.accountKey === slot.accountKey)
         || candidates.find(row => readingOwner(owners, row) === slot);
     }
+    function connectionReading(slot, reading) {
+      if (!slot.connectionKeys || slot.enabled === false || slot.credentialFor || connection.isFresh(reading)
+        || (reading && (reading.source !== 'api' || !slot.connectionKeys.includes(reading.accountKey)))) return reading;
+      // Matching products still own their individual readings. Share health only
+      // for local observations with an unambiguous credential owner.
+      const enabledSlots = slots.filter(other => other.enabled !== false);
+      const siblings = readings.filter(row => {
+        if (row.provider !== form.id || row.source !== 'api' || row.removed
+          || (row.sourceDeviceId && row.sourceDeviceId !== localDeviceId)
+          || !slot.connectionKeys.includes(row.accountKey)) return false;
+        const owner = readingOwner(enabledSlots, row);
+        return (!owner || owner === slot) && !enabledSlots.some(other => other !== slot && other.productKeys?.includes(row.accountKey));
+      });
+      return siblings.find(connection.isFresh) || siblings.find(row => row.status === 'unauthorized') || reading || siblings[0];
+    }
     function matchingObservation(slot, row) {
       if (slot.credentialFor || row.provider !== form.id || row.removed || !row.accountKey) return false;
       const owners = slot.source === 'remote' ? [slot] : slots;
@@ -939,7 +962,7 @@
         : localReading(slot);
     }
     function effectivePlanLabel(slot, reading) {
-      const custom = supportsManualPlanLabel(reading) ? presentation.planLabels?.[selectionKey(form.id, slot)] : undefined;
+      const custom = supportsManualPlanLabel(reading) ? presentation.planLabels?.[selectionKey(form.id, reading)] : undefined;
       return custom ?? accountPlan(form.id, slot, reading);
     }
     function render() {
@@ -950,13 +973,19 @@
       const addHidden = isAddHidden();
       add.classList.toggle('hidden', addHidden);
       add.disabled = addHidden || Boolean(addBlocked()) || (editorOwner === undefined && !addCanToggle() && Boolean(isBusy()));
-      for (const [id, item] of rows) if (!active.some(slot => slot.id === id)) { item.el.remove(); rows.delete(id); }
+      for (const [id, item] of rows) if (!active.some(slot => slot.id === id)) {
+        cancelInlineEdit(item);
+        item.el.remove();
+        rows.delete(id);
+      }
       const displayed = active.map(slot => {
         const reading = accountReading(slot);
-        const accountDisplayName = accountName({ ...slot, accountEmail: maskEmail(slot.accountEmail || '') },
-          reading ? { ...reading, accountEmail: maskEmail(reading.accountEmail || ''), email: maskEmail(reading.email || '') } : reading,
-          t, presentation);
-        return { id: slot.id, accountKey: selectionKey(form.id, slot), accountDisplayName, reading, slot, status: rowStatus(slot, reading) };
+        const healthReading = connectionReading(slot, reading);
+        // Pick the name from raw fields and mask it once: a chosen name may
+        // itself be an email address, and masking is not idempotent.
+        const named = accountName(slot, reading, t, presentation);
+        const accountDisplayName = accountIdentity.isEmailName(named) ? maskEmail(named) : named;
+        return { id: slot.id, accountKey: selectionKey(form.id, slot), accountDisplayName, reading, healthReading, slot, status: rowStatus(slot, healthReading) };
       });
       const statuses = new Map(displayed.map(({ id, status }) => [id, status]));
       const peersByName = new Map();
@@ -967,8 +996,10 @@
       }
       const liveIds = new Set();
       displayed.forEach((account, index) => {
-        const { slot, reading, status } = account;
+        const { slot, reading, healthReading, status } = account;
         const item = rowFor(slot);
+        if (item.editing && item.editing.key !== account.accountKey) cancelInlineEdit(item);
+        item.renderedKey = account.accountKey;
         item.slot = slot;
         item.el.dataset.slotDraggable = 'true';
         if (!item.editing) {
@@ -1025,22 +1056,22 @@
           && ['rename', 'move', 'replace', 'setEnabled', 'remove'].every(operation => permission[operation] === false));
         item.renameButton.disabled = isBusy();
         item.renameAction?.classList.toggle('hidden', permission.rename === false);
-        item.renameButton.classList.toggle('hidden', item.editing || permission.rename === false);
-        item.name.parentElement.classList.toggle('is-editing', item.editing);
+        item.renameButton.classList.toggle('hidden', Boolean(item.editing) || permission.rename === false);
+        item.name.parentElement.classList.toggle('is-editing', Boolean(item.editing));
         item.el.classList.toggle('slot-paused', !slot.enabled);
         item.status.className = sharesStatus ? 'slot-status' : `slot-status slot-${status}`;
-        const lane = rowSource(slot, reading);
+        const lane = rowSource(slot, healthReading);
         const iconKind = slot.sourceIconKind || lane?.kind;
         if (iconKind) item.sourceIcon.dataset.kind = iconKind;
         else delete item.sourceIcon.dataset.kind;
-        const quota = reading ?? slot.observation;
+        const quota = healthReading ?? slot.observation;
         const liveLane = lane && lane.kind === iconKind && status === 'connected'
           && connection.isFresh(quota) ? lane : null;
         item.sourceIcon.classList.toggle('is-live', Boolean(liveLane));
         if (liveLane && slot.source !== 'remote' && (!quota.sourceDeviceId || quota.sourceDeviceId === localDeviceId)) {
           liveIds.add(liveLane.id);
         }
-        const statusText = statusLabel(status, slot, reading);
+        const statusText = statusLabel(status, slot, healthReading);
         item.status.textContent = sharesStatus ? '' : status === 'connected' ? source || statusText : statusText;
         if (sharesStatus) item.status.removeAttribute('aria-label');
         else item.status.setAttribute('aria-label', [statusText, source].filter(Boolean).join(' · '));
@@ -1048,7 +1079,7 @@
           const kind = credentialKind(slot, reading);
           localized(item.replace, `settings.slots.${kind ? `replace${kind}` : 'replaceTitle'}`);
           item.updateRemove();
-          item.pause.dataset.slotAction = slot.enabled ? 'pause' : 'resume';
+          item.pause.dataset.slotAction = (slot.managedEnabled ?? slot.enabled) ? 'pause' : 'resume';
           localized(item.pause, `settings.slots.${item.pause.dataset.slotAction}`);
           const pending = presentationPending > 0 || operationsPending > 0 || isBusy();
           item.pause.disabled = pending; item.replace.disabled = pending; item.remove.disabled = pending;
@@ -1065,7 +1096,7 @@
           item.discoveredNote = localized(make('div', 'settings-note'), 'settings.slots.discovered', { source: slot.sourceName });
           item.el.querySelector('.plugin-menu')?.append(item.discoveredNote);
         }
-        renderDevices(item, slot, reading, status, source, permission);
+        renderDevices(item, slot, healthReading, status, source, permission);
         const parent = list;
         const before = [...parent.children].filter(node => node !== editorReveal)[index];
         if (before !== item.el) {
@@ -1104,7 +1135,7 @@
       preserveScroll(render);
     }, summary() {
       const accounts = activeAccounts();
-      const linked = new Set(accounts.filter(slot => rowStatus(slot, accountReading(slot)) === 'connected')
+      const linked = new Set(accounts.filter(slot => rowStatus(slot, connectionReading(slot, accountReading(slot))) === 'connected')
         .map(slot => slot.credentialFor || slot.id)).size;
       return { total: accounts.filter(slot => !slot.credentialFor).length, linked };
     }, openEditor };

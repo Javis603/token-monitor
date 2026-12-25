@@ -110,6 +110,23 @@ test('a hidden floating-bubble state update changes state without touching DOM',
   assert.equal(scheduledRenders, 1);
 });
 
+test('an open recap invitation never covers the collapsed bubble', () => {
+  const classList = { toggle() {} };
+  let putAside = 0;
+  const applyFloatingBubbleState = rendererFunction('applyFloatingBubbleState', 'const BUBBLE_CONTENT_VALUES', {
+    document: { documentElement: { classList }, body: { classList } },
+    isRendererWindowHidden: () => false,
+    invalidateHubPairingQr() {}, syncPluginTrayDemand() {}, syncPluginLimitsDemand() {},
+    state: { floatingBubble: { collapsed: false, side: null } },
+    els: {}, t: (key) => key,
+    recapInvite: { putAside() { putAside += 1; } }
+  });
+  applyFloatingBubbleState({ collapsed: false }, { renderContent: false });
+  assert.equal(putAside, 0);
+  applyFloatingBubbleState({ collapsed: true, side: 'left' }, { renderContent: false });
+  assert.equal(putAside, 1);
+});
+
 test('hidden payloads keep the latest state and tray updates before visible rendering resumes', () => {
   let hidden = true;
   let latestStats = null;
@@ -247,7 +264,7 @@ test('leaving Settings no longer needs a catch-up repaint', () => {
   // The main surface keeps rendering behind the overlay, so neither exit path
   // may repaint merely because Settings happened to be open.
   assert.doesNotMatch(settingsToggle, /render\(\)/);
-  assert.match(settingsToggle, /if \(settingsOpen\) \{\s+hideHomeTrendTooltip\(\);\s+resetMainViewSettings\(\);\s+syncSettingsForm\(\);\s+\} else \{/);
+  assert.match(settingsToggle, /if \(settingsOpen\) \{\s+if \(state\.viewSwitcherOpen\) setViewSwitcherOpen\(false\);\s+hideHomeTrendTooltip\(\);\s+resetMainViewSettings\(\);\s+syncSettingsForm\(\);\s+\} else \{/);
   assert.doesNotMatch(trayView, /settingsWasOpen/);
   // Tray navigation to the view already on screen still repaints, because it
   // clears the open session and nothing else redraws that.
@@ -448,10 +465,8 @@ test('a hidden Session detail result waits for the main surface to return', () =
   assert.equal(request.renderOptions, null);
 
   const renderBody = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
-  const sessionBranch = renderBody.slice(
-    renderBody.indexOf('} else if (state.openSession) {'),
-    renderBody.indexOf('} else {', renderBody.indexOf('} else if (state.openSession) {'))
-  );
+  const start = renderBody.indexOf('if (state.openSession.renderOptions) {');
+  const sessionBranch = renderBody.slice(start, renderBody.indexOf('void refreshOpenSessionDetail();', start));
   assert.match(sessionBranch, /state\.openSession\.renderOptions[\s\S]*renderSessionDetail/);
 });
 

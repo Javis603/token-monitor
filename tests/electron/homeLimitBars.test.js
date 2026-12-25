@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { resettableSettingsDefaults } = require('../../src/electron/settings/defaults.mts');
+const { normalizeViewPatch, readViewPreferences } = require('../../src/electron/settings/viewPreferences.mts');
 const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 const preferences = require('../../src/electron/renderer/homeModulePreferences');
@@ -45,7 +46,8 @@ function resolveHomeRows(providers, settings = {}) {
     limitWindowsView: view,
     limitAccountTitle: view.limitAccountTitle,
     ...windowLabels,
-    clientColors: {}
+    clientColors: {},
+    modelColors: {}
   });
 }
 
@@ -232,6 +234,8 @@ function renderHomeWindows(windows, settings = {}, plan = '', providerId = '', l
   const app = read('src/electron/renderer/app.js');
   const start = app.indexOf('function homeLimitWindowLabel(');
   const end = app.indexOf('function renderHomeModelModule(', start);
+  // The production reading formatter, so a test can verify its output.
+  const formatter = app.match(/function formatHomeLimitWindowValue\([\s\S]*?\n}\n/)?.[0] || '';
   const context = {
     document,
     state: { settings },
@@ -240,8 +244,6 @@ function renderHomeWindows(windows, settings = {}, plan = '', providerId = '', l
     homeLimitRows: () => [{ name: providerId || 'Claude', providerId, plan, color: '#d97757', windows, ...rowExtra }],
     applyHomeListMark() {},
     iconKindFor: () => 'claude',
-    formatHomeLimitWindowValue: (window, showUsed) => window.percentReading
-      ? `${limitFillPercent(window.remainingPercent, window.usedPercent, showUsed)}%` : 'value',
     isCreditsWindow: (window) => window.metric === 'credits',
     limitFillPercent,
     optionalFiniteNumber: (value) => value == null || !Number.isFinite(Number(value)) ? null : Number(value),
@@ -253,11 +255,13 @@ function renderHomeWindows(windows, settings = {}, plan = '', providerId = '', l
     t: (key, params) => require('../../src/electron/renderer/i18n').translate(locale, key, params),
     formatLimitBoundary: () => 'Reset 4h',
     formatPercent: (value) => `${value}%`,
+    formatCompactMoney: (value) => `$${value}`,
+    currentLocale: () => locale,
     homeOverviewApi: require('../../src/electron/renderer/homeOverview'),
     limitProviderPresentationApi: require('../../src/electron/renderer/limits/providerPresentation'),
     Date: { now: () => nowMs }
   };
-  vm.runInNewContext(`${app.slice(start, end)}; renderHomeLimitModule();`, context);
+  vm.runInNewContext(`${formatter}; ${app.slice(start, end)}; renderHomeLimitModule();`, context);
   return body.children[0].children[1].children.map((metric) => {
     metric.accountHead = body.children[0].children[0];
     metric.legend = body.children.find((child) => child.className === 'home-limit-pace-legend') || null;
@@ -464,6 +468,33 @@ test('Home bars mark where an even pace through the window would be', () => {
   }
 });
 
+test('Home shows a weekly-blocked Antigravity five-hour lane as exhausted with its reset and pace', () => {
+  const note = 'You have hit your weekly limit, the 5-hour limit does not currently apply.';
+  const nowMs = Date.parse('2026-10-06T08:00:00Z');
+  const rows = resolveHomeRows([{
+    provider: 'antigravity',
+    status: 'ok',
+    windows: [
+      { kind: 'session', label: 'Claude/GPT 5-hour', usedPercent: null, showMeter: false, windowMinutes: 300,
+        resetsAt: '2026-10-06T12:00:00Z', resetDescription: note },
+      { kind: 'weekly', label: 'Claude/GPT weekly', usedPercent: 100, windowMinutes: 10080,
+        resetsAt: '2026-10-11T00:00:00Z' }
+    ]
+  }]);
+  const blocked = rows[0].windows.find((window) => window.label === 'Claude/GPT 5-hour');
+  assert.equal(blocked.remainingPercent, 0);
+  const { track, reset, value } = homeRowParts(
+    renderHomeWindows([blocked], { homeLimitDisplayMode: 'rows' }, '', 'antigravity', 'en', nowMs)[0]
+  );
+  assert.equal(track.attributes['data-limit-fill'], '0', 'the blocked lane keeps its empty meter');
+  assert.equal(track.classList.contains('has-pace'), true, 'a timed lane keeps its even-pace mark');
+  assert.equal(track.style['--home-limit-pace'], '80%');
+  assert.equal(track.children[2].className, 'home-limit-pace');
+  assert.equal(value.textContent, '0%', 'the exhausted reading stays visible');
+  assert.equal(reset.textContent, '4h 0m', 'the blocked lane keeps its own reset countdown');
+  assert.equal(reset.attributes['aria-label'], 'Reset 4h');
+});
+
 test('Home shows spare Codex and Claude resets beside the account name', () => {
   const windows = [{ kind: 'weekly', remainingPercent: 40 }];
   for (const provider of ['codex', 'claude']) {
@@ -531,11 +562,10 @@ test('Home bars do not invent percentages for unknown, unlimited or non-meter wi
 });
 
 test('Home display mode persists separately from low-limit highlighting and is translated', () => {
-  const main = read('src/electron/main.js');
   const app = read('src/electron/renderer/app.js');
   assert.equal(desktopSettings().homeLimitDisplayMode, 'default');
-  assert.match(main, /merged\.homeLimitDisplayMode = homeLimitDisplay\.mode;/);
-  assert.match(main, /homeLimitDisplayMode: normalizeHomeLimitDisplayMode\(patch\.homeLimitDisplayMode \?\? settings\.homeLimitDisplayMode\)/);
+  assert.equal(readViewPreferences({ homeLimitDisplayMode: 'text' }, desktopSettings()).preferences.homeLimitDisplayMode, 'default');
+  assert.equal(normalizeViewPatch({ homeLimitDisplayMode: 'text' }, desktopSettings()).homeLimitDisplayMode, 'text');
   assert.match(app, /saveSettings\(\{ homeLimitDisplayMode: displayInput\.value \}\)/);
   // The select stores `default` itself, so picking it keeps following the recommendation.
   assert.match(app, /const storedDisplayMode = homeModulePreferencesApi\.normalizeHomeLimitDisplayMode\(state\.settings\?\.homeLimitDisplayMode\);\s*\/\/[^\n]*\n\s*displayInput\.value = storedDisplayMode === 'rows' \? 'default' : storedDisplayMode;/);
@@ -556,12 +586,11 @@ test('Home display mode persists separately from low-limit highlighting and is t
 });
 
 test('Home low-limit indicators and vendor colours persist through the settings boundary', () => {
-  const main = read('src/electron/main.js');
   const app = read('src/electron/renderer/app.js');
 
   assert.equal(desktopSettings().homeVendorColors, false);
-  assert.match(main, /merged\.homeVendorColors = parseBoolean\(merged\.homeVendorColors, false\)/);
-  assert.match(main, /homeVendorColors:\s*parseBoolean\(patch\.homeVendorColors \?\? settings\.homeVendorColors, false\)/);
+  assert.equal(readViewPreferences({ homeVendorColors: 'yes' }, desktopSettings()).preferences.homeVendorColors, true);
+  assert.equal(normalizeViewPatch({ homeVendorColors: 'on' }, desktopSettings()).homeVendorColors, true);
   assert.equal(resettableSettingsDefaults(desktopSettings()).homeVendorColors, false);
   assert.match(app, /vendorColorsInput\.checked = homeVendorColorsEnabled\(\)/);
   assert.match(app, /saveSettings\(\{ homeVendorColors: vendorColorsInput\.checked \}\)/);
@@ -572,8 +601,8 @@ test('Home low-limit indicators and vendor colours persist through the settings 
   }
 
   assert.equal(desktopSettings().showHomeLimitBars, false);
-  assert.match(main, /merged\.showHomeLimitBars = parseBoolean\(merged\.showHomeLimitBars, false\)/);
-  assert.match(main, /showHomeLimitBars:\s*parseBoolean\(patch\.showHomeLimitBars \?\? settings\.showHomeLimitBars, false\)/);
+  assert.equal(readViewPreferences({ showHomeLimitBars: '1' }, desktopSettings()).preferences.showHomeLimitBars, true);
+  assert.equal(normalizeViewPatch({ showHomeLimitBars: 'true' }, desktopSettings()).showHomeLimitBars, true);
   assert.match(app, /statusInput\.checked = state\.settings\?\.showHomeLimitBars === true/);
   assert.match(app, /saveSettings\(\{ showHomeLimitBars: statusInput\.checked \}\)/);
 });
@@ -602,13 +631,12 @@ test('Home low-limit indicator setting is translated in every locale', () => {
 });
 
 test('Home multi-account provider names are opt-in and persist through the settings boundary', () => {
-  const main = read('src/electron/main.js');
   const app = read('src/electron/renderer/app.js');
   const css = read('src/electron/renderer/styles.css');
 
   assert.equal(desktopSettings().showHomeLimitProviderNames, false);
-  assert.match(main, /merged\.showHomeLimitProviderNames = parseBoolean\(merged\.showHomeLimitProviderNames, false\)/);
-  assert.match(main, /showHomeLimitProviderNames:\s*parseBoolean\(patch\.showHomeLimitProviderNames \?\? settings\.showHomeLimitProviderNames, false\)/);
+  assert.equal(readViewPreferences({ showHomeLimitProviderNames: '1' }, desktopSettings()).preferences.showHomeLimitProviderNames, true);
+  assert.equal(normalizeViewPatch({ showHomeLimitProviderNames: 'true' }, desktopSettings()).showHomeLimitProviderNames, true);
   // A provider's row count is its account count — except MiMo, whose two
   // products of one account are two rows. Names resolve over the logical-account
   // grouping the Limits page groups by, so one account's lanes never earn an
@@ -646,13 +674,12 @@ test('Home provider name setting is translated in every locale', () => {
 });
 
 test('Home account display count defaults to three and is configurable', () => {
-  const main = read('src/electron/main.js');
   const app = read('src/electron/renderer/app.js');
   const html = read('src/electron/renderer/index.html');
 
   assert.equal(desktopSettings().homeLimitAccountCount, 3);
-  assert.match(main, /merged\.homeLimitAccountCount = normalizeHomeLimitAccountCount\(merged\.homeLimitAccountCount\)/);
-  assert.match(main, /homeLimitAccountCount: normalizeHomeLimitAccountCount\(patch\.homeLimitAccountCount \?\? settings\.homeLimitAccountCount\)/);
+  assert.equal(readViewPreferences({ homeLimitAccountCount: 29 }, desktopSettings()).preferences.homeLimitAccountCount, 12);
+  assert.equal(normalizeViewPatch({ homeLimitAccountCount: 0 }, desktopSettings()).homeLimitAccountCount, 1);
   assert.match(app, /limit: state\.settings\?\.homeLimitAccountCount \?\? 3/);
   const renderSettings = app.slice(app.indexOf('function renderHomeLimitSettings'), app.indexOf('function renderHomeLimitProviderList'));
   assert.match(renderSettings, /countInput\.type = 'number'/);
@@ -715,9 +742,9 @@ test('Home keeps Cursor period labels localized in Spanish and Portuguese', () =
 
 test('Home rows carry the identity and readings their change motion needs', () => {
   const [percent, state, money] = renderHomeWindows([
-    { kind: 'weekly', remainingPercent: 42, resetsAt: '2026-10-07T00:00:00Z', percentReading: true },
-    { kind: 'session', remainingPercent: 42 },
-    { kind: 'billing', metric: 'credits', remaining: 4, remainingPercent: 40, percentReading: true }
+    { kind: 'weekly', remainingPercent: 42, resetsAt: '2026-10-07T00:00:00Z' },
+    { kind: 'session', detail: 'unlimited' },
+    { kind: 'billing', metric: 'credits', remaining: 4, remainingPercent: 40 }
   ], { homeLimitDisplayMode: 'rows', showLimitUsed: true }, '', 'claude');
   assert.equal(percent.attributes['data-limit-motion-key'], 'undefined\0claude\0Weekly');
   assert.equal(percent.attributes['data-limit-remaining-percent'], '42');
@@ -727,6 +754,37 @@ test('Home rows carry the identity and readings their change motion needs', () =
   assert.equal(value.attributes['data-limit-motion-text'], '58%');
   assert.equal(homeRowParts(state).value.attributes['data-limit-motion-value'], undefined, 'a non-percentage reading stays put');
   assert.equal(homeRowParts(money).value.attributes['data-limit-motion-value'], undefined, 'amounts stay put');
-  const classic = renderHomeWindows([{ kind: 'weekly', remainingPercent: 42, percentReading: true }], { homeLimitDisplayMode: 'bars' })[0];
+  const classic = renderHomeWindows([{ kind: 'weekly', remainingPercent: 42 }], { homeLimitDisplayMode: 'bars' })[0];
   assert.equal(classic.attributes['data-limit-motion-key'], undefined, 'the classic layouts stay static');
+});
+
+test('Home titles a sole third-party account by its own name and leaves groups unchanged', () => {
+  const { applyAccountOrder } = require('../../src/electron/renderer/limits/accountSlotsPanel');
+  const row = (accountName, adapterId = 'custom') => ({
+    provider: 'thirdparty', adapterId, accountKey: `key-${accountName}`, accountName, accountLabel: accountName,
+    planLabel: adapterId === 'custom' ? 'Custom' : 'Account', status: 'ok',
+    windows: [{ kind: 'billing', metric: 'credits', label: 'Balance', remaining: 45.99, currency: 'CNY', showMeter: false }]
+  });
+  const titles = (rows, settings = {}, labels = {}) => resolveHomeRows(
+    applyAccountOrder(rows, {}, '', { thirdparty: { labels } }, settings.maskLimitAccountEmails === true), settings
+  ).map(({ name, plan }) => [name, plan]);
+
+  assert.deepEqual(titles([row('Kimi')]), [['Kimi', 'Custom']]);
+  assert.deepEqual(titles([row('Kimi')], {}, { 'key-Kimi': 'Moonshot' }), [['Moonshot', 'Custom']]);
+  assert.deepEqual(titles([row('Kimi')], {}, { 'key-Kimi': '' }), [['Kimi', 'Custom']], 'a cleared rename returns to the profile name');
+  assert.deepEqual(titles([row('work', 'newapi-account')]), [['thirdparty', 'New API · Account']]);
+  assert.deepEqual(titles([row('work', 'newapi-account')], {}, { 'key-work': 'Relay' }), [['Relay', 'New API · Account']]);
+  assert.deepEqual(titles([row('environment', 'newapi-account')]), [['thirdparty', 'New API · Account']]);
+
+  const email = { 'key-Kimi': 'someone@example.com' };
+  assert.equal(titles([row('Kimi')], {}, email)[0][0], 'someone@example.com');
+  assert.equal(titles([row('Kimi')], { maskLimitAccountEmails: true }, email)[0][0], 's***e@example.com');
+
+  // The provider name joins a sole account the way it joins several.
+  for (const settings of [{ showHomeLimitProviderNames: true }, { showToolIcons: false }]) {
+    assert.deepEqual(titles([row('Kimi')], settings), [['thirdparty · Kimi', 'Custom']]);
+    assert.deepEqual(titles([row('work', 'newapi-account')], settings), [['thirdparty', 'New API · Account']]);
+  }
+  assert.deepEqual(titles([row('Kimi'), row('DeepSeek')]), [['Kimi', 'Custom'], ['DeepSeek', 'Custom']]);
+  assert.deepEqual(titles([row('Kimi'), row('work', 'newapi-account')]), [['Kimi', 'Custom'], ['work', 'New API · Account']]);
 });

@@ -120,7 +120,10 @@ test('an overlong bypass save through renderer and preload leaves persisted sett
   const credentialBytes = fs.readFileSync(store.filePath);
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const validationStart = main.indexOf('    if (patch.proxyUrl !== undefined) {');
-  const validation = main.slice(validationStart, main.indexOf('    if (patch.vendorColors', validationStart));
+  const bypassStart = main.indexOf('    if (patch.noProxy !== undefined) {', validationStart);
+  const validationEnd = main.indexOf('\n    }', bypassStart);
+  assert.ok(validationStart >= 0 && bypassStart > validationStart && validationEnd > bypassStart);
+  const validation = main.slice(validationStart, validationEnd + '\n    }'.length);
   const properties = ['proxyUrl', 'noProxy'].map((key) => main.match(new RegExp(`^      ${key}: patch\\.${key}[^\\n]+`, 'm'))[0]).join('\n');
   const saveStart = main.indexOf('function saveSettings(options = {}) {');
   const save = main.slice(saveStart, main.indexOf('\nfunction seedInitialLimitProviders', saveStart));

@@ -148,7 +148,9 @@ test('anchored tick with valid anchor runs todayOnly scan and derives month/allT
   assert.equal(summary.allTime.totalTokens, 5030, 'allTime should be derived via applyPeriodDelta');
 });
 
-test('anchored tick replaces a stale anchor title with the freshly resolved rename', async () => {
+test('anchored tick replaces a stale anchor title with the freshly resolved rename', async t => {
+  // The report stub below does not intercept the independent account sync.
+  t.mock.method(require('../../src/shared/providers/cursor/auth'), 'runCursorSync', async () => ({ synced: true }));
   const dateKey = localTodayKey();
   const sessionKey = 'cursor:conv-1';
   const makeSession = (title, totalTokens) => ({
@@ -206,6 +208,7 @@ test('anchor writes follow publication, coalesce slow writes and preserve the la
   const file = path.join(shared, 'collector-anchor.json');
   const publication = Promise.withResolvers();
   const slowWrite = Promise.withResolvers();
+  const stringWrites = [];
   const updates = [];
   const writes = [];
   const renameAttempts = [];
@@ -216,6 +219,7 @@ test('anchor writes follow publication, coalesce slow writes and preserve the la
     if (typeof target !== 'string' || !target.startsWith(`${file}.`)) return writeFile(target, contents, options);
     const total = JSON.parse(contents).today.totalTokens;
     writes.push(total);
+    if (!Buffer.isBuffer(contents)) stringWrites.push(total);
     if (total === 20) await slowWrite.promise;
     return writeFile(target, contents, options);
   });
@@ -290,6 +294,7 @@ test('anchor writes follow publication, coalesce slow writes and preserve the la
     assert.deepEqual(restartScans, [['--today']]);
     assert.deepEqual(restartUpdates, [405], 'replacement uses the newly persisted history');
     assert.deepEqual(writes, [10, 20, 40]);
+    assert.deepEqual(stringWrites, [], 'initial and coalesced writes must queue bytes, not JSON strings');
     assert.deepEqual(renameAttempts, [10, 20, 40, 40]);
     assert.deepEqual(anchorsBeforeRename, [10, 10, 10], 'failed rename attempts leave the previous anchor intact');
     assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).today.totalTokens, 40);

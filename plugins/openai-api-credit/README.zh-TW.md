@@ -52,7 +52,7 @@ App 在使用者資料目錄下的 `plugin-credentials/openai-api-credit/credits
 如要從儲存庫根目錄打包，請選擇尚不存在的輸出路徑：
 
 ```sh
-node scripts/build-plugin-package.js plugins/openai-api-credit ./openai-api-credit-0.1.0.tmplugin
+node scripts/build-plugin-package.js plugins/openai-api-credit ./openai-api-credit-0.1.1.tmplugin
 ```
 
 ## 授權

@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { normalizeAppearancePatch, readAppearancePreferences } = require('../../src/electron/settings/appearance.mts');
 const { desktopSettings } = require('../fixtures/desktopSettings');
 
 const rendererDir = path.join(__dirname, '..', '..', 'src', 'electron', 'renderer');
@@ -38,17 +39,15 @@ test('appearance exposes and persists the three-state motion control', () => {
   assert.equal(desktopSettings().reduceMotion, 'system');
   assert.match(main, /require\('\.\/motionPreference'\)/);
   assert.doesNotMatch(main, /function normalizeReduceMotion|REDUCE_MOTION_VALUES/);
-  assert.match(main, /motionPreferenceApi\.normalize\(patch\.reduceMotion \?\? settings\.reduceMotion\)/);
-  assert.match(main, /merged\.reduceMotion = motionPreferenceApi\.normalize\(merged\.reduceMotion\)/);
+  assert.equal(readAppearancePreferences({ reduceMotion: 'on' }, undefined).reduceMotion, 'on');
+  assert.equal(normalizeAppearancePatch({ reduceMotion: 'off' }, desktopSettings()).reduceMotion, 'off');
 });
 
 test('enabling reduced motion settles active row counters immediately', () => {
   const app = read('app.js');
   assert.match(app, /function settleMotionAnimations\(\) \{[\s\S]*?cancelTokenRateBoost\(undefined, \{ suppressClick: false \}\)/);
-  assert.match(app, /const rowNumberAnimations = new Map\(\)/);
-  assert.match(app, /for \(const \[el, motion\] of rowNumberAnimations\)[\s\S]*?cancelAnimationFrame\(motion\.handle\)[\s\S]*?rowNumberAnimations\.clear\(\)/);
+  assert.match(app, /function settleMotionAnimations\(\) \{[\s\S]*?settleRowNumberAnimations\(\)/);
   assert.match(app, /rowBarAnimations\.clear\(\)/);
-  assert.match(app, /el\.dataset\.motionTarget = String\(to\)/);
 });
 
 test('settling motion leaves a headline at rest, including an unknown total', () => {
@@ -141,7 +140,7 @@ test('an open live rate card repaints immediately for system and manual motion c
   const input = { ...motionControl(), checked: true, value: 'off' };
   const events = [];
   let open = true;
-  vm.runInNewContext(section('function applyReduceMotionPreference(', 'function captureBreakdownMotion(')
+  vm.runInNewContext(section('function applyReduceMotionPreference(', 'function periodBreakdownMotionDuration(')
     + section('for (const input of els.reduceMotionInputs || []) {', 'els.liveDotInput.addEventListener')
     + section("reducedMotionMedia?.addEventListener?.('change'", '// The main process sends tray navigation'), {
     state, reducedMotionMedia: media, motionPreferenceApi: motionPreference, pluginViewHost: null,

@@ -3,11 +3,11 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { createCursorAccountService } = require('../../src/electron/providers/cursor/accountService');
-const { canonicalCursorUserId } = require('../../src/shared/providers/cursor/auth');
+const { canonicalCursorUserId, cursorSessionClaims } = require('../../src/shared/providers/cursor/auth');
 const { fetchCursorLimits } = require('../../src/shared/providers/cursor/limits');
 const { hashKey } = require('../../src/shared/hashKey');
 
-function createService(accounts, result, { disabled = [], manual = accounts.map(account => account.id), desktop = { state: 'unknown' }, probeCalls = [] } = {}) {
+function createService(accounts, result, { disabled = [], manual = accounts.map(account => account.id), isKeychainEnabled, desktop = { state: 'unknown' }, probeCalls = [] } = {}) {
   const forbidden = () => assert.fail('status must not mutate credentials, settings or Tokscale state');
   return createCursorAccountService({
     getCursorDisabledAccountIds: () => disabled,
@@ -18,9 +18,11 @@ function createService(accounts, result, { disabled = [], manual = accounts.map(
     reconfigureLimits: forbidden,
     queueLimitInvalidation: forbidden,
     refreshUsage: forbidden,
+    keychain: { enabled: isKeychainEnabled ?? (() => false), available: true },
     auth: {
       listAccounts: () => accounts,
       canonicalCursorUserId,
+      cursorSessionClaims,
       readCursorDesktopSignIn: () => desktop,
       runCursorDiscover: forbidden,
       runCursorLogin: forbidden,
@@ -121,4 +123,22 @@ test('Cursor status probes and counts desktop and manual accounts together', asy
   assert.deepEqual(probeCalls, ['desktop', 'web']);
   assert.deepEqual(status.accounts.map(account => account.source), ['desktop', 'web']);
   assert.equal(status.linkedCount, 2);
+});
+
+test('Cursor status surfaces encrypted desktop storage notice without hiding saved accounts', async () => {
+  const service = createService([{ id: 'user_manual', sessionToken: 'web' }], success(null), {
+    desktop: { state: 'unknown', reason: 'encrypted-storage' }
+  });
+  const status = await service.status();
+  assert.equal(status.loggedIn, true);
+  assert.equal(status.accounts[0].source, 'web');
+  assert.equal(status.discoveryNotice, 'encrypted-storage');
+});
+
+test('cached Cursor account status reflects background Keychain changes', async () => {
+  let enabled = true;
+  const service = createService([], {}, { isKeychainEnabled: () => enabled });
+  assert.equal((await service.status()).keychainEnabled, true);
+  enabled = false;
+  assert.equal((await service.status()).keychainEnabled, false);
 });

@@ -4,7 +4,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { antigravityCliDataDir } = require('../../clientSources');
+const { additionalAntigravityExtensionDirs, antigravityCliDataDir } = require('../../clientSources');
 const { normalizeCustomScanPaths } = require('../../customScanPaths');
 const { openDb, resolveSqlite } = require('../../sqliteReadOnly');
 const { discoverAntigravityAcpPaths } = require('./acpPaths');
@@ -23,6 +23,50 @@ const NO_TOKENS = Object.freeze({ input: 0, output: 0, cacheRead: 0, cacheWrite:
  *   { kind: 'turn', timestamp: string, replyText: string, type?: 'usage', tokens: Tokens, tokensAvailable: boolean, tools: string[] }} SessionEvent
  */
 
+const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/**
+ * @param {string} home
+ * @param {NodeJS.ProcessEnv} env
+ * @param {string[]} [acpPaths]
+ */
+function conversationRoots(home, env, acpPaths) {
+  return [
+    antigravityCliDataDir({ homeDir: home, env }),
+    ...antigravityDataRoots(home).map(root => path.join(root, 'conversations')),
+    ...additionalAntigravityExtensionDirs({ homeDir: home, env }),
+    ...(acpPaths ?? discoverAntigravityAcpPaths({ homeDir: home, env }))
+  ];
+}
+
+/**
+ * Every copy of a conversation in the fixed source roots, in priority order.
+ * Orca can copy a CLI conversation, and either copy can take new turns.
+ * @param {string} sessionId
+ * @param {string} home
+ * @param {NodeJS.ProcessEnv} env
+ * @param {string[]} [acpPaths] ACP conversation directories already discovered by the caller.
+ * @param {string[]} [roots]
+ * @returns {string[]}
+ */
+function resolveConversationDbs(sessionId, home, env, acpPaths, roots = conversationRoots(home, env, acpPaths)) {
+  // Native conversation IDs are single UUID path segments.
+  if (!SESSION_ID.test(sessionId)) return [];
+  const filename = sessionId + '.db';
+  const files = new Set();
+  for (const root of roots) {
+    try {
+      const canonicalRoot = fs.realpathSync(root);
+      const file = fs.realpathSync(path.join(canonicalRoot, filename));
+      const relative = path.relative(canonicalRoot, file);
+      if (relative.toLowerCase() === filename.toLowerCase() && fs.statSync(file).isFile()) files.add(file);
+    } catch (_) {
+      // A source directory or conversation may be absent.
+    }
+  }
+  return [...files];
+}
+
 /**
  * @param {string} sessionId
  * @param {string} home
@@ -30,24 +74,10 @@ const NO_TOKENS = Object.freeze({ input: 0, output: 0, cacheRead: 0, cacheWrite:
  * @param {string[]} customRoots
  */
 function resolveConversationDb(sessionId, home, env, customRoots) {
-  // Native conversation IDs are single UUID path segments.
-  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(sessionId)) return '';
+  if (!SESSION_ID.test(sessionId)) return '';
   const filename = sessionId + '.db';
-  const roots = [
-    antigravityCliDataDir({ homeDir: home, env }),
-    ...antigravityDataRoots(home).map(root => path.join(root, 'conversations')),
-    ...discoverAntigravityAcpPaths({ homeDir: home, env })
-  ];
-  for (const root of roots) {
-    try {
-      const canonicalRoot = fs.realpathSync(root);
-      const file = fs.realpathSync(path.join(canonicalRoot, filename));
-      const relative = path.relative(canonicalRoot, file);
-      if (relative.toLowerCase() === filename.toLowerCase() && fs.statSync(file).isFile()) return file;
-    } catch (_) {
-      // A source directory or conversation may be absent.
-    }
-  }
+  const [first] = resolveConversationDbs(sessionId, home, env);
+  if (first) return first;
 
   // Tokscale searches additional user-configured source directories recursively.
   // Keep discovery bounded and do not traverse directory symlinks.
@@ -201,6 +231,31 @@ function parseGeneration(bytes) {
 }
 
 /**
+ * @param {string} file
+ * @returns {string[] | null}
+ */
+function readUsageResponseIds(file) {
+  const sqlite = resolveSqlite({});
+  if (!sqlite) return null;
+  try {
+    const db = openDb(file, sqlite);
+    try {
+      const ids = [];
+      for (const row of db.prepare('SELECT CASE WHEN length(data) <= ? THEN data END AS data FROM gen_metadata').iterate(MAX_RECORD_BYTES)) {
+        if (!(row.data instanceof Uint8Array)) return null;
+        const generation = parseGeneration(row.data);
+        if (generation) ids.push(generation.responseId);
+      }
+      return ids;
+    } finally {
+      db.close();
+    }
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
  * @param {import('node:sqlite').DatabaseSync} db
  * @param {string} file
  * @returns {SessionEvent[] | null}
@@ -319,4 +374,4 @@ function readAntigravitySessionEvents({ sessionId, home = os.homedir(), env = pr
   }
 }
 
-module.exports = { readAntigravitySessionEvents };
+module.exports = { PLANNER_RESPONSE, conversationRoots, readAntigravitySessionEvents, readUsageResponseIds, resolveConversationDbs };

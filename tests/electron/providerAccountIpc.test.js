@@ -50,15 +50,20 @@ test('account commands connect the preload to the matching lazy owner without fo
       });
     };
   }
+  const unused = () => assert.fail('IPC forwarding must not invoke provider dependencies');
   const { api, handlers } = connect({
-    cursor: track('cursor', createCursorAccountService({})),
+    cursor: track('cursor', createCursorAccountService({
+      getCursorDisabledAccountIds: unused, getCursorManualAccountIds: unused,
+      setCursorDisabledAccountIds: unused, setCursorManualAccountIds: unused,
+      saveSettings: unused, reconfigureLimits: unused, queueLimitInvalidation: unused, refreshUsage: unused
+    })),
     opencode: track('opencode', createOpencodeAccountService({})),
     thirdparty: track('thirdparty', createThirdpartyAccountService({}))
   });
   assert.equal(requests.length, 0);
   const cases = {
     cursor: {
-      loginManual: ['token'], setAccountEnabled: ['id', false], logout: ['id'], status: [{ discover: true }]
+      isKeychainEnabled: [], setKeychainEnabled: [true], loginManual: ['token'], loginBrowser: [], cancelBrowserLogin: [], setAccountEnabled: ['id', false], logout: ['id'], status: [{ discover: true }]
     },
     opencode: {
       saveCookie: ['cookie'], logout: [], status: [], getProfiles: [],
@@ -74,7 +79,8 @@ test('account commands connect the preload to the matching lazy owner without fo
   };
   const channels = [];
   for (const [id, methods] of Object.entries(cases)) {
-    assert.deepEqual(Object.keys(api[id]).sort(), Object.keys(methods).sort());
+    const events = id === 'cursor' ? ['onAccounts'] : [];
+    assert.deepEqual(Object.keys(api[id]).sort(), [...Object.keys(methods), ...events].sort());
     for (const [method, args] of Object.entries(methods)) {
       const channel = `${id}:${method}`;
       channels.push(channel);

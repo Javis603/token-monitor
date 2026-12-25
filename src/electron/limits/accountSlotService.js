@@ -4,6 +4,7 @@ const { ambientAccounts } = require('../../shared/limits/ambientAccounts');
 const { accountSelectionKey } = require('../../shared/limits/accountScope');
 const { normalizeAccountPresentation, validKey } = require('./accountPresentation');
 const { hashKey } = require('../../shared/hashKey');
+const { normalizeAccountDisplayName } = require('../../shared/limits/core');
 const { runLimitInvalidation } = require('../deviceRuntimeCoordinator');
 const { randomUUID } = require('node:crypto');
 const { createCredentialCommands, providerSelectionIncluding } = require('./credentialCommands');
@@ -100,9 +101,15 @@ function createAccountSlotService({ getSettings, write, onChanged, onPresentatio
     return accountRows(entry).rows.map(({ id, label, enabled, accountKey, accountKeyAliases = [], values, fingerprint, source, sourceName, accountName, accountEmail, createdAt, updatedAt, credentialFor }) => {
     const key = accountKey || hashKey(entry.id, 'account-slot', source ? 'default' : `slot:${id}`);
     const formValues = Object.fromEntries(accountForm(entry).fields.filter(field => !field.secret).map(field => [field.key, values[field.key]]));
+    // A slot can own products that use separate credentials and do not share connection health.
+    const credentialEnv = source === 'environment' ? env : {};
+    const productKeys = entry.limits?.accountSlotKeys?.(values, credentialEnv);
+    const connectionKeys = entry.limits?.accountSlotConnectionKeys?.(values, credentialEnv);
     if (entry.id === 'alibaba' && source === 'environment') formValues.alibabaVariant = accountVariant(entry, { values, source });
     return { id, label, enabled, accountKey: key, accountKeyAliases, ...(source ? { source } : {}),
       ...(credentialFor ? { credentialFor } : {}),
+      ...(productKeys?.length ? { productKeys } : {}),
+      ...(connectionKeys?.length ? { connectionKeys } : {}),
       ...(accountName ? { accountName } : {}),
       ...(source === 'discovered' ? { sourceName, accountName, accountEmail } : {}),
       ...(entry.accountSlotOwner ? { capabilities: { rename: true, move: true, remove: true, pause: true, edit: true }, accountEmail: values?.accountEmail || '' } : {}),
@@ -261,6 +268,10 @@ function createAccountSlotService({ getSettings, write, onChanged, onPresentatio
     return serialize(async () => {
       const entry = entryFor(providerId);
       if (!entry) return failure('unsupportedProvider');
+      // A name the rules reduce to nothing (a link, only symbols) is refused, as
+      // presentation() refuses it, instead of being saved as a cleared name.
+      if (operation === 'rename' && typeof value === 'string' && value.trim()
+        && !normalizeAccountDisplayName(value)) return failure('invalidName');
       if (operation === 'move' && ['up', 'down'].includes(value)) {
         const rows = accountRows(entry).primary;
         const index = rows.findIndex(item => item.id === id);
@@ -392,7 +403,7 @@ function createAccountSlotService({ getSettings, write, onChanged, onPresentatio
       const next = normalizeAccountPresentation({ ...all, [providerId]: group });
       const local = slots(entry, next[providerId].order);
       const stored = normalizeAccountSlots(entry, getSettings()[accountSlotKey(entry)]);
-      if (operation === 'rename' && !Object.hasOwn(next[providerId]?.labels || {}, accountKey)) return failure('invalidOperation');
+      if (operation === 'rename' && !Object.hasOwn(next[providerId]?.labels || {}, accountKey)) return failure('invalidName');
       const renamed = operation === 'rename' && local.find(slot => slotPresentationKey(entry, slot) === accountKey);
       if (renamed) {
         renamed.label = next[providerId]?.labels[accountKey] || '';

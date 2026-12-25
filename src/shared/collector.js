@@ -72,11 +72,11 @@ const { localDayKey, parseGraphResult, normalizeHistory, mergeHistories, mergeDa
 const {
   graphFromDailyHistoryArchive, readDailyHistoryArchive, retainDailyHistory, retainLiveDailyHistory
 } = require('./dailyHistoryArchive');
-const { spawnTokscaleJson, spawnTokscaleHelp, TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS } = require('./tokscaleProcess');
+const { liveScanEnvironment, spawnTokscaleJson, spawnTokscaleHelp, TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS } = require('./tokscaleProcess');
 const { ampCliAvailable, syncAmp } = require('./providers/amp/selfSync');
 const { antigravityDataPresent, createAntigravitySelfSync } = require('./providers/antigravity/selfSync');
 const { readRecentTurns: readRecentAntigravityTurns } = require('./providers/antigravity/sessionMetadata');
-const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths, orcaUserDataDir } = require('./providers/antigravity/acpPaths');
+const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths, orcaUserDataDirs } = require('./providers/antigravity/acpPaths');
 const { withCursorLifecycle } = require('./providers/cursor/lifecycle');
 const { createCursorSelfSync } = require('./providers/cursor/selfSync');
 const { createCursorUsageSource, snapshotUsageKey } = require('./providers/cursor/usageSource');
@@ -91,6 +91,7 @@ const {
   sessionMetadataMap
 } = require('./sessionMetadata');
 const { kimiWorkSessionsRoots } = require('./providers/kimi/sessionMetadata');
+const { activityBaseline } = require('./usage/activityBaseline');
 const { sessionActivityProvidersFor, refreshSessionActivity } = require('./sessionActivityRegistry');
 const { isSessionActivityClient } = require('./sessionActivityProviders');
 const { normalizeReasoningEffort, isSessionReasoningEffortClient } = require('./sessionLive');
@@ -249,12 +250,14 @@ function tokscaleCommand(options = {}) {
   const customExtraDirs = tokscaleExtraDirsEnv(
     options.customScanPaths,
     process.env.TOKSCALE_EXTRA_DIRS,
-    { platform: options.platform || process.platform, home: options.homeDir, antigravityAcpPaths: options.antigravityAcpPaths }
+    { platform: options.platform || process.platform, home: options.homeDir, env: options.env, antigravityAcpPaths: options.antigravityAcpPaths }
   );
   const extraDirsEnv = customExtraDirs
     ? { ...process.env, TOKSCALE_EXTRA_DIRS: customExtraDirs }
     : process.env;
-  const env = tokscaleEnvWithBlanksDropped(extraDirsEnv, options.platform || process.platform);
+  // Even an offline/local report can otherwise trigger CLI desktop discovery.
+  const env = { ...tokscaleEnvWithBlanksDropped(extraDirsEnv, options.platform || process.platform),
+    TOKSCALE_CURSOR_SKIP_DESKTOP_IMPORT: '1' };
   const command = useDirect
     ? { bin: resolved.path, prefixArgs: [], env }
     : { bin: process.execPath, prefixArgs: [TOKSCALE_BIN_JS], env: { ...env, ELECTRON_RUN_AS_NODE: '1' } };
@@ -449,6 +452,7 @@ function runCursorAwareTokscale(clientFilter, operation, signal, lifecycleHeld =
 function runTokscale({
   clients,
   flags,
+  liveScan = false,
   commandTimeoutMs,
   signal,
   terminationOptions,
@@ -469,6 +473,7 @@ function runTokscale({
 }) {
   throwIfAborted(signal);
   const command = tokscaleCommand({ customScanPaths, antigravityAcpPaths, homeDir });
+  if (liveScan) command.env = liveScanEnvironment(command.env);
   const requested = tokscaleClientFilter(clients);
   if (!requested) return Promise.resolve(emptyResult);
   const clientFilter = applyKnownCapabilityFilter(requested, command.identity);
@@ -1135,8 +1140,9 @@ async function collectUsageOnce(options) {
     onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-scan')
   }));
   const scanTitleClears = new Set();
+  const scanProjectIdentityCache = new Map();
   const finishScanJson = (json, period, includesCursor, cursorReport = cursorSnapshot?.[period]) => {
-    applyTokscaleSessionMetadata(json, { resolveProjects: projectsEnabled });
+    applyTokscaleSessionMetadata(json, { resolveProjects: projectsEnabled, projectIdentityCache: scanProjectIdentityCache });
     if (period === 'today') {
       for (const session of Array.isArray(json?.sessions) ? json.sessions : []) {
         if (session?.client === 'pi' && session.sessionId && session.title === '') {
@@ -1308,6 +1314,7 @@ async function collectUsageOnce(options) {
     await maybeSyncCursor(syncClients, options.logger, {
       minIntervalMs: selfSyncThrottle.minIntervalForTick(options, 'cursor'),
       explicit: selfSyncSelected(options.forceSelfSync, 'cursor'),
+      backfill: options.forceSelfSync === true,
       signal: options.signal,
       timeoutMs: options.selfSyncTimeoutMs,
       terminationOptions: options.subprocessTerminationOptions,
@@ -1340,7 +1347,10 @@ async function collectUsageOnce(options) {
       if (cachedAntigravityToday) {
         freshPartitions.antigravity = copyAntigravityUsage(cachedAntigravityToday);
       } else if (scanClients) {
-        const todayJson = await runTokscaleFn({ clients: scanClients, flags: ['--today'], commandTimeoutMs, signal: options.signal });
+        const todayJson = await runTokscaleFn({
+          clients: scanClients, flags: ['--today'], commandTimeoutMs, signal: options.signal,
+          liveScan: targetRequested && options.watchEvent === true
+        });
         throwIfAborted(options.signal);
         const bundle = extractScanBundle(todayJson);
         freshPartitions = bundle.byClient;
@@ -2400,6 +2410,8 @@ function startCollector(options) {
   let lastTickReasonCode = null;
   let lastTickFailureCode = null;
   let watchFallbackCode = null;
+  let watchFallbackDirectoryWatches;
+  let watchFallbackFileWatches;
   let lastWatchFailureCode = null;
   let tickHadFailure = false;
   let antigravitySourceScanDue = false;
@@ -2439,6 +2451,7 @@ function startCollector(options) {
     context: { day: localTodayKey(collectionDate(options.now)), pricing: pricingRevision, calendar: collectionCalendarKey(collectionDate(options.now)) },
     sync: (syncOptions) => maybeSyncCursor('cursor', log, {
       ...syncOptions,
+      onCursorLoginChanged: options.onCursorLoginChanged,
       terminationOptions: options.subprocessTerminationOptions,
       onTerminationUnconfirmed: () => emitDiagnosticEvent({ subsystem: 'collector', code: 'subprocess-termination-unconfirmed', operation: 'cursor-sync' })
     }),
@@ -2464,7 +2477,7 @@ function startCollector(options) {
       throwIfAborted(signal);
       if (reports) {
         const { periods, days } = readScanWindows(plan, reports);
-        const metadata = { resolveProjects: options.projectsEnabled !== false };
+        const metadata = { resolveProjects: options.projectsEnabled !== false, projectIdentityCache: new Map() };
         for (const report of Object.values(periods)) applyTokscaleSessionMetadata(report, metadata);
         Object.assign(next, periods);
         if (days.length) {
@@ -2475,10 +2488,11 @@ function startCollector(options) {
           }
         }
       } else {
+        const metadata = { resolveProjects: options.projectsEnabled !== false, projectIdentityCache: new Map() };
         for (const [period, flags] of [['today', ['--today']], ['month', ['--month']], ['allTime', ['--since', allTimeSince]]]) {
           next[period] = await scan({ ...input, flags, commandTimeoutMs: period === 'allTime' ? allTimeScanTimeoutMs(options) : commandTimeoutMs });
           throwIfAborted(signal);
-          applyTokscaleSessionMetadata(next[period], { resolveProjects: options.projectsEnabled !== false });
+          applyTokscaleSessionMetadata(next[period], metadata);
         }
       }
       next.graph = null;
@@ -2670,7 +2684,9 @@ function startCollector(options) {
     try {
       // Snapshot this tick's baseline before later ticks can mutate it. While
       // a write is in flight, only the latest pending snapshot is retained.
-      pendingAnchorWrite = JSON.stringify({
+      // Queue the UTF-8 bytes writeFile needs. Holding the JSON string across
+      // the first await inflates the worker's post-publication GC threshold.
+      pendingAnchorWrite = Buffer.from(JSON.stringify({
         dateKey: anchor.dateKey,
         calendarKey: anchor.calendarKey,
         sessionIdentityVersion: anchor.sessionIdentityVersion,
@@ -2693,7 +2709,7 @@ function startCollector(options) {
         ...(anchor.dailySessionPastDays ? { dailySessionPastDays: anchor.dailySessionPastDays } : {}),
         configFingerprint: configFingerprint(clients, allTimeSince, options.projectsEnabled, options.customScanPaths, tickPricingRevision, sourceOptions, tickSourceRevision),
         fullScanAt: new Date(lastFullScanAt).toISOString()
-      });
+      }));
       anchorWrites ||= drainAnchorWrites();
     } catch (_) {}
   }
@@ -2874,6 +2890,7 @@ function startCollector(options) {
       if (scansAntigravity && selfSyncSelected(consumedSourceSync, 'antigravity')) {
         antigravitySourceScanDue = true;
       }
+      const watchEvent = String(reason || '').startsWith('watch:');
       const summary = await collectUsageOnce({
         ...options,
         ampSyncManaged: true,
@@ -2932,6 +2949,7 @@ function startCollector(options) {
         cachedAntigravityToday: catalogOnly ? cachedAntigravityToday : undefined,
         sessionMetadataFallback,
         todayOnlyAnchor: anchored ? anchor : null,
+        watchEvent,
         wslAnchor: anchored ? wslAnchor : null,
         wslStatus: anchored ? wslStatusAnchor : null,
         lastActivityDays: activityDaysAnchor,
@@ -3154,7 +3172,7 @@ function startCollector(options) {
       try {
         transformedSummary = await onUpdate?.(summary, reason);
       } finally {
-        const isWatchTick = anchored && String(reason || '').startsWith('watch:') && !stopped;
+        const isWatchTick = anchored && watchEvent && !stopped;
         if (anchorChanged) {
           if (isWatchTick) deferredAnchorWrite = { pricingRevision: tickPricingRevision, sourceRevision: tickSourceRevision };
           else queueAnchorWrite(tickPricingRevision, tickSourceRevision);
@@ -3185,7 +3203,11 @@ function startCollector(options) {
       // Use the actual visible baseline whether archive projection mutated the
       // input or returned a copy. Retained identities suppress temporary rows.
       require('./sessionActivityProjection').invalidateActivityIndex(visibleSummary);
-      latestActivitySummary = visibleSummary;
+      if (activityScheduler) {
+        latestActivitySummary = typeof options.onSessionActivity === 'function'
+          ? activityBaseline(visibleSummary)
+          : visibleSummary;
+      }
       if (historyEnabled !== false && options.dailyHistoryArchiveEnabled) {
         try {
           // The scanner window owns the date, even if the OS timezone changes
@@ -3232,7 +3254,7 @@ function startCollector(options) {
       }
       // A newly written Senpi header can expose a different project's child
       // tree during an anchored Today tick, before the fallback interval.
-      if (!anchored || trackedClients.has('senpi') || JSON.stringify(customCodexHomes()) !== watchedCodexHomes) setupWatchers();
+      if (!anchored || (trackedClients.has('senpi') && (!watchEvent || targetClients.length === 0 || targetClients.includes('senpi'))) || JSON.stringify(customCodexHomes()) !== watchedCodexHomes) setupWatchers();
       initialCollectionComplete = true;
       retryIntervalActivity = false;
       if (skipAntigravitySync) {
@@ -3299,6 +3321,7 @@ function startCollector(options) {
       await job.promise;
       if (stopped || runtimeSignal.aborted) return false;
     }
+    let cursorFullScanFailed = false;
     if (cursorSource) {
       const context = { day: localTodayKey(collectionDate(options.now)), pricing: pricingFingerprint(options), calendar: collectionCalendarKey(collectionDate(options.now)) };
       try {
@@ -3327,12 +3350,17 @@ function startCollector(options) {
           const refresh = cursorSource.refresh({
             context,
             force: selfSyncSelected(tickOptions.forceSelfSync, 'cursor'),
+            backfill: tickOptions.forceSelfSync === true,
             source: selfSyncSelected(tickOptions.sourceSelfSync, 'cursor'),
             minIntervalMs: () => selfSyncThrottle.minIntervalForTick(tickOptions, 'cursor'),
             timeoutMs: options.selfSyncTimeoutMs,
             ...(selfSyncSelected(consumed, 'cursor') ? { onFailure: restoreCursorSource } : {})
           });
-          if (selfSyncSelected(tickOptions.forceSelfSync, 'cursor') && await refresh === false) return false;
+          if (selfSyncSelected(tickOptions.forceSelfSync, 'cursor') && await refresh === false) {
+            // A Full scan still owes the other clients a local scan and History.
+            if (tickOptions.forceSelfSync !== true) return false;
+            cursorFullScanFailed = true;
+          }
         }
       } catch (error) {
         if (stopped) return false;
@@ -3345,9 +3373,10 @@ function startCollector(options) {
       }
     }
     // Capture the per-pass History result before draining any later ticks.
-    const response = (result) => tickOptions.reportHistoryOutcome && result
-      ? { ok: true, historyFailed: result.historyFailed }
-      : Boolean(result);
+    const response = (result) => {
+      if (cursorFullScanFailed || !result) return false;
+      return tickOptions.reportHistoryOutcome ? { ok: true, historyFailed: result.historyFailed } : true;
+    };
     if (tickInFlight) {
       tickPending = true;
       pendingForceHistory = pendingForceHistory || Boolean(tickOptions.forceHistory);
@@ -3535,6 +3564,9 @@ function startCollector(options) {
     if (!WATCH_DESCRIPTOR_ERROR_CODES.has(error?.code)) return;
     watchDescriptorFallback = true;
     watchFallbackCode = error.code;
+    // Only the macOS native watcher counts its watches.
+    watchFallbackDirectoryWatches = error.directoryWatches;
+    watchFallbackFileWatches = error.fileWatches;
     emitDiagnosticEvent({
       subsystem: 'watcher',
       code: 'watcher-polling-fallback',
@@ -3555,7 +3587,9 @@ function startCollector(options) {
     const watchOptions = {
       ...sourceOptions,
       antigravityAcpPaths,
-      ...(trackedClients.has('antigravity') ? { orcaUserDataDir: orcaUserDataDir(sourceOptions) } : {}),
+      ...(trackedClients.has('antigravity') || trackedClients.has('opencode')
+        ? { orcaUserDataDirs: orcaUserDataDirs(sourceOptions) }
+        : {}),
       codexHomes: customCodexHomes(),
       qoderMigrationSources: trackedClients.has('qoder') ? qoderMigrationWatchSources(sourceOptions) : [],
       ...(trackedClients.has('senpi') ? { senpiSources: senpiWatchSources(sourceOptions) } : {})
@@ -3571,7 +3605,9 @@ function startCollector(options) {
       Object.entries(watchRoots)
         .map(([client, dirs]) => [client, dirs.map(canonicalWatchPath)])
     );
-    const copilotExporter = rootsByClient.copilot ? copilotExporterWatch(os.homedir()) : null;
+    const copilotExporter = rootsByClient.copilot
+      ? copilotExporterWatch(sourceOptions.homeDir || os.homedir(), sourceOptions.env, sourceOptions.platform)
+      : null;
     const attributionOptions = { ...watchOptions, copilotExporter };
     // Watch targets and attribution prefixes are the same list everywhere except
     // a custom Copilot exporter, whose parent must be watched without becoming a
@@ -3696,13 +3732,15 @@ function startCollector(options) {
     try {
       const host = createWatcherHost(
         {
+          // The first usage scan runs concurrently with child startup.
+          watchSinceMs: Date.now(),
           dirs,
           usageDirs,
           activitySources,
           clients,
           customScanPaths: sourceOptions.customScanPaths,
           antigravityAcpPaths,
-          orcaUserDataDir: watchOptions.orcaUserDataDir,
+          orcaUserDataDirs: watchOptions.orcaUserDataDirs,
           cursorDesktopRoots: sourceSyncRootsByClient.cursor || [],
           homeDir: sourceOptions.homeDir,
           env: sourceOptions.env,
@@ -3902,6 +3940,8 @@ function startCollector(options) {
       watchEnabled,
       watchMode,
       watchFallbackCode,
+      watchFallbackDirectoryWatches,
+      watchFallbackFileWatches,
       lastWatchFailureCode,
       tickInFlight,
       tickPending,
@@ -3960,11 +4000,17 @@ function startCollector(options) {
     }, options.sessionActivityTimers);
     activityScheduler.start();
   }
-  if (trackedClients.has('codex') && options.codexLocalUsageEnabled !== false
-    && (options.codexDotsEnabled === true || (options.codexDotsEnabled === undefined
-      && (options.env || process.env).TOKEN_MONITOR_CODEX_LOCAL_USAGE === '1'))) {
+  const collectorEnv = options.env || process.env;
+  // Saved widget selections win; the headless agent has only its environment.
+  const codexWorkUsage = options.codexDotsEnabled === true
+    || (options.codexDotsEnabled === undefined && collectorEnv.TOKEN_MONITOR_CODEX_LOCAL_USAGE === '1');
+  const codexCloudUsage = options.codexCloudEnabled === true
+    || (options.codexCloudEnabled === undefined && collectorEnv.TOKEN_MONITOR_CODEX_CLOUD_USAGE === '1');
+  if (trackedClients.has('codex') && options.codexLocalUsageEnabled !== false && (codexWorkUsage || codexCloudUsage)) {
     codexLocalSource = createLocalUsageSource({
       ...sourceOptions,
+      workUsage: codexWorkUsage,
+      cloudUsage: codexCloudUsage,
       agentRuntime: options.agentRuntime,
       store: options.codexLocalUsageStore,
       onChange() {

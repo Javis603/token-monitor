@@ -65,6 +65,53 @@ const DSH_MODEL_CONTRACT_CASES = Object.freeze([
 // Monitor normalization are both exercised by this release gate.
 const TOKEN_CONTRACT_CASES = Object.freeze([
   {
+    client: 'raven',
+    expectedRow: { model: 'gpt-5', input: 100, output: 45, cacheRead: 20, cacheWrite: 10, reasoning: 5, cost: 0.25 },
+    hasExplicitTotal: false,
+    expectedPeriod: { totalTokens: 180, clientTokens: 180, clientOutputTokens: 50 },
+    expectedSession: { id: 'raven-contract', totalTokens: 180, outputTokens: 50, reasoningTokens: 5 },
+    writeFixture(home) {
+      const dir = path.join(home, '.raven', 'telemetry');
+      fs.mkdirSync(dir, { recursive: true });
+      const row = {
+        schema_version: 2, ts: '2026-10-10T08:00:01Z', model: 'gpt-5',
+        session_key: 'raven-contract', root_session_key: 'raven-contract',
+        finish_reason: 'stop', input_tokens: 100, output_tokens: 50,
+        cache_read_tokens: 20, cache_write_tokens: 10, reasoning_tokens: 5, cost_usd: 0.25
+      };
+      const delegatedCopy = { ...row, session_key: 'raven-contract:subagent:copied', finish_reason: null };
+      fs.writeFileSync(path.join(dir, 'usage-2026-10-10.jsonl'),
+        [row, delegatedCopy].map(record => JSON.stringify(record) + '\n').join(''));
+    }
+  },
+  {
+    client: 'augment',
+    expectedRow: { model: 'claude-opus-4-8', input: 100, output: 50, cacheRead: 20, cacheWrite: 10, reasoning: 0 },
+    hasExplicitTotal: false,
+    expectedPeriod: { totalTokens: 180, clientTokens: 180, clientOutputTokens: 50 },
+    expectedSession: { id: 'augment-contract', totalTokens: 180, outputTokens: 50, reasoningTokens: 0 },
+    writeFixture(home) {
+      const dir = path.join(home, '.augment', 'sessions');
+      fs.mkdirSync(dir, { recursive: true });
+      const turn = {
+        completed: true, finishedAt: '2026-10-10T08:00:01Z', sequenceId: 1,
+        exchange: {
+          model_id: 'claude-opus-4-8',
+          response_nodes: [
+            { token_usage: { input_tokens: 50, output_tokens: 25 } },
+            { token_usage: {
+              input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 20, cache_creation_input_tokens: 10
+            } }
+          ]
+        }
+      };
+      fs.writeFileSync(path.join(dir, 'augment-contract.json'), JSON.stringify({
+        sessionId: 'augment-contract',
+        chatHistory: [turn, { ...turn, completed: false, sequenceId: 2 }]
+      }));
+    }
+  },
+  {
     client: 'junie',
     expectedRow: { model: 'gpt-5', input: 100, output: 50, cacheRead: 20, cacheWrite: 10, reasoning: 5 },
     hasExplicitTotal: false,
@@ -789,7 +836,7 @@ function hermeticEnv(home) {
     'QODER_CONFIG_DIR', 'TOKEN_MONITOR_QODER_CN_PROJECTS_PATH', 'QODERCN_CONFIG_DIR',
     'VIBE_HOME', 'MINIMAX_DATA_DIR', 'MAVIS_DATA_DIR', 'TOKSCALE_HEADLESS_DIR',
     'JCODE_HOME', 'GEMINI_CLI_HOME', 'PRIME_AGENT_SESSION_DIR', 'PRIME_AGENT_CODING_AGENT_SESSION_DIR', 'PRIME_AGENT_CODING_AGENT_DIR',
-    'SENPI_CODING_AGENT_DIR', 'SENPI_CODING_AGENT_SESSION_DIR'
+    'SENPI_CODING_AGENT_DIR', 'SENPI_CODING_AGENT_SESSION_DIR', 'RAVEN_HOME'
   ]) {
     delete env[key];
   }
@@ -1216,6 +1263,52 @@ function verifyReportTimezoneContract(binPath) {
   }
 }
 
+function verifyClaudeCompressedTranscript(binPath) {
+  const assert = require('node:assert/strict');
+  const { zstdCompressSync } = require('node:zlib');
+  const fixtureHome = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tm-claude-compressed-'));
+  try {
+    const project = path.join(fixtureHome, '.claude', 'projects', 'compressed-contract');
+    fs.mkdirSync(project, { recursive: true });
+    const transcript = path.join(project, 'compressed-contract.jsonl');
+    // Filename-based identity and a row without a dedup key catch both a
+    // changed archive session ID and double-counting when the plain copy exists.
+    const content = JSON.stringify({
+      type: 'assistant', timestamp: '2026-12-01T18:00:00Z',
+      message: { model: 'claude-sonnet-4-5', usage: { input_tokens: 100, output_tokens: 50 } }
+    }) + '\n';
+    const check = (label) => {
+      const result = spawnSync(binPath, [
+        '--offline', '--json', '--home', fixtureHome, '--client', 'claude',
+        '--group-by', 'client,session,model', '--no-spinner'
+      ], { encoding: 'utf8', timeout: 15_000, env: hermeticEnv(fixtureHome) });
+      assert.equal(result.status, 0, result.stderr || result.error?.message);
+      const period = extractUsageFromTokscale(JSON.parse(result.stdout));
+      assert.equal(period.totalTokens, 150, label);
+      assert.deepEqual(Object.keys(period.sessions), ['claude:compressed-contract'], label);
+      assert.equal(period.sessions['claude:compressed-contract'].outputTokens, 50, label);
+    };
+    fs.writeFileSync(transcript + '.zst', zstdCompressSync(Buffer.from(content)));
+    check('compressed-only transcript');
+    fs.writeFileSync(transcript, content);
+    check('plain and compressed copies');
+  } finally {
+    fs.rmSync(fixtureHome, { recursive: true, force: true });
+  }
+}
+
+// Never probe a real desktop login or contact Cursor during validation.
+function verifyCursorCommands(binPath) {
+  const commands = [['sync', ['--stored-only', '--billing-since']]];
+  if (process.platform === 'darwin') commands.push(['import-desktop', []]);
+  for (const [command, flags] of commands) {
+    const result = spawnSync(binPath, ['cursor', command, '--help'], { encoding: 'utf8', timeout: 15000 });
+    if (result.status !== 0 || !flags.every(flag => result.stdout.includes(flag))) {
+      throw new Error(`Bundled Tokscale lacks the managed Cursor ${command} command or required options`);
+    }
+  }
+}
+
 function main() {
   const manifest = loadManifest();
   const isUpstream = manifestMode(manifest) === 'upstream';
@@ -1229,8 +1322,10 @@ function main() {
     );
   }
 
+  verifyCursorCommands(binPath);
   verifyVibeArchiveContract(binPath);
   verifyReportTimezoneContract(binPath);
+  verifyClaudeCompressedTranscript(binPath);
   verifyKimiTimingContracts(binPath);
   verifyGooseScannerContract(binPath);
   verifyCodexOutputRateContract(binPath);
@@ -1277,4 +1372,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { main, verifyVibeArchiveContract, TOKEN_CONTRACT_CASES, KIMI_NATIVE_TIMING_CONTRACT, KIMI_UNTIMED_CONTRACT_CASES, DSH_MODEL_CONTRACT_CASES, applicableTokenContracts, writeFixtureHome, assertExpected, assertTokenContract, hermeticEnv, verifyKimiTimingContracts, verifyGooseScannerContract, verifyCodexOutputRateContract, verifyReportTimezoneContract };
+module.exports = { main, verifyVibeArchiveContract, TOKEN_CONTRACT_CASES, KIMI_NATIVE_TIMING_CONTRACT, KIMI_UNTIMED_CONTRACT_CASES, DSH_MODEL_CONTRACT_CASES, applicableTokenContracts, writeFixtureHome, assertExpected, assertTokenContract, hermeticEnv, verifyKimiTimingContracts, verifyGooseScannerContract, verifyCodexOutputRateContract, verifyReportTimezoneContract, verifyClaudeCompressedTranscript };

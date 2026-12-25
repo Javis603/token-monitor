@@ -104,6 +104,22 @@ function persistWindowState(settings, saveSettings, bounds, maximized) {
   return true;
 }
 
+// At fractional display scales Electron rounds a window outward to whole pixels
+// and getBounds() rounds it outward again, so a size it was just given can read
+// back up to 2 DIP larger on each axis. Centering a new window makes that round
+// trip twice before anyone has touched it.
+const BOUNDS_ROUNDING_DIP = 4;
+
+// Saving getBounds() and opening the window from it again would keep that
+// rounding every time and grow the window, so the size it was meant to have
+// stays authoritative until an axis differs by more than rounding explains.
+function keepIntendedSize(bounds, intended) {
+  const axis = (key) => (
+    Math.abs(bounds[key] - intended[key]) <= BOUNDS_ROUNDING_DIP ? intended[key] : bounds[key]
+  );
+  return { ...bounds, width: axis('width'), height: axis('height') };
+}
+
 function rebuildWindowBounds(window, state = {}) {
   if (state.collapsed === true && state.expandedBounds) return state.expandedBounds;
   const bounds = normalWindowBounds(window);
@@ -115,6 +131,7 @@ function rebuildWindowBounds(window, state = {}) {
 module.exports = {
   expandedBoundsForCollapse,
   isWindowMaximized,
+  keepIntendedSize,
   normalWindowBounds,
   persistWindowState,
   rebuildWindowBounds,

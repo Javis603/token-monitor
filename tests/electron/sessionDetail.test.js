@@ -4,9 +4,11 @@ const rendererDom = { clear: node => node.replaceChildren(), reconcileChildren: 
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const { Worker } = require('node:worker_threads');
 
 const { exchangeRows, formatToolList } = require('../../src/electron/renderer/sessionDetail');
 const { translate } = require('../../src/electron/renderer/i18n');
@@ -642,6 +644,34 @@ test('openSessionDetail ignores a stale period result that completes last', asyn
   assert.deepEqual(renders.filter((render) => render.detail).map((render) => render.detail.marker), ['month']);
 });
 
+test('a retained Today selection cannot paint late transcript results over TOTAL', async () => {
+  for (const result of ['open', 'error', 'refresh']) {
+    const pending = deferred();
+    let reads = 0;
+    const { state, renders, openSessionDetail, refreshOpenSessionDetail } = sessionDetailHarness(() => {
+      if (++reads === 1 && result === 'refresh') return { found: true };
+      return pending.promise;
+    });
+    const row = { totalTokens: 10, costUsd: 1 };
+    state.stats = { periods: { today: { sessions: { 'claude:s': row } }, allTime: {} } };
+    let reading = openSessionDetail({ client: 'claude', sessionId: 's' });
+    if (result === 'refresh') {
+      await reading;
+      row.totalTokens++;
+      reading = refreshOpenSessionDetail();
+    }
+    const selected = state.openSession;
+    const count = renders.length;
+    // The same selection survives both the first pull and an unavailable list.
+    state.period = 'allTime';
+    if (result === 'error') pending.reject(new Error('late failure'));
+    else pending.resolve({ found: true, marker: 'today' });
+    await reading;
+    assert.equal(state.openSession, selected);
+    assert.equal(renders.length, count, result);
+  }
+});
+
 test('a confirmed remote session never opens a local transcript with the same ID', async () => {
   let localReads = 0;
   const { openSessionDetail, refreshOpenSessionDetail, renders, state } = sessionDetailHarness(() => {
@@ -739,25 +769,77 @@ test('Reasonix marks a failed list read and retries on Refresh', async () => {
   assert.equal(renders(), 2);
 });
 
-test('Session detail IPC takes Codex and Antigravity roots from current main-process settings', () => {
+function registerSessionDetailHandler(settings, readSessionDetailForPlatform) {
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const source = main.slice(main.indexOf("  ipcMain.handle('session:getDetail'"),
     main.indexOf("  ipcMain.handle('stream:status'"));
-  const settings = { customScanPaths: { codex: ['/configured'], antigravity: ['/configured-antigravity'], claude: ['/other-client'] } };
   let handle;
   vm.runInNewContext(source, {
     ipcMain: { handle: (_name, handler) => { handle = handler; } },
     settings,
-    readSessionDetailForPlatform: args => args,
+    readSessionDetailForPlatform,
     lookupModelPricing: () => null
   });
+  return handle;
+}
+
+test('Session detail IPC takes Codex and Antigravity roots from current main-process settings', () => {
+  const settings = { customScanPaths: { codex: ['/configured'], antigravity: ['/configured-antigravity'] } };
+  const handle = registerSessionDetailHandler(settings, args => args);
   const request = { client: 'codex', sessionId: 'session', customScanPaths: { codex: ['/renderer-supplied'] } };
   assert.deepEqual(handle(null, request).customScanPaths.codex, ['/configured']);
   settings.customScanPaths.codex = ['/newly-configured'];
   assert.deepEqual(handle(null, request).customScanPaths.codex, ['/newly-configured']);
   const antigravity = { ...request, client: 'antigravity', customScanPaths: { antigravity: ['/renderer-supplied'] } };
   assert.deepEqual(handle(null, antigravity).customScanPaths.antigravity, ['/configured-antigravity']);
-  assert.equal(handle(null, { ...request, client: 'claude' }).customScanPaths, undefined);
+  assert.equal(handle(null, { ...request, client: 'pi' }).customScanPaths, undefined);
+});
+
+test('Session detail IPC opens the Claude transcript titled from a settings-only scan path', async (t) => {
+  const { readSessionDetailForPlatform } = require('../../src/shared/sessionDetailResolver');
+  const { applySessionMetadata } = require('../../src/shared/sessionMetadata');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-claude-detail-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const primary = path.join(home, '.claude');
+  const extra = path.join(home, '.claude-team');
+  const settings = { customScanPaths: { claude: [extra] } };
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: primary, TOKSCALE_EXTRA_DIRS: '' };
+  const sessionId = 'claude-team-ipc';
+  const title = 'Team session title';
+  const prompt = 'Review the team transcript';
+  function writeTranscript(root, text) {
+    const dir = path.join(root, 'projects', '-team-project');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${sessionId}.jsonl`), [
+      { type: 'user', message: { content: text } },
+      { type: 'assistant', message: { usage: { input_tokens: 10, output_tokens: 5 } } },
+      { type: 'custom-title', customTitle: title }
+    ].map(record => JSON.stringify(record)).join('\n') + '\n');
+  }
+  writeTranscript(extra, prompt);
+
+  const row = { client: 'claude', sessionId, totalTokens: 15 };
+  applySessionMetadata({ allTime: { sessions: { [`claude:${sessionId}`]: row } } }, home, {
+    env, customScanPaths: settings.customScanPaths, readT3Meta: () => new Map(), resolveProjects: false
+  });
+  assert.equal(row.title, title);
+
+  class FixtureWorker extends Worker {
+    constructor(workerPath, options) {
+      super(workerPath, { ...options, env });
+    }
+  }
+  const handle = registerSessionDetailHandler(settings,
+    (args, deps) => readSessionDetailForPlatform(args, { ...deps, Worker: FixtureWorker }));
+  const request = { client: 'claude', sessionId, period: 'total', customScanPaths: { claude: [primary] } };
+  const detail = await handle(null, request);
+  assert.equal(detail.found, true);
+  assert.deepEqual(detail.exchanges.map(exchange => exchange.promptPreview), [prompt]);
+  assert.equal(detail.exchanges[0].tokens.output, 5);
+
+  writeTranscript(primary, 'Primary transcript');
+  const primaryDetail = await handle(null, request);
+  assert.equal(primaryDetail.exchanges[0].promptPreview, 'Primary transcript');
 });
 
 test('Reasonix list IPC does not reuse a worker read started before midnight', async () => {

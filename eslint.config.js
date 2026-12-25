@@ -26,7 +26,7 @@ module.exports = [
   },
 
   {
-    files: ['src/agent/**/*.mjs'],
+    files: ['src/agent/**/*.mjs', 'scripts/update-model-intelligence.mjs', 'leaderboard/scripts/**/*.mjs'],
     languageOptions: { sourceType: 'module' },
   },
 
@@ -42,7 +42,11 @@ module.exports = [
   },
 
   {
-    files: ['tests/fixtures/trusted-plugin/**/*.mjs', 'plugins/quota-alerts/**/*.mjs', 'plugins/openai-api-credit/**/*.mjs', 'src/electron/renderer/hubPairingQr.mjs'],
+    files: [
+      'tests/fixtures/trusted-plugin/**/*.mjs', 'plugins/model-intelligence/**/*.mjs',
+      'plugins/quota-alerts/**/*.mjs', 'plugins/openai-api-credit/**/*.mjs',
+      'src/electron/renderer/hubPairingQr.mjs',
+    ],
     languageOptions: { sourceType: 'module', globals: globals.browser },
   },
 
@@ -74,8 +78,8 @@ module.exports = [
   },
 
   {
-    // Cloudflare Worker is ESM with service-worker runtime globals
-    files: ['worker/**/*.js'],
+    // Cloudflare Workers are ESM with service-worker runtime globals
+    files: ['worker/**/*.js', 'leaderboard/src/**/*.js'],
     languageOptions: {
       sourceType: 'module',
       globals: { ...globals.serviceworker, ...globals.browser },

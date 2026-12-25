@@ -289,7 +289,8 @@ test('main.js runs the keeper through the opt-in gate, never around it', () => {
   const main = readSource('src/electron/main.js');
   assert.match(main, /function syncTaskbarZOrder\(\) \{\n {2}if \(!taskbarZOrderEnabled\(settings\)\)/);
   assert.match(main, /function nudgeTaskbarZOrder\(\) \{\n {2}if \(!taskbarZOrderEnabled\(settings\)/);
-  assert.match(main, /keepAboveTaskbar: parseBoolean\(patch\.keepAboveTaskbar \?\? settings\.keepAboveTaskbar, false\)/);
+  const { normalizeWindowPatch } = require('../../src/electron/settings/windowPreferences.mts');
+  assert.equal(normalizeWindowPatch(desktopSettings(), { keepAboveTaskbar: 'on' }).keepAboveTaskbar, true);
   assert.equal(desktopSettings().keepAboveTaskbar, false);
 });
 

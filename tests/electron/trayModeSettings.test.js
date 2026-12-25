@@ -12,7 +12,7 @@ const {
   shouldCreateTray,
   skipTaskbarForSettings,
   trayToggleAction
-} = require('../../src/electron/trayModeSettings');
+} = require('../../src/electron/trayModeSettings.mts');
 
 test('defaults to a visible tray icon without tray-only mode', () => {
   assert.deepEqual(normalizeTrayModeSettings({}), {

@@ -265,7 +265,7 @@ function hubPairingFixture(loadPairingQr, mode = 'host') {
     },
     els: {
       hubModeOptions: { value: mode }, hubStatusRow: {}, syncConnectionPairPhone: button,
-      hubAddressList: { replaceChildren() {} }, hubPairingDialog: dialog,
+      hubAddressList: new Element(), hubPairingDialog: dialog,
       hubPairingAddress: {}, hubPairingQr: {}, hubPairingHelp: {}, hubPairingInternetHelp: {},
       hubPairingError: {}, hubSecretInput: { value: 'synthetic-host-secret' },
       hubUrlInput: { value: 'https://draft.example.com' }, secretInput: { value: 'synthetic-draft-secret' },
@@ -280,6 +280,7 @@ function hubPairingFixture(loadPairingQr, mode = 'host') {
       documentElement: { classList: { toggle() {} } }, body: { classList: { toggle() {} } }
     },
     isRendererWindowHidden: () => false, syncPluginTrayDemand() {}, syncPluginLimitsDemand() {},
+    recapInvite: { putAside() {} },
     loadPairingQr, renderIcloudStatus() {}, setHoverMarqueeText() {}, syncHubProfileControls() {},
     syncDevicePanelApi: panelApi, isSettingsSurfaceVisible: () => context.visiblyOpen && !context.state.floatingBubble.collapsed,
     t: (key, values) => values?.url ? `${key} ${values.url}` : key
@@ -293,7 +294,6 @@ function hubPairingFixture(loadPairingQr, mode = 'host') {
   const bubbleState = appSource.slice(appSource.indexOf('function applyFloatingBubbleState('),
     appSource.indexOf('const BUBBLE_CONTENT_VALUES'));
   vm.runInContext(status + pairing + connection + bubbleState, context);
-  context.renderHubAddresses = () => {};
   return { url, dialog, context, button, lan, tailscale };
 }
 
@@ -306,10 +306,11 @@ test('Host Hub pairing still offers private Wi-Fi and Tailscale', async () => {
     }
   }));
   for (const { address, interface: label } of [lan, tailscale]) {
-    const row = context.hubAddressRow({ address, interface: label }, 17321);
+    const row = context.hubAddressRow(context.hubAddressUrl(address, 17321), label);
     assert.ok(row.querySelector('.hub-pairing-button'));
   }
-  const unsupported = context.hubAddressRow({ address: '203.0.113.15', interface: 'Other' }, 17321);
+  context.state.hubInfo.lanAddresses.push({ address: '203.0.113.15', interface: 'Other' });
+  const unsupported = context.hubAddressRow('http://203.0.113.15:17321', 'Other');
   assert.equal(unsupported.querySelector('.hub-pairing-button'), null);
   await context.showHubPairingQr(url, { isConnected: true });
   assert.deepEqual(rendered, [[url, 'synthetic-host-secret']]);
@@ -323,6 +324,35 @@ test('Host Hub pairing still offers private Wi-Fi and Tailscale', async () => {
   assert.equal(dialog.open, false);
   assert.equal(context.els.hubPairingQr.width, 0);
   assert.equal(context.els.hubPairingAddress.textContent, '');
+});
+
+test('Host mode pairs from its advertised HTTPS origin and clears the QR during a restart', async () => {
+  const rendered = [];
+  const { url: lanUrl, dialog, context } = hubPairingFixture(async () => ({
+    drawHubPairingQr(_canvas, payload) { rendered.push(JSON.parse(payload)); }
+  }));
+  const { state, els } = context;
+  const origin = 'https://hub.example.com:443';
+  state.settings.hubHostHttpsUrl = origin;
+  state.hubInfo.httpsUrl = origin;
+  context.renderHubStatus();
+  const row = els.hubAddressList.querySelector('.hub-address-row');
+  assert.equal(row.children[0].textContent, origin);
+  assert.ok(row.querySelector('.hub-pairing-button'));
+  await context.showHubPairingQr(lanUrl, { isConnected: true });
+  assert.equal(dialog.open, false);
+  await context.showHubPairingQr(origin, { isConnected: true });
+  assert.equal(dialog.open, true);
+  assert.deepEqual(rendered, [{ type: 'token-monitor-hub', version: 1, url: origin, secret: 'synthetic-host-secret' }]);
+  assert.equal(els.hubPairingHelp.hidden, true);
+  assert.equal(els.hubPairingInternetHelp.hidden, false);
+
+  state.settings.hubHostHttpsUrl = 'https://other.example.com:443';
+  context.renderHubStatus();
+  assert.equal(dialog.open, false);
+  assert.equal(els.hubPairingQr.width, 0);
+  assert.equal(els.hubPairingAddress.textContent, '');
+  assert.equal(els.hubAddressList.querySelector('.hub-address-row'), null);
 });
 
 test('leaving Host mode while the QR module loads prevents opening the dialog', async () => {
@@ -403,7 +433,7 @@ test('Pair phone stays hidden for oversized encoded secrets in host and client m
 
   const { url, context, lan, dialog } = hubPairingFixture(loadPairingQr);
   context.els.hubSecretInput.value = secret;
-  const row = context.hubAddressRow(lan, 17321);
+  const row = context.hubAddressRow(url, lan.interface);
   assert.equal(row.querySelector('.hub-pairing-button'), null);
   assert.ok(row.querySelector('.icon-button'), 'the address can still be copied');
   await context.showHubPairingQr(url, { isConnected: true });

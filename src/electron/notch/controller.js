@@ -2,6 +2,9 @@
 
 const os = require('node:os');
 const path = require('node:path');
+const {
+  NOTCH_HOVER_DELAYS, normalizeNotchHoverAction, normalizeNotchHoverDelay, normalizeNotchShape, normalizeNotchStyle
+} = require('./preferences.mts');
 const { NOTCH_METRICS, notchPeekBounds, notchCanvasBounds, notchGeometry, notchBounds, notchCommands, translateCommands, interpolateCommands, rectContains } = require('./geometry');
 const { toSvgPath, toPolygons } = require('../renderer/edgeDock/shapes');
 const { themePaletteKey, themePalette } = require('../renderer/themePresets');
@@ -19,7 +22,6 @@ const NEAR_TOP_IDLE_MS = 250;
 const NEAR_TOP_DEPTH = 120;
 // The open panel follows the pointer out after a short grace.
 const NOTCH_HIDE_DELAY_MS = 100;
-const NOTCH_HOVER_DELAYS = [0, 100, 200, 300, 400, 500, 600];
 // A scroll gesture acts once after this much vertical travel in points. Page
 // wheel events carry no gesture phase, so trackpad momentum is told apart from
 // a new swipe the way inertia detectors such as Lethargy do: momentum keeps
@@ -73,23 +75,6 @@ function springDuration(spec, velocity = 0) {
     if (settled) return Math.round(t * 1000);
   }
   return 3000;
-}
-
-function normalizeNotchHoverAction(value) {
-  return value === 'open' ? 'open' : 'peek';
-}
-
-function normalizeNotchHoverDelay(value) {
-  const number = Math.round(Number(value) / 100) * 100;
-  return NOTCH_HOVER_DELAYS.includes(number) ? number : 0;
-}
-
-function normalizeNotchStyle(value) {
-  return ['black', 'inherit', 'vibrancy', 'liquid-glass', 'liquid-glass-clear'].includes(value) ? value : 'inherit';
-}
-
-function normalizeNotchShape(value) {
-  return ['auto', 'notch', 'pill'].includes(value) ? value : 'auto';
 }
 
 function sanitizeNativeWaveBars(raw) {
@@ -1074,10 +1059,13 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
     return onSwitchCodexAccount?.(String(payload?.accountId || '')) || { ok: false, error: 'Unavailable' };
   });
   return { sync, stop, poll, isRunning: () => running,
+    isInteracting: () => Boolean(running && (expanded || peeked || motion || pointerInside)),
     quotaVisibility: () => ({ panel: running && ready.notch && alive(windows.notch) && !locked && !shellHidden() && expanded && panelLimitsDemand,
       summary: running && ready.notch && alive(windows.notch) && !locked && !shellHidden() && summaryVisible() }), getCapabilities: () => capabilities,
     webSurface: (host) => host === windows.notch?.webContents ? { kind: 'notch', visible: running && expanded && !locked && !motion && progress === 1, preparing: running && expanded && !locked && Boolean(motion),
       summaryVisible: running && ready.notch && !locked && summaryMeasured && summaryVisible() && !shellHidden() } : null,
+    // The blur survives with the shell, but owns() also authorizes plugin IPC.
+    isBlurWindow: (win) => win === blurWindow && alive(win),
     owns: (win) => surfaces.some((s) => win === windows[s] && alive(win)),
     previewScale(value) { previewScale = normalizeEdgeDockCustomScale(value); refreshLayout(); },
     setAppearance(value, { preview = false } = {}) {

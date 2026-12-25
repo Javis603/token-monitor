@@ -109,6 +109,23 @@ function assistantStatus(entry) {
   return ASSISTANT_STATUSES.includes(status) ? status : '';
 }
 
+// Records the client writes while a turn is still working. A response can state
+// some text before calling a tool, and that text is a `completed` assistant
+// message of its own, so any of these after it means the turn went on.
+const TURN_STEP_TYPES = new Set(['reasoning', 'function_call', 'function_call_result']);
+
+function isTurnStepRecord(entry) {
+  return TURN_STEP_TYPES.has(entry?.type);
+}
+
+// WorkBuddy Desktop closes a turn with this record. Every ACP stop reason
+// (`end_turn`, `max_tokens`, `max_turn_requests`, `refusal`, `cancelled`) means
+// the agent stopped, so the reason itself is not consulted. Transcripts
+// without the record end on their final assistant message instead.
+function isTurnTerminalRecord(entry) {
+  return entry?.type === 'acp-terminal-state';
+}
+
 // The response a tool call or an assistant message belongs to. Undefined on
 // records the client writes without one, which cannot be a turn.
 function messageIdOf(entry) {
@@ -177,6 +194,8 @@ module.exports = {
   isUserPromptRecord,
   userPromptText,
   assistantStatus,
+  isTurnStepRecord,
+  isTurnTerminalRecord,
   messageIdOf,
   usageTokens,
   buddyUsageTokens

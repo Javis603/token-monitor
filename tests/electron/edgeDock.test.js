@@ -74,6 +74,11 @@ test('rail cost respects whole-currency precision and preserves catalogue prefix
   const compactMoney = require('../../src/shared/compactMoney');
   currency.configureRates(null);
   for (const [code, value, expected] of [
+    ['HKD', 0, 'HK$0.00'], ['HKD', 0.0049 / 7.8, 'HK$0.00'],
+    ['HKD', 0.005 / 7.8, 'HK$0.01'], ['HKD', 0.008 / 7.8, 'HK$0.01'],
+    ['HKD', 0.015 / 7.8, 'HK$0.02'], ['HKD', 0.01 / 7.8, 'HK$0.01'],
+    ['HKD', 0.45 / 7.8, 'HK$0.45'], ['USD', 0.0000001, '$0.00'],
+    ['JPY', 0.00001, 'JP¥0'], ['KRW', 0.000001, '₩0'],
     ['JPY', 0.1, 'JP¥16'], ['KRW', 0.01, '₩14'], ['CHF', 10, 'CHF 8.20'],
     ['USD', 0.1, '$0.10'], ['HKD', 10, 'HK$78.0'],
     ['CNY', 10, '¥68.0'], ['TWD', 10, 'NT$315']
@@ -595,9 +600,8 @@ test('the dock keeps the token total, adds headroom, and dots running rows inste
   assert.doesNotMatch(css, /edge-dock-session-spin[^{]*\{[^}]*spinner\.svg/);
   const arcRule = css.match(/\.edge-dock-session-spin-arc \{([^}]*)\}/)?.[1] || '';
   assert.match(arcRule, /stroke-dasharray: 80 20;/);
-  // Same pace as the rail's spinner: both complete a turn every 1.4 seconds.
-  assert.match(arcRule, /animation: edge-dock-session-ring-turn 1\.4s linear infinite paused;/);
-  assert.match(css, /animation: edge-dock-running-spin 1400ms linear infinite;/);
+  // Both rings complete a turn every 1.4 seconds with 30 angle changes per second.
+  assert.match(arcRule, /animation: edge-dock-session-ring-turn 1\.4s steps\(42\) infinite paused;/);
   assert.match(css, /@keyframes edge-dock-session-ring-turn \{ to \{ transform: rotate\(360deg\); \} \}/);
   assert.match(css, /data-state="ended"\] \.edge-dock-session-spin-arc \{ stroke-dasharray: 100 0; \}/);
   assert.match(css, /data-state="ended"\] \.edge-dock-session-check \{\s*stroke-dashoffset: 0;/);
@@ -3141,6 +3145,8 @@ test('rail activity indicators animate an HTML wrapper, not the svg', () => {
   assert.match(ring, /const spinner = el\('span', 'edge-dock-ring-spinner'\);[\s\S]*?spinner\.append\(spinnerSvg\);/);
   assert.match(ring, /const waiting = el\('span', 'edge-dock-ring-waiting'\);[\s\S]*?waiting\.append\(waitingSvg\);/);
   assert.doesNotMatch(ring, /setAttribute\('class', 'edge-dock-ring-(spinner|waiting)'\)/);
+  assert.match(css, /\.edge-dock-cell\[data-running="yes"\]:not\(\[data-waiting="yes"\]\) \.edge-dock-ring-spinner \{[^}]*animation: edge-dock-running-spin 1400ms steps\(42\) infinite;/);
+  assert.match(css, /\.edge-dock-cell\[data-waiting="yes"\] \.edge-dock-ring-waiting \{[^}]*animation: edge-dock-waiting-pulse 2400ms steps\(4\) infinite;/);
   // The inner svg keeps the ring's static -90deg turn, so the wrapper sweeps
   // 0 to 360 and the arc travels the same -90 to 270 path as before.
   assert.match(css, /\.edge-dock-ring svg \{[^}]*transform: rotate\(-90deg\);/);

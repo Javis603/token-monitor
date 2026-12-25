@@ -4,6 +4,7 @@ const { CURRENCY_RATES } = require('./currency');
 const { CLIENT_LABELS } = require('./clientCatalog');
 const { KNOWN_CLIENTS } = require('./clientTracking');
 const { LIMIT_PROVIDER_IDS, LIMIT_PROVIDER_LABELS, VALID_LIMIT_WINDOW_METRICS } = require('./limits/providers');
+const { soleAccountTitle } = require('./limits/accountScope');
 const { limitWindowKindLabel, limitWindowLabel, mimoAccountGroups, mimoProductLabel } = require('./limits/windowLabels');
 const { widgetVendorPalette } = require('./vendorPresentation');
 
@@ -242,6 +243,10 @@ function buildQuota(limits, activeCodexAccount) {
     row && typeof row === 'object' && String(row.provider || '').trim().toLowerCase() === 'mimo'
   ));
   const mimoSeveralAccounts = mimoAccountGroups(mimoRows).length > 1;
+  const museRows = providers.filter((row) => (
+    row && typeof row === 'object' && String(row.provider || '').trim().toLowerCase() === 'muse'
+  ));
+  const museHasMultipleSources = new Set(museRows.map((row) => String(row.source || '').trim().toLowerCase()).filter(Boolean)).size > 1;
   const candidates = [];
   for (const [inputIndex, provider] of providers.entries()) {
     if (!provider || typeof provider !== 'object') continue;
@@ -266,6 +271,11 @@ function buildQuota(limits, activeCodexAccount) {
     const accountEmail = maskedWidgetEmail(provider.accountEmail);
     const accountName = safeDisplayName(provider.accountName);
     const product = providerId === 'mimo' ? mimoProductLabel(provider) : '';
+    const source = String(provider.source || '').trim().toLowerCase();
+    const sourceDetail = String(provider.sourceDetail || '').trim().toLowerCase();
+    const sourceLabel = providerId === 'muse' && museHasMultipleSources
+      ? source === 'cli' ? 'Code' : source === 'web' ? 'Web' : ''
+      : '';
     // The lane word alone tells one account's products apart on the widget; the
     // account identity joins only when the provider holds several logical
     // accounts — the grouping the tray's picker and the Limits page go by.
@@ -274,16 +284,17 @@ function buildQuota(limits, activeCodexAccount) {
         ? [accountEmail, accountName, product].filter(Boolean).join(' · ')
         : product)
       : accountEmail || accountName || safeDisplayName(provider.accountLabel);
-    const source = String(provider.source || '').trim().toLowerCase();
-    const sourceDetail = String(provider.sourceDetail || '').trim().toLowerCase();
+    const widgetAccountLabel = accountLabel || sourceLabel;
     const stableRecord = {
       provider: providerId,
       status: normalizedStatus(provider.status),
       balance,
       windows
     };
+    const soleTitle = soleAccountTitle({ ...provider, provider: providerId });
     candidates.push({
       accountKey,
+      soleTitle: maskedWidgetEmail(soleTitle) || safeDisplayName(soleTitle),
       identitySortKey: accountKey
         ? `key:${accountKey}`
         : `anonymous:${source}|${sourceDetail}`,
@@ -293,7 +304,7 @@ function buildQuota(limits, activeCodexAccount) {
       status: stableRecord.status,
       updatedAt: normalizedIso(provider.updatedAt),
       ...(codexAccountMatchesActive(provider, activeCodexAccount) ? { isCurrentAccount: true } : {}),
-      ...(accountLabel ? { accountLabel } : {}),
+      ...(widgetAccountLabel ? { accountLabel: widgetAccountLabel } : {}),
       ...(balance ? { balance } : {}),
       windows
       }
@@ -332,12 +343,10 @@ function buildQuota(limits, activeCodexAccount) {
     return {
       ...candidate.record,
       instanceId,
-      _providerOrdinal: providerOrdinal
+      _providerOrdinal: providerOrdinal,
+      displayName: (providerTotals.get(providerId) === 1 && candidate.soleTitle) || providerLabel(providerId)
     };
-  }).map((provider) => ({
-    ...provider,
-    displayName: providerLabel(provider.provider)
-  }));
+  });
   return output.sort((left, right) => {
     const leftReady = left.status === 'ok' && (left.balance || left.windows.length) ? 0 : 1;
     const rightReady = right.status === 'ok' && (right.balance || right.windows.length) ? 0 : 1;

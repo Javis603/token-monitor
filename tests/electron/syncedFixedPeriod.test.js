@@ -6,7 +6,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 const { fetchFixedRange } = require('../../src/shared/fixedRangeClient');
 const { encodeFixedRangeSnapshot } = require('../../src/shared/fixedRangeSync');
-const { normalizePeriod } = require('../../src/shared/usage');
+const { mergeSyncDeviceRecord, normalizePeriod } = require('../../src/shared/usage');
 const { createDesktopHubFetch } = require('../../src/electron/networkProxy');
 const fixedPeriodRangesApi = require('../../src/electron/renderer/fixedPeriodRanges');
 const { createFixedRangeReadCache, historyFallbackForDevices, resolveSyncedFixedPeriod } = require('../../src/electron/syncedFixedPeriod');
@@ -93,6 +93,13 @@ test('desktop Client reads the fixed-range index and page through the Hub proxy'
   assert.equal(result.period.totalTokens, 42);
   assert.equal(Object.values(result.devices[0].period.projects)[0].tokens, 42);
   assert.equal(result.period.sessions['claude:remote'].sourceDevice.deviceId, 'remote');
+
+  const mixed = { devices:[remoteDevice,device('legacy')], fixedRangeRevisions:{remote:revision} };
+  const scoped = await resolve(mixed, 1, 'week', { accountingOnly:true,deviceId:'remote' });
+  assert.equal(scoped.period.totalTokens,42);
+  assert.deepEqual(Object.keys(scoped.period.sessions),[]);
+  assert.equal(await resolve(mixed, 1, 'week', { accountingOnly:true }),null);
+  assert.equal(requests.length,2,'accounting reuses cached pages for the selected revision');
 });
 
 test('all four synchronized windows use the same totals for device rows, sessions and projects', async () => {
@@ -329,4 +336,217 @@ test('paged Month sessions keep accepted totals and retained inline rows', async
   assert.equal(result.period.sessions['codex:retained'].title, 'Inline title');
   assert.equal(result.period.sessions['claude:paged'].totalTokens, 10);
   assert.equal(result.detailsAvailable, true);
+});
+
+test('plugin fixed accounting sums scanned models without session detail or a History fallback', async () => {
+  const settings = { ...options, accountingOnly:true, read:async id => normalizePeriod({
+    totalTokens: id === 'a' ? 40 : 2, models:{gpt:id === 'a' ? 40 : 2}, clients:{codex:id === 'a' ? 40 : 2},
+    sessions:period(id,1).sessions
+  }), history:() => assert.fail('unexpected history read') };
+  const devices = [device('a'),device('b')];
+  const result = await resolveSyncedFixedPeriod('week',devices,{a:'r',b:'s'},settings);
+  assert.equal(result.period.totalTokens,42);
+  assert.equal(result.period.models.gpt,42);
+  assert.equal(result.period.clients.codex,42);
+  assert.deepEqual(Object.keys(result.period.sessions),[]);
+  assert.equal(await resolveSyncedFixedPeriod('week',devices,{a:'r'},settings),null);
+});
+
+// Shortly after midnight on `day`, a device can still hold yesterday's snapshot.
+const lastDay = '2026-11-24';
+const afterMidnight = Date.parse(day + 'T00:42:00Z');
+const shiftDay = fixedPeriodRangesApi.dayKeyAddDays;
+
+function publishedDevice(id, key, { legacy = false, missingDay, timeZone = 'UTC', endsAt = shiftDay(key, 1) + 'T00:00:00.000Z' } = {}) {
+  const dates = Array.from({ length: 31 }, (_, i) => shiftDay(key, i - 30));
+  const nativeRangeWindows = Object.fromEntries(Object.keys(windows).map(name => [
+    name, fixedPeriodRangesApi.rangeForSelection(name, { todayKey: key, weekStartsOn: 1 })
+  ]));
+  const nativeRanges = Object.fromEntries(Object.entries(nativeRangeWindows).map(([name, { start, end }]) => [
+    name, period(id, 10 * dates.filter(date => date >= start && date <= end).length)
+  ]));
+  const { ranges, pages } = encodeFixedRangeSnapshot(legacy ? { nativeRanges, nativeRangeWindows } : {
+    dailySessionPeriods: Object.fromEntries(dates.filter(date => date !== missingDay).map(date => [date, period(id, 10)]))
+  }, { maxPageBytes: 1600 });
+  return {
+    device: {
+      ...device(id, key), periodWindows: { today: { key, endsAt }, timeZone },
+      historyAvailable: true, history: { daily: dates.map(date => ({ date, tokens: 10 })) }
+    },
+    index: { revision: id + ':' + key, ranges }, pages, nativeRanges, nativeRangeWindows
+  };
+}
+
+async function resolvePublished(selection, sources, overrides = {}) {
+  const settings = { now: afterMidnight, weekStartsOn: 1 };
+  const published = new Map(sources.map(source => [source.device.deviceId, source]));
+  const reads = [];
+  let misses = 0;
+  const fetch = async input => {
+    const query = new URL(input).searchParams;
+    const { index, pages } = published.get(query.get('deviceId'));
+    return Response.json(query.has('page') ? { rows: pages[Number(query.get('page'))] } : index);
+  };
+  const result = await resolveSyncedFixedPeriod(selection, sources.map(source => source.device),
+    Object.fromEntries(sources.filter(source => source.index).map(source => [source.device.deviceId, source.index.revision])), {
+      ...settings,
+      read(id, name, range, revision) {
+        reads.push([id, range.start, range.end, revision]);
+        return fetchFixedRange(fetch, 'https://hub.invalid', id, name, range, {}, revision);
+      },
+      history: async devices => historyFallbackForDevices(selection, devices, [], settings),
+      onRangeReadMiss: () => { misses++; },
+      ...overrides
+    });
+  return { result, reads, misses };
+}
+
+test('a device asleep since yesterday keeps its published sessions in ranges ending today', async () => {
+  const sources = [publishedDevice('awake', day), publishedDevice('asleep', lastDay)];
+  for (const selection of ['week', 'last7', 'last30']) {
+    const { result, reads, misses } = await resolvePublished(selection, sources);
+    const { start } = windows[selection];
+    assert.equal(result.detailsAvailable, true, selection);
+    assert.deepEqual(Object.keys(result.period.sessions).sort(), ['claude:asleep', 'claude:awake']);
+    assert.equal(misses, 0);
+    assert.deepEqual(reads.map(read => read.slice(0, 3)), [['awake', start, day], ['asleep', start, lastDay]]);
+    const history = historyFallbackForDevices(selection, sources.map(source => source.device), [], { now: afterMidnight, weekStartsOn: 1 });
+    assert.deepEqual(result.devices.map(row => row.period.totalTokens), history.map(row => row.period.totalTokens));
+    assert.deepEqual(result.devices.map(row => row.range), [windows[selection], windows[selection]],
+      'device rows keep the displayed calendar range');
+  }
+});
+
+test('a date missing before the snapshot day still makes details unavailable', async () => {
+  const sources = [publishedDevice('awake', day), publishedDevice('asleep', lastDay, { missingDay: '2026-11-23' })];
+  for (const selection of ['week', 'last7', 'last30']) {
+    const { result, misses } = await resolvePublished(selection, sources);
+    assert.equal(result.detailsAvailable, false, selection);
+    assert.equal(misses, 1);
+  }
+});
+
+test('a snapshot older than the range contributes nothing without a read, revision or History', async () => {
+  const awake = publishedDevice('awake', day);
+  const retired = publishedDevice('retired', '2026-10-01');
+  const withoutHistory = { device: { ...retired.device, historyAvailable: false, history: null } };
+  for (const source of [retired, { ...retired, ...withoutHistory }, withoutHistory]) {
+    for (const [selection, tokens] of [['yesterday', 10], ['week', 30], ['last7', 70], ['last30', 300]]) {
+      const { result, reads, misses } = await resolvePublished(selection, [awake, source]);
+      assert.equal(result.detailsAvailable, true, selection);
+      assert.deepEqual(result.devices.map(row => row.period.totalTokens), [tokens, 0]);
+      assert.deepEqual(reads.map(([id]) => id), ['awake']);
+      assert.equal(misses, 0);
+    }
+  }
+});
+
+test('an unpublished snapshot with usage in the range still makes details unavailable', async () => {
+  const { device: asleep } = publishedDevice('asleep', lastDay);
+  const { result } = await resolvePublished('week', [publishedDevice('awake', day), { device: asleep }]);
+  assert.equal(result.detailsAvailable, false);
+  assert.deepEqual(result.devices.map(row => row.period.totalTokens), [30, 20]);
+});
+
+test('accounting queries still require the full range from a device asleep since yesterday', async () => {
+  const awake = publishedDevice('awake', day);
+  for (const key of [lastDay, '2026-10-01']) {
+    const { result, reads } = await resolvePublished('week', [awake, publishedDevice('asleep', key)], {
+      accountingOnly: true, history: () => assert.fail('accounting never reads History')
+    });
+    assert.equal(result, null);
+    assert.deepEqual(reads.map(read => read.slice(1, 3)), [[windows.week.start, day], [windows.week.start, day]]);
+  }
+});
+
+test('a device before its own midnight reads its full local range', async () => {
+  const west = publishedDevice('west', lastDay, { timeZone: 'America/Los_Angeles', endsAt: day + 'T08:00:00.000Z' });
+  const { result, reads } = await resolvePublished('last7', [publishedDevice('awake', day), west]);
+  assert.equal(result.detailsAvailable, true);
+  assert.deepEqual(reads[1].slice(0, 3), ['west', '2026-11-18', lastDay]);
+  assert.deepEqual(result.devices[1].range, { start: '2026-11-18', end: lastDay });
+});
+
+test('a legacy snapshot covers the clamped Week but not a shifted rolling range', async () => {
+  const sources = [publishedDevice('awake', day), publishedDevice('asleep', lastDay, { legacy: true })];
+  const week = (await resolvePublished('week', sources)).result;
+  assert.equal(week.detailsAvailable, true);
+  assert.deepEqual(week.devices.map(row => row.period.totalTokens), [30, 20]);
+  const last7 = (await resolvePublished('last7', sources)).result;
+  assert.equal(last7.detailsAvailable, false);
+});
+
+test('the local scan from yesterday covers Week before the first scan of the new day', async () => {
+  const local = publishedDevice('local', lastDay);
+  const { result, reads } = await resolvePublished('week', [local, publishedDevice('awake', day)], {
+    localDevice: { ...local.device, nativeRanges: local.nativeRanges, nativeRangeWindows: local.nativeRangeWindows }
+  });
+  assert.equal(result.detailsAvailable, true);
+  assert.deepEqual(reads.map(([id]) => id), ['awake']);
+  assert.deepEqual(result.devices.map(row => [row.period.totalTokens, row.range]), [[20, windows.week], [30, windows.week]]);
+});
+
+test('the first upload of the new day replaces the clamped read with the full range', async () => {
+  const awake = publishedDevice('awake', day);
+  const before = await resolvePublished('week', [awake, publishedDevice('asleep', lastDay)]);
+  const after = await resolvePublished('week', [awake, publishedDevice('asleep', day)]);
+  assert.deepEqual([before, after].map(({ reads }) => reads[1]), [
+    ['asleep', windows.week.start, lastDay, 'asleep:' + lastDay],
+    ['asleep', windows.week.start, day, 'asleep:' + day]
+  ]);
+  assert.deepEqual([before, after].map(({ result }) => [result.detailsAvailable, result.period.totalTokens]), [[true, 50], [true, 60]]);
+});
+
+test('History newer than the snapshot supplies totals and makes details unavailable', async () => {
+  const awake = publishedDevice('awake', day);
+  const withLaterUsage = (source, usage) => {
+    // Both Hubs keep the snapshot calendar and replace History on this ingest.
+    const history = { daily: [...source.device.history.daily, { date: day, ...usage }], monthly: [], summary: {} };
+    const stored = mergeSyncDeviceRecord(source.device, { deviceId: source.device.deviceId, limitsOnly: true, history });
+    return { ...source, device: { ...source.device, updatedAt: stored.updatedAt, periodWindows: stored.periodWindows, history: stored.history } };
+  };
+  // [snapshot day, tokens through that day by selection]
+  for (const [key, expected] of [[lastDay, { week: 20, last7: 60, last30: 290 }], ['2026-10-01', { week: 0, last7: 0, last30: 0 }]]) {
+    for (const [selection, tokens] of Object.entries(expected)) {
+      const { result, misses } = await resolvePublished(selection, [awake, withLaterUsage(publishedDevice('asleep', key), { tokens: 7 })]);
+      assert.equal(result.detailsAvailable, false, selection);
+      assert.equal(result.devices[1].period.totalTokens, tokens + 7);
+      assert.equal(misses, 0, 'a successful read is not retried');
+    }
+    const priced = await resolvePublished('week', [awake, withLaterUsage(publishedDevice('asleep', key), { tokens: 0, cost: 1 })]);
+    assert.equal(priced.result.detailsAvailable, false);
+    assert.equal(priced.result.period.costUsd, 1);
+  }
+
+  const local = withLaterUsage(publishedDevice('local', lastDay), { tokens: 7 });
+  const { result } = await resolvePublished('week', [local, awake], {
+    localDevice: { ...local.device, nativeRanges: local.nativeRanges, nativeRangeWindows: local.nativeRangeWindows }
+  });
+  assert.equal(result.detailsAvailable, false);
+  assert.equal(result.devices[0].period.totalTokens, 27);
+});
+
+test('unavailable History does not discard sessions read through the snapshot day', async () => {
+  const { result } = await resolvePublished('week', [publishedDevice('awake', day), publishedDevice('asleep', lastDay)], {
+    history: async () => null
+  });
+  assert.equal(result.detailsAvailable, true);
+  assert.equal(result.period.totalTokens, 50);
+});
+
+test('one range resolution reads Device History once for several sleeping devices', async () => {
+  const source = fs.readFileSync(require.resolve('../../src/electron/main'), 'utf8');
+  const start = source.indexOf('async function resolveSyncedPeriodForStats(');
+  const devices = ['a', 'b'].map(id => publishedDevice(id, '2026-10-01').device);
+  let loads = 0;
+  const resolve = vm.runInNewContext(source.slice(start, source.indexOf('\n}\n', start) + 3) + '\nresolveSyncedPeriodForStats;', {
+    Date: { now: () => afterMidnight }, mode: 'sync', hubModeGeneration: 1, SYNC_WEEK_STARTS_ON: 1, settings: {},
+    historyResolverOptions: () => ({ hubMode: 'client', historyEnabled: true }),
+    resolveCompleteHistoryWithDevices: async () => { loads++; return { deviceHistories: devices }; },
+    currentHubStatsCache: () => null, fixedPeriodRangesApi, resolveSyncedFixedPeriod, historyFallbackForDevices,
+    projectModelAliasStats: stats => stats
+  });
+  const result = await resolve({ devices, fixedRangeRevisions: { a: 'a', b: 'b' } }, 1, 'week');
+  assert.equal(result.detailsAvailable, true);
+  assert.equal(loads, 1);
 });

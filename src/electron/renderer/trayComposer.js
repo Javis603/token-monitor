@@ -811,7 +811,10 @@
           l('trayComposer.textMetric', 'Text'),
           metrics,
           metric,
-          (nextMetric) => updateItem(item, sourcePatch(item, rowIndex, { metric: nextMetric }))
+          (nextMetric) => updateItem(item, sourcePatch(item, rowIndex, {
+            metric: nextMetric,
+            ...(nextMetric === 'cost' && metric !== 'cost' && source.costDecimals == null ? { costDecimals: 'auto' } : {})
+          }))
         ));
       }
 

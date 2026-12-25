@@ -132,14 +132,32 @@ export default {
   }
 };
 
-function fixedRangeContentKey(deviceId, hash) {
-  return `fixedRangePage:${encodeURIComponent(deviceId)}:sha256:${hash}`;
-}
+// Pages live under their range name and offset, so a changed page replaces
+// its row in place. Day ranges keep their keys as the 31-day window slides.
+// Content-hash and revision keys are earlier formats, replaced on the next publish.
+const RANGE_PAGE_KEYS = 'range';
+// Superseded by the stamp fields in the range index; removed on the next publish.
+const LEGACY_RANGE_STAMP_PREFIX = 'fixedRangeRevision:';
 
 function fixedRangePageKey(deviceId, index, page) {
-  return index.pageHashes
-    ? fixedRangeContentKey(deviceId, index.pageHashes[page])
-    : `fixedRangePage:${encodeURIComponent(deviceId)}:${index.revision}:${page}`;
+  const prefix = `fixedRangePage:${encodeURIComponent(deviceId)}:`;
+  if (index.pageKeys === RANGE_PAGE_KEYS) {
+    const [name, entry] = Object.entries(index.ranges)
+      .find(([, range]) => page >= range.firstPage && page < range.firstPage + range.pageCount);
+    return `${prefix}range:${name}:${page - entry.firstPage}`;
+  }
+  return index.pageHashes ? `${prefix}sha256:${index.pageHashes[page]}` : `${prefix}${index.revision}:${page}`;
+}
+
+function fixedRangePageKeys(deviceId, index) {
+  return Array.from({ length: index?.pageCount || 0 }, (_, page) => fixedRangePageKey(deviceId, index, page));
+}
+
+// The fields ingest acknowledgements and stats compare with the accepted usage.
+function fixedRangeStamp(index) {
+  return index?.revision && index.day ? {
+    observedAt: index.observedAt, revision: index.revision, day: index.day, daily: Object.hasOwn(index.ranges, index.day)
+  } : undefined;
 }
 
 function readFixedRangePages(storage, deviceId, index) {
@@ -158,6 +176,7 @@ export class HubDO {
     this.fixedRangeUploads = fixedRangeUploads.createFixedRangeUploads();
     this.projectUploads = projectPages.createProjectUploads();
     this.unchangedProjectPages = new WeakMap();
+    this.fixedRangeStamps = null;
     this.env = env;
     this.sseClients = new Set();
     this.heartbeatTimer = null;
@@ -176,56 +195,88 @@ export class HubDO {
     this.ready = this.scheduleTitlePrivacy();
   }
 
-  async clearFixedRanges(storage, deviceId, index, retainedHashes = new Set()) {
+  async clearFixedRanges(storage, deviceId, index, retainedKeys = new Set()) {
     if (this.legacyRangeView?.deviceId === deviceId) this.legacyRangeView = null;
-    if (!index) return;
-    for (let page = 0; page < index.pageCount; page++) {
-      if (!retainedHashes.has(index.pageHashes?.[page])) {
-        await storage.delete(fixedRangePageKey(deviceId, index, page));
-      }
+    for (const key of new Set(fixedRangePageKeys(deviceId, index))) {
+      if (!retainedKeys.has(key)) await storage.delete(key);
     }
   }
 
+  // Free-plan Durable Objects allow 100,000 written rows a day, and live sync
+  // publishes every few seconds. Write only pages whose content changed.
   async publishFixedRanges(storage, deviceId, previous, snapshot, day) {
-    const { pages, ...index } = snapshot;
-    const existingHashes = new Set(previous?.pageHashes);
+    const { pages, ...fields } = snapshot;
+    const index = { ...fields, day, pageCount: pages.length, pageKeys: RANGE_PAGE_KEYS };
+    const inPlace = previous?.pageKeys === RANGE_PAGE_KEYS;
+    const stored = new Map(inPlace ? fixedRangePageKeys(deviceId, previous).map((key, page) => [key, previous.pageHashes[page]]) : []);
     const pageHashes = [];
-    for (const rows of pages) {
-      if (rows.hash) {
-        pageHashes.push(rows.hash);
-        continue;
-      }
-      const digest = await crypto.subtle.digest('SHA-256', this.encoder.encode(JSON.stringify(rows, sortJsonObjectKeys)));
-      const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
-      if (!existingHashes.has(hash)) {
-        await storage.put(fixedRangeContentKey(deviceId, hash), rows);
-        existingHashes.add(hash);
+    const writes = [];
+    // Resolve reused pages before any write can replace their source row.
+    for (const [page, rows] of pages.entries()) {
+      const key = fixedRangePageKey(deviceId, index, page);
+      let hash = rows.hash;
+      if (!hash) {
+        const digest = await crypto.subtle.digest('SHA-256', this.encoder.encode(JSON.stringify(rows, sortJsonObjectKeys)));
+        hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
       }
       pageHashes.push(hash);
+      if (stored.get(key) === hash) continue;
+      let value = rows;
+      if (rows.hash) {
+        const source = previous?.pageHashes?.indexOf(hash) ?? -1;
+        value = source < 0 ? undefined : await storage.get(fixedRangePageKey(deviceId, previous, source));
+        if (!Array.isArray(value)) return false;
+      }
+      writes.push([key, value]);
     }
-    await storage.put(`fixedRanges:${deviceId}`, { ...index, pageCount: pages.length, pageHashes });
-    await storage.put(`fixedRangeRevision:${deviceId}`, {
-      observedAt: index.observedAt, revision: index.revision, day, daily: Object.hasOwn(index.ranges, day)
-    });
-    await this.clearFixedRanges(storage, deviceId, previous, new Set(pageHashes));
+    for (const [key, value] of writes) await storage.put(key, value);
+    const next = { ...index, pageHashes };
+    await storage.put(`fixedRanges:${deviceId}`, next);
+    if (!previous?.day) await storage.delete(`${LEGACY_RANGE_STAMP_PREFIX}${deviceId}`);
+    await this.clearFixedRanges(storage, deviceId, previous, new Set(fixedRangePageKeys(deviceId, next)));
+    this.setFixedRangeStamp(deviceId, next);
+    return true;
+  }
+
+  async retireFixedRanges(storage, deviceId, index) {
+    await this.clearFixedRanges(storage, deviceId, index);
+    await storage.put(`fixedRanges:${deviceId}`, fixedRangeUploads.retireFixedRangeSnapshot(index));
+    await storage.delete(`${LEGACY_RANGE_STAMP_PREFIX}${deviceId}`);
+    this.setFixedRangeStamp(deviceId, undefined);
+  }
+
+  setFixedRangeStamp(deviceId, index) {
+    const stamp = fixedRangeStamp(index);
+    if (stamp) this.fixedRangeStamps?.set(deviceId, stamp);
+    else this.fixedRangeStamps?.delete(deviceId);
+  }
+
+  // Call inside the mutation lane. A failed transaction drops the cache.
+  async loadFixedRangeStamps() {
+    if (this.fixedRangeStamps) return this.fixedRangeStamps;
+    const storage = this.state.storage;
+    const stamps = new Map();
+    for (const [key, stamp] of await storage.list({ prefix: LEGACY_RANGE_STAMP_PREFIX })) {
+      stamps.set(key.slice(LEGACY_RANGE_STAMP_PREFIX.length), stamp);
+    }
+    for (const [key, index] of await storage.list({ prefix: 'fixedRanges:' })) {
+      const stamp = fixedRangeStamp(index);
+      if (stamp) stamps.set(key.slice('fixedRanges:'.length), stamp);
+    }
+    this.fixedRangeStamps = stamps;
+    return stamps;
   }
 
   async revokeFixedRangeTitles(storage, id, index, record) {
-    const key = `fixedRanges:${id}`;
-    const revisionKey = `fixedRangeRevision:${id}`;
     const day = record?.periodWindows?.today?.key;
     let safe;
     if (day && Object.hasOwn(index.ranges || {}, day)) {
       const pages = await readFixedRangePages(storage, id, index);
       if (pages.every(Array.isArray)) safe = redactDailyRangeSnapshot({ ...index, pages }, day);
     }
-    if (!safe) {
-      await this.clearFixedRanges(storage, id, index);
-      await storage.put(key, fixedRangeUploads.retireFixedRangeSnapshot(index));
-      await storage.delete(revisionKey);
-      return;
+    if (!safe || !await this.publishFixedRanges(storage, id, index, safe, day)) {
+      await this.retireFixedRanges(storage, id, index);
     }
-    await this.publishFixedRanges(storage, id, index, safe, day);
   }
 
   async clearProjectPages(storage, id, index) {
@@ -328,8 +379,8 @@ export class HubDO {
           });
         }
         const { complete, snapshot } = accepted;
-        if (snapshot) {
-          await this.publishFixedRanges(storage, deviceId, previous, snapshot, device.periodWindows.today.key);
+        if (snapshot && !await this.publishFixedRanges(storage, deviceId, previous, snapshot, device.periodWindows.today.key)) {
+          return jsonResponse(409, { error: 'fixed_range_revision_mismatch' });
         }
         return jsonResponse(200, { complete });
       }));
@@ -358,7 +409,7 @@ export class HubDO {
       view = { ...index, ranges: this.legacyRangeView.ranges, pageCount: legacyPages.length };
     }
     if (!url.searchParams.has('page')) {
-      const { retiredRevisions: _retired, pageHashes: _hashes, ...metadata } = view;
+      const { retiredRevisions: _retired, pageHashes: _hashes, pageKeys: _keys, day: _day, ...metadata } = view;
       return jsonResponse(200, metadata, {}, request);
     }
     if (url.searchParams.get('revision') !== index.revision) {
@@ -389,9 +440,14 @@ export class HubDO {
   }
 
   async withStorageTransaction(callback) {
-    return this.state.storage.transaction
-      ? this.state.storage.transaction(callback)
-      : callback(this.state.storage);
+    try {
+      return await (this.state.storage.transaction
+        ? this.state.storage.transaction(callback)
+        : callback(this.state.storage));
+    } catch (error) {
+      this.fixedRangeStamps = null;
+      throw error;
+    }
   }
 
   get syncSessionTitles() {
@@ -583,9 +639,9 @@ export class HubDO {
       const index = projectIndexes.get(`projectIndex:${device.deviceId}`);
       return projectPages.projectSnapshotMatches(device, index) ? [[device.deviceId, index.revision]] : [];
     }));
-    const rangeRevisions = await this.state.storage.list({ prefix: 'fixedRangeRevision:' });
+    const rangeStamps = this.fixedRangeStamps ?? await this.mutate(() => this.loadFixedRangeStamps());
     stats.fixedRangeRevisions = Object.fromEntries(devices.filter(fixedRangeUploads.hasCurrentFixedRangeObservation).flatMap(({ deviceId, updatedAt, periodWindows }) => {
-      const stamp = rangeRevisions.get(`fixedRangeRevision:${deviceId}`);
+      const stamp = rangeStamps.get(deviceId);
       return stamp?.observedAt === updatedAt && stamp.day === periodWindows?.today?.key ? [[deviceId, stamp.revision]] : [];
     }));
     const syncSettings = Object.fromEntries(await Promise.all(syncContent.SHARED_SYNC_KINDS.map(async kind => [kind, await this.getSyncSettings(kind)])));
@@ -825,7 +881,7 @@ export class HubDO {
     }
 
     if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/api/devices') {
-      const devices = await this.listDevices();
+      const devices = hubProtocol.devicesForRequest(await this.listDevices(), url.searchParams);
       const presentation = (await this.getSyncSettings('limitAccountPresentation')).value;
       return jsonResponse(200, projectLimitPlanLabels({ devices: devices.map(fixedRangeUploads.withoutFixedRangeObservation) }, presentation), {}, request);
     }
@@ -889,7 +945,7 @@ export class HubDO {
           const policy = await this.state.storage.get(`${TITLE_POLICY_PREFIX}${deviceId}`);
           const existing = await this.state.storage.get(`dev:${deviceId}`);
           if (compact) {
-            const stamp = await this.state.storage.get(`fixedRangeRevision:${deviceId}`);
+            const stamp = (await this.loadFixedRangeStamps()).get(deviceId);
             if (!fixedRangeUploads.hasCurrentFixedRangeObservation(existing) || existing.updatedAt !== incoming.updatedAt
               || stamp?.daily !== true || stamp.observedAt !== incoming.updatedAt
               || stamp.day !== incoming.periodWindows?.today?.key) {
@@ -926,16 +982,10 @@ export class HubDO {
           fixedRangeUploads.rememberFixedRangeObservation(next, existing);
           const projectsChanged = (existing?.projectsEnabled !== false) !== (next.projectsEnabled !== false);
           const dayChanged = existing?.periodWindows?.today?.key !== next.periodWindows?.today?.key;
-          const revisionKey = `fixedRangeRevision:${deviceId}`;
           if (projectsChanged) {
             await this.withStorageTransaction(async storage => {
-              const indexKey = `fixedRanges:${deviceId}`;
-              const index = await storage.get(indexKey);
-              if (index?.revision) {
-                await this.clearFixedRanges(storage, deviceId, index);
-                await storage.put(indexKey, fixedRangeUploads.retireFixedRangeSnapshot(index));
-                await storage.delete(revisionKey);
-              }
+              const index = await storage.get(`fixedRanges:${deviceId}`);
+              if (index?.revision) await this.retireFixedRanges(storage, deviceId, index);
               if (next.projectsEnabled === false) {
                 await this.clearProjectPages(storage, deviceId, await storage.get(`projectIndex:${deviceId}`));
               }
@@ -957,7 +1007,7 @@ export class HubDO {
           if (existing?.updatedAt !== next.updatedAt || dayChanged || projectsChanged) this.fixedRangeUploads.discard(deviceId);
           if (!projectsChanged && request.headers.get(FIXED_RANGE_HEADER) === FIXED_RANGE_VERSION
             && fixedRangeUploads.hasCurrentFixedRangeObservation(next)) {
-            const stamp = await this.state.storage.get(revisionKey);
+            const stamp = (await this.loadFixedRangeStamps()).get(deviceId);
             if (stamp?.observedAt === next.updatedAt && stamp.day === next.periodWindows?.today?.key) fixedRangeRevision = stamp.revision;
           }
           if (!compact) this.uploadBaselines.forget(deviceId);
@@ -1060,7 +1110,8 @@ export class HubDO {
         const rangeKey = `fixedRanges:${deviceId}`;
         await this.clearFixedRanges(storage, deviceId, await storage.get(rangeKey));
         await storage.delete(rangeKey);
-        await storage.delete(`fixedRangeRevision:${deviceId}`);
+        await storage.delete(`${LEGACY_RANGE_STAMP_PREFIX}${deviceId}`);
+        this.setFixedRangeStamp(deviceId, undefined);
         this.fixedRangeUploads.discard(deviceId);
       }).then(() => {
         this.deviceHeads.delete(deviceId);

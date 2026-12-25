@@ -18,6 +18,7 @@ const {
   sessionIdLabel,
   sessionDetailIdLabel,
   sessionListRows,
+  sessionListSnapshot,
   sessionModelTooltipEntries,
   sessionRowsForPeriod
 } = require('../../src/electron/renderer/sessionRows');
@@ -1302,6 +1303,45 @@ test('group sections keep main continuations above children without changing usa
   assert.equal(content.filter(item => item.className === 'session-group-section-heading').length, 0);
 });
 
+
+test('the session list tracks activity inside a folded group and then the next cache minute', () => {
+  const now = new Date('2026-12-01T12:00:00Z');
+  const { LIVE_ACTIVITY_TTL_MS } = require('../../src/shared/sessionLive');
+  const parent = { client: 'claude', sessionId: 'a', totalTokens: 50,
+    promptCache: { observedAt: now.toISOString(), ttlSeconds: 300 } };
+  const period = {
+    sessions: { 'claude:a': parent, 'claude:b': { client: 'claude', sessionId: 'b', parentSessionId: 'a', totalTokens: 5 } },
+    sessionActivity: { 'claude:b': { state: 'waiting', observedAt: now.toISOString() } }
+  };
+  const first = sessionListSnapshot(period, { now });
+  assert.equal(first.rows.length, 1);
+  assert.equal(first.rows[0].activityState, 'waiting');
+  assert.equal(first.nextChangeAt, now.getTime() + LIVE_ACTIVITY_TTL_MS);
+  const after = sessionListSnapshot(period, { now: new Date(first.nextChangeAt) });
+  assert.equal(after.rows[0].activityState, 'idle');
+  assert.equal(after.nextChangeAt, now.getTime() + 60_000);
+});
+
+test('only admitted rows drive expiry, including a readable local Reasonix transcript without tokens', () => {
+  const now = new Date('2026-12-01T12:00:00Z');
+  const { RUNNING_WINDOW_MS } = require('../../src/shared/sessionLive');
+  const recent = { client: 'reasonix', totalTokens: 10, lastUsedAt: now.toISOString() };
+  const period = { sessions: { 'reasonix:legacy': recent, 'codex:a': { client: 'codex', totalTokens: 10 } } };
+  const nativeSessions = {
+    'codex:a': { ...recent, client: 'codex' },
+    'reasonix:legacy': recent
+  };
+  const local = { ...recent, totalTokens: 0 };
+  const project = extra => sessionListSnapshot(period, {
+    now, nativeSessions, reasonixSessions: { 'reasonix:local': { ...local, ...extra } }
+  });
+  const rejected = project({});
+  assert.deepEqual(rejected.rows.map(row => row.key), ['session:codex:a']);
+  assert.equal(rejected.nextChangeAt, 0);
+  const accepted = project({ sessionDetailAvailable: true });
+  assert.equal(accepted.rows.length, 2);
+  assert.equal(accepted.nextChangeAt, now.getTime() + RUNNING_WINDOW_MS + 1);
+});
 
 test('on-demand Reasonix rows show a session title or the client/model fallback', () => {
   const session = { client: 'reasonix', sessionId: 'reasonix:fixture', model: 'reasonix-test-model', totalTokens: 5 };

@@ -6,7 +6,7 @@
   if (typeof module === 'object' && module.exports) module.exports = factory;
   if (root) (root.TokenMonitorProviderWindows ||= {}).thirdparty = factory;
 })(/** @type {any} */ (typeof window !== 'undefined' ? window : globalThis), /** @param {Record<string, any>} deps */ function createWindows(deps) {
-  const { optionalFiniteNumber, formatMoney, creditsMeterPercent, limitWindowNode, tagUsageItem, t, providerSpendEntries, limitNoteRowNode, presentationApi, namedApiAccountTitle } = deps;
+  const { optionalFiniteNumber, formatMoney, creditsMeterPercent, limitWindowNode, tagUsageItem, t, providerSpendEntries, limitNoteRowNode, presentationApi, namedApiAccountTitle, soleAccountTitle } = deps;
 
   /** @param {any} provider @param {any} color @param {any} windows @returns {any} */ function renderWindows(provider, color, windows) {
     windows.classList.add('limit-windows-thirdparty');
@@ -143,10 +143,12 @@
     // the rows keep theirs and the header falls back to the generic mark; with
     // a single adapter there is nothing to tell apart and it moves up.
     const perRowMark = !(grouped && sharedFamily);
+    const title = grouped ? '' : soleAccountTitle(provider);
     return {
       color: visual.color,
       options: {
         planText: presentationApi.thirdPartyGroupPlanText(provider),
+        ...(title ? { title } : {}),
         ...(perRowMark ? { markId: visual.markId, showIcon: true } : { showIcon: false })
       }
     };

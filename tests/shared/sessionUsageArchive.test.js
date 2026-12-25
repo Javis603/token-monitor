@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const { createRequire } = require('node:module');
 const { compileFunction } = require('node:vm');
 const test = require('node:test');
+const os = require('node:os');
+const { DatabaseSync } = require('node:sqlite');
 
 let archiveApi = {};
 try {
@@ -24,7 +26,7 @@ const {
   updateSessionUsageArchive,
   writeSessionUsageArchive
 } = archiveApi;
-const { normalizePeriod } = require('../../src/shared/usage');
+const { applyPeriodDelta, normalizePeriod } = require('../../src/shared/usage');
 
 const { localDate } = require('../helpers/localTime');
 
@@ -1021,4 +1023,212 @@ test('updateSessionUsageArchive ignores null-vs-Object prototype differences on 
   const withTransient = { allTime: { ...updated, sessions: { [key]: { ...updated.sessions[key], liveActivity: { state: 'working', observedAt: t(15000).toISOString() } } } } };
   assert.equal(updateSessionUsageArchive(grown.archive, withTransient, t(20000), opts).changedKeys.size, 0);
   assert.equal(updateSessionUsageArchive(grown.archive, { allTime: makePeriod(250, 650, 300) }, t(25000), opts).changedKeys.has(key), true);
+});
+
+test('updateSessionUsageArchive does not rewrite unchanged zeroed today/month periods after archive reload', () => {
+  const key = 'codex:zero-period-check', opts = { canonicalSummary: true };
+  const t = ms => new Date(NOW.getTime() + ms);
+  const allTime = normalizePeriod({ sessions: { [key]: { client: 'codex', sessionId: 'zero-period-check', totalTokens: 500, costUsd: 0.05, lastUsedAt: NOW.toISOString() } } });
+  const empty = normalizePeriod({ sessions: {} });
+  const full = { sessionUsageArchiveFullScan: true, periods: { today: empty, month: empty, allTime } };
+  const initial = normalizeSessionUsageArchive(captureSessionUsageArchive({}, { periods: { today: allTime, month: allTime, allTime } }, NOW));
+  const cleared = updateSessionUsageArchive(initial, full, t(5000), opts);
+  assert.equal(cleared.changedKeys.has(key), true);
+  assert.equal(cleared.archive.sessions[key].periods.today.totalTokens, 0);
+  const reloaded = normalizeSessionUsageArchive(JSON.parse(JSON.stringify(cleared.archive)));
+  assert.equal(updateSessionUsageArchive(reloaded, full, t(10000), opts).changedKeys.size, 0);
+});
+
+const PARENT = 'cd1e0000-0000-4000-8000-000000000001';
+const FORK = 'ad870000-0000-4000-8000-000000000002';
+const NEWER_FORK = '1a000000-0000-4000-8000-000000000003';
+
+function protoField(number, value) {
+  const varint = (input) => {
+    const bytes = [];
+    let rest = input;
+    while (rest >= 128) {
+      bytes.push((rest % 128) + 128);
+      rest = Math.floor(rest / 128);
+    }
+    return Buffer.from([...bytes, rest]);
+  };
+  if (typeof value === 'number') return Buffer.concat([varint(number * 8), varint(value)]);
+  const bytes = Buffer.from(value);
+  return Buffer.concat([varint(number * 8 + 2), varint(bytes.length), bytes]);
+}
+
+function antigravityHome(t) {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-agy-fork-'));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const root = path.join(homeDir, '.gemini', 'antigravity', 'conversations');
+  fs.mkdirSync(root, { recursive: true });
+  const file = (id) => path.join(root, `${id}.db`);
+  const write = (id, responseIds) => {
+    fs.rmSync(file(id), { force: true });
+    const db = new DatabaseSync(file(id));
+    db.exec('CREATE TABLE gen_metadata (idx INTEGER, data BLOB)');
+    const insert = db.prepare('INSERT INTO gen_metadata VALUES (?, ?)');
+    responseIds.forEach((responseId, index) => {
+      const usage = Buffer.concat([protoField(2, 10), ...(responseId ? [protoField(11, responseId)] : [])]);
+      insert.run(index, protoField(1, protoField(4, usage)));
+    });
+    db.close();
+  };
+  return { options: { homeDir, env: {} }, write, remove: (id) => fs.rmSync(file(id)) };
+}
+
+function antigravityScan(tokensById, { fullScan = true, today = tokensById } = {}) {
+  const period = (tokens) => normalizePeriod({
+    totalTokens: Object.values(tokens).reduce((sum, totalTokens) => sum + totalTokens, 0),
+    sessions: Object.fromEntries(Object.entries(tokens).map(([id, totalTokens]) => [
+      `antigravity:${id}`, { client: 'antigravity', sessionId: id, totalTokens }
+    ]))
+  });
+  return { sessionUsageArchiveFullScan: fullScan, today: period(today), month: period(tokensById), allTime: period(tokensById) };
+}
+
+function assertAntigravityTotals(archive, live, expected, options) {
+  const visible = applySessionUsageArchive(live, archive, { ...options, now: NOW });
+  for (const period of ['today', 'month', 'allTime']) assert.equal(visible[period].totalTokens, expected, period);
+}
+
+function captureScans(options, ...scans) {
+  return scans.reduce((archive, scan) => captureSessionUsageArchive(archive, scan, NOW, options), {});
+}
+
+test('an Antigravity parent deduplicated into its fork is not replayed, even after both are deleted', (t) => {
+  const { options, write, remove } = antigravityHome(t);
+  write(PARENT, ['r1', 'r2']);
+  const before = captureScans(options, antigravityScan({ [PARENT]: 100 }));
+  write(FORK, ['r1', 'r2', 'r3']);
+  const live = antigravityScan({ [FORK]: 150 });
+  const archive = captureSessionUsageArchive(before, live, NOW, options);
+
+  assert.equal(archive.sessions[`antigravity:${PARENT}`].supersededBy, `antigravity:${FORK}`);
+  assertAntigravityTotals(archive, live, 150, options);
+  remove(PARENT);
+  remove(FORK);
+  assertAntigravityTotals(archive, antigravityScan({}), 150, options);
+});
+
+test('an Antigravity session with usage no live session holds stays replayed', (t) => {
+  const { options, write } = antigravityHome(t);
+  for (const parentResponses of [['r1', 'r2'], ['r1', '']]) {
+    write(PARENT, parentResponses);
+    write(FORK, ['r1', 'r3']);
+    const live = antigravityScan({ [FORK]: 50 });
+    const archive = captureScans(options, antigravityScan({ [PARENT]: 100 }), live);
+    assertAntigravityTotals(archive, live, 150, options);
+  }
+  fs.writeFileSync(path.join(options.homeDir, '.gemini', 'antigravity', 'conversations', `${PARENT}.db`), 'unreadable');
+  const live = antigravityScan({ [FORK]: 50 });
+  assertAntigravityTotals(captureScans(options, antigravityScan({ [PARENT]: 100 }), live), live, 150, options);
+});
+
+test('an Antigravity fork missing from the scan still counts the shared usage once', (t) => {
+  const { options, write } = antigravityHome(t);
+  write(PARENT, ['r1', 'r2']);
+  write(FORK, ['r1', 'r2']);
+  const archive = captureScans(options, antigravityScan({ [PARENT]: 100 }), antigravityScan({ [FORK]: 100 }));
+  assertAntigravityTotals(archive, antigravityScan({}), 100, options);
+});
+
+test('an Antigravity parent with new turns of its own is counted again', (t) => {
+  const { options, write, remove } = antigravityHome(t);
+  write(PARENT, ['r1', 'r2']);
+  write(FORK, ['r1', 'r2']);
+  const marked = captureScans(options, antigravityScan({ [PARENT]: 100 }), antigravityScan({ [FORK]: 100 }));
+  write(PARENT, ['r1', 'r2', 'r4']);
+  const archive = captureSessionUsageArchive(marked, antigravityScan({ [FORK]: 100, [PARENT]: 20 }), NOW, options);
+  assert.equal(archive.sessions[`antigravity:${PARENT}`].supersededBy, undefined);
+  remove(PARENT);
+  assertAntigravityTotals(archive, antigravityScan({ [FORK]: 100 }), 120, options);
+});
+
+test('an Antigravity parent follows its usage to a newer fork', (t) => {
+  const { options, write } = antigravityHome(t);
+  write(PARENT, ['r1', 'r2']);
+  write(FORK, ['r1', 'r2', 'r3']);
+  write(NEWER_FORK, ['r1', 'r2', 'r3', 'r5']);
+  const live = antigravityScan({ [NEWER_FORK]: 180 });
+  const archive = captureScans(options, antigravityScan({ [PARENT]: 100 }), antigravityScan({ [FORK]: 150 }), live);
+  assertAntigravityTotals(archive, live, 180, options);
+});
+
+test('an Antigravity parent stays covered through a chain of forks after its database is deleted', (t) => {
+  const { options, write, remove } = antigravityHome(t);
+  write(PARENT, ['r1', 'r2']);
+  const first = captureScans(options, antigravityScan({ [PARENT]: 100 }));
+  write(FORK, ['r1', 'r2', 'r3']);
+  const second = captureSessionUsageArchive(first, antigravityScan({ [FORK]: 150 }), NOW, options);
+  remove(PARENT);
+  write(NEWER_FORK, ['r1', 'r2', 'r3', 'r5']);
+  const live = antigravityScan({ [NEWER_FORK]: 180 });
+  const archive = captureSessionUsageArchive(second, live, NOW, options);
+
+  assertAntigravityTotals(archive, live, 180, options);
+  remove(FORK);
+  remove(NEWER_FORK);
+  assertAntigravityTotals(archive, antigravityScan({}), 180, options);
+});
+
+test('archived Antigravity sessions that supersede each other are still replayed once', (t) => {
+  const { options } = antigravityHome(t);
+  const archive = captureScans(options, antigravityScan({ [PARENT]: 100, [FORK]: 150 }));
+  archive.sessions[`antigravity:${PARENT}`].supersededBy = `antigravity:${FORK}`;
+  archive.sessions[`antigravity:${FORK}`].supersededBy = `antigravity:${PARENT}`;
+  const visible = applySessionUsageArchive(antigravityScan({}), archive, { ...options, now: NOW });
+  assert.equal(Object.keys(visible.allTime.sessions).length, 1);
+});
+
+test('a watch scan does not replay the Today usage a fork took over', (t) => {
+  const { options, write } = antigravityHome(t);
+  write(PARENT, ['r1', 'r2']);
+  const before = captureScans(options, antigravityScan({ [PARENT]: 100 }));
+  write(FORK, ['r1', 'r2']);
+  const live = antigravityScan({ [PARENT]: 100 }, { fullScan: false, today: { [FORK]: 100 } });
+  const archive = captureSessionUsageArchive(before, live, NOW, options);
+  const visible = applySessionUsageArchive(live, archive, { ...options, now: NOW });
+  assert.equal(visible.today.totalTokens, 100);
+});
+
+for (const [name, monthTokens, monthTotal] of [['the same month', 160, 210], ['an earlier month', 10, 60]]) {
+  test(`a watch scan keeps an Antigravity parent's days from ${name} when both databases are then deleted`, (t) => {
+    const { options, write, remove } = antigravityHome(t);
+    write(PARENT, ['r1', 'r2']);
+    const anchor = antigravityScan({ [PARENT]: 160 }, { today: { [PARENT]: 10 } });
+    anchor.month = antigravityScan({ [PARENT]: monthTokens }).month;
+    const before = captureScans(options, anchor);
+    write(FORK, ['r1', 'r2', 'r3']);
+    const watch = antigravityScan({ [FORK]: 60 }, { fullScan: false });
+    for (const period of ['month', 'allTime']) watch[period] = applyPeriodDelta(anchor[period], watch.today, anchor.today);
+    const archive = captureSessionUsageArchive(before, watch, NOW, options);
+    remove(PARENT);
+    remove(FORK);
+
+    for (const live of [watch, antigravityScan({})]) {
+      const visible = applySessionUsageArchive(live, archive, { ...options, now: NOW });
+      assert.equal(visible.today.totalTokens, 60);
+      assert.equal(visible.month.totalTokens, monthTotal);
+      assert.equal(visible.allTime.totalTokens, 210);
+    }
+  });
+}
+
+test('an Antigravity fork that disappears during a watch scan keeps its usage in every period', (t) => {
+  const { options, write, remove } = antigravityHome(t);
+  write(PARENT, ['r1', 'r2']);
+  const before = captureScans(options, antigravityScan({ [PARENT]: 100 }));
+  write(FORK, ['r1', 'r2', 'r3']);
+  const anchor = antigravityScan({ [FORK]: 150 });
+  const linked = captureSessionUsageArchive(before, anchor, NOW, options);
+  remove(PARENT);
+  remove(FORK);
+  const watch = antigravityScan({}, { fullScan: false });
+  for (const period of ['month', 'allTime']) watch[period] = applyPeriodDelta(anchor[period], watch.today, anchor.today);
+  const archive = captureSessionUsageArchive(linked, watch, NOW, options);
+
+  assertAntigravityTotals(archive, watch, 150, options);
+  assertAntigravityTotals(archive, antigravityScan({}), 150, options);
 });

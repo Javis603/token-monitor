@@ -2,6 +2,7 @@
 'use strict';
 
 const childProcess = require('node:child_process');
+const os = require('node:os');
 const { StringDecoder } = require('node:string_decoder');
 const { abortReason } = require('./abortSignal');
 const { lowerSubprocessPriority } = require('./subprocessPriority');
@@ -10,6 +11,21 @@ const { parseSupportedClients } = require('./tokscaleCapabilities');
 
 const TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS = 10_000;
 const MAX_TOKSCALE_STDERR_LENGTH = 64 * 1024;
+
+// Repeated targeted Today scans use less CPU time with a smaller Rayon pool.
+/** @param {NodeJS.ProcessEnv} env */
+function liveScanEnvironment(env, platform = process.platform, arch = process.arch, parallelism = os.availableParallelism()) {
+  const appleSilicon = platform === 'darwin' && arch === 'arm64';
+  const windowsX64 = platform === 'win32' && arch === 'x64';
+  if (parallelism <= 4 || (!appleSilicon && !windowsX64)) return env;
+
+  // The collector copies process.env, losing Windows' case-insensitive lookup.
+  for (const key of Object.keys(env)) {
+    const name = windowsX64 ? key.toUpperCase() : key;
+    if ((name === 'RAYON_NUM_THREADS' || name === 'RAYON_RS_NUM_CPUS') && env[key] !== undefined) return env;
+  }
+  return { ...env, RAYON_NUM_THREADS: '4' };
+}
 
 /**
  * @typedef {{ bin: string, prefixArgs: string[], env: NodeJS.ProcessEnv }} Command
@@ -149,4 +165,4 @@ async function spawnTokscaleHelp(command, options = {}) {
   return parseSupportedClients(`${stdout}\n${stderr}`);
 }
 
-module.exports = { spawnTokscaleJson, spawnTokscaleHelp, TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS };
+module.exports = { liveScanEnvironment, spawnTokscaleJson, spawnTokscaleHelp, TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS };

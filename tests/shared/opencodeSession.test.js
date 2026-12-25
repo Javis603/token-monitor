@@ -640,3 +640,369 @@ maybe('current metadata preserves session fields when message type is absent', (
     projectPath: 'D:/repo'
   });
 });
+
+maybe('readSessionMeta caches unchanged DB stamps and returns isolated copies', () => {
+  const file = currentFixture();
+  const metaCache = new Map();
+  let openCount = 0;
+  class CountingDatabase extends sqlite.DatabaseSync {
+    constructor(...args) {
+      openCount += 1;
+      super(...args);
+    }
+  }
+  const deps = { dbPaths: [file], sqlite: { DatabaseSync: CountingDatabase }, metaCache };
+
+  const first = ocs.readSessionMeta(['s1', 'missing'], deps);
+  assert.equal(openCount, 1);
+  assert.equal(first.get('s1').title, 'Greeting');
+
+  // Mutating the returned map/object must not corrupt cached metadata.
+  first.get('s1').title = 'Mutated';
+  first.delete('s1');
+
+  // Reordered, duplicate, and subset session IDs all hit the per-DB cache.
+  const second = ocs.readSessionMeta(['missing', 's1', 's1'], deps);
+  assert.equal(openCount, 1, 'cache hit must not reopen SQLite');
+  assert.equal(second.get('s1').title, 'Greeting');
+
+  // Anchored Today watch ticks query a subset of the allTime IDs; they must
+  // reuse cached per-DB rows without reopening SQLite.
+  const subset = ocs.readSessionMeta(['s1'], deps);
+  assert.equal(openCount, 1, 'subset lookup must hit per-DB cache without reopening SQLite');
+  assert.equal(subset.get('s1').title, 'Greeting');
+
+  // Requesting an uncached ID queries SQLite for only the new ID and retains prior entries.
+  const expanded = ocs.readSessionMeta(['s1', 'never-seen'], deps);
+  assert.equal(openCount, 2, 'uncached ID queries SQLite once');
+  assert.equal(expanded.get('s1').title, 'Greeting');
+  assert.equal(expanded.has('never-seen'), false);
+  ocs.readSessionMeta(['never-seen'], deps);
+  assert.equal(openCount, 2, 'confirmed miss stays cached for the same DB stamp');
+});
+
+maybe('readSessionMeta invalidates cached metadata on main DB writes and WAL updates', () => {
+  const file = currentFixture();
+  const metaCache = new Map();
+  let openCount = 0;
+  class CountingDatabase extends sqlite.DatabaseSync {
+    constructor(...args) {
+      openCount += 1;
+      super(...args);
+    }
+  }
+  const deps = { dbPaths: [file], sqlite: { DatabaseSync: CountingDatabase }, metaCache };
+
+  const initial = ocs.readSessionMeta(['s1'], deps).get('s1');
+  assert.equal(openCount, 1);
+  assert.equal(initial.turnEnded, true);
+
+  // Main-DB write (DELETE journal mode): SQLite file change counter invalidates cache.
+  const writer = new sqlite.DatabaseSync(file);
+  writer.prepare('INSERT INTO session_message VALUES (?,?,?,?,?,?,?)').run(
+    'm5', 's1', 'user', 5, T4 + 1000, T4 + 1000,
+    JSON.stringify({ time: { created: T4 + 1000 }, text: 'Follow up' })
+  );
+  writer.close();
+
+  const afterMainWrite = ocs.readSessionMeta(['s1'], deps).get('s1');
+  assert.equal(openCount, 2, 'main DB write must invalidate cache');
+  assert.equal(afterMainWrite.turnEnded, false);
+  assert.equal(afterMainWrite.lastUsedAt, new Date(T4 + 1000).toISOString());
+
+  // Switch to WAL mode and keep a writer connection open so writes live in -wal.
+  const walWriter = new sqlite.DatabaseSync(file);
+  try {
+    walWriter.exec('PRAGMA journal_mode = WAL');
+    const afterWalEnable = ocs.readSessionMeta(['s1'], deps).get('s1');
+    const opensAfterWalEnable = openCount;
+    assert.equal(afterWalEnable.turnEnded, false);
+
+    // Cached hit while WAL is unchanged.
+    ocs.readSessionMeta(['s1'], deps);
+    assert.equal(openCount, opensAfterWalEnable, 'unchanged WAL must hit cache');
+
+    // Appending a frame to -wal must invalidate immediately.
+    walWriter.prepare('INSERT INTO session_message VALUES (?,?,?,?,?,?,?)').run(
+      'm6', 's1', 'idle', 6, T4 + 2000, T4 + 2000,
+      JSON.stringify({ time: { created: T4 + 2000 }, outcome: 'succeeded' })
+    );
+    const afterWalWrite = ocs.readSessionMeta(['s1'], deps).get('s1');
+    assert.equal(openCount, opensAfterWalEnable + 1, 'WAL append must invalidate cache');
+    assert.equal(afterWalWrite.turnEnded, true);
+    assert.equal(afterWalWrite.lastUsedAt, new Date(T4 + 2000).toISOString());
+    assert.equal(metaCache.size, 1, 'stamp updates replace the per-DB entry instead of accumulating dead snapshots');
+  } finally {
+    walWriter.close();
+  }
+});
+
+maybe('readSessionMeta bounds its per-DB metadata cache to 64 databases', () => {
+  const source = currentFixture();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-cache-bound-'));
+  try {
+    const metaCache = new Map();
+    const files = [];
+    for (let i = 0; i < 70; i += 1) {
+      const copy = path.join(dir, `opencode-${i}.db`);
+      fs.copyFileSync(source, copy);
+      files.push(copy);
+      ocs.readSessionMeta(['s1'], { dbPaths: [copy], sqlite, metaCache });
+    }
+    assert.equal(metaCache.size, 64);
+    assert.equal(metaCache.has(files[0]), false, 'oldest database entry must be evicted');
+    assert.equal(metaCache.has(files[69]), true, 'newest database entry must remain cached');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+maybe('readSessionMeta does not cache partial or empty metadata after transient SQLite failures', () => {
+  const file = currentFixture();
+  // Add legacy v1 tables alongside v2 so a transient PRAGMA failure on session_v2
+  // would previously fall through to the frozen v1 table and poison the cache.
+  const seed = new sqlite.DatabaseSync(file);
+  seed.exec(`
+    CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_created INTEGER);
+    CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, data TEXT, time_created INTEGER);
+    INSERT INTO session VALUES ('s1', 'Stale Legacy Title', '/legacy', ${T0});
+  `);
+  seed.close();
+
+  const metaCache = new Map();
+  let opens = 0;
+  let failV2PragmaOnce = true;
+  class FlakyDatabase extends sqlite.DatabaseSync {
+    constructor(...args) {
+      opens += 1;
+      if (opens === 1) throw new Error('transient open failure');
+      super(...args);
+    }
+    prepare(sql) {
+      if (failV2PragmaOnce && sql.includes('PRAGMA table_info(session_v2)')) {
+        failV2PragmaOnce = false;
+        throw new Error('SQLITE_BUSY');
+      }
+      return super.prepare(sql);
+    }
+  }
+  const deps = { dbPaths: [file], sqlite: { DatabaseSync: FlakyDatabase }, metaCache };
+  const first = ocs.readSessionMeta(['s1'], deps);
+  assert.equal(first.size, 0);
+  assert.equal(metaCache.size, 0, 'transient open failure must not cache an empty result');
+
+  const second = ocs.readSessionMeta(['s1'], deps);
+  assert.equal(second.size, 0, 'transient v2 PRAGMA failure must not fall through to legacy schema');
+  assert.equal(metaCache.size, 0, 'transient schema failure must not poison the cache');
+
+  const third = ocs.readSessionMeta(['s1'], deps);
+  assert.equal(opens, 3, 'healthy retry must reopen SQLite');
+  assert.equal(third.get('s1').title, 'Greeting');
+  assert.equal(metaCache.size, 1);
+});
+
+maybe('readSessionMeta uses indexed LIMIT 1 queries on OpenCode 2.x schemas with full parity', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocsess-v2-idx-'));
+  tmpDirs.push(tmp);
+  const indexedFile = path.join(tmp, 'indexed.db');
+  const unindexedFile = path.join(tmp, 'unindexed.db');
+
+  const seed = (file, withIndexes) => {
+    const db = new sqlite.DatabaseSync(file);
+    withTransaction(db, () => {
+      db.exec(`
+        CREATE TABLE session_v2 (id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL);
+        CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL);
+      `);
+      if (withIndexes) {
+        db.exec(`
+          CREATE UNIQUE INDEX session_message_session_seq_idx ON session_message (session_id, seq);
+          CREATE INDEX session_message_session_time_created_id_idx ON session_message (session_id, time_created, id);
+        `);
+      }
+      const insS = db.prepare('INSERT INTO session_v2 VALUES (?,?,?,?,?)');
+      const insM = db.prepare('INSERT INTO session_message VALUES (?,?,?,?,?,?,?)');
+      // 1) Ended session followed by settings switch + completed compaction + malformed trailing JSON.
+      insS.run('s-ended', 'Ended', '/repo/a', T0, T4);
+      insM.run('e1', 's-ended', 'user', 0, T1, T1, JSON.stringify({ time: { created: T1 }, text: 'hi' }));
+      insM.run('e2', 's-ended', 'assistant', 1, T2, T2, JSON.stringify({ time: { created: T2 }, finish: 'stop' }));
+      insM.run('e3', 's-ended', 'compaction', 2, T2 + 100, T2 + 100, JSON.stringify({ time: { created: T2 + 100 }, status: 'completed' }));
+      insM.run('e4', 's-ended', 'model-switched', 3, T4, T4, JSON.stringify({ time: { created: T4 } }));
+      insM.run('e5', 's-ended', 'assistant', 4, T2, T2, '{not-valid-json');
+      // 2) Running compaction after idle with clock reversal across seq.
+      insS.run('s-compact', 'Compacting', '/repo/b', T0, T4);
+      insM.run('c1', 's-compact', 'assistant', 0, T3, T3, JSON.stringify({ time: { created: T3 }, finish: 'stop' }));
+      insM.run('c2', 's-compact', 'idle', 1, T2, T2, JSON.stringify({ time: { created: T2 }, outcome: 'succeeded' }));
+      insM.run('c3', 's-compact', 'compaction', 2, T1, T1, JSON.stringify({ time: { created: T1 }, status: 'running' }));
+      // 3) In-flight assistant (no finish) after prior idle.
+      insS.run('s-inflight', 'Running', '/repo/c', T0, T3);
+      insM.run('f1', 's-inflight', 'idle', 0, T1, T1, JSON.stringify({ time: { created: T1 } }));
+      insM.run('f2', 's-inflight', 'assistant', 1, T2, T2, JSON.stringify({ time: { created: T2 }, content: [] }));
+      // 4) Session with no messages.
+      insS.run('s-empty', 'Empty', '', T0, T4);
+    });
+    db.close();
+  };
+
+  seed(indexedFile, true);
+  seed(unindexedFile, false);
+
+  const ids = ['s-ended', 's-compact', 's-inflight', 's-empty', 's-missing'];
+  const executedSql = [];
+  class ObservingDatabase extends sqlite.DatabaseSync {
+    prepare(sql) {
+      executedSql.push(sql);
+      return super.prepare(sql);
+    }
+  }
+
+  const indexed = ocs.readSessionMeta(ids, { dbPaths: [indexedFile], sqlite: { DatabaseSync: ObservingDatabase }, cache: false });
+  const unindexed = ocs.readSessionMeta(ids, { dbPaths: [unindexedFile], sqlite, cache: false });
+
+  assert.deepEqual([...indexed.entries()], [...unindexed.entries()]);
+  assert.equal(indexed.get('s-ended').turnEnded, true);
+  assert.equal(indexed.get('s-ended').lastUsedAt, new Date(T2 + 100).toISOString());
+  assert.equal(indexed.get('s-compact').turnEnded, false);
+  assert.equal(indexed.get('s-compact').lastUsedAt, new Date(T3).toISOString());
+  assert.equal(indexed.get('s-inflight').turnEnded, false);
+  assert.equal(indexed.get('s-empty').lastUsedAt, new Date(T0).toISOString());
+  assert.equal(executedSql.some((sql) => /\bROW_NUMBER\s*\(/i.test(sql)), false, 'indexed v2 schema must not scan with ROW_NUMBER()');
+  assert.equal(executedSql.some((sql) => /\bMAX\s*\(/i.test(sql)), false, 'indexed v2 schema must not scan all rows with MAX()');
+
+  // Absent-only requests must skip session_message queries completely.
+  const absentSql = [];
+  class AbsentDatabase extends sqlite.DatabaseSync {
+    prepare(sql) {
+      absentSql.push(sql);
+      return super.prepare(sql);
+    }
+  }
+  const absent = ocs.readSessionMeta(['not-in-db'], { dbPaths: [indexedFile], sqlite: { DatabaseSync: AbsentDatabase }, cache: false });
+  assert.equal(absent.size, 0);
+  assert.equal(absentSql.some((sql) => /FROM session_message/i.test(sql)), false);
+});
+
+maybe('readSessionMeta uses indexed LIMIT 1 queries on legacy OpenCode 1.x schemas with full parity', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocsess-v1-idx-'));
+  tmpDirs.push(tmp);
+  const indexedFile = path.join(tmp, 'indexed.db');
+  const unindexedFile = path.join(tmp, 'unindexed.db');
+
+  const seed = (file, withIndex) => {
+    const db = new sqlite.DatabaseSync(file);
+    withTransaction(db, () => {
+      db.exec(`
+        CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL);
+        CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL);
+      `);
+      if (withIndex) {
+        db.exec('CREATE INDEX message_session_time_created_id_idx ON message (session_id, time_created, id)');
+      }
+      const insS = db.prepare('INSERT INTO session VALUES (?,?,?,?,?)');
+      const insM = db.prepare('INSERT INTO message VALUES (?,?,?,?,?)');
+      // Equal timestamps must tie-break by id DESC, and malformed tail JSON must be skipped.
+      insS.run('s1', 'Legacy', '/legacy', T0, T4);
+      insM.run('m_a', 's1', T2, T2, JSON.stringify({ role: 'assistant', time: { created: T2 }, finish: 'tool-calls' }));
+      insM.run('m_z', 's1', T2, T2, JSON.stringify({ role: 'assistant', time: { created: T2 }, finish: 'stop' }));
+      insM.run('m_zz', 's1', T2, T2, 'not-json');
+      insS.run('s2', 'Waiting', '/legacy', T0, T3);
+      insM.run('u1', 's2', T3, T3, JSON.stringify({ role: 'user', time: { created: T3 } }));
+    });
+    db.close();
+  };
+
+  seed(indexedFile, true);
+  seed(unindexedFile, false);
+
+  const executedSql = [];
+  class ObservingDatabase extends sqlite.DatabaseSync {
+    prepare(sql) {
+      executedSql.push(sql);
+      return super.prepare(sql);
+    }
+  }
+  const indexed = ocs.readSessionMeta(['s1', 's2'], { dbPaths: [indexedFile], sqlite: { DatabaseSync: ObservingDatabase }, cache: false });
+  const unindexed = ocs.readSessionMeta(['s1', 's2'], { dbPaths: [unindexedFile], sqlite, cache: false });
+  assert.deepEqual([...indexed.entries()], [...unindexed.entries()]);
+  assert.equal(indexed.get('s1').turnEnded, true);
+  assert.equal(indexed.get('s2').turnEnded, false);
+  assert.equal(executedSql.some((sql) => /\bROW_NUMBER\s*\(/i.test(sql)), false);
+  assert.equal(executedSql.some((sql) => /\bMAX\s*\(/i.test(sql)), false);
+});
+
+maybe('readSessionMeta falls back when time_created is nullable or indexes are partial/mixed', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocsess-fallback-'));
+  tmpDirs.push(tmp);
+  const nullableFile = path.join(tmp, 'nullable.db');
+  const db = new sqlite.DatabaseSync(nullableFile);
+  withTransaction(db, () => {
+    db.exec(`
+      CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT, time_created INTEGER);
+      CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, time_created INTEGER, data TEXT NOT NULL);
+      CREATE INDEX message_session_time_created_id_idx ON message (session_id, time_created, id);
+    `);
+    db.prepare('INSERT INTO session VALUES (?,?,?)').run('s1', 'Nullable', T0);
+    db.prepare('INSERT INTO message VALUES (?,?,?,?)').run('m1', 's1', T1, JSON.stringify({ role: 'user', time: { created: T1 } }));
+    db.prepare('INSERT INTO message VALUES (?,?,?,?)').run('m2', 's1', null, JSON.stringify({ role: 'assistant', time: { created: T4 }, finish: 'stop' }));
+  });
+  db.close();
+
+  const meta = ocs.readSessionMeta(['s1'], { dbPaths: [nullableFile], sqlite, cache: false }).get('s1');
+  assert.equal(meta.lastUsedAt, new Date(T4).toISOString());
+  assert.equal(meta.turnEnded, true);
+
+  // Partial and mixed-direction indexes must not activate the LIMIT 1 fast path.
+  const mixedFile = path.join(tmp, 'mixed.db');
+  const mdb = new sqlite.DatabaseSync(mixedFile);
+  withTransaction(mdb, () => {
+    mdb.exec(`
+      CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT, time_created INTEGER NOT NULL);
+      CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, time_created INTEGER NOT NULL, data TEXT NOT NULL);
+      CREATE INDEX message_partial_idx ON message (session_id, time_created, id) WHERE time_created > 0;
+      CREATE INDEX message_mixed_idx ON message (session_id, time_created DESC, id ASC);
+    `);
+    mdb.prepare('INSERT INTO session VALUES (?,?,?)').run('s1', 'Mixed', T0);
+    mdb.prepare('INSERT INTO message VALUES (?,?,?,?)').run('m_a', 's1', T2, JSON.stringify({ role: 'assistant', time: { created: T2 }, finish: 'tool-calls' }));
+    mdb.prepare('INSERT INTO message VALUES (?,?,?,?)').run('m_z', 's1', T2, JSON.stringify({ role: 'assistant', time: { created: T2 }, finish: 'stop' }));
+  });
+  mdb.close();
+
+  const mixedSql = [];
+  class MixedObserver extends sqlite.DatabaseSync {
+    prepare(sql) {
+      mixedSql.push(sql);
+      return super.prepare(sql);
+    }
+  }
+  const mixedMeta = ocs.readSessionMeta(['s1'], { dbPaths: [mixedFile], sqlite: { DatabaseSync: MixedObserver }, cache: false }).get('s1');
+  assert.equal(mixedMeta.turnEnded, true);
+  assert.equal(mixedMeta.lastUsedAt, new Date(T2).toISOString());
+  assert.equal(mixedSql.some((sql) => /\bROW_NUMBER\s*\(/i.test(sql)), true, 'mixed-direction index must fall back for multi-column tie-breaking');
+
+  // Non-BINARY index collations (e.g. COLLATE NOCASE) cannot satisfy BINARY equality/order lookups.
+  const nocaseFile = path.join(tmp, 'nocase.db');
+  const ndb = new sqlite.DatabaseSync(nocaseFile);
+  withTransaction(ndb, () => {
+    ndb.exec(`
+      CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT, time_created INTEGER NOT NULL);
+      CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, time_created INTEGER NOT NULL, data TEXT NOT NULL);
+      CREATE INDEX message_nocase_idx ON message (session_id COLLATE NOCASE, time_created, id);
+    `);
+    ndb.prepare('INSERT INTO session VALUES (?,?,?)').run('s1', 'NoCase', T0);
+    ndb.prepare('INSERT INTO message VALUES (?,?,?,?)').run('m1', 's1', T2, JSON.stringify({ role: 'assistant', time: { created: T2 }, finish: 'stop' }));
+  });
+  ndb.close();
+
+  const nocaseSql = [];
+  class NoCaseObserver extends sqlite.DatabaseSync {
+    prepare(sql) {
+      nocaseSql.push(sql);
+      return super.prepare(sql);
+    }
+  }
+  const nocaseMeta = ocs.readSessionMeta(['s1'], { dbPaths: [nocaseFile], sqlite: { DatabaseSync: NoCaseObserver }, cache: false }).get('s1');
+  assert.equal(nocaseMeta.turnEnded, true);
+  assert.equal(nocaseMeta.lastUsedAt, new Date(T2).toISOString());
+  assert.equal(nocaseSql.some((sql) => /\bROW_NUMBER\s*\(/i.test(sql)), true, 'NOCASE index must fall back for turn boundary');
+  assert.equal(nocaseSql.some((sql) => /\bMAX\s*\(/i.test(sql)), true, 'NOCASE index must fall back for lastMessageMs');
+});

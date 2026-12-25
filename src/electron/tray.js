@@ -11,7 +11,7 @@ const {
 } = require('../shared/trayText');
 const { codexAccountDisplayLabel } = require('./renderer/accountIdentity');
 const { EDGE_DOCK_MODES, normalizeEdgeDockMode } = require('./edgeDock/geometry');
-const { normalizeNotchHoverAction } = require('./notch/controller');
+const { normalizeNotchHoverAction } = require('./notch/preferences.mts');
 const { translate: translateMessage } = require('./renderer/i18n');
 
 const ICON_PATH = path.join(__dirname, '..', '..', 'assets', 'icon.png');
@@ -395,6 +395,11 @@ function buildTrayMenuTemplate(options = {}) {
         click: () => callback('onOpenView')(value)
       }))
     },
+    {
+      label: t('dashboard.menuLabel'),
+      click: callback('onOpenDashboard')
+    },
+    ...(state.recapYear ? [{ label: t('trayMenu.recap', { year: state.recapYear }), click: callback('onOpenRecap') }] : []),
     ...(codexItem ? [codexItem] : []),
     { type: 'separator' },
     {
@@ -461,6 +466,8 @@ function createTray({
   onRestartPluginsSafe,
   onPluginMenu,
   onOpenView,
+  onOpenDashboard,
+  onOpenRecap,
   onQuit,
   onRefresh,
   onSetTrayContent,
@@ -487,6 +494,8 @@ function createTray({
     onRestartPluginsSafe,
     onPluginMenu,
     onOpenView,
+    onOpenDashboard,
+    onOpenRecap,
     onQuit,
     onRefresh,
     onSetTrayContent,
@@ -569,6 +578,8 @@ function createTray({
       if (releasedPress) releasedPress.canceled = true;
       onCancelMouseDown?.();
     });
+  } else if (platform === 'win32') {
+    tray.isPointerOverIcon = (point) => pointInside(point, tray.getBounds());
   }
   tray.on('click', (_event, _bounds, position) => {
     // VoiceOver emits click then mouse-down, without mouse-up. Its activation
@@ -678,6 +689,7 @@ function popoverBounds(tray, popoverWidth, popoverHeight, options = {}) {
 }
 
 module.exports = {
+  DARWIN_TRAY_ICON_HEIGHT,
   SYSTEM_UI_THEME_CONFIRM_MS,
   SYSTEM_UI_THEME_SETTLE_MS,
   buildTrayIcon,
@@ -702,6 +714,7 @@ module.exports = {
   sortCodexAccountsForDisplay,
   trayIconOpaqueBounds,
   trayShowsTitle,
+  trayUsagePeriod,
   trimTrayIconPadding,
   windowsTrayIconHeight
 };
