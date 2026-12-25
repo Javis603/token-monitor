@@ -102,7 +102,9 @@ test('a device that left out past usage keeps its start when another one sends f
   service.advance(900);
   await service.upload(relay, [source(C, past, usage(500))]);
   assert.equal((await board(service, 'period=all')).rows[0].tokens, 1600, 'signing in with past usage lifts it');
-  assert.equal((await service.call('POST', '/v1/token', { body: { code: 'x', verifier: 'y', since: 'today' } })).status, 400);
+  for (const since of ['today', undefined]) {
+    assert.equal((await service.call('POST', '/v1/token', { body: { code: 'x', verifier: 'y', since } })).body.error, 'invalid_setting');
+  }
 });
 
 test('a device that signs in is not overwritten by a relayed copy already on its way', async (t) => {
@@ -903,7 +905,7 @@ test('sign-in returns to the App on this computer, and the code is useless to an
   assert.equal(service.db.sqlite.prepare('SELECT count(*) AS n FROM accounts').get().n, 0, 'nothing is stored before Continue');
 
   const redirect = async () => new URL((await post({ cookie, origin: ORIGIN })).headers.get('location'));
-  const exchange = (code, secret) => service.call('POST', '/v1/token', { body: { code, verifier: secret } });
+  const exchange = (code, secret) => service.call('POST', '/v1/token', { body: { code, verifier: secret, since: '' } });
   const first = await redirect();
   assert.deepEqual([first.origin, first.pathname, first.searchParams.get('state')], ['http://127.0.0.1:51004', '/callback', 'app-state-0123456789']);
   assert.equal((await exchange(first.searchParams.get('code'), 'stolen')).status, 400);
@@ -924,7 +926,7 @@ test('signing out everywhere also stops a sign-in and an upload that are under w
   const code = new URL((await service.call('POST', path, { headers })).headers.get('location')).searchParams.get('code');
   service.interrupt('after', () => service.call('POST', '/account/sign-out', { headers }));
   assert.equal((await service.upload(key, [source(A, usage(100))])).status, 401);
-  assert.equal((await service.call('POST', '/v1/token', { body: { code, verifier } })).status, 400);
+  assert.equal((await service.call('POST', '/v1/token', { body: { code, verifier, since: '' } })).status, 400);
   assert.deepEqual(['usage', 'keys'].map(name => service.db.sqlite.prepare(`SELECT count(*) AS n FROM ${name}`).get().n), [0, 0]);
 });
 

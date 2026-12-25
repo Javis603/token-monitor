@@ -53,7 +53,7 @@ function parseLogin(url) {
 }
 
 export async function exchangeCode(request, env, now) {
-  const { code, verifier, since = '', ...devices } = await readJson(request, 8192);
+  const { code, verifier, since, ...devices } = await readJson(request, 8192);
   if (typeof code !== 'string' || typeof verifier !== 'string') throw new HttpError(400, 'invalid_code');
   if (since !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(since)) throw new HttpError(400, 'invalid_setting');
   const choice = JSON.stringify({ since, ...deviceChoice(devices) });

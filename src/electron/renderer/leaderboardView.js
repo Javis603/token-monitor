@@ -904,7 +904,7 @@
       if (!action) {
         return h('div', 'leaderboard-ending', h('div', '',
           button('leaderboard-retry leaderboard-sign-out', t('leaderboard.signOut'), () => ask('signOut')),
-          button('leaderboard-retry leaderboard-leave is-danger', t('leaderboard.leave'), () => ask('leave'))));
+          button('leaderboard-retry is-danger', t('leaderboard.leave'), () => ask('leave'))));
       }
       const answers = [
         button('leaderboard-retry', t('leaderboard.cancel'), () => ask('')),

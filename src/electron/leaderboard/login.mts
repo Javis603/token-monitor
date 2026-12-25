@@ -7,8 +7,7 @@ const TIMEOUT_MS = 5 * 60_000;
 type SignInOptions = {
   url: string;
   source: string;
-  /** The service drops what other devices sent for this one. */
-  /** The first day to count, or '' with past usage. */
+  /** The first day to count, or '' with past usage. With a day, the service drops what other devices sent for this one. */
   since: string;
   /** Devices the account leaves out from now on, and those it includes again. */
   leaveOut: string[];
