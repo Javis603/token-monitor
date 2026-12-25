@@ -505,7 +505,7 @@ npm run pack         # 未打包的 app 目录（无安装包），方便本机�
 
 ## 隐私
 
-Token Monitor 在本地处理使用日志，不会向项目维护者发送分析或遥测数据。网络访问仅用于文档所述或由用户启用的功能；更新、提供方集成、Discord Rich Presence 与可选多设备同步所使用的数据，请参阅[隐私政策](docs/privacy.md)。
+Token Monitor 在本地处理使用日志，不会向项目维护者发送分析或遥测数据。网络访问仅用于文档所述或由用户启用的功能；更新、提供方集成、Discord Rich Presence、可选多设备同步与自愿加入的社区排行榜所使用的数据，请参阅[隐私政策](docs/privacy.md)。
 
 ## Star 历史
 

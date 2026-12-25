@@ -27,7 +27,7 @@ Generic settings and account refreshes wait for limits without starting usage co
 
 ## Session retention
 
-- **Session retention.** Normal scanner rows replace the whole archived observation for the same canonical client/session and period, including lower counts and explicit zero; missing identities stay retained. Only completed three-period scans may clear Today/month for IDs still present in allTime. On watch ticks, zero-only broader-period rows require the same canonical identity in Today. Released aliases contribute one latest whole-period observation. Retention trusts scanner output and does not reconstruct corrected historical daily usage.
+- **Session retention.** Normal scanner rows replace the whole archived observation for the same canonical client/session and period, including lower counts and explicit zero; missing identities stay retained. Only completed three-period scans may clear Today/month for IDs still present in allTime. When a watch scan omits a session previously seen today, the broader anchor deltas contain only earlier days, possibly zero. Preserve the whole archived periods and add only the retained Today contribution to those remainders and current ranges. Released aliases contribute one latest whole-period observation. Retention trusts scanner output and does not reconstruct corrected historical daily usage.
 - **Archive replay.** Restore explicit saved input without reclassifying it as unknown. Native session identities win over matching client snapshots; identity-free legacy remainder stays retained. Equal aggregate amounts do not prove overlap. See [archive replay](../archive-replay.md).
 
 ## Scanner compatibility and metadata

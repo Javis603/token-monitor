@@ -171,12 +171,10 @@ function setupSmartDownloads() {
     });
 }
 
-/* Language dropdown: hover opens it on desktop, while native <details>
+/* Header dropdowns: hover opens them on desktop, while native <details>
    handles keyboard and touch. A small close delay bridges the visual
    gap between the icon and the floating menu without making it feel sticky. */
-function setupLangMenu() {
-  var menu = document.querySelector("[data-lang-menu]");
-  if (!menu) return;
+function setupMenu(menu) {
   var summary = menu.querySelector("summary");
   var hoverQuery = window.matchMedia ? window.matchMedia("(hover: hover) and (pointer: fine)") : null;
   var closeTimer = null;
@@ -223,9 +221,7 @@ function setupLangMenu() {
     if (summary) summary.setAttribute("aria-expanded", String(menu.hasAttribute("open")));
   });
   menu.addEventListener("click", function (e) {
-    var t = e.target;
-    while (t && t !== menu && !t.hasAttribute("data-lang")) t = t.parentElement;
-    if (t && t !== menu) {
+    if (e.target.closest("button")) {
       if (menu.contains(document.activeElement)) summary?.focus();
       closeMenu();
     }
@@ -235,8 +231,9 @@ function setupLangMenu() {
   });
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape" && menu.hasAttribute("open")) {
+      // Another menu may hold the focus while this one is only hovered.
+      if (menu.contains(document.activeElement)) summary?.focus();
       closeMenu();
-      if (summary) summary.focus();
     }
   });
 }
@@ -406,7 +403,7 @@ function setupSite() {
   setupLanguageButtons();
   applyLanguage(preferredLanguage());
   setupHeroPreview();
-  setupLangMenu();
+  document.querySelectorAll("[data-lang-menu]").forEach(setupMenu);
   setupSmartDownloads();
   setupGitHubStars();
   setupCopyButtons();

@@ -226,8 +226,6 @@ test('Cursor settings use the shared multi-account rows and inline add flow', ()
   assert.match(details, /id="cursorAccountList" class="managed-account-list"/);
   assert.match(details, /<div id="cursorManualPanel" class="opencode-add-form">/);
   assert.match(details, /<div id="cursorManualDetails" class="opencode-add-details accordion-animated-container hidden">/);
-  assert.doesNotMatch(details.split('id="cursorManualDetails"')[0], /settings\.cursor\.accountsNote/);
-  assert.match(details, /id="cursorManualDetails"[^>]*>\s*<div[^>]*>\s*<p[^>]*data-i18n="settings\.cursor\.accountsNote"/);
   assert.match(details, /data-i18n="settings\.cursor\.addManual">Add account<\/span>/);
   assert.match(details, /using “Open Cursor dashboard”, then sign in/);
   assert.match(details, /<code>cursor\.com<\/code>/);
@@ -3219,4 +3217,17 @@ test('Alibaba CLI readings keep saved Cookie setup reachable while web readings 
     assert.equal(elements.get('alibabaOpenBrowser').classList.contains('hidden'), source === 'web');
     assert.equal(elements.get('alibabaLogoutButton').classList.contains('hidden'), false);
   }
+});
+
+test('the Cursor Keychain switch shares the provider settings card and follows the usage items', () => {
+  const html = readRendererFile('index.html');
+  const start = html.indexOf('<div id="cursorKeychainRow"');
+  const card = html.slice(start, html.indexOf('<p id="cursorDiscoveryNotice"', start));
+  assert.match(card, /^<div id="cursorKeychainRow" class="settings-nested-list limit-provider-settings-list hidden" data-live-provider-settings="cursor">/);
+  // The note is a sibling of the switch, so the switch stays on the title line.
+  assert.match(card, /<\/label>\s*<\/span>\s*<input id="cursorKeychainInput"[^>]*>\s*<span id="cursorKeychainNote" class="settings-note settings-item-desc"/);
+  const app = readRendererFile('app.js');
+  const usageItems = app.indexOf('optionsInner?.append(limitProviderUsageItemsList(');
+  const live = app.indexOf('moveLimitProviderLiveNode(optionsInner, document.querySelector(`[data-live-provider-settings=');
+  assert.ok(usageItems > 0 && live > usageItems);
 });

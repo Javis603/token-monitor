@@ -72,6 +72,9 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # Without it the build leaves the leaderboard page out.
+      TOKEN_MONITOR_LEADERBOARD_URL: ${{ vars.TOKEN_MONITOR_LEADERBOARD_URL }}
     permissions:
       contents: read
     steps:

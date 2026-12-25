@@ -4,12 +4,20 @@ const fs = require('node:fs');
 const { findExtensionSessions } = require('./extension');
 const { findSessionFiles } = require('../../sessionFiles');
 const { codebuddyProjectsRoot } = require('./paths');
-const { assistantStatus, cleanTitle, isUserPromptRecord } = require('./transcript');
+const { findRecentSubagentSessionFiles } = require('./subagents');
+const { RUNNING_WINDOW_MS } = require('../../sessionLive');
+const {
+  assistantStatus,
+  cleanTitle,
+  isTurnStepRecord,
+  isTurnTerminalRecord,
+  isUserPromptRecord
+} = require('./transcript');
 
 // One bounded pass over a transcript answers both things the scan cannot:
 // the title (an `ai-title` record the client writes when it names a session)
-// and the turn boundary (the `status` on each assistant response). They ride
-// together because they must — a second pass would re-read every transcript per
+// and the turn boundary (response statuses, tool steps and terminal records).
+// They ride together because they must — a second pass would re-read every transcript per
 // tick for a field that sits in the same file, which is the same reason
 // providers/claude/sessionMetadata.js reads its two fields out of one scan.
 //
@@ -62,6 +70,18 @@ function applyLine(state, line) {
     // The response answered, so any prompt the user sent before it belongs to
     // the turn this record closes.
     state.userSinceStop = false;
+    return;
+  }
+  if (isTurnTerminalRecord(entry)) {
+    state.status = 'terminal';
+    state.userSinceStop = false;
+    return;
+  }
+  if (isTurnStepRecord(entry)) {
+    // A cancelled call's result can land after the terminal record. A result
+    // never starts a turn, so only a new call or new reasoning reopens one.
+    if (state.status === 'terminal' && entry.type === 'function_call_result') return;
+    state.status = 'working';
     return;
   }
   if (isUserPromptRecord(entry)) {
@@ -133,7 +153,7 @@ function scanRange(fd, size, state, fsApi) {
 function turnEndedOf(state) {
   if (!state.status) return undefined;
   if (state.userSinceStop) return false;
-  return state.status === 'completed';
+  return state.status === 'completed' || state.status === 'terminal';
 }
 
 function readSessionMetadata(filePath, deps = {}) {
@@ -143,8 +163,9 @@ function readSessionMetadata(filePath, deps = {}) {
   const fsApi = deps.fs || fs;
   const cached = cache.get(file);
   let fd;
+  let stat;
   try {
-    const stat = fsApi.statSync(file);
+    stat = fsApi.statSync(file);
     const identity = `${String(stat.dev ?? '')}:${String(stat.ino ?? '')}`;
     if (
       cached
@@ -161,11 +182,31 @@ function readSessionMetadata(filePath, deps = {}) {
     cache.set(file, { ...metadata, identity, size: stat.size, mtimeMs: stat.mtimeMs });
     return metadata;
   } catch (_) {
-    return { title: cached?.title || '', turnEnded: cached?.turnEnded };
+    // A successful stat means the file is not the one the cache describes, and
+    // what was written since may have reopened the turn. Its title still stands.
+    return { title: cached?.title || '', turnEnded: stat ? undefined : cached?.turnEnded };
   } finally {
     if (fd !== undefined) {
       try { fsApi.closeSync(fd); } catch (_) {}
     }
+  }
+}
+
+// Sub-agent transcripts are named after the agent, so the name lookup misses
+// them. Only the turn state is taken from one: usage, times and project are the
+// scan's own, and a value read only inside this window would change once the
+// session leaves it. Past the window the row reads as idle either way.
+function applySubagentTurns(roots, sessionIds, context, result) {
+  const { deps, now, periods, client = 'codebuddy' } = context;
+  const today = periods?.today?.sessions;
+  const since = now - RUNNING_WINDOW_MS;
+  const wanted = [...sessionIds].filter((sessionId) => (
+    !result.has(sessionId) && Date.parse(today?.[`${client}:${sessionId}`]?.lastUsedAt) >= since
+  ));
+  const files = findRecentSubagentSessionFiles(roots, wanted, { since, ...deps.codebuddySubagentDeps });
+  for (const [sessionId, filePath] of files) {
+    const { turnEnded } = readSessionMetadata(filePath, deps.codebuddyMetadataDeps);
+    result.set(sessionId, turnEnded === undefined ? {} : { turnEnded });
   }
 }
 
@@ -177,7 +218,8 @@ function createProjectsResolver(projectsRoots, { extension = false } = {}) {
     const { deps, metadata, client = 'codebuddy' } = context;
     const result = new Map();
     const files = new Map();
-    for (const root of projectsRoots(context)) {
+    const roots = projectsRoots(context);
+    for (const root of roots) {
       for (const [sessionId, filePath] of findSessionFiles(root, sessionIds)) {
         if (!files.has(sessionId)) files.set(sessionId, filePath);
       }
@@ -199,6 +241,7 @@ function createProjectsResolver(projectsRoots, { extension = false } = {}) {
         ...(local.turnEnded === undefined ? {} : { turnEnded: local.turnEnded })
       });
     }
+    applySubagentTurns(roots, sessionIds, context, result);
     if (extension) applyExtensionMetadata(sessionIds, context, result);
     return result;
   };

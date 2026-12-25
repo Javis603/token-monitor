@@ -211,6 +211,12 @@ test('Node host-mode listener overlays cannot alter the SSE delta baseline', asy
   await waitFor(() => stream.events.length === 3);
   assert.equal(stream.events.at(-1).event, 'delta');
   assert.equal(stream.snapshots.at(-1).periods.today.totalTokens, 2);
+  // This delta builds on the baseline from a queued update the listener also altered.
+  await hub.ingest(record(3));
+  await waitFor(() => stream.events.length === 4);
+  assert.equal(stream.events.at(-1).event, 'delta');
+  assert.equal(stream.snapshots.at(-1).periods.today.totalTokens, 3);
+  assert.equal(stream.snapshots.at(-1).devices[0].clientHealth?.observedAt, undefined);
   assert.equal(stream.snapshots.at(-1).localPresentation, undefined);
 });
 

@@ -22,7 +22,7 @@ export const FLOATING_BUBBLE_MARGIN = 8;
 const FLOATING_BUBBLE_COLLAPSED_MARGIN = { x: 0, y: FLOATING_BUBBLE_MARGIN };
 const FLOATING_BUBBLE_WINDOWS_COLLAPSED_MARGIN = { x: 0, y: 0 };
 const INITIAL_RENDERER_PERIODS = new Set(['today', 'month', 'yesterday', 'week', 'last7', 'last30', 'allTime']);
-const INITIAL_RENDERER_BREAKDOWNS = new Set(['home', 'tool', 'status', 'device', 'model', 'project', 'session', 'limits', 'trends', 'subscriptions']);
+const INITIAL_RENDERER_BREAKDOWNS = new Set(['home', 'tool', 'status', 'device', 'model', 'project', 'session', 'limits', 'trends', 'subscriptions', 'leaderboard']);
 
 function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, Number(value)));

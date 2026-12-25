@@ -1,0 +1,105 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { IpcMain, IpcMainInvokeEvent } from 'electron';
+import credentialStore from '../../shared/credentialStore.js';
+import { createLeaderboardService, type BoardQuery, type JoinChoice, type Membership, type ServiceOptions } from './service.mts';
+
+const STATE_FILE = 'leaderboard.json';
+const MAX_AVATAR_BYTES = 256 * 1024;
+
+type Host = Pick<ServiceOptions, 'url' | 'fetch' | 'openExternal' | 'language' | 'localDeviceId' | 'loadDevices' | 'lookupPrice'> & {
+  userData: string;
+  ipcMain: Pick<IpcMain, 'handle'>;
+  getCredentialStore: () => { readLeaderboardKey(): string; writeLeaderboardKey(key: string): unknown };
+  /** Whether a call comes from a page of the App that shows the leaderboard. */
+  isOwnPage: (event: IpcMainInvokeEvent) => boolean;
+  push: (status: object) => void;
+};
+
+/** Released Apps keep this address, so the service has to go on answering it. */
+const SERVICE_URL = 'https://leaderboard.javis-ai.com';
+
+/**
+ * The service address, or '' to leave the leaderboard out. `value` replaces the public
+ * service, and an empty one turns it off. Plain http is for a service running on this
+ * computer.
+ */
+export function leaderboardUrl(value: string = SERVICE_URL): string {
+  try {
+    const url = new URL(value);
+    const local = url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname);
+    return url.protocol === 'https:' || local ? url.origin : '';
+  } catch {
+    return '';
+  }
+}
+
+/** A GitHub picture as a data URL: the renderer may not load remote images. */
+async function avatar(request: typeof fetch, id: unknown): Promise<string> {
+  if (!Number.isInteger(id)) return '';
+  const response = await request(`https://avatars.githubusercontent.com/u/${id}?s=80&v=4`, { signal: AbortSignal.timeout(15_000) });
+  const type = (response.headers.get('content-type') || '').split(';')[0];
+  if (!response.ok || !/^image\/(?:png|jpeg|gif|webp)$/.test(type)) return '';
+  const bytes = Buffer.from(await response.arrayBuffer());
+  return bytes.length <= MAX_AVATAR_BYTES ? `data:${type};base64,${bytes.toString('base64')}` : '';
+}
+
+function readState(file: string): Membership | null {
+  try {
+    const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return state && typeof state.source === 'string' && state.sent && Array.isArray(state.excluded) ? state : null;
+  } catch {
+    // Missing or damaged: the next upload sends everything again, which changes nothing.
+    return null;
+  }
+}
+
+/** Connects the leaderboard service to the desktop App and its renderer channels. */
+export function connectLeaderboard({ url, userData, fetch: request, ipcMain, openExternal, getCredentialStore, language, localDeviceId, loadDevices, lookupPrice, isOwnPage, push }: Host) {
+  const file = path.join(userData, STATE_FILE);
+  const service = url ? createLeaderboardService({
+    url, fetch: request, openExternal, language, localDeviceId, loadDevices, lookupPrice,
+    credentials: {
+      read: () => {
+        // A damaged store is reported by its owner; here it only means signing in again.
+        try { return getCredentialStore().readLeaderboardKey(); } catch { return ''; }
+      },
+      write: (key) => getCredentialStore().writeLeaderboardKey(key),
+      remove: () => getCredentialStore().writeLeaderboardKey('')
+    },
+    readState: () => readState(file),
+    writeState: (state) => (state ? credentialStore.writePrivateJsonAtomic(file, state) : fs.rmSync(file, { force: true })),
+    onChange: () => push(currentStatus())
+  }) : null;
+  const currentStatus = () => (service ? { available: true, ...service.status() } : { available: false });
+
+  // The renderer's arguments are checked here or where the service takes them.
+  const actions: Record<string, (...args: any[]) => unknown> = {
+    status: () => currentStatus(),
+    refresh: async () => { await service?.refreshAccount(); return currentStatus(); },
+    preview: () => service?.preview(),
+    // Opening the page sends anything still waiting, so the person sees themselves up to date.
+    opened: () => { void service?.uploadSoon(); },
+    board: (query: BoardQuery) => service?.board(query),
+    person: (login) => service?.person(String(login)),
+    avatar: (id) => avatar(request, id),
+    openProfile: (login) => (/^[\w-]{1,50}$/.test(login) ? openExternal(`https://github.com/${login}`) : undefined),
+    join: async (choice?: JoinChoice) => { await service?.join(choice); return currentStatus(); },
+    cancelJoin: () => service?.cancelJoin(),
+    setDeviceIncluded: async (source, included) => { await service?.setDeviceIncluded(String(source), included === true); return currentStatus(); },
+    setPaused: (paused) => { service?.setPaused(paused === true); return currentStatus(); },
+    setPace: (every) => { service?.setPace(Number(every)); return currentStatus(); },
+    setShowLive: async (showLive) => { await service?.setShowLive(showLive === true); return currentStatus(); },
+    leave: async () => { await service?.leave(); return currentStatus(); }
+  };
+  ipcMain.handle('leaderboard:call', async (event, action, ...args) => {
+    if (!isOwnPage(event) || !Object.hasOwn(actions, action)) return { ok: false, code: 'unknown' };
+    try {
+      return { ok: true, value: await actions[action](...args) };
+    } catch (error) {
+      return { ok: false, code: (error as { code?: string })?.code || 'unavailable' };
+    }
+  });
+  service?.start();
+  return { usageChanged: () => service?.usageChanged(), stop: () => service?.stop() };
+}

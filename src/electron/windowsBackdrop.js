@@ -178,8 +178,8 @@ function syncWindowsBackdrop(win, { enabled = true, mode = 'acrylic' } = {}, opt
     win.setBackgroundMaterial(wanted === 'mica-alt' ? 'tabbed' : wanted);
   } else {
     win.setBackgroundMaterial('none');
-    // Removing a material resets Electron's background. The host is created
-    // transparent, so restoring alpha reveals the desktop on the same HWND.
+    // Removing a material resets Electron's background. Restore its transparent
+    // background to reveal the desktop on the same HWND.
     win.setBackgroundColor('#00000000');
   }
   const state = { mode: wanted, fallback, accentCleanupPending };

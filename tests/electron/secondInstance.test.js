@@ -16,7 +16,8 @@ function fixture() {
   const windows = [];
   const context = vm.createContext({
     app, setImmediate, mainWindow: null, quitRequested: false, screenUiSuspended: false,
-    settings: { trayMode: false }, mainWindowPopoverReveal: null,
+    settings: { trayMode: false }, mainWindowPopoverReveal: null, mainWindowChrome: { windowsTrayPopover: false },
+    process: { platform: 'win32' },
     floatingBubbleState: { collapsed: false },
     applyMacActivationPolicy() {}, applyMacSpaceBehavior() {},
     scheduleMainWindowShowSync() {}, restoreWindowMaximized() {},
@@ -36,6 +37,7 @@ function fixture() {
     }
   });
   vm.runInContext([
+    section('function syncWindowsTrayHost(', 'function revealPopover('),
     section('function focusExistingWindow()', 'function currentWindowToggleShortcutStatus('),
     section("app.on('second-instance'", "app.on('window-all-closed'")
   ].join('\n'), context);

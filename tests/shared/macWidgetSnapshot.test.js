@@ -973,3 +973,25 @@ test('all display currencies retain their symbol and provider balance in widget 
     assert.deepEqual(snapshot.quota[0].balance, { amount: 12.25, currency: code });
   }
 });
+
+test('a sole third-party account names its widget row through displayName', () => {
+  const row = (accountName, adapterId = 'custom', extra = {}) => ({
+    provider: 'thirdparty', adapterId, accountKey: `key-${accountName}`, accountName, status: 'ok',
+    windows: [{ kind: 'billing', metric: 'credits', label: 'Balance', remaining: 45.99, currency: 'CNY' }], ...extra
+  });
+  const quota = (...providers) => buildSnapshot({ limits: { providers } }, { now: NOW }).quota;
+  const names = (...providers) => quota(...providers).map((provider) => provider.displayName);
+  assert.deepEqual(names(row('Kimi')), ['Kimi']);
+  assert.deepEqual(names(row('Kimi', 'custom', { accountDisplayName: 'Moonshot' })), ['Moonshot']);
+  assert.deepEqual(names(row('work', 'newapi-account')), ['Third-party APIs']);
+  assert.deepEqual(names(row('work', 'newapi-account', { accountDisplayName: 'Relay' })), ['Relay']);
+  assert.deepEqual(names(row('environment', 'newapi-token')), ['Third-party APIs']);
+  assert.deepEqual(names(row('Kimi', 'custom', { accountDisplayName: 'someone@example.com' })), ['s***e@example.com'],
+    'an email rename is masked here whatever the app setting says');
+  const [only] = quota(row('Kimi'));
+  assert.equal('soleTitle' in only, false);
+  const several = quota(row('Kimi'), row('DeepSeek'));
+  assert.deepEqual(several.map((provider) => provider.displayName), ['Third-party APIs', 'Third-party APIs']);
+  assert.equal(several.find((provider) => provider.accountLabel === 'Kimi').instanceId, only.instanceId,
+    'the title never changes the identity a configured widget selected');
+});
