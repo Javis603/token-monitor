@@ -99,6 +99,7 @@ const { readT3Activities } = require('./t3/sessionActivity');
 const { revokeT3SessionLinks, supportsT3SessionClient } = require('./t3/sessionIdentity');
 const { createProcessStartBatch } = require('./processStarts');
 const { catpawSourcesFingerprint } = require('./providers/catpaw/paths');
+const { enrichWorkbuddyThroughput } = require('./providers/workbuddy/throughput');
 const { readLocalUsageView, resolveLocalUsagePricing } = require('./providers/codex/localUsage');
 const { createLocalUsageSource } = require('./providers/codex/localUsageSource');
 const { hostOsInfo, normalizeOsInfo } = require('./osVersion');
@@ -1139,9 +1140,39 @@ async function collectUsageOnce(options) {
     terminationOptions: options.subprocessTerminationOptions,
     onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-scan')
   }));
+  const platformValue = options.platform || process.platform;
+  const workbuddyThroughputCache = new Map();
   const scanTitleClears = new Set();
   const scanProjectIdentityCache = new Map();
-  const finishScanJson = (json, period, includesCursor, cursorReport = cursorSnapshot?.[period]) => {
+  const scopedHomeFromFlags = (flags) => {
+    for (let i = 0; i < flags.length; i += 1) {
+      if (flags[i] === '--home' && flags[i + 1]) return String(flags[i + 1]);
+      if (typeof flags[i] === 'string' && flags[i].startsWith('--home=')) return flags[i].slice('--home='.length);
+    }
+    return '';
+  };
+  const throughputWindow = (period) => {
+    const todayKey = periodWindows.today.key;
+    if (period === 'today') return { since: todayKey, until: todayKey };
+    if (period === 'month') return { since: `${todayKey.slice(0, 7)}-01`, until: todayKey };
+    if (period === 'allTime') {
+      return {
+        since: /^\d{4}-\d{2}-\d{2}$/.test(String(allTimeSince || '')) ? String(allTimeSince) : '',
+        until: ''
+      };
+    }
+    const dayMatch = /^d(\d{4}-\d{2}-\d{2})$/.exec(String(period || ''));
+    return dayMatch ? { since: dayMatch[1], until: dayMatch[1] } : { since: '', until: '' };
+  };
+  const finishScanJson = (json, period, includesCursor, cursorReport = cursorSnapshot?.[period], scopedHome = '') => {
+    json = enrichWorkbuddyThroughput(json, {
+      ...throughputWindow(period),
+      homeDir: scopedHome || options.homeDir,
+      customScanPaths: scopedHome ? undefined : options.customScanPaths,
+      platform: platformValue,
+      now: collectedAt.getTime(),
+      tickCache: workbuddyThroughputCache
+    });
     applyTokscaleSessionMetadata(json, { resolveProjects: projectsEnabled, projectIdentityCache: scanProjectIdentityCache });
     if (period === 'today') {
       for (const session of Array.isArray(json?.sessions) ? json.sessions : []) {
@@ -1156,17 +1187,18 @@ async function collectUsageOnce(options) {
     return combined;
   };
   const runTokscaleFn = async (input) => {
-    const includesCursor = cursorSnapshot && !input.flags.includes('--home')
+    const scopedHome = scopedHomeFromFlags(input.flags);
+    const includesCursor = cursorSnapshot && !scopedHome
       && normalizeClientsCsv(input.clients).split(',').includes('cursor');
     const scanInput = includesCursor ? { ...input, clients: withoutCursor(input.clients) }
-      : cursorSnapshot && input.flags.includes('--home') ? { ...input, offline: true } : input;
-    const scanAcpPaths = input.flags.includes('--home') ? [] : antigravityAcpPaths;
+      : cursorSnapshot && scopedHome ? { ...input, offline: true } : input;
+    const scanAcpPaths = scopedHome ? [] : antigravityAcpPaths;
     const json = scanInput.clients
       ? await runTokscaleScan({ ...scanInput, antigravityAcpPaths: scanAcpPaths, timeZone: periodWindows.timeZone })
       : { entries: [] };
     assertCollectionCalendar();
     const period = input.flags.includes('--today') ? 'today' : input.flags.includes('--month') ? 'month' : 'allTime';
-    return finishScanJson(json, period, includesCursor);
+    return finishScanJson(json, period, includesCursor, undefined, scopedHome);
   };
   // A caller that injects the per-range scanner keeps the serial scans unless it
   // also injects a windowed one.
@@ -1225,7 +1257,6 @@ async function collectUsageOnce(options) {
   // Injectable only for the WSL-status gate, so tests can exercise the win32
   // build path on a non-Windows CI box (the real process.platform stays for
   // tokscale binary resolution, which is genuinely platform-bound).
-  const platformValue = options.platform || process.platform;
   const osInfo = options.osInfo === undefined
     ? hostOsInfo()
     : normalizeOsInfo(options.osInfo);
