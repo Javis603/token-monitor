@@ -30,7 +30,7 @@ Once, from a computer signed in with `npx wrangler login`:
 4. `npx wrangler secret put` for each of `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `SESSION_SECRET`. Use `openssl rand -hex 32` for the last one. Set your GitHub account number as `MAINTAINER_ID` in `wrangler.toml`.
 5. In the repository settings, add an environment named `leaderboard` limited to `main`, with the secrets `CLOUDFLARE_API_TOKEN` (permissions: Workers Scripts edit, D1 edit and, for the domain, Workers Routes edit) and `CLOUDFLARE_ACCOUNT_ID` and the variable `TOKEN_MONITOR_LEADERBOARD_URL`.
 
-After that, run the **Deploy leaderboard** workflow from the Actions tab. It tests, migrates, deploys and checks that the service answers. Migrations run before the new code, so they must keep the running version working. `npx wrangler rollback` returns to the previous version but does not undo a migration.
+After that, the **Deploy leaderboard** workflow runs on every merge to `main` that changes the service, including the shared files it imports. It can also be run from the Actions tab. It tests, migrates, deploys and checks that the service answers. Migrations run before the new code, so they must keep the running version working. `npx wrangler rollback` returns to the previous version but does not undo a migration.
 
 Apps in use keep the service address they were released with. To change it, add the new one to `routes` and leave the old one there until those Apps are gone.
 

@@ -1,7 +1,16 @@
 name: Deploy leaderboard
 
-# Only by hand, from main. Setup is in leaderboard/README.md.
+# After a merge that changes the service, or by hand from main. Setup is in
+# leaderboard/README.md. The two shared files are part of the service.
 on:
+  push:
+    branches: ['main']
+    paths:
+      - 'leaderboard/**'
+      - '!leaderboard/README.md'
+      - 'src/shared/clientCatalog.js'
+      - 'src/shared/leaderboardModel.js'
+      - '.github/workflows/leaderboard.yml'
   workflow_dispatch:
 
 permissions:
