@@ -43,6 +43,8 @@ const OTHER = 'other';
 const TOOLS = new Set(clientCatalog.CLIENT_IDS);
 // The most days the service takes at once (MAX_DAYS in leaderboard/src/usage.js).
 const MAX_DAYS_PER_UPLOAD = 1000;
+// The service takes 4 MiB.
+const MAX_CHARS_PER_UPLOAD = 3_000_000;
 
 export function deviceSource(deviceId: string): string {
   return crypto.createHash('sha256').update(`token-monitor-leaderboard:${deviceId}`).digest('hex').slice(0, 32);
@@ -156,9 +158,11 @@ export function planUpload({ devices, sent, publicModel, since = '' }: PlanInput
   changes.sort((a, b) => (a.day.date < b.day.date ? 1 : a.day.date > b.day.date ? -1 : 0));
   const months = [...new Set(changes.map(change => change.day.date.slice(0, 7)))];
   let batch: Change[] = [];
+  let chars = 0;
   for (const month of months) {
     const next = changes.filter(change => change.day.date.startsWith(month));
-    if (batch.length && batch.length + next.length > MAX_DAYS_PER_UPLOAD) break;
+    chars += JSON.stringify(next.map(change => change.day)).length;
+    if (batch.length && (batch.length + next.length > MAX_DAYS_PER_UPLOAD || chars > MAX_CHARS_PER_UPLOAD)) break;
     batch = batch.concat(next);
   }
   const sources = [...new Set(batch.map(change => change.source))].map(id => ({

@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const test = require('node:test');
-const { deviceSource, planUpload } = require('../../src/electron/leaderboard/payload.mts');
+const { deviceSource, markSent, planUpload } = require('../../src/electron/leaderboard/payload.mts');
 const { createLeaderboardService } = require('../../src/electron/leaderboard/service.mts');
 const { ORIGIN, createService, load } = require('../helpers/leaderboard');
 
@@ -271,6 +271,22 @@ test('a long history goes out in several requests, newest first', async (t) => {
   assert.ok(uploads.length > 1 && uploads.every(list => list.length <= 1000));
   assert.equal(uploads[0][0].date, '2026-12-23');
   assert.equal((await board()).length, 1);
+});
+
+test('a very detailed history is split before the service finds it too long', () => {
+  const daily = Array.from({ length: 300 }, (_, index) => {
+    const day = historyDay(new Date(Date.UTC(2026, 11, 23 - index)).toISOString().slice(0, 10), 2e8);
+    day.perModel = Object.fromEntries(Array.from({ length: 200 }, (_, model) => [`model-with-a-long-name-${model}`, { tokens: 1_000_000, cost: 1.234567, outputTokens: 123_456, cacheReadTokens: 654_321, unclassifiedTokens: 0 }]));
+    return day;
+  });
+  const devices = [{ source: deviceSource('laptop'), included: true, days: daily }];
+  const parts = [];
+  for (let sent = {}, plan = null; !plan || plan.remaining; sent = markSent(sent, plan.batch)) {
+    plan = planUpload({ devices, sent, publicModel: String });
+    parts.push(plan);
+  }
+  assert.ok(parts.length > 1 && parts.every(({ sources }) => JSON.stringify(sources).length < 4 * 1024 * 1024));
+  assert.equal(parts.reduce((sum, { batch }) => sum + batch.length, 0), 300);
 });
 
 test('leaving a device out removes its days and keeps the rest', async (t) => {
