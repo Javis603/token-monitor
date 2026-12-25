@@ -27,8 +27,8 @@ export function reviewReasons({ merged, changed, rewritten, today, total }) {
     if (!day) continue;
     const tokens = dayTokens(day);
     const output = dayOutput(day);
-    if (tokens > MAX_DAY_TOKENS || output > MAX_DAY_OUTPUT) reasons.push(`limit:${date}:${size(Math.max(tokens / MAX_DAY_TOKENS, output / MAX_DAY_OUTPUT))}`);
-    if (tokens > OUTPUT_HEAVY_TOKENS && output > tokens / 2) reasons.push(`output:${date}:${size(tokens / OUTPUT_HEAVY_TOKENS)}`);
+    if (tokens > MAX_DAY_TOKENS) reasons.push(`limit:${date}:${size(tokens / MAX_DAY_TOKENS)}`);
+    if (output > MAX_DAY_OUTPUT || tokens > OUTPUT_HEAVY_TOKENS && output > tokens / 2) reasons.push(`output:${date}:${size(output / MAX_DAY_OUTPUT)}`);
     const earlier = history.filter(([other]) => other < date).map(([, value]) => value).sort((a, b) => a - b);
     if (tokens > SURGE_TOKENS && earlier.length >= SURGE_HISTORY_DAYS
       && tokens > SURGE_FACTOR * earlier[Math.floor(earlier.length / 2)]) reasons.push(`surge:${date}:${size(tokens / SURGE_TOKENS)}`);

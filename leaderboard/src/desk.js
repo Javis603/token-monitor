@@ -16,7 +16,7 @@ const RECENT_DAYS = 14;
 const LISTED = 100;
 
 export const SHORT_REASONS = {
-  limit: '單日用量過高', output: '輸出比例異常', surge: '用量突然大增', rewrite: '舊紀錄大幅增加', total: '累計用量極高'
+  limit: '單日用量過高', output: '輸出量異常', surge: '用量突然大增', rewrite: '舊紀錄大幅增加', total: '累計用量極高'
 };
 const STATUS = { ok: '排行中', review: '等待審核', hidden: '已隱藏' };
 const TOOLS = catalog.CLIENT_LABELS;
@@ -41,17 +41,13 @@ function explain(reason, days) {
   const when = shortDate(detail);
   if (kind === 'rewrite') return [when, '這天的上傳令一星期前的舊紀錄增加超過一倍'];
   const { tokens, output } = days.find(day => day.date === detail) || { tokens: 0, output: 0 };
-  if (kind === 'output') return [when, `輸出佔 ${percent(output, tokens || 1)}，一般遠低於一半`];
+  if (kind === 'output') return [when, output > MAX_DAY_OUTPUT ? `輸出 ${compact(output)}，超過單日上限 ${compact(MAX_DAY_OUTPUT)}` : `輸出佔 ${percent(output, tokens || 1)}，一般遠低於一半`];
   if (kind === 'surge') {
     const earlier = days.filter(day => day.date < detail).map(day => day.tokens).sort((a, b) => a - b);
     const usual = earlier[Math.floor(earlier.length / 2)];
     return [when, `用了 ${compact(tokens)}${usual ? `，約為平日 ${compact(usual)} 的 ${compact(tokens / usual)} 倍` : ''}`];
   }
-  const over = [
-    ...(tokens > MAX_DAY_TOKENS ? [`用了 ${compact(tokens)}，超過單日上限 ${compact(MAX_DAY_TOKENS)}`] : []),
-    ...(output > MAX_DAY_OUTPUT ? [`輸出 ${compact(output)}，超過單日上限 ${compact(MAX_DAY_OUTPUT)}`] : [])
-  ];
-  return [when, over.join('；') || `曾超過單日上限，之後已更正為 ${compact(tokens)}`];
+  return [when, tokens > MAX_DAY_TOKENS ? `用了 ${compact(tokens)}，超過單日上限 ${compact(MAX_DAY_TOKENS)}` : `曾超過單日上限，之後已更正為 ${compact(tokens)}`];
 }
 
 const STYLE = `${BASE_STYLE}
