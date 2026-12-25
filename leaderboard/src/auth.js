@@ -15,6 +15,7 @@ const DISGUISE = /[\p{Cc}\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
 const SESSION_MS = 10 * 60_000;
 const STATE_COOKIE = 'tm_state';
 const SESSION_COOKIE = 'tm_session';
+const WEB_SIGN_IN = '/signin?state=';
 
 const encode = (value) => btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(value))))
   .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -128,6 +129,8 @@ export async function gitHubCallback(request, env, now) {
   const state = await unseal(env, 'state', url.searchParams.get('state'), now);
   if (!state || !await sameSecret(state.nonce, readCookie(request, STATE_COOKIE))) return expired(request);
   const code = url.searchParams.get('code');
+  // Someone who cancels on GitHub's page returns to the website as they left it.
+  if (!code && state.next.startsWith(WEB_SIGN_IN)) return toWebsite(env, { state: state.next.slice(WEB_SIGN_IN.length) });
   const user = code && await gitHubUser(env, code, await gitHubVerifier(env, state.nonce), `${url.origin}/auth/callback`);
   if (!user) return page(request, text => ({ title: text.failed, body: [text.expiredBody] }), { status: 400 });
   const session = await seal(env, 'session', { ...user, expires: now + SESSION_MS });
@@ -177,6 +180,21 @@ export async function loginPage(request, env, now) {
     location: `http://127.0.0.1:${login.port}/callback?${new URLSearchParams({ code, state: login.state })}`,
     'cache-control': 'no-store', 'referrer-policy': 'no-referrer'
   } });
+}
+
+const toWebsite = (env, answer) => new Response(null, { status: 302, headers: {
+  location: `${env.SITE_URL}#${new URLSearchParams(answer)}`, 'cache-control': 'no-store', 'set-cookie': cookie(SESSION_COOKIE, '', 0)
+} });
+
+// Tells the website who is reading, so it can show their own place. It gets no key and
+// nothing is stored: changing an account takes the App or /account. The website
+// recognises its own request by `state`.
+export async function webSignIn(request, env, now) {
+  const state = new URL(request.url).searchParams.get('state') || '';
+  if (!/^[\w-]{16,64}$/.test(state)) return expired(request);
+  const user = await signedInUser(request, env, now);
+  if (!user) return toGitHub(request, env, WEB_SIGN_IN + state, now);
+  return toWebsite(env, { state, id: user.id, login: user.login, name: user.name });
 }
 
 // Where the App sends the browser once it holds its key.

@@ -1,5 +1,5 @@
 import { handleMe } from './account.js';
-import { accountPage, exchangeCode, gitHubCallback, joinedPage, loginPage } from './auth.js';
+import { accountPage, exchangeCode, gitHubCallback, joinedPage, loginPage, webSignIn } from './auth.js';
 import { PUBLIC_TAG, rebuildBoards } from './boards.js';
 import { deskPage } from './desk.js';
 import { HttpError, errorResponse, json, networkOf } from './http.js';
@@ -41,6 +41,7 @@ async function route(request, env, ctx, now) {
   if (method === 'OPTIONS') return json(200, {});
 
   if (pathname === '/login' && (method === 'GET' || method === 'POST')) return loginPage(request, env, now);
+  if (pathname === '/signin' && method === 'GET') return webSignIn(request, env, now);
   if (pathname === '/auth/callback' && method === 'GET') return gitHubCallback(request, env, now);
   if (pathname === '/joined' && method === 'GET') return joinedPage(request, env, now);
   const account = /^\/account(?:\/(delete|sign-out))?$/.exec(pathname);

@@ -11,7 +11,13 @@
 }
 .ranking main { position: relative; isolation: isolate; min-height: 100vh; padding: 118px 0 64px; }
 .ranking [hidden] { display: none !important; }
-.ranking button { padding: 0; border: 0; background: none; }
+.ranking :where(main, dialog) button { padding: 0; border: 0; background: none; }
+#lbSignIn { display: inline-flex; border: 0; }
+#lbAccount > summary { justify-content: center; width: 34px; margin-left: 4px; padding: 0; border-radius: 50%; }
+#lbAccount p { display: grid; max-width: 260px; margin-bottom: 4px; padding: 5px 8px 8px; border-bottom: 1px solid var(--hair-strong); line-height: 1.4; }
+#lbAccount p > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#lbAccount b { font-size: 13.5px; font-weight: 550; }
+#lbAccount small { color: var(--ink-mute); font-size: 12px; }
 .ranking .nav-docs-link[aria-current] { color: var(--ink); }
 .lb-rays {
   position: absolute;
@@ -50,13 +56,13 @@
 .lb-kinds button:hover { color: var(--ink-soft); }
 .lb-kinds button[aria-pressed="true"] { color: var(--ink); }
 .lb-tabs { display: flex; gap: 2px; }
+.lb-tabs:empty { display: none; }
 .ranking .lb-tabs button { padding: 5px 11px; border-radius: 8px; color: var(--ink-mute); font-size: 13.5px; transition: color 0.15s, background 0.15s; }
 .ranking .lb-tabs button:hover { color: var(--ink); }
 .ranking .lb-tabs button[aria-pressed="true"] { background: rgba(226, 233, 244, 0.1); color: var(--ink); }
 .lb-search { position: relative; z-index: 5; width: 210px; margin-left: auto; }
 .lb-search input { width: 100%; height: 36px; padding: 0 12px 0 34px; border: 1px solid var(--hair-strong); border-radius: 10px; background: rgba(226, 233, 244, 0.04) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%238a95a4' stroke-width='1.6' stroke-linecap='round'%3E%3Ccircle cx='7' cy='7' r='4.500'/%3E%3Cpath d='m10.500 10.500 3 3'/%3E%3C/svg%3E") 11px center / 15px no-repeat; font-size: 13.5px; }
 .lb-search input::placeholder { color: var(--ink-mute); opacity: 1; }
-.lb-tabs:empty { display: none; }
 .lb-search input::-webkit-search-cancel-button { display: none; }
 .lb-found { position: absolute; top: calc(100% + 6px); right: 0; width: 280px; padding: 5px; border-radius: 13px; }
 .lb-found a { display: flex; align-items: center; gap: 10px; padding: 7px 9px; border-radius: 9px; }
@@ -264,6 +270,7 @@ html:has(#lbPerson[open]) { overflow: hidden; scrollbar-gutter: stable; }
   .lb-shares { grid-template-columns: 1fr 1fr; }
 }
 @media (max-width: 680px) {
+  #lbSignIn { margin-left: 2px; padding: 0 12px; }
   .ranking { --shell: calc(100% - 32px); }
   .ranking main { padding-top: 88px; }
   .lb-rays { background-image: url("../assets/hero-rays-mobile.webp"); opacity: 0.3; }
@@ -320,6 +327,11 @@ html:has(#lbPerson[open]) { overflow: hidden; scrollbar-gutter: stable; }
   .heat-month { font-size: 13px; }
 }
 /* A phone has room for the name and the full amount, not for the line as well. */
+/* The longest languages need this to fit signing in beside the links. */
+@media (max-width: 380px) {
+  .nav-github-count { display: none; }
+  .nav-docs-link, .nav-github-link, .nav-icon-btn { padding: 0 6px; }
+}
 @media (max-width: 480px) {
   .lb-row:not(.is-mix) { grid-template-columns: 26px minmax(0, 1fr) minmax(108px, max-content); }
   .lb-row > .lb-trend { display: none; }

@@ -755,6 +755,25 @@ test('the page after joining shows who joined, and works without the login cooki
   assert.deepEqual([bare.status, /参加しました/.test(bare.text), /@/.test(bare.text.split('</style>')[1])], [200, true, false]);
 });
 
+test('the website learns who signed in and gets nothing else', async (t) => {
+  const service = await createService(t);
+  const state = 'site-state-0123456789';
+  const { back, cookie } = await service.signIn(`/signin?state=${state}`, { id: 7, login: 'ann', name: 'Ann & Co' });
+  const done = await service.call('GET', back.headers.get('location'), { headers: { cookie } });
+  const [page, answer] = done.headers.get('location').split('#');
+  assert.equal(page, service.env.SITE_URL);
+  assert.deepEqual(Object.fromEntries(new URLSearchParams(answer)), { state, id: '7', login: 'ann', name: 'Ann & Co' });
+  assert.match(done.headers.get('set-cookie'), /^tm_session=; .*Max-Age=0/, 'signing out on the website leaves nothing here');
+  assert.deepEqual(['accounts', 'keys', 'logins'].map(name => service.db.sqlite.prepare(`SELECT count(*) AS n FROM ${name}`).get().n), [0, 0, 0]);
+
+  const start = await service.call('GET', `/signin?state=${state}`);
+  const asked = new URL(start.headers.get('location')).searchParams.get('state');
+  const cancelled = await service.call('GET', `/auth/callback?error=access_denied&state=${encodeURIComponent(asked)}`,
+    { headers: { cookie: start.headers.get('set-cookie').split(';')[0] } });
+  assert.equal(cancelled.headers.get('location'), `${service.env.SITE_URL}#state=${state}`);
+  assert.equal((await service.call('GET', '/signin?state=%0d%0aevil')).status, 410);
+});
+
 test('a GitHub code from another sign-in is refused and reported without the code', async (t) => {
   const service = await createService(t);
   const errors = t.mock.method(console, 'error', () => {});

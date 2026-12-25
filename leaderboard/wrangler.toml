@@ -42,6 +42,8 @@ DAILY_WRITE_BUDGET = "600000"
 MAINTAINER_ID = "81982673"
 # This service's own address, for the links in Discord messages.
 SERVICE_URL = "https://leaderboard.javis-ai.com"
+# The website's ranking page, the only place /signin returns to.
+SITE_URL = "https://javis-ai.com/token-monitor/leaderboard/"
 
 # Secrets, set with `wrangler secret put <NAME>`:
 #   GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET  GitHub OAuth App

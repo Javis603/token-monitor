@@ -14,6 +14,10 @@ export function addLeaderboardLink(page) {
     `<a class="nav-docs-link" href="${href === "docs/" ? "" : "../"}leaderboard/" data-i18n="nav.leaderboard">Leaderboard</a>\n          ${docs}`);
 }
 
+// They take the download button's place. scripts/leaderboard.js fills in and shows one of the two.
+const SIGN_IN = '<button type="button" class="nav-cta" id="lbSignIn" hidden></button>';
+const ACCOUNT = '<details class="lang-menu" id="lbAccount" data-lang-menu hidden><summary class="nav-icon-btn" aria-haspopup="menu" aria-expanded="false"></summary><div class="lang-pop" role="menu"></div></details>';
+
 function landingPart(landing, tag) {
   const part = landing.match(new RegExp(`<${tag} class="site-${tag}"[\\s\\S]*?</${tag}>`))?.[0];
   if (!part) throw new Error(`The landing page has no site ${tag}`);
@@ -43,7 +47,8 @@ export async function buildLeaderboard({ siteRoot, outputRoot, assetVersion, lan
     <link rel="stylesheet" href="leaderboard.css?v=${assetVersion}">
     <script src="../app.js?v=${assetVersion}" defer></script>
     <script type="module" src="leaderboard.js?v=${assetVersion}"></script>`,
-    header: addLeaderboardLink(landingPart(landing, "header")).replace(/href="\.\.\/leaderboard\/"/, 'href="./" aria-current="page"'),
+    header: addLeaderboardLink(landingPart(landing, "header")).replace(/href="\.\.\/leaderboard\/"/, 'href="./" aria-current="page"')
+      .replace(/<a class="nav-cta"[^]*?<\/a>/, `${SIGN_IN}\n          ${ACCOUNT}`),
     footer: landingPart(landing, "footer")
   };
   const page = (await read("leaderboard.html")).replace(/<!-- build:(\w+) -->/g, (_, name) => parts[name]);

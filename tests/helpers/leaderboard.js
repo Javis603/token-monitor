@@ -56,7 +56,7 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
   const [{ default: worker }, { rebuildBoards }] = await Promise.all([load('index.js'), load('boards.js')]);
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse(now) });
   const db = createD1();
-  const env = { LEADERBOARD: db, SESSION_SECRET: 'session', MAINTAINER_ID: '99', SERVICE_URL: ORIGIN, GITHUB_CLIENT_ID: 'client', GITHUB_CLIENT_SECRET: 'secret' };
+  const env = { LEADERBOARD: db, SESSION_SECRET: 'session', MAINTAINER_ID: '99', SERVICE_URL: ORIGIN, SITE_URL: 'https://site.example/leaderboard/', GITHUB_CLIENT_ID: 'client', GITHUB_CLIENT_SECRET: 'secret' };
   const cacheCalls = [];
   const background = [];
   const ctx = { waitUntil(work) { background.push(work); }, cache: {

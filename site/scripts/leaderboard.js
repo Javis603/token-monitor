@@ -22,6 +22,7 @@ const FRESH_MS = 60_000;
 const YEAR_DAYS = 369;
 const DAILY_DAYS = 30;
 const ME_KEY = "token-monitor-leaderboard-me";
+const TRIP_KEY = "token-monitor-leaderboard-sign-in";
 const FOLLOWING_KEY = "token-monitor-leaderboard-following";
 const PERIOD_LABELS = { day: "dashboard.period.today", week: "dashboard.period.week", month: "dashboard.period.month", all: "dashboard.period.allTime" };
 
@@ -42,13 +43,15 @@ const avatarUrl = (id, size) => `https://avatars.githubusercontent.com/u/${id}?s
 const toolColor = (id) => charts.clientColors[id] || charts.clientColors.default;
 const modelName = (name) => (name === "other" ? app("leaderboard.other") : name);
 
-function readSaved(key, fallback) {
-  try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
+function readSaved(key, fallback, from = "localStorage") {
+  try { return JSON.parse(window[from].getItem(key)) ?? fallback; } catch { return fallback; }
 }
 function save(key, value) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* the page works without storage */ }
 }
-const me = () => { const login = readSaved(ME_KEY, ""); return typeof login === "string" ? login : ""; };
+/** Who signed in here, as { id, login, name }. */
+const account = () => { const saved = readSaved(ME_KEY, null); return typeof saved?.login === "string" ? saved : null; };
+const me = () => account()?.login || "";
 const following = () => { const list = readSaved(FOLLOWING_KEY, []); return Array.isArray(list) ? list.filter(login => typeof login === "string") : []; };
 const sameLogin = (a, b) => a.toLowerCase() === b.toLowerCase();
 const isMe = (row) => Boolean(me()) && sameLogin(row.login, me());
@@ -114,11 +117,35 @@ function addressOf(state_) {
   return url.pathname + url.search;
 }
 
+/** Leaves for GitHub. Where the page was waits in this tab, under a name only this tab knows. */
+function signIn() {
+  const trip = { state: crypto.randomUUID(), search: location.search };
+  sessionStorage.setItem(TRIP_KEY, JSON.stringify(trip));
+  location.assign(`${LEADERBOARD_API}/signin?state=${trip.state}`);
+}
+/** Back from there. An answer this tab did not ask for says nothing about who is reading. */
+function finishSignIn() {
+  const answer = Object.fromEntries(new URLSearchParams(location.hash.slice(1)));
+  if (!answer.state) return;
+  const trip = readSaved(TRIP_KEY, null, "sessionStorage");
+  const asked = trip?.state === answer.state;
+  history.replaceState(null, "", location.pathname + (asked ? trip.search : location.search));
+  if (!asked) return;
+  sessionStorage.removeItem(TRIP_KEY);
+  if (answer.login) save(ME_KEY, { id: Number(answer.id), login: answer.login, name: answer.name });
+}
+function signOut() {
+  localStorage.removeItem(ME_KEY);
+  if (state.scope === "near") go({ scope: "all" }, { replace: true });
+  else show();
+}
+
+finishSignIn();
 let state = readAddress();
 /** Lists by address, so going back shows them at once. */
 const lists = new Map();
 const people = new Map();
-/** This visitor's own row and neighbours, by period and sort. */
+/** The reader's own row and neighbours, by period, sort and name. */
 const nearby = new Map();
 
 async function get(path) {
@@ -218,6 +245,26 @@ function title() {
 
 const sortedTitle = (title) => `${title} · ${app(`leaderboard.sort.${state.sort}`)}`;
 
+/** The header: a way to sign in, or who did. */
+function paintAccount() {
+  const who = account();
+  const entry = byId("lbSignIn");
+  const menu = byId("lbAccount");
+  entry.hidden = Boolean(who);
+  menu.hidden = !who;
+  entry.textContent = say("signIn");
+  entry.onclick = signIn;
+  if (!who) return;
+  const summary = menu.querySelector("summary");
+  summary.setAttribute("aria-label", nameOf(who));
+  if (summary.dataset.of !== `${who.id}`) put(summary, avatar(who, 28));
+  summary.dataset.of = who.id;
+  const item = (label, run) => button("", label, run, { role: "menuitem" });
+  put(menu.querySelector(".lang-pop"), h("p", {}, h("b", {}, nameOf(who)), h("small", {}, `@${who.login}`)),
+    people.get(who.login.toLowerCase())?.missing ? null : item(say("myPage"), () => go({ user: who.login })),
+    item(say("manage"), () => location.assign(`${LEADERBOARD_API}/account`)), item(say("signOut"), signOut));
+}
+
 function paintBoard() {
   byId("lbTitle").textContent = title();
   document.title = `${title()} · Token Monitor`;
@@ -232,7 +279,18 @@ function paintBoard() {
   const readingOn = painted.key.startsWith(`${listKey()}|`) && painted.rows > PAGE_SIZE && scrollY > 0;
   paintRows();
   if (!readingOn) void loadList();
-  if (me() && state.view === "people") void fetchNearby().then(paintPin, () => {});
+  paintAccount();
+  if (me() && state.view === "people") void findMe();
+}
+
+/** Without a place in this period, the personal page tells a quiet day from someone who is not in the ranking. */
+async function findMe() {
+  const login = me();
+  try {
+    if (!(await fetchNearby()).rows.length) await loadPerson(login);
+  } catch { /* the list says what is wrong */ }
+  paintPin();
+  paintAccount();
 }
 
 function paintHead() {
@@ -322,16 +380,16 @@ function paintRows() {
   paintPin();
 }
 
-/** The bottom bar: this visitor's place while their row is off screen, or how to join. */
+/** The bottom bar: the reader's place while their row is off screen, or how to join. */
 function paintPin() {
   const pin = byId("lbPin");
   const rows = nearby.get(placeKey())?.rows || [];
   const mine = me() ? rows.find(isMe) : null;
-  pin.hidden = state.view !== "people" || state.scope === "near" || (Boolean(me()) && !mine);
+  pin.hidden = state.view !== "people" || state.scope === "near" || (Boolean(me()) && !mine && !people.get(me().toLowerCase())?.missing);
   if (pin.hidden) return;
   if (!mine) {
     pin.className = "lb-glass is-invite";
-    pin.replaceChildren(h("span", {}, say("invite")), h("a", { class: "lb-button is-primary", href: "../#download" }, say("get")));
+    pin.replaceChildren(h("span", {}, me() ? say("unranked", { login: me() }) : say("invite")), h("a", { class: "lb-button is-primary", href: "../#download" }, say("get")));
     return;
   }
   // The place above, or for first place the one below.
@@ -478,13 +536,6 @@ function paintPerson() {
       for (const key of lists.keys()) if (key.endsWith("|following")) lists.delete(key);
       paintPerson();
     }, { "aria-pressed": String(followed), "data-focus": "follow" }),
-    button("lb-button", say(mine ? "notMe" : "me"), () => {
-      save(ME_KEY, mine ? "" : login);
-      nearby.clear();
-      for (const key of lists.keys()) if (key.endsWith("|near")) lists.delete(key);
-      if (mine && state.scope === "near") go({ scope: "all" }, { replace: true });
-      else show();
-    }, { "data-focus": "me" }),
     button("lb-button is-primary", say("share"), () => void openShare(detail), { "data-focus": "share" }));
 
   const stats = [tokens(totals.tokens), cost(totals.cost), count(activeDays), count(streak.current), count(streak.longest), tokens(peak.tokens), modelName(detail.models[0]?.name || "—"), tokens(totals.messages)];
