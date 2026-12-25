@@ -56,6 +56,7 @@
 .lb-search { position: relative; z-index: 5; width: 210px; margin-left: auto; }
 .lb-search input { width: 100%; height: 36px; padding: 0 12px 0 34px; border: 1px solid var(--hair-strong); border-radius: 10px; background: rgba(226, 233, 244, 0.04) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%238a95a4' stroke-width='1.6' stroke-linecap='round'%3E%3Ccircle cx='7' cy='7' r='4.500'/%3E%3Cpath d='m10.500 10.500 3 3'/%3E%3C/svg%3E") 11px center / 15px no-repeat; font-size: 13.5px; }
 .lb-search input::placeholder { color: var(--ink-mute); opacity: 1; }
+.lb-tabs:empty { display: none; }
 .lb-search input::-webkit-search-cancel-button { display: none; }
 .lb-found { position: absolute; top: calc(100% + 6px); right: 0; width: 280px; padding: 5px; border-radius: 13px; }
 .lb-found a { display: flex; align-items: center; gap: 10px; padding: 7px 9px; border-radius: 9px; }
