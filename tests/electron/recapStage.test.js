@@ -9,7 +9,7 @@ const { MESSAGES, translate } = require('../../src/electron/renderer/i18n');
 const { addDays, buildRecapSnapshot } = require(`${recap}/model`);
 const { BEATS, KIND, NONE, beatsOf, dealParticles, particleUnit } = require(`${recap}/formations`);
 const { cameraMatrix, createFlatEngine, outline, project, runOn } = require(`${recap}/engine`);
-const { RUSH_SPEED, SWING_SECONDS, createStage, drift, facing, mixCamera, rushSpeed, swing, turn, turnOut } = require(`${recap}/stage`);
+const { RUSH_SPEED, SWING_SECONDS, createStage, drawStill, drift, facing, mixCamera, rushSpeed, swing, turn, turnOut } = require(`${recap}/stage`);
 const { CHAPTER_NAMES, createFormat, tell, yearSoFar } = require(`${recap}/story`);
 const { SIZES, cardLayout, drawBrand, placeArt, shareColumns } = require(`${recap}/card`);
 const { legible, outgrown, weigh } = require(`${recap}/view`);
@@ -227,8 +227,24 @@ function gpuFixture() {
   const { createGpuEngine } = require(`${recap}/engine`);
   const writes = /** @type {any[]} */ ([]);
   const bindings = /** @type {any[]} */ ([]);
+  const draws = /** @type {any[]} */ ([]);
+  const cameras = new Map();
+  let program = /** @type {unknown} */ (null);
   const gl = new Proxy(/** @type {any} */ ({
-    LINK_STATUS: 1, getExtension: () => ({}), getProgramParameter: (/** @type {unknown} */ _p, /** @type {number} */ key) => key === 1,
+    LINK_STATUS: 0x8B82, ACTIVE_UNIFORMS: 0x8B86, POINTS: 0,
+    getExtension: () => ({}), createProgram: () => ({}),
+    useProgram: (/** @type {unknown} */ p) => { program = p; },
+    getProgramParameter(/** @type {unknown} */ _p, /** @type {number} */ key) {
+      return key === this.ACTIVE_UNIFORMS ? 1 : key === this.LINK_STATUS;
+    },
+    getActiveUniform: () => ({ name: 'uCam' }),
+    getUniformLocation: (/** @type {unknown} */ p, /** @type {string} */ name) => ({ program: p, name }),
+    uniformMatrix4fv(/** @type {any} */ location, /** @type {boolean} */ transpose, /** @type {Float32Array} */ matrix) {
+      cameras.set(program, { location, transpose, matrix });
+    },
+    drawArrays(/** @type {number} */ mode, /** @type {number} */ first, /** @type {number} */ count) {
+      draws.push({ mode, first, count, program, camera: cameras.get(program) });
+    },
     NO_ERROR: 0, getError: () => 0,
     createBuffer: () => ({}), createVertexArray: () => ({}),
     bindVertexArray: (/** @type {unknown} */ vao) => { if (vao) bindings.push(vao); },
@@ -236,11 +252,25 @@ function gpuFixture() {
   }), { get: (target, key) => target[key] ?? (() => {}) });
   const engine = createGpuEngine(/** @type {any} */ ({ getContext: () => gl }));
   const shape = () => ({ pos: new Float32Array(4), col: new Float32Array(4), delay: new Float32Array(1) });
-  return { engine, gl, writes, bindings, shape };
+  return { engine, gl, writes, bindings, draws, shape };
 }
 
+test('the GPU draws the full particle field with the camera uniform from its own program', () => {
+  const { engine, gl, draws } = gpuFixture();
+  const opening = BEATS.open[0](field, env(320, 200));
+  drawStill(engine, field, opening, { width: 320, height: 200, light: false, ink: palette.ink });
+
+  const points = draws.find((draw) => draw.mode === gl.POINTS);
+  assert.ok(points, 'the particle pass must draw points');
+  assert.deepEqual([points.first, points.count], [0, field.n]);
+  assert.equal(points.camera?.location?.name, 'uCam');
+  assert.equal(points.camera.location.program, points.program);
+  assert.equal(points.camera.transpose, false);
+  assert.deepEqual(points.camera.matrix, cameraMatrix(opening.camera(0), 320 / 200));
+});
+
 test('preloaded GPU destinations switch only on a match, after capturing the outgoing picture', () => {
-  const { engine, gl, writes, bindings, shape } = gpuFixture();
+  const { engine, gl, writes, bindings, draws, shape } = gpuFixture();
   let checks = 0;
   gl.getError = () => { checks++; return gl.NO_ERROR; };
   const a = shape(), b = shape(), c = shape();
@@ -251,6 +281,7 @@ test('preloaded GPU destinations switch only on a match, after capturing the out
   writes.length = 0;
   engine.aim({ ...b }, {});
   assert.equal(bindings.at(-1), first);
+  assert.equal(draws.filter((draw) => draw.mode === gl.POINTS).length, 1, 'capture the outgoing particles');
   assert.equal(writes.length, 0, 'prepared targets need no upload on the transition frame');
   engine.preload(a);
   writes.length = 0;
