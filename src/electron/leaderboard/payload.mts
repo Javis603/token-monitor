@@ -126,7 +126,7 @@ const dayHash = (day: Day) => crypto.createHash('sha256').update(JSON.stringify(
 const withdrawal = (source: string, date: string): Change => ({ source, day: { date, tools: {}, models: {} }, hash: '' });
 
 /**
- * What to send next, newest month first, given what the service already has.
+ * What to send next, newest day first, given what the service already has.
  * A day is only withdrawn when the person chose to leave past usage out; one that merely
  * went missing locally stays as it was. The service itself drops a device left out.
  */
@@ -156,14 +156,12 @@ export function planUpload({ devices, sent, publicModel, since = '' }: PlanInput
     for (const date of Object.keys(known)) if (date < since) changes.push(withdrawal(source, date));
   }
   changes.sort((a, b) => (a.day.date < b.day.date ? 1 : a.day.date > b.day.date ? -1 : 0));
-  const months = [...new Set(changes.map(change => change.day.date.slice(0, 7)))];
-  let batch: Change[] = [];
+  const batch: Change[] = [];
   let chars = 0;
-  for (const month of months) {
-    const next = changes.filter(change => change.day.date.startsWith(month));
-    chars += JSON.stringify(next.map(change => change.day)).length;
-    if (batch.length && (batch.length + next.length > MAX_DAYS_PER_UPLOAD || chars > MAX_CHARS_PER_UPLOAD)) break;
-    batch = batch.concat(next);
+  for (const change of changes.slice(0, MAX_DAYS_PER_UPLOAD)) {
+    chars += JSON.stringify(change.day).length;
+    if (chars > MAX_CHARS_PER_UPLOAD) break;
+    batch.push(change);
   }
   const sources = [...new Set(batch.map(change => change.source))].map(id => ({
     id, ...totals.get(id), days: batch.filter(change => change.source === id).map(change => change.day)

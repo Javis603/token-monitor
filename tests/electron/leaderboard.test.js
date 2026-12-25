@@ -274,19 +274,22 @@ test('a long history goes out in several requests, newest first', async (t) => {
 });
 
 test('a very detailed history is split before the service finds it too long', () => {
-  const daily = Array.from({ length: 300 }, (_, index) => {
-    const day = historyDay(new Date(Date.UTC(2026, 11, 23 - index)).toISOString().slice(0, 10), 2e8);
-    day.perModel = Object.fromEntries(Array.from({ length: 200 }, (_, model) => [`model-with-a-long-name-${model}`, { tokens: 1_000_000, cost: 1.234567, outputTokens: 123_456, cacheReadTokens: 654_321, unclassifiedTokens: 0 }]));
-    return day;
-  });
-  const devices = [{ source: deviceSource('laptop'), included: true, days: daily }];
-  const parts = [];
-  for (let sent = {}, plan = null; !plan || plan.remaining; sent = markSent(sent, plan.batch)) {
-    plan = planUpload({ devices, sent, publicModel: String });
-    parts.push(plan);
+  const perModel = Object.fromEntries(Array.from({ length: 200 }, (_, model) => [`model-with-a-long-name-${model}`, { tokens: 1_000_000, cost: 1.234567, outputTokens: 123_456, cacheReadTokens: 654_321, unclassifiedTokens: 0 }]));
+  const history = (days) => Array.from({ length: days }, (_, index) => ({
+    ...historyDay(new Date(Date.UTC(2026, 11, 23 - index)).toISOString().slice(0, 10), 2e8), perModel
+  }));
+  const laptop = [{ source: deviceSource('laptop'), included: true, days: history(300) }];
+  // One month of many devices is too long by itself.
+  const many = Array.from({ length: 15 }, (_, index) => ({ source: deviceSource(`device-${index}`), included: true, days: history(23) }));
+  for (const [devices, days] of [[laptop, 300], [many, 345]]) {
+    const parts = [];
+    for (let sent = {}, plan = null; !plan || plan.remaining; sent = markSent(sent, plan.batch)) {
+      plan = planUpload({ devices, sent, publicModel: String });
+      parts.push(plan);
+    }
+    assert.ok(parts.length > 1 && parts.every(({ sources }) => JSON.stringify(sources).length < 4 * 1024 * 1024));
+    assert.equal(parts.reduce((sum, { batch }) => sum + batch.length, 0), days);
   }
-  assert.ok(parts.length > 1 && parts.every(({ sources }) => JSON.stringify(sources).length < 4 * 1024 * 1024));
-  assert.equal(parts.reduce((sum, { batch }) => sum + batch.length, 0), 300);
 });
 
 test('leaving a device out removes its days and keeps the rest', async (t) => {
