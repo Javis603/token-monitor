@@ -14,6 +14,7 @@ const MIX_PAGE = 100;
 const REFRESH_PER_RUN = 100;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
+const UNUSED_KEY_MS = 30 * DAY_MS;
 const TREND_CHARS = 5000;
 const ROWS_PER_UPLOAD = 3;
 // Doubling keeps a stretched interval above the point where it would relax again.
@@ -172,7 +173,9 @@ export async function rebuildBoards(env, now) {
     writes.push(db.prepare(`UPDATE accounts SET trend = substr(trend || ?1 || ',' || j.value || ';', -${TREND_CHARS})
       FROM json_each(?2) AS j WHERE accounts.id = CAST(j.key AS INTEGER)`).bind(addDays(utcDay, -1), JSON.stringify(lines)),
     putMeta(db, 'trend_day', utcDay),
-    db.prepare('DELETE FROM logins WHERE expires_at < ?').bind(now));
+    db.prepare('DELETE FROM logins WHERE expires_at < ?').bind(now),
+    // Keys no App has ever used, from sign-ins that broke off.
+    db.prepare("DELETE FROM keys WHERE choice <> '' AND created_at < ?").bind(now - UNUSED_KEY_MS));
   }
   // Turns NULL when someone was removed since the scan. The NOT NULL column then fails the whole
   // batch, so nobody who is gone gets published again.

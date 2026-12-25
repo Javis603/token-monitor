@@ -490,6 +490,17 @@ test('an account has an hourly limit however many devices it signs in, and keeps
   assert.equal(accepted, 60);
 });
 
+test('a key no App has used goes after a month', async (t) => {
+  const service = await createService(t);
+  const used = await service.join(1, 'ann', A);
+  await service.token(1, 'ann', B);
+  service.advance(31 * 86_400);
+  const recent = await service.token(1, 'ann', '3'.repeat(32));
+  await service.rebuild();
+  assert.deepEqual(service.db.sqlite.prepare('SELECT source FROM keys ORDER BY created_at').all().map(row => row.source), [A, '3'.repeat(32)]);
+  for (const key of [used, recent]) assert.equal((await service.call('GET', '/v1/me', { key })).status, 200);
+});
+
 test('floods are counted by network and by account, not by address', async (t) => {
   const service = await createService(t);
   const counter = (limit, seen = new Map()) => ({ seen, async limit({ key }) { seen.set(key, (seen.get(key) || 0) + 1); return { success: seen.get(key) <= limit }; } });
