@@ -14,7 +14,7 @@ curl "http://localhost:8787/__scheduled"   # rebuild the boards now
 curl "http://localhost:8787/__scheduled?cron=40+19+*+*+*"   # update the prices now
 ```
 
-To try the App against it, start the App with `TOKEN_MONITOR_LEADERBOARD_URL=http://localhost:8787`. Without that variable the App shows nothing and sends nothing. Signing in needs a real GitHub OAuth App in `.dev.vars`.
+To try the App against it, start the App with `TOKEN_MONITOR_LEADERBOARD_URL=http://localhost:8787`. Without that variable the App uses the public service, and with an empty one it shows nothing and sends nothing. Signing in needs a real GitHub OAuth App in `.dev.vars`.
 
 Tests are in `tests/leaderboard/` and `tests/electron/leaderboard*.test.js` and run with the repository's `npm test`. They use an in-memory SQLite database and a fake GitHub.
 
@@ -32,13 +32,9 @@ Once, from a computer signed in with `npx wrangler login`:
 
 After that, the **Deploy leaderboard** workflow runs on every merge to `main` that changes the service, including the shared files it imports. It can also be run from the Actions tab. It tests, migrates, deploys and checks that the service answers. Migrations run before the new code, so they must keep the running version working. `npx wrangler rollback` returns to the previous version but does not undo a migration.
 
-Apps in use keep the service address they were released with. To change it, add the new one to `routes` and leave the old one there until those Apps are gone.
+Apps in use keep the service address they were released with, `SERVICE_URL` in `src/electron/leaderboard/index.mts`. To change it, add the new one to `routes` and leave the old one there until those Apps are gone.
 
-The website shows the ranking once the repository itself, not only that environment, has the variable `TOKEN_MONITOR_LEADERBOARD_URL` and the Pages workflow runs again. Leave it unset during a private trial.
-
-### Private trial
-
-Testers run a build that contains the leaderboard with the address in its environment, for example `open --env TOKEN_MONITOR_LEADERBOARD_URL=<address> -a "Token Monitor"` on macOS, or `setx TOKEN_MONITOR_LEADERBOARD_URL <address>` and a restart on Windows. Everyone else sees nothing. Anyone who finds the address, which is also in `wrangler.toml`, can read the ranking and sign in.
+The website shows the ranking once the repository itself, not only that environment, has the variable `TOKEN_MONITOR_LEADERBOARD_URL` and the Pages workflow runs again. Without it the site is built without the page.
 
 ## Review
 

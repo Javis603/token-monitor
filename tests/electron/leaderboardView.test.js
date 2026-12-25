@@ -11,10 +11,11 @@ const { costFormatter, createLeaderboardView, latestDay, noticeKey, rankLine } =
 const { translate } = require('../../src/electron/renderer/i18n');
 const { Element } = require('../helpers/notchPanel');
 
-test('only https, or http on this computer, turns the leaderboard on', () => {
+test('the App uses the public service unless it is given another address or none', () => {
+  assert.equal(leaderboardUrl(undefined), 'https://leaderboard.javis-ai.com');
   assert.equal(leaderboardUrl('https://board.example/path'), 'https://board.example');
   assert.equal(leaderboardUrl('http://127.0.0.1:8787'), 'http://127.0.0.1:8787');
-  for (const value of [undefined, '', 'board.example', 'http://board.example', 'file:///tmp/x']) assert.equal(leaderboardUrl(value), '');
+  for (const value of ['', 'board.example', 'http://board.example', 'file:///tmp/x']) assert.equal(leaderboardUrl(value), '');
 });
 
 function connect(t, url) {
