@@ -85,9 +85,13 @@ export async function requireKey(request, db, now) {
   return key;
 }
 
-/** Ends one device's sign-in. Its days stay, and the account's other devices can send for it from now on. */
-export async function signOut(db, { hash }) {
-  await db.prepare('DELETE FROM keys WHERE hash = ?').bind(hash).run();
+/**
+ * Ends one device's sign-in. Its days stay, and the account's other devices can send for it from
+ * now on. A key that was never used goes without its choices taking effect.
+ */
+export async function signOut(request, db) {
+  const { meta } = await db.prepare('DELETE FROM keys WHERE hash = ?').bind(await sha256(bearer(request))).run();
+  if (!meta.changes) throw new HttpError(401, 'signed_out');
   return { signedOut: true };
 }
 

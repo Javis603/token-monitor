@@ -32,7 +32,7 @@ const ROUTES = [
   [/^\/v1\/usage$/, 'POST', signedIn(({ request, env, now }, key) => handleUpload(request, env, key, now))],
   [/^\/v1\/token$/, 'POST DELETE', async ({ request, env, now }) => json(200, request.method === 'POST'
     ? await exchangeCode(request, env, now)
-    : await signOut(env.LEADERBOARD, await requireKey(request, env.LEADERBOARD, now)))],
+    : await signOut(request, env.LEADERBOARD))],
   [/^\/v1\/me$/, 'GET PATCH DELETE', signedIn(({ request, env, ctx }, key) => handleMe(request, env, ctx, key))],
   [/^\/v1\/board$/, 'GET', publicRead(getBoard)],
   [/^\/v1\/people$/, 'GET', publicRead(getPeople)],

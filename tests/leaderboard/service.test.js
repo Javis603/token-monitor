@@ -67,6 +67,16 @@ test('signing out one device keeps its days, and another device can send for it 
   assert.equal((await board(service)).rows[0].tokens, 1900);
 });
 
+test('signing out with a key that was never used drops the choices that came with it', async (t) => {
+  const service = await createService(t);
+  const own = await service.join(1, 'ann', A);
+  await service.upload(own, [source(A, usage(1000)), source(B, usage(500))]);
+  const unused = await service.token(1, 'ann', A, '', { fresh: true, leaveOut: [B] });
+  assert.equal((await service.call('DELETE', '/v1/token', { key: unused })).status, 200);
+  assert.equal((await board(service)).rows[0].tokens, 1500);
+  assert.equal((await service.call('GET', '/v1/me', { key: own })).status, 200, 'the key from before still works');
+});
+
 test('a device that signs in is not overwritten by a relayed copy already on its way', async (t) => {
   const service = await createService(t);
   const relay = await service.join(1, 'ann', A);
