@@ -450,7 +450,7 @@ function paintRows() {
     const isWholeBoard = state.view === "people" && state.scope === "all";
     if (!list.rows.length && isWholeBoard) holder.replaceChildren(...ghostRows());
     else if (!list.rows.length) holder.replaceChildren(h("p", { class: "lb-empty" }, app(state.scope === "following" ? "leaderboard.followingEmpty" : "leaderboard.empty")));
-    else if (isWholeBoard && list.done && list.rows.length < SHORT_BOARD) holder.append(...ghostRows(SHORT_BOARD - list.rows.length, list.rows.length));
+    else if (!appending && isWholeBoard && list.done && list.rows.length < SHORT_BOARD) holder.append(...ghostRows(SHORT_BOARD - list.rows.length, list.rows.length));
     painted = { key: signature, rows: list.rows.length, at: list.at };
     // Watching again right after a failure would ask the service without pause.
     if (list.failed && !list.done) holder.append(unavailable(() => void loadList({ more: true })));
