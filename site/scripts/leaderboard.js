@@ -210,7 +210,9 @@ async function loadPerson(login) {
   try {
     people.set(key, { detail: await get(`/v1/people/${login}`), at: Date.now() });
   } catch (error) {
-    if (!held?.detail) people.set(key, { missing: error.status === 404, failed: true });
+    // Someone who left is gone from an open page too; any other failure keeps what it shows.
+    const missing = error.status === 404;
+    if (missing || !held?.detail) people.set(key, { missing, failed: true });
   }
   if (sameLogin(state.user, login)) paintPerson();
 }
@@ -484,7 +486,7 @@ function dailyBars(detail) {
   });
   const column = state.sort === "cost" ? 2 : 1;
   const most = Math.max(...days.map(day => day[column])) || 1;
-  return h("div", { class: "lb-daily" }, h("div", {}, days.map((day) => h("span", { "data-tip": `${dayLabel(day[0])}\n${app("leaderboard.sort.tokens")}\t${tokens(day[1])}\n${app("leaderboard.sort.cost")}\t${cost(day[2])}` }, h("i", { style: { height: `${day[column] / most * 100}%` } })))),
+  return h("div", { class: "lb-daily" }, h("div", { "data-focus": "daily", ...stepped(say("daily")) }, days.map((day) => h("span", { "data-tip": `${dayLabel(day[0])}\n${app("leaderboard.sort.tokens")}\t${tokens(day[1])}\n${app("leaderboard.sort.cost")}\t${cost(day[2])}` }, h("i", { style: { height: `${day[column] / most * 100}%` } })))),
     h("p", {}, h("span", {}, dayLabel(days[0][0])), h("span", {}, dayLabel(days.at(-1)[0]))));
 }
 
@@ -560,7 +562,7 @@ function paintPerson() {
   const trend = h("div", { class: "lb-rise" });
   if (rise) trend.innerHTML = `${charts.areaLineSvg({ width: 560, height: 120, linePath: rise, areaPath: `${rise}V120H2Z` })}<i style="left:${x / 5.6}%;top:${y / 1.2}%"></i>`;
 
-  const canvas = h("div", { class: "lb-heat" });
+  const canvas = h("div", { class: "lb-heat", "data-focus": "heat", ...stepped(app("dashboard.heatmap.title"), 7) });
   canvas.innerHTML = charts.heatmapSvg(heatmap(detail, 16, 4), { radius: 3.5, monthLabel });
   const metric = h("div", { class: "lb-tabs" }, SORTS.map(id => button("", app(`leaderboard.sort.${id}`), () => { heatMetric = id; paintPerson(); }, { "aria-pressed": String(heatMetric === id), "data-focus": `heat-${id}` })));
   const legend = h("div", { class: "lb-legend" }, app("home.less"), [0, 1, 2, 3, 4].map(level => h("i", { class: `lvl-${level}` })), app("home.more"));
@@ -676,23 +678,55 @@ function showPerson() {
   void loadPerson(state.user);
 }
 
+const TIPPED = "[data-tip], rect.heat";
 const tip = byId("lbTip");
 const hideTip = () => tip.hidePopover();
+const tipText = ({ dataset }) => dataset.tip ?? `${dayLabel(dataset.d)}\n${app("leaderboard.sort.tokens")}\t${tokens(dataset.t)}\n${app("leaderboard.sort.cost")}\t${cost(Number(dataset.cost))}`;
+
+function showTip(target) {
+  const text = target && tipText(target);
+  if (!text) return hideTip();
+  tip.replaceChildren(...text.split("\n").map(line => h("div", {}, line.split("\t").map(part => h("span", {}, part)))));
+  // Shown last, it lies above an open dialog.
+  tip.hidePopover();
+  tip.showPopover();
+  const box = target.getBoundingClientRect();
+  const left = Math.min(Math.max(8, box.left + box.width / 2 - tip.offsetWidth / 2), document.documentElement.clientWidth - tip.offsetWidth - 8);
+  const above = box.top - tip.offsetHeight - 8;
+  tip.style.left = `${left}px`;
+  tip.style.top = `${above > 70 ? above : box.bottom + 8}px`;
+}
+
+/** Makes a chart one stop for the keyboard. Its days are read with the arrow keys, `across` of them to the side. */
+const stepped = (label, across = 1) => ({ tabindex: "0", role: "slider", "aria-readonly": "true", "aria-label": label, "data-across": String(across) });
+
+function stepTo(chart, index) {
+  const days = [...chart.querySelectorAll(TIPPED)];
+  const at = Math.min(Math.max(index, 0), days.length - 1);
+  chart.querySelector(".is-at")?.classList.remove("is-at");
+  days[at].classList.add("is-at");
+  for (const [name, value] of [["valuemin", 0], ["valuemax", days.length - 1], ["valuenow", at], ["valuetext", tipText(days[at]).replaceAll("\n", ", ").replaceAll("\t", " ")]]) chart.setAttribute(`aria-${name}`, value);
+  days[at].scrollIntoView({ block: "nearest", inline: "nearest" });
+  // Scrolling hides the note, so it comes after that.
+  requestAnimationFrame(() => { if (chart.contains(document.activeElement)) showTip(days[at]); });
+}
+
 function setupTips() {
-  document.addEventListener("pointerover", event => {
-    const target = event.target.closest?.("[data-tip], rect.heat");
-    if (!target) return hideTip();
-    const text = target.dataset.tip ?? `${dayLabel(target.dataset.d)}\n${app("leaderboard.sort.tokens")}\t${tokens(target.dataset.t)}\n${app("leaderboard.sort.cost")}\t${cost(Number(target.dataset.cost))}`;
-    if (!text) return hideTip();
-    tip.replaceChildren(...text.split("\n").map(line => h("div", {}, line.split("\t").map(part => h("span", {}, part)))));
-    // Shown last, it lies above an open dialog.
-    tip.hidePopover();
-    tip.showPopover();
-    const box = target.getBoundingClientRect();
-    const left = Math.min(Math.max(8, box.left + box.width / 2 - tip.offsetWidth / 2), document.documentElement.clientWidth - tip.offsetWidth - 8);
-    const above = box.top - tip.offsetHeight - 8;
-    tip.style.left = `${left}px`;
-    tip.style.top = `${above > 70 ? above : box.bottom + 8}px`;
+  document.addEventListener("pointerover", event => showTip(event.target.closest?.(TIPPED)));
+  document.addEventListener("focusin", event => {
+    if (event.target.dataset.across && event.target.matches(":focus-visible")) stepTo(event.target, Number(event.target.getAttribute("aria-valuenow") ?? Infinity));
+  });
+  document.addEventListener("focusout", event => {
+    if (!event.target.dataset.across) return;
+    event.target.querySelector(".is-at")?.classList.remove("is-at");
+    hideTip();
+  });
+  document.addEventListener("keydown", event => {
+    const chart = event.target;
+    const move = { ArrowLeft: -chart.dataset.across, ArrowRight: +chart.dataset.across, ArrowUp: -1, ArrowDown: 1, Home: -Infinity, End: Infinity }[event.key];
+    if (!move) return;
+    event.preventDefault();
+    stepTo(chart, Number(chart.getAttribute("aria-valuenow")) + move);
   });
   addEventListener("scroll", hideTip, { passive: true, capture: true });
 }

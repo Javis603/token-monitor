@@ -218,7 +218,7 @@ html:has(#lbPerson[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .lb-daily > div { display: flex; height: 100px; border-bottom: 1px solid var(--hair-strong); }
 .lb-daily > div > span { display: flex; flex: 1; align-items: flex-end; padding: 0 2px; }
 .lb-daily i { width: 100%; border-radius: 3px 3px 0 0; background: #6fb4ea; opacity: 0.85; }
-.lb-daily > div > span:hover i { opacity: 1; background: #b4e6ff; }
+.lb-daily > div > span:is(:hover, .is-at) i { opacity: 1; background: #b4e6ff; }
 .lb-daily p { display: flex; justify-content: space-between; margin-top: 6px; color: var(--ink-mute); font-size: 12px; }
 .lb-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); row-gap: 18px; margin: 0 0 18px; padding: 20px 8px; border-radius: 18px; background: var(--row); text-align: center; }
 .lb-stats div { min-width: 0; padding: 0 8px; }
@@ -235,7 +235,7 @@ html:has(#lbPerson[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .heat.lvl-2 { fill: var(--lvl-2); }
 .heat.lvl-3 { fill: var(--lvl-3); }
 .heat.lvl-4 { fill: var(--lvl-4); }
-.heat:hover { stroke: rgba(255, 255, 255, 0.9); stroke-width: 1.2; }
+.heat:is(:hover, .is-at) { stroke: rgba(255, 255, 255, 0.9); stroke-width: 1.2; }
 .heat-month { fill: var(--ink-mute); font-size: 11.5px; }
 .lb-legend { display: flex; align-items: center; justify-content: flex-end; gap: 5px; margin-top: 8px; color: var(--ink-mute); font-size: 12px; }
 .lb-legend i { width: 10px; height: 10px; border-radius: 2.5px; background: var(--lvl-0); }
