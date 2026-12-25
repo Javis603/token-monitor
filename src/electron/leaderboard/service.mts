@@ -203,11 +203,13 @@ export function createLeaderboardService(options: ServiceOptions) {
     const source = deviceSource(options.localDeviceId());
     if (!member || member.source === source) return;
     const startedIn = session;
+    const { excluded } = member;
     const { leftOut } = await call('/v1/me', { method: 'PATCH', body: { source } });
     if (session !== startedIn || !member) return;
     // The service keeps the days under the new name, so they are not sent again.
     const own = member.sent[member.source] || {};
-    setExcluded(leftOut);
+    // An answer from before a choice made here is too old.
+    if (member.excluded === excluded) setExcluded(leftOut);
     member = { ...member, source, sent: { ...member.sent, [source]: own } };
     options.writeState(member);
   }

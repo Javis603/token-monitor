@@ -312,6 +312,26 @@ test('a new Device ID moves the days along, and another computer can still leave
   assert.equal((await app.refreshAccount()).phase, 'signed_out');
 });
 
+test('a choice made while a new Device ID is sent stays', async (t) => {
+  const { app, server, store, runTimer, board } = await createApp(t, { devices: [
+    deviceHistory('laptop', historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-23', 300))
+  ] });
+  await app.join({ excluded: [deviceSource('desktop')] });
+  await runTimer();
+  store.deviceId = 'studio';
+  store.devices[0].deviceId = 'studio';
+  store.answer = async (url, init) => {
+    store.answer = null;
+    const answer = await server.appFetch(url, init);
+    await app.setDeviceIncluded(deviceSource('desktop'), true);
+    return answer;
+  };
+  app.usageChanged();
+  await runTimer();
+  await runTimer();
+  assert.equal((await board())[0].tokens, 500);
+});
+
 test('a choice made while an upload is prepared or sent counts for it', async (t) => {
   const laptop = (tokens) => deviceHistory('laptop', historyDay('2026-12-23', tokens));
   const desktop = deviceHistory('desktop', historyDay('2026-12-23', 300));
