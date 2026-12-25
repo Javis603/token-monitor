@@ -196,12 +196,12 @@ test('an internal model name goes out as the public model only when that explain
   const pricing = { inputCostPerToken: 0.02, outputCostPerToken: 0.1, cacheReadInputTokenCost: 0.002 };
   const prices = {
     'gemini-4-neon-control': { matchedKey: 'google/gemini-4-neon', pricing },
-    'codex-auto-review': { matchedKey: 'openai/gpt-5.3-codex', pricing: { ...pricing, inputCostPerToken: 0.2 } },
+    'acme-review': { matchedKey: 'openai/gpt-5.3-codex', pricing: { ...pricing, inputCostPerToken: 0.2 } },
     'acme-llm': { matchedKey: 'acme-llm', pricing }
   };
   // 40% input, 10% output and 50% cache reads come to 0.019 a token.
   const row = (tokens, cost = tokens * 0.019) => ({ tokens, cost, outputTokens: tokens / 10, cacheReadTokens: tokens / 2, unclassifiedTokens: 0 });
-  const perModel = { 'gemini-4-neon': row(100), 'gemini-4-neon-control': row(200), 'codex-auto-review': row(300), 'acme-llm': row(400), 'grok-bot': row(500), 'swe-2-max': row(600, 0) };
+  const perModel = { 'gemini-4-neon': row(100), 'gemini-4-neon-control': row(200), 'acme-review': row(300), 'acme-llm': row(400), 'acme-bot': row(500), 'acme-free': row(600, 0) };
   const day = { date: '2026-12-23', perClient: { codex: { ...row(2100), messages: 1 } }, perModel };
   // A synced day without token types cannot check a price, so it follows what the full day showed.
   const synced = { date: '2026-11-02', perClient: { codex: { tokens: 50, cost: 9, messages: 1 } }, perModel: { 'gemini-4-neon-control': { tokens: 50, cost: 9 } } };
@@ -213,7 +213,7 @@ test('an internal model name goes out as the public model only when that explain
   const { days } = store.requests.find(request => request.path === '/v1/usage').body.sources[0];
   assert.deepEqual(days.find(({ date }) => date === day.date).models, latest.exact.models);
   assert.deepEqual(Object.keys(days.find(({ date }) => date === synced.date).models), ['gemini-4-neon']);
-  assert.deepEqual(store.lookups, ['gemini-4-neon-control', 'codex-auto-review', 'acme-llm', 'grok-bot'], 'once per unknown name with a cost');
+  assert.deepEqual(store.lookups, ['gemini-4-neon-control', 'acme-review', 'acme-llm', 'acme-bot'], 'once per unknown name with a cost');
 });
 
 test('only changed days are sent, at the pace the service asks for', async (t) => {

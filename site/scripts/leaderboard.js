@@ -331,9 +331,11 @@ function personRow(row, note = `@${row.login}`) {
 
 function mixRow(row, index, most) {
   const isTool = state.view === "tools";
+  // Many tools or models at once, so the row has no place of its own.
+  const isRest = row.name === "other";
   return h("div", { class: "lb-row is-mix", style: { "--c": isTool ? toolColor(row.name) : charts.modelColor(row.name) } },
-    h("span", { class: `lb-rank${index < 3 ? ` is-top-${index + 1}` : ""}` }, String(index + 1)),
-    h("span", { class: "lb-who" }, isTool ? icon(row.name) : modelIcon(row.name), h("span", {}, h("b", {}, isTool ? catalog.CLIENT_LABELS[row.name] || row.name : modelName(row.name)), h("small", {}, say("users", { count: count(row.people) })))),
+    h("span", { class: `lb-rank${index < 3 && !isRest ? ` is-top-${index + 1}` : ""}` }, isRest ? "" : String(index + 1)),
+    h("span", { class: "lb-who" }, isTool ? icon(row.name) : modelIcon(row.name), h("span", {}, h("b", {}, isTool ? catalog.CLIENT_LABELS[row.name] || row.name : modelName(row.name)), h("small", {}, isRest && !isTool ? say("unlisted") : say("users", { count: count(row.people) })))),
     h("span", { class: "lb-mix is-share" }, h("i", { style: { width: `${row.people / most * 100}%` } })), figure(row, "tokens"), figure(row, "cost"));
 }
 
@@ -562,6 +564,8 @@ function paintPerson() {
   const share = (value, total) => new Intl.NumberFormat(locale(), { style: "percent", maximumFractionDigits: 1 }).format(value / (total || 1));
   const parts = [["cacheRead", "dashboard.anatomy.cacheRead"], ["cacheWrite", "dashboard.anatomy.cacheWrite"], ["input", "dashboard.anatomy.input"], ["output", "leaderboard.output"], ["unclassified", "dashboard.tooltip.unclassified"]].filter(([key]) => totals[key] > 0);
   const largest = (rows) => rows[0]?.tokens || 1;
+  // What has no public name is many things at once, so it comes last at any size.
+  const topRows = (rows) => rows.slice(0, 8).sort((a, b) => (a.name === "other") - (b.name === "other"));
   const prompt = totals.cacheRead + totals.cacheWrite + totals.input;
 
   const rise = view.rankLine(ranks, 560, 120);
@@ -588,8 +592,8 @@ function paintPerson() {
     statList(stats),
     h("section", { class: "lb-card" }, h("h3", {}, app("dashboard.heatmap.title"), metric), canvas, legend),
     h("div", { class: "lb-shares" },
-      section(app("leaderboard.tools"), app("leaderboard.allTime"), detail.tools.slice(0, 8).map(row => shareRow(icon(row.name), catalog.CLIENT_LABELS[row.name] || row.name, tokens(row.tokens), cost(row.cost), row.tokens / largest(detail.tools) * 100, toolColor(row.name)))),
-      section(app("leaderboard.models"), app("leaderboard.allTime"), detail.models.slice(0, 8).map(row => shareRow(modelIcon(row.name), modelName(row.name), tokens(row.tokens), cost(row.cost), row.tokens / largest(detail.models) * 100, charts.modelColor(row.name)))),
+      section(app("leaderboard.tools"), app("leaderboard.allTime"), topRows(detail.tools).map(row => shareRow(icon(row.name), catalog.CLIENT_LABELS[row.name] || row.name, tokens(row.tokens), cost(row.cost), row.tokens / largest(detail.tools) * 100, toolColor(row.name)))),
+      section(app("leaderboard.models"), app("leaderboard.allTime"), topRows(detail.models).map(row => shareRow(modelIcon(row.name), modelName(row.name), tokens(row.tokens), cost(row.cost), row.tokens / largest(detail.models) * 100, charts.modelColor(row.name)))),
       section(app("dashboard.anatomy.title"), prompt ? `${say("hitRate")} ${share(totals.cacheRead, prompt)}` : "", parts.map(([key, label]) => shareRow(null, app(label), tokens(totals[key]), share(totals[key], totals.tokens), totals[key] / totals.tokens * 100, "var(--sky)")))));
   periodChoices("person-period");
   if (focused) holder.querySelector(`[data-focus="${focused}"], [data-id="${focused}"]`)?.focus({ preventScroll: true });

@@ -264,6 +264,36 @@ test('a model without a public price loses its name and takes the reported cost,
   assert.doesNotMatch(person.text, /acme|constructor/);
 });
 
+test('a model that a tool names itself gets its own row, and the rest come last without a name', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const days = (models) => ['2026-12-01', TODAY].map(date => day(date, { devin: 9e9 }, models));
+  // An App that did not know the names yet sent them all as other.
+  await service.upload(key, [{ id: A, days: days({ other: 9e9 }) }]);
+  service.advance(900);
+  const named = { 'acme-secret': 5e9, 'swe-2-1-medium': 1e9, 'devin/swe-2-1': 1e9, 'codex-auto-review': 1e9, 'grok-bot-cua': 5e8, 'grok-bot': 5e8 };
+  assert.equal((await service.upload(key, [{ id: A, days: days(named) }])).body.status, 'ok', 'only the names changed');
+  await service.rebuild();
+  const expected = [['swe-2.1', 4e9], ['codex-auto-review', 2e9], ['grok-bot', 2e9], ['other', 10e9]];
+  const { rows } = (await service.call('GET', '/v1/models?period=month')).body;
+  assert.deepEqual(rows.map(({ name, tokens }) => [name, tokens]), expected);
+  const { models } = (await service.call('GET', '/v1/people/ann')).body;
+  assert.deepEqual(models.map(row => row.name), ['other', 'swe-2.1', 'codex-auto-review', 'grok-bot'], 'the page picks the largest and puts other last itself');
+  const { names } = (await service.call('GET', '/v1/model-names')).body;
+  assert.equal(names['swe-2-1'], 'swe-2.1');
+});
+
+test('a large rest stays on a full list of models', async (t) => {
+  const service = await createService(t);
+  const { modelNames } = await load('prices.js');
+  const names = [...new Set(Object.values(modelNames()))].slice(0, 101);
+  const models = { 'acme-secret': 3e6, ...Object.fromEntries(names.map(name => [name, 100])) };
+  await service.upload(await service.join(1, 'ann', A), [source(A, day(TODAY, { codex: 3e6 + names.length * 100 }, models))]);
+  await service.rebuild();
+  const { rows } = (await service.call('GET', '/v1/models?period=month')).body;
+  assert.deepEqual([rows.length, rows.at(-1).name, rows.at(-1).tokens], [100, 'other', 3e6]);
+});
+
 test('model names resolve across provider paths, dates and effort suffixes', async () => {
   const { priceFor } = await load('prices.js');
   for (const [name, expected] of [

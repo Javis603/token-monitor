@@ -4,7 +4,7 @@ import { HttpError } from './http.js';
 import { PERIODS, SORTS, trendColumn } from './boards.js';
 import { loadPrices } from './prices.js';
 import { parseRows } from './upload.js';
-import { OTHER, addDays, addSummaries, allTimeTypes, localDay, mergeRows, streaks, summarize } from './usage.js';
+import { OTHER, addDays, addSummaries, allTimeTypes, byTokens, localDay, mergeRows, streaks, summarize } from './usage.js';
 
 const PAGE = 50;
 const MOST_FOLLOWED = 200;
@@ -30,7 +30,6 @@ function checkSort(value) {
   throw new HttpError(400, 'invalid_sort');
 }
 
-const byTokens = (rows) => Object.entries(rows).sort((a, b) => b[1][0] - a[1][0]);
 
 function identity(account, now) {
   const live = Boolean(account.show_live) && now - account.live_at < LIVE_MS;

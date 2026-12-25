@@ -32,6 +32,12 @@
    */
 
   /**
+   * What has no public name is many things at once, so it comes last at any size.
+   * @param {Share[]} rows
+   */
+  const restLast = rows => [...rows].sort((a, b) => Number(a.name === 'other') - Number(b.name === 'other'));
+
+  /**
    * The newest day across the devices that count, added up the way the board shows it.
    * @param {Device[]} devices
    */
@@ -50,7 +56,7 @@
           sums.set(name, { name, tokens: sum.tokens + tokens, cost: sum.cost + cost });
         }
       }
-      return [...sums.values()].sort((a, b) => b.tokens - a.tokens);
+      return restLast([...sums.values()].sort((a, b) => b.tokens - a.tokens));
     };
     return { date, tools: total('tools'), models: total('models') };
   }
@@ -605,7 +611,7 @@
 
     /** @param {Share[]} rows @param {(row: Share) => [Node | null, string, string, string?]} describe @param {number} [limit] */
     function bars(rows, describe, limit = 5) {
-      const top = rows.slice(0, limit);
+      const top = restLast(rows.slice(0, limit));
       const most = Math.max(1, ...top.map(row => row.tokens));
       return h('div', 'leaderboard-bars', ...top.map(row => {
         const [icon, name, color, note = formatCost(row.cost)] = describe(row);
