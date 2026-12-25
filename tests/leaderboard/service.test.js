@@ -991,6 +991,19 @@ test('live status is off until the person turns it on', async (t) => {
   assert.equal('live' in (await board(service)).rows[0], false);
 });
 
+test('leaving a device out also ends what it says about right now', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const other = await service.join(1, 'ann', B);
+  await service.call('PATCH', '/v1/me', { key, body: { showLive: true } });
+  await service.upload(key, [source(A, usage(10))]);
+  await service.upload(other, [source(B, day(TODAY, { claude: 200 }, { 'gpt-6.1-sol': 200 }))]);
+  assert.equal((await board(service)).rows[0].live, 'claude');
+  await service.call('PATCH', '/v1/me', { key, body: { leaveOut: [B] } });
+  const [row] = (await board(service)).rows;
+  assert.deepEqual([row.tokens, 'live' in row], [10, false]);
+});
+
 test('a personal page never shows usage that is held back while it is read', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);

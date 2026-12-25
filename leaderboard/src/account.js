@@ -26,7 +26,7 @@ export async function deleteAccount(db, ctx, id) {
 // it. `which` selects their account_id and source, with numbered parameters as it is used twice.
 export const dropDevices = (db, which, ...values) => [
   db.prepare(`DELETE FROM usage WHERE (account_id, source) IN (${which})`).bind(...values),
-  db.prepare(`UPDATE accounts SET rev = rev + 1, price_rev = '', all_time = (SELECT json_group_object(kept.key, json(kept.value))
+  db.prepare(`UPDATE accounts SET rev = rev + 1, price_rev = '', live_at = 0, all_time = (SELECT json_group_object(kept.key, json(kept.value))
     FROM json_each(accounts.all_time) AS kept WHERE (accounts.id, kept.key) NOT IN (${which}))
     WHERE id IN (SELECT account_id FROM (${which}))`).bind(...values)
 ];
