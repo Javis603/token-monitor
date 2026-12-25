@@ -1,6 +1,6 @@
 services:
   hub:
-    image: ghcr.io/johannes7k75/token-hub:latest
+    image: ghcr.io/javis603/token-hub:latest
     container_name: token-monitor-hub
     restart: unless-stopped
     ports:
@@ -9,6 +9,7 @@ services:
       # Without a secret the Hub binds to loopback inside the container and is unreachable.
       TOKEN_MONITOR_SECRET: ${TOKEN_MONITOR_SECRET:?set TOKEN_MONITOR_SECRET in .env}
       TOKEN_MONITOR_DATA_FILE: /app/data/devices.json
+      TOKEN_MONITOR_SYNC_SESSION_TITLES: ${TOKEN_MONITOR_SYNC_SESSION_TITLES:-0}
     volumes:
       - token-monitor-data:/app/data
     healthcheck:
