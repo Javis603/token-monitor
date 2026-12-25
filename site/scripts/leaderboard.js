@@ -328,6 +328,8 @@ function paintBoard() {
   choices("view", [["people", say("members")], ["tools", app("leaderboard.tools")], ["models", app("leaderboard.models")]], state.view, next => go({ view: next, scope: "all" }));
   choices("scope", state.view !== "people" ? [] : SCOPES.filter(id => id !== "near" || me()).map(id => [id, app(`leaderboard.scope.${id}`)]), state.scope, scope => go({ scope }));
   Object.assign(byId("lbPrivacy"), { href: PRIVACY_URL, textContent: say("privacy") });
+  // It finds people, so it stays with their list.
+  byId("lbSearch").hidden = state.view !== "people";
   const input = byId("lbSearch").querySelector("input");
   input.placeholder = say("search");
   input.setAttribute("aria-label", say("search"));
@@ -537,7 +539,7 @@ function setupSearch() {
     else return;
     event.preventDefault();
   });
-  document.addEventListener("pointerdown", event => { if (!box.contains(event.target)) close(); });
+  document.addEventListener("pointerdown", event => { if (box.contains(event.target)) return; close(); input.blur(); });
   box.addEventListener("click", event => { if (event.target.closest("a")) { close(); input.value = ""; } });
 }
 
