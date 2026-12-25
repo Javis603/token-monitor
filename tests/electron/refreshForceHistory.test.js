@@ -38,12 +38,11 @@ test('a forced history refresh restores the Home full-history retry budget', () 
   assert.match(body, /homeHistorySignature = ''/);
 });
 
-test('fetchStats reads forceHistory independently of force', () => {
+test('fetchStats forces History for explicit usage refreshes and keeps plain force limits-only', () => {
   const fetchStats = mainSource.match(/async function fetchStats\(options = \{\}\) \{([\s\S]*?)\n {2}if \(mode === 'local'\)/);
   assert.ok(fetchStats, 'fetchStats exists');
   const head = fetchStats[1];
-  // The tick option must come from its own flag, never be aliased to `force`.
-  assert.match(head, /forceHistory: Boolean\(options\?\.forceHistory\)/);
-  assert.doesNotMatch(head, /forceHistory: force\b/);
-  assert.doesNotMatch(head, /forceHistory: true/);
+  assert.match(head, /const forceHistory = options\?\.forceHistory === true \|\| options\?\.forceUsage === true/);
+  assert.match(head, /refreshUsage: forceHistory \|\| forceSelfSync,\s+forceHistory,/);
+  assert.match(mainSource, /fetchStats\(\{ force: true, forceUsage: true \}\)/);
 });

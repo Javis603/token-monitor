@@ -46,6 +46,7 @@ const overflowText = window.TokenMonitorOverflowText.create({
 });
 const SESSION_STATE_GLYPHS = sessionLive.sessionStateMarkup({
   spin: 'edge-dock-session-spin',
+  arc: 'edge-dock-session-spin-arc',
   check: 'edge-dock-session-check',
   idle: 'edge-dock-session-idle',
   waiting: 'edge-dock-session-waiting'
@@ -439,12 +440,74 @@ function applyBarScale(fill, scale) {
 // Track first opening for tooltip entrance motion across retained cards.
 const limitTooltip = { opened: false };
 
+function cardTooltipTop() {
+  return surface === 'bubble' ? (state.payload?.shape?.contentBounds?.y ?? 0) / (state.payload?.zoom || 1) : 0;
+}
+
+function spendReadingKey(entries) {
+  return JSON.stringify([entries, state.payload?.appearance?.themeColors]);
+}
+
+let detachedSpendReading = null;
+const detachedSpendTooltip = surface === 'bubble' && bridge.showSpendTooltip ? {
+  openIfClipped(anchor, tooltip, entries, keyboard, remeasure) {
+    const rect = tooltip.getBoundingClientRect();
+    const card = state.payload?.shape?.contentBounds;
+    const zoom = state.payload?.zoom || 1;
+    const top = cardTooltipTop();
+    const bottom = card ? top + card.height / zoom : document.documentElement.clientHeight;
+    if (rect.top >= top && rect.bottom <= bottom && rect.left >= 0
+      && rect.right <= document.documentElement.clientWidth) {
+      this.close();
+      detachedSpendReading = { anchor, remeasure };
+      return false;
+    }
+    const { x, y, width, height } = anchor.getBoundingClientRect();
+    const style = getComputedStyle(anchor);
+    const payload = {
+      cellId: state.payload?.cell?.id,
+      anchor: { x, y, width, height },
+      prefersBelow: tooltip.classList.contains('is-below'),
+      entries,
+      keyboard,
+      font: style.fontFamily
+    };
+    detachedSpendReading = { anchor, payload, key: spendReadingKey(entries) };
+    bridge.showSpendTooltip(payload);
+    return true;
+  },
+  close(anchor) {
+    if (anchor && detachedSpendReading?.anchor !== anchor) return;
+    const wasDetached = Boolean(detachedSpendReading?.payload);
+    detachedSpendReading = null;
+    if (wasDetached) bridge.hideSpendTooltip();
+  },
+  sync(card) {
+    if (!detachedSpendReading) return;
+    const { anchor, payload, remeasure } = detachedSpendReading;
+    const entries = window.TokenMonitorDomReconcile.data(anchor);
+    if (!card?.contains(anchor) || !entries?.length) {
+      this.close();
+      return;
+    }
+    if (remeasure) {
+      remeasure();
+      return;
+    }
+    const key = spendReadingKey(entries);
+    if (key === detachedSpendReading.key) return;
+    detachedSpendReading.key = key;
+    bridge.showSpendTooltip({ ...payload, entries, update: true });
+  }
+} : null;
+
 function createCardWindowsView(cell = () => state.payload?.cell, forecast = () => cardForecast) {
   return limitWindowsViewApi.createLimitWindowsView({
     document,
     t,
     settings: appearance,
-    tooltipTop: () => surface === 'bubble' ? (state.payload?.shape?.contentBounds?.y ?? 0) / (state.payload?.zoom || 1) : 0,
+    tooltipTop: cardTooltipTop,
+    detachedSpendTooltip,
     currentLocale: () => state.locale,
     presentation: limitPresentationApi,
     // Which device a row's reading came from — "· imac-m1" beside the provider's
@@ -751,31 +814,36 @@ function ringNode(remainingPercent, color, mark) {
   fill.setAttribute('stroke-dashoffset', String(RING_CIRCUMFERENCE * (1 - remaining / 100)));
   if (remainingPercent === null) fill.style.opacity = '0';
   svg.append(track, fill);
-  const waiting = document.createElementNS(SVG_NS, 'svg');
-  waiting.setAttribute('class', 'edge-dock-ring-waiting');
-  waiting.setAttribute('viewBox', '0 0 42 42');
+  // The two activity indicators animate an HTML <span> around their <svg>:
+  // Chromium runs that on the compositor, but the same animation on the <svg>
+  // itself restyles the page on the main thread every frame.
+  const waiting = el('span', 'edge-dock-ring-waiting');
   waiting.setAttribute('aria-hidden', 'true');
+  const waitingSvg = document.createElementNS(SVG_NS, 'svg');
+  waitingSvg.setAttribute('viewBox', '0 0 42 42');
   const waitingCircle = document.createElementNS(SVG_NS, 'circle');
   waitingCircle.setAttribute('cx', '21');
   waitingCircle.setAttribute('cy', '21');
   waitingCircle.setAttribute('r', '14');
-  waiting.append(waitingCircle);
+  waitingSvg.append(waitingCircle);
+  waiting.append(waitingSvg);
   if (appearance().edgeDockRunningIndicatorEnabled === false) {
     ring.append(svg, mark, waiting);
     return ring;
   }
   // A separate inner arc reports work without moving the quota reading. The DOM
   // is retained across pushes; let CSS keep its timeline without retiming it.
-  const spinner = document.createElementNS(SVG_NS, 'svg');
-  spinner.setAttribute('class', 'edge-dock-ring-spinner');
-  spinner.setAttribute('viewBox', '0 0 42 42');
+  const spinner = el('span', 'edge-dock-ring-spinner');
   spinner.setAttribute('aria-hidden', 'true');
+  const spinnerSvg = document.createElementNS(SVG_NS, 'svg');
+  spinnerSvg.setAttribute('viewBox', '0 0 42 42');
   const arc = document.createElementNS(SVG_NS, 'circle');
   arc.setAttribute('cx', '21');
   arc.setAttribute('cy', '21');
   arc.setAttribute('r', '14');
   arc.setAttribute('stroke-dasharray', `${7 * Math.PI} ${21 * Math.PI}`);
-  spinner.append(arc);
+  spinnerSvg.append(arc);
+  spinner.append(spinnerSvg);
   ring.append(svg, spinner, mark, waiting);
   return ring;
 }
@@ -1619,19 +1687,13 @@ function sessionsContainer(sessions, options = {}) {
       : activityState === 'ended' ? t('session.finished')
         : t('session.idle');
     nameNode.append(el('span', 'sr-only', ` ${stateLabel}`));
-    // Membership belongs with model and age, leaving the title its full column.
     const meta = el('span', 'edge-dock-session-meta');
-    const description = el('span', 'edge-dock-session-description');
-    const memberLabel = session.groupRows && (!session.subagentGroup || session.subagentCount > 0)
-      ? (session.subagentGroup ? t('sessions.subagentCount', { count: session.subagentCount })
-        : t('sessions.grokBotCount', { count: session.groupRows.length })) : '';
     // The model label is composed by the Sessions list's own helper, so a
     // multi-model session reads "N models" here exactly as it does there —
     // projecting only the top model showed a different name than the list's
     // for the same session. The label is the tooltip trigger there too: one
     // row per model with its tokens and share.
     const modelLabel = sessionRowsApi.sessionModelLabel(session);
-    const metadataLabel = sessionRowsApi.sessionModelMetadataLabel(session);
     // A live row keeps its age once it is a minute old: running covers up to ten
     // minutes of quiet, so "8m" separates an active session from a stalled one
     // where "<1m" would only repeat the state mark.
@@ -1640,27 +1702,32 @@ function sessionsContainer(sessions, options = {}) {
     const liveRow = activityState === 'running' || activityState === 'waiting';
     const shortAge = sessionRowsApi.sessionAgeShort(ageSource, now);
     const age = shortAge && (!liveRow || shortAge !== '<1m') ? relativeAgo(ageSource, now) : '';
-    description.append(sessionRowsApi.sessionModelMetadataNode(document, { ...session, modelLabel }, {
+    const description = sessionRowsApi.sessionModelMetadataNode(document, { ...session, modelLabel }, {
       translate: t, view: limitWindowsView,
       latestModelLabel: t('session.latestModel'),
       unattributedLabel: t('dashboard.tooltip.unclassified'),
       formatTokens: formatBreakdownTokens
+    });
+    if (session.remoteDevice) meta.append(window.TokenMonitorDeviceIcons.sessionDeviceNode(document, session.remoteDevice, {
+      settings: appearance(),
+      bindOverflow: node => overflowText.bind(node)
     }));
-    if (memberLabel) {
-      if (metadataLabel) description.append(document.createTextNode(' · '));
-      description.append(el('span', 'edge-dock-session-member-count', memberLabel));
+    if (session.sessionGroup === 'cursor-grok-bot') {
+      if (description.childElementCount) description.append(document.createTextNode(' · '));
+      description.append(el('span', '', t('sessions.grokBotCount', { count: session.groupRows.length })));
     }
-    // The card shows the one-line age the rest of the widget uses; the full
-    // phrase stays the row's accessible name. Nothing is drawn without a short
-    // form, so a reading the formatter cannot render never leaves a separator.
     if (age) {
-      if (memberLabel || metadataLabel) description.append(document.createTextNode(' · '));
       const node = el('span', 'edge-dock-session-age', shortAge);
       node.setAttribute('role', 'img');
       node.setAttribute('aria-label', age);
+      if (description.childElementCount) description.append(document.createTextNode(' · '));
       description.append(node);
     }
-    meta.append(description);
+    if (description.childElementCount) {
+      description.classList.add('session-compact-description');
+      overflowText.bind(description);
+      meta.append(description);
+    }
     const status = sessionRowsApi.sessionStatusNode(document, session, { prefix: 'edge-dock-session', translate: t,
       view: limitWindowsView, showUsed: appearance().sessionContextMetric !== 'remaining' });
     if (status) meta.append(status);
@@ -1719,7 +1786,9 @@ function providerCard(cell, view = limitWindowsView) {
   } else if (records.length === 1) {
     accounts.append(view.renderLimitProviderSolo(cell.provider, label, records[0], color));
   } else {
-    accounts.append(el('div', 'edge-dock-note', t('edgeDock.unavailable')));
+    // No record yet (first probe pending, or no device synced one): still the
+    // Limits page's row, so the card keeps its mark and name.
+    accounts.append(view.renderLimitProviderSolo(cell.provider, label, { provider: cell.provider, status: 'unavailable', windows: [] }, color));
   }
   card.append(accounts);
 
@@ -2080,6 +2149,7 @@ function commitCard(card, cellId) {
   const resetSnapshot = pendingResetSnapshots.get(card);
   pendingResetSnapshots.delete(card);
   if (previous !== card) contentLayer.replaceChildren(card);
+  detachedSpendTooltip?.sync(card);
   animateSessionActivity(card);
   overflowText.refresh();
   cardResetAnimator.animate(card, resetSnapshot);
@@ -2146,6 +2216,7 @@ function renderBubble(payload) {
   root.style.setProperty('--edge-dock-card-width', `${payload.cardWidth || 280}px`);
   const cell = payload.cell;
   if (!cell) {
+    detachedSpendTooltip?.sync(null);
     clearCardSwitch();
     bubbleLayout.cancel();
     if (observedPluginCard) bubbleSizeObserver?.unobserve(observedPluginCard);
@@ -2261,6 +2332,9 @@ function deferBubbleRender() {
 }
 
 bridge.onRender(render);
+if (detachedSpendTooltip) root.addEventListener('scroll', () => {
+  if (detachedSpendReading?.payload) detachedSpendTooltip.close();
+}, true);
 bridge.onShapeFrame?.(({ shape, side }) => {
   if ((surface !== 'rail' && surface !== 'bubble') || !state.payload) return;
   // Geometry can arrive before the next reading. A timer repaint in between

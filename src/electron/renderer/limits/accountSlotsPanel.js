@@ -138,7 +138,7 @@
     };
   }
 
-  function createPanel({ form, label, loginAction, document, t, ipc, forms, preserveScroll, onChanged, openExternal, maskEmail = value => value, customEditor, onAdd, addCanToggle = () => false, addBlocked = () => false, capabilities = () => ({}), isBusy = () => false, extraActions = () => [], statusReading = (_slot, reading) => reading, sourceText = () => '', secondaryText = () => '', detailText = () => '', hideAdd = false }) {
+  function createPanel({ form, label, loginAction, document, t, ipc, forms, preserveScroll, onChanged, openExternal, copyToClipboard, maskEmail = value => value, customEditor, onAdd, addCanToggle = () => false, addBlocked = () => false, capabilities = () => ({}), isBusy = () => false, extraActions = () => [], inlineAction, setTooltip, statusReading = (_slot, reading) => reading, sourceText = () => '', secondaryText = () => '', detailText = () => '', hideAdd = false }) {
     const make = (tag, className = '', text) => {
       const el = document.createElement(tag);
       el.className = className;
@@ -432,21 +432,86 @@
         if (!slot && form.loginAction && loginAction) {
           let flowId;
           let unsubscribe;
+          let activeCode = '';
+          let copiedToClipboard = true;
+          const loginStatus = make('div', 'slot-login-status hidden');
+          loginStatus.setAttribute('role', 'status');
+          loginStatus.setAttribute('aria-live', 'polite');
+          const copyGuide = make('div', 'settings-note');
+          let copyResult;
+          const updateCopyGuide = () => {
+            let key = (copyResult ?? copiedToClipboard) ? 'authorize' : 'authorizeManual';
+            if (copyResult === false) key = 'copyCodeFailed';
+            copyGuide.textContent = t(`settings.${form.id}.${key}`, { code: activeCode });
+          };
+          const copyCode = async code => {
+            const current = flowId;
+            let copied = false;
+            try {
+              if (typeof copyToClipboard === 'function') {
+                copied = await copyToClipboard(code);
+              } else {
+                const clipboard = document.defaultView?.navigator?.clipboard;
+                if (typeof clipboard?.writeText === 'function') {
+                  await clipboard.writeText(code);
+                  copied = true;
+                }
+              }
+            } catch (_) {}
+            if (flowId !== current || activeCode !== code || !copyGuide.isConnected) return;
+            copyResult = Boolean(copied);
+            updateCopyGuide();
+          };
+          const codeRow = make('div', 'slot-login-code-row');
+          const code = make('code', 'slot-login-code');
+          const copyButton = button(t(`settings.${form.id}.copyCode`), () => copyCode(activeCode));
+          copyButton.className = 'slot-login-copy';
+          codeRow.append(code, copyButton);
+          const pollingNote = make('div', 'settings-note', t(`settings.${form.id}.polling`));
+          const clearLoginStatus = () => {
+            activeCode = '';
+            copiedToClipboard = true;
+            copyResult = undefined;
+            loginStatus.replaceChildren();
+            loginStatus.classList.add('hidden');
+          };
+          const renderLoginStatus = status => {
+            if (status.phase === 'error') {
+              clearLoginStatus();
+              verdict.textContent = status.error || tr('failed');
+              return;
+            }
+            if (status.userCode) activeCode = String(status.userCode);
+            if (typeof status.copiedToClipboard === 'boolean') copiedToClipboard = status.copiedToClipboard;
+            if ((status.phase === 'authorize' || status.phase === 'polling') && activeCode) {
+              if (code.textContent !== activeCode) code.textContent = activeCode;
+              updateCopyGuide();
+              if (!codeRow.isConnected) loginStatus.replaceChildren(codeRow, copyGuide);
+              if (status.phase === 'polling' && !pollingNote.isConnected) loginStatus.append(pollingNote);
+            } else {
+              let key = 'polling';
+              if (status.phase === 'requesting') key = 'loginStarting';
+              if (status.phase === 'success') key = 'loginSuccess';
+              loginStatus.replaceChildren(make('div', 'settings-note', t(`settings.${form.id}.${key}`)));
+            }
+            loginStatus.classList.remove('hidden');
+          };
           const signIn = button(t(form.loginAction.labelKey), async () => {
             if (flowId) return;
             flowId = `${form.id}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
             const current = flowId;
+            verdict.textContent = '';
+            clearLoginStatus();
             signIn.disabled = true;
             cancelLogin = () => {
               if (flowId) void loginAction.cancelSignIn({ flowId });
               flowId = null;
               unsubscribe?.();
+              clearLoginStatus();
             };
             unsubscribe = loginAction.onLoginStatus?.(status => {
               if (status.flowId !== flowId || revision !== editorRevision) return;
-              verdict.textContent = status.phase === 'authorize'
-                ? t(`settings.${form.id}.authorize`, { code: status.userCode || '' })
-                : status.phase === 'error' ? status.error : t(`settings.${form.id}.polling`);
+              renderLoginStatus(status);
             });
             const values = Object.fromEntries(form.fields.filter(field => !field.secret).map(field => [field.key, editorPanel.querySelector(`#${prefix}${field.key}Input`)?.value || '']));
             try {
@@ -458,14 +523,22 @@
               if (result.ok) {
                 await run('list');
                 if (revision === editorRevision) preserveScroll(closeEditor);
+              } else {
+                clearLoginStatus();
+                verdict.textContent = result.error || tr('failed');
               }
-              else verdict.textContent = result.error || tr('failed');
-            } catch (_) { if (revision === editorRevision) verdict.textContent = tr('failed'); }
+            } catch (_) {
+              if (revision === editorRevision) {
+                clearLoginStatus();
+                verdict.textContent = tr('failed');
+              }
+            }
             finally { if (flowId === current) { unsubscribe?.(); flowId = null; cancelLogin = null; } signIn.disabled = false; }
           });
           const loginChoices = make('div', 'settings-actions');
           loginChoices.append(signIn);
           editor.insertBefore(loginChoices, editorPanel);
+          editor.insertBefore(loginStatus, editorPanel);
           editorPanel.querySelector(`#${prefix}OpenBrowser`).classList.add('hidden');
         }
 
@@ -641,6 +714,19 @@
         fix.className = 'slot-fix plugin-inline-action';
         copy.append(fix);
         item.fix = fix;
+        if (inlineAction) {
+          item.inlineButton = button('', () => {
+            if (!item.inlineButton.hidden && item.inlineButton.getAttribute('aria-disabled') !== 'true') {
+              return item.inlineCommand?.();
+            }
+          });
+          // Icon-only, beside the name, so the status column keeps one width across rows.
+          item.inlineButton.className = 'slot-inline-action';
+          item.currentLabel = make('div', 'slot-current-label');
+          item.inlineButton.hidden = item.currentLabel.hidden = true;
+          nameLine.insertBefore(item.inlineButton, renameButton);
+          copy.insertBefore(item.currentLabel, nameLine);
+        }
         actions.append(shared.element);
         Object.assign(item, { up, down, pause, fix, replace, remove });
         el.addEventListener('keydown', event => {
@@ -881,6 +967,28 @@
         if (item.detail) {
           item.detail.textContent = detail;
           item.detail.classList.toggle('hidden', !detail);
+        }
+        if (item.inlineButton) {
+          const action = inlineAction(slot, item.name.textContent || account.accountDisplayName);
+          const runnable = Boolean(action?.run);
+          const current = Boolean(action?.current);
+          item.inlineCommand = action?.run;
+          if (!runnable && document.activeElement === item.inlineButton) item.el.focus({ preventScroll: true });
+          item.inlineButton.hidden = !runnable;
+          item.currentLabel.hidden = !current;
+          item.el.classList.toggle('is-current', current);
+          if (current && item.currentLabel.textContent !== action.label) item.currentLabel.textContent = action.label;
+          const tip = runnable ? action.label : '';
+          if (item.inlineTip !== tip) {
+            item.inlineTip = tip;
+            setTooltip?.(item.inlineButton, tip ? [{ full: tip }] : null);
+          }
+          if (runnable) {
+            // The tooltip stays short; the spoken name says which account it switches to.
+            item.inlineButton.setAttribute('aria-label', action.ariaLabel || action.label);
+            item.inlineButton.classList.toggle('is-pending', Boolean(action.pending));
+            item.inlineButton.setAttribute('aria-disabled', String(Boolean(action.pending || isBusy() || operationsPending || presentationPending)));
+          }
         }
         const permission = permissions(slot);
         item.menuTrigger.classList.toggle('hidden', !item.hasExtraActions
