@@ -11,7 +11,7 @@
   const api = factory();
   if (isNode) module.exports = api;
   if (win) win.TokenMonitorRecapEngine = api;
-})(typeof window !== 'undefined' ? window : null, function createRecapEngineApi() {
+})(typeof window !== 'undefined' ? window : typeof self !== 'undefined' ? self : null, function createRecapEngineApi() {
   const FLIGHT_SECONDS = 1.9;
   const STAGGER_SECONDS = 0.95;
   // Out of a tunnel: the shortest way a particle runs on for and the longest it takes
@@ -282,7 +282,7 @@
       o *= room();
     }`;
 
-  /** @param {HTMLCanvasElement} canvas @returns {any} */
+  /** @param {HTMLCanvasElement | OffscreenCanvas} canvas @returns {any} */
   function createGpuEngine(canvas) {
     const gl = /** @type {WebGL2RenderingContext | null} */ (canvas.getContext('webgl2', {
       alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false, failIfMajorPerformanceCaveat: true, powerPreference: 'default'
@@ -302,21 +302,28 @@
       }
       if (varyings) g.transformFeedbackVaryings(p, varyings, g.SEPARATE_ATTRIBS);
       g.linkProgram(p);
+      return p;
+    }
+
+    /** @param {WebGLProgram} p */
+    function uniforms(p) {
+      const g = /** @type {WebGL2RenderingContext} */ (gl);
       if (!g.getProgramParameter(p, g.LINK_STATUS) && !g.isContextLost()) throw new Error(`Recap shader: ${g.getProgramInfoLog(p) || (g.getAttachedShaders(p) || []).map((s) => g.getShaderInfoLog(s)).join(' ')}`);
       /** @type {Record<string, WebGLUniformLocation | null>} */
       const at = {};
-      for (let i = 0; i < g.getProgramParameter(p, g.ACTIVE_UNIFORMS); i += 1) {
+      const count = g.getProgramParameter(p, g.ACTIVE_UNIFORMS);
+      for (let i = 0; i < count; i += 1) {
         const info = g.getActiveUniform(p, i);
         if (info) at[info.name] = g.getUniformLocation(p, info.name);
       }
       return { p, at };
     }
-    const capture = program(CAPTURE_VS, '#version 300 es\nprecision lowp float; void main() {}', ['vPos', 'vCol']);
-    const draw = program(DRAW_VS, DRAW_FS);
-    const line = program(LINE_VS, LINE_FS);
-    const down = program(QUAD_VS, DOWN_FS);
-    const up = program(QUAD_VS, UP_FS);
-    const final = program(QUAD_VS, FINAL_FS);
+    // Submit all six links before the first synchronous status query.
+    const [capture, draw, line, down, up, final] = [
+      program(CAPTURE_VS, '#version 300 es\nprecision lowp float; void main() {}', ['vPos', 'vCol']),
+      program(DRAW_VS, DRAW_FS), program(LINE_VS, LINE_FS),
+      program(QUAD_VS, DOWN_FS), program(QUAD_VS, UP_FS), program(QUAD_VS, FINAL_FS)
+    ].map(uniforms);
     const emptyVao = gl.createVertexArray();
     const feedback = gl.createTransformFeedback();
 
@@ -356,23 +363,37 @@
       const g = /** @type {WebGL2RenderingContext} */ (gl);
       const size = count * 16;
       const from = [0, 1].map(() => [buffer(size, g.DYNAMIC_COPY), buffer(size, g.DYNAMIC_COPY)]);
-      const to = [buffer(size, g.DYNAMIC_DRAW), buffer(size, g.DYNAMIC_DRAW), buffer(count * 4, g.DYNAMIC_DRAW)];
       const seed = buffer(next.seed, g.STATIC_DRAW);
-      field = {
-        from, to, seed, side: 0,
-        vaos: from.map((pair) => vertexArray([...pair, ...to, seed])),
-        owned: [...from.flat(), ...to, seed]
-      };
+      field = { from, seed, side: 0, vaos: [], owned: [...from.flat(), seed] };
+      field.current = destination();
       aimed = null;
     }
 
-    /** @param {any} formation */
-    function upload(formation) {
+    // Two sets of destinations share the same pair of transform feedback
+    // sources. Allocate the spare only when a predicted layout actually arrives.
+    function destination() {
       const g = /** @type {WebGL2RenderingContext} */ (gl);
-      /** @type {Array<[any, Float32Array]>} */ ([[field.to[0], formation.pos], [field.to[1], formation.col], [field.to[2], formation.delay]]).forEach(([b, data]) => {
-        g.bindBuffer(g.ARRAY_BUFFER, b);
+      const to = [buffer(count * 16, g.DYNAMIC_DRAW), buffer(count * 16, g.DYNAMIC_DRAW), buffer(count * 4, g.DYNAMIC_DRAW)];
+      const vaos = field.from.map((/** @type {any[]} */ pair) => vertexArray([...pair, ...to, field.seed]));
+      field.owned.push(...to);
+      field.vaos.push(...vaos);
+      return { to, vaos };
+    }
+
+    /** @param {any} dest @param {any} formation */
+    function upload(dest, formation) {
+      const g = /** @type {WebGL2RenderingContext} */ (gl);
+      [formation.pos, formation.col, formation.delay].forEach((data, i) => {
+        g.bindBuffer(g.ARRAY_BUFFER, dest.to[i]);
         g.bufferSubData(g.ARRAY_BUFFER, 0, data);
       });
+    }
+
+    /** @param {any} layout */
+    function preload(layout) {
+      field.spare ||= destination();
+      upload(field.spare, layout);
+      field.prepared = layout.pos;
     }
 
     /** @param {any} at @param {any} frame */
@@ -404,7 +425,7 @@
         g.useProgram(capture.p);
         flightUniforms(capture.at, frame);
         g.uniform4f(capture.at.uTurn, at?.[0] || 0, at?.[1] || 0, at?.[2] || 0, at ? 1 : 0);
-        g.bindVertexArray(field.vaos[field.side]);
+        g.bindVertexArray(field.current.vaos[field.side]);
         g.bindTransformFeedback(g.TRANSFORM_FEEDBACK, feedback);
         g.bindBuffer(g.ARRAY_BUFFER, null);
         g.bindBufferBase(g.TRANSFORM_FEEDBACK_BUFFER, 0, other[0]);
@@ -426,7 +447,11 @@
         g.bindBuffer(g.ARRAY_BUFFER, field.from[field.side][1]);
         g.bufferSubData(g.ARRAY_BUFFER, 0, formation.originCol || formation.col);
       }
-      upload(formation);
+      // Capture the outgoing flight with the old VAO before switching.
+      if (field.prepared === formation.pos) {
+        [field.current, field.spare] = [field.spare, field.current];
+      } else upload(field.current, formation);
+      field.prepared = null;
       const lines = formation.lines?.length ? buffer(formation.lines, g.STATIC_DRAW) : null;
       if (aimed?.lines) g.deleteBuffer(aimed.lines);
       aimed = { flow: formation.flow || null, lines, lineCount: lines ? formation.lines.length / 4 : 0, mirror: formation.mirror || 0 };
@@ -506,7 +531,7 @@
       gl.uniform4fv(draw.at.uQuiet, frame.quiet);
       gl.uniform2fv(draw.at.uEdge, frame.edge);
       gl.uniform1f(draw.at.uMinPx, frame.minPx);
-      gl.bindVertexArray(field.vaos[field.side]);
+      gl.bindVertexArray(field.current.vaos[field.side]);
       gl.uniform1f(draw.at.uMirror, 0);
       // At speed, a frame also shows where everything was a moment ago.
       const parts = frame.smear > 0.002 ? SMEAR_PARTS : 1;
@@ -562,7 +587,7 @@
     }
 
     return {
-      kind: 'gpu', canvas, deal, aim, tint, render,
+      kind: 'gpu', canvas, deal, aim, tint, render, preload,
       /** Gives up what only a picture on screen needs; the next render takes it back. */
       rest() { dropTargets(); canvas.width = 1; canvas.height = 1; },
       dispose() { gl.getExtension('WEBGL_lose_context')?.loseContext(); }
@@ -788,5 +813,5 @@
     return createFlatEngine(fresh);
   }
 
-  return { cameraMatrix, project, outline, runOn, createEngine, createFlatEngine };
+  return { cameraMatrix, project, outline, runOn, createEngine, createGpuEngine, createFlatEngine };
 });

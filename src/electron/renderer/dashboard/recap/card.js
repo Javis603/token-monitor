@@ -11,7 +11,7 @@
   const api = factory(isNode ? require('./formations') : win?.TokenMonitorRecapFormations);
   if (isNode) module.exports = api;
   if (win) win.TokenMonitorRecapCard = api;
-})(typeof window !== 'undefined' ? window : null, /** @param {any} formations */ function createRecapCardApi(formations) {
+})(typeof window !== 'undefined' ? window : typeof self !== 'undefined' ? self : null, /** @param {any} formations */ function createRecapCardApi(formations) {
   const SIZES = { '4:5': { w: 1600, h: 2000 }, '1:1': { w: 1800, h: 1800 }, '16:9': { w: 2400, h: 1350 } };
   const BRAND = 'Token Monitor';
   const MARK = 'Σ';
@@ -105,9 +105,41 @@
     ctx.fillText(BRAND, start + width + gap, y);
   }
 
+  /** @param {any} o */
+  function artOptions(o) {
+    const finish = o.light ? FINISH.light : FINISH.dark;
+    const palette = { ink: finish.ink, accent: finish.accent, tools: o.tools.map((/** @type {number[]} */ c) => o.legible(c, o.light, finish.ink)) };
+    return { ratio: o.ratio, scale: o.scale, light: o.light, palette, count: o.told.stats.length };
+  }
+
+  /** @param {any} o */
+  function cardMetrics(o) {
+    const layout = cardLayout(o.ratio);
+    const { stats } = layout;
+    const body = Math.min(layout.w, layout.h) * 0.0235;
+    const value = body * 1.75;
+    const lines = Math.ceil(o.count / stats.columns);
+    const rowH = body * 5;
+    const top = stats.y - lines * rowH + body * 0.8;
+
+    return { layout, body, value, top, rowH };
+  }
+
+  /** @param {any} field @param {any} snap @param {any} options */
+  function prepareArt(field, snap, options) {
+    const { layout, top, body } = cardMetrics(options);
+    const { palette, light, scale } = options;
+    const shape = formations.BEATS.finale.at(-1)(field, { snap, palette, aspect: 1, still: true });
+    const art = layout.wide ? layout.art : placeArt(layout.art, shape.pos, layout.h * 0.04, top - body);
+    const pixels = Math.round(art.size * scale);
+    return { art, shape, frame: { width: pixels, height: pixels, light, ink: palette.ink } };
+  }
+
   /** @param {any} o @returns {HTMLCanvasElement} */
   function renderCard(o) {
-    const layout = cardLayout(o.ratio);
+    const options = artOptions(o);
+    const { layout, body, value, top, rowH } = cardMetrics(options);
+    const { stats, pad } = layout;
     const finish = o.light ? FINISH.light : FINISH.dark;
     const k = o.scale;
     const canvas = document.createElement('canvas');
@@ -121,18 +153,8 @@
     /** @param {number} a */
     const ink = (a) => `rgba(${finish.ink.map((v) => Math.round(v * 255)).join(',')},${a})`;
 
-    const palette = { ink: finish.ink, accent: finish.accent, tools: o.tools.map((/** @type {number[]} */ c) => o.legible(c, o.light, finish.ink)) };
-    const shape = formations.BEATS.finale.at(-1)(o.field, { snap: o.snap, palette, aspect: 1, still: true });
-    const { stats, pad } = layout;
-    const body = Math.min(layout.w, layout.h) * 0.0235;
-    const value = body * 1.75;
-    const lines = Math.ceil(o.told.stats.length / stats.columns);
-    const rowH = body * 5;
-    const top = stats.y - lines * rowH + body * 0.8;
-
-    const art = layout.wide ? layout.art : placeArt(layout.art, shape.pos, layout.h * 0.04, top - body);
-    const pixels = Math.round(art.size * k);
-    const picture = o.stage.still(shape, { width: pixels, height: pixels, light: o.light, ink: finish.ink });
+    const { art, shape, frame } = o.preview || prepareArt(o.field, o.snap, options);
+    const picture = o.preview ? o.preview.picture : o.stage.still(shape, frame);
     if (picture) ctx.drawImage(picture, art.x, art.y, art.size, art.size);
 
     // One figure holds the disc. Its cost, when shown, balances the unit across it.
@@ -202,5 +224,5 @@
     return canvas;
   }
 
-  return { SIZES, cardLayout, placeArt, shareColumns, drawBrand, renderCard };
+  return { SIZES, cardLayout, placeArt, shareColumns, drawBrand, artOptions, prepareArt, renderCard };
 });
