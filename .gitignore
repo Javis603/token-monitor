@@ -21,6 +21,7 @@ yarn-error.log*
 .DS_Store
 Thumbs.db
 worker/.wrangler/
+worker/.cloudflare/
 worker/node_modules/
 worker/.dev.vars
 devlog/

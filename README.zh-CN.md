@@ -398,14 +398,14 @@ tm setup  # 选择 Hub
 
 [![部署到 Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Javis603/token-monitor/tree/main/worker)
 
-一键部署——Cloudflare 会在过程中提示你输入 `TOKEN_MONITOR_SECRET`。或手动部署:
+一键部署——部署后在 Worker 的 Settings → Variables and Secrets 中添加 `TOKEN_MONITOR_SECRET`。或手动部署:
 
 ```bash
 cd worker
 npm install
-npx wrangler login
-npx wrangler secret put TOKEN_MONITOR_SECRET
-npx wrangler deploy
+npx cf auth login
+npx cf workers secrets update TOKEN_MONITOR_SECRET --worker token-monitor-hub
+npx cf deploy
 ```
 
 把部署 URL 贴到每台设备的小部件 设置 → 多设备同步。iOS 小部件配方与端点参考见 [worker/README.md](worker/README.md)，hub HTTP API 见 [docs/API.md](docs/API.md)。

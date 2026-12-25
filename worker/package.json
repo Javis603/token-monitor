@@ -5,10 +5,10 @@
   "description": "Cloudflare Worker deployment of the Token Monitor hub.",
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "tail": "wrangler tail",
-    "secret:put": "wrangler secret put TOKEN_MONITOR_SECRET"
+    "dev": "cf dev",
+    "deploy": "cf deploy",
+    "tail": "cf observability tail --worker token-monitor-hub",
+    "secret:put": "cf workers secrets update TOKEN_MONITOR_SECRET --worker token-monitor-hub"
   },
   "cloudflare": {
     "bindings": {
@@ -29,6 +29,7 @@
     "url": "https://github.com/Javis603/token-monitor/issues"
   },
   "devDependencies": {
+    "cf": "^1.3.0",
     "wrangler": "^4.173.1"
   },
   "overrides": {

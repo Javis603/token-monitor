@@ -397,14 +397,14 @@ Após salvar, execute `tm` para iniciar o Hub.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Javis603/token-monitor/tree/main/worker)
 
-Implantação com um clique — o Cloudflare vai pedir o `TOKEN_MONITOR_SECRET` durante a configuração. Ou implante manualmente:
+Implantação com um clique — depois adicione o `TOKEN_MONITOR_SECRET` em Settings → Variables and Secrets do Worker. Ou implante manualmente:
 
 ```bash
 cd worker
 npm install
-npx wrangler login
-npx wrangler secret put TOKEN_MONITOR_SECRET
-npx wrangler deploy
+npx cf auth login
+npx cf workers secrets update TOKEN_MONITOR_SECRET --worker token-monitor-hub
+npx cf deploy
 ```
 
 Cole a URL implantada no widget de cada dispositivo em Configurações → Sincronização multidispositivo. Veja [worker/README.md](worker/README.md) para a receita do widget do iOS e a referência de endpoints, ou [docs/API.md](docs/API.md) para a API HTTP do hub.

@@ -24,12 +24,12 @@
 ```bash
 cd worker
 npm install
-npx wrangler login          # one-time browser auth
-npx wrangler secret put TOKEN_MONITOR_SECRET   # paste a long random string
-npx wrangler deploy
+npx cf auth login           # one-time browser auth
+npx cf workers secrets update TOKEN_MONITOR_SECRET --worker token-monitor-hub
+npx cf deploy
 ```
 
-Wrangler 会打印部署后的 URL，例如：
+`cf deploy` 会打印部署后的 URL，例如：
 
 ```
 https://token-monitor-hub.<your-subdomain>.workers.dev
@@ -50,23 +50,23 @@ Cloudflare 的 **Deploy to Cloudflare** 按钮很方便，但一直有两种间�
 
 两者都是 CF 侧的问题。故障在同一个浏览器会话里往往有「粘性」，所以先用无痕/隐私
 窗口（或换个浏览器）重开部署链接再试。若仍失败，就跳过按钮——上面的手动
-`cd worker && npx wrangler deploy` 一定能成：同一份代码，只是没有 CF 那个不稳定的
+`cd worker && npx cf deploy` 一定能成：同一份代码，只是没有 CF 那个不稳定的
 导入步骤。
 
 ## 本地开发
 
 ```bash
-npm run dev   # wrangler dev — local Worker with a real Durable Object
+npm run dev   # cf dev — local Worker with a real Durable Object
 ```
 
-各端点与生产环境行为一致。如有需要，用 `wrangler secret put TOKEN_MONITOR_SECRET --env dev` 设置一个独立的开发密钥。
+各端点与生产环境行为一致。本地开发密钥放在 `.dev.vars` 中（从 `.dev.vars.example` 复制）。
 
 ## 配置小部件
 
 设置 → Multi-device Sync：
 
 - Hub URL：`https://token-monitor-hub.<your-subdomain>.workers.dev`
-- Secret：你用 `wrangler secret put` 设置的值
+- Secret：你用 `cf workers secrets update` 设置的值
 
 保存。SSE 流连上后，状态标签会从 `Local` 切换为 `Live`。
 
@@ -264,6 +264,6 @@ npm run tail
 
 ## 可选共享内容
 
-`TOKEN_MONITOR_SYNC_SESSION_TITLES` 是服务端标题接收权限，未设置时默认关闭。请在 Cloudflare dashboard 管理；`keep_vars = true` 会在重新部署时保留 dashboard 变量。`wrangler.toml` 中明确声明的变量仍会覆盖 dashboard 值。只有需要允许设备发送标题时才设为 `"true"`；设备仍需单独选择加入，通过身份验证访问 `/api/sync/content`，并与 `/api/sync/titles/:deviceId` 协商。关闭权限会清除离线设备已保存的标题，并使已启用的代次令牌失效。公开统计始终不包含标题、共享设置及其版本标记。
+`TOKEN_MONITOR_SYNC_SESSION_TITLES` 是服务端标题接收权限，未设置时默认关闭。请在 Cloudflare dashboard 管理。`cloudflare.config.ts` 中声明的变量会覆盖 dashboard 值。`cf` 没有 `keep_vars` 设置，因此 `cf deploy` 后请在 dashboard 确认该变量仍然存在。只有需要允许设备发送标题时才设为 `"true"`；设备仍需单独选择加入，通过身份验证访问 `/api/sync/content`，并与 `/api/sync/titles/:deviceId` 协商。关闭权限会清除离线设备已保存的标题，并使已启用的代次令牌失效。公开统计始终不包含标题、共享设置及其版本标记。
 
 经过身份验证的 `/api/sync/settings/modelAliases`、`/api/sync/settings/customPricing` 和 `/api/sync/settings/limitAccountPresentation` 只保存有大小限制的共享分组，使用整数 `baseRevision` 进行比较并交换（CAS）。从未初始化的值为 `null`；主动清空的分组具有正数修订版本。过期写入返回 `409` 和当前分组，客户端必须先刷新并处理冲突。私有统计和 SSE 通过 `syncSettingsRevisions` 通知变化。设置和标题策略使用独立于 `dev:` 的存储前缀；删除设备仍会保留已禁用的策略记录，防止旧上传恢复标题。完整请求格式见主项目的 `docs/API.md`。Hub 客户端／主机模式的缓存与同步、本地模式行为、共享名称优先级及绑定目标的重试，请见[自动账号呈现](../docs/API.md#automatic-account-presentation)。
