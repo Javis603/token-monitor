@@ -48,7 +48,7 @@
   }
 
   /**
-   * @typedef {{button: HTMLButtonElement, name: string, preview: (value: string) => void,
+   * @typedef {{button: HTMLButtonElement, name: string, saveFirstEdit?: boolean, preview: (value: string) => void,
    *   save: (value: string) => Promise<void>}} Target
    */
 
@@ -170,7 +170,7 @@
     function open(next, keyboard = false) {
       if (target?.button === next.button) { close(); return; }
       close();
-      target = next;
+      target = { ...next };
       committed = draft = swatchValue(next.button);
       hsv = hexToHsv(draft);
       title.textContent = next.name;
@@ -193,10 +193,20 @@
       pointer = -1;
     });
 
+    function previewDraft() {
+      // A deliberate edit can pin the default vendor hex. Merely opening
+      // and dismissing its picker must leave automatic contrast enabled.
+      if (target?.saveFirstEdit) {
+        target.saveFirstEdit = false;
+        committed = '';
+      }
+      target?.preview(draft);
+    }
+
     function preview() {
       draft = hsvToHex(hsv);
       paint();
-      target?.preview(draft);
+      previewDraft();
     }
 
     /** @param {PointerEvent} event */
@@ -251,7 +261,7 @@
       draft = value;
       hsv = hexToHsv(draft);
       paint(false);
-      target?.preview(draft);
+      previewDraft();
       commit();
       position();
     });

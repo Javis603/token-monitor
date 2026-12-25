@@ -331,3 +331,29 @@ test('Kimi usage and limits share one vendor color entry', () => {
   assert.equal(VENDOR_ORDER.filter((id) => id === 'kimi').length, 1);
   assert.equal(clientColors.kimi, '#16191e');
 });
+
+test('vendor marks keep shared brand and custom colours, using theme ink only below 1.8:1', () => {
+  const { displayVendorColors } = require('../../src/electron/renderer/themePresets');
+  const brand = { cursor: '#000000', opencode: '#000000', copilot: '#000000', goose: '#FFFFFF', claude: '#cc7c5e' };
+  const dark = displayVendorColors(brand, {}, { bg: '#121212', text: '#ecebe8' });
+  assert.deepEqual(dark, { ...brand, cursor: '#ecebe8', opencode: '#ecebe8', copilot: '#ecebe8' });
+  const light = displayVendorColors(brand, { copilot: '#aa3377' }, { bg: '#ffffff', text: '#1f1e1c' });
+  assert.deepEqual(light, { ...brand, goose: '#1f1e1c', copilot: '#aa3377' });
+  assert.equal(displayVendorColors(brand, {}, { bg: '#ffffff', text: '#ffffff' }).goose, '#000000');
+  assert.equal(brand.cursor, '#000000');
+});
+
+test('explicit vendor colours survive theme changes even when equal to defaults, until reset', () => {
+  const { displayVendorColors } = require('../../src/electron/renderer/themePresets');
+  const brand = { cursor: '#000000', copilot: '#000000', opencode: '#000000', goose: '#FFFFFF' };
+  const custom = { cursor: '#000000', copilot: '#08081B', goose: '#FFFFFF' };
+  for (const { colors } of THEME_PRESETS) {
+    const palette = displayVendorColors(brand, custom, colors);
+    assert.equal(palette.cursor, '#000000');
+    assert.equal(palette.copilot, '#08081b');
+    assert.equal(palette.goose, '#ffffff');
+    const reset = displayVendorColors(brand, { cursor: 'invalid' }, colors);
+    assert.equal(reset.cursor, palette.opencode);
+    assert.equal(displayVendorColors(brand, {}, colors).cursor, palette.opencode);
+  }
+});

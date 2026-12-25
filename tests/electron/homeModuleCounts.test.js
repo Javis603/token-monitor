@@ -80,7 +80,7 @@ test('Tools, Models and Devices render more than their old hardcoded caps with u
     ['renderHomeModelModule', 'homeToolSourceRows', 8],
     ['renderHomeDeviceModule', 'dailyWithHeatIntensity', 7]
   ]) {
-    vm.runInNewContext(`${source('homeNearBlackColor', 'renderHomeModelModule')}; ${source(name, next)}; ${name}(period);`, { ...context, period, homeModuleShell: () => ({ module: new Element(), body: context.body = new Element() }) });
+    vm.runInNewContext(`${source('homeVendorColorsEnabled', 'renderHomeModelModule')}; ${source(name, next)}; ${name}(period);`, { ...context, period, homeModuleShell: () => ({ module: new Element(), body: context.body = new Element() }) });
     const [first] = context.body.children;
     assert.equal(context.body.children.length, count, 'one aligned row per item, with no share bar');
     assert.equal(first.className, `home-list-row ${{ renderHomeToolModule: 'home-tool-row', renderHomeModelModule: 'home-model-row', renderHomeDeviceModule: 'home-device-row' }[name]}`);

@@ -233,6 +233,36 @@
     return { ...(brand || {}), ...clean };
   }
 
+  function relativeLuminance(hex) {
+    const linear = offset => {
+      const c = parseInt(hex.slice(offset, offset + 2), 16) / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * linear(1) + 0.7152 * linear(3) + 0.0722 * linear(5);
+  }
+
+  // Use the Edge Dock accent threshold for graphical marks on all three
+  // surfaces. Keep concrete hex values for SVG, canvas and alpha blending.
+  function vendorInk(theme) {
+    const { bg, text } = mergeThemeColors(theme);
+    const surface = relativeLuminance(bg);
+    const readable = color => {
+      const lum = relativeLuminance(color);
+      return (Math.max(lum, surface) + 0.05) / (Math.min(lum, surface) + 0.05) >= 1.8;
+    };
+    const ink = readable(text) ? text : (surface > 0.179 ? '#000000' : '#ffffff');
+    return color => !isValidHex(color) || readable(color) ? color : ink;
+  }
+
+  function displayVendorColors(brand, overrides, theme) {
+    // Only defaults adapt. An explicit choice can equal the original brand
+    // hex, so resolve by vendor id before passing colours to the renderers.
+    const defaults = { ...brand };
+    const resolve = vendorInk(theme);
+    for (const id of Object.keys(defaults)) defaults[id] = resolve(defaults[id]);
+    return mergeVendorColors(defaults, overrides);
+  }
+
   // Ordered list of vendor ids to render in the picker, given the live brand
   // map. Known order first, then any extra brand keys, then "default" last.
   function orderedVendorIds(brand) {
@@ -275,6 +305,7 @@
     isLightHex,
     themeCssVarEntries,
     mergeVendorColors,
+    displayVendorColors,
     orderedVendorIds,
     vendorLabel
   };

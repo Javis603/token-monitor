@@ -154,7 +154,7 @@ function fixture(t, mode = 'replace', selector = '.home-module-tool > .home-modu
     resetSettingsListSearch() {}, stopWindowShortcutRecording() {}, ensureServiceStatusTicker() {},
     syncContentForm: null, syncModeSelect: null, displaySettings: null, appearanceColorPicker: { close() {} }
   });
-  vm.runInContext(['homeModuleShell', 'homeNearBlackColor', 'homeVendorColorsEnabled', 'homeVendorRevealColor', 'homeListMarkColor', 'homeSplitRow',
+  vm.runInContext(['homeModuleShell', 'homeVendorColorsEnabled', 'homeListMarkColor', 'homeSplitRow',
     'renderHomeToolModule', 'renderHomePluginModule', 'renderHome', 'render', 'isMainPluginContentVisible',
     'renderMainPluginContent', 'renderNavigationPluginContent'].map(extract).join('\n'), context);
   vm.runInContext(source.slice(settingsClick.start, settingsClick.end), context);

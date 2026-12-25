@@ -228,7 +228,7 @@ test('barsChartSvg renders one rect per segment with colorFor fill and a per-bar
   assert.match(svg, /^<svg /);
   assert.equal((svg.match(/class="bar-seg"/g) || []).length, 2); // one shape per stacked segment
   assert.match(svg, /class="bar-stack" data-motion-key="2026-06-01"/); // entry motion grows the whole stack from one baseline
-  assert.match(svg, /<path d="M[\d.,\sLQZ-]+" fill="#49a3b0" class="bar-seg">/); // top segment gets a rounded-top cap
+  assert.match(svg, /<path data-series="codex" d="M[\d.,\sLQZ-]+" fill="#49a3b0" class="bar-seg">/); // top segment gets a rounded-top cap
   assert.equal((svg.match(/class="bar-hover"/g) || []).length, 1); // plus a transparent hover overlay
   assert.match(svg, /fill="#cc7c5e"/);
   assert.match(svg, /<desc>total 15<\/desc>/);
@@ -323,4 +323,16 @@ test('statCardColumnWidths borrows width only when content exceeds the average c
   assert.ok(widths[0] >= 190);
   assert.ok(widths[2] >= 190);
   assert.ok(widths[3] >= 190);
+});
+
+test('Dashboard separates adjacent equal fills without changing segment sizes or hiding tiny segments', () => {
+  const model = dailyBarsChart([{ date: '2026-06-01', perClient: {
+    cursor: { tokens: 30 }, opencode: { tokens: 20 }, copilot: { tokens: 10 }, claude: { tokens: 5 }, codex: { tokens: 0.01 }
+  } }], { width: 100, height: 100 });
+  const colorFor = key => ['claude', 'codex'].includes(key) ? '#cc7c5e' : '#000000';
+  const svg = barsChartSvg(model, { colorFor, separateMatching: true, highlightKey: 'opencode' });
+  assert.equal((svg.match(/class="bar-divider"/g) || []).length, 2);
+  assert.match(svg, /data-series="opencode"[^>]*class="bar-seg"/);
+  assert.match(svg, /data-series="cursor"[^>]*class="bar-seg is-dimmed"/);
+  assert.equal(svg.replace(/<line class="bar-divider"[^>]*><\/line>/g, ''), barsChartSvg(model, { colorFor, highlightKey: 'opencode' }));
 });

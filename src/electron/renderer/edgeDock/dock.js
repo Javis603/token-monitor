@@ -229,7 +229,7 @@ function applyAppearance(payload) {
     if (value) style.setProperty(name, value);
     else style.removeProperty(name);
   }
-  const vendors = themePresetsApi.mergeVendorColors(BRAND_VENDOR_COLORS, appearance.vendorColors);
+  const vendors = themePresetsApi.displayVendorColors(BRAND_VENDOR_COLORS, appearance.vendorColors, appearance.themeColors);
   window.TokenMonitorUsageCharts.applyVendorColors(vendors);
   const { interfaceFont, displayFont } = fontSettingsApi.resolveEffectiveFontSettings(appearance, appearance.fontContext);
   style.setProperty('--ui-font', interfaceFont);
@@ -261,25 +261,6 @@ function parseColor(value) {
   if (match) return [0, 2, 4].map((index) => Number.parseInt(match[1].slice(index, index + 2), 16));
   match = /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i.exec(text);
   return match ? match.slice(1, 4).map(Number) : null;
-}
-
-function luminance(rgb) {
-  const [r, g, b] = rgb.map((channel) => {
-    const value = channel / 255;
-    return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-
-// Keep chart accents readable against the current glass tint.
-function readableColor(color) {
-  const rgb = parseColor(color);
-  const surface = parseColor(`rgb(${getComputedStyle(document.documentElement).getPropertyValue('--glass-rgb')})`);
-  if (!rgb || !surface) return color;
-  const a = luminance(rgb);
-  const b = luminance(surface);
-  const contrast = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-  return contrast < 1.8 ? 'var(--text)' : color;
 }
 
 // The provider's own colour, as the Limits view resolves it.
@@ -2191,13 +2172,13 @@ function statCard(cell) {
       id: modelVendorFor(model.model) || 'token-monitor',
       name: model.model === UNATTRIBUTED_KEY ? t('dashboard.tooltip.unclassified') : model.model,
       tokens: model.tokens,
-      color: readableColor(model.unattributed ? clientColors.default : modelColor(model.model))
+      color: model.unattributed ? clientColors.default : modelColor(model.model)
     }))
     : cell.clients.map((client) => ({
       id: client.unattributed ? 'token-monitor' : client.client,
       name: client.client === UNATTRIBUTED_KEY ? t('dashboard.tooltip.unclassified') : clientLabel(client.client),
       tokens: client.tokens,
-      color: readableColor(clientColors[client.client] || clientColors.default)
+      color: clientColors[client.client] || clientColors.default
     }));
   const list = el('div', 'edge-dock-accounts edge-dock-clients');
   const top = rows[0]?.tokens || 1;
@@ -2597,7 +2578,7 @@ const notchRenderer = surface === 'notch'
   ? window.TokenMonitorNotchRenderer.createNotchRenderer({
     document, window, bridge, state, root, shapeLayer, contentLayer,
     shared: {
-      el, t, appearance, prefersReducedMotion, readableColor, providerLabel, limitProviderColor,
+      el, t, appearance, prefersReducedMotion, providerLabel, limitProviderColor,
       markNode, hasMask, providerCellNode, formatTokens, formatCardTokens, formatBreakdownTokens, formatCost, usageCostNode, formatRate, overflowText, limitWindowsView,
       limitAccountTitle: (...args) => limitWindowsView.limitAccountTitle(...args),
       captureRingResetMotion, animateRingResets, updateShape, ensureRefreshButton, paintRefreshButton, resetRefreshVisit, pluginHost, pluginContent

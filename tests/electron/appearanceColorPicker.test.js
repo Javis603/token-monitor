@@ -20,3 +20,37 @@ test('the color plane round-trips the palette across hue sectors and achromatic 
   assert.equal(hsvToHex({ hue: 0, saturation: 1, value: 0 }), '#000000');
   assert.equal(hsvToHex({ hue: 359, saturation: 0, value: 1 }), '#ffffff');
 });
+
+test('a deliberate vendor edit pins the original hex, but dismissing the picker does not', async () => {
+  const { create } = require('../../src/electron/renderer/appearanceColorPicker');
+  const controls = {};
+  const element = () => ({
+    dataset: {}, style: { setProperty() {} }, setAttribute() {}, removeAttribute() {}, focus() {},
+    addEventListener(name, handler) { this[name] = handler; },
+    getBoundingClientRect: () => ({ width: 20, height: 20, left: 0, top: 0, right: 20, bottom: 20 }),
+    closest: () => null
+  });
+  const popover = {
+    ...element(), querySelector: selector => (controls[selector] = element()),
+    matches() { return this.open; },
+    showPopover() { this.open = true; },
+    hidePopover() { this.open = false; this.beforetoggle({ newState: 'closed' }); }
+  };
+  const picker = create({
+    document: { createElement: () => popover, body: { append() {} }, addEventListener() {} },
+    window: { innerWidth: 400, innerHeight: 600, addEventListener() {} }, t: key => key
+  });
+  const saved = [];
+  const target = { button: element(), name: 'Cursor', saveFirstEdit: true, preview() {}, save: async color => { saved.push(color); } };
+  picker.setSwatch(target.button, '#000000');
+  picker.open(target);
+  picker.close();
+  await picker.enqueue(async () => {});
+  assert.deepEqual(saved, []);
+  picker.open(target);
+  controls['[maxlength]'].value = '#000000';
+  controls['[maxlength]'].input();
+  picker.close();
+  await picker.enqueue(async () => {});
+  assert.deepEqual(saved, ['#000000']);
+});

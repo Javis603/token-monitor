@@ -7512,7 +7512,7 @@ function renderHomeLimitModule() {
     item.className = 'home-limit-account';
     item.dataset.key = row.key;
     // Monochrome meters reveal the account's colour while it is hovered.
-    item.style.setProperty('--home-vendor-color', homeVendorRevealColor(row.color));
+    item.style.setProperty('--home-vendor-color', row.color);
     const account = document.createElement('div');
     account.className = 'home-limit-account-head';
     const mark = document.createElement('span');
@@ -7758,13 +7758,6 @@ function renderClassicHomeLimits(module, body, rows, showBars, applyWarning) {
   return module;
 }
 
-function homeNearBlackColor(color) {
-  const raw = String(color || '').replace('#', '');
-  if (!/^[0-9a-f]{6}$/i.test(raw)) return false;
-  const [r, g, b] = [0, 2, 4].map((i) => parseInt(raw.slice(i, i + 2), 16) / 255);
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.12;
-}
-
 // Home is monochrome unless vendor colours are switched on: list marks and
 // limit meters share one neutral ink, and colour is left to status
 // (exhausted, nearly out).
@@ -7772,18 +7765,8 @@ function homeVendorColorsEnabled() {
   return state.settings?.homeVendorColors === true;
 }
 
-// The colour a limit account reveals on hover in monochrome (and already shows
-// with vendor colours on). Near-black brand colours (Grok, Copilot) read as a
-// gap on a dark panel, so they take the theme ink instead.
-function homeVendorRevealColor(color) {
-  return homeNearBlackColor(color) ? 'rgba(var(--overlay-rgb), 0.55)' : color;
-}
-
-// A list mark without an icon: the vendor colour when vendor colours are on
-// (near-black ones take the theme ink), otherwise ink, so monochrome Home
-// keeps colour for status alone.
 function homeListMarkColor(color) {
-  return homeVendorColorsEnabled() ? homeVendorRevealColor(color) : 'rgba(var(--overlay-rgb), 0.5)';
+  return homeVendorColorsEnabled() ? color : 'rgba(var(--overlay-rgb), 0.5)';
 }
 
 // An empty module keeps its shape: static ghosts of its real rows (same
@@ -9520,7 +9503,12 @@ function matchingThemePresetId(overrides) {
 }
 
 function applyThemeColors(overrides) {
+  const previous = appliedThemeOverrides;
   appliedThemeOverrides = themePresetsApi.normalizeOverrides(overrides, themePresetsApi.INTERFACE_COLOR_KEYS);
+  if (previous.bg !== appliedThemeOverrides.bg || previous.text !== appliedThemeOverrides.text) {
+    applyVendorColorOverrides(state.settings?.vendorColors);
+    statsRenderScheduler.request();
+  }
   const root = document.documentElement.style;
   for (const { name, value } of themePresetsApi.themeCssVarEntries(appliedThemeOverrides)) {
     if (value) root.setProperty(name, value);
@@ -9530,7 +9518,7 @@ function applyThemeColors(overrides) {
 }
 
 function applyVendorColorOverrides(overrides) {
-  const merged = themePresetsApi.mergeVendorColors(BRAND_VENDOR_COLORS, overrides);
+  const merged = themePresetsApi.displayVendorColors(BRAND_VENDOR_COLORS, overrides, appliedThemeOverrides);
   window.TokenMonitorUsageCharts.applyVendorColors(merged);
 }
 
@@ -9604,7 +9592,7 @@ function renderThemePresetChips() {
   }
 }
 
-function renderAppearanceColorRows(container, keys, { rowClass, nameClass, resetLabel, nameFor, colorFor, hasOverride, preview, save, reset }) {
+function renderAppearanceColorRows(container, keys, { rowClass, nameClass, resetLabel, nameFor, colorFor, hasOverride, preview, save, reset, saveFirstEdit = false }) {
   if (!container) return;
   const existing = new Map([...container.children].map(row => [row.dataset.colorKey, row]));
   for (const key of keys) {
@@ -9622,7 +9610,7 @@ function renderAppearanceColorRows(container, keys, { rowClass, nameClass, reset
       swatch.setAttribute('aria-controls', 'appearanceColorPicker');
       swatch.setAttribute('aria-expanded', 'false');
       swatch.addEventListener('click', event => appearanceColorPicker.open({
-        button: swatch, name: name.textContent, preview: value => preview(key, value), save: value => save(key, value)
+        button: swatch, name: name.textContent, saveFirstEdit, preview: value => preview(key, value), save: value => save(key, value)
       }, event.detail === 0));
       const resetButton = document.createElement('button');
       resetButton.type = 'button';
@@ -9683,7 +9671,7 @@ function renderVendorColorList() {
     nameFor: id => id === 'default' ? t('settings.appearance.vendorDefault') : themePresetsApi.vendorLabel(id),
     colorFor: id => overrides[id] || BRAND_VENDOR_COLORS[id],
     hasOverride: id => Object.hasOwn(overrides, id),
-    preview: previewVendorColor, save: saveVendorColor, reset: resetVendorColor
+    saveFirstEdit: true, preview: previewVendorColor, save: saveVendorColor, reset: resetVendorColor
   });
 }
 
