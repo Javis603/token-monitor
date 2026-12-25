@@ -1,0 +1,1140 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { ORIGIN, createService, day, dayWithoutParts, device, load } = require('../helpers/leaderboard');
+
+const TODAY = '2026-12-23';
+const A = device('a');
+const B = device('b');
+const usage = (tokens, date = TODAY) => day(date, { codex: tokens }, { 'gpt-6.1-sol': tokens });
+const source = (id, ...days) => ({ id, days });
+
+async function board(service, query = 'period=month') {
+  await service.rebuild();
+  return (await service.call('GET', `/v1/board?${query}`)).body;
+}
+
+test('sending the same day again replaces it and an unchanged upload writes nothing', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'Ann', A);
+  assert.equal((await service.upload(key, [source(A, usage(1000))])).body.changedDays, 1);
+
+  const before = service.db.written.rows;
+  const repeat = await service.upload(key, [source(A, usage(1000))]);
+  assert.deepEqual(repeat.body, { changedDays: 0, status: 'ok', leftOut: [], nextUploadAfter: 300 });
+  assert.equal(service.db.written.rows, before);
+
+  service.advance(900);
+  await service.upload(key, [source(A, usage(1500))]);
+  assert.equal(service.db.written.rows, before + 2, 'one account row and one usage row');
+  assert.equal((await board(service)).rows[0].tokens, 1500);
+});
+
+test('devices add up, and a signed-in device outranks a relayed copy of itself', async (t) => {
+  const service = await createService(t);
+  const first = await service.join(1, 'ann', A);
+  await service.upload(first, [source(A, usage(1000)), source(B, usage(500))]);
+  assert.equal((await board(service)).rows[0].tokens, 1500);
+
+  const second = await service.join(1, 'ann', B);
+  await service.upload(second, [source(B, usage(700))]);
+  service.advance(900);
+  await service.upload(first, [source(A, usage(1100)), source(B, usage(500))]);
+  const { people, rows } = await board(service);
+  assert.equal(people, 1);
+  assert.equal(rows[0].tokens, 1800);
+});
+
+test('a device that signs in is not overwritten by a relayed copy already on its way', async (t) => {
+  const service = await createService(t);
+  const relay = await service.join(1, 'ann', A);
+  await service.upload(relay, [source(A, usage(1000)), source(B, usage(500))]);
+  service.advance(900);
+  service.interrupt('after', () => service.join(1, 'ann', B));
+  await service.upload(relay, [source(A, usage(1100)), source(B, usage(900))]);
+  assert.equal((await board(service)).rows[0].tokens, 1600);
+});
+
+test('joining again after leaving never repeats a revision that a running job may still hold', async (t) => {
+  const service = await createService(t);
+  const revision = () => service.db.sqlite.prepare('SELECT rev FROM accounts WHERE id = 1').get().rev;
+  const first = await service.join(1, 'ann', A);
+  await service.upload(first, [source(A, usage(1000))]);
+  const before = revision();
+  await service.call('DELETE', '/v1/me', { key: first });
+  service.advance(60);
+  const second = await service.join(1, 'ann', A);
+  await service.upload(second, [source(A, usage(10))]);
+  assert.ok(revision() > before);
+});
+
+test('a failed count does not cost a device its new key, and is made up for within a minute', async (t) => {
+  const service = await createService(t);
+  const relay = await service.join(1, 'ann', A);
+  await service.upload(relay, [source(A, usage(1000)), source(B, usage(500, '2026-12-01'))]);
+  const { prepare } = service.db;
+  t.mock.method(console, 'error', () => {});
+  service.db.prepare = (sql) => { if (sql.startsWith('SELECT source, month, data')) throw new Error('D1 is busy'); return prepare(sql); };
+  const key = await service.join(1, 'ann', B, '', { fresh: true });
+  service.db.prepare = prepare;
+  assert.match(key, /^[a-f0-9]{64}$/);
+  await service.rebuild();
+  assert.equal((await board(service)).rows[0].tokens, 1000);
+});
+
+test('a renamed device with identical numbers is counted once', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(1000)), source(B, usage(1000))]);
+  assert.equal((await board(service)).rows[0].tokens, 1000);
+});
+
+test('a device with a new Device ID keeps its days, and what others sent for it does not add to them', async (t) => {
+  const service = await createService(t);
+  const C = device('c');
+  const relay = await service.join(1, 'ann', A);
+  const key = await service.join(1, 'ann', B);
+  const lost = dayWithoutParts(usage(1000, '2026-10-01'), 100);
+  await service.upload(key, [{ ...source(B, lost, usage(500)), allTime: [1500, 150, 1100, 50, 0] }]);
+  await service.upload(relay, [source(A, usage(100)), { ...source(C, usage(450)), allTime: [450, 0, 0, 0, 0] }]);
+  assert.equal((await board(service, 'period=all')).rows[0].tokens, 2050, 'counted under both names');
+  const totals = (await service.call('GET', '/v1/people/ann')).body.totals;
+
+  const rename = (id) => service.call('PATCH', '/v1/me', { key, body: { source: id } });
+  assert.deepEqual((await rename(C)).body, { leftOut: [B] });
+  assert.deepEqual((await rename(C)).body, { leftOut: [B] }, 'asked again after a lost answer');
+  assert.equal((await board(service, 'period=all')).rows[0].tokens, 1600);
+  const { unclassified, output } = (await service.call('GET', '/v1/people/ann')).body.totals;
+  assert.deepEqual([unclassified, output], [0, totals.output - 45], 'its all-time total moved along');
+
+  service.advance(900);
+  await service.upload(relay, [source(A, usage(100)), source(B, usage(510)), source(C, usage(460))]);
+  assert.equal((await board(service, 'period=all')).rows[0].tokens, 1600, 'late copies under either name');
+  await service.upload(key, [source(C, usage(600))]);
+  assert.equal((await board(service, 'period=all')).rows[0].tokens, 1700);
+
+  assert.deepEqual((await rename(B)).body, { leftOut: [C] }, 'back to the first name');
+  assert.equal((await board(service, 'period=all')).rows[0].tokens, 1700);
+  assert.equal((await rename('desktop')).status, 400);
+  assert.deepEqual((await service.call('PATCH', '/v1/me', { key: relay, body: { leaveOut: [B] } })).body, { leftOut: [B, C] });
+  assert.equal((await board(service, 'period=all')).rows[0].tokens, 100);
+  assert.equal((await rename(C)).status, 401);
+});
+
+test('a device that takes the Device ID of another one replaces it, also when counting again fails', async (t) => {
+  const service = await createService(t);
+  const first = await service.join(1, 'ann', A);
+  await service.upload(first, [source(A, usage(100))]);
+  const key = await service.join(1, 'ann', B);
+  await service.upload(key, [source(B, usage(300))]);
+  const { prepare } = service.db;
+  t.mock.method(console, 'error', () => {});
+  service.db.prepare = (sql) => { if (sql.startsWith('SELECT source, month, data')) throw new Error('D1 is busy'); return prepare(sql); };
+  assert.equal((await service.call('PATCH', '/v1/me', { key, body: { source: A } })).status, 200);
+  service.db.prepare = prepare;
+  assert.equal((await service.upload(first, [source(A, usage(200))])).status, 401);
+  await service.rebuild();
+  assert.equal((await board(service)).rows[0].tokens, 300);
+});
+
+test('an upload under way while its device gets a new Device ID adds nothing under the old one', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  service.advance(900);
+  service.interrupt('after', () => service.call('PATCH', '/v1/me', { key, body: { source: B } }));
+  await service.upload(key, [source(A, usage(200))]);
+  assert.equal((await board(service)).rows[0].tokens, 100);
+});
+
+test('Cursor usage takes the largest device copy instead of adding them', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [
+    source(A, day(TODAY, { cursor: 1000, codex: 300 }, { 'gpt-6.1-sol': 1300 })),
+    source(B, day(TODAY, { cursor: 800, claude: 200 }, { 'claude-opus-5-5': 1000 }))
+  ]);
+  const { rows: [row] } = await board(service);
+  assert.equal(row.tokens, 1500);
+  assert.deepEqual(row.tools, [
+    { name: 'cursor', tokens: 1000 }, { name: 'codex', tokens: 300 }, { name: 'claude', tokens: 200 }
+  ]);
+});
+
+test('cost is what the App reported, up to the dearest public price, and the plain price without one', async (t) => {
+  const service = await createService(t);
+  const { priceFor } = await load('prices.js');
+  const [, ...prices] = priceFor('gpt-6.1-sol');
+  // 40% input, 10% output and 50% cache reads.
+  const at = ([input, output, read]) => Math.round((4e7 * input + 1e7 * output + 5e7 * read) / 1e10) / 100;
+  const [plain, most] = [at(prices), at(prices.slice(4))];
+  assert.ok(most > plain * 2);
+  const key = await service.join(1, 'ann', A);
+  for (const [reported, cost] of [[0, plain], [31e6, 31], [plain * 2e6, plain * 2], [9e15, most]]) {
+    const value = usage(1e8);
+    value.tools.codex[5] = value.models['gpt-6.1-sol'][5] = Math.round(reported);
+    service.advance(900);
+    await service.upload(key, [source(A, value)]);
+    const { rows: [row] } = await board(service);
+    assert.deepEqual([row.cost, row.unpricedTokens], [Math.round(cost * 100) / 100, 0], `reported ${reported}`);
+  }
+});
+
+test('a synced day costs the same before and after its token types arrive', async (t) => {
+  const service = await createService(t);
+  const { priceFor } = await load('prices.js');
+  const [, , , , , input, output] = priceFor('gpt-6.1-sol');
+  const most = Math.round(1e8 * (input + output) / 2 / 1e10) / 100;
+  const key = await service.join(1, 'ann', A);
+  const full = usage(1e8);
+  full.tools.codex[5] = full.models['gpt-6.1-sol'][5] = 31e6;
+  for (const [value, cost, unpricedTokens] of [
+    [dayWithoutParts(usage(1e8), 0), 0, 1e8], [dayWithoutParts(usage(1e8), 9e15), most, 0],
+    [dayWithoutParts(usage(1e8), 31e6), 31, 0], [full, 31, 0]
+  ]) {
+    service.advance(900);
+    await service.upload(key, [source(B, value)]);
+    const { rows: [row] } = await board(service);
+    assert.deepEqual([row.tokens, row.cost, row.unpricedTokens], [1e8, cost, unpricedTokens]);
+  }
+});
+
+test('a synced day that lost its token types neither replaces nor repeats the full one', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(B, usage(1000))]);
+  const full = (await service.call('GET', '/v1/people/ann')).body.totals;
+  service.advance(900);
+  assert.equal((await service.upload(key, [source(B, dayWithoutParts(usage(1000), 100))])).body.changedDays, 0);
+  await service.upload(key, [source(device('c'), dayWithoutParts(usage(1000), 100))]);
+  const renamed = (await service.call('GET', '/v1/people/ann')).body.totals;
+  assert.deepEqual([full.output, full.cacheRead, full.unclassified], [100, 500, 0]);
+  assert.deepEqual(renamed, full);
+});
+
+test('a device whose days lost their token types takes them from its all-time total', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const totals = async () => {
+    const { input, output, cacheRead, cacheWrite, unclassified } = (await service.call('GET', '/v1/people/ann')).body.totals;
+    return [input, output, cacheRead, cacheWrite, unclassified];
+  };
+  const lost = [dayWithoutParts(usage(1000, '2026-10-01'), 100), dayWithoutParts(usage(1000, '2026-10-02'), 100)];
+  const synced = { ...source(B, usage(1000), ...lost), allTime: [3000, 250, 2200, 50, 0] };
+  await service.upload(key, [source(A, usage(500)), synced]);
+  assert.deepEqual(await totals(), [200 + 500, 50 + 250, 250 + 2200, 50, 0]);
+
+  service.advance(900);
+  assert.equal((await service.upload(key, [{ ...source(device('c'), usage(1000), ...lost), allTime: synced.allTime }])).status, 200);
+  assert.deepEqual(await totals(), [700, 300, 2450, 50, 0], 'a renamed device adds nothing');
+  assert.equal((await service.upload(key, [{ ...synced, allTime: [10, 20, 0, 0, 0] }])).status, 400);
+
+  service.advance(900);
+  await service.upload(await service.join(1, 'ann', B), [source(B, usage(1000), usage(1000, '2026-10-01'), usage(1000, '2026-10-02'))]);
+  assert.deepEqual(await totals(), [1400, 350, 1750, 0, 0], 'full days replace the total');
+});
+
+test('leaving out devices while signing in keeps the all-time total of the others', async (t) => {
+  const service = await createService(t);
+  const lost = (tokens) => [dayWithoutParts(usage(tokens, '2026-10-01'), 100), dayWithoutParts(usage(tokens, '2026-10-02'), 100)];
+  const total = [2000, 250, 1200, 50, 0];
+  await service.upload(await service.join(1, 'ann', A), [source(A, usage(500)), { ...source(B, ...lost(700)), allTime: [1400, 90, 900, 10, 0] },
+    { ...source(device('c'), ...lost(1000)), allTime: total }, { ...source(device('d'), ...lost(800)), allTime: [1600, 90, 900, 10, 0] }]);
+  const key = await service.join(1, 'ann', A, '', { leaveOut: [A, B, device('d')] });
+  assert.equal((await service.call('GET', '/v1/me', { key })).status, 200, 'never the device that signs in');
+  const { all_t: tokens, all_time: allTime } = service.db.sqlite.prepare('SELECT all_t, all_time FROM accounts').get();
+  assert.deepEqual([tokens, JSON.parse(allTime)], [2500, { [device('c')]: total }]);
+});
+
+test('a model without a public price loses its name and takes the reported cost, up to a ceiling', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  // 40% input, 10% output and 50% cache reads of 100 million tokens at $15, $75 and $1.50.
+  const most = 600 + 750 + 75;
+  for (const [reported, cost, unpricedTokens] of [[0, 0, 1e8], [31e6, 31, 0], [9e15, most, 0]]) {
+    const value = day(TODAY, { codex: 1e8 }, { 'acme-secret-model': 6e7, constructor: 4e7 });
+    value.models['acme-secret-model'][5] = value.models.constructor[5] = reported / 2;
+    service.advance(900);
+    await service.upload(key, [source(A, value)]);
+    const { rows: [row] } = await board(service);
+    assert.deepEqual([row.tokens, row.cost, row.unpricedTokens, row.model], [1e8, cost, unpricedTokens, 'other'], `reported ${reported}`);
+  }
+  const person = await service.call('GET', '/v1/people/ann');
+  assert.doesNotMatch(person.text, /acme|constructor/);
+});
+
+test('model names resolve across provider paths, dates and effort suffixes', async () => {
+  const { priceFor } = await load('prices.js');
+  for (const [name, expected] of [
+    ['command-code/deepseek-deepseek-v4.1-flash', 'deepseek-v4.1-flash'],
+    ['gpt-5-mini-2025-08-07', 'gpt-5-mini'],
+    ['gpt-oss-120b-medium', 'gpt-oss-120b'],
+    ['Claude-Opus-5-5', 'claude-opus-5-5'],
+    ['deepseek-3.2', 'deepseek-v3.2'],
+    ['gemini-3.8-flash-n', 'gemini-3.8-flash']
+  ]) assert.equal(priceFor(name)?.[0], expected, name);
+  for (const name of ['constructor', 'acme-gemini-3.8-flash', 'gemini-3.8-flash-acme']) assert.equal(priceFor(name), null, name);
+});
+
+test('a Cursor copy is skipped on the device where that says least about other models', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [
+    source(B, day(TODAY, { cursor: 1000 }, { 'gpt-6.1-sol': 1000 })),
+    source(A, day(TODAY, { cursor: 1000, claude: 3000 }, { 'gpt-6.1-sol': 1000, 'claude-opus-5-5': 3000 }))
+  ]);
+  await service.rebuild();
+  const { models } = (await service.call('GET', '/v1/people/ann')).body;
+  assert.deepEqual(models.map(({ name, tokens }) => [name, tokens]), [['claude-opus-5-5', 3000], ['gpt-6.1-sol', 1000]]);
+});
+
+test('what is left of a device without its Cursor copy still adds up', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const zeros = [0, 0, 0, 0];
+  await service.upload(key, [
+    source(A, { date: TODAY, tools: { cursor: [3, 1, 1, 1, 0, 0, 1], codex: [3, 1, 1, 1, 0, 0, 1] }, models: { 'gpt-6.1-sol': [3, 1, 1, 1, 0, 0], 'claude-opus-5-5': [3, 1, 1, 1, 0, 0] } }),
+    source(B, { date: TODAY, tools: { cursor: [4, 4, ...zeros, 1] }, models: { 'gpt-5.5': [4, 4, ...zeros] } })
+  ]);
+  const { totals, tools } = (await service.call('GET', '/v1/people/ann')).body;
+  assert.equal(totals.tokens, 7);
+  assert.equal(tools.reduce((sum, row) => sum + row.tokens, 0), 7);
+  assert.ok(totals.input >= 0);
+});
+
+test('impossible usage is refused', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const changed = (edit) => { const value = usage(1000); edit(value); return [source(A, value)]; };
+  const cases = {
+    'future date': changed(value => { value.date = '2026-12-25'; }),
+    'date that does not exist': changed(value => { value.date = '2026-02-30'; }),
+    'negative tokens': changed(value => { value.tools.codex[0] = -1; }),
+    'fractional tokens': changed(value => { value.tools.codex[1] = 0.5; }),
+    'parts above the total': changed(value => { value.models['gpt-6.1-sol'][1] = 900; }),
+    'tools and models that disagree': changed(value => { value.models['gpt-6.1-sol'][0] = 2000; }),
+    'same date twice': [source(A, usage(1), usage(2))],
+    'device name instead of a hash': [source('Javis-MacBook', usage(1))]
+  };
+  for (const [name, sources] of Object.entries(cases)) {
+    assert.equal((await service.upload(key, sources)).status, 400, name);
+  }
+  assert.equal((await service.upload(key, changed(() => {}), { offset: 9000 })).status, 400);
+  assert.equal((await service.call('POST', '/v1/usage', { key, body: '{' })).status, 400);
+  assert.equal((await service.call('POST', '/v1/usage', { key, body: ' '.repeat(5e6) })).status, 413);
+  assert.equal((await service.upload('wrong', [source(A, usage(1))])).status, 401);
+});
+
+test('uploads that come too quickly get a retry time', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  assert.equal((await service.upload(key, [source(A, usage(1000))])).status, 200);
+  service.advance(20);
+  const early = await service.upload(key, [source(A, usage(2000))]);
+  assert.equal(early.status, 429);
+  assert.equal(early.headers.get('retry-after'), '40');
+  service.advance(40);
+  assert.equal((await service.upload(key, [source(A, usage(2000))])).status, 200);
+});
+
+test('two uploads at the same moment both survive', async (t) => {
+  const service = await createService(t);
+  const first = await service.join(1, 'ann', A);
+  const second = await service.join(1, 'ann', B);
+  const results = await Promise.all([
+    service.upload(first, [source(A, usage(1000))]), service.upload(second, [source(B, usage(300))])
+  ]);
+  assert.deepEqual(results.map(result => result.status), [200, 200]);
+  assert.equal((await board(service)).rows[0].tokens, 1300);
+});
+
+test('periods follow each person\'s own date and Monday weeks', async (t) => {
+  // 17:00 UTC on Sunday the 20th is already Monday the 21st in UTC+8.
+  const service = await createService(t, { now: '2026-12-20T17:00:00Z' });
+  const east = await service.join(1, 'east', A);
+  const west = await service.join(2, 'west', B);
+  const days = [usage(100, '2026-12-20'), usage(1000, '2026-11-30')];
+  await service.upload(east, [source(A, ...days, usage(10, '2026-12-21'))]);
+  await service.upload(west, [source(B, ...days)], { offset: -480 });
+  const tokens = async (period) => Object.fromEntries((await board(service, `period=${period}`)).rows.map(row => [row.login, row.tokens]));
+  assert.deepEqual(await tokens('day'), { west: 100, east: 10 });
+  assert.deepEqual(await tokens('week'), { west: 100, east: 10 });
+  assert.deepEqual(await tokens('month'), { east: 110, west: 100 });
+  assert.deepEqual(await tokens('all'), { east: 1110, west: 1100 });
+});
+
+test('tomorrow, as a synced device further east has it, counts for the week and the month', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const sent = await service.upload(key, [source(A, usage(100)), source(B, usage(800, '2026-12-24'))], { offset: -480 });
+  assert.equal(sent.status, 200);
+  const tokens = async (period) => (await board(service, `period=${period}`)).rows[0].tokens;
+  assert.deepEqual([await tokens('day'), await tokens('week'), await tokens('month')], [100, 900, 900]);
+});
+
+test('usage a device further east sent early stays in the week and is ranked once its day begins', async (t) => {
+  const service = await createService(t, { now: '2026-12-31T20:00:00Z' });
+  const tokens = async (period) => (await board(service, `period=${period}`)).rows[0]?.tokens;
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100, '2026-12-31')), source(B, usage(800, '2027-01-01'))], { offset: -480 });
+  assert.equal(await tokens('week'), 900);
+
+  // This upload does not touch January.
+  service.advance(900);
+  await service.upload(key, [source(A, usage(200, '2026-12-31'))], { offset: -480 });
+  assert.equal(await tokens('week'), 1000);
+  assert.equal(await tokens('month'), 200);
+
+  // Midnight passes at UTC-8 and nothing is uploaded.
+  service.advance(12 * 3600);
+  await service.rebuild();
+  assert.equal(await tokens('day'), 800);
+  assert.equal(await tokens('month'), 800);
+  assert.equal(await tokens('week'), 1000);
+
+  const revision = () => service.db.sqlite.prepare('SELECT rev FROM accounts').get().rev;
+  const before = revision();
+  await service.rebuild();
+  assert.equal(revision(), before, 'the account is refreshed once, not every minute');
+});
+
+test('a new month starts empty and late usage of the last one only counts in total', async (t) => {
+  const service = await createService(t, { now: '2026-12-31T12:00:00Z' });
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100, '2026-12-31'))]);
+  assert.equal((await board(service, 'period=month')).rows[0].tokens, 100);
+  service.advance(2 * 86400);
+  await service.upload(key, [source(A, usage(150, '2026-12-31'))]);
+  assert.equal((await board(service, 'period=month')).people, 0);
+  assert.equal((await board(service, 'period=all')).rows[0].tokens, 150);
+});
+
+test('boards sort three ways, page by 50, and find neighbours, names and followed people', async (t) => {
+  const service = await createService(t);
+  for (let id = 1; id <= 60; id += 1) {
+    const key = await service.join(id, `user${id}`, A, id === 7 ? 'Grace' : '');
+    await service.upload(key, [source(A, usage(id * 100))]);
+  }
+  const cheap = await service.join(61, 'cheap', A);
+  await service.upload(cheap, [source(A, day(TODAY, { claude: 6100 }, { 'claude-haiku-5-5': 6100 }))]);
+  const first = await board(service);
+  assert.deepEqual([first.people, first.rows.length, first.rows[0].login, first.rows[49].rank], [61, 50, 'cheap', 50]);
+  assert.equal((await board(service, 'sort=cost')).rows[0].login, 'user60');
+  assert.equal((await board(service, 'offset=50')).rows.length, 11);
+  assert.deepEqual((await board(service, 'near=USER30')).rows.map(row => row.login),
+    ['user33', 'user32', 'user31', 'user30', 'user29', 'user28', 'user27']);
+  const get = async (path) => (await service.call('GET', path)).body.rows;
+  assert.deepEqual((await get('/v1/search?q=gra')).map(row => row.login), ['user7']);
+  assert.deepEqual((await get('/v1/people?logins=user3,user50,nobody')).map(row => [row.login, row.rank]), [['user50', 12], ['user3', 59]]);
+  assert.deepEqual((await get('/v1/tools')).map(row => [row.name, row.people]), [['codex', 60], ['claude', 1]]);
+  assert.equal((await service.call('GET', '/v1/board?period=forever')).status, 400);
+});
+
+test('the scheduled job ranks people without anyone asking', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  await service.tick();
+  assert.deepEqual((await service.call('GET', '/v1/board')).body.rows.map(row => row.login), ['ann']);
+});
+
+test('one account cannot fill the database', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const others = (from, count) => Array.from({ length: count }, (_, index) => source((from + index).toString(16).padStart(32, '0'), usage(100 * (from + index))));
+  for (const from of [1, 11]) {
+    assert.equal((await service.upload(key, others(from, 10))).status, 200);
+    service.advance(300);
+  }
+  const full = await service.upload(key, others(21, 11));
+  assert.deepEqual([full.status, full.body], [413, { error: 'account_full' }]);
+  assert.equal((await service.upload(key, others(11, 10).map(({ id }) => source(id, usage(9000))))).status, 200, 'known devices go on');
+
+  // Real days are small; this fills the stored size with ones that are not.
+  service.db.sqlite.prepare("UPDATE usage SET data = json_set(data, '$.pad', ?) WHERE source = ?").run('x'.repeat(20_000_000), others(1, 1)[0].id);
+  service.advance(300);
+  assert.equal((await service.upload(key, [source(A, usage(10, '2026-11-01'))])).body.error, 'account_full');
+});
+
+test('a withdrawn device leaves nothing behind, so it takes no place', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const others = Array.from({ length: 30 }, (_, index) => source((index + 1).toString(16).padStart(32, '0'), usage(100 * (index + 1))));
+  assert.equal((await service.upload(key, others)).status, 200);
+  service.advance(300);
+  await service.upload(key, others.map(({ id }) => source(id, { date: TODAY, tools: {}, models: {} })));
+  assert.equal(service.db.sqlite.prepare('SELECT count(*) AS n FROM usage').get().n, 0);
+  service.advance(300);
+  assert.equal((await service.upload(key, [source(A, usage(100))])).status, 200);
+});
+
+test('an account has an hourly limit however many devices it signs in, and keeps the newest 30', async (t) => {
+  const service = await createService(t);
+  const devices = [];
+  for (let index = 0; index < 31; index += 1) {
+    const id = (index + 16).toString(16).repeat(16);
+    // The last one signs in, but its App has not used the key yet.
+    devices.push([id, await (index < 30 ? service.join : service.token)(1, 'ann', id)]);
+    service.advance(1);
+  }
+  const works = async (index) => (await service.call('GET', '/v1/me', { key: devices[index][1] })).status === 200;
+  await service.token(1, 'ann', 'f'.repeat(32));
+  assert.ok(await works(0), 'a sign-in that broke off takes no place');
+  assert.deepEqual([await works(30), await works(0), await works(1)], [true, false, true]);
+  let accepted = 0;
+  for (let round = 0; round < 3; round += 1) {
+    for (const [id, key] of devices.slice(1)) accepted += (await service.upload(key, [source(id, usage(100 * (round + 1)))])).status === 200;
+    service.advance(300);
+  }
+  assert.equal(accepted, 60);
+});
+
+test('a key no App has used goes after a month', async (t) => {
+  const service = await createService(t);
+  const used = await service.join(1, 'ann', A);
+  await service.token(1, 'ann', B);
+  service.advance(31 * 86_400);
+  const recent = await service.token(1, 'ann', '3'.repeat(32));
+  await service.rebuild();
+  assert.deepEqual(service.db.sqlite.prepare('SELECT source FROM keys ORDER BY created_at').all().map(row => row.source), [A, '3'.repeat(32)]);
+  for (const key of [used, recent]) assert.equal((await service.call('GET', '/v1/me', { key })).status, 200);
+});
+
+test('floods are counted by network and by account, not by address', async (t) => {
+  const service = await createService(t);
+  const counter = (limit, seen = new Map()) => ({ seen, async limit({ key }) { seen.set(key, (seen.get(key) || 0) + 1); return { success: seen.get(key) <= limit }; } });
+  service.env.LIMITER = counter(3);
+  const from = async (address) => (await service.call('GET', '/v1/model-names', { headers: { 'cf-connecting-ip': address } })).status;
+  assert.deepEqual([await from('2001:db8:1:2::1'), await from('2001:db8:1:2:ffff::9'), await from('2001:0db8:0001:0002:1:2:3:4'), await from('2001:db8:1:2:5::')], [200, 200, 200, 429]);
+  assert.deepEqual([await from('2001:db8:1:3::1'), await from('2001:db8::1'), await from('192.0.2.1')], [200, 200, 200]);
+
+  service.env.LIMITER = undefined;
+  service.env.ACCOUNT_LIMITER = counter(1);
+  const { path } = service.startLogin(A);
+  const { cookie } = await service.signIn(path, { id: 1, login: 'ann', name: 'A\u202enn' });
+  const press = async () => (await service.call('POST', path, { headers: { cookie, origin: ORIGIN } })).status;
+  assert.deepEqual([await press(), await press()], [303, 429]);
+  assert.equal(service.db.sqlite.prepare('SELECT name FROM accounts').get().name, 'Ann');
+});
+
+test('a personal page has streaks, a daily series and rank history', async (t) => {
+  const service = await createService(t);
+  const ann = await service.join(1, 'ann', A);
+  const bob = await service.join(2, 'bob', B);
+  await service.upload(ann, [source(A, usage(100, '2026-12-10'), usage(700, '2026-12-22'), usage(200))]);
+  await service.upload(bob, [source(B, usage(500))]);
+  await service.rebuild();
+  service.advance(86400);
+  await service.rebuild();
+  await service.upload(bob, [source(B, usage(5000, '2026-12-24'))]);
+  await service.rebuild();
+  const { body } = await service.call('GET', '/v1/people/Ann');
+  assert.deepEqual(body.streak, { current: 2, longest: 2 });
+  assert.deepEqual(body.peak, { date: '2026-12-22', tokens: 700 });
+  assert.deepEqual([body.activeDays, body.totals.tokens, body.totals.messages], [3, 1000, 9]);
+  assert.deepEqual(body.days.map(([date, tokens]) => [date, tokens]), [['2026-12-10', 100], ['2026-12-22', 700], ['2026-12-23', 200]]);
+  // How each day ended, then the rank right now.
+  assert.deepEqual(body.trend.tokens.all, [['2026-12-22', 1], ['2026-12-23', 1], ['2026-12-24', 2]]);
+  assert.equal(body.periods.tokens.all.rank, 2);
+});
+
+test('the history of someone new starts with today and makes a line after one night', async (t) => {
+  const service = await createService(t);
+  await service.rebuild();
+  const ann = await service.join(1, 'ann', A);
+  await service.upload(ann, [source(A, usage(100))]);
+  await service.rebuild();
+  assert.deepEqual((await board(service)).rows[0].trend, [1]);
+  service.advance(86_400);
+  await service.rebuild();
+  assert.deepEqual((await board(service)).rows[0].trend, [1, 1]);
+  assert.equal('trend' in (await board(service, 'period=week')).rows[0], false);
+});
+
+test('tokens and cost each have their own ranks, moves and history', async (t) => {
+  const service = await createService(t);
+  const priced = (date, tokens, model) => day(date, { claude: tokens }, { [model]: tokens });
+  // Ann uses more tokens, Bob dearer ones.
+  const ann = await service.join(1, 'ann', A);
+  const bob = await service.join(2, 'bob', B);
+  await service.upload(ann, [source(A, priced(TODAY, 2e6, 'claude-haiku-4-5'))]);
+  await service.upload(bob, [source(B, priced(TODAY, 1e6, 'claude-opus-4-5'))]);
+  await service.rebuild();
+  service.advance(86_400);
+  await service.rebuild();
+  await service.upload(bob, [source(B, priced('2026-12-24', 2e6, 'claude-haiku-4-5'))]);
+
+  const ranking = async (sort) => (await board(service, `sort=${sort}`)).rows.map(row => [row.login, row.move, row.trend]);
+  assert.deepEqual(await ranking('tokens'), [['bob', 1, [2, 2, 1]], ['ann', -1, [1, 1, 2]]]);
+  assert.deepEqual(await ranking('cost'), [['bob', 0, [1, 1, 1]], ['ann', 0, [2, 2, 2]]]);
+  const { body } = await service.call('GET', '/v1/people/bob');
+  assert.deepEqual([body.trend.tokens.month, body.trend.cost.month], [[['2026-12-22', 2], ['2026-12-23', 2], ['2026-12-24', 1]], [['2026-12-22', 1], ['2026-12-23', 1], ['2026-12-24', 1]]]);
+  assert.deepEqual([body.periods.tokens.month.rank, body.periods.cost.month.rank, body.periods.cost.month.people], [1, 1, 2]);
+  assert.equal((await service.call('GET', '/v1/board?sort=output')).status, 400);
+});
+
+test('suspicious usage waits for review, and approval brings it back', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  assert.equal((await service.upload(key, [source(A, usage(600e9))])).body.status, 'review');
+  assert.equal((await board(service)).people, 0);
+  assert.equal((await service.call('GET', '/v1/people/ann')).status, 404);
+  const me = (await service.call('GET', '/v1/me', { key })).body;
+  assert.deepEqual([me.status, me.reasons], ['review', [`limit:${TODAY}:4`, `output:${TODAY}:4`]]);
+
+  const { cookie, opened } = await service.review('Ann', 'approve');
+  assert.match(opened.text, /用了 600B，超過單日上限 100B.*輸出 60B，超過單日上限 10B/);
+  assert.match((await service.call('GET', '/review', { headers: { cookie } })).text, /沒有帳號等待審核/);
+  assert.equal((await board(service)).people, 1);
+  service.advance(900);
+  assert.equal((await service.upload(key, [source(A, usage(610e9))])).body.status, 'ok');
+});
+
+test('an approved day is looked at again once it doubles', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const send = async (tokens, output = tokens / 10) => {
+    const day = usage(tokens);
+    day.tools.codex[1] = day.models['gpt-6.1-sol'][1] = output;
+    service.advance(300);
+    return (await service.upload(key, [source(A, day)])).body.status;
+  };
+  await send(150e9);
+  await service.review('ann', 'approve');
+  assert.deepEqual([await send(190e9), await send(210e9), await send(450e9)], ['ok', 'review', 'review']);
+  assert.deepEqual((await service.call('GET', '/v1/me', { key })).body.reasons, [`limit:${TODAY}:4`, `output:${TODAY}:4`], 'each reason once, at its largest');
+  await service.review('ann', 'approve');
+  assert.equal(await send(250e9), 'ok', 'a correction downwards is not');
+  assert.equal(await send(450e9, 85e9), 'review', 'its output alone');
+});
+
+test('only the maintainer can open or use the review pages', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(600e9))]);
+  const signedOut = await service.call('GET', '/review/ann');
+  assert.match(signedOut.headers.get('location'), /^https:\/\/github\.com/);
+  const form = { 'content-type': 'application/x-www-form-urlencoded' };
+  const approve = String(new URLSearchParams({ id: '1', action: 'approve', reasons: JSON.stringify([`limit:${TODAY}:4`, `output:${TODAY}:4`]) }));
+  const post = (headers) => service.call('POST', '/review/ann', { headers: { ...form, ...headers }, body: approve });
+  const { cookie: member } = await service.signIn('/review', { id: 1, login: 'ann' });
+  assert.equal((await service.call('GET', '/review', { headers: { cookie: member } })).status, 404);
+  assert.equal((await post({ cookie: member, origin: ORIGIN })).status, 404);
+  assert.equal((await post({ origin: ORIGIN })).status, 302);
+  const { cookie, opened } = await service.review('ann');
+  assert.equal(opened.status, 200);
+  assert.equal((await post({ cookie, origin: 'https://evil.example' })).status, 403);
+  service.env.MAINTAINER_ID = undefined;
+  assert.equal((await service.call('GET', '/review', { headers: { cookie } })).status, 404);
+  assert.equal((await service.call('GET', '/v1/me', { key })).body.status, 'review');
+});
+
+test('a reason that arrives while the page is open is not approved unseen', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(600e9))]);
+  for (const next of [usage(600e9, '2026-12-22'), usage(900e9)]) {
+    const { press } = await service.review('ann');
+    service.advance(300);
+    await service.upload(key, [source(A, next)]);
+    const answer = await press('approve');
+    assert.equal(answer.status, 409);
+    assert.equal((await service.call('GET', '/v1/me', { key })).body.status, 'review');
+  }
+});
+
+test('Discord hears once about each held account, again after a failure, and never loses one', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(600e9))]);
+  await service.tick();
+  assert.equal(service.discord.sent.length, 0, 'no webhook, no message');
+
+  service.env.DISCORD_WEBHOOK_URL = 'https://discord.example/secret';
+  const errors = [];
+  t.mock.method(console, 'error', (...args) => errors.push(args.join(' ')));
+  service.discord.status = 500;
+  await service.tick();
+  service.discord.status = 204;
+  await service.tick();
+  await service.tick();
+  assert.equal(service.discord.sent.length, 2);
+  assert.doesNotMatch(errors.join(), /discord\.example/);
+  const [embed] = service.discord.sent[1].embeds;
+  assert.match(embed.description, /\[ann\]\(https:\/\/board\.example\/review\/ann\)\*\* · 600B tokens\n單日用量過高（12\/23）/);
+
+  await service.review('ann', 'approve');
+  service.advance(300);
+  await service.upload(key, [source(A, usage(600e9, '2026-12-22'))]);
+  await service.tick();
+  assert.equal(service.discord.sent.length, 3, 'held again for something new');
+
+  service.advance(300);
+  await service.upload(key, [source(A, usage(600e9, '2026-12-21'))]);
+  service.db.sqlite.exec('UPDATE accounts SET reported = 0');
+  // Approved while the message is on its way.
+  service.discord.during = () => service.review('ann', 'approve');
+  await service.tick();
+  service.advance(300);
+  await service.upload(key, [source(A, usage(600e9, '2026-12-20'))]);
+  await service.tick();
+  assert.equal(service.discord.sent.length, 5);
+});
+
+test('a lifetime total above nearly everyone is looked at, once per doubling', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const history = (tokens, month) => source(A, ...Array.from({ length: 25 }, (_, index) => usage(tokens, `2026-${month}-${String(index + 1).padStart(2, '0')}`)));
+  const send = async (...args) => { service.advance(300); return (await service.upload(key, [history(...args)])).body.status; };
+  assert.equal(await send(70e9, '10'), 'ok');
+  assert.equal(await send(70e9, '09'), 'review');
+  await service.review('ann', 'approve');
+  assert.equal(await send(10e9, '08'), 'ok');
+  assert.equal(await send(70e9, '07'), 'review');
+});
+
+test('a sudden jump at the start of a month is compared with the month before', async (t) => {
+  const service = await createService(t, { now: '2026-06-01T12:00:00Z' });
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, ...Array.from({ length: 8 }, (_, index) => usage(1000, `2026-05-${20 + index}`)))]);
+  service.advance(300);
+  assert.equal((await service.upload(key, [source(A, usage(6e9, '2026-06-01'))])).body.status, 'review');
+});
+
+test('a sudden jump and rewritten old days are both held for review', async (t) => {
+  const service = await createService(t);
+  const normal = Array.from({ length: 10 }, (_, index) => usage(1e8, `2026-12-${String(index + 1).padStart(2, '0')}`));
+  const ann = await service.join(1, 'ann', A);
+  assert.equal((await service.upload(ann, [source(A, ...normal)])).body.status, 'ok');
+  service.advance(900);
+  await service.upload(ann, [source(A, usage(9e9))]);
+  assert.deepEqual((await service.call('GET', '/v1/me', { key: ann })).body.reasons, [`surge:${TODAY}:1`]);
+
+  const bob = await service.join(2, 'bob', B);
+  await service.upload(bob, [source(B, ...normal)]);
+  service.advance(900);
+  await service.upload(bob, [source(B, ...normal.map(item => usage(1e9, item.date)))]);
+  assert.deepEqual((await service.call('GET', '/v1/me', { key: bob })).body.reasons, [`rewrite:${TODAY}:1`]);
+  assert.match((await service.review('ann')).opened.text, /用了 9B，約為平日 100M 的 90 倍/);
+  assert.match((await service.review('bob')).opened.text, /舊紀錄增加超過一倍/);
+});
+
+test('leaving removes every stored trace', async (t) => {
+  const service = await createService(t, { now: '2027-01-02T00:00:00Z' });
+  const ann = await service.join(424242, 'ann', A);
+  const bob = await service.join(2, 'bob', B);
+  await service.upload(ann, [source(A, usage(900, '2026-12-30'), usage(100, '2027-01-01'))]);
+  await service.upload(bob, [source(B, usage(500, '2027-01-01'))]);
+  await service.rebuild();
+  assert.equal((await service.call('DELETE', '/v1/me', { key: ann })).body.deleted, true);
+
+  const month = (await service.call('GET', '/v1/board?period=month')).body;
+  assert.deepEqual([month.people, month.rows[0].login, month.rows[0].rank], [1, 'bob', 1]);
+  assert.equal((await service.call('GET', '/v1/people/ann')).status, 404);
+  assert.equal((await service.upload(ann, [source(A, usage(1))])).status, 401);
+  for (const { name } of service.db.sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()) {
+    assert.doesNotMatch(JSON.stringify(service.db.sqlite.prepare(`SELECT * FROM ${name}`).all()), /424242|"ann"/, name);
+  }
+});
+
+test('a review decision made while an upload is under way stands', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(600e9, '2026-12-22'))]);
+  for (const [action, status, tokens] of [['approve', 'ok', 1000], ['hide', 'hidden', 2000]]) {
+    const { press } = await service.review('ann');
+    service.advance(300);
+    service.interrupt('after', () => press(action));
+    assert.equal((await service.upload(key, [source(A, usage(tokens))])).body.status, status);
+    const me = (await service.call('GET', '/v1/me', { key })).body;
+    assert.deepEqual([me.status, me.reasons], [status, []]);
+  }
+});
+
+test('someone who leaves while the ranking is built is not put back', async (t) => {
+  const service = await createService(t);
+  const join = async (id, login) => {
+    const key = await service.join(id, login, A);
+    await service.upload(key, [source(A, usage(100 * id))]);
+    return key;
+  };
+  const [ann, bob, cy] = [await join(1, 'ann'), await join(2, 'bob'), await join(3, 'cy')];
+  const ranked = () => JSON.parse(service.db.sqlite.prepare("SELECT data FROM boards WHERE key = 'month' AND sort = 'tokens'").get().data).ids;
+  service.interrupt('before', () => service.call('DELETE', '/v1/me', { key: ann }));
+  await service.rebuild();
+  assert.deepEqual(ranked(), [3, 2]);
+  await service.rebuild();
+  await Promise.all([bob, cy].map(key => service.call('DELETE', '/v1/me', { key })));
+  assert.deepEqual(ranked(), [], 'two people leaving at once');
+});
+
+test('a ranking built from before someone left is never stored, even when the job stops there', async (t) => {
+  const service = await createService(t);
+  const [ann, bob] = [await service.join(1, 'ann', A), await service.join(2, 'bob', B)];
+  await service.upload(ann, [source(A, usage(100))]);
+  await service.upload(bob, [source(B, usage(200))]);
+  await service.rebuild();
+  service.interrupt('before', async () => {
+    await service.call('DELETE', '/v1/me', { key: ann });
+    service.interrupt('before', () => { throw new Error('stopped'); });
+  });
+  await assert.rejects(service.rebuild(), /stopped/);
+  assert.deepEqual(JSON.parse(service.db.sqlite.prepare("SELECT data FROM boards WHERE key = 'month' AND sort = 'tokens'").get().data).ids, [2]);
+});
+
+test('hiding an account survives deleting and joining again', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.review('ann', 'hide');
+  await service.call('DELETE', '/v1/me', { key });
+  const again = await service.join(1, 'ann', A);
+  assert.equal((await service.upload(again, [source(A, usage(100))])).body.status, 'hidden');
+  assert.equal((await board(service)).people, 0);
+});
+
+test('sign-in returns to the App on this computer, and the code is useless to anyone else', async (t) => {
+  const service = await createService(t);
+  const { path, verifier } = service.startLogin(A);
+  const start = await service.call('GET', path);
+  const location = new URL(start.headers.get('location'));
+  assert.equal(location.searchParams.get('scope'), null);
+  const callback = `/auth/callback?code=x&state=${encodeURIComponent(location.searchParams.get('state'))}`;
+  assert.equal((await service.call('GET', callback)).status, 410, 'state from another browser');
+
+  const { cookie, back } = await service.signIn(path, { id: 1, login: 'ann', name: '<b>Ann</b>' });
+  assert.equal(back.headers.get('location'), path);
+  const confirm = await service.call('GET', path, { headers: { cookie, 'accept-language': 'zh-HK' } });
+  assert.match(confirm.text, /加入排行榜/);
+  assert.match(confirm.headers.get('content-security-policy'), /form-action 'self' http:\/\/127\.0\.0\.1:51004;/);
+  assert.equal(confirm.headers.get('referrer-policy'), 'same-origin', 'no-referrer makes browsers send Origin: null');
+  const post = (headers, target = path) => service.call('POST', target, { headers });
+  assert.equal((await post({ cookie, origin: 'https://evil.example' })).status, 403);
+  assert.match((await post({ cookie: `${cookie}0`, origin: ORIGIN })).headers.get('location'), /^https:\/\/github\.com/);
+  assert.equal(service.db.sqlite.prepare('SELECT count(*) AS n FROM accounts').get().n, 0, 'nothing is stored before Continue');
+
+  const redirect = async () => new URL((await post({ cookie, origin: ORIGIN })).headers.get('location'));
+  const exchange = (code, secret) => service.call('POST', '/v1/token', { body: { code, verifier: secret } });
+  const first = await redirect();
+  assert.deepEqual([first.origin, first.pathname, first.searchParams.get('state')], ['http://127.0.0.1:51004', '/callback', 'app-state-0123456789']);
+  assert.equal((await exchange(first.searchParams.get('code'), 'stolen')).status, 400);
+  assert.equal((await exchange(first.searchParams.get('code'), verifier)).status, 400, 'one attempt per code');
+  const second = await redirect();
+  assert.match((await exchange(second.searchParams.get('code'), verifier)).body.key, /^[a-f0-9]{64}$/);
+  const late = await redirect();
+  service.advance(61);
+  assert.equal((await exchange(late.searchParams.get('code'), verifier)).status, 400);
+});
+
+test('signing out everywhere also stops a sign-in and an upload that are under way', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const { path, verifier } = service.startLogin(B);
+  const { cookie } = await service.signIn(path, { id: 1, login: 'ann', name: '' });
+  const headers = { cookie, origin: ORIGIN };
+  const code = new URL((await service.call('POST', path, { headers })).headers.get('location')).searchParams.get('code');
+  service.interrupt('after', () => service.call('POST', '/account/sign-out', { headers }));
+  assert.equal((await service.upload(key, [source(A, usage(100))])).status, 401);
+  assert.equal((await service.call('POST', '/v1/token', { body: { code, verifier } })).status, 400);
+  assert.deepEqual(['usage', 'keys'].map(name => service.db.sqlite.prepare(`SELECT count(*) AS n FROM ${name}`).get().n), [0, 0]);
+});
+
+test('an upload from before leaving does not reach the account of someone who joined again', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  service.interrupt('after', async () => {
+    await service.call('DELETE', '/v1/me', { key });
+    await service.join(1, 'ann', A);
+  });
+  assert.equal((await service.upload(key, [source(A, usage(100))])).status, 401);
+  assert.equal(service.db.sqlite.prepare('SELECT count(*) AS n FROM usage').get().n, 0);
+});
+
+test('the page after joining shows who joined, and works without the login cookie', async (t) => {
+  const service = await createService(t);
+  const { cookie } = await service.signIn(service.startLogin(A).path, { id: 7, login: 'ann', name: 'Ann' });
+  const page = await service.call('GET', '/joined?lang=ja', { headers: { cookie, 'accept-language': 'en' } });
+  assert.match(page.text, /ランキングに参加しました[^]*@ann[^]*Token Monitor に戻って/);
+  assert.match(page.text, /u\/7\?/);
+  const bare = await service.call('GET', '/joined?lang=ja');
+  assert.deepEqual([bare.status, /参加しました/.test(bare.text), /@/.test(bare.text.split('</style>')[1])], [200, true, false]);
+});
+
+test('the website learns who signed in and gets nothing else', async (t) => {
+  const service = await createService(t);
+  const state = 'site-state-0123456789';
+  const { back, cookie } = await service.signIn(`/signin?state=${state}`, { id: 7, login: 'ann', name: 'Ann & Co' });
+  const done = await service.call('GET', back.headers.get('location'), { headers: { cookie } });
+  const [page, answer] = done.headers.get('location').split('#');
+  assert.equal(page, service.env.SITE_URL);
+  assert.deepEqual(Object.fromEntries(new URLSearchParams(answer)), { state, id: '7', login: 'ann', name: 'Ann & Co' });
+  assert.match(done.headers.get('set-cookie'), /^tm_session=; .*Max-Age=0/, 'signing out on the website leaves nothing here');
+  assert.deepEqual(['accounts', 'keys', 'logins'].map(name => service.db.sqlite.prepare(`SELECT count(*) AS n FROM ${name}`).get().n), [0, 0, 0]);
+
+  const start = await service.call('GET', `/signin?state=${state}`);
+  const asked = new URL(start.headers.get('location')).searchParams.get('state');
+  const cancelled = await service.call('GET', `/auth/callback?error=access_denied&state=${encodeURIComponent(asked)}`,
+    { headers: { cookie: start.headers.get('set-cookie').split(';')[0] } });
+  assert.equal(cancelled.headers.get('location'), `${service.env.SITE_URL}#state=${state}`);
+  assert.equal((await service.call('GET', '/signin?state=%0d%0aevil')).status, 410);
+});
+
+test('a GitHub code from another sign-in is refused and reported without the code', async (t) => {
+  const service = await createService(t);
+  const errors = t.mock.method(console, 'error', () => {});
+  await service.signIn('/account', { id: 1, login: 'ann', name: '' });
+  // GitHub still holds the first challenge, as it would for a code from that sign-in.
+  const other = await service.call('GET', '/account');
+  const state = new URL(other.headers.get('location')).searchParams.get('state');
+  const back = await service.call('GET', `/auth/callback?code=stolen&state=${encodeURIComponent(state)}`,
+    { headers: { cookie: other.headers.get('set-cookie').split(';')[0] } });
+  assert.equal(back.status, 400);
+  assert.deepEqual(errors.mock.calls.map(call => call.arguments), [['GitHub token exchange failed:', 200, 'bad_verification_code']]);
+});
+
+test('a malformed sign-in link cannot redirect elsewhere', async (t) => {
+  const service = await createService(t);
+  const { path } = service.startLogin(A);
+  for (const [from, to] of [['port=51004', 'port=80'], ['port=51004', 'port=51004@evil.example'], [A, 'my-laptop'], ['challenge=', 'x=']]) {
+    assert.equal((await service.call('GET', path.replace(from, to))).status, 410, to);
+  }
+  const { cookie } = await service.signIn(`${path}&lang=%22%3E`, { id: 1, login: 'ann', name: '' });
+  const unknown = await service.call('GET', `${path}&lang=%22%3E`, { headers: { cookie } });
+  assert.match(unknown.text, /<html lang="en">/);
+  assert.ok(!unknown.text.includes('lang=%22'), 'an unknown language is dropped');
+});
+
+test('public answers are kept no longer than a ranking and cleared when someone leaves', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  await service.rebuild();
+  const answer = await service.call('GET', '/v1/board');
+  assert.equal(answer.headers.get('cache-control'), 'public, max-age=60');
+  assert.equal(answer.headers.get('cloudflare-cdn-cache-control'), null, 'nothing keeps it longer at the edge');
+  assert.equal((await service.call('GET', '/v1/me', { key })).headers.get('cache-control'), 'no-store');
+  assert.equal((await service.call('GET', '/v1/people/nobody')).headers.get('cache-control'), 'no-store');
+  await service.call('DELETE', '/v1/me', { key });
+  assert.deepEqual(service.cacheCalls, [{ tags: [answer.headers.get('cache-tag')] }]);
+});
+
+test('leaving is confirmed even when the cache cannot be cleared', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  t.mock.method(console, 'error', () => {});
+  t.mock.method(service.cache, 'purge', async () => { throw new Error('purge is down'); });
+  assert.deepEqual((await service.call('DELETE', '/v1/me', { key })).body, { deleted: true });
+});
+
+test('a sign-in whose key never reached the App changes nothing', async (t) => {
+  const service = await createService(t);
+  const relay = await service.join(1, 'ann', A);
+  const [C, past] = [device('c'), usage(1000, '2026-12-22')];
+  await service.upload(relay, [source(A, usage(100)), source(B, past, usage(300)), source(C, usage(50))]);
+  const key = await service.token(1, 'ann', B, '', { fresh: true, leaveOut: [C] });
+  service.advance(300);
+  await service.upload(relay, [source(B, usage(400)), source(C, usage(60))]);
+  assert.equal((await board(service)).rows[0].tokens, 1560, 'the others still speak for it');
+
+  assert.deepEqual((await service.call('GET', '/v1/me', { key })).body.leftOut, [C]);
+  assert.equal((await board(service)).rows[0].tokens, 100);
+  service.advance(300);
+  await service.upload(relay, [source(B, past), source(C, usage(70))]);
+  assert.equal((await board(service)).rows[0].tokens, 100);
+});
+
+test('signing in again on a device replaces its key once the App has the new one', async (t) => {
+  const service = await createService(t);
+  const relay = await service.join(1, 'ann', A);
+  const old = await service.join(1, 'ann', B);
+  await service.upload(old, [source(B, usage(1000))]);
+  const key = await service.token(1, 'ann', B);
+  await service.upload(relay, [source(A, usage(100)), source(B, usage(500))]);
+  service.advance(300);
+  assert.equal((await service.upload(old, [source(B, usage(1100))])).status, 200);
+  assert.equal((await board(service)).rows[0].tokens, 1200, 'it still speaks for itself');
+  assert.equal((await service.call('GET', '/v1/me', { key })).status, 200);
+  assert.deepEqual([(await service.call('GET', '/v1/me', { key: old })).status, (await service.call('GET', '/v1/me', { key: relay })).status], [401, 200]);
+});
+
+test('two first requests with the same key start over once', async (t) => {
+  const service = await createService(t);
+  await service.upload(await service.join(1, 'ann', A), [source(A, usage(100)), source(B, usage(300, '2026-12-22'))]);
+  const key = await service.token(1, 'ann', B, '', { fresh: true });
+  service.interrupt('before', () => service.upload(key, [source(B, usage(70))]));
+  assert.equal((await service.call('GET', '/v1/me', { key })).status, 200);
+  assert.equal((await board(service)).rows[0].tokens, 170);
+});
+
+test('a device signed out while it leaves out another changes nothing', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100)), source(B, usage(300))]);
+  service.interrupt('before', () => service.db.sqlite.exec('DELETE FROM keys'));
+  assert.equal((await service.call('PATCH', '/v1/me', { key, body: { leaveOut: [B] } })).status, 401);
+  assert.equal((await board(service)).rows[0].tokens, 400);
+  assert.equal((await service.call('PATCH', '/v1/me', { key: await service.join(1, 'ann', A), body: { leaveOut: ['desktop'] } })).status, 400);
+});
+
+test('a rename keeps the account, and a lost computer can be signed out or erased from the web', async (t) => {
+  const service = await createService(t);
+  const old = await service.join(1, 'ann', A);
+  await service.upload(old, [source(A, usage(100))]);
+  const current = await service.join(1, 'ann-new', B);
+  const me = (await service.call('GET', '/v1/me', { key: current })).body;
+  assert.equal(me.login, 'ann-new');
+
+  const { cookie } = await service.signIn('/account', { id: 1, login: 'ann-new', name: '' });
+  await service.call('POST', '/account/sign-out', { headers: { cookie, origin: ORIGIN } });
+  for (const [key, id] of [[old, A], [current, B]]) assert.equal((await service.upload(key, [source(id, usage(200))])).status, 401);
+  await service.rebuild();
+  assert.equal((await service.call('GET', '/v1/people/ann-new')).status, 200);
+  await service.call('POST', '/account/delete', { headers: { cookie, origin: ORIGIN } });
+  assert.equal((await service.call('GET', '/v1/people/ann-new')).status, 404);
+});
+
+test('live status is off until the person turns it on', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  assert.equal('live' in (await board(service)).rows[0], false);
+  await service.call('PATCH', '/v1/me', { key, body: { showLive: true } });
+  service.advance(900);
+  await service.upload(key, [source(A, usage(200))]);
+  assert.equal((await board(service)).rows[0].live, 'codex');
+  service.advance(3600);
+  assert.equal('live' in (await board(service)).rows[0], false);
+});
+
+test('leaving a device out also ends what it says about right now', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const other = await service.join(1, 'ann', B);
+  await service.call('PATCH', '/v1/me', { key, body: { showLive: true } });
+  await service.upload(key, [source(A, usage(10))]);
+  await service.upload(other, [source(B, day(TODAY, { claude: 200 }, { 'gpt-6.1-sol': 200 }))]);
+  assert.equal((await board(service)).rows[0].live, 'claude');
+  await service.call('PATCH', '/v1/me', { key, body: { leaveOut: [B] } });
+  const [row] = (await board(service)).rows;
+  assert.deepEqual([row.tokens, 'live' in row], [10, false]);
+});
+
+test('HEAD answers like GET, and a wrong method or key gets the header that says what is right', async (t) => {
+  const service = await createService(t);
+  for (const [path, type] of [['/v1/board', 'application/json'], [service.startLogin(A).path, null]]) {
+    const [get, head] = [await service.call('GET', path), await service.call('HEAD', path)];
+    assert.deepEqual([head.status, head.headers.get('content-type')?.split(';')[0] ?? null, head.text], [get.status, type, '']);
+  }
+  for (const [method, path, allow] of [['POST', '/v1/board', 'GET, HEAD'], ['GET', '/v1/usage', 'POST'], ['POST', '/v1/me', 'GET, HEAD, PATCH, DELETE'], ['DELETE', '/login', 'GET, HEAD, POST']]) {
+    const answer = await service.call(method, path);
+    assert.deepEqual([answer.status, answer.headers.get('allow')], [405, allow], path);
+  }
+  assert.equal((await service.call('POST', '/v1/nothing')).status, 404);
+  const refused = await service.call('GET', '/v1/me', { key: 'wrong' });
+  assert.deepEqual([refused.status, refused.headers.get('www-authenticate')], [401, 'Bearer']);
+});
+
+test('a personal page never shows usage that is held back while it is read', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  service.advance(300);
+  service.interrupt('before', () => service.upload(key, [source(A, usage(600e9))]));
+  const page = await service.call('GET', '/v1/people/ann');
+  assert.equal(page.status, 404, page.text.slice(0, 200));
+});
+
+test('an upload that arrives while a device left out is taken off does not bring its days back', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100)), source(B, usage(2400, '2026-10-05'))]);
+  service.advance(300);
+  const { prepare } = service.db;
+  service.db.prepare = (sql) => {
+    const statement = prepare(sql);
+    if (!sql.startsWith('SELECT source, month, data')) return statement;
+    return { bind: (...values) => ({ all: async () => {
+      service.db.prepare = prepare;
+      const read = await statement.bind(...values).all();
+      assert.equal((await service.upload(key, [source(A, usage(700))])).status, 200);
+      return read;
+    } }) };
+  };
+  await service.call('PATCH', '/v1/me', { key, body: { leaveOut: [B] } });
+  assert.equal(service.db.prepare, prepare);
+  assert.equal((await service.call('GET', '/v1/people/ann')).body.totals.tokens, 700);
+});
+
+test('totals by tool that cannot be counted do not hold up the ranking', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  await service.rebuild();
+  service.advance(3600);
+  await service.upload(key, [source(A, usage(200))]);
+  const { prepare } = service.db;
+  const errors = t.mock.method(console, 'error', () => {});
+  service.db.prepare = (sql) => { if (sql.includes('by_month, recent FROM')) throw new Error('D1 is busy'); return prepare(sql); };
+  assert.equal((await board(service)).rows[0].tokens, 200);
+  service.db.prepare = prepare;
+  assert.equal(errors.mock.callCount(), 1);
+  assert.equal((await service.call('GET', '/v1/tools')).body.rows[0].tokens, 100, 'those of an hour ago');
+});
+
+test('an upload that ends after its account was deleted is not reported as stored', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  service.interrupt('after', () => service.interrupt('after', () => service.call('DELETE', '/v1/me', { key })));
+  assert.equal((await service.upload(key, [source(A, usage(100))])).status, 401);
+  assert.equal(service.db.sqlite.prepare('SELECT count(*) AS n FROM usage').get().n, 0);
+});
+
+test('one account can change its devices only so often', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const asked = [];
+  service.env.ACCOUNT_LIMITER = { limit: async ({ key: account }) => { asked.push(account); return { success: asked.length < 2 }; } };
+  const change = (body) => service.call('PATCH', '/v1/me', { key, body });
+  assert.deepEqual([(await change({ leaveOut: [B] })).status, (await change({ source: device('c') })).status, (await change({ showLive: true })).status], [200, 429, 200]);
+  assert.deepEqual(asked, ['1', '1']);
+});
+
+test('more than one page of followed people is found', async (t) => {
+  const service = await createService(t);
+  const logins = Array.from({ length: 60 }, (_, index) => `user${index}`);
+  for (const [index, login] of logins.entries()) await service.upload(await service.join(index + 1, login, A), [source(A, usage(100 * (index + 1)))]);
+  await service.rebuild();
+  assert.equal((await service.call('GET', `/v1/people?logins=${logins.join(',')}`)).body.rows.length, 60);
+});
+
+test('public answers never carry private account fields', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  await service.rebuild();
+  for (const path of ['/v1/board', '/v1/people/ann', '/v1/people?logins=ann', '/v1/search?q=ann']) {
+    const { text, status } = await service.call('GET', path);
+    assert.equal(status, 200, path);
+    assert.match(text, /ann/);
+    assert.doesNotMatch(text, /offset|upload|source|reasons|cleared|status|signed|device|a{32}/i, path);
+  }
+});
+
+test('a new price list reaches accounts that no longer upload', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(1e8))]);
+  const { cost } = (await board(service)).rows[0];
+  service.db.sqlite.exec(`UPDATE accounts SET price_rev = 'old', month_c = 0, all_c = 0, by_month = '{"2026-12":{"t":[1,0,0,0,0,0,0,0],"c":{},"m":{}}}'`);
+  assert.equal((await board(service)).rows.length, 1);
+  assert.equal((await board(service)).rows[0].cost, cost);
+});
+
+test('the upload interval stretches near the write budget and relaxes again', async () => {
+  const { chooseInterval } = await load('boards.js');
+  assert.equal(chooseInterval(300, 1000, 0.5, 100_000), 300);
+  assert.equal(chooseInterval(300, 12_000, 0.5, 100_000), 600);
+  assert.equal(chooseInterval(600, 8000, 0.5, 100_000), 600);
+  assert.equal(chooseInterval(600, 1000, 0.5, 100_000), 300);
+  assert.equal(chooseInterval(4800, 90_000, 0.5, 100_000), 4800);
+});
