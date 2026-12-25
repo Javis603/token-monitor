@@ -1004,6 +1004,21 @@ test('leaving a device out also ends what it says about right now', async (t) =>
   assert.deepEqual([row.tokens, 'live' in row], [10, false]);
 });
 
+test('HEAD answers like GET, and a wrong method or key gets the header that says what is right', async (t) => {
+  const service = await createService(t);
+  for (const [path, type] of [['/v1/board', 'application/json'], [service.startLogin(A).path, null]]) {
+    const [get, head] = [await service.call('GET', path), await service.call('HEAD', path)];
+    assert.deepEqual([head.status, head.headers.get('content-type')?.split(';')[0] ?? null, head.text], [get.status, type, '']);
+  }
+  for (const [method, path, allow] of [['POST', '/v1/board', 'GET, HEAD'], ['GET', '/v1/usage', 'POST'], ['POST', '/v1/me', 'GET, HEAD, PATCH, DELETE'], ['DELETE', '/login', 'GET, HEAD, POST']]) {
+    const answer = await service.call(method, path);
+    assert.deepEqual([answer.status, answer.headers.get('allow')], [405, allow], path);
+  }
+  assert.equal((await service.call('POST', '/v1/nothing')).status, 404);
+  const refused = await service.call('GET', '/v1/me', { key: 'wrong' });
+  assert.deepEqual([refused.status, refused.headers.get('www-authenticate')], [401, 'Bearer']);
+});
+
 test('a personal page never shows usage that is held back while it is read', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);

@@ -26,8 +26,12 @@ export function errorResponse(error) {
     console.error(error);
     return json(500, { error: 'internal' });
   }
-  const { retryAfter } = error.extra;
-  return json(error.status, { error: error.code, ...error.extra }, retryAfter ? { 'retry-after': String(retryAfter) } : {});
+  const { retryAfter, allow } = error.extra;
+  return json(error.status, { error: error.code, ...error.extra }, {
+    ...(retryAfter ? { 'retry-after': String(retryAfter) } : {}),
+    ...(allow ? { allow } : {}),
+    ...(error.status === 401 ? { 'www-authenticate': 'Bearer' } : {})
+  });
 }
 
 // One home or office owns a whole IPv6 /64, so its addresses count as one visitor.

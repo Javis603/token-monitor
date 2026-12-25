@@ -86,14 +86,14 @@ export async function recount(db, id, now) {
   }
 }
 
-export async function handleMe(request, env, ctx, { account_id: id, hash }, path) {
+export async function handleMe(request, env, ctx, { account_id: id, hash }) {
   const db = env.LEADERBOARD;
-  if (path === '' && request.method === 'GET') {
+  if (request.method === 'GET') {
     const account = await db.prepare('SELECT login, name, status, reasons, show_live, left_out FROM accounts WHERE id = ?').bind(id).first();
     if (!account) throw new HttpError(401, 'signed_out');
     return { login: account.login, name: account.name, status: account.status, reasons: JSON.parse(account.reasons), showLive: Boolean(account.show_live), leftOut: JSON.parse(account.left_out) };
   }
-  if (path === '' && request.method === 'PATCH') {
+  if (request.method === 'PATCH') {
     const { showLive, source, ...devices } = await readJson(request, 8192);
     if (showLive === undefined) {
       if (source !== undefined && !isSource(source)) throw new HttpError(400, 'invalid_setting');
@@ -109,9 +109,6 @@ export async function handleMe(request, env, ctx, { account_id: id, hash }, path
     await db.prepare('UPDATE accounts SET show_live = ?, live_at = 0 WHERE id = ?').bind(Number(showLive), id).run();
     return { showLive };
   }
-  if (path === '' && request.method === 'DELETE') {
-    await deleteAccount(db, ctx, id);
-    return { deleted: true };
-  }
-  throw new HttpError(404, 'not_found');
+  await deleteAccount(db, ctx, id);
+  return { deleted: true };
 }
