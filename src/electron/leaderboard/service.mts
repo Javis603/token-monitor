@@ -405,18 +405,19 @@ export function createLeaderboardService(options: ServiceOptions) {
       offered = rows.map(row => row.source);
       const publicModel = await publicModels(rows);
       const { names } = models;
-      const today = localDate(now());
+      // What counts when past usage is left out. Signing in again keeps the first start date.
+      const from = member?.since || localDate(now());
       return rows.map(({ source, local, name, days, period }) => {
         const built = days.map(day => buildDay(day, publicModel)).filter(day => Object.keys(day.tools).length);
         const latest = built.at(-1);
         // The App's own figures. The board prices the same tokens from the public list.
-        const cost = (day?: HistoryDay) => Object.values(day?.perClient || {}).reduce((sum, row) => sum + (Number(row.cost) || 0), 0);
+        const cost = (day: HistoryDay) => Object.values(day.perClient || {}).reduce((sum, row) => sum + (Number(row.cost) || 0), 0);
+        const sum = <Row,>(list: Row[], value: (row: Row) => number) => list.reduce((total, row) => total + value(row), 0);
         return {
           source, local, name, ...allTimeTypes(period, built), included: local || !member?.excluded.includes(source),
           days: built.length, firstDate: built[0]?.date || '',
-          tokens: built.reduce((sum, day) => sum + dayTokens(day), 0),
-          cost: days.reduce((sum, day) => sum + cost(day), 0),
-          today: { tokens: dayTokens(built.find(day => day.date === today) || { tools: {} }), cost: cost(days.find(day => day.date === today)) },
+          tokens: sum(built, dayTokens), cost: sum(days, cost),
+          withoutPast: { tokens: sum(built.filter(day => day.date >= from), dayTokens), cost: sum(days.filter(day => day.date >= from), cost) },
           latest: latest ? { date: latest.date, exact: latest,
             tools: Object.entries(latest.tools).map(([tool, row]) => ({ name: tool, tokens: row[0], cost: row[5] / 1e6 })),
             models: Object.entries(latest.models).map(([model, row]) => ({ name: names.get(model) || model, tokens: row[0], cost: row[5] / 1e6 })) } : null
@@ -429,7 +430,8 @@ export function createLeaderboardService(options: ServiceOptions) {
       joining = new AbortController();
       error = '';
       onChange();
-      const source = member?.source || deviceSource(options.localDeviceId());
+      // Not the one of an earlier membership: another computer can use that Device ID by now.
+      const source = deviceSource(options.localDeviceId());
       // A device left out before stays out when it was not there to choose.
       const include = (member?.excluded || []).filter(id => offered.includes(id) && !excluded.includes(id));
       try {

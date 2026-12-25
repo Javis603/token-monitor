@@ -93,6 +93,8 @@ async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devic
   document.createElementNS = (_space, tag) => document.createElement(tag);
   document.createElement = tag => {
     const node = new Element(tag, document);
+    // An attribute, as in a real page.
+    Object.defineProperty(node, 'disabled', { get: () => node.getAttribute('disabled') !== undefined, set: on => { if (on) node.setAttribute('disabled', ''); else node.removeAttribute('disabled'); } });
     const append = node.append.bind(node);
     node.append = (...children) => append(...children.map(child => {
       if (typeof child !== 'string') return child;
@@ -112,12 +114,13 @@ async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devic
   t.after(() => { delete global.IntersectionObserver; });
   const settle = () => new Promise(resolve => { setImmediate(resolve); });
   const place = index => ({ id: index + 1, login: `dev-${index + 1}`, name: '', rank: index + 1, tokens: 1000 - index, cost: 1, trend, tools: [] });
-  const page = { watched, offsets: [], time: 1e6, language: 'en', panel, headline, settle,
+  const page = { watched, offsets: [], previews: 0, time: 1e6, language: 'en', panel, headline, settle,
     rows: () => panel.querySelector('.leaderboard-list').children.filter(node => node.classList.contains('leaderboard-row')),
     scrollTo(top) { panel.querySelector('.leaderboard-list').scrollTop = top; },
     async scrollOn() { page.scrollTo(500); watched[0].seen([{ isIntersecting: true }]); await settle(); } };
   const calls = {
-    status: async () => ({ available: true, phase: me ? 'joined' : 'out', login: `dev-${me}`, error: '', status: 'ok', excluded: [] }), opened: async () => {}, avatar: async () => 'data:,', preview: async () => devices,
+    status: async () => ({ available: true, phase: me ? 'joined' : 'out', login: `dev-${me}`, error: '', status: 'ok', excluded: [] }), opened: async () => {}, avatar: async () => 'data:,', preview: async () => { page.previews += 1; return page.preview ? page.preview() : devices; },
+    join: async (choice) => { page.joined = choice; return calls.status(); },
     refresh: () => calls.status(),
     async board({ offset }) {
       page.offsets.push(offset);
@@ -175,8 +178,43 @@ test('a pressed switch stays in place while the page around it changes', async (
   assert.match(page.panel.querySelector('.is-sample').textContent, /trayComposer\.period\.today/);
 });
 
+test('joining waits for the devices the page shows, and a failed list is only read again', async (t) => {
+  const device = (source, included = true) => ({ source, local: false, name: source, included, days: 1, tokens: 5, withoutPast: { tokens: 5, cost: 1 }, latest: null });
+  const page = await openBoard(t);
+  const join = () => page.panel.querySelector('.leaderboard-primary');
+  const answers = [];
+  page.preview = () => new Promise((resolve, reject) => { answers.push({ resolve, reject }); });
+  page.view.openAccount();
+  assert.equal(join().disabled, true, 'while the list is on its way');
+  answers[0].reject(new Error('offline'));
+  await page.settle();
+  assert.deepEqual([join().disabled, join().textContent], [false, 'en:leaderboard.retry']);
+  join().fire('click');
+  answers[1].resolve([device('desktop')]);
+  await page.settle();
+  assert.equal(page.joined, undefined, 'the list is new, so it is shown before anyone joins with it');
+
+  page.panel.querySelector('.back-home-button').fire('click');
+  page.view.openAccount();
+  assert.equal(join().disabled, true, 'an earlier list may be out of date');
+  page.panel.querySelector('.back-home-button').fire('click');
+  page.view.openAccount();
+  answers[3].resolve([device('desktop')]);
+  await page.settle();
+  const [desktop] = page.panel.querySelectorAll('.settings-switch');
+  desktop.checked = false;
+  desktop.fire('change');
+  answers[2].resolve([device('desktop')]);
+  await page.settle();
+  page.panel.querySelector('.leaderboard-more').fire('click');
+  page.panel.querySelector('.back-home-button').fire('click');
+  join().fire('click');
+  await page.settle();
+  assert.deepEqual(page.joined, { includePast: true, excluded: ['desktop'] }, 'neither a late answer nor a look at what is sent undoes a choice');
+});
+
 test('a device left out on another computer switches off while its page is open', async (t) => {
-  const device = { source: 'desktop', local: false, name: 'Desktop', included: true, days: 1, tokens: 5, today: { tokens: 5, cost: 1 }, latest: null };
+  const device = { source: 'desktop', local: false, name: 'Desktop', included: true, days: 1, tokens: 5, withoutPast: { tokens: 5, cost: 1 }, latest: null };
   const page = await openBoard(t, { me: 1, devices: [device] });
   page.view.openAccount();
   await page.settle();

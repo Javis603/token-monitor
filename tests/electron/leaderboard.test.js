@@ -89,7 +89,7 @@ test('joining signs in through the browser and uploads exactly what the preview 
   ] });
   const preview = await app.preview();
   assert.deepEqual(preview.map(row => [row.name, row.local, row.days, row.tokens]), [['laptop name', true, 2, 1200], ['desktop name', false, 1, 300]]);
-  assert.deepEqual(preview.map(row => row.today.tokens), [200, 300], 'what counts when past usage is left out');
+  assert.deepEqual(preview.map(row => row.withoutPast.tokens), [200, 300], 'what counts when past usage is left out');
   const status = await app.join();
   assert.deepEqual([status.phase, status.login, (await store.page).location], ['joined', 'ann', `${ORIGIN}/joined?lang=ja`]);
   assert.match(store.confirm, /<html lang="ja">/, 'the browser page speaks the language of the App');
@@ -774,7 +774,29 @@ test('signing in again after the key stops working keeps the first start date', 
   assert.equal(app.status().phase, 'signed_out');
   assert.equal(app.status().since, since);
   server.advance(3 * 86_400);
+  store.devices = [deviceHistory('laptop', historyDay('2026-12-22', 50), historyDay('2026-12-23', 1000), historyDay('2026-12-25', 30))];
+  assert.equal((await app.preview())[0].withoutPast.tokens, 1030, 'the page shows the days that will be sent');
   await app.join({ includePast: false });
   assert.equal(app.status().phase, 'joined');
   assert.equal(store.state.since, since);
+  await runTimer();
+  assert.deepEqual(store.requests.at(-1).body.sources[0].days.map(day => day.date).sort(), ['2026-12-23', '2026-12-25']);
+});
+
+test('signing in with another account under a new Device ID leaves its other computers alone', async (t) => {
+  const { app, server, store, runTimer, board } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 100))],
+    browser: (url, state) => { state.page = state.finish(url, state.who); } });
+  store.who = { id: 1, login: 'ann', name: '' };
+  await app.join();
+  await runTimer();
+  server.db.sqlite.exec('DELETE FROM usage; DELETE FROM accounts; DELETE FROM keys');
+  await app.refreshAccount();
+  const other = await server.join(2, 'bob', deviceSource('laptop'));
+  await server.upload(other, planUpload({ devices: [{ source: deviceSource('laptop'), included: true, days: [historyDay('2026-12-22', 600)] }], sent: {}, publicModel: () => 'gpt-6-1-sol' }).sources);
+  store.deviceId = 'studio';
+  store.devices = [deviceHistory('studio', historyDay('2026-12-23', 300))];
+  store.who = { id: 2, login: 'bob', name: '' };
+  await app.join();
+  await runTimer();
+  assert.deepEqual([(await board())[0].tokens, (await server.call('GET', '/v1/me', { key: other })).status], [900, 200]);
 });

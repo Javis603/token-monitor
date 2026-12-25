@@ -27,7 +27,7 @@
    * @typedef {{ name: string, tokens: number, cost: number }} Share
    * @typedef {{
    *   source: string, local: boolean, name: string, included: boolean, days: number, firstDate: string, tokens: number, cost: number, allTime?: number[],
-   *   today: { tokens: number, cost: number }, latest: { date: string, exact: object, tools: Share[], models: Share[] } | null
+   *   withoutPast: { tokens: number, cost: number }, latest: { date: string, exact: object, tools: Share[], models: Share[] } | null
    * }} Device
    */
 
@@ -144,6 +144,7 @@
     let floatPeriod = period;
     /** @type {Device[] | null} */
     let devices = null;
+    let previews = 0;
     const choices = { includePast: true };
     let failure = '';
     let confirming = false;
@@ -740,8 +741,8 @@
     }
 
     /** @param {string} key @param {boolean} checked @param {(checked: boolean) => void} change */
-    function toggle(key, checked, change) {
-      return h('label', 'leaderboard-option', h('span', '', t(`leaderboard.${key}`), h('small', '', t(`leaderboard.${key}Note`))), switchInput(key, checked, change));
+    function toggle(key, checked, change, note = t(`leaderboard.${key}Note`)) {
+      return h('label', 'leaderboard-option', h('span', '', t(`leaderboard.${key}`), h('small', '', note)), switchInput(key, checked, change));
     }
 
     /** Uploads by hour, or as often as the service allows. */
@@ -782,9 +783,19 @@
       }
     }
 
+    /** Only the newest answer counts: the switches on the page may have been used since an older one was asked for. */
     async function loadDevices() {
-      devices = await api.leaderboard('preview');
+      const asked = ++previews;
+      const next = await api.leaderboard('preview').catch((/** @type {any} */ error) => { if (asked === previews) throw error; });
+      if (asked !== previews) return;
+      devices = next;
       if (!devices?.length) failure = 'leaderboard.noHistory';
+    }
+
+    /** The days that count without past usage: today, or since the first start date when signing in again. */
+    function laterDays() {
+      const today = status.since && charts.localDayKey(new Date(now()));
+      return status.since === today ? t('trayComposer.period.today') : `${shortDate(status.since)} – ${shortDate(today)}`;
     }
 
     /** The devices, with a switch for each one this computer only relays. @param {boolean} plain */
@@ -792,7 +803,7 @@
       if (!devices) return failure ? [] : [h('div', 'ghost-list is-pending', h('div', 'leaderboard-option is-ghost', h('span', 'leaderboard-ghost-lines', ghost('name'), ghost('sub')), ghost('num')))];
       return devices.map(device => {
         const text = h('span', '', device.name, h('small', '', plain && !choices.includePast
-          ? `${t('trayComposer.period.today')} · ${formatTokens(device.today.tokens)}`
+          ? `${laterDays()} · ${formatTokens(device.withoutPast.tokens)}`
           : t('leaderboard.deviceDays', { days: device.days, tokens: formatTokens(device.tokens) })));
         if (device.local) return h('div', 'leaderboard-option', text, h('small', '', t('leaderboard.thisDevice')));
         return h('label', 'leaderboard-option', text, switchInput(device.source, device.included, checked => {
@@ -850,19 +861,20 @@
       }
       // The same days as the devices below, so the figures add up.
       const counted = (devices || []).filter(device => device.included);
-      const sum = (/** @type {'tokens' | 'cost'} */ field) => counted.reduce((total, device) => total + (choices.includePast ? device : device.today)[field], 0);
-      const join = button('leaderboard-primary', t(status.phase === 'signed_out' ? 'leaderboard.signInAgain' : 'leaderboard.join'), () => void run(async () => {
-        if (!devices?.length) await loadDevices();
-        if (!devices?.length) return;
-        return api.leaderboard('join', { ...choices, excluded: devices.filter(device => !device.included).map(device => device.source) });
-      }), h('span', 'about-settings-github-mark'), t(status.phase === 'signed_out' ? 'leaderboard.signInAgain' : 'leaderboard.join'));
-      join.disabled = busy;
+      const sum = (/** @type {'tokens' | 'cost'} */ field) => counted.reduce((total, device) => total + (choices.includePast ? device : device.withoutPast)[field], 0);
+      const label = t(status.phase === 'signed_out' ? 'leaderboard.signInAgain' : 'leaderboard.join');
+      // Nobody joins with devices this page did not show first.
+      const join = !devices?.length && failure
+        ? button('leaderboard-primary', t('leaderboard.retry'), () => void run(loadDevices))
+        : button('leaderboard-primary', label, () => void run(() => api.leaderboard('join', { ...choices, excluded: (devices || []).filter(device => !device.included).map(device => device.source) })),
+          h('span', 'about-settings-github-mark'), label);
+      join.disabled = busy || !devices?.length && !failure;
       fill(els.panel, head(t('views.leaderboard')), h('h2', '', t('leaderboard.joinTitle')),
-        h('div', 'leaderboard-row is-me is-sample', h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark')), h('span', 'leaderboard-name', t('leaderboard.yourName'), h('small', '', t(choices.includePast ? 'leaderboard.allTime' : 'trayComposer.period.today'))),
+        h('div', 'leaderboard-row is-me is-sample', h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark')), h('span', 'leaderboard-name', t('leaderboard.yourName'), h('small', '', choices.includePast ? t('leaderboard.allTime') : laterDays())),
           h('span', 'leaderboard-figures', ...(devices || failure ? [h('b', '', devices ? formatTokens(sum('tokens')) : '—'), h('span', '', devices ? formatCost(sum('cost')) : '—')] : [ghost('num'), ghost('num-sm')]))),
         ...[message()].filter(node => node !== null), marked('sent', 'Short'), marked('kept', 'Short'), sentLink(),
         ...(devices ? devices.length : !failure) ? [section(t('leaderboard.devices'), '', ...deviceRows(true))] : [],
-        toggle('includePast', choices.includePast, checked => { choices.includePast = checked; paint(); }), join);
+        toggle('includePast', choices.includePast, checked => { choices.includePast = checked; paint(); }, status.since ? t('leaderboard.includePastSince', { date: shortDate(status.since) }) : undefined), join);
     }
 
     function paintManage() {
@@ -933,6 +945,7 @@
       page = next;
       confirming = false;
       failure = '';
+      if (next === 'join' && !back) devices = null;
       paint();
       scroller().scrollTop = next === 'board' ? boardScroll : 0;
       if (next === 'board') {
