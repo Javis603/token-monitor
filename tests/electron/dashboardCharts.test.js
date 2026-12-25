@@ -234,6 +234,18 @@ test('barsChartSvg renders one rect per segment with colorFor fill and a per-bar
   assert.match(svg, /<desc>total 15<\/desc>/);
 });
 
+test('barsChartSvg highlights a stack key even when another segment shares its fill', () => {
+  const model = dailyBarsChart([
+    { date: '2026-06-01', perModel: { grok: { cost: 10 }, opencode: { cost: 5 } } }
+  ], { width: 100, height: 100, stackBy: 'model', metric: 'cost' });
+  const colorFor = () => '#888';
+  for (const [key, dimmedShape] of [['opencode', 'rect'], ['grok', 'path']]) {
+    const svg = barsChartSvg(model, { colorFor, highlightKey: key });
+    assert.deepEqual([...svg.matchAll(/<(rect|path) [^>]+fill="#888" class="bar-seg is-dimmed"/g)].map((m) => m[1]), [dimmedShape]);
+  }
+  assert.doesNotMatch(barsChartSvg(model, { colorFor }), /is-dimmed/);
+});
+
 test('barsChartSvg always emits a data-indexed hover target and draws y-axis ticks on request', () => {
   const model = dailyBarsChart(
     [{ date: '2026-06-01', perClient: { claude: { tokens: 10 } } }, { date: '2026-06-02', perClient: { claude: { tokens: 4 } } }],

@@ -332,7 +332,10 @@ test('runKiroUsageCli terminates immediately when the parent probe is aborted', 
 test('runKiroUsageCli retries a v2 plan summary through the legacy v1 UI', async () => {
   const calls = [];
   const output = await runKiroUsageCli({
-    spawn: (_command, args) => {
+    env: {},
+    resolveLimitsCliEnv: async env => ({ ...env, HTTPS_PROXY: 'http://proxy.test:8080' }),
+    spawn: (_command, args, options) => {
+      assert.equal(options.env.HTTPS_PROXY, 'http://proxy.test:8080');
       calls.push(args);
       return completedKiroProcess(calls.length === 1 ? V2_USAGE_SUMMARY : LEGACY_BASIC);
     }

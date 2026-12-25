@@ -90,6 +90,16 @@ html.notch-black .edge-dock-root[data-surface="notch"] .edge-dock-shape {
 .is-notch-attached .notch-session-icon, html.notch-black .notch-session-icon { background: #000; }
 .notch-session-activity { --notch-waiting-color: #e7b764; gap: 6px; }
 .notch-session-activity .notch-activity-count { color: var(--notch-accent, var(--text)); font-size: 1.3em; font-weight: 600; line-height: 1; }
+/* One clipped column per tabular digit. Moving the prepainted glyphs avoids
+   rasterizing new text on every expiry, with no transition or extra frames. */
+.notch-digit { display: inline-block; vertical-align: top; overflow: hidden; width: 1ch; height: 1lh; }
+.notch-digit::before {
+  display: block;
+  white-space: pre;
+  content: "0\A 1\A 2\A 3\A 4\A 5\A 6\A 7\A 8\A 9";
+  will-change: transform;
+  transform: translateY(calc(var(--digit) * -10%));
+}
 .notch-session-activity .notch-activity-count.is-mixed { background: linear-gradient(115deg, #81d9e0 8%, #adbfdf 48%, #efb08e 95%); background-clip: text; -webkit-background-clip: text; color: transparent; }
 .notch-waiting-badge { display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; padding: 3px 4px; border-radius: 5px; color: var(--notch-waiting-color); background: color-mix(in srgb, var(--notch-waiting-color) 14%, transparent); font-size: 1em; font-weight: 600; line-height: 1; }
 .notch-waiting-badge svg { width: 11px; height: 11px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
@@ -112,6 +122,14 @@ html.notch-black .edge-dock-root[data-surface="notch"] .edge-dock-shape {
    blur as the panel opens and dissolves back into it. */
 .notch-body { position: absolute; top: 0; left: 0; width: 100%; height: calc(var(--notch-header-height, 32px) + var(--notch-body-height, 0px)); overflow: hidden;
   opacity: var(--notch-content-opacity, 0); filter: blur(calc((1 - var(--notch-content-progress, 0)) * 10px)); }
+/* At rest, drop the zero-alpha shadow and offscreen blur while keeping layout measurable. */
+html.notch-black .edge-dock-root[data-surface="notch"].is-notch-resting .edge-dock-shape { filter: none; }
+.edge-dock-root[data-surface="notch"].is-notch-resting .notch-body { visibility: hidden; filter: none; }
+.edge-dock-root[data-surface="notch"].is-notch-resting .notch-body *,
+.edge-dock-root[data-surface="notch"].is-notch-resting .notch-body *::before,
+.edge-dock-root[data-surface="notch"].is-notch-resting .notch-body *::after { animation-play-state: paused !important; }
+.edge-dock-root[data-surface="notch"].is-notch-resting.has-native-notch-wave .notch-summary .notch-wave { visibility: hidden; }
+.edge-dock-root[data-surface="notch"].is-notch-resting.has-native-notch-wave .notch-summary .notch-wave i { animation: none !important; }
 .notch-panel {
   --notch-band-height: 34px; --notch-gap-width: 0px; --notch-page-gap: 40px;
   --notch-ink: var(--text); --notch-dim: var(--muted); --notch-faint: color-mix(in srgb, var(--muted) 82%, transparent);
@@ -333,8 +351,8 @@ html:not(.notch-black) .is-notch-attached .notch-panel :is(.notch-week-dates .is
 .notch-sessions-empty { flex: 1; display: grid; place-content: center; text-align: center; gap: 6px; font-size: 11px; color: var(--notch-faint); }
 .notch-empty-title { font: 500 14px/1.4 var(--notch-display); color: var(--notch-dim); }
 .notch-sessions-recent { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-/* Keep overlay scrollbars outside the token and context readouts. */
-.notch-active-list, .notch-recent-list { flex: 1; min-height: 0; margin-right: -12px; padding-right: 12px; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--notch-fill-strong) transparent; scrollbar-gutter: stable; }
+/* Extend the scroll box into the existing side gap, keeping readouts aligned. */
+.notch-active-list, .notch-recent-list { flex: 1; min-height: 0; margin-right: -12px; padding-right: 12px; overflow: hidden auto; overscroll-behavior: contain; }
 .notch-active-list:focus-visible, .notch-recent-list:focus-visible { outline: 1px solid var(--blue); outline-offset: -1px; }
 .notch-recent { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: start; min-height: 46px; padding: 6px 0; }
 .notch-recent + .notch-recent { margin-top: 3px; }

@@ -23,10 +23,10 @@ const VOLCENGINE_WEEKLY_WINDOW_MINUTES = 7 * 24 * 60;
 const VOLCENGINE_MONTHLY_WINDOW_MINUTES = 30 * 24 * 60;
 const VOLCENGINE_SERVICE = 'ark';
 const VOLCENGINE_SIGNED_HEADERS = 'content-type;host;x-content-sha256;x-date';
+// Prefer the maintained Coding Plan alias so model retirements do not break the probe.
 const VOLCENGINE_ARK_PROBE_MODELS = [
-  'doubao-seed-2.0-code',
-  'doubao-1.5-pro-32k',
-  'doubao-lite-32k'
+  'ark-code-latest',
+  'doubao-seed-2.1-lite'
 ];
 
 function pickFirst(env, names) {
@@ -773,6 +773,13 @@ function accountSlotKeys(values, env = {}) {
   return [hashKey('volcengine', credentials.accessKeyId, credentials.region),
     ...(agent?.mode === 'signed' ? [volcengineAgentAccountKey(agent)] : []), ...(arkKey ? [arkKey] : [])];
 }
+function accountSlotConnectionKeys(values, env) {
+  const coding = volcengineCredentials(env, values);
+  const agent = volcengineAgentCredentials(env, values);
+  if (coding?.mode !== 'signed' || agent?.mode !== 'signed'
+    || coding.accessKeyId !== agent.accessKeyId || coding.secretAccessKey !== agent.secretAccessKey || coding.region !== agent.region) return [];
+  return [hashKey('volcengine', coding.accessKeyId, coding.region), volcengineAgentAccountKey(agent)];
+}
 function accountSlotIsSecondary(row, values, env) {
   const agent = volcengineAgentCredentials(env, values);
   return Boolean(agent && row?.accountKey === volcengineAgentAccountKey(agent));
@@ -793,7 +800,7 @@ function volcengineArkKey(env) { return pickFirst(env, ['ARK_API_KEY', 'VOLCENGI
 function volcenginePrimaryKey(env) { const c = volcengineCredentials(env); return c?.accessKeyId || c?.apiKey || ''; }
 function volcenginePrimarySecret(env) { return volcengineCredentials(env)?.secretAccessKey || ''; }
 
-module.exports = { probeRetainedCredentials, accountSlotIsSecondary, accountSlotsForScope, accountSlotKeys, accountSlotMigrationNeedsEnvironment, fetchAccountSlotSnapshot, volcenginePrimaryKey, volcenginePrimarySecret, volcengineArkKey,
+module.exports = { probeRetainedCredentials, accountSlotIsSecondary, accountSlotsForScope, accountSlotKeys, accountSlotConnectionKeys, accountSlotMigrationNeedsEnvironment, fetchAccountSlotSnapshot, volcenginePrimaryKey, volcenginePrimarySecret, volcengineArkKey,
   VOLCENGINE_FETCH_TIMEOUT_MS,
   VOLCENGINE_CODING_PLAN_URL,
   VOLCENGINE_ARK_CHAT_COMPLETIONS_URL,

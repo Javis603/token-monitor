@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const test = require('node:test');
-const { createRetainedWindow, restoreRetainedWindowState } = require('../../src/electron/retainedWindow');
+const { createRetainedWindow, restoreRetainedWindowHost, restoreRetainedWindowState } = require('../../src/electron/retainedWindow');
 
 test('frame-starved visible restores complete via synchronous fallback before the queue continues', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -133,12 +133,23 @@ test('a resize emitted while minimizing cannot leave the retained view at 0×0 a
 
 function fixture() {
   const views = [];
+  const hosts = [];
+  function fail(stage) {
+    if (fault === stage) throw Error(stage);
+  }
+  let fault;
   class BaseWindow extends EventEmitter {
     constructor(options) {
       super();
+      hosts.push(this);
       this.options = options;
       this.size = [options.width, options.height];
-      this.contentView = { addChildView: view => { this.view = view; } };
+      this.contentView = { children: [], addChildView: view => {
+        fail('attach');
+        for (const host of hosts) host.contentView.children = [];
+        this.contentView.children = [view];
+        if (this === hosts.at(-1)) fail('attached');
+      } };
     }
     getContentSize() { return this.size; }
     isDestroyed() { return this.destroyed === true; }
@@ -160,10 +171,10 @@ function fixture() {
       this.webContents = webContents;
       views.push(this);
     }
-    setBackgroundColor(color) { this.color = color; }
-    setBounds(bounds) { this.bounds = bounds; }
+    setBackgroundColor(color) { fail('background'); this.color = color; }
+    setBounds(bounds) { if (bounds.width === 38) fail('resize'); this.bounds = bounds; }
   }
-  return { views, create: (options, previous, hooks) => createRetainedWindow({ BaseWindow, WebContentsView }, options, previous, hooks) };
+  return { views, hosts, inject: stage => { fault = stage; }, create: (options, previous, hooks) => createRetainedWindow({ BaseWindow, WebContentsView }, options, previous, hooks) };
 }
 
 test('changing transparency and mini-window chrome retains a single page across repeated host transfers', () => {
@@ -207,4 +218,52 @@ test('content sizing, keyboard focus and title follow only the current owner', (
   assert.equal(win.title, 'Updated title');
   assert.equal(old.title, 'Token Monitor');
   assert.equal(page.listenerCount('page-title-updated'), 1);
+});
+
+test('an interrupted host transfer returns the page to the handle before retrying', () => {
+  const f = fixture();
+  const handle = f.create({ width: 38, height: 50 });
+  const page = handle.webContents;
+  const failed = f.create({ width: 340, height: 650 }, handle);
+  restoreRetainedWindowHost(handle);
+  assert.equal(failed.isDestroyed(), true);
+  assert.equal(page.isDestroyed(), false);
+  assert.deepEqual(f.views[0].bounds, { x: 0, y: 0, width: 38, height: 50 });
+  handle.emit('focus');
+  assert.equal(page.focuses, 1);
+
+  const retry = f.create({ width: 340, height: 650 }, handle);
+  handle.destroy();
+  assert.equal(retry.webContents, page);
+  assert.equal(page.isDestroyed(), false);
+  assert.equal(f.views.length, 1);
+  assert.deepEqual(f.views[0].bounds, { x: 0, y: 0, width: 340, height: 650 });
+});
+
+for (const stage of ['background', 'attach', 'attached', 'resize']) {
+  test(`failed host initialization at ${stage} cleans up only the candidate and permits another transfer`, () => {
+    const f = fixture();
+    const widget = f.create({ width: 340, height: 650 });
+    f.inject(stage);
+    for (let i = 0; i < 2; i++) {
+      assert.throws(() => f.create({ width: 38, height: 50 }, widget), new RegExp(stage));
+      assert.deepEqual(f.hosts.filter(host => !host.isDestroyed()), [widget]);
+      assert.equal(widget.contentView.children[0], f.views[0]);
+      assert.equal(widget.webContents.closes, 0);
+    }
+    f.inject(null);
+    const retry = f.create({ width: 38, height: 50 }, widget);
+    widget.destroy();
+    assert.equal(retry.webContents, widget.webContents);
+    retry.destroy();
+    assert.equal(widget.webContents.closes, 1);
+  });
+}
+
+test('failure without a previous host releases the new page and window', () => {
+  const f = fixture();
+  f.inject('attach');
+  assert.throws(() => f.create({ width: 340, height: 650 }), /attach/);
+  assert.equal(f.hosts[0].isDestroyed(), true);
+  assert.equal(f.views[0].webContents.closes, 1);
 });

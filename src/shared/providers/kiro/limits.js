@@ -341,6 +341,10 @@ function shouldRetryWithoutEngine({ stdout, stderr, exitCode }) {
 }
 
 async function runKiroUsageCli(deps = {}) {
+  if (deps.resolveLimitsCliEnv) {
+    const env = await deps.resolveLimitsCliEnv(deps.env || process.env, deps.signal);
+    deps = { ...deps, env };
+  }
   const pinned = await spawnKiroUsageCli(['chat', '--no-interactive', '--agent-engine=v2', '/usage'], deps);
   let output = pinned.stdout.trim() ? pinned.stdout : pinned.stderr;
   if (shouldRetryWithoutEngine(pinned)) {

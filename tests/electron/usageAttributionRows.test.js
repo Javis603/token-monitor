@@ -4,6 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { normalizeViewPatch, readViewPreferences } = require('../../src/electron/settings/viewPreferences.mts');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 
 const {
@@ -214,13 +216,12 @@ test('Tool and Model breakdowns consume the shared token-or-cost rows', () => {
 test('Model settings expose and persist the ranking metric without changing the default', async () => {
   const index = fs.readFileSync(path.join(rendererDir, 'index.html'), 'utf8');
   const app = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
-  const main = fs.readFileSync(path.join(rendererDir, '..', 'main.js'), 'utf8');
 
   assert.doesNotMatch(index, /name="modelRankingMetric"/);
   assert.match(app, /model: renderModelViewSettingsList/);
-  assert.match(main, /modelRankingMetric:\s*'tokens'/);
-  assert.match(main, /normalizeRankingMetric\(merged\.modelRankingMetric\)/);
-  assert.match(main, /modelRankingMetric: normalizeRankingMetric\(patch\.modelRankingMetric \?\? settings\.modelRankingMetric\)/);
+  assert.equal(desktopSettings().modelRankingMetric, 'tokens');
+  assert.equal(readViewPreferences({ modelRankingMetric: 'cost' }, desktopSettings()).preferences.modelRankingMetric, 'cost');
+  assert.equal(normalizeViewPatch({ modelRankingMetric: 'bad' }, desktopSettings()).modelRankingMetric, 'tokens');
   const document = {
     createElement: () => ({
       children: [],
@@ -241,7 +242,7 @@ test('Model settings expose and persist the ranking metric without changing the 
     render: () => { renders++; }
   });
   const start = app.indexOf('function renderModelViewSettingsList()');
-  const end = app.indexOf('function renderTrendSettingsList()', start);
+  const end = app.indexOf('function renderProjectSettingsList()', start);
   vm.runInContext(app.slice(start, end), context);
   const [heading, group] = context.renderModelViewSettingsList().children[0].children;
   const [label] = heading.children;

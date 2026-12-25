@@ -1,5 +1,7 @@
 'use strict';
 
+const { scheduledRefreshScope } = require('./accountScope');
+
 // Polling shows a quota's remaining percentage as an *upper* bound: whatever was
 // consumed since the last probe is invisible, and that error grows with the
 // burn rate. Harmless at 90% remaining, and exactly the wrong direction at 10%.
@@ -40,29 +42,19 @@ function text(value) {
   return String(value ?? '').trim();
 }
 
-// Mirrors the provider key in resetBoundary.js rather than the runtime's
-// lane identity: this key only has to be stable and unique per account within
-// this module, and matching the other snapshot-driven scheduler keeps the two
-// reading the same way. A label rename restarts that window's history, which
-// self-heals on the next two samples.
+// This key only has to be stable and unique per quota lane within this module.
+// A source separates complementary lanes such as Muse Web and Muse Code, while
+// a label rename restarts that window's history and self-heals on the next two
+// samples.
 function providerIdentityKey(provider) {
-  return [
-    provider?.provider,
+  const providerId = text(provider?.provider);
+  const identity = [
     provider?.accountKey,
     provider?.accountEmail,
     provider?.accountLabel
-  ].map(text).join(':');
-}
-
-function providerScope(provider) {
-  return {
-    provider: text(provider?.provider),
-    accountKey: text(provider?.accountKey),
-    accountEmail: text(provider?.accountEmail).toLowerCase(),
-    accountName: text(provider?.accountName),
-    accountLabel: text(provider?.accountLabel),
-    sourceDetail: text(provider?.sourceDetail)
-  };
+  ].map(text);
+  const source = providerId.toLowerCase() === 'muse' ? text(provider?.source) : '';
+  return [providerId, ...(source ? [source] : []), ...identity].join(':');
 }
 
 // Same triple the OpenCode window merge keys on, so a provider that reorders or
@@ -223,7 +215,7 @@ function nextLimitsUrgencyRefresh(limits, state, nowMs = Date.now(), options = {
       }
       if (!keys.includes(identity)) {
         keys.push(identity);
-        scopes.set(identity, providerScope(provider));
+        scopes.set(identity, scheduledRefreshScope(provider));
       }
     }
   }

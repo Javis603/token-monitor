@@ -75,11 +75,12 @@ test('Unsloth watches only the direct database family, including late SQLite sid
   const ignored = watchIgnoreMatcher('unsloth');
   const roots = watchAttributionRootsForClients('unsloth');
   assert.equal(ignored(dir), false);
-  for (const name of ['studio.db', 'studio.db-wal', 'studio.db-shm']) {
+  for (const name of ['studio.db', 'studio.db-wal']) {
     const file = path.join(dir, name);
     assert.equal(ignored(file), false, name);
     assert.deepEqual(clientsForWatchPath(file, roots), ['unsloth']);
   }
+  assert.equal(ignored(path.join(dir, 'studio.db-shm')), true, 'studio.db-shm');
   for (const name of ['models', 'models/studio.db', 'venv', 'logs', 'other.db', 'studio.db.bak']) {
     assert.equal(ignored(path.join(dir, name)), true, name);
   }

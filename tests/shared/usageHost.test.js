@@ -113,22 +113,22 @@ test('without the worker the collector starts on this thread with the options un
 test('the worker receives data only; callbacks stay with the owner', async () => {
   FakeWorker.reset();
   const coordinator = createUsageHostCoordinator({ Worker: FakeWorker });
-  const { options } = recorder();
+  const { options, events } = recorder();
 
   const first = coordinator.create({
     ...options,
     intervalMs: 60000,
-    startBarrier: Promise.resolve(),
-    dailyHistoryArchiveWriteEnabled: () => true
-  }, { transformSettings: { projectsEnabled: false }, agentPidPath: '/tmp/agent.pid' });
+    onCursorLoginChanged: (...args) => events.push(args),
+    startBarrier: Promise.resolve()
+  }, { transformSettings: { projectsEnabled: false } });
   await flush();
 
   const { workerData } = FakeWorker.last();
   assert.deepEqual(workerData.options, { clients: 'codex', intervalMs: 60000 });
   assert.deepEqual(workerData.transformSettings, { projectsEnabled: false });
-  assert.equal(workerData.agentPidPath, '/tmp/agent.pid');
-  assert.equal(workerData.archiveWritesYieldToAgent, true);
-  assert.deepEqual(workerData.callbacks, { preview: true, error: true, logger: true });
+  assert.deepEqual(workerData.callbacks, { cursorLoginChanged: true, preview: true, error: true, logger: true });
+  FakeWorker.last().reply({ type: 'cursorLoginChanged' });
+  assert.deepEqual(events, [[]]);
 
   coordinator.create({ clients: 'codex', dailyHistoryArchiveWriteEnabled: false });
   first.stop();
@@ -138,7 +138,6 @@ test('the worker receives data only; callbacks stay with the owner', async () =>
   assert.equal(FakeWorker.instances.length, 2);
   const second = FakeWorker.last().workerData;
   assert.equal(second.options.dailyHistoryArchiveWriteEnabled, false);
-  assert.equal(second.archiveWritesYieldToAgent, false);
   assert.deepEqual(second.callbacks, { preview: false, error: false, logger: false });
 });
 
@@ -403,10 +402,9 @@ test('round trip through a real worker thread: transform, archive capture and st
   const { events, options } = recorder();
   const runtime = coordinator.create({
     ...options,
-    dailyHistoryArchiveWriteEnabled: () => false
+    dailyHistoryArchiveWriteEnabled: false
   }, {
-    transformSettings: { projectsEnabled: false },
-    agentPidPath: path.join(sharedDir, 'no-agent.pid')
+    transformSettings: { projectsEnabled: false }
   });
 
   assert.equal(await runtime.tick('preview'), true);
@@ -420,8 +418,7 @@ test('round trip through a real worker thread: transform, archive capture and st
   assert.deepEqual(events.find(([kind]) => kind === 'log'), ['log', 'tick preview']);
   assert.ok(events.some(([kind, event]) => kind === 'diagnostic' && event.code === 'scripted-tick'));
   assert.equal(runtime.getArchiveState().sessionCount, 1);
-  // Rebuilt in the worker from the PID file: no agent is running, so it writes.
-  assert.equal(runtime.getDiagnostics().archiveWriteEnabled, true);
+  assert.equal(runtime.getDiagnostics().archiveWriteEnabled, false);
   assert.equal(runtime.getDiagnostics().clients, 'codex');
 
   assert.equal(await runtime.tick('fail'), false);
@@ -441,8 +438,7 @@ test('a real worker transforms with the settings it was handed, not its own defa
   const coordinator = createUsageHostCoordinator({ workerPath: SCRIPTED_WORKER });
   const { events, options } = recorder();
   const runtime = coordinator.create(options, {
-    transformSettings: { sessionUsageArchiveEnabled: false },
-    agentPidPath: path.join(sharedDir, 'no-agent.pid')
+    transformSettings: { sessionUsageArchiveEnabled: false }
   });
 
   assert.equal(await runtime.tick('watch'), true);
@@ -462,8 +458,7 @@ test('pausing the session archive stops a running worker capturing from the next
   const coordinator = createUsageHostCoordinator({ workerPath: SCRIPTED_WORKER });
   const { options } = recorder();
   const runtime = coordinator.create({ ...options, scriptedSessionId: 'paused' }, {
-    transformSettings: { sessionUsageArchiveEnabled: true },
-    agentPidPath: path.join(sharedDir, 'no-agent.pid')
+    transformSettings: { sessionUsageArchiveEnabled: true }
   });
 
   assert.equal(await runtime.tick('watch'), true);
@@ -482,8 +477,7 @@ test('a settings change is confirmed only after the capture the worker was alrea
   const coordinator = createUsageHostCoordinator({ workerPath: SCRIPTED_WORKER });
   const { events, options } = recorder();
   const runtime = coordinator.create({ ...options, scriptedSessionId: 'in-flight' }, {
-    transformSettings: { sessionUsageArchiveEnabled: true },
-    agentPidPath: path.join(sharedDir, 'no-agent.pid')
+    transformSettings: { sessionUsageArchiveEnabled: true }
   });
   await runtime.tick('watch');
   const updatesBefore = events.filter(([kind]) => kind === 'update').length;
@@ -506,7 +500,7 @@ test('a settings change is confirmed only after the capture the worker was alrea
 
 test('a settings change during a replacement is confirmed only once the previous worker has exited', async () => {
   const coordinator = createUsageHostCoordinator({ workerPath: SCRIPTED_WORKER });
-  const host = { transformSettings: { sessionUsageArchiveEnabled: true }, agentPidPath: path.join(sharedDir, 'no-agent.pid') };
+  const host = { transformSettings: { sessionUsageArchiveEnabled: true } };
   const previous = coordinator.create({ ...recorder().options, scriptedSessionId: 'handover-a' }, host);
   await previous.tick('watch');
 
@@ -565,7 +559,7 @@ test('a real worker that crashes does not leave its subprocess running', { skip:
   const inProcess = fakeInProcessCollector();
   const coordinator = createUsageHostCoordinator({ workerPath: SCRIPTED_WORKER, startCollector: inProcess.startCollector });
   const { events, options } = recorder();
-  const runtime = coordinator.create(options, { agentPidPath: path.join(sharedDir, 'no-agent.pid') });
+  const runtime = coordinator.create(options);
 
   assert.equal(await runtime.tick('spawn'), true);
   const spawned = events.find(([kind, message]) => kind === 'log' && /spawned$/.test(message));
@@ -592,7 +586,7 @@ test('a real worker that crashes hands its pending call to this thread', async (
   const inProcess = fakeInProcessCollector();
   const coordinator = createUsageHostCoordinator({ workerPath: SCRIPTED_WORKER, startCollector: inProcess.startCollector });
   const { events, options } = recorder();
-  const runtime = coordinator.create(options, { agentPidPath: path.join(sharedDir, 'no-agent.pid') });
+  const runtime = coordinator.create(options);
 
   assert.equal(await runtime.tick('crash'), 'in-process tick');
 

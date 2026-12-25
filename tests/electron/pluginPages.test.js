@@ -22,7 +22,8 @@ function fixture(options = {}) {
   const manager = options.manager || { payload: surface => ({ surface, views: Object.fromEntries((demands.at(-1)?.[1] || []).map(ref => [ref, { ref, status: 'ok' }])) }), list: () => ({ plugins: [plugin] }), onViews: () => () => {}, onChanged: () => () => {}, setSurfaceDemand: (surface, refs) => demands.push([surface, refs]) };
   const ipcMain = { handle: (id, fn) => handlers.set(id, fn), removeHandler: id => handlers.delete(id) };
   const pages = createPluginPages({ BrowserWindow: Window, ipcMain, nativeTheme: options.nativeTheme, manager,
-    getSettings: options.getSettings || (() => ({ themeColors: { accent: '#abcdef' }, interfaceFontFamily: 'Georgia', displayFontFamily: 'Arial', reduceMotion: 'on', tokenNumberAnimation: 'count', secret: 'never expose' })), getLocale: () => 'en' });
+    getSettings: options.getSettings || (() => ({ themeColors: { accent: '#abcdef' }, interfaceFontFamily: 'Georgia', displayFontFamily: 'Arial', reduceMotion: 'on', tokenNumberAnimation: 'count', secret: 'never expose' })), getLocale: () => 'en',
+    onWindowClosed: options.onWindowClosed });
   return { pages, handlers, windows, demands, messages, manager, Window, ipcMain };
 }
 test('independent plugin pages follow native visibility and reuse their window', () => {
@@ -49,7 +50,7 @@ test('an open plugin page tracks system colors and preserves its manual palette'
   const settings = { macGlassDarkColors: { muted: '#abcdef' }, themeColors: { bg: '#123456' } };
   const f = fixture({ nativeTheme, getSettings: () => settings });
   f.pages.open('demo/first');
-  for (const [dark, bg] of [[false, '#f6f7f9'], [true, '#0b0c0e'], [false, '#f6f7f9']]) {
+  for (const [dark, bg] of [[false, '#ffffff'], [true, '#121212'], [false, '#ffffff']]) {
     nativeTheme.shouldUseDarkColors = dark;
     nativeTheme.emit('updated');
     const colors = f.messages.at(-1).payload.themeColors;
@@ -61,4 +62,20 @@ test('an open plugin page tracks system colors and preserves its manual palette'
   assert.deepEqual(f.messages.at(-1).payload.themeColors, settings.themeColors);
   f.pages.dispose();
   assert.equal(nativeTheme.listenerCount('updated'), 0);
+});
+
+test('closing a plugin page notifies onWindowClosed after removing it from ownership', () => {
+  let closedCalls = 0;
+  let stillOwned = null;
+  const f = fixture({
+    onWindowClosed() {
+      closedCalls += 1;
+      stillOwned = f.pages.ownsSender(f.windows[0].webContents);
+    }
+  });
+  f.pages.open('demo/first');
+  f.windows[0].destroy();
+  assert.equal(closedCalls, 1);
+  assert.equal(stillOwned, false);
+  f.pages.dispose();
 });

@@ -4,6 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { readViewPreferences } = require('../../src/electron/settings/viewPreferences.mts');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 
 const {
   DEFAULT_HOME_MODULE_ORDER,
@@ -25,22 +27,19 @@ const modules = [
   { id: 'trends', label: 'Activity' }
 ];
 
-test('defaultHomeModulePreferences includes Sessions and shows it by default', () => {
-  assert.equal(DEFAULT_HOME_MODULE_ORDER, 'limits,tool,model,session,device,trends');
+test('defaultHomeModulePreferences includes Sessions and Subscriptions by default', () => {
+  assert.equal(DEFAULT_HOME_MODULE_ORDER, 'limits,tool,model,session,device,trends,subscriptions');
   assert.deepEqual(defaultHomeModulePreferences(), {
-    homeModuleOrder: 'limits,tool,model,session,device,trends',
+    homeModuleOrder: 'limits,tool,model,session,device,trends,subscriptions',
     hiddenHomeModules: 'tool,device'
   });
 });
 
 test('main and renderer Home module options follow the default order', () => {
-  const mainSource = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const rendererSource = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
-  const mainMatch = mainSource.match(/const DEFAULT_HOME_MODULE_LIST = \[([^\]]+)\]\.map/);
   const rendererMatch = rendererSource.match(/const HOME_MODULE_OPTIONS = \[([\s\S]*?)\];/);
-  assert.ok(mainMatch);
   assert.ok(rendererMatch);
-  const mainIds = [...mainMatch[1].matchAll(/'([^']+)'/g)].map((match) => match[1]);
+  const mainIds = readViewPreferences({ homeModuleOrder: [] }, desktopSettings()).preferences.homeModuleOrder.split(',');
   const rendererIds = [...rendererMatch[1].matchAll(/id: '([^']+)'/g)].map((match) => match[1]);
   assert.deepEqual(mainIds, DEFAULT_HOME_MODULE_ORDER.split(','));
   assert.deepEqual(rendererIds, mainIds);
@@ -115,9 +114,10 @@ test('Home limits reset a layout saved before `default` existed, once', () => {
 
   // The marker must come from the saved file: the merged defaults carry it as
   // true, which would skip the reset for every upgrading install.
-  const mainSource = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  assert.match(mainSource, /migrateHomeLimitDisplayMode\(saved\.homeLimitDisplayMode, saved\.homeLimitDisplayModeDefaulted\)/);
-  assert.match(mainSource, /homeLimitDisplayModeDefaulted: true,/);
+  const migrated = readViewPreferences({ homeLimitDisplayMode: 'bars' }, desktopSettings());
+  assert.equal(migrated.homeLimitDisplayModePending, true);
+  assert.equal(migrated.preferences.homeLimitDisplayMode, 'default');
+  assert.equal(desktopSettings().homeLimitDisplayModeDefaulted, true);
 });
 
 test('Home session display falls back to compact for anything but detailed', () => {

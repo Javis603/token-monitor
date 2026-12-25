@@ -11,6 +11,7 @@ const {
   userPromptText
 } = require('./providers/codebuddy/transcript');
 const codebuddyExtension = require('./providers/codebuddy/extension');
+const { readAntigravitySessionEvents } = require('./providers/antigravity/sessionDetail');
 const { readReasonixSessionEvents } = require('./providers/reasonix/sessionDetail');
 const opencodeSession = require('./providers/opencode/session');
 const { createLocalUsageStore } = require('./providers/codex/localUsageStore');
@@ -139,6 +140,38 @@ function codexResponseItemPrompt(payload) {
   return [imageMarker, audioMarker, text].filter(Boolean).join(' ') || null;
 }
 
+function reportsClaudeCacheSplit(usage) {
+  return usage.cache_read_input_tokens != null || usage.cache_creation_input_tokens != null;
+}
+
+// Matches tokscale's duplicate merge: the largest count wins per field, except that `input_tokens`
+// without cache keys is the whole prompt, so a line that reports the cache split supersedes it.
+function mergeClaudeUsage(merged, next) {
+  const largest = (key) => Math.max(num(merged[key]), num(next[key]));
+  const mergedSplit = reportsClaudeCacheSplit(merged);
+  const nextSplit = reportsClaudeCacheSplit(next);
+  let input = largest('input_tokens');
+  if (mergedSplit !== nextSplit) input = (nextSplit ? next.input_tokens : null) ?? merged.input_tokens;
+  return {
+    input_tokens: input,
+    output_tokens: largest('output_tokens'),
+    ...(mergedSplit || nextSplit ? {
+      cache_read_input_tokens: largest('cache_read_input_tokens'),
+      cache_creation_input_tokens: largest('cache_creation_input_tokens')
+    } : {})
+  };
+}
+
+function claudeTokens(usage) {
+  return makeTokens({
+    input: usage.input_tokens,
+    output: usage.output_tokens, // Anthropic folds thinking into output_tokens; no separate reasoning field
+    cacheRead: usage.cache_read_input_tokens,
+    cacheWrite: usage.cache_creation_input_tokens,
+    reasoning: 0
+  });
+}
+
 function parseClaudeTranscript(text) {
   return parseClaudeTranscriptLines(String(text || '').split(/\r?\n/));
 }
@@ -149,8 +182,8 @@ function parseClaudeTranscriptLines(lines) {
   //   1. Resume replay — on resume it re-appends prior transcript entries verbatim, copying their
   //      line `uuid`. Skip any entry whose uuid we've already seen.
   //   2. Content-block split — one assistant API response is written as one line per content block
-  //      (thinking, text, tool_use…), each repeating the SAME message.id and usage. Count that
-  //      usage once and merge the tool names so a single reply is one turn, not N.
+  //      (thinking, text, tool_use…), each repeating the SAME message.id. Earlier lines can hold
+  //      partial usage, so merge usage and tool names into one turn instead of counting N.
   const seenLineUuids = new Set();
   const turnByMessageId = new Map();
   for (const line of lines) {
@@ -165,29 +198,24 @@ function parseClaudeTranscriptLines(lines) {
     const message = obj.message || {};
     const timestamp = obj.timestamp || '';
     if (obj.type === 'assistant' && message.usage) {
-      const u = message.usage;
       const tools = Array.isArray(message.content)
         ? message.content.filter((part) => part && part.type === 'tool_use').map((part) => part.name)
         : [];
       const id = message.id;
       if (id && turnByMessageId.has(id)) {
-        const turn = turnByMessageId.get(id);
-        turn.tools = uniqueTools(turn.tools.concat(tools)); // merge tool_use from a later block of the same reply
+        const reply = turnByMessageId.get(id);
+        reply.usage = mergeClaudeUsage(reply.usage, message.usage);
+        reply.event.tokens = claudeTokens(reply.usage);
+        reply.event.tools = uniqueTools(reply.event.tools.concat(tools)); // merge tool_use from a later block of the same reply
         continue;
       }
       const event = {
         kind: 'turn',
         timestamp,
-        tokens: makeTokens({
-          input: u.input_tokens,
-          output: u.output_tokens, // Anthropic folds thinking into output_tokens; no separate reasoning field
-          cacheRead: u.cache_read_input_tokens,
-          cacheWrite: u.cache_creation_input_tokens,
-          reasoning: 0
-        }),
+        tokens: claudeTokens(message.usage),
         tools: uniqueTools(tools)
       };
-      if (id) turnByMessageId.set(id, event);
+      if (id) turnByMessageId.set(id, { event, usage: message.usage });
       events.push(event);
     } else if (obj.type === 'user') {
       const promptText = claudePromptText(message.content);
@@ -208,6 +236,7 @@ function parseCodexTranscriptData(lines) {
   let sawSessionMeta = false;
   let pendingTools = [];
   let adjacentPrompt = null;
+  let previousUsageCheckpoint = null;
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -276,7 +305,20 @@ function parseCodexTranscriptData(lines) {
         reasoning: u.reasoning_output_tokens
       });
       if (tokens.total === 0) { pendingTools = []; continue; } // empty bookkeeping tick — skip
-      events.push({ kind: 'turn', timestamp: obj.timestamp || '', tokens, tools: uniqueTools(pendingTools) });
+      // Repeated usage records share a timestamp, a cumulative checkpoint and turn usage.
+      // Keep later records with the same counters, including in concatenated archives.
+      const timestamp = obj.timestamp || '';
+      const cumulative = payload.info.total_token_usage;
+      const hasCheckpoint = typeof timestamp === 'string' && timestamp
+        && Number.isSafeInteger(cumulative?.total_tokens) && cumulative.total_tokens > 0;
+      const checkpoint = hasCheckpoint
+        ? [timestamp, cumulative.total_tokens, num(cumulative.input_tokens), num(cumulative.cached_input_tokens),
+          num(cumulative.output_tokens), num(cumulative.reasoning_output_tokens),
+          tokens.input, tokens.cacheRead, tokens.output, tokens.reasoning].join(':')
+        : null;
+      if (checkpoint !== null && checkpoint === previousUsageCheckpoint) continue;
+      previousUsageCheckpoint = checkpoint;
+      events.push({ kind: 'turn', timestamp, tokens, tools: uniqueTools(pendingTools) });
       pendingTools = [];
     }
   }
@@ -514,6 +556,7 @@ function groupEvents(events) {
       const turnEntry = {
         ...(event.type ? { type: event.type } : {}),
         timestamp: event.timestamp,
+        ...(event.replyText ? { replyText: event.replyText } : {}),
         tokens: event.tokens,
         tokensAvailable: event.tokensAvailable !== false,
         tools: event.tools,
@@ -683,10 +726,23 @@ function readCodebuddyExtensionSessionDetail({ sessionId, period, sessionCost, h
   return { found: true, client: 'codebuddy', sessionId, period, exchanges: grouped, totals: totalsOf(grouped, sessionCost) };
 }
 
-function readSessionDetail({ client, sessionId, reasonixSessionRef, period = 'total', sessionCost = 0, home, env, useEnvRoots, deps = {} }) {
+function readSessionDetail({ client, sessionId, reasonixSessionRef, period = 'total', sessionCost = 0, home, env, useEnvRoots, customScanPaths, deps = {} }) {
   if (client === 'opencode') return readOpenCodeSessionDetail({ sessionId, period, deps });
   if (client === 'reasonix') return readReasonixSessionDetail({ sessionId, reasonixSessionRef, period, home, deps });
-  const filePath = resolveSessionFile(client, sessionId, home, { env, useEnvRoots, fs: deps.fs });
+  if (client === 'antigravity') {
+    const { found, events, error } = readAntigravitySessionEvents({ sessionId, home, env, useEnvRoots, customScanPaths });
+    const now = new Date((deps.now || Date.now)());
+    const exchanges = filterExchangesByPeriod(groupEvents(events), period === 'allTime' ? 'total' : period, now);
+    // Match the existing estimate for providers that report tokens but no actual cost.
+    distributeCost(exchanges, sessionCost);
+    return {
+      found, client, sessionId, period, exchanges,
+      totals: totalsOf(exchanges, exchanges.some(exchange => exchange.tokens.total > 0) ? sessionCost : 0),
+      tokenDataUnavailable: exchanges.length > 0 && exchanges.every(exchange => exchange.tokens.total === 0),
+      ...(error ? { error } : {})
+    };
+  }
+  const filePath = resolveSessionFile(client, sessionId, home, { env, useEnvRoots, customScanPaths, fs: deps.fs });
   if (!filePath && client === 'codebuddy') {
     return readCodebuddyExtensionSessionDetail({ sessionId, period, sessionCost, home, env, deps });
   }

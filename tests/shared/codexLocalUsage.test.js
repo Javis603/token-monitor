@@ -6,11 +6,14 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { EventEmitter } = require('node:events');
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { executorIdsFromProcesses, localExecutorIds, localThreadEnvironment } = require('../../src/shared/providers/codex/localExecutor');
 const { createLocalUsageStore, usageCounters } = require('../../src/shared/providers/codex/localUsageStore');
 const { createLocalUsageSource } = require('../../src/shared/providers/codex/localUsageSource');
+const { createCloudOwnershipReader, threadIdsCreatedHere } = require('../../src/shared/providers/codex/cloudOwnership');
 const { collectUsageOnce, projectIdentity, localTodayKey } = require('../../src/shared/collector');
+const { createProjectRootResolver } = require('../../src/shared/projectRoot');
+const { projectIdentityFromPath } = require('../../src/shared/sessionMetadata');
 const { createSessionUsageArchiveStore } = require('../../src/shared/usage/sessionUsageArchiveStore');
 const { captureArchivedClientUsage, normalizeArchivedClientUsage } = require('../../src/shared/usage/clientUsageArchive');
 const { createUsageTransform } = require('../../src/shared/usage/usageTransform');
@@ -215,6 +218,46 @@ test('dates, model changes and project changes preserve request attribution; pro
   assert.equal(disabled.allTime.sessions[`codex:${ID}`].projectLabel, '');
 });
 
+test('a cloud cwd matching a host worktree bypasses local project resolution and its cache', (t) => {
+  const { home, store } = fixture(t);
+  const root = fs.realpathSync.native(home);
+  const repo = path.join(root, 'host-repo');
+  const worktree = path.join(root, 'worktree');
+  fs.mkdirSync(repo);
+  const git = (...args) => execFileSync('git', [
+    '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args
+  ], { cwd: repo, stdio: 'pipe' });
+  git('init', '-q', '-b', 'main');
+  git('commit', '-q', '--allow-empty', '-m', 'init');
+  git('worktree', 'add', '-q', '-b', 'test-worktree', worktree);
+
+  const cacheFile = path.join(root, 'project-roots.json');
+  const resolve = createProjectRootResolver({ cacheFile: () => cacheFile });
+  const resolverCalls = [];
+  const options = {
+    now: AT,
+    projectIdentity(cwd) {
+      resolverCalls.push(cwd);
+      return projectIdentityFromPath(resolve(cwd));
+    }
+  };
+  const cloudId = 'cloud-thread';
+  store.observe(event({ thread: { ...LOCAL, id: cloudId }, cwd: worktree, cloud: true }));
+  const cloud = buildLocalUsageView(store.rows(), options).today.sessions[`codex:${cloudId}`];
+  assert.deepEqual([cloud.projectId, cloud.projectLabel, cloud.usageSource], [
+    projectIdentityFromPath(worktree).projectId, 'worktree', 'codex-dots-local'
+  ]);
+  assert.deepEqual(resolverCalls, []);
+  assert.equal(fs.existsSync(cacheFile), false);
+
+  store.observe(event({ cwd: worktree }));
+  const both = buildLocalUsageView(store.rows(), options).today.sessions;
+  assert.deepEqual(resolverCalls, [worktree]);
+  assert.equal(both[`codex:${ID}`].projectLabel, 'host-repo');
+  assert.equal(both[`codex:${cloudId}`].projectLabel, 'worktree');
+  assert.equal(JSON.parse(fs.readFileSync(cacheFile, 'utf8'))[worktree], repo);
+});
+
 test('hiding Dots excludes its periods and history without deleting the ledger or retaining archive copies', async (t) => {
   const { env, home, store, closeables } = fixture(t);
   store.observe(event());
@@ -371,13 +414,13 @@ class FakeSocket extends EventTarget {
   close() { this.readyState = 3; this.dispatchEvent(new Event('close')); }
 }
 
-function subscriptionFixture(t, listedThreads) {
+function subscriptionFixture(t, listedThreads, { options = {}, deps = {} } = {}) {
   const { store } = fixture(t);
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   const sockets = [];
-  const source = createLocalUsageSource({ store }, {
-    shouldYield: () => false,
+  const source = createLocalUsageSource({ store, ...options }, {
     localExecutorIds: () => new Set(['executor-local']),
+    ...deps,
     readAuth: () => ({ accessToken: 'fixture', accountId: 'account' }),
     makeSocket() {
       const socket = new FakeSocket();
@@ -395,12 +438,15 @@ function subscriptionFixture(t, listedThreads) {
   };
 }
 
-test('discovers Web Work tasks on the local executor alongside legacy Dots tasks', async (t) => {
+test('discovers Web and desktop Work tasks on the local executor alongside legacy Dots tasks', async (t) => {
   const web = { ...LOCAL, id: 'local-web-task', originator: 'codex_work_web', threadSource: 'user' };
+  const desktop = { ...LOCAL, id: 'local-desktop-task', originator: 'codex_work_desktop', threadSource: 'user' };
   const f = subscriptionFixture(t, [
     LOCAL,
     web,
+    desktop,
     { ...web, id: 'wrong-source', threadSource: 'aeon_child' },
+    { ...desktop, id: 'desktop-wrong-source', threadSource: 'aeon_child' },
     { ...web, id: 'native', path: '/rollout.jsonl' },
     { ...web, id: 'other-device', environments: [{ environmentId: 'executor-other', cwd: '/work/project' }] }
   ]);
@@ -408,12 +454,186 @@ test('discovers Web Work tasks on the local executor alongside legacy Dots tasks
   await f.settle();
   assert.deepEqual(
     f.calls('thread/resume').map((item) => item.params.threadId).sort(),
-    [LOCAL.id, web.id].sort()
+    [LOCAL.id, web.id, desktop.id].sort()
   );
   const socket = f.sockets[0];
-  socket.notify('thread/tokenUsage/updated', { threadId: web.id, turnId: 'baseline', tokenUsage: { last: LAST, total: TOTAL } });
-  socket.notify('thread/tokenUsage/updated', { threadId: web.id, turnId: 'work', tokenUsage: { last: LAST, total: addCounters(TOTAL, LAST) } });
-  assert.deepEqual(f.store.rows().map((row) => [row.threadId, row.usage.total]), [[web.id, LAST.totalTokens]]);
+  for (const thread of [web, desktop]) {
+    socket.notify('thread/tokenUsage/updated', { threadId: thread.id, turnId: 'baseline', tokenUsage: { last: LAST, total: TOTAL } });
+    socket.notify('thread/tokenUsage/updated', { threadId: thread.id, turnId: 'work', tokenUsage: { last: LAST, total: addCounters(TOTAL, LAST) } });
+  }
+  assert.deepEqual(
+    f.store.rows().map((row) => [row.threadId, row.usage.total]).sort(),
+    [[desktop.id, LAST.totalTokens], [web.id, LAST.totalTokens]]
+  );
+});
+
+test('desktop state identifies only threads this computer created', () => {
+  const key = (id, host = 'local') => `thread-client-id-v1:${encodeURIComponent(`${host}:${id}`)}`;
+  const ids = threadIdsCreatedHere([
+    { key: key('cloud-mine'), value: JSON.stringify('client-new-thread:abc') },
+    { key: key('remote-host', 'ssh-box'), value: JSON.stringify('client-new-thread:def') },
+    { key: key('other-binding'), value: JSON.stringify('client-other:ghi') },
+    { key: key('not-json'), value: 'client-new-thread:jkl' },
+    { key: 'thread-reference-capability:cloud-other', value: 'true' }
+  ]);
+  assert.deepEqual([...ids], ['cloud-mine']);
+});
+
+test('desktop state reader caches by file signature and clears ownership on unreadable or incompatible state', (t) => {
+  const { home, closeables } = fixture(t);
+  const codexHome = path.join(home, '.codex');
+  const read = createCloudOwnershipReader({ env: { CODEX_HOME: codexHome } });
+  assert.deepEqual(read(), { ids: new Set(), state: 'missing' });
+  fs.mkdirSync(codexHome, { recursive: true });
+  const { DatabaseSync } = require('node:sqlite');
+  const writer = new DatabaseSync(path.join(codexHome, '.codex-global-state.sqlite'));
+  closeables.push(writer);
+  writer.exec('CREATE TABLE settings (scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (scope, key)) WITHOUT ROWID');
+  writer.prepare('INSERT INTO settings VALUES (?, ?, ?)')
+    .run('owner', `thread-client-id-v1:${encodeURIComponent('local:cloud-mine')}`, JSON.stringify('client-new-thread:abc'));
+  const first = read();
+  assert.deepEqual(first, { ids: new Set(['cloud-mine']), state: 'ok' });
+  assert.equal(read(), first, 'an unchanged file is not reopened');
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    fs.chmodSync(codexHome, 0o000);
+    try {
+      assert.deepEqual(read(), { ids: new Set(), state: 'unreadable' });
+    } finally {
+      fs.chmodSync(codexHome, 0o700);
+    }
+    assert.deepEqual(read(), first);
+  }
+  writer.exec('PRAGMA journal_mode = WAL; ALTER TABLE settings RENAME TO previous_settings');
+  assert.deepEqual(read(), { ids: new Set(), state: 'incompatible' });
+});
+
+test('desktop state reader retains ownership while SQLite is locked and refreshes on retry', (t) => {
+  const { home, closeables } = fixture(t);
+  const file = path.join(home, '.codex-global-state.sqlite');
+  const read = createCloudOwnershipReader({ env: { CODEX_HOME: home } });
+  const writer = new (require('node:sqlite').DatabaseSync)(file);
+  closeables.push(writer);
+  writer.exec('CREATE TABLE settings (key TEXT, value TEXT)');
+  writer.prepare('INSERT INTO settings VALUES (?, ?)').run('thread-client-id-v1:local:cloud-mine', JSON.stringify('client-new-thread:abc'));
+  assert.deepEqual(read(), { ids: new Set(['cloud-mine']), state: 'ok' });
+  writer.exec('BEGIN EXCLUSIVE; DELETE FROM settings');
+  fs.utimesSync(file, new Date(), new Date(0));
+  assert.deepEqual(read(), { ids: new Set(['cloud-mine']), state: 'stale' });
+  writer.exec('COMMIT');
+  assert.deepEqual(read(), { ids: new Set(), state: 'ok' });
+});
+
+test('cloud collection uses a baseline and includes only eligible tasks in its visible totals', async (t) => {
+  const cloud = {
+    ...LOCAL, id: 'cloud-mine', name: 'Cloud task', originator: 'codex_cloud', threadSource: 'user',
+    environments: [{ environmentId: 'cloud-env-1', environmentConfigId: 'config', cwd: '/workspace/repo' }]
+  };
+  let ownership = { ids: new Set(['cloud-mine', 'cloud-resumed', 'cloud-native']), state: 'ok' };
+  const f = subscriptionFixture(t, [
+    LOCAL,
+    cloud,
+    { ...cloud, id: 'cloud-from-web' },
+    { ...cloud, id: 'cloud-resumed' },
+    { ...cloud, id: 'cloud-native', path: '/rollout.jsonl' }
+  ], {
+    options: { workUsage: false, cloudUsage: true },
+    deps: {
+      localExecutorIds: () => { throw new Error('cloud-only collection must not probe local executors'); },
+      readCloudOwnership: () => ownership
+    }
+  });
+  f.source.start();
+  await f.settle();
+  assert.deepEqual(f.calls('thread/list').map((item) => item.params.originators), [['codex_cloud']]);
+  assert.deepEqual(f.calls('thread/resume').map((item) => item.params.threadId).sort(), ['cloud-mine', 'cloud-resumed']);
+  const socket = f.sockets[0];
+  const notify = (threadId, turnId, last, total) => socket.notify('thread/tokenUsage/updated', { threadId, turnId, tokenUsage: { last, total } });
+  notify('cloud-mine', 'first', LAST, LAST);
+  notify('cloud-mine', 'second', LAST, addCounters(LAST, LAST));
+  // An attach snapshot and its duplicate both establish zero recorded usage.
+  notify('cloud-resumed', 'midway', LAST, TOTAL);
+  notify('cloud-resumed', 'midway', LAST, TOTAL);
+  notify('cloud-resumed', 'later', LAST, addCounters(TOTAL, LAST));
+  notify('cloud-from-web', 'other-device', LAST, LAST);
+  assert.deepEqual(
+    f.store.rows().map((row) => [row.threadId, row.turnId, row.cwd, row.usage.total]),
+    [
+      ['cloud-mine', 'second', '/workspace/repo', LAST.totalTokens],
+      ['cloud-resumed', 'later', '/workspace/repo', LAST.totalTokens]
+    ]
+  );
+  assert.equal(f.source.getDiagnostics().cloudThreadsCreatedHere, 3);
+  assert.ok(f.store.rows().every(row => row.cloud));
+  assert.equal(f.source.getDiagnostics().cloudOwnershipState, 'ok');
+  const { home, env } = fixture(t);
+  const options = {
+    clients: 'codex', homeDir: home, env, codexDotsEnabled: false, codexCloudEnabled: true,
+    codexLocalUsageStore: f.store, runTokscale: async () => ({ entries: [] }),
+    runGraph: async () => ({ contributions: [] }), lookupModelPricing: async () => ({})
+  };
+  const visible = await collectUsageOnce(options);
+  const hidden = await collectUsageOnce({ ...options, codexDotsVisible: false });
+  assert.equal(visible.today.totalTokens, LAST.totalTokens * 2);
+  assert.equal(hidden.today.totalTokens, 0);
+  assert.equal(f.store.rows().length, 2);
+  ownership = { ids: new Set(), state: 'incompatible' };
+  await f.tick();
+  assert.equal(f.source.getDiagnostics().cloudOwnershipState, 'incompatible');
+  assert.equal(f.source.getDiagnostics().subscriptions, 0);
+  notify('cloud-mine', 'after-schema-change', LAST, addCounters(TOTAL, LAST));
+  assert.equal(f.store.rows().length, 2);
+});
+
+test('cloud reconnect does not count a replayed first snapshot above the checkpoint', async (t) => {
+  const cloud = { ...LOCAL, originator: 'codex_cloud', threadSource: 'user' };
+  const f = subscriptionFixture(t, [cloud], {
+    options: { workUsage: false, cloudUsage: true },
+    deps: { readCloudOwnership: () => ({ ids: new Set([ID]), state: 'ok' }) }
+  });
+  f.source.start();
+  await f.settle();
+  const notify = (socket, total) => socket.notify('thread/tokenUsage/updated', {
+    threadId: ID, turnId: 'turn', tokenUsage: { last: LAST, total }
+  });
+  notify(f.sockets[0], LAST);
+  notify(f.sockets[0], addCounters(LAST, LAST));
+  f.sockets[0].close();
+  await f.tick(5000);
+  assert.equal(f.sockets.length, 2);
+  notify(f.sockets[1], TOTAL);
+  assert.equal(f.store.rows().length, 1);
+  notify(f.sockets[1], addCounters(TOTAL, LAST));
+  assert.deepEqual(f.store.rows().map((row) => row.usage.total), [LAST.totalTokens, LAST.totalTokens]);
+});
+
+test('an active thread that changes between cloud and Work unsubscribes before reattaching', async (t) => {
+  const cloud = { ...LOCAL, originator: 'codex_cloud', threadSource: 'user' };
+  const f = subscriptionFixture(t, [cloud], {
+    options: { cloudUsage: true },
+    deps: { readCloudOwnership: () => ({ ids: new Set([ID]), state: 'ok' }) }
+  });
+  f.source.start();
+  await f.settle();
+  const socket = f.sockets[0];
+  socket.threads = [LOCAL];
+  await f.tick();
+  socket.threads = [cloud];
+  await f.tick();
+  assert.deepEqual(socket.sent.map(({ method }) => method).filter((method) => /^thread\/(?:resume|unsubscribe)$/.test(method)), [
+    'thread/resume', 'thread/unsubscribe', 'thread/resume', 'thread/unsubscribe', 'thread/resume'
+  ]);
+});
+
+test('local Work keeps its first-notification baseline when cloud collection is also enabled', async (t) => {
+  const f = subscriptionFixture(t, [LOCAL], {
+    options: { cloudUsage: true },
+    deps: { readCloudOwnership: () => ({ ids: new Set(), state: 'ok' }) }
+  });
+  f.source.start();
+  await f.settle();
+  assert.deepEqual(f.calls('thread/list')[0].params.originators, ['codex_work_cca', 'codex_work_web', 'codex_work_desktop', 'codex_cloud']);
+  f.sockets[0].notify('thread/tokenUsage/updated', { threadId: ID, turnId: 'first', tokenUsage: { last: LAST, total: LAST } });
+  assert.deepEqual(f.store.rows(), []);
 });
 
 test('historical idle threads never resume, including after reconnect; newly active work still records usage', async (t) => {
@@ -781,7 +1001,8 @@ for (const [protocol, executorCommand] of [
   });
 }
 
-test('a live notification drives the real collector debounce and exact warm period update', { timeout: 5000 }, async (t) => {
+// Usually under 1s; overloaded Windows runners have taken over 8s here.
+test('a live notification drives the real collector debounce and exact warm period update', { timeout: 20000 }, async (t) => {
   const { home, env, store } = fixture(t);
   const socket = new FakeSocket();
   const sourceModule = require('../../src/shared/providers/codex/localUsageSource');
@@ -821,7 +1042,6 @@ test('a live notification drives the real collector debounce and exact warm peri
   await runtime.whenIdle();
   await source.whenIdle();
   assert.equal(scans, 3);
-  assert.equal(store.agentObserverRequested(), true);
   socket.notify('thread/tokenUsage/updated', { threadId: ID, turnId: 'baseline', tokenUsage: { last: LAST, total: TOTAL } });
   socket.notify('thread/tokenUsage/updated', { threadId: ID, turnId: 'turn-1', tokenUsage: { last: LAST, total: addCounters(TOTAL, LAST) } });
   const summary = await received;
@@ -832,10 +1052,9 @@ test('a live notification drives the real collector debounce and exact warm peri
   runtime.stop();
   await runtime.whenIdle();
   assert.equal(runtime.getDiagnostics().codexLocalUsage.state, 'stopped');
-  assert.equal(store.agentObserverRequested(), false);
 });
 
-test('visibility switches preserve the live subscription and fence an in-flight visible result', { timeout: 5000 }, async (t) => {
+test('visibility switches preserve the live subscription and fence an in-flight visible result', { timeout: 20000 }, async (t) => {
   const { home, env, store } = fixture(t);
   const socket = new FakeSocket();
   const sourceModule = require('../../src/shared/providers/codex/localUsageSource');
@@ -1010,7 +1229,6 @@ for (const [protocol, executorCommand] of [
     const sockets = [];
     const source = createLocalUsageSource({ store }, {
       pollMs: 5, idlePollMs: 5,
-      shouldYield: () => false,
       localExecutorIds: () => executorIdsFromProcesses(executorCommand),
       readAuth: () => ({ accessToken: 'fixture', accountId: 'account' }),
       makeSocket() {
@@ -1048,12 +1266,11 @@ for (const [protocol, executorCommand] of [
   });
 }
 
-test('an enabled source without a local executor never opens a socket; agent ownership avoids probes', async (t) => {
+test('an enabled source without a local executor never opens a socket; a busy observer lease avoids probes', async (t) => {
   const { store } = fixture(t);
   let scans = 0;
   let sockets = 0;
   const deps = {
-    shouldYield: () => false,
     localExecutorIds: () => { scans += 1; return new Set(); },
     readAuth: () => ({ accessToken: 'fixture', accountId: 'account' }),
     makeSocket: () => { sockets += 1; return { socket: new FakeSocket() }; }
@@ -1064,7 +1281,8 @@ test('an enabled source without a local executor never opens a socket; agent own
   assert.equal(scans, 1);
   assert.equal(sockets, 0);
   source.stop();
-  const standby = createLocalUsageSource({ store }, { ...deps, shouldYield: () => true });
+  assert.equal(store.claimObserver('another-observer'), true);
+  const standby = createLocalUsageSource({ store }, deps);
   standby.start();
   await standby.whenIdle();
   assert.equal(standby.getDiagnostics().state, 'standby');
@@ -1080,7 +1298,6 @@ test('an inconclusive executor probe retains the active local usage connection',
   const source = createLocalUsageSource({ store }, {
     pollMs: 5,
     idlePollMs: 30000,
-    shouldYield: () => false,
     localExecutorIds: () => (++scans === 1 ? new Set(['executor-local']) : null),
     readAuth: () => ({ accessToken: 'fixture', accountId: 'account' }),
     makeSocket: () => { queueMicrotask(() => socket.dispatchEvent(new Event('open'))); return { socket }; },
@@ -1173,7 +1390,6 @@ test('live model attribution prefers a turn-linked reroute and otherwise uses th
   const { store } = fixture(t);
   const socket = new FakeSocket();
   const source = createLocalUsageSource({ store }, {
-    shouldYield: () => false,
     localExecutorIds: () => new Set(['executor-local']),
     readAuth: () => ({ accessToken: 'fixture', accountId: 'account' }),
     makeSocket: () => { queueMicrotask(() => socket.dispatchEvent(new Event('open'))); return { socket }; },

@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { stripTypeScriptTypes } = require('node:module');
 const js = require('@eslint/js');
 const globals = require('globals');
 const { includeIgnoreFile } = require('@eslint/compat');
@@ -25,7 +26,23 @@ module.exports = [
   },
 
   {
-    files: ['tests/fixtures/trusted-plugin/**/*.mjs', 'plugins/quota-alerts/**/*.mjs', 'plugins/openai-api-credit/**/*.mjs'],
+    files: ['src/agent/**/*.mjs', 'scripts/update-model-intelligence.mjs', 'leaderboard/scripts/**/*.mjs'],
+    languageOptions: { sourceType: 'module' },
+  },
+
+  {
+    // Lint the JavaScript Node runs. Strip mode preserves source positions.
+    // Leave fixes disabled on processed text; tsc checks the original types.
+    files: ['src/**/*.mts'],
+    languageOptions: { sourceType: 'module' },
+    processor: {
+      preprocess: source => [stripTypeScriptTypes(source)],
+      postprocess: messages => messages.flat(),
+    },
+  },
+
+  {
+    files: ['tests/fixtures/trusted-plugin/**/*.mjs', 'plugins/model-intelligence/**/*.mjs', 'plugins/quota-alerts/**/*.mjs', 'plugins/openai-api-credit/**/*.mjs'],
     languageOptions: { sourceType: 'module', globals: globals.browser },
   },
 
@@ -57,8 +74,8 @@ module.exports = [
   },
 
   {
-    // Cloudflare Worker is ESM with service-worker runtime globals
-    files: ['worker/**/*.js'],
+    // Cloudflare Workers are ESM with service-worker runtime globals
+    files: ['worker/**/*.js', 'leaderboard/src/**/*.js'],
     languageOptions: {
       sourceType: 'module',
       globals: { ...globals.serviceworker, ...globals.browser },

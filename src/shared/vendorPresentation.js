@@ -78,10 +78,14 @@
     { id: 'jcode', color: '#000000', widgetInk: true },
     { id: 'junie', color: '#47E054' },
     { id: 'opencodereview', color: '#2BDE5E' },
+    { id: 'raven', color: '#D99400' },
+    { id: 'augment', color: '#1AA049' },
     // Not tracked clients: model vendors and limits providers. A vendor shares
     // the colour of the client it names (moonshot/kimi, zai/zaiteam, xai/grok).
     { id: 'openrouter', label: 'OpenRouter', color: '#6566F1' },
     { id: 'deepseek', label: 'DeepSeek', color: '#4d6bfe' },
+    { id: 'ernie', label: 'ERNIE', color: '#167ADF' },
+    { id: 'longcat', label: 'LongCat', color: '#29E154' },
     { id: 'xai', label: 'xAI', color: '#000000', mask: 'grok', widgetInk: true },
     { id: 'meta', label: 'Meta', color: '#1d65c1', widgetColor: '#4385DB' },
     { id: 'moonshot', label: 'Moonshot', color: '#16191e', widgetInk: true },
@@ -113,10 +117,10 @@
     { id: 'sub2api' }
   ].map((entry) => Object.freeze(entry)));
 
-  // A client can use different artwork and ink from the model vendor sharing
-  // its accounting id. These defaults do not rename either identity.
+  // A client can use different artwork from the model vendor sharing its
+  // accounting id. The colour stays shared, and neither identity is renamed.
   const CLIENT_PRESENTATION = Object.freeze({
-    gemini: Object.freeze({ icon: 'gemini-cli', color: '#1E1E2E', fullColor: true, widgetInk: true })
+    gemini: Object.freeze({ icon: 'gemini-cli' })
   });
 
   // What an id with no entry, or an unrecognised model, is painted with.
@@ -154,6 +158,44 @@
     };
   }
 
+  function modelVendorFor(model) {
+    const name = String(model || '').toLowerCase();
+    if (/^(cursor-)?auto$/.test(name)) return 'cursor';
+    if (/(?:^\s*|[/])ernie(?:[-_.:\s][^/]*)?$/.test(name)) return 'ernie';
+    if (/claude|anthropic|sonnet|opus|haiku/.test(name)) return 'claude';
+    if (/gpt|openai|codex|^o[134](?:-|$)|o[134]-(mini|pro|preview)|chatgpt/.test(name)) return 'codex';
+    if (/gemini|gemma|google/.test(name)) return 'gemini';
+    if (/grok|xai/.test(name)) return 'xai';
+    if (/deepseek/.test(name)) return 'deepseek';
+    if (/nemotron|nvidia/.test(name)) return 'nvidia';
+    if (/llama|meta|(?:^|[^a-z0-9])muse-(?:spark|wonder|glimmer|image|voice)(?:-|$)/.test(name)) return 'meta';
+    if (/mistral|mixtral|codestral/.test(name)) return 'mistral';
+    if (/qwen|qwq|qvq|qmodel/.test(name)) return 'qwen';
+    // Kimi's coding-plan catalog also serves bare `k2`/`k3` ids with no `kimi`
+    // prefix (`k3`, `k3-256k`), which the name alternatives cannot see. The
+    // delimited-token alternative mirrors Tokscale's provider identity, and the
+    // two `-agent` ids stay explicit because their suffix is alphanumeric.
+    // Kept inside the same pattern — the widget copies these regexes verbatim
+    // (tests/electron/widgetVendorParity.test.js), so a `||` second test would
+    // drift the two resolvers apart.
+    if (/kimi|moonshot|k2d6-agent|k3-agent|(?:^|[^a-z0-9])k[23](?:[^a-z0-9]|$)/.test(name)) return 'kimi';
+    if (/chatglm|\bglm-|\bzai\b|z\.ai|zhipu/.test(name)) return 'zai';
+    if (/cohere|command-r/.test(name)) return 'cohere';
+    if (/mimo|xiaomi/.test(name)) return 'xiaomi';
+    if (/minimax|\babab/.test(name)) return 'minimax';
+    if (/doubao|\bseed(?:-|$)/.test(name)) return 'doubao';
+    if (/longcat/.test(name)) return 'longcat';
+    if (/stepfun|step-/.test(name)) return 'stepfun';
+    if (/hy\d|hunyuan/.test(name)) return 'hunyuan';
+    if (/^swe[-_]|devin|cognition/.test(name)) return 'devin';
+    // Inkling (Thinking Machines Lab): bare ids like `inkling-2-small`, plus the
+    // OpenRouter vendor prefix. `thinking[ -]?machines` cannot catch `-thinking`
+    // model suffixes — it requires "machines" to follow.
+    if (/inkling|thinking[ -]?machines/.test(name)) return 'thinkingmachines';
+    if (/^big-pickle$/.test(name)) return 'opencode'; // OpenCode Zen stealth model — no vendor hint in the name
+    return null;
+  }
+
   function trayIconFile(id) {
     const entry = CLIENT_PRESENTATION[id] || byId.get(id);
     return entry ? entry.trayIcon || iconFile(entry) : id;
@@ -172,11 +214,7 @@
       const client = CLIENT_PRESENTATION[entry.id];
       if (client) {
         style.modelIcon = iconFile(entry);
-        style.modelColor = entry.widgetColor || entry.color;
         style.icon = client.icon;
-        if (client.widgetInk) { style.ink = true; delete style.color; }
-        else style.color = client.color;
-        if (client.fullColor) style.fullColor = true;
       }
       if (Object.keys(style).length) palette[entry.id] = style;
     }
@@ -193,6 +231,7 @@
     VENDOR_PRESENTATION,
     trayIconFile,
     vendorColors,
+    modelVendorFor,
     widgetVendorPalette
   };
 });

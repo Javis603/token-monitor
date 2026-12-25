@@ -5,7 +5,7 @@ const { app, BrowserWindow, ipcMain, session, utilityProcess, protocol, nativeIm
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const vm = require('node:vm');
+const { desktopSettings } = require('../tests/fixtures/desktopSettings');
 const assert = require('node:assert/strict');
 const { createPluginRuntime, registerPluginScheme } = require('../src/electron/plugins/runtime');
 const root = path.resolve(__dirname, '..');
@@ -74,27 +74,13 @@ const errors=[];
 const nativeProofSurfaces = new Map();
 const deadline=setTimeout(()=>{console.error('UI deadline',errors);app.exit(1);},45000);
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-function defaults() {
-  const source = fs.readFileSync(path.join(root, 'src/electron/main.js'), 'utf8');
-  const fn = source.slice(source.indexOf('function defaultSettings()'), source.indexOf('\nfunction normalizeCollectionMode('));
-  return vm.runInNewContext(fn + ';defaultSettings()', {
-    process: { env: {} }, HUB_DEFAULT_PORT: 17321, HOME_LIMIT_ACCOUNT_COUNT_DEFAULT: 3,
-    ...require('../src/shared/limits/collector'), ...require('../src/shared/currency'),
-    ...require('../src/shared/trayLayout'), ...require('../src/shared/clientTracking'),
-    ...require('../src/electron/syncUploadScheduler'), ...require('../src/electron/syncContentRuntime'),
-    ...require('../src/electron/renderer/viewDisplayPreferences'), ...require('../src/electron/renderer/homeModulePreferences'),
-    ...require('../src/electron/limits/accountSettings'),
-    fontSettingsApi: require('../src/shared/fontSettings'), pluginPlacements: require('../src/shared/plugins/placements'),
-    normalizeHistoryIntervalMs: () => 60000, defaultDeviceId: () => 'fixture', defaultLimitProviderOrder: () => ''
-  });
-}
 async function waitFor(source,label){
  for(let i=0;i<150;i++){if(await win.webContents.executeJavaScript(`Boolean(${source})`))return;await pause(40);}
  console.error(await win.webContents.executeJavaScript("({text:document.body.innerText,plugins:state.pluginCatalog})"));
  throw Error(`Timed out: ${label}`);
 }
 app.whenReady().then(async () => {
-  let settings = { ...defaults(), language: 'zh-TW', locale: 'zh-TW', systemGlass: false, reduceMotion: 'on', tokenNumberAnimation: 'off', refreshMs: 3600000, limitProviders:'codex,claude', limitsHistoryOpenMode:'off' };
+  let settings = { ...desktopSettings(), language: 'zh-TW', locale: 'zh-TW', systemGlass: false, reduceMotion: 'on', tokenNumberAnimation: 'off', refreshMs: 3600000, limitProviders:'codex,claude', limitsHistoryOpenMode:'off' };
   const period = { totalTokens: 125000, costUsd: 4.25, inputTokens: 100000, outputTokens: 25000, cachedInputTokens: 0, sessions: [], models: { 'gpt-5': 100000, 'claude-sonnet': 25000 }, modelCosts: { 'gpt-5': 3.25, 'claude-sonnet': 1 }, clients: { codex: 125000 }, clientCosts: { codex: 4.25 }, devices: [], projects: { fixture: { label: 'Synthetic project', tokens: 125000, costUsd: 4.25, clients: { codex: 125000 } } } };
   const stats = { updatedAt: new Date().toISOString(), periods: { today: period, month: { ...period, totalTokens: 750000 }, allTime: period }, devices: [], limits: { providers: ['codex','claude'].map((provider,i)=>({provider,status:'ok',plan:i?'Max':'Pro',updatedAt:new Date().toISOString(),windows:[{kind:'session',usedPercent:i?36:18,remainingPercent:i?64:82,resetsAt:new Date(Date.now()+7200000).toISOString()},{kind:'weekly',usedPercent:i?58:27,remainingPercent:i?42:73,resetsAt:new Date(Date.now()+3*86400000).toISOString()}]})) } };
   win = new BrowserWindow({ show: true, width: 440, height: 760, backgroundColor: '#17181a', webPreferences: { preload: path.join(root, 'src/electron/preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, ...(process.env.TM_UPDATE_CONSENT === '1' ? { backgroundThrottling: false, offscreen: true } : {}) } });
@@ -150,8 +136,11 @@ app.whenReady().then(async () => {
   };
   if (process.env.TM_PLUGIN_NATIVE_SURFACES_PROOF === '1') {
     await require('./plugin-native-surfaces-proof.cjs')({ BrowserWindow, ipcMain, win, runtime, settings, stats, root, evidence, js, waitFor, capture, nativeProofSurfaces });
+    // Close the last subscriber before the runtime unregisters its IPC handlers.
+    win.destroy();
+    await runtime.dispose();
     console.log('PASS native plugin quota surfaces. Evidence:', evidence);
-    await runtime.dispose(); win.destroy(); clearTimeout(deadline); app.exit(0); return;
+    clearTimeout(deadline); app.exit(0); return;
   }
   if (process.env.TM_PLUGIN_SETTINGS_AUTOSAVE_PROOF === '1') {
     if(process.env.TM_PLUGIN_SETTINGS_SOURCE){
@@ -501,7 +490,7 @@ app.whenReady().then(async () => {
     const selectKeys=['fontFamily','fontSize','backgroundColor','paddingTop','paddingRight','borderRadius','borderTopColor'];
     return {
       select:style(document.querySelector('[data-quota-mode]'),selectKeys),builtinSelect:style(document.getElementById('languageInput'),selectKeys),
-      textarea:style(box.querySelector('textarea'),inputKeys),builtinTextarea:style(document.querySelector('#cursorManualPanel textarea'),inputKeys),
+      textarea:style(box.querySelector('textarea'),inputKeys),builtinTextarea:style(document.getElementById('cursorManualInput'),inputKeys),
       button:style(box.querySelector('[data-credential-action=save]'),['fontSize','paddingLeft','paddingRight','borderRadius','minHeight']),builtinButton:style(document.getElementById('minimaxKeySubmit'),['fontSize','paddingLeft','paddingRight','borderRadius','minHeight']),
       label:style(box.querySelector('label'),['fontSize','color','gap']),builtinLabel:style(document.getElementById('minimaxApiKeyInput').closest('label'),['fontSize','color','gap']),
       note:style(box.querySelector('.settings-note'),['fontSize','color','lineHeight']),builtinNote:style(document.getElementById('networkProxyNote'),['fontSize','color','lineHeight'])
@@ -593,13 +582,19 @@ app.whenReady().then(async () => {
   await js(`document.querySelector('[data-limit-module="plugin:synthetic-limits:one"]').scrollIntoView({block:'center'})`);
   await capture('settings-author.png');
   await js(`els.settingsPanel.scrollTop=${settingsScroll}`);
-  const moduleTags = id => js(`[...document.querySelectorAll('[data-provider="plugin:synthetic-limits:${id}"] .limit-provider-tags .limit-provider-tag')].map(node=>node.textContent)`);
-  assert.deepEqual(await moduleTags('one'), ['OAuth/Web/CLI','作者團隊池']);
-  assert.deepEqual(await moduleTags('two'), ['API 金鑰','作者自填池','Token Plan']);
+  // The row shows author tags beside the switch. Capability labels remain
+  // available to the presentation API but are not repeated in the row.
+  const capabilities = id => js(`limitProviderPresentationApi.pluginLimitCapabilityTags(state.pluginCatalog.limits.modules.find(m=>m.id==='plugin:synthetic-limits:${id}')).filter(tag=>tag.kind==='capability').map(translatedLimitProviderTag)`);
+  assert.deepEqual(await capabilities('one'), ['OAuth/Web/CLI']);
+  assert.deepEqual(await capabilities('two'), ['API 金鑰']);
+  const moduleTags = id => js(`[...document.querySelectorAll('[data-provider="plugin:synthetic-limits:${id}"] .limit-provider-actions .limit-provider-tag')].map(node=>node.textContent)`);
+  assert.deepEqual(await moduleTags('one'), ['作者團隊池']);
+  assert.deepEqual(await moduleTags('two'), ['作者自填池','Token Plan']);
   await capture('settings-mixed.png');
   await js("tokenMonitor.updateSettings({language:'en',locale:'en'})");
   await waitFor(`document.querySelector('[data-provider="plugin:synthetic-limits:two"]').textContent.includes('Custom pool')`,'localized custom label');
-  assert.deepEqual(await moduleTags('two'), ['API key','Custom pool','Token Plan']);
+  assert.deepEqual(await capabilities('two'), ['API key']);
+  assert.deepEqual(await moduleTags('two'), ['Custom pool','Token Plan']);
   await js("tokenMonitor.updateSettings({language:'zh-TW',locale:'zh-TW'})");
   await waitFor(`document.querySelector('[data-provider="plugin:synthetic-limits:two"]').textContent.includes('作者自填池')`,'restore localized labels');
   const statusSelector = '[data-provider="plugin:synthetic-limits:one"] .plugin-limit-status';
@@ -612,7 +607,7 @@ app.whenReady().then(async () => {
     await runtime.refreshLimits();
     await js("openSettingsPanel();setSettingsSectionExpanded('limits',true);renderLimitProviderCheckboxes()");
     await waitFor(`document.querySelector(${JSON.stringify(statusSelector)})?.textContent===${JSON.stringify(label)}`,'right-side '+status);
-    assert.equal(await js(`document.querySelectorAll('[data-provider="plugin:synthetic-limits:one"] .limit-provider-tags .limit-provider-tag-status').length`),0,'no duplicate left status');
+    assert.equal(await js(`document.querySelectorAll('[data-provider="plugin:synthetic-limits:one"] .limit-provider-tag-status').length`),0,'no duplicate status');
     await capture('settings-'+status+'.png');
   }
   await runtime.manager.call('synthetic-limits','fixture-status',{status:'ok'});
@@ -646,7 +641,7 @@ app.whenReady().then(async () => {
   await js("tokenMonitor.updateSettings({limitsEnabled:true,limitProviders:'claude,plugin:synthetic-limits:two'})");
   await js("openViewFromTray('limits')");
   await waitFor("document.querySelectorAll('#limitsPanel > *').length===2",'visibility');
-  assert.equal((await moduleTags('one')).includes('自動'),false,'unchecked module has no host automatic sampling badge');
+  assert.equal((await capabilities('one')).includes('自動'),false,'unchecked module has no host automatic sampling badge');
   await js("tokenMonitor.plugins.setEnabled('synthetic-limits',false)");
   await waitFor("state.pluginCatalog?.limits?.modules?.length===0",'disable removes modules');
   await waitFor("quotaViewEvents.some(event=>event.id==='one'&&event.type==='dispose')",'disable disposes author view');
@@ -671,10 +666,23 @@ app.whenReady().then(async () => {
   await js("openSettingsPanel();setSettingsSectionExpanded('limits',true);renderLimitProviderCheckboxes()");
   await waitFor(`document.querySelector('[data-provider="plugin:synthetic-limits:two"]').textContent.includes('更新後自填池')`,'updated custom labels');
   assert.equal(await js("!!document.getElementById('limitProviderDisclosure-plugin:synthetic-limits:plain')"),false,'module with no controls has no empty disclosure');
-  await js("setLimitProviderSettingsExpanded('plugin:synthetic-limits:native')");
+  // Newly installed modules are in the collapsed disabled group. The host
+  // mounts the credential editor only when its row is actually visible.
+  await js("document.getElementById('limitProviderDisabledGroupToggle').click()");
+  await js("document.getElementById('limitProviderDisclosure-plugin:synthetic-limits:native').click()");
   const defaultBox=`document.querySelector('[data-limit-module="plugin:synthetic-limits:native"] .plugin-credential-form')`;
   await waitFor(defaultBox,'host default credentials without author view');
-  await js(`${defaultBox}.scrollIntoView({block:'center'})`);await pause(150);
+  // Offscreen editors defer updates. Let both disclosures settle before scrolling
+  // and wait for the editor to enter the viewport before the external write.
+  await waitFor("!document.getElementById('limitProviderDisabledGroup').getAnimations({subtree:true}).some(a => a.effect.getTiming().iterations !== Infinity)", 'disclosures settled');
+  await js(`new Promise(resolve => {
+    const editor = ${defaultBox};
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) { observer.disconnect(); resolve(true); }
+    });
+    editor.scrollIntoView({block:'center'});
+    observer.observe(editor);
+  })`);
   await js("tokenMonitorTrustedPlugins.host('synthetic-limits','credentials.update',{moduleId:'native',expectedRevision:0,patch:{cookies:'synthetic=partial'}})");
   await waitFor(`${defaultBox}.querySelector('[role=status]').textContent===t('plugins.credentials.partial')`,'partial saved status');
   assert.equal(await js(`${defaultBox}.querySelector('[data-credential-action=clear]').hidden`),false,'partial saved fields enable clear');
@@ -685,6 +693,7 @@ app.whenReady().then(async () => {
   await js(`(()=>{const input=${defaultBox}.querySelector('input');input.value='synthetic-token';input.dispatchEvent(new Event('input'));${defaultBox}.querySelector('[data-credential-action=save]').click();})()`);
   await waitFor(`${defaultBox}.querySelector('[role="status"]').textContent===t('plugins.credentials.configured')`,'host default form saves');
   assert.equal((await runtime.manager.call('synthetic-limits','fixture-read',{moduleId:'native'})).configured,true);
+  await js(`${defaultBox}.querySelector('[data-credential-action=edit]').click()`);
   await js(`${defaultBox}.querySelector('input').value='unsaved';${defaultBox}.querySelector('input').dispatchEvent(new Event('input'))`);
   assert.equal(await js("pluginViewHost.hasUnsavedChanges(['synthetic-limits'])"),true,'default form participates in existing unsaved-work lifecycle');
   await js(`${defaultBox}.querySelector('input').value='synthetic-token';${defaultBox}.querySelector('input').dispatchEvent(new Event('input'));${defaultBox}.querySelector('[data-credential-action=save]').click()`);

@@ -44,25 +44,20 @@ async function runManualDeviceRefresh(runtime, options = {}) {
     await limitsTask.catch(() => {});
     return;
   }
-  await runtime.tick('manual', {
+  return runtime.tick('manual', {
+    ...(options.todayOnly === true && options.forceHistory !== true
+      ? { todayOnly: true, refreshTodayHistory: true, refreshWsl: true }
+      : {}),
     forceHistory: options.forceHistory === true,
-    // Cursor and Antigravity only move when their sync subprocess runs, and that
-    // is throttled to once per 5 minutes. Without this the refresh button cannot
-    // change their numbers at all, which reads as a broken button rather than as
-    // a throttle. Opt-in for the same reason forceHistory is: the settings and
-    // account flows refresh constantly and must not pay for the spawns.
+    ...(options.reportHistoryOutcome ? { reportHistoryOutcome: true } : {}),
+    // The separate full-history action can bypass source sync throttling.
     forceSelfSync: options.forceSelfSync === true
   });
 }
 
-function canRefreshUsageRuntime(mode, isExternalAgentActive) {
-  return mode === 'local' || !isExternalAgentActive();
-}
-
-function drainPendingUsageClientRefreshes(pendingRefreshes, runtime, onError, options = {}) {
+function drainPendingUsageClientRefreshes(pendingRefreshes, runtime, onError) {
   const pending = [...pendingRefreshes.values()];
   pendingRefreshes.clear();
-  if (options.enabled === false) return;
   for (const entry of pending) {
     void Promise.resolve()
       .then(() => runtime.refreshClient(entry.clientId, entry.options))
@@ -71,7 +66,6 @@ function drainPendingUsageClientRefreshes(pendingRefreshes, runtime, onError, op
 }
 
 module.exports = {
-  canRefreshUsageRuntime,
   drainPendingUsageClientRefreshes,
   limitRefreshOutcome,
   runLimitInvalidation,

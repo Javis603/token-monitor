@@ -37,7 +37,7 @@ test('renderer includes a dedicated service status panel and Status view option'
   assert.match(html, /<section id="serviceStatusPanel" class="service-status-panel hidden"><\/section>/);
   assert.match(html, /<script src="serviceStatusPresentation\.js"><\/script>/);
   assert.match(app, /\{ id: 'status', labelKey: 'views\.status' \}/);
-  assert.match(app, /viewBreakdownValues = new Set\(\['home', \.\.\.baseBreakdownOrder, 'status', 'limits', 'trends'\]\)/);
+  assert.match(app, /viewBreakdownValues = new Set\(\['home', \.\.\.baseBreakdownOrder, 'status', 'limits', 'trends', 'subscriptions', 'leaderboard'\]\)/);
   // Placeholders cover every provider so the rows render before the first fetch.
   assert.match(app, /label: 'Cursor'/);
   assert.match(app, /label: 'DeepSeek'/);
@@ -159,24 +159,10 @@ test('Home overview list markers use the shared tool icon path when enabled', ()
   assert.match(app, /home-list-mark row-icon/);
 });
 
-test('Home activity heatmap lets vertical wheel gestures bubble to native Home scrolling', () => {
-  const app = readRendererFile('app.js');
-  const setupBody = functionBody(app, 'setupHomeActivityScroller', 'renderHomeTrendsModule');
-  assert.doesNotMatch(setupBody, /addEventListener\('wheel'/);
-  assert.doesNotMatch(setupBody, /closest\('\.home-panel'\)/);
-  assert.doesNotMatch(setupBody, /homeActivityWheelDelta\(event/);
-  assert.doesNotMatch(setupBody, /homePanel\.scrollTop/);
-  assert.doesNotMatch(setupBody, /scrollLeft \+= event\.deltaY/);
-});
-
-test('Home activity heatmap contains horizontal overscroll and prevents native pointer drag side effects', () => {
-  const app = readRendererFile('app.js');
+test('Home activity heatmap contains horizontal overscroll', () => {
   const css = readRendererFile('styles.css');
-  const setupBody = functionBody(app, 'setupHomeActivityScroller', 'renderHomeTrendsModule');
   assert.match(cssRule(css, '.home-activity-scroll'), /cursor:\s*default/);
   assert.match(cssRule(css, '.home-activity-scroll'), /overscroll-behavior-x:\s*contain/);
-  assert.match(setupBody, /pointerdown[\s\S]*event\.preventDefault\(\)/);
-  assert.match(setupBody, /pointermove[\s\S]*event\.preventDefault\(\)/);
 });
 
 test('Home model rows align icon spacing with the limit account rows', () => {
@@ -220,6 +206,19 @@ test('Home limit rows share one column grid across accounts', () => {
   assert.match(divider, /rgba\(var\(--line-rgb\), 0\) 0,\s*var\(--row-divider\) 22%/);
 });
 
+test('Home session rows share one column grid so devices, ages and amounts line up', () => {
+  const css = readRendererFile('styles.css');
+  const columns = cssRule(css, '.home-session-row,\n.home-module-session .home-module-body:has(> .home-session-row)');
+  assert.match(columns, /grid-template-columns:\s*10px 10px minmax\(0, 1fr\) fit-content\(26%\) auto minmax\(42px, auto\)/);
+  const subgridRows = cssRule(css, '.home-module-session .home-module-body > .home-session-row');
+  assert.match(subgridRows, /grid-column:\s*1 \/ -1/);
+  assert.match(subgridRows, /grid-template-columns:\s*subgrid/);
+  // Rows without a source device must not shift the age or amount columns.
+  assert.match(cssRule(css, '.home-session-row.is-compact .home-list-name'), /grid-column:\s*3 \/ 5/);
+  assert.match(cssRule(css, '.home-session-row.is-compact .home-session-ago'), /grid-column:\s*5/);
+  assert.match(cssRule(css, '.home-session-row .home-list-value'), /grid-column:\s*6/);
+});
+
 test('Home limit provider settings stay compact and list only enabled providers', () => {
   const app = readRendererFile('app.js');
   const i18n = readRendererFile('i18n.js');
@@ -247,7 +246,7 @@ test('Home limit provider settings stay compact and list only enabled providers'
 test('Home limit provider settings expand with the shared accordion transition', () => {
   const app = readRendererFile('app.js');
   const css = readRendererFile('styles.css');
-  const renderHomeSettingsList = functionBody(app, 'renderHomeSettingsList', 'renderTrendSettingsList');
+  const renderHomeSettingsList = functionBody(app, 'renderHomeSettingsList', 'renderLimitsViewSettingsList');
   assert.match(app, /limits: \['homeLimitSettingsExpanded', 'homeLimitProviderContainer'\]/);
   assert.match(renderHomeSettingsList, /accordion-animated-container\$\{state\[subgroup\[0\]\] \? '' : ' hidden'\}/);
   assert.match(renderHomeSettingsList, /accordion-animation-inner/);
@@ -300,7 +299,7 @@ test('view switcher preserves click-to-cycle and direct selection without crowdi
   assert.match(cssRule(css, '.view-switcher-menu'), /transition:[\s\S]*opacity 190ms/);
   assert.match(cssRule(css, '.view-switcher-menu'), /visibility 0s linear 0s/);
   assert.doesNotMatch(cssRule(css, '.view-switcher-menu'), /width:\s*154px/);
-  const menuSurface = cssRule(css, '.view-switcher-menu,\n.select-control-popup,\n.appearance-color-picker,\n.sync-content-dialog,\n.plugin-catalog-dialog,\n.settings-help-popover,\n.app-update-popover');
+  const menuSurface = cssRule(css, '.view-switcher-menu,\n.select-control-popup,\n.appearance-color-picker,\n.sync-content-dialog,\n.plugin-catalog-dialog,\n.subscription-sheet,\n.settings-help-popover,\n.app-update-popover');
   assert.match(menuSurface, /background:[\s\S]*var\(--glass-rgb\)/);
   assert.doesNotMatch(menuSurface, /var\(--panel-rgb\)/);
   assert.doesNotMatch(cssRule(css, '.view-switcher-menu.hidden'), /display:\s*none/);
@@ -326,7 +325,7 @@ test('Home-launched secondary views expose an accessible return action', () => {
   const homeModuleShellBody = functionBody(app, 'homeModuleShell', 'renderHomeLimitModule');
   const setBreakdownBody = functionBody(app, 'setBreakdown', 'renderBreakdownChange');
 
-  assert.match(html, /id="viewBackRow" class="view-back-row hidden"/);
+  assert.match(html, /id="viewBackRow" class="view-back-row"/);
   assert.match(html, /id="backHomeButton"[^>]*data-i18n-aria-label="views\.backHome"/);
   assert.match(html, /class="back-home-icon" aria-hidden="true"><\/span>/);
   assert.doesNotMatch(html, /class="back-home-icon"[^>]*>←<\/span>/);
@@ -334,7 +333,7 @@ test('Home-launched secondary views expose an accessible return action', () => {
   assert.match(homeModuleShellBody, /renderBreakdownChange\(viewId, \{ fromHome: true \}\)/);
   assert.equal((homeModuleShellBody.match(/\{ fromHome: true \}/g) || []).length, 2);
   assert.match(setBreakdownBody, /state\.homeReturnVisible = options\.fromHome === true && state\.breakdown === 'home' && next !== 'home'/);
-  assert.match(app, /els\.viewBackRow\?\.classList\.toggle\('hidden', state\.breakdown === 'home' \|\| !state\.homeReturnVisible\)/);
+  assert.match(app, /els\.backHomeButton\?\.classList\.toggle\('hidden', state\.breakdown === 'home' \|\| !state\.homeReturnVisible\)/);
   assert.match(app, /els\.backHomeButton\?\.addEventListener\('click',[\s\S]*?renderBreakdownChange\('home'\)/);
   const backRowRule = cssRule(css, '.view-back-row');
   const backButtonRule = cssRule(css, '.back-home-button');
@@ -352,6 +351,48 @@ test('Home-launched secondary views expose an accessible return action', () => {
   assert.match(backIconRule, /flex:\s*0 0 12px/);
   assert.match(backIconRule, /mask:\s*url\("icons\/actions\/arrow-left\.svg"\)/);
   assert.match(backIconRule, /transform:\s*translateX\(-2px\)/);
+});
+
+test('list actions share the return row only while Back to Home is shown', () => {
+  const html = readRendererFile('index.html');
+  const app = readRendererFile('app.js');
+  const css = readRendererFile('styles.css');
+  assert.match(html, /id="totalCostRow"[\s\S]*?id="cost"[\s\S]*?class="view-list-actions"[\s\S]*?<\/section>[\s\S]*?id="viewBackRow"/);
+  assert.match(cssRule(css, '.view-back-row:not(:has(button:not(.hidden))),\n.view-list-actions:not(:has(button:not(.hidden)))'), /display:\s*none/);
+  assert.match(css, /@media \(max-height: 240px\) \{\s*\.view-back-row,/, 'the return row leaves at the breakpoint placeListActions follows');
+  assert.match(css, /@media \(max-height: 200px\) \{[^@]*\.view-list-actions,[^@]*\.breakdown,/, 'list actions leave with the list');
+
+  const start = app.indexOf('const backHomeCollapsedMedia =');
+  const listen = "backHomeCollapsedMedia.addEventListener('change', placeListActions);";
+  const end = app.indexOf(listen, start) + listen.length;
+  assert.ok(start !== -1 && end > start);
+  let onChange;
+  let moves = 0;
+  const media = { matches: false, addEventListener: (_type, listener) => { onChange = listener; } };
+  const row = () => ({ moveBefore(node) { moves++; node.parentElement = this; } });
+  const els = { totalCostRow: row(), viewBackRow: row(), backHomeButton: { classList: { contains: () => backHidden } } };
+  els.viewListActions = { parentElement: els.totalCostRow };
+  let backHidden = true;
+  const place = Function('els', 'window', `${app.slice(start, end)}\nreturn placeListActions;`)(els, {
+    matchMedia: (query) => { assert.equal(query, '(max-height: 240px)'); return media; }
+  });
+
+  place();
+  assert.equal(moves, 0, 'a directly opened view leaves the actions beside the cost');
+  backHidden = false;
+  place();
+  place();
+  assert.equal(els.viewListActions.parentElement, els.viewBackRow);
+  assert.equal(moves, 1, 'repaints do not move the actions again');
+  media.matches = true;
+  onChange();
+  assert.equal(els.viewListActions.parentElement, els.totalCostRow, 'a short window drops Back to Home');
+  media.matches = false;
+  onChange();
+  assert.equal(els.viewListActions.parentElement, els.viewBackRow);
+  backHidden = true;
+  place();
+  assert.equal(els.viewListActions.parentElement, els.totalCostRow);
 });
 
 test('Projects view separates visibility from metadata collection', () => {

@@ -30,8 +30,9 @@ function renderOpenCodeProfiles() {
   const isCurrent = accountProfileRequests.begin('opencode');
   api.getProfiles().then(result => {
     const { profiles, hasEnvVar, environmentAccountKey = '', hasAmbientKey, ambientEnabled = true } = result;
-    const { ambientAccountKey } = result;
+    const { ambientAccountKey, ambientKind } = result;
     if (!isCurrent() || !isSettingsSurfaceVisible() || document.getElementById('opencodeProfileList') !== listEl) return;
+    const hasAmbient = hasAmbientKey || ambientKind === 'oauth';
     accountProfileStatuses.retire('opencode');
     listEl.replaceChildren();
     const entries = Object.entries(profiles);
@@ -138,7 +139,7 @@ function renderOpenCodeProfiles() {
       listEl.appendChild(item);
     }
 
-    state.opencodeProfileCount = entries.length + (hasAmbientKey ? 1 : 0);
+    state.opencodeProfileCount = entries.length + (hasAmbient ? 1 : 0);
     renderSettingsSummaries();
 
     for (const [name, profile] of entries) {
@@ -331,7 +332,7 @@ function renderOpenCodeProfiles() {
       accountList = window.TokenMonitorLegacyAccountList.create({
       busy: () => document.getElementById('opencodeCookieSubmit')?.disabled === true,
       // A saved profile may hold an API key, a Web cookie or both; its reading names the lane.
-      sourceLabel: (account, reading) => account.source === 'ambient' ? t('settings.limits.sources.file') : account.source === 'environment' ? t('settings.limits.sources.env')
+      sourceLabel: (account, reading) => account.source === 'ambient' ? t(account.ambientKind === 'oauth' ? 'settings.limits.sources.oauth' : 'settings.limits.sources.file') : account.source === 'environment' ? t('settings.limits.sources.env')
         : reading?.source === 'web' ? t('settings.limits.sources.web') : reading?.source === 'api' ? t('settings.limits.sources.apiKey') : '',
       editor: { submit: 'opencodeCookieSubmit', nodes: ['opencodeAddDetails', 'opencodeProfileList'], visibility: 'opencodeAddDetails', replaceVisibility: 'opencodeProfileList', cancel: () => setOpenCodeAddExpanded(false) },
         document, provider: 'opencode', label: host.providerLabel || 'OpenCode',
@@ -353,7 +354,7 @@ function renderOpenCodeProfiles() {
         }
       });
     }
-    const empty = entries.length === 0 && !hasEnvVar && !hasAmbientKey;
+    const empty = entries.length === 0 && !hasEnvVar && !hasAmbient;
     listEl.classList.toggle('hidden', !empty);
     if (empty) {
       const notice = document.createElement('div');
@@ -363,7 +364,7 @@ function renderOpenCodeProfiles() {
     }
     profileLoadFailed = false;
     accountList.update([
-      ...(hasAmbientKey ? [{ id: 'ambient:', source: 'ambient', accountKey: ambientAccountKey, accountName: t('settings.opencode.ambientName'), enabled: ambientEnabled, removable: false }] : []),
+      ...(hasAmbient ? [{ id: 'ambient:', source: 'ambient', ambientKind, accountKey: ambientAccountKey, accountName: t('settings.opencode.ambientName'), enabled: ambientEnabled, removable: false, canReplace: hasAmbientKey }] : []),
       ...entries.map(([name, profile]) => ({ id: `profile:${name}`, profileName: name, accountKey: profile.accountKey, accountKeyAliases: profile.accountKeyAliases, accountName: name, enabled: profile.enabled })),
       ...(environmentAccountKey ? [{ id: 'environment', source: 'environment', accountKey: environmentAccountKey, enabled: true, canPause: false, removable: false }] : [])
     ], host.localProviderStatuses('opencode'));

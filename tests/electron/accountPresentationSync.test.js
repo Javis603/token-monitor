@@ -5,8 +5,8 @@ const { createAccountPresentationSync } = require('../../src/electron/limits/acc
 const { normalizeSharedSyncValue } = require('../../src/shared/syncContent');
 const { accountName, applyAccountOrder } = require('../../src/electron/renderer/limits/accountSlotsPanel');
 const value = () => ({ deepseek: { labels: { a: 'Personal' }, order: ['a', 'b'] } });
-function fixture({ mode = 'client', status = 200, cache = '', document = { revision: 0, value: null }, conflict = false, localLabels = [] } = {}) {
-  let local = value();
+function fixture({ mode = 'client', status = 200, cache = '', document = { revision: 0, value: null }, conflict = false, provider = 'deepseek', localLabels = [] } = {}) {
+  let local = { [provider]: value().deepseek };
   const calls = [];
   const runtime = createAccountPresentationSync({
     getContext: () => ({ mode, url: 'https://hub' }), identity: () => 'hub',
@@ -18,7 +18,7 @@ function fixture({ mode = 'client', status = 200, cache = '', document = { revis
       if (method === 'GET') return { status: 200, body: structuredClone(document) };
       if (conflict) {
         conflict = false;
-        document = { revision: 2, value: { deepseek: { labels: { c: 'Remote' }, order: ['c', 'a', 'b'] } } };
+        document = { revision: 2, value: { [provider]: { labels: { c: 'Remote' }, order: ['c', 'a', 'b'] } } };
         return { status: 409 };
       }
       document = { revision: document.revision + 1, value: body.value };
@@ -32,11 +32,12 @@ test('presentation normalization refuses malformed, secret and oversized replace
   assert.deepEqual(normalize(value()), value());
   for (const input of [null, [], { unknown: { labels: {}, order: [] } },
     { deepseek: { labels: {}, order: [], token: 'secret' } },
-    { deepseek: { labels: { a: 'user@example.com' }, order: [] } },
+    { deepseek: { labels: { a: 'https://example.com' }, order: [] } },
     { deepseek: { labels: { a: 'a'.repeat(33) }, order: [] } },
     { deepseek: { labels: {}, order: Array.from({ length: 201 }, (_, i) => String(i)) } },
     { deepseek: { labels: Object.fromEntries(Array.from({ length: 201 }, (_, i) => [String(i), 'A'])), order: [] } }]) assert.throws(() => normalize(input));
   assert.deepEqual(normalize({ deepseek: { labels: { a: '' }, order: [] } }).deepseek.labels, { a: '' });
+  assert.deepEqual(normalize({ deepseek: { labels: { a: 'user@example.com' }, order: [] } }).deepseek.labels, { a: 'user@example.com' });
 });
 test('409 refetches and replays rename and move while preserving remote names', async () => {
   const f = fixture({ conflict: true });
@@ -44,6 +45,13 @@ test('409 refetches and replays rename and move while preserving remote names', 
   assert.deepEqual(f.local().deepseek, { labels: { c: 'Remote', a: 'Work' }, order: ['b', 'a', 'c'] });
   assert.deepEqual(f.calls.map(call => call.method), ['GET', 'PUT', 'GET', 'PUT']);
   assert.equal(f.calls.at(-1).body.baseRevision, 2);
+});
+test('a plan label edit keeps the account name and order after a conflict', async () => {
+  const f = fixture({ conflict: true, provider: 'antigravity' });
+  await f.runtime.publish([{ provider: 'antigravity', type: 'planLabel', key: 'c', label: 'Custom plan' }]);
+  assert.deepEqual(f.local().antigravity, { labels: { a: 'Personal', c: 'Remote' }, order: ['c', 'a', 'b'], planLabels: { c: 'Custom plan' } });
+  await f.runtime.publish([{ provider: 'antigravity', type: 'rename', key: 'c', label: 'New name' }]);
+  assert.deepEqual(f.local().antigravity, { labels: { a: 'Personal', c: 'New name' }, order: ['c', 'a', 'b'], planLabels: { c: 'Custom plan' } });
 });
 test('only a never-written document accepts a local seed; caches and clears never reseed', async () => {
   const fresh = fixture(); await fresh.runtime.refresh(); assert.equal(fresh.calls.length, 2);
@@ -69,6 +77,10 @@ test('stats marker refreshes incoming names and order using the local owner prec
   assert.equal(rows[1].accountDisplayName, 'Remote choice');
   assert.equal(accountName(slots[0], null, undefined, f.local().deepseek), 'Remote choice');
   assert.notEqual(accountName(slots[0], null, undefined, { labels: { a: '' } }), 'Old slot');
+  const emailNamed = { deepseek: { labels: { a: 'someone@example.com' }, order: [] } };
+  const row = { provider: 'deepseek', accountKey: 'a' };
+  assert.equal(applyAccountOrder([row], { deepseek: slots }, '', emailNamed)[0].accountDisplayName, 'someone@example.com');
+  assert.equal(applyAccountOrder([row], { deepseek: slots }, '', emailNamed, true)[0].accountDisplayName, 's***e@example.com');
 });
 
 test('stats without a presentation revision do not reread an already synchronized Hub', async () => {
@@ -448,4 +460,32 @@ test('real destination identities replay offline edits after A to B to A and res
   assert.equal(puts[0].url, context.url);
   assert.equal(puts[0].value.deepseek.labels.a, 'For A');
   assert.deepEqual(journal, []);
+});
+
+test('reconcile skips saveJournal writes when the pending journal is unchanged and retries after failures', async () => {
+  let writes = 0, online = false, failWrite = false, saved = [];
+  const runtime = createAccountPresentationSync({
+    getContext: () => ({ mode: 'client', url: 'https://hub' }), identity: () => 'hub',
+    getCacheIdentity: () => 'hub', getSeed: () => ({}), apply: () => {},
+    loadJournal: () => [{ invalid: true }],
+    saveJournal: v => { writes += 1; if (failWrite) throw new Error('busy'); saved = structuredClone(v); },
+    request: async () => online ? { status: 200, body: { revision: 1, value: {} } } : { status: 503 }
+  });
+  await runtime.refresh();
+  await runtime.refresh();
+  assert.equal(writes, 1);
+  assert.deepEqual(saved, []);
+  failWrite = true;
+  await runtime.publish([{ provider: 'deepseek', type: 'rename', key: 'a', label: 'Offline' }]);
+  failWrite = false;
+  await runtime.refresh();
+  assert.equal(saved.length, 1);
+  const before = writes;
+  await runtime.refresh();
+  assert.equal(writes, before);
+  online = true;
+  await runtime.refresh();
+  await runtime.refresh();
+  assert.equal(writes, before + 1);
+  assert.deepEqual(saved, []);
 });

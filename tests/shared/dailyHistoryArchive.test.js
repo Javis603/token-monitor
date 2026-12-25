@@ -785,6 +785,65 @@ test('graph reconstruction exposes the rolling daily window but keeps older roll
   assert.equal(normalized.summary.totalTokens, 125);
 });
 
+test('reading archived Qoder History preserves a newer live day and its prices', () => {
+  const todayKey = '2026-07-18';
+  const retained = captureLiveDailyHistory({}, {
+    totalTokens: 100,
+    costUsd: 1.2,
+    capabilities: { tokenComponents: true },
+    clients: { qoder: 100 },
+    clientCosts: { qoder: 1.2 },
+    clientModels: { qoder: { auto: 100 } },
+    clientModelCosts: { qoder: { auto: 1.2 } }
+  }, { todayKey });
+  for (const model of ['gpt-5', 'auto']) {
+    const archive = captureDailyHistoryArchive(retained, graph(todayKey, [client('qoder', model, 100, 0.9, 1)]), { todayKey });
+    const [day] = historyFrom(graphFromDailyHistoryArchive([], archive, { todayKey }), todayKey).daily;
+    assert.equal(day.tokens, 100);
+    assert.equal(day.cost, 1.2);
+    assert.equal(day.perModel.auto.tokens, 100);
+    assert.equal(day.perModel['gpt-5'], undefined);
+  }
+});
+
+test('Qoder import reconciliation updates a matching live snapshot and shared model components', () => {
+  const date = '2026-07-17';
+  const timeZone = 'Asia/Hong_Kong';
+  const todayKey = '2026-07-18';
+  const retained = captureLiveDailyHistory({}, {
+    totalTokens: 27,
+    costUsd: 4,
+    capabilities: { tokenComponents: true },
+    outputTokens: 7,
+    clients: { qoder: 14, codex: 13 },
+    clientCosts: { qoder: 2, codex: 2 },
+    clientModels: { qoder: { 'gpt-5': 9, 'qoder-pro': 5 }, codex: { 'gpt-5': 13 } },
+    clientModelCosts: { qoder: { 'gpt-5': 1, 'qoder-pro': 1 }, codex: { 'gpt-5': 2 } },
+    clientOutputs: { qoder: 4, codex: 3 },
+    models: { 'gpt-5': 22, 'qoder-pro': 5 },
+    modelOutputs: { 'gpt-5': 5, 'qoder-pro': 2 }
+  }, { todayKey: date, timeZone });
+  const corrected = { ...client('qoder', 'auto', 14, 0, 1), tokens: { input: 10, output: 4 } };
+  const options = { todayKey, timeZone, reconcileQoderHistory: true };
+  const aggregateOnly = { ...client('codex', 'gpt-5', 13, 1, 1), tokenComponentsAvailable: false };
+  const differentComponents = { ...client('codex', 'gpt-5', 13, 1, 1), tokens: { input: 12, output: 1 } };
+  const startingArchive = captureDailyHistoryArchive(retained, graph(date, [aggregateOnly]), { todayKey, timeZone });
+  for (const codexRows of [[differentComponents], [], [aggregateOnly]]) {
+    const archive = captureDailyHistoryArchive(startingArchive, graph(date, [corrected, ...codexRows]), options);
+    const [day] = historyFrom(graphFromDailyHistoryArchive([], archive, { todayKey, timeZone }), todayKey).daily;
+    assert.equal(day.tokens, 27);
+    assert.equal(day.outputTokens, 7);
+    assert.equal(day.perModel.auto?.tokens, 14);
+    assert.equal(day.perModel.auto.outputTokens, 4);
+    assert.equal(day.perModel.auto.cost, 0);
+    assert.equal(day.perClient.codex.outputTokens, 3);
+    assert.equal(day.perModel['gpt-5'].tokens, 13);
+    assert.equal(day.perModel['gpt-5'].outputTokens, 3);
+    assert.equal(day.perModel['gpt-5'].cost, 2);
+    assert.equal(day.perModel['qoder-pro'], undefined);
+  }
+});
+
 test('retainDailyHistory persists only changes and can serve the archive when a scan is empty', async () => {
   let stored = {};
   let writes = 0;
@@ -831,7 +890,7 @@ test('captureLiveDailyHistory prunes future snapshots even when today has no usa
   assert.equal(pruned.liveDays?.['2026-08-06'], undefined);
 });
 
-test('widget stays read-only while a headless agent owns the shared archive', async () => {
+test('a read-only capture leaves the stored daily history untouched', async () => {
   let stored = {};
   let writes = 0;
   const storage = inMemoryArchiveOptions({
@@ -1433,4 +1492,54 @@ test('later calendar activations cannot change which observation a past date dis
   capture('America/Los_Angeles', '2026-11-10', 400);
   assert.equal(previousDay('America/Los_Angeles', '2026-11-10'), 200);
   assert.equal(previousDay('Asia/Taipei', '2026-11-10'), 200);
+});
+
+test('an Antigravity route rename retains one daily baseline across rescans', () => {
+  const date = '2026-11-28';
+  const oldRoute = 'gemini-pro-orchestrator-neon';
+  const model = 'gemini-4-neon';
+  const day = {
+    date, clientIdentityGeneration: 2,
+    observations: {
+      first: { client: 'antigravity-cli', modelId: oldRoute, tokens: 100, cost: 1, messages: 1 },
+      second: { client: 'antigravity', modelId: model, tokens: 40, cost: 0.4, messages: 1 },
+      third: { client: 'codex', modelId: oldRoute, tokens: 10, messages: 1 }
+    }
+  };
+  const options = { todayKey: date, timeZone: 'Asia/Hong_Kong', pricingRevision: 'current' };
+  // Serialized by an older collector, before either archive reads or new scans canonicalized these IDs.
+  const scope = { days: { [date]: day }, liveDays: { [date]: day } };
+  const saved = { version: 1, ...scope, calendars: { [options.timeZone]: { ...scope, since: date } } };
+  const restored = normalizeDailyHistoryArchive(saved);
+  for (const archive of [restored, restored.calendars[options.timeZone]]) {
+    for (const days of [archive.days, archive.liveDays]) {
+      assert.deepEqual(Object.values(days[date].observations).map(row => [row.client, row.modelId, row.tokens]),
+        [['antigravity', model, 140], ['codex', oldRoute, 10]]);
+    }
+  }
+  const fresh = graph(date, [client('antigravity', model, 140, 2, 2)]);
+  const rescanned = captureDailyHistoryArchive(saved, fresh, options);
+  const rows = graphFromDailyHistoryArchive(fresh, rescanned, options).contributions[0].clients;
+  assert.deepEqual(rows.map(row => [row.client, row.modelId, row.tokens.input, row.cost]), [
+    ['antigravity', 'gemini-4-neon', 140, 2],
+    ['codex', 'gemini-pro-orchestrator-neon', 10, 0]
+  ]);
+  assert.deepEqual(captureDailyHistoryArchive(rescanned, fresh, options), rescanned);
+});
+
+test('native Vibe completions retain disjoint reasoning in sessions and daily history', () => {
+  const { extractUsageFromTokscale } = require('../../src/shared/usage');
+  const tokens = { input: 180, output: 150, cacheRead: 1000, cacheWrite: 20, reasoning: 50 };
+  const row = { client: 'vibe', model: 'codestral-latest', sessionId: 'resumed', ...tokens };
+  const period = extractUsageFromTokscale({ groupBy: 'client,session,model', entries: [row, row] });
+  assert.equal(period.totalTokens, 2800);
+  assert.equal(period.sessions['mistral:resumed'].totalTokens, 2800);
+  const dates = ['2026-11-28', '2026-11-30'];
+  const raw = { contributions: dates.map(date => ({ date, clients: [{ client: 'vibe', modelId: row.model, tokens }] })) };
+  const options = { todayKey: dates[1] };
+  const archive = captureDailyHistoryArchive({}, raw, options);
+  for (const date of dates) {
+    assert.equal(Object.values(archive.days[date].observations)[0].tokens, 1400);
+    assert.equal(historyFrom(raw, dates[1]).daily.find(day => day.date === date).tokens, 1400);
+  }
 });

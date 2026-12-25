@@ -32,6 +32,12 @@ function createDeviceRuntime(options = {}, deps = {}) {
   const deviceState = makeDeviceState({
     epoch,
     envelope: options.envelope,
+    hasRetainedSnapshots: options.hasRetainedSnapshots,
+    // A sink and an observer receive the same record. Keep mixed consumers
+    // detached even if the sink alone accepts frozen accounting trees.
+    readOnlyPeriods: sink
+      ? sink.readOnlyPeriods === true && !options.onRecord
+      : options.readOnlyPeriods === true,
     ...(Object.prototype.hasOwnProperty.call(options, 'initialLimits')
       ? { initialLimits: options.initialLimits }
       : {}),
@@ -64,7 +70,7 @@ function createDeviceRuntime(options = {}, deps = {}) {
         }
       }
       if (sink?.enqueue) {
-        Promise.resolve(sink.enqueue(record, meta.revision)).catch((error) => {
+        Promise.resolve(sink.enqueue(record, meta.revision, meta.deferUpload === true)).catch((error) => {
           options.onError?.(error, 'sink');
         });
       }
@@ -120,6 +126,7 @@ function createDeviceRuntime(options = {}, deps = {}) {
   }
   const limitsOptions = {
     ...(options.limitsOptions || {}),
+    deviceId: options.envelope?.deviceId,
     ...(Object.prototype.hasOwnProperty.call(options, 'initialLimits')
       && !Object.prototype.hasOwnProperty.call(options.limitsOptions || {}, 'previousLimits')
       ? { previousLimits: options.initialLimits }
@@ -127,14 +134,14 @@ function createDeviceRuntime(options = {}, deps = {}) {
   };
   const limitsDeps = {
     ...(deps.limitsDeps || {}),
-    onUpdate(summary) {
+    onUpdate(summary, { deferUpload = false } = {}) {
       if (!active) return;
       try {
         deps.limitsDeps?.onUpdate?.(summary);
       } catch (error) {
         try { options.onError?.(error, 'limits-observer'); } catch (_) {}
       }
-      deviceState.updateLimits(summary, 'limits', { epoch });
+      deviceState.updateLimits(summary, 'limits', { epoch, deferUpload });
     },
     onEvent(event) {
       if (!active) return;
@@ -231,6 +238,8 @@ function createDeviceRuntime(options = {}, deps = {}) {
       ? limitsRuntime.refresh(scope, reason)
       : Promise.resolve(false),
     stop,
+    // stop() severs callbacks synchronously but can queue a final restart anchor.
+    whenIdle: () => usageRuntime?.whenIdle?.() ?? Promise.resolve(),
     tick: (reason, tickOptions) => active
       ? usageRuntime.tick(reason, tickOptions)
       : Promise.resolve(false)

@@ -10,7 +10,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, (backdropModeApi) => {
   const { normalizeWindowsBackdropMode } = backdropModeApi;
 
-  function appearanceState(settings = {}, { isWindows = false, osRelease = '', accentActive = false } = {}) {
+  function appearanceState(settings = {}, { isWindows = false, osRelease = '', appliedBackdrop = 'transparent' } = {}) {
     const systemGlassEnabled = settings.systemGlass !== false;
     const backdropMode = normalizeWindowsBackdropMode(settings.windowsBackdrop);
     const showAccentNote = isWindows && systemGlassEnabled && backdropMode === 'accent';
@@ -18,8 +18,8 @@
     return {
       showBackdropControl: isWindows && systemGlassEnabled,
       showAccentNote,
-      // Windows 10's Accent backdrop fills the HWND, including outside the CSS corners.
-      squareCorners: isWindows && accentActive && build > 0 && build < 22000,
+      // Rounded content leaves the rectangular host visible at the corners on Windows 10.
+      squareCorners: isWindows && build > 0 && build < 22000 && (appliedBackdrop === 'accent' || appliedBackdrop === 'acrylic'),
       backdropMode
     };
   }

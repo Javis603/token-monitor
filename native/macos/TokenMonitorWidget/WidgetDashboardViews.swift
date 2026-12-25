@@ -300,7 +300,7 @@ struct BreakdownRow: View {
                     .foregroundStyle(.tertiary)
                     .frame(width: 30, alignment: .trailing)
             }
-            PercentageBar(value: row.share, color: vendorPalette.color(for: row.vendorID, model: row.isModel))
+            PercentageBar(value: row.share, color: vendorPalette.color(for: row.vendorID))
         }
     }
 }
@@ -336,7 +336,7 @@ struct DashboardBreakdownModule: View {
                                         .monospacedDigit()
                                         .foregroundStyle(.secondary)
                                 }
-                                PercentageBar(value: row.share, color: vendorPalette.color(for: row.vendorID, model: row.isModel))
+                                PercentageBar(value: row.share, color: vendorPalette.color(for: row.vendorID))
                             }
                         }
                     }
@@ -650,6 +650,7 @@ enum WidgetVendorIdentity {
             value.range(of: pattern, options: .regularExpression) != nil
         }
         if matches("^(cursor-)?auto$") { return "cursor" }
+        if matches("(?:^\\s*|[/])ernie(?:[-_.:\\s][^/]*)?$") { return "ernie" }
         if matches("claude|anthropic|sonnet|opus|haiku") { return "claude" }
         if matches("gpt|openai|codex|^o[134](?:-|$)|o[134]-(mini|pro|preview)|chatgpt") { return "codex" }
         if matches("gemini|gemma|google") { return "gemini" }
@@ -665,6 +666,7 @@ enum WidgetVendorIdentity {
         if matches("mimo|xiaomi") { return "xiaomi" }
         if matches("minimax|\\babab") { return "minimax" }
         if matches("doubao|\\bseed(?:-|$)") { return "doubao" }
+        if matches("longcat") { return "longcat" }
         if matches("stepfun|step-") { return "stepfun" }
         if matches("hy\\d|hunyuan") { return "hunyuan" }
         if matches("^swe[-_]|devin|cognition") { return "devin" }
@@ -675,8 +677,8 @@ enum WidgetVendorIdentity {
 }
 
 extension WidgetVendorPalette {
-    func color(for vendorID: String, model: Bool = false) -> Color {
-        switch ink(for: vendorID, model: model) {
+    func color(for vendorID: String) -> Color {
+        switch ink(for: vendorID) {
         case .adaptive: Color.primary.opacity(0.86)
         case .hex(let hex): Color(widgetHex: hex)
         }
@@ -742,7 +744,7 @@ struct WidgetVendorMark: View {
         source = source.replacingOccurrences(of: "currentColor", with: "#000000", options: .caseInsensitive)
 
         guard let normalizedData = source.data(using: .utf8), let image = NSImage(data: normalizedData) else { return nil }
-        image.isTemplate = isModel || vendorPalette.styles[vendorID]?.fullColor != true
+        image.isTemplate = true
         return image
     }
 }

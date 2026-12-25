@@ -30,6 +30,13 @@ function probeError(status = 'unavailable') {
   return Object.assign(new Error('arkcli quota probe failed'), { status });
 }
 
+function arkcliExitError(stderr) {
+  let message = stderr.trim();
+  try { message = JSON.parse(message)?.error?.message; } catch { /* Older builds write plain text. */ }
+  const loginRequired = /^(?:error:\s*)?(?:not configured|not logged in|not authenticated|authentication required|login required|please (?:log in|login)|usage plan:\s*ark:\s*API error:\s*AuthFailure)\b/i;
+  return probeError(loginRequired.test(message || '') ? 'notConfigured' : 'unavailable');
+}
+
 // npm's launcher uses execFileSync and does not forward cancellation. Prefer
 // its installed native executable, also avoiding .cmd shell shims on Windows.
 function resolveArkcliCommand(env, platform = process.platform, arch = process.arch) {
@@ -77,7 +84,7 @@ function resolveArkcliCommand(env, platform = process.platform, arch = process.a
   return command;
 }
 
-// Never log stdout/stderr: auth status may contain identity and credential data.
+// Raw CLI output may contain account details. Keep it out of logs and errors.
 // Wait for close after cancellation, including escalation for a stuck child.
 function runArkcli(args, deps = {}) {
   const env = deps.env || process.env;
@@ -85,6 +92,7 @@ function runArkcli(args, deps = {}) {
   if (signal?.aborted) return Promise.reject(abortError(signal));
   return new Promise((resolve, reject) => {
     let output = '';
+    let stderr = '';
     let bytes = 0;
     let failure;
     let settled = false;
@@ -107,7 +115,7 @@ function runArkcli(args, deps = {}) {
       child = (deps.spawn || spawn)(resolveArkcliCommand(env), args, {
         shell: false,
         windowsHide: true,
-        stdio: ['ignore', 'pipe', 'ignore'],
+        stdio: ['ignore', 'pipe', 'pipe'],
         env: { ...env, ARKCLI_NO_UPDATE_NOTIFIER: '1', ARKCLI_CALLER_TYPE: 'ai_agent',
           ARKCLI_CALLER_NAME: 'token-monitor', ARKCLI_SKILL_NAME: 'arkcli-usage' }
       });
@@ -118,7 +126,8 @@ function runArkcli(args, deps = {}) {
     termination = createSubprocessTermination(child, {
       onUnconfirmed: () => finish(failure || probeError())
     });
-    timer = setTimeout(() => cancel(probeError()), deps.arkcliTimeoutMs || 5000);
+    // The single command does both subscription discovery and quota queries.
+    timer = setTimeout(() => cancel(probeError()), deps.arkcliTimeoutMs || 10_000);
     signal?.addEventListener('abort', onAbort, { once: true });
     if (signal?.aborted) onAbort();
     child.on('error', (error) => {
@@ -131,9 +140,12 @@ function runArkcli(args, deps = {}) {
       output += chunk.toString('utf8');
     });
     child.stdout.on('error', () => cancel(probeError()));
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(0, 16 * 1024); });
+    child.stderr.on('error', () => cancel(probeError()));
     child.on('close', (code) => {
       termination.confirmClosed();
-      if (failure || code !== 0) return finish(failure || probeError());
+      if (failure || code !== 0) return finish(failure || arkcliExitError(stderr));
       try { finish(null, JSON.parse(output)); } catch { finish(probeError()); }
     });
   });
@@ -143,11 +155,9 @@ function arkcliAccountKey(viewer, product) {
   return hashKey('volcengine', 'arkcli', viewer.account_id, viewer.user_id || '', viewer.region || '', product);
 }
 
-function parseArkcliPlan(body, updatedAt, product) {
-  const viewer = body?.viewer;
-  if (!viewer?.account_id || !Array.isArray(body?.items) || !Object.hasOwn(PERSONAL_PLANS, product)) throw probeError();
-  const item = body.items.find((entry) => entry?.product === product);
-  if (!item || item.error || typeof item.subscribed !== 'boolean') throw probeError();
+function parseArkcliPlan(viewer, item, updatedAt) {
+  const { product } = item;
+  if (item.error || typeof item.subscribed !== 'boolean') throw probeError();
   if (!item.subscribed) return null;
   if (!Array.isArray(item.periods)) throw probeError();
   const windows = [];
@@ -184,95 +194,47 @@ function parseArkcliPlan(body, updatedAt, product) {
   });
 }
 
-// `usage plan --product` reports subscribed:true with all-zero periods for a
-// plan the account never bought, so the subscription list is the only authority
-// on which products exist. Failed discovery must never fall back to blind probes.
-async function fetchPersonalPlanKeys(run, profile) {
-  const args = ['plans', 'get', '--format', 'json'];
-  if (profile) args.push('--profile', profile);
-  const body = await run(args);
-  if (!Array.isArray(body?.plans)) throw probeError();
-  const subscribed = new Set();
-  const unknown = new Set();
-  for (const plan of body.plans) {
-    if (!plan || typeof plan.key !== 'string') throw probeError();
-    if (!Object.hasOwn(PERSONAL_PLANS, plan.key)) continue;
-    if (plan.scope !== 'personal' || Object.hasOwn(plan, 'error') || typeof plan.status !== 'string' || !plan.status) unknown.add(plan.key);
-    else if (['Effective', 'Running'].includes(plan.status)) subscribed.add(plan.key);
-    else if (!['Pending', 'Expired'].includes(plan.status)) unknown.add(plan.key);
-  }
-  for (const product of unknown) subscribed.delete(product);
-  return { subscribed, unknown };
-}
-
 async function fetchArkcliLimits(deps, updatedAt, previousLimits) {
-  const run = deps.runArkcli || ((args) => runArkcli(args, deps));
-  const status = (value) => normalizeLimitProvider({ provider: 'volcengine', source: 'cli',
-    status: value, updatedAt, windows: [] });
-  const previous = (previousLimits?.providers || []).filter(row => row.provider === 'volcengine');
-  const previousCliKeys = new Set(previous.filter(row => row.source === 'cli' && row.accountKey).map(row => row.accountKey));
-  let authenticated = false;
+  const status = (value, identity = {}) => normalizeLimitProvider({ provider: 'volcengine', source: 'cli',
+    status: value, updatedAt, windows: [], ...identity });
   try {
-    const auth = await run(['auth', 'status', '--format', 'json']);
-    if (typeof auth?.logged_in !== 'boolean') throw probeError();
-    if (!auth.logged_in || !['sso', 'sts', 'aksk'].includes(auth.auth_method)) return [status('notConfigured')];
-    authenticated = true;
-    const profile = auth.active_profile?.name;
-    const { subscribed, unknown } = await fetchPersonalPlanKeys(run, profile);
-    const products = Object.keys(PERSONAL_PLANS).filter(product => subscribed.has(product));
-    const absent = Object.keys(PERSONAL_PLANS).filter(product => !subscribed.has(product) && !unknown.has(product));
-    const query = (product) => {
-      const args = ['usage', 'plan', '--product', product, '--format', 'json'];
-      if (profile) args.push('--profile', profile);
-      return run(args);
-    };
-    const results = await Promise.allSettled(products.map(async (product) => {
-      const body = await query(product);
-      return { product, viewer: body?.viewer, row: parseArkcliPlan(body, updatedAt, product) };
-    }));
+    let run = deps.runArkcli;
+    if (!run) {
+      const env = deps.env || process.env;
+      const childEnv = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(env, deps.signal) : env;
+      const cliDeps = { ...deps, env: childEnv };
+      run = (args) => runArkcli(args, cliDeps);
+    }
+    // With no --product, arkcli discovers the owned subscriptions itself and
+    // reports a failed product in its own item alongside healthy siblings.
+    const body = await run(['usage', 'plan', '--format', 'json']);
     if (deps.signal?.aborted) throw abortError(deps.signal);
-    const fulfilled = results.filter(result => result.status === 'fulfilled').map(result => result.value);
-    const rows = fulfilled.filter(result => result.row).map(result => result.row);
-    const failedProducts = new Set(unknown);
-    results.forEach((result, index) => {
-      if (result.status === 'rejected') failedProducts.add(products[index]);
-    });
-    let viewer = fulfilled[0]?.viewer;
-    const removals = new Map();
-    const remove = (viewer, product) => {
+    const viewer = body?.viewer;
+    if (viewer?.auth_method === 'none') return [status('notConfigured')];
+    const items = body?.items;
+    if (!viewer?.account_id || !Array.isArray(items) || items.some(item => typeof item?.product !== 'string' || !item.product)) throw probeError();
+
+    const previous = (previousLimits?.providers || []).filter(row => row.provider === 'volcengine');
+    const previousCliKeys = new Set(previous.filter(row => row.source === 'cli' && row.accountKey).map(row => row.accountKey));
+    const rows = [];
+    const failures = [];
+    const removals = [];
+    for (const [product, accountLabel] of Object.entries(PERSONAL_PLANS)) {
       const accountKey = arkcliAccountKey(viewer, product);
-      if (previousCliKeys.has(accountKey)) removals.set(accountKey, { provider: 'volcengine', accountKey, removed: true });
-    };
-    for (const result of fulfilled) {
-      if (!result.row) remove(result.viewer, result.product);
-      for (const product of absent) remove(result.viewer, product);
+      const item = items.find(entry => entry.product === product);
+      try {
+        const row = item ? parseArkcliPlan(viewer, item, updatedAt) : null;
+        if (row) rows.push(row);
+        else if (previousCliKeys.has(accountKey)) removals.push({ provider: 'volcengine', accountKey, removed: true });
+      } catch {
+        failures.push(status('unavailable', { accountKey, accountLabel, region: viewer.region }));
+      }
     }
-    // plans get has no viewer. If all owned queries failed or no plan remains,
-    // one bounded probe can establish the current viewer for scoped removals.
-    // Its quota is deliberately ignored: this product is confirmed absent.
-    if (!fulfilled.length && absent.length && previousCliKeys.size) {
-      const body = await query(absent[0]);
-      if (!body?.viewer?.account_id || !Array.isArray(body.items)) throw probeError();
-      viewer = body.viewer;
-      for (const product of absent) remove(body.viewer, product);
-    }
-    if (deps.signal?.aborted) throw abortError(deps.signal);
-    // Explicit per-product failures preserve both last-good retention and the
-    // runtime's retry signal, without marking a successful sibling as failed.
-    if (viewer) {
-      for (const product of failedProducts) rows.push(normalizeLimitProvider({
-        provider: 'volcengine', source: 'cli', status: 'unavailable', updatedAt,
-        accountKey: arkcliAccountKey(viewer, product), accountLabel: PERSONAL_PLANS[product],
-        region: viewer.region, windows: []
-      }));
-    }
-    if (rows.length || removals.size) return [...rows, ...removals.values()];
-    const failed = results.find((result) => result.status === 'rejected');
-    if (failed) throw failed.reason;
-    return [status(unknown.size || previous.some(row => row.accountKey) ? 'unavailable' : 'notConfigured')];
+    if (rows.length || failures.length || removals.length) return [...rows, ...failures, ...removals];
+    return [status(previous.some(row => row.accountKey) ? 'unavailable' : 'notConfigured')];
   } catch (error) {
     if (deps.signal?.aborted) throw abortError(deps.signal);
-    return [status(!authenticated && error.status === 'notConfigured' ? 'notConfigured' : 'unavailable')];
+    return [status(error?.status === 'notConfigured' ? 'notConfigured' : 'unavailable')];
   }
 }
 

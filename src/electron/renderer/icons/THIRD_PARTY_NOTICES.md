@@ -39,14 +39,23 @@ Sources:
   - actions/bug.svg: bug
   - actions/stethoscope.svg: stethoscope
     (bug and stethoscope copied from lucide-static v0.460.0)
+  - actions/x.svg: x
+  - actions/plus.svg: plus
+  - actions/history.svg: history
+  - actions/archive.svg: archive
+  - actions/calendar.svg: calendar
+  - actions/circle-pause.svg: circle-pause
+    (x, plus, history, archive, calendar and circle-pause copied from lucide-static v0.460.0)
   - settings/general.svg: sliders-horizontal
   - settings/main.svg: panels-top-left
   - settings/collection.svg: database
   - settings/sync.svg: cloud-sync
   - settings/appearance.svg: palette
+  - settings/contrast.svg: contrast (Lucide 0.534.0, adjusted to fill each half of the circle)
   - settings/plugins.svg: puzzle
   - views/home.svg: house
   - views/session.svg: messages-square
+  - views/message.svg: message-square
   - views/trends.svg: chart-no-axes-combined
   - views/model.svg: atom
   - views/tool.svg: bot

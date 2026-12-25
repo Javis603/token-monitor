@@ -27,7 +27,7 @@
 
 const { REASONIX_SOURCE_CHECK_ID } = require('./providers/reasonix/paths');
 const { DSH_SOURCE_CHECK_ID } = require('./providers/dsh/paths');
-const { DEVIN_CLI_SOURCE_CHECK_ID, DEVIN_DESKTOP_SOURCE_CHECK_ID } = require('./providers/devin/paths');
+const { DEVIN_CLI_SOURCE_CHECK_ID, DEVIN_CLI_SESSIONS_CHECK_ID, DEVIN_DESKTOP_SOURCE_CHECK_ID } = require('./providers/devin/paths');
 
 const CLIENT_HEALTH_VERSION = 1;
 
@@ -177,6 +177,7 @@ const CLIENT_SOURCE_CHECK_IDS = Object.freeze([
   'antigravity-cli-data',
   'antigravity-extension-data',
   'antigravity-ide-source',
+  'augment-sessions',
   'catpaw-data',
   'catpaw-db',
   'cherrystudio-db',
@@ -198,6 +199,7 @@ const CLIENT_SOURCE_CHECK_IDS = Object.freeze([
   'copilot-session-store',
   'copilot-session-state',
   DEVIN_CLI_SOURCE_CHECK_ID,
+  DEVIN_CLI_SESSIONS_CHECK_ID,
   DEVIN_DESKTOP_SOURCE_CHECK_ID,
   'droid-sessions',
   DSH_SOURCE_CHECK_ID,
@@ -236,6 +238,7 @@ const CLIENT_SOURCE_CHECK_IDS = Object.freeze([
   'qodercn-projects',
   REASONIX_SOURCE_CHECK_ID,
   'qwen-projects',
+  'raven-telemetry',
   'senpi-omo-memory',
   'senpi-omo-sessions',
   'senpi-sessions',

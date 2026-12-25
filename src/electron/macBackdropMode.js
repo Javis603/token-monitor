@@ -29,7 +29,7 @@
   // Native optical effects stay with AppKit; only its public tint is adjustable.
   // Separate settings preserve each style's value without changing classic glass.
   function normalizeLiquidGlassTint(value, mode) {
-    const fallback = mode === MAC_BACKDROP_LIQUID_GLASS_CLEAR ? 35 : 0;
+    const fallback = mode === MAC_BACKDROP_LIQUID_GLASS_CLEAR ? 35 : 20;
     const parsed = value == null || value === '' ? NaN : Number(value);
     return Number.isFinite(parsed) ? Math.max(0, Math.min(100, parsed)) : fallback;
   }

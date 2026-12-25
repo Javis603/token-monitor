@@ -104,7 +104,7 @@ async function resolveCompleteHistory(options = {}) {
     case 'local':
       return parseCompleteHistory(aggregate(localDevice ? [localDevice] : []));
     case 'embedded':
-      return parseCompleteHistory(embeddedHub.hub.getHistory());
+      return parseCompleteHistory(await embeddedHub.hub.getHistory());
     case 'icloud':
       return parseCompleteHistory(await icloudSync.getHistory());
     default:
@@ -141,6 +141,8 @@ async function resolveCompleteHistoryWithDevices(options = {}) {
     icloudSync,
     localDevice,
     secret,
+    // False asks the Hub to leave sessions out, which are most of its answer.
+    sessions = true,
     timeoutMs = 15_000
   } = options;
   const aggregate = typeof aggregateHistory === 'function' ? aggregateHistory : () => parseCompleteHistory(null);
@@ -153,7 +155,7 @@ async function resolveCompleteHistoryWithDevices(options = {}) {
       records = localDevice ? [localDevice] : [];
       break;
     case 'embedded':
-      records = devicesWithLocalHistory(embeddedHub.hub.getDevices(), localDevice);
+      records = devicesWithLocalHistory(await embeddedHub.hub.getDevices(), localDevice);
       break;
     case 'icloud':
       // iCloud is itself the source of truth for every device view. Overlaying
@@ -163,7 +165,7 @@ async function resolveCompleteHistoryWithDevices(options = {}) {
       break;
     default: {
       if (typeof fetchImpl !== 'function') throw new Error('Device History fetch is unavailable');
-      const url = `${String(hubUrl).replace(/\/$/, '')}/api/devices`;
+      const url = `${String(hubUrl).replace(/\/$/, '')}/api/devices${sessions ? '' : '?sessions=0'}`;
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), timeoutMs);
       try {

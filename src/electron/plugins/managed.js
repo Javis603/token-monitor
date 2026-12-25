@@ -6,7 +6,7 @@ const semver = require('semver');
 const { ID_RE, MAX_PACKAGE_BYTES, contentDigest, readBounded, parsePackage, packageDirectory, unpackPackage, describePackage } = require('./package');
 const { removePluginPlacements } = require('./placementSettings');
 const { initialSetupReview, initialSetupPlan, contentSelectionGuard } = require('./initialSetup');
-const SETTING_KEYS = ['pluginStates', 'pluginInitialSetup', 'macGlassFollowSystem', 'themeColors', 'vendorColors', 'pluginAuthorSkin', 'trayContent', 'homeModuleOrder', 'hiddenHomeModules', 'edgeDockItems', 'trayCustomLayout', 'floatingBubbleCustomLayout', 'notchCustomLayout', 'notchPageOrder', 'notchPluginPages', 'pluginMainPages', 'pluginContentSelections', 'pluginContentOrder'];
+const SETTING_KEYS = ['pluginStates', 'pluginInitialSetup', 'macGlassFollowSystem', 'themeColors', 'themeBase', 'vendorColors', 'pluginAuthorSkin', 'trayContent', 'homeModuleOrder', 'hiddenHomeModules', 'edgeDockItems', 'trayCustomLayout', 'floatingBubbleCustomLayout', 'notchCustomLayout', 'notchPageOrder', 'notchPluginPages', 'pluginMainPages', 'pluginDashboard', 'pluginContentSelections', 'pluginContentOrder'];
 const MAX_REGISTRY_BYTES = 1024 * 1024;
 const MAX_JOURNAL_BYTES = 2 * 1024 * 1024;
 function boundedJson(value, limit) {
@@ -238,6 +238,7 @@ function createManagedPlugins({ root, userDir, dataDir, settingsDir = null, cred
           if (pkg) fs.renameSync(stage, target);
           fault('new-moved');
           const patch = settingsSnapshot();
+          let failedPlacements;
           patch.pluginStates = { ...(patch.pluginStates || {}) };
           if (operation === 'uninstall') {
             delete patch.pluginStates[id];
@@ -277,14 +278,18 @@ function createManagedPlugins({ root, userDir, dataDir, settingsDir = null, cred
             if (operation === 'update' && options.trustUpdate) {
               patch.pluginStates[id] = { ...patch.pluginStates[id], trustedRevision: contentDigest(pkg) };
             }
-            if (setup) Object.assign(patch, initialSetupPlan({ ...getSettings(), ...patch }, pkg.manifest, confirmed || setup.values, setupOptions).patch);
+            if (setup) {
+              const plan = initialSetupPlan({ ...getSettings(), ...patch }, pkg.manifest, confirmed || setup.values, setupOptions);
+              Object.assign(patch, plan.patch);
+              failedPlacements = plan.failedPlacements;
+            }
           }
           atomicJson(registryFile, next, MAX_REGISTRY_BYTES); fault('registry-written');
           saveSettings(patch); fault('settings-written');
           await manager.reload(id); fault('reloaded');
           atomicJson(journalFile, { ...j, phase: 'committed' }, MAX_JOURNAL_BYTES); committed = true; registry = next;
           cleanup();
-          return describe(id);
+          return failedPlacements?.length ? { ...describe(id), failedPlacements } : describe(id);
         } catch (error) {
           if (prepared && !committed) {
             try { recover(); await manager.reload(id); } catch (recoveryError) { recovered = false; throw new Error(`${error.message}; recovery pending: ${recoveryError.message}`, { cause: recoveryError }); }

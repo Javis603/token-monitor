@@ -25,8 +25,12 @@
         groupWindows.className = 'limit-window-group-items';
         for (const entry of group.windows) {
           const opacity = entry.window.kind === 'session' ? 0.95 : 0.78;
+          const displayWindow = {
+            ...presentationApi.antigravityWeeklyBlockedWindow(entry.window, provider.windows),
+            label: entry.windowLabel
+          };
           groupWindows.append(tagUsageItem(
-            limitWindowNode(entry.windowLabel, { ...entry.window, label: entry.windowLabel }, color, opacity),
+            limitWindowNode(entry.windowLabel, displayWindow, color, opacity),
             usageItems.limitUsageItemId(entry.window),
             `${group.label} · ${entry.windowLabel}`
           ));
@@ -35,10 +39,7 @@
         windows.append(groupNode);
       }
     } else {
-      const weeklyWindows = windowsForKind(provider, 'weekly');
-      const visibleWindows = weeklyWindows.length > 0
-        ? weeklyWindows.filter(presentationApi.antigravityQuotaWindowVisible)
-        : [null];
+      const visibleWindows = windowsForKind(provider, 'weekly').filter(presentationApi.antigravityQuotaWindowVisible);
       for (const quotaWindow of visibleWindows) {
         const node = limitWindowNode(providerWindowLabel(provider, quotaWindow, 'Weekly'), quotaWindow, color, 0.78);
         node.classList.add('limit-window-wide');

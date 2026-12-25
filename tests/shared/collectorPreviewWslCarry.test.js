@@ -95,6 +95,7 @@ test('restart without WSL opt-in drops a persisted WSL overlay from previews and
   try {
     await waitForUpdates(enabledUpdates, 1);
     assert.equal(enabledUpdates[0].today.totalTokens, 110);
+    await enabled.whenIdle();
     assert.equal(JSON.parse(fs.readFileSync(anchorPath, 'utf8')).wslBundle.today.totalTokens, 10);
   } finally {
     enabled.stop();
@@ -126,6 +127,7 @@ test('restart without WSL opt-in drops a persisted WSL overlay from previews and
     }
   } finally {
     restarted.stop();
+    await restarted.whenIdle();
     fs.rmSync(anchorPath, { force: true });
   }
 });

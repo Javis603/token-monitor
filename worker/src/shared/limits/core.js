@@ -88,6 +88,24 @@ function normalizeAccountLabel(value) {
   return clean && [...clean].length <= 32 ? clean : '';
 }
 
+// An address as typed: mailbox characters, one @, a domain.
+const ACCOUNT_EMAIL_NAME = /^[\p{L}\p{M}\p{N}!#$%&'*+/=?^_`{|}~.-]+@[\p{L}\p{M}\p{N}.-]+$/u;
+
+// A name the user chose for an account. Unlike provider-supplied labels it may
+// be an email address, which surfaces mask like any account email. An address
+// is kept exactly as typed with room for a full mailbox, or refused: stripping
+// characters would save someone else's address. Links are still refused.
+function normalizeAccountDisplayName(value) {
+  const raw = String(value || '').trim().normalize('NFC');
+  if (!raw || raw.length > MAX_ACCOUNT_LABEL_INPUT_LENGTH || /[a-z][a-z0-9+.-]*:\/\//i.test(raw.normalize('NFKC'))) return '';
+  if (raw.includes('@')) return ACCOUNT_EMAIL_NAME.test(raw) && [...raw].length <= 64 ? raw : '';
+  const clean = raw
+    .replace(/[^\p{L}\p{M}\p{N} +._-]/gu, '')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  return clean && [...clean].length <= 32 ? clean : '';
+}
+
 function normalizeAccountName(value) {
   const raw = String(value || '').trim();
   if (
@@ -652,6 +670,14 @@ function providerFreshnessKey(provider) {
   return providerPolicies[provider.provider]?.freshnessKey?.(provider) || provider.provider;
 }
 
+function providerFreshnessLane(provider) {
+  return providerFreshnessKey(provider.accountKey ? { ...provider, accountKey: '' } : provider);
+}
+
+function hasQuotaReading(provider) {
+  return provider.windows.length > 0 || provider.balanceUsd !== null;
+}
+
 function aggregateLimits(devices, staleAfterMs = 0, nowMs = Date.now()) {
   const aggregate = { updatedAt: new Date(nowMs).toISOString(), providers: [] };
   const multiAccountProviders = new Set((devices || []).flatMap(device =>
@@ -666,6 +692,8 @@ function aggregateLimits(devices, staleAfterMs = 0, nowMs = Date.now()) {
   // part, so a source-scoped provider keeps its lanes apart and an
   // account-scoped one is still one lane.
   const configuredLanes = new Set();
+  const observations = [];
+  const staleQuotaByLane = new Map();
 
   for (const device of devices || []) {
     const summary = normalizeLimitsSummary(device?.limits);
@@ -675,29 +703,56 @@ function aggregateLimits(devices, staleAfterMs = 0, nowMs = Date.now()) {
         sourceDeviceId: String(device?.deviceId || ''),
         stale: isProviderStale(provider, summary, device, staleAfterMs, nowMs)
       };
-      const freshnessKey = providerFreshnessKey(provider);
-      if (isConfiguredProvider(provider)) {
-        providersWithConfiguredAccounts.add(freshnessKey);
-        configuredLanes.add(providerFreshnessKey({ ...provider, accountKey: '' }));
+      observations.push(candidate);
+      if (candidate.stale && candidate.sourceDeviceId && hasQuotaReading(candidate)
+        && (candidate.status === 'ok' || candidate.status === 'rateLimited')) {
+        const lane = providerFreshnessLane(candidate);
+        const rows = staleQuotaByLane.get(lane) || [];
+        rows.push(candidate);
+        staleQuotaByLane.set(lane, rows);
       }
-      if (!candidate.stale) {
-        providersWithFreshObservations.add(freshnessKey);
-        if (isConfiguredProvider(provider)) providersWithFreshConfiguredAccounts.add(freshnessKey);
-      }
-      const key = providerAggregateKey(candidate);
-      if (candidate.provider === 'opencode' && isConfiguredProvider(candidate)) {
-        openCodeCandidates.push(candidate);
-        continue;
-      }
-      const candidates = candidatesByKey.get(key) || [];
-      candidates.push(candidate);
-      candidatesByKey.set(key, candidates);
     }
   }
 
+  for (const candidate of observations) {
+    const lane = providerFreshnessLane(candidate);
+    const setupOnly = (candidate.status === 'notConfigured' || candidate.status === 'disabled') && !hasQuotaReading(candidate);
+    const otherDeviceQuota = setupOnly && candidate.sourceDeviceId
+      ? staleQuotaByLane.get(lane)?.filter(row => row.sourceDeviceId !== candidate.sourceDeviceId)
+      : undefined;
+    const key = providerAggregateKey(candidate);
+    if (otherDeviceQuota?.length) {
+      // A setup state belongs to its reporting device. Keep a separate known
+      // account's row, but do not use it as evidence of fresh quota in this lane.
+      const multiAccount = multiAccountProviders.has(candidate.provider);
+      const collapseKey = providerCollapseKey(candidate, multiAccount);
+      if (!candidate.accountKey || otherDeviceQuota.some(row => providerAggregateKey(row) === key
+        || providerCollapseKey(row, multiAccount) === collapseKey)) continue;
+    }
+
+    const freshnessKey = providerFreshnessKey(candidate);
+    const configured = isConfiguredProvider(candidate);
+    if (configured) {
+      providersWithConfiguredAccounts.add(freshnessKey);
+      configuredLanes.add(lane);
+    }
+    if (!candidate.stale && !otherDeviceQuota?.length) {
+      providersWithFreshObservations.add(freshnessKey);
+      if (configured) providersWithFreshConfiguredAccounts.add(freshnessKey);
+    }
+    if (candidate.provider === 'opencode' && configured) {
+      openCodeCandidates.push(candidate);
+      continue;
+    }
+    const candidates = candidatesByKey.get(key) || [];
+    candidates.push(candidate);
+    candidatesByKey.set(key, candidates);
+  }
+
   for (const [key, candidates] of candidatesByKey) {
-    byKey.set(key, candidates.reduce((current, candidate) =>
-      pickBetterProvider(current, candidate, multiAccountProviders.has(candidate.provider)), null));
+    const winner = candidates.reduce((current, candidate) =>
+      pickBetterProvider(current, candidate, multiAccountProviders.has(candidate.provider)), null);
+    byKey.set(key, providerPolicies[winner.provider]?.withAccountPlan?.(winner, candidates) ?? winner);
   }
   for (const candidates of groupOpenCodeCandidates(openCodeCandidates)) {
     const provider = mergeOpenCodeProviderComponents(candidates);
@@ -706,8 +761,8 @@ function aggregateLimits(devices, staleAfterMs = 0, nowMs = Date.now()) {
 
   // Second pass: collapse device-local credential identities by provider.
   // Portable accounts and explicitly reported multi-account providers keep each
-  // account's best observation, but a stale portable account still yields to a
-  // fresh account of the same provider.
+  // account's best observation, but a stale portable account can still yield to
+  // a fresh quota observation of the same provider.
   const rowsByProvider = new Map();
   for (const row of byKey.values()) {
     const rows = rowsByProvider.get(row.provider) || [];
@@ -728,8 +783,7 @@ function aggregateLimits(devices, staleAfterMs = 0, nowMs = Date.now()) {
     const freshnessKey = providerFreshnessKey(candidate);
     // A keyless row says nothing once its lane has a configured account. A lane
     // with no stable identity of its own (Muse Code beside web accounts) stays.
-    if (multiAccount && !candidate.accountKey
-      && configuredLanes.has(providerFreshnessKey({ ...candidate, accountKey: '' }))) continue;
+    if (multiAccount && !candidate.accountKey && configuredLanes.has(providerFreshnessLane(candidate))) continue;
     const hasFreshObservation = providersWithFreshObservations.has(freshnessKey);
     // Fresh siblings cannot establish freshness for a different account. The
     // first pass already chooses the best observation of each exact identity.
@@ -780,11 +834,9 @@ function publicLimits(limits) {
   };
 }
 
-// Sync to the authenticated hub carries the full account identity (key, email,
-// display name, legacy label, and explicit plan label) so other devices can show
-// which managed account each limit belongs to. Hub ingest is Secret-protected;
-// the PUBLIC surface is still scrubbed by publicLimits() above, which drops all
-// account and plan labels together with the account identifiers.
+// Sync keeps account identity for display and history, including on a loopback
+// Node Hub without a secret. The Worker's public route uses publicLimits() to
+// strip account identifiers and labels.
 function syncLimits(limits) {
   const normalized = normalizeLimitsSummary(limits);
   return {
@@ -795,16 +847,42 @@ function syncLimits(limits) {
   };
 }
 
+// Compose the existing wire field on read. The collector's stored quota record
+// retains its own fields and can be replaced by the next reading independently.
+function projectLimitPlanLabels(snapshot, presentation) {
+  if (!snapshot || !presentation || !Object.values(presentation).some(group => group?.planLabels)) return snapshot;
+  const project = record => {
+    const providers = record?.limits?.providers;
+    if (!Array.isArray(providers)) return record;
+    const aggregate = record === snapshot && Array.isArray(snapshot.devices);
+    const rows = providers.map(row => {
+      const labels = presentation[row.provider]?.planLabels;
+      if (!labels || !Object.hasOwn(labels, row.accountKey)
+        || !providerPolicies[row.provider]?.canApplyPlanLabel?.(row, aggregate)) return row;
+      const planLabel = labels[row.accountKey];
+      return planLabel === row.planLabel ? row : { ...row, planLabel };
+    });
+    return rows.some((row, index) => row !== providers[index])
+      ? { ...record, limits: { ...record.limits, providers: rows } } : record;
+  };
+  const result = project(snapshot);
+  if (!Array.isArray(snapshot.devices)) return result;
+  const devices = snapshot.devices.map(project);
+  return devices.some((device, index) => device !== snapshot.devices[index]) ? { ...result, devices } : result;
+}
+
 module.exports = {
   DEFAULT_LIMITS_REFRESH_MS,
   aggregateLimits,
   isProviderStale,
   mergeCodexTransientWindows,
+  normalizeAccountDisplayName,
   normalizeLimitProvider,
   normalizeLimitsSummary,
   normalizeLimitWindow,
   normalizeProviderUsageSummary,
   openCodeWindowKey,
   publicLimits,
+  projectLimitPlanLabels,
   syncLimits
 };

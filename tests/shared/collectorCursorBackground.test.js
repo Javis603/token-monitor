@@ -549,3 +549,20 @@ test('a restart with a same-day anchor and an unchanged Cursor cache scans Today
   const cursorReads = failing.calls.filter(call => call.clients === 'cursor').length;
   assert.ok(cursorReads <= 6, `Cursor cache reads after a failed reconcile: ${cursorReads}`);
 });
+
+test('Full scan collects local history before reporting a failed Cursor backfill', async t => {
+  const f = fixture(t, { syncFailure: true });
+  await until(() => f.syncs.length === 1 && f.updates.some(x => x.today.clients.cursor === 12));
+  f.gates[0].resolve();
+  await f.runtime.whenIdle();
+  f.setLocal(42);
+  const graphs = f.graphCalls.filter(call => call.clients === 'codex').length;
+  const scan = f.runtime.tick('manual', { forceSelfSync: true, forceHistory: true, reportHistoryOutcome: true });
+  await until(() => f.syncs.length === 2);
+  assert.equal(f.syncs[1].backfill, true);
+  f.gates[1].resolve();
+  assert.equal(await scan, false);
+  assert.equal(f.updates.at(-1).allTime.clients.codex, 42);
+  assert.equal(f.updates.at(-1).allTime.clients.cursor, 80);
+  assert.ok(f.graphCalls.filter(call => call.clients === 'codex').length > graphs);
+});

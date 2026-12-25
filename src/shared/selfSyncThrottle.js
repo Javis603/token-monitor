@@ -3,12 +3,10 @@
 // Rationing for the self-synced clients (cursor / antigravity), and the queue of
 // source events waiting on it.
 //
-// Cursor and Antigravity usage only changes when their tokscale syncs run, and
-// each sync is a subprocess that rewrites the tokscale cache — issue #15 is what
-// happens when those spawns stop being rationed. Everything that decides *when*
-// one may run lives here: how long a client must have been idle, what a failure
-// does to that floor, which attempt owns the outcome, and what becomes of a
-// source event that arrives inside the floor.
+// Cursor and Antigravity have usage caches refreshed by tokscale subprocesses.
+// Issue #15 records excessive subprocess launches when syncs run too often.
+// The throttle handles the idle interval, failure backoff, ownership of each
+// attempt, and source events that arrive before the next sync is due.
 //
 // Two objects, because the state has two lifetimes. The throttle is per process:
 // the cache it protects is one directory on disk, so a collector rebuilt by a
@@ -28,16 +26,11 @@ const {
 // Re-running these syncs on every ordinary tick is pure overhead, so they keep
 // their own slow cadence rather than the collector's.
 const SYNC_MIN_INTERVAL_MS = 5 * 60 * 1000;
-// A watch event on an Antigravity IDE source root means the cache is now stale,
-// so waiting out the idle cadence would throw away the seconds-level refresh the
-// watcher exists for. It gets a shorter floor rather than no floor: `tokscale
-// antigravity sync` re-fetches over RPC and rewrites *every* known session
-// artifact on every run (upstream keeps `artifactHash`/`lastModifiedMs` in the
-// manifest but never short-circuits on them), on top of a `ps` over the whole
-// process table and an `lsof` per candidate — so its cost grows with the user's
-// session count, and the hot source file is a SQLite WAL that churns for the
-// whole turn. Removing the floor entirely would leave issue #15's load half
-// unguarded even though its self-trigger half is structurally gone.
+// A watch event on an Antigravity conversation source can make the cache stale,
+// so waiting out the idle cadence would delay live updates. The shorter floor
+// still matters because `tokscale antigravity sync` discovers processes, probes
+// their listening ports, and fetches sessions over RPC when it cannot reuse a
+// verified export. The source SQLite WAL can change throughout a turn.
 const SYNC_SOURCE_EVENT_MIN_INTERVAL_MS = 10 * 1000;
 
 // What a failed sync is allowed to say about itself. A stable code rather than
@@ -286,9 +279,10 @@ function createSourceSyncQueue(options = {}) {
   // the floor has to defer the sync rather than discard it. Without this a turn
   // ending inside the floor — two quick turns, or one right after startup —
   // would sit on stale numbers until the fallback interval.
-  function takeDue() {
+  function takeDue(targetClients = []) {
     const due = [];
     for (const kind of pending) {
+      if (targetClients.length > 0 && !targetClients.includes(kind)) continue;
       // sourceFloorMs, not the source floor constant: this runs for every
       // watcher event, so an unrelated client's write would otherwise drain a
       // backed-off client here while minIntervalForTick still refuses to sync
@@ -384,6 +378,11 @@ function createSourceSyncQueue(options = {}) {
 
   return {
     record,
+    schedule(kind) {
+      if (stopped) return;
+      record(kind);
+      rearm();
+    },
     takeDue,
     acknowledge,
     restore,

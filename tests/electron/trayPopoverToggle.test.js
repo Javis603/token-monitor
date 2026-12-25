@@ -7,9 +7,9 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const ROOT = path.join(__dirname, '../..');
-const { createTray } = require(path.join(ROOT, 'src/electron/tray'));
+const { createTray } = require('../helpers/trayWithElectronStub');
 const { createWindowVisibilityActions } = require(path.join(ROOT, 'src/electron/plugins/windowVisibility'));
-const { popoverBlurMatchesPress, popoverToggleAction, trayToggleAction } = require(path.join(ROOT, 'src/electron/trayModeSettings'));
+const { popoverBlurMatchesPress, popoverToggleAction, trayToggleAction } = require(path.join(ROOT, 'src/electron/trayModeSettings.mts'));
 const { windowToggleShortcutAction } = require(path.join(ROOT, 'src/electron/windowShortcut'));
 const source = fs.readFileSync(path.join(ROOT, 'src/electron/main.js'), 'utf8');
 
@@ -25,6 +25,7 @@ function sourceBetween(first, next) {
 function fixture({ visible = true, focused = visible, platform = 'darwin', historyPreview = false } = {}) {
   let point = { x: 110, y: 10 };
   let now = 1000;
+  let iconBounds = { x: 100, y: 0, width: 20, height: 24 };
   const changes = [], summons = [], cancellations = [];
   const timers = [];
   let historyHides = 0;
@@ -44,13 +45,14 @@ function fixture({ visible = true, focused = visible, platform = 'darwin', histo
     on(name, callback) { this.handlers[name] = callback; }
     isDestroyed() { return false; }
     setToolTip() {}
-    getBounds() { return { x: 100, y: 0, width: 20, height: 24 }; }
+    getBounds() { return iconBounds; }
     popUpContextMenu() {}
     setContextMenu() {}
   }
   const screen = { getCursorScreenPoint: () => point };
   const context = vm.createContext({
-    mainWindow: win, mainWindowPopoverReveal: null, win, tray: null, recentPopoverBlur: null,
+    mainWindow: win, mainWindowPopoverReveal: null, mainWindowChrome: { windowsTrayPopover: platform === 'win32' },
+    win, tray: null, recentPopoverBlur: null,
     limitsHistoryController: historyPreview ? { hide() { historyHides += 1; } } : null,
     sendMainWindowEvent: channel => { if (channel === 'window:summonCancelled') cancellations.push(channel); else summons.push(channel); },
     pluginWindowActions: createWindowVisibilityActions(hidden => assert.equal(hidden, win)),
@@ -58,7 +60,8 @@ function fixture({ visible = true, focused = visible, platform = 'darwin', histo
     process: { platform }, performance: { now: () => now }, screen,
     popoverBlurMatchesPress, popoverToggleAction, trayToggleAction, windowToggleShortcutAction,
     suppressNextBlurHide: false, quitRequested: false, screenUiSuspended: false, floatingBubbleState: { collapsed: false },
-    popoverBounds: () => ({}), setTimeout: (fn) => timers.push(fn),
+    popoverBounds: () => ({}), intendedWindowBounds: (bounds) => bounds,
+    setTimeout: (fn) => timers.push(fn),
     applyMacActivationPolicy() {}, applyMacSpaceBehavior() {}, applyWindowSettings() {},
     nudgeTaskbarZOrder() {}, scheduleFloatingBubbleAutoCollapse() {}, expandFloatingBubble() {},
     cancelMainWindowHibernate() {}, scheduleMainWindowHibernate() {},
@@ -82,7 +85,10 @@ function fixture({ visible = true, focused = visible, platform = 'darwin', histo
     }
   });
   context.tray = tray;
-  function emit(name) { tray.handlers[name]?.({}, {}, {}); }
+  function emit(name) {
+    if (platform === 'win32' && name === 'click') tray.handlers[name]?.({}, tray.getBounds(), point);
+    else tray.handlers[name]?.({}, {}, {});
+  }
   return {
     get visible() { return visible; },
     get historyHides() { return historyHides; },
@@ -90,6 +96,7 @@ function fixture({ visible = true, focused = visible, platform = 'darwin', histo
     advance(ms) { now += ms; },
     enter() { point = { x: 110, y: 10 }; emit('mouse-enter'); },
     leave() { point = { x: 150, y: 50 }; emit('mouse-leave'); },
+    collapseOverflow() { iconBounds = { x: 0, y: 0, width: 0, height: 0 }; },
     down() { emit('mouse-down'); },
     blur() { focused = false; win.blur(); },
     up() { emit('mouse-up'); },
@@ -202,6 +209,48 @@ for (const platform of ['win32', 'linux']) {
   });
 }
 
+test('a Windows click on the tray icon stays closed when it first blurs the popover', () => {
+  const f = fixture({ platform: 'win32' });
+  f.enter();
+  f.blur();
+  f.click();
+  assert.equal(f.visible, false);
+  assert.deepEqual(f.changes, ['hide']);
+  f.click();
+  assert.equal(f.visible, true);
+});
+
+test('Windows still matches the tray blur when the shell removes the icon bounds', () => {
+  const f = fixture({ platform: 'win32' });
+  f.enter();
+  f.blur();
+  f.collapseOverflow();
+  f.click();
+  assert.equal(f.visible, false);
+  assert.deepEqual(f.changes, ['hide']);
+});
+
+test('a Windows tray click opens after an outside blur or an expired tray blur', () => {
+  for (const outside of [true, false]) {
+    const f = fixture({ platform: 'win32' });
+    if (outside) f.leave();
+    f.blur();
+    if (!outside) f.advance(1000);
+    f.enter();
+    f.click();
+    assert.equal(f.visible, true);
+    assert.deepEqual(f.changes, ['hide', 'show']);
+  }
+});
+
+test('a Windows click on the tray icon closes a visible, unfocused popover', () => {
+  const f = fixture({ platform: 'win32', visible: true, focused: false });
+  f.enter();
+  f.click();
+  assert.equal(f.visible, false);
+  assert.deepEqual(f.changes, ['hide']);
+});
+
 for (const platform of ['darwin', 'win32', 'linux']) {
   test(`${platform} shortcut refocuses a visible popover after a suppressed blur`, () => {
     const f = fixture({ platform, visible: false });
@@ -221,6 +270,7 @@ for (const platform of ['darwin', 'win32', 'linux']) {
 
   test(`${platform} tray activation without a completed press refocuses an unfocused popover`, () => {
     const f = fixture({ platform, visible: true, focused: false });
+    if (platform === 'win32') f.leave();
     f.click();
     assert.equal(f.visible, true);
     assert.equal(f.focused, true);

@@ -10,6 +10,7 @@ const Module = require('node:module');
 const servicePath = path.resolve(__dirname, '../../src/electron/plugins/businessData.js');
 const helper = require('../../src/electron/plugins/lazySessions');
 const ledgers = new WeakMap();
+const domainClocks = new WeakMap();
 let lastLedger;
 const compiled = new Module(servicePath, module);
 compiled.filename = servicePath; compiled.paths = module.paths;
@@ -84,14 +85,13 @@ for (const count of [6, 5001]) test(`${count} session activity follows host arch
 });
 
 test('activity overlays share backing accounting, count as captured generations and release with their last reader', async t => {
-  let time = 1000;
   const stats = fixture(5001), sessions = stats.periods.today.sessions;
-  const service = setup(t, stats, { now: () => time }), ledger = ledgers.get(service);
+  const service = setup(t, stats), ledger = ledgers.get(service);
   const query = q({ page: { limit: 1 } });
   let previousBytes = 0;
   for (let i = 0; i < 4; i++) {
     const sessionActivity = { 'key-1': { state: 'waiting', observedAt: `2020-01-01T00:00:0${i}Z`, hidden: 'x'.repeat(2048) } };
-    service.publish({ periods: { today: { sessions, sessionActivity } } }); time += 10000;
+    service.publish({ periods: { today: { sessions, sessionActivity } } }); advanceTime(service, 10000);
     const first = await admitted(service, query, authority, { owner: `overlay-${i}` });
     assert.equal(first.availability, 'available');
     await service.query(next(query, first), authority, { owner: `overlay-${i}` });
@@ -101,7 +101,7 @@ test('activity overlays share backing accounting, count as captured generations 
     assert.ok(ledger.bytes() > previousBytes + 4096, 'unprojected overlay bytes stay charged');
     previousBytes = ledger.bytes();
   }
-  service.publish({ periods: { today: { sessions, sessionActivity: {} } } }); time += 10000;
+  service.publish({ periods: { today: { sessions, sessionActivity: {} } } }); advanceTime(service, 10000);
   assert.equal((await service.query(query, authority)).availability, 'budgetExceeded');
   service.releaseOwner('overlay-0');
   assert.equal(ledger.usage().generations, 3);
@@ -126,17 +126,34 @@ function fixture(count = 10037) {
   return { updatedAt: '2026-10-23T00:00:00Z', periods: { today: period, month: period, allTime: period }, devices: [] };
 }
 async function admitted(service, query, auth = authority, options) {
+  const clock = domainClocks.get(service);
   const deadline = Date.now() + 10000;
+  let domainRetryMs = 0;
   for (;;) {
     const result = await service.query(query, auth, options);
     if (result.availability !== 'rateLimited') return result;
     assert.ok(Number.isInteger(result.retryAfterMs) && result.retryAfterMs > 0);
-    assert.ok(Date.now() + result.retryAfterMs <= deadline, 'rate denial must recover within 10 seconds');
-    await new Promise(resolve => setTimeout(resolve, result.retryAfterMs));
+    if (clock) {
+      domainRetryMs += result.retryAfterMs;
+      assert.ok(domainRetryMs <= 10000, 'rate denial must recover within 10 seconds of domain time');
+      clock.advance(result.retryAfterMs);
+    } else {
+      assert.ok(Date.now() + result.retryAfterMs <= deadline, 'rate denial must recover within 10 seconds');
+      await new Promise(resolve => setTimeout(resolve, result.retryAfterMs));
+    }
   }
 }
+function createDomainClock() {
+  let time = 1000;
+  return { now: () => time, advance(ms) { time += ms; } };
+}
+function advanceTime(service, ms) {
+  domainClocks.get(service).advance(ms);
+}
 function setup(t, stats = fixture(), options = {}, extras = {}) {
-  const service = createBusinessDataService({ identitySecret: secret, ...options });
+  const clock = createDomainClock();
+  const service = createBusinessDataService({ identitySecret: secret, now: clock.now, ...options });
+  if (!options.now) domainClocks.set(service, clock);
   ledgers.set(service, lastLedger);
   service.publish(stats, extras); t.after(() => service.dispose()); return service;
 }
@@ -267,16 +284,15 @@ test('lifetime build pins old loader capture through an ordinary publish and own
   assert.equal((await two).aggregateCoverage.totalRows, 10037);
 });
 test('lazy TTL is non-sliding, and expiry during a build refuses an incomplete collection', async t => {
-  let time = 1000;
-  const service = setup(t, fixture(), { now: () => time, snapshotTtlMs: 100 });
-  const first = await service.query(q(), authority); time += 90;
+  const service = setup(t, fixture(), { snapshotTtlMs: 100 });
+  const first = await service.query(q(), authority); advanceTime(service, 90);
   assert.equal((await service.query(next(q(), first), authority)).availability, 'available');
-  time += 11;
+  advanceTime(service, 11);
   assert.equal((await service.query(next(q(), first), authority)).availability, 'snapshotExpired');
   // Refill measured-work debt before starting the separate build-expiry case.
   // The previous cursor has already expired; the new build gets its own 100ms TTL.
-  time += 60000;
-  const pending = service.query(q(), authority); await immediate(); time += 101;
+  advanceTime(service, 60000);
+  const pending = service.query(q(), authority); await immediate(); advanceTime(service, 101);
   assert.equal((await pending).availability, 'snapshotExpired');
 });
 test('resource refusals have no exact total; oversized output row never masquerades as end of collection', async t => {
@@ -365,12 +381,11 @@ test('30000 rich zero-match query measures raw backing and releases its generati
   assert.equal(ledgers.get(service).bytes(), 0);
 });
 test('COW generations share unchanged row measurements and release only the last physical pin', async t => {
-  let time = 1000;
-  const stats = fixture(6000), service = setup(t, stats, { now: () => time });
+  const stats = fixture(6000), service = setup(t, stats);
   const first = await admitted(service, q(), authority, { owner: 'old' }), ledger = ledgers.get(service);
   const before = ledger.usage();
   const sessions = { ...stats.periods.today.sessions, 'key-0': { ...stats.periods.today.sessions['key-0'], title: 'Updated' } };
-  service.publish({ ...stats, periods: { today: { sessions } } }); time += 10000;
+  service.publish({ ...stats, periods: { today: { sessions } } }); advanceTime(service, 10000);
   // Mark old as traversed so its snapshot is not replaced by the new first page.
   assert.equal((await service.query(next(q(), first), authority, { owner: 'old' })).availability, 'available');
   const fresh = await admitted(service, q(), authority, { owner: 'new' });
@@ -380,21 +395,20 @@ test('COW generations share unchanged row measurements and release only the last
   assert.ok(ledger.bytes() > before.bytes && ledger.bytes() < before.bytes * 1.3);
   service.releaseOwner('old'); assert.equal(ledger.usage().generations, 1);
   assert.ok(Math.abs(ledger.bytes() - before.bytes) < 100);
-  time += 60001;
+  advanceTime(service, 60001);
   assert.equal((await service.query(next(q(), fresh), authority)).availability, 'snapshotExpired');
   assert.equal(ledger.bytes(), 0);
 });
 test('four generation entitlement refuses a fifth, then owner release allows recovery', async t => {
-  let time = 1000;
-  const service = setup(t, fixture(5001), { now: () => time });
+  const service = setup(t, fixture(5001));
   const firsts = [];
   for (let i = 0; i < 4; i++) {
-    service.publish(fixture(5001)); time += 1000;
+    service.publish(fixture(5001)); advanceTime(service, 1000);
     const first = await admitted(service, q(), authority, { owner: `owner-${i}` });
     assert.equal(first.availability, 'available'); firsts.push(first);
     await service.query(next(q(), first), authority, { owner: `owner-${i}` });
   }
-  service.publish(fixture(5001)); time += 10000;
+  service.publish(fixture(5001)); advanceTime(service, 10000);
   const failure = await service.query(q(), authority);
   assert.equal(failure.availability, 'budgetExceeded'); assert.equal(failure.aggregateCoverage.totalRows, null);
   assert.equal(ledgers.get(service).usage().generations, 4);
@@ -413,27 +427,25 @@ test('shared backing survives one distinct build cancellation and drops after fi
   service.releaseOwner('two'); assert.equal(ledger.bytes(), 0);
 });
 test('source backing stays charged while an evicted snapshot has an active page', async t => {
-  let time = 1000;
-  const service = setup(t, fixture(6000), { now: () => time }), ledger = ledgers.get(service);
+  const service = setup(t, fixture(6000)), ledger = ledgers.get(service);
   const first = await admitted(service, q(), authority, { owner: 'page' });
   const pending = service.query(next(q(), first), authority, { owner: 'page' });
   service.revoke('reader');
   assert.ok(ledger.bytes() > 0, 'active page owns the final source pin');
   assert.equal((await pending).availability, 'denied');
   await immediate(); assert.equal(ledger.bytes(), 0);
-  time += 10000;
+  advanceTime(service, 10000);
 });
 test('global backing cap counts independent raw generations and recovers after reclamation', async t => {
-  let time = 1000;
-  const service = setup(t, benchmarkFixture(30000, true), { now: () => time }), ledger = ledgers.get(service);
+  const service = setup(t, benchmarkFixture(30000, true)), ledger = ledgers.get(service);
   const first = await admitted(service, q(), authority, { owner: 'old' });
   assert.equal(first.availability, 'available');
-  service.publish(benchmarkFixture(30000, true)); time += 10000;
+  service.publish(benchmarkFixture(30000, true)); advanceTime(service, 10000);
   const denied = await service.query(q(), { ...authority, pluginId: 'second' });
   assert.equal(denied.availability, 'budgetExceeded'); assert.equal(denied.aggregateCoverage.totalRows, null);
   assert.equal(ledger.usage().generations, 1);
   service.releaseOwner('old'); assert.equal(ledger.bytes(), 0);
-  time += 10000;
+  advanceTime(service, 10000);
   assert.equal((await admitted(service, q(), { ...authority, pluginId: 'second' })).availability, 'available');
 });
 
@@ -446,25 +458,23 @@ test('incremental index ceiling remains 32 MiB even when 100000 rows share tiny 
   assert.equal(ledgers.get(service).bytes(), 0);
 });
 test('per-plugin incremental 64 MiB guard rejects excess indices below global backing cap', async t => {
-  let time = 1000;
-  const service = setup(t, benchmarkFixture(30000, false), { now: () => time });
+  const service = setup(t, benchmarkFixture(30000, false));
   const fields = ['id', 'totalTokens', 'knownUsd', 'lastUsedAt', 'updatedAt'];
   for (const field of fields) {
-    time += 10000;
+    advanceTime(service, 10000);
     assert.equal((await service.query(q({ sort: { field } }), authority)).availability, 'available');
   }
-  time += 10000;
+  advanceTime(service, 10000);
   const denied = await service.query(q({ sort: { field: 'date' } }), authority);
   assert.equal(denied.availability, 'budgetExceeded'); assert.equal(denied.aggregateCoverage.totalRows, null);
   assert.equal(ledgers.get(service).usage().generations, 1);
   service.revoke('reader'); assert.equal(ledgers.get(service).bytes(), 0);
 });
 test('snapshot slot eviction keeps shared backing until its last retained query is released', async t => {
-  let time = 1000;
-  const service = setup(t, fixture(5001), { now: () => time }), ledger = ledgers.get(service);
+  const service = setup(t, fixture(5001)), ledger = ledgers.get(service);
   let first;
   for (let i = 1; i <= 9; i++) {
-    time += 5000;
+    advanceTime(service, 5000);
     const query = q({ page: { limit: i } });
     const result = await service.query(query, authority, { owner: 'all' });
     assert.equal(result.availability, 'available'); first ??= result;

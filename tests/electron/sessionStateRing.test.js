@@ -27,12 +27,11 @@ for (const { file, prefix, container, keyframes } of SURFACES) {
   test(`${file}: the running ring animates transform only and closes into the ended check`, () => {
     // No SMIL asset behind a mask: that kept the main thread restyling every frame.
     assert.doesNotMatch(css, new RegExp(`\\.${prefix}-spin[^{]*\\{[^}]*spinner\\.svg`));
-    // One arc at a constant pace, matching the rail's 1.4s spinner; transform is
-    // the only animated property, so the compositor can run it. It is paused
-    // unless running, so a hidden or finished ring keeps no animation alive.
+    // Both surfaces use 42 angle steps per 1.4s turn, and hidden or finished
+    // rings hold their angle.
     const arc = rule(`.${prefix}-spin-arc`);
     assert.match(arc, /stroke-dasharray: 80 20;/);
-    assert.match(arc, new RegExp(`animation: ${keyframes} 1\\.4s linear infinite paused;`));
+    assert.ok(arc.includes(`animation: ${keyframes} 1.4s steps(42) infinite paused;`));
     assert.match(rule(state('running', 'spin-arc')), /animation-play-state: running;/);
     assert.match(css, new RegExp(`@keyframes ${keyframes} \\{ to \\{ transform: rotate\\(360deg\\); \\} \\}`));
     // Ending a turn closes the gap in place and only then draws the tick.
@@ -81,7 +80,7 @@ test('the dashboard keeps its state node when a session changes state in place',
   // Replacing the node would skip the ring's transition; the markup is the same
   // for every state, so only the attribute needs to change.
   const dashboard = read(path.join('dashboard', 'dashboard.js'));
-  assert.match(dashboard, /if \(stateNode && stateNode\.dataset\.state !== s\.activityState\) stateNode\.dataset\.state = s\.activityState;/);
+  assert.match(dashboard, /stateNode\.dataset\.state = s\.activityState;/);
   assert.doesNotMatch(dashboard, /stateNode\.replaceWith/);
 });
 

@@ -7,7 +7,8 @@ const {
   isTeamPrefixedAppGroup,
   normalizeMacDistributionChannel,
   validateAppGroupForDistribution,
-  validateAppGroupSyntax
+  validateAppGroupSyntax,
+  WIDGET_RELOAD_LIBRARY
 } = require('./macos-widget-config');
 const {
   profileIsRequired,
@@ -93,13 +94,26 @@ function lipoArchitectures(filePath) {
   return String(result.stdout || '').trim().split(/\s+/).filter(Boolean).sort();
 }
 
-function assertWidgetArchitecture(extension, helperBinary, architecture) {
+function assertWidgetArchitecture(extension, nativeBinaries, architecture) {
   const expected = [architecture.xcodeArch].sort();
-  for (const filePath of [path.join(extension, 'Contents', 'MacOS', 'TokenMonitorWidget'), helperBinary]) {
+  for (const filePath of [path.join(extension, 'Contents', 'MacOS', 'TokenMonitorWidget'), ...nativeBinaries]) {
     const actual = lipoArchitectures(filePath);
     if (actual.length !== expected.length || actual.some((value, index) => value !== expected[index])) {
       throw new Error(`Widget architecture mismatch for ${filePath}: expected ${expected.join(',')}, got ${actual.join(',') || 'none'}`);
     }
+  }
+}
+
+function compileWidgetSwift(source, output, architecture, flags = []) {
+  const result = spawnSync('swiftc', [
+    '-O', '-target', `${architecture.swiftArch}-apple-macos14.0`,
+    ...flags, '-o', output, source
+  ], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    process.stdout.write(sanitizedBuildOutput(result.stdout));
+    process.stderr.write(sanitizedBuildOutput(result.stderr));
+    throw new Error(`swiftc exited with status ${result.status} building ${path.basename(source)}`);
   }
 }
 
@@ -266,21 +280,15 @@ function main() {
   const stagedExtension = path.join(OUTPUT, 'TokenMonitorWidget.appex');
   const helperSource = path.join(ROOT, 'scripts', 'TokenMonitorWidgetReloader.swift');
   const helperBinary = path.join(OUTPUT, 'TokenMonitorWidgetReloader');
+  const reloadSource = path.join(ROOT, 'native', 'macos', 'WidgetTimelineReload.swift');
+  const reloadLibrary = path.join(OUTPUT, WIDGET_RELOAD_LIBRARY);
   if (!fs.existsSync(builtExtension)) throw new Error(`Widget extension not found: ${builtExtension}`);
   fs.cpSync(builtExtension, stagedExtension, { recursive: true });
-  const helperResult = spawnSync('swiftc', [
-    '-O',
-    '-target', `${architecture.swiftArch}-apple-macos14.0`,
-    '-o', helperBinary,
-    helperSource
-  ], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  if (helperResult.error) throw helperResult.error;
-  if (helperResult.status !== 0) {
-    process.stdout.write(sanitizedBuildOutput(helperResult.stdout));
-    process.stderr.write(sanitizedBuildOutput(helperResult.stderr));
-    throw new Error(`swiftc exited with status ${helperResult.status}`);
-  }
-  assertWidgetArchitecture(stagedExtension, helperBinary, architecture);
+  compileWidgetSwift(helperSource, helperBinary, architecture);
+  compileWidgetSwift(reloadSource, reloadLibrary, architecture, [
+    '-emit-library', '-Xlinker', '-install_name', '-Xlinker', `@rpath/${WIDGET_RELOAD_LIBRARY}`
+  ]);
+  assertWidgetArchitecture(stagedExtension, [helperBinary, reloadLibrary], architecture);
   if (profileIsRequired({ distributionBuild, localDevelopmentSigning, appGroup })) {
     const stagedAppProfile = path.join(OUTPUT, 'TokenMonitor.provisionprofile');
     const stagedWidgetProfile = path.join(OUTPUT, 'TokenMonitorWidget.provisionprofile');
@@ -312,7 +320,7 @@ function main() {
     widgetBundleVersion: localWidgetBundleVersion,
     snapshotFileName: 'snapshot.json'
   }, null, 2)}\n`);
-  console.log(`[mac-widget] staged ${path.relative(ROOT, stagedExtension)} and ${path.relative(ROOT, helperBinary)} (${widgetKind}, ${revision}, ${timestamp})`);
+  console.log(`[mac-widget] staged ${[stagedExtension, helperBinary, reloadLibrary].map((file) => path.relative(ROOT, file)).join(', ')} (${widgetKind}, ${revision}, ${timestamp})`);
 }
 
 if (require.main === module) main();

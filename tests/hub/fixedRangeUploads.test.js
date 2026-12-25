@@ -22,18 +22,21 @@ async function backend(kind, t, titlesEnabled = false) {
   if (kind === 'Worker') {
     const { HubDO } = await import(pathToFileURL(join(__dirname, '../../worker/src/index.js')).href);
     const values = new Map();
+    const gets = [];
+    const puts = [];
+    const deletes = [];
     const hub = new HubDO({ storage: {
-      async get(key) { return structuredClone(values.get(key)); },
-      async put(key, value) { values.set(key, structuredClone(value)); },
-      async delete(key) { values.delete(key); },
+      async get(key) { gets.push(key); return structuredClone(values.get(key)); },
+      async put(key, value) { puts.push(key); values.set(key, structuredClone(value)); },
+      async delete(key) { deletes.push(key); values.delete(key); },
       async list({ prefix } = {}) {
         return new Map([...values].filter(([key]) => !prefix || key.startsWith(prefix)));
       }
     } }, { TOKEN_MONITOR_SECRET: 'fixture', TOKEN_MONITOR_SYNC_SESSION_TITLES: titlesEnabled ? '1' : '0', PUBLIC_STATS_ENABLED: '1' });
-    return { base: 'https://hub.invalid', send: (url, options) => hub.fetch(new Request(url, options)) };
+    return { base: 'https://hub.invalid', send: (url, options) => hub.fetch(new Request(url, options)), values, gets, puts, deletes };
   }
   const directory = await mkdtemp(join(tmpdir(), 'tm-fixed-range-uploads-'));
-  const hub = createHub({ port: 0, host: '127.0.0.1', secret: 'fixture', syncSessionTitles: titlesEnabled, dataFile: join(directory, 'hub.json') });
+  const hub = createHub({ port: 0, host: '127.0.0.1', secret: 'fixture', syncSessionTitles: titlesEnabled, dataFile: join(directory, 'hub.sqlite') });
   await hub.start();
   t.after(async () => {
     await hub.stop();
@@ -436,8 +439,108 @@ test('fixed range batches split by UTF-8 body size including their envelope', ()
   assert.deepEqual(overflow, pages);
 });
 
+test('Worker reuses unchanged fixed range pages and replaces legacy storage on publication', async (t) => {
+  const { base, send, values, gets, puts, deletes } = await backend('Worker', t);
+  const { dailyRangeKeys } = require('../../src/shared/fixedRangeSync');
+  const headers = { authorization: 'Bearer fixture' };
+  const deviceId = 'range-writes';
+  const pagePrefix = `fixedRangePage:${deviceId}:`;
+  const indexKey = `fixedRanges:${deviceId}`;
+  const endpoint = `${base}/api/fixed-ranges?deviceId=${deviceId}&daily=1`;
+  const window = { start: '2026-10-01', end: '2026-10-31' };
+  const today = window.end;
+  const yesterday = '2026-10-30';
+  const upload = createSyncPayloadUploader();
+  const makeSummary = (minute, todayTokens) => {
+    const daily = Object.fromEntries(dailyRangeKeys(window).map(day => {
+      const tokens = day === today ? todayTokens : 4;
+      return [day, { totalTokens: tokens + 1, clients: { claude: tokens + 1 }, sessions: {
+        [`claude:${day}`]: { client: 'claude', sessionId: day, totalTokens: tokens, models: { first: 1, second: tokens - 1 } },
+        [`claude:${day}-stable`]: { client: 'claude', sessionId: day + '-stable', totalTokens: 1 }
+      } }];
+    }));
+    const month = mergePeriods(...Object.values(daily));
+    return { deviceId, updatedAt: `2026-10-31T12:${minute}:00.000Z`,
+      periodWindows: { today: { key: today, endsAt: '2026-11-01T00:00:00.000Z' }, timeZone: 'UTC' },
+      today: daily[today], month, allTime: month, dailySessionPeriods: daily,
+      nativeRanges: { yesterday: daily[yesterday] }, nativeRangeWindows: { yesterday: { start: yesterday, end: yesterday } } };
+  };
+  let hub = { base, send, values, gets, puts, deletes };
+  const publish = async (summary, pagePuts, pageDeletes, pageReads, metadataPuts = [indexKey]) => {
+    const { send, puts, deletes, gets } = hub;
+    puts.length = deletes.length = gets.length = 0;
+    const { response } = await upload(send, base + '/api/ingest', { headers, summary });
+    assert.equal(response.status, 200);
+    if (pageReads !== undefined) assert.equal(gets.filter(key => key.startsWith(pagePrefix)).length, pageReads);
+    assert.equal(puts.filter(key => key.startsWith(pagePrefix)).length, pagePuts);
+    assert.equal(deletes.filter(key => key.startsWith(pagePrefix)).length, pageDeletes);
+    assert.deepEqual(puts.filter(key => !key.startsWith(pagePrefix)), [`dev:${deviceId}`, ...metadataPuts]);
+    const current = await (await send(endpoint, { headers })).json();
+    assert.equal(current.pageCount, 31);
+    for (const field of ['pageHashes', 'pageKeys', 'day']) assert.equal(Object.hasOwn(current, field), false);
+    const day = await fetchFixedRange(send, base, deviceId, 'today', { start: today, end: today }, headers, current.revision);
+    assert.equal(day.sessions[`claude:${today}`].totalTokens, summary.today.totalTokens - 1);
+    return current;
+  };
+  const rangeRevision = async () => (await (await hub.send(base + '/api/stats', { headers })).json()).fixedRangeRevisions[deviceId];
+
+  const first = await publish(makeSummary('00', 4), 31, 0);
+  assert.equal(await rangeRevision(), first.revision);
+  // An empty delta must not let the sender substitute another day with the
+  // same row count, or claim a different number of rows for an unchanged page.
+  for (const wrongDay of [true, false]) {
+    const ranges = structuredClone(first.ranges);
+    if (!wrongDay) ranges[today].sessions++;
+    const pages = Array.from({ length: 31 }, (_, page) => page);
+    pages[0] = { ranges, totalPages: 31, delta: { baseRevision: first.revision, basePage: 0, upsert: [], remove: [] } };
+    if (wrongDay) pages[30] = 29;
+    const body = JSON.stringify({ revision: crypto.randomUUID(), observedAt: first.observedAt,
+      firstPage: 0, baseRevision: first.revision, pages });
+    assert.equal((await send(endpoint, { method: 'PUT', headers, body })).status, 400);
+    assert.equal(values.get(indexKey).revision, first.revision);
+  }
+  // A changed day replaces its own row; nothing is deleted.
+  const changed = await publish(makeSummary('01', 5), 1, 0, 1);
+  assert.equal(await rangeRevision(), changed.revision);
+  assert.equal((await send(`${endpoint}&page=0&revision=${first.revision}`, { headers })).status, 409);
+  await publish(makeSummary('02', 5), 0, 0, 0);
+  // Reordered JSON may send explicit row patches, but hashes remain stable.
+  const sameRows = reverseObjectKeys(makeSummary('03', 5));
+  const same = await publish(sameRows, 0, 0);
+  assert.notEqual(same.revision, changed.revision);
+  await publish(sameRows, 0, 0, 0, []);
+  assert.equal([...values.keys()].filter(key => key.startsWith(pagePrefix)).length, 31);
+
+  // Reload rows as stored by older Workers: content-addressed pages with a
+  // separate revision stamp, and before that revision-addressed pages.
+  const { pageHashes, pageKeys: _keys, day: _day, ...hashIndex } = values.get(indexKey);
+  const rows = Object.entries(hashIndex.ranges).map(([name]) => values.get(`${pagePrefix}range:${name}:0`));
+  for (const format of ['sha256', 'revision']) {
+    hub = await backend('Worker', t);
+    for (const [key, value] of values) if (!key.startsWith('fixedRange')) hub.values.set(key, value);
+    for (const [page, hash] of pageHashes.entries()) {
+      hub.values.set(`${pagePrefix}${format === 'sha256' ? `sha256:${hash}` : `${same.revision}:${page}`}`, rows[page]);
+    }
+    hub.values.set(indexKey, format === 'sha256' ? { ...hashIndex, pageHashes } : hashIndex);
+    hub.values.set(`fixedRangeRevision:${deviceId}`, { observedAt: same.observedAt, revision: same.revision, day: today, daily: true });
+    assert.equal(await rangeRevision(), same.revision);
+    const legacyPage = await hub.send(`${endpoint}&page=30&revision=${same.revision}`, { headers });
+    assert.equal(legacyPage.status, 200);
+    assert.equal((await legacyPage.json()).rows[0][3].totalTokens, 5);
+    const migrated = await publish(makeSummary('04', 6), 31, 31);
+    assert.equal(hub.values.has(`fixedRangeRevision:${deviceId}`), false);
+    assert.equal(await rangeRevision(), migrated.revision);
+    assert.equal([...hub.values.keys()].filter(key => key.startsWith(pagePrefix)).length, 31);
+  }
+
+  const removed = await hub.send(`${base}/api/devices/${deviceId}`, { method: 'DELETE', headers });
+  assert.equal(removed.status, 200);
+  assert.equal([...hub.values.keys()].some(key => key.startsWith('fixedRange')), false);
+  assert.equal(await rangeRevision(), undefined);
+});
+
 for (const kind of ['Node', 'Worker']) test(`${kind} preserves the calendar and reconstructs Month from a 31-day upload`, async (t) => {
-  const { base, send } = await backend(kind, t, true);
+  const { base, send, values } = await backend(kind, t, true);
   const { dailyRangeKeys } = require('../../src/shared/fixedRangeSync');
   const { resolveSyncedSessionPeriod } = require('../../src/electron/syncedFixedPeriod');
   const headers = { authorization: 'Bearer fixture', 'content-type': 'application/json' };
@@ -562,6 +665,19 @@ for (const kind of ['Node', 'Worker']) test(`${kind} preserves the calendar and 
   const untitled = await fetchFixedRange(send, base, summary.deviceId, 'month', window, headers);
   assert.equal(untitled.sessions['claude:0'].title, '');
   assert.equal(untitled.sessions['claude:0'].totalTokens, 310);
+  if (values) {
+    const storedPages = [...values].filter(([key]) => key.startsWith(`fixedRangePage:${summary.deviceId}:`));
+    assert.ok(storedPages.length > 0);
+    assert.ok(storedPages.every(([, rows]) => rows.every(([, , , row]) => !row.title)));
+  }
+
+  // A quota refresh between usage reports must not lose the information
+  // needed to restore paged sessions when the next report drops a client.
+  const limitsOnly = await send(base + '/api/ingest', {
+    method: 'POST', headers,
+    body: JSON.stringify({ deviceId: summary.deviceId, limitsOnly: true, limits: { providers: [] } })
+  });
+  assert.equal(limitsOnly.status, 200);
 
   const untracked = { ...summary, updatedAt: '2026-10-31T13:00:00.000Z', trackedClients: ['codex'],
     today: { totalTokens: 0 }, month: { totalTokens: 0 }, allTime: { totalTokens: 0 },
@@ -570,9 +686,9 @@ for (const kind of ['Node', 'Worker']) test(`${kind} preserves the calendar and 
   assert.equal(untrackedResult.response.status, 200);
   const retained = (await (await send(base + '/api/stats', { headers })).json()).devices[0].periods.month;
   assert.equal(retained.totalTokens, 27_900);
+  assert.equal(Object.keys(retained.sessions).length, 90);
   assert.equal(retained.sessions['claude:0'].totalTokens, 310);
   assert.equal(retained.sessions['claude:89'].totalTokens, 310, 'the Hub restores the omitted session before untracking');
-  assert.equal(Object.keys(retained.sessions).length, 90);
 
   const legacyAck = async (url, init) => {
     const response = await send(url, init);
@@ -608,12 +724,12 @@ for (const kind of ['Node', 'Worker']) test(`${kind} preserves the calendar and 
 });
 
 for (const kind of ['Node', 'Worker']) test(`${kind} publishes oversized all-time project rollups separately`, async (t) => {
-  const { base, send } = await backend(kind, t, true);
+  const { base, send, puts: writes, deletes } = await backend(kind, t, true);
   const { fetchProjectPages } = require('../../src/shared/projectPageClient');
   const headers = { authorization: 'Bearer fixture', 'content-type': 'application/json' };
   const id = 'paged-projects';
   const endpoint = base + '/api/all-time-projects?deviceId=' + id;
-  const projects = Object.fromEntries(Array.from({ length: 2800 }, (_, i) => {
+  const projects = Object.fromEntries(Array.from({ length: 3400 }, (_, i) => {
     const label = `project-${String(i).padStart(4, '0')}`;
     const models = Object.fromEntries(Array.from({ length: 36 }, (_, model) => [
       `fixture-model-${String(model).padStart(2, '0')}`, 1
@@ -622,7 +738,7 @@ for (const kind of ['Node', 'Worker']) test(`${kind} publishes oversized all-tim
   }));
   const summary = {
     deviceId: id, updatedAt: '2026-11-28T12:00:00.000Z', projectsEnabled: true,
-    allTime: { totalTokens: 100_800, projects }
+    allTime: { totalTokens: 122_400, projects }
   };
   const upload = createSyncPayloadUploader();
   const logs = [];
@@ -657,17 +773,30 @@ for (const kind of ['Node', 'Worker']) test(`${kind} publishes oversized all-tim
   const revision = result.payload.allTimeProjectsRevision;
   const stats = await (await send(base + '/api/stats', { headers })).json();
   assert.equal(stats.allTimeProjectRevisions[id], revision);
-  assert.equal(stats.periods.allTime.totalTokens, 100_800);
+  assert.equal(stats.periods.allTime.totalTokens, 122_400);
   assert.deepEqual(await fetchProjectPages(send, base, id, revision, headers), projects);
   const publishedPuts = puts;
   await deliver({ ...summary, updatedAt: '2026-11-28T12:01:00.000Z' });
   assert.equal(puts, publishedPuts, 'unchanged projects do not republish on a new usage timestamp');
   assert.deepEqual(logs, [], 'published and already-confirmed projects are silent');
   const modified = { ...projects, 'project-0000': { ...projects['project-0000'], costUsd: 2 } };
+  if (kind === 'Worker') writes.length = deletes.length = 0;
   const updated = await deliver({ ...summary, updatedAt: '2026-11-28T12:02:00.000Z',
     allTime: { ...summary.allTime, projects: modified } });
   assert.deepEqual(changedRows, [['project-0000', modified['project-0000']]]);
+  if (kind === 'Worker') {
+    assert.deepEqual(writes.filter(key => key.startsWith('projectPage:')), [`projectPage:${id}:0`]);
+    assert.deepEqual(deletes, []);
+  }
   assert.deepEqual(await fetchProjectPages(send, base, id, updated.payload.allTimeProjectsRevision, headers), modified);
+  if (kind === 'Worker') {
+    const smaller = Object.fromEntries(Object.entries(modified).slice(0, 2800));
+    const shrunk = await deliver({ ...summary, updatedAt: '2026-11-28T12:02:30.000Z',
+      allTime: { totalTokens: 100_800, projects: smaller } });
+    assert.ok(shrunk.payload.allTimeProjectsRevision);
+    assert.deepEqual(await fetchProjectPages(send, base, id, shrunk.payload.allTimeProjectsRevision, headers), smaller);
+    assert.deepEqual(deletes, [`projectPage:${id}:${publishedPuts - 1}`]);
+  }
   await deliver({ ...summary, updatedAt: '2026-11-28T12:03:00.000Z', projectsEnabled: false });
   assert.equal((await send(endpoint, { headers })).status, 404);
   assert.equal((await (await send(base + '/api/stats', { headers })).json()).allTimeProjectRevisions[id], undefined);

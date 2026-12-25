@@ -1,12 +1,14 @@
 'use strict';
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const { THEME_PRESETS } = require('../../src/electron/renderer/themePresets');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { createNotchController, springState, springDuration, NOTCH_SPRINGS, normalizeNotchHoverAction, normalizeNotchHoverDelay, SCROLL_GESTURE_GAP_MS } = require('../../src/electron/notch/controller');
+const { notchGlassGeometry } = require('../../src/electron/renderer/notch/renderer');
+const { createNotchController, springState, springDuration, NOTCH_SPRINGS, SCROLL_GESTURE_GAP_MS } = require('../../src/electron/notch/controller');
 const { NOTCH_METRICS, notchCanvasBounds, notchGeometry, notchMaxHeight, notchBounds, notchCommands, translateCommands, interpolateCommands } = require('../../src/electron/notch/geometry');
 const { buildNotchData: projectNotchData, notchSummaryMode, summaryLayout } = require('../../src/electron/notch/data');
 const { NOTCH_PANEL_STAT_ITEMS, notchLimitItems, notchPanelItems, notchWeek } = require('../../src/electron/notch/panel');
@@ -19,22 +21,22 @@ function buildNotchData(stats, cells, settings, options) {
 }
 const { EDGE_DOCK_TIMING, EDGE_DOCK_METRICS } = require('../../src/electron/edgeDock/geometry');
 const { createEdgeDockController } = require('../../src/electron/edgeDock/controller');
-const { buildEdgeDockCells } = require('../../src/electron/renderer/edgeDock/presentation');
+const { buildEdgeDockCells, createEdgeDockCellBuilder } = require('../../src/electron/renderer/edgeDock/presentation');
 const { RUNNING_WINDOW_MS } = require('../../src/shared/sessionLive');
 const trayLayout = require('../../src/shared/trayLayout');
-const { parseBoolean } = require('../../src/shared/limits/collector');
+const { normalizeNotchPreferences } = require('../../src/electron/settings/desktopSurfaces.mts');
 
 const mainSource = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
 const configuredDockItemsSource = mainSource.slice(mainSource.indexOf('function configuredDockItemLists('), mainSource.indexOf('function edgeDockShowsLiveRate('));
 const dockForecastSource = configuredDockItemsSource
-  + mainSource.slice(mainSource.indexOf('const EDGE_DOCK_FORECAST_REFRESH_MS'), mainSource.indexOf('function edgeDockCellsFor('));
+  + mainSource.slice(mainSource.indexOf('const EDGE_DOCK_FORECAST_REFRESH_MS'), mainSource.indexOf('function createDockProjection('));
 
 const display = { id: 1, scaleFactor: 2, bounds: { x: 0, y: 0, width: 1470, height: 956 }, workArea: { x: 0, y: 33, width: 1470, height: 923 } };
 const native = { displayId: 1, frame: { origin: { x: 0, y: 0 }, size: { width: 1470, height: 956 } }, safeTop: 32,
   left: { origin: { x: 0, y: 924 }, size: { width: 646, height: 32 } },
   right: { origin: { x: 825, y: 924 }, size: { width: 645, height: 32 } } };
 class Window extends EventEmitter {
-  constructor(options) { super(); this.options = options; this.bounds = { x: 0, y: 0, width: options.width, height: options.height }; this.webContents = new EventEmitter(); this.messages = []; this.webContents.send = (channel, payload) => this.messages.push({ channel, payload }); this.webContents.setWindowOpenHandler = () => {}; this.webContents.setZoomFactor = () => {}; }
+  constructor(options) { super(); this.options = options; this.bounds = { x: 0, y: 0, width: options.width, height: options.height }; this.webContents = new EventEmitter(); this.messages = []; this.webContents.send = (channel, payload) => this.messages.push({ channel, payload }); this.webContents.setWindowOpenHandler = () => {}; this.webContents.setZoomMode = () => {}; this.webContents.setZoomFactor = () => {}; }
   loadFile(_file, options) { this.query = options.query; return Promise.resolve(); }
   setBounds(value) { this.bounds = { ...value }; }
   getBounds() { return this.bounds; }
@@ -72,8 +74,8 @@ function fixture(t, settings = {}, options = {}) {
   screen.getCursorScreenPoint = () => screen.point;
   // Most cases exercise opening on hover; the default grow-only mode has its own cases.
   const preferences = { notchEnabled: true, edgeDockEnabled: false, notchHoverAction: 'open', ...settings };
-  const deps = { BrowserWindow: RecordingWindow, ipcMain, screen, rendererDir: '/renderer', preloadPath: '/preload', getSettings: () => preferences, getSystemColorScheme: options.getSystemColorScheme || (() => 'dark'), nativeGlass: options.nativeGlass || (() => false), liquidGlass: options.liquidGlass, createGlass: options.createGlass, prefersReducedMotion: () => options.reducedMotion !== false, platform: options.platform || 'darwin' };
-  const controller = createNotchController({ ...deps, readScreens: options.readScreens || (() => ({ screens: [native], mainDisplayId: 1 })), onWebSurfaceChanged: options.onWebSurfaceChanged, onSwitchCodexAccount: (id) => ({ ok: true, id }), onToggleRateMode: options.onToggleRateMode, onCapabilitiesChanged: options.onCapabilitiesChanged, installNonActivatingInput: options.installNonActivatingInput, primaryButtonDown: options.primaryButtonDown || (() => false), naturalScrolling: options.naturalScrolling, monitorScrollGesture: options.monitorScrollGesture, isFullScreen: options.isFullScreen || (() => false), logger: options.logger, performHaptic: options.performHaptic, canRefreshLimits: options.canRefreshLimits, onRefreshLimits: options.onRefreshLimits, blurAvailable: options.blurAvailable, applyBlurMask: options.applyBlurMask });
+  const deps = { BrowserWindow: RecordingWindow, ipcMain, screen, rendererDir: '/renderer', preloadPath: '/preload', getSettings: () => preferences, getSystemColorScheme: options.getSystemColorScheme || (() => 'dark'), nativeGlass: options.nativeGlass || (() => false), liquidGlass: options.liquidGlass, createGlass: options.createGlass, createNativeWave: options.createNativeWave, prefersReducedMotion: options.prefersReducedMotion || (() => options.reducedMotion !== false), platform: options.platform || 'darwin' };
+  const controller = createNotchController({ ...deps, readScreens: options.readScreens || (() => ({ screens: [native], mainDisplayId: 1 })), onWebSurfaceChanged: options.onWebSurfaceChanged, onSwitchCodexAccount: (id) => ({ ok: true, id }), onToggleRateMode: options.onToggleRateMode, onCapabilitiesChanged: options.onCapabilitiesChanged, installNonActivatingInput: options.installNonActivatingInput, keepStationaryAcrossSpaces: options.keepStationaryAcrossSpaces, primaryButtonDown: options.primaryButtonDown || (() => false), naturalScrolling: options.naturalScrolling, monitorScrollGesture: options.monitorScrollGesture, isFullScreen: options.isFullScreen || (() => false), logger: options.logger, performHaptic: options.performHaptic, canRefreshLimits: options.canRefreshLimits, onRefreshLimits: options.onRefreshLimits, blurAvailable: options.blurAvailable, applyBlurMask: options.applyBlurMask });
   t.after(() => controller.dispose());
   const setData = controller.setData;
   controller.setData = (value) => {
@@ -171,6 +173,75 @@ test('first summary is measured and committed before reveal on either screen sha
     f.ipcMain.emit('topNotch:size', { sender: win.webContents }, { slots: { ...slots, right: 90, minimumRight: 90 } });
     if (notched) assert.ok(win.messages.filter(m => m.channel === 'topNotch:animate').at(-1).payload.duration > 0, 'later width changes retain motion');
     else assert.equal(last(win).geometry.headerWidth, notchBounds(display, notchGeometry(display), false, 180, { left: 17, right: 90 }).width, 'resting width follows the compact summary');
+  }
+});
+
+// Unlocking either rebuilds the shell (tray mode tears it down while locked)
+// or reveals the one that hid. Both bring the summary back with the spring a
+// returning summary uses, from the bare shell, rather than at full width.
+test('the summary springs out of the bare shell after a screen-lock restart or unlock', (t) => {
+  for (const notched of [true, false]) {
+    const f = fixture(t, {}, { measureSummary: false, reducedMotion: false,
+      readScreens: () => ({ screens: notched ? [native] : [], mainDisplayId: 1 }) });
+    const input = { cells: [], sessions: Object.values(stats().periods.today.sessions), summary: { items: [{ type: 'text', text: '123.46B' }] } };
+    const slots = { left: 17, right: 70, minimumLeft: 17, minimumRight: 70 };
+    const measure = (win) => {
+      const request = last(win).summaryMeasurement;
+      f.ipcMain.emit('topNotch:size', { sender: win.webContents }, { slots, summaryMeasurement: { id: request.id } });
+      f.ipcMain.emit('topNotch:size', { sender: win.webContents }, { summaryMeasurement: { id: request.id, ready: true } });
+    };
+    const full = notchBounds(display, notchGeometry(display, notched ? native : null), false, 180, slots).width;
+    const entrance = (win, label) => {
+      const renders = win.messages.filter(m => m.channel === 'topNotch:render').map(m => m.payload);
+      const bare = renders.findLastIndex(payload => payload.summary === null);
+      assert.ok(bare >= 0 && renders.slice(bare + 1).some(payload => payload.summary), `${label}: the bare shell comes first`);
+      assert.ok(renders[bare].geometry.headerWidth < full, `${label}: the bare shell is narrower`);
+      assert.equal(last(win).geometry.headerWidth, full, `${label}: the summary lands at full width`);
+      const spring = win.messages.filter(m => m.channel === 'topNotch:animate').at(-1).payload;
+      assert.ok(spring.duration > 0, `${label}: it springs`);
+      // The page's last frame is the full summary until it draws the spring.
+      assert.equal(win.isVisible(), true);
+      assert.equal(win.opacity, 0, `${label}: transparent until the spring is drawn`);
+      f.ipcMain.emit('topNotch:frame', { sender: win.webContents }, { id: spring.id, elapsed: 16 });
+      assert.equal(win.opacity, 1, `${label}: shown with the spring's first frame`);
+    };
+
+    // Launch: the shell is already up when the first summary arrives, so it
+    // settles as before.
+    f.controller.setData(input);
+    measure(notchWindow(f));
+    assert.equal(notchWindow(f).messages.filter(m => m.channel === 'topNotch:animate').at(-1).payload.duration, 0);
+
+    // Tray mode tears the shell down while locked and rebuilds it on unlock.
+    f.controller.setLocked(true);
+    f.controller.stop({ preserveSummary: true });
+    f.controller.setLocked(false);
+    f.controller.sync();
+    const rebuilt = notchWindow(f);
+    const show = rebuilt.showInactive.bind(rebuilt);
+    rebuilt.showInactive = () => {
+      assert.equal(rebuilt.opacity, 0, 'never shown over the full summary it measured');
+      show();
+    };
+    f.ipcMain.emit('topNotch:ready', { sender: rebuilt.webContents });
+    assert.equal(rebuilt.isVisible(), false, 'hidden while the summary is measured');
+    measure(rebuilt);
+    entrance(rebuilt, `${notched ? 'notched' : 'capsule'} restart`);
+
+    // A material rebuild while running is not an entrance.
+    f.preferences.notchStyle = 'vibrancy';
+    f.controller.sync();
+    const restyled = notchWindow(f);
+    assert.notEqual(restyled, rebuilt, 'the material change replaces the window');
+    f.ipcMain.emit('topNotch:ready', { sender: restyled.webContents });
+    measure(restyled);
+    assert.equal(restyled.messages.filter(m => m.channel === 'topNotch:animate').at(-1).payload.duration, 0);
+
+    // Otherwise the shell only hides while locked and keeps its page.
+    restyled.messages.length = 0;
+    f.controller.setLocked(true);
+    f.controller.setLocked(false);
+    entrance(restyled, `${notched ? 'notched' : 'capsule'} unlock`);
   }
 });
 
@@ -281,20 +352,21 @@ test('top-only real provider projection updates while the side controller is abs
   const settings = { edgeDockEnabled: false, notchEnabled: true, limitProviders: 'codex', trayContent: 'tokens' };
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const start = main.indexOf('function updateEdgeDockCells(');
-  const code = main.slice(start, main.indexOf('\n// Hand cells', start))
-    + main.slice(main.indexOf('function pushNotchCells('), main.indexOf('// The soonest moment any sessions cell'));
+  const code = main.slice(start, main.indexOf('\nconst dockSessionExpiry =', start))
+    + main.slice(main.indexOf('function pushNotchCells('), main.indexOf('function ensureEdgeDockController('));
   const update = vm.runInNewContext(`${code}; updateEdgeDockCells`, {
     desktopQuotaStats: s => s, edgeDockController: null, notchController: controller, pluginRuntime: null,
+    updateDesktopLiveRate() {}, edgeDockStats: () => null, edgeDockHasCurrentManualStats: () => false, latestStatsMatchCurrentSource: () => true,
     notchPanelItems, notchWeek, notchHistory: { read: () => null }, hubModeGeneration: 0,
-    settings: {}, scheduleSessionExpiry() {}, notchLastCells: [],
-    edgeDockCellsFor: (value) => buildEdgeDockCells(value, { limitProviders: 'codex' }),
-    notchDataFor: (value, cells) => buildNotchData(value, cells, settings),
-    pushEdgeDockCells() { assert.fail('side is disabled'); }
+    settings, dockSessionExpiry: { schedule() {} },
+    createDockProjection: value => ({ stats: value, options: settings, buildCells: createEdgeDockCellBuilder(value) }),
+    notchDataFor: (value, cells) => buildNotchData(value, cells, settings)
   });
   update(input);
   const open = windows[0];
   assert.equal(last(open).cells[0].accounts[0].record.windows[0].remainingPercent, 67);
-  assert.equal(last(open).cells[0].showSessions, true, 'provider details follow the existing sessions preference');
+  assert.equal(last(open).cells[0].showSessions, false, 'the panel gives sessions their own page');
+  assert.ok(last(open).cells.some(cell => cell.metric === 'sessions'));
   input.limits.providers[0].windows[0].remainingPercent = 55;
   update(input);
   assert.equal(last(open).cells[0].accounts[0].record.windows[0].remainingPercent, 55);
@@ -578,7 +650,7 @@ test('attached Liquid Glass forwards the camera shade on every material frame an
 // scales translateX, while AppKit/shape coordinates are physical DIPs.
 test('header outer margins stay equal through motion at each summary zoom', () => {
   const code = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/notch/renderer.js'), 'utf8');
-  const source = code.slice(code.indexOf('function applyNotchMotion('), code.indexOf('function renderNotch('));
+  const source = code.slice(code.indexOf('function setAttributeIfChanged('), code.indexOf('function renderNotch('));
   const css = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/notch/notch.css'), 'utf8');
   assert.match(css, /\.notch-left\s*\{[^}]*justify-content:\s*flex-start/);
   assert.match(css, /\.notch-right\s*\{[^}]*justify-content:\s*flex-end/);
@@ -599,9 +671,9 @@ test('header outer margins stay equal through motion at each summary zoom', () =
     let styleReads = 0;
     const apply = vm.runInNewContext(`${source}; applyNotchMotion`, {
       contentLayer: { querySelectorAll: () => [], querySelector: (selector) => selector === '.notch-summary' ? head : body },
-      shapeLayer: { firstChild: true, dataset: {}, setAttribute() {}, querySelector: () => ({ setAttribute() {} }) },
+      shapeLayer: { firstChild: true, dataset: {}, getAttribute() {}, setAttribute() {}, querySelector: () => ({ getAttribute() {}, setAttribute() {} }) },
       root: { style: { setProperty(key, value) { properties[key] = value; } } }, state: { payload: { geometry: header } },
-      paintHardwareShade() {},
+      notchGlassGeometry,
       getComputedStyle: () => { styleReads++; return { zoom: summaryZoom }; }
     });
     // Production CSS anchors outer edges, so the different content widths
@@ -694,21 +766,31 @@ test('top rate toggle accepts only its own shell and removes its listener on dis
 });
 
 
-test('disabling only the side dock preserves the shared rate expiry timer for the top dock', () => {
+test('the desktop rate remains active for the top dock with the side dock disabled', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const code = source.slice(source.indexOf('function syncDockSurfaces('), source.indexOf('function refreshLimitStatsPresentation('));
-  const cleared = [];
-  let topRunning = true;
-  const context = { settings: {}, screenUiSuspended: false, syncPluginQuotaSurfaceDemand() {}, syncNotch() {}, canUseEdgeDock: () => false, scheduleEdgeDockPeriodRollover() {},
-    edgeDockController: { stop() {} }, notchController: { isRunning: () => topRunning },
-    edgeDockRateTimer: 42, edgeDockRateTracker: null, edgeDockRateContext: '', edgeDockRateHistory: require('../../src/electron/renderer/tokenRatePresentation').createLiveTokenRateHistory(), clearTimeout: (timer) => cleared.push(timer) };
-  vm.runInNewContext(`${code}; syncDockSurfaces({});`, context);
-  assert.deepEqual(cleared, [], 'top-only live rate must still go idle without another data push');
-  assert.equal(context.edgeDockRateTimer, 42);
-  topRunning = false;
-  context.syncDockSurfaces({});
-  assert.deepEqual(cleared, [42]);
-  assert.equal(context.edgeDockRateTimer, null);
+  const code = source.slice(source.indexOf('const projectDesktopLiveRates ='), source.indexOf('// Only ranges without a matching local snapshot'));
+  let now = 1000;
+  class Clock extends Date { static now() { return now; } }
+  const context = {
+    settings: { hubMode: 'local', edgeDockEnabled: false, notchEnabled: true },
+    process: { platform: 'darwin' }, mode: 'local', hubModeGeneration: 0, Date: Clock,
+    dashboardWindow: null, dashboardStatsPushWanted: () => false,
+    notchLimitItems: () => [], NOTCH_PANEL_STAT_ITEMS: [{ type: 'stat', metric: 'liveRate' }],
+    createDesktopLiveRates: require('../../src/electron/liveRate/desktopLiveRates.mts').createDesktopLiveRates,
+    electronPresentationStats: stats => stats,
+    setTimeout: () => 42, clearTimeout() {}
+  };
+  const update = output => {
+    context.stats = { periods: { today: { timedOutputTokens: output, timedTokens: output * 3, timedDurationMs: output * 10 } } };
+    return vm.runInContext('updateDesktopLiveRate(stats, { accounting: true }); desktopLiveRateTimer', context);
+  };
+  vm.createContext(context);
+  vm.runInContext(code, context);
+  update(100);
+  now += 1000;
+  assert.equal(update(150), 42, 'top-only live rate still refreshes on expiry');
+  context.settings.notchEnabled = false;
+  assert.equal(update(150), null);
 });
 
 
@@ -734,35 +816,37 @@ test('panel height caps use current work area without stretching or double scali
 
 test('top and side reuse projection with independent ordered selections', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const fn = source.slice(source.indexOf('function edgeDockCellsFor('), source.indexOf('function updateEdgeDockCells('));
+  const fn = source.slice(source.indexOf('function createDockProjection('), source.indexOf('function updateEdgeDockCells('));
   const settings = { edgeDockItems: [{ type: 'stat', metric: 'today' }], notchItems: [{ type: 'stat', metric: 'sessions', groupBy: 'client' }] };
-  const context = { settings, desktopQuotaStats: s => s, pluginRuntime: null, buildEdgeDockCells, refreshEdgeDockDerivedPeriods() {}, refreshEdgeDockForecast() {}, syncCodexPresentationActiveAccount() {}, edgeDockDerivedPeriods: {}, edgeDockForecastWanted: () => false, edgeDockForecast: null, syncProvenanceActive: () => false, codexAccountsForRenderer: () => [], codexPresentationPendingAccountId: null, codexPresentationActiveAccountId: null, edgeDockRateHistory: require('../../src/electron/renderer/tokenRatePresentation').createLiveTokenRateHistory(), edgeDockLiveRateSample: () => null };
+  const context = { settings, desktopQuotaStats: s => s, pluginRuntime: null, createEdgeDockCellBuilder, refreshEdgeDockDerivedPeriods() {}, refreshEdgeDockForecast() {}, syncCodexPresentationActiveAccount() {}, edgeDockDerivedPeriods: {}, edgeDockForecastWanted: () => false, edgeDockForecast: null, syncProvenanceActive: () => false, codexAccountsForRenderer: () => [], codexPresentationPendingAccountId: null, codexPresentationActiveAccountId: null, desktopLiveRate: { sample: null, history: [] } };
   vm.createContext(context);vm.runInContext(fn, context);
-  assert.equal(context.edgeDockCellsFor(stats())[0].id, 'stat:today');
-  assert.equal(context.edgeDockCellsFor(stats(), settings.notchItems)[0].id, 'stat:sessions');
-  settings.notchItems = [];assert.equal(context.edgeDockCellsFor(stats(), settings.notchItems).length, 0);
-  assert.equal(context.edgeDockCellsFor(stats())[0].id, 'stat:today');
+  const { buildCells, options } = context.createDockProjection(stats());
+  assert.equal(buildCells(options)[0].id, 'stat:today');
+  assert.equal(buildCells({ ...options, items: settings.notchItems })[0].id, 'stat:sessions');
+  settings.notchItems = [];
+  assert.equal(buildCells({ ...options, items: settings.notchItems }).length, 0);
+  assert.equal(buildCells(options)[0].id, 'stat:today');
   const failure = { limits: { providers: [{ provider: 'codex', status: 'unauthorized', accountKey: 'failed', windows: [] }] } };
   const items = [{ type: 'limit', provider: 'codex' }];
-  assert.equal(context.edgeDockCellsFor(failure, items)[0].accounts.length, 1, 'a side card with nothing else still names the failure');
+  assert.equal(context.createDockProjection(failure).buildCells({ items })[0].accounts.length, 1, 'a side card with nothing else still names the failure');
   const mixed = { limits: { providers: [{ provider: 'codex', status: 'ok', accountKey: 'ok', windows: [{ kind: 'session', remainingPercent: 50 }] }, ...failure.limits.providers] } };
-  assert.equal(context.edgeDockCellsFor(mixed, items)[0].accounts.length, 1);
-  assert.equal(context.edgeDockCellsFor(mixed, items, { includeUnavailableAccounts: true })[0].accounts.length, 2);
+  const both = context.createDockProjection(mixed);
+  assert.equal(both.buildCells({ items })[0].accounts.length, 1);
+  assert.equal(both.buildCells({ items, includeUnavailableAccounts: true })[0].accounts.length, 2);
 });
 
 
-test('top-only independent session item schedules a main-process re-projection at expiry', () => {
-  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const source = main.slice(main.indexOf('function edgeDockNextSessionExpiry('), main.indexOf('function ensureEdgeDockController('));
-  const input = stats();
-  const cells = buildEdgeDockCells(input, { items: [{ type: 'stat', metric: 'sessions' }] });
-  let wake, delay;
-  const context = { Date, edgeDockSessionExpiryTimer: null, EDGE_DOCK_EXPIRY_FLOOR_MS: 1000, edgeDockLastCells: [], notchLastCells: cells, edgeDockController: null, notchController: { isRunning: () => true }, setTimeout: (callback, ms) => { wake = callback;delay = ms;return 1; }, clearTimeout() {}, latestStats: input, electronPresentationStats: (s) => s, repaintDockSurfaces: () => assert.equal(input.periods.today.totalTokens, 100) };
-  vm.runInNewContext(`${source}; scheduleSessionExpiry();`, context);
-  assert.ok(delay > 590000 && delay <= 601000);
-  wake();
+test('top-only independent session item schedules a main-process re-projection at expiry', t => {
+  const { createDockSessionExpiry } = require('../../src/electron/edgeDock/sessionExpiry.mts');
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const cells = buildEdgeDockCells(stats(), { items: [{ type: 'stat', metric: 'sessions' }] });
+  const repaint = t.mock.fn();
+  createDockSessionExpiry(repaint).schedule(Date.now(), { notch: cells });
+  t.mock.timers.tick(590000);
+  assert.equal(repaint.mock.callCount(), 0);
+  t.mock.timers.tick(11000);
+  assert.equal(repaint.mock.callCount(), 1);
 });
-
 
 test('summary icon reuses the provider headline and sessions independently of selected top items', () => {
   const input = stats();
@@ -1250,7 +1334,7 @@ test('hover outline scales its shoulders and lower corners together', () => {
 
 test('the renderer scales each ear around its outer edge without scaling the camera gap', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/notch/renderer.js'), 'utf8');
-  const code = source.slice(source.indexOf('function applyNotchMotion('), source.indexOf('function renderNotchPanel('));
+  const code = source.slice(source.indexOf('function setAttributeIfChanged('), source.indexOf('function renderNotchPanel('));
   const css = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/notch/notch.css'), 'utf8');
   assert.match(css, /\.notch-left \.notch-slot-content\s*\{[^}]*transform-origin:\s*left center/);
   assert.match(css, /\.notch-right \.notch-slot-content\s*\{[^}]*transform-origin:\s*right center/);
@@ -1259,9 +1343,9 @@ test('the renderer scales each ear around its outer edge without scaling the cam
     const head = { children: [], dataset: {}, style: {}, querySelector: selector => selector.includes('notch-left') ? left : selector.includes('notch-right') ? right : gap };
     const apply = vm.runInNewContext(`${code}; applyNotchMotion`, {
       state: { payload: { geometry: { headerX: 0, headerWidth: 300, shoulder: 8, summaryZoom } } },
-      shapeLayer: { firstChild: true, dataset: {}, setAttribute() {}, querySelector: () => ({ setAttribute() {} }) },
+      shapeLayer: { firstChild: true, dataset: {}, getAttribute() {}, setAttribute() {}, querySelector: () => ({ getAttribute() {}, setAttribute() {} }) },
       contentLayer: { querySelectorAll: () => [], querySelector: selector => selector === '.notch-summary' ? head : null },
-      root: { style: { setProperty() {} } }, paintHardwareShade() {}
+      root: { style: { setProperty() {} } }, notchGlassGeometry
     });
     apply({ shape: { d: '', width: 400, height: 100 }, progress: 0, summaryHeight: 37, summaryScale: 37 / 32, summaryEdges: { left: 10, right: 290 } });
     for (const [node, expected] of [[left, -6], [right, 6]]) {
@@ -1435,22 +1519,14 @@ test('quiet mode respects its switch, pointer drag guard, focused own full-scree
 });
 
 test('Notch visibility and refresh settings preserve defaults and explicit switches', () => {
-  const start = mainSource.indexOf('    notchEnabled:', mainSource.indexOf('function defaultSettings('));
-  const defaultsSource = mainSource.slice(start, mainSource.indexOf('    edgeDockEnabled:', start));
-  const defaults = vm.runInNewContext(`({${defaultsSource}})`, { createDefaultTrayLayout: trayLayout.createDefaultTrayLayout });
+  const defaults = desktopSettings();
   assert.equal(defaults.notchStyle, 'inherit');
   assert.equal(defaults.notchHideSummaryInFullScreen, true);
   assert.equal('notchAvoidMenuBar' in defaults, false);
   assert.equal(defaults.notchRefreshEnabled, false);
-  const loadedSource = mainSource.slice(mainSource.indexOf('    merged.notchHaptic ='), mainSource.indexOf('    merged.notchSummaryMode ='));
-  const patchStart = mainSource.indexOf('      notchHaptic: parseBoolean(');
-  const patchSource = mainSource.slice(patchStart, mainSource.indexOf('      notchSummaryMode:', patchStart));
   for (const [hide, refresh] of [[undefined, undefined], [false, true], [true, false]]) {
-    const merged = { notchHideSummaryInFullScreen: hide, notchRefreshEnabled: refresh };
-    const context = { merged, patch: { ...merged }, settings: defaults, parseBoolean };
-    vm.runInNewContext(loadedSource, context);
-    const patched = vm.runInNewContext(`({${patchSource}})`, context);
-    for (const result of [merged, patched]) {
+    const input = { notchHideSummaryInFullScreen: hide, notchRefreshEnabled: refresh };
+    for (const result of [normalizeNotchPreferences(input), normalizeNotchPreferences(defaults, input)]) {
       assert.equal(result.notchHideSummaryInFullScreen, hide ?? true);
       assert.equal('notchAvoidMenuBar' in result, false);
       assert.equal(result.notchRefreshEnabled, refresh ?? false);
@@ -1645,7 +1721,7 @@ test('Notch and the side dock share refresh feedback rendering and retain indepe
   const preload = fs.readFileSync(path.join(__dirname, '../../src/electron/notch/preload.js'), 'utf8');
   vm.runInNewContext(preload, { require: () => ({
     contextBridge: { exposeInMainWorld: (name, value) => { if (name === 'tokenMonitorEdgeDock') api = value; } },
-    ipcRenderer: { invoke: channel => { channels.push(channel); return Promise.resolve(result); } }
+    ipcRenderer: Object.assign(new EventEmitter(), { invoke: channel => { channels.push(channel); return Promise.resolve(result); } })
   }) });
   assert.equal(await api.refreshLimits(), result);
   assert.deepEqual(channels, ['topNotch:refreshLimits']);
@@ -1876,7 +1952,7 @@ test('Liquid Glass follows both theme directions without recreating windows', (t
     dark = next;
     f.controller.sync();
     assert.equal(updates.at(-1), next);
-    const preset = THEME_PRESETS.find(p => p.id === (dark ? 'obsidian' : 'porcelain'));
+    const preset = THEME_PRESETS.find(p => p.id === (dark ? 'dark' : 'light'));
     assert.deepEqual(last(f.windows[0]).appearance.themeColors, preset.colors);
     assert.equal(f.windows.length, 1);
   }
@@ -1915,7 +1991,7 @@ test('Notch glass previews preserve currency and subscriptions across hidden rev
     f.controller.setAppearance({ glassOpacity, glassBlur: 75, currency: 'USD', subscriptions: [],
       themeColors: {}, notchStyle: 'liquid-glass' }, { preview: true });
     const appearance = last(f.windows[0]).appearance;
-    const expected = { ...original, themeColors: THEME_PRESETS.find(p => p.id === 'obsidian').colors, glassOpacity, glassBlur: 75 };
+    const expected = { ...original, themeColors: THEME_PRESETS.find(p => p.id === 'dark').colors, glassOpacity, glassBlur: 75 };
     for (const [key, value] of Object.entries(expected)) assert.deepEqual(appearance[key], value);
     assert.equal(updates.at(-1).style, 'clear');
     assert.equal(updates.at(-1).tintOpacity, 0, 'attached glass uses only its camera scrim tint');
@@ -1983,13 +2059,13 @@ test('a detached notch keeps the system palette after native glass fails', (t) =
   const themeColors = { bg: '#123456' };
   f.controller.setAppearance({ themeColors });
   assert.equal(last(win).liquidGlass, true);
-  assert.deepEqual(last(win).appearance.themeColors, THEME_PRESETS.find(p => p.id === 'porcelain').colors);
+  assert.deepEqual(last(win).appearance.themeColors, THEME_PRESETS.find(p => p.id === 'light').colors);
 
   failUpdate = true;
   f.controller.sync();
   assert.equal(last(win).liquidGlass, false);
   assert.equal(last(win).glass, false);
-  assert.deepEqual(last(win).appearance.themeColors, THEME_PRESETS.find(p => p.id === 'porcelain').colors);
+  assert.deepEqual(last(win).appearance.themeColors, THEME_PRESETS.find(p => p.id === 'light').colors);
 });
 
 test('a mid-animation material failure restores fallback state on the failing frame', (t) => {
@@ -2251,6 +2327,25 @@ test('identical data and size reports do not repeat native visibility or panel p
   f.controller.setLocked(false); assert.equal(primary.getOpacity(), 1);
 });
 
+
+test('a missing summary icon shares the panel grouping without changing which accounts it shows', t => {
+  const input = stats();
+  const icon = trayLayout.createTrayLayoutItem('providerIcon');
+  icon.source.provider = 'codex';
+  const settings = { notchSummaryMode: 'custom', notchCustomLayout: { version: trayLayout.VERSION, items: [icon] } };
+  const items = [{ type: 'stat', metric: 'sessions' }];
+  const nowMs = Date.now();
+  const expected = buildNotchData(input, buildEdgeDockCells(input, { items }), settings, { nowMs });
+  const group = t.mock.method(require('../../src/electron/renderer/sessionRows'), 'groupSessionRows');
+  const buildCells = createEdgeDockCellBuilder(input);
+  buildCells({ items: [{ type: 'stat', metric: 'today' }] });
+  assert.equal(group.mock.callCount(), 0, 'usage totals need no session rows');
+  const cells = buildCells({ items, includeUnavailableAccounts: true });
+  const shared = buildNotchData(input, cells, settings, { buildCells, nowMs });
+  assert.equal(group.mock.callCount(), 1);
+  assert.equal(shared.summary.items[0].providerCell.provider, 'codex');
+  assert.deepEqual(structuredClone(shared), expected);
+});
 
 test('summary icons reuse configured provider projections and only build missing providers', (t) => {
   const presentation = require('../../src/electron/renderer/edgeDock/presentation');
@@ -2833,6 +2928,18 @@ test('the Notch shell keeps clicks from activating the app, including rebuilt wi
   assert.equal(installed.filter((win) => !win.destroyed).length, 1);
 });
 
+test('the Notch shell and its blur hold still while Spaces switch, including rebuilt windows', (t) => {
+  const held = [];
+  const f = fixture(t, {}, { blurAvailable: () => true, applyBlurMask: () => true, keepStationaryAcrossSpaces: (win) => held.push(win) });
+  assert.deepEqual(held, f.windows);
+  f.preferences.notchEnabled = false; f.controller.sync();
+  f.preferences.notchEnabled = true; f.controller.sync();
+  f.screen.point = { x: 735, y: 10 }; f.controller.poll(Date.now());
+  const live = f.windows.filter((win) => !win.destroyed);
+  assert.equal(live.length, 2, 'the rebuilt shell and the blur under its open panel');
+  assert.deepEqual(held.filter((win) => !win.destroyed), live);
+});
+
 test('progressive blur fades in under the open panel once its mask lands and tears down with the setting or lock', (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 10000 });
   let accept = false;
@@ -2855,8 +2962,12 @@ test('progressive blur fades in under the open panel once its mask lands and tea
   f.screen.point = { x: 20, y: 500 }; f.controller.poll(Date.now()); t.mock.timers.tick(100); f.controller.poll(Date.now());
   assert.equal(last(f.windows[0]).expanded, false);
   assert.equal(win.opacity, 0); assert.equal(win.shown, false);
+  assert.equal(f.controller.isBlurWindow(win), true);
+  assert.equal(f.controller.isBlurWindow(f.windows[0]), false);
+  assert.equal(f.controller.owns(win), false, 'the blur is not a plugin IPC sender');
   f.preferences.notchProgressiveBlur = false; f.controller.sync();
   assert.equal(win.destroyed, true, 'turning the setting off releases the window');
+  assert.equal(f.controller.isBlurWindow(win), false);
   f.preferences.notchProgressiveBlur = true; f.controller.sync();
   f.screen.point = { x: 735, y: 10 }; f.controller.poll(Date.now());
   assert.ok(blur());
@@ -2909,25 +3020,15 @@ test('notch springs settle on target, overshoot only when opening and carry velo
 });
 
 test('Notch hover, haptic and blur settings default and normalize in both settings paths', () => {
-  const start = mainSource.indexOf('    notchEnabled:', mainSource.indexOf('function defaultSettings('));
-  const defaults = vm.runInNewContext(`({${mainSource.slice(start, mainSource.indexOf('    edgeDockEnabled:', start))}})`, { createDefaultTrayLayout: trayLayout.createDefaultTrayLayout });
+  const defaults = desktopSettings();
   assert.deepEqual([defaults.notchHoverAction, defaults.notchHoverDelay, defaults.notchHaptic, defaults.notchProgressiveBlur, defaults.notchSwipeGestures], ['peek', 0, true, true, true]);
   assert.equal('notchExpandOnApproach' in defaults, false);
-  const loadedStart = mainSource.indexOf('    merged.notchHoverAction =');
-  const loadedSource = mainSource.slice(loadedStart, mainSource.indexOf('    merged.notchSummaryMode =', loadedStart));
-  const patchStart = mainSource.indexOf('      notchHoverAction: normalizeNotchHoverAction(');
-  const patchSource = mainSource.slice(patchStart, mainSource.indexOf('      notchSummaryMode:', patchStart));
-  const helpers = { parseBoolean, normalizeNotchHoverAction, normalizeNotchHoverDelay };
   for (const [input, expected] of [
     [{}, ['peek', 0, true, true, true]],
     [{ notchHoverAction: 'open', notchHoverDelay: 340, notchHaptic: false, notchProgressiveBlur: false, notchSwipeGestures: false }, ['open', 300, false, false, false]],
     [{ notchHoverAction: 'hover', notchHoverDelay: 5000, notchHaptic: 'maybe', notchProgressiveBlur: 'maybe' }, ['peek', 0, true, true, true]]
   ]) {
-    const merged = { ...input };
-    const context = { merged, patch: { ...input }, settings: defaults, ...helpers };
-    vm.runInNewContext(loadedSource, context);
-    const patched = vm.runInNewContext(`({${patchSource}})`, context);
-    for (const result of [merged, patched]) {
+    for (const result of [normalizeNotchPreferences(input), normalizeNotchPreferences(defaults, input)]) {
       assert.deepEqual([result.notchHoverAction, result.notchHoverDelay, result.notchHaptic, result.notchProgressiveBlur, result.notchSwipeGestures], expected);
     }
   }
@@ -3359,14 +3460,18 @@ test('plugin panel preparation is allowed only during an explicit opening, never
   const f = fixture(t, {}, { reducedMotion: false });
   const host = notchWindow(f).webContents;
   assert.equal(f.controller.webSurface(host).preparing, false);
+  assert.equal(f.controller.isInteracting(), false);
   f.screen.point = { x: 735, y: 10 }; f.controller.poll(Date.now());
   press(f);
   assert.equal(f.controller.webSurface(host).preparing, true);
+  assert.equal(f.controller.isInteracting(), true);
   assert.equal(f.controller.webSurface(host).visible, false);
   const animation = notchWindow(f).messages.filter(message => message.channel === 'topNotch:animate').at(-1).payload;
   f.ipcMain.emit('topNotch:frame', { sender: host }, { id: animation.id, elapsed: animation.duration });
   assert.equal(f.controller.webSurface(host).visible, true);
+  assert.equal(f.controller.isInteracting(), true);
   f.ipcMain.emit('topNotch:dismiss', { sender: host });
+  assert.equal(f.controller.isInteracting(), true, 'the closing animation is still active');
   assert.equal(f.controller.webSurface(host).preparing, false);
   assert.equal(f.controller.webSurface(host).visible, false);
 });
@@ -3412,7 +3517,9 @@ test('visible collapsed Notch summary owns demand independently of the hidden pa
   const { runtimeFixture } = require('../helpers/trustedPlugin');
   const tick = () => new Promise(setImmediate);
   let runtime;
-  const n = fixture(t, {}, { onWebSurfaceChanged: () => runtime?.refreshSurfaces() });
+  // The pointer stays over the entry after dismissal. A hover-open poll
+  // would reopen the panel and legitimately reacquire its plugin demand.
+  const n = fixture(t, { notchHoverAction: 'peek' }, { onWebSurfaceChanged: () => runtime?.refreshSurfaces() });
   const win = notchWindow(n);
   const scope = () => n.controller.webSurface(win.webContents);
   const summary = { items: [{ type: 'text', id: 'summary', text: 'Visible', available: true }] };
@@ -3446,7 +3553,9 @@ test('visible collapsed Notch summary owns demand independently of the hidden pa
   assert.equal(scope().visible, true);
   assert.equal(runtime.manager.backendCount(), 1, 'expanded panel resumes');
   n.controller.setData({ cells: [], summary, panel: {} });
-  n.ipcMain.emit('topNotch:dismiss', { sender: win.webContents }); await tick();
+  n.ipcMain.emit('topNotch:dismiss', { sender: win.webContents });
+  n.controller.poll(Date.now()); await tick();
+  assert.equal(scope().visible, false);
   assert.equal(scope().summaryVisible, true);
   assert.equal(runtime.manager.backendCount(), 0, 'collapse never retains panel-only demand');
 });
@@ -3461,4 +3570,264 @@ test('native quota page demand is sender-scoped and capped by locked/closed shel
   assert.deepEqual(controller.quotaVisibility(), { panel: false, summary: false });
   controller.dispose();
   assert.equal(ipcMain.listenerCount('topNotch:limitsDemand'), 0);
+});
+
+test('Notch hides Liquid Glass when locked, freezes resting body, and backs off stationary top polling', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const timeout = global.setTimeout;
+  let lastDelay = null;
+  global.setTimeout = (fn, ms, ...rest) => { lastDelay = ms; return timeout(fn, ms, ...rest); };
+  t.after(() => { global.setTimeout = timeout; });
+
+  const glassUpdates = [];
+  let buttonChecks = 0;
+  const f = fixture(t, { notchStyle: 'liquid-glass', notchHoverAction: 'peek' }, {
+    nativeGlass: () => true,
+    liquidGlass: () => ({ dark: true }),
+    createGlass: () => ({ update(value) { glassUpdates.push(value); }, dispose() {} }),
+    primaryButtonDown: () => { buttonChecks += 1; return false; }
+  });
+  const win = notchWindow(f);
+  const vis = () => win.messages.filter((m) => m.channel === 'topNotch:visibility').map((m) => m.payload.hidden);
+
+  // Shell visibility & Liquid Glass follow lock state, restoring glass before opacity rises.
+  assert.equal(vis().at(-1), false);
+  assert.equal(glassUpdates.at(-1).visible, true);
+  f.controller.setLocked(true);
+  assert.equal(vis().at(-1), true);
+  assert.equal(glassUpdates.at(-1).visible, false);
+  let glassVisibleAtReveal = null;
+  const origSetOpacity = win.setOpacity.bind(win);
+  win.setOpacity = (value) => {
+    if (value > 0 && glassVisibleAtReveal === null) glassVisibleAtReveal = glassUpdates.at(-1).visible;
+    origSetOpacity(value);
+  };
+  f.controller.setLocked(false);
+  assert.equal(glassVisibleAtReveal, true);
+  assert.equal(vis().at(-1), false);
+  assert.equal(glassUpdates.at(-1).visible, true);
+
+  // Native button FFI is skipped away from entry; stationary top-band polling backs off 16ms -> 90ms.
+  buttonChecks = 0;
+  f.screen.point = { x: 735, y: 700 };
+  t.mock.timers.tick(90);
+  assert.equal(buttonChecks, 0);
+  assert.equal(lastDelay, 90);
+
+  f.screen.point = { x: 735, y: 80 };
+  t.mock.timers.tick(90);
+  assert.equal(buttonChecks, 0);
+  assert.equal(lastDelay, 16);
+
+  t.mock.timers.tick(300);
+  assert.equal(buttonChecks, 0);
+  assert.equal(lastDelay, 90);
+
+  f.screen.point = { x: 735, y: 10 };
+  t.mock.timers.tick(90);
+  assert.equal(buttonChecks, 1);
+  assert.equal(lastDelay, 16);
+
+  // Resting class toggles cleanly in applyNotchMotion and CSS freezes hidden body/shadow.
+  const rendererSrc = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/notch/renderer.js'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/notch/notch.css'), 'utf8');
+  assert.match(css, /\.is-notch-resting \.edge-dock-shape \{ filter: none; \}/);
+  assert.match(css, /\.is-notch-resting \.notch-body \{ visibility: hidden; filter: none; \}/);
+  assert.match(css, /\.is-notch-resting \.notch-body \*[\s\S]*animation-play-state: paused !important;/);
+
+  const applySrc = rendererSrc.slice(rendererSrc.indexOf('function setAttributeIfChanged('), rendererSrc.indexOf('function renderNotch('));
+  const classes = new Map();
+  const state = { payload: { expanded: false } };
+  const apply = vm.runInNewContext(`${applySrc}; applyNotchMotion`, {
+    shapeLayer: { firstChild: true, dataset: {}, getAttribute() {}, setAttribute() {}, querySelector: () => ({ getAttribute() {}, setAttribute() {} }) },
+    contentLayer: { querySelector: () => null },
+    root: { style: { setProperty() {} }, classList: { toggle: (k, v) => classes.set(k, v) } },
+    state,
+    notchGlassGeometry
+  });
+  apply({ shape: { key: 'k', width: 100, height: 32, d: 'M0 0Z' }, progress: 0, bodyHeight: 0, headerHeight: 32 });
+  assert.equal(classes.get('is-notch-resting'), true);
+  apply({ shape: { key: 'k', width: 100, height: 100, d: 'M0 0Z' }, progress: 0.05, bodyHeight: 68, headerHeight: 32 });
+  assert.equal(classes.get('is-notch-resting'), false);
+  state.payload.expanded = true;
+  apply({ shape: { key: 'k', width: 100, height: 32, d: 'M0 0Z' }, progress: 0, bodyHeight: 0, headerHeight: 32 });
+  assert.equal(classes.get('is-notch-resting'), false);
+});
+
+test('macOS native wave bridge parses colors safely, tracks contentView swaps, and balances layer retains', () => {
+  const { createMacNotchWave, parseCssColor } = require('../../src/electron/notch/macNativeWave');
+  assert.deepEqual(parseCssColor('rgb(204, 124, 94)'), [204 / 255, 124 / 255, 94 / 255, 1]);
+  assert.deepEqual(parseCssColor('rgba(255, 0, 0, 0.5)'), [1, 0, 0, 0.5]);
+  assert.equal(parseCssColor('rgb(1.2.3, 0, 0)'), null);
+  assert.equal(parseCssColor('invalid'), null);
+
+  let nextId = 100, contentView = 10, rootLayer = 20, flipped = false, inTx = 0;
+  const retained = new Map(), superlayers = new Map(), frames = new Map(), noop = () => {};
+  const fakeApi = {
+    cls: n => n, isMainThread: () => true, getDouble: () => 2,
+    flag: (_t, n) => n === 'isGeometryFlipped' && flipped,
+    getBounds: () => ({ origin: { x: 0, y: 0 }, size: { width: 800, height: 300 } }),
+    get: (t, n) => n === 'window' ? 1 : n === 'contentView' ? contentView : n === 'layer' ? (t === contentView ? rootLayer : ++nextId)
+      : n === 'superlayer' ? (superlayers.get(t) || 0) : n === 'retain' ? (retained.set(t, (retained.get(t) || 0) + 1), t) : 0,
+    call: (t, n) => { if (n === 'removeFromSuperlayer') superlayers.delete(t); if (n === 'release') retained.set(t, (retained.get(t) || 0) - 1); },
+    put: (t, n, v) => { if (n === 'addSublayer:') { assert.ok(inTx > 0); superlayers.set(v, t); } },
+    setFrame: (t, _n, r) => frames.set(t, r),
+    double: noop, float: noop, putTwo: noop, object: () => ++nextId, scalar: v => v, str: v => v, cgColor: () => 1,
+    withoutAnimation(fn) { inTx += 1; try { fn(); } finally { inTx -= 1; } }
+  };
+  const native = createMacNotchWave({ getNativeWindowHandle: () => Buffer.alloc(8), isDestroyed: () => false }, { api: fakeApi });
+  native.update([{ x: 10, y: 12, width: 2, height: 8, color: 'rgb(255,255,255)' }]);
+  const barId = [...frames.keys()][0];
+  assert.equal(frames.get(barId).origin.y, 280);
+  contentView = 11; rootLayer = 21; flipped = true;
+  native.update([{ x: 10, y: 12, width: 2, height: 8, color: 'rgb(255,255,255)' }]);
+  assert.equal(frames.get(barId).origin.y, 12);
+  native.dispose();
+  assert.ok([...retained.values()].every(count => count === 0));
+});
+
+test('Notch controller gates native wave by epoch, motion, summary visibility, reduced motion, and fallback', (t) => {
+  const waveUpdates = [];
+  let disposed = 0, shouldThrow = false, reducedMotion = false;
+  const f = fixture(t, { notchStyle: 'liquid-glass', notchHoverAction: 'peek' }, {
+    prefersReducedMotion: () => reducedMotion,
+    createNativeWave: () => ({
+      update(bars) { if (shouldThrow) throw new Error('layer gone'); waveUpdates.push(bars); },
+      dispose() { disposed += 1; }
+    })
+  });
+  const win = notchWindow(f);
+  const latest = ch => win.messages.filter(m => m.channel === ch).at(-1)?.payload;
+  const epoch = () => {
+    const msg = win.messages.findLast(m => m.channel === 'topNotch:motion' || m.channel === 'topNotch:render');
+    return (msg?.channel === 'topNotch:motion' ? msg.payload : msg?.payload?.motion)?.nativeWaveEpoch ?? 0;
+  };
+  const emitWave = (ep, bars) => f.ipcMain.emit('topNotch:nativeWave', { sender: win.webContents }, { epoch: ep, bars });
+  const bars = [{ x: 494, y: 12, width: 2, height: 8, color: 'rgb(204, 124, 94)' }];
+
+  // Hidden before a measured summary exists; after measurement, drop stale epoch and out-of-bounds geometry.
+  emitWave(epoch(), bars);
+  assert.deepEqual(waveUpdates.at(-1), []);
+  f.controller.setData({ cells: [], summary: { sessionOnly: true, items: [{ id: 'a', type: 'activity', provider: 'claude', running: 1, waiting: 0 }] } });
+  const activeEpoch = epoch();
+  emitWave(activeEpoch - 1, bars);
+  assert.deepEqual(waveUpdates.at(-1), []);
+  emitWave(activeEpoch, [{ x: 1e308, y: 0, width: 2, height: 8, color: 'rgb(0,0,0)' }, ...bars]);
+  assert.deepEqual(waveUpdates.at(-1), bars);
+
+  // Peek spring hides wave & bumps epoch; settling emits moving:false after setBounds.
+  f.screen.point = { x: 735, y: 10 };
+  f.controller.poll();
+  assert.deepEqual(waveUpdates.at(-1), []);
+  const peekAnim = latest('topNotch:animate');
+  f.ipcMain.emit('topNotch:frame', { sender: win.webContents }, { id: peekAnim.id, elapsed: peekAnim.duration });
+  assert.ok(epoch() > activeEpoch && latest('topNotch:motion').moving === false);
+  emitWave(epoch(), bars);
+  assert.deepEqual(waveUpdates.at(-1), bars);
+
+  // Lock hides active wave; shape switch delivers render before motion.
+  f.screen.point = { x: 20, y: 400 };
+  f.controller.setLocked(true);
+  assert.deepEqual(waveUpdates.at(-1), []);
+  reducedMotion = true; f.controller.setLocked(false); reducedMotion = false;
+  const beforeShape = win.messages.length;
+  f.preferences.notchShape = 'pill';
+  f.controller.sync();
+  const shapeMsgs = win.messages.slice(beforeShape).map(m => m.channel);
+  assert.ok(shapeMsgs.indexOf('topNotch:render') !== -1 && shapeMsgs.indexOf('topNotch:render') < shapeMsgs.indexOf('topNotch:motion'));
+
+  // Reloaded renderer with unchanged layout receives the new epoch while old-epoch bars stay dropped.
+  const preReloadEpoch = epoch();
+  win.webContents.emit('render-process-gone');
+  assert.deepEqual(waveUpdates.at(-1), []);
+  emitWave(preReloadEpoch, bars);
+  assert.deepEqual(waveUpdates.at(-1), []);
+  f.ipcMain.emit('topNotch:ready', { sender: win.webContents });
+  const reloadedEpoch = latest('topNotch:render').motion.nativeWaveEpoch;
+  assert.ok(reloadedEpoch > preReloadEpoch);
+  emitWave(preReloadEpoch, bars);
+  assert.deepEqual(waveUpdates.at(-1), []);
+  emitWave(reloadedEpoch, bars);
+  assert.deepEqual(waveUpdates.at(-1), bars);
+
+  // Split-brain reduced motion restores static DOM; runtime error disposes and falls back to CSS.
+  reducedMotion = true;
+  emitWave(epoch(), bars);
+  assert.deepEqual(waveUpdates.at(-1), []);
+  assert.equal(latest('topNotch:render').nativeWave, false);
+  reducedMotion = false;
+  f.controller.sync();
+  shouldThrow = true;
+  emitWave(epoch(), bars);
+  assert.equal(disposed, 1);
+  assert.equal(latest('topNotch:render').nativeWave, false);
+  f.controller.dispose();
+  assert.equal(f.ipcMain.listenerCount('topNotch:nativeWave'), 0);
+});
+
+test('Notch renderer syncs native wave only while resting and deduplicates per epoch', () => {
+  const rendererSrc = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/notch/renderer.js'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/notch/notch.css'), 'utf8');
+  assert.match(css, /\.is-notch-resting\.has-native-notch-wave \.notch-summary \.notch-wave \{ visibility: hidden; \}/);
+  assert.match(css, /\.is-notch-resting\.has-native-notch-wave \.notch-summary \.notch-wave i \{ animation: none !important; \}/);
+
+  const syncSrc = rendererSrc.slice(rendererSrc.indexOf('let lastNativeWaveKey'), rendererSrc.indexOf('function applyNotchMotion('));
+  const mediaSrc = rendererSrc.slice(rendererSrc.indexOf('const reducedMotionMedia ='), rendererSrc.indexOf('return {', rendererSrc.indexOf('const reducedMotionMedia =')));
+  const classes = new Map([['is-notch-resting', false]]), sent = [], mediaListeners = new Set(), pageListeners = new Map();
+  const state = { payload: { expanded: false, nativeWave: true } };
+  const frame = (overrides) => ({ shape: { d: 'M0 0Z' }, progress: 0, moving: false, nativeWaveEpoch: 1, ...overrides });
+  const defaultWaves = [{ querySelectorAll: () => [{ getBoundingClientRect: () => ({ left: 494, top: 12, width: 2, height: 8.05 }) }] }];
+  let waves = defaultWaves, reduced = false, styleReads = 0;
+  const syncWave = vm.runInNewContext(`${syncSrc}\n${mediaSrc}\nsyncNativeWave`, {
+    state, notchLogicalPoint: v => Math.round(v * 1000) / 1000, prefersReducedMotion: () => reduced,
+    notchNumbers: new Map(), stopNotchNumber: () => {},
+    contentLayer: { querySelectorAll: () => waves },
+    root: { classList: { toggle: (k, v) => classes.set(k, v), contains: k => classes.get(k) === true } },
+    window: {
+      getComputedStyle: () => { styleReads += 1; return { backgroundColor: 'rgb(204, 124, 94)' }; },
+      matchMedia: () => ({ addEventListener: (_e, fn) => mediaListeners.add(fn), removeEventListener: (_e, fn) => mediaListeners.delete(fn) }),
+      addEventListener: (e, fn) => pageListeners.set(e, fn)
+    },
+    bridge: { setNativeWave: payload => sent.push(payload) }
+  });
+
+  // Missing shape or non-resting class prevents double wave and mid-animation measurement.
+  syncWave(null);
+  syncWave(frame());
+  assert.equal(classes.get('has-native-notch-wave'), false);
+  assert.equal(styleReads, 0);
+
+  classes.set('is-notch-resting', true);
+  syncWave(frame());
+  assert.equal(classes.get('has-native-notch-wave'), true);
+  assert.equal(styleReads, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(sent.at(-1))), { epoch: 1, bars: [{ x: 494, y: 12, width: 2, height: 8.05, color: 'rgb(204, 124, 94)' }] });
+
+  const afterFirst = sent.length;
+  syncWave(frame());
+  assert.equal(sent.length, afterFirst);
+  syncWave(frame({ nativeWaveEpoch: 2 }));
+  assert.equal(sent.length, afterFirst + 1);
+  for (const check of [() => syncWave(frame({ moving: true, nativeWaveEpoch: 2 })),
+    () => { reduced = true; syncWave(frame({ nativeWaveEpoch: 2 })); },
+    () => { waves = []; syncWave(frame({ nativeWaveEpoch: 2 })); }]) {
+    reduced = false; waves = defaultWaves;
+    syncWave(frame({ nativeWaveEpoch: 2 }));
+    assert.equal(classes.get('has-native-notch-wave'), true);
+    check();
+    assert.equal(classes.get('has-native-notch-wave'), false);
+    assert.deepEqual(JSON.parse(JSON.stringify(sent.at(-1))), { epoch: 2, bars: [] });
+  }
+
+  // Clearing Reduce Motion re-syncs native offload via the media query listener and cleans up on pagehide.
+  waves = defaultWaves; reduced = true;
+  state.payload.motion = frame({ nativeWaveEpoch: 2 });
+  syncWave(state.payload.motion);
+  assert.equal(classes.get('has-native-notch-wave'), false);
+  reduced = false;
+  for (const fn of mediaListeners) fn();
+  assert.equal(classes.get('has-native-notch-wave'), true);
+  assert.equal(sent.at(-1).bars.length, 1);
+  pageListeners.get('pagehide')();
+  assert.equal(mediaListeners.size, 0);
 });

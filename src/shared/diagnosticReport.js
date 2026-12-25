@@ -30,7 +30,6 @@ const FINDING_CODES = new Set([
   'collector-failed',
   'collector-stale',
   'client-sync-failed',
-  'external-agent-stale',
   'limits-provider-failed',
   'storage-archive-write-failed',
   'stream-disconnected',
@@ -440,6 +439,12 @@ function sanitizeCollector(collector = {}, platform) {
     watchEnabled: collector.watchEnabled === true,
     watchMode: safeChoice(collector.watchMode, new Set(['native', 'polling', 'interval', 'disabled'])),
     watchFallbackCode: collector.watchFallbackCode ? identifier(collector.watchFallbackCode) : 'none',
+    ...(Number.isInteger(collector.watchFallbackDirectoryWatches)
+      ? { watchFallbackDirectoryWatches: boundedCount(collector.watchFallbackDirectoryWatches) }
+      : {}),
+    ...(Number.isInteger(collector.watchFallbackFileWatches)
+      ? { watchFallbackFileWatches: boundedCount(collector.watchFallbackFileWatches) }
+      : {}),
     lastWatchFailureCode: collector.lastWatchFailureCode ? identifier(collector.lastWatchFailureCode) : 'none',
     tickInFlight: collector.tickInFlight === true,
     tickPending: collector.tickPending === true,
@@ -584,7 +589,6 @@ function sanitizeResources(resources = {}) {
     processCount: boundedCount(resources.processCount),
     aggregateWorkingSetMb: boundedNumber(resources.aggregateWorkingSetMb),
     aggregateCpuPercent: boundedNumber(resources.aggregateCpuPercent),
-    externalAgentResourceMetricsAvailable: resources.externalAgentResourceMetricsAvailable === true,
     processGroups: {
       browser: sanitizeProcessGroup(groups.browser, includePrivateMemory),
       tab: sanitizeProcessGroup(groups.tab, includePrivateMemory),
@@ -701,10 +705,6 @@ function deriveDiagnosticFindings(snapshot, nowMs = Date.now()) {
     if (collector.lastWatchFailureCode && !isNoFailureCode(collector.lastWatchFailureCode)) add({ code: 'watcher-rebuild-failed' });
   }
   if (topology.streamState === 'disconnected') add({ code: 'stream-disconnected', detailCode: topology.lastStreamFailureCode });
-  const usageStaleAfterSeconds = finiteNumber(usage.usageStaleAfterSeconds, 600);
-  if (usage.usageOwner === 'external-agent' && usage.usageObservationAgeSeconds !== null && usage.usageObservationAgeSeconds > usageStaleAfterSeconds) {
-    add({ code: 'external-agent-stale' });
-  }
   for (const client of snapshot.clients?.clients || []) {
     if (client?.collectionState !== 'failed') continue;
     const detailCode = (Array.isArray(client.diagnosticCodes) ? client.diagnosticCodes : [])
@@ -803,7 +803,6 @@ function sanitizeDiagnosticSnapshot(input = {}) {
       hubMode: text(topology.hubMode),
       hubTarget: text(topology.hubTarget),
       hubTransport: text(topology.hubTransport),
-      externalAgentAlive: topology.externalAgentAlive === true,
       icloudWidgetProducerActive: topology.icloudWidgetProducerActive === true,
       usageOwner: text(topology.usageOwner),
       limitsOwner: text(topology.limitsOwner),

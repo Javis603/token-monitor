@@ -142,10 +142,13 @@
         const node = providerCellNode(item.providerCell);
         node.classList.add('notch-provider-icon');
         node.querySelector('.edge-dock-value').remove();
-        node.querySelector('.edge-dock-mark').replaceWith(markNode(item.provider));
+        node.querySelector('.edge-dock-mark').replaceWith(markNode(item.provider, null, false, { limit: true }));
         return node;
       }
-      return ['app', '?'].includes(item.provider) ? el('span', 'notch-app-mark', item.provider === 'app' ? 'Σ' : '?') : markNode(item.provider);
+      // A quota icon (a cell behind it, or the low-quota alert) takes the limits
+      // mark; live session activity icons stand for clients and keep theirs.
+      const limit = Boolean(item.providerCell) || state.payload.summary?.automatic === 'alert';
+      return ['app', '?'].includes(item.provider) ? el('span', 'notch-app-mark', item.provider === 'app' ? 'Σ' : '?') : markNode(item.provider, null, false, { limit });
     }
 
     function positionNotchSummary(head, payload) {
@@ -183,7 +186,7 @@
         if (target.classList.contains('notch-text-run')) fitNotchTypeface(target);
       }
       const head = contentLayer.querySelector('.notch-summary');
-      if (head) { reportNotchSlots(head); animateNotchNumbers(); }
+      if (head) { reportNotchSlots(head); animateNotchNumbers(); if (typeof syncNativeWave === 'function') syncNativeWave(state.payload?.motion); }
     });
 
     function notchText(item, row, key, used) {
@@ -216,7 +219,7 @@
       return { left, right, primary: distributed ? readings[0] : null, optionalRight: Boolean(distributed) };
     }
 
-    function notchSessionActivity(block, item, mixed) {
+    function notchSessionActivity(block, item, mixed, digits) {
       block.classList.add('notch-session-activity');
       const labels = [];
       if (item.running) labels.push(t('notch.runningCount', { count: item.running }));
@@ -230,7 +233,15 @@
         return;
       }
       if (item.running) {
-        const count = el('span', 'notch-activity-count', String(item.running));
+        const count = el('span', 'notch-activity-count');
+        if (digits) {
+          count.setAttribute('aria-hidden', 'true');
+          for (const digit of digits) {
+            const slot = el('span', 'notch-digit');
+            slot.style.setProperty('--digit', digit);
+            count.append(slot);
+          }
+        } else count.textContent = String(item.running);
         count.classList.toggle('is-mixed', mixed);
         block.append(count);
       }
@@ -247,7 +258,7 @@
       }
     }
 
-    function notchSummary(payload) {
+    function notchSummary(payload, digits) {
       const head = el('div', 'notch-summary');
       const left = el('div', 'notch-slot notch-left');
       const gap = el('div', 'notch-gap');
@@ -308,7 +319,7 @@
           block.classList.add('notch-activity');
           block.style.setProperty('--notch-accent', clientColors[item.provider] || limitProviderColor(item.provider));
           if (sessionOnly) {
-            notchSessionActivity(block, item, activityProviders.size > 1);
+            notchSessionActivity(block, item, activityProviders.size > 1, digits);
           } else if (item.running === 1 && !item.waiting) {
             const wave = el('span', 'notch-wave');
             for (let index = 0; index < 5; index += 1) wave.append(el('i'));
@@ -493,6 +504,12 @@
       if (key !== lastNotchSize) { lastNotchSize = key; bridge.reportNotchSize(height); }
     }
 
+    // Even writing the same SVG path invalidates the resting shell in Chromium.
+    // Read the live attribute so replacement nodes and resized canvases still paint.
+    function setAttributeIfChanged(node, name, value) {
+      if (node.getAttribute(name) !== String(value)) node.setAttribute(name, value);
+    }
+
     // Shape-only frames never reconstruct the summary, provider rows or numbers.
     // Persistent summary nodes keep equal outer margins on this same frame.
     function paintHardwareShade(frame) {
@@ -533,23 +550,57 @@
       // interrupted motion and spring overshoot. Rest/peek stays opaque in CSS.
       const profile = notchGlassGeometry(state.payload.geometry.height, frame.bodyHeight);
       const gradient = shapeLayer.querySelector('#notch-hardware-gradient');
-      gradient.setAttribute('y1', profile.capEnd);
-      gradient.setAttribute('y2', profile.fadeEnd);
-      shade.setAttribute('d', frame.shape.d);
+      setAttributeIfChanged(gradient, 'y1', profile.capEnd);
+      setAttributeIfChanged(gradient, 'y2', profile.fadeEnd);
+      setAttributeIfChanged(shade, 'd', frame.shape.d);
       const rimGradient = shapeLayer.querySelector('#notch-rim-gradient');
-      rimGradient.setAttribute('y1', profile.rimTop);
-      rimGradient.setAttribute('y2', profile.rimBottom);
-      shapeLayer.querySelector('.notch-glass-rim').setAttribute('d', frame.shape.d);
+      setAttributeIfChanged(rimGradient, 'y1', profile.rimTop);
+      setAttributeIfChanged(rimGradient, 'y2', profile.rimBottom);
+      setAttributeIfChanged(shapeLayer.querySelector('.notch-glass-rim'), 'd', frame.shape.d);
     }
 
-    function applyNotchMotion(frame) {
+    let lastNativeWaveKey = JSON.stringify([0, []]);
+    function syncNativeWave(frame) {
+      const epoch = frame?.nativeWaveEpoch ?? 0;
+      const eligible = state.payload?.nativeWave === true && Boolean(frame?.shape)
+        && !(frame.progress > 0) && state.payload?.expanded !== true && frame.moving !== true
+        && state.payload?.summaryMeasurement?.measuring !== true
+        && root.classList?.contains?.('is-notch-resting') !== false
+        && !(typeof prefersReducedMotion === 'function' && prefersReducedMotion() === true);
+      const waves = eligible ? [...(contentLayer.querySelectorAll?.('.notch-summary .notch-wave') || [])] : [];
+      const bars = [];
+      if (waves.length) {
+        root.classList?.toggle('has-native-notch-wave', true);
+        for (const wave of waves) {
+          const nodes = [...(wave.querySelectorAll?.('i') || [])];
+          const color = nodes.length ? (window.getComputedStyle?.(nodes[0])?.backgroundColor || 'rgb(255,255,255)') : 'rgb(255,255,255)';
+          const measured = nodes.map(n => n.getBoundingClientRect?.()).filter(r => r && r.width > 0 && r.height > 0);
+          if (measured.length === nodes.length) {
+            for (const r of measured) {
+              bars.push({
+                x: notchLogicalPoint(r.left),
+                y: notchLogicalPoint(r.top),
+                width: notchLogicalPoint(r.width),
+                height: notchLogicalPoint(r.height),
+                color
+              });
+            }
+          }
+        }
+      }
+      if (!bars.length) root.classList?.toggle('has-native-notch-wave', false);
+      const key = JSON.stringify([epoch, bars]);
+      if (key !== lastNativeWaveKey) { lastNativeWaveKey = key; bridge.setNativeWave?.({ epoch, bars }); }
+    }
+
+    function applyNotchMotion(frame, { syncWave = true } = {}) {
       if (!frame?.shape) return;
       const shape = frame.shape;
       if (!shapeLayer.firstChild) updateShape({ shape });
-      shapeLayer.dataset.key = shape.key;
-      shapeLayer.setAttribute('viewBox', `0 0 ${shape.width} ${shape.height}`);
-      shapeLayer.querySelector('.edge-dock-shape-fill').setAttribute('d', shape.d);
-      shapeLayer.querySelector('.edge-dock-shape-line').setAttribute('d', shape.d);
+      if (shapeLayer.dataset.key !== shape.key) shapeLayer.dataset.key = shape.key;
+      setAttributeIfChanged(shapeLayer, 'viewBox', `0 0 ${shape.width} ${shape.height}`);
+      setAttributeIfChanged(shapeLayer.querySelector('.edge-dock-shape-fill'), 'd', shape.d);
+      setAttributeIfChanged(shapeLayer.querySelector('.edge-dock-shape-line'), 'd', shape.d);
       root.style.setProperty('--notch-body-height', `${frame.bodyHeight}px`);
       root.style.setProperty('--notch-header-height', `${frame.headerHeight}px`);
       root.style.setProperty('--notch-progress', frame.progress);
@@ -579,6 +630,9 @@
         left.style.transform = `translateX(${((frame.summaryEdges?.left ?? restingLeft) - restingLeft + (frame.summaryIconInset || 0) - (Number(header.dataset.notchIconInset) || 0)) / summaryZoom}px) scale(${summaryScale})`;
         right.style.transform = `translateX(${((frame.summaryEdges?.right ?? restingRight) - restingRight) / summaryZoom}px) scale(${summaryScale})`;
       }
+      const resting = !(frame.progress > 0) && state.payload?.expanded !== true;
+      root.classList?.toggle('is-notch-resting', resting);
+      if (syncWave && typeof syncNativeWave === 'function') syncNativeWave(frame);
       const body = contentLayer.querySelector('.notch-body');
       if (body) {
         body.inert = frame.progress < 1;
@@ -616,19 +670,28 @@
       }
       paintRefreshButton();
       root.classList.toggle('is-notch-open', payload.expanded === true);
+      if (payload.expanded === true) root.classList?.toggle('is-notch-resting', false);
       root.classList.toggle('is-notch-attached', payload.geometry.notched === true);
       root.style.setProperty('--notch-zoom', Number(payload.appearance.zoomFactor) || 1);
       const headerActivity = (payload.summary?.items || []).map((item) => item.providerCell ? [
         runningSessionSummary(item.providerCell.sessions).count,
         presentation.waitingSessionSummary(item.providerCell.sessions).count
       ] : 0);
+      // A single provider uses tabular figures. Keep its glyphs composited
+      // while the count fits the same slots. Mixed gradients, waiting badges
+      // and the single-session waveform keep their normal layout.
+      const items = payload.summary?.items;
+      const activity = payload.summary?.sessionOnly && items?.length === 2 && items[0].type === 'icon' && items[1];
+      const digits = activity?.type === 'activity' && activity.running > 1 && !activity.waiting
+        ? String(activity.running) : '';
+      const summaryKey = digits ? [items[0], activity.provider, digits.length] : payload.summary;
       // Camera clearance changes grouping even when the readings stay the same.
-      const headerKey = JSON.stringify([payload.summary, headerActivity, payload.geometry.gapWidth > 0, payload.geometry.summaryRingSize > 0, state.appearanceKey, payload.summary?.needsClock ? notchClock : 0]);
+      const headerKey = JSON.stringify([summaryKey, headerActivity, payload.geometry.gapWidth > 0, payload.geometry.summaryRingSize > 0, state.appearanceKey, payload.summary?.needsClock ? notchClock : 0]);
       if (headerKey !== notchHeaderKey) {
         notchHeaderKey = headerKey;
         const previousHead = contentLayer.querySelector('.notch-summary');
         const ringSnapshot = captureRingResetMotion(previousHead);
-        const head = notchSummary(payload);
+        const head = notchSummary(payload, digits);
         head.style.visibility = payload.summaryMeasurement?.measuring ? 'hidden' : '';
         previousHead?.remove();
         contentLayer.prepend(head);
@@ -638,6 +701,12 @@
           for (const run of head.querySelectorAll('.notch-text-run')) notchSummaryObserver.observe(run);
           for (const slot of head.querySelectorAll('.notch-slot-content')) notchSummaryObserver.observe(slot);
         }
+      } else if (digits) {
+        const block = contentLayer.querySelector('.notch-session-activity');
+        setAttributeIfChanged(block, 'aria-label', t('notch.runningCount', { count: activity.running }));
+        block.querySelectorAll('.notch-digit').forEach((slot, index) => {
+          if (slot.style.getPropertyValue('--digit') !== digits[index]) slot.style.setProperty('--digit', digits[index]);
+        });
       }
       const summary = contentLayer.querySelector('.notch-summary');
       if (summary) {
@@ -698,7 +767,11 @@
     });
 
 
+    const reducedMotionMedia = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    const onReducedMotionChange = () => { if (state.payload?.motion) syncNativeWave(state.payload.motion); };
+    reducedMotionMedia?.addEventListener?.('change', onReducedMotionChange);
     window.addEventListener('pagehide', () => {
+      reducedMotionMedia?.removeEventListener?.('change', onReducedMotionChange);
       for (const held of notchNumbers.values()) stopNotchNumber(held);
     }, { once: true });
 

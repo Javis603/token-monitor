@@ -10,6 +10,10 @@ read_when:
 
 `src/shared/providers/thirdparty/limits.js` owns account, token, Sub2API and custom balance adapters. All requests use the injected outbound transport. Credentials remain in the main-process credential store; standalone collection uses its configured environment/profile inputs.
 
+## Account titles
+
+With two or more visible accounts, each row is titled with its account name. A sole visible account uses `soleAccountTitle()` in `src/shared/limits/accountScope.js`: the user's rename, then the profile name for the Custom adapter only, otherwise "Third-party APIs". New API and Sub2API profile names such as "work" do not identify the service, so they stay behind the provider name until renamed. Hiding accounts on a surface down to one applies the same rule. Home and Dashboard prefix the provider name when provider names are shown or tool icons are hidden, as they do for several accounts. The macOS widget receives the title through the existing `displayName`, with email renames always masked.
+
 ## New API access tokens
 
 Account mode authenticates with a named New API access token (`nap_` followed by 43 base62 characters) created under Security & Access; named tokens expire after 30 days by default, with a selectable expiry. Upstream `v1.0.0-rc.41` removed the single dashboard token and the `/api/user/token*` endpoints; the legacy `users.access_token` stays valid for 30 days after an instance first boots that version, then answers 401 `ACCESS_TOKEN_LEGACY_RETIRED`. Existing profiles must be updated with a new token before that deadline. The separate model API key used by token mode is unaffected.

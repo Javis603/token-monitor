@@ -65,6 +65,53 @@ const DSH_MODEL_CONTRACT_CASES = Object.freeze([
 // Monitor normalization are both exercised by this release gate.
 const TOKEN_CONTRACT_CASES = Object.freeze([
   {
+    client: 'raven',
+    expectedRow: { model: 'gpt-5', input: 100, output: 45, cacheRead: 20, cacheWrite: 10, reasoning: 5, cost: 0.25 },
+    hasExplicitTotal: false,
+    expectedPeriod: { totalTokens: 180, clientTokens: 180, clientOutputTokens: 50 },
+    expectedSession: { id: 'raven-contract', totalTokens: 180, outputTokens: 50, reasoningTokens: 5 },
+    writeFixture(home) {
+      const dir = path.join(home, '.raven', 'telemetry');
+      fs.mkdirSync(dir, { recursive: true });
+      const row = {
+        schema_version: 2, ts: '2026-10-10T08:00:01Z', model: 'gpt-5',
+        session_key: 'raven-contract', root_session_key: 'raven-contract',
+        finish_reason: 'stop', input_tokens: 100, output_tokens: 50,
+        cache_read_tokens: 20, cache_write_tokens: 10, reasoning_tokens: 5, cost_usd: 0.25
+      };
+      const delegatedCopy = { ...row, session_key: 'raven-contract:subagent:copied', finish_reason: null };
+      fs.writeFileSync(path.join(dir, 'usage-2026-10-10.jsonl'),
+        [row, delegatedCopy].map(record => JSON.stringify(record) + '\n').join(''));
+    }
+  },
+  {
+    client: 'augment',
+    expectedRow: { model: 'claude-opus-4-8', input: 100, output: 50, cacheRead: 20, cacheWrite: 10, reasoning: 0 },
+    hasExplicitTotal: false,
+    expectedPeriod: { totalTokens: 180, clientTokens: 180, clientOutputTokens: 50 },
+    expectedSession: { id: 'augment-contract', totalTokens: 180, outputTokens: 50, reasoningTokens: 0 },
+    writeFixture(home) {
+      const dir = path.join(home, '.augment', 'sessions');
+      fs.mkdirSync(dir, { recursive: true });
+      const turn = {
+        completed: true, finishedAt: '2026-10-10T08:00:01Z', sequenceId: 1,
+        exchange: {
+          model_id: 'claude-opus-4-8',
+          response_nodes: [
+            { token_usage: { input_tokens: 50, output_tokens: 25 } },
+            { token_usage: {
+              input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 20, cache_creation_input_tokens: 10
+            } }
+          ]
+        }
+      };
+      fs.writeFileSync(path.join(dir, 'augment-contract.json'), JSON.stringify({
+        sessionId: 'augment-contract',
+        chatHistory: [turn, { ...turn, completed: false, sequenceId: 2 }]
+      }));
+    }
+  },
+  {
     client: 'junie',
     expectedRow: { model: 'gpt-5', input: 100, output: 50, cacheRead: 20, cacheWrite: 10, reasoning: 5 },
     hasExplicitTotal: false,
@@ -195,6 +242,31 @@ const TOKEN_CONTRACT_CASES = Object.freeze([
     writeFixture(home) {
       const { writeGooseDatabase } = require('../tests/fixtures/goose');
       writeGooseDatabase(path.join(home, '.local', 'share', 'goose', 'sessions', 'sessions.db'));
+    }
+  },
+  {
+    client: 'omp',
+    expectedRow: { model: 'claude-sonnet-4-5', input: 160, output: 80, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+    hasExplicitTotal: false,
+    expectedPeriod: { totalTokens: 240, clientTokens: 240, clientOutputTokens: 80 },
+    expectedSession: { id: 'omp-contract', totalTokens: 240, outputTokens: 80, reasoningTokens: 0 },
+    expectedPerformance: { totalDurationMs: 2500, sampleCount: 1, timedTokens: 150, timedOutputTokens: 50 },
+    writeFixture(home) {
+      const dir = path.join(home, '.omp', 'agent', 'sessions', '-tmp-omp-contract');
+      fs.mkdirSync(dir, { recursive: true });
+      const assistant = (id, start, duration, input, output) => ({
+        type: 'message', id, timestamp: new Date(start + 2500).toISOString(),
+        message: {
+          role: 'assistant', api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-5',
+          timestamp: start, stopReason: 'stop', duration, usage: { input, output }
+        }
+      });
+      const records = [
+        { type: 'session', version: 3, id: 'omp-contract', cwd: '/tmp/omp-contract' },
+        assistant('timed', 1800000000000, 2500.4, 100, 50),
+        assistant('untimed', 1800000005000, undefined, 60, 30)
+      ];
+      fs.writeFileSync(path.join(dir, 'omp-contract.jsonl'), records.map((record) => JSON.stringify(record)).join('\n') + '\n');
     }
   },
   {
@@ -764,7 +836,7 @@ function hermeticEnv(home) {
     'QODER_CONFIG_DIR', 'TOKEN_MONITOR_QODER_CN_PROJECTS_PATH', 'QODERCN_CONFIG_DIR',
     'VIBE_HOME', 'MINIMAX_DATA_DIR', 'MAVIS_DATA_DIR', 'TOKSCALE_HEADLESS_DIR',
     'JCODE_HOME', 'GEMINI_CLI_HOME', 'PRIME_AGENT_SESSION_DIR', 'PRIME_AGENT_CODING_AGENT_SESSION_DIR', 'PRIME_AGENT_CODING_AGENT_DIR',
-    'SENPI_CODING_AGENT_DIR', 'SENPI_CODING_AGENT_SESSION_DIR'
+    'SENPI_CODING_AGENT_DIR', 'SENPI_CODING_AGENT_SESSION_DIR', 'RAVEN_HOME'
   ]) {
     delete env[key];
   }
@@ -897,6 +969,14 @@ function verifyGooseScannerContract(binPath) {
   };
   const counters = (parsed) => Object.fromEntries(parsed.entries.map((row) => [row.sessionId,
     [row.input, row.output, row.reasoning]]));
+  const historyAt = (todayKey) => {
+    const graphResult = spawnSync(binPath, ['graph', '--client', 'goose', '--no-spinner'], {
+      encoding: 'utf8', timeout: 15_000, env
+    });
+    assert.equal(graphResult.status, 0, graphResult.stderr);
+    const { parseGraphResult, normalizeHistory } = require('../src/shared/history');
+    return normalizeHistory(parseGraphResult(JSON.parse(graphResult.stdout)), { todayKey });
+  };
   const xdg = path.join(home, '.local', 'share', 'goose', 'sessions', 'sessions.db');
   let writer;
   try {
@@ -914,12 +994,7 @@ function verifyGooseScannerContract(binPath) {
     const usage = extractUsageFromTokscale(parsed);
     assert.equal(usage.totalTokens, 1730);
     assert.equal(usage.clientOutputs.goose, 390);
-    const graphResult = spawnSync(binPath, ['graph', '--client', 'goose', '--no-spinner'], {
-      encoding: 'utf8', timeout: 15_000, env
-    });
-    assert.equal(graphResult.status, 0, graphResult.stderr);
-    const { parseGraphResult, normalizeHistory } = require('../src/shared/history');
-    const history = normalizeHistory(parseGraphResult(JSON.parse(graphResult.stdout)), { todayKey: '2026-08-21' });
+    const history = historyAt('2026-08-21');
     assert.equal(history.summary.totalTokens, 1730);
     assert.equal(history.daily.length, 1);
     assert.equal(history.daily[0].date, '2026-08-20');
@@ -975,8 +1050,29 @@ function verifyGooseScannerContract(binPath) {
     assert.equal(extractUsageFromTokscale(run()).totalTokens, 1540);
     insertGooseRow(writer, { id: 'wal-next', accumulatedInput: 200, accumulatedOutput: 50, accumulatedTotal: 250 });
     assert.equal(extractUsageFromTokscale(run()).totalTokens, 1790);
-    // Even a later WAL write remains on created_at, not the update/read date.
+    // Without a ledger, even a later WAL write stays on the creation date.
     assert.equal(run({}, ['--since', '2026-08-21']).entries.length, 0);
+
+    // Goose dual-writes call usage and the cumulative counters.
+    writer.exec(`
+      CREATE TABLE usage_ledger (
+        id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, created_timestamp INTEGER NOT NULL,
+        model TEXT, input_tokens INTEGER, output_tokens INTEGER, total_tokens INTEGER, cost_source TEXT
+      );
+      INSERT INTO usage_ledger VALUES
+        (1, 'goose-contract', unixepoch('2026-09-01T12:00:00Z'), NULL, 1200, 340, 1600, 'carried_forward'),
+        (2, 'goose-contract', unixepoch('2026-09-01T12:00:01Z'), NULL, 800, 200, 1000, NULL);
+      UPDATE sessions SET accumulated_input_tokens = 2000, accumulated_output_tokens = 540,
+        accumulated_total_tokens = 2600 WHERE id = 'goose-contract';
+    `);
+    assert.equal(extractUsageFromTokscale(run()).totalTokens, 2790);
+    assert.equal(extractUsageFromTokscale(run({}, ['--since', '2026-09-01', '--until', '2026-09-01'])).totalTokens,
+      1000, 'a resumed Goose session must count its new call on the call date');
+    assert.equal(extractUsageFromTokscale(run({}, ['--since', '2026-08-01', '--until', '2026-08-31'])).totalTokens,
+      1790, 'Goose must count carried-forward usage once on the creation date');
+    const ledgerHistory = historyAt('2026-09-01');
+    assert.deepEqual(ledgerHistory.daily.map(row => [row.date, row.perClient.goose.tokens]),
+      [['2026-08-20', 1790], ['2026-09-01', 1000]]);
   } finally {
     writer?.close();
     fs.rmSync(home, { recursive: true, force: true });
@@ -1070,12 +1166,67 @@ function verifyCodexOutputRateContract(binPath) {
   }
 }
 
+// Exercise the same growing journal through both the scanner and saved History.
+function verifyVibeArchiveContract(binPath) {
+  const assert = require('node:assert/strict');
+  const { captureDailyHistoryArchive, graphFromDailyHistoryArchive } = require('../src/shared/dailyHistoryArchive');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-vibe-archive-'));
+  const env = hermeticEnv(home);
+  const id = '019e1e27-6f8e-73cb-b0eb-78da684e5111';
+  const session = path.join(home, '.vibe/logs/session/unified', id);
+  const journal = path.join(session, 'journal/0000000000000001.jsonl');
+  const call = sequence => ({ sequence, type: 'action_result', payload: { result: {
+    type: 'completion_succeeded', result: { usage: { input_tokens: 1200, output_tokens: 200 } }
+  } } });
+  const envelope = (sequence, date, calls) => ({ sequence, type: 'projection_delta', payload: { delta: [{
+    op: 'set_envelope', state: { session: { updatedAt: Date.parse(date + 'T12:00:00Z'), tokenUsage: {
+      inputTokens: 1200 * calls, outputTokens: 200 * calls, totalTokens: 1400 * calls
+    } } }
+  }] } });
+  const run = args => {
+    const result = spawnSync(binPath, ['--offline', ...args, '--home', home, '--client', 'vibe', '--bucket-timezone', 'UTC', '--no-spinner'], { env, encoding: 'utf8', timeout: 15000 });
+    assert.equal(result.status, 0, result.stderr || result.error?.message);
+    return JSON.parse(result.stdout);
+  };
+  const first = '2026-11-28', second = '2026-11-30', third = '2026-12-01';
+  let archive = {};
+  const scan = (date, records, total, expectedDays) => {
+    const end = date + 'T12:00:00Z';
+    fs.writeFileSync(path.join(session, 'meta.json'), JSON.stringify({ session_id: id, end_time: end }));
+    fs.appendFileSync(journal, records.map(record => JSON.stringify(record) + '\n').join(''));
+    fs.utimesSync(journal, new Date(end), new Date(end));
+    assert.equal(extractUsageFromTokscale(run(['--json', '--group-by', 'client,workspace,session,model'])).totalTokens, total);
+    const bounded = run(['--json', '--group-by', 'client,workspace,session,model', '--since', first, '--until', date]);
+    assert.equal(extractUsageFromTokscale(bounded).totalTokens, expectedDays.reduce((sum, entry) => sum + entry[1], 0));
+    const options = { todayKey: date, timeZone: 'UTC' };
+    archive = JSON.parse(JSON.stringify(captureDailyHistoryArchive(archive, run(['graph']), options)));
+    const replay = graphFromDailyHistoryArchive([], archive, options);
+    assert.deepEqual(replay.contributions.map(day => [day.date, day.clients.reduce((sum, row) => sum + row.tokens.input + row.tokens.output, 0)]), expectedDays);
+  };
+  try {
+    fs.mkdirSync(path.dirname(journal), { recursive: true });
+    scan(first, [call(1), envelope(2, first, 1)], 1400, [[first, 1400]]);
+    scan(second, [call(3)], 2800, [[first, 1400]]);
+    scan(third, [call(4)], 4200, [[first, 1400]]);
+    const settledDays = [[first, 1400], [second, 1400], [third, 1400]];
+    scan(third, [envelope(5, second, 2), envelope(6, third, 3)], 4200, settledDays);
+    scan(third, [], 4200, settledDays);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
 function verifyReportTimezoneContract(binPath) {
   const assert = require('node:assert/strict');
   const home = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tm-timezone-contract-'));
   const env = hermeticEnv(home);
   env.TZ = 'Asia/Taipei';
-  const settingsPath = path.join(env.TOKSCALE_CONFIG_DIR, 'settings.json');
+  // With --home, Tokscale reads the supplied home's platform settings path.
+  const configDir = process.platform === 'win32'
+    ? path.join(env.APPDATA, 'tokscale')
+    : env.TOKSCALE_CONFIG_DIR;
+  fs.mkdirSync(configDir, { recursive: true });
+  const settingsPath = path.join(configDir, 'settings.json');
   const dir = path.join(home, '.claude', 'projects', 'timezone-contract');
   fs.mkdirSync(dir, { recursive: true });
   const rows = [
@@ -1112,6 +1263,52 @@ function verifyReportTimezoneContract(binPath) {
   }
 }
 
+function verifyClaudeCompressedTranscript(binPath) {
+  const assert = require('node:assert/strict');
+  const { zstdCompressSync } = require('node:zlib');
+  const fixtureHome = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'tm-claude-compressed-'));
+  try {
+    const project = path.join(fixtureHome, '.claude', 'projects', 'compressed-contract');
+    fs.mkdirSync(project, { recursive: true });
+    const transcript = path.join(project, 'compressed-contract.jsonl');
+    // Filename-based identity and a row without a dedup key catch both a
+    // changed archive session ID and double-counting when the plain copy exists.
+    const content = JSON.stringify({
+      type: 'assistant', timestamp: '2026-12-01T18:00:00Z',
+      message: { model: 'claude-sonnet-4-5', usage: { input_tokens: 100, output_tokens: 50 } }
+    }) + '\n';
+    const check = (label) => {
+      const result = spawnSync(binPath, [
+        '--offline', '--json', '--home', fixtureHome, '--client', 'claude',
+        '--group-by', 'client,session,model', '--no-spinner'
+      ], { encoding: 'utf8', timeout: 15_000, env: hermeticEnv(fixtureHome) });
+      assert.equal(result.status, 0, result.stderr || result.error?.message);
+      const period = extractUsageFromTokscale(JSON.parse(result.stdout));
+      assert.equal(period.totalTokens, 150, label);
+      assert.deepEqual(Object.keys(period.sessions), ['claude:compressed-contract'], label);
+      assert.equal(period.sessions['claude:compressed-contract'].outputTokens, 50, label);
+    };
+    fs.writeFileSync(transcript + '.zst', zstdCompressSync(Buffer.from(content)));
+    check('compressed-only transcript');
+    fs.writeFileSync(transcript, content);
+    check('plain and compressed copies');
+  } finally {
+    fs.rmSync(fixtureHome, { recursive: true, force: true });
+  }
+}
+
+// Never probe a real desktop login or contact Cursor during validation.
+function verifyCursorCommands(binPath) {
+  const commands = [['sync', ['--stored-only', '--billing-since']]];
+  if (process.platform === 'darwin') commands.push(['import-desktop', []]);
+  for (const [command, flags] of commands) {
+    const result = spawnSync(binPath, ['cursor', command, '--help'], { encoding: 'utf8', timeout: 15000 });
+    if (result.status !== 0 || !flags.every(flag => result.stdout.includes(flag))) {
+      throw new Error(`Bundled Tokscale lacks the managed Cursor ${command} command or required options`);
+    }
+  }
+}
+
 function main() {
   const manifest = loadManifest();
   const isUpstream = manifestMode(manifest) === 'upstream';
@@ -1125,7 +1322,10 @@ function main() {
     );
   }
 
+  verifyCursorCommands(binPath);
+  verifyVibeArchiveContract(binPath);
   verifyReportTimezoneContract(binPath);
+  verifyClaudeCompressedTranscript(binPath);
   verifyKimiTimingContracts(binPath);
   verifyGooseScannerContract(binPath);
   verifyCodexOutputRateContract(binPath);
@@ -1159,7 +1359,7 @@ function main() {
   }
 
   console.log(
-    `Verified ${isUpstream ? 'npm-installed' : 'vendored'} tokscale (${key}): Goose cumulative/date/path/WAL contracts, DSH and ${applicableTokenContracts().length} tracked-client token contract fixture(s) applicable to ${process.platform} parse correctly, and ${isUpstream ? `'${SESSION_GROUP_BY}' is rejected as the collector's fallback expects` : 'the joined grouping reports session and workspace metadata'}.`
+    `Verified ${isUpstream ? 'npm-installed' : 'vendored'} tokscale (${key}): Goose ledger/legacy/path/WAL contracts, DSH and ${applicableTokenContracts().length} tracked-client token contract fixture(s) applicable to ${process.platform} parse correctly, and ${isUpstream ? `'${SESSION_GROUP_BY}' is rejected as the collector's fallback expects` : 'the joined grouping reports session and workspace metadata'}.`
   );
 }
 
@@ -1172,4 +1372,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { main, TOKEN_CONTRACT_CASES, KIMI_NATIVE_TIMING_CONTRACT, KIMI_UNTIMED_CONTRACT_CASES, DSH_MODEL_CONTRACT_CASES, applicableTokenContracts, writeFixtureHome, assertExpected, assertTokenContract, hermeticEnv, verifyKimiTimingContracts, verifyGooseScannerContract, verifyCodexOutputRateContract, verifyReportTimezoneContract };
+module.exports = { main, verifyVibeArchiveContract, TOKEN_CONTRACT_CASES, KIMI_NATIVE_TIMING_CONTRACT, KIMI_UNTIMED_CONTRACT_CASES, DSH_MODEL_CONTRACT_CASES, applicableTokenContracts, writeFixtureHome, assertExpected, assertTokenContract, hermeticEnv, verifyKimiTimingContracts, verifyGooseScannerContract, verifyCodexOutputRateContract, verifyReportTimezoneContract, verifyClaudeCompressedTranscript };

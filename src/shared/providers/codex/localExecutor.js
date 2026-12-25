@@ -67,7 +67,9 @@ function localExecutorIds(options = {}) {
 
 const DOTS_THREAD_SOURCES = new Map([
   ['codex_work_cca', 'aeon_child'],
-  ['codex_work_web', 'user']
+  ['codex_work_web', 'user'],
+  // ChatGPT desktop launches its local executor with this originator override.
+  ['codex_work_desktop', 'user']
 ]);
 const DOTS_ORIGINATORS = Object.freeze([...DOTS_THREAD_SOURCES.keys()]);
 
@@ -84,4 +86,24 @@ function localThreadEnvironment(thread, executorIds) {
   return { environmentId: environment.environmentId, cwd: environment.cwd };
 }
 
-module.exports = { DOTS_ORIGINATORS, executorIdsFromProcesses, localExecutorIds, localThreadEnvironment };
+const CLOUD_ORIGINATOR = 'codex_cloud';
+
+// Cloud tasks run on OpenAI's servers and are listed for every device on the
+// account. Only tasks this computer's desktop app created are eligible, so each
+// cloud task is counted by at most one device.
+function cloudThreadEnvironment(thread, createdHere) {
+  if (thread?.originator !== CLOUD_ORIGINATOR || thread.threadSource !== 'user'
+    || thread.path || thread.ephemeral || typeof thread.id !== 'string' || !thread.id
+    || !createdHere.has(thread.id) || typeof thread.model !== 'string' || !thread.model) return null;
+  const environments = thread.environments;
+  if (!Array.isArray(environments) || environments.length !== 1) return null;
+  const environment = environments[0];
+  if (typeof environment?.environmentId !== 'string' || !environment.environmentId
+    || typeof environment.cwd !== 'string' || !environment.cwd) return null;
+  return { environmentId: environment.environmentId, cwd: environment.cwd };
+}
+
+module.exports = {
+  CLOUD_ORIGINATOR, DOTS_ORIGINATORS,
+  cloudThreadEnvironment, executorIdsFromProcesses, localExecutorIds, localThreadEnvironment
+};

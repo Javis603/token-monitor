@@ -12,6 +12,7 @@ function harness(options = {}) {
     ...runtimeOptions
   } = options;
   let usageOptions;
+  let limitsConfig;
   const usageOptionsHistory = [];
   let limitsDeps;
   const calls = [];
@@ -40,17 +41,19 @@ function harness(options = {}) {
       if (injectedCreateUsageRuntime) return injectedCreateUsageRuntime(next, usageHandle, calls);
       return usageHandle;
     },
-    createLimitsRuntime(_config, nextDeps) {
+    createLimitsRuntime(config, nextDeps) {
+      limitsConfig = config;
       limitsDeps = nextDeps;
       return limitsHandle;
     },
     limitsDeps: injectedLimitsDeps
   });
-  return { calls, limitsDeps, records, runtime, usageOptions, usageOptionsHistory };
+  return { calls, limitsConfig, limitsDeps, records, runtime, usageOptions, usageOptionsHistory };
 }
 
 test('usage publishes immediately without waiting for limits and late limits emit a second full record', () => {
-  const { limitsDeps, records, usageOptions } = harness();
+  const { limitsConfig, limitsDeps, records, usageOptions } = harness();
+  assert.equal(limitsConfig.deviceId, 'device-1');
   usageOptions.onUpdate({ updatedAt: 'usage-time', today: { totalTokens: 10 } }, 'startup');
   assert.equal(records.length, 1);
   assert.equal(records[0].record.today.totalTokens, 10);

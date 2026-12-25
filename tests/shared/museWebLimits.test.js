@@ -4,7 +4,7 @@ const test = require('node:test');
 const { fetchMuseWebLimits, normalizeMuseWebCookieHeader, parseMuseWebSubscription } = require('../../src/shared/providers/muse/webLimits');
 const { LIMIT_PROVIDER_FETCHERS } = require('../../src/shared/limits/registry');
 const { aggregateLimits } = require('../../src/shared/limits/core');
-const { actionID, free, paid, chunks, immutableChunks, fixtureFetch } = require('../fixtures/museWeb');
+const { actionID, free, freeNoTopup, paid, chunks, immutableChunks, fixtureFetch } = require('../fixtures/museWeb');
 const options = { museWebCookie: 'hatch_sess=fixture' };
 
 test('Muse web shares the existing limits provider and accepts full Cookie headers only', async () => {
@@ -23,13 +23,17 @@ test('Free, Power and Maximum expose only known weekly usage, reset and addition
     assert.equal(row.accountKey, '');
     assert.equal(row.windows[0].kind, 'weekly');
     assert.equal(row.windows[0].windowMinutes, 10080);
-    assert.equal(row.windows[0].resetsAt, new Date(1790634838000).toISOString());
+    assert.equal(row.windows[0].resetsAt, new Date(1797471379000).toISOString());
     assert.equal(row.windows[0].used, null);
     assert.equal(row.windows[0].limit, null);
     assert.equal(row.windows[0].remaining, null);
-    assert.equal(row.windows[0].usedPercent, action === free ? 28 : 3);
-    if (action === free) assert.equal(row.windows.length, 1);
-    else {
+    assert.equal(row.windows[0].usedPercent, action === free ? 4 : 3);
+    if (action === free) {
+      assert.equal(row.planLabel, 'Muse 免費版');
+      // Localized labels carry no English "tokens left" figure.
+      assert.equal(row.windows[0].resetDescription, '');
+      assert.equal(row.windows[1].remaining, 120);
+    } else {
       assert.equal(row.planLabel, action.includes('Power') ? 'Power' : 'Maximum');
       assert.equal(row.windows[0].resetDescription, '2.8B tokens left');
       assert.equal(row.windows[1].remaining, 60);
@@ -38,8 +42,10 @@ test('Free, Power and Maximum expose only known weekly usage, reset and addition
       assert.equal(row.windows[1].usedPercent, null);
       assert.equal(row.windows[1].showMeter, false);
     }
+    assert.equal(row.accountLabel, '');
   }
-  for (const text of ['1:{"success":false}', free.replace('"percentUsed":28', '"percentUsed":null'), free.replace('1790634838', '"invalid"')]) assert.throws(() => parseMuseWebSubscription(text));
+  assert.equal(parseMuseWebSubscription(freeNoTopup).windows.length, 1);
+  for (const text of ['1:{"success":false}', free.replace('"percentUsed":4', '"percentUsed":null'), free.replace('1797471379', '"invalid"')]) assert.throws(() => parseMuseWebSubscription(text));
 });
 
 test('discovery keeps cookies off chunks, caches success and rediscovers a stale action once', async () => {
@@ -69,7 +75,46 @@ test('discovery keeps cookies off chunks, caches success and rediscovers a stale
 test('discovery accepts the immutable chunk layout muse.ai serves today', async () => {
   const row = await fetchMuseWebLimits(options, { env: {}, fetch: fixtureFetch({ chunks: immutableChunks }) });
   assert.equal(row.status, 'ok');
-  assert.equal(row.windows[0].usedPercent, 28);
+  assert.equal(row.windows[0].usedPercent, 4);
+});
+
+test('discovery finds the action in page chunks and falls back to the settings loader', async () => {
+  const dir = '/_next/static/immutable/chunks';
+  const actionChunk = immutableChunks[`${dir}/settings.js`];
+  const page = (positions) => {
+    const names = Array.from({ length: 119 }, (_, i) => `page${i}`);
+    for (const [name, index] of Object.entries(positions)) names[index] = name;
+    return names.map((name) => `<script src="${dir}/${name}.js"></script>`).join('');
+  };
+  for (const [name, positions, settingsRequested] of [
+    ['action only in the settings module', { app: 2, loader: 3 }, true],
+    ['action at 81, loader at 95', { action: 81, app: 94, loader: 95 }, false],
+    ['action at 81, loader at 3', { app: 2, loader: 3, action: 81 }, false],
+    ['action at 118, loader at 95', { app: 94, loader: 95, action: 118 }, false]
+  ]) {
+    const requests = [];
+    const layout = {
+      ...immutableChunks, '/': page(positions), [`${dir}/action.js`]: actionChunk,
+      [`${dir}/settings.js`]: settingsRequested ? actionChunk : 'preloadHatchSettingsData'
+    };
+    const row = await fetchMuseWebLimits(options, { env: {}, fetch: fixtureFetch({ chunks: layout, onRequest: (path) => requests.push(path) }) });
+    assert.equal(row.status, 'ok', name);
+    assert.equal(row.windows[0].usedPercent, 4, name);
+    assert.equal(requests.includes(`${dir}/settings.js`), settingsRequested, name);
+  }
+});
+
+test('a logged-out page served with status 200 is unauthorized without fetching chunks', async () => {
+  const state = new Map();
+  let requests = 0;
+  const row = await fetchMuseWebLimits(options, { env: {}, providerRuntimeState: state, fetch: async () => {
+    requests++;
+    return new Response(immutableChunks['/'], { headers: { 'x-matched-path': '/oidc/logged-out' } });
+  } });
+  assert.equal(row.status, 'unauthorized');
+  assert.deepEqual(row.windows, []);
+  assert.equal(requests, 1);
+  assert.equal(state.size, 0);
 });
 
 test('stale actions answered with 400, 404 or 409 rediscover once and cache the new id', async () => {
@@ -131,10 +176,10 @@ test('action discovery is bounded and a second stale action is not cached', asyn
   const result = await fetchMuseWebLimits(options, { fetch: async (_url) => {
     requests++;
     return new Response(new URL(_url).pathname === '/'
-      ? Array.from({ length: 120 }, (_, i) => `<script src="/_next/static/chunks/${i}.js"></script>`).join('') : '');
+      ? Array.from({ length: 240 }, (_, i) => `<script src="/_next/static/chunks/${i}.js"></script>`).join('') : '');
   } });
   assert.equal(result.status, 'unavailable');
-  assert.equal(requests, 97);
+  assert.equal(requests, 193);
   const state = new Map([['muse:web:actionID', 'old']]);
   const row = await fetchMuseWebLimits(options, { providerRuntimeState: state, fetch: fixtureFetch({ action: 'Server action not found.', actionStatus: 404 }) });
   assert.equal(row.status, 'unavailable');
@@ -152,7 +197,7 @@ test('anonymous Meta Muse web rows select one reading across synced devices', as
 });
 
 test('negative Muse usage is unavailable rather than a full allowance', async () => {
-  const action = free.replace('"percentUsed":28', '"percentUsed":-1');
+  const action = free.replace('"percentUsed":4', '"percentUsed":-1');
   const state = new Map();
   const row = await fetchMuseWebLimits(options, { providerRuntimeState: state, fetch: fixtureFetch({ action }) });
   assert.equal(row.status, 'unavailable');
@@ -179,7 +224,7 @@ test('Muse discovery skips an unrelated failed chunk and reaches valid later bat
     };
     const row = await fetchMuseWebLimits(options, { fetch });
     assert.equal(row.status, 'ok', failure);
-    assert.equal(row.windows[0].usedPercent, 28);
+    assert.equal(row.windows[0].usedPercent, 4);
     assert.ok(requests.includes('/_next/static/chunks/settings.js'));
   }
 });
@@ -234,7 +279,7 @@ for (const cliFails of [false, true]) test(`Muse first/last saved slot transitio
     assert.equal(entering.length, 2);
     const anonymous = entering.find(row => !row.accountKey);
     assert.equal(anonymous?.status, 'unavailable');
-    assert.equal(anonymous?.windows[0]?.usedPercent, 28);
+    assert.equal(anonymous?.windows[0]?.usedPercent, 4);
     assert.equal(entering.find(row => row.accountKey)?.status, 'ok');
     environmentOffline = false;
     await runtime.refresh({ provider: 'muse' }, 'settings-change');
@@ -262,13 +307,13 @@ for (const cliFails of [false, true]) test(`Muse first/last saved slot transitio
     assert.equal(leaving.length, 1);
     assert.equal(leaving[0].accountKey, identities.get('environment'));
     assert.equal(leaving[0].status, 'unavailable');
-    assert.equal(leaving[0].windows[0]?.usedPercent, 28);
+    assert.equal(leaving[0].windows[0]?.usedPercent, 4);
     const beforeScoped = cliCalls;
     await runtime.refresh({ provider: 'muse', accountKey: identities.get('environment') }, 'settings-change');
     assert.equal(cliCalls, beforeScoped, 'a retained keyed Web refresh must stay off the CLI lane');
     const retained = runtime.getSnapshot().providers.find(row => row.accountKey === identities.get('environment'));
     assert.equal(retained.source, 'web');
-    assert.equal(retained.windows[0]?.usedPercent, 28);
+    assert.equal(retained.windows[0]?.usedPercent, 4);
     environmentOffline = false;
     await runtime.refresh({ provider: 'muse' }, 'settings-change');
     const remaining = runtime.getSnapshot().providers;

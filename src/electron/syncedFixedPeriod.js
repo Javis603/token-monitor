@@ -58,29 +58,53 @@ function createFixedRangeReadCache(maxEntries = 16) {
   } };
 }
 
+// Retained History can be newer than the usage snapshot after a limits-only
+// ingest or a westward time zone change.
+async function hasHistoryAfterSnapshot(device, snapshotKey, history) {
+  const [source] = await history([device]) || [];
+  return Boolean(source?.daily.some(row => row.date > snapshotKey && (row.tokens > 0 || row.cost > 0)));
+}
+
 async function resolveSyncedFixedPeriod(selection, devices, revisions, options) {
   const entries = await Promise.all(devices.map(async (device) => {
     const revision = Object.hasOwn(revisions, device.deviceId) && revisions[device.deviceId];
     const day = deviceDayState(device, options);
     const range = day && rangeForSelection(selection, { ...options, todayKey: day.currentKey });
     if (!range) return { device };
+    // A snapshot can only cover dates through its own day. Accounting queries
+    // still require the whole range.
+    const readRange = options.accountingOnly || day.snapshotKey >= range.end
+      ? range : { start: range.start, end: day.snapshotKey };
     const local = options.localDevice;
     const localWindow = local?.nativeRangeWindows?.[selection];
     const localPeriod = local?.nativeRanges?.[selection];
-    if (localPeriod && local.deviceId === device.deviceId && local.updatedAt === device.updatedAt
-      && localWindow?.start === range.start && localWindow.end === range.end) {
-      return { device, range, period: normalizePeriod(localPeriod, { projectsEnabled: local.projectsEnabled !== false }) };
-    }
-    if (!revision) return { device };
     let period;
-    try { period = await options.read(device.deviceId, selection, range, revision); }
-    catch (_) { /* the existing History fallback handles an unavailable transport */ }
-    if (!period) options.onRangeReadMiss?.();
+    if (readRange.end < readRange.start) {
+      period = emptyPeriod();
+    } else if (localPeriod && local.deviceId === device.deviceId && local.updatedAt === device.updatedAt
+      && localWindow?.start === readRange.start && localWindow.end === readRange.end) {
+      period = normalizePeriod(localPeriod, { projectsEnabled: local.projectsEnabled !== false });
+    } else {
+      if (!revision) return { device };
+      try { period = await options.read(device.deviceId, selection, readRange, revision); }
+      catch (_) { /* the existing History fallback handles an unavailable transport */ }
+      if (!period) options.onRangeReadMiss?.();
+    }
+    if (period && readRange.end < range.end
+      && await hasHistoryAfterSnapshot(device, day.snapshotKey, options.history)) return { device };
     return { device, range, period };
   }));
   const scanned = entries.filter(entry => entry.period);
   if (!scanned.length) return null;
   const missing = entries.filter(entry => !entry.period).map(({ device }) => device);
+  // Accounting queries require complete scan coverage, including for a
+  // single-device filter. Never synthesize a partial total from chart history.
+  if (options.accountingOnly) {
+    if (missing.length) return null;
+    const period = emptyPeriod();
+    for (const entry of scanned) addPeriodInto(period, { ...entry.period, sessions: {}, projects: {} });
+    return { period };
+  }
   const fallback = missing.length ? await options.history(missing) : [];
   if (missing.length && !fallback) return null;
   const derived = new Map((fallback || []).map(entry => [entry.deviceId, entry]));

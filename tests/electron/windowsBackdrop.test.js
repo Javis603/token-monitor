@@ -4,6 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { normalizeAppearancePatch } = require('../../src/electron/settings/appearance.mts');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 
 const root = path.join(__dirname, '..', '..');
@@ -19,7 +21,7 @@ const {
   createAccentApi,
   refreshWindowsBackdrop,
   syncWindowsBackdrop,
-  windowsAccentActive,
+  windowsAppliedBackdrop,
   windowsBackdropFallback
 } = require('../../src/electron/windowsBackdrop');
 const { normalizeWindowsBackdropMode, normalizeWindowsDockBackdropMode } = require('../../src/electron/windowsBackdropMode');
@@ -93,7 +95,7 @@ test('Widget corners follow applied Accent across a failed Win10 cleanup and ret
   const accent = { systemGlass: true, windowsBackdrop: 'accent' };
   const off = { ...accent, systemGlass: false };
   const squareCorners = (settings, osRelease = '10.0.19045') => appearanceState(settings, {
-    isWindows: true, osRelease, accentActive: windowsAccentActive(f.win)
+    isWindows: true, osRelease, appliedBackdrop: windowsAppliedBackdrop(f.win)
   }).squareCorners;
 
   assert.equal(squareCorners(accent), false);
@@ -107,6 +109,51 @@ test('Widget corners follow applied Accent across a failed Win10 cleanup and ret
   f.api.clear = () => true;
   f.sync({ enabled: false });
   assert.equal(squareCorners(off), false);
+});
+
+test('Widget uses square corners for Windows 10 Acrylic and restores rounded corners for Transparent', () => {
+  const f = materialFixture(true, '10.0.19045');
+  const render = (windowsBackdrop, osRelease = '10.0.19045') => appearanceState({ windowsBackdrop }, {
+    isWindows: true, osRelease, appliedBackdrop: windowsAppliedBackdrop(f.win)
+  });
+  for (const mode of ['acrylic', 'mica', 'mica-alt']) {
+    f.sync({ mode });
+    assert.equal(render(mode).squareCorners, true);
+  }
+  assert.equal(render('acrylic', '10.0.22631').squareCorners, false);
+  const pendingAccent = render('accent');
+  assert.equal(pendingAccent.backdropMode, 'accent');
+  assert.equal(pendingAccent.squareCorners, true);
+  f.sync({ enabled: false });
+  assert.equal(render('acrylic').squareCorners, false);
+});
+
+test('failed cleanup keeps fallback Acrylic square and the successful retry requests a renderer update', () => {
+  const f = materialFixture(false, '10.0.19045');
+  const start = main.indexOf('function applyNativeMaterial(');
+  const source = main.slice(start, main.indexOf('\n}', start) + 2);
+  const apply = vm.runInNewContext(`${source}\napplyNativeMaterial`, {
+    mainWindow: f.win, dashboardWindow: null, limitsHistoryController: null,
+    windowsAppliedBackdrop, windowsBackdropFallback,
+    nativeBlurEnabled: source => source.systemGlass !== false,
+    syncWindowsBackdrop: (_win, settings) => f.sync(settings),
+    nativeMaterialOptions() {}, syncNativeMaterialVisibility() {}, syncDashboardWindowsBackdrop() {}
+  });
+  const settings = { windowsBackdrop: 'accent' };
+  const render = () => appearanceState(settings, {
+    isWindows: true, osRelease: '10.0.19045', appliedBackdrop: windowsAppliedBackdrop(f.win)
+  });
+  assert.equal(apply(settings), true);
+  assert.equal(windowsBackdropFallback(f.win), true);
+  settings.systemGlass = false;
+  f.api.clear = () => false;
+  assert.equal(apply(settings), false);
+  assert.equal(render().showBackdropControl, false);
+  assert.equal(render().squareCorners, true);
+  f.api.clear = () => true;
+  assert.equal(apply(settings), true);
+  assert.equal(render().squareCorners, false);
+  assert.equal(apply(settings), false);
 });
 
 test('Accent blur passes the native HWND and configured tint to the native adapter', () => {
@@ -216,14 +263,14 @@ test('native Accent adapter rejects failed DWM setup before applying the Accent 
   });
 });
 
-test('Windows material preferences keep transparent document hosts instead of replacing them', () => {
-  assert.match(main, /windowsBackdrop: 'acrylic',/);
-  assert.match(main, /windowsBackdrop: normalizeWindowsBackdropMode\(patch\.windowsBackdrop \?\? settings\.windowsBackdrop\)/);
+test('Windows material preferences update document hosts in place', () => {
+  assert.equal(desktopSettings().windowsBackdrop, 'acrylic');
+  assert.equal(normalizeAppearancePatch({ windowsBackdrop: 'mica' }, desktopSettings()).windowsBackdrop, 'mica');
   assert.match(main, /syncWindowsBackdrop\(mainWindow,/);
   assert.match(main, /windowsBackdropFallback: windowsBackdropFallback\(mainWindow\)/);
   assert.doesNotMatch(main, /previousNativeMaterial|nextNativeMaterial|replaceDashboardWindow|function rebuildWindow/);
-  assert.doesNotMatch(main, /transparent: !/);
-  assert.match(main, /function createDashboardWindow\(\)[\s\S]*?transparent: true,[\s\S]*?new BrowserWindow\(windowOptions\)/);
+  assert.match(main, /transparent: !windowsTrayPopover,/);
+  assert.match(main, /function createDashboardWindow\([\s\S]*?transparent: true,[\s\S]*?new BrowserWindow\(windowOptions\)/);
   assert.doesNotMatch(main, /windowsBackdropChanged/);
   assert.doesNotMatch(main, /windowsLayeredBlur/);
 });
@@ -287,6 +334,29 @@ test('appearance previews preserve fallback warnings unless the supplied patch r
   require('node:vm').runInNewContext(snippet, context);
   assert.equal(note.textContent, '');
   assert.equal(classes.get('hidden'), true);
+});
+
+test('slider previews prefer the latest pending Windows backdrop over saved settings', () => {
+  const start = app.indexOf('function applyAppearanceFromControls()');
+  const preview = app.slice(start, app.indexOf('\n}', start) + 2);
+  const rendered = [];
+  const pendingSettingsPatches = new Set([{ windowsBackdrop: 'mica' }, { windowsBackdrop: 'accent' }, { zoomFactor: 1 }]);
+  const context = {
+    state: { settings: { windowsBackdrop: 'acrylic' } },
+    pendingSettingsPatches,
+    appearancePreview: {},
+    appearancePatchFromControls: () => ({ glassOpacity: 55 }),
+    applyAppearanceSettings: settings => rendered.push(settings.windowsBackdrop),
+    syncSliderRows() {},
+    window: { tokenMonitor: { previewAppearance: async () => {} } }
+  };
+
+  vm.runInNewContext(`${preview}\napplyAppearanceFromControls();`, context);
+  pendingSettingsPatches.clear();
+  vm.runInNewContext('applyAppearanceFromControls();', context);
+
+  assert.deepEqual(rendered, ['accent', 'acrylic']);
+  assert.equal(context.appearancePreview.windowsBackdrop, undefined);
 });
 
 test('Acrylic and Accent switch both ways on the same window and unchanged preferences do no work', () => {

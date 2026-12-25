@@ -11,11 +11,13 @@ See the [resource fields and coverage reference](author-data-resources.md) for w
 | Query option | Contract |
 | --- | --- |
 | `resource` | Required: `usage`, `models`, `tools`, `devices`, `projects`, `sessions`, `history`, `limits`, `subscriptions`, `status`, `liveRate` |
-| `period` | `today` (default), `month`, `allTime`; `liveRate` accepts only `today` |
+| `period` | `today` (default), `month`, `allTime`. `usage`, `models` and `tools` also accept `yesterday`, `week`, `last7` and `last30`. `liveRate` accepts only `today` |
 | `filter` | Optional string-valued filters; see below. Use returned opaque IDs, not raw host IDs. |
 | `sort` | `{field, direction}`; default `id` / `asc`. Fields: `id`, `totalTokens`, `knownUsd`, `updatedAt`, `lastUsedAt`, `date`, `label`; direction `asc` or `desc`. Choose a field meaningful for the resource. |
 | `page` | `{limit, cursor?}`; default limit 100, range 1–500. Omit cursor for the first page. |
 | `resolution`, `groupBy` | History only: `daily` / `monthly` / `summary`, and `none` / `model` / `client`; defaults `daily`, `none`. |
+
+The four additional periods use the desktop scan or synchronized fixed ranges. Week follows the collection calendar. The rolling periods include today. A missing or expired range returns `notCollected` when the selected device or any contributing device lacks the requested data. Use `history` separately for dated trend buckets. Older hosts can return `invalidPeriod` or reject the subscription.
 
 Supported filter keys (values are strings of at most 256 characters):
 

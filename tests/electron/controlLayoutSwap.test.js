@@ -326,7 +326,6 @@ test('refresh button exposes busy, success, and error feedback states', () => {
   assert.match(html, /<span class="refresh-button-spinner" aria-hidden="true"><\/span>/, 'loading glyph is an empty span styled by a reusable CSS mask icon');
   assert.doesNotMatch(css, /\.refresh-button::after/, 'refresh loading should not add a competing ring layer');
   assert.doesNotMatch(css, /repeating-conic-gradient/, 'loading glyph should not be hand-drawn in CSS');
-  assert.doesNotMatch(css, /@keyframes refresh-spinner-spin/, 'the spinner animates itself (SMIL); no CSS rotation keyframe needed');
   assert.equal(declaration(cssRule(css, '.refresh-button-spinner'), 'width'), '0.94em', 'spinner should stay close to the reload glyph without feeling oversized');
   assert.equal(declaration(cssRule(css, '.refresh-button-spinner'), 'height'), '0.94em', 'spinner should stay close to the reload glyph without feeling oversized');
   assert.match(cssRule(css, '.refresh-button-spinner'), /display:\s*none/, 'spinner stays hidden while idle');
@@ -338,7 +337,18 @@ test('refresh button exposes busy, success, and error feedback states', () => {
   assert.match(cssRule(css, '.refresh-button.is-refresh-error'), /border-color:\s*rgba\(255,\s*99,\s*99/);
 
   const spinnerSvg = readRendererFile('icons/actions/spinner.svg');
-  assert.match(spinnerSvg, /<animate attributeName="opacity"/, 'spinner animates itself via SMIL, independent of CSS/JS');
+  assert.doesNotMatch(spinnerSvg, /<(?:animate\w*|set)\b/, 'the mask must stay static while its host rotates');
+  assert.match(css, /@keyframes action-spinner-spin\s*\{\s*to\s*\{\s*transform:\s*rotate\(360deg\)/);
+  const spinnerRule = css.replace(/\/\*[\s\S]*?\*\//g, '').match(/([^{}]+)\{\s*animation:\s*action-spinner-spin 900ms steps\(8\) infinite;/);
+  assert.ok(spinnerRule, 'CSS rotates the static mask during loading');
+  assert.deepEqual(spinnerRule[1].split(',').map(selector => selector.trim()).sort(), [
+    '.limit-refresh-button.is-refreshing .limit-refresh-icon',
+    '.refresh-button.is-refreshing .refresh-button-spinner::before',
+    '.slot-inline-action.is-pending::before',
+    '.slot-status.slot-checking::before'
+  ]);
+  const dockCss = readRendererFile('edgeDock/dock.css');
+  assert.match(cssRule(dockCss, '.edge-dock-refresh[data-state="busy"] .edge-dock-refresh-icon'), /animation:\s*action-spinner-spin 900ms steps\(8\) infinite;/);
 
   const notice = readRendererFile('icons/THIRD_PARTY_NOTICES.md');
   assert.doesNotMatch(notice, /svg-spinners/, 'the spinner is original artwork now, not a third-party icon');
@@ -346,5 +356,51 @@ test('refresh button exposes busy, success, and error feedback states', () => {
     fs.existsSync(path.join(rendererDir, 'icons', 'settings', 'THIRD_PARTY_NOTICES.md')),
     false,
     'settings-specific notice file was consolidated into the shared icon notice file',
+  );
+});
+
+test('footer reserves disclosure width and prevents overlap when the update pill is hidden', () => {
+  const css = readRendererFile('styles.css');
+
+  const reserve = cssRule(css, '.footer-update-actions:has(.update-pill.hidden)');
+  assert.equal(declaration(reserve, 'padding-left'), 'var(--footer-disclosure-width, 0px)');
+  assert.match(declaration(reserve, 'transition'), /padding-left 180ms/);
+
+  const keyboard = cssRule(css, '.footer-update-actions:has(.utility-actions :focus-visible)');
+  assert.equal(declaration(keyboard, 'transition'), 'none', 'keyboard focus clears reserved width immediately');
+
+  assert.match(
+    css,
+    /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?:root:not\(\[data-reduce-motion="off"\]\) \.footer-update-actions:has\(\.update-pill\.hidden\) \{ transition: none; \}/,
+    'system reduced motion disables the padding-left transition',
+  );
+  assert.match(
+    css,
+    /:root\[data-reduce-motion="on"\] \.footer-update-actions:has\(\.update-pill\.hidden\) \{ transition: none; \}/,
+    'explicit reduced motion disables the padding-left transition',
+  );
+
+  const instantReveal = cssRule(
+    css,
+    '.footer:not(:has(.tool-detail-footer:not(.hidden))) .footer-update-actions:has(.update-pill.hidden) .utility-actions,\n.shell.settings-open .footer-update-actions:has(.update-pill.hidden) .utility-actions',
+  );
+  assert.equal(declaration(instantReveal, '--footer-secondary-reveal-delay'), '0ms');
+  assert.doesNotMatch(
+    css,
+    /(^|\n)\.footer-update-actions:has\(\.update-pill\.hidden\) \.utility-actions\s*\{/,
+    'active tool/project detail toggles wait for the 180ms slide before unclipping the secondary action',
+  );
+
+  const detailShrink = cssRule(
+    css,
+    '.footer:has(.footer-update-actions.is-disclosed) .tool-detail-footer,\n.footer:has(.utility-actions:hover) .tool-detail-footer,\n.footer:has(.utility-actions :focus-visible) .tool-detail-footer,\n.footer:has(.utility-actions:not(.is-swapped) .refresh-button:is(.is-refreshing, .is-refreshed, .is-refresh-error)) .tool-detail-footer',
+  );
+  assert.equal(declaration(detailShrink, 'min-width'), '0');
+  assert.equal(declaration(detailShrink, 'flex-shrink'), '1');
+
+  assert.match(
+    css,
+    /\.footer\.live-token-rate-obscured :is\(\.live-token-rate, \.live-token-rate-card\),\s*\.footer:has\(\.footer-update-actions\.is-disclosed\) :is\(\.live-token-rate, \.live-token-rate-card\),/,
+    'live token rate stays hidden across the disclosure gap while is-disclosed is active',
   );
 });

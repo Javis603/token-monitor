@@ -19,8 +19,10 @@ const {
   moveFloatingBubbleBounds,
   normalizeInitialRendererViewState,
   applyWindowSizeLimits,
+  applyFloatingBubbleBounds,
+  floatingBubbleLayoutBounds,
   restoreFloatingBubbleWindow
-} = require('../../src/electron/floatingBubble');
+} = require('../../src/electron/floatingBubble.mts');
 
 const workArea = { x: 0, y: 24, width: 1440, height: 876 };
 const windowsDisplay = {
@@ -86,6 +88,10 @@ test('normalizeInitialRendererViewState restores a persisted last-used view', ()
   assert.deepEqual(
     normalizeInitialRendererViewState({ period: 'allTime', breakdown: 'project' }),
     { period: 'allTime', breakdown: 'project' }
+  );
+  assert.deepEqual(
+    normalizeInitialRendererViewState({ period: 'month', breakdown: 'subscriptions' }),
+    { period: 'month', breakdown: 'subscriptions' }
   );
   // A bogus saved snapshot collapses onto the provided fallback rather than the
   // hard default, so a partial/corrupt value can't wipe the live state.
@@ -422,7 +428,7 @@ test('dragFloatingBubbleBounds anchors the mini-window to the OS cursor point', 
   );
 });
 
-test('glass surfaces keep the shared tint and blur without decorative chrome', () => {
+test('glass surfaces keep the shared tint without decorative chrome', () => {
   const css = fs.readFileSync(stylesPath, 'utf8');
   const app = fs.readFileSync(appPath, 'utf8');
   const html = fs.readFileSync(indexPath, 'utf8');
@@ -431,14 +437,13 @@ test('glass surfaces keep the shared tint and blur without decorative chrome', (
   assert.match(boot, /floatingBubbleSide/);
   assert.match(boot, /suppressInitialNumberAnimation/);
   assert.match(boot, /__TOKEN_MONITOR_SUPPRESS_INITIAL_NUMBER_ANIMATION__/);
-  assert.match(boot, /\['home', 'tool', 'status', 'device', 'model', 'project', 'session', 'limits', 'trends'\]\.includes\(breakdown\)/);
+  assert.match(boot, /\['home', 'tool', 'status', 'device', 'model', 'project', 'session', 'limits', 'trends', 'subscriptions', 'leaderboard'\]\.includes\(breakdown\)/);
   assert.match(boot, /document\.documentElement\.classList\.add/);
   assert.match(css, /html\.floating-bubble-collapsed-left,\s*body\.floating-bubble-collapsed-left/);
   assert.match(css, /html\.floating-bubble-collapsed-right,\s*body\.floating-bubble-collapsed-right/);
   const collapsedBlock = cssBlock(css, 'html\\.floating-bubble-collapsed-left,\\s*body\\.floating-bubble-collapsed-left,\\s*html\\.floating-bubble-collapsed-right,\\s*body\\.floating-bubble-collapsed-right');
   const shellBlock = cssBlock(css, '\\.shell');
   const tabBlock = cssBlock(css, '\\.floating-bubble-tab');
-  const flatTabBlock = cssBlock(css, '\\.system-glass-disabled \\.floating-bubble-tab');
   assert.match(collapsedBlock, /background:\s*transparent;/);
   assert.match(shellBlock, /background:\s*var\(--glass\);/);
   assert.match(shellBlock, /box-shadow:\s*0 22px 55px var\(--shadow\);/);
@@ -450,13 +455,9 @@ test('glass surfaces keep the shared tint and blur without decorative chrome', (
   assert.match(app, /const BUBBLE_CONTENT_MIN_W = 34;/);
   assert.match(tabBlock, /background:\s*var\(--glass\);/);
   assert.match(tabBlock, /color:\s*var\(--number\);/);
-  assert.match(tabBlock, /backdrop-filter:\s*var\(--glass-filter\);/);
   assert.doesNotMatch(tabBlock, /box-shadow/);
-  assert.match(flatTabBlock, /backdrop-filter:\s*none;/);
-  assert.doesNotMatch(flatTabBlock, /box-shadow/);
   assert.match(app, /classList\.toggle\('system-glass-disabled', systemGlassDisabled\)/);
   assert.match(boot, /query\.get\('systemGlassDisabled'\) === '1'/);
-  assert.match(css, /--glass-filter:\s*blur\(32px\) saturate\(115%\);/);
   assert.doesNotMatch(css, /--glass-surface|--highlight-alpha|\.shell::after/);
   assert.doesNotMatch(app, /--highlight-alpha/);
   assert.doesNotMatch(css, /--bubble-(?:alpha|blur)/);
@@ -501,4 +502,83 @@ test('floatingBubbleCollapsePlan honors a custom handle size', () => {
   });
   assert.equal(plan.collapsedBounds.width, 80);
   assert.equal(plan.collapsedBounds.height, 32); // normalizeHandleSize floors height at 32
+});
+
+test('floatingBubbleLayoutBounds prefers authoritative contentSize, falls back to collapsedBounds, then bounds', () => {
+  const bounds = { x: 500, y: 100, width: 317, height: 36 };
+  assert.deepEqual(
+    floatingBubbleLayoutBounds(bounds, { width: 315, height: 34 }, { width: 18, height: 34 }),
+    { x: 500, y: 100, width: 315, height: 34 }
+  );
+  assert.deepEqual(
+    floatingBubbleLayoutBounds(bounds, null, { x: 10, y: 20, width: 18, height: 34 }),
+    { x: 500, y: 100, width: 18, height: 34 }
+  );
+  assert.deepEqual(
+    floatingBubbleLayoutBounds(bounds, { width: 0, height: -1 }, { width: Number.NaN, height: 34 }),
+    bounds
+  );
+  assert.deepEqual(floatingBubbleLayoutBounds(bounds, null, null), bounds);
+});
+
+test('applyFloatingBubbleBounds moves via setBounds(..., false) and keeps fractional-scale drags from growing', () => {
+  let actual = { x: 500, y: 100, width: 317, height: 36 };
+  const calls = [];
+  let setPositionCalls = 0;
+  const win = {
+    isDestroyed() { return false; },
+    getBounds() { return { ...actual }; },
+    setBounds(rect, animate) {
+      calls.push({ rect: { ...rect }, animate });
+      // Simulate Electron X11/Win32 fractional-scale enclosing DIP rounding.
+      actual = { x: rect.x, y: rect.y, width: rect.width + 2, height: rect.height + 2 };
+    },
+    setPosition(x, y) {
+      setPositionCalls += 1;
+      const cur = this.getBounds();
+      this.setBounds({ x, y, width: cur.width, height: cur.height }, false);
+    }
+  };
+  const contentSize = { width: 315, height: 34 };
+  const collapsedBounds = { x: 500, y: 100, width: 315, height: 34 };
+
+  for (let i = 1; i <= 15; i++) {
+    const layoutBounds = floatingBubbleLayoutBounds(win.getBounds(), contentSize, collapsedBounds);
+    const target = dragFloatingBubbleBounds(
+      layoutBounds,
+      workArea,
+      { x: 600 + i * 3, y: 200 + i * 2 },
+      { offsetX: 10, offsetY: 10 }
+    );
+    assert.ok(target);
+    assert.equal(applyFloatingBubbleBounds(win, target), true);
+  }
+
+  assert.equal(setPositionCalls, 0);
+  assert.equal(calls.length, 15);
+  for (const call of calls) {
+    assert.equal(call.animate, false);
+    assert.equal(call.rect.width, 315);
+    assert.equal(call.rect.height, 34);
+  }
+  assert.deepEqual(win.getBounds(), { x: 635, y: 220, width: 317, height: 36 });
+
+  const destroyedCalls = [];
+  assert.equal(applyFloatingBubbleBounds(null, collapsedBounds), false);
+  assert.equal(applyFloatingBubbleBounds({
+    isDestroyed() { return true; },
+    setBounds(rect) { destroyedCalls.push(rect); }
+  }, collapsedBounds), false);
+  assert.deepEqual(destroyedCalls, []);
+});
+
+test('main floatingBubble:move handler uses authoritative layout bounds and avoids setPosition', () => {
+  const mainSource = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
+  const start = mainSource.indexOf("ipcMain.handle('floatingBubble:move'");
+  const end = mainSource.indexOf("ipcMain.handle('tray:setIcons'", start);
+  assert.ok(start !== -1 && end > start);
+  const handler = mainSource.slice(start, end);
+  assert.match(handler, /floatingBubbleLayoutBounds\(/);
+  assert.match(handler, /applyFloatingBubbleBounds\(/);
+  assert.doesNotMatch(handler, /mainWindow\.setPosition\(/);
 });

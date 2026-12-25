@@ -1,4 +1,6 @@
 'use strict';
+
+const { rendererSettings: renderSettings } = require('../fixtures/rendererSettings');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -46,6 +48,7 @@ test('protected snapshot cannot be forged; command is standalone and main-frame-
   const h = helpers({ mainWindow }); const event = { sender, senderFrame: sender.mainFrame };
   h.assertPluginSkinRequest(event, { pluginSkinRef: 'author/mono' });
   h.assertPluginSkinRequest(event, { pluginSkinRef: null, themeColors: {} });
+  h.assertPluginSkinRequest(event, { pluginSkinRef: null, themeColors: {}, macGlassFollowSystem: false });
   assert.throws(() => h.assertPluginSkinRequest(event, { pluginSkinRef: null, vendorColors: {} }), /standalone/);
   assert.throws(() => h.assertPluginSkinRequest({ sender: {}, senderFrame: {} }, { pluginSkinRef: null, themeColors: {} }), /main window/);
   for (const patch of [{ pluginAuthorSkin: null }, { pluginAuthorSkin: { ref: 'author/mono', appearance: tokens } }, { pluginSkinRef: 'author/mono', themeColors: {} }]) {
@@ -66,7 +69,9 @@ test('load/read normalization retains only valid copied author tokens and drops 
   h.merged = { pluginAuthorSkin: value, pluginSkinRef: 'untrusted/command' };
   vm.runInContext(lines.join('\n'), h);
   assert.deepEqual(plain(h.merged), { pluginAuthorSkin: { ref: value.ref, appearance: tokens } });
-  assert.match(extract(main, 'settingsForRenderer'), /pluginAuthorSkin = normalizePluginAuthorSkin/);
+  const projected = renderSettings({ pluginAuthorSkin: value, pluginSkinRef: 'untrusted/command' });
+  assert.deepEqual(projected.pluginAuthorSkin, { ref: value.ref, appearance: tokens });
+  assert.equal(Object.hasOwn(projected, 'pluginSkinRef'), false);
 });
 test('actual settings candidate and saveSettings rollback commit palette + snapshot together', t => {
   const h = helpers(); const old = { themeColors: { accent: '#000000' }, pluginAuthorSkin: null, syncContentState: {} };
@@ -75,7 +80,7 @@ test('actual settings candidate and saveSettings rollback commit palette + snaps
   assert.match(apply, /const skinSelection = preparePluginSkinSettings\(patch, settings, pluginRuntime\)/);
   const assignment = apply.match(/pluginAuthorSkin: skinSelection\.authorSkin,/); assert.ok(assignment);
   const start = apply.indexOf('    const nextSettingsState = settings;');
-  const end = apply.indexOf('    contentRuntime.invalidate();', start); assert.ok(start >= 0 && end > start);
+  const end = apply.indexOf('    const windowChange = queueWindowChange(', start); assert.ok(start >= 0 && end > start);
   const transaction = apply.slice(start, end);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-preset-save-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'settings.json'); writePrivateJsonAtomic(file, old);

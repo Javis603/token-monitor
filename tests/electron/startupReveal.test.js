@@ -5,11 +5,46 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const vm = require('node:vm');
 
 const electronDir = path.join(__dirname, '../../src/electron');
 const main = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
 const app = fs.readFileSync(path.join(electronDir, 'renderer/app.js'), 'utf8');
+
+test('widget and Dashboard honor the document or system appearance before settings load', () => {
+  const schemes = [
+    { dark: false, accent: '#1f1e1c', glass: '255, 255, 255', controls: 'light' },
+    { dark: true, accent: '#ecebe8', glass: '18, 18, 18', controls: undefined },
+    { dark: false, darkOnly: true, accent: '#ecebe8', glass: '18, 18, 18', controls: undefined }
+  ];
+  for (const page of ['renderer/index.html', 'renderer/dashboard/dashboard.html']) {
+    const file = path.join(electronDir, page);
+    const head = fs.readFileSync(file, 'utf8').split('</head>')[0];
+    for (const { dark, darkOnly, accent, glass, controls } of schemes) {
+      const properties = new Map();
+      const context = vm.createContext({
+        window: {
+          location: { search: '' },
+          matchMedia: query => ({ matches: dark && query === '(prefers-color-scheme: dark)' })
+        },
+        document: {
+          querySelector: selector => darkOnly && selector === 'meta[name="color-scheme"][content="dark"]' ? {} : null,
+          documentElement: { style: { setProperty: (name, value) => properties.set(name, value) } }
+        },
+        URLSearchParams
+      });
+      for (const [, src] of head.matchAll(/<script src="([^"]+)">/g)) {
+        const script = path.resolve(path.dirname(file), src);
+        vm.runInContext(fs.readFileSync(script, 'utf8'), context, { filename: script });
+      }
+      const label = `${page} with a ${dark ? 'dark' : 'light'} system${darkOnly ? ' and a dark document' : ''}`;
+      assert.equal(properties.get('--accent'), accent, label);
+      assert.equal(properties.get('--glass-rgb'), glass, label);
+      assert.equal(properties.get('color-scheme'), controls, label);
+    }
+  }
+});
 
 function startupWindow(options = {}, settings = {}) {
   const ipcMain = new EventEmitter();
@@ -21,6 +56,7 @@ function startupWindow(options = {}, settings = {}) {
   let fallback;
   const context = vm.createContext({
     ipcMain, settings, target, options, path, __dirname: electronDir, console,
+    previewZoomFactor: null,
     setTimeout: (callback) => { fallback = callback; return 1; },
     clearTimeout: () => { fallback = null; },
     applyZoomFactor: () => {},
@@ -94,7 +130,7 @@ test('appearance readiness precedes plugin, sync, updater and stats waits', () =
 
 test('static shell agrees with the icon-only title default', () => {
   const html = fs.readFileSync(path.join(electronDir, 'renderer/index.html'), 'utf8');
-  assert.match(main, /titleIconOnly: true/);
+  assert.equal(desktopSettings().titleIconOnly, true);
   assert.match(html, /<main class="shell title-icon-only"/);
 });
 
@@ -268,9 +304,9 @@ test('settings changed while hidden update appearance before the next native sho
 
 test('the native window starts with saved zoom before any page-load event', () => {
   const create = main.slice(main.indexOf('function createWindow('), main.indexOf('function handleZoomShortcut('));
-  const options = create.slice(create.indexOf('const windowOptions ='), create.indexOf('\n  const win ='));
+  const options = create.slice(create.indexOf('const windowsTrayPopover ='), create.indexOf('\n  const win ='));
   const context = vm.createContext({
-    bounds: { width: 400, height: 820 }, collapsedFloatingBubble: false,
+    boundsOverride: { width: 400, height: 820 }, collapsedFloatingBubble: false,
     WINDOW_LIMITS: {}, settings: { zoomFactor: 1.4 }, process: { platform: 'win32' },
     appWindowIcon: () => ({}), skipTaskbarForSettings: () => false,
     floatingBubbleWindowChrome: () => ({}), clampZoom: value => value,

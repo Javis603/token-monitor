@@ -6,7 +6,8 @@ const {
   isTeamPrefixedAppGroup,
   normalizeMacDistributionChannel,
   validateAppGroupForDistribution,
-  validateAppGroupSyntax
+  validateAppGroupSyntax,
+  WIDGET_RELOAD_LIBRARY
 } = require('./macos-widget-config');
 const { profileIsRequired } = require('./macos-provisioning');
 
@@ -24,6 +25,7 @@ function widgetArtifactPaths(root) {
     extensionExecutable: path.join(extension, 'Contents', 'MacOS', 'TokenMonitorWidget'),
     config: path.join(output, 'widget-config.json'),
     reloader: path.join(output, 'TokenMonitorWidgetReloader'),
+    reloadLibrary: path.join(output, WIDGET_RELOAD_LIBRARY),
     extensionEntitlements: path.join(output, 'TokenMonitorWidget.entitlements'),
     reloaderEntitlements: path.join(output, 'TokenMonitorWidgetReloader.entitlements'),
     appProvisioningProfile: path.join(output, 'TokenMonitor.provisionprofile'),
@@ -40,6 +42,7 @@ function assertWidgetArtifacts(root, options = {}) {
     ['Widget extension executable', paths.extensionExecutable],
     ['Widget config', paths.config],
     ['Widget reloader', paths.reloader],
+    ['Widget timeline reload library', paths.reloadLibrary],
     ['Widget extension entitlements', paths.extensionEntitlements],
     ['Widget reloader entitlements', paths.reloaderEntitlements]
   ];
@@ -119,6 +122,10 @@ function widgetMacBuildConfig(baseMac = {}, options = {}) {
       {
         from: 'build/macos-widget/TokenMonitorWidget.appex',
         to: 'PlugIns/TokenMonitorWidget.appex'
+      },
+      {
+        from: `build/macos-widget/${WIDGET_RELOAD_LIBRARY}`,
+        to: `Frameworks/${WIDGET_RELOAD_LIBRARY}`
       }
     ],
     extraResources: [

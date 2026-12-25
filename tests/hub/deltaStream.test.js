@@ -41,7 +41,7 @@ async function runtime(kind, t) {
     async ingest(record){await hub.fetch(new Request('https://hub/api/ingest',{method:'POST',headers:{authorization:'Bearer shh','content-type':'application/json','x-token-monitor-response':'minimal'},body:JSON.stringify(record)}));await hub.flushBroadcast();},
     async stats(){return hub.statsWithSubscriptionVersion();},
     async delete(id){await hub.fetch(new Request('https://hub/api/devices/'+id,{method:'DELETE',headers:{authorization:'Bearer shh'}}));await hub.broadcastTail;},
-    async subscriptions(){await hub.fetch(new Request('https://hub/api/subscriptions',{method:'PUT',headers:{authorization:'Bearer shh','content-type':'application/json'},body:JSON.stringify({subscriptions:[],baseUpdatedAt:''})}));await hub.broadcastTail;}
+    async subscriptions(){await hub.fetch(new Request('https://hub/api/v2/subscriptions',{method:'PUT',headers:{authorization:'Bearer shh','content-type':'application/json'},body:JSON.stringify({subscriptions:[],baseUpdatedAt:''})}));await hub.broadcastTail;}
   };
 }
 function record(tokens=1) {
@@ -211,6 +211,12 @@ test('Node host-mode listener overlays cannot alter the SSE delta baseline', asy
   await waitFor(() => stream.events.length === 3);
   assert.equal(stream.events.at(-1).event, 'delta');
   assert.equal(stream.snapshots.at(-1).periods.today.totalTokens, 2);
+  // This delta builds on the baseline from a queued update the listener also altered.
+  await hub.ingest(record(3));
+  await waitFor(() => stream.events.length === 4);
+  assert.equal(stream.events.at(-1).event, 'delta');
+  assert.equal(stream.snapshots.at(-1).periods.today.totalTokens, 3);
+  assert.equal(stream.snapshots.at(-1).devices[0].clientHealth?.observedAt, undefined);
   assert.equal(stream.snapshots.at(-1).localPresentation, undefined);
 });
 

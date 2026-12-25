@@ -233,6 +233,40 @@ test('macOS extended ACL grants fail closed at the leaf despite mode 0700', { sk
 const python = process.platform === 'win32' ? null : '/usr/bin/python3';
 const hasPython = python && spawnSync(python, ['--version'], { env: { PATH: '/usr/bin:/bin' } }).status === 0;
 
+test('PTY command and settle delays default to production values and child env overrides stay boundary-validated', { skip: process.platform === 'win32' }, async t => {
+  const run = async (timingDeps, expected) => {
+    const f = fixture(t);
+    const command = path.join(f.root, 'claude-fixture');
+    fs.writeFileSync(command, '', { mode: 0o700 });
+    const env = { ...f.env, TOKEN_MONITOR_CLAUDE_COMMAND: command };
+    const before = { ...env };
+    let childEnv = null;
+    const output = await touchClaudeAuthPath({
+      ...timingDeps,
+      env,
+      claudeProbeDir: path.join(f.root, 'probe'),
+      pythonCommand: 'python-fixture',
+      spawn: (cmd, args, options) => {
+        assert.equal(cmd, 'python-fixture');
+        assert.match(args[2], /TOKEN_MONITOR_CLAUDE_COMMAND_DELAY_SECONDS/);
+        assert.match(args[2], /TOKEN_MONITOR_CLAUDE_SETTLE_SECONDS/);
+        childEnv = options.env;
+        return fakeChild('Account: fixture');
+      }
+    });
+    assert.match(output, /Account: fixture/);
+    assert.equal(childEnv.TOKEN_MONITOR_CLAUDE_COMMAND_DELAY_SECONDS, expected[0]);
+    assert.equal(childEnv.TOKEN_MONITOR_CLAUDE_SETTLE_SECONDS, expected[1]);
+    assert.deepEqual(env, before, 'probe timing stays child-only');
+  };
+  await run({}, ['5', '2']);
+  await run({ claudeCliCommandDelaySeconds: 0.3, claudeCliSettleSeconds: 0.2 }, ['0.3', '0.2']);
+  await run({ claudeCliCommandDelaySeconds: 0, claudeCliSettleSeconds: 0 }, ['0', '0']);
+  for (const invalid of [-1, NaN, Infinity, '0.3']) {
+    await run({ claudeCliCommandDelaySeconds: invalid, claudeCliSettleSeconds: invalid }, ['5', '2']);
+  }
+});
+
 test('real Python accepts a private setgid leaf without changing its permissions', { skip: !hasPython }, async t => {
   const f = fixture(t);
   const parent = path.join(f.root, 'setgid-parent');
@@ -342,7 +376,13 @@ time.sleep(10)
     stat: async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); },
     isClaudeCliAuthenticated: async () => true, runClaudeVersion: async () => '',
     fetch: async () => { throw new Error('network forbidden'); },
-    spawn: (command, args, options) => { assert.equal(command, python); assert.equal(options.env.HOME, f.env.HOME); return spawn(command, args, options); } };
+    spawn: (command, args, options) => {
+      assert.equal(command, python);
+      assert.equal(options.env.HOME, f.env.HOME);
+      assert.equal(options.env.TOKEN_MONITOR_CLAUDE_COMMAND_DELAY_SECONDS, '5');
+      assert.equal(options.env.TOKEN_MONITOR_CLAUDE_SETTLE_SECONDS, '2');
+      return spawn(command, args, options);
+    } };
   const [usage] = await Promise.all([fetchClaudeLimits({}, deps), touchClaudeAuthPath(deps)]);
   assert.equal(usage.source, 'cli');
   assert.equal(usage.windows[0].usedPercent, 88);
@@ -380,7 +420,9 @@ time.sleep(30)
     stat: async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); },
     isClaudeCliAuthenticated: async () => true, runClaudeVersion: async () => '',
     fetch: async () => { throw new Error('network forbidden'); },
-    claudeCliTimeoutMs: 15000
+    claudeCliTimeoutMs: 15000,
+    claudeCliCommandDelaySeconds: 0.3,
+    claudeCliSettleSeconds: 0.2
   });
   assert.equal(result.source, 'cli');
   assert.equal(result.accountLabel, 'Ultra');
@@ -402,6 +444,7 @@ import json, os, select, signal, sys, time, tty
 tty.setraw(0)
 signal.signal(signal.SIGTERM, lambda *args: sys.exit(143))
 mode = os.environ['TRUST_MODE']
+command_delay = float(os.environ.get('TOKEN_MONITOR_CLAUDE_COMMAND_DELAY_SECONDS', '5'))
 keys = []
 def read_key():
     if not select.select([0], [], [], 12)[0]:
@@ -436,7 +479,7 @@ def menu(yes):
     print('Enter\\x1b[8Gto\\x1b[11Gconfirm · Esc to cancel\\r', flush=True)
 if mode != 'trusted':
     if mode == 'slow-start':
-        quiet(5.2)
+        quiet(command_delay + 0.2)
     if mode in ('fragmented', 'paused-after-menu'):
         print('Ready to code here?\\r', flush=True)
         quiet(0.2)
@@ -478,12 +521,15 @@ time.sleep(10)
       const deps = {
         env: { ...f.env, TOKEN_MONITOR_CLAUDE_COMMAND: fake, TRUST_MODE: mode, TRUST_RECEIPT: receipt },
         claudeProbeDir: path.join(f.root, 'probe'), pythonCommand: python,
+        claudeCliCommandDelaySeconds: 0.3, claudeCliSettleSeconds: 0.2,
         readMacKeychain: false, readWindowsCredential: false,
         stat: async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); },
         isClaudeCliAuthenticated: async () => true, runClaudeVersion: async () => '',
         fetch: async () => { throw new Error('network forbidden'); },
         spawn: (cmd, args, options) => {
           assert.equal(cmd, python);
+          assert.equal(options.env.TOKEN_MONITOR_CLAUDE_COMMAND_DELAY_SECONDS, '0.3');
+          assert.equal(options.env.TOKEN_MONITOR_CLAUDE_SETTLE_SECONDS, '0.2');
           if (mode === 'premature-input') {
             // Negative control: the real probe with its mount wait disabled
             // must still be rejected by the fixture's quiet guard.

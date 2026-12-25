@@ -39,6 +39,16 @@ function baseSnapshot(overrides = {}) {
   };
 }
 
+test('diagnostics omit obsolete external Agent fields even for older snapshots', () => {
+  const snapshot = sanitizeDiagnosticSnapshot(baseSnapshot({
+    topology: { externalAgentAlive: true },
+    resources: { externalAgentResourceMetricsAvailable: true }
+  }));
+  assert.equal(Object.hasOwn(snapshot.topology, 'externalAgentAlive'), false);
+  assert.equal(Object.hasOwn(snapshot.resources, 'externalAgentResourceMetricsAvailable'), false);
+  assert.equal(Object.hasOwn(processMetricsSnapshot([]), 'externalAgentResourceMetricsAvailable'), false);
+});
+
 test('process metrics aggregate current working set and CPU but keep peak as a maximum', () => {
   const resources = processMetricsSnapshot([
     { type: 'Tab', memory: { workingSetSize: 100, peakWorkingSetSize: 500 }, cpu: { percentCPUUsage: 1.25 } },
@@ -218,6 +228,17 @@ test('findings mark a collector stale after the effective interval threshold', (
     limits: {}
   }, now);
   assert.deepEqual(findings, [{ code: 'collector-stale' }]);
+});
+
+test('the watch fallback reports directory and file watches separately', () => {
+  const report = (counts) => formatDiagnosticReport(sanitizeDiagnosticSnapshot(baseSnapshot({
+    collector: { detailsAvailable: true, watchMode: 'polling', watchFallbackCode: 'FSEVENTS_LIMIT', ...counts }
+  }))).text;
+  const counted = report({ watchFallbackDirectoryWatches: 4097, watchFallbackFileWatches: 12 });
+  assert.match(counted, /watchFallbackCode: fsevents_limit/);
+  assert.match(counted, /watchFallbackDirectoryWatches: 4097/);
+  assert.match(counted, /watchFallbackFileWatches: 12/);
+  assert.doesNotMatch(report({}), /watchFallback(?:Directory|File)Watches/);
 });
 
 test('a watcher dropped for interval collection is a finding, not a polling one', () => {
@@ -434,7 +455,7 @@ test('archive write failures become actionable findings', () => {
     workload: { sessionArchiveEnabled: false, lastSessionArchiveFailureCode: 'archive-write-failed' }
   }), now), []);
   assert.deepEqual(deriveDiagnosticFindings(baseSnapshot({
-    usage: { usageOwner: 'external-agent' },
+    usage: { usageOwner: 'none' },
     workload: { lastSessionArchiveFailureCode: 'archive-write-failed' }
   }), now), []);
   assert.deepEqual(deriveDiagnosticFindings(baseSnapshot({

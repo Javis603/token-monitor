@@ -14,6 +14,7 @@
  const { document, window, setAccountGroupExpanded, isSettingsSurfaceVisible, accountShellApi, t, renderSettingsSummaries, refreshStats } = host;
  const state = {antigravityAccountError: host.initial.antigravityAccountError, antigravitySignInBusy: host.initial.antigravitySignInBusy, antigravityAccountExpanded: host.initial.antigravityAccountExpanded};
  Object.defineProperty(state, 'settings', { get: host.getSettings });
+ const isCliOnly = () => (state.settings?.antigravityQuotaSource || 'cli') === 'cli';
 function setAntigravityAccountExpanded(expanded) {
   setAccountGroupExpanded('antigravity', expanded, 'antigravityAccountExpanded');
 }
@@ -27,7 +28,6 @@ function renderAntigravityStatus() {
   const addButton = document.getElementById('antigravityAddAccountButton');
   const cancelButton = document.getElementById('antigravityCancelLoginButton');
   if (!statusEl || !listEl || !errorEl || !addButton || !cancelButton) return;
-  const accounts = state.settings?.antigravityManagedAccounts || [];
   accountShellApi.render({
     error: errorEl,
     errorText: state.antigravityAccountError,
@@ -42,21 +42,47 @@ function renderAntigravityStatus() {
   cancelButton.classList.toggle('hidden', !state.antigravitySignInBusy);
 
   if (!accountList) accountList = window.TokenMonitorLegacyAccountList.create({
-      sourceLabel: () => t('settings.limits.sources.oauth'),
+      sourceLabel: account => t(account.source === 'local-cli' ? 'settings.limits.sources.cli' : 'settings.limits.sources.oauth'),
       editor: { retryAvailable: () => Boolean(state.antigravityAccountError), isOpen: () => state.antigravitySignInBusy || Boolean(state.antigravityAccountError), allowBusyCancel: true, nodes: ['antigravityLoginStatus', 'antigravityAccountErrorMessage', 'antigravityCancelLoginButton'], cancel: () => { if (state.antigravitySignInBusy) document.getElementById('antigravityCancelLoginButton')?.click(); else { state.antigravityAccountError = ''; renderAntigravityStatus(); } } },
-    document, provider: 'antigravity', label: host.providerLabel || 'Antigravity', add: startAntigravityLogin, container: listEl, t, bridge: window.tokenMonitor,
+    document, provider: 'antigravity', label: host.providerLabel || 'Antigravity', add: startAntigravityLogin, hideAdd: isCliOnly, container: listEl, t, bridge: window.tokenMonitor,
     getContext: host.getAccountContext, preserveScroll: host.preserveScroll,
     enabled: (account, value) => window.tokenMonitor.antigravity.setAccountEnabled(account.id, value),
     remove: account => window.tokenMonitor.antigravity.removeAccount(account.id),
     changed: result => { if (result.accounts) state.settings.antigravityManagedAccounts = result.accounts; }, refresh: renderAntigravityStatus, busy: () => state.antigravitySignInBusy,
-    readings: () => host.localProviderStatuses('antigravity'),
+    statusReading: (account, reading) => (
+      account.source !== 'local-cli' && account.source !== 'remote'
+        && isCliOnly()
+        ? { status: 'disabled' }
+        : reading
+    ),
     status: { element: () => document.getElementById('antigravityAccountStatus'), empty: () => t('settings.antigravity.notConfigured') }
   });
-  accountList.update(accounts, host.localProviderStatuses('antigravity'));
+  refreshReadings();
   renderSettingsSummaries();
 }
+
+function refreshReadings() {
+  if (!accountList) return;
+  const accounts = [...(state.settings?.antigravityManagedAccounts || [])];
+  const cli = state.settings?.antigravityQuotaSource !== 'oauth'
+    && host.strictLocalProviderStatuses('antigravity').find(row => row.source === 'cli' && row.accountKey);
+  if (cli) {
+    const index = accounts.findIndex(account => account.accountKey === cli.accountKey);
+    if (index >= 0) {
+      // The CLI is live even when polling the saved OAuth credential is paused.
+      const saved = accounts[index];
+      accounts[index] = { ...saved, source: 'local-cli', enabled: true, managedEnabled: saved.enabled !== false };
+    } else {
+      accounts.push({
+        id: 'local-cli', source: 'local-cli', accountKey: cli.accountKey, enabled: true,
+        accountName: t('settings.sync.panel.thisDevice'), canPause: false, removable: false
+      });
+    }
+  }
+  accountList.update(accounts, host.localProviderStatuses('antigravity'));
+}
 async function startAntigravityLogin() {
-  if (state.antigravitySignInBusy) return;
+  if (state.antigravitySignInBusy || isCliOnly()) return;
   state.antigravitySignInBusy = true;
   state.antigravityAccountError = '';
   renderAntigravityStatus();
@@ -118,5 +144,5 @@ function setup() {
 
 
 }
- return { state, setAntigravityAccountExpanded, renderAntigravityStatus, refreshReadings: () => accountList?.refreshReadings(), startAntigravityLogin, setup };
+ return { state, setAntigravityAccountExpanded, renderAntigravityStatus, refreshReadings, startAntigravityLogin, setup };
 });

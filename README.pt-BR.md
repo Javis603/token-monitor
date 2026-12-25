@@ -11,13 +11,14 @@
 </p>
 
 <p align="center">
-    <a href="https://github.com/Javis603/token-monitor/releases"><img src="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&style=flat-square&label=release&color=22c55e" alt="Latest release" /></a>
-    <a href="https://github.com/Javis603/token-monitor/releases"><img src="https://img.shields.io/github/downloads/Javis603/token-monitor/total?style=flat-square&color=22c55e" alt="Total downloads" /></a>
-    <img src="https://img.shields.io/badge/Windows-10%2B-0078D4?style=flat-square" alt="Windows 10 or later" />
-    <img src="https://img.shields.io/badge/macOS-13%2B-0A84FF?style=flat-square&logo=apple&logoColor=white" alt="macOS 13 or later" />
-    <img src="https://img.shields.io/badge/Linux-x64-64748b?style=flat-square&logo=linux&logoColor=white" alt="Linux x64" />
-    <a href="https://discord.gg/HmdNVVvw5P"><img src="https://img.shields.io/discord/1344259784219689031?color=5865F2&label=Discord&logo=discord&logoColor=white&style=flat-square" alt="Discord"></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-A855F7?style=flat-square" alt="License: MIT" /></a>
+    <a href="https://github.com/Javis603/token-monitor/stargazers"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=eceff4&labelColor=3b4252&color=5e81ac" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=2e3440&labelColor=e5e9f0&color=5e81ac" /><img src="https://img.shields.io/github/stars/Javis603/token-monitor?label=Stars&style=flat&logo=github&logoColor=2e3440&labelColor=e5e9f0&color=5e81ac" alt="GitHub Stars" /></picture></a>
+    <a href="https://github.com/Javis603/token-monitor/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=3b4252&color=81a1c1" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=e5e9f0&color=81a1c1" /><img src="https://img.shields.io/github/v/release/Javis603/token-monitor?include_prereleases&label=Release&style=flat&labelColor=e5e9f0&color=81a1c1" alt="Latest release" /></picture></a>
+    <a href="https://www.npmjs.com/package/token-monitor-cli"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/npm/v/token-monitor-cli?label=npm&logo=npm&style=flat&labelColor=3b4252&color=81a1c1" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/npm/v/token-monitor-cli?label=npm&logo=npm&style=flat&labelColor=e5e9f0&color=81a1c1" /><img src="https://img.shields.io/npm/v/token-monitor-cli?label=npm&logo=npm&style=flat&labelColor=e5e9f0&color=81a1c1" alt="npm CLI" /></picture></a>
+    <a href="https://github.com/Javis603/token-monitor/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=3b4252&color=81a1c1" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=e5e9f0&color=81a1c1" /><img src="https://img.shields.io/github/downloads/Javis603/token-monitor/total?label=Downloads&style=flat&labelColor=e5e9f0&color=81a1c1" alt="Total downloads" /></picture></a>
+    <picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/macOS-13%2B-4c566a?style=flat&logo=apple&logoColor=eceff4&labelColor=3b4252" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/macOS-13%2B-d8dee9?style=flat&logo=apple&logoColor=2e3440&labelColor=e5e9f0" /><img src="https://img.shields.io/badge/macOS-13%2B-d8dee9?style=flat&logo=apple&logoColor=2e3440&labelColor=e5e9f0" alt="macOS 13 or later" /></picture>
+    <picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/Windows-10%2B-4c566a?style=flat&labelColor=3b4252" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/Windows-10%2B-d8dee9?style=flat&labelColor=e5e9f0" /><img src="https://img.shields.io/badge/Windows-10%2B-d8dee9?style=flat&labelColor=e5e9f0" alt="Windows 10 or later" /></picture>
+    <picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/Linux-x64-4c566a?style=flat&logo=linux&logoColor=eceff4&labelColor=3b4252" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/Linux-x64-d8dee9?style=flat&logo=linux&logoColor=2e3440&labelColor=e5e9f0" /><img src="https://img.shields.io/badge/Linux-x64-d8dee9?style=flat&logo=linux&logoColor=2e3440&labelColor=e5e9f0" alt="Linux x64" /></picture>
+    <a href="LICENSE"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/License-MIT-4c566a?style=flat&labelColor=3b4252" /><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/License-MIT-d8dee9?style=flat&labelColor=e5e9f0" /><img src="https://img.shields.io/badge/License-MIT-d8dee9?style=flat&labelColor=e5e9f0" alt="License: MIT" /></picture></a>
 </p>
 
 <p align="center">
@@ -30,14 +31,14 @@
 
 ## O que é o Token Monitor?
 
-Um app de desktop que mostra o uso de tokens ao vivo e os Limites de Ferramentas de IA em 56+ ferramentas de programação com IA — Claude Code, Codex, Cursor, GitHub Copilot, Cherry Studio e muitas outras — com sincronização multidispositivo em tempo real, tendências de uso histórico e detalhamentos por ferramenta, dispositivo, modelo, sessão ou projeto. Ele aparece onde você estiver olhando: a janela principal, o notch do MacBook, a barra de menus ou a bandeja do sistema, a borda da tela, uma bolha flutuante e widgets nativos do macOS.
+Um app de desktop que mostra o uso de tokens ao vivo e os Limites de Ferramentas de IA em 59+ ferramentas de programação com IA — Claude Code, Codex, Cursor, GitHub Copilot, Cherry Studio e muitas outras — com sincronização multidispositivo em tempo real, tendências de uso histórico e detalhamentos por ferramenta, dispositivo, modelo, sessão ou projeto. Ele aparece onde você estiver olhando: a janela principal, o notch do MacBook, a barra de menus ou a bandeja do sistema, a borda da tela, uma bolha flutuante e widgets nativos do macOS.
 
 ## Ferramentas suportadas
 
 Uso de tokens, limites de ferramentas de IA e detalhes de sessão das ferramentas de programação com IA e provedores que você já usa:
 
 <p align="center">
-    <img src=".github/assets/tools-icon/claude.png" width="40" alt="Claude Code" title="Claude Code" />
+    <img src=".github/assets/tools-icon/claude.png" width="40" alt="Claude" title="Claude" />
     <img src=".github/assets/tools-icon/codex.png" width="40" alt="Codex" title="Codex" />
     <img src=".github/assets/tools-icon/opencode.png" width="40" alt="OpenCode" title="OpenCode" />
     <img src=".github/assets/tools-icon/hermes-agent.png" width="40" alt="Hermes Agent" title="Hermes Agent" />
@@ -81,6 +82,9 @@ Uso de tokens, limites de ferramentas de IA e detalhes de sessão das ferramenta
     <img src=".github/assets/tools-icon/jcode.png" width="40" alt="Jcode" title="Jcode" />
     <img src=".github/assets/tools-icon/junie.png" width="40" alt="Junie" title="Junie" />
     <img src=".github/assets/tools-icon/opencodereview.png" width="40" alt="OpenCodeReview" title="OpenCodeReview" />
+    <img src=".github/assets/tools-icon/raven.png" width="40" alt="Raven" title="Raven" />
+    <img src=".github/assets/tools-icon/augment.png" width="40" alt="Augment Code" title="Augment Code" />
+    <img src=".github/assets/tools-icon/gemini.png" width="40" alt="Gemini" title="Gemini" />
     <img src=".github/assets/tools-icon/typesafe.png" width="40" alt="TypeSafe" title="TypeSafe" />
     <img src=".github/assets/tools-icon/openrouter.png" width="40" alt="OpenRouter" title="OpenRouter" />
     <img src=".github/assets/tools-icon/volcengine.png" width="40" alt="Volcengine" title="Volcengine" />
@@ -115,20 +119,26 @@ Uso de tokens, limites de ferramentas de IA e detalhes de sessão das ferramenta
 
 <table>
 <tr>
-<td width="290" align="center"><img src=".github/assets/showcase/limits-view.png" width="250" alt="Limits View"><br><sub>Várias contas lado a lado e troca da conta ativa do Codex com um clique</sub></td>
-<td width="290" align="center"><img src=".github/assets/showcase/tools-view.png" width="250" alt="Tools View"><br><sub>Clique em qualquer ferramenta para expandir os detalhes de entrada / saída e acertos de cache</sub></td>
-<td width="290" align="center"><img src=".github/assets/showcase/sessions-view.png" width="250" alt="Session View"><br><sub>Abra uma sessão para decompor cada prompt em tokens e ferramentas usadas</sub></td>
+<td colspan="2" width="580" align="center"><img src=".github/assets/showcase/limits-view.png" height="435" alt="Limites e histórico de cotas"><br><sub><b>Limites &amp; Histórico de cotas</b> — várias contas lado a lado, passe o mouse para ver o ritmo do ciclo atual e o histórico de 14 dias, e troque o Codex com um clique</sub></td>
+<td width="290" align="center"><img src=".github/assets/showcase/sessions-view.png" height="435" alt="Session View"><br><sub><b>Sessões</b> — busque, ordene por tokens, filtre por ferramenta e decomponha cada prompt</sub></td>
 </tr>
 </table>
 
 <details>
-<summary>Mais visualizações — projetos, modelos e dispositivos</summary>
+<summary>Mais visualizações — assinaturas, detalhes da sessão, ferramentas, projetos, modelos, dispositivos, tendências e status</summary>
 
 <table>
 <tr>
-<td width="290" align="center"><img src=".github/assets/showcase/projects-view.png" width="250" alt="Projects View"><br><sub>Uso e custo por projeto, agregados entre ferramentas e dispositivos</sub></td>
-<td width="290" align="center"><img src=".github/assets/showcase/models-view.png" width="250" alt="Models View"><br><sub>Uso e custo de cada modelo, agregados entre todas as ferramentas</sub></td>
-<td width="290" align="center"><img src=".github/assets/showcase/devices-view.png" width="250" alt="Devices View"><br><sub>Uso, custo e status de sincronização de cada dispositivo — expanda para ver os detalhes por máquina</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/subscriptions-view.png" width="195" alt="Subscriptions View"><br><sub><b>Assinaturas</b> — gasto mensal, barra de participação, linha do tempo de renovações, anéis de ciclo e editor no local</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/session-detail-view.png" width="195" alt="Session Details View"><br><sub><b>Detalhes da sessão</b> — expanda qualquer prompt para ver a divisão de tokens e ferramentas por resposta</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/tools-view.png" width="195" alt="Tools View"><br><sub><b>Ferramentas</b> — clique em qualquer ferramenta para expandir detalhes de entrada / saída e acerto de cache</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/projects-view.png" width="195" alt="Projects View"><br><sub><b>Projetos</b> — uso e custo por projeto, agregados em todas as ferramentas e dispositivos</sub></td>
+</tr>
+<tr>
+<td width="217" align="center"><img src=".github/assets/showcase/models-view.png" width="195" alt="Models View"><br><sub><b>Modelos</b> — uso e custo de cada modelo, agregados em todas as ferramentas</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/devices-view.png" width="195" alt="Devices View"><br><sub><b>Dispositivos</b> — uso, custo e status de sincronização por máquina em toda a frota</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/trends-view.png" width="195" alt="Trends View"><br><sub><b>Tendências</b> — barras mensais de atividade, dias ativos, sequência, tempo ativo e dia de pico</sub></td>
+<td width="217" align="center"><img src=".github/assets/showcase/status-view.png" width="195" alt="Status View"><br><sub><b>Status</b> — páginas oficiais de status dos provedores em um só lugar</sub></td>
 </tr>
 </table>
 </details>
@@ -137,8 +147,21 @@ Uso de tokens, limites de ferramentas de IA e detalhes de sessão das ferramenta
 
 <table>
 <tr>
-<td width="435" align="center"><img src=".github/assets/showcase/dashboard-overview.png" width="400" alt="Usage Dashboard Overview"><br><sub>Um ano de mapa de calor de atividade e sequências, agregado entre todos os dispositivos</sub></td>
-<td width="435" align="center"><img src=".github/assets/showcase/dashboard-trends.png" width="400" alt="Usage Dashboard Trends"><br><sub>Um ano de tendências diárias, empilhadas por ferramenta / modelo, com linha K</sub></td>
+<td width="435" align="center"><img src=".github/assets/showcase/dashboard-overview.gif" width="400" alt="Usage Dashboard Overview — Live Neural Flow"><br><sub><b>Visão geral · Live Neural Flow</b> — fluxo ao vivo dispositivo → workspace → sessão, velocidade, limites e sequências</sub></td>
+<td width="435" align="center"><img src=".github/assets/showcase/dashboard-skyline.png" width="400" alt="Usage Dashboard — 3D Activity Skyline"><br><sub><b>3D Activity Skyline</b> — alterne entre Live Flow, Skyline 3D interativo e Mapa de calor 2D</sub></td>
+</tr>
+<tr>
+<td width="435" align="center"><img src=".github/assets/showcase/dashboard-trends.png" width="400" alt="Usage Dashboard Trends"><br><sub><b>Tendências</b> — tokens ou custo diários empilhados por ferramenta / modelo, linha K, filtros e razão diário</sub></td>
+<td width="435" align="center"><img src=".github/assets/showcase/dashboard-subscriptions.png" width="400" alt="Usage Dashboard Subscriptions"><br><sub><b>Assinaturas</b> — KPIs de gasto, histórico empilhado, calendário de cobrança interativo e renovações em 30 dias</sub></td>
+</tr>
+</table>
+
+### CLI
+
+<table>
+<tr>
+<td width="50%" align="center"><img src=".github/assets/cli-agent.png" width="400" alt="Agent"><br><sub><b>Agent</b> · Uso local, sessões e limites</sub></td>
+<td width="50%" align="center"><img src=".github/assets/cli-hub.png" width="400" alt="Hub"><br><sub><b>Hub</b> · Uso e sincronização por dispositivo</sub></td>
 </tr>
 </table>
 
@@ -162,7 +185,7 @@ Abra o app para começar a acompanhar o uso local deste dispositivo, sem configu
 
 ### Acompanhamento de uso
 
-- **Rastreamento de tokens ao vivo** — Claude Code, Codex, Cursor, GitHub Copilot, Antigravity, OpenCode e 44+ ferramentas de IA, com a interface atualizando poucos segundos após cada turno (lista completa na tabela acima)
+- **Rastreamento de tokens ao vivo** — Claude Code, Codex, Cursor, GitHub Copilot, Antigravity, OpenCode e 46+ ferramentas de IA, com a interface atualizando poucos segundos após cada turno (lista completa na tabela acima)
 - **Taxa de tokens ao vivo** — uma leitura opcional da velocidade de geração em `tok/s` ou do consumo total em `tok/min`
 - **Detalhes por sessão** — abra uma sessão para ver os tokens por prompt, expansível até a divisão exata de tokens de cada resposta e as ferramentas usadas (lido sob demanda de transcrições ou bancos locais, nunca sincronizado)
 - **Busca e filtros de sessões** — busque sessões por título, ferramenta, modelo ou ID, filtre por ferramenta e veja de qual dispositivo veio uma sessão sincronizada
@@ -174,17 +197,17 @@ Abra o app para começar a acompanhar o uso local deste dispositivo, sem configu
 
 ### Limites, tendências e exportação
 
-- **Detecção de Limites de Ferramentas de IA** — janelas de sessão, diária, semanal, de cobrança e de créditos específicas de cada provedor para Claude Code, Codex, Cursor, OpenRouter, APIs de terceiros, GLM, Kimi e 34+ provedores, incluindo vários perfis do OpenRouter/de terceiros e contas no estilo de saldo (créditos do Claude, saldo pré-pago e histórico de gastos do DeepSeek, saldos de terceiros)
+- **Detecção de Limites de Ferramentas de IA** — janelas de sessão, diária, semanal, de cobrança e de créditos específicas de cada provedor para Claude Code, Codex, Cursor, OpenRouter, APIs de terceiros, GLM, Kimi e 36+ provedores, incluindo vários perfis do OpenRouter/de terceiros e contas no estilo de saldo (créditos do Claude, saldo pré-pago e histórico de gastos do DeepSeek, saldos de terceiros)
 - **Várias contas e troca do Codex** — acompanhe várias contas por provedor, cada uma com seus próprios limites; uma conta do Codex acompanhada pode ser definida como a conta local ativa com um clique, sem precisar autenticar de novo
-- **Histórico de cotas** — passe o mouse ou clique em uma conta na tela de Limites para ver a tendência do ciclo atual e o uso medido nos últimos 14 dias; o histórico fica só no computador e nunca é enviado
-- **Proxy de rede** — envie as solicitações de Limites de Ferramentas de IA e de contas por um proxy definido em Configurações → Geral
+- **Histórico de cotas** — passe o mouse ou clique em uma conta na tela de Limites ou no Edge Dock para ver a tendência do ciclo atual e o uso medido nos últimos 14 dias; o histórico fica só no computador e nunca é enviado
+- **Proxy de rede** — envie as solicitações de Limites de Ferramentas de IA, de contas e a sincronização de Hub no desktop por um proxy definido em Configurações → Geral
 - **Previsão de reset do Codex** — uma previsão opcional de terceiros abaixo dos limites do Codex, mostrando o horário previsto do reset, o tipo de reset (Regular ou Acumulado) e quando a janela fez o último reset
 - **Preservar o uso de sessões excluídas** — muitas ferramentas eliminam sessões antigas (o Claude Code descarta transcrições após 30 dias por padrão), perdendo esse histórico. Quando ativado, o Token Monitor arquiva localmente o uso diário observado por ferramenta/modelo para que o mapa de calor e as tendências sobrevivam mesmo depois que os arquivos de origem sumirem (veja [Retenção de dados de sessão](#retenção-de-dados-de-sessão) abaixo)
-- **Tendências de Uso e Painel** — um mapa de calor de atividade na tela inicial e um gráfico de tendências, além de uma janela de painel dedicada com sequências e histórico empilhado por ferramenta/modelo (visualizações em barra e linha K) em todos os seus dispositivos
-- **Intervalos de uso fixos** — alterne entre Esta semana, Últimos 7 dias e Últimos 30 dias junto dos períodos nativos de dia, mês e total
-- **Tela de Status opcional** — páginas de status do Claude, OpenAI, Cursor e DeepSeek, com reverificações manuais ou por intervalo
+- **Tendências de Uso e Painel** — um painel dedicado de três abas (**Visão geral**, **Tendências** e **Assinaturas**) com Live Neural Flow, 3D Activity Skyline interativo, mapa de calor 2D, sequências e histórico empilhado por ferramenta/modelo (barras e linha K) em todos os seus dispositivos
+- **Períodos de uso** — alterne entre Dia, **Ontem**, Esta semana, Últimos 7 dias, Últimos 30 dias, Mês e Total
+- **Tela de Status opcional** — páginas oficiais de status de provedores, com reverificações manuais ou por intervalo
 - **Exportação de dados** — exporte o uso como CSV + JSON independente de ferramenta, manualmente ou gravado automaticamente em uma pasta, para planilhas, Obsidian, Grafana ou scripts; veja [docs/export.md](docs/export.md)
-- **Registros de assinaturas** — anote à mão quanto cada conta de IA realmente custa; a dica do rótulo do plano passa a informar o preço, a próxima renovação ou data de término, o tempo de assinatura e o custo de uso do mês como um múltiplo do que o plano custa, tanto para planos recorrentes quanto para livros-caixa de recargas
+- **Assinaturas** — acompanhe planos recorrentes, recargas e serviços personalizados na tela **Assinaturas** do widget, no módulo da Home e na aba **Painel → Assinaturas** — com linha do tempo de renovações, calendário de cobrança e valor de API e múltiplos de retorno
 
 ### Multidispositivo e implantação
 
@@ -203,7 +226,8 @@ Abra o app para começar a acompanhar o uso local deste dispositivo, sem configu
 - **Compositor de layout da barra de menus** — a barra de menus e a bolha flutuante podem usar uma predefinição embutida ou um layout montado por você: escolha "Personalizado…" para adicionar ícones de ferramentas de IA, barras de cota, porcentagens, horários de reset, custo, taxa de tokens ao vivo ou texto personalizado, arraste para reordenar com uma prévia ao vivo e dê a cada item sua própria ferramenta de IA, conta, janela de cota e fonte
 - **Modo Bolha Flutuante** — reduz o widget a uma mini-janela arrastável com prévia ao clicar ou passar o mouse e conteúdo no estilo da bandeja
 - **Widgets nativos do macOS** — veja uso de tokens e custo, tendências, cota restante das ferramentas de IA e horários de reset, mapas de calor de atividade e detalhamentos por ferramenta ou modelo nos layouts Pequeno, Médio e Grande no macOS 14+
-- **Telas de detalhamento** — agrupadas por ferramenta, dispositivo, modelo, sessão, projeto ou limites da conta
+- **Liquid Glass nativo (macOS 26+)** — Ative o Liquid Glass nativo da Apple no widget da área de trabalho, no Edge Dock e no painel do notch.
+- **Telas de detalhamento** — agrupadas por limites, assinaturas, sessões, ferramentas, projetos, modelos, dispositivos, tendências ou status
 - **Controles de aparência** — temas da interface (inclusive um modo claro) com cores personalizadas, cores por fornecedor de ferramenta, estilos de vidro nativos no macOS e no Windows, imagem de fundo, tamanho do texto e fontes
 - **Lista de ferramentas personalizável** — oculte, fixe e reordene ferramentas no painel principal sem alterar o que é acompanhado
 - **Atalho global gravável** — mostre ou oculte a janela de qualquer lugar
@@ -221,13 +245,13 @@ O Token Monitor suporta uso de tokens, verificação de limites da conta e detal
 
 | Logo | Ferramenta | Caminho dos dados | Uso de tokens | Limites de ferramentas de IA | Detalhes da sessão |
 |:---:|------|-----------|:---:|:---:|:---:|
-| <img src=".github/assets/tools-icon/claude.png" width="28" alt="Claude Code" /> | Claude Code | `~/.claude/projects/`, `~/.claude/transcripts/` | ✅ | ✅ | ✅ |
+| <img src=".github/assets/tools-icon/claude.png" width="28" alt="Claude" /> | Claude | `~/.claude/projects/`, `~/.claude/transcripts/` | ✅ | ✅ | ✅ |
 | <img src=".github/assets/tools-icon/codex.png" width="28" alt="Codex" /> | Codex | `~/.codex/` (`sessions/`, `archived_sessions/`) | ✅ | ✅ | ✅ |
 | <img src=".github/assets/tools-icon/opencode.png" width="28" alt="OpenCode" /> | OpenCode | `~/.local/share/opencode/` (`opencode*.db`, `storage/message/`) | ✅ | ✅ | ✅ |
-| <img src=".github/assets/tools-icon/hermes-agent.png" width="28" alt="Hermes Agent" /> | Hermes Agent | `~/.hermes/state.db` | ✅ | — | — |
+| <img src=".github/assets/tools-icon/hermes-agent.png" width="28" alt="Hermes Agent" /> | Hermes Agent | `~/.hermes/state.db` & plano do Nous Portal via `~/.hermes/auth.json` | ✅ | ✅ | — |
 | <img src=".github/assets/tools-icon/openclaw.png" width="28" alt="OpenClaw" /> | OpenClaw | `~/.openclaw/agents/` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/cursor.png" width="28" alt="Cursor" /> | Cursor IDE / Cursor CLI / Grok Bot | `~/.config/tokscale/cursor-cache/` (account-level usage export) | ✅ | ✅ | — |
-| <img src=".github/assets/tools-icon/antigravity.png" width="28" alt="Antigravity" /> | Antigravity | `~/.gemini/` (`antigravity/`, `antigravity-ide/`, `antigravity-backup/`, `antigravity-cli/conversations/`) | ✅ | ✅ | — |
+| <img src=".github/assets/tools-icon/antigravity.png" width="28" alt="Antigravity" /> | Antigravity | `~/.gemini/` (`antigravity/`, `antigravity-ide/`, `antigravity-backup/`, `antigravity-cli/conversations/`) | ✅ | ✅ | ✅ |
 | <img src=".github/assets/tools-icon/gemini-cli.png" width="28" alt="Gemini CLI" /> | Gemini CLI | `~/.gemini/tmp/` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/cline.png" width="28" alt="Cline" /> | Cline | VS Code globalStorage tasks (`.../saoudrizwan.claude-dev/tasks/`), `~/.cline/data/sessions/` | ✅ | ✅ | — |
 | <img src=".github/assets/tools-icon/amp.png" width="28" alt="Amp" /> | Amp | `~/.local/share/amp/threads/` | ✅ | — | — |
@@ -257,7 +281,7 @@ O Token Monitor suporta uso de tokens, verificação de limites da conta e detal
 | <img src=".github/assets/tools-icon/cherrystudio.png" width="28" alt="Cherry Studio" /> | Cherry Studio | `<platform-app-data>/CherryStudio/` (`Data/Agents/.claude/projects/` V2, `.claude/projects/` legado) | ✅ | — | — |
 | <img src=".github/assets/tools-icon/lmstudio.png" width="28" alt="LM Studio" /> | LM Studio | `~/.lmstudio/server-logs/**/*.log` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/unsloth.png" width="28" alt="Unsloth" /> | Unsloth Studio | `~/.unsloth/studio/studio.db` | ✅ | — | — |
-| <img src=".github/assets/tools-icon/devin.png" width="28" alt="Devin" /> | Devin CLI / Devin Desktop | `~/.local/share/devin/cli/sessions.db`, `<platform-app-data>/Devin/User/acp-events/` | ✅ | ✅ | — |
+| <img src=".github/assets/tools-icon/devin.png" width="28" alt="Devin" /> | Devin CLI / Devin Desktop | `~/.local/share/devin/cli/` (`sessions/`, `sessions.db`), `<platform-app-data>/Devin/User/` (`acp-messages/`, `acp-events/`) | ✅ | ✅ | — |
 | <img src=".github/assets/tools-icon/fx.png" width="28" alt="fx" /> | fx | `~/.fx/sessions/` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/minimax.png" width="28" alt="MiniMax" /> | MiniMax / MiniMax Code | `~/.minimax/v2/sessions/` | ✅ | ✅ | — |
 | <img src=".github/assets/tools-icon/mistral.png" width="28" alt="Mistral" /> | Mistral Vibe | `$VIBE_HOME/logs/session/` (`~/.vibe/logs/session/`); Cookie do Mistral Admin (franquia de API / cota mensal do Vibe e saldo de créditos) | ✅ | ✅ | — |
@@ -265,12 +289,15 @@ O Token Monitor suporta uso de tokens, verificação de limites da conta e detal
 | <img src=".github/assets/tools-icon/jcode.png" width="28" alt="Jcode" /> | Jcode | `~/.jcode/sessions/` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/junie.png" width="28" alt="Junie" /> | Junie | `~/.junie/sessions/**/events.jsonl` | ✅ | — | — |
 | <img src=".github/assets/tools-icon/opencodereview.png" width="28" alt="OpenCodeReview" /> | OpenCodeReview | `~/.opencodereview/sessions/**/*.jsonl` | ✅ | — | — |
+| <img src=".github/assets/tools-icon/raven.png" width="28" alt="Raven" /> | Raven | `~/.raven/telemetry/usage-*.jsonl` | ✅ | — | — |
+| <img src=".github/assets/tools-icon/augment.png" width="28" alt="Augment Code" /> | Augment Code | `~/.augment/sessions/*.json` | ✅ | — | — |
+| <img src=".github/assets/tools-icon/gemini.png" width="28" alt="Gemini" /> | Gemini | Limites de cinco horas e semanais do app Gemini; Cookie manual | — | ✅ | — |
 | <img src=".github/assets/tools-icon/typesafe.png" width="28" alt="TypeSafe" /> | TypeSafe | Cookie do TypeSafe Console (saldo de cobrança e gasto estimado em tokens via dados de uso) | — | ✅ | — |
 | <img src=".github/assets/tools-icon/openrouter.png" width="28" alt="OpenRouter" /> | OpenRouter | Chave de API do OpenRouter (uso/limite da chave; saldo quando o acesso a créditos é autorizado, documentado para chaves Management) | — | ✅ | — |
 | <img src=".github/assets/tools-icon/volcengine.png" width="28" alt="Volcengine" /> | Volcengine | Chave de API do Ark ou AK/SK da Volcengine (cota do Ark Coding Plan e do Agent Plan via API da Volcengine) | — | ✅ | — |
 | <img src=".github/assets/tools-icon/ollama.png" width="28" alt="Ollama" /> | Ollama | Chave de API ou Cookie do Ollama Cloud (uso mensal incluído, cotas de sessão/semanais antigas e saldo de créditos) | — | ✅ | — |
 | <img src=".github/assets/tools-icon/trae.png" width="28" alt="Trae CN" /> | Trae CN | Token de acesso do Trae CN (créditos do Trae CN / SOLO via trae.cn) | — | ✅ | — |
-| <img src=".github/assets/tools-icon/alibaba.png" width="28" alt="Alibaba Cloud" /> | Alibaba Cloud | Cookie do console da Alibaba Cloud (cota do Token Plan do Bailian / Model Studio, Team e Personal) | — | ✅ | — |
+| <img src=".github/assets/tools-icon/alibaba.png" width="28" alt="Alibaba Cloud" /> | Alibaba Cloud | Bailian CLI (`bl`) ou cookie do console da Alibaba Cloud (cota do Token Plan do Bailian / Model Studio, Team e Personal) | — | ✅ | — |
 | <img src=".github/assets/tools-icon/stepfun.png" width="28" alt="StepFun" /> | StepFun | Oasis-Token do StepFun (cota do Coding Plan / Token Plan) | — | ✅ | — |
 | <img src=".github/assets/tools-icon/notion.png" width="28" alt="Notion AI" /> | Notion AI | Créditos Standard e Select ou cotas móvel e mensal legadas para Business/Enterprise; cookie token_v2 manual + ID explícito do workspace | — | ✅ | — |
 | <img src=".github/assets/tools-icon/manus.png" width="28" alt="Manus" /> | Manus | Créditos do Manus (mensais + recarga diária/periódica + saldo); sessão desktop (macOS/Windows) ou sessão web manual (todos os SOs) | — | ✅ | — |
@@ -286,12 +313,12 @@ O Token Monitor suporta uso de tokens, verificação de limites da conta e detal
 - Os caminhos acima são os padrões. O Token Monitor segue as mesmas sobrescritas de ambiente que o Tokscale — `$XDG_DATA_HOME` para as raízes `~/.local/share/` e variáveis por ferramenta como `$CODEX_HOME`, `$GEMINI_CLI_HOME`, `$SENPI_CODING_AGENT_DIR`, `$SENPI_CODING_AGENT_SESSION_DIR`, `$GROK_HOME`, `$HERMES_HOME`, `$GOOSE_PATH_ROOT`, `$KIMI_CODE_HOME`, `$UNSLOTH_STUDIO_HOME`, `$LM_STUDIO_HOME`, `$DSH_HOME`, `$REASONIX_STATE_HOME`, `$REASONIX_HOME` e a família `$CLINE_*`.
 - O Gemini CLI aceita `$GEMINI_CLI_HOME` no host; a descoberta no WSL verifica apenas o caminho Linux padrão `~/.gemini/tmp/`. Novas instalações o rastreiam por padrão; quem já tem uma seleção de ferramentas salva deve ativá-lo em Settings → tools.
 - Os limites de assinatura do Muse Code usam `muse usage --json` do Muse Code 1.4.13+ e o login existente. A ausência de cota e a cobrança por chave de API não fornecem percentuais. Veja as [notas da origem do Muse](docs/providers/muse.md).
-- O Goose contabiliza todo o uso da sessão no dia de criação, inclusive o uso em dias posteriores. Servidores goosed remotos e caminhos de varredura personalizados não são suportados. Veja as [notas da origem do Goose](docs/providers/goose.md).
+- O uso do Goose é contabilizado na data em que ocorreu cada chamada registrada no histórico de uso. O uso histórico sem a data original da chamada continua na data de criação da sessão. Servidores goosed remotos e caminhos de varredura personalizados não são suportados. Veja as [notas da origem do Goose](docs/providers/goose.md).
 - CatPaw vem desativado por padrão; ative-o em Settings → tools. Lê os bancos de dados do assistente nas edições chinesa e internacional no macOS e Windows. Veja [as notas de origem do CatPaw](docs/providers/catpaw.md) para caminhos e limites da verificação.
 - OmO Native contabiliza os registros de sessões locais do OmO Native e do Senpi independente. Uma instalação nova o rastreia. Uma seleção de ferramentas já salva não o ganha na atualização; ative OmO Native em Settings → tools. Veja [as notas de origem do OmO Native](docs/providers/senpi.md). Alguns logs de tarefas filhas entram na contagem de uso, mas ainda não oferecem detalhes de sessão.
 - O acompanhamento do LM Studio cobre atualmente requisições compatíveis com OpenAI `/v1/chat/completions` e `/v1/responses` registradas nos logs do servidor. Conversas iniciadas na interface de chat integrada do LM Studio e requisições nativas `/api/v1/chat` não são incluídas.
 - O Unsloth Studio acompanha o uso de inferência a partir do `studio.db`: os chats do Studio e a sua API local. A inferência local tem custo de API zero; provedores medidos reconhecidos usam as estimativas de preço do Tokscale. Tokens de treinamento não são incluídos. Veja as [notas da origem do Unsloth](docs/providers/unsloth.md).
-- O Devin acompanha as sessões do Devin CLI no `sessions.db` local e as sessões de agente do Devin Desktop nos logs ACP `acp-events`; quando ambos cobrem a mesma sessão, o banco do CLI é a fonte autoritativa. A cobertura do Desktop depende do agente ACP conectado: apenas agentes que gravam eventos `usage_update` localmente são contados, e o agente `devin-cloud` padrão do Devin Desktop mede o uso no servidor, então uma configuração padrão do Desktop não informa tokens do Desktop. Os títulos das sessões e a atribuição de projetos vêm do banco do CLI. Veja as [notas da origem do Devin](docs/providers/devin.md).
+- O Devin lê os logs de sessão e o banco de dados legado do CLI, além dos registros ACP do Desktop em SQLite e NDJSON. O agente padrão `devin-cloud` mede o uso no servidor. Para informar o uso do Desktop, é preciso ter contagens de tokens locais. Veja as [fontes de dados e regras de sobreposição](docs/providers/devin.md).
 - O Notion AI usa APIs internas, com um cookie `token_v2` colado manualmente e um ID explícito de workspace Business/Enterprise. O Token Monitor usa dados de teste que incluem uma resposta anonimizada de Standard e Select. Veja as [notas da origem do Notion](docs/providers/notion.md) para mais detalhes.
 - O Manus lê sessões desktop no macOS/Windows ou uma sessão web manual em qualquer SO, incluindo Linux. Créditos mensais, recarga e saldo usam o mesmo endpoint interno não documentado, sem garantia de compatibilidade. Veja as [notas da origem do Manus](docs/providers/manus.md).
 - O Hark lê a sessão desktop autenticada no macOS, ou um cookie de sessão colado em qualquer SO. Mostra os pools diário e mensal da conta. Veja as [notas da origem do Hark](docs/providers/hark.md).
@@ -309,8 +336,8 @@ O Token Monitor suporta uso de tokens, verificação de limites da conta e detal
 | Recurso | Ferramentas/fontes suportadas | Observações |
 |---------|-------------------------|------------|
 | Títulos de sessão | Claude Code, Codex, OpenCode, Cursor, Antigravity, Cline CLI, Factory Droid, Kimi CLI, Grok Build, Pi, Oh My Pi, OmO Native, MiMo, ZCode, CodeBuddy, WorkBuddy, Reasonix, DeepSeek Harness, Cherry Studio, Devin CLI, fx, MiniMax Code | — |
-| Uso por prompt/resposta e chamadas de ferramentas | Claude Code, Codex, OpenCode, Pi, Oh My Pi, OmO Native, CodeBuddy, WorkBuddy, DeepSeek Harness | Os detalhes são lidos localmente e não são sincronizados. |
-| Uso de contexto/espaço restante | Claude Code, Codex, DeepSeek Harness, Grok Build, WorkBuddy, CatPaw | O limite de contexto do Claude Code é estimado pelo modelo. |
+| Uso por prompt/resposta e chamadas de ferramentas | Claude Code, Codex, OpenCode, Antigravity, Pi, Oh My Pi, OmO Native, CodeBuddy, WorkBuddy, DeepSeek Harness | Os detalhes são lidos localmente e não são sincronizados. O Antigravity exibe prévias de prompts/respostas e uso de tokens, sem lista de chamadas de ferramentas. |
+| Uso de contexto/espaço restante | Claude Code, Codex, Antigravity, DeepSeek Harness, Grok Build, WorkBuddy, CatPaw | O limite de contexto do Claude Code é estimado pelo modelo. O Antigravity cobre sessões recentes do T3 Code ACP e do CLI autônomo com o hook da barra de status. |
 | Uso de cache/taxa de acerto do cache da sessão | Fontes com campos de cache, por exemplo: Claude Code, Codex, OpenCode, Cursor, Kimi, Pi, Oh My Pi, OmO Native, DeepSeek Harness | A taxa de acerto aparece quando há dados de uso de cache. |
 | Estimativa de tempo restante do cache | Claude Code | 5 minutos ou 1 hora, conforme o tipo de cache registrado. |
 | Velocidade de saída/taxa de consumo de tokens | Claude Code, Codex, OpenCode, Antigravity, Kimi, GitHub Copilot, Pi, Oh My Pi, OmO Native, Kilo CLI, MiMo Code/MiMo Desktop, Muse Code, ZCode CLI, Kiro, DeepSeek Harness, Devin CLI | Saída em `tok/s` e consumo total de tokens em `tok/min`; o tempo pode incluir espera. |
@@ -337,7 +364,7 @@ Ou baixe nas [GitHub Releases](https://github.com/Javis603/token-monitor/release
 
 - **macOS (Apple Silicon)** — `.dmg`, assinado e notarizado
 - **macOS (Intel)** — `.dmg` x64, assinado e notarizado
-- **Windows 10/11** — `.exe` de instalação e portátil, [assinado digitalmente](docs/code-signing.md)
+- **Windows 10/11** — `.exe` de instalação, [assinado digitalmente](docs/code-signing.md)
 - **Linux x64** — `.AppImage`
 
 As versões empacotadas verificam as GitHub Releases automaticamente. Quando há uma atualização disponível, o app mostra um indicador de atualização; nas plataformas suportadas também é possível instalar pelas Configurações → Geral.
@@ -358,12 +385,14 @@ O hub fica ativo enquanto o Token Monitor estiver em execução — sair do apli
 
 #### Opção B — Hub Node auto-hospedado (máquina headless sempre ligada)
 
-```bash
-# on the always-on machine
-cp .env.example .env
-# set TOKEN_MONITOR_SECRET to something private, then:
-npm run hub
+Requer [Node.js](https://nodejs.org/en/download) 22.22.0 ou posterior. [Guia da CLI](docs/cli-npm.md)
+
+```sh
+npm install -g token-monitor-cli
+tm setup  # Selecione Hub
 ```
+
+Após salvar, execute `tm` para iniciar o Hub.
 
 #### Opção C — Hub no Cloudflare Worker (entre redes, inclusive iPhone)
 
@@ -387,17 +416,16 @@ Em cada Mac com login no mesmo Apple ID, escolha **iCloud Drive** em Configuraç
 
 ### Agente headless
 
-Execute o agente headless em servidores, hosts SSH ou dentro do WSL — em qualquer lugar onde você usa ferramentas de IA sem o widget de desktop. Ele coleta o uso dessa máquina e o envia ao seu hub (Opção A, B ou C). Requer Node.js 22.22+ e git.
+Execute o Agent em um servidor, host SSH ou no WSL para enviar o uso ao Hub sem o widget. Requer [Node.js](https://nodejs.org/en/download) 22.22.0 ou posterior.
 
-```bash
-git clone https://github.com/Javis603/token-monitor.git
-cd token-monitor
-npm ci
-cp .env.example .env              # defina TOKEN_MONITOR_HUB_URL, TOKEN_MONITOR_SECRET e um TOKEN_MONITOR_DEVICE_ID único
-npm run agent                     # execução contínua
+```sh
+npm install -g token-monitor-cli
+tm setup  # Escolha Agent ou, se o Hub também rodar aqui, Agent + Hub
 ```
 
-Veja [docs/headless-agent.md](docs/headless-agent.md) para executá-lo como serviço, atualizar, desinstalar e solucionar problemas. Para ferramentas com backend SQLite dentro do WSL, siga a [configuração do WSL com SQLite](docs/wsl-sqlite-setup.md).
+Após salvar, execute `tm` para iniciar o Agent.
+
+[Guia do Agent](docs/headless-agent.md) · [Configuração do SQLite no WSL](docs/wsl-sqlite-setup.md)
 
 ## Dados do app
 
@@ -438,7 +466,7 @@ Modo B — Sincronização (opcional, multidispositivo)
     agente do dispositivo C ──▶
 ```
 
-O widget escolhe entre o modo local e o de sincronização com base em Configurações → Sincronização multidispositivo. O hub em si pode rodar como um processo `npm run hub` separado, como um Cloudflare Worker ou diretamente dentro de um dos widgets (modo Hospedar). Nos modos Cliente do Hub e Hospedar, o hub envia estatísticas agregadas a todos os widgets conectados via Server-Sent Events, então as atualizações de um dispositivo normalmente aparecem nos outros em poucos segundos. O modo iCloud Drive sincroniza os arquivos diretamente; a propagação é eventualmente consistente e pode demorar mais.
+O widget escolhe entre o modo local e o de sincronização com base em Configurações → Sincronização multidispositivo. O hub em si pode rodar como um processo `tm hub` separado, como um Cloudflare Worker ou diretamente dentro de um dos widgets (modo Hospedar). Nos modos Cliente do Hub e Hospedar, o hub envia estatísticas agregadas a todos os widgets conectados via Server-Sent Events, então as atualizações de um dispositivo normalmente aparecem nos outros em poucos segundos. O modo iCloud Drive sincroniza os arquivos diretamente; a propagação é eventualmente consistente e pode demorar mais.
 
 ## Retenção de dados de sessão
 
@@ -467,14 +495,14 @@ Este arquivo cobre apenas os dias que o Token Monitor já observou; dados exclu�
 
 Há dois lugares para configurar o Token Monitor; o uso no dia a dia precisa apenas do primeiro:
 
-- **Widget (interface gráfica)** — clique no botão `⚙` no canto inferior direito. Seções, na ordem: Geral (idioma, iniciar ao entrar no sistema, atualizações, proxy de rede), Principal (ordem das telas, módulos da Home, período de uso padrão e moeda de exibição), Janela (comportamento da janela, layout da barra de menus e da bolha flutuante, modo de bandeja, Edge Dock e painel do notch, atalho), Aparência (tema, vidro, tamanho do texto e cores), Coleta (ferramentas acompanhadas, frequência de coleta, Preservar o uso de sessões excluídas, verificação do WSL, exportação de dados, apelidos de modelo e preços), Limites de Ferramentas de IA (seleção de provedores, limites e credenciais), Assinaturas (o que você paga por conta), Sincronização multidispositivo (método de sincronização e Hubs salvos) e Plugins (experimental). O botão `⇧` na barra de título alterna o comportamento da janela.
-- **Agente headless e hub** — sem interface; configurados por um arquivo `.env` na raiz do projeto (copie de `.env.example`), com precedência: flag de CLI → variável de ambiente → padrão interno. Veja [docs/configuration.md](docs/configuration.md#headless-agent--hub-env).
+- **Widget (interface gráfica)** — clique no botão `⚙` no canto inferior direito. Seções, na ordem: Geral (idioma, iniciar ao entrar no sistema, atualizações, proxy de rede), Principal (ordem das telas, módulos da Home, período de uso padrão e moeda de exibição), Janela (comportamento da janela, layout da barra de menus e da bolha flutuante, modo de bandeja, Edge Dock e painel do notch, atalho), Aparência (tema, vidro, tamanho do texto e cores), Coleta (ferramentas acompanhadas, frequência de coleta, Preservar o uso de sessões excluídas, verificação do WSL, exportação de dados, apelidos de modelo e preços), Limites de Ferramentas de IA (seleção de provedores, limites e credenciais), Assinaturas (planos, renovações, serviços personalizados, recargas e valor de API), Sincronização multidispositivo (método de sincronização, Hubs salvos, mapa de dispositivos e Sincronização adicional) e Plugins (experimental). O botão `⇧` na barra de título alterna o comportamento da janela.
+- **Agente headless e hub** — Use `tm setup` para escolher o modo e `tm settings` para editar as configurações. Salve e reinicie o `tm` para aplicar as alterações.
 
 Consulte a [referência de configuração](docs/configuration.md) para ver todas as configurações e todas as variáveis de ambiente.
 
 ## Privacidade
 
-O Token Monitor processa os registros de uso localmente e não envia analytics nem telemetria ao mantenedor do projeto. O acesso à rede ocorre apenas para recursos documentados ou habilitados pelo usuário. Consulte a [política de privacidade](docs/privacy.md) para ver os dados usados pelas atualizações, pelas integrações de provedores, pelo Discord Rich Presence e pela sincronização multidispositivo opcional.
+O Token Monitor processa os registros de uso localmente e não envia analytics nem telemetria ao mantenedor do projeto. O acesso à rede ocorre apenas para recursos documentados ou habilitados pelo usuário. Consulte a [política de privacidade](docs/privacy.md) para ver os dados usados pelas atualizações, pelas integrações de provedores, pelo Discord Rich Presence, pela sincronização multidispositivo opcional e pelo ranking da comunidade, de participação voluntária.
 
 ## Histórico de estrelas
 

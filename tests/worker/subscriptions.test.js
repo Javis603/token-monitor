@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const test = require('node:test');
+const uploadedIcon = require('../fixtures/subscriptionIcon');
 
 function fakeState() {
   const map = new Map();
@@ -30,8 +31,8 @@ async function hubDO(env = { TOKEN_MONITOR_SECRET: 'shh' }) {
   return { hub: new worker.HubDO(state, env), state };
 }
 
-function request(method, body) {
-  return new Request('https://hub.example/api/subscriptions', {
+function request(method, body, route = method === 'PUT' ? '/api/v2/subscriptions' : '/api/subscriptions') {
+  return new Request(`https://hub.example${route}`, {
     method,
     headers: { 'content-type': 'application/json', authorization: 'Bearer shh' },
     ...(body ? { body: JSON.stringify(body) } : {})
@@ -99,6 +100,33 @@ test('the Worker refuses subscription reads without the secret and never publish
   assert.doesNotMatch(JSON.stringify(stats), /amountMinor/);
 });
 
+test('the Worker stores custom icons through the version 2 endpoint', async () => {
+  const { hub } = await hubDO();
+  const custom = {
+    ...RECORD, provider: 'custom', customName: 'Mosaic', customAccountName: 'Personal', customColor: '#36c7ab',
+    customIcon: uploadedIcon, customIconMonochrome: true
+  };
+  const unbound = { ...RECORD, id: 'unbound', bindingMode: 'none', customAccountName: 'Work' };
+  const response = await hub.fetch(request('PUT', { subscriptions: [custom, unbound], baseUpdatedAt: '' }));
+  assert.equal(response.status, 200);
+  const written = await response.json();
+  assert.equal(written.version, 2);
+  assert.equal(written.subscriptions[0].customIcon, custom.customIcon);
+  assert.equal(written.subscriptions[0].customIconMonochrome, true);
+  assert.equal(written.subscriptions[0].customColor, custom.customColor);
+  assert.equal(written.subscriptions[0].customAccountName, 'Personal');
+  assert.equal((await hub.fetch(request('PUT', { subscriptions: [] }))).status, 409);
+  const cleared = { subscriptions: [], baseUpdatedAt: written.updatedAt };
+  assert.equal((await hub.fetch(request('PUT', cleared, '/api/subscriptions'))).status, 426);
+  const read = await (await hub.fetch(request('GET'))).json();
+  assert.equal(read.subscriptions[0].customIcon, custom.customIcon);
+  assert.equal(read.subscriptions[1].customAccountName, 'Work');
+  assert.equal(read.subscriptions[1].bindingMode, 'none');
+  const reset = await (await hub.fetch(request('PUT', cleared))).json();
+  assert.equal(reset.version, 2);
+  assert.deepEqual(reset.subscriptions, []);
+});
+
 test('the Worker announces an accepted write on the stream and stamps stats with the version', async () => {
   const { hub } = await hubDO();
 
@@ -157,14 +185,52 @@ test('the Worker matches the Node hub on tokens and currencies', async () => {
   assert.match((await unsupported.json()).message, /ZAR/);
   assert.equal((await (await hub.fetch(request('GET'))).json()).subscriptions.length, 2);
   let revision = second.updatedAt;
-  for (const currency of ['USD', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'EUR', 'GBP', 'HKD', 'INR', 'JPY', 'KRW', 'SGD', 'TWD']) {
+  for (const currency of ['USD', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'EUR', 'GBP', 'HKD', 'INR', 'JPY', 'KRW', 'SGD', 'TRY', 'TWD']) {
     const response = await hub.fetch(request('PUT', {
-      subscriptions: [{ ...RECORD, currency }],
+      subscriptions: [{ ...RECORD, currency, amountMinor: 49999 }],
       baseUpdatedAt: revision
     }));
     assert.equal(response.status, 200, currency);
     const written = await response.json();
     assert.equal(written.subscriptions[0].currency, currency);
+    assert.equal(written.subscriptions[0].amountMinor, 49999);
     revision = written.updatedAt;
   }
+});
+
+test('the Worker rejects unsupported currencies inside nested periods and top-up credit conversions', async () => {
+  const { hub } = await hubDO();
+  const badPeriod = await hub.fetch(request('PUT', {
+    subscriptions: [{
+      ...RECORD,
+      periods: [{ startDate: '2026-05-31', amountMinor: 1000, currency: 'ZAR' }]
+    }],
+    baseUpdatedAt: ''
+  }));
+  assert.equal(badPeriod.status, 400);
+  assert.match((await badPeriod.json()).message, /ZAR/);
+
+  const badCredit = await hub.fetch(request('PUT', {
+    subscriptions: [{
+      id: 'top_1',
+      provider: 'openrouter',
+      kind: 'topup',
+      currency: 'CNY',
+      topUps: [{ date: '2026-05-31', amountMinor: 10000, creditAmountMinor: 5000, creditCurrency: 'BTC' }]
+    }],
+    baseUpdatedAt: ''
+  }));
+  assert.equal(badCredit.status, 400);
+  assert.match((await badCredit.json()).message, /BTC/);
+});
+
+test('a device that predates plan history cannot write the list at all', async () => {
+  const { hub } = await hubDO();
+  const written = await (await hub.fetch(request('PUT', { subscriptions: [RECORD], baseUpdatedAt: '' }))).json();
+  // Its old route would put every record back without plan history, unbinding,
+  // custom services and credits, so it is refused and that device stays read-only.
+  const legacy = await hub.fetch(request('PUT', { subscriptions: [], baseUpdatedAt: written.updatedAt }, '/api/subscriptions'));
+  assert.equal(legacy.status, 426);
+  assert.equal((await legacy.json()).error, 'client_outdated');
+  assert.equal((await (await hub.fetch(request('GET'))).json()).subscriptions.length, 1);
 });

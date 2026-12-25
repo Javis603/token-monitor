@@ -21,11 +21,11 @@ async function main() {
   const dto = describePackage({ manifest, hash: 'fixture' });
   const preview = { ...dto, token: 'initial-token', operation: 'install', origin: { kind: 'official' }, initialSetup: initialSetupReview({}, dto) };
   const locationManifest = normalizeManifest({ tmApi: 1, id: 'locations-demo', name: 'Locations demo', version: '1.0.0', ui: 'ui.mjs', files: ['ui.mjs'],
-    views: [{ id: 'dashboard', title: 'Dashboard', surfaces: ['page', 'edgeDock', 'notch'], defaultSurfaces: ['page', 'edgeDock', 'notch'] }] }).manifest;
+    views: [{ id: 'dashboard', title: 'Dashboard', surfaces: ['page', 'edgeDock', 'notch', 'dashboard', 'dashboardPage'], defaultSurfaces: ['page', 'edgeDock', 'notch', 'dashboard', 'dashboardPage'] }] }).manifest;
   const locationDto = describePackage({ manifest: locationManifest, hash: 'locations' });
   locationDto.initialSetup = initialSetupReview({}, locationDto);
   const css = ['styles.css', 'pluginViews.css'].map(file => `<link rel="stylesheet" href="${pathToFileURL(path.join(root, 'src/electron/renderer', file))}">`).join('');
-  const scripts = ['i18n.js', 'pluginUi.js', 'pluginViews.js', 'selectControl.js', 'pluginSettings.js'].map(file => `<script src="${pathToFileURL(path.join(root, 'src/electron/renderer', file))}"></script>`).join('');
+  const scripts = ['i18n.js', 'pluginUi.js', 'pluginViews.js', 'selectControl.js', 'actionMenu.js', 'pluginSettings.js'].map(file => `<script src="${pathToFileURL(path.join(root, 'src/electron/renderer', file))}"></script>`).join('');
   const html = path.join(scratch, 'index.html');
   fs.writeFileSync(html, `<!doctype html><html><head><meta charset="utf-8">${css}<style>body{padding:16px;overflow:auto}#settings{display:block}</style></head><body><div id="settings" class="settings-panel"></div>${scripts}</body></html>`);
   const win = new BrowserWindow({ show: false, width: 390, height: 880, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
@@ -152,10 +152,10 @@ async function main() {
       data.plugins = [{ ...structuredClone(source), source: 'user', trusted: true, enabled: false, status: 'disabled' }];
       await panel.refresh(); box.querySelector('.plugin-enable').click(); await new Promise(resolve => setTimeout(resolve, 30));
     };
-    for (const locale of ['zh-TW', 'zh-CN', 'en', 'ja', 'ko', 'pt-BR']) {
+    for (const locale of ['zh-TW', 'zh-CN', 'en', 'ja', 'ko', 'es', 'pt-BR']) {
       await configure(locale);
       const labels = [...box.querySelectorAll('.plugin-initial-setup .plugin-purpose-tag')].map(node => node.textContent);
-      const expected = ['plugins.initial.purpose.page', 'settings.display.edgeDock', 'settings.notch.title'].map(key => TokenMonitorI18n.translate(locale, key));
+      const expected = ['plugins.initial.purpose.page', 'settings.display.edgeDock', 'settings.notch.title', 'settings.plugins.surface.dashboard', 'settings.plugins.surface.dashboardPage'].map(key => TokenMonitorI18n.translate(locale, key));
       box.querySelector('.plugin-allow').click(); await new Promise(resolve => setTimeout(resolve, 30));
       const detailLabels = [...box.querySelectorAll('.plugin-surface-chip')].map(node => node.textContent);
       results.push({ locale, labels, expected, detailLabels });
@@ -166,7 +166,7 @@ async function main() {
     assert.deepEqual(result.labels, result.expected, result.locale);
     assert.deepEqual(result.detailLabels, result.expected, result.locale);
   }
-  assert.deepEqual(locations[0].labels, ['獨立分頁', '側邊欄', '瀏海面板']);
+  assert.deepEqual(locations[0].labels, ['獨立分頁', '側邊欄', '瀏海面板', '儀表板卡片', '儀表板分頁']);
   await win.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   const locationBounds = await win.webContents.executeJavaScript(`(() => {
     const rect = document.querySelector('.plugin-initial-setup').getBoundingClientRect();
@@ -179,7 +179,7 @@ async function main() {
   console.log('PASS pending setup for trusted code does not ask for trust again');
   console.log('PASS first-use review can keep the existing provider without offering layout controls');
   console.log('PASS right-aligned purpose tags keep compact spacing and fit long names at 320px in three locales');
-  console.log('PASS placement tags and detail controls reuse the App display names in all six locales');
+  console.log('PASS placement tags and detail controls reuse the App display names in all tested locales');
   console.log('Evidence:', evidence); win.destroy(); app.exit(0);
 }
 app.whenReady().then(main).catch(error => { console.error(error); app.exit(1); });

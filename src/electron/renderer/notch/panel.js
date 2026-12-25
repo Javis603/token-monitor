@@ -604,9 +604,11 @@
     function accountReadings(record, nowMs = Date.now()) {
       if (!record) return [];
       return orderedWindows(record).map((windowValue) => {
-        const remaining = trayText.remainingPercent(windowValue, record);
-        return { window: windowValue, record, remaining: remaining === null ? null : Math.round(remaining),
-          credits: balance.isCreditsWindow(windowValue), nowMs };
+        const credits = balance.isCreditsWindow(windowValue);
+        const remaining = credits && record.provider === 'codex' && windowValue.showMeter === false
+          ? balance.creditsMeterPercent(record, windowValue, { inferBalance: false })
+          : trayText.remainingPercent(windowValue, record);
+        return { window: windowValue, record, remaining: remaining === null ? null : Math.round(remaining), credits, nowMs };
       });
     }
 
@@ -664,12 +666,17 @@
         const item = el('span', 'notch-fuel-item');
         item.dataset.key = entry.id;
         item.setAttribute('aria-label', `${providerLabel(entry.provider)} · ${label}`);
-        item.append(mark(entry.provider));
+        item.append(markNode(entry.provider, null, false, { limit: true }));
         readings.forEach((reading, index) => {
           if (index) item.append(text('notch-fuel-dot', '·'));
-          const value = text('notch-fuel-value', reading.credits
-            ? balance.formatCompactMoney(balance.creditsAmount(reading.record, reading.window), balance.creditsCurrency(reading.record, reading.window), appearance().compactTokenUnits, locale())
-            : percentText(reading.remaining));
+          const unlimitedCredits = reading.credits && entry.provider === 'codex'
+            && String(reading.window.detail || '').toLowerCase() === 'unlimited';
+          const readingText = reading.credits
+            ? (unlimitedCredits ? t('settings.thirdparty.unlimited') : balance.formatCompactMoney(
+                balance.creditsAmount(reading.record, reading.window),
+                balance.creditsCurrency(reading.record, reading.window), appearance().compactTokenUnits, locale()))
+            : percentText(reading.remaining);
+          const value = text('notch-fuel-value', readingText);
           const tone = appearance().notchWarnColors === true ? severity(reading.remaining) : '';
           if (tone) value.dataset.tone = tone;
           item.append(value);
@@ -860,10 +867,11 @@
       // The plan sits beside the name, as on the Limits view; fitLimitPlans()
       // moves it to the line below only where it would cut the name short.
       const head = el('div', 'notch-limit-head');
-      const name = text('notch-limit-name', providerLabel(entry.provider));
+      const title = records.length > 1 ? '' : limitWindowsView.soleAccountTitle(record);
+      const name = text('notch-limit-name', title || providerLabel(entry.provider));
       name.dataset.key = JSON.stringify(['notch', 'limits', key, 'name']);
       overflowText.bind(name);
-      head.append(mark(entry.provider), name);
+      head.append(markNode(entry.provider, null, false, { limit: true }), name);
       const usable = record && (record.status === 'ok' || record.stale);
       // The Limits view's own plan text: Claude and Codex keep the plan in
       // accountLabel, which planLabel alone never sees.
@@ -933,9 +941,10 @@
         // no allowance. A grant measured against one reads as its percentage,
         // with the amounts on hover, as the Limits view prints them.
         if (description.detail) value.setAttribute('aria-label', description.detail);
-        if (reading.credits && !description.percentLeads) {
-          const amount = balance.creditsAmount(reading.record, reading.window);
-          value.append(text('notch-limit-money', balance.formatCompactMoney(amount, balance.creditsCurrency(reading.record, reading.window),
+        const creditsAmount = reading.credits && !description.percentLeads
+          ? balance.creditsAmount(reading.record, reading.window) : null;
+        if (creditsAmount !== null) {
+          value.append(text('notch-limit-money', balance.formatCompactMoney(creditsAmount, balance.creditsCurrency(reading.record, reading.window),
             appearance().compactTokenUnits, locale())));
         } else if (note) {
           value.append(text('notch-limit-detail', note));

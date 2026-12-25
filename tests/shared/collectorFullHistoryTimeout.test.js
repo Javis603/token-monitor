@@ -113,6 +113,7 @@ test('full-history timeout rejects incomplete accounting, then a later tick reco
   assert.equal(fs.existsSync(f.anchorPath), false);
   f.fast();
   await f.runtime.tick('manual');
+  await f.usage.whenIdle();
   assert.equal(f.uploads.length, 1);
   assert.equal(JSON.parse(fs.readFileSync(f.anchorPath)).allTime.totalTokens, 1000);
 });

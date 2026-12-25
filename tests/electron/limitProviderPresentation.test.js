@@ -1,14 +1,18 @@
 'use strict';
 
+const { rendererSettings: renderSettings } = require('../fixtures/rendererSettings');
+
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
+const { subscriptionWriteFailureCode } = require('../../src/electron/subscriptions/editor.mts');
 const { rendererStyles } = require('../helpers/rendererStyles');
 const vm = require('node:vm');
 const accountIdentityApi = require('../../src/electron/renderer/accountIdentity');
 const compactTokenApi = require('../../src/shared/compactTokens');
-const { matchProviderAccount, needsRebinding, normalizeSubscriptions } = require('../../src/shared/subscriptionDisplay');
+const { matchProviderAccount, needsRebinding } = require('../../src/shared/subscriptionDisplay');
 const { aggregateLimits } = require('../../src/shared/limits/core');
 const { CREDENTIAL_SETTING_PATHS } = require('../../src/shared/credentialStore');
 const limitProviderOrderApi = require('../../src/electron/renderer/limits/providerOrder');
@@ -33,6 +37,7 @@ const {
   limitProviderCapabilityTags,
   limitProviderCompactWindowLabel,
   limitProviderCompactWindowPeriodLabel,
+  limitProviderHomeWindow,
   limitProviderHomeWindowLabel,
   limitProviderHomeWindows,
   limitProviderCompactWindows,
@@ -528,9 +533,9 @@ test('Home omits reset rows that have no visible reset content', () => {
 test('capability tags explain how each provider is collected in settings', () => {
   assert.deepEqual(limitProviderCapabilityTags('claude'), ["OAuth/CLI/Web"]);
   assert.deepEqual(limitProviderCapabilityTags('codex'), ["OAuth/Desktop app/CLI"]);
-  assert.deepEqual(limitProviderCapabilityTags('cursor'), ["Desktop app/Web"]);
-  assert.deepEqual(limitProviderCapabilityTags('antigravity'), ["Desktop app/OAuth"]);
-  assert.deepEqual(limitProviderCapabilityTags('opencode'), ["API key/Web/Local"]);
+  assert.deepEqual(limitProviderCapabilityTags('cursor'), ["Desktop app/OAuth/Web"]);
+  assert.deepEqual(limitProviderCapabilityTags('antigravity'), ["CLI/Desktop app/OAuth"]);
+  assert.deepEqual(limitProviderCapabilityTags('opencode'), ["API key/OAuth/Web/Local"]);
   assert.deepEqual(limitProviderCapabilityTags('grok'), ["CLI/Web"]);
   assert.deepEqual(limitProviderCapabilityTags('copilot'), ["OAuth"]);
   assert.deepEqual(limitProviderCapabilityTags('unknown'), []);
@@ -1031,7 +1036,7 @@ test('limit percent tray mode renders provider icons into a generated tray image
   assert.match(maybeUpdateBarsIcon, /TokenMonitorTrayText\.isGeneratedTrayIconMode\(mode\)/);
   assert.match(maybeUpdateBarsIcon, /edgeDockAvailable\(\) && state\.settings\?\.edgeDockEnabled === true\) edgeDockComposer\?\.render\(\)/);
   assert.match(maybeUpdateBarsIcon, /state\.settings\?\.notchEnabled === true\) notchItemsComposer\?\.render\(\)/);
-  assert.match(maybeUpdateBarsIcon, /trayDataUrlForMode\(mode, 44, colors, \{ trayInk: true \}\)/);
+  assert.match(maybeUpdateBarsIcon, /trayDataUrlForMode\(mode, 44, colors, \{ trayInk: true, skipCustomFrame \}\)/);
   // The tray ink must come from the platform-aware helper, not the app theme:
   // macOS needs the black its template inversion expects, while a dark Windows
   // taskbar needs light ink or the icon disappears into it.
@@ -1046,14 +1051,13 @@ test('limit percent tray mode renders provider icons into a generated tray image
   assert.match(updateTrayDisplay, /const limitText = formatTrayText/);
   assert.match(updateTrayDisplay, /trayImageMode[\s\S]*?\? '' : limitText/);
   assert.match(main, /if \(dataUrl === null\) \{[\s\S]*?delete providerTrayIcons\[id\]/);
-  assert.match(main, /if \(shouldUseTemplateTrayIcon\(id, process\.platform, settings\?\.showTrayProviderBadge\)\) sized\.setTemplateImage\(true\)/);
   assert.doesNotMatch(main, /process\.platform === 'darwin'\) sized\.setTemplateImage\(true\)/);
 });
 
 test('hidden Settings keeps the custom tray clock running without refreshing composer DOM', async () => {
   const app = readRendererFile('app.js');
   const syncClock = functionBody(app, 'syncCustomTrayClockTimer', 'refreshTrayComposers');
-  const maybeUpdateBarsIcon = `async ${functionBody(app, 'maybeUpdateBarsIcon', 'loadImage')}`;
+  const maybeUpdateBarsIcon = functionBody(app, 'customTrayFrame', 'trayComposerProviderIcon');
   const intervals = [];
   let bubbleRenders = 0;
   let scheduledRenders = 0;
@@ -1095,14 +1099,72 @@ test('hidden Settings keeps the custom tray clock running without refreshing com
   assert.equal(scheduledRenders, 1);
 });
 
+test('macOS tray skips unchanged resolved pixels and coalesces burst updates to the latest reading', async () => {
+  const app = readRendererFile('app.js');
+  const bitmapCode = functionBody(app, 'customTrayFrame', 'trayComposerProviderIcon');
+  const providerCode = functionBody(app, 'customTrayItemProvider', 'renderCustomTrayItemCanvas');
+  const timers = new Map();
+  const written = [];
+  let now = 0;
+  let paintCount = 0;
+  let timerId = 0;
+  const rate = { type: 'text', metric: 'liveTokenRate', fontStyle: 'normal', text: '40 tok/s', available: true };
+  const icon = { type: 'icon', provider: 'codex' };
+  const context = {
+    isSettingsSurfaceVisible: () => false,
+    syncTrayProviderIconDemand() {},
+    syncCustomTrayClockTimer() {},
+    trayLayoutApi: { liveTokenRateItems: () => [rate] },
+    trayProviderImages: {},
+    state: { appInfo: { platform: 'darwin' }, settings: { trayContent: 'custom', trayCustomLayout: {} } },
+    performance: { now: () => now },
+    setTimeout(callback, delay) { timers.set(++timerId, { callback, due: now + delay }); return timerId; },
+    clearTimeout(id) { timers.delete(id); },
+    window: {
+      TokenMonitorTrayText: require('../../src/shared/trayText'),
+      tokenMonitor: { async setTrayIcons(icons) { written.push(icons.custom); } }
+    },
+    trayDataUrlForMode(_mode, _size, _colors, options) {
+      if (options.skipCustomFrame?.([icon, rate], false)) return undefined;
+      paintCount++;
+      return rate.text;
+    }
+  };
+  const update = vm.runInNewContext(`${providerCode}\n${bitmapCode}\nmaybeUpdateBarsIcon`, context);
+  await update({ coalesceLiveRate: true });
+  rate.liveTokenRate = { speed: 40.1 };
+  await update();
+  assert.equal(paintCount, 1, 'new accounting metadata with the same ink does not touch the canvas');
+  assert.deepEqual(written, ['40 tok/s']);
+
+  now = 100;
+  rate.text = '42 tok/s';
+  await update({ coalesceLiveRate: true });
+  now = 500;
+  rate.text = '50 tok/s';
+  await update({ coalesceLiveRate: true });
+  assert.equal(paintCount, 1);
+  assert.equal(timers.size, 1);
+  const [id, { callback, due }] = [...timers][0];
+  assert.equal(due, 1000);
+  timers.delete(id);
+  now = due;
+  callback();
+  assert.deepEqual(written, ['40 tok/s', '50 tok/s']);
+
+  context.trayProviderImages.codex = {};
+  await update();
+  rate.available = false;
+  await update();
+  assert.equal(paintCount, 4, 'an arriving provider mark and the idle ink each invalidate the frame immediately');
+});
+
 test('provider tray badges are opt-in and keep monochrome assets visible', () => {
   const app = readRendererFile('app.js');
   const html = readRendererFile('index.html');
-  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const defaults = functionBody(main, 'defaultSettings', 'normalizeCollectionMode');
   const providerImage = functionBody(app, 'providerImageToPngDataUrl', 'deliverTrayProviderIcons');
 
-  assert.match(defaults, /showTrayProviderBadge:\s*false/);
+  assert.equal(desktopSettings().showTrayProviderBadge, false);
   assert.match(html, /<input id="showTrayProviderBadgeInput" type="checkbox" \/>/);
   assert.match(html, /data-i18n="settings\.display\.trayProviderBadge"/);
   assert.match(app, /showTrayProviderBadgeInput: document\.getElementById\('showTrayProviderBadgeInput'\)/);
@@ -1140,16 +1202,24 @@ test('provider tray badges are opt-in and keep monochrome assets visible', () =>
   assert.match(app, /globalCompositeOperation = 'destination-out'/);
 });
 
-test('Grok renders its single Monthly billing window full-width instead of an empty session/weekly pair', () => {
-  // Grok only exposes a billing window. The default render branch draws
-  // session+weekly, which would leave Grok with no visible bar. A dedicated
-  // grok branch must surface the billing window as a wide row.
-  const renderProviderWindows = functionBody(windowOwnerSource('grok'), 'renderWindows');
-
-  assert.equal(typeof require('../../src/electron/renderer/providers/grok/windows')({}).renderWindows, 'function');
-  assert.match(renderProviderWindows, /windowForKind\(provider, 'billing'\)/);
-  assert.match(renderProviderWindows, /limitWindowNode\(providerWindowLabel\(provider, monthly\), monthly, color, 0\.68\)/);
-  assert.match(renderProviderWindows, /limit-window-wide/);
+test('Grok renders its single Weekly or Monthly billing window full-width with its own label', () => {
+  const { renderWindows } = require('../../src/electron/renderer/providers/grok/windows')({
+    windowForKind: (provider, kind) => provider.windows.find(window => window.kind === kind),
+    providerWindowLabel: (provider, window) => limitWindowLabel(provider.provider, window),
+    limitWindowNode: (label, window) => ({ label, window, classList: new Set() })
+  });
+  for (const label of ['Weekly', 'Monthly']) {
+    const billing = { kind: 'billing', label, usedPercent: 47 };
+    const rows = [];
+    renderWindows({ provider: 'grok', windows: [billing] }, 'red', {
+      classList: new Set(),
+      append: row => rows.push(row)
+    });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].label, label);
+    assert.equal(rows[0].window, billing);
+    assert.ok(rows[0].classList.has('limit-window-wide'));
+  }
 });
 
 test('Zed renders unlimited Edit Predictions plus a percent-led Token Spend with a Limits icon', () => {
@@ -1505,7 +1575,7 @@ test('Codex renders Monthly quota and manual reset credits below rolling windows
   assert.match(renderProviderWindows, /if \(!session && !monthly\) weeklyNode\.classList\.add\('limit-window-wide'\);/);
   assert.match(renderProviderWindows, /limitWindowNode\(providerWindowLabel\(provider, monthly\), monthly, color, 0\.68\)/);
   assert.match(renderProviderWindows, /monthlyNode\.classList\.add\('limit-window-wide'\);/);
-  assert.match(main, /showCodexAdditionalLimits: true/);
+  assert.equal(desktopSettings().showCodexAdditionalLimits, true);
   assert.match(main, /showCodexAdditionalLimits = parseBoolean\(merged\.showCodexAdditionalLimits, true\)/);
   assert.match(main, /showCodexAdditionalLimits: parseBoolean\(patch\.showCodexAdditionalLimits \?\? settings\.showCodexAdditionalLimits, true\)/);
   // The edge dock builds the same rows from the same view, so the preference
@@ -1779,6 +1849,8 @@ test('Home uses explicit billing labels so Copilot Premium and Chat stay distinc
   assert.match(homeLabel, /limitProviderHomeWindowLabel\(providerId, window\)/);
   // Hidden rows are filtered before either pick: every window for the row layout, the compact pick for the classic layouts.
   assert.match(homeRows, /const shown = \(provider\.windows \|\| \[\]\)\.filter\(/);
+  // Provider reshaping runs after either pick, so a pick ranks the raw readings.
+  assert.match(homeRows, /limitProviderHomeWindows\(provider, shown\)\n\s*\)\.map\(\(window\) => limitProviderPresentationApi\.limitProviderHomeWindow\(provider, window,/);
   assert.match(homeRows, /limitProviderHomeWindows\(provider, shown\)/);
   assert.match(homeRows, /limitProviderCompactWindows\(provider, shown\)/);
   assert.match(homeLabel, /const label = String\(window\?\.label \|\| ''\)\.trim\(\);/);
@@ -2027,6 +2099,49 @@ test('a saved credential folds its panel only once a fresh record confirms the a
   assert.equal(typeof limitProviderEntry('ollama').limits.rememberOllamaValidation, 'function');
 });
 
+test('the Volcengine settings pill shows the local arkcli setup hint when there are no accounts', () => {
+  const app = readRendererFile('app.js');
+  const { translate } = require('../../src/electron/renderer/i18n');
+  const attrs = new Map();
+  const pill = {
+    textContent: '',
+    getAttribute: key => attrs.get(key),
+    setAttribute: (key, value) => attrs.set(key, value)
+  };
+  const localCli = { provider: 'volcengine', source: 'cli', status: 'notConfigured' };
+  const context = vm.createContext({
+    state: { settings: { deviceId: 'desktop' } },
+    document: { getElementById: id => id === 'volcengineAccountStatus' ? pill : null },
+    limitAccountForm: () => ({ accountSlots: true, emptyKey: 'settings.volcengine.statusNotSet' }),
+    accountSlotPanels: new Map([['volcengine', { summary: () => context.summary }]]),
+    limitProviderEnabled: () => context.enabled,
+    settingsLocalDeviceLimitsProviders: () => context.localRows,
+    limitProviderPresentationApi: { limitProviderStatusLabel },
+    t: (key, params) => translate('zh-TW', key, params)
+  });
+  const [tagKeys] = app.match(/const LIMIT_CAPABILITY_TAG_KEYS = \{[\s\S]*?\n\};/);
+  const names = ['translatedLimitCapabilityTag', 'translatedLimitProviderTag', 'setCursorStatusText',
+    'strictLocalProviderStatuses', 'renderExternalProviderStatus'];
+  vm.runInContext([tagKeys, ...names.map(name => functionBody(app, name))].join('\n'), context);
+
+  function render(localRows, summary = { total: 0, linked: 0 }, enabled = true) {
+    Object.assign(context, { localRows, summary, enabled });
+    vm.runInContext("renderExternalProviderStatus('volcengine')", context);
+    assert.equal(attrs.get('aria-label'), pill.textContent);
+    return pill.textContent;
+  }
+
+  const empty = translate('zh-TW', 'settings.volcengine.statusNotSet');
+  assert.equal(render([localCli]), '檢查 arkcli 登入和套餐');
+  assert.equal(render([]), empty);
+  assert.equal(render([{ ...localCli, source: 'api' }]), empty);
+  assert.equal(render([{ ...localCli, stale: true }]), empty);
+  assert.equal(render([{ ...localCli, sourceDeviceId: 'office-pc' }]), empty);
+  assert.equal(render([localCli], undefined, false), empty);
+  const summary = { total: 1, linked: 1 };
+  assert.equal(render([localCli], summary), translate('zh-TW', 'settings.slots.connectedCount', summary));
+});
+
 test('account validation reads the local device raw limits, not the collapsed aggregate', () => {
   const app = readRendererFile('app.js');
   const rawHelper = functionBody(app, 'localDeviceLimitsProviders', 'localProviderStatus');
@@ -2063,17 +2178,15 @@ test('Grok is automatic provider UI, while env token remains documented for head
   const html = readRendererFile('index.html');
   const app = readRendererFile('app.js');
   const i18n = readRendererFile('i18n.js');
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
   const envExample = fs.readFileSync(path.join(__dirname, '..', '..', '.env.example'), 'utf8');
   const grokLimits = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'shared', 'providers', 'grok', 'limits.js'), 'utf8');
-  const rendererSettings = main.slice(
-    main.indexOf('function settingsForRenderer'),
-    main.indexOf('function pushSettingsToRenderer')
-  );
+  const projected = renderSettings();
 
   assert.doesNotMatch(html, /grokAccountGroup|grokSettingsToggle|settings\.grok\./);
   assert.doesNotMatch(app, /grokAccountExpanded|renderGrokStatus|grokAccountLinked|grokCookieConfigured/);
-  assert.doesNotMatch(rendererSettings, /grokCookieConfigured|grokCookieSource|grokAuthJsonPath/);
+  for (const key of ['grokCookieConfigured', 'grokCookieSource', 'grokAuthJsonPath']) {
+    assert.equal(Object.hasOwn(projected, key), false);
+  }
   assert.match(envExample, /GROK_BEARER_TOKEN=/);
   assert.match(grokLimits, /GROK_BEARER_TOKEN/);
   assert.match(app, /'Run grok login': 'settings\.limits\.status\.runGrokLogin'/);
@@ -2112,16 +2225,9 @@ test('Cline exposes its API key through the settings and credential-store patter
   assert.equal(form.status.configuredKey, 'clineCredentialConfigured');
   assert.match(app, /window\.tokenMonitor\.limits\.saveCredential\(id, values\)/);
   assert.match(preload, /saveCredential: \(providerId, values\) => ipcRenderer\.invoke\('limits:saveCredential'/);
-  // The key itself never crosses to the renderer: the projection carries the
-  // boolean and the source label only, never a `clineApiKey` field.
-  const projection = main.slice(
-    main.indexOf('function settingsForRenderer'),
-    main.indexOf('function pushSettingsToRenderer')
-  );
-  assert.doesNotMatch(projection, /clineApiKey:/);
-  assert.match(projection, /\.\.\.accountStatusProjection\(settings, process\.env\)/);
-  const { accountStatusProjection, finalAccountSettings, normalizeAccountPatch } = require('../../src/electron/limits/accountSettings');
-  const clineStatus = accountStatusProjection({ clineApiKey: 'stored' }, {});
+  const { finalAccountSettings, normalizeAccountPatch } = require('../../src/electron/limits/accountSettings');
+  const clineStatus = renderSettings({ clineApiKey: 'stored' });
+  assert.equal(clineStatus.clineApiKey, '');
   assert.equal(clineStatus.clineCredentialConfigured, true);
   assert.equal(clineStatus.clineCredentialSource, 'settings');
   // Settings + credential store + IPC, the pattern the pattern-bound test above
@@ -2556,7 +2662,7 @@ test('empty OpenCode profiles retain the shared list and refresh a localized sum
   const renderProfiles = functionBody(app, 'renderOpenCodeProfiles', 'updateOpenCodeProfilesStatus');
   // The common list writes the header, including its localized empty state.
   assert.match(renderProfiles, /empty: \(\) => t\('settings\.opencode\.statusNotSet'\)/);
-  assert.match(renderProfiles, /state\.opencodeProfileCount = entries\.length \+ \(hasAmbientKey \? 1 : 0\);/);
+  assert.match(renderProfiles, /state\.opencodeProfileCount = entries\.length \+ \(hasAmbient \? 1 : 0\);/);
   assert.match(renderProfiles, /accountList\.update\([\s\S]*updateOpenCodeProfilesStatus\(\);/);
   assert.doesNotMatch(renderProfiles, /if \(entries\.length === 0[\s\S]*?return;/);
 });
@@ -2629,7 +2735,6 @@ test('OpenCode local DB fallback is off by default', () => {
   const app = readRendererFile('app.js');
   const main = fs.readFileSync(path.join(rendererDir, '..', 'main.js'), 'utf8');
   const renderList = functionBody(app, 'limitProviderSettingsList', 'onToolTrackingToggle');
-  const defaults = functionBody(main, 'defaultSettings', 'normalizeCollectionMode');
   const updateHandler = main.slice(
     main.indexOf("ipcMain.handle('settings:update'"),
     main.indexOf("ipcMain.handle('settings:openConfig'")
@@ -2669,7 +2774,7 @@ test('OpenCode local DB fallback is off by default', () => {
   const input = settingsContext.result?.children?.[0]?.children?.[1];
   assert.equal(input?.checked, false);
 
-  assert.match(defaults, /opencodeLocalLimitsEnabled:\s*false/);
+  assert.equal(desktopSettings().opencodeLocalLimitsEnabled, false);
   assert.match(updateHandler, /opencodeLocalLimitsEnabled:\s*parseBoolean\(patch\.opencodeLocalLimitsEnabled \?\? settings\.opencodeLocalLimitsEnabled, false\)/);
 });
 
@@ -3047,6 +3152,27 @@ for (const id of ['mimo', 'minimax']) {
   });
 }
 
+test('Muse Settings prefers its live Web lane over an unconfigured Code lane', () => {
+  const web = { provider: 'muse', source: 'web', status: 'ok' };
+  const cli = { provider: 'muse', source: 'cli', status: 'notConfigured' };
+  assert.equal(presentation.limitProviderSettingsRecord([web, cli], 'muse'), web);
+  assert.equal(presentation.limitProviderSettingsRecord([cli, web], 'muse'), web);
+});
+
+test('Muse Settings ignores a stale successful Code lane when Web is fresh', () => {
+  const web = { provider: 'muse', source: 'web', status: 'ok', stale: false };
+  const staleCode = { provider: 'muse', source: 'cli', status: 'ok', stale: true };
+  assert.equal(presentation.limitProviderSettingsRecord([web, staleCode], 'muse'), web);
+  assert.equal(presentation.limitProviderSettingsRecord([staleCode, web], 'muse'), web);
+});
+
+test('Muse Settings keeps a stale successful reading ahead of a non-stale failed Web lane', () => {
+  const staleCode = { provider: 'muse', source: 'cli', status: 'ok', stale: true };
+  const failedWeb = { provider: 'muse', source: 'web', status: 'unavailable', stale: false };
+  assert.equal(presentation.limitProviderSettingsRecord([staleCode, failedWeb], 'muse'), staleCode);
+  assert.equal(presentation.limitProviderSettingsRecord([failedWeb, staleCode], 'muse'), staleCode);
+});
+
 test('OpenRouter grouped plan policy separates profile identities, explicit plans, and recovery status', () => {
   const view = createLimitWindowsView({ presentation: require('../../src/electron/renderer/limits/providerPresentation') });
   for (const [status, recovery] of [['ok', ''], ['unauthorized', 'Sign in again'], ['unavailable', 'Unavailable']]) {
@@ -3208,6 +3334,14 @@ test('Factory, Z.ai, GLM Team, Volcengine, Qoder, Trae, WorkBuddy, and Ollama so
     { label: 'Update API key', tone: 'setup' }
   );
   assert.deepEqual(
+    presentation.limitProviderStatusLabel({ provider: 'volcengine', source: 'cli', status: 'notConfigured' }),
+    { label: 'Check arkcli login and plan', tone: 'setup' }
+  );
+  assert.deepEqual(
+    presentation.limitProviderStatusLabel({ provider: 'volcengine', source: 'api', status: 'notConfigured' }),
+    { label: 'Add API key', tone: 'setup' }
+  );
+  assert.deepEqual(
     presentation.limitProviderStatusLabel({ provider: 'qoder', status: 'notConfigured' }),
     { label: 'Sign in', tone: 'setup' }
   );
@@ -3268,7 +3402,7 @@ test('Kimi credential statuses are localized in settings', () => {
   assert.match(i18n, /'settings\.limits\.status\.updateCredential': '更新憑證'/);
 });
 
-test('Kimi, Droid and MiMo limits reuse their tracked-client colors', () => {
+test('Kimi, Droid and MiMo limits reuse their tracked-client colors; Gemini keeps its vendor colour', () => {
   const app = readRendererFile('app.js');
   const dock = readRendererFile('edgeDock/dock.js');
   assert.equal(LIMIT_PROVIDER_LABELS.kimi, 'Kimi');
@@ -3278,12 +3412,18 @@ test('Kimi, Droid and MiMo limits reuse their tracked-client colors', () => {
   assert.match(app, /if \(providerId === 'factory'\) return clientColors\.droid;/);
   assert.doesNotMatch(app, /providerId === 'mimo'/);
   assert.match(app, /const color = limitProviderColor\(id\);/);
+  const usageCharts = require('../../src/electron/renderer/usageCharts');
+  const clientColors = { mimo: '#111111', xiaomi: '#222222', droid: '#333333', default: '#444444' };
   const dockColor = runViewFixture(
     `(${functionBody(dock, 'limitProviderColor', 'providerColor')})`,
-    { pluginQuotaMetadata: () => null, clientColors: { mimo: '#111111', xiaomi: '#222222', droid: '#333333', default: '#444444' } }
+    { pluginQuotaMetadata: () => null, clientColors, limitProviderBrandColor: (id) => clientColors[id] || clientColors.default }
   );
   assert.equal(dockColor('mimo'), '#111111');
   assert.equal(dockColor('factory'), '#333333');
+  // Gemini CLI usage rows and the Gemini app limits row share the Gemini blue.
+  assert.equal(usageCharts.clientColors.gemini, '#4285f4');
+  assert.equal(usageCharts.limitProviderBrandColor('gemini'), usageCharts.modelColors.gemini);
+  assert.equal(usageCharts.limitProviderBrandColor('mimo'), usageCharts.clientColors.mimo);
 });
 
 // A value produced inside a vm realm carries that realm's prototypes, which
@@ -3337,47 +3477,46 @@ test('an attached subscription adds no resting decoration to the plan label', ()
   assert.doesNotMatch(cssBlock(styles, '.subscription-plan-trigger'), /border-bottom/);
 });
 
-test('subscription form controls stay shrinkable so a long option cannot overflow the panel', () => {
-  const styles = readRendererFile('styles.css');
-  const block = cssBlock(styles, '.subscription-add-body .settings-row > :is(input, select, .select-control-trigger)');
-  assert.match(block, /flex: 1 1 0;/);
-  assert.match(block, /min-width: 0;/);
-  // Descendant, not child: each kind of record wraps its own rows, so a child
-  // selector would stop reaching most of the form.
-  assert.doesNotMatch(styles, /\.subscription-add-body > \.settings-row/);
-});
-
-test('subscription field groups keep their rows separated', () => {
-  const styles = readRendererFile('styles.css');
-  const fields = cssBlock(styles, '.subscription-add-body .subscription-kind-fields');
-  assert.match(fields, /display: flex;/);
-  assert.match(fields, /flex-direction: column;/);
-  assert.match(fields, /gap: 8px;/);
-  assert.doesNotMatch(cssBlock(styles, '.subscription-topup-heading-row'), /margin-bottom/);
-  assert.doesNotMatch(styles, /\.subscription-topup-add-row\s*\{\s*margin-top/);
-});
-
-test('subscription validation errors stay inside the active editor', () => {
-  const html = readRendererFile('index.html');
-  assert.match(html, /id="subscriptionErrorMessage" class="settings-note error subscription-form-error hidden" role="alert"/);
-  assert.match(html, /subscriptionErrorMessage[\s\S]*subscriptionSubmit/);
-  assert.doesNotMatch(html, /subscriptionTotalRow[\s\S]*subscriptionErrorMessage/);
-});
-
 test('the add action switches directly from editing to a new editor', () => {
   const app = readRendererFile('app.js');
-  const beginAdd = functionBody(app, 'beginSubscriptionAdd', 'beginSubscriptionEdit');
-
-  assert.match(beginAdd, /resetSubscriptionForm\(\);/);
-  assert.match(beginAdd, /renderSubscriptionRows\(\);/);
-  assert.match(beginAdd, /openSubscriptionAddEditor\(\);/);
-  assert.match(app, /if \(state\.subscriptionEditingId\) \{\s*closeSubscriptionEditor\(\{ onClosed: openSubscriptionAddEditor \}\);/);
+  const show = functionBody(app, 'showSubscriptionEditor', 'beginSubscriptionAdd');
+  const opened = [];
+  const mounted = [];
+  const details = { hidden: false, classList: { contains: () => details.hidden } };
+  const editor = { root: { children: [] } };
+  const state = { subscriptionFormBase: { hub: 'https://hub.example', updatedAt: 'v1' } };
+  let version = { hub: 'https://hub.example', updatedAt: 'v2' };
+  const context = {
+    els: { subscriptionAddDetails: details },
+    state,
+    subscriptionSettingsVersion: () => version,
+    cancelSubscriptionEditorClose() {},
+    isSettingsPanelOpen: () => true,
+    mountSubscriptionEditor: (start) => { mounted.push({ ...start }); return editor; },
+    positionSubscriptionEditor() {},
+    openSubscriptionEditor: () => opened.push(true),
+    prefersReducedMotion: () => true
+  };
+  runViewFixture(`${show}\nfunction subscriptionEditorOpen() { return !els.subscriptionAddDetails.classList.contains('hidden'); }\nshowSubscriptionEditor({});`, context);
+  // Already up: the editor in the sheet moves to the new record in place,
+  // rather than the sheet closing and opening again, and rebases on the same hub.
+  assert.deepEqual(mounted, [{}]);
+  assert.equal(opened.length, 0);
+  assert.deepEqual(state.subscriptionFormBase, { hub: 'https://hub.example', updatedAt: 'v2' });
+  // If the hub changed underneath, keep the old base so the stale sheet cannot write there.
+  version = { hub: 'https://other.example', updatedAt: 'v9' };
+  runViewFixture(`${show}\nfunction subscriptionEditorOpen() { return !els.subscriptionAddDetails.classList.contains('hidden'); }\nshowSubscriptionEditor({});`, context);
+  assert.deepEqual(state.subscriptionFormBase, { hub: 'https://hub.example', updatedAt: 'v2' });
+  details.hidden = true;
+  runViewFixture(`${show}\nfunction subscriptionEditorOpen() { return !els.subscriptionAddDetails.classList.contains('hidden'); }\nshowSubscriptionEditor({});`, context);
+  assert.equal(opened.length, 1);
+  assert.match(app, /els\.subscriptionAddDetails\?\.classList\.contains\('hidden'\) \|\| state\.subscriptionEditingId\) \{\s*beginSubscriptionAdd\(\);/);
 });
 
 test('subscription editor captures its version before the opening animation', () => {
   const app = readRendererFile('app.js');
   const open = functionBody(app, 'openSubscriptionEditor', 'closeSubscriptionEditor');
-  const setOpen = functionBody(app, 'setSubscriptionFormOpen', 'seedSubscriptionPlanName');
+  const setOpen = functionBody(app, 'setSubscriptionFormOpen');
   const frames = [];
   const details = {
     classList: { add() {} },
@@ -3398,6 +3537,7 @@ test('subscription editor captures its version before the opening animation', ()
     `${open}\nopenSubscriptionEditor();`,
     {
       cancelSubscriptionEditorClose() {},
+    isSettingsPanelOpen: () => true,
       els,
       requestAnimationFrame: (callback) => frames.push(callback),
       setSubscriptionFormOpen(open, formBase) {
@@ -3416,7 +3556,7 @@ test('subscription editor captures its version before the opening animation', ()
 
 test('closing the subscription editor restores focus to the rebuilt row action', () => {
   const app = readRendererFile('app.js');
-  const close = functionBody(app, 'closeSubscriptionEditor', 'setSubscriptionDateBound');
+  const close = functionBody(app, 'closeSubscriptionEditor', 'mountSubscriptionEditor');
   const input = {};
   const oldEdit = { focus() {} };
   const newEdit = { focused: false, focus() { this.focused = true; } };
@@ -3443,8 +3583,9 @@ test('closing the subscription editor restores focus to the rebuilt row action',
     rowFor,
     finalEdit,
     cancelSubscriptionEditorClose() {},
+    isSettingsPanelOpen: () => true,
     setSubscriptionFormOpen() {},
-    resetSubscriptionForm() { state.subscriptionEditingId = ''; },
+    unmountSubscriptionEditor() { state.subscriptionEditingId = ''; },
     renderSubscriptionRows() { dom.rows = [rowFor(newEdit)]; },
     clearTimeout() {},
     setTimeout(callback) { finish = callback; return 1; }
@@ -3461,9 +3602,58 @@ test('closing the subscription editor restores focus to the rebuilt row action',
   assert.equal(finalEdit.focused, true);
 });
 
+test('the subscriptions page opens the sheet in place and takes focus back to its row', () => {
+  const app = readRendererFile('app.js');
+  const open = functionBody(app, 'openSubscriptionSheet', 'subscriptionTotalText');
+  // No detour through Settings: the sheet sits over the page that opened it.
+  assert.doesNotMatch(open, /settingsPanel|setSettingsSectionExpanded|syncSettingsForm/);
+  assert.doesNotMatch(app, /openSubscriptionInSettings/);
+  // A save redraws the page even while Settings is closed.
+  const written = functionBody(app, 'renderSubscriptionWrite', 'saveSubscriptions');
+  assert.match(written, /if \(isSettingsPanelOpen\(\)\) renderSubscriptionSettings\(\);\s*else render\(\);/);
+  assert.equal((app.match(/renderSubscriptionWrite\(\);/g) || []).length, 2);
+  assert.match(app, /const settle = \(\) => preserveSettingsPanelScroll\(renderSubscriptionWrite\);/);
+
+  const close = functionBody(app, 'closeSubscriptionEditor', 'mountSubscriptionEditor');
+  const rowFor = () => ({ focused: false, focus() { this.focused = true; } });
+  const dom = { row: rowFor() };
+  const opener = dom.row;
+  let finish;
+  const details = {
+    classList: { contains: () => false },
+    contains: () => false,
+    addEventListener: () => {},
+    removeEventListener: () => {}
+  };
+  const state = { subscriptionEditingId: 'subscription-1', subscriptionEditorTransitionId: 0 };
+  const context = vm.createContext({
+    document: { activeElement: opener, body: {} },
+    els: { subscriptionAddDetails: details, subscriptionList: { querySelectorAll: () => [] } },
+    state,
+    dom,
+    rowFor,
+    isSettingsPanelOpen: () => false,
+    subscriptionEditedRow: (id) => (id === 'subscription-1' ? dom.row : null),
+    cancelSubscriptionEditorClose() {},
+    setSubscriptionFormOpen() {},
+    unmountSubscriptionEditor() {},
+    renderSubscriptionRows() {},
+    clearTimeout() {},
+    setTimeout(callback) { finish = callback; return 1; }
+  });
+  vm.runInContext(
+    `const SUBSCRIPTION_EDITOR_TRANSITION_MS = 250;\nlet subscriptionEditorCloseCleanup = null;\n${close}\ncloseSubscriptionEditor({ onClosed: () => { dom.row = rowFor(); } });`,
+    context
+  );
+  finish();
+  // The page was redrawn after the save; focus lands on the new row.
+  assert.equal(opener.focused, false);
+  assert.equal(dom.row.focused, true);
+});
+
 test('closing the subscription editor does not steal focus moved to another control', () => {
   const app = readRendererFile('app.js');
-  const close = functionBody(app, 'closeSubscriptionEditor', 'setSubscriptionDateBound');
+  const close = functionBody(app, 'closeSubscriptionEditor', 'mountSubscriptionEditor');
   const oldEdit = { focus() {} };
   const otherControl = {};
   const finalEdit = { focused: false, focus() { this.focused = true; } };
@@ -3490,8 +3680,9 @@ test('closing the subscription editor does not steal focus moved to another cont
     rowFor,
     finalEdit,
     cancelSubscriptionEditorClose() {},
+    isSettingsPanelOpen: () => true,
     setSubscriptionFormOpen() {},
-    resetSubscriptionForm() { state.subscriptionEditingId = ''; },
+    unmountSubscriptionEditor() { state.subscriptionEditingId = ''; },
     renderSubscriptionRows() { dom.rows = [rowFor(finalEdit)]; },
     clearTimeout() {},
     setTimeout(callback) { finish = callback; return 1; }
@@ -3510,7 +3701,7 @@ test('closing the subscription editor does not steal focus moved to another cont
 
 test('closing a new subscription editor restores focus to the Add action', () => {
   const app = readRendererFile('app.js');
-  const close = functionBody(app, 'closeSubscriptionEditor', 'setSubscriptionDateBound');
+  const close = functionBody(app, 'closeSubscriptionEditor', 'mountSubscriptionEditor');
   const input = {};
   const addToggle = { focused: false, focus() { this.focused = true; } };
   const documentState = { activeElement: input, body: {} };
@@ -3527,8 +3718,9 @@ test('closing a new subscription editor restores focus to the Add action', () =>
     els: { subscriptionAddDetails: details, subscriptionAddToggle: addToggle },
     state,
     cancelSubscriptionEditorClose() {},
+    isSettingsPanelOpen: () => true,
     setSubscriptionFormOpen() {},
-    resetSubscriptionForm() {},
+    unmountSubscriptionEditor() {},
     renderSubscriptionRows() {},
     clearTimeout() {},
     setTimeout(callback) { finish = callback; return 1; }
@@ -3546,7 +3738,7 @@ test('closing a new subscription editor restores focus to the Add action', () =>
 test('canceling a close settles its deferred render exactly once', () => {
   const app = readRendererFile('app.js');
   const cancel = functionBody(app, 'cancelSubscriptionEditorClose', 'openSubscriptionEditor');
-  const close = functionBody(app, 'closeSubscriptionEditor', 'setSubscriptionDateBound');
+  const close = functionBody(app, 'closeSubscriptionEditor', 'mountSubscriptionEditor');
   const details = {
     classList: { contains: () => false },
     contains: () => false,
@@ -3558,8 +3750,9 @@ test('canceling a close settles its deferred render exactly once', () => {
     document: { activeElement: null, body: {} },
     els: { subscriptionAddDetails: details },
     state,
+    isSettingsPanelOpen: () => true,
     setSubscriptionFormOpen() {},
-    resetSubscriptionForm() {},
+    unmountSubscriptionEditor() {},
     renderSubscriptionRows() {},
     clearTimeout() {},
     setTimeout() { return 1; },
@@ -3579,7 +3772,7 @@ test('canceling a close settles its deferred render exactly once', () => {
 test('canceling an edit-to-add close does not run its stale onClosed callback', () => {
   const app = readRendererFile('app.js');
   const cancel = functionBody(app, 'cancelSubscriptionEditorClose', 'openSubscriptionEditor');
-  const close = functionBody(app, 'closeSubscriptionEditor', 'setSubscriptionDateBound');
+  const close = functionBody(app, 'closeSubscriptionEditor', 'mountSubscriptionEditor');
   const details = {
     classList: { contains: () => false },
     contains: () => false,
@@ -3592,8 +3785,9 @@ test('canceling an edit-to-add close does not run its stale onClosed callback', 
     els: { subscriptionAddDetails: details },
     state,
     cancelSubscriptionEditorClose() {},
+    isSettingsPanelOpen: () => true,
     setSubscriptionFormOpen() {},
-    resetSubscriptionForm() {},
+    unmountSubscriptionEditor() {},
     renderSubscriptionRows() {},
     clearTimeout() {},
     setTimeout() { return 1; },
@@ -3611,169 +3805,109 @@ test('canceling an edit-to-add close does not run its stale onClosed callback', 
   assert.equal(context.canceledCallbackCalls, 1);
 });
 
-test('switching to another edit preserves its form values during a canceled close', () => {
+test('switching to another edit during a close keeps the new editor and drops the stale callback', () => {
   const app = readRendererFile('app.js');
   const cancel = functionBody(app, 'cancelSubscriptionEditorClose', 'openSubscriptionEditor');
-  const close = functionBody(app, 'closeSubscriptionEditor', 'setSubscriptionDateBound');
-  const beginEdit = functionBody(app, 'beginSubscriptionEdit', 'submitSubscription');
+  const open = functionBody(app, 'openSubscriptionEditor', 'closeSubscriptionEditor');
+  const close = functionBody(app, 'closeSubscriptionEditor', 'mountSubscriptionEditor');
+  const show = functionBody(app, 'showSubscriptionEditor', 'beginSubscriptionAdd');
+  const beginEdit = functionBody(app, 'beginSubscriptionEdit');
   const details = {
-    classList: { contains: () => false },
+    hidden: false,
+    classList: { contains: () => details.hidden, add: () => { details.hidden = true; } },
     contains: () => false,
+    getBoundingClientRect() {},
     addEventListener: () => {},
     removeEventListener: () => {}
   };
-  const fields = {
-    provider: { value: '' },
-    account: { value: '' },
-    kind: '',
-    plan: { value: '' },
-    amount: { value: '' },
-    currency: { value: '' },
-    intervalCount: { value: '' },
-    interval: { value: '' },
-    startDate: { value: '' },
-    nextRenewal: { value: '' },
-    autoRenew: { checked: false },
-    submit: { textContent: '' },
-    cancel: { classList: { add() {}, remove() {} } }
-  };
-  const kindInputs = [
-    { value: 'subscription', checked: false },
-    { value: 'topup', checked: false }
-  ];
-  const account = { provider: 'codex', accountKey: 'acct-b', accountName: 'B' };
-  const records = [
-    { id: 'subscription-a', provider: 'codex', kind: 'subscription', planName: 'A plan', amountMinor: 1000, currency: 'USD', intervalCount: 1, interval: 'month', startDate: '2026-01-01', autoRenew: true, nextRenewalOverride: '', endDate: null, topUps: [] },
-    { id: 'subscription-b', provider: 'codex', kind: 'topup', planName: 'B plan', amountMinor: 2000, currency: 'HKD', intervalCount: 1, interval: 'month', startDate: '2026-02-01', autoRenew: true, nextRenewalOverride: '2026-03-01', endDate: null, topUps: [{ id: 'topup-b', date: '2026-02-01', amountMinor: 2000 }] }
-  ];
-  const state = { subscriptionEditingId: 'subscription-a', subscriptionEditorTransitionId: 0, subscriptionTopUps: [] };
+  const log = [];
+  const timers = [];
+  const frames = [];
   const context = vm.createContext({
     document: { activeElement: null, body: {} },
-    els: {
-      subscriptionAddDetails: details,
-      subscriptionList: { querySelectorAll: () => [] },
-      subscriptionProviderInput: fields.provider,
-      subscriptionAccountInput: fields.account,
-      subscriptionPlanNameInput: fields.plan,
-      subscriptionAmountInput: fields.amount,
-      subscriptionCurrencyInput: fields.currency,
-      subscriptionIntervalCountInput: fields.intervalCount,
-      subscriptionIntervalInput: fields.interval,
-      subscriptionStartDateInput: fields.startDate,
-      subscriptionNextRenewalInput: fields.nextRenewal,
-      subscriptionAutoRenewInput: fields.autoRenew,
-      subscriptionSubmit: fields.submit,
-      subscriptionCancelEdit: fields.cancel,
-      subscriptionKindInputs: kindInputs
-    },
-    fields,
-    kindInputs,
-    state,
-    subscriptionList: () => records,
-    subscriptionApi: {
-      matchProviderAccount: () => account,
-      amountUnits: (subscription) => subscription.amountMinor / 100
-    },
-    currencyApi: { normalizeCurrency: (value) => value || 'USD', currencyFractionDigits: () => 2 },
-    subscriptionAccountChoices: () => [],
-    subscriptionAccountValue: () => 'acct-b',
-    renderSubscriptionPickers() {},
-    setSubscriptionFormMode: () => {},
-    syncSubscriptionDateBounds: () => {},
-    positionSubscriptionEditor: () => {},
-    setSubscriptionError: () => {},
-    t: () => 'Update subscription',
-    setSubscriptionFormOpen() {},
-    resetSubscriptionForm() {},
+    els: { subscriptionAddDetails: details, subscriptionList: { querySelectorAll: () => [] } },
+    state: { subscriptionEditingId: 'subscription-a', subscriptionEditorTransitionId: 0 },
+    subscriptionList: () => [{ id: 'subscription-a' }, { id: 'subscription-b' }],
+    subscriptionSettingsVersion: () => ({ hub: '', updatedAt: 'v1' }),
+    isSettingsPanelOpen: () => true,
+    setSubscriptionFormOpen(open) { details.hidden = !open; },
+    mountSubscriptionEditor: (start) => { log.push(`mount ${start.id}`); return null; },
+    unmountSubscriptionEditor: () => log.push('unmount'),
+    positionSubscriptionEditor() {},
+    prefersReducedMotion: () => true,
     renderSubscriptionRows() {},
+    requestAnimationFrame: (callback) => frames.push(callback),
     clearTimeout() {},
-    setTimeout() { return 1; },
-    staleCallbackCalls: 0
+    setTimeout(callback) { timers.push(callback); return timers.length; }
   });
 
   vm.runInContext(
-    `const SUBSCRIPTION_EDITOR_TRANSITION_MS = 250;\nlet subscriptionEditorCloseCleanup = null;\nlet subscriptionEditorCloseOnCanceled = null;\n${cancel}\n${close}\nfunction openSubscriptionEditor() { cancelSubscriptionEditorClose(); }\n${beginEdit}\ncloseSubscriptionEditor({ onClosed: () => { staleCallbackCalls += 1; fields.plan.value = 'Add default'; kindInputs[0].checked = true; kindInputs[1].checked = false; } });\nbeginSubscriptionEdit('subscription-b');`,
+    `const SUBSCRIPTION_EDITOR_TRANSITION_MS = 250;\nlet subscriptionEditorCloseCleanup = null;\nlet subscriptionEditorCloseOnCanceled = null;\n${cancel}\n${open}\n${close}\nfunction subscriptionEditorOpen() { return !els.subscriptionAddDetails.classList.contains('hidden'); }\n${show}\n${beginEdit}\ncloseSubscriptionEditor({ onClosed: () => log.push('stale onClosed') });\nbeginSubscriptionEdit('subscription-b');`,
     context
   );
+  frames.forEach((frame) => frame());
+  // The close's own timer firing late must not tear the new editor down.
+  timers.forEach((timer) => timer());
 
-  assert.equal(context.staleCallbackCalls, 0);
-  assert.equal(context.fields.plan.value, 'B plan');
-  assert.equal(context.kindInputs[0].checked, false);
-  assert.equal(context.kindInputs[1].checked, true);
-  assert.equal(context.fields.amount.value, '20');
+  assert.deepEqual(log, ['mount subscription-b']);
+  assert.equal(details.hidden, false);
 });
 
 test('a successful subscription save defers the full render until close completes', async () => {
   const app = readRendererFile('app.js');
-  const submit = functionBody(app, 'submitSubscription', 'configuredLimitProviderOrder');
-  const account = { provider: 'codex', accountKey: 'acct-1', accountName: 'acct' };
-  const list = [{
-    id: 'subscription-1',
-    provider: 'codex',
-    binding: { accountKey: 'acct-1', accountEmail: 'acct@example.com' },
-    planName: 'Old plan',
-    amountMinor: 1000,
-    currency: 'USD',
-    interval: 'month',
-    intervalCount: 1,
-    startDate: '2026-01-01',
-    topUps: [],
-    autoRenew: true,
-    nextRenewalOverride: null,
-    endDate: null
-  }];
-  const els = {
-    subscriptionProviderInput: { value: 'codex' },
-    subscriptionAccountInput: { value: 'acct-1' },
-    subscriptionAmountInput: { value: '10' },
-    subscriptionStartDateInput: { value: '2026-01-01' },
-    subscriptionAutoRenewInput: { checked: true },
-    subscriptionNextRenewalInput: { value: '' },
-    subscriptionPlanNameInput: { value: 'Updated plan' },
-    subscriptionCurrencyInput: { value: 'USD' },
-    subscriptionIntervalInput: { value: 'month' },
-    subscriptionIntervalCountInput: { value: '1' }
-  };
-  const state = { subscriptionEditingId: 'subscription-1', subscriptionFormBase: { updatedAt: 'v1' } };
-  const context = vm.createContext({
-    els,
+  const mount = functionBody(app, 'mountSubscriptionEditor', 'unmountSubscriptionEditor');
+  let options;
+  const calls = [];
+  const state = { settings: {}, subscriptionFormBase: { hub: '', updatedAt: 'v1' } };
+  const context = {
+    els: { subscriptionEditorHost: {} },
     state,
-    subscriptionApi: {
-      todayString: () => '2026-02-01',
-      bindingFromAccount: () => ({ accountKey: 'acct-1' }),
-      normalizeSubscription: (value) => value
-    },
-    currencyApi: require('../../src/shared/currency'),
-    subscriptionFormTopUps: () => [],
-    subscriptionFormIsTopUp: () => false,
-    subscriptionAccountChoices: () => [{ value: 'acct-1', provider: account }],
-    subscriptionList: () => list,
-    subscriptionForAccount: () => null,
-    saveCompleted: false,
-    saveOptions: null,
-    closeOptions: null,
-    renderCount: 0,
-    saveSubscriptions: async (updated, base, options) => {
-      context.saveOptions = options;
-      context.saveCompleted = true;
-      return true;
-    },
-    closeSubscriptionEditor: (options) => {
-      assert.equal(context.saveCompleted, true);
-      context.closeOptions = options;
-    },
-    renderSubscriptionSettings() { context.renderCount += 1; },
-    setSubscriptionError() {},
-    Promise
-  });
+    t: (key) => key,
+    currencyApi: {},
+    currentLocale: () => 'en',
+    LIMIT_PROVIDERS: [],
+    subscriptionList: () => [],
+    subscriptionAccountChoices: () => [],
+    subscriptionTile() {},
+    appearanceColorPicker: {},
+    subscriptionText: { serviceColor() {} },
+    clientColors: {},
+    modelColors: {},
+    subscriptionSuggestedPlanName() {},
+    beginSubscriptionEdit() {},
+    beginSubscriptionAddFor() {},
+    prefersReducedMotion: () => false,
+    subscriptionSettingsVersion: () => ({ hub: '', updatedAt: 'v2' }),
+    subscriptionEditorApi: { mount: (_host, given) => { options = given; return { root: { isConnected: true } }; } },
+    saveSubscriptions: async (list, base, saveOptions) => { calls.push(['save', { ...base }, { ...saveOptions }]); return true; },
+    closeSubscriptionEditor: (closeOptions) => calls.push(['close', closeOptions]),
+    preserveSettingsPanelScroll: (render) => { calls.push(['preserve']); render(); },
+    renderSubscriptionWrite: () => calls.push(['render'])
+  };
+  runViewFixture(`${mount}\nmountSubscriptionEditor({ id: 'subscription-1' });`, context);
 
-  await vm.runInContext(`async ${submit}\nsubmitSubscription();`, context);
-
-  assert.equal(context.saveOptions?.render, false);
-  assert.equal(context.renderCount, 0);
-  assert.equal(typeof context.closeOptions?.onClosed, 'function');
-  context.closeOptions.onClosed();
-  assert.equal(context.renderCount, 1);
+  assert.equal(await options.save([]), true);
+  // Saved against what the form opened on, without redrawing the list under
+  // the sheet while it is still up.
+  assert.deepEqual(calls[0], ['save', { hub: '', updatedAt: 'v1' }, { render: false }]);
+  // A delete reads the list at the click, so it names the version of that moment.
+  await options.save([], { live: true });
+  assert.deepEqual(calls.pop(), ['save', { hub: '', updatedAt: 'v2' }, { render: false }]);
+  options.close();
+  const closeOptions = calls[1][1];
+  assert.equal(calls.length, 2);
+  closeOptions.onClosed();
+  assert.deepEqual(calls.slice(2).map(([name]) => name), ['preserve', 'render']);
+  // A close cancelled by the next editor settles the deferred render too.
+  assert.equal(closeOptions.onCanceled, closeOptions.onClosed);
+  // If the submitting form was detached mid-save (e.g. replaced by Cancel),
+  // refresh immediately instead of deferring to a close that will never run.
+  state.subscriptionEditor.root.isConnected = false;
+  state.subscriptionSaved = false;
+  calls.length = 0;
+  assert.equal(await options.save([]), true);
+  assert.equal(state.subscriptionSaved, false);
+  assert.deepEqual(calls.slice(1).map(([name]) => name), ['preserve', 'render']);
 });
 
 test('subscription row rerenders keep the live editor node attached', () => {
@@ -3825,23 +3959,33 @@ test('the add control is a disclosure only in add mode', () => {
   assert.equal(form.classList.expanded, true);
 });
 
-test('subscription rows carry the glyph actions the profile rows above them use', () => {
+test('a subscription row is one edit disclosure, and delete waits in the editor behind a second press', () => {
   const app = readRendererFile('app.js');
-  const rows = functionBody(app, 'renderSubscriptionRows', 'renderSubscriptionPickers');
-  assert.match(rows, /edit\.textContent = editOpen \? '×' : '✎';/);
+  const editor = readRendererFile('subscriptionEditor.js');
+  const rows = functionBody(app, 'renderSubscriptionRows', 'renderSubscriptionTotal');
+  const sync = functionBody(app, 'syncSubscriptionEditControls', 'subscriptionTile');
+  assert.match(rows, /edit\.className = 'subscription-row-edit';/);
   assert.match(rows, /edit\.setAttribute\('aria-expanded', editOpen \? 'true' : 'false'\);/);
-  assert.match(rows, /remove\.textContent = '✕';/);
-  assert.match(rows, /remove\.textContent = '✓';/);
+  assert.match(rows, /edit\.setAttribute\('aria-controls', 'subscriptionAddDetails'\);/);
+  // The row's label is its content; the disclosure state lives in ARIA only.
+  assert.doesNotMatch(sync, /textContent/);
+  assert.doesNotMatch(rows, /subscription-row-delete|saveSubscriptions/);
+  assert.match(editor, /if \(!armed\) \{\s*const confirm = t\('settings\.subscriptions\.deleteConfirm'\);/);
 });
 
 test('deleting a subscription preserves the settings scroll position and renders once', () => {
   const app = readRendererFile('app.js');
-  const rows = functionBody(app, 'renderSubscriptionRows', 'renderSubscriptionPickers');
+  const editor = readRendererFile('subscriptionEditor.js');
+  const mount = functionBody(app, 'mountSubscriptionEditor', 'unmountSubscriptionEditor');
   const settingsPush = app.match(/window\.tokenMonitor\.onSettingsPush\?\.\(\(next\) => \{[\s\S]*?\n\}\);/)?.[0] || '';
   const preserve = functionBody(app, 'preserveSettingsPanelScroll', 'saveSettings');
 
-  assert.match(rows, /subscriptionSettingsVersion\(\),\s*\{ render: false \}\s*\)\)/);
-  assert.match(rows, /preserveSettingsPanelScroll\(renderSubscriptionSettings\);/);
+  // Delete goes through the same save and close as an edit, so it too renders
+  // once, after the sheet has gone, with the panel's scroll kept.
+  assert.match(editor, /await finishSave\(options\.getList\(\)\.filter\(\(entry\) => entry\.id !== editing\.id\), \{ live: true \}\);/);
+  assert.match(functionBody(editor, 'finishSave'), /if \(result === true\) options\.close\(\);/);
+  assert.match(mount, /\{ render: false \}/);
+  assert.match(mount, /preserveSettingsPanelScroll\(renderSubscriptionWrite\)/);
   assert.match(settingsPush, /preserveSettingsPanelScroll\(syncSettingsForm\);/);
 
   const frames = [];
@@ -3871,53 +4015,34 @@ test('deleting a subscription preserves the settings scroll position and renders
   assert.equal(panel.scrollTop, 240);
 });
 
-test('editing a subscription moves only the editor beneath its row', () => {
+test('editing a subscription opens one bottom sheet and marks its row', () => {
   const app = readRendererFile('app.js');
   const styles = readRendererFile('styles.css');
-  const rows = functionBody(app, 'renderSubscriptionRows', 'renderSubscriptionPickers');
-  const beginEdit = functionBody(app, 'beginSubscriptionEdit', 'submitSubscription');
-  const submit = functionBody(app, 'submitSubscription', 'configuredLimitProviderOrder');
-  const reset = functionBody(app, 'resetSubscriptionForm', 'beginSubscriptionEdit');
+  const rows = functionBody(app, 'renderSubscriptionRows', 'renderSubscriptionTotal');
+  const show = functionBody(app, 'showSubscriptionEditor', 'beginSubscriptionAdd');
 
   assert.match(rows, /row\.dataset\.subscriptionId = subscription\.id;/);
   assert.match(rows, /positionSubscriptionEditor\(\);/);
-  assert.match(beginEdit, /positionSubscriptionEditor\(\);\s*openSubscriptionEditor\(\);/);
-  assert.match(reset, /positionSubscriptionEditor\(\);/);
-  assert.match(app, /editingRow\.after\(details\);/);
-  assert.match(app, /else form\.append\(details\);/);
-  assert.doesNotMatch(app, /editingRow\.after\(form\)/);
+  assert.match(show, /mountSubscriptionEditor\(start\);\s*positionSubscriptionEditor\(\);\s*openSubscriptionEditor\(\);/);
+  // Adding and editing share one sheet, kept outside the transformed settings
+  // panel so its fixed host covers the window instead of the panel.
+  assert.match(app, /if \(host && details\.parentElement !== host\) host\.append\(details\);/);
+  assert.doesNotMatch(app, /editingRow\.after\((details|form)\)/);
+  const sheet = functionBody(app, 'setSubscriptionSheetOpen', 'setSubscriptionFormOpen');
+  // Settings, or the subscriptions page it was opened over, is inert behind it.
+  assert.match(sheet, /for \(const node of els\.shell\?\.children \|\| \[\]\) \{\s*if \(node\.inert\) continue;\s*node\.inert = true;/);
+  assert.match(sheet, /details\.inert = !open;/);
   assert.match(app, /details\.getBoundingClientRect\(\);/);
-  assert.match(app, /setSubscriptionFormOpen\(false\);[\s\S]*resetSubscriptionForm\(\);/);
-  assert.match(app, /state\.subscriptionEditingId === subscription\.id[\s\S]*closeSubscriptionEditor\(\);/);
-  assert.match(app, /els\.subscriptionCancelEdit\?\.addEventListener\('click', \(\) => closeSubscriptionEditor\(\)\);/);
-  assert.match(submit, /saveSubscriptions\(updated, state\.subscriptionFormBase, \{ render: false \}\)/);
-  assert.match(submit, /closeSubscriptionEditor\(\{\s*onClosed: renderSubscriptionSettings,\s*onCanceled: renderSubscriptionSettings\s*\}\);/);
-  assert.match(cssBlock(styles, '.subscription-row.is-editing'), /border-color/);
+  assert.match(app, /setSubscriptionFormOpen\(false\);\s*unmountSubscriptionEditor\(\);/);
+  assert.match(rows, /state\.subscriptionEditingId === subscription\.id[\s\S]*closeSubscriptionEditor\(\);/);
+  assert.match(cssBlock(styles, '.subscription-row.is-editing'), /background-color/);
   assert.match(styles, /\.subscription-row\.is-editing \.subscription-row-edit/);
-  assert.match(styles, /#subscriptionList > #subscriptionAddDetails/);
-});
-
-test('the plan-name seed never runs from a render, so it cannot wipe what is being typed', () => {
-  const app = readRendererFile('app.js');
-  const renderPickers = functionBody(app, 'renderSubscriptionPickers', 'renderSubscriptionTotal');
-  const renderSettings = functionBody(app, 'renderSubscriptionSettings', 'setSubscriptionError');
-  const beginEdit = functionBody(app, 'beginSubscriptionEdit', 'submitSubscription');
-
-  assert.doesNotMatch(renderPickers, /seedSubscriptionPlanName|applySubscriptionAccountSelection/);
-  assert.doesNotMatch(renderSettings, /seedSubscriptionPlanName|applySubscriptionAccountSelection/);
-  // Opening an edit assigns the selects programmatically, which fires no change
-  // event — that is what preserves the saved plan name without a mode guard.
-  assert.doesNotMatch(beginEdit, /seedSubscriptionPlanName|applySubscriptionAccountSelection/);
-  assert.match(beginEdit, /els\.subscriptionPlanNameInput\.value = subscription\.planName;/);
-});
-
-test('switching the account mid-edit re-seeds the plan name and relabels the form', () => {
-  const app = readRendererFile('app.js');
-  const apply = functionBody(app, 'applySubscriptionAccountSelection', 'syncSubscriptionDateBounds');
-
-  assert.match(apply, /seedSubscriptionPlanName\(\);/);
-  assert.match(apply, /setSubscriptionFormMode\(\);/);
-  assert.match(app, /els\.subscriptionAccountInput\?\.addEventListener\('change', applySubscriptionAccountSelection\);/);
+  assert.match(styles, /#subscriptionAddDetails\.subscription-sheet\.hidden \{ transform: translateY\(105%\);/);
+  const html = readRendererFile('index.html');
+  // Outside .shell: its clip-path is a backdrop root and would starve the
+  // sheet's blur.
+  assert.match(html, /<\/main>\s*<div id="subscriptionSheet" class="subscription-sheet-host">/);
+  assert.match(styles, /\.subscription-sheet,\n\.settings-help-popover,/);
 });
 
 test('the subscription list shrinks with the panel instead of widening its section', () => {
@@ -3930,66 +4055,8 @@ test('the subscription list shrinks with the panel instead of widening its secti
   const row = cssBlock(styles, '.subscription-row');
   assert.match(row, /display: grid;/);
   assert.match(row, /grid-template-columns: minmax\(0, 1fr\) auto;/);
-  assert.match(cssBlock(styles, '.subscription-topup-row'), /grid-template-columns: minmax\(0, 1fr\) auto auto;/);
+  assert.match(cssBlock(styles, '.subs-editor-topup'), /grid-template-columns: minmax\(0, 1fr\) auto auto;/);
   assert.match(cssBlock(styles, '.opencode-profile-item'), /minmax\(0, 1fr\)/);
-});
-
-test('every account is offered, and one record keeps one currency', () => {
-  const app = readRendererFile('app.js');
-  const html = readRendererFile('index.html');
-  const choices = functionBody(app, 'subscriptionAccountChoices', 'subscriptionAccountValue');
-  const mode = functionBody(app, 'setSubscriptionFormMode', 'subscriptionFormIsTopUp');
-
-  // The record kind made "include balance accounts" redundant: the form can
-  // describe either shape now, so hiding the accounts only hid them.
-  assert.doesNotMatch(choices, /isCreditsProvider/);
-  assert.doesNotMatch(app, /subscriptionShowAllAccounts/);
-  assert.doesNotMatch(html, /subscriptionShowAllAccountsInput/);
-  assert.doesNotMatch(readRendererFile('i18n.js'), /settings\.subscriptions\.showAllAccounts/);
-
-  // The select moves between the two money fields rather than being duplicated
-  // or taking a labelled row of its own.
-  assert.match(mode, /slot\.append\(els\.subscriptionCurrencyInput\)/);
-  assert.equal((html.match(/id="subscriptionCurrencyInput"/g) || []).length, 1);
-  assert.match(html, /id="subscriptionAmountRow"/);
-  assert.match(html, /id="subscriptionTopUpHeadingRow"/);
-
-  // A bare <button> falls outside this stylesheet's button allow-list and lands
-  // on the unstyled UA control.
-  assert.match(html, /id="subscriptionTopUpAddButton"[^>]*class="icon-button subscription-topup-add"/);
-  assert.match(readRendererFile('styles.css'), /\.icon-button, \.refresh-button, \.settings-actions button/);
-});
-
-test('the record kind swaps whole field groups, and the user has the last word', () => {
-  const app = readRendererFile('app.js');
-  const html = readRendererFile('index.html');
-  const mode = functionBody(app, 'setSubscriptionFormMode', 'subscriptionFormIsTopUp');
-  const isTopUp = functionBody(app, 'subscriptionFormIsTopUp', 'setSubscriptionFormKind');
-  const apply = functionBody(app, 'applySubscriptionAccountSelection', 'subscriptionFormTopUps');
-
-  // The kind is read from the radio the user can change, never re-derived from
-  // the account at render time.
-  assert.match(isTopUp, /els\.subscriptionKindInputs/);
-  assert.doesNotMatch(isTopUp, /isCreditsProvider/);
-  // The balance marker only seeds it, on an explicit account change.
-  assert.match(apply, /setSubscriptionFormKind\(isCreditsProvider\(subscriptionSelectedAccount\(\)\) \? 'topup' : 'subscription'\)/);
-  assert.match(mode, /els\.subscriptionPlanFields\?\.classList\.toggle\('hidden', topUp\)/);
-  assert.match(mode, /els\.subscriptionTopUpFields\?\.classList\.toggle\('hidden', !topUp\)/);
-  // Hiding is the stylesheet's one blanket rule; what matters here is which of
-  // the two groups the markup starts on.
-  assert.match(html, /id="subscriptionPlanFields" class="subscription-kind-fields"/);
-  assert.match(html, /id="subscriptionTopUpFields" class="subscription-kind-fields hidden"/);
-
-  // Both groups carry their own data-i18n now that neither is relabelled, which
-  // is what keeps them correct across a language change.
-  assert.match(html, /id="subscriptionStartDateInput"/);
-  assert.match(html, /data-i18n="settings\.subscriptions\.startDateNote"/);
-  assert.match(html, /data-i18n="settings\.subscriptions\.topUpEntriesNote"/);
-  // The wording the old single-shape form needed is gone from every locale.
-  const i18n = readRendererFile('i18n.js');
-  for (const key of ['topUpInterval', 'topUpRecurring', 'topUpNext', 'topUpNextNote', 'topsUpOn']) {
-    assert.doesNotMatch(i18n, new RegExp(`settings\\.subscriptions\\.${key}'`), `${key} should be gone`);
-  }
 });
 
 test('a top-up record keeps a ledger, and the tooltip reads from it', () => {
@@ -3997,7 +4064,6 @@ test('a top-up record keeps a ledger, and the tooltip reads from it', () => {
   const subscriptionApi = require('../../src/shared/subscriptionDisplay');
   const rows = viewBody('topUpTooltipRows', 'topUpRollupRows');
   const meta = functionBody(app, 'subscriptionRowMeta', 'renderSubscriptionRows');
-  const submit = functionBody(app, 'submitSubscription', 'configuredLimitProviderOrder');
 
   const ledger = subscriptionApi.normalizeSubscription({
     provider: 'openrouter',
@@ -4039,18 +4105,15 @@ test('a top-up record keeps a ledger, and the tooltip reads from it', () => {
     'subscription.tooltip.exhausts'
   ]);
 
-  // The settings row summarises the same ledger, and a ledger with nothing in it
-  // never saves.
+  // The settings row summarises the same ledger. (That an empty ledger never
+  // saves is checked with the editor, in subscriptionEditor.test.js.)
   assert.match(meta, /subscriptionApi\.isTopUp\(subscription\)/);
   assert.match(meta, /settings\.subscriptions\.topUpMonthMeta/);
-  assert.match(submit, /topUps\.length === 0/);
-  assert.match(submit, /settings\.subscriptions\.errorTopUpEntries/);
 
   // Entries are normalized as they enter form state. normalizeTopUps() mints an
   // id for anything lacking one, so raw entries would be re-identified on every
   // render and the delete button would never match its own row.
-  const add = functionBody(app, 'addSubscriptionTopUpEntry', 'setSubscriptionDateBound');
-  assert.match(add, /state\.subscriptionTopUps = subscriptionApi\.normalizeTopUps\(\[/);
+  assert.match(readRendererFile('subscriptionEditor.js'), /draft\.topUps = subscriptionApi\.normalizeTopUps\(\[\.\.\.draft\.topUps, result\.entry\]/);
   const raw = subscriptionApi.normalizeTopUps([
     { date: '2026-07-08', amountMinor: 10000 },
     { date: '2026-08-01', amountMinor: 9996 }
@@ -4066,41 +4129,54 @@ test('a top-up record keeps a ledger, and the tooltip reads from it', () => {
 
 test('the settings row is titled by account and carries the plan name in its meta', () => {
   const app = readRendererFile('app.js');
-  const title = functionBody(app, 'subscriptionRowTitle', 'subscriptionRowMeta');
-  const meta = functionBody(app, 'subscriptionRowMeta', 'renderSubscriptionRows');
+  const accountLabel = functionBody(app, 'subscriptionRowAccountLabel', 'subscriptionRowMeta');
+  const title = `${accountLabel}\n${functionBody(app, 'subscriptionRecordTitle', 'subscriptionRowAccountLabel')}`;
+  const meta = functionBody(app, 'subscriptionRowMeta', 'subscriptionSettingsGroupLabel');
 
+  // The service heading above the rows names the provider, so a row leads with
+  // what tells it from its siblings.
   const run = (subscription, account) => runViewFixture(
-    `${title}\nsubscriptionRowTitle(subscription, account);`,
+    `${title}\nsubscriptionRecordTitle(subscription, account);`,
     {
       subscription,
       account,
       state: { settings: {} },
-      subscriptionText: { providerLabel: (id) => id },
+      t: (key) => key,
+      subscriptionApi: require('../../src/shared/subscriptionDisplay'),
+      subscriptionText: require('../../src/shared/subscriptionText'),
       accountIdentityApi: {
+        manualSubscriptionAccountLabel: accountIdentityApi.manualSubscriptionAccountLabel,
         accountTitleLabel: (entry) => entry?.accountName || entry?.accountEmail || ''
       }
     }
   );
 
   const record = { provider: 'codex', planName: 'Plus', binding: { accountEmail: 'b@example.com' } };
-  assert.equal(run(record, { provider: 'codex', accountEmail: 'live@example.com' }), 'codex · live@example.com');
+  assert.equal(run(record, { provider: 'codex', accountEmail: 'live@example.com' }), 'live@example.com');
   // No live account yet — the record's own binding still tells the rows apart,
-  // where the plan name would have made all three of them read "codex · Plus".
-  assert.equal(run(record, null), 'codex · b@example.com');
-  assert.equal(run({ provider: 'codex', planName: 'Plus', binding: {} }, null), 'codex · Plus');
+  // where the plan name would have made all three of them read "Plus".
+  assert.equal(run(record, null), 'b@example.com');
+  assert.equal(run({ provider: 'codex', planName: 'Plus', binding: {} }, null), 'Plus');
+  assert.equal(run({ provider: 'codex', planName: 'Plus', bindingMode: 'none' }, null), 'Plus');
+  assert.equal(run({ provider: 'codex', bindingMode: 'none' }, null), 'subscriptions.plans.untitled');
+  assert.equal(run({ provider: 'codex', kind: 'topup', bindingMode: 'none' }, null), 'settings.subscriptions.kindTopUp');
+  assert.equal(run({ provider: 'codex', planName: 'Plus', bindingMode: 'none', customAccountName: 'Work' }, null), 'Work');
+  assert.equal(run({ provider: 'custom', customName: 'Mosaic', planName: 'Pro', customAccountName: 'Studio' }, null), 'Studio');
+  assert.equal(run({ provider: 'custom', customName: 'Mosaic', planName: 'Pro' }, null), 'Pro');
+  assert.equal(run({ provider: 'custom', customName: 'Mosaic' }, null), 'subscriptions.plans.untitled');
 
   // Which leaves the plan name a place of its own — except on the row where the
   // title already spent itself on it. The second line is the one that runs out of
   // room, so it never repeats what the first line just said.
   const metaFor = (subscription, account) => runViewFixture(
-    `${title}\n${meta}\nsubscriptionRowMeta(subscription, account);`,
+    `${accountLabel}\n${meta}\nsubscriptionRowMeta(subscription, account);`,
     {
       subscription,
       account,
       state: { settings: {} },
       subscriptionText: {
         providerLabel: (id) => id,
-        priceText: () => '$20.00 / mo',
+        frequencyText: () => 'Monthly',
         shortDateText: (_locale, date) => date,
         topUpMinorText: (_currencyApi, _subscription, minor) => `$${minor / 100}`
       },
@@ -4114,8 +4190,16 @@ test('the settings row is titled by account and carries the plan name in its met
     }
   );
   const named = { provider: 'codex', planName: 'Plus', startDate: '2026-06-08', autoRenew: true, binding: { accountEmail: 'b@example.com' } };
-  assert.match(metaFor(named, null), /^Plus · \$20\.00 \/ mo/);
+  assert.match(metaFor(named, null), /^Plus · settings\.subscriptions\.renewsOn\(/);
+  assert.doesNotMatch(metaFor(named, null), /Monthly/);
   assert.doesNotMatch(metaFor({ ...named, binding: {} }, null), /^Plus/);
+
+  // The date reads as a renewal, a coming stop, or a stop already past.
+  const today = require('../../src/shared/subscriptionDisplay').todayString();
+  assert.match(metaFor(named, null), /settings\.subscriptions\.renewsOn\(/);
+  assert.match(metaFor({ ...named, startDate: today, autoRenew: false }, null), /settings\.subscriptions\.endsOn\(/);
+  assert.match(metaFor({ ...named, startDate: '2025-01-01', autoRenew: false }, null), /subscriptions\.record\.endedOn\(2025-02-01\)/);
+  assert.match(metaFor({ ...named, startDate: '2099-12-20', autoRenew: false }, null), /subscriptions\.record\.startsOn\(2099-12-20\)/);
 });
 
 test('a subscription card belongs to one account, and a group header summarises', () => {
@@ -4271,6 +4355,23 @@ test('the subscription card carries no heading of its own', () => {
   assert.doesNotMatch(readRendererFile('i18n.js'), /'subscription\.tooltip\.(topUp)?[Tt]itle'/);
 });
 
+test('the subscription currency picker uses the shared currency codes as labels', () => {
+  const editor = readRendererFile('subscriptionEditor.js');
+  const helpers = `${functionBody(editor, 'el', 'field')}\n${functionBody(editor, 'currencySelect', 'enterStep')}`;
+  const { createDocument } = require('./accountOwnerDom.fixture.cjs');
+  const currencyApi = require('../../src/shared/currency');
+  const currency = runViewFixture(`${helpers}\ncurrencySelect(currencyApi.CURRENCY_CODES, currencyApi.normalizeCurrency('TRY'));`, {
+    document: createDocument(),
+    currencyApi
+  });
+
+  assert.deepEqual(currency.options.map(option => option.value), currencyApi.CURRENCY_CODES);
+  assert.deepEqual(currency.options.map(option => option.textContent), currencyApi.CURRENCY_CODES);
+  assert.equal(currency.value, 'TRY');
+  // A new record starts in the display currency.
+  assert.match(editor, /currencySelect\(currencyApi\.CURRENCY_CODES, editing\?\.currency \|\| currencyApi\.normalizeCurrency\(options\.defaultCurrency\)\)/);
+});
+
 test('recorded subscription prices, paid totals and top-ups use fixed currency precision', () => {
   const currencyApi = require('../../src/shared/currency');
   const text = require('../../src/shared/subscriptionText');
@@ -4281,7 +4382,8 @@ test('recorded subscription prices, paid totals and top-ups use fixed currency p
     ['KRW', 1500000, '₩15000'],
     ['JPY', 150000, 'JP¥1500'],
     ['EUR', 599, '€5.99'],
-    ['BRL', 1234, 'R$12.34']
+    ['BRL', 1234, 'R$12.34'],
+    ['TRY', 49999, '₺499.99']
   ]) {
     const startDate = '2026-07-08';
     const subscription = { currency, amountMinor, startDate, interval: 'month' };
@@ -4290,67 +4392,6 @@ test('recorded subscription prices, paid totals and top-ups use fixed currency p
     assert.equal(text.topUpMinorText(currencyApi, subscription, amountMinor), expected);
   }
 });
-
-for (const wholeCurrency of ['JPY', 'KRW']) {
-  test(wholeCurrency + ' form rejects fractional plans, new top-ups and existing top-ups after a currency switch', async () => {
-    const app = readRendererFile('app.js');
-    const add = functionBody(app, 'addSubscriptionTopUpEntry', 'setSubscriptionDateBound');
-    const submit = functionBody(app, 'submitSubscription', 'configuredLimitProviderOrder');
-    const state = { subscriptionTopUps: [] };
-    const els = {
-      subscriptionProviderInput: { value: 'codex' },
-      subscriptionAccountInput: { value: 'acct-1' },
-      subscriptionCurrencyInput: { value: wholeCurrency },
-      subscriptionAmountInput: { value: '0.49' },
-      subscriptionStartDateInput: { value: '2026-07-08' },
-      subscriptionTopUpAmountInput: { value: '0.49' },
-      subscriptionTopUpDateInput: { value: '2026-07-08' }
-    };
-    let error;
-    let isTopUp = false;
-    const context = vm.createContext({
-      els, state,
-      subscriptionApi: require('../../src/shared/subscriptionDisplay'),
-      subscriptionFormTopUps: () => state.subscriptionTopUps,
-      subscriptionFormIsTopUp: () => isTopUp,
-      subscriptionAccountChoices: () => [],
-      subscriptionList: () => [],
-      subscriptionForAccount: () => null,
-      currencyApi: require('../../src/shared/currency'),
-      saveSubscriptions: () => assert.fail('fractional amount reached the save boundary'),
-      setSubscriptionError: (message) => { error = message; },
-      renderSubscriptionTopUpEntries() {},
-      t: (key) => key
-    });
-    vm.runInContext(`${add}\nasync ${submit}`, context);
-    const addEntry = () => vm.runInContext('addSubscriptionTopUpEntry()', context);
-    const save = () => vm.runInContext('submitSubscription()', context);
-    const wholeAmount = 'settings.subscriptions.errorWholeAmount';
-
-    await save();
-    assert.equal(error, wholeAmount);
-    error = '';
-    addEntry();
-    assert.equal(error, wholeAmount);
-    assert.equal(state.subscriptionTopUps.length, 0);
-
-    els.subscriptionCurrencyInput.value = 'USD';
-    addEntry();
-    assert.equal(error, '');
-    assert.equal(state.subscriptionTopUps[0].amountMinor, 49);
-    els.subscriptionCurrencyInput.value = wholeCurrency;
-    isTopUp = true;
-    await save();
-    assert.equal(error, wholeAmount);
-
-    state.subscriptionTopUps = [];
-    els.subscriptionTopUpAmountInput.value = '15000';
-    els.subscriptionTopUpDateInput.value = '2026-07-08';
-    addEntry();
-    assert.equal(error, '');
-    assert.equal(state.subscriptionTopUps[0].amountMinor, 1500000);
-  });
-}
 
 test('elapsed subscription time never reads as zero months', () => {
   const subscriptionApi = require('../../src/shared/subscriptionDisplay');
@@ -4390,78 +4431,6 @@ test('elapsed subscription time never reads as zero months', () => {
   }
 });
 
-test('a date bound is only written when it actually changes', () => {
-  const app = readRendererFile('app.js');
-  const setBound = functionBody(app, 'setSubscriptionDateBound', 'syncSubscriptionDateBounds');
-  const sync = functionBody(app, 'syncSubscriptionDateBounds', 'resetSubscriptionForm');
-
-  // Rewriting min/max rebuilds Chromium's date editor and drops the segment
-  // being typed, and this runs on the input's own change event.
-  const input = {
-    writes: 0,
-    attrs: { max: '2026-08-01' },
-    getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null; },
-    setAttribute(name, value) { this.writes += 1; this.attrs[name] = value; }
-  };
-  runViewFixture(
-    `${setBound}\nsetSubscriptionDateBound(input, 'max', '2026-08-01');`,
-    { input }
-  );
-  assert.equal(input.writes, 0);
-  runViewFixture(
-    `${setBound}\nsetSubscriptionDateBound(input, 'max', '2026-08-02');`,
-    { input }
-  );
-  assert.equal(input.writes, 1);
-  assert.match(sync, /setSubscriptionDateBound\(els\.subscriptionStartDateInput, 'max', today\)/);
-  assert.doesNotMatch(sync, /\.max = /);
-});
-
-test('one account holds one subscription record', () => {
-  const app = readRendererFile('app.js');
-  const subscriptionApi = require('../../src/shared/subscriptionDisplay');
-  const forAccount = functionBody(app, 'subscriptionForAccount', 'subscriptionRowTitle');
-  const submit = functionBody(app, 'submitSubscription', 'configuredLimitProviderOrder');
-
-  const accounts = [
-    { provider: 'codex', accountKey: 'k1', accountEmail: 'a@example.com' },
-    { provider: 'codex', accountKey: 'k2', accountEmail: 'b@example.com' }
-  ];
-  const existing = [{ id: 's1', provider: 'codex', binding: { accountEmail: 'b@example.com' } }];
-  const clash = (target, excludeId) => runViewFixture(
-    `${forAccount}\nsubscriptionForAccount(list, 'codex', target, excludeId)?.id || null;`,
-    {
-      subscriptionApi,
-      accountIdentityApi: require('../../src/electron/renderer/accountIdentity'),
-      subscriptionAccountChoices: () => accounts.map((provider) => ({ provider })),
-      list: existing,
-      target,
-      excludeId
-    }
-  );
-
-  assert.equal(clash(accounts[1]), 's1');
-  // A sibling account is free, and editing the record does not clash with itself.
-  assert.equal(clash(accounts[0]), null);
-  assert.equal(clash(accounts[1], 's1'), null);
-  // The account a record resolved to and the choice the user picked are two
-  // records of one account, and the aggregate's copy can read under another
-  // display name — the duplicate this check exists to refuse.
-  assert.equal(clash({ ...accounts[1], accountName: 'work' }), 's1');
-  assert.match(submit, /settings\.subscriptions\.errorDuplicate/);
-  assert.equal(readRendererFile('i18n.js').split("'settings.subscriptions.errorDuplicate':").length - 1, 6);
-});
-
-test('a first charge or last top-up cannot be dated in the future', () => {
-  const app = readRendererFile('app.js');
-  const submit = functionBody(app, 'submitSubscription', 'configuredLimitProviderOrder');
-  // `max` on a date input only marks an out-of-range value invalid; typing one
-  // still submits it, and a future anchor makes every derived figure nonsense.
-  assert.match(submit, /startDate > subscriptionApi\.todayString\(\)/);
-  assert.match(submit, /settings\.subscriptions\.errorFutureDate/);
-  assert.equal(readRendererFile('i18n.js').split("'settings.subscriptions.errorFutureDate':").length - 1, 6);
-});
-
 test('the subscription card is revealed by having a record, not by a preference', () => {
   // A second switch on top of "did you enter the data" only made it possible to
   // fill the form in and see nothing happen. An account with no record still
@@ -4477,48 +4446,6 @@ test('the subscription card is revealed by having a record, not by a preference'
   assert.doesNotMatch(main, /showSubscriptionInfo/);
 });
 
-test('a plan that does not auto-renew asks when it ends, and stores it there', () => {
-  const app = readRendererFile('app.js');
-  const fieldMode = functionBody(app, 'setSubscriptionRenewalFieldMode', 'subscriptionFormIsTopUp');
-  const submit = functionBody(app, 'submitSubscription', 'configuredLimitProviderOrder');
-  const beginEdit = functionBody(app, 'beginSubscriptionEdit', 'submitSubscription');
-
-  // One field, two meanings — so a language switch later has to land on the key
-  // the field currently means, not the one the markup shipped with.
-  const label = { dataset: {}, textContent: '' };
-  const note = { dataset: {}, textContent: '' };
-  const run = (checked) => runViewFixture(
-    `${fieldMode}\nsetSubscriptionRenewalFieldMode();`,
-    {
-      t: (key) => `t:${key}`,
-      els: {
-        subscriptionAutoRenewInput: { checked },
-        subscriptionNextRenewalLabel: label,
-        subscriptionNextRenewalNote: note
-      }
-    }
-  );
-
-  run(true);
-  assert.equal(label.dataset.i18n, 'settings.subscriptions.nextRenewal');
-  assert.equal(note.dataset.i18n, 'settings.subscriptions.nextRenewalNote');
-  assert.equal(label.textContent, 't:settings.subscriptions.nextRenewal');
-  run(false);
-  assert.equal(label.dataset.i18n, 'settings.subscriptions.coverageEnd');
-  assert.equal(note.dataset.i18n, 'settings.subscriptions.coverageEndNote');
-  assert.equal(label.textContent, 't:settings.subscriptions.coverageEnd');
-
-  // The saved record must never carry both dates: a stale override left behind
-  // by the toggle would keep scheduling charges on a cancelled plan.
-  assert.match(submit, /nextRenewalOverride: kind === 'topup' \|\| !autoRenew \? null : renewalDate \|\| null/);
-  assert.match(submit, /endDate: kind === 'topup' \|\| autoRenew \? null : renewalDate \|\| null/);
-  assert.match(submit, /settings\.subscriptions\.errorRenewalDate/);
-  assert.match(beginEdit, /subscription\.autoRenew \? subscription\.nextRenewalOverride : subscription\.endDate/);
-  for (const key of ['coverageEnd', 'coverageEndNote', 'errorRenewalDate']) {
-    assert.equal(readRendererFile('i18n.js').split(`'settings.subscriptions.${key}':`).length - 1, 6);
-  }
-});
-
 test('a lapsed plan reads as ended rather than counting days backwards', () => {
   const rows = viewBody('subscriptionPlanTooltipRows', 'topUpTooltipRows');
   const elapsed = functionBody(readSharedFile('subscriptionText.js'), 'elapsedText', 'topUpMinorText');
@@ -4530,18 +4457,6 @@ test('a lapsed plan reads as ended rather than counting days backwards', () => {
   assert.match(elapsed, /stop && stop < today \? stop : today/);
 });
 
-test('removing a ledger entry has to be confirmed, like the rows above it', () => {
-  const app = readRendererFile('app.js');
-  const render = functionBody(app, 'renderSubscriptionTopUpEntries', 'addSubscriptionTopUpEntry');
-  // A mis-click rewrites the month total the ledger exists to report, and the
-  // entry is recorded nowhere else.
-  assert.match(render, /if \(!armed\) \{/);
-  assert.match(render, /remove\.textContent = '✓'/);
-  assert.match(render, /settings\.subscriptions\.topUpRemoveConfirm/);
-  assert.equal(readRendererFile('i18n.js').split("'settings.subscriptions.topUpRemoveConfirm':").length - 1, 6);
-  assert.ok(cssBlock(readRendererFile('styles.css'), '.subscription-topup-row .subscription-topup-remove.is-armed'));
-});
-
 test('every provider a subscription can name has a mark to identify it by', () => {
   const app = readRendererFile('app.js');
   const styles = readRendererFile('styles.css');
@@ -4550,49 +4465,46 @@ test('every provider a subscription can name has a mark to identify it by', () =
   // catalog in limitProviderPresentationCoverage.test.js. What is subscription
   // wiring, and lives here, is that a subscription row asks for one.
   const iconClass = functionBody(app, 'subscriptionProviderIconClass', 'isCreditsProvider');
-  const rows = functionBody(app, 'renderSubscriptionRows', 'renderSubscriptionPickers');
+  const label = functionBody(app, 'subscriptionSettingsGroupLabel', 'renderSubscriptionRows');
+  const tile = functionBody(app, 'subscriptionTile', 'subscriptionSettingsGroupLabel');
   // Unknown ids are the case the mask list cannot cover: a record stays bound to
   // its provider even after that provider leaves the list.
   assert.match(iconClass, /LIMIT_PROVIDERS\.some\(/);
-  assert.match(rows, /toolIconsEnabled\(state\.settings\?\.showToolIcons\)/);
-  assert.match(rows, /subscriptionProviderIconClass\(subscription\.provider\)/);
-  // The gutter only exists when something occupies it.
-  assert.match(
-    cssBlock(styles, '.subscription-row:has(.subscription-row-icon)'),
-    /grid-template-columns: auto minmax\(0, 1fr\) auto/
-  );
-  assert.ok(cssBlock(styles, '.subscription-row-icon'));
+  // Rows are grouped by service, and the group heading carries the mark.
+  assert.match(label, /subscriptionTile\(lead, 'sm'\)/);
+  assert.match(tile, /toolIconsEnabled\(state\.settings\?\.showToolIcons\)/);
+  assert.match(tile, /subscriptionProviderIconClass\(subscription\.provider\)/);
+  assert.ok(cssBlock(styles, '.subscription-group-icon'));
 });
+
 
 test('the settings rows date themselves in short form, the tooltip in full', () => {
   const app = readRendererFile('app.js');
   const meta = functionBody(app, 'subscriptionRowMeta', 'renderSubscriptionRows');
   const text = readSharedFile('subscriptionText.js');
-  const short = functionBody(text, 'shortDateText', 'elapsedText');
   const full = functionBody(text, 'dateText', 'shortDateText');
   const planRows = viewBody('subscriptionPlanTooltipRows', 'topUpTooltipRows');
 
-  // Two dense lines in a ~300px panel: the date is the longest thing on the
-  // second one, and the locale already defines a numeric short form for it.
-  assert.match(short, /dateStyle: 'short'/);
+  // Two dense lines in a ~300px panel, so the date stays short. It still names
+  // the month: the editor's native date fields follow the OS region, not the UI
+  // language, and beside those a numeric date can be read either way round.
+  const { shortDateText } = require('../../src/shared/subscriptionText');
+  const today = '2026-12-15';
+  assert.equal(shortDateText('en', '2026-12-05', today), 'Dec 5');
+  assert.equal(shortDateText('en', '2027-01-05', today), 'Jan 5, 2027');
+  assert.equal(shortDateText('zh-CN', '2026-12-05', today), '12月5日');
+  assert.equal(shortDateText('zh-CN', '2027-01-05', today), '2027年1月5日');
+  assert.equal(shortDateText('es', '2026-12-05', today), '5 dic');
+  assert.equal(shortDateText('es', '2027-01-05', today), '5 ene 2027');
+  for (const locale of ['en', 'es', 'pt-BR']) {
+    for (const date of ['2026-12-05', '2027-01-05']) {
+      assert.doesNotMatch(shortDateText(locale, date, today), /^\d+\/\d+\/\d+$/);
+    }
+  }
   assert.match(full, /month: 'short'/);
   assert.doesNotMatch(meta, /subscriptionText\.dateText\(/);
   // The tooltip has the room, so it keeps spelling the date out.
   assert.match(planRows, /subscriptionText\.dateText\(/);
-});
-
-test('the section says where the recorded data shows up', () => {
-  const i18n = readRendererFile('i18n.js');
-  const html = readRendererFile('index.html');
-  // A record decorates a plan label somewhere else entirely; without being told,
-  // there is nothing in this panel that points at it.
-  const notes = [...i18n.matchAll(/'settings\.subscriptions\.note': '(.+?)',\n/g)].map((match) => match[1]);
-  assert.equal(notes.length, 6);
-  for (const note of notes) {
-    assert.match(note, /Hover|游標|光标|마우스|カーソル|mouse/);
-  }
-  // The markup fallback is what renders before i18n applies, so it cannot lag.
-  assert.ok(html.includes("Hover an account's plan label on the AI Tool Limits page"));
 });
 
 test('subscriptions are written through the hub-aware channel, never as a setting', () => {
@@ -4600,12 +4512,11 @@ test('subscriptions are written through the hub-aware channel, never as a settin
   const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
   const preload = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'preload.js'), 'utf8');
 
-  // Both mutation sites go through the one function that knows the write can be
-  // refused. saveSettings() would write settings.json and fork the shared list.
-  const rows = functionBody(app, 'renderSubscriptionRows', 'renderSubscriptionPickers');
-  const submit = functionBody(app, 'submitSubscription', 'configuredLimitProviderOrder');
-  assert.match(rows, /if \(!await saveSubscriptions\(/);
-  assert.match(submit, /if \(!await saveSubscriptions\(/);
+  // The editor's save and delete both go through the one function that knows
+  // the write can be refused. saveSettings() would write settings.json and fork
+  // the shared list.
+  const mount = functionBody(app, 'mountSubscriptionEditor', 'unmountSubscriptionEditor');
+  assert.match(mount, /await saveSubscriptions\(list, /);
   assert.doesNotMatch(app, /saveSettings\(\{ subscriptions/);
 
   // The version the list was built from travels with it, so the write can be
@@ -4613,20 +4524,11 @@ test('subscriptions are written through the hub-aware channel, never as a settin
   assert.match(preload, /saveSubscriptions: \(subscriptions, base\) => ipcRenderer\.invoke\('subscriptions:save', subscriptions, base\)/);
   // An edit says what it was made on, and that is what the form was opened with —
   // not whatever a push has left in state.settings since.
-  assert.match(submit, /saveSubscriptions\(updated, state\.subscriptionFormBase(?:, \{ render: false \})?\)/);
-  // A row action has no form, so it reads the list and what it was taken from
-  // together at the click rather than reusing the list the row was drawn with.
-  assert.doesNotMatch(rows, /saveSubscriptions\(list\.filter/);
-  assert.match(rows, /subscriptionSettingsVersion\(\)/);
-  // The hub is checked on its own rather than left to the version, which cannot
-  // answer for it: two hubs nobody has written to report the same nothing.
-  // Checked before the modes divide, or a form opened on a hub would be written
-  // into this device's own list — the one write the shared-mode guard never sees.
-  const mainSave = functionBody(main, 'saveSubscriptions', 'stopSyncCollector');
-  const hubCheckAt = mainSave.search(/base\?\.hub[^\n]*!== currentHubIdentity\(\)/);
-  assert.ok(hubCheckAt > -1, 'the hub the edit was composed against must be checked');
-  assert.ok(hubCheckAt < mainSave.indexOf('if (!subscriptionsAreShared())'));
-
+  // A delete writes none of the record's fields, so it pairs the list it reads
+  // at the click with the version on screen at the click instead.
+  assert.match(mount, /saveSubscriptions\(list, live \? subscriptionSettingsVersion\(\) : state\.subscriptionFormBase, \{ render: false \}\)/);
+  // The Dashboard's drawer holds both versions the same way.
+  assert.match(readRendererFile('dashboard/subscriptionsDrawer.js'), /deps\.saveList\(list, live \? version\(deps\.getSettings\(\)\) : formBase\)/);
   // settings:update must not be a second way in. Asserting that the guard LINE
   // exists is not enough — the first version of this deleted the key from
   // normalizedPatch while the normalizer below read it straight off `patch`, so
@@ -4634,265 +4536,44 @@ test('subscriptions are written through the hub-aware channel, never as a settin
   // gone instead: nothing in the handler may source subscriptions from a patch.
   const handler = main.slice(main.indexOf("ipcMain.handle('settings:update'"));
   const handlerBody = handler.slice(0, handler.indexOf("ipcMain.handle('", 1));
-  assert.match(handlerBody, /subscriptions: subscriptionDisplay\.normalizeSubscriptions\(\s*settings\.subscriptions,/);
+  assert.match(handlerBody, /\.\.\.desktopSubscriptions\.forPersistence\(\)/);
   assert.doesNotMatch(handlerBody, /patch\.subscriptions/);
   assert.doesNotMatch(handlerBody, /patch\.subscriptionsOrphaned/);
 
   // A refused write must leave the screen showing what is actually stored.
   const save = functionBody(app, 'saveSubscriptions', 'renderSubscriptionSyncError');
   assert.match(save, /window\.tokenMonitor\.getSettings\(\)/);
-  assert.match(save, /stale_write/);
-  for (const key of ['errorStaleWrite', 'errorHubWrite', 'noteShared']) {
+  assert.match(save, /subscriptionWriteErrorKey\(error\)/);
+  assert.equal(require('../../src/shared/subscriptionText').writeErrorKey('stale_write'), 'settings.subscriptions.errorStaleWrite');
+  for (const key of ['errorStaleWrite', 'errorHubWrite']) {
     assert.equal(readRendererFile('i18n.js').split(`'settings.subscriptions.${key}':`).length - 1, 6);
   }
 });
 
-test('the note stops promising the data stays on this device once a hub has it', () => {
-  const app = readRendererFile('app.js');
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const note = functionBody(app, 'renderSubscriptionNote', 'setSubscriptionError');
-
-  // Retargeting data-i18n as well as the text keeps a later language switch on
-  // whichever key currently applies.
-  assert.match(note, /subscriptionsShared/);
-  assert.match(note, /el\.dataset\.i18n = key;/);
-  assert.match(main, /subscriptionsShared: subscriptionsAreShared\(\)/);
-
-  // Only the two hub modes share; local mode keeps its own list.
-  const shared = functionBody(main, 'subscriptionsAreShared', 'effectiveSubscriptions');
-  const run = (hubMode) => runViewFixture(`${shared}\nsubscriptionsAreShared();`, { settings: { hubMode } });
-  assert.equal(run('local'), false);
-  assert.equal(run('client'), true);
-  assert.equal(run('host'), true);
-
-  // English is what renders before i18n applies, so the markup cannot lag.
-  const en = readRendererFile('i18n.js').split("'settings.subscriptions.note':")[1].split('\n')[0];
-  const english = en.slice(en.indexOf("'") + 1, en.lastIndexOf("',")).replace(/\\'/g, "'");
-  assert.ok(readRendererFile('index.html').includes(english), `markup fallback should read: ${english}`);
-  // The shared variant differs by exactly one thing: where the list lives. The
-  // old "nothing leaves this device" reassurance answered a question nobody
-  // asked and stopped being unconditionally true.
-  const sharedNote = readRendererFile('i18n.js').split("'settings.subscriptions.noteShared':")[1].split('\n')[0];
-  assert.match(sharedNote, /kept on your hub/);
-  assert.doesNotMatch(readRendererFile('i18n.js'), /nothing leaves this device/);
-});
-
-test('a record added on another device turns up without pushing settings at the user mid-edit', () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const cache = functionBody(main, 'cacheSharedSubscriptions', 'subscriptionsEndpoint');
-  const catchUp = functionBody(main, 'runSubscriptionCatchUp', 'saveSubscriptions');
-
-  // Pushing settings re-renders the whole settings form, so a catch-up may only
-  // do it when the shared list actually moved.
-  assert.match(catchUp, /if \(changed\) pushSettingsToRenderer\(\)/);
-
-  // persistSubscriptionState() sits between the two, so the slice carries it and
-  // this exercises the real rollback path rather than a stand-in.
-  const run = (previous, incoming, { saveOk = true } = {}) => {
-    const context = vm.createContext({
-    pluginRuntime: null,
-      hubSubscriptions: previous,
-      hubSubscriptionsHub: previous ? 'https://hub.example' : '',
-      settings: {
-        subscriptions: [{ id: 'stale' }],
-        subscriptionsOrphaned: { hubUrl: 'https://hub.example', records: [{ id: 'held' }] },
-        subscriptionsCacheHub: previous ? 'https://hub.example' : ''
-      },
-      currentHubIdentity: () => 'https://hub.example',
-      saveSettings: () => { context.saved = true; return saveOk; },
-      console: { log() {} },
-      doc: incoming
-    });
-    const changed = vm.runInContext(`${cache}\ncacheSharedSubscriptions(doc, 'https://hub.example');`, context);
-    return { changed, saved: Boolean(context.saved), settings: plain(context.settings) };
-  };
-  const doc = { updatedAt: '2026-08-02T09:00:00.000Z', subscriptions: [{ id: 'a' }] };
-  // A changed list is mirrored into settings.json, which is what an unreachable
-  // hub falls back to showing at the next startup, and tagged with the hub it
-  // came from so a later switch does not treat it as this device's own data.
-  const first = run(null, doc);
-  assert.equal(first.changed, true);
-  assert.equal(first.saved, true);
-  assert.deepEqual(first.settings.subscriptions, [{ id: 'a' }]);
-  assert.equal(first.settings.subscriptionsCacheHub, 'https://hub.example');
-  // Same document again: no write, no re-render.
-  assert.deepEqual(
-    (({ changed, saved }) => ({ changed, saved }))(run(doc, { ...doc })),
-    { changed: false, saved: false }
-  );
-  assert.equal(run(doc, { updatedAt: '2026-08-02T10:00:00.000Z', subscriptions: [] }).changed, true);
-
-  // saveSettings() rolls the whole settings object back when the file cannot be
-  // written. The set-aside records would go with it and their notice would
-  // disappear mid-session, with nothing on screen saying anything went wrong.
-  const failed = run(null, doc, { saveOk: false });
-  assert.deepEqual(failed.settings.subscriptions, [{ id: 'a' }]);
-  assert.deepEqual(failed.settings.subscriptionsOrphaned.records, [{ id: 'held' }]);
-});
-
-test('a deleted record is not resurrected by another device rejoining', async () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const source = [
-    functionBody(main, 'rememberOrphanedSubscriptions', 'currentHubIdentity'),
-    functionBody(main, 'currentHubIdentity', 'orphanedSubscriptions'),
-    functionBody(main, 'orphanedSubscriptions', 'pendingOrphanedSubscriptions'),
-    functionBody(main, 'pendingOrphanedSubscriptions', 'adoptOrphanedSubscriptions'),
-    // functionBody() slices from `function <name>(`, dropping the async keyword.
-    `async ${functionBody(main, 'refreshSharedSubscriptionsNow', 'maybeAdoptSharedSubscriptionRevision')}`
-  ].join('\n');
-
-  const run = async ({ doc, local, writeFails = false }) => {
-    const written = [];
-    const context = vm.createContext({
-      settings: {
-        hubMode: 'client',
-        subscriptions: local,
-        subscriptionsOrphaned: { hubUrl: '', records: [] },
-        subscriptionsCacheHub: ''
-      },
-      hubSubscriptions: null,
-      hubSubscriptionsHub: '',
-      subscriptionOpIsCurrent: (hub) => hub === context.currentHubIdentity(),
-      subscriptionsAreShared: () => true,
-      effectiveHubConfig: () => ({ url: 'https://hub.example' }),
-      fetchSharedSubscriptions: async () => doc,
-      writeSharedSubscriptionsNow: async (list) => {
-        if (writeFails) throw new Error('hub down');
-        written.push(list);
-        context.hubSubscriptions = { updatedAt: 'written', subscriptions: list };
-      },
-      cacheSharedSubscriptions: (next, hub) => {
-        context.hubSubscriptions = next;
-        context.hubSubscriptionsHub = hub;
-        return true;
-      },
-      saveSettings: () => true,
-      console: { log() {} },
-      JSON
-    });
-    await vm.runInContext(`${source}\nrefreshSharedSubscriptionsNow({ seedFromLocal: true });`, context);
-    return { written, context };
-  };
-
-  // Deleting the last record leaves an empty list WITH a timestamp. Treating
-  // that as "never written" makes a device holding a stale cache re-upload it,
-  // undoing somebody else's delete.
-  const afterDelete = await run({
-    doc: { updatedAt: '2026-08-02T09:00:00.000Z', subscriptions: [] },
-    local: [{ id: 'old' }]
-  });
-  assert.deepEqual(afterDelete.written, []);
-  assert.deepEqual(plain(afterDelete.context.settings.subscriptionsOrphaned), {
-    hubUrl: 'https://hub.example',
-    records: [{ id: 'old' }]
-  });
-
-  // A hub nobody has ever written to still adopts this device's records.
-  const virgin = await run({ doc: { updatedAt: '', subscriptions: [] }, local: [{ id: 'mine' }] });
-  assert.deepEqual(virgin.written, [[{ id: 'mine' }]]);
-
-  // If that seed fails, the empty document must not stay installed: in shared
-  // mode it is what the UI reads, so every record would appear to be gone.
-  const failed = await run({ doc: { updatedAt: '', subscriptions: [] }, local: [{ id: 'mine' }], writeFails: true });
-  assert.equal(failed.context.hubSubscriptions, null);
-});
-
-test('joining a hub that already has records sets this device aside, never over', () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const remember = functionBody(main, 'rememberOrphanedSubscriptions', 'adoptOrphanedSubscriptions');
-  const adopt = functionBody(main, 'adoptOrphanedSubscriptions', 'discardOrphanedSubscriptions');
-
-  const helpers = [
-    remember,
-    functionBody(main, 'currentHubIdentity', 'orphanedSubscriptions'),
-    functionBody(main, 'orphanedSubscriptions', 'pendingOrphanedSubscriptions'),
-    functionBody(main, 'pendingOrphanedSubscriptions', 'adoptOrphanedSubscriptions')
-  ].join('\n');
-  const context = vm.createContext({
-    settings: {
-      subscriptions: [{ id: 'a', amountMinor: 1000 }, { id: 'b' }],
-      subscriptionsOrphaned: { hubUrl: '', records: [] }
-    },
-    subscriptionsAreShared: () => true,
-    effectiveHubConfig: () => ({ url: 'https://hub.example' }),
-    JSON
-  });
-  const shared = `{ subscriptions: [{ id: 'a', amountMinor: 1000 }, { id: 'z' }] }`;
-  const changed = vm.runInContext(
-    `${helpers}\nrememberOrphanedSubscriptions(settings.subscriptions, ${shared});`,
-    context
-  );
-  // Only what the shared list does not already have. Matched on record id, not
-  // on the account: the same plan entered on two machines has two ids, and
-  // folding those together silently would double the monthly total.
-  assert.equal(changed, true);
-  assert.deepEqual(plain(context.settings.subscriptionsOrphaned.records), [{ id: 'b' }]);
-  // Re-running changes nothing, so a reconnect does not keep re-prompting.
-  assert.equal(vm.runInContext(`rememberOrphanedSubscriptions(settings.subscriptions, ${shared});`, context), false);
-
-  // A record edited here while the device was in local mode keeps its id, so an
-  // id-only comparison would let the shared copy silently win and drop the edit.
-  const edited = `{ subscriptions: [{ id: 'a', amountMinor: 2000 }, { id: 'z' }] }`;
-  assert.equal(vm.runInContext(`rememberOrphanedSubscriptions(settings.subscriptions, ${edited});`, context), true);
-  assert.deepEqual(
-    plain(context.settings.subscriptionsOrphaned.records),
-    [{ id: 'a', amountMinor: 1000 }, { id: 'b' }]
-  );
-
-  // Held back from one hub, never offered to another — or to local mode, where
-  // there is nothing to adopt into.
-  assert.deepEqual(plain(vm.runInContext('pendingOrphanedSubscriptions();', context)).map((entry) => entry.id), ['a', 'b']);
-  context.effectiveHubConfig = () => ({ url: 'https://other.example' });
-  assert.deepEqual(plain(vm.runInContext('pendingOrphanedSubscriptions();', context)), []);
-  context.effectiveHubConfig = () => ({ url: 'https://hub.example' });
-  context.subscriptionsAreShared = () => false;
-  assert.deepEqual(plain(vm.runInContext('pendingOrphanedSubscriptions();', context)), []);
-
-  // Adopting appends to the shared list and only then forgets them.
-  // Same-id orphans replace rather than append, or normalization would drop the
-  // adopted edit as a duplicate id.
-  assert.match(adopt, /merged\.set\(orphan\.id, orphan\)/);
-  const order = [adopt.indexOf('await writeSharedSubscriptions'), adopt.indexOf("settings.subscriptionsOrphaned = { hubUrl: '', records: [] }")];
-  assert.ok(order[0] > -1 && order[0] < order[1], 'orphans must survive a failed adopt');
-});
-
 test('a refused write says which problem it was', () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const app = readRendererFile('app.js');
-  const mapCode = functionBody(main, 'subscriptionWriteFailureCode', 'discardOrphanedSubscriptions');
-  const mapKey = functionBody(app, 'subscriptionWriteErrorKey', 'renderSubscriptionOrphanNotice');
-
-  const code = (error) => runViewFixture(`${mapCode}\nsubscriptionWriteFailureCode(error);`, { error });
+  const code = subscriptionWriteFailureCode;
   // A hub that answered 401 is reachable — telling the user to check their
   // network sends them looking in the wrong place for a wrong secret.
   assert.equal(code({ code: 'rejected', status: 401 }), 'hub_rejected');
   assert.equal(code({ code: 'stale_write' }), 'stale_write');
   assert.equal(code({ code: 'write_failed' }), 'write_failed');
+  assert.equal(code({ code: 'hub_outdated' }), 'hub_outdated');
   assert.equal(code(new TypeError('fetch failed')), 'hub_unreachable');
 
-  const key = (message) => runViewFixture(`${mapKey}\nsubscriptionWriteErrorKey({ message });`, { message });
+  // One mapping for the widget, Settings and the Dashboard.
+  const key = require('../../src/shared/subscriptionText').writeErrorKey;
   assert.match(key("Error invoking remote method 'subscriptions:save': Error: hub_rejected"), /errorHubRejected$/);
   assert.match(key('Error: write_failed'), /errorWriteFailed$/);
   assert.match(key('Error: icloud_write_failed'), /errorIcloudWrite$/);
   assert.match(key('Error: icloud_adoption_unconfirmed'), /errorIcloudAdoptionUnconfirmed$/);
   assert.match(key('Error: stale_write'), /errorStaleWrite$/);
   assert.match(key('Error: hub_unreachable'), /errorHubWrite$/);
+  assert.match(key('Error: hub_outdated'), /errorHubOutdated$/);
+  assert.match(readRendererFile('dashboard/subscriptionsView.js'), /viewState\.syncError = subscriptionText\.writeErrorKey\(msg\);/);
 
-  // A local save that was rolled back is not a save.
-  const save = functionBody(main, 'saveSubscriptions', 'stopSyncCollector');
-  assert.match(save, /if \(!saveSettings\(\)\) \{/);
   for (const k of ['errorHubRejected', 'errorWriteFailed', 'orphanNotice', 'orphanAdopt', 'orphanDiscard']) {
     assert.equal(readRendererFile('i18n.js').split(`'settings.subscriptions.${k}':`).length - 1, 6);
   }
-});
-
-test('iCloud startup lets local subscription ownership reach the seed reconcile', () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const start = main.indexOf('onSubscriptions: (document) => {');
-  assert.ok(start >= 0);
-  const body = main.slice(start, main.indexOf('\n    onError:', start));
-  assert.match(body, /localOwnedSubscriptions = !settings\.subscriptionsCacheHub/);
-  assert.match(body, /if \(localOwnedSubscriptions\) return;/);
 });
 
 test('a device with no limits of its own can still name the accounts on the hub', () => {
@@ -5029,36 +4710,6 @@ test('limitProvidersForSubscriptions keeps anonymous Muse accounts from every de
   assert.equal(needsRebinding(anonymous, singlePool), false);
 });
 
-test('the account picker tells two address-only accounts apart', () => {
-  const app = readRendererFile('app.js');
-  const source = functionBody(app, 'subscriptionAccountValue', 'subscriptionSuggestedPlanName');
-  const value = (provider) => runViewFixture(`${source}\nsubscriptionAccountValue(__provider)`, {
-    __provider: provider
-  });
-
-  // The select compares these strings, so two accounts a provider reports by
-  // address alone have to differ here or the user is offered one entry for two
-  // accounts — and picking it records the wrong one.
-  assert.notEqual(
-    value({ provider: 'codex', accountEmail: 'a@example.com' }),
-    value({ provider: 'codex', accountEmail: 'b@example.com' })
-  );
-  // One record keeps one value, so reopening the form lands back on the choice
-  // the record was saved against rather than on the first account in the list.
-  assert.equal(value({ provider: 'codex', accountKey: 'k' }), value({ provider: 'codex', accountKey: 'k' }));
-  // Keys are only unique within a provider, and the same address signed into two
-  // providers is two accounts.
-  assert.notEqual(
-    value({ provider: 'codex', accountEmail: 'a@example.com' }),
-    value({ provider: 'claude', accountEmail: 'a@example.com' })
-  );
-  // `email` is the field the matcher reads, so it has to count here too.
-  assert.notEqual(
-    value({ provider: 'codex', email: 'a@example.com' }),
-    value({ provider: 'codex', accountEmail: 'b@example.com' })
-  );
-});
-
 test('a hub timestamp that cannot be parsed does not turn a save into a crash', () => {
   const subscriptionApi = require('../../src/shared/subscriptionDisplay');
   // A stored document could carry a malformed or legacy updatedAt; Date.parse
@@ -5067,40 +4718,6 @@ test('a hub timestamp that cannot be parsed does not turn a save into a crash', 
     const doc = subscriptionApi.subscriptionDocument([], { previousUpdatedAt: previous });
     assert.match(doc.updatedAt, /^\d{4}-\d{2}-\d{2}T/);
   }
-});
-
-test('one hub cached list is never filed as records belonging to the next hub', () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const refresh = functionBody(main, 'refreshSharedSubscriptionsNow', 'maybeAdoptSharedSubscriptionRevision');
-
-  // Once settings.subscriptions is a cache of some hub it is that hub's data.
-  // Carrying it into the next hub would seed or offer accounts that were never
-  // entered on this device.
-  assert.match(refresh, /const local = settings\.subscriptionsCacheHub \? \[\] : \(settings\.subscriptions \|\| \[\]\);/);
-  // And a document from another hub is dropped rather than shown as this one's.
-  assert.match(refresh, /hubSubscriptions && hubSubscriptionsHub !== hub/);
-  // The identity is captured before the request, so a hub switch mid-flight
-  // cannot make a late answer land under the wrong hub's name.
-  assert.match(refresh, /const hub = currentHubIdentity\(\);/);
-  assert.match(refresh, /if \(!subscriptionOpIsCurrent\(hub\)\) return false;/);
-  // Every hub read and write goes through the lane for its own hub, so nothing
-  // can observe the state between another operation on it starting and finishing.
-  assert.match(functionBody(main, 'refreshSharedSubscriptions', 'refreshSharedSubscriptionsNow'), /queueSubscriptionOp\(/);
-  assert.match(functionBody(main, 'writeSharedSubscriptions', 'writeSharedSubscriptionsNow'), /queueSubscriptionOp\(/);
-  // Neither can outlast a hub that accepts the connection and stops answering.
-  assert.match(functionBody(main, 'fetchSharedSubscriptions', 'staleSubscriptionWriteError'), /signal: AbortSignal\.timeout\(15_000\)/);
-  assert.match(functionBody(main, 'writeSharedSubscriptionsNow', 'rememberOrphanedSubscriptions'), /signal: AbortSignal\.timeout\(15_000\)/);
-
-  // Editing in local mode hands ownership back, which is what clears the marker.
-  const save = functionBody(main, 'saveSubscriptions', 'stopSyncCollector');
-  assert.match(save, /settings\.subscriptionsCacheHub = '';/);
-
-  // A trailing slash the user typed must not read as a different hub.
-  const identity = functionBody(main, 'currentHubIdentity', 'orphanedSubscriptions');
-  const run = (url) => runViewFixture(`${identity}\ncurrentHubIdentity();`, { effectiveHubConfig: () => ({ url }) });
-  assert.equal(run('https://hub.example/'), 'https://hub.example');
-  assert.equal(run('https://hub.example'), 'https://hub.example');
-  assert.equal(run(null), '');
 });
 
 test('both hubs answer a stale write the same way, even when it is also malformed', async () => {
@@ -5116,578 +4733,23 @@ test('both hubs answer a stale write the same way, even when it is also malforme
   assert.ok(set.indexOf('isStaleSubscriptionWrite') < set.indexOf('unsupported currency'));
 });
 
-test('records held for a decision survive reconnecting to the same hub', async () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const source = [
-    functionBody(main, 'cacheSharedSubscriptions', 'persistSubscriptionState'),
-    functionBody(main, 'rememberOrphanedSubscriptions', 'currentHubIdentity'),
-    functionBody(main, 'orphanedSubscriptions', 'pendingOrphanedSubscriptions'),
-    functionBody(main, 'pendingOrphanedSubscriptions', 'adoptOrphanedSubscriptions'),
-    `async ${functionBody(main, 'refreshSharedSubscriptionsNow', 'maybeAdoptSharedSubscriptionRevision')}`
-  ].join('\n');
-
-  const context = vm.createContext({
-    settings: {
-      hubMode: 'client',
-      subscriptions: [{ id: 'mine' }],
-      subscriptionsOrphaned: { hubUrl: '', records: [] },
-      subscriptionsCacheHub: ''
-    },
-    hubSubscriptions: null,
-    hubSubscriptionsHub: '',
-    subscriptionOpIsCurrent: (hub) => hub === context.currentHubIdentity(),
-    subscriptionsAreShared: () => true,
-    currentHubIdentity: () => 'https://hub.example',
-    fetchSharedSubscriptions: async () => ({ updatedAt: '2026-08-02T09:00:00.000Z', subscriptions: [{ id: 'theirs' }] }),
-    writeSharedSubscriptionsNow: async () => {},
-    persistSubscriptionState: () => true,
-    console: { log() {} },
-    JSON
-  });
-  const refresh = () => vm.runInContext(`${source}\nrefreshSharedSubscriptionsNow({ seedFromLocal: true });`, context);
-
-  // Joining a hub that already has records sets this device's aside.
-  await refresh();
-  assert.deepEqual(plain(context.settings.subscriptionsOrphaned.records), [{ id: 'mine' }]);
-
-  // A restart, or any later mode change, reconciles against the same hub again.
-  // settings.subscriptions is now that hub's cache, so comparing it against the
-  // hub finds no differences — and used to answer that by clearing a set the
-  // user had not decided about yet.
-  await refresh();
-  assert.deepEqual(plain(context.settings.subscriptionsOrphaned.records), [{ id: 'mine' }]);
-  assert.deepEqual(plain(vm.runInContext('pendingOrphanedSubscriptions();', context)), [{ id: 'mine' }]);
-});
-
-test('a hub that cannot be reached never shows the previous hub records', () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const effective = [
-    functionBody(main, 'subscriptionsDocumentFor', 'effectiveSubscriptions'),
-    functionBody(main, 'effectiveSubscriptions', 'cacheSharedSubscriptions')
-  ].join('\n');
-  const run = (context) => plain(runViewFixture(`${effective}\neffectiveSubscriptions();`, {
-    subscriptionsAreShared: () => true,
-    currentHubIdentity: () => 'https://b.example',
-    ...context
-  }));
-
-  const cached = { subscriptions: [{ id: 'from-a' }] };
-  // Hub B is unreachable, so nothing was fetched and the document in hand is
-  // still hub A's. Showing it would describe hub B with hub A's records.
-  assert.deepEqual(
-    run({
-      hubSubscriptions: cached,
-      hubSubscriptionsHub: 'https://a.example',
-      settings: { subscriptions: [{ id: 'from-a' }], subscriptionsCacheHub: 'https://a.example' }
-    }),
-    []
-  );
-  // The on-disk copy answers when it belongs to this hub.
-  assert.deepEqual(
-    run({
-      hubSubscriptions: null,
-      hubSubscriptionsHub: '',
-      settings: { subscriptions: [{ id: 'from-b' }], subscriptionsCacheHub: 'https://b.example' }
-    }),
-    [{ id: 'from-b' }]
-  );
-  // An unmarked list is this device's own, waiting to be seeded.
-  assert.deepEqual(
-    run({
-      hubSubscriptions: null,
-      hubSubscriptionsHub: '',
-      settings: { subscriptions: [{ id: 'mine' }], subscriptionsCacheHub: '' }
-    }),
-    [{ id: 'mine' }]
-  );
-});
-
-test('a rejection from the hub the user just left does not empty the one they are on', async () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const source = [
-    functionBody(main, 'subscriptionsDocumentFor', 'effectiveSubscriptions'),
-    functionBody(main, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    functionBody(main, 'staleSubscriptionWriteError', 'writeSharedSubscriptions'),
-    `async ${functionBody(main, 'writeSharedSubscriptionsNow', 'rememberOrphanedSubscriptions')}`
-  ].join('\n');
-
-  const context = vm.createContext({
-    settings: { hubMode: 'client' },
-    hubSubscriptions: { updatedAt: 'v1', subscriptions: [] },
-    hubSubscriptionsHub: 'https://a.example',
-    hub: 'https://a.example',
-    currentHubIdentity: () => context.hub,
-    embeddedHub: null,
-    subscriptionsEndpoint: () => ({ url: 'https://a.example/api/subscriptions', headers: {} }),
-    // Hub A rejects the write as stale, and the user switches to hub B before the
-    // rejection arrives. Its body is hub A's list; caching it would describe hub
-    // B with hub A's records — or, as here, with an empty list hub B never had.
-    fetchFromHub: async () => {
-      context.hub = 'https://b.example';
-      return { status: 409, ok: false, json: async () => ({ updatedAt: 'a-v2', subscriptions: [] }) };
-    },
-    cacheSharedSubscriptions: (doc) => { context.cached = doc; return true; },
-    AbortSignal: { timeout: () => null },
-    JSON
-  });
-  vm.runInContext(source, context);
-
-  await assert.rejects(
-    () => vm.runInContext("writeSharedSubscriptionsNow([{ id: 'x' }], 'https://a.example', 'v1');", context),
-    /stale_write/
-  );
-  assert.equal(context.cached, undefined);
-
-  // Staying put, the same rejection is worth caching: it is the hub's current list.
-  context.hub = 'https://a.example';
-  context.fetchFromHub = async () => ({ status: 409, ok: false, json: async () => ({ updatedAt: 'a-v2', subscriptions: [{ id: 'theirs' }] }) });
-  await assert.rejects(() => vm.runInContext("writeSharedSubscriptionsNow([{ id: 'x' }], 'https://a.example', 'v1');", context), /stale_write/);
-  assert.deepEqual(plain(context.cached), { updatedAt: 'a-v2', subscriptions: [{ id: 'theirs' }] });
-});
-
-test('hub reads and writes run one at a time, in the order they were asked for', async () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const source = [
-    functionBody(main, 'subscriptionsDocumentFor', 'effectiveSubscriptions'),
-    functionBody(main, 'queueSubscriptionOp', 'subscriptionOpIsCurrent'),
-    functionBody(main, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    functionBody(main, 'writeSharedSubscriptions', 'writeSharedSubscriptionsNow'),
-    `async ${functionBody(main, 'writeSharedSubscriptionsNow', 'rememberOrphanedSubscriptions')}`,
-    functionBody(main, 'refreshSharedSubscriptions', 'refreshSharedSubscriptionsNow'),
-    `async ${functionBody(main, 'refreshSharedSubscriptionsNow', 'maybeAdoptSharedSubscriptionRevision')}`
-  ].join('\n');
-
-  const build = () => {
-    const context = vm.createContext({
-      settings: {
-        hubMode: 'client',
-        subscriptions: [],
-        subscriptionsOrphaned: { hubUrl: '', records: [] },
-        subscriptionsCacheHub: 'https://hub.example'
-      },
-      hubSubscriptions: { updatedAt: 'v0', subscriptions: [] },
-      hubSubscriptionsHub: 'https://hub.example',
-      subscriptionQueues: new Map(),
-      AbortSignal: { timeout: () => null },
-      subscriptionsAreShared: () => true,
-      currentHubIdentity: () => 'https://hub.example',
-      embeddedHub: null,
-      // The hub's state, so a read really does observe whatever the last write left.
-      server: { updatedAt: 'v0', subscriptions: [] },
-      log: [],
-      subscriptionsEndpoint: () => ({ url: 'https://hub.example/api/subscriptions', headers: {} }),
-      // Deliberately slow, so an unserialized read would have every chance to
-      // overtake a write and observe the state before it.
-      fetchSharedSubscriptions: async () => {
-        await new Promise((resolve) => setTimeout(resolve, 5));
-        context.log.push(`read:${context.server.updatedAt}`);
-        return { ...context.server };
-      },
-      fetchFromHub: async (_url, init) => {
-        await new Promise((resolve) => setTimeout(resolve, 5));
-        const body = JSON.parse(init.body);
-        context.server = { updatedAt: body.subscriptions[0].id, subscriptions: body.subscriptions };
-        context.log.push(`write:${context.server.updatedAt}`);
-        return { ok: true, status: 200, json: async () => ({ ...context.server }) };
-      },
-      cacheSharedSubscriptions: (doc, hub) => {
-        context.cached = doc;
-        context.hubSubscriptions = doc;
-        context.hubSubscriptionsHub = hub;
-        return true;
-      },
-      rememberOrphanedSubscriptions: () => false,
-      persistSubscriptionState: () => true,
-      console: { log() {} },
-      setTimeout,
-      Promise,
-      JSON
-    });
-    vm.runInContext(source, context);
-    return context;
-  };
-
-  // A read started while a write is still in flight would answer with the state
-  // before it, land last because it was quicker, and leave the saved record
-  // invisible. The lane means the read cannot start until the write is done.
-  const a = build();
-  const write = vm.runInContext("writeSharedSubscriptions([{ id: 'saved' }], 'v0');", a);
-  const read = vm.runInContext('refreshSharedSubscriptions({});', a);
-  await Promise.all([write, read]);
-  assert.deepEqual(a.log, ['write:saved', 'read:saved']);
-  assert.equal(a.cached.updatedAt, 'saved');
-
-  // And the same the other way round, which is the case the epoch used to cover.
-  const b = build();
-  const first = vm.runInContext('refreshSharedSubscriptions({});', b);
-  const second = vm.runInContext("writeSharedSubscriptions([{ id: 'saved' }], 'v0');", b);
-  await Promise.all([first, second]);
-  assert.deepEqual(b.log, ['read:v0', 'write:saved']);
-  assert.equal(b.cached.updatedAt, 'saved');
-
-  // Two writes built on the same version, the second queued before the first came
-  // back. Ordering them is not licence to re-base the second on what the first
-  // left: its list was made without that change, and sending it under the token
-  // the first produced is how a row deleted a moment ago comes back.
-  const c = build();
-  const one = vm.runInContext("writeSharedSubscriptions([{ id: 'one' }], 'v0');", c);
-  const two = vm.runInContext("writeSharedSubscriptions([{ id: 'two' }], 'v0');", c);
-  await one;
-  await assert.rejects(() => two, /stale_write/);
-  assert.deepEqual(c.log, ['write:one']);
-  assert.equal(c.cached.updatedAt, 'one');
-});
-
-test('a failed operation does not block the lane behind it', async () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const queue = functionBody(main, 'queueSubscriptionOp', 'subscriptionOpIsCurrent');
-  const context = vm.createContext({
-    subscriptionQueues: new Map(),
-    currentHubIdentity: () => 'https://hub.example',
-    Promise
-  });
-  vm.runInContext(queue, context);
-
-  const ran = [];
-  context.boom = () => { ran.push('boom'); return Promise.reject(new Error('hub down')); };
-  context.after = () => { ran.push('after'); return Promise.resolve('ok'); };
-  // The caller still sees the failure, but one unreachable hub must not wedge
-  // every later read and write for the rest of the session.
-  await assert.rejects(() => vm.runInContext('queueSubscriptionOp(boom);', context), /hub down/);
-  assert.equal(await vm.runInContext('queueSubscriptionOp(after);', context), 'ok');
-  assert.deepEqual(ran, ['boom', 'after']);
-});
-
-test('a hub that accepts the connection and stops answering does not wedge the lane', async () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const source = [
-    functionBody(main, 'queueSubscriptionOp', 'subscriptionOpIsCurrent'),
-    `async ${functionBody(main, 'fetchSharedSubscriptions', 'staleSubscriptionWriteError')}`
-  ].join('\n');
-
-  const context = vm.createContext({
-    settings: { hubMode: 'client' },
-    embeddedHub: null,
-    subscriptionQueues: new Map(),
-    currentHubIdentity: () => 'https://hub.example',
-    subscriptionsEndpoint: () => ({ url: 'https://hub.example/api/subscriptions', headers: {} }),
-    // Records the deadline each request was given, and stands in for a socket
-    // that stays open: the first request ends only because the deadline ends it.
-    AbortSignal: { timeout: (ms) => ({ ms }) },
-    deadlines: [],
-    fetchFromHub: async (_url, init) => {
-      context.deadlines.push(init?.signal?.ms);
-      if (context.deadlines.length === 1) {
-        await new Promise((resolve) => setTimeout(resolve, 1));
-        throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
-      }
-      return { ok: true, status: 200, json: async () => ({ updatedAt: 'v1', subscriptions: [] }) };
-    },
-    setTimeout,
-    Promise
-  });
-  vm.runInContext(source, context);
-
-  await assert.rejects(() => vm.runInContext('queueSubscriptionOp(() => fetchSharedSubscriptions());', context), /aborted/);
-  // Without a deadline the first request would still be open, and this one — and
-  // every save after it — would wait behind it until the app restarted.
-  const answered = await vm.runInContext('queueSubscriptionOp(() => fetchSharedSubscriptions());', context);
-  assert.equal(answered.updatedAt, 'v1');
-  assert.deepEqual(context.deadlines, [15_000, 15_000]);
-});
-
-test('a save queued against one hub is not written to the one the user moved to', async () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const source = [
-    functionBody(main, 'subscriptionsDocumentFor', 'effectiveSubscriptions'),
-    functionBody(main, 'queueSubscriptionOp', 'subscriptionOpIsCurrent'),
-    functionBody(main, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    functionBody(main, 'writeSharedSubscriptions', 'writeSharedSubscriptionsNow'),
-    `async ${functionBody(main, 'writeSharedSubscriptionsNow', 'rememberOrphanedSubscriptions')}`
-  ].join('\n');
-
-  const context = vm.createContext({
-    settings: { hubMode: 'client' },
-    embeddedHub: null,
-    subscriptionQueues: new Map(),
-    hub: 'https://a.example',
-    currentHubIdentity: () => context.hub,
-    hubSubscriptions: { updatedAt: 'a-v1', subscriptions: [] },
-    hubSubscriptionsHub: 'https://a.example',
-    subscriptionsEndpoint: () => ({ url: `${context.hub}/api/subscriptions`, headers: {} }),
-    AbortSignal: { timeout: () => null },
-    written: [],
-    fetchFromHub: async (url) => {
-      context.written.push(url);
-      return { ok: true, status: 200, json: async () => ({ updatedAt: 'v2', subscriptions: [] }) };
-    },
-    cacheSharedSubscriptions: () => true,
-    staleSubscriptionWriteError: () => new Error('stale_write'),
-    Promise,
-    JSON
-  });
-  vm.runInContext(source, context);
-
-  // Hold the lane so the save is still queued when the user switches hubs.
-  let release;
-  const held = new Promise((resolve) => { release = resolve; });
-  context.hold = () => held;
-  const holding = vm.runInContext('queueSubscriptionOp(hold);', context);
-  const queued = vm.runInContext("writeSharedSubscriptions([{ id: 'mine' }]);", context);
-  context.hub = 'https://b.example';
-  release();
-  await holding;
-
-  await assert.rejects(() => queued, /hub changed/);
-  // Not merely unsaved: the records the user entered against A must not reach B
-  // at all, least of all based on an updatedAt that was never read from it.
-  assert.deepEqual(context.written, []);
-});
-
-test('a hub that is slow to answer does not hold up the one in front of the user', async () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const context = vm.createContext({
-    subscriptionQueues: new Map(),
-    hub: 'https://slow.example',
-    currentHubIdentity: () => context.hub,
-    Promise
-  });
-  vm.runInContext(functionBody(main, 'queueSubscriptionOp', 'subscriptionOpIsCurrent'), context);
-
-  const ran = [];
-  let finish;
-  const stall = new Promise((resolve) => { finish = resolve; });
-  const release = () => { ran.push('slow'); finish(); };
-  context.slow = () => stall;
-  context.quick = () => { ran.push('quick'); return Promise.resolve('quick'); };
-
-  const stalled = vm.runInContext('queueSubscriptionOp(slow);', context);
-  context.hub = 'https://near.example';
-  // Ordering is only worth anything against one shared document. Behind a single
-  // lane this would wait on a hub the user has already left.
-  assert.equal(await vm.runInContext('queueSubscriptionOp(quick);', context), 'quick');
-  assert.deepEqual(ran, ['quick']);
-
-  release();
-  await stalled;
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  // And the lanes are gone once idle, rather than one per hub ever typed.
-  assert.equal(context.subscriptionQueues.size, 0);
-});
-
-test('a version broadcast while an operation is in flight is compared again once it settles', async () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const source = [
-    functionBody(main, 'subscriptionsDocumentFor', 'effectiveSubscriptions'),
-    functionBody(main, 'queueSubscriptionOp', 'subscriptionOpIsCurrent'),
-    functionBody(main, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    functionBody(main, 'runSubscriptionCatchUp', 'saveSubscriptions')
-  ].join('\n');
-
-  // `leaves` is the version the operation holding the lane caches before it
-  // finishes. That is the whole difference between the two cases below, and it
-  // is not knowable when the frame arrives — only after.
-  const run = async (leaves) => {
-    const context = vm.createContext({
-      subscriptionQueues: new Map(),
-      hubSubscriptions: { updatedAt: 'v1', subscriptions: [] },
-      hubSubscriptionsHub: 'https://a.example',
-      currentHubIdentity: () => 'https://a.example',
-      fetched: 0,
-      pushed: 0,
-      pushSettingsToRenderer: () => { context.pushed += 1; },
-      refreshSharedSubscriptionsNow: async () => {
-        context.fetched += 1;
-        context.hubSubscriptions = { updatedAt: 'v2', subscriptions: [{ id: 'theirs' }] };
-        return true;
-      },
-      Promise
-    });
-    vm.runInContext(source, context);
-
-    let release;
-    const held = new Promise((resolve) => { release = resolve; });
-    context.hold = () => held.then(() => {
-      context.hubSubscriptions = { updatedAt: leaves, subscriptions: [] };
-    });
-    const holding = vm.runInContext('queueSubscriptionOp(hold);', context);
-
-    // The frame lands while that operation is still running, and is the only
-    // notice this device gets — nothing arrives afterwards to repeat it.
-    const catchUp = vm.runInContext("runSubscriptionCatchUp('v2');", context);
-    release();
-    await holding;
-    await catchUp;
-    return context;
-  };
-
-  // Its own write: the hub broadcast v2 because this device wrote it, and the
-  // write's own response leaves the document at v2. Nothing left to fetch, so
-  // recording a subscription must not cost a read back of what was just sent.
-  const afterWrite = await run('v2');
-  assert.equal(afterWrite.fetched, 0);
-  assert.equal(afterWrite.pushed, 0);
-
-  // A read already in flight when the broadcast landed answers with the document
-  // from before the write, and caches it. Deciding at frame time would have
-  // discarded the only notice of it, leaving this device on the old list.
-  const afterRead = await run('v1');
-  assert.equal(afterRead.fetched, 1);
-  assert.equal(afterRead.pushed, 1);
-});
-
-test('a stats frame stamped with a newer subscription version is read back, once', async () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const source = [
-    functionBody(main, 'subscriptionsAreShared', 'subscriptionsDocumentFor'),
-    functionBody(main, 'subscriptionsDocumentFor', 'effectiveSubscriptions'),
-    functionBody(main, 'maybeAdoptSharedSubscriptionRevision', 'runSubscriptionCatchUp')
-  ].join('\n');
-
-  const context = vm.createContext({
-    settings: { hubMode: 'client' },
-    subscriptionQueues: new Map(),
-    hubSubscriptions: { updatedAt: 'v1', subscriptions: [] },
-    hubSubscriptionsHub: 'https://a.example',
-    currentHubIdentity: () => 'https://a.example',
-    lastSubscriptionCatchUp: { hub: '', version: '', at: 0 },
-    SUBSCRIPTION_RETRY_MS: 60000,
-    now: 1_000_000,
-    Date: { now: () => context.now },
-    reads: 0,
-    runSubscriptionCatchUp: () => { context.reads += 1; return Promise.resolve(); }
-  });
-  vm.runInContext(source, context);
-  const push = (stats) => vm.runInContext(`maybeAdoptSharedSubscriptionRevision(${JSON.stringify(stats)});`, context);
-
-  // The steady state: the hub is stamping every frame with the version this
-  // device already holds, and none of them costs a request. This is what
-  // replaced the periodic read, so it has to be free.
-  push({ subscriptionsUpdatedAt: 'v1' });
-  assert.equal(context.reads, 0);
-
-  // Another device wrote. Landing it settles the question — the document in hand
-  // now matches what the hub keeps stamping.
-  push({ subscriptionsUpdatedAt: 'v2' });
-  assert.equal(context.reads, 1);
-  context.hubSubscriptions = { updatedAt: 'v2', subscriptions: [] };
-  push({ subscriptionsUpdatedAt: 'v2' });
-  assert.equal(context.reads, 1);
-
-  // A local collector's own stats carry no stamp. Reading that as "the hub holds
-  // nothing" would take the records off the screen.
-  push({});
-  push({ subscriptionsUpdatedAt: null });
-  assert.equal(context.reads, 1);
-
-  // This one does not land — the document in hand stays at v2. Frames arrive on
-  // every ingest from every device, so a hub serving /api/stats but failing
-  // /api/subscriptions would be asked again on each one.
-  push({ subscriptionsUpdatedAt: 'v3' });
-  assert.equal(context.reads, 2);
-  push({ subscriptionsUpdatedAt: 'v3' });
-  push({ subscriptionsUpdatedAt: 'v3' });
-  assert.equal(context.reads, 2);
-
-  // The wait is a floor on retrying the same version, not a polling interval:
-  // a transient failure still heals on its own …
-  context.now += 60_000;
-  push({ subscriptionsUpdatedAt: 'v3' });
-  assert.equal(context.reads, 3);
-
-  // … and a version that moves is news again, tried at once rather than waited out.
-  push({ subscriptionsUpdatedAt: 'v4' });
-  assert.equal(context.reads, 4);
-
-  // Local mode has no shared list to be overtaken.
-  context.settings.hubMode = 'local';
-  push({ subscriptionsUpdatedAt: 'v5' });
-  assert.equal(context.reads, 4);
-
+test('both pushed and requested stats report shared subscription revisions', () => {
+  const main = mainProcessSource;
   // The stamp is only useful if both stats paths consult it: the stream while it
   // is up, and the widget's own read when it is not.
   assert.match(functionBody(main, 'sendPush', 'statsHistoryRevision'), /maybeAdoptSharedSubscriptionRevision\(/);
-  assert.match(main, /const fetched = await \(options\?\.force === true && options\?\.feedback === true \? refreshManualStats\(\) : fetchStats\(options\)\);/);
-  assert.match(main, /const stats = latestStats \|\| current;[\s\S]{0,300}maybeAdoptSharedSubscriptionRevision\(stats\);/);
+  const statsRead = main.slice(main.indexOf("ipcMain.handle('stats:get',"), main.indexOf("ipcMain.handle('devices:delete',"));
+  assert.match(statsRead, /maybeAdoptSharedSubscriptionRevision\(stats\);/);
   // And there is no periodic subscription read left behind it. One existed while
   // the stamp did not; keeping it would spend a request every five minutes per
   // device to be told what every frame already says.
   assert.doesNotMatch(main, /maybeRefreshSharedSubscriptions/);
 });
 
-test('coming back to a hub does not write against the other hub token', async () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const source = [
-    functionBody(main, 'subscriptionsDocumentFor', 'effectiveSubscriptions'),
-    functionBody(main, 'queueSubscriptionOp', 'subscriptionOpIsCurrent'),
-    functionBody(main, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    functionBody(main, 'writeSharedSubscriptions', 'writeSharedSubscriptionsNow'),
-    `async ${functionBody(main, 'writeSharedSubscriptionsNow', 'rememberOrphanedSubscriptions')}`
-  ].join('\n');
-
-  const context = vm.createContext({
-    settings: { hubMode: 'client' },
-    embeddedHub: null,
-    subscriptionQueues: new Map(),
-    hub: 'https://a.example',
-    currentHubIdentity: () => context.hub,
-    // A → B → A: hub B's document is still the one installed, because A's own
-    // refresh has not replaced it yet. The queued-hub check passes — A really is
-    // in front of the user — and only the document says otherwise.
-    hubSubscriptions: { updatedAt: 'b-v9', subscriptions: [{ id: 'b-record' }] },
-    hubSubscriptionsHub: 'https://b.example',
-    subscriptionsEndpoint: () => ({ url: `${context.hub}/api/subscriptions`, headers: {} }),
-    AbortSignal: { timeout: () => null },
-    sent: [],
-    fetchFromHub: async (url, init) => {
-      context.sent.push({ url, base: JSON.parse(init.body).baseUpdatedAt });
-      return { ok: true, status: 200, json: async () => ({ updatedAt: 'a-v2', subscriptions: [] }) };
-    },
-    cacheSharedSubscriptions: () => true,
-    staleSubscriptionWriteError: () => new Error('stale_write'),
-    Promise,
-    JSON
-  });
-  vm.runInContext(source, context);
-
-  // An edit made while B was on screen claims B's token. Sent to A it claims to
-  // have read a list that was never A's, and an A carrying the same token would
-  // accept it outright, over records this device has never seen. Refused here
-  // instead, which tells the user to look at what A actually holds.
-  await assert.rejects(
-    () => vm.runInContext("writeSharedSubscriptions([{ id: 'mine' }], 'b-v9');", context),
-    /stale_write/
-  );
-  assert.deepEqual(plain(context.sent), []);
-
-  // With A's own document in hand and an edit built on it, the write goes out —
-  // carrying the version it was built from, which is what keeps 409 meaningful.
-  context.hubSubscriptions = { updatedAt: 'a-v1', subscriptions: [] };
-  context.hubSubscriptionsHub = 'https://a.example';
-  await vm.runInContext("writeSharedSubscriptions([{ id: 'mine' }], 'a-v1');", context);
-  assert.deepEqual(plain(context.sent), [{ url: 'https://a.example/api/subscriptions', base: 'a-v1' }]);
-
-  // And an edit built on a version this device has already moved past is stale
-  // for the same reason another device's write is, without a round trip to hear it.
-  context.hubSubscriptions = { updatedAt: 'a-v2', subscriptions: [{ id: 'theirs' }] };
-  context.sent = [];
-  await assert.rejects(
-    () => vm.runInContext("writeSharedSubscriptions([{ id: 'mine' }], 'a-v1');", context),
-    /stale_write/
-  );
-  assert.deepEqual(plain(context.sent), []);
-
-  // Adopting set-aside records merges into the document in hand, so it has to ask
-  // the same question — otherwise B's records join A's list as though entered here.
-  const adopt = functionBody(main, 'adoptOrphanedSubscriptions', 'subscriptionWriteFailureCode');
-  assert.doesNotMatch(adopt, /hubSubscriptions\?\./);
-  assert.match(adopt, /subscriptionsDocumentFor\(/);
-});
-
 test('an edit is saved against the version its form was opened on', async () => {
   const app = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'renderer', 'app.js'), 'utf8');
   const source = [
-    functionBody(app, 'setSubscriptionFormOpen', 'seedSubscriptionPlanName'),
+    functionBody(app, 'setSubscriptionFormOpen'),
     functionBody(app, 'subscriptionSettingsVersion', 'applySubscriptionSettings'),
     functionBody(app, 'applySubscriptionSettings', 'saveSubscriptions'),
     `async ${functionBody(app, 'saveSubscriptions', 'subscriptionWriteErrorKey')}`,
@@ -5695,6 +4757,7 @@ test('an edit is saved against the version its form was opened on', async () => 
   ].join('\n');
 
   const context = vm.createContext({
+    subscriptionText: require('../../src/shared/subscriptionText'),
     els: {},
     state: { settings: { subscriptionsHub: 'https://a.example', subscriptionsUpdatedAt: 'v1' }, subscriptionFormBase: null },
     hub: 'https://a.example',
@@ -5714,9 +4777,10 @@ test('an edit is saved against the version its form was opened on', async () => 
         getSettings: async () => ({ subscriptionsHub: context.hub, subscriptionsUpdatedAt: context.onHub })
       }
     },
-    renderSubscriptionSettings: () => {},
+    renderSubscriptionWrite: () => {},
     syncSubscriptionAddControl: () => {},
-    resetSubscriptionForm: () => { context.formReset = true; },
+    setSubscriptionSheetOpen: () => {},
+    unmountSubscriptionEditor: () => { context.formReset = true; },
     Promise
   });
   vm.runInContext(source, context);
@@ -5794,346 +4858,40 @@ test('an edit is saved against the version its form was opened on', async () => 
     app,
     /state\.settings = await window\.tokenMonitor\.(saveSubscriptions|adoptOrphanedSubscriptions|discardOrphanedSubscriptions)/
   );
-  for (const channel of ['saveSubscriptions', 'adoptOrphanedSubscriptions', 'discardOrphanedSubscriptions']) {
-    assert.match(app, new RegExp(`applySubscriptionSettings\\(await window\\.tokenMonitor\\.${channel}\\(`));
-  }
 });
 
-test('a form opened on a hub is not written into this device own list instead', async () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const source = [
-    functionBody(main, 'hubChangedError', 'subscriptionsEndpoint'),
-    `async ${functionBody(main, 'saveSubscriptions', 'stopSyncCollector')}`
-  ].join('\n');
-
+test('widget decisions follow the visible notice until a new Hub has actually rendered', async () => {
+  const app = readRendererFile('app.js');
+  const notice = { classList: { toggle() {} } };
+  const actions = {};
+  const button = name => ({ addEventListener: (_, click) => { actions[name] = click; } });
+  const calls = [];
+  const received = [];
   const context = vm.createContext({
-    pluginRuntime: null,
-    // Switched to local mode with the hub still configured, which is the state
-    // the mode switch leaves behind. Only the mode says which list is in front of
-    // the user, so only the mode can say which one an edit belongs to.
-    settings: { hubMode: 'local', hubUrl: 'https://a.example', subscriptions: [{ id: 'cached' }], subscriptionsCacheHub: 'https://a.example' },
-    subscriptionsAreShared: () => false,
-    currentHubIdentity: () => '',
-    subscriptionDisplay: { normalizeSubscriptions: (list) => list },
-    normalizeCurrency: (value) => value,
-    saveSettings: () => { context.saved = true; return true; },
-    settingsForRenderer: () => ({}),
-    writeSharedSubscriptions: async () => { context.wrote = true; },
-    Promise,
-    String,
-    Object
+    state: { settings: { subscriptionsHub: 'a', subscriptionsOrphaned: [{ id: 'mine' }] } },
+    els: { subscriptionOrphanNotice: notice, subscriptionOrphanAdopt: button('adopt'), subscriptionOrphanDiscard: button('discard') },
+    window: { tokenMonitor: {
+      adoptOrphanedSubscriptions: async hub => { calls.push(['adopt', hub]); return 'adopted'; },
+      discardOrphanedSubscriptions: async hub => { calls.push(['discard', hub]); return 'discarded'; }
+    } },
+    applySubscriptionSettings: value => received.push(value),
+    renderSubscriptionSettings: () => {}
   });
-  vm.runInContext(source, context);
-
-  // The form was composed against hub A's list. Landing it here would take those
-  // records as this device's own — subscriptionsCacheHub cleared, ownership
-  // handed over — on the strength of an edit that was never about this list.
-  await assert.rejects(
-    () => vm.runInContext("saveSubscriptions([{ id: 'mine' }], { hub: 'https://a.example', updatedAt: 'a-v1' });", context),
-    /hub changed/
-  );
-  assert.equal(context.saved, undefined);
-  assert.equal(context.wrote, undefined);
-  assert.equal(context.settings.subscriptionsCacheHub, 'https://a.example');
-  assert.deepEqual(plain(context.settings.subscriptions), [{ id: 'cached' }]);
-
-  // A form opened in local mode carries the empty identity and saves normally.
-  await vm.runInContext("saveSubscriptions([{ id: 'mine' }], { hub: '', updatedAt: '' });", context);
-  assert.equal(context.saved, true);
-  assert.equal(context.settings.subscriptionsCacheHub, '');
-});
-
-test('adopting set-aside records keeps whatever the hub gained while it waited', async () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const source = [
-    functionBody(main, 'subscriptionsDocumentFor', 'effectiveSubscriptions'),
-    functionBody(main, 'queueSubscriptionOp', 'subscriptionOpIsCurrent'),
-    functionBody(main, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    `async ${functionBody(main, 'writeSharedSubscriptionsNow', 'rememberOrphanedSubscriptions')}`,
-    `async ${functionBody(main, 'adoptOrphanedSubscriptions', 'subscriptionWriteFailureCode')}`
-  ].join('\n');
-
-  const context = vm.createContext({
-    settings: { hubMode: 'client', subscriptionsOrphaned: { hubUrl: 'https://a.example', records: [{ id: 'mine' }] } },
-    embeddedHub: null,
-    subscriptionQueues: new Map(),
-    currentHubIdentity: () => 'https://a.example',
-    hubSubscriptions: { updatedAt: 'a-v1', subscriptions: [] },
-    hubSubscriptionsHub: 'https://a.example',
-    pendingOrphanedSubscriptions: () => context.settings.subscriptionsOrphaned.records,
-    subscriptionsEndpoint: () => ({ url: 'https://a.example/api/subscriptions', headers: {} }),
-    AbortSignal: { timeout: () => null },
-    sent: [],
-    fetchFromHub: async (_url, init) => {
-      const body = JSON.parse(init.body);
-      context.sent.push({ base: body.baseUpdatedAt, ids: body.subscriptions.map((entry) => entry.id) });
-      return { ok: true, status: 200, json: async () => ({ updatedAt: 'a-v3', subscriptions: body.subscriptions }) };
-    },
-    cacheSharedSubscriptions: () => true,
-    staleSubscriptionWriteError: () => new Error('stale_write'),
-    settingsForRenderer: () => ({}),
-    saveSettings: () => true,
-    setTimeout,
-    Promise,
-    JSON
-  });
-  vm.runInContext(source, context);
-
-  // Already in the lane, and it moves the hub on: another device's record arrives
-  // and the document the merge would have read becomes the one before it.
-  context.ahead = async () => {
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    context.hubSubscriptions = { updatedAt: 'a-v2', subscriptions: [{ id: 'theirs' }] };
-  };
-  const queued = vm.runInContext('queueSubscriptionOp(ahead);', context);
-  const adopting = vm.runInContext('adoptOrphanedSubscriptions();', context);
-  await Promise.all([queued, adopting]);
-
-  // Merging outside the lane would pair a-v1's list with a-v2's token: current
-  // enough for the hub to accept, and 'theirs' would be gone without a word.
-  assert.deepEqual(plain(context.sent), [{ base: 'a-v2', ids: ['theirs', 'mine'] }]);
-  assert.deepEqual(plain(context.settings.subscriptionsOrphaned), { hubUrl: '', records: [] });
-});
-
-test('switching hubs does not wait out the old hub request before starting', () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const startMode = functionBody(main, 'startMode', 'reconcileSharedSubscriptions');
-  // The mode queue orders hub infrastructure so a port edit cannot finish behind
-  // the mode change that preceded it. Subscriptions are not part of that — they
-  // have a lane of their own, per hub — and awaiting them here makes the next
-  // hub's stream and collector wait out this one's 15s deadline with nothing on
-  // screen.
-  assert.doesNotMatch(startMode, /await reconcileSharedSubscriptions/);
-  assert.match(startMode, /reconcileSharedSubscriptions\(\);/);
-  // Nothing awaits it any more, so it has to keep its own failures rather than
-  // surface them as an unhandled rejection.
-  assert.match(functionBody(main, 'reconcileSharedSubscriptions', 'restartDeviceRuntimeForMode'), /\} catch \(error\) \{/);
-});
-
-test('iCloud subscription writes discard results from a replaced runtime', async () => {
-  const source = [
-    functionBody(mainProcessSource, 'queueSubscriptionOp', 'subscriptionOpIsCurrent'),
-    functionBody(mainProcessSource, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    functionBody(mainProcessSource, 'hubChangedError', 'subscriptionsEndpoint'),
-    functionBody(mainProcessSource, 'currentHubIdentity', 'subscriptionDocumentVersion'),
-    `async ${functionBody(mainProcessSource, 'saveSubscriptions', 'stopSyncCollector')}`
-  ].join('\n');
-  let resolveSave;
-  let saveCalls = 0;
-  const pendingSave = new Promise((resolve) => { resolveSave = resolve; });
-  const runtime = {
-    saveSubscriptions: () => { saveCalls += 1; return pendingSave; }
-  };
-  const context = vm.createContext({
-    settings: { hubMode: 'icloud' },
-    subscriptionQueues: new Map(),
-    icloudRuntimeHandle: runtime,
-    effectiveHubConfig: () => ({ url: '' }),
-    subscriptionsAreShared: () => true,
-    cacheCalls: [],
-    cacheSharedSubscriptions: (...args) => { context.cacheCalls.push(args); },
-    pushCalls: 0,
-    pushSettingsToRenderer: () => { context.pushCalls += 1; },
-    settingsForRenderer: () => ({ ok: true }),
-    Promise,
-    String,
-    Object
-  });
-  vm.runInContext(source, context);
-
-  const saving = vm.runInContext("saveSubscriptions([{ id: 'mine' }], { hub: 'icloud', updatedAt: 'v1' });", context);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(saveCalls, 1);
-  context.icloudRuntimeHandle = { saveSubscriptions: async () => ({}) };
-  resolveSave({ winner: { updatedAt: 'v2', subscriptions: [{ id: 'mine' }] }, revisionToken: 'v2' });
-
-  await assert.rejects(() => saving, (error) => error.code === 'hub_changed');
-  assert.deepEqual(plain(context.cacheCalls), []);
-  assert.equal(context.pushCalls, 0);
-});
-
-test('iCloud adoption keeps orphan records when the saving runtime is replaced', async () => {
-  const source = [
-    functionBody(mainProcessSource, 'queueSubscriptionOp', 'subscriptionOpIsCurrent'),
-    functionBody(mainProcessSource, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    functionBody(mainProcessSource, 'hubChangedError', 'subscriptionsEndpoint'),
-    functionBody(mainProcessSource, 'currentHubIdentity', 'subscriptionDocumentVersion'),
-    functionBody(mainProcessSource, 'orphanedSubscriptions', 'pendingOrphanedSubscriptions'),
-    functionBody(mainProcessSource, 'pendingOrphanedSubscriptions', 'adoptOrphanedSubscriptions'),
-    `async ${functionBody(mainProcessSource, 'adoptOrphanedSubscriptions', 'subscriptionWriteFailureCode')}`
-  ].join('\n');
-  let resolveSave;
-  const pendingSave = new Promise((resolve) => { resolveSave = resolve; });
-  const runtime = {
-    getSubscriptions: () => ({ subscriptions: [], revisionToken: 'v1' }),
-    saveSubscriptions: () => pendingSave
-  };
-  const context = vm.createContext({
-    settings: { hubMode: 'icloud', subscriptionsOrphaned: { hubUrl: 'icloud', records: [{ id: 'mine' }] } },
-    subscriptionQueues: new Map(),
-    icloudRuntimeHandle: runtime,
-    effectiveHubConfig: () => ({ url: '' }),
-    subscriptionsAreShared: () => true,
-    cacheCalls: [],
-    cacheSharedSubscriptions: (...args) => { context.cacheCalls.push(args); },
-    saveSettings: () => { context.saved = true; return true; },
-    settingsForRenderer: () => ({ ok: true }),
-    Promise,
-    String,
-    Object
-  });
-  vm.runInContext(source, context);
-
-  const adopting = vm.runInContext('adoptOrphanedSubscriptions();', context);
-  await new Promise((resolve) => setImmediate(resolve));
-  context.icloudRuntimeHandle = {};
-  resolveSave({ winner: { updatedAt: 'v2', subscriptions: [{ id: 'mine' }] }, revisionToken: 'v2' });
-
-  await assert.rejects(() => adopting, (error) => error.code === 'hub_changed');
-  assert.deepEqual(plain(context.cacheCalls), []);
-  assert.deepEqual(plain(context.settings.subscriptionsOrphaned.records), [{ id: 'mine' }]);
-  assert.equal(context.saved, undefined);
-});
-
-test('iCloud adoption retains orphaned records when another writer wins the local snapshot', async () => {
-  const source = [
-    functionBody(mainProcessSource, 'queueSubscriptionOp', 'subscriptionOpIsCurrent'),
-    functionBody(mainProcessSource, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    functionBody(mainProcessSource, 'currentHubIdentity', 'subscriptionDocumentVersion'),
-    functionBody(mainProcessSource, 'orphanedSubscriptions', 'pendingOrphanedSubscriptions'),
-    functionBody(mainProcessSource, 'pendingOrphanedSubscriptions', 'adoptOrphanedSubscriptions'),
-    `async ${functionBody(mainProcessSource, 'adoptOrphanedSubscriptions', 'subscriptionWriteFailureCode')}`
-  ].join('\n');
-
-  const orphan = normalizeSubscriptions([{
-    id: 'mine', provider: 'codex', kind: 'recurring', startDate: '2026-01-01',
-    amountMinor: 2000, currency: 'USD', updatedAt: '2026-01-02T00:00:00.000Z'
-  }])[0];
-  for (const { winnerSubscriptions, errors, code } of [
-    { winnerSubscriptions: [], code: 'stale_write' },
-    { winnerSubscriptions: [{ ...orphan, amountMinor: 3000 }], code: 'stale_write' },
-    { winnerSubscriptions: null, code: 'icloud_adoption_unconfirmed' },
-    { winnerSubscriptions: [orphan], errors: [{ category: 'read-failed' }], code: 'icloud_adoption_unconfirmed' }
-  ]) {
-    const runtime = {
-      getSubscriptions: () => ({ subscriptions: [], revisionToken: 'v1' }),
-      saveSubscriptions: async () => ({
-        winner: winnerSubscriptions && { updatedAt: 'now', subscriptions: winnerSubscriptions },
-        revisionToken: winnerSubscriptions ? 'v2:other' : '',
-        errors
-      })
-    };
-    const context = vm.createContext({
-      settings: { hubMode: 'icloud', subscriptionsOrphaned: { hubUrl: 'icloud', records: [orphan] } },
-      subscriptionQueues: new Map(),
-      icloudRuntimeHandle: runtime,
-      effectiveHubConfig: () => ({ url: '' }),
-      subscriptionsAreShared: () => true,
-      cacheSharedSubscriptions: () => true,
-      saveSettings: () => { context.saved = true; return true; },
-      settingsForRenderer: () => ({}),
-      Promise,
-      String,
-      Object,
-      JSON,
-      Map
-    });
-    vm.runInContext(source, context);
-
-    await assert.rejects(
-      () => vm.runInContext('adoptOrphanedSubscriptions();', context),
-      (error) => error.code === code
-    );
-    assert.deepEqual(plain(context.settings.subscriptionsOrphaned.records), [orphan]);
-    assert.equal(context.saved, undefined);
-  }
-});
-
-test('iCloud adoption clears orphans when the winning snapshot contains their full records', async () => {
-  const source = [
-    functionBody(mainProcessSource, 'queueSubscriptionOp', 'subscriptionOpIsCurrent'),
-    functionBody(mainProcessSource, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    functionBody(mainProcessSource, 'currentHubIdentity', 'subscriptionDocumentVersion'),
-    functionBody(mainProcessSource, 'orphanedSubscriptions', 'pendingOrphanedSubscriptions'),
-    functionBody(mainProcessSource, 'pendingOrphanedSubscriptions', 'adoptOrphanedSubscriptions'),
-    `async ${functionBody(mainProcessSource, 'adoptOrphanedSubscriptions', 'subscriptionWriteFailureCode')}`
-  ].join('\n');
-  const orphan = normalizeSubscriptions([{
-    id: 'mine', provider: 'codex', kind: 'recurring', startDate: '2026-01-01',
-    amountMinor: 2000, currency: 'USD', updatedAt: '2026-01-02T00:00:00.000Z'
-  }])[0];
-  const runtime = {
-    getSubscriptions: () => ({ subscriptions: [], revisionToken: 'v1' }),
-    saveSubscriptions: async () => ({
-      winner: { updatedAt: 'now', subscriptions: normalizeSubscriptions([orphan]) },
-      revisionToken: 'v2:other'
-    })
-  };
-  const context = vm.createContext({
-    settings: { hubMode: 'icloud', subscriptionsOrphaned: { hubUrl: 'icloud', records: [orphan] } },
-    subscriptionQueues: new Map(),
-    icloudRuntimeHandle: runtime,
-    effectiveHubConfig: () => ({ url: '' }),
-    subscriptionsAreShared: () => true,
-    cacheSharedSubscriptions: () => true,
-    saveSettings: () => true,
-    settingsForRenderer: () => ({}),
-    Promise,
-    String,
-    Object,
-    JSON,
-    Map
-  });
-  vm.runInContext(source, context);
-
-  await vm.runInContext('adoptOrphanedSubscriptions();', context);
-  assert.deepEqual(plain(context.settings.subscriptionsOrphaned), { hubUrl: '', records: [] });
-});
-
-test('iCloud local seeding does not cache a result from a replaced runtime', async () => {
-  const source = [
-    functionBody(mainProcessSource, 'subscriptionOpIsCurrent', 'subscriptionsEndpoint'),
-    functionBody(mainProcessSource, 'currentHubIdentity', 'subscriptionDocumentVersion'),
-    `async ${functionBody(mainProcessSource, 'refreshSharedSubscriptionsNow', 'maybeAdoptSharedSubscriptionRevision')}`
-  ].join('\n');
-  let resolveSave;
-  const pendingSave = new Promise((resolve) => { resolveSave = resolve; });
-  const runtime = {
-    reconcile: async () => {},
-    getSubscriptions: () => null,
-    saveSubscriptions: () => pendingSave
-  };
-  const context = vm.createContext({
-    settings: {
-      hubMode: 'icloud',
-      subscriptions: [{ id: 'local' }],
-      subscriptionsCacheHub: '',
-      subscriptionsOrphaned: { hubUrl: '', records: [] }
-    },
-    hubSubscriptions: null,
-    hubSubscriptionsHub: '',
-    icloudRuntimeHandle: runtime,
-    effectiveHubConfig: () => ({ url: '' }),
-    subscriptionsAreShared: () => true,
-    cacheCalls: [],
-    cacheSharedSubscriptions: (...args) => { context.cacheCalls.push(args); return true; },
-    rememberCalls: 0,
-    rememberOrphanedSubscriptions: () => { context.rememberCalls += 1; },
-    persistSubscriptionState: () => true,
-    Promise,
-    String,
-    Object
-  });
-  vm.runInContext(source, context);
-
-  const refreshing = vm.runInContext('refreshSharedSubscriptionsNow({ seedFromLocal: true });', context);
-  await new Promise((resolve) => setImmediate(resolve));
-  context.icloudRuntimeHandle = {};
-  resolveSave({ winner: { updatedAt: 'v2', subscriptions: [{ id: 'local' }] }, revisionToken: 'v2' });
-
-  assert.equal(await refreshing, false);
-  assert.deepEqual(plain(context.cacheCalls), []);
-  assert.equal(context.rememberCalls, 0);
+  vm.runInContext([
+    functionBody(app, 'subscriptionSettingsVersion'),
+    functionBody(app, 'renderSubscriptionOrphanNotice'),
+    app.slice(app.indexOf('async function decideOrphanedSubscriptions('), app.indexOf('els.subscriptionScopeTabs?.addEventListener'))
+  ].join('\n'), context);
+  context.renderSubscriptionOrphanNotice();
+  context.state.settings.subscriptionsHub = 'b';
+  await actions.adopt();
+  context.renderSubscriptionOrphanNotice();
+  await actions.discard();
+  context.state.settings.subscriptionsOrphaned = [];
+  context.renderSubscriptionOrphanNotice();
+  await actions.discard();
+  assert.deepEqual(calls, [['adopt', 'a'], ['discard', 'b']]);
+  assert.deepEqual(received, ['adopted', 'discarded']);
 });
 
 test('GLM Home daily windows retain returned model names instead of the generic daily label', () => {
@@ -6259,4 +5017,57 @@ test('Home limit readings show a dash, not 0%, for a window with no reading', ()
   assert.equal(context.formatHomeLimitWindowValue({ remainingPercent: null, showMeter: false }, true), '—', 'used mode has no reading either');
   assert.equal(context.formatHomeLimitWindowValue({ remainingPercent: 0 }, false), '0%', 'a real zero still reads as exhausted');
   assert.equal(context.formatHomeLimitWindowValue({ usedPercent: 25 }, false), '75%');
+});
+
+test('Home shows Muse additional allowance as its token balance, not a USD reset line', () => {
+  const formatCompact = (value) => `${value / 1e9}B`;
+  const credits = {
+    productId: 'web', kind: 'billing', metric: 'credits', label: 'Additional balance',
+    remaining: 120, currency: 'USD', showMeter: false, resetDescription: '3B tokens left'
+  };
+  assert.deepEqual(limitProviderHomeWindow('muse', credits, { formatCompact }), {
+    ...credits, label: 'Additional tokens', value: '3B', resetDescription: ''
+  });
+  const unparsed = { ...credits, resetDescription: 'many tokens left' };
+  assert.equal(limitProviderHomeWindow('muse', unparsed, { formatCompact }).value, 'many');
+  const money = { ...credits, resetDescription: '' };
+  assert.equal(limitProviderHomeWindow('muse', money, { formatCompact }), money, 'without the token text the USD balance stays');
+  const weekly = { kind: 'weekly', usedPercent: 3, resetDescription: '9B tokens left' };
+  assert.equal(limitProviderHomeWindow('muse', weekly, { formatCompact }), weekly);
+  assert.equal(limitProviderHomeWindow('claude', credits, { formatCompact }), credits);
+});
+
+test('Home shows an Antigravity 5-hour lane blocked by its spent weekly quota as exhausted', () => {
+  const note = 'You have hit your weekly limit, the 5-hour limit does not currently apply. Your weekly limit will fully refresh in 20 hours, 50 minutes.';
+  const blocked = { kind: 'session', label: 'Claude/GPT 5-hour', usedPercent: null, showMeter: false, resetDescription: note };
+  const spent = { kind: 'weekly', label: 'Claude/GPT weekly', usedPercent: 100, resetsAt: '2026-12-17T00:00:00.000Z' };
+  const helpers = { formatCompact: String, windows: [blocked, spent] };
+  assert.deepEqual(limitProviderHomeWindow('antigravity', blocked, helpers), {
+    ...blocked, showMeter: true, remainingPercent: 0, usedPercent: 100, resetDescription: ''
+  });
+  const resetOwned = { ...blocked, resetsAt: '2026-12-16T21:00:00.000Z' };
+  assert.deepEqual(limitProviderHomeWindow('antigravity', resetOwned, { ...helpers, windows: [resetOwned, spent] }), {
+    ...resetOwned, showMeter: true, remainingPercent: 0, usedPercent: 100, resetDescription: ''
+  }, 'a reset on the blocked bucket keeps its countdown; only the note is cleared');
+  const otherGroup = { ...spent, label: 'Gemini weekly' };
+  assert.equal(limitProviderHomeWindow('antigravity', blocked, { ...helpers, windows: [blocked, otherGroup] }), blocked,
+    'another group\'s spent weekly quota does not block this lane');
+  const unavailable = { ...blocked, resetDescription: 'No five-hour reading.' };
+  assert.equal(limitProviderHomeWindow('antigravity', unavailable, { ...helpers, windows: [unavailable, spent] }), unavailable);
+  assert.equal(limitProviderHomeWindow('antigravity', spent, helpers), spent);
+});
+
+test('Antigravity compact Home keeps a spent weekly reset over its blocked 5-hour lane', () => {
+  const note = 'You have hit your weekly limit, the 5-hour limit does not currently apply.';
+  const windows = [
+    { kind: 'session', label: 'Gemini 5-hour', usedPercent: 23 },
+    { kind: 'weekly', label: 'Gemini weekly', usedPercent: 27 },
+    { kind: 'session', label: 'Claude/GPT 5-hour', usedPercent: null, showMeter: false, resetDescription: note },
+    { kind: 'weekly', label: 'Claude/GPT weekly', usedPercent: 100, resetsAt: '2026-12-17T00:00:00.000Z' }
+  ];
+  // Home picks from the raw readings, then reshapes what it keeps.
+  const picked = limitProviderCompactWindows('antigravity', windows)
+    .map((window) => limitProviderHomeWindow('antigravity', window, { formatCompact: String, windows }));
+  assert.deepEqual(picked.map((window) => window.label), ['Gemini 5-hour', 'Claude/GPT weekly']);
+  assert.equal(picked[1].resetsAt, '2026-12-17T00:00:00.000Z');
 });

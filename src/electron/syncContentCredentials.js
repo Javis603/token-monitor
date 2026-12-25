@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const { validTitleOwner } = require('../shared/syncContent');
 const { destinationBinding, sameDestination } = require('./syncContentRuntime');
 const opaque = value => typeof value === 'string'
   && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
@@ -26,6 +27,7 @@ function createSyncContentCredentialQueue(getStore) {
         changed = true;
       }
       rows.push([identity, { ...destinationBinding(value), identity,
+        ...(validTitleOwner(value.owner) ? { owner: value.owner } : {}),
         ...(legacy(records[identity].legacyIdentity) ? { legacyIdentity: records[identity].legacyIdentity } : {}) }]);
     }
     if (changed) store.writeDocument(document);
@@ -77,7 +79,7 @@ function createSyncContentCredentialQueue(getStore) {
     const document = store.readDocument();
     document.credentials.hub ||= {};
     document.credentials.hub.syncTitleCleanup ||= {};
-    document.credentials.hub.syncTitleCleanup[context.identity] = binding;
+    document.credentials.hub.syncTitleCleanup[context.identity] = { ...binding, ...(validTitleOwner(context.owner) ? { owner: context.owner } : {}) };
     store.writeDocument(document);
   }
   function remove(identity) {

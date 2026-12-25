@@ -6,7 +6,7 @@ const { normalizeManagedAccounts, normalizeCredential, refreshCredential,
 const { runWorkbuddyOAuthLogin } = require('./oauthLogin');
 
 function createWorkbuddyManagedAccounts({ getAccounts, setAccounts, saveSettings,
-  credentialStore, fetch, openExternal, onChanged, slotPersistence, now = Date.now }) {
+  credentialStore, fetch, chinaAuthFetch = fetch, openExternal, onChanged, slotPersistence, now = Date.now }) {
   let mutationLane = Promise.resolve();
   let login = null;
   const generations = new Map();
@@ -72,7 +72,8 @@ function createWorkbuddyManagedAccounts({ getAccounts, setAccounts, saveSettings
     login = attempt;
     try {
       const { credential, identity } = await runWorkbuddyOAuthLogin({
-        realm, fetch, openExternal, signal: attempt.controller.signal, now
+        realm, fetch: realm === 'cn' ? chinaAuthFetch : fetch,
+        openExternal, signal: attempt.controller.signal, now
       });
       return await serialize(async () => {
         if (login !== attempt || attempt.controller.signal.aborted) throw authError('CANCELED');
@@ -150,7 +151,9 @@ function createWorkbuddyManagedAccounts({ getAccounts, setAccounts, saveSettings
       flight = { controller, waiters: 0, generation: generation(account.id), account, stored };
       const ownedFlight = flight;
       flight.promise = (async () => {
-        const updated = await refreshCredential(credential, account, { fetch, signal: controller.signal, now });
+        const updated = await refreshCredential(credential, account, {
+          fetch: account.realm === 'cn' ? chinaAuthFetch : fetch, signal: controller.signal, now
+        });
         return serialize(async () => {
           const latest = accounts().find((item) => item.id === account.id);
           if (controller.signal.aborted || generation(account.id) !== ownedFlight.generation

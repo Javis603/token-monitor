@@ -185,3 +185,167 @@ test('Codex login renderer ignores stale flows and exposes explicit URL actions'
   assert.match(setup, /window\.tokenMonitor\.openExternal\(state\.codexLoginUrl\)/);
   assert.match(setup, /copyToClipboard\(state\.codexLoginUrl, codexCopyUrlButton\)/);
 });
+
+test('Codex login owner settles waiting state immediately without blocking on refreshStats', async () => {
+  const { create } = require(path.join(rendererDir, 'limits/providerOwners/codex.js'));
+  const accountShellApi = require(path.join(rendererDir, 'limits/accountShell.js'));
+
+  const makeEl = (id) => {
+    const classes = new Set();
+    return {
+      id,
+      textContent: '',
+      value: '',
+      open: false,
+      disabled: false,
+      children: [],
+      attributes: new Map(),
+      listeners: new Map(),
+      classList: {
+        add: (...names) => names.forEach((n) => classes.add(n)),
+        remove: (...names) => names.forEach((n) => classes.delete(n)),
+        toggle: (name, force) => {
+          if (force === undefined) {
+            if (classes.has(name)) classes.delete(name);
+            else classes.add(name);
+          } else if (force) {
+            classes.add(name);
+          } else {
+            classes.delete(name);
+          }
+        },
+        contains: (name) => classes.has(name)
+      },
+      setAttribute(name, value) { this.attributes.set(name, String(value)); },
+      getAttribute(name) { return this.attributes.get(name) ?? null; },
+      replaceChildren(...items) { this.children = items; },
+      addEventListener(type, fn) { this.listeners.set(type, fn); }
+    };
+  };
+
+  const ids = [
+    'codexSettingsToggle',
+    'codexAddAccountButton',
+    'codexCancelLoginButton',
+    'codexOpenLoginUrlButton',
+    'codexCopyLoginUrlButton',
+    'codexLoginStatus',
+    'codexWorkspaceSelection',
+    'codexWorkspaceSelect',
+    'codexConfirmWorkspaceButton',
+    'codexLoginUrlActions',
+    'codexLoginDetails',
+    'codexLoginOutput',
+    'codexAccountStatus',
+    'codexAccountList',
+    'codexAccountErrorMessage',
+    'codexAccountSwitchError'
+  ];
+  const elements = new Map(ids.map((id) => [id, makeEl(id)]));
+  const document = {
+    getElementById: (id) => elements.get(id) || null,
+    createElement: (tag) => makeEl(tag)
+  };
+
+  let onLoginStatusHandler = null;
+  let updatedAccounts = null;
+  let refreshStatsCalled = 0;
+  const savedAccount = {
+    id: 'codex-123456789abc',
+    email: 'user@example.com',
+    accountKey: 'sha256:abc',
+    workspaceKind: 'personal',
+    enabled: true
+  };
+  const settings = { codexManagedAccounts: [] };
+
+  const windowStub = {
+    TokenMonitorLegacyAccountList: {
+      create: () => ({
+        update: (accounts) => { updatedAccounts = accounts; },
+        refreshReadings: () => {}
+      })
+    },
+    tokenMonitor: {
+      codex: {
+        addAccount: async ({ flowId }) => {
+          onLoginStatusHandler?.({
+            flowId,
+            phase: 'output',
+            text: 'Opening browser...',
+            loginUrl: 'https://auth.openai.com/oauth/authorize?client_id=test'
+          });
+          return { ok: true, flowId, account: savedAccount, accounts: [savedAccount] };
+        },
+        accounts: async () => [savedAccount],
+        cancelLogin: async () => ({ ok: true, cancelled: true }),
+        selectWorkspace: async () => ({ ok: true }),
+        onLoginStatus: (cb) => { onLoginStatusHandler = cb; }
+      },
+      openExternal: async () => ({ ok: true })
+    }
+  };
+
+  const owner = create({
+    document,
+    window: windowStub,
+    providerLabel: 'Codex',
+    initial: {
+      codexSignInBusy: false,
+      codexLoginStatus: '',
+      codexWorkspaceChoices: [],
+      codexWorkspaceId: '',
+      codexLoginUrl: '',
+      codexLoginOutput: '',
+      codexAccountError: '',
+      codexSignInFlowId: '',
+      codexAccountExpanded: false
+    },
+    getSettings: () => settings,
+    getAccountContext: () => ({ settings }),
+    accountControl: { stateSignature: () => ['', '', ''], switchTo: () => {} },
+    getActiveAccount: () => null,
+    preserveScroll: (fn) => fn(),
+    localProviderStatuses: () => [],
+    setAccountGroupExpanded: () => {},
+    accountShellApi,
+    t: (key) => key,
+    isSettingsSurfaceVisible: () => true,
+    renderSettingsSummaries: () => {},
+    accountIdentityApi: { maskEmailAddress: (v) => v, codexAccountMatchesProvider: () => false },
+    // Intentionally never resolves to prove login completion does not hang on stats refresh.
+    refreshStats: () => {
+      refreshStatsCalled += 1;
+      return new Promise(() => {});
+    },
+    copyToClipboard: () => {}
+  });
+
+  owner.setup();
+  const outcome = await Promise.race([
+    owner.startCodexLogin().then(() => 'settled'),
+    new Promise((resolve) => setTimeout(() => resolve('timedOut'), 100))
+  ]);
+  assert.equal(outcome, 'settled', 'startCodexLogin should settle without waiting for refreshStats');
+
+  assert.equal(owner.state.codexSignInBusy, false);
+  assert.equal(owner.state.codexLoginStatus, '');
+  assert.equal(owner.state.codexLoginUrl, '');
+  assert.equal(elements.get('codexLoginStatus').classList.contains('hidden'), true);
+  assert.equal(elements.get('codexLoginUrlActions').classList.contains('hidden'), true);
+  assert.equal(settings.codexManagedAccounts.length, 1);
+  assert.equal(settings.codexManagedAccounts[0].id, savedAccount.id);
+  assert.equal(updatedAccounts?.length, 1);
+  assert.equal(refreshStatsCalled, 1);
+});
+
+test('Codex addCodexManagedAccount pushes settings and returns committed accounts list', () => {
+  const service = read(path.join(electronDir, 'providers/codex/accountService.js'));
+  const addAccount = service.slice(
+    service.indexOf('async function addCodexManagedAccount'),
+    service.indexOf('async function removeCodexManagedAccount')
+  );
+
+  assert.match(addAccount, /accountCommitted = true;[\s\S]*pushSettingsToRenderer\?\.\(\);[\s\S]*queueLimitInvalidation/);
+  assert.match(addAccount, /return \{ ok: true, account, accounts: codexAccountsForRenderer\(\) \};/);
+});

@@ -54,9 +54,6 @@ function createLocalUsageStore(options = {}) {
         singleton INTEGER PRIMARY KEY CHECK(singleton = 1), owner TEXT NOT NULL,
         pid INTEGER NOT NULL, expires_at INTEGER NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS agent_observer_intent (
-        singleton INTEGER PRIMARY KEY CHECK(singleton = 1), pid INTEGER NOT NULL, expires_at INTEGER NOT NULL
-      );
       COMMIT;
     `); } catch (error) {
       database.close();
@@ -66,7 +63,7 @@ function createLocalUsageStore(options = {}) {
     return database;
   }
 
-  function observe({ accountKey, thread, environmentId, cwd, turnId, tokenUsage, baselineOnly = false, now = new Date() }) {
+  function observe({ accountKey, thread, environmentId, cwd, turnId, tokenUsage, cloud = false, baselineOnly = false, now = new Date() }) {
     let last = usageCounters(tokenUsage?.last);
     const total = usageCounters(tokenUsage?.total);
     if (!accountKey || !thread?.id || !turnId || !thread.model || !last || !total
@@ -114,8 +111,13 @@ function createLocalUsageStore(options = {}) {
       db.prepare(`INSERT INTO threads VALUES (?, ?, ?, ?)
         ON CONFLICT(account_key, thread_id) DO UPDATE SET metadata = excluded.metadata, checkpoint = excluded.checkpoint`)
         .run(accountKey, thread.id, JSON.stringify(metadata), JSON.stringify(total));
-      if (!baselineOnly && last.total > 0) db.prepare('INSERT OR IGNORE INTO requests VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(accountKey, thread.id, total.total, observedAt, turnId, thread.model, cwd, JSON.stringify(last));
+      if (!baselineOnly && last.total > 0) {
+        // Provenance belongs to the request, since the thread can change class.
+        // Keep it in the JSON payload so older ledgers remain readable.
+        const payload = cloud ? { ...last, cloud: true } : last;
+        db.prepare('INSERT OR IGNORE INTO requests VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(accountKey, thread.id, total.total, observedAt, turnId, thread.model, cwd, JSON.stringify(payload));
+      }
       db.exec('COMMIT');
       return !baselineOnly && last.total > 0;
     } catch (error) {
@@ -148,11 +150,14 @@ function createLocalUsageStore(options = {}) {
     if (!db) return [];
     return db.prepare(`SELECT r.*, t.metadata FROM requests r JOIN threads t
       ON r.account_key = t.account_key AND r.thread_id = t.thread_id ORDER BY r.observed_at, r.checkpoint_total`)
-      .all().map((row) => ({
-        ...JSON.parse(row.metadata),
-        threadId: row.thread_id, turnId: row.turn_id, model: row.model,
-        cwd: row.cwd, observedAt: row.observed_at, usage: JSON.parse(row.usage)
-      }));
+      .all().map((row) => {
+        const { cloud, ...usage } = JSON.parse(row.usage);
+        return {
+          ...JSON.parse(row.metadata),
+          threadId: row.thread_id, turnId: row.turn_id, model: row.model,
+          cwd: row.cwd, observedAt: row.observed_at, cloud: cloud === true, usage
+        };
+      });
   }
 
   function close() {
@@ -180,21 +185,7 @@ function createLocalUsageStore(options = {}) {
     open()?.prepare('DELETE FROM observer WHERE owner = ?').run(owner);
   }
 
-  function requestAgentObserver() {
-    open(true)?.prepare('INSERT OR REPLACE INTO agent_observer_intent VALUES (1, ?, ?)').run(process.pid, Date.now() + 60000);
-  }
-
-  function agentObserverRequested() {
-    const row = open()?.prepare('SELECT * FROM agent_observer_intent WHERE singleton = 1').get();
-    return Boolean(row && row.expires_at > Date.now());
-  }
-
-  function releaseAgentObserver() {
-    open()?.prepare('DELETE FROM agent_observer_intent WHERE pid = ?').run(process.pid);
-  }
-
-  return { observe, updateThread, rows, close, claimObserver, releaseObserver,
-    requestAgentObserver, agentObserverRequested, releaseAgentObserver };
+  return { observe, updateThread, rows, close, claimObserver, releaseObserver };
 }
 
 module.exports = { createLocalUsageStore, localUsageDatabasePath, usageCounters };

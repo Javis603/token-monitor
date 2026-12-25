@@ -325,6 +325,51 @@ test('parseCodexTranscript skips session-start/empty token_count ticks', () => {
   assert.equal(turns[0].tokens.total, 820);
 });
 
+test('archived Codex detail skips repeated cumulative usage and keeps a new turn with equal usage', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-codex-detail-repeat-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const sessionId = 'rollout-2026-05-30T03-00-00-11111111-1111-4111-8111-111111111111';
+  const archive = path.join(home, '.codex', 'archived_sessions');
+  const file = path.join(archive, `${sessionId}.jsonl`);
+  fs.mkdirSync(archive, { recursive: true });
+
+  const usage = (input, cache, output, reasoning) => ({
+    input_tokens: input,
+    cached_input_tokens: cache,
+    output_tokens: output,
+    reasoning_output_tokens: reasoning,
+    total_tokens: input + output
+  });
+  const turn = (second, last, total) => JSON.stringify({
+    type: 'event_msg',
+    timestamp: `2026-05-30T03:00:0${second}.000Z`,
+    payload: { type: 'token_count', info: { last_token_usage: last, total_token_usage: total } }
+  });
+  const firstUsage = usage(120, 20, 40, 8);
+  const secondUsage = usage(60, 10, 20, 5);
+  const second = turn(2, secondUsage, usage(180, 30, 60, 13));
+  const tool = JSON.stringify({ type: 'response_item', payload: { type: 'function_call', name: 'exec_command' } });
+  fs.writeFileSync(file, [turn(1, firstUsage, firstUsage), second, tool, second].join('\n'));
+
+  const readDetail = () => readSessionDetail({ client: 'codex', sessionId, home, env: {} });
+  const totals = () => {
+    const detail = readDetail();
+    assert.equal(detail.found, true);
+    return [detail.totals.turnCount, detail.totals.totalTokens];
+  };
+  assert.deepEqual(totals(), [2, 240]);
+
+  fs.appendFileSync(file, '\n' + turn(3, secondUsage, usage(240, 40, 80, 18)));
+  const detail = readDetail();
+  assert.deepEqual([detail.totals.turnCount, detail.totals.totalTokens], [3, 320]);
+  assert.deepEqual(detail.exchanges.flatMap(exchange => exchange.turns).map(turn => turn.tools), [
+    [], [], ['exec_command']
+  ]);
+
+  fs.appendFileSync(file, '\n' + [turn(4, secondUsage), turn(5, secondUsage)].join('\n'));
+  assert.deepEqual(totals(), [5, 480]);
+});
+
 test('parseClaudeTranscript counts one reply once across content-block splits and resume replay', () => {
   // One assistant API response is written as several content-block lines sharing message.id + usage;
   // on resume the whole transcript is re-appended verbatim (same line uuids). Both must collapse.
@@ -344,6 +389,30 @@ test('parseClaudeTranscript counts one reply once across content-block splits an
   assert.equal(turns.length, 1); // 6 lines (split ×2 from replay) → one reply
   assert.equal(turns[0].tokens.total, 360); // 100 + 50 + 200 + 10
   assert.deepEqual(turns[0].tools, ['exec_command']); // tool_use merged from a later block
+});
+
+test('parseClaudeTranscript merges partial usage from content blocks of one reply', () => {
+  const partial = { input_tokens: 100, output_tokens: 1, cache_read_input_tokens: 200, cache_creation_input_tokens: 10 };
+  const complete = { ...partial, output_tokens: 50 };
+  // Some providers log the thinking block before the cache split is known (#919).
+  const snapshot = { input_tokens: 42494, output_tokens: 0 };
+  const split = { input_tokens: 265, output_tokens: 218, cache_read_input_tokens: 40832, cache_creation_input_tokens: 0 };
+  const withoutInput = { output_tokens: 218, cache_read_input_tokens: 40832 };
+  const tokensOf = (...usages) => {
+    const turns = parseClaudeTranscript(usages.map((usage, index) => JSON.stringify({
+      type: 'assistant', uuid: `a${index}`, timestamp: '2026-05-31T20:53:00.000Z', message: { id: 'msg_AAA', usage, content: [] }
+    })).join('\n'));
+    assert.equal(turns.length, 1);
+    const { input, output, cacheRead, cacheWrite, total } = turns[0].tokens;
+    return [input, output, cacheRead, cacheWrite, total];
+  };
+
+  assert.deepEqual(tokensOf(partial, partial, complete), [100, 50, 200, 10, 360]);
+  assert.deepEqual(tokensOf(complete, partial), [100, 50, 200, 10, 360]);
+  assert.deepEqual(tokensOf(snapshot, split), [265, 218, 40832, 0, 41315]);
+  assert.deepEqual(tokensOf(split, snapshot), [265, 218, 40832, 0, 41315]);
+  assert.deepEqual(tokensOf(snapshot, withoutInput), [42494, 218, 40832, 0, 83544]);
+  assert.deepEqual(tokensOf(snapshot, { input_tokens: 42500, output_tokens: 7 }), [42500, 7, 0, 0, 42507]);
 });
 
 const { localDate, localIso } = require('../helpers/localTime');

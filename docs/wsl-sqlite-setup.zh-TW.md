@@ -38,13 +38,12 @@ cd token-monitor
 npm ci
 ```
 
-建立 `token-monitor/.env`：
+請在 **WSL 內**執行 `npm run agent -- setup`，輸入 Windows Hub 網址、共享密鑰及獨立裝置 ID（例如 `wsl-agent`），選擇預設工具。Windows 端只開小工具。若需無人值守設定，也可以在 WSL 內建立 `token-monitor/.env`。
 
 ```env
 TOKEN_MONITOR_HUB_URL=http://WINDOWS_HOST_IP:17321
 TOKEN_MONITOR_SECRET=你的共享密鑰
 TOKEN_MONITOR_DEVICE_ID=wsl-agent
-TOKEN_MONITOR_CLIENTS=opencode,hermes,zcode,antigravity
 ```
 
 `TOKEN_MONITOR_DEVICE_ID` 必須與 Windows 小工具的裝置 ID 不同。Hub 會把相同 ID 當作同一台裝置，後傳送的紀錄會覆蓋前一筆。
@@ -53,8 +52,8 @@ TOKEN_MONITOR_CLIENTS=opencode,hermes,zcode,antigravity
 
 Hub 會直接相加不同裝置的總量，不會跨裝置去除重複的 session。請選擇一種設定：
 
-- 建議：保留 Windows 的 WSL 掃描，只讓 WSL agent 採集 Windows 無法可靠讀取的 SQLite 工具，例如 `TOKEN_MONITOR_CLIENTS=opencode,hermes,zcode,antigravity`。
-- 另一種方式：讓 WSL agent 採集全部 WSL 工具，然後在 Windows 小工具的 **設定 → 採集** 中關閉 **掃描 WSL 裡的工具**。
+- 建議由 WSL 內的 Agent 採集 WSL 用量，在 Windows 小工具的 **設定 → 採集** 中關閉 **掃描 WSL 裡的工具**。
+- 若保留 Windows 的 WSL 掃描，請只讓 WSL Agent 採集 Windows 無法可靠讀取的 SQLite 工具，例如 `TOKEN_MONITOR_CLIENTS=opencode,hermes,zcode,antigravity`。
 
 不要讓兩個採集器同時回報相同的 Codex、Claude Code 或其他檔案型 session。
 

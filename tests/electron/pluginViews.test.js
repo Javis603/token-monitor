@@ -4,6 +4,22 @@ const assert = require('node:assert/strict');
 const { Element } = require('../helpers/notchPanel');
 const { createHost } = require('../../src/electron/renderer/pluginUi');
 const { create } = require('../../src/electron/renderer/pluginContent');
+test('every desktop plugin host loads the UI kit and its shared styles', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  for (const page of ['index.html', 'dashboard/dashboard.html', 'edgeDock/index.html', 'plugins/page.html']) {
+    const file = path.resolve(__dirname, '../../src/electron/renderer', page);
+    const html = fs.readFileSync(file, 'utf8');
+    const prefix = page.includes('/') ? '../' : '';
+    assert.ok(html.includes('href="' + prefix + 'pluginViews.css"'), page);
+    const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map(match => match[1]);
+    const masks = scripts.indexOf(prefix + 'rowIconMasks.js');
+    const vendors = scripts.findIndex(src => src.endsWith('/vendorPresentation.js'));
+    assert.ok(vendors >= 0 && masks > vendors && masks < scripts.indexOf(prefix + 'pluginUiKit.js'), page);
+    assert.equal(scripts[scripts.indexOf(prefix + 'pluginUi.js') - 1], prefix + 'pluginUiKit.js', page);
+  }
+});
+
 function dom() {
   const document = { createElement: tag => {
     const node = new Element(tag, document);

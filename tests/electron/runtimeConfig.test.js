@@ -17,6 +17,7 @@ const {
   usageConfigFingerprint,
   usageConfigFromSettings
 } = require('../../src/electron/runtimeConfig');
+const { collectionSchedule } = require('../../src/electron/settings/collection.mts');
 const { alibabaVariant } = require('../../src/shared/providers/alibaba/limits');
 const { clineApiKey } = require('../../src/shared/providers/cline/limits');
 
@@ -31,6 +32,11 @@ const BASE_USAGE_SETTINGS = Object.freeze({
   sessionUsageArchiveEnabled: true,
   projectsEnabled: true,
   wslScanEnabled: true
+});
+
+test('startup Antigravity self-sync deferral is opt-in', () => {
+  assert.equal(usageConfigFromSettings({}).deferAntigravityStartupSync, false);
+  assert.equal(usageConfigFromSettings({}, { deferAntigravityStartupSync: true }).deferAntigravityStartupSync, true);
 });
 
 test('Cursor account metadata ids are trimmed, deduplicated, and bounded', () => {
@@ -52,28 +58,21 @@ test('the headless agent defaults WSL scanning off and honors env and CLI opt-in
   assert.ok(declaration, 'agent entry point must resolve the WSL usage option');
   const { parseArgs } = require('../../src/shared/config');
   const { parseBoolean } = require('../../src/shared/limits/providerHelpers');
-  const resolve = (argv, env = {}) => vm.runInNewContext(`${declaration}\nwslScanEnabled`, {
-    args: parseArgs(argv), process: { env }, parseBoolean
+  const resolve = (argv, env = {}, preferences = {}) => vm.runInNewContext(`${declaration}\nwslScanEnabled`, {
+    args: parseArgs(argv), process: { env }, preferences, parseBoolean
   });
   assert.equal(resolve([]), false);
+  assert.equal(resolve([], {}, { wslScan: true }), true);
+  assert.equal(resolve([], { TOKEN_MONITOR_WSL_SCAN: '0' }, { wslScan: true }), false);
   assert.equal(resolve([], { TOKEN_MONITOR_WSL_SCAN: '1' }), true);
   assert.equal(resolve(['--wslScan=true'], { TOKEN_MONITOR_WSL_SCAN: '0' }), true);
   assert.equal(resolve(['--wslScan=false'], { TOKEN_MONITOR_WSL_SCAN: '1' }), false);
 });
 
-function fingerprintContext(settings) {
-  const mode = settings.collectionMode;
-  return {
-    intervalMs: mode === 'smart' ? 10 * 60 * 1000 : settings.collectionIntervalMs,
-    historyIntervalMs: settings.historyIntervalMs,
-    watchEnabled: mode !== 'interval',
-    watchTriggersCollection: mode === 'live',
-    intervalRequiresActivity: mode === 'smart'
-  };
-}
-
 function fingerprintForSettings(settings) {
-  return usageConfigFingerprint(usageConfigFromSettings(settings, fingerprintContext(settings)));
+  return usageConfigFingerprint(usageConfigFromSettings(settings, {
+    ...collectionSchedule(settings), historyIntervalMs: settings.historyIntervalMs
+  }));
 }
 
 test('all-time dates are normalized before entering the usage runtime', () => {
@@ -148,11 +147,12 @@ test('every usage structural setting maps to an effective fingerprint change', (
   const cases = {
     clients: { clients: 'claude,codex' },
     codexDotsEnabled: { codexDotsEnabled: true },
+    codexCloudEnabled: { codexCloudEnabled: true },
     customScanPaths: { customScanPaths: { claude: [path.resolve('tmp', 'claude-sessions')] } },
     allTimeSince: { allTimeSince: '2025-01-01' },
     collectionIntervalMs: {
-      previous: { collectionMode: 'fixed' },
-      next: { collectionMode: 'fixed', collectionIntervalMs: 15 * 60 * 1000 }
+      previous: { collectionMode: 'interval' },
+      next: { collectionMode: 'interval', collectionIntervalMs: 15 * 60 * 1000 }
     },
     collectionMode: { collectionMode: 'live' },
     historyEnabled: { historyEnabled: false },
@@ -676,12 +676,18 @@ test('Claude CLI fallback defaults on and toggling it reconfigures only Claude l
   }
 });
 
-test('Antigravity local detection defaults on and toggling it refreshes only Antigravity limits', () => {
-  assert.equal(limitsConfigFromSettings({}).antigravityLocalLimitsEnabled, true);
-  for (const enabled of [false, true]) {
-    const settings = { antigravityLocalLimitsEnabled: enabled };
-    assert.equal(limitsConfigFromSettings(settings).antigravityLocalLimitsEnabled, enabled);
-    const change = classifySettingsChange({ antigravityLocalLimitsEnabled: !enabled }, settings);
+test('Antigravity source selection defaults to CLI and refreshes only Antigravity limits', () => {
+  const { normalizeAntigravityQuotaSource } = require('../../src/shared/providers/antigravity/quotaSource');
+  for (const unset of [undefined, null, 'invalid', 'cli']) {
+    assert.equal(normalizeAntigravityQuotaSource(unset), 'cli');
+  }
+  assert.equal(normalizeAntigravityQuotaSource('auto'), 'auto');
+  assert.equal(normalizeAntigravityQuotaSource('oauth'), 'oauth');
+  assert.equal(limitsConfigFromSettings({}).antigravityQuotaSource, 'cli');
+  for (const mode of ['auto', 'cli', 'oauth']) {
+    const settings = { antigravityQuotaSource: mode };
+    assert.equal(limitsConfigFromSettings(settings).antigravityQuotaSource, mode);
+    const change = classifySettingsChange({ antigravityQuotaSource: mode === 'cli' ? 'auto' : 'cli' }, settings);
     assert.equal(change.limitsReconfigure, true);
     assert.deepEqual(change.limitScopes, [{ provider: 'antigravity', preserveReadings: true }]);
     assert.equal(change.usageStructural, false);

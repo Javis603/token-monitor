@@ -13,7 +13,6 @@
 const { parentPort, workerData } = require('node:worker_threads');
 
 const { startCollector } = require('../collector');
-const { externalAgentActive } = require('./agentPid');
 const { createCursorUsageEventIndex } = require('../providers/cursor/usageEvents');
 const { createSessionUsageArchiveStore } = require('./sessionUsageArchiveStore');
 const { trackLiveSubprocesses } = require('../subprocessTermination');
@@ -24,7 +23,6 @@ const config = workerData || {};
 // process exits before this thread handles its stop.
 trackLiveSubprocesses(config.liveSubprocesses);
 const callbacks = config.callbacks || {};
-const isExternalAgentActive = () => externalAgentActive(config.agentPidPath);
 const store = createSessionUsageArchiveStore({ cursorUsageEvents: createCursorUsageEventIndex() });
 let collector = null;
 
@@ -41,7 +39,6 @@ function diagnostics() {
 const transform = createUsageTransform({
   store,
   getSettings: () => config.transformSettings || {},
-  isExternalAgentActive,
   onCaptureFailure: () => post({
     type: 'diagnostic',
     event: { subsystem: 'storage', code: 'storage-archive-update-failed' }
@@ -93,13 +90,8 @@ function transformed(type, summary, reason) {
 
 collector = startCollector({
   ...config.options,
-  // The owner's rule is "write unless the headless agent owns the archive". A
-  // function cannot cross the thread boundary, so it is rebuilt from the same
-  // PID file here.
-  ...(config.archiveWritesYieldToAgent
-    ? { dailyHistoryArchiveWriteEnabled: () => !isExternalAgentActive() }
-    : {}),
   onUpdate: (summary, reason) => transformed('update', summary, reason),
+  ...(callbacks.cursorLoginChanged ? { onCursorLoginChanged: () => post({ type: 'cursorLoginChanged' }) } : {}),
   ...(callbacks.activity ? { onSessionActivity: (patch) => post({ type: 'activity', patch }) } : {}),
   ...(callbacks.preview ? { onPreview: (summary, reason) => { transformed('preview', summary, reason); } } : {}),
   ...(callbacks.error

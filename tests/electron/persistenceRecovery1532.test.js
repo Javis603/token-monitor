@@ -16,7 +16,7 @@ const { hasAccountCredential, accountValuesFingerprint } = require('../../src/sh
 const { LIMIT_PROVIDER_FETCHERS, limitProviderEntry } = require('../../src/shared/limits/registry');
 const response = body => ({ ok: true, status: 200, json: async () => body });
 for (const fail of [false, true]) test(`MiMo current metadata and rollback (${fail})`, async () => {
-  const old = createMimoManagedAccount('userId=1; api-platform_serviceToken=fixture-old').account;
+  const old = createMimoManagedAccount('userId=1; mimo-mi-st_serviceToken=fixture-old').account;
   delete old.cookieHeader;
   let accounts = [old];
   const credentials = new Map();
@@ -27,7 +27,7 @@ for (const fail of [false, true]) test(`MiMo current metadata and rollback (${fa
       started.resolve(); await release.promise;
       return response({ code: 0, data: url.endsWith('/balance') ? { balance: '10' } : url.endsWith('/userProfile') ? { email: 'fixture@example.com' } : {} });
     } }), saveSettings: () => { if (fail) throw Error('disk'); }, pushSettingsToRenderer() {}, sendMimoAccountsPush() {}, queueLimitInvalidation() {} });
-  const pending = api.addMimoManagedAccount('userId=2; api-platform_serviceToken=fixture-new');
+  const pending = api.addMimoManagedAccount('userId=2; mimo-mi-st_serviceToken=fixture-new');
   await started.promise;
   const sibling = { ...old, id: 'sibling', accountKey: 'sibling-key' };
   accounts = [sibling]; release.resolve();
@@ -37,12 +37,12 @@ for (const fail of [false, true]) test(`MiMo current metadata and rollback (${fa
   if (fail) { assert.deepEqual(accounts, [sibling]); assert.equal(credentials.size, 0); }
 });
 for (const pauseDuringProbe of [false, true]) test(`MiMo re-add preserves pause state (during validation=${pauseDuringProbe})`, async () => {
-  const original = createMimoManagedAccount('userId=1; api-platform_serviceToken=fixture-old').account;
+  const original = createMimoManagedAccount('userId=1; mimo-mi-st_serviceToken=fixture-old').account;
   delete original.cookieHeader;
   original.enabled = pauseDuringProbe;
   original.accountLabel = 'Saved label';
   let accounts = [original];
-  const credentials = new Map([[original.id, 'userId=1; api-platform_serviceToken=fixture-old']]);
+  const credentials = new Map([[original.id, 'userId=1; mimo-mi-st_serviceToken=fixture-old']]);
   const started = Promise.withResolvers(), release = Promise.withResolvers();
   const api = createMimoAccountService({ getMimoManagedAccounts: () => accounts, setMimoManagedAccounts: next => { accounts = next; },
     getCredentialStore: () => ({ readMimoCredential: id => credentials.get(id), writeMimoCredential: (id, value) => { credentials.set(id, value); return true; } }),
@@ -50,7 +50,7 @@ for (const pauseDuringProbe of [false, true]) test(`MiMo re-add preserves pause 
       started.resolve(); await release.promise;
       return response({ code: 0, data: url.endsWith('/balance') ? { balance: '10' } : url.endsWith('/userProfile') ? { email: 'fixture@example.com' } : {} });
     } }), saveSettings() {}, pushSettingsToRenderer() {}, sendMimoAccountsPush() {}, queueLimitInvalidation() {} });
-  const pending = api.addMimoManagedAccount('userId=1; api-platform_serviceToken=fixture-new');
+  const pending = api.addMimoManagedAccount('userId=1; mimo-mi-st_serviceToken=fixture-new');
   await started.promise;
   if (pauseDuringProbe) assert.equal(api.setMimoManagedAccountEnabled(original.id, false).ok, true);
   release.resolve();

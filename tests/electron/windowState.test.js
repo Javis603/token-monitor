@@ -19,7 +19,7 @@ const {
   shouldTrackWindowMaximized,
   suspendWindowMaximized
 } = require('../../src/electron/windowState');
-const { floatingBubbleCollapsePlan } = require('../../src/electron/floatingBubble');
+const { floatingBubbleCollapsePlan } = require('../../src/electron/floatingBubble.mts');
 
 function fakeWindow(state = {}) {
   const bounds = state.bounds || { x: 20, y: 30, width: 340, height: 650 };
@@ -217,7 +217,7 @@ test('main.js keeps tray and collapsed windows off the normal window state path'
   const enterTray = main.match(/function enterTrayMode[\s\S]*?\n}\n/)[0];
   const exitTray = main.match(/function exitTrayMode[\s\S]*?\n}\n/)[0];
 
-  assert.match(collapse, /floatingBubbleCollapsePlan\(expandedBoundsForCollapse\(mainWindow, bounds\)/);
+  assert.match(collapse, /floatingBubbleCollapsePlan\(intendedWindowBounds\(expandedBoundsForCollapse\(mainWindow, bounds\)\)/);
   assert.match(maximize, /^[\s\S]*?if \(!shouldTrackWindowMaximized\(settings, floatingBubbleState\)\)[\s\S]*suspendWindowMaximized\(win\)[\s\S]*persistWindowState/);
   assert.match(unmaximize, /^[\s\S]*?if \(!shouldTrackWindowMaximized\(settings, floatingBubbleState\)\) return;[\s\S]*persistWindowState/);
   assert.match(enterTray, /suspendWindowMaximized\(mainWindow\)[\s\S]*setWindowMaximizable\(mainWindow, false\)/);

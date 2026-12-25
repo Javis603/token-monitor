@@ -69,14 +69,14 @@ test('an advertised weekly cycle keeps missing early observations empty instead 
 });
 
 for (const source of ['oauth', 'web']) {
-  test(`Claude ${source} mapped quota windows retain their true cycle bounds without explicit minutes`, () => {
+  test(`Claude ${source} mapped quota windows carry minutes matching their semantic cycle bounds`, () => {
     const row = mapClaudeUsageToProvider({
       five_hour: { utilization: 3, resets_at: new Date(at(3, 15)).toISOString() },
       seven_day: { utilization: 0, resets_at: new Date(at(6, 18)).toISOString() },
       limits: [{ kind: 'weekly_scoped', scope: { model: { display_name: 'Fable' } }, utilization: 4, resets_at: new Date(at(5, 18)).toISOString() }]
     }, { source, updatedAt: new Date(at(3, 11)).toISOString() });
     assert.equal(row.windows.length, 3);
-    assert.ok(row.windows.every(window => window.windowMinutes === null));
+    assert.deepEqual(row.windows.map(window => window.windowMinutes), [300, 10080, 10080]);
     assert.deepEqual(row.windows.map(window => trendBounds(window, at(3, 11), row.provider)), [
       { start: at(3, 10), end: at(3, 15), cycle: true },
       { start: at(6, 18) - 7 * 86400_000, end: at(6, 18), cycle: true },
@@ -795,12 +795,17 @@ test('shutdown drains queued worker writes without taking over the native quit f
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-shutdown-'));
   const file = path.join(directory, 'history.sqlite');
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const store = createLimitsHistoryStore(file, { now: () => at(2, 12) });
+  const errors = [];
+  const store = createLimitsHistoryStore(file, { now: () => at(2, 12), onError: error => errors.push(error) });
+  // Start the worker first: a cold thread and SQLite open on a slow runner can
+  // outlast closeSync()'s shutdown budget, which only has to cover the drain.
+  await store.record('local', { providers: [provider(at(2, 9))] });
   const recording = store.record('local', { providers: [provider(at(2, 10))] });
   store.closeSync();
   await recording;
+  assert.deepEqual(errors, []);
   const db = new DatabaseSync(file, { readOnly: true });
-  try { assert.equal(db.prepare('SELECT SUM(samples) AS samples FROM coverage').get().samples, 1); }
+  try { assert.equal(db.prepare('SELECT SUM(samples) AS samples FROM coverage').get().samples, 2); }
   finally { db.close(); }
 });
 
@@ -1033,7 +1038,8 @@ function previewFixture(t, { platform = 'win32', nativeRegions = false } = {}) {
     getMaterialOptions: () => f.material || { enabled: false },
     syncWindowsMaterial: (_win, options) => f.materials.push(options),
     getOpenMode: () => f.mode, now: () => f.clock || 0, setFrameTimer: fn => { f.frame = fn; return 1; }, clearFrameTimer: () => { f.frame = null; }, setTimer: fn => { f.timer = fn; return 1; }, clearTimer: () => { f.timer = null; },
-    isOwner: win => win === owner, read: (key, range) => { f.reads.push({ key, range }); return f.pending || { source: 'a' }; } });
+    isOwner: win => win === owner, read: (key, range) => { f.reads.push({ key, range }); return f.pending || { source: 'a' }; },
+    rememberWindow: (provider, windowKey) => { (f.remembered ||= []).push([provider, windowKey]); } });
   f.shown = () => f.window.visible && !f.window.ignoreMouse;
   f.controller.register();
   f.handlers = handlers;
@@ -1157,6 +1163,27 @@ test('pinning the visible history supersedes an earlier explicit account switch'
 
   assert.equal(await switchToB, false);
   assert.equal(f.lastPayload.title, 'A');
+});
+
+test('only the history card may set the provider window it remembers', async t => {
+  const f = previewFixture(t);
+  await f.open('a', true);
+  assert.equal(f.shown(), true);
+  const handler = f.handlers.get('limitsHistory:rememberWindow');
+
+  handler({ sender: f.owner.webContents }, 'opencode', 'monthly');
+  assert.deepEqual(f.remembered, undefined, 'the source widget cannot choose for the card');
+
+  handler({ sender: {} }, 'opencode', 'monthly');
+  assert.deepEqual(f.remembered, undefined, 'an unrelated sender cannot choose for the card');
+
+  handler({ sender: f.window.webContents }, 'opencode', 'monthly');
+  assert.deepEqual(f.remembered, [['opencode', 'monthly']], 'the card itself reports the window it shows');
+
+  f.controller.hide();
+  handler({ sender: f.window.webContents }, 'opencode', 'weekly');
+  assert.deepEqual(f.remembered, [['opencode', 'monthly'], ['opencode', 'weekly']],
+    'a hidden card still reports: the click that dismissed it was a choice');
 });
 
 test('a refresh finishing after an account switch cannot update the new history card', async t => {
@@ -2017,19 +2044,29 @@ for (const sourceChange of [false, true]) test(`raw-only observations interrupt 
   }
 });
 
-for (const change of ['activity', 'quota', 'removed', 'backend']) test(`a pending history read distinguishes ${change} publications`, async () => {
+for (const change of ['activity', 'quota', 'removed', 'backend', 'dock-manual', 'dock-replaced', 'dock-generation']) test(`a pending history read distinguishes ${change} publications`, async () => {
   const vm = require('node:vm');
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const start = source.indexOf('async function limitsHistoryPayload(');
   const end = source.indexOf('\nfunction getLimitsHistoryController(', start);
   const row = provider(at(2, 10));
+  const dock = change.startsWith('dock-');
+  let manual = { limits: { providers: [row] } };
+  const preferredWindow = require('../../src/shared/limits/usageItems').limitWindowKey(row.windows[0]);
   let complete;
   const context = {
-    latestStats: { limits: { providers: [row] } }, statsPushSource: null, hubModeGeneration: 0, scope: 'local',
+    latestStats: { limits: { providers: dock ? [] : [row] } }, statsPushSource: null, hubModeGeneration: 0, scope: 'local',
     currentHubStatsIdentity: () => context.scope, electronPresentationStats: stats => stats,
+    edgeDockHasCurrentManualStats: () => dock,
+    edgeDockStats: () => manual,
     accountSlotService: undefined, applyAccountOrder: records => records,
-    historyRowKey, getLimitsHistoryStore: () => ({ query: () => new Promise(resolve => { complete = resolve; }) }),
-    settings: {}, historyWindowHidden: () => false, historyMaskEmail: value => value,
+    historyRowKey, getLimitsHistoryStore: () => ({ query: (_scope, queried) => {
+      assert.equal(queried, row);
+      return new Promise(resolve => { complete = resolve; });
+    } }),
+    limitsHistoryWindow: require('../../src/shared/limits/usageItems').limitsHistoryWindow,
+    settings: { limitsHistoryWindows: { [row.provider]: preferredWindow } },
+    historyWindowHidden: () => false, historyMaskEmail: value => value,
     historyProviderCatalog: [], historyVendorColors: () => ({}),
     fontSettingsApi: require('../../src/shared/fontSettings'),
     trayMenuLocale: () => 'zh-CN',
@@ -2037,7 +2074,8 @@ for (const change of ['activity', 'quota', 'removed', 'backend']) test(`a pendin
     crypto: require('node:crypto'), systemPreferences: {}
   };
   const read = vm.runInNewContext(source.slice(start, end) + '; limitsHistoryPayload;', context);
-  const pending = read(historyRowKey(row));
+  if (dock) assert.equal(await read(historyRowKey(row)), null, 'the Limits popup keeps its own publication');
+  const pending = read(historyRowKey(row), { dock });
   if (change === 'activity') {
     const previous = context.latestStats;
     context.latestStats = require('../../src/electron/syncDisplayStats').projectLocalActivity(previous, { observations: [], nativeSessions: {} });
@@ -2046,13 +2084,118 @@ for (const change of ['activity', 'quota', 'removed', 'backend']) test(`a pendin
   if (change === 'quota') context.latestStats = { ...context.latestStats, limits: { providers: [provider(at(2, 10, 5), 25)] } };
   if (change === 'removed') context.latestStats = { ...context.latestStats, limits: { providers: [] } };
   if (change === 'backend') context.scope = 'other-backend';
+  if (change === 'dock-replaced') manual = { limits: { providers: [provider(at(2, 10, 5), 25)] } };
+  if (change === 'dock-generation') context.hubModeGeneration++;
   complete({ windows: [{ key: 'weekly', window: row.windows[0] }] });
   const result = await pending;
-  if (change === 'activity') {
-    assert.ok(result, 'unrelated activity cannot cancel or close a quota preview');
+  if (change === 'activity' || change === 'dock-manual') {
+    assert.ok(result);
     assert.equal(result.windows.length, 1);
+    assert.equal(result.preferredWindow, preferredWindow, 'both history surfaces use the provider preference');
     assert.match(result.interfaceFont, /^"Token Monitor Noto Sans SC", "Token Monitor YaHei UI", /);
-  } else assert.equal(result, change === 'quota' ? undefined : null, 'a changed quota is superseded; a changed backend invalidates the card');
+  } else assert.equal(result, change === 'quota' || change === 'dock-replaced' ? undefined : null);
+});
+
+test('open Edge Dock history refreshes when quota display settings change without a new snapshot', async t => {
+  const vm = require('node:vm');
+  const usageItems = require('../../src/shared/limits/usageItems');
+  const electronDir = path.join(__dirname, '../../src/electron');
+  const main = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
+  const dock = fs.readFileSync(path.join(electronDir, 'renderer/edgeDock/dock.js'), 'utf8');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dock-history-settings-'));
+  const row = provider(at(2, 10));
+  const weekly = row.windows[0];
+  const session = { ...weekly, kind: 'session', label: 'Session' };
+  const additional = { ...weekly, additional: true, limitId: 'codex-other' };
+  row.windows.push(session, additional);
+  const key = historyRowKey(row);
+  const limits = { providers: [row] };
+  const settings = { showCodexAdditionalLimits: true };
+  let onHistoryChanged;
+  const notifyHistoryChanged = () => onHistoryChanged?.();
+  const store = createLimitsHistoryStore(path.join(directory, 'history.sqlite'), {
+    now: () => at(2, 12), onChange: notifyHistoryChanged
+  });
+  t.after(async () => { await store.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  const mainContext = vm.createContext({
+    latestStats: { limits }, statsPushSource: null, hubModeGeneration: 0, settings,
+    currentHubStatsIdentity: () => 'local', electronPresentationStats: stats => stats,
+    edgeDockHasCurrentManualStats: () => false, getLimitsHistoryStore: () => store,
+    accountSlotService: undefined, applyAccountOrder: records => records,
+    historyRowKey, historyWindowHidden: usageItems.isLimitWindowHidden,
+    historyMaskEmail: () => 'masked', limitsHistoryWindow: usageItems.limitsHistoryWindow,
+    historyProviderCatalog: [], historyVendorColors: () => ({}), trayMenuLocale: () => 'en',
+    fontSettingsApi: require('../../src/shared/fontSettings'), windowsFontContext: () => undefined,
+    crypto: require('node:crypto'), systemPreferences: {},
+    settingsForRenderer: () => settings, limitsHistoryController: null, syncDockSurfaces() {},
+    edgeDockController: { notifyHistoryChanged }, mainWindow: null, dashboardWindow: null
+  });
+  vm.runInContext(
+    main.slice(main.indexOf('async function limitsHistoryPayload('), main.indexOf('\nfunction getLimitsHistoryController('))
+    + main.slice(main.indexOf('function pushSettingsToRenderer('), main.indexOf('\nlet edgeDockController =')),
+    mainContext
+  );
+  const reads = [];
+  let holdRead;
+  const dockContext = vm.createContext({
+    bridge: {
+      readLimitHistory(request) {
+        const hold = holdRead;
+        holdRead = undefined;
+        const read = mainContext.limitsHistoryPayload(request.key, { dock: true }).then(data => {
+          if (!hold) return data;
+          const reply = Promise.withResolvers();
+          hold.resolve(() => reply.resolve(data));
+          return reply.promise;
+        });
+        reads.push(read);
+        return read;
+      },
+      onLimitHistoryChanged: callback => { onHistoryChanged = callback; }
+    },
+    document: { addEventListener() {} }
+  });
+  vm.runInContext(`
+    const surface = 'bubble', state = { payload: { cell: { id: 'codex' }, reveal: 1 } };
+    let inlineHistory = null, pendingHistory = null;
+    function openDockHistory() {}
+    function renderBubble() {}
+    ${dock.slice(dock.indexOf('const dockHistory ='), dock.indexOf('async function openDockHistory('))}
+    ${dock.slice(dock.indexOf('if (dockHistory) {\n  bridge.onLimitHistoryChanged'), dock.indexOf('if (detachedSpendTooltip) root.addEventListener'))}
+    const expanded = () => inlineHistory;
+  `, dockContext);
+  const expanded = vm.runInContext('expanded', dockContext);
+  const windows = () => expanded().data.windows.map(entry => usageItems.limitWindowKey(entry.window));
+  const keys = entries => entries.map(usageItems.limitWindowKey);
+  async function settleReads() {
+    while (reads.length) await reads.shift();
+  }
+
+  await store.record('local', limits);
+  await dockContext.readDockHistory(key, true);
+  const expansion = expanded();
+  assert.deepEqual(windows(), keys([weekly, session, additional]));
+
+  settings.showCodexAdditionalLimits = false;
+  mainContext.pushSettingsToRenderer();
+  await settleReads();
+  assert.equal(expanded(), expansion, 'the same panel stays open');
+  assert.deepEqual(windows(), keys([weekly, session]), 'the selector updates before another quota push');
+  await store.record('local', structuredClone(limits));
+  assert.equal(reads.length, 0, 'an identical quota push still skips the history refresh');
+
+  // Hold a reply already built with the old preferences to exercise the IPC
+  // race between a history read and a settings change.
+  const held = holdRead = Promise.withResolvers();
+  mainContext.pushSettingsToRenderer();
+  assert.equal(reads.length, 1);
+  const releaseRead = await held.promise;
+  settings.limitProviderHiddenItems = usageItems.setUsageItemHidden({}, 'codex', usageItems.limitUsageItemId(session, 'codex'), true);
+  mainContext.pushSettingsToRenderer();
+  releaseRead();
+  await settleReads();
+  assert.equal(expanded(), expansion);
+  assert.deepEqual(windows(), keys([weekly]), 'a pending read cannot leave a hidden usage item in the selector');
 });
 
 for (const interruption of ['allowance', 'reset', 'refill', 'failure']) {
@@ -3087,4 +3230,51 @@ test('live OpenCode aliases keep their own history', async t => {
   await store.record('local', { providers: [workspace] });
   assert.deepEqual((await store.query('local', workspace)).windows[0].points.map(p => p.value), [21]);
   assert.deepEqual((await store.query('local', apiOnly)).windows[0].points.map(p => p.value), [20]);
+});
+
+test('unchanged quota snapshots skip duplicate pushes without losing metadata, concurrent or future records', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-noop-store-'));
+  const file = path.join(dir, 'history.sqlite');
+  let clock = at(3, 12), changes = 0;
+  const store = createLimitsHistoryStore(file, { now: () => clock, onChange: () => { changes += 1; } });
+  t.after(async () => { await store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const failed = { ...provider(at(3, 11), 15), status: 'unavailable', stale: true };
+  await store.record('local', { providers: [provider(at(3, 11), 15)] });
+  await store.record('local', { providers: [failed] });
+  await store.record('local', { providers: [{ ...failed }] });
+  assert.equal(changes, 2);
+  await store.record('local', { providers: [{ ...failed, accountName: 'Renamed' }] });
+  await store.record('client', { providers: [failed] });
+  clock = at(4, 0, 1);
+  await store.record('client', { providers: [failed] });
+  await store.record('client', { providers: [failed] });
+  assert.equal(changes, 5);
+
+  clock = at(4, 0, 2);
+  await store.record('local', { providers: [failed] });
+  const beforeOverlap = changes;
+  const newer = store.record('local', { providers: [provider(clock, 30)] });
+  // This matches the committed key, but it is queued behind the newer record.
+  const replay = store.record('local', { providers: [failed] });
+  await replay;
+  assert.equal(changes, beforeOverlap + 2);
+  await newer;
+  const skewed = provider(at(4, 0, 4), 35);
+  await store.record('local', { providers: [skewed] });
+  clock = at(4, 0, 4);
+  await store.record('local', { providers: [skewed] });
+  const pts = (await store.query('local', skewed)).windows[0].points;
+  assert.deepEqual(pts.map(p => p.value), [15, 30, 35]);
+  assert.equal(pts.at(-1).breakBefore, true);
+
+  const slightSkew = provider(clock + 30_000, 40);
+  await store.record('local', { providers: [slightSkew] });
+  assert.deepEqual((await store.query('local', slightSkew)).windows[0].points.map(p => p.value), [15, 30, 35]);
+  const beforeCatchUp = changes;
+  clock += 30_000;
+  await store.record('local', { providers: [slightSkew] });
+  assert.equal(changes, beforeCatchUp + 1);
+  await store.record('local', { providers: [slightSkew] });
+  assert.equal(changes, beforeCatchUp + 1);
+  assert.deepEqual((await store.query('local', slightSkew)).windows[0].points.map(p => p.value), [15, 30, 35, 40]);
 });

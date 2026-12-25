@@ -5,36 +5,38 @@ const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const { resettableSettingsDefaults } = require('../../src/electron/settings/defaults.mts');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 const { translate } = require('../../src/electron/renderer/i18n');
 
 const electronDir = path.join(__dirname, '../../src/electron');
 const read = file => readFileSync(path.join(electronDir, file), 'utf8');
 
 test('the app projects defaults only for settings with a reset control', () => {
-  const main = read('main.js');
+  assert.match(read('main.js'), /resettableSettingsDefaults: resettableSettingsDefaults\(defaultSettings\(\)\)/);
   const html = read('renderer/index.html');
   const keys = Array.from(html.matchAll(/data-reset-setting="([^"]+)"/g), match => match[1]);
   keys.push(
     'heatmapMetric', 'homeActiveDaysWindow', 'showExactHomeTrendTokens', 'homeModuleCounts',
     'homeLimitDisplayMode', 'showHomeLimitBars', 'showHomeLimitProviderNames', 'homeLimitAccountCount', 'homeVendorColors', 'homeSessionDisplayMode',
-    'historyIntervalMs', 'sessionContextMetric', 'limitsHistoryOpenMode', 'modelRankingMetric', 'serviceStatusRefreshMs', 'workbuddyQuotaTotalEnabled'
+    'sessionContextMetric', 'limitsHistoryOpenMode', 'modelRankingMetric', 'serviceStatusRefreshMs'
   );
-  const defaults = Object.fromEntries(keys.map(key => [key, 1]));
-  defaults.currency = 'HKD';
-  defaults.limitsRefreshMode = 'fixed';
-  defaults.limitsRefreshMs = 900000;
-  defaults.secret = 'private';
-  const project = vm.runInNewContext(
-    main.slice(main.indexOf('function resettableSettingsDefaults()'), main.indexOf('function normalizeCollectionMode('))
-      + '\nresettableSettingsDefaults',
-    { defaultSettings: () => defaults }
-  );
-  const projected = project();
+  const defaults = { ...desktopSettings(), textSize: 'large', limitsRefreshMode: 'fixed', limitsRefreshMs: 900000, secret: 'private' };
+  const projected = resettableSettingsDefaults(defaults);
+  assert.equal(projected.collectionMode, 'live');
+  assert.equal(Object.hasOwn(projected, 'collectionIntervalMs'), false);
   assert.deepEqual(Object.keys(projected).sort(), keys.sort());
-  assert.equal(projected.currency, 'HKD');
+  assert.equal(projected.textSize, 'large');
   assert.equal(projected.limitsRefresh, '900000');
   defaults.limitsRefreshMode = 'adaptive';
-  assert.equal(project().limitsRefresh, 'adaptive');
+  assert.equal(resettableSettingsDefaults(defaults).limitsRefresh, 'adaptive');
+});
+
+test('personal choices and feature opt-ins have no reset control', () => {
+  const projected = resettableSettingsDefaults(desktopSettings());
+  for (const key of ['language', 'currency', 'startAtLogin', 'automaticAppUpdates', 'discordRpcEnabled', 'hideAppIcon', 'workbuddyQuotaTotalEnabled']) {
+    assert.equal(Object.hasOwn(projected, key), false, key);
+  }
 });
 
 test('Limits refresh keeps the inactive fixed interval when restoring Adaptive', async () => {
@@ -56,7 +58,7 @@ test('Limits refresh keeps the inactive fixed interval when restoring Adaptive',
 });
 
 for (const fixture of [
-  { key: 'currency', value: 'EUR', fallback: 'HKD', label: 'settings.currency.label' },
+  { key: 'textSize', value: 'large', fallback: 'standard', label: 'settings.appearance.textSize' },
   { key: 'edgeDockSide', value: 'right', fallback: 'right', label: 'settings.display.edgeDockSide', floating: 400 }
 ]) test(`reset saves only ${fixture.key} and returns keyboard focus to its control`, async () => {
   const app = read('renderer/app.js');
@@ -160,7 +162,7 @@ test('existing appearance sliders show reset only for nondefault values', () => 
     ['blurInput', 'resetDepthButton', 32],
     ['backgroundImageOpacityInput', 'resetBackgroundImageOpacityButton', 28],
     ['zoomInput', 'resetZoomButton', 100],
-    ['macGlassTintInput', 'macGlassTintReset', 0],
+    ['macGlassTintInput', 'macGlassTintReset', 20],
     ['macClearGlassTintInput', 'macClearGlassTintReset', 35]
   ];
   const els = Object.fromEntries(names.flatMap(([input, reset, value]) => [[input, { value: String(value) }], [reset, {}]]));
@@ -181,29 +183,4 @@ test('existing appearance sliders show reset only for nondefault values', () => 
   }
   sync();
   for (const [, reset] of names) assert.equal(els[reset].hidden, false, reset);
-});
-
-test('provider list restores focus after replacing a setting reset', () => {
-  const app = read('renderer/app.js');
-  const body = {};
-  const focused = [];
-  const checkbox = { focus: () => focused.push('checkbox') };
-  const button = {
-    hidden: true,
-    matches: selector => selector === '.settings-reset-button',
-    closest: selector => selector === '.settings-item' ? { querySelector: () => checkbox } : null,
-    focus: () => focused.push('reset')
-  };
-  const restore = vm.runInNewContext(
-    app.slice(app.indexOf('function restoreSettingsListFocus(')).split('\nfunction ')[0]
-      + '\nrestoreSettingsListFocus',
-    {
-      document: { body, activeElement: body, getElementById: () => button },
-      settingResetControl: row => row.querySelector()
-    }
-  );
-  restore('resetWorkbuddyQuotaTotalButton');
-  button.hidden = false;
-  restore('resetWorkbuddyQuotaTotalButton');
-  assert.deepEqual(focused, ['checkbox', 'reset']);
 });

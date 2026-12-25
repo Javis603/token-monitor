@@ -4,6 +4,8 @@ on:
   push:
     branches: ['main']
     paths:
+      - 'package.json'
+      - 'package-lock.json'
       - 'site/**'
       # Canonical plugin references are rendered by the site build.
       - 'docs/plugins/README.md'
@@ -16,13 +18,23 @@ on:
       - 'docs/plugins/author-presentation.md'
       - 'docs/plugins/publishing.md'
       - 'docs/plugins/validation.md'
-      # site/scripts/islands.jsx imports this module, so the islands bundle
-      # embeds it. Without this path a change here would deploy nothing and the
-      # live site would keep rolling with the old animation.
-      - 'src/electron/tokenNumberAnimation.js'
+      # The landing page embeds the App's own renderer pages (site/app-demo/):
+      # their markup, styles and scripts, the shared modules they load, the
+      # main-process notch/dock builders and geometry, and desktop defaults.
+      - 'src/electron/renderer/**'
+      - 'src/shared/**'
+      - 'src/electron/*.js'
+      - 'src/electron/settings/**'
+      - 'src/electron/edgeDock/**'
+      - 'src/electron/notch/**'
+      - 'src/electron/limits/**'
+      - 'src/electron/providers/**'
+      - 'assets/icons/**'
       - '.github/workflows/pages.yml'
   pull_request:
     paths:
+      - 'package.json'
+      - 'package-lock.json'
       - 'site/**'
       # Canonical plugin references are rendered by the site build.
       - 'docs/plugins/README.md'
@@ -35,10 +47,18 @@ on:
       - 'docs/plugins/author-presentation.md'
       - 'docs/plugins/publishing.md'
       - 'docs/plugins/validation.md'
-      # site/scripts/islands.jsx imports this module, so the islands bundle
-      # embeds it. Without this path a change here would deploy nothing and the
-      # live site would keep rolling with the old animation.
-      - 'src/electron/tokenNumberAnimation.js'
+      # The landing page embeds the App's own renderer pages (site/app-demo/):
+      # their markup, styles and scripts, the shared modules they load, the
+      # main-process notch/dock builders and geometry, and desktop defaults.
+      - 'src/electron/renderer/**'
+      - 'src/shared/**'
+      - 'src/electron/*.js'
+      - 'src/electron/settings/**'
+      - 'src/electron/edgeDock/**'
+      - 'src/electron/notch/**'
+      - 'src/electron/limits/**'
+      - 'src/electron/providers/**'
+      - 'assets/icons/**'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -52,6 +72,9 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # Without it the build leaves the leaderboard page out.
+      TOKEN_MONITOR_LEADERBOARD_URL: ${{ vars.TOKEN_MONITOR_LEADERBOARD_URL }}
     permissions:
       contents: read
     steps:
@@ -60,7 +83,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v6
         with:
-          node-version: 24
+          node-version: '^24.24.0'
           cache: npm
           cache-dependency-path: |
             package-lock.json

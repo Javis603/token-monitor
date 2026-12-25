@@ -12,6 +12,10 @@ const {
 } = require('./sessionUsageArchive');
 
 const SESSION_ARCHIVE_DATABASE_VERSION = 1;
+const SESSION_ROWS = `
+  SELECT session_key, entry_json, today_captured_at, month_captured_at
+  FROM sessions LEFT JOIN zero_period_confirmations USING (session_key)
+`;
 
 function sessionUsageArchiveDatabasePath(options = {}) {
   return options.databasePath || path.join(sharedDataDir(options), 'session-usage-archive.sqlite');
@@ -30,7 +34,14 @@ function removeIfPresent(filePath, unlinkSync = fs.unlinkSync) {
 function parseArchiveRow(row) {
   try {
     const normalized = normalizeSessionUsageArchive({ sessions: { [row.session_key]: JSON.parse(row.entry_json) } });
-    return normalized.sessions[row.session_key] || Object.values(normalized.sessions)[0] || null;
+    const entry = normalized.sessions[row.session_key] || Object.values(normalized.sessions)[0];
+    if (!entry) return null;
+    for (const period of ['today', 'month']) {
+      const confirmedAt = row[`${period}_captured_at`];
+      const window = entry.periodWindows[period];
+      if (window && confirmedAt > window.capturedAt) window.capturedAt = confirmedAt;
+    }
+    return entry;
   } catch (_) {
     return null;
   }
@@ -81,7 +92,11 @@ function readMigratedArchiveSnapshot(options = {}) {
     const archive = normalizeSessionUsageArchive({});
     if (metadata.get('pruned-day')) archive.prunedDay = metadata.get('pruned-day');
     if (metadata.get('pruned-month')) archive.prunedMonth = metadata.get('pruned-month');
-    for (const row of iterateSessionRows(database.prepare('SELECT session_key, entry_json FROM sessions'))) {
+    const hasConfirmations = database.prepare(`
+      SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'zero_period_confirmations'
+    `).get();
+    const rowsSql = hasConfirmations ? SESSION_ROWS : 'SELECT session_key, entry_json FROM sessions';
+    for (const row of iterateSessionRows(database.prepare(rowsSql))) {
       const entry = parseArchiveRow(row);
       if (entry) archive.sessions[row.session_key] = entry;
     }
@@ -155,11 +170,14 @@ function createSessionUsageArchiveStore(options = {}) {
     // expose a partial catch-up through the archive held by existing callers.
     const changes = new Map();
     for (const row of iterateSessionRows(database.prepare(`
-      SELECT session_key, entry_json
-      FROM sessions
-      WHERE revision > ?
-      ORDER BY revision, session_key
-    `), sinceRevision)) {
+      ${SESSION_ROWS}
+      WHERE session_key IN (
+        SELECT session_key FROM sessions WHERE revision > ?
+        UNION
+        SELECT session_key FROM zero_period_confirmations WHERE revision > ?
+      )
+      ORDER BY MAX(sessions.revision, COALESCE(zero_period_confirmations.revision, 0)), session_key
+    `), sinceRevision, sinceRevision)) {
       changes.set(row.session_key, parseRow(row));
     }
     for (const [key, entry] of changes) {
@@ -176,8 +194,25 @@ function createSessionUsageArchiveStore(options = {}) {
         entry_json = excluded.entry_json,
         revision = excluded.revision
     `);
+    const clearConfirmation = database.prepare('DELETE FROM zero_period_confirmations WHERE session_key = ?');
     for (const key of keys) {
       upsert.run(key, JSON.stringify(archive.sessions[key]), nextRevision);
+      clearConfirmation.run(key);
+    }
+  }
+
+  function upsertZeroConfirmations(keys, nextRevision) {
+    const upsert = database.prepare(`
+      INSERT INTO zero_period_confirmations (session_key, today_captured_at, month_captured_at, revision)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(session_key) DO UPDATE SET
+        today_captured_at = excluded.today_captured_at,
+        month_captured_at = excluded.month_captured_at,
+        revision = excluded.revision
+    `);
+    for (const key of keys) {
+      const { today, month } = archive.sessions[key].periodWindows;
+      upsert.run(key, today?.capturedAt ?? null, month?.capturedAt ?? null, nextRevision);
     }
   }
 
@@ -247,6 +282,14 @@ function createSessionUsageArchiveStore(options = {}) {
         );
         CREATE INDEX IF NOT EXISTS sessions_revision_idx
           ON sessions(revision, session_key);
+        CREATE TABLE IF NOT EXISTS zero_period_confirmations (
+          session_key TEXT PRIMARY KEY,
+          today_captured_at TEXT,
+          month_captured_at TEXT,
+          revision INTEGER NOT NULL
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS zero_period_confirmations_revision_idx
+          ON zero_period_confirmations(revision);
       `);
       const storedVersion = metadataValue('schema-version');
       if (storedVersion && Number(storedVersion) !== SESSION_ARCHIVE_DATABASE_VERSION) {
@@ -277,7 +320,7 @@ function createSessionUsageArchiveStore(options = {}) {
       const prunedDay = metadataValue('pruned-day');
       const prunedMonth = metadataValue('pruned-month');
       const loadedArchive = normalizeSessionUsageArchive({});
-      for (const row of iterateSessionRows(database.prepare('SELECT session_key, entry_json FROM sessions'))) {
+      for (const row of iterateSessionRows(database.prepare(SESSION_ROWS))) {
         const entry = parseRow(row);
         if (entry) loadedArchive.sessions[row.session_key] = entry;
       }
@@ -316,8 +359,7 @@ function createSessionUsageArchiveStore(options = {}) {
   }
 
   function refresh(_now, readOptions = {}) {
-    // A widget that yielded ownership to the headless agent must not race that
-    // agent's one-time migration. Until the writer commits the migration marker,
+    // Until the writer commits the migration marker,
     // the legacy JSON remains an atomic, read-only fallback.
     if (!database && (!existsSync(databasePath) || !databaseIsMigrated())) {
       const snapshot = readSessionUsageArchiveSnapshot({ ...options, ...readOptions, databasePath, path: legacyPath });
@@ -359,10 +401,12 @@ function createSessionUsageArchiveStore(options = {}) {
       }
       const result = mutate(archive);
       const keys = [...result.changedKeys].filter((key) => archive?.sessions?.[key]);
+      const confirmations = [...result.confirmedZeroKeys].filter((key) => !result.changedKeys.has(key));
       let nextRevision = storedRevision;
-      if (keys.length > 0) {
+      if (keys.length > 0 || confirmations.length > 0) {
         nextRevision = storedRevision + 1;
-        upsertEntries(keys, nextRevision);
+        if (keys.length > 0) upsertEntries(keys, nextRevision);
+        if (confirmations.length > 0) upsertZeroConfirmations(confirmations, nextRevision);
         setMetadataValue('revision', nextRevision);
       }
       if (archive.prunedDay && archive.prunedDay !== storedPrunedDay) {
@@ -409,7 +453,8 @@ function createSessionUsageArchiveStore(options = {}) {
         });
         return {
           archive: result.archive,
-          changedKeys: new Set([...pruned.changedKeys, ...result.changedKeys])
+          changedKeys: new Set([...pruned.changedKeys, ...result.changedKeys]),
+          confirmedZeroKeys: result.confirmedZeroKeys
         };
       });
     } catch (cause) {

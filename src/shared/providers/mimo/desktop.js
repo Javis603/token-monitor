@@ -20,7 +20,7 @@ const MIMO_ACCOUNT_COOKIE_HOST = '.account.xiaomi.com';
 
 // Dropping either one stops the exchange at the login page; `cUserId` is absent
 // because dropping it was measured to change nothing. The console lane's
-// `api-platform_serviceToken` does not exist here and must not be produced by a
+// `mimo-mi-st_serviceToken` does not exist here and must not be produced by a
 // read of this host.
 const MIMO_ACCOUNT_COOKIE_NAMES = Object.freeze(['passToken', 'userId']);
 

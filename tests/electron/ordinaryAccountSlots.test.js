@@ -102,7 +102,6 @@ test('owner collector projection keeps disabled context without exposing it thro
   assert.equal(await api.renew({ accountId: account.id, previousCookie: 'sk-ant-private', cookie: 'sk-ant-renewed' }), true);
   await service.setEnabled('claude', account.id, false);
   assert.equal(await api.renew({ accountId: account.id, previousCookie: 'sk-ant-renewed', cookie: 'sk-ant-late' }), false);
-  assert.match(require('node:fs').readFileSync(require.resolve('../../src/electron/main'), 'utf8'), /claudeManagedAccounts: claudeAccountService\(\)\.accounts\(\)/);
 });
 test('overflow renewal and removal stay on the owner transaction lane without promoting or dropping records', async () => {
   const slot = { id: 'saved', enabled: true, values: {}, accountKey: 'saved-key', owner: { metadata: { id: 'saved' }, credential: 'saved-cookie' } };

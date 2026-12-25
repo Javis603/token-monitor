@@ -1,9 +1,12 @@
 'use strict';
 
+const { rendererSettings: renderSettings } = require('../fixtures/rendererSettings');
+
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { desktopSettings } = require('../fixtures/desktopSettings');
 
 function readAccountOwnersAndMain() {
   const owners = ['codex', 'antigravity', 'mimo', 'cursor', 'opencode', 'thirdparty'];
@@ -221,11 +224,8 @@ test('Cursor settings use the shared multi-account rows and inline add flow', ()
   assert.match(details, /<svg class="add-icon"/);
   assert.doesNotMatch(details, /cursorRefreshButton|>Refresh<|>重新整理</);
   assert.match(details, /id="cursorAccountList" class="managed-account-list"/);
-  assert.match(details, /id="cursorAgentActiveNote" class="settings-note hidden" data-i18n="settings\.cursor\.agentActive"/);
   assert.match(details, /<div id="cursorManualPanel" class="opencode-add-form">/);
   assert.match(details, /<div id="cursorManualDetails" class="opencode-add-details accordion-animated-container hidden">/);
-  assert.doesNotMatch(details.split('id="cursorManualDetails"')[0], /settings\.cursor\.accountsNote/);
-  assert.match(details, /id="cursorManualDetails"[^>]*>\s*<div[^>]*>\s*<p[^>]*data-i18n="settings\.cursor\.accountsNote"/);
   assert.match(details, /data-i18n="settings\.cursor\.addManual">Add account<\/span>/);
   assert.match(details, /using “Open Cursor dashboard”, then sign in/);
   assert.match(details, /<code>cursor\.com<\/code>/);
@@ -236,11 +236,12 @@ test('Cursor settings use the shared multi-account rows and inline add flow', ()
   assert.doesNotMatch(details, /Tokscale|Add an account manually/);
   assert.doesNotMatch(details, /<details|<summary|cursorDetectButton|cursorManualLabel|accountLabel/);
 
-  const body = functionBody(readRendererOwner('cursor'), 'renderCursorStatus', 'refreshCursorStatus');
+  const body = functionBody(readRendererOwner('cursor'), 'renderCursorStatus', 'refreshCursorStatus')
+    .replace(/\/\*\*[^*]*\*\/\s*/g, '');
   assert.match(body, /TokenMonitorLegacyAccountList\.create/);
   assert.match(body, /enabled: \(account, value\) => window\.tokenMonitor\.cursor\.setAccountEnabled\(account\.id, value\)/);
   assert.match(body, /remove: account => window\.tokenMonitor\.cursor\.logout\(account\.id\)/);
-  assert.match(body, /canPause: !managementBlocked, removable: account\.removable === true && !managementBlocked/);
+  assert.match(body, /canPause: true, removable: account\.removable === true/);
   const common = readRendererFile('limits/legacyAccountList.js');
   assert.match(common, /setEnabled: Boolean\(options\.enabled\) && account\?\.canPause !== false/);
   assert.match(common, /remove: Boolean\(options\.remove\) && account\?\.removable !== false/);
@@ -248,7 +249,7 @@ test('Cursor settings use the shared multi-account rows and inline add flow', ()
   assert.doesNotMatch(body, /cursor-account-row|radio|selectedAccountId|selectAccount/);
 
   const setup = readRendererOwner('cursor');
-  const navigationStart = setup.indexOf("  document.getElementById('cursorLoginButton').addEventListener");
+  const navigationStart = setup.indexOf("  document.getElementById('cursorLoginButton')?.addEventListener");
   const navigationEnd = setup.indexOf('  const cursorManualSubmit =', navigationStart);
   const handlers = new Map();
   const openedUrls = [];
@@ -261,7 +262,7 @@ test('Cursor settings use the shared multi-account rows and inline add flow', ()
   assert.doesNotMatch(setup, /openExternal\('https:\/\/cursor\.com\/dashboard\/settings'\)/);
   assert.match(setup, /cursorAddAccountButton\?\.addEventListener\('click'/);
   assert.match(setup, /getElementById\('cursorManualDetails'\)\?\.classList\.toggle\('hidden', !next\)/);
-  assert.match(setup, /const expanding = !state\.cursorAccountExpanded;[\s\S]*?setCursorAccountExpanded\(expanding\);[\s\S]*?if \(expanding && !state\.cursorAccount\.busy\) void refreshCursorStatus\(\{ discover: true \}\);/);
+  assert.match(setup, /const expanding = !state\.cursorAccountExpanded;[\s\S]*?setCursorAccountExpanded\(expanding\);[\s\S]*?if \(expanding && !state\.cursorAccount\.busy && !keychainBusy\) void refreshCursorStatus\(\{ discover: true \}\);/);
   assert.doesNotMatch(setup, /cursorRefreshButton|refreshCursorAccounts|cursor\.refresh\(/);
 
   const css = readRendererFile('styles.css');
@@ -270,29 +271,23 @@ test('Cursor settings use the shared multi-account rows and inline add flow', ()
 
 test('Cursor removal is available only for accounts added manually in Token Monitor', () => {
   const main = readAccountOwnersAndMain();
-  assert.match(main, /cursorManualAccountIds: \[\]/);
+  assert.deepEqual(desktopSettings().cursorManualAccountIds, []);
   assert.match(main, /removable: manual\.has\(account\.id\)/);
   assert.match(main, /setCursorManualAccountIds\(normalizeCursorAccountIds\(\[/);
   assert.match(main, /Only manually added Cursor accounts can be removed/);
-  assert.match(main, /async function loginManual[\s\S]*?if \(isExternalAgentActive\(\)\)/);
-  assert.match(main, /async function logout[\s\S]*?if \(isExternalAgentActive\(\)\)/);
-  const body = functionBody(readRendererOwner('cursor'), 'renderCursorStatus', 'refreshCursorStatus');
-  assert.match(body, /addButton\.disabled = managementBlocked/);
-  assert.match(body, /cursorAgentActiveNote'[\s\S]*?toggle\('hidden', !managementBlocked\)/);
 });
 
 test('Cursor account discovery runs automatically without a separate refresh action', () => {
   const main = readAccountOwnersAndMain();
   const statusBody = functionBodyBeforeMarker(main, 'cursorStatusValue', '// Plugin hosts load');
-  assert.match(statusBody, /if \(discover && !managementBlocked\) \{/);
+  assert.match(statusBody, /if \(discover\) \{/);
   assert.match(statusBody, /await auth\.runCursorDiscover\(\)/);
   assert.doesNotMatch(statusBody, /runCursorSync/);
-  assert.match(statusBody, /managementBlocked/);
   // Desktop-detected accounts follow the desktop sign-in; manual accounts are never hidden.
   assert.match(statusBody, /const desktop = auth\.readCursorDesktopSignIn\(\)/);
   assert.match(statusBody, /if \(!manual\.has\(account\.id\) && !isCursorDetectedAccountCurrent\(\{/);
   assert.match(statusBody, /unauthorized: expired/);
-  assert.match(statusBody, /listedAccounts\.filter\(Boolean\)/);
+  assert.match(statusBody, /listedAccounts\.filter\(account => account !== null\)/);
   assert.match(main, /options\?\.discover !== true/);
   assert.doesNotMatch(main, /ipcMain\.handle\('cursor:refresh'/);
 
@@ -416,7 +411,7 @@ test('OpenCode disabled profiles still count in the account summary', () => {
   const renderBody = functionBody(app, 'renderOpenCodeProfiles', 'updateOpenCodeProfilesStatus');
   // The auto-detected credential counts too: it is the account the limits card
   // is reading, so excluding it reports "not set up" next to live quota.
-  assert.match(renderBody, /state\.opencodeProfileCount = entries\.length \+ \(hasAmbientKey \? 1 : 0\);/);
+  assert.match(renderBody, /state\.opencodeProfileCount = entries\.length \+ \(hasAmbient \? 1 : 0\);/);
   assert.match(renderBody, /\{ profiles, hasEnvVar, environmentAccountKey = '', hasAmbientKey, ambientEnabled = true \}/);
   // Switching the auto-detected account off is a device preference, not a stored
   // credential, so its row keeps rendering with the box clear rather than
@@ -424,7 +419,7 @@ test('OpenCode disabled profiles still count in the account summary', () => {
   assert.match(renderBody, /ambientToggle\.checked = ambientEnabled;/);
   assert.match(renderBody, /setAmbientEnabled\(ambientToggle\.checked\)/);
   assert.match(renderBody, /item\.append\(ambientToggle, nameBox, rightBox\)/);
-  assert.match(renderBody, /const empty = entries\.length === 0 && !hasEnvVar && !hasAmbientKey/);
+  assert.match(renderBody, /const empty = entries\.length === 0 && !hasEnvVar && !hasAmbient/);
   // Credential composition stays visible after the fact, because two kinds under
   // one name is a user assertion that changes identity and fallback behaviour,
   // and each is removable so undoing it does not cost the one being kept.
@@ -481,7 +476,7 @@ test('OpenCode disabled profiles still count in the account summary', () => {
 
   // The header counts the common list's rows, and that list carries the
   // auto-detected key and paused profiles, so neither drops out of the total.
-  assert.match(renderBody, /\.\.\.\(hasAmbientKey \? \[\{ id: 'ambient:', source: 'ambient'/);
+  assert.match(renderBody, /\.\.\.\(hasAmbient \? \[\{ id: 'ambient:', source: 'ambient'/);
   assert.match(renderBody, /enabled: profile\.enabled \}\)\)/);
   assert.match(renderBody, /status: \{\s*element: \(\) => document\.getElementById\('opencodeCookieStatus'\),\s*empty: \(\) => t\('settings\.opencode\.statusNotSet'\),/);
 });
@@ -554,8 +549,7 @@ test('Codex account email masking is an opt-in display-only setting', () => {
   assert.match(html, /<input id="maskLimitAccountEmailsInput" type="checkbox" \/>/);
   assert.match(html, /data-i18n="settings\.limits\.maskAccountEmails"/);
 
-  const defaults = functionBody(main, 'defaultSettings', 'normalizeCollectionMode');
-  assert.match(defaults, /maskLimitAccountEmails:\s*false/);
+  assert.equal(desktopSettings().maskLimitAccountEmails, false);
 
   const updateHandler = main.slice(
     main.indexOf("ipcMain.handle('settings:update'"),
@@ -972,13 +966,9 @@ test('Zed account panel follows the manual browser Cookie flow without exposing 
   const preload = fs.readFileSync(path.join(rendererDir, '..', 'preload.js'), 'utf8');
   assert.doesNotMatch(preload, /zed:addAccount|zed:accounts|zed:cancelLogin/);
   const main = readAccountOwnersAndMain();
-  const settingsForRenderer = functionBody(main, 'settingsForRenderer', 'pushSettingsToRenderer');
-  assert.match(settingsForRenderer, /\.\.\.accountFieldProjection\(settings, process\.env\)/);
-  assert.match(settingsForRenderer, /\.\.\.accountStatusProjection\(settings, process\.env\)/);
-  const { accountFieldProjection, accountStatusProjection } = require('../../src/electron/limits/accountSettings');
-  assert.equal(accountFieldProjection({ zedCookie: 'private' }).zedCookie, 'set');
-  assert.equal(accountStatusProjection({ zedCookie: 'private' }, {}).zedCookieConfigured, true);
-  assert.doesNotMatch(settingsForRenderer, /zedCookie:\s*settings\?\.zedCookie,/);
+  const zed = renderSettings({ zedCookie: 'private' });
+  assert.equal(zed.zedCookie, 'set');
+  assert.equal(zed.zedCookieConfigured, true);
   assert.doesNotMatch(main, /runZedOAuthLogin|readZedCredential|ipcMain\.handle\('zed:addAccount'/);
 
   const { limitProviderUrlAllowed } = require('../../src/shared/limits/accounts');
@@ -1140,7 +1130,7 @@ test('Claude Web account panel stores a redacted cookie and opens only the usage
   // The cookie is checked in main before it can replace a working one: a paste
   // that is not one sk-ant- sessionKey (a multi-line paste included) is refused
   // as a format error.
-  const { normalizeAccountField, accountFieldProjection, accountStatusProjection } = require('../../src/electron/limits/accountSettings');
+  const { normalizeAccountField } = require('../../src/electron/limits/accountSettings');
   assert.throws(() => normalizeAccountField('claudeWebCookie', 'sessionKey=abc'), /sk-ant-/);
   assert.throws(() => normalizeAccountField('claudeWebCookie', 'sk-ant-sid01-a\nsk-ant-sid01-b'), /sk-ant-/);
   // Storing the rotated key is covered in credentialCommands.test.js.
@@ -1149,11 +1139,8 @@ test('Claude Web account panel stores a redacted cookie and opens only the usage
     /onClaudeWebCookieRenewed: \(\{ cookie \}\) => \{\s*renewed\.claudeWebCookie = cookie;/);
   assert.doesNotMatch(main, /claudeWebCookieMutationRevision|ipcMain\.handle\('claude:saveCookie'/);
 
-  const rendererSettings = functionBody(main, 'settingsForRenderer', 'pushSettingsToRenderer');
-  assert.match(rendererSettings, /\.\.\.accountFieldProjection\(settings, process\.env\)/);
-  assert.match(rendererSettings, /\.\.\.accountStatusProjection\(settings, process\.env\)/);
-  assert.equal(accountFieldProjection({ claudeWebCookie: 'private' }).claudeWebCookie, 'set');
-  const claudeStatus = accountStatusProjection({ claudeWebCookie: 'private' }, {});
+  const claudeStatus = renderSettings({ claudeWebCookie: 'private' });
+  assert.equal(claudeStatus.claudeWebCookie, 'set');
   assert.equal(claudeStatus.claudeWebCookieConfigured, true);
   assert.equal(claudeStatus.claudeWebCookieSource, 'settings');
   const allowlist = functionBody(main, 'isAllowedExternalUrl', 'revealWindow');
@@ -1368,11 +1355,7 @@ test('Factory API key validation keeps its translated rejection message', () => 
 });
 
 test('Factory identifies environment and Droid .env credentials separately', () => {
-  const main = readAccountOwnersAndMain();
-  const settingsBody = functionBody(main, 'settingsForRenderer', 'systemDarkTrayUi');
-  assert.match(settingsBody, /\.\.\.accountStatusProjection\(settings, process\.env\)/);
-  const { accountStatusProjection } = require('../../src/electron/limits/accountSettings');
-  const projected = accountStatusProjection({}, { FACTORY_API_KEY: 'env-key' });
+  const projected = renderSettings({}, {}, { FACTORY_API_KEY: 'env-key' });
   assert.equal(projected.factoryCredentialSource, 'env');
 
   const app = readRendererFile('app.js');
@@ -1670,7 +1653,8 @@ test('account credentials persist through the settings:update body, not a second
   const body = main.slice(patchStart, main.indexOf("ipcMain.handle('appearance:preview'"));
   assert.match(body, /credentialCommands\.noteSettingsPatch\(patch\);/);
   assert.match(body, /normalizeAccountPatch\(patch, normalizedPatch\)/);
-  assert.match(body, /return settingsForRenderer\(\);\n {2}\}\n\s*$/);
+  assert.match(body, /publishSettingsChange\(publication\);/);
+  assert.match(updateHandler, /await finishPluginChange\?\.\(\);[\s\S]*return settingsForRenderer\(\);/);
   const probe = functionBody(main, 'credentialProbeDeps', 'electronLimitsDeps');
   assert.match(probe, /providerRuntimeState: new Map\(\)/);
   assert.match(probe, /probe: true/);
@@ -1693,39 +1677,21 @@ test('opencode status env account avoids saved profile names', () => {
 test('settingsForRenderer strips provider cookies before they reach the renderer', () => {
   const main = readAccountOwnersAndMain();
   const credentialStore = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'shared', 'credentialStore.js'), 'utf8');
-  const body = main.slice(
-    main.indexOf('function settingsForRenderer'),
-    main.indexOf('function pushSettingsToRenderer')
-  );
-  assert.ok(body, 'settingsForRenderer should exist');
-  assert.match(body, /credentialSettingsForRenderer\(settings, \{\s*expose: \['hubHostSecret', 'secret'\]\s*\}\)/);
-  assert.match(body, /\.\.\.accountFieldProjection\(settings, process\.env\)/);
-  assert.match(body, /rendererOmittedAccountKeys\(\)/);
-  const { accountFieldProjection, rendererOmittedAccountKeys } = require('../../src/electron/limits/accountSettings');
-  const fields = accountFieldProjection({ opencodeCookie: 'private', opencodeProfiles: { default: { cookie: 'private', apiKey: 'private' } } });
+  const fields = renderSettings({
+    opencodeCookie: 'private', opencodeProfiles: { default: { cookie: 'private', apiKey: 'private', futureSecret: 'private' } },
+    workbuddyAccessToken: 'private', workbuddyDepartmentInfo: 'private'
+  });
   assert.equal(fields.opencodeCookie, 'set');
   assert.deepEqual({ ...fields.opencodeProfiles.default }, { enabled: true, cookie: 'set', apiKey: 'set' });
   for (const key of ['workbuddyAccessToken', 'workbuddyDepartmentInfo']) {
-    assert.ok(rendererOmittedAccountKeys().includes(key));
+    assert.equal(Object.hasOwn(fields, key), false);
   }
-  assert.doesNotMatch(body, /workbuddyLocalApp/);
+  assert.equal(Object.hasOwn(fields, 'workbuddyLocalApp'), false);
   assert.doesNotMatch(main, /workbuddySession|workbuddyBrowserSession/);
-  assert.doesNotMatch(body, /workbuddyBrowserSessionEnabled: settings\?\.workbuddyBrowserSessionEnabled/);
-  // That redactor must name the fields it forwards. A spread of the stored
-  // profile hands any field added later to the renderer verbatim, which is how
-  // the API key would have leaked when profiles gained one.
-  const accountSettingsSource = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'limits', 'accountSettings.js'), 'utf8');
-  const opencodeRedactor = accountSettingsSource.slice(
-    accountSettingsSource.indexOf('function redactOpencodeProfilesForRenderer'),
-    accountSettingsSource.indexOf('function redactOpenRouterProfilesForRenderer')
-  );
-  assert.doesNotMatch(opencodeRedactor, /\.\.\.profile/);
-  assert.match(opencodeRedactor, /cookie: profile\?\.cookie \? 'set' : ''/);
-  assert.match(opencodeRedactor, /apiKey: profile\?\.apiKey \? 'set' : ''/);
+  assert.equal(Object.hasOwn(fields, 'workbuddyBrowserSessionEnabled'), false);
   const { CREDENTIAL_SETTING_PATHS } = require('../../src/shared/credentialStore');
   assert.deepEqual(CREDENTIAL_SETTING_PATHS.kimiWebAccessToken, ['providers', 'kimi', 'webAccessToken']);
-  const { accountStatusProjection } = require('../../src/electron/limits/accountSettings');
-  assert.equal(accountStatusProjection({ kimiWebAccessToken: 'private' }, {}).kimiWebAccessTokenConfigured, true);
+  assert.equal(renderSettings({ kimiWebAccessToken: 'private' }).kimiWebAccessTokenConfigured, true);
   const mimoRendererShape = main.slice(
     main.indexOf('function mimoAccountsForRenderer'),
     main.indexOf('function mimoManagedAccountsForCollector')
@@ -1827,10 +1793,8 @@ test('successful settings saves invalidate the exported tray menu', () => {
 
 test('main settings normalize the Z.ai API region', () => {
   const main = readAccountOwnersAndMain();
-  const defaults = main.slice(main.indexOf('function defaultSettings'), main.indexOf('function defaultLimitProviders'));
-  assert.match(defaults, /\.\.\.initialAccountSettings\(process\.env\)/);
-  const { initialAccountSettings, normalizeAccountField, normalizeAccountPatch } = require('../../src/electron/limits/accountSettings');
-  assert.equal(initialAccountSettings({ Z_AI_API_HOST: 'bigmodel.cn' }).zaiApiRegion, 'bigmodel-cn');
+  const { normalizeAccountField, normalizeAccountPatch } = require('../../src/electron/limits/accountSettings');
+  assert.equal(desktopSettings({ Z_AI_API_HOST: 'bigmodel.cn' }).zaiApiRegion, 'bigmodel-cn');
 
   const handler = main.slice(
     main.indexOf("ipcMain.handle('settings:update'"),
@@ -1872,10 +1836,9 @@ test('active Codex account labels are always shown for multi-account limits rows
   const app = readRendererFile('app.js');
   const html = fs.readFileSync(path.join(rendererDir, 'index.html'), 'utf8');
   const i18n = fs.readFileSync(path.join(rendererDir, 'i18n.js'), 'utf8');
-  const defaultSettingsBody = functionBody(main, 'defaultSettings', 'ensureSettingsLoaded');
   const readSettingsBody = functionBody(main, 'readSettings', 'saveSettings');
 
-  assert.doesNotMatch(defaultSettingsBody, /showActiveAccount/);
+  assert.equal('showActiveAccount' in desktopSettings(), false);
   assert.doesNotMatch(readSettingsBody, /showActiveAccount/);
   assert.doesNotMatch(main, /showActiveAccount: parseBoolean/);
   assert.doesNotMatch(app, /showActiveAccountInput/);
@@ -1886,12 +1849,15 @@ test('active Codex account labels are always shown for multi-account limits rows
 
 test('collection cadence setting is exposed in the Collection panel', () => {
   const html = readRendererFile('index.html');
-  const i18n = readRendererFile('i18n.js');
-  const controls = html.match(/<div class="settings-subgroup session-archive-settings settings-page-card"[\s\S]*?<select id="collectionCadenceInput"[\s\S]*?<\/select>[\s\S]*?<\/div>/)?.[0] || '';
+  const { translate } = require('../../src/electron/renderer/i18n');
+  const controls = html.match(/<div class="settings-subgroup usage-collection-settings settings-page-card"[\s\S]*?<select id="collectionCadenceInput"[\s\S]*?<\/select>[\s\S]*?<\/div>/)?.[0] || '';
   assert.match(controls, /data-i18n="settings\.collection\.cadence"/);
   assert.match(controls, /value="live"/);
   assert.match(controls, /value="smart"[\s\S]*data-i18n="settings\.collection\.mode\.smart"/);
-  assert.match(i18n, /"settings\.collection\.mode\.smartDesc": "Collect after agent activity, with hourly reconciliation\."/);
+  assert.equal(
+    translate('en', 'settings.collection.mode.smartDesc'),
+    'Every 10 minutes, collect if activity was detected. Run a full scan every hour.'
+  );
   assert.match(controls, /<option value="300000"/);
   assert.match(controls, /<option value="900000"/);
   assert.match(controls, /<option value="1800000"/);
@@ -1905,15 +1871,31 @@ test('collection cadence setting is exposed in the Collection panel', () => {
   const syncBody = functionBody(app, 'syncSettingsForm', 'enabledClientSet');
   assert.match(syncBody, /collectionCadenceInput/);
   assert.doesNotMatch(syncBody, /collectionCadenceNote/);
+});
 
-  const listenerSlice = app.slice(
+test('only a fixed interval choice writes the stored collection interval', async () => {
+  const app = readRendererFile('app.js');
+  const input = { value: '', addEventListener(type, listener) { this[type] = listener; } };
+  const writes = [];
+  vm.runInNewContext(app.slice(
     app.indexOf("els.collectionCadenceInput?.addEventListener('change'"),
-    app.indexOf("els.wslScanInput?.addEventListener('change'")
-  );
-  assert.match(listenerSlice, /saveSettings\(\{[\s\S]*collectionMode:/);
-  assert.match(listenerSlice, /collectionIntervalMs:/);
-  assert.match(listenerSlice, /value === 'smart'/);
-  assert.match(listenerSlice, /600000/);
+    app.indexOf("els.trendCollectionInput?.addEventListener('change'")
+  ), {
+    els: { collectionCadenceInput: input },
+    state: { settings: { collectionIntervalMs: 1800000 } },
+    saveSettings: async patch => { writes.push({ ...patch }); }
+  });
+  for (const value of ['1800000', 'smart', 'live', '900000', '300000']) {
+    input.value = value;
+    await input.change();
+  }
+  assert.deepEqual(writes, [
+    { collectionMode: 'interval', collectionIntervalMs: 1800000 },
+    { collectionMode: 'smart' },
+    { collectionMode: 'live' },
+    { collectionMode: 'interval', collectionIntervalMs: 900000 },
+    { collectionMode: 'interval', collectionIntervalMs: 300000 }
+  ]);
 });
 
 test('sync upload interval setting is exposed in the Multi-device Sync panel', () => {
@@ -2627,23 +2609,12 @@ test('remote Hub build status is wired as a separate localized sync hint', () =>
 test('main settings normalize collection cadence and replace only usage when it changes', () => {
   const main = readAccountOwnersAndMain();
   const collector = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'shared', 'collector.js'), 'utf8');
-  assert.match(main, /function normalizeCollectionMode/);
-  assert.match(main, /function normalizeCollectionIntervalMs/);
-  assert.match(main, /COLLECTION_MODE_VALUES = new Set\(\[[^\]]*'smart'/);
-  assert.match(main, /SMART_COLLECTION_INTERVAL_MS = 10 \* 60 \* 1000/);
-  // Smart's fixed cadence must not enter the persisted-interval allowlist, or a
-  // smart-mode value survives a switch back to live and changes its backstop.
-  assert.doesNotMatch(main, /COLLECTION_INTERVAL_OPTIONS = \[[^\]]*10 \* 60 \* 1000/);
-
-  const defaults = main.slice(main.indexOf('function defaultSettings'), main.indexOf('function defaultLimitProviders'));
-  assert.match(defaults, /collectionMode: 'live'/);
-  assert.match(defaults, /collectionIntervalMs: 5 \* 60 \* 1000/);
+  assert.equal(desktopSettings().collectionMode, 'live');
+  assert.equal(desktopSettings().collectionIntervalMs, 5 * 60 * 1000);
 
   const usageConfig = functionBody(main, 'electronUsageConfig', 'electronLimitsConfig');
-  assert.match(usageConfig, /intervalMs: collectorIntervalMs\(\)/);
-  assert.match(usageConfig, /watchEnabled: collectorWatchEnabled\(\)/);
-  assert.match(usageConfig, /watchTriggersCollection: collectorWatchTriggersCollection\(\)/);
-  assert.match(usageConfig, /intervalRequiresActivity: collectorIntervalRequiresActivity\(\)/);
+  assert.match(usageConfig, /\.\.\.collectionSchedule\(settings\)/);
+  assert.match(main, /normalizeCollectionPreferences\(merged\)/);
 
   // Every mode watches with native events on every platform, so the widget must
   // state no preference at all: the moment it passes one it can drift from the
@@ -2654,14 +2625,9 @@ test('main settings normalize collection cadence and replace only usage when it 
   assert.doesNotMatch(usageConfig, /^\s*watchUsePolling:/m);
   assert.doesNotMatch(main, /function collectorWatchUsePolling/);
   assert.match(collector, /const watchUsePolling = resolveWatchUsePolling\(options\.watchUsePolling\)/);
-  assert.match(main, /function collectorIntervalRequiresActivity[\s\S]*?=== 'smart'/);
-
   const updateHandler = main.slice(main.indexOf("ipcMain.handle('settings:update'"), main.indexOf("ipcMain.handle('appearance:preview'"));
   assert.match(updateHandler, /const previousRuntimeSettings = JSON\.parse\(JSON\.stringify\(settings\)\);/);
-  assert.match(updateHandler, /normalizedPatch\.collectionMode = normalizeCollectionMode/);
-  assert.match(updateHandler, /normalizedPatch\.collectionIntervalMs = normalizeCollectionIntervalMs/);
-  assert.match(updateHandler, /collectionMode: normalizeCollectionMode/);
-  assert.match(updateHandler, /collectionIntervalMs: normalizeCollectionIntervalMs/);
+  assert.match(updateHandler, /\.\.\.normalizeCollectionPreferences\(patch, settings\)/);
   assert.match(updateHandler, /if \(runtimeChange\.usageStructural\) \{\s*reconfigureUsageRuntimeForMode\(\);\s*\}/);
 });
 
@@ -2673,8 +2639,7 @@ test('main settings normalize sync upload intervals and restart only the device 
   assert.match(envExample, /TOKEN_MONITOR_SYNC_UPLOAD_INTERVAL_MS=0/);
   assert.match(envExample, /600000 \(10 min\).*1200000 \(20 min\).*1800000 \(30 min\)/);
 
-  const defaults = main.slice(main.indexOf('function defaultSettings'), main.indexOf('function defaultLimitProviders'));
-  assert.match(defaults, /syncUploadIntervalMs: normalizeSyncUploadIntervalMs\(process\.env\.TOKEN_MONITOR_SYNC_UPLOAD_INTERVAL_MS\)/);
+  assert.equal(desktopSettings({ TOKEN_MONITOR_SYNC_UPLOAD_INTERVAL_MS: '600000' }).syncUploadIntervalMs, 600000);
 
   const readSettingsBody = functionBody(main, 'readSettings', 'saveSettings');
   assert.match(readSettingsBody, /merged\.syncUploadIntervalMs = normalizeSyncUploadIntervalMs\(merged\.syncUploadIntervalMs\);/);
@@ -2683,8 +2648,7 @@ test('main settings normalize sync upload intervals and restart only the device 
   assert.match(syncCollector, /createSyncUploadScheduler\(\{/);
   assert.match(syncCollector, /intervalMs: syncUploadIntervalMs\(\)/);
   assert.match(syncCollector, /const visibleSummary = \{[\s\S]*\.\.\.summary,[\s\S]*syncUploadIntervalMs: syncUploadIntervalMs\(\)[\s\S]*\};/);
-  assert.match(syncCollector, /transformUsage: usageTransform\.transform/);
-  assert.match(syncCollector, /await syncUploadScheduler\.enqueue\(visibleSummary, revision\)/);
+  assert.match(syncCollector, /await syncUploadScheduler\.enqueue\(visibleSummary, revision, deferUpload\)/);
 
   const hostCollector = main.slice(main.indexOf('function startHostCollector'), main.indexOf('function stopHostStats'));
   assert.doesNotMatch(hostCollector, /createSyncUploadScheduler|syncUploadScheduler/);
@@ -2699,15 +2663,6 @@ test('main settings normalize sync upload intervals and restart only the device 
 test('main collectors share one live GUI limit credential resolver in every widget mode', () => {
   const main = readAccountOwnersAndMain();
   const runtimeConfig = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'runtimeConfig.js'), 'utf8');
-  const collectors = [
-    functionBodyBeforeMarker(main, 'startSyncCollector', '// Host mode'),
-    functionBody(main, 'startHostCollector', 'stopHostStats'),
-    functionBody(main, 'startLocalCollector', 'scheduleStreamRetry')
-  ];
-  for (const collector of collectors) {
-    assert.match(collector, /limitsOptions: electronLimitsConfig\(\)/);
-    assert.match(collector, /limitsDeps: electronLimitsDeps\(\)/);
-  }
   const limitsDeps = functionBody(main, 'electronLimitsDeps', 'normalizeCodexManagedAccounts');
   assert.match(limitsDeps, /fetch: electronLimitsFetch\(\)/);
   assert.match(limitsDeps, /resolveConfigSnapshot: \(\) => electronLimitsConfig\(\)/);
@@ -3262,4 +3217,17 @@ test('Alibaba CLI readings keep saved Cookie setup reachable while web readings 
     assert.equal(elements.get('alibabaOpenBrowser').classList.contains('hidden'), source === 'web');
     assert.equal(elements.get('alibabaLogoutButton').classList.contains('hidden'), false);
   }
+});
+
+test('the Cursor Keychain switch shares the provider settings card and follows the usage items', () => {
+  const html = readRendererFile('index.html');
+  const start = html.indexOf('<div id="cursorKeychainRow"');
+  const card = html.slice(start, html.indexOf('<p id="cursorDiscoveryNotice"', start));
+  assert.match(card, /^<div id="cursorKeychainRow" class="settings-nested-list limit-provider-settings-list hidden" data-live-provider-settings="cursor">/);
+  // The note is a sibling of the switch, so the switch stays on the title line.
+  assert.match(card, /<\/label>\s*<\/span>\s*<input id="cursorKeychainInput"[^>]*>\s*<span id="cursorKeychainNote" class="settings-note settings-item-desc"/);
+  const app = readRendererFile('app.js');
+  const usageItems = app.indexOf('optionsInner?.append(limitProviderUsageItemsList(');
+  const live = app.indexOf('moveLimitProviderLiveNode(optionsInner, document.querySelector(`[data-live-provider-settings=');
+  assert.ok(usageItems > 0 && live > usageItems);
 });

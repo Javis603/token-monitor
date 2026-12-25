@@ -1,7 +1,6 @@
 import CoreServices
 import Darwin
 import Foundation
-import WidgetKit
 
 private func containingHostURL() -> URL? {
     let executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
@@ -165,11 +164,4 @@ if Array(CommandLine.arguments.dropFirst()) == ["--mode", "recover-host"] {
     recoverContainingHost()
 }
 
-let kind = CommandLine.arguments.dropFirst().first ?? "com.tokenmonitor.dashboard"
-let kinds = [kind, "\(kind).summary", "\(kind).activity", "\(kind).breakdown", "\(kind).quota"]
-
-if #available(macOS 14.0, *) {
-    for kind in kinds {
-        WidgetCenter.shared.reloadTimelines(ofKind: kind)
-    }
-}
+exit(EXIT_FAILURE)

@@ -441,7 +441,7 @@ for (const client of ['codex', 'claude']) test(`${client} Notch Home, active and
   const home = f.find('notch-now-meta');
   assert.equal(home.querySelector('.session-source-device').textContent, 'imac-m1');
   assert.ok(home.querySelector('.session-source-device').querySelector('.device-kind-laptop'));
-  const toolName = client === 'codex' ? 'Codex' : 'Claude Code';
+  const toolName = client === 'codex' ? 'Codex' : 'Claude';
   assert.ok(home.textContent.includes('2 models · high'));
   assert.equal(home.textContent.includes(toolName), false, 'the heading icon already names the tool');
   assert.equal(f.find('notch-now').querySelector('.notch-session-heading').querySelector('.sr-only').textContent, `${toolName} `);
@@ -1623,4 +1623,81 @@ test('linked MiniMax API keys keep distinct Notch column labels', t => {
   assert.equal(names[0], 'MiniMax Code');
   assert.ok(names[1] && names[2], 'each API column has its own visible label');
   assert.notEqual(names[1], names[2], 'separate keys must remain distinguishable');
+});
+
+test('Notch renders Codex numeric and unlimited credits and hides them when unchecked', t => {
+  const f = panelFixture(t, { notchWarnColors: true });
+  const funded = {
+    provider: 'codex',
+    status: 'ok',
+    balance: { monthSpend: 5000 },
+    windows: [
+      { kind: 'session', remainingPercent: 80 },
+      { kind: 'billing', metric: 'credits', label: 'Credits', remaining: 420.5, currency: 'CREDITS', showMeter: false }
+    ]
+  };
+  const cells = buildEdgeDockCells({ limits: { providers: [funded] } }, { items: [{ type: 'limit', provider: 'codex' }] });
+  f.panel.render({ ...payload(), cells });
+  assert.deepEqual(f.all('notch-fuel-value').map(node => node.textContent), ['80%', '420.50']);
+  assert.equal(f.all('notch-fuel-value')[1].dataset.tone, undefined);
+  f.panel.selectPage('limits');
+  assert.equal(f.find('notch-limit-money').textContent, '420.50');
+  assert.equal(f.all('notch-limit-window')[1].dataset.tone, undefined);
+
+  const zero = { ...funded, windows: [funded.windows[0], { ...funded.windows[1], remaining: 0 }] };
+  const zeroCells = buildEdgeDockCells({ limits: { providers: [zero] } }, { items: [{ type: 'limit', provider: 'codex' }] });
+  f.panel.selectPage('home');
+  f.panel.render({ ...payload(), cells: zeroCells });
+  assert.deepEqual(f.all('notch-fuel-value').map(node => node.textContent), ['80%', '0.00']);
+  assert.equal(f.all('notch-fuel-value')[1].dataset.tone, undefined);
+  f.panel.selectPage('limits');
+  assert.equal(f.find('notch-limit-money').textContent, '0.00');
+  assert.equal(f.all('notch-limit-window')[1].dataset.tone, undefined);
+
+  const unlimited = {
+    provider: 'codex',
+    status: 'ok',
+    windows: [
+      { kind: 'billing', metric: 'credits', label: 'Credits', detail: 'Unlimited', currency: 'CREDITS', showMeter: false }
+    ]
+  };
+  const zed = {
+    provider: 'zed', status: 'ok',
+    windows: [{ kind: 'billing', label: 'Edit Predictions', detail: 'unlimited', showMeter: false }]
+  };
+  const unlimitedCells = buildEdgeDockCells({ limits: { providers: [unlimited, zed] } }, {
+    items: ['codex', 'zed'].map(provider => ({ type: 'limit', provider }))
+  });
+  f.panel.selectPage('home');
+  f.panel.render({ ...payload(), cells: unlimitedCells });
+  assert.deepEqual(f.all('notch-fuel-value').map(node => node.textContent), ['Unlimited', '—']);
+  f.panel.selectPage('limits');
+  assert.equal(f.find('notch-limit-detail').textContent, 'Unlimited');
+  assert.equal(f.all('notch-limit-money').length, 0);
+
+  f.settings.limitProviderHiddenItems = { codex: ['credits'] };
+  f.state.appearanceKey = 'hide-codex-credits';
+  f.panel.render({ ...payload(), cells });
+  assert.equal(f.all('notch-limit-money').length, 0);
+  assert.deepEqual(f.all('notch-limit-number').map(node => node.textContent), ['80']);
+});
+
+test('a sole third-party column is titled by its account while several keep the provider name', t => {
+  const f = panelFixture(t);
+  const row = (accountName, adapterId = 'custom') => ({
+    provider: 'thirdparty', adapterId, accountKey: `key-${accountName}`, accountName, accountLabel: accountName, status: 'ok',
+    windows: [{ kind: 'billing', metric: 'credits', label: 'Balance', remaining: 45.99, currency: 'CNY', showMeter: false }]
+  });
+  const names = (providers, hiddenAccounts = []) => {
+    f.panel.render({ ...payload(), cells: buildEdgeDockCells({ limits: { providers } },
+      { items: [{ type: 'limit', provider: 'thirdparty', hiddenAccounts }] }) });
+    f.panel.selectPage('limits');
+    return f.all('notch-limit-name').map(node => node.textContent);
+  };
+  const [provider] = names([row('work', 'newapi-account')]);
+  assert.notEqual(provider, 'work');
+  assert.deepEqual(names([row('Kimi')]), ['Kimi']);
+  assert.deepEqual(names([row('Kimi'), row('DeepSeek')]), [provider, provider]);
+  assert.deepEqual(f.all('notch-limit-account').map(node => node.textContent), ['Kimi', 'DeepSeek']);
+  assert.deepEqual(names([row('Kimi'), row('DeepSeek')], ['key-Kimi']), ['DeepSeek']);
 });

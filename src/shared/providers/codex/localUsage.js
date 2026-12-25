@@ -2,6 +2,7 @@
 
 const { extractUsageFromTokscale } = require('../../usage');
 const { localDayKey } = require('../../history');
+const { projectIdentityFromPath } = require('../../sessionMetadata');
 const { createLocalUsageStore } = require('./localUsageStore');
 
 function estimatedCost(usage, pricing) {
@@ -44,7 +45,9 @@ function buildLocalUsageView(rows, options = {}) {
       ...row.usage, output: row.usage.output - row.usage.reasoning,
       cost, ...(estimate.unpricedTokens > 0 ? { unpricedTokens: estimate.unpricedTokens } : {}), messageCount: 1, sessionTitle: row.title,
       startedAt: row.observedAt, lastUsedAt: row.observedAt,
-      ...(options.projectsEnabled !== false ? options.projectIdentity(row.cwd) : {})
+      ...(options.projectsEnabled !== false
+        ? (row.cloud ? projectIdentityFromPath(row.cwd) : options.projectIdentity(row.cwd))
+        : {})
     };
     // The shared Tokscale decoder expects disjoint Codex output/reasoning.
     // Convert the RPC's inclusive output once before entering that decoder.

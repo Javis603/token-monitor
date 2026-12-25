@@ -1,6 +1,8 @@
 'use strict';
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
+
+ipcRenderer.on('window:mainHibernated', () => webFrame.clearCache());
 
 contextBridge.exposeInMainWorld('limitsHistory', {
   platform: process.platform,
@@ -29,5 +31,6 @@ contextBridge.exposeInMainWorld('limitsHistory', {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('limitsHistory:render', listener);
     return () => ipcRenderer.removeListener('limitsHistory:render', listener);
-  }
+  },
+  rememberWindow: (provider, windowKey) => ipcRenderer.send('limitsHistory:rememberWindow', provider, windowKey)
 });

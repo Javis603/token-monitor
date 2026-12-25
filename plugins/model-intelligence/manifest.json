@@ -1,0 +1,85 @@
+{
+  "tmApi": 1,
+  "id": "model-intelligence",
+  "name": {
+    "en": "Model Intelligence",
+    "zh-TW": "模型評測",
+    "zh-CN": "模型评测",
+    "ja": "モデル評価",
+    "ko": "모델 평가",
+    "es": "Evaluación de modelos",
+    "pt-BR": "Avaliação de modelos"
+  },
+  "version": "0.1.0",
+  "description": {
+    "en": "Explore model scores, compare API rates and find the best results within a budget.",
+    "zh-TW": "比較模型評分與 API 定價，找出預算內表現最佳的模型。",
+    "zh-CN": "比较模型评分与 API 定价，找出预算内表现最佳的模型。",
+    "es": "Compara puntuaciones y tarifas de API para encontrar los mejores modelos dentro de tu presupuesto.",
+    "ja": "モデルの評価と API 料金を比較し、予算内で最適なモデルを探します。",
+    "ko": "모델 점수와 API 가격을 비교하고 예산에 맞는 모델을 찾습니다.",
+    "pt-BR": "Compare notas e preços de API para encontrar modelos dentro do orçamento."
+  },
+  "backend": "backend.mjs",
+  "ui": "ui.mjs",
+  "css": [
+    "panel.css"
+  ],
+  "files": [
+    "backend.mjs",
+    "feed.mjs",
+    "ui.mjs",
+    "panel.css",
+    "i18n.mjs",
+    "ranking.mjs",
+    "explore.mjs",
+    "usage.mjs",
+    "chart.mjs",
+    "snapshot.mjs",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "CHANGELOG.zh-TW.md",
+    "README.zh-TW.md",
+    "CHANGELOG.zh-CN.md",
+    "README.zh-CN.md",
+    "CHANGELOG.ja.md",
+    "README.ja.md",
+    "CHANGELOG.ko.md",
+    "README.ko.md",
+    "CHANGELOG.es.md",
+    "README.es.md",
+    "CHANGELOG.pt-BR.md",
+    "README.pt-BR.md",
+    "assets/icon.svg",
+    "assets/icon.png",
+    "assets/dashboard.png"
+  ],
+  "views": [
+    {
+      "id": "explore",
+      "title": {
+        "en": "Model Intelligence",
+        "zh-TW": "模型評測",
+        "zh-CN": "模型评测",
+        "ja": "モデル評価",
+        "ko": "모델 평가",
+        "es": "Evaluación de modelos",
+        "pt-BR": "Avaliação de modelos"
+      },
+      "surfaces": [
+        "dashboardPage"
+      ],
+      "defaultSurfaces": [
+        "dashboardPage"
+      ],
+      "icon": "chart"
+    }
+  ],
+  "author": "Javis603",
+  "homepage": "https://github.com/Javis603/token-monitor",
+  "engines": {
+    "tokenMonitor": ">0.109.0"
+  },
+  "identityIcon": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAOaElEQVR4Aeyde6wdRR3HZw+U1AiUYnsvIAYaGlmwRNqLaBAE29vyEoU/RJBCBKRGefxRBA0NECDFCNJEHjEBBQPIywRQ5NWXvMRouC1K5WFqChGBe3ulFDE0FO4yn713T/ee7p6d2Znds3vuNGfu7s78fr+Z+X6/OzM7e89tQxT8b8/Zc/eZPqf/5N5D5i/t6Zt/v0xrZHpDpvdlClyaDwZgASZgcz9YgRnYFUyPKEQA02cv+Iok9rrpffNf/Kixw6ue590bBOIS2ZmTZJot054yTZbJfUYRAAswAZuTwArMwA4MQywlpqOmdn9aE8DUvv4pPXMWXESDvUbwpGzmYk+IA+TRfQwQGMNwMZiCLRiDtUHIca7GAqAxDFmThPeW8IJrxho8rhJ3YQeBEFuJMViDOdibRjYSwPS+BefvJBobGLJkQxjG5MF9SkBgMpiDPRyY1JdLAD19x+43va9/tSeC6wMRTDVpgPPNjwDYwwFcwEmeSNoC6J3T/yUhPlzvCe+reSp0PvYRGOXiw/U9c+adphtdSwByNXpl4Hl/1q3E2ZeEgNe4E45UaotslAUgh5kfS6dLZXKfaiNwaU/fgptVm6gkgJ5D5t8uh5mfqAZ1dp1GIDgHzlRakSmA8M4PxOkqwZxNhRCQnKmMBG0FwHzi7vwKkardFDkS9M2/sp1bqgBGV/vCzfnt0KtH2aXtng4SBcAzpVvt14NdpVaGTwfH7pdkmyiAQGy9JcnY5dUXgTROtxMAW4ty3nebPPXlOrHlcAq3rYXjBMDLBZlxRauRu+4OBOAWjuO9kXnbLnfyvIvZX96W4866CQG4heN4n5oCQBnyDdPieKE77z4E4Biuo541BTApaCySme6VrgShyz+Tx7gOu9kUQOAFZ4Y57kfXIxDnOhQAv8PnuV/f6nriow7CNZxzHQrAawTf4MKliYNAxHkogECIYydO1+vX02kHzRCHX/3dMJ340FLhf3ueIE+nJ622EecNfvecIaHVwF1XAwHIhnwIJ9Eq/9S5oRiia/J0E5zDfeNDr/FFXWdnXw4CkA/ZabVFwkgrz8qH+0aj4X0+y9CVl49AFvlRi/xT50Wn2ke4bwSBcF/e0IauWAeGdl8O88XWIgTcswjct+iKXHw9BHyDu1qvJrEvAthD08mZF4gAQz8jgGoVw+s2qJom2e2BANwXO5Kg6UAe5PuaQ//Ld60yaelUBOD2/00gtOSbi/y7V2fWnmEwGQFk2LjiohHIS77h3R92ywkghKFzP5jvdYf94Rc2CBvk02snAFDoYPJzrPhfvtto3h/XWyeAcXCUe8HQzwigU+vLct5nBNDxaWfrBNAOnQLLIN/XXfFL8m0N/VHXnAAiJEo8VoV8uuwEAAolpiqRT7edAEChpMR8rzvsM9/nGfZVu+QEoIqUBTu/wyv+pC44ASShUkAeQz8jgE5o2yv+pLprK4Cvn9AvrrtmiXj8kdvF8889EibOyaMsqbOdyoN8vwIr/qT+N5Iyq5zXP+9w8fjDt4srL18s5s39sujtmdZsLufkUYYNts3CDp1UmXwgqZUALjj3O+JnP71E9PZuI51OJCVssMUnqbyMvKqTDwa1EQBEnnXmybRZK+GDr5aTBWPme91hv+gVf1K3aiEAhnKITOqASh6+xFCxtWXjV3DFn9S3WgjgosWLktqulWcjhmqFDP2MAKr22Nla8RNLJ1VeAKzomc91OpVkSwxiJZXZzIN8v6Ir/qR+Vl4ARx5h72sLNmMlgVk38ulD5QUwa9b+tNNKmn1ocV+BqCP5gFp5AfBsT0NtpN133llE362zES+KwXyvO+x3YsUftTd+rLwA4o21dQ5ZkRC4c03j+jVZ8Sf1s/ICGBwaTmp3rrx3P9o6zs+XizUS37HLKwT8GAHGBc646NSKP6lZlRfAunWvJLU7V95/tv4/0Q8CEUI0KiQZ8QTBewbeN0TvHlY/cZ+4/Adni4M/sXuSS2Ie5Bf5ejex0jaZlRfAk0//pU3z9Ype2bI50yEuBO5uNpB4r8D7Bd4zxNckrCkOmLybOHG3fcTinlniwMm7tY1fJPltK25TWHkB/HOXQLQO3W36k1pEjOfffzu1vLUAIZy3aKHyu4ddd5gkTp46Q/TvsldrqPC6iuTTsEoLgDsQIh5793XaapR0Y0Dk4Tv3ateJD75xx6qs+ONtis4rK4BoXqahL255Rzzz3iCnuRK+xFB1ZiiHSFX7Vjt8iRHl2/w9/iimrWNlBeC3PFqt/N8buUQA+fjqAHbMrnvrmCfaRjEY+hkBEo0qkFlJATD0MwK04gOR923aoLQmGBwcFj/80dXixpvvFJDQGivtmhU983lauWo+MXr/PiiqtOJPanvlBAD5vnw+T2oseQzly4bWiQffeU28JKcGFnfkk9gzWLX6T+KyK5aJo48/Q6xc9UxIACQ8eMISoSKE/SdPEbb+fXbSLrZCFRanUgLgrm9HfhwFVvT3ytFg0c+vFwcfclyYjj7uDHHhxUvF7x9aGTdtnseFkDYsf3rSJ5v2pic232OYtiXNv1IC8Fvm/bRGR/nc0ZAaXase8Xnmkl+GIwIx4n4M3fFrk/P4noFJnHa+pmWVEQBDPyOAaoe4gyFS1T7JDn+S6vSQFKPueZUQAOT7p87VwtL2o1UkhLffe0+rHe2MWZO0K69CWccFwF2vT/5qwQhQBIBr//o3a2Ftvsew1qiWQB0XgF/SvN/S79RLm+8ebMZKbbBhQUcFwNDPCKDaB+56hmpV+zx2PEGwh5DHN+5DDGLF86p43jEBQL7f4Xk/jZBrlyn/38tpIYSNGKnBLRZ0RADc9frkFzfvt+LJBtKtt93Xmq18jS8xlB06aNgRAfgVm/eT8L/+pl8LiEwqa5eHD77tbGyU2YpRugAY+hkBVDtQxryf1haI5H0C83maTZSPDbb4RHl1OJYqAMj3Kzrvp5HFUM57Bd4v8J5hMPY7ipyTRxk22KbFqWp+aQLgrtcnv7x5P4sgVvS8Z+B9g+q7h6yYVSgvTQB+Deb9KhBSdhtKEQBDPyOAauc6Oe+rtjGv3aemzRBHHXW+WHj6reLc8x4LE+fkUZY3bl6/wgUA+X7N5v28YGb5HXbY2eKUU34hPjfreDFlyl5Nc87JowybZkEJJ4UKgLten/zqzPs28T/00IVi9pxvZobE5uhjlmTa2TIoVAC+m/dDnrirvyAFEF4o/Jg58wiBT5Kp7bzCBMDQzwig2uBunfeZ17mrVXGI7PDBN7ou6liIACDfd/N+yNlBs74WHvP8MPFVrc+6ALjr9cnvznkfEvb+zGwOuZKJr2qF1gXgu3l/HPas8MdlaFyY+KpWY1UADP3TDpqhWnf4Wz1Fv99XbswENbQmAMj33by/nYw2b35juzzVDBNf1TqsCIC7Xp98s3mfFTK7Z+yiVWFHLQ3w1/+9Nq0oM9/ENzP4mIEVAfglz/s8I7Nrxu5ZfJ7knDzKsBnrY0cPL6z7Q+764765g2Q4GguAoZ8RIKOeZvGw4X95xi4Zz8jNgCkn2GCbUlxa9n+HN4i1a36rXR8++Go7ajqYC6DEeZ+7ml0y1T5ii4+qfVF2zz77K7F+/dPK4bHFR9nBwNBIANz9OnXzNSxGAB2fyJY5n7s6ulY94oOvqn1Rdo8/tlRpJODOx7aodrTGNRLAtFnqj3yQb/LIZ7IrZuLbCpjJNXf1Pfd8X/xj3cMivsLnnDzKsDGpQ9fXSACqlXHXm5BPPXtXfEeNNqok5vUnnrhB3HnHWeKmG48JE+fkUaYSw6ZNw2awtFg2vsfHCj8tfla+iW9W7LqXGwlAhViGfkaAugPVre03EgDE8j37NHAg33Toj2IzT0bnukcTX926bNsXHc9IADQuEgFkR9fNvLtWkWUlvV7xHTUrnexAEASwxbTe4bHNHf7QAiMCiTzTuHF/k10xE994G7rwfAsC2FSHjrFC5hlZt6344KvrN0HsNyGAt+rSWZ6R2SVTbS+2+KjaT0C7txDAq3XqOLtk3NVZbcYG2yy7CV7+asPzxEt1A4G7ml0zds/iK3zOyaMMm7r1q+z2wn1jZCSw90dxSuwB8zq7Z+yiVWFHrcSuW6sK7hs7BiP2/iC/taa5QGUgAPeNN9eufi0Q9ZsGygCom+uAc7hnESg8IR7t5s66vm2PQMR5KIBgxPvd9iYup5sRiDgPBbBx7fKnGBK6ucOub9sQgGs4JycUACde4N3G0aXuR8CLcd0UwFZvhD+OZ/xeoPvhq30Pt4xxHXakKYBNAys3e55YFua6H12LABzDddTBpgDI+CAIrvGEV4uXQ7S3G1ORfYJbOI7XMU4AKGNEiMvjBu68exCAWziO92icACjYOLD8hkAEf+Tcpe5BAE7htrVH2wkAA09MOoejS92DQBqniQIYGnj0XyIYWdg93Z/YPfGC4HshpwkwJAoAu6E1q34jj1fJ5D71RuCqwTUrecRP7EWqALAeGlhxmRDeLcL9qykC3l2jHKY3v60AcBsaWL5Ivi26g3OXaoSAJ+6Q3J2W1eJMARBg6LkVZwg3Eogi/9mNLe/8kLPsqEoCIIxU0yJ5dGsCCULFP1dJrjLv/KgPygLAYYg1gXs6AIpKptHV/gq5blNvnpYACDv6dLDjTDYWuHap8wiMcrHjzHar/bRWaguAQDxTbhxYOTcQ3gXsL5PnUvkIgD0cwAWc5GlBLgFEFbG1+IEYmSHfMF0t89yrZAlCSZ8tYA72cGBSp5EAqHiTfI08+NyKJVtFsIcIvIsD9wumwFJICrGVGIM1mIO9aUXGAogaQGOG1iy/duPAigODEe9Imb8sbLA8cZ/8CIxhuAxMwRaMwTp/xPGe1gQQD8vvm8knhgtp8A4jH+0bBMG3GLKkzQMy8ZcT35RHN2UIISQOfMACTMDmAbACM7ADwxDLtcufwtB2+hgAAP//xTyT+wAAAAZJREFUAwAzF60KtumibgAAAABJRU5ErkJggg=="
+}

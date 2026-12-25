@@ -134,6 +134,43 @@ test('collectUsageOnce with a valid anchor runs a single --today scan and derive
   }
 });
 
+test('a watch tick matches a full scan when a model and provider are named throughput', async t => {
+  const { collectUsageOnce, localTodayKey } = freshCollector();
+  const now = new Date(2026, 10, 15, 12);
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-delta-'));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const options = {
+    ...baseOptions, now, homeDir, historyEnabled: false, projectsEnabled: false,
+    sessionMetadataDeps: { sessionMetadataResolvers: new Map([['claude', () => new Map()]]) }
+  };
+  const report = n => ({ entries: [{
+    client: 'claude', sessionId: 's1', model: 'throughput', provider: 'throughput',
+    input: n * 4, output: n, cost: n / 4,
+    performance: { timedTokens: n * 5, timedOutputTokens: n, totalDurationMs: n * 100 }
+  }] });
+  const full = (n, onAnchorComputed) => collectUsageOnce({
+    ...options, onAnchorComputed,
+    runTokscale: async () => assert.fail('expected a windowed scan'),
+    runTokscaleWindows: async () => ({ today: report(n), month: report(n + 4), allTime: report(n + 8) })
+  });
+
+  let anchor;
+  await full(3, ({ windowsPeriods, sessionIdentityVersion }) => {
+    anchor = { dateKey: localTodayKey(now), sessionIdentityVersion, ...windowsPeriods };
+  });
+  const calls = [];
+  const watch = await collectUsageOnce({
+    ...options, todayOnlyAnchor: anchor,
+    runTokscale: async ({ flags }) => { calls.push(flags); return report(5); }
+  });
+  const rescan = await full(5);
+  assert.deepEqual(calls, [['--today']]);
+  for (const [period, tokens] of [['today', 25], ['month', 45], ['allTime', 65]]) {
+    assert.equal(watch[period].models.throughput, tokens, period);
+    assert.deepEqual(watch[period], rescan[period], period);
+  }
+});
+
 test('an anchored watch tick does not re-read session files that only appear in the derived periods', async () => {
   const childProcess = require('node:child_process');
   const originalSpawn = childProcess.spawn;
@@ -488,7 +525,15 @@ test('startCollector: watch ticks reuse the full-scan anchor, manual ticks resca
   const childProcess = require('node:child_process');
   const originalSpawn = childProcess.spawn;
   const calls = [];
-  childProcess.spawn = recordingSpawn(calls, 50);
+  const liveCalls = [];
+  const record = recordingSpawn(calls, 50);
+  childProcess.spawn = (bin, args, options) => {
+    if (options.env.TEST_LIVE_SCAN) liveCalls.push(args);
+    return record(bin, args);
+  };
+  // Mark the command even on a CI host where the native policy is inactive.
+  t.mock.method(require('../../src/shared/tokscaleProcess'), 'liveScanEnvironment',
+    env => ({ ...env, TEST_LIVE_SCAN: '1' }));
   // Use an isolated shared data dir so the test doesn't pick up a real
   // collector-anchor.json left by the actual app (anchor persistence).
   const tmpShared = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-shared-'));
@@ -526,6 +571,15 @@ test('startCollector: watch ticks reuse the full-scan anchor, manual ticks resca
     await waitForUpdates(updates, 3);
     assert.equal(calls.length, fullScans + 1 + 1);
     assert.ok(calls.at(-1).includes('--window'));
+
+    await handle.tick('watch:change:file.jsonl', { todayOnly: true, targetClients: ['claude'] });
+    assert.ok(calls.at(-1).includes('--today'));
+    assert.equal(liveCalls.length, 1);
+    assert.equal(updates.at(-1).summary.today.totalTokens, 50);
+    await handle.tick('interval', { todayOnly: true, targetClients: ['claude'] });
+    await handle.tick('manual', { todayOnly: true, targetClients: ['claude'] });
+    assert.equal(calls.length, 6);
+    assert.deepEqual(liveCalls, [calls[3]], 'only the targeted watch tick uses the Live pool');
 
     handle.stop();
   } finally {

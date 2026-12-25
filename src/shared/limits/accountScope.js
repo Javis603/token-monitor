@@ -38,6 +38,19 @@
     return key && provider === 'alibaba' ? `${key}:${clean(region) || 'cn'}` : key;
   }
 
+  // The title of a Third-party APIs row that is the provider's only visible one,
+  // or '' to keep the provider's own name. A Custom profile is named after the
+  // service it reads, so its name stands alone. New API and Sub2API profiles are
+  // usually "work" or "personal", which say nothing without the provider, so
+  // those need a name the user chose for display.
+  function soleAccountTitle(row) {
+    if (row?.provider !== 'thirdparty') return '';
+    const chosen = clean(row.accountDisplayName);
+    if (chosen) return chosen;
+    const name = clean(row.accountName);
+    return row.adapterId === 'custom' && name.toLowerCase() !== 'environment' ? name : '';
+  }
+
   function accountIdentityField(value, name) {
     return IDENTITY_FIELD.get(name)?.(value) ?? '';
   }
@@ -47,6 +60,20 @@
     if (!descriptor) return false;
     return clean(accountIdentityField(row, descriptor.name)).toLowerCase() === descriptor.value
       && (scope.provider !== 'alibaba' || !clean(scope.region) || clean(row?.region).toLowerCase() === clean(scope.region).toLowerCase());
+  }
+
+  function scheduledRefreshScope(row) {
+    const provider = clean(row?.provider);
+    // The CLI can only probe the currently signed-in account, even after a switch.
+    if (provider === 'antigravity' && row.source === 'cli') return { provider };
+    return {
+      provider,
+      accountKey: clean(row?.accountKey),
+      accountEmail: clean(row?.accountEmail).toLowerCase(),
+      accountName: clean(row?.accountName),
+      accountLabel: clean(row?.accountLabel),
+      sourceDetail: clean(row?.sourceDetail)
+    };
   }
 
   // Which account a running probe is for, named by the identity field rows are
@@ -73,6 +100,8 @@
     accountIdentityField,
     probeAccount,
     probeCoversRow,
-    rowMatchesScope
+    rowMatchesScope,
+    scheduledRefreshScope,
+    soleAccountTitle
   };
 });

@@ -110,6 +110,23 @@ test('a hidden floating-bubble state update changes state without touching DOM',
   assert.equal(scheduledRenders, 1);
 });
 
+test('an open recap invitation never covers the collapsed bubble', () => {
+  const classList = { toggle() {} };
+  let putAside = 0;
+  const applyFloatingBubbleState = rendererFunction('applyFloatingBubbleState', 'const BUBBLE_CONTENT_VALUES', {
+    document: { documentElement: { classList }, body: { classList } },
+    isRendererWindowHidden: () => false,
+    syncPluginTrayDemand() {}, syncPluginLimitsDemand() {},
+    state: { floatingBubble: { collapsed: false, side: null } },
+    els: {}, t: (key) => key,
+    recapInvite: { putAside() { putAside += 1; } }
+  });
+  applyFloatingBubbleState({ collapsed: false }, { renderContent: false });
+  assert.equal(putAside, 0);
+  applyFloatingBubbleState({ collapsed: true, side: 'left' }, { renderContent: false });
+  assert.equal(putAside, 1);
+});
+
 test('hidden payloads keep the latest state and tray updates before visible rendering resumes', () => {
   let hidden = true;
   let latestStats = null;
@@ -140,7 +157,7 @@ test('hidden payloads keep the latest state and tray updates before visible rend
   assert.deepEqual(trayStats, [{ revision: 1 }, { revision: 2 }, { revision: 3 }]);
 });
 
-test('renderer wires visibility scheduling without deferring tray icon updates', () => {
+test('renderer schedules widget and tray updates independently', () => {
   const html = fs.readFileSync(path.join(rendererDir, 'index.html'), 'utf8');
   const app = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
   const statsPush = app.match(/window\.tokenMonitor\.onStatsPush\?\.\(\(payload\) => \{[\s\S]*?\n\}\);/)?.[0] || '';
@@ -166,7 +183,7 @@ test('renderer wires visibility scheduling without deferring tray icon updates',
   assert.match(app, /onWindowVisibilityPush\?\.\(\(visible\) => \{/);
   assert.match(
     statsPush,
-    /state\.stats = sessionStatsForDisplay\(allTimeSessions\.attach\(incomingStats\)\);[\s\S]*statsRenderScheduler\.request\(\);[\s\S]*maybeUpdateBarsIcon\(\);/
+    /state\.stats = sessionStatsForDisplay\(allTimeSessions\.attach\(incomingStats\)\);[\s\S]*statsRenderScheduler\.request\(\);[\s\S]*maybeUpdateBarsIcon\(\{ coalesceLiveRate: true \}\);/
   );
 });
 
@@ -197,7 +214,7 @@ test('native visibility is resynced after every renderer load without blocking t
   // would leave the 2.5s fallback as the only way a replaced window can appear.
   // The listener must also survive Cmd+Shift+R: tray-mode URLs retain
   // windowHidden=1, so a visible reloaded renderer needs the native truth again.
-  assert.match(visibilityHooks, /win\.webContents\.on\('did-finish-load'/);
+  assert.match(visibilityHooks, /const widgetContents = win\.webContents;\s*if \(!options\.previousWindow\) widgetContents\.on\('did-finish-load'/);
   assert.match(visibilityHooks, /if \(mainWindow\?\.isVisible\(\)\) sendMainWindowVisibility\(mainWindow\);/);
   assert.doesNotMatch(visibilityHooks, /^\s*sendMainWindowVisibility\(win\);/m);
 });
@@ -247,7 +264,7 @@ test('leaving Settings no longer needs a catch-up repaint', () => {
   // The main surface keeps rendering behind the overlay, so neither exit path
   // may repaint merely because Settings happened to be open.
   assert.doesNotMatch(settingsToggle, /render\(\)/);
-  assert.match(settingsToggle, /if \(settingsOpen\) \{\s+hideHomeTrendTooltip\(\);\s+resetMainViewSettings\(\);\s+syncSettingsForm\(\);\s+\} else \{/);
+  assert.match(settingsToggle, /if \(settingsOpen\) \{\s+if \(state\.viewSwitcherOpen\) setViewSwitcherOpen\(false\);\s+hideHomeTrendTooltip\(\);\s+resetMainViewSettings\(\);\s+syncSettingsForm\(\);\s+\} else \{/);
   assert.doesNotMatch(trayView, /settingsWasOpen/);
   // Tray navigation to the view already on screen still repaints, because it
   // clears the open session and nothing else redraws that.
@@ -448,10 +465,8 @@ test('a hidden Session detail result waits for the main surface to return', () =
   assert.equal(request.renderOptions, null);
 
   const renderBody = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8');
-  const sessionBranch = renderBody.slice(
-    renderBody.indexOf('} else if (state.openSession) {'),
-    renderBody.indexOf('} else {', renderBody.indexOf('} else if (state.openSession) {'))
-  );
+  const start = renderBody.indexOf('if (state.openSession.renderOptions) {');
+  const sessionBranch = renderBody.slice(start, renderBody.indexOf('void refreshOpenSessionDetail();', start));
   assert.match(sessionBranch, /state\.openSession\.renderOptions[\s\S]*renderSessionDetail/);
 });
 

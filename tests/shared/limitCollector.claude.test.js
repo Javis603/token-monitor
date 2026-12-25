@@ -1067,7 +1067,7 @@ test('Claude PTY probing preserves the first executable Python failure', async (
         assert.deepEqual(args.slice(0, 2), ['-I', '-c']);
         const script = args[2];
         assert.match(script, /matched_at = None/);
-        assert.match(script, /matched_at is not None and now - matched_at >= 2/);
+        assert.match(script, /matched_at is not None and now - matched_at >= settle_delay/);
         assert.doesNotMatch(script, /time\.sleep\(2\)/);
         assert.match(script, /TIOCSWINSZ/);
         assert.match(script, /handled_prompts/);
@@ -1831,6 +1831,25 @@ test('Claude OAuth usage adds a Fable-only weekly window from the limits array',
   assert.equal(fable.label, 'Fable');
   assert.equal(fable.usedPercent, 1);
   assert.equal(fable.resetsAt, '2026-07-03T09:59:59.000Z');
+});
+
+test('Claude OAuth usage windows carry their fixed lengths', () => {
+  const provider = mapClaudeUsageToProvider({
+    five_hour: { utilization: 62, resets_at: '2026-07-02T14:00:00Z' },
+    seven_day: { utilization: 38, resets_at: '2026-07-03T10:00:00Z' },
+    limits: [{
+      kind: 'weekly_scoped',
+      group: 'weekly',
+      percent: 1,
+      resets_at: '2026-07-03T09:59:59Z',
+      scope: { model: { id: null, display_name: 'Fable' }, surface: null }
+    }]
+  });
+
+  assert.deepEqual(
+    provider.windows.map((window) => [window.kind, window.label, window.windowMinutes]),
+    [['session', '', 300], ['weekly', '', 10080], ['weekly', 'Fable', 10080]]
+  );
 });
 
 test('Claude OAuth usage omits the Fable window when no scoped model limit is present', () => {

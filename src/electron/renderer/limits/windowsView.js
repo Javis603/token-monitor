@@ -195,6 +195,7 @@
       resetCreditsNode,
       resetForecast,
       settings,
+      soleAccountTitle: accountScope.soleAccountTitle,
       spendWindow,
       subscriptionAccounts,
       subscriptionForProvider,
@@ -1172,18 +1173,27 @@
       || window.metric === 'spend' && typeof window.used === 'number')
     ))) {
       const key = deps.history.key(provider);
+      if (!key) return row;
       const openHistory = (interactive) => {
         if (!row.isConnected) return;
-        if (!interactive && windowOwners[id]?.historyHoverBlocked?.(row)) return;
+        if (!interactive && (row.querySelector('.codex-reset-forecast:hover') || windowOwners[id]?.historyHoverBlocked?.(row))) return;
         const rect = row.getBoundingClientRect();
         void deps.history.open(key, { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, interactive).catch(() => {});
       };
       let hoverTimer = null;
       row.addEventListener('pointerenter', () => {
         deps.history.enter(key);
-        if (settings()?.limitsHistoryOpenMode === 'click') return;
-        if (deps.history.activeKey?.()) openHistory(false);
+        if (settings()?.limitsHistoryOpenMode === 'click' || row.querySelector('.codex-reset-forecast:hover')) return;
+        if (deps.history.switchImmediately !== false && deps.history.activeKey?.()) openHistory(false);
         else hoverTimer = setTimeout(() => openHistory(false), 160);
+      });
+      if (id === 'codex') row.addEventListener('pointerover', event => {
+        const forecast = event.target.closest('.codex-reset-forecast');
+        const fromForecast = event.relatedTarget?.closest?.('.codex-reset-forecast');
+        if (forecast) clearTimeout(hoverTimer);
+        else if (fromForecast && row.contains(fromForecast) && settings()?.limitsHistoryOpenMode !== 'click') {
+          hoverTimer = setTimeout(() => openHistory(false), 160);
+        }
       });
       windowOwners[id]?.bindHistoryHover?.(row, () => clearTimeout(hoverTimer), () => { hoverTimer = setTimeout(() => openHistory(false), 160); });
       row.addEventListener('pointerleave', () => { clearTimeout(hoverTimer); deps.history.leave(key); });
@@ -1421,6 +1431,10 @@
   // passing a different set.
   function renderLimitProviderGroup(providerId, label, providers, color) {
     const owner = windowOwners[providerId];
+    providers = owner?.filterGroupProviders?.(providers) || providers;
+    if (providers.length === 1 && !owner?.groupPlanText?.(providers)) {
+      return renderLimitProviderSolo(providerId, label, providers[0], color);
+    }
     const custom = owner?.renderGroup?.(label, providers, color);
     if (custom) return custom;
     const policy = owner?.groupPolicy || (() => ({}));
@@ -1497,17 +1511,32 @@
   // Matched against every account the provider has, never against a one-element
   // list of the row being rendered: matchProviderAccount() falls back to "the
   // provider has exactly one account, so there is no ambiguity", and a
-  // single-row universe makes that fallback true for every sibling. That is what
-  // put one Codex subscription's card on all three Codex accounts.
+  // single-row universe makes that fallback true for every sibling.
   function subscriptionForProvider(provider) {
     const id = String(provider?.provider || '').toLowerCase();
     const accounts = subscriptionAccounts();
     for (const subscription of subscriptionList()) {
       if (subscription.provider !== id) continue;
+      if (subscriptionApi.isBoundSubscription && !subscriptionApi.isBoundSubscription(subscription)) continue;
       const account = subscriptionApi.matchProviderAccount(subscription, accounts);
       if (account && subscriptionAccountMatches(account, provider)) return subscription;
     }
     return null;
+  }
+
+  // Returns all bound records on this account (e.g. a recurring plan plus a
+  // top-up credits ledger on the same account), recurring plan first.
+  function subscriptionsForProvider(provider) {
+    const id = String(provider?.provider || '').toLowerCase();
+    const accounts = subscriptionAccounts();
+    const matches = [];
+    for (const subscription of subscriptionList()) {
+      if (subscription.provider !== id) continue;
+      if (subscriptionApi.isBoundSubscription && !subscriptionApi.isBoundSubscription(subscription)) continue;
+      const account = subscriptionApi.matchProviderAccount(subscription, accounts);
+      if (account && subscriptionAccountMatches(account, provider)) matches.push(subscription);
+    }
+    return matches.sort((a, b) => (subscriptionApi.isTopUp(a) === subscriptionApi.isTopUp(b) ? 0 : (subscriptionApi.isTopUp(a) ? 1 : -1)));
   }
 
   // Every subscription recorded against a provider, paired with the account it
@@ -1549,7 +1578,9 @@
 
   function subscriptionPlanTooltipRows(subscription, provider, today, includeRollup) {
     const rows = [];
-    rows.push({ label: t('subscription.tooltip.price'), value: subscriptionText.priceText(t, currencyApi, subscription) });
+    // The plan it is on today, not a switch still to come.
+    const plan = subscriptionApi.currentPeriod(subscription, today) || subscription;
+    rows.push({ label: t('subscription.tooltip.price'), value: subscriptionText.priceText(t, currencyApi, plan) });
 
     const endDate = subscriptionApi.coverageEndDate(subscription, today);
     const daysLeft = subscriptionApi.daysUntilRenewal(subscription, today);
@@ -1571,6 +1602,9 @@
       label: t('subscription.tooltip.subscribed'),
       value: subscriptionText.elapsedText(t, currencyApi, subscription, today)
     });
+    if (subscription.note) {
+      rows.push({ label: t('settings.subscriptions.noteField'), value: subscription.note, wrap: true });
+    }
 
     // The rollup covers every account of the provider at once, so it belongs on
     // whichever row stands for the provider as a whole. When a group header is
@@ -1616,9 +1650,12 @@
     const rows = [];
     const last = subscriptionApi.lastTopUp(subscription);
     if (last) {
+      const amountLabel = subscriptionText.topUpEntryDetailText
+        ? subscriptionText.topUpEntryDetailText(currencyApi, subscription, last)
+        : subscriptionText.topUpMinorText(currencyApi, subscription, last.amountMinor);
       rows.push({
         label: t('subscription.tooltip.lastTopUp'),
-        value: `${subscriptionText.dateText(currentLocale(), last.date)} · ${subscriptionText.topUpMinorText(currencyApi, subscription, last.amountMinor)}`
+        value: `${subscriptionText.dateText(currentLocale(), last.date)} · ${amountLabel}`
       });
     }
     const monthMinor = subscriptionApi.topUpMonthMinor(subscription, today);
@@ -1634,6 +1671,9 @@
         label: t('subscription.tooltip.topUpTotal'),
         value: `${subscriptionText.topUpMinorText(currencyApi, subscription, subscriptionApi.topUpTotalMinor(subscription))} · ${t('subscription.tooltip.topUpCount', { count: entries.length })}`
       });
+    }
+    if (subscription.note) {
+      rows.push({ label: t('settings.subscriptions.noteField'), value: subscription.note, wrap: true });
     }
 
     const creditsWindow = (provider?.windows || []).find(isCreditsWindow) || null;
@@ -1738,6 +1778,8 @@
       label.textContent = row.label;
       const value = document.createElement('span');
       if (row.warn) value.className = 'subscription-tooltip-warn';
+      // Free text wraps in place; a long note would push the popover past the window.
+      if (row.wrap) value.classList.add('subscription-tooltip-note');
       value.textContent = row.value;
       if (row.title) notes.add(row.title);
       line.append(label, value);
@@ -1767,9 +1809,23 @@
         subscriptionGroupTooltipRows(provider.provider, subscriptionApi.todayString())
       );
     }
-    const subscription = subscriptionForProvider(provider);
-    if (!subscription) return null;
-    return subscriptionCardNode(subscriptionTooltipRows(subscription, provider, includeRollup));
+    const matched = subscriptionsForProvider(provider);
+    if (matched.length === 0) return null;
+    if (matched.length === 1) {
+      return subscriptionCardNode(subscriptionTooltipRows(matched[0], provider, includeRollup));
+    }
+    // Dual-block card: same account holds both a recurring plan and a top-up ledger.
+    const rows = [];
+    matched.forEach((subscription, idx) => {
+      if (idx > 0) rows.push({ separator: true });
+      const sectionLabel = subscriptionApi.isTopUp(subscription)
+        ? t('settings.subscriptions.kindTopUp')
+        : (subscriptionApi.currentPeriod(subscription, subscriptionApi.todayString())?.planName || t('settings.subscriptions.kindSubscription'));
+      rows.push({ label: sectionLabel, value: '' });
+      const isLast = idx === matched.length - 1;
+      rows.push(...subscriptionTooltipRows(subscription, provider, includeRollup && isLast));
+    });
+    return subscriptionCardNode(rows);
   }
 
   // Wraps a visible plan label so hovering it reveals the subscription card. Reuses the
@@ -1810,6 +1866,7 @@
     limitProviderMeta,
     limitProviderPlan,
     limitStatusLabel,
+    soleAccountTitle: accountScope.soleAccountTitle,
     renderLimitProviderGroup,
     renderLimitProviderHead,
     limitRowShape,

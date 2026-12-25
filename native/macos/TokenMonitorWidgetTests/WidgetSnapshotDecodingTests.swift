@@ -383,16 +383,14 @@ final class WidgetSnapshotDecodingTests: XCTestCase {
         let snapshot = try decode("""
         {"schemaVersion":10,"generatedAt":"2026-07-17T09:00:00Z",
          "periods":{"day":{"tools":[{"id":"gemini","displayName":"Gemini CLI","totalTokens":29,"costUsd":0,"sharePercent":100}]}},
-         "vendors":{"gemini":{"icon":"gemini-cli","ink":true,"fullColor":true,"modelIcon":"gemini","modelColor":"#4285f4"}},
+         "vendors":{"gemini":{"color":"#4285f4","icon":"gemini-cli","modelIcon":"gemini"}},
          "status":{"isStale":false}}
         """)
         XCTAssertEqual(snapshot.tools.first?.id, "gemini")
         let palette = WidgetVendorPalette(styles: snapshot.vendors)
         XCTAssertEqual(palette.iconName(for: "gemini"), "gemini-cli")
         XCTAssertEqual(palette.iconName(for: "gemini", model: true), "gemini")
-        XCTAssertEqual(palette.ink(for: "gemini"), .adaptive)
-        XCTAssertEqual(palette.ink(for: "gemini", model: true), .hex("#4285f4"))
-        XCTAssertEqual(snapshot.vendors["gemini"]?.fullColor, true)
+        XCTAssertEqual(palette.ink(for: "gemini"), .hex("#4285f4"))
     }
 
     func testSnapshotWithoutPaletteOrToolNamesStillDecodes() throws {
@@ -509,7 +507,7 @@ final class WidgetSnapshotDecodingTests: XCTestCase {
         for (code, symbol, decimals) in [
             ("AUD", "A$", 2), ("BRL", "R$", 2), ("CAD", "CA$", 2),
             ("CHF", "CHF ", 2), ("EUR", "€", 2), ("GBP", "£", 2),
-            ("INR", "₹", 2), ("JPY", "JP¥", 0), ("SGD", "S$", 2)
+            ("INR", "₹", 2), ("JPY", "JP¥", 0), ("SGD", "S$", 2), ("TRY", "₺", 2)
         ] {
             let presentation = WidgetPresentation(
                 currencyCode: code, currencySymbol: symbol, currencyRate: 1,
@@ -524,6 +522,75 @@ final class WidgetSnapshotDecodingTests: XCTestCase {
             XCTAssertEqual(WidgetFormat.cost(12.25, presentation: presentation), expected)
             XCTAssertEqual(WidgetFormat.windowValue(window), expected)
         }
+    }
+
+    func testCompactTokensReachTrillionsInEveryUnitSystem() {
+        for (units, locale, expected) in [
+            ("western", "zh-TW", "1.2T"), ("localized", "en", "1.2T"),
+            ("localized", "zh-TW", "1.23兆"), ("localized", "zh-CN", "1.23万亿"),
+            ("localized", "ja", "1.23兆"), ("localized", "ko", "1.23조")
+        ] {
+            let presentation = WidgetPresentation(
+                currencyCode: "USD", currencySymbol: "$", currencyRate: 1,
+                numberStyle: "compact", compactTokenUnits: units,
+                showCost: true, locale: locale, theme: "system"
+            )
+            XCTAssertEqual(WidgetFormat.tokens(1_234_567_890_123, presentation: presentation), expected, locale)
+        }
+    }
+
+    func testCompactTokensMoveToTheNextUnitInsteadOfAThousandOfOne() {
+        for (value, expected) in [
+            (999, "999"), (1_000, "1.0K"), (999_949, "999.9K"), (999_950, "1.0M"),
+            (999_950_000, "1.0B"), (999_949_999_999, "999.9B"), (999_950_000_000, "1.0T")
+        ] {
+            XCTAssertEqual(WidgetFormat.tokens(value), expected)
+        }
+    }
+
+    func testUsageCostRoundsConvertedAmountsToTheNearestCent() {
+        for (code, symbol, rate) in [("HKD", "HK$", 7.8), ("USD", "$", 1.0)] {
+            let presentation = WidgetPresentation(
+                currencyCode: code, currencySymbol: symbol, currencyRate: rate,
+                numberStyle: "compact", compactTokenUnits: "western",
+                showCost: true, locale: "zh-TW", theme: "system"
+            )
+            for (usd, expected) in [
+                (0, "\(symbol)0.00"), (0.0049 / rate, "\(symbol)0.00"),
+                (0.005 / rate, "\(symbol)0.01"), (0.008 / rate, "\(symbol)0.01"),
+                (0.015 / rate, "\(symbol)0.02"), (0.01 / rate, "\(symbol)0.01"),
+                (0.45 / rate, "\(symbol)0.45"),
+                (-0.0099 / rate, "\(symbol)-0.01")
+            ] {
+                XCTAssertEqual(WidgetFormat.cost(usd, presentation: presentation), expected, code)
+            }
+        }
+        let yen = WidgetPresentation(
+            currencyCode: "JPY", currencySymbol: "JP¥", currencyRate: 100,
+            numberStyle: "compact", compactTokenUnits: "western",
+            showCost: true, locale: "zh-TW", theme: "system"
+        )
+        XCTAssertEqual(WidgetFormat.cost(0.00001, presentation: yen), "JP¥0")
+    }
+
+    func testUsageCostNormalizesConversionBeforeRoundingCents() {
+        let hkd = WidgetPresentation(
+            currencyCode: "HKD", currencySymbol: "HK$", currencyRate: 7.8,
+            numberStyle: "compact", compactTokenUnits: "western",
+            showCost: true, locale: "zh-TW", theme: "system"
+        )
+        for (usd, expected) in [
+            (0.2006409, "HK$1.56"),
+            (0.200641, "HK$1.57"),
+            (0.2006411, "HK$1.57"),
+            (-0.200641, "HK$-1.57")
+        ] {
+            XCTAssertEqual(WidgetFormat.cost(usd, presentation: hkd), expected)
+        }
+
+        let boundary = 0.0049995
+        XCTAssertEqual(WidgetFormat.cost(boundary, presentation: .default), "$0.00")
+        XCTAssertEqual(WidgetFormat.cost(boundary.nextUp, presentation: .default), "$0.01")
     }
 
     func testQuotaWindowValuePreservesCurrencyAndSpendSemantics() {

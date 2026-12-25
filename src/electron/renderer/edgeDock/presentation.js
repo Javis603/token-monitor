@@ -17,11 +17,12 @@
     node ? require('../limits/resetMotion') : root?.TokenMonitorLimitResetMotion,
     node ? require('../../../shared/sessionActivityProviders') : root?.TokenMonitorSessionActivityProviders,
     node ? require('../sessionRows') : root?.TokenMonitorSessionRows,
-    node ? require('../fixedPeriodRanges') : root?.TokenMonitorFixedPeriodRanges
+    node ? require('../fixedPeriodRanges') : root?.TokenMonitorFixedPeriodRanges,
+    node ? require('../../../shared/limits/usageItems') : root?.TokenMonitorLimitUsageItems
   );
   if (node) module.exports = api;
   if (root) root.TokenMonitorEdgeDockPresentation = api;
-})(typeof window !== 'undefined' ? window : null, function createEdgeDockPresentation(trayText, balanceDisplay, limitProviders, dockItems, accountIdentity, sessionLive, usageAttributionRows, limitResetMotion, activityProviders, sessionRowsApi, periodRanges) {
+})(typeof window !== 'undefined' ? window : null, function createEdgeDockPresentation(trayText, balanceDisplay, limitProviders, dockItems, accountIdentity, sessionLive, usageAttributionRows, limitResetMotion, activityProviders, sessionRowsApi, periodRanges, usageItems) {
   // Every account is listed; the card scrolls when they outgrow the screen.
   const MAX_BUBBLE_ACCOUNTS = 50;
 
@@ -94,12 +95,15 @@
   // wallet row rather than a meter. So this headline carries the window and no
   // remaining, and the rail gets its number from the credits figure the renderer
   // takes off the headline window.
-  function balanceOnlyHeadline(provider) {
+  function balanceOnlyHeadline(provider, hiddenItems) {
     if (!provider || provider.status !== 'ok' || provider.stale) return null;
     for (const window of Array.isArray(provider.windows) ? provider.windows : []) {
       if (!window || !balanceDisplay.isCreditsWindow(window)) continue;
       if (window.showMeter !== false) continue;
-      if (balanceDisplay.creditsAmount(provider, window) === null) continue;
+      const codex = provider.provider === 'codex';
+      if (codex && usageItems.isLimitWindowHidden(hiddenItems, provider.provider, window)) continue;
+      const unlimited = codex && String(window.detail || '').toLowerCase() === 'unlimited';
+      if (!unlimited && balanceDisplay.creditsAmount(provider, window) === null) continue;
       return { window, remaining: null };
     }
     return null;
@@ -115,7 +119,8 @@
     if (!pick) return account;
     const left = balanceDisplay.creditsAmount(pick.record, pick.summary.headlineWindow);
     const next = balanceDisplay.creditsAmount(account.record, account.summary.headlineWindow);
-    if (left === null || next === null) return pick;
+    if (left === null) return next === null ? pick : account;
+    if (next === null) return pick;
     if (balanceDisplay.creditsCurrency(pick.record, pick.summary.headlineWindow)
       !== balanceDisplay.creditsCurrency(account.record, account.summary.headlineWindow)) return pick;
     return next < left ? account : pick;
@@ -137,7 +142,7 @@
     const headline = pinnedWindowKey
       ? (chosenWindow && trayText.remainingPercent(chosenWindow, provider) !== null
         ? { window: chosenWindow, remaining: trayText.remainingPercent(chosenWindow, provider) } : null)
-      : headlinePick(selection, exhaustedGroupWindow) || (groupKey ? null : balanceOnlyHeadline(provider));
+      : headlinePick(selection, exhaustedGroupWindow) || (groupKey ? null : balanceOnlyHeadline(provider, options.limitProviderHiddenItems));
     return {
       status: provider?.status === 'ok' && !provider?.stale ? 'ok' : (provider?.stale ? 'stale' : 'error'),
       planLabel: String(provider?.planLabel || provider?.accountLabel || ''),
@@ -532,11 +537,10 @@
   // rows are one derivation and cannot disagree. `now` is passed in so the
   // caller can pin a clock in tests; the renderer recomputes from the same
   // shared predicate when it repaints between pushes.
-  function recentSessionsFor(stats, provider, groupedSessions) {
+  function recentSessionsFor(provider, grouped) {
     // The canonical `client:sessionId` key identifies a record, not the bare
     // sessionId: two clients can carry the same id, and collapsing them onto one
     // key made their states overwrite each other while the rows stayed distinct.
-    const grouped = groupedSessions || groupedSessionRows(stats);
     const rows = grouped.rows.filter(row => providerForClient(normalizedId(row.client)) === provider);
     const states = new Map(rows.map(row => [row.key, grouped.stateFor(row)]));
     const running = rows.filter(row => states.get(row.key) === 'running');
@@ -622,7 +626,8 @@
       if (!tightest || account.summary.headlineRemaining < tightest.summary.headlineRemaining) tightest = account;
     }
     const activeHeadline = id === 'codex' && options.accountMode !== 'lowest'
-      ? projected.find((account) => account.summary.active && account.summary.headlineRemaining !== null) || null
+      ? projected.find((account) => account.summary.active
+        && (account.summary.headlineRemaining !== null || account.summary.headlineIsMoney)) || null
       : null;
     // A fixed third-party headline must not silently switch to a sibling when
     // the selected account is hidden, missing, stale or unable to report.
@@ -647,7 +652,7 @@
     // applied here - emptying the rows here turned a switch labelled "Show recent
     // sessions in card" into an off switch for the rail's activity mark, which is a
     // reading the card was never asked about.
-    const sessions = recentSessionsFor(options.stats, id, options.groupedSessions);
+    const sessions = recentSessionsFor(id, options.groupedSessions);
     return {
       id,
       kind: 'provider',
@@ -669,6 +674,8 @@
         ? limitResetMotion.windowKey(headlineWindow.label || '', headlineWindow)
         : '',
       credits: headlineCredits,
+      ...(headlineCredits?.amount === null && String(headlineWindow.detail || '').toLowerCase() === 'unlimited'
+        ? { creditsUnlimited: true } : {}),
       accountCount: accounts.length,
       accounts: projected.slice(0, MAX_BUBBLE_ACCOUNTS).map((account) => account.summary),
       // Every account the provider has, hidden and non-reporting ones included.
@@ -782,7 +789,7 @@
     if (metric === dockItems.SESSIONS_METRIC) {
       // Every tracked client, not just the ones with a limits provider: this is
       // the item that answers for the clients no quota card can show.
-      const grouped = options.groupedSessions || groupedSessionRows(stats);
+      const grouped = options.getSessions();
       const sessions = selectRecentSessionRows(grouped.rows, SESSIONS_RECENT_COUNT,
         { runningOnly: options.runningOnly === true }, grouped.stateFor).map(grouped.project);
       // Only a cell that draws the rate carries one: attaching the sample to every
@@ -905,16 +912,23 @@
     return providerOrder(groupedProviders(stats).providers, options);
   }
 
+  // Keep the grouping within one synchronous publication. The next push or
+  // expiry must re-evaluate activity even when it receives the same stats.
+  function createEdgeDockCellBuilder(stats, localDeviceId) {
+    let sessions;
+    const getSessions = () => sessions ??= groupedSessionRows(stats, { localDeviceId });
+    return (options = {}) => cellsForItems(stats, { ...options, localDeviceId }, getSessions);
+  }
+
   function buildEdgeDockCells(stats, options = {}) {
+    return createEdgeDockCellBuilder(stats, options.localDeviceId)(options);
+  }
+
+  function cellsForItems(stats, options, getSessions) {
     const { byId, allById, unavailableById } = groupedProviders(stats, options);
     const items = Array.isArray(options.items)
       ? options.items
       : dockItems.defaultEdgeDockItems(connectedLimitProviders(stats, options));
-    // One projection per push, shared by every card. Recompute on the next
-    // push/expiry; a stats-key cache would freeze time-dependent selection.
-    const groupedSessions = items.some(item => item.metric === dockItems.SESSIONS_METRIC
-      || (item.type === 'limit' && options.limitsEnabled !== false))
-      ? groupedSessionRows(stats, { localDeviceId: options.localDeviceId }) : { rows: [], project: row => row, stateFor: sessionActivityState };
     const pluginRefs = Array.isArray(options.availablePluginRefs) ? new Set(options.availablePluginRefs) : null;
     const cells = [];
     for (const item of items) {
@@ -922,7 +936,7 @@
         // The item's own choices ride along: they are what a stored `sessions`
         // item was configured with, and the projection is the only place that
         // knows how to apply them.
-        cells.push(statCell(stats, item.metric, { ...options, ...item, groupedSessions }));
+        cells.push(statCell(stats, item.metric, { ...options, ...item, getSessions }));
       } else if (item.type === 'plugin') {
         if (pluginRefs && !pluginRefs.has(item.ref)) continue;
         // Plugin cells carry only their ref; the plugin's live content reaches
@@ -939,9 +953,10 @@
           ...item,
           pluginQuota: module ? { label: module.label, presentation: module.presentation, identityIcon: module.identityIcon } : null,
           showCodexAdditionalLimits: options.showCodexAdditionalLimits,
+          limitProviderHiddenItems: options.limitProviderHiddenItems,
           subscriptionAccounts: allById.get(item.provider) || [],
           stats,
-          groupedSessions,
+          groupedSessions: getSessions(),
           localDeviceId: options.localDeviceId,
           syncActive: options.syncActive,
           codexManagedAccounts: options.codexManagedAccounts,
@@ -989,6 +1004,7 @@
   return {
     SESSIONS_METRIC: dockItems.SESSIONS_METRIC,
     buildEdgeDockCells,
+    createEdgeDockCellBuilder,
     nextRunningExpiryAt,
     recentSessionRows,
     sessionActivityState,
