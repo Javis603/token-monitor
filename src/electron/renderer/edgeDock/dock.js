@@ -214,7 +214,7 @@ function isMacLegacy(payload) {
 
 function applyAppearance(payload) {
   const appearance = payload?.appearance || {};
-  const key = JSON.stringify([appearance, payload?.platform, payload?.glass, payload?.liquidGlass, payload?.style]);
+  const key = JSON.stringify([appearance, payload?.platform, payload?.glass, payload?.liquidGlass, payload?.style, payload?.geometry?.notched]);
   if (key === state.appearanceKey) return;
   state.appearanceKey = key;
 
@@ -229,8 +229,19 @@ function applyAppearance(payload) {
     if (value) style.setProperty(name, value);
     else style.removeProperty(name);
   }
-  const vendors = themePresetsApi.displayVendorColors(BRAND_VENDOR_COLORS, appearance.vendorColors, appearance.themeColors);
-  window.TokenMonitorUsageCharts.applyVendorColors(vendors);
+  // Notch CSS can override both the glass tint and text independently of
+  // the selected theme. Read them once when the material changes.
+  let theme = appearance.themeColors;
+  if (surface === 'notch') {
+    const css = getComputedStyle(docEl);
+    const hex = rgb => '#' + rgb.map(c => c.toString(16).padStart(2, '0')).join('');
+    theme = {
+      bg: hex(parseColor(`rgb(${css.getPropertyValue('--glass-rgb')})`)),
+      text: hex(parseColor(css.getPropertyValue('--text')))
+    };
+  }
+  const vendors = themePresetsApi.displayVendorColors(BRAND_VENDOR_COLORS, appearance.vendorColors, theme);
+  window.TokenMonitorUsageCharts.applyVendorColors(vendors, themePresetsApi.vendorInk(theme));
   const { interfaceFont, displayFont } = fontSettingsApi.resolveEffectiveFontSettings(appearance, appearance.fontContext);
   style.setProperty('--ui-font', interfaceFont);
   style.setProperty('--display-font', displayFont);
@@ -2594,8 +2605,8 @@ function render(payload) {
     inlineHistory = pendingHistory = null;
   }
   state.payload = payload;
-  applyAppearance(payload);
   notchRenderer?.applyAppearance(payload);
+  applyAppearance(payload);
   if (surface === 'notch') notchRenderer.applyMotion(payload.motion, { syncWave: deferBubbleRender() });
   else updateShape(payload);
   if (surface === 'peek') renderPeek(payload);

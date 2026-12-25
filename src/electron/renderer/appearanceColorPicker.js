@@ -122,7 +122,7 @@
     function commit() {
       const current = target;
       if (!current || draft === committed) return;
-      const write = { value: draft };
+      const write = { value: draft, firstEdit: committed === '' };
       committed = draft;
       queued.set(current.button, write);
       void enqueue(async () => {
@@ -131,6 +131,7 @@
         } catch (_) {
           // saveSettings restores the persisted form before rejecting.
           if (target?.button === current.button && draft === write.value && queued.get(current.button) === write) {
+            if (write.firstEdit) target.saveFirstEdit = true;
             committed = draft = current.button.dataset.color || '#000000';
             hsv = hexToHsv(draft);
             paint();

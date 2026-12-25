@@ -41,7 +41,11 @@ test('a deliberate vendor edit pins the original hex, but dismissing the picker 
     window: { innerWidth: 400, innerHeight: 600, addEventListener() {} }, t: key => key
   });
   const saved = [];
-  const target = { button: element(), name: 'Cursor', saveFirstEdit: true, preview() {}, save: async color => { saved.push(color); } };
+  let attempts = 0;
+  const target = { button: element(), name: 'Cursor', saveFirstEdit: true, preview() {}, save: async color => {
+    if (++attempts === 1) throw new Error('first write failed');
+    saved.push(color);
+  } };
   picker.setSwatch(target.button, '#000000');
   picker.open(target);
   picker.close();
@@ -49,6 +53,11 @@ test('a deliberate vendor edit pins the original hex, but dismissing the picker 
   assert.deepEqual(saved, []);
   picker.open(target);
   controls['[maxlength]'].value = '#000000';
+  controls['[maxlength]'].input();
+  await picker.enqueue(async () => {});
+  assert.equal(attempts, 1);
+  assert.deepEqual(saved, []);
+  // Retry the same hex in the still-open picker.
   controls['[maxlength]'].input();
   picker.close();
   await picker.enqueue(async () => {});

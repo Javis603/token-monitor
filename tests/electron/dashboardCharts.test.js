@@ -336,3 +336,8 @@ test('Dashboard separates adjacent equal fills without changing segment sizes or
   assert.match(svg, /data-series="cursor"[^>]*class="bar-seg is-dimmed"/);
   assert.equal(svg.replace(/<line class="bar-divider"[^>]*><\/line>/g, ''), barsChartSvg(model, { colorFor, highlightKey: 'opencode' }));
 });
+
+test('bar series preserve double quotes in custom model names', () => {
+  const model = dailyBarsChart([{ date: '2026-12-26', perModel: { 'custom"v2&x': { tokens: 3 } } }], { stackBy: 'model' });
+  assert.match(barsChartSvg(model), /data-series="custom&quot;v2&amp;x"/);
+});

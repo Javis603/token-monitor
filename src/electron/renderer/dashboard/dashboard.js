@@ -911,6 +911,9 @@ function renderLegend(model, daily) {
         seg.classList.toggle('is-dimmed', key != null && seg.dataset.series !== key);
       });
     };
+    // A refresh replaces rows without firing mouseleave on the old one.
+    // The legend itself survives even when the SVG markup is cached.
+    els.legend.onmouseleave = () => highlight(state.soloKey);
     els.legend.querySelectorAll('.dash-legend-row').forEach((row) => {
       row.addEventListener('mouseenter', () => highlight(row.dataset.legendKey));
       row.addEventListener('mouseleave', () => highlight(state.soloKey));

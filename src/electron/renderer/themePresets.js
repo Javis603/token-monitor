@@ -305,6 +305,7 @@
     isLightHex,
     themeCssVarEntries,
     mergeVendorColors,
+    vendorInk,
     displayVendorColors,
     orderedVendorIds,
     vendorLabel

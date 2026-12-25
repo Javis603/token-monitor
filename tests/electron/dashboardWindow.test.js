@@ -6027,3 +6027,31 @@ test('opening a reconciled drawer after session detail removes the previous summ
     assert.deepEqual(drawerBody.children.map(child => child.textContent), [kind]);
   }
 });
+
+test('leaving a rebuilt Trends legend restores the pinned series on an unchanged chart', () => {
+  const state = { soloKey: null };
+  const segments = ['cursor', 'opencode'].map(series => ({
+    dataset: { series }, classList: { toggle(name, value) { this[name] = value; } }
+  }));
+  let row;
+  const legend = { querySelectorAll: () => [row] };
+  const render = dashboardFunction('renderLegend', '\nfunction renderDailyLedger', {
+    state, els: { legend, chart: { querySelectorAll: () => segments } },
+    withPreservedFocus: (_root, _selector, _key, update) => update(),
+    escapeHtml: String, formatCompact: String, colorFor: () => '#000000', applySwatchColors() {}
+  });
+  const refresh = () => {
+    row = { dataset: { legendKey: 'opencode' }, addEventListener(name, handler) { this[name] = handler; } };
+    render({ keys: ['opencode'], bars: [{ segments: [{ key: 'opencode', value: 1 }] }] });
+  };
+  const dimmed = () => segments.map(seg => seg.classList['is-dimmed']);
+  for (const key of [null, 'cursor']) {
+    state.soloKey = key;
+    refresh();
+    row.mouseenter();
+    assert.deepEqual(dimmed(), [true, false]);
+    refresh();
+    legend.onmouseleave();
+    assert.deepEqual(dimmed(), [false, key !== null]);
+  }
+});

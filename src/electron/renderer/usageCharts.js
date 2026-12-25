@@ -432,7 +432,9 @@
   const modelColors = vendorPresentation.vendorColors();
   const clientColors = { ...modelColors };
 
-  function applyVendorColors(colors) {
+  let fallbackInk;
+  function applyVendorColors(colors, resolveFallback) {
+    fallbackInk = resolveFallback;
     Object.assign(modelColors, colors);
     Object.assign(clientColors, colors);
   }
@@ -455,7 +457,8 @@
     const name = String(model || '').toLowerCase();
     let hash = 0;
     for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) | 0;
-    return fallbackModelColors[Math.abs(hash) % fallbackModelColors.length];
+    const color = fallbackModelColors[Math.abs(hash) % fallbackModelColors.length];
+    return fallbackInk ? fallbackInk(color) : color;
   }
 
   function clampDaily(daily, range) {
@@ -502,7 +505,7 @@
   }
 
   function escapeXml(value) {
-    return String(value).replace(/[<>&]/g, (c) => (c === '<' ? '&lt;' : c === '>' ? '&gt;' : '&amp;'));
+    return String(value).replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[c]);
   }
 
   function sparklineSvg(model, options) {
