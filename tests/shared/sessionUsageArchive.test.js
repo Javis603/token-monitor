@@ -26,7 +26,7 @@ const {
   updateSessionUsageArchive,
   writeSessionUsageArchive
 } = archiveApi;
-const { normalizePeriod } = require('../../src/shared/usage');
+const { applyPeriodDelta, normalizePeriod } = require('../../src/shared/usage');
 
 const { localDate } = require('../helpers/localTime');
 
@@ -1191,4 +1191,44 @@ test('a watch scan does not replay the Today usage a fork took over', (t) => {
   const archive = captureSessionUsageArchive(before, live, NOW, options);
   const visible = applySessionUsageArchive(live, archive, { ...options, now: NOW });
   assert.equal(visible.today.totalTokens, 100);
+});
+
+for (const [name, monthTokens, monthTotal] of [['the same month', 160, 210], ['an earlier month', 10, 60]]) {
+  test(`a watch scan keeps an Antigravity parent's days from ${name} when both databases are then deleted`, (t) => {
+    const { options, write, remove } = antigravityHome(t);
+    write(PARENT, ['r1', 'r2']);
+    const anchor = antigravityScan({ [PARENT]: 160 }, { today: { [PARENT]: 10 } });
+    anchor.month = antigravityScan({ [PARENT]: monthTokens }).month;
+    const before = captureScans(options, anchor);
+    write(FORK, ['r1', 'r2', 'r3']);
+    const watch = antigravityScan({ [FORK]: 60 }, { fullScan: false });
+    for (const period of ['month', 'allTime']) watch[period] = applyPeriodDelta(anchor[period], watch.today, anchor.today);
+    const archive = captureSessionUsageArchive(before, watch, NOW, options);
+    remove(PARENT);
+    remove(FORK);
+
+    for (const live of [watch, antigravityScan({})]) {
+      const visible = applySessionUsageArchive(live, archive, { ...options, now: NOW });
+      assert.equal(visible.today.totalTokens, 60);
+      assert.equal(visible.month.totalTokens, monthTotal);
+      assert.equal(visible.allTime.totalTokens, 210);
+    }
+  });
+}
+
+test('an Antigravity fork that disappears during a watch scan keeps its usage in every period', (t) => {
+  const { options, write, remove } = antigravityHome(t);
+  write(PARENT, ['r1', 'r2']);
+  const before = captureScans(options, antigravityScan({ [PARENT]: 100 }));
+  write(FORK, ['r1', 'r2', 'r3']);
+  const anchor = antigravityScan({ [FORK]: 150 });
+  const linked = captureSessionUsageArchive(before, anchor, NOW, options);
+  remove(PARENT);
+  remove(FORK);
+  const watch = antigravityScan({}, { fullScan: false });
+  for (const period of ['month', 'allTime']) watch[period] = applyPeriodDelta(anchor[period], watch.today, anchor.today);
+  const archive = captureSessionUsageArchive(linked, watch, NOW, options);
+
+  assertAntigravityTotals(archive, watch, 150, options);
+  assertAntigravityTotals(archive, antigravityScan({}), 150, options);
 });

@@ -341,6 +341,28 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
     ? (options.canonicalSummary === true
       ? deviceRecord.periods?.today || deviceRecord.today || {}
       : periodFor(deviceRecord, 'today')) : null;
+  // Resolve forks before capture, so a watch tick can save the parent's earlier
+  // days once Today belongs to the fork.
+  for (const [id, fork] of antigravityForkParents(archive, deviceRecord, options)) {
+    const key = sessionKey('antigravity', id);
+    const entry = archive.sessions[key];
+    const liveUsage = name => hasSessionUsage((deviceRecord.periods?.[name] || deviceRecord[name])?.sessions?.[key] || {});
+    if (!fullScan && liveUsage('allTime')) {
+      // Only Today moved. The anchor still counts earlier days under the parent,
+      // so a full scan must assign those to the fork before it covers the parent.
+      if (Date.parse(entry.periodWindows?.today?.capturedAt || entry.capturedAt) > captureTime) continue;
+      for (const name of liveUsage('month') ? ['today'] : ['today', 'month']) {
+        delete entry.periods[name];
+        delete entry.periodWindows?.[name];
+      }
+      changedKeys.add(key);
+      continue;
+    }
+    const supersededBy = sessionKey('antigravity', fork);
+    if (entry.supersededBy === supersededBy) continue;
+    entry.supersededBy = supersededBy;
+    changedKeys.add(key);
+  }
   for (const periodName of PERIODS) {
     if (periodName === 'today' && archive.prunedDay && day < archive.prunedDay) continue;
     if (periodName === 'month' && archive.prunedMonth && month < archive.prunedMonth) continue;
@@ -445,13 +467,6 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
   for (const [id, parent] of legacyPiForkParents(archive, deviceRecord, { ...options, now: captureDate })) {
     const key = sessionKey('pi', id);
     archive.sessions[key].supersededBy = parent;
-    changedKeys.add(key);
-  }
-  for (const [id, fork] of antigravityForkParents(archive, deviceRecord, options)) {
-    const key = sessionKey('antigravity', id);
-    const supersededBy = sessionKey('antigravity', fork);
-    if (archive.sessions[key].supersededBy === supersededBy) continue;
-    archive.sessions[key].supersededBy = supersededBy;
     changedKeys.add(key);
   }
   return { archive, changedKeys, confirmedZeroKeys };
