@@ -203,8 +203,15 @@ async function loadList({ more = false, of = state } = {}) {
   else if (key === listKey(everyone())) paintTotals();
 }
 
-async function loadPerson(login) {
+const asked = new Map();
+/** Asks for a person once at a time, so an old answer cannot arrive after a newer one. */
+function loadPerson(login) {
   const key = login.toLowerCase();
+  if (!asked.has(key)) asked.set(key, fetchPerson(login, key).finally(() => asked.delete(key)));
+  return asked.get(key);
+}
+
+async function fetchPerson(login, key) {
   const held = people.get(key);
   if (held?.detail && Date.now() - held.at < FRESH_MS) return;
   try {
