@@ -25,6 +25,7 @@ export type Membership = {
   login: string;
   name: string;
   since: string;
+  /** As the service has it, for all devices of the account. */
   excluded: string[];
   paused: boolean;
   sent: Sent;
@@ -209,12 +210,7 @@ export function createLeaderboardService(options: ServiceOptions) {
       const rows = await devices();
       const publicModel = await publicModels(rows);
       const plan = planUpload({
-        devices: [
-          ...rows.map(row => ({ ...row, included: row.local || !current.excluded.includes(row.source) })),
-          // A device left out after it disappeared from the list still has data to withdraw.
-          ...current.excluded.filter(source => !rows.some(row => row.source === source))
-            .map(source => ({ source, included: false, days: [] }))
-        ],
+        devices: rows.map(row => ({ ...row, included: row.local || !current.excluded.includes(row.source) })),
         sent: current.sent, since: current.since, publicModel
       });
       if (member !== current) {
@@ -230,7 +226,9 @@ export function createLeaderboardService(options: ServiceOptions) {
         options.writeState(member);
         const result = await call('/v1/usage', { method: 'POST', body: { offset: -new Date(now()).getTimezoneOffset(), sources: plan.sources } });
         if (session !== startedIn || !member) return;
-        member = { ...member, sent: markSent(member.sent, plan.batch), lastUploadAt: now() };
+        // Days sent while a device was left out or included again may be gone, so they stay unsure.
+        const confirmed = member.excluded === current.excluded ? plan.batch : [];
+        member = { ...member, sent: markSent(member.sent, confirmed), lastUploadAt: now() };
         options.writeState(member);
         const interval = Number(result.nextUploadAfter) || DEFAULT_INTERVAL_S;
         stretched = interval > DEFAULT_INTERVAL_S;
@@ -283,15 +281,30 @@ export function createLeaderboardService(options: ServiceOptions) {
     };
   }
 
+  /** Follows the service. A device whose place changes is sent from the start once it counts again. */
+  function setExcluded(excluded: string[]) {
+    const before = member as Membership;
+    const changed = [...before.excluded, ...excluded].filter(id => before.excluded.includes(id) !== excluded.includes(id));
+    if (!changed.length) return;
+    member = { ...before, excluded, sent: Object.fromEntries(Object.entries(before.sent).filter(([source]) => !changed.includes(source))) };
+    options.writeState(member);
+    dirty = true;
+    pressing = true;
+    schedule();
+  }
+
   async function refreshAccount() {
     if (!key || !member) return status();
     const startedIn = session;
+    const { excluded } = member;
     try {
       const me = await call('/v1/me');
       if (session !== startedIn) return status();
       // An upload that failed keeps its message until one works.
       if (!failures) error = '';
       account = { status: me.status, reasons: me.reasons, showLive: me.showLive };
+      // Another device may have left one out. An answer from before a choice made here is too old.
+      if (member?.excluded === excluded) setExcluded(me.leftOut);
       if (member && (me.login !== member.login || me.name !== member.name)) {
         member = { ...member, login: me.login, name: me.name };
         options.writeState(member);
@@ -399,13 +412,13 @@ export function createLeaderboardService(options: ServiceOptions) {
       error = '';
       onChange();
       const source = member?.source || deviceSource(options.localDeviceId());
+      // A device left out before stays out when it was not there to choose.
+      const include = (member?.excluded || []).filter(id => offered.includes(id) && !excluded.includes(id));
       try {
-        const { key: next, account: joined } = await signIn({ url, source, fresh: !includePast, leaveOut: excluded, fetch: options.fetch, openExternal: options.openExternal, language: options.language(), signal: joining.signal });
+        const { key: next, account: joined, leftOut } = await signIn({ url, source, fresh: !includePast, leaveOut: excluded, include, fetch: options.fetch, openExternal: options.openExternal, language: options.language(), signal: joining.signal });
         // Another GitHub account, or one joined anew, holds nothing from this App.
         const known = member?.account === joined ? member : null;
-        // A device left out before stays out when it was not there to choose.
-        const stillOut = (member?.excluded || []).filter(id => !offered.includes(id) && !excluded.includes(id));
-        const joinedAs: Membership = { source, account: joined, login: '', name: '', since: includePast ? '' : known?.since || localDate(now()), excluded: [...excluded, ...stillOut], paused: false, sent: markUnsure(known?.sent || {}), lastUploadAt: 0, every: member?.every || 0 };
+        const joinedAs: Membership = { source, account: joined, login: '', name: '', since: includePast ? '' : known?.since || localDate(now()), excluded: leftOut, paused: false, sent: markUnsure(known?.sent || {}), lastUploadAt: 0, every: member?.every || 0 };
         // First, so a key can never be found next to someone else's choices. One is still there
         // when only the state file was lost.
         if (key) credentials.remove();
@@ -432,15 +445,10 @@ export function createLeaderboardService(options: ServiceOptions) {
     cancelJoin() { joining?.abort(); },
 
     async setDeviceIncluded(source: string, included: boolean) {
-      // Also ends the uploads of a device that signed in itself.
-      if (!included) await call('/v1/me', { method: 'PATCH', body: { leaveOut: source } });
-      if (!member) return status();
-      const excluded = member.excluded.filter(id => id !== source);
-      member = { ...member, excluded: included ? excluded : [...excluded, source] };
-      options.writeState(member);
-      dirty = true;
-      pressing = true;
-      schedule();
+      const startedIn = session;
+      // Leaving a device out also ends the uploads it makes itself, or another device makes for it.
+      const { leftOut } = await call('/v1/me', { method: 'PATCH', body: { [included ? 'include' : 'leaveOut']: [source] } });
+      if (session === startedIn && member) setExcluded(leftOut);
       return status();
     },
 

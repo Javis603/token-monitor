@@ -80,16 +80,16 @@ const tokensOf = (day) => day ? Object.values(day[1]).reduce((sum, row) => sum +
 
 async function store(db, key, upload, now) {
   const [accounts, keys] = await db.batch([
-    db.prepare(`SELECT id, rev, price_rev, status, reasons, cleared, by_month, all_time, upload_log, uploads_day, uploads_n, show_live
+    db.prepare(`SELECT id, rev, price_rev, status, reasons, cleared, by_month, all_time, upload_log, uploads_day, uploads_n, show_live, left_out
       FROM accounts WHERE id = ?`).bind(key.account_id),
     db.prepare('SELECT hash, source FROM keys WHERE account_id = ?').bind(key.account_id)
   ]);
   const account = accounts.results[0];
   if (!account || !keys.results.some(row => row.hash === key.hash)) throw new HttpError(401, 'signed_out');
 
-  // A device that uploads for itself is the authority on its own usage.
-  const signedIn = new Set(keys.results.map(row => row.source));
-  const sources = [...upload.sources].filter(([source]) => source === key.source || !signedIn.has(source));
+  // A device that uploads for itself is the authority on its own usage, and one left out does not count.
+  const ignored = new Set([...keys.results.map(row => row.source), ...JSON.parse(account.left_out)]);
+  const sources = [...upload.sources].filter(([source]) => source === key.source || !ignored.has(source));
 
   const today = localDay(now, upload.offset);
   const touched = new Set(sources.flatMap(([, days]) => [...days.keys()].map(date => date.slice(0, 7))));

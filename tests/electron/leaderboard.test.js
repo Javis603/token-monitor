@@ -36,7 +36,7 @@ async function createApp(t, { devices, browser, prices = {}, key = '' } = {}) {
       if (store.offline) throw new TypeError('fetch failed');
       if (init.body) store.requests.push({ path: url.slice(ORIGIN.length), body: JSON.parse(init.body) });
       if (init.method === 'GET') store.reads.push(url.slice(ORIGIN.length));
-      const answer = await store.answer?.(url) || await server.appFetch(url, { ...init, signal: undefined });
+      const answer = await store.answer?.(url, { ...init, signal: undefined }) || await server.appFetch(url, { ...init, signal: undefined });
       if (store.lost && init.body) throw new TypeError('fetch failed');
       return answer;
     },
@@ -273,7 +273,7 @@ test('a long history goes out in several requests, newest first', async (t) => {
   assert.equal((await board()).length, 1);
 });
 
-test('leaving a device out withdraws its days and keeps the rest', async (t) => {
+test('leaving a device out removes its days and keeps the rest', async (t) => {
   const { app, store, runTimer, board } = await createApp(t, { devices: [
     deviceHistory('laptop', historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-23', 300))
   ] });
@@ -289,7 +289,7 @@ test('leaving a device out withdraws its days and keeps the rest', async (t) => 
 test('a choice made while an upload is prepared or sent counts for it', async (t) => {
   const laptop = (tokens) => deviceHistory('laptop', historyDay('2026-12-23', tokens));
   const desktop = deviceHistory('desktop', historyDay('2026-12-23', 300));
-  const { app, store, waits, runTimer, board } = await createApp(t, { devices: [laptop(200), desktop] });
+  const { app, server, store, waits, runTimer, board } = await createApp(t, { devices: [laptop(200), desktop] });
   await app.join();
   store.reading = async () => { store.reading = null; app.setPaused(true); };
   await runTimer();
@@ -306,13 +306,73 @@ test('a choice made while an upload is prepared or sent counts for it', async (t
   await app.setDeviceIncluded(deviceSource('desktop'), true);
   store.answer = async () => { store.answer = null; await app.setDeviceIncluded(deviceSource('desktop'), false); };
   await runTimer();
-  assert.equal((await board())[0].tokens, 500);
-  assert.deepEqual(waits(), [300_000], 'left out while it was sent, which does not wait a day');
+  assert.equal((await board())[0].tokens, 200, 'left out while it was sent');
+
+  await app.setDeviceIncluded(deviceSource('desktop'), true);
+  assert.deepEqual(waits(), [300_000], 'included again, which does not wait a day');
   await runTimer();
+  assert.equal((await board())[0].tokens, 500);
+  await app.setDeviceIncluded(deviceSource('desktop'), false);
+  await app.setDeviceIncluded(deviceSource('desktop'), true);
   assert.equal((await board())[0].tokens, 200);
+  await runTimer();
+  assert.equal((await board())[0].tokens, 500, 'sent from the start, although nothing changed');
+
+  desktop.history.daily[0] = historyDay('2026-12-23', 350);
+  app.usageChanged();
+  store.answer = async (url, init) => {
+    if (!url.endsWith('/v1/usage')) return null;
+    store.answer = null;
+    const answer = await server.appFetch(url, init);
+    for (const included of [false, true]) await app.setDeviceIncluded(deviceSource('desktop'), included);
+    return answer;
+  };
+  await runTimer();
+  await runTimer();
+  assert.equal((await board())[0].tokens, 550, 'removed right after it was sent');
 });
 
-test('a device left out after an upload whose answer got lost is still withdrawn', async (t) => {
+test('a device left out on one computer stays out on the others', async (t) => {
+  const [laptop, desktop] = [deviceHistory('laptop', historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-23', 300))];
+  const { app, server, store, runTimer, board } = await createApp(t, { devices: [laptop, desktop] });
+  const tablet = await server.join(1, 'ann', deviceSource('tablet'));
+  const choose = (choice) => server.call('PATCH', '/v1/me', { key: tablet, body: choice });
+  const included = async () => (await app.preview()).map(row => row.included);
+  const total = async () => { server.advance(300); app.usageChanged(); await runTimer(); return (await board())[0].tokens; };
+  await app.join();
+  assert.equal(await total(), 500);
+
+  await choose({ leaveOut: [deviceSource('desktop')] });
+  desktop.history.daily.push(historyDay('2026-12-22', 50));
+  assert.equal(await total(), 200, 'this App has not heard of it yet');
+  assert.deepEqual(await included(), [true, true]);
+  await app.refreshAccount();
+  assert.deepEqual(await included(), [true, false]);
+
+  await choose({ include: [deviceSource('desktop')] });
+  await app.refreshAccount();
+  assert.equal(await total(), 550);
+
+  await choose({ leaveOut: [deviceSource('desktop')] });
+  await server.upload(await server.join(1, 'ann', deviceSource('desktop')), store.requests.at(-1).body.sources.filter(({ id }) => id === deviceSource('desktop')));
+  assert.equal((await board())[0].tokens, 550, 'signing in on the device itself includes it again');
+});
+
+test('a choice about a device does not reach the account joined meanwhile', async (t) => {
+  const { app, server, store } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-23', 300))] });
+  await app.join();
+  store.answer = async (url, init) => {
+    store.answer = null;
+    const answer = await server.appFetch(url, init);
+    await app.leave();
+    await app.join();
+    return answer;
+  };
+  await app.setDeviceIncluded(deviceSource('desktop'), false);
+  assert.deepEqual(store.state.excluded, []);
+});
+
+test('a device left out after an upload whose answer got lost is still removed', async (t) => {
   const { app, server, store, runTimer, board } = await createApp(t, { devices: [
     deviceHistory('laptop', historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-23', 300))
   ] });
@@ -355,6 +415,14 @@ test('a device left out stays out when it was missing while signing in again', a
   store.devices = [laptop, desktop];
   await runTimer();
   assert.equal((await board())[0].tokens, 200);
+
+  server.advance(300);
+  server.db.sqlite.exec('DELETE FROM keys');
+  await app.refreshAccount();
+  await app.preview();
+  await app.join({ excluded: [] });
+  await runTimer();
+  assert.equal((await board())[0].tokens, 500, 'chosen again');
 });
 
 test('signing in with a lost state file never pairs the old key with the new choices', async (t) => {
@@ -516,7 +584,7 @@ test('sign-in ignores callbacks with another state and can be cancelled', async 
   await assert.rejects(get(`http://127.0.0.1:${store.port}/callback`), 'the port is closed again');
 });
 
-test('a chosen pace holds uploads back, but not a withdrawn device or missed usage', async (t) => {
+test('a chosen pace holds uploads back, but not a device included again or missed usage', async (t) => {
   const laptop = (tokens) => deviceHistory('laptop', historyDay('2026-12-23', tokens));
   const desktop = deviceHistory('desktop', historyDay('2026-12-23', 100));
   const { app, server, store, waits, runTimer } = await createApp(t, { devices: [laptop(200), desktop] });

@@ -35,6 +35,8 @@ CREATE TABLE accounts (
   -- All-time tokens by type of devices whose days lost them, as JSON: { source: [tokens,
   -- output, cache read, cache write, unclassified] }. Only the personal page reads it.
   all_time TEXT NOT NULL DEFAULT '{}',
+  -- The devices this person left out, as JSON
+  left_out TEXT NOT NULL DEFAULT '[]',
   reported INTEGER NOT NULL DEFAULT 0  -- 1 once the maintainer was told that it waits for review
 );
 CREATE INDEX accounts_login ON accounts (login_key);

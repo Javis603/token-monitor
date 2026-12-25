@@ -125,8 +125,8 @@ const withdrawal = (source: string, date: string): Change => ({ source, day: { d
 
 /**
  * What to send next, newest month first, given what the service already has.
- * A day is only withdrawn when the person chose to leave it out; one that merely went
- * missing locally stays as it was.
+ * A day is only withdrawn when the person chose to leave past usage out; one that merely
+ * went missing locally stays as it was. The service itself drops a device left out.
  */
 export function planUpload({ devices, sent, publicModel, since = '' }: PlanInput) {
   const changes: Change[] = [];
@@ -143,7 +143,7 @@ export function planUpload({ devices, sent, publicModel, since = '' }: PlanInput
       if (known[date] ? known[date] !== hash : Object.keys(day.tools).length) changes.push({ source, day, hash });
     }
     for (const date of Object.keys(known)) {
-      if (!included || date < since) changes.push(withdrawal(source, date));
+      if (date < since) changes.push(withdrawal(source, date));
     }
     // Someone who left out past usage would send it with the total.
     if (!since) totals.set(source, allTimeTypes(period, built));

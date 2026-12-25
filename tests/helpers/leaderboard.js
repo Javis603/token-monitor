@@ -148,7 +148,7 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
   }
 
   return {
-    db, env, cacheCalls, discord, prices, review, appFetch, call, signIn, startLogin, join, interrupt,
+    db, env, cache: ctx.cache, cacheCalls, discord, prices, review, appFetch, call, signIn, startLogin, join, interrupt,
     upload: (key, sources, extra = {}) => call('POST', '/v1/usage', { key, body: { offset: 480, sources, ...extra } }),
     // One run of a scheduled job, as Cloudflare starts it: every minute, or the given schedule.
     async tick(cron = '* * * * *') { worker.scheduled({ cron }, env, ctx); await Promise.all(background.splice(0)); },

@@ -65,9 +65,9 @@ To take a new price at once, run `npm run update:prices`, read the change and de
 | `GET, POST /login`, `GET /auth/callback` | Browser | GitHub sign-in, then a redirect to the App on `127.0.0.1` with a one-time code |
 | `GET /joined` | Browser | Where the App sends the browser once it holds its key |
 | `GET /signin` | Website | GitHub sign-in, then back to `SITE_URL` with the account number, username and display name. No key, nothing stored |
-| `POST /v1/token` | App | Swap that code and the PKCE verifier for an upload key. `fresh` drops the days stored for this device, `leaveOut` lists the devices to leave out |
+| `POST /v1/token` | App | Swap that code and the PKCE verifier for an upload key. `fresh` drops the days stored for this device. `leaveOut` and `include` list the devices to leave out and to count again |
 | `POST /v1/usage` | App, upload key | Send changed days |
-| `GET, PATCH, DELETE /v1/me` | App, upload key | Status, live setting, leaving out another device, leave |
+| `GET, PATCH, DELETE /v1/me` | App, upload key | Status, live setting, devices to leave out or include, leave |
 | `GET /account` | Browser | Sign out devices or erase data without the App |
 | `GET /review`, `GET, POST /review/:login` | Browser, maintainer | Accounts held back, one account's days, `approve` or `hide` |
 | `GET /v1/board?period=&sort=&offset=&near=` | Anyone | Ranking, 50 a page. `period` is `day`, `week`, `month` or `all` |
@@ -79,12 +79,13 @@ An upload is `{ offset, sources: [{ id, allTime?, days: [{ date, tools, models }
 
 ## App side
 
-`src/electron/renderer/leaderboardView.js` draws the page in both the widget and the Dashboard, which uses its `wide` layout. `src/electron/leaderboard/` signs in, decides when to upload and leaves. The upload key is in the App's credential store. `userData/leaderboard.json` remembers what was sent, so only changed days go out. Usage changes trigger an upload, never a timer alone, and never sooner than the interval the service last returned or the slower pace the person chose. A withdrawn device and the rest of a long history do not wait for that pace. Opening the page may send as early as a minute after the last upload, unless the service has stretched its interval. Days are marked before they are sent, so one whose answer got lost can still be withdrawn.
+`src/electron/renderer/leaderboardView.js` draws the page in both the widget and the Dashboard, which uses its `wide` layout. `src/electron/leaderboard/` signs in, decides when to upload and leaves. The upload key is in the App's credential store. `userData/leaderboard.json` remembers what was sent, so only changed days go out. Usage changes trigger an upload, never a timer alone, and never sooner than the interval the service last returned or the slower pace the person chose. A device included again and the rest of a long history do not wait for that pace. Opening the page may send as early as a minute after the last upload, unless the service has stretched its interval. Days are marked before they are sent, so one whose answer got lost can still be withdrawn.
 
 ## Rules worth keeping
 
 - **Uploads replace, never add.** A day belongs to one account, source device and date. Totals are recomputed from stored days, so a repeated or late upload cannot drift.
-- **A signed-in device speaks for itself.** Copies of its usage relayed by another device are ignored. Leaving it out on another device removes its days and signs it out.
+- **A signed-in device speaks for itself.** Copies of its usage relayed by another device are ignored.
+- **A device left out is left out of the account.** `accounts.left_out` lists them. Its days go, it is signed out and copies relayed by any other device are ignored, until one of them includes it again or it signs in itself. Each App keeps a copy of the list and follows `/v1/me`.
 - **Account-wide tools take the largest copy.** Every device reports the same Cursor account. Two Cursor accounts on two devices are therefore under-counted.
 - **Cost is what the App reported.** Only the App sees each request, and long requests, faster service and longer caches are dearer. Priced from a day's totals instead, the same usage would change its cost when its token types arrive by sync. The model's dearest public prices are the limit, see `modelCost()`, because the App allows custom prices. Without a reported cost the plain public price applies.
 - **Old days of a synced device lose their token types.** Device sync carries them for 30 days. Such a day never replaces a fuller copy of the same usage. Its upload then carries `allTime`, the types of its whole history, for the personal page. Signing in on that device sends the full days.

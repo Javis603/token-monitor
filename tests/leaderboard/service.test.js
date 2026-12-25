@@ -825,6 +825,24 @@ test('public answers are kept no longer than a ranking and cleared when someone 
   assert.deepEqual(service.cacheCalls, [{ tags: [answer.headers.get('cache-tag')] }]);
 });
 
+test('leaving is confirmed even when the cache cannot be cleared', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  t.mock.method(console, 'error', () => {});
+  t.mock.method(service.cache, 'purge', async () => { throw new Error('purge is down'); });
+  assert.deepEqual((await service.call('DELETE', '/v1/me', { key })).body, { deleted: true });
+});
+
+test('a device signed out while it leaves out another changes nothing', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100)), source(B, usage(300))]);
+  service.interrupt('before', () => service.db.sqlite.exec('DELETE FROM keys'));
+  assert.equal((await service.call('PATCH', '/v1/me', { key, body: { leaveOut: [B] } })).status, 401);
+  assert.equal((await board(service)).rows[0].tokens, 400);
+  assert.equal((await service.call('PATCH', '/v1/me', { key: await service.join(1, 'ann', A), body: { leaveOut: ['desktop'] } })).status, 400);
+});
+
 test('a rename keeps the account, and a lost computer can be signed out or erased from the web', async (t) => {
   const service = await createService(t);
   const old = await service.join(1, 'ann', A);

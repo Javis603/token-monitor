@@ -4,7 +4,7 @@
 // together with the PKCE verifier the App kept, and buys an upload-only key. The App
 // never sees a GitHub token.
 import { HttpError, hmac, randomToken, readJson, sameSecret, sha256 } from './http.js';
-import { deleteAccount, dropDevices, leaveOutDevices, recount } from './account.js';
+import { chooseDevices, deleteAccount, deviceChoice, dropDevices, recount } from './account.js';
 import { TEXT, page } from './pages.js';
 import { isSource } from './usage.js';
 
@@ -53,9 +53,9 @@ function parseLogin(url) {
 }
 
 export async function exchangeCode(request, env, now) {
-  const { code, verifier, fresh, leaveOut = [] } = await readJson(request, 8192);
+  const { code, verifier, fresh, ...devices } = await readJson(request, 8192);
   if (typeof code !== 'string' || typeof verifier !== 'string') throw new HttpError(400, 'invalid_code');
-  if (!Array.isArray(leaveOut) || !leaveOut.every(isSource)) throw new HttpError(400, 'invalid_setting');
+  const choice = deviceChoice(devices);
   const db = env.LEADERBOARD;
   const key = randomToken();
   const [codeHash, hash] = [await sha256(code), await sha256(key)];
@@ -71,18 +71,16 @@ export async function exchangeCode(request, env, now) {
       ORDER BY created_at DESC LIMIT -1 OFFSET ?)`).bind(hash, MAX_KEYS),
     // Without past usage, what another device relayed for this one goes as well.
     ...(fresh === true ? dropDevices(db, 'SELECT account_id, source FROM keys WHERE hash = ?1', hash) : []),
-    // With the key, so that nobody joins without the choice they made.
-    ...(leaveOut.length ? leaveOutDevices(db, `SELECT mine.account_id, value AS source FROM keys AS mine, json_each(?2)
-      WHERE mine.hash = ?1 AND value <> mine.source`, hash, JSON.stringify(leaveOut)) : []),
-    // A relayed copy already on its way has to notice that this device now speaks for itself.
-    db.prepare('UPDATE accounts SET rev = rev + 1 WHERE id = (SELECT account_id FROM keys WHERE hash = ?)').bind(hash),
-    db.prepare('SELECT id, created_at FROM accounts WHERE id = (SELECT account_id FROM keys WHERE hash = ?)').bind(hash)
+    // With the key, so nobody joins without the choice they made. This also raises rev, so a relayed
+    // copy already on its way notices that this device now speaks for itself.
+    ...chooseDevices(db, hash, choice),
+    db.prepare('SELECT id, created_at, left_out FROM accounts WHERE id = (SELECT account_id FROM keys WHERE hash = ?)').bind(hash)
   ]);
   const [account] = done.at(-1).results;
   if (!account) throw new HttpError(400, 'invalid_code');
-  if (fresh === true || leaveOut.length) await recount(db, account.id, now);
+  if (fresh === true || choice.leaveOut.length) await recount(db, account.id, now);
   // Tells the App whether this is the membership it knew: joining again after leaving is a new one.
-  return { key, account: `${account.id}-${account.created_at}` };
+  return { key, account: `${account.id}-${account.created_at}`, leftOut: JSON.parse(account.left_out) };
 }
 
 async function challengeFor(verifier) {

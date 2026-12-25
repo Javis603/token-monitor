@@ -9,8 +9,9 @@ type SignInOptions = {
   source: string;
   /** The service drops what other devices sent for this one. */
   fresh: boolean;
-  /** Devices whose days the service drops and which it signs out. */
+  /** Devices the account leaves out from now on, and those it includes again. */
   leaveOut: string[];
+  include: string[];
   fetch: typeof fetch;
   openExternal: (url: string) => Promise<unknown> | void;
   language: string;
@@ -24,9 +25,9 @@ const loginError = (code: string) => Object.assign(new Error(`Leaderboard sign-i
  * Opens the browser and waits on 127.0.0.1 for the one-time code (RFC 8252). The
  * random state decides which callback counts: every local process can reach the port.
  * The browser ends on the service's own page, once it is known whether joining worked.
- * Gives the upload key and the membership it is for.
+ * Gives the upload key, the membership it is for and the devices that one leaves out.
  */
-export async function signIn({ url, source, fresh, leaveOut, fetch: request, openExternal, language, signal, timeoutMs = TIMEOUT_MS }: SignInOptions): Promise<{ key: string; account: string }> {
+export async function signIn({ url, source, fresh, leaveOut, include, fetch: request, openExternal, language, signal, timeoutMs = TIMEOUT_MS }: SignInOptions): Promise<{ key: string; account: string; leftOut: string[] }> {
   const state = crypto.randomBytes(24).toString('base64url');
   const verifier = crypto.randomBytes(32).toString('base64url');
   const stop = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
@@ -58,12 +59,12 @@ export async function signIn({ url, source, fresh, leaveOut, fetch: request, ope
     try {
       const response = await request(`${url}/v1/token`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, redirect: 'error',
-        body: JSON.stringify({ code, verifier, fresh, leaveOut }), signal: stop
+        body: JSON.stringify({ code, verifier, fresh, leaveOut, include }), signal: stop
       });
-      const { key = '', account = '' } = response.ok ? await response.json() : {};
+      const { key = '', account = '', leftOut = [] } = response.ok ? await response.json() : {};
       joined = /^[a-f0-9]{64}$/.test(key);
       if (!joined) throw loginError('rejected');
-      return { key, account: String(account) };
+      return { key, account: String(account), leftOut };
     } finally {
       // Without its parameters /login says to start again from the App.
       const location = `${url}/${joined ? 'joined' : 'login'}?${new URLSearchParams({ lang: language })}`;
