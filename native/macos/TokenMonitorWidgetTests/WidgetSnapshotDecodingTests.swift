@@ -524,6 +524,21 @@ final class WidgetSnapshotDecodingTests: XCTestCase {
         }
     }
 
+    func testCompactTokensReachTrillionsInEveryUnitSystem() {
+        for (units, locale, expected) in [
+            ("western", "zh-TW", "1.2T"), ("localized", "en", "1.2T"),
+            ("localized", "zh-TW", "1.23兆"), ("localized", "zh-CN", "1.23万亿"),
+            ("localized", "ja", "1.23兆"), ("localized", "ko", "1.23조")
+        ] {
+            let presentation = WidgetPresentation(
+                currencyCode: "USD", currencySymbol: "$", currencyRate: 1,
+                numberStyle: "compact", compactTokenUnits: units,
+                showCost: true, locale: locale, theme: "system"
+            )
+            XCTAssertEqual(WidgetFormat.tokens(1_234_567_890_123, presentation: presentation), expected, locale)
+        }
+    }
+
     func testUsageCostRoundsConvertedAmountsToTheNearestCent() {
         for (code, symbol, rate) in [("HKD", "HK$", 7.8), ("USD", "$", 1.0)] {
             let presentation = WidgetPresentation(
