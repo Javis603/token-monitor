@@ -73,7 +73,7 @@ test('main and renderer keep their view display options in sync', () => {
   );
   assert.deepEqual(
     extractViewIds(rendererSource, 'VIEW_DISPLAY_OPTIONS'),
-    ['home', 'limits', 'tool', 'model', 'project', 'session', 'device', 'trends', 'subscriptions', 'status']
+    ['home', 'limits', 'tool', 'model', 'project', 'session', 'device', 'trends', 'subscriptions', 'leaderboard', 'status']
   );
 });
 

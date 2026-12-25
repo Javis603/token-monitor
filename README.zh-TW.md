@@ -502,7 +502,7 @@ Runtime 與打包腳本會在每個有 vendored 建置的目標上明確確保�
 
 ## 隱私
 
-Token Monitor 會在本機處理使用紀錄，不會向專案維護者傳送分析或遙測資料。網路存取僅用於文件中說明或由使用者啟用的功能；更新、供應商整合、Discord Rich Presence 與可選多裝置同步所使用的資料，請參閱[隱私權政策](docs/privacy.md)。
+Token Monitor 會在本機處理使用紀錄，不會向專案維護者傳送分析或遙測資料。網路存取僅用於文件中說明或由使用者啟用的功能；更新、供應商整合、Discord Rich Presence、可選多裝置同步與自願加入的社群排行榜所使用的資料，請參閱[隱私權政策](docs/privacy.md)。
 
 ## Star 歷史
 

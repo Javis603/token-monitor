@@ -1298,7 +1298,7 @@ test('main forwards live stats:push snapshots to a ready visible dashboard windo
     ...require('../../src/electron/statsDelivery.mts'),
     rendererSnapshots: require('../../src/electron/statsPublisher').createRendererSnapshots({ source: () => 1 }),
     scheduleMacWidgetSnapshot() {},
-    pluginRuntime: null,
+    pluginRuntime: null, leaderboard: null,
     updateEdgeDockCells() {},
     syncCodexPresentationActiveAccount() {},
     updateTrayDisplay() {},

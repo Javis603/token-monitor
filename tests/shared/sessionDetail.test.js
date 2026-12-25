@@ -391,6 +391,30 @@ test('parseClaudeTranscript counts one reply once across content-block splits an
   assert.deepEqual(turns[0].tools, ['exec_command']); // tool_use merged from a later block
 });
 
+test('parseClaudeTranscript merges partial usage from content blocks of one reply', () => {
+  const partial = { input_tokens: 100, output_tokens: 1, cache_read_input_tokens: 200, cache_creation_input_tokens: 10 };
+  const complete = { ...partial, output_tokens: 50 };
+  // Some providers log the thinking block before the cache split is known (#919).
+  const snapshot = { input_tokens: 42494, output_tokens: 0 };
+  const split = { input_tokens: 265, output_tokens: 218, cache_read_input_tokens: 40832, cache_creation_input_tokens: 0 };
+  const withoutInput = { output_tokens: 218, cache_read_input_tokens: 40832 };
+  const tokensOf = (...usages) => {
+    const turns = parseClaudeTranscript(usages.map((usage, index) => JSON.stringify({
+      type: 'assistant', uuid: `a${index}`, timestamp: '2026-05-31T20:53:00.000Z', message: { id: 'msg_AAA', usage, content: [] }
+    })).join('\n'));
+    assert.equal(turns.length, 1);
+    const { input, output, cacheRead, cacheWrite, total } = turns[0].tokens;
+    return [input, output, cacheRead, cacheWrite, total];
+  };
+
+  assert.deepEqual(tokensOf(partial, partial, complete), [100, 50, 200, 10, 360]);
+  assert.deepEqual(tokensOf(complete, partial), [100, 50, 200, 10, 360]);
+  assert.deepEqual(tokensOf(snapshot, split), [265, 218, 40832, 0, 41315]);
+  assert.deepEqual(tokensOf(split, snapshot), [265, 218, 40832, 0, 41315]);
+  assert.deepEqual(tokensOf(snapshot, withoutInput), [42494, 218, 40832, 0, 83544]);
+  assert.deepEqual(tokensOf(snapshot, { input_tokens: 42500, output_tokens: 7 }), [42500, 7, 0, 0, 42507]);
+});
+
 const { localDate, localIso } = require('../helpers/localTime');
 
 function turn(ts, total, tools = []) {

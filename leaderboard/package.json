@@ -1,0 +1,16 @@
+{
+  "name": "token-monitor-leaderboard",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Public community leaderboard service for Token Monitor.",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --test-scheduled",
+    "migrate:local": "wrangler d1 migrations apply LEADERBOARD --local",
+    "update:prices": "node scripts/update-prices.mjs"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "wrangler": "^4.173.1"
+  }
+}

@@ -1,0 +1,61 @@
+name = "token-monitor-leaderboard"
+main = "src/index.js"
+compatibility_date = "2026-12-17"
+keep_vars = true
+routes = [{ pattern = "leaderboard.javis-ai.com", custom_domain = true }]
+workers_dev = false
+
+# Workers Cache: https://developers.cloudflare.com/workers/cache/
+[cache]
+enabled = true
+
+# Keeps errors for a few days. Invocation logs stay off: they hold each request's
+# address, visitor IP and the one-time sign-in codes.
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+invocation_logs = false
+
+[[d1_databases]]
+binding = "LEADERBOARD"
+database_name = "token-monitor-leaderboard"
+database_id = "86bf8a4f-ec7e-4917-a5c6-e8f7d175e5da"
+migrations_dir = "migrations"
+
+# Needs the Workers Paid plan. A rebuild for 10,000 people takes about 0.3 s, so this
+# only stops a run that went wrong.
+[limits]
+cpu_ms = 5000
+
+# Every minute the boards, once a day the price list (PRICE_CRON in src/index.js).
+[triggers]
+crons = ["* * * * *", "40 19 * * *"]
+
+[vars]
+# Database rows to write per day. The upload interval stretches near 70% of it, which
+# also keeps requests near half of the 10 million a month that the whole account shares.
+# Every App follows a change here without an update.
+DAILY_WRITE_BUDGET = "600000"
+# GitHub account number that may open /review.
+MAINTAINER_ID = "81982673"
+# This service's own address, for the links in Discord messages.
+SERVICE_URL = "https://leaderboard.javis-ai.com"
+# The website's ranking page, the only place /signin returns to.
+SITE_URL = "https://javis-ai.com/token-monitor/leaderboard/"
+
+# Secrets, set with `wrangler secret put <NAME>`:
+#   GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET  GitHub OAuth App
+#   SESSION_SECRET                          signs the browser login cookie
+#   DISCORD_WEBHOOK_URL                     optional, tells the maintainer who waits for review
+
+[[ratelimits]]
+name = "LIMITER"
+namespace_id = "1001"
+simple = { limit = 120, period = 60 }
+
+[[ratelimits]]
+name = "ACCOUNT_LIMITER"
+namespace_id = "1002"
+simple = { limit = 10, period = 60 }

@@ -325,6 +325,18 @@ class CredentialStore {
     return this.writeDocument(document);
   }
 
+  readLeaderboardKey() {
+    const value = valueAt(this.readDocument().credentials, ['leaderboard', 'uploadKey']);
+    return typeof value === 'string' ? value : '';
+  }
+
+  writeLeaderboardKey(key) {
+    const document = this.readDocument();
+    if (key) setValueAt(document.credentials, ['leaderboard', 'uploadKey'], key);
+    else deleteValueAt(document.credentials, ['leaderboard']);
+    this.writeDocument(document);
+  }
+
   readClaudeWebCredential(id, document = this.readDocument()) {
     const accountId = safeDynamicKey(id);
     if (!accountId) return '';
