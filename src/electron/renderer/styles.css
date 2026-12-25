@@ -13176,7 +13176,8 @@ label.leaderboard-option > input { pointer-events: auto; }
   cursor: pointer;
 }
 .leaderboard-primary:hover { opacity: 0.9; }
-.leaderboard-primary:disabled { cursor: default; opacity: 0.5; }
+.leaderboard-primary:disabled,
+.leaderboard-retry:disabled { cursor: default; opacity: 0.5; }
 .leaderboard-join,
 .leaderboard-retry { min-height: 30px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: rgba(var(--overlay-rgb), var(--control-alpha)); color: var(--text); font: inherit; font-size: 0.75rem; cursor: pointer; }
 .leaderboard-join:hover,

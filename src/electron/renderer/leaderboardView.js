@@ -906,7 +906,7 @@
 
     /** @param {'signOut' | 'leave'} action */
     function confirmation(action) {
-      return h('div', 'leaderboard-confirm', h('p', 'leaderboard-line', t(`leaderboard.${action}Note`)), h('div', '',
+      const answers = [
         button('leaderboard-retry', t('leaderboard.cancel'), () => { confirming = ''; paint(); }),
         button(`leaderboard-retry${action === 'leave' ? ' is-danger' : ''}`, t(`leaderboard.${action}Confirm`), () => void run(async () => {
           const next = await api.leaderboard(action);
@@ -914,7 +914,10 @@
           near.clear();
           devices = null;
           return next;
-        }))));
+        }))
+      ];
+      for (const answer of answers) answer.disabled = busy;
+      return h('div', 'leaderboard-confirm', h('p', 'leaderboard-line', t(`leaderboard.${action}Note`)), h('div', '', ...answers));
     }
 
     // ---- Page ------------------------------------------------------------------

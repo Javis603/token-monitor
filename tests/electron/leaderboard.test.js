@@ -42,7 +42,7 @@ async function createApp(t, { devices, browser, prices = {}, key = '' } = {}) {
     },
     openExternal: browser ? (url) => browser(url, store) : (url) => { store.page = finishInBrowser(url); },
     language: () => 'ja',
-    credentials: { read: () => store.key, write: (key) => { store.savedFirst = { ...store.state, key: store.key }; store.key = key; }, remove: () => { store.key = ''; } },
+    credentials: { read: () => store.key, write: (key) => { store.savedFirst = { ...store.state, key: store.key }; store.key = key; }, remove: () => { if (store.locked) throw new Error('locked'); store.key = ''; } },
     readState: () => store.state,
     writeState: (state) => { store.state = state && JSON.parse(JSON.stringify(state)); },
     localDeviceId: () => store.deviceId,
@@ -682,6 +682,15 @@ test('signing out works when the key had already stopped working', async (t) => 
   await app.join();
   server.db.sqlite.exec('DELETE FROM keys');
   assert.deepEqual([(await app.signOut()).phase, store.key], ['signed_out', '']);
+});
+
+test('signing out ends here too when the dead key cannot be removed', async (t) => {
+  const { app, server, store } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200))] });
+  await app.join();
+  t.mock.method(console, 'error', () => {});
+  store.locked = true;
+  assert.equal((await app.signOut()).phase, 'signed_out');
+  assert.equal(server.db.sqlite.prepare('SELECT count(*) AS n FROM keys').get().n, 0);
 });
 
 test('a synced device sends for itself while it is signed in, and through this App once it signs out', async (t) => {

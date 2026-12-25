@@ -242,6 +242,7 @@ test('signing out says what happens first, then goes back to the ranking', async
   assert.ok(page.panel.querySelector('.leaderboard-sign-out'));
   page.panel.querySelector('.leaderboard-sign-out').fire('click');
   page.panel.querySelectorAll('.leaderboard-retry')[1].fire('click');
+  assert.deepEqual(page.panel.querySelectorAll('.leaderboard-retry').map(answer => answer.disabled), [true, true], 'one answer is enough');
   await page.settle();
   assert.deepEqual([page.signedOut, page.panel.dataset.page], [true, 'board']);
 });

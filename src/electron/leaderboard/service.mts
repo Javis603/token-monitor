@@ -188,7 +188,8 @@ export function createLeaderboardService(options: ServiceOptions) {
     key = '';
     account = null;
     signedIn = [];
-    credentials.remove();
+    // The key is dead by now. One that cannot be removed gets a 401 next time and comes back here.
+    try { credentials.remove(); } catch (error) { console.error('Removing the leaderboard key failed:', error); }
   }
 
   /** When the pace this person chose allows the next upload. */
