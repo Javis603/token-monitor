@@ -102,7 +102,7 @@ test('a device that left out past usage keeps its start when another one sends f
   service.advance(900);
   await service.upload(relay, [source(C, past, usage(500))]);
   assert.equal((await board(service, 'period=all')).rows[0].tokens, 1600, 'signing in with past usage lifts it');
-  for (const since of ['today', undefined]) {
+  for (const since of ['today', '2026-02-30', [TODAY], undefined]) {
     assert.equal((await service.call('POST', '/v1/token', { body: { code: 'x', verifier: 'y', since } })).body.error, 'invalid_setting');
   }
 });

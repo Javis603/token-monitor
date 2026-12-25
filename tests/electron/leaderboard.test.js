@@ -739,6 +739,33 @@ test('an App without past usage does not withdraw days a synced device sent for 
   assert.equal((await board())[0].tokens, 200 + 40 + 320);
 });
 
+test('an answer to an upload says nothing about a device that signed in meanwhile', async (t) => {
+  const { app, server, store, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-23', 300))] });
+  const source = deviceSource('desktop');
+  await app.join();
+  store.answer = async (url, init) => {
+    if (!url.endsWith('/v1/usage')) return null;
+    store.answer = null;
+    const answer = await server.appFetch(url, init);
+    await server.join(1, 'ann', source, '', { since: '2026-12-23' });
+    await app.refreshAccount();
+    return answer;
+  };
+  await runTimer();
+  assert.ok(!/^[a-f0-9]{8}/.test(store.state.sent[source]?.['2026-12-23'] || ''), 'its day does not count as sent');
+  await runTimer();
+  assert.equal(store.state.sent[source], undefined);
+});
+
+test('an App that lost its record goes on from the start date the service remembers', async (t) => {
+  const { app, server, store, runTimer, board } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-21', 1000), historyDay('2026-12-22', 40), historyDay('2026-12-23', 200))] });
+  await server.join(1, 'ann', deviceSource('laptop'), '', { since: '2026-12-22' });
+  assert.equal((await app.join({ includePast: false })).since, '2026-12-22');
+  assert.equal(store.state.since, '2026-12-22');
+  await runTimer();
+  assert.equal((await board())[0].tokens, 240);
+});
+
 test('leaving deletes the account, and a failed request keeps the App signed in', async (t) => {
   const { app, store, runTimer, board } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200))] });
   await app.join();

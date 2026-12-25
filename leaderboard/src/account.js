@@ -94,12 +94,12 @@ export async function recount(db, id, now) {
   }
 }
 
-export async function handleMe(request, env, ctx, { account_id: id, hash }) {
+export async function handleMe(request, env, ctx, { account_id: id, hash, source: own }) {
   const db = env.LEADERBOARD;
   if (request.method === 'GET') {
-    const account = await db.prepare(`SELECT login, name, status, reasons, show_live, ${DEVICES}`).bind(hash).first();
+    const account = await db.prepare(`SELECT login, name, status, reasons, show_live, starts, ${DEVICES}`).bind(hash).first();
     if (!account) throw new HttpError(401, 'signed_out');
-    return { login: account.login, name: account.name, status: account.status, reasons: JSON.parse(account.reasons), showLive: Boolean(account.show_live), ...devicesIn(account) };
+    return { login: account.login, name: account.name, status: account.status, reasons: JSON.parse(account.reasons), showLive: Boolean(account.show_live), since: JSON.parse(account.starts)[own] || '', ...devicesIn(account) };
   }
   if (request.method === 'PATCH') {
     const { showLive, source, ...devices } = await readJson(request, 8192);

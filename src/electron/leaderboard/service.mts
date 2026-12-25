@@ -243,10 +243,13 @@ export function createLeaderboardService(options: ServiceOptions) {
         // The answer can get lost after the service stored the days. They can still be withdrawn then.
         member = { ...current, sent: markSent(current.sent, plan.batch.map(change => ({ ...change, hash: UNSURE }))) };
         options.writeState(member);
+        const others = signedIn;
         const result = await call('/v1/usage', { method: 'POST', body: { offset: -new Date(now()).getTimezoneOffset(), sources: plan.sources } });
         if (session !== startedIn || !member) return;
-        // Days sent while a device was left out or included again may be gone, so they stay unsure.
-        const unchanged = member.excluded === current.excluded;
+        // Days sent while a device was left out, included again, signed in or signed out may be gone,
+        // so they stay unsure.
+        const unchanged = member.excluded === current.excluded && signedIn === others;
+        dirty ||= !unchanged;
         member = { ...member, sent: markSent(member.sent, unchanged ? plan.batch : []), lastUploadAt: now() };
         options.writeState(member);
         // So a device left out on another computer is not sent from here again.
@@ -315,7 +318,8 @@ export function createLeaderboardService(options: ServiceOptions) {
     const { excluded, sent } = member as Membership;
     const moved = [...excluded, ...leftOut].filter(id => excluded.includes(id) !== leftOut.includes(id));
     const signedOut = signedIn.some(source => !others.includes(source));
-    signedIn = others;
+    // Stays the same list while nothing changed, so an upload on its way can tell.
+    if (signedOut || others.length !== signedIn.length) signedIn = others;
     const stale = [...moved, ...others];
     if (moved.length || others.some(source => sent[source])) {
       member = { ...member as Membership, excluded: moved.length ? leftOut : excluded, sent: Object.fromEntries(Object.entries(sent).filter(([source]) => !stale.includes(source))) };
@@ -340,8 +344,10 @@ export function createLeaderboardService(options: ServiceOptions) {
       account = { status: me.status, reasons: me.reasons, showLive: me.showLive };
       // Another device may have left one out. An answer from before a choice made here is too old.
       if (member?.excluded === excluded) followDevices(me);
-      if (member && (me.login !== member.login || me.name !== member.name)) {
-        member = { ...member, login: me.login, name: me.name };
+      // The service remembers the first start, also when this App lost its own record of it.
+      const since = me.since || member?.since;
+      if (member && (me.login !== member.login || me.name !== member.name || since !== member.since)) {
+        member = { ...member, login: me.login, name: me.name, since };
         options.writeState(member);
       }
     } catch (cause) {

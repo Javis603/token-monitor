@@ -6,7 +6,7 @@
 import { HttpError, bearer, hmac, limitAccount, randomToken, readJson, sameSecret, sha256 } from './http.js';
 import { chooseDevices, deleteAccount, deviceChoice, dropDevices, recount } from './account.js';
 import { TEXT, page } from './pages.js';
-import { isSource } from './usage.js';
+import { isDate, isSource } from './usage.js';
 
 const CODE_MS = 60_000;
 // The device that signed in longest ago makes room for one beyond these.
@@ -55,7 +55,7 @@ function parseLogin(url) {
 export async function exchangeCode(request, env, now) {
   const { code, verifier, since, ...devices } = await readJson(request, 8192);
   if (typeof code !== 'string' || typeof verifier !== 'string') throw new HttpError(400, 'invalid_code');
-  if (since !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(since)) throw new HttpError(400, 'invalid_setting');
+  if (since !== '' && !isDate(since)) throw new HttpError(400, 'invalid_setting');
   const choice = JSON.stringify({ since, ...deviceChoice(devices) });
   const db = env.LEADERBOARD;
   const key = randomToken();
