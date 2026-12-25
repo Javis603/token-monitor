@@ -508,7 +508,7 @@ test('suspicious usage waits for review, and approval brings it back', async (t)
   assert.equal((await board(service)).people, 0);
   assert.equal((await service.call('GET', '/v1/people/ann')).status, 404);
   const me = (await service.call('GET', '/v1/me', { key })).body;
-  assert.deepEqual([me.status, me.reasons], ['review', [`limit:${TODAY}`]]);
+  assert.deepEqual([me.status, me.reasons], ['review', [`limit:${TODAY}:4`]]);
 
   const { cookie, opened } = await service.review('Ann', 'approve');
   assert.match(opened.text, /用了 600B，超過單日上限 100B；輸出 60B，超過單日上限 10B/);
@@ -518,6 +518,18 @@ test('suspicious usage waits for review, and approval brings it back', async (t)
   assert.equal((await service.upload(key, [source(A, usage(610e9))])).body.status, 'ok');
 });
 
+test('an approved day is looked at again once it doubles', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const send = async (tokens) => { service.advance(300); return (await service.upload(key, [source(A, usage(tokens))])).body.status; };
+  await send(150e9);
+  await service.review('ann', 'approve');
+  assert.deepEqual([await send(190e9), await send(210e9), await send(450e9)], ['ok', 'review', 'review']);
+  assert.deepEqual((await service.call('GET', '/v1/me', { key })).body.reasons, [`limit:${TODAY}:4`], 'one reason, at its largest');
+  await service.review('ann', 'approve');
+  assert.equal(await send(250e9), 'ok', 'a correction downwards is not');
+});
+
 test('only the maintainer can open or use the review pages', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);
@@ -525,7 +537,7 @@ test('only the maintainer can open or use the review pages', async (t) => {
   const signedOut = await service.call('GET', '/review/ann');
   assert.match(signedOut.headers.get('location'), /^https:\/\/github\.com/);
   const form = { 'content-type': 'application/x-www-form-urlencoded' };
-  const approve = String(new URLSearchParams({ id: '1', action: 'approve', reasons: JSON.stringify([`limit:${TODAY}`]) }));
+  const approve = String(new URLSearchParams({ id: '1', action: 'approve', reasons: JSON.stringify([`limit:${TODAY}:4`]) }));
   const post = (headers) => service.call('POST', '/review/ann', { headers: { ...form, ...headers }, body: approve });
   const { cookie: member } = await service.signIn('/review', { id: 1, login: 'ann' });
   assert.equal((await service.call('GET', '/review', { headers: { cookie: member } })).status, 404);
@@ -543,12 +555,14 @@ test('a reason that arrives while the page is open is not approved unseen', asyn
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);
   await service.upload(key, [source(A, usage(600e9))]);
-  const { press } = await service.review('ann');
-  service.advance(300);
-  await service.upload(key, [source(A, usage(600e9, '2026-12-22'))]);
-  const answer = await press('approve');
-  assert.equal(answer.status, 409);
-  assert.equal((await service.call('GET', '/v1/me', { key })).body.status, 'review');
+  for (const next of [usage(600e9, '2026-12-22'), usage(900e9)]) {
+    const { press } = await service.review('ann');
+    service.advance(300);
+    await service.upload(key, [source(A, next)]);
+    const answer = await press('approve');
+    assert.equal(answer.status, 409);
+    assert.equal((await service.call('GET', '/v1/me', { key })).body.status, 'review');
+  }
 });
 
 test('Discord hears once about each held account, again after a failure, and never loses one', async (t) => {
@@ -616,13 +630,13 @@ test('a sudden jump and rewritten old days are both held for review', async (t) 
   assert.equal((await service.upload(ann, [source(A, ...normal)])).body.status, 'ok');
   service.advance(900);
   await service.upload(ann, [source(A, usage(9e9))]);
-  assert.deepEqual((await service.call('GET', '/v1/me', { key: ann })).body.reasons, [`surge:${TODAY}`]);
+  assert.deepEqual((await service.call('GET', '/v1/me', { key: ann })).body.reasons, [`surge:${TODAY}:1`]);
 
   const bob = await service.join(2, 'bob', B);
   await service.upload(bob, [source(B, ...normal)]);
   service.advance(900);
   await service.upload(bob, [source(B, ...normal.map(item => usage(1e9, item.date)))]);
-  assert.deepEqual((await service.call('GET', '/v1/me', { key: bob })).body.reasons, [`rewrite:${TODAY}`]);
+  assert.deepEqual((await service.call('GET', '/v1/me', { key: bob })).body.reasons, [`rewrite:${TODAY}:1`]);
   assert.match((await service.review('ann')).opened.text, /用了 9B，約為平日 100M 的 90 倍/);
   assert.match((await service.review('bob')).opened.text, /舊紀錄增加超過一倍/);
 });

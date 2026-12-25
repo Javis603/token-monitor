@@ -44,7 +44,7 @@ Testers run a build that contains the leaderboard with the address in its enviro
 
 The checks in `src/review.js` hold back accounts with unusual usage. Open `<service address>/review` and sign in with the GitHub account in `MAINTAINER_ID`: it lists who is waiting, and each account's page shows the reasons, the daily usage and the buttons to approve or hide. Any account can be looked up by name there.
 
-Approving clears the reasons on the page. A new unusual day can hold the account again.
+Approving clears the reasons on the page. A new unusual day can hold the account again, and so can an approved one that doubles.
 
 For a Discord message when someone is held back, create a webhook in a private channel (**Edit Channel > Integrations > Webhooks**) and store its address with `npx wrangler secret put DISCORD_WEBHOOK_URL`. Anyone with that address can post in the channel, so it never goes in the code. If it leaks, delete the webhook in Discord and store a new one.
 

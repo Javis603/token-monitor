@@ -11,6 +11,9 @@ const SURGE_FACTOR = 20;
 const SURGE_HISTORY_DAYS = 7;
 const REWRITE_TOKENS = 5e9;
 
+// Part of a reason, so one that was approved is asked again at every doubling.
+const size = (value) => 2 ** Math.floor(Math.log2(value));
+
 const dayTokens = ([, models]) => Object.values(models).reduce((sum, row) => sum + row[0], 0);
 const dayOutput = ([, models]) => Object.values(models).reduce((sum, row) => sum + row[1], 0);
 
@@ -24,15 +27,26 @@ export function reviewReasons({ merged, changed, rewritten, today, total }) {
     if (!day) continue;
     const tokens = dayTokens(day);
     const output = dayOutput(day);
-    if (tokens > MAX_DAY_TOKENS || output > MAX_DAY_OUTPUT) reasons.push(`limit:${date}`);
-    if (tokens > OUTPUT_HEAVY_TOKENS && output > tokens / 2) reasons.push(`output:${date}`);
+    if (tokens > MAX_DAY_TOKENS || output > MAX_DAY_OUTPUT) reasons.push(`limit:${date}:${size(Math.max(tokens / MAX_DAY_TOKENS, output / MAX_DAY_OUTPUT))}`);
+    if (tokens > OUTPUT_HEAVY_TOKENS && output > tokens / 2) reasons.push(`output:${date}:${size(tokens / OUTPUT_HEAVY_TOKENS)}`);
     const earlier = history.filter(([other]) => other < date).map(([, value]) => value).sort((a, b) => a - b);
     if (tokens > SURGE_TOKENS && earlier.length >= SURGE_HISTORY_DAYS
-      && tokens > SURGE_FACTOR * earlier[Math.floor(earlier.length / 2)]) reasons.push(`surge:${date}`);
+      && tokens > SURGE_FACTOR * earlier[Math.floor(earlier.length / 2)]) reasons.push(`surge:${date}:${size(tokens / SURGE_TOKENS)}`);
   }
-  // Asked again at every doubling, so an approved account is not asked each day.
-  if (total >= HIGH_TOTAL_TOKENS) reasons.push(`total:${2 ** Math.floor(Math.log2(total / HIGH_TOTAL_TOKENS))}`);
+  if (total >= HIGH_TOTAL_TOKENS) reasons.push(`total:${size(total / HIGH_TOTAL_TOKENS)}`);
   const growth = rewritten.after - rewritten.before;
-  if (growth > REWRITE_TOKENS && growth > rewritten.before) reasons.push(`rewrite:${today}`);
+  if (growth > REWRITE_TOKENS && growth > rewritten.before) reasons.push(`rewrite:${today}:${size(growth / REWRITE_TOKENS)}`);
   return reasons;
+}
+
+// Whether `one` is about the same thing as `other` and at least as large.
+function covers(one, other) {
+  const [[about, large], [same, small]] = [one, other].map(reason => [reason.slice(0, reason.lastIndexOf(':')), Number(reason.split(':').at(-1))]);
+  return about === same && large >= small;
+}
+
+// The reasons an account is held for once `found` is added, each at its largest, without what was approved.
+export function holdFor(reasons, approved, found) {
+  return found.reduce((held, reason) => [...held, ...approved].some(other => covers(other, reason)) ? held
+    : [...held.filter(other => !covers(reason, other)), reason], reasons);
 }

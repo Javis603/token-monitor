@@ -1,6 +1,6 @@
 import { HttpError, bearer, readJson, sha256 } from './http.js';
 import { loadPrices, priceRev } from './prices.js';
-import { reviewReasons } from './review.js';
+import { holdFor, reviewReasons } from './review.js';
 import { MAX_SOURCES, addDays, addSummaries, localDay, mergeRows, parseUpload, saysLess, summarize, weekStart } from './usage.js';
 
 export const DEFAULT_INTERVAL = 300;
@@ -155,12 +155,9 @@ async function store(db, key, upload, now) {
     else delete allTime[source];
   }
 
-  const cleared = new Set(JSON.parse(account.cleared));
-  const reasons = new Set(JSON.parse(account.reasons));
-  for (const reason of reviewReasons({ merged, changed: changedDates, rewritten, today, total: figures.all_t })) {
-    if (!cleared.has(reason)) reasons.add(reason);
-  }
-  const status = account.status === 'ok' && reasons.size ? 'review' : account.status;
+  const reasons = holdFor(JSON.parse(account.reasons), JSON.parse(account.cleared),
+    reviewReasons({ merged, changed: changedDates, rewritten, today, total: figures.all_t }));
+  const status = account.status === 'ok' && reasons.length ? 'review' : account.status;
 
   const utcDay = localDay(now, 0);
   const usedToday = changedDates.has(today);
