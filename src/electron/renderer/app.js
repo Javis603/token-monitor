@@ -7310,8 +7310,6 @@ function homeLimitRows() {
         resetCredits: limitUsageItemsApi.hiddenUsageItemSet(state.settings?.limitProviderHiddenItems, provider.provider).has('resets')
           ? null
           : provider.resetCredits,
-        // Keep the original readings for quota ranking even when a row is hidden.
-        sourceWindows: provider.windows,
         // Picks rank the raw readings; a reshaped reading must not change which
         // windows a compact layout keeps (Antigravity's spent weekly reset).
         windows: (compact

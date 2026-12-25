@@ -6,9 +6,6 @@
   const balanceDisplay = (typeof require === 'function')
     ? require('../../shared/limits/balanceDisplay')
     : (typeof window !== 'undefined' ? window.TokenMonitorLimitBalanceDisplay : null);
-  const windowText = (typeof require === 'function')
-    ? require('../../shared/limits/windowText')
-    : (typeof window !== 'undefined' ? window.TokenMonitorLimitWindowText : null);
   const windowPriority = new Map([
     ['session', 0],
     ['daily', 1],
@@ -163,8 +160,6 @@
     const rows = (accounts || [])
       .map((account, index) => {
         const providerId = String(account?.providerId || '').trim().toLowerCase();
-        const fundedPass = providerId === 'vercel' && (account.sourceWindows || account.windows || [])
-          .some(window => window.limitId === 'vercel-token-pass' && window.remaining > 0);
         const windows = accountWindows(account)
           .filter((window) => typeof isWindowHidden !== 'function' || !isWindowHidden(providerId, window))
           .map((window, windowIndex) => {
@@ -177,7 +172,7 @@
               // here rather than read off the wire.
               remainingPercent: credits
                 ? balanceDisplay.creditsMeterPercent(account, window, {
-                  inferBalance: !fundedPass && ((providerId !== 'ollama' && providerId !== 'codex') || window.showMeter !== false)
+                  inferBalance: (providerId !== 'ollama' && providerId !== 'codex' && providerId !== 'vercel') || window.showMeter !== false
                 })
                 : remainingPercent(window),
               remaining: credits
@@ -189,8 +184,7 @@
               ...(finiteNumber(window.windowMinutes) != null ? { windowMinutes: finiteNumber(window.windowMinutes) } : {}),
               ...(window.additional === true ? { additional: true } : {}),
               resetDescription: window.resetDescription || '',
-              value: window.value || (providerId === 'vercel' && windowText.limitWindowText({ provider: providerId }, window).value)
-                || (window.metric === 'spend' && window.showMeter === false && finiteNumber(window.used) !== null
+              value: window.value || (window.metric === 'spend' && window.showMeter === false && finiteNumber(window.used) !== null
                 ? balanceDisplay.formatMoney(window.used, window.currency) : ''),
               planStatus: window.planStatus || '',
               showMeter: window.showMeter !== false,
@@ -355,7 +349,6 @@
             : (colors[id] || colors.default || ''),
           iconId: typeof accountIcon === 'function' ? accountIcon(provider, id) : id,
           windows: provider.windows || [],
-          sourceWindows: provider.sourceWindows,
           balance: provider.balance || null,
           resetCredits: provider.resetCredits || null
         });

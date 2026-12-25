@@ -158,10 +158,6 @@
       return result(null, moneyOfUsed(window, showUsed));
     }
 
-    if (id === 'vercel' && window.limitId === 'vercel-token-pass' && window.showMeter === false) {
-      return result(money(window.remaining, window.currency), '');
-    }
-
     if (id === 'kiro') {
       if (!billing) return EMPTY;
       // Overage has no meter and no denominator: one compact line, no bar.

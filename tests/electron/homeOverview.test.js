@@ -1595,26 +1595,15 @@ test('Home lists Antigravity disabled grouped lanes without a meter, like the Li
   assert.deepEqual(homeLimitAccounts([{ providerId: 'codex', windows }])[0].windows.map((window) => window.label), ['Gemini 5-hour']);
 });
 
-test('Vercel shows an unmetered Pass amount without ranking a funded Pass by its empty wallet', () => {
+test('Vercel keeps unmetered credits amount-only without inferring balance percentages', () => {
   const { buildQuotaAccounts } = require('../../src/electron/renderer/dashboard/dashboardModel');
-  const wallet = { kind: 'billing', metric: 'credits', label: 'Gateway Credits', currency: 'USD', remaining: 0, showMeter: false };
-  const pass = { kind: 'billing', limitId: 'vercel-token-pass', label: 'Token Pass', currency: 'USD', remaining: 12.34, showMeter: false };
-  for (const [windows, score] of [
-    [[pass, wallet], null], [[{ ...pass, showMeter: true, remainingPercent: 72 }, wallet], 72],
-    [[{ ...pass, remaining: 0 }, wallet], 0], [[wallet], 0]
-  ]) {
+  const wallet = { kind: 'billing', metric: 'credits', limitId: 'vercel-gateway-balance', label: 'Gateway Credits', currency: 'USD', remaining: 0, showMeter: false };
+  const pass = { kind: 'billing', metric: 'credits', limitId: 'vercel-token-pass', label: 'Token Pass', currency: 'USD', remaining: 12.34, showMeter: false };
+  for (const [windows, expected] of [[[pass, wallet], [100, null]], [[{ ...pass, showMeter: true, remainingPercent: 72 }, wallet], [72, 72]]]) {
     const row = { provider: 'vercel', status: 'ok', windows };
-    const [home] = homeLimitAccountsForProviders({ providers: [row], providerOptions: [{ id: 'vercel' }] });
-    const [dashboard] = buildQuotaAccounts({ limits: { providers: [row] } }, { limitProviders: 'vercel' });
-    for (const account of [home, dashboard]) {
-      if (score !== null) assert.equal(account.lowestRemaining, score);
-      assert.equal(account.windows.at(-1).remainingPercent, score === 0 ? 0 : null);
-      if (windows[0] === pass) assert.equal(account.windows[0].value, '$12.34');
-    }
+    for (const account of [
+      homeLimitAccountsForProviders({ providers: [row], providerOptions: [{ id: 'vercel' }] })[0],
+      buildQuotaAccounts({ limits: { providers: [row] } }, { limitProviders: 'vercel' })[0]
+    ]) assert.deepEqual([account.lowestRemaining, account.windows[0].remainingPercent, account.windows[1].remainingPercent], [...expected, null]);
   }
-  const [filtered] = homeLimitAccountsForProviders({
-    providers: [{ provider: 'vercel', windows: [wallet], sourceWindows: [pass, wallet] }],
-    providerOptions: [{ id: 'vercel' }]
-  });
-  assert.equal(filtered.windows[0].remainingPercent, null);
 });

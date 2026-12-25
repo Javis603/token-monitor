@@ -4,20 +4,15 @@
 const { hashKey } = require('../../hashKey');
 const { normalizeLimitProvider } = require('../../limits/core');
 const { cleanSecret, errorWithStatus, numberOrNull, providerStatusFromError, statusForHttp, toIso } = require('../../limits/providerHelpers');
+const { runWithProbeDeadline } = require('../../probeDeadline');
 
 const url = 'https://ai-gateway.vercel.sh/v1/credits';
+const round = (/** @type {number} */ n) => Number(n.toPrecision(15));
 
 function vercelApiKey(env = process.env, explicit = '') {
   return [explicit, env.TOKEN_MONITOR_VERCEL_API_KEY, env.VERCEL_AI_GATEWAY_API_KEY, env.AI_GATEWAY_API_KEY]
     .map(cleanSecret).find(Boolean) || '';
 }
-/** @param {Record<string, any>} values */
-function accountSlotKeys(values) {
-  const key = vercelApiKey({}, values.vercelApiKey);
-  return key ? [hashKey('vercel', key)] : [];
-}
-/** @param {string} key @param {Record<string, any>} values */
-function isVercelAccountKey(key, values) { return accountSlotKeys(values).includes(key); }
 
 /** @param {any} body */
 function parseWindows(body) {
@@ -28,17 +23,17 @@ function parseWindows(body) {
     const remaining = numberOrNull(pass?.remaining);
     if (remaining === null || remaining < 0) throw errorWithStatus('unavailable', 'Unreadable Token Pass');
     const used = numberOrNull(pass.window?.used), limit = numberOrNull(pass.window?.limit);
-    const explicitGrant = numberOrNull(pass.granted);
-    // Standard’s five-hour cap is 20% of its prorated monthly grant; trim roundoff at full allowance.
-    const granted = explicitGrant !== null && explicitGrant > 0 ? explicitGrant
-      : limit !== null && limit > 0 ? Number((limit * 5).toPrecision(15)) : null;
+    const hasGrant = pass.granted !== undefined && pass.granted !== null && pass.granted !== '';
+    // Standard's five-hour cap is 20% of its prorated monthly grant.
+    const granted = hasGrant ? numberOrNull(pass.granted)
+      : limit !== null && limit > 0 ? round(limit * 5) : null;
     const metered = granted !== null && Number.isFinite(granted) && granted > 0 && remaining <= granted;
-    windows.push({ kind: 'billing', limitId: 'vercel-token-pass', label: 'Token Pass', remaining, currency: 'USD',
-      ...(metered ? { used: granted - remaining, limit: granted } : { showMeter: false }),
-      resetsAt: toIso(pass.resets_at) });
+    windows.push({ kind: 'billing', metric: 'credits', limitId: 'vercel-token-pass', label: 'Token Pass', remaining, currency: 'USD',
+      ...(metered ? { used: round(granted - remaining), limit: granted } : {}),
+      showMeter: metered, resetsAt: toIso(pass.resets_at) });
     if (used !== null && used >= 0 && limit !== null && limit > 0) {
       windows.push({ kind: 'session', limitId: 'vercel-token-pass-5h', label: '5-hour', windowMinutes: 300,
-        used, limit, remaining: Math.max(0, limit - used), currency: 'USD', resetsAt: toIso(pass.window.resets_at) });
+        used, limit, remaining: round(Math.max(0, limit - used)), currency: 'USD', resetsAt: toIso(pass.window.resets_at) });
     }
   }
   const wallet = numberOrNull(body.balance);
@@ -56,12 +51,16 @@ async function fetchVercelLimits(options = {}, deps = {}) {
   const row = (status, windows = []) => normalizeLimitProvider({ ...base, status, windows });
   if (!key) return row('notConfigured');
   try {
-    const response = await (deps.fetch || fetch)(url, { method: 'GET', headers: { Authorization: `Bearer ${key}`,
-      Accept: 'application/json' }, credentials: 'omit', redirect: 'manual', signal: deps.signal });
-    const body = response.ok || response.status === 402 ? await response.json() : null;
-    if (!response.ok && !(response.status === 402 && Number.isFinite(numberOrNull(body?.token_pass?.remaining)))) {
-      throw Object.assign(errorWithStatus(statusForHttp(response.status), `Vercel returned ${response.status}`), { httpStatus: response.status });
-    }
+    const body = await runWithProbeDeadline(/** @param {{ signal: AbortSignal }} ctx */ async ({ signal }) => {
+      const response = await (deps.fetch || fetch)(url, { method: 'GET', headers: { Authorization: `Bearer ${key}`,
+        Accept: 'application/json' }, credentials: 'omit', redirect: 'manual', signal });
+      const parsed = response.ok || response.status === 402 ? await response.json().catch(() => null) : null;
+      const passRemaining = numberOrNull(parsed?.token_pass?.remaining);
+      if (!response.ok && !(response.status === 402 && passRemaining !== null && passRemaining >= 0)) {
+        throw Object.assign(errorWithStatus(statusForHttp(response.status), `Vercel returned ${response.status}`), { httpStatus: response.status });
+      }
+      return parsed;
+    }, { signal: deps.signal, deadlineMs: Number(deps.fetchTimeoutMs) || 12_000 });
     const windows = parseWindows(body);
     if (windows.length) return row('ok', windows);
     // Null is a confirmed cancellation even if the ordinary wallet is unreadable.
@@ -73,4 +72,4 @@ async function fetchVercelLimits(options = {}, deps = {}) {
   }
 }
 
-module.exports = { fetchVercelLimits, vercelApiKey, accountSlotKeys, isVercelAccountKey };
+module.exports = { fetchVercelLimits, vercelApiKey };

@@ -5,7 +5,6 @@
 module.exports = /** @satisfies {import('../../limits/accounts').AccountDeclaration} */ ({
   id: 'vercel',
   accountSlots: true,
-  serverAccountKey: 'isVercelAccountKey',
   sources: [
     { id: 'api', kind: 'apiKey', relation: 'single', products: ['vercel'], labelKey: 'settings.limits.sources.apiKey', descriptionKey: 'settings.vercel.note' }
   ],
