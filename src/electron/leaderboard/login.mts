@@ -25,9 +25,9 @@ const loginError = (code: string) => Object.assign(new Error(`Leaderboard sign-i
  * Opens the browser and waits on 127.0.0.1 for the one-time code (RFC 8252). The
  * random state decides which callback counts: every local process can reach the port.
  * The browser ends on the service's own page, once it is known whether joining worked.
- * Gives the upload key, the membership it is for and the devices that one leaves out.
+ * Gives the upload key and the membership it is for. The service follows the choices from the first use of that key.
  */
-export async function signIn({ url, source, fresh, leaveOut, include, fetch: request, openExternal, language, signal, timeoutMs = TIMEOUT_MS }: SignInOptions): Promise<{ key: string; account: string; leftOut: string[] }> {
+export async function signIn({ url, source, fresh, leaveOut, include, fetch: request, openExternal, language, signal, timeoutMs = TIMEOUT_MS }: SignInOptions): Promise<{ key: string; account: string }> {
   const state = crypto.randomBytes(24).toString('base64url');
   const verifier = crypto.randomBytes(32).toString('base64url');
   const stop = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
@@ -61,10 +61,10 @@ export async function signIn({ url, source, fresh, leaveOut, include, fetch: req
         method: 'POST', headers: { 'content-type': 'application/json' }, redirect: 'error',
         body: JSON.stringify({ code, verifier, fresh, leaveOut, include }), signal: stop
       });
-      const { key = '', account = '', leftOut = [] } = response.ok ? await response.json() : {};
+      const { key = '', account = '' } = response.ok ? await response.json() : {};
       joined = /^[a-f0-9]{64}$/.test(key);
       if (!joined) throw loginError('rejected');
-      return { key, account: String(account), leftOut };
+      return { key, account: String(account) };
     } finally {
       // Without its parameters /login says to start again from the App.
       const location = `${url}/${joined ? 'joined' : 'login'}?${new URLSearchParams({ lang: language })}`;

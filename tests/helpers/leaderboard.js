@@ -117,12 +117,20 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
     return { verifier, path: `/login?${query}` };
   }
 
-  async function join(id, login, source, name = '', choice = {}) {
+  // Signs in up to the answer with the upload key, which an App may never receive.
+  async function token(id, login, source, name = '', choice = {}) {
     const { verifier, path: loginPath } = startLogin(source);
     const { cookie } = await signIn(loginPath, { id, login, name });
     const done = await call('POST', loginPath, { headers: { cookie, origin: ORIGIN } });
     const code = new URL(done.headers.get('location')).searchParams.get('code');
     return (await call('POST', '/v1/token', { body: { code, verifier, ...choice } })).body.key;
+  }
+
+  // Like the App, which reads its account as soon as it has the key.
+  async function join(...who) {
+    const key = await token(...who);
+    await call('GET', '/v1/me', { key });
+    return key;
   }
 
   // The maintainer opens an account's review page and presses a button on it.
@@ -148,7 +156,7 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
   }
 
   return {
-    db, env, cache: ctx.cache, cacheCalls, discord, prices, review, appFetch, call, signIn, startLogin, join, interrupt,
+    db, env, cache: ctx.cache, cacheCalls, discord, prices, review, appFetch, call, signIn, startLogin, token, join, interrupt,
     upload: (key, sources, extra = {}) => call('POST', '/v1/usage', { key, body: { offset: 480, sources, ...extra } }),
     // One run of a scheduled job, as Cloudflare starts it: every minute, or the given schedule.
     async tick(cron = '* * * * *') { worker.scheduled({ cron }, env, ctx); await Promise.all(background.splice(0)); },

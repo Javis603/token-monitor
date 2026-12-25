@@ -2,7 +2,6 @@
 import { HttpError, readJson } from './http.js';
 import { PUBLIC_TAG, refresh, removeFromBoards } from './boards.js';
 import { loadPrices } from './prices.js';
-import { requireKey } from './upload.js';
 import { isSource } from './usage.js';
 
 export async function purgePublic(ctx) {
@@ -68,9 +67,8 @@ export async function recount(db, id, now) {
   }
 }
 
-export async function handleMe(request, env, ctx, path) {
+export async function handleMe(request, env, ctx, { account_id: id, hash }, path) {
   const db = env.LEADERBOARD;
-  const { account_id: id, hash } = await requireKey(request, db);
   if (path === '' && request.method === 'GET') {
     const account = await db.prepare('SELECT login, name, status, reasons, show_live, left_out FROM accounts WHERE id = ?').bind(id).first();
     if (!account) throw new HttpError(401, 'signed_out');

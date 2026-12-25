@@ -374,6 +374,32 @@ test('the answer to an upload does not undo a choice made while it was on its wa
   assert.deepEqual(store.state.excluded, [deviceSource('desktop')]);
 });
 
+test('joining for today only keeps the past until the App has its key', async (t) => {
+  const days = [historyDay('2026-12-22', 1000), historyDay('2026-12-23', 200)];
+  const { app, server, store, runTimer, board } = await createApp(t, { devices: [deviceHistory('laptop', ...days)] });
+  await app.join();
+  await runTimer();
+  server.db.sqlite.exec('DELETE FROM keys');
+  await app.refreshAccount();
+  store.lost = true;
+  assert.equal((await app.join({ includePast: false })).phase, 'signed_out');
+  assert.equal((await board())[0].tokens, 1200);
+  store.lost = false;
+  server.advance(300);
+  await app.join({ includePast: false });
+  await runTimer();
+  assert.equal((await board())[0].tokens, 200);
+});
+
+test('a device left out while joining is not sent when the account cannot be read at first', async (t) => {
+  const { app, store, runTimer, board } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-23', 300))] });
+  store.answer = (url) => (url.endsWith('/v1/me') ? Response.json({}, { status: 503 }) : null);
+  await app.join({ excluded: [deviceSource('desktop')] });
+  await runTimer();
+  assert.deepEqual(store.requests.at(-1).body.sources.map(({ id }) => id), [deviceSource('laptop')]);
+  assert.equal((await board())[0].tokens, 200);
+});
+
 test('a choice about a device does not reach the account joined meanwhile', async (t) => {
   const { app, server, store } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-23', 300))] });
   await app.join();

@@ -57,7 +57,9 @@ CREATE TABLE keys (
   hash TEXT PRIMARY KEY,
   account_id INTEGER NOT NULL,
   source TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  -- What was chosen while signing in, as JSON. Empty once the App has used the key.
+  choice TEXT NOT NULL DEFAULT ''
 ) WITHOUT ROWID;
 CREATE INDEX keys_account ON keys (account_id);
 

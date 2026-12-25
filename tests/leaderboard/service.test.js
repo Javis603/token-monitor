@@ -847,6 +847,32 @@ test('leaving is confirmed even when the cache cannot be cleared', async (t) => 
   assert.deepEqual((await service.call('DELETE', '/v1/me', { key })).body, { deleted: true });
 });
 
+test('a sign-in whose key never reached the App changes nothing', async (t) => {
+  const service = await createService(t);
+  const relay = await service.join(1, 'ann', A);
+  const [C, past] = [device('c'), usage(1000, '2026-12-22')];
+  await service.upload(relay, [source(A, usage(100)), source(B, past, usage(300)), source(C, usage(50))]);
+  const key = await service.token(1, 'ann', B, '', { fresh: true, leaveOut: [C] });
+  service.advance(300);
+  await service.upload(relay, [source(B, usage(400)), source(C, usage(60))]);
+  assert.equal((await board(service)).rows[0].tokens, 1560, 'the others still speak for it');
+
+  assert.deepEqual((await service.call('GET', '/v1/me', { key })).body.leftOut, [C]);
+  assert.equal((await board(service)).rows[0].tokens, 100);
+  service.advance(300);
+  await service.upload(relay, [source(B, past), source(C, usage(70))]);
+  assert.equal((await board(service)).rows[0].tokens, 100);
+});
+
+test('two first requests with the same key start over once', async (t) => {
+  const service = await createService(t);
+  await service.upload(await service.join(1, 'ann', A), [source(A, usage(100)), source(B, usage(300, '2026-12-22'))]);
+  const key = await service.token(1, 'ann', B, '', { fresh: true });
+  service.interrupt('before', () => service.upload(key, [source(B, usage(70))]));
+  assert.equal((await service.call('GET', '/v1/me', { key })).status, 200);
+  assert.equal((await board(service)).rows[0].tokens, 170);
+});
+
 test('a device signed out while it leaves out another changes nothing', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);

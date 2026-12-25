@@ -1,5 +1,5 @@
 import { handleMe } from './account.js';
-import { accountPage, exchangeCode, gitHubCallback, joinedPage, loginPage, webSignIn } from './auth.js';
+import { accountPage, exchangeCode, gitHubCallback, joinedPage, loginPage, requireKey, webSignIn } from './auth.js';
 import { PUBLIC_TAG, rebuildBoards } from './boards.js';
 import { deskPage } from './desk.js';
 import { HttpError, errorResponse, json, networkOf } from './http.js';
@@ -51,9 +51,9 @@ async function route(request, env, ctx, now) {
 
   if (!pathname.startsWith('/v1/')) throw new HttpError(404, 'not_found');
   const path = pathname.slice(3);
-  if (path === '/usage' && method === 'POST') return json(200, await handleUpload(request, env, now));
+  if (path === '/usage' && method === 'POST') return json(200, await handleUpload(request, env, await requireKey(request, env.LEADERBOARD, now), now));
   if (path === '/token' && method === 'POST') return json(200, await exchangeCode(request, env, now));
-  if (/^\/me(?:\/|$)/.test(path)) return json(200, await handleMe(request, env, ctx, path.slice(3)));
+  if (/^\/me(?:\/|$)/.test(path)) return json(200, await handleMe(request, env, ctx, await requireKey(request, env.LEADERBOARD, now), path.slice(3)));
   if (method !== 'GET') throw new HttpError(404, 'not_found');
   return publicRoute(url, path, env, now);
 }

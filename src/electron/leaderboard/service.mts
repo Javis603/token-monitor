@@ -417,10 +417,11 @@ export function createLeaderboardService(options: ServiceOptions) {
       // A device left out before stays out when it was not there to choose.
       const include = (member?.excluded || []).filter(id => offered.includes(id) && !excluded.includes(id));
       try {
-        const { key: next, account: joined, leftOut } = await signIn({ url, source, fresh: !includePast, leaveOut: excluded, include, fetch: options.fetch, openExternal: options.openExternal, language: options.language(), signal: joining.signal });
+        const { key: next, account: joined } = await signIn({ url, source, fresh: !includePast, leaveOut: excluded, include, fetch: options.fetch, openExternal: options.openExternal, language: options.language(), signal: joining.signal });
         // Another GitHub account, or one joined anew, holds nothing from this App.
         const known = member?.account === joined ? member : null;
-        const joinedAs: Membership = { source, account: joined, login: '', name: '', since: includePast ? '' : known?.since || localDate(now()), excluded: leftOut, paused: false, sent: markUnsure(known?.sent || {}), lastUploadAt: 0, every: member?.every || 0 };
+        const stillOut = new Set([...(known?.excluded || []), ...excluded].filter(id => !include.includes(id)));
+        const joinedAs: Membership = { source, account: joined, login: '', name: '', since: includePast ? '' : known?.since || localDate(now()), excluded: [...stillOut], paused: false, sent: markUnsure(known?.sent || {}), lastUploadAt: 0, every: member?.every || 0 };
         // First, so a key can never be found next to someone else's choices. One is still there
         // when only the state file was lost.
         if (key) credentials.remove();

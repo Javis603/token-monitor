@@ -1,4 +1,4 @@
-import { HttpError, bearer, readJson, sha256 } from './http.js';
+import { HttpError, readJson } from './http.js';
 import { loadPrices, priceRev } from './prices.js';
 import { holdFor, reviewReasons } from './review.js';
 import { MAX_SOURCES, addDays, addSummaries, localDay, mergeRows, parseUpload, saysLess, summarize, weekStart } from './usage.js';
@@ -14,13 +14,6 @@ const LOG_ENTRIES = MAX_ACCOUNT_PER_HOUR;
 const MAX_REASONS = 50;
 const OLD_DAY = 7;
 const HOUR_MS = 3_600_000;
-
-export async function requireKey(request, db) {
-  const hash = await sha256(bearer(request));
-  const key = await db.prepare('SELECT hash, account_id, source FROM keys WHERE hash = ?').bind(hash).first();
-  if (!key) throw new HttpError(401, 'signed_out');
-  return key;
-}
 
 export async function uploadInterval(db) {
   const row = await db.prepare("SELECT value FROM meta WHERE key = 'interval'").first();
@@ -82,7 +75,8 @@ async function store(db, key, upload, now) {
   const [accounts, keys] = await db.batch([
     db.prepare(`SELECT id, rev, price_rev, status, reasons, cleared, by_month, all_time, upload_log, uploads_day, uploads_n, show_live, left_out
       FROM accounts WHERE id = ?`).bind(key.account_id),
-    db.prepare('SELECT hash, source FROM keys WHERE account_id = ?').bind(key.account_id)
+    // Without keys no App has used yet: that device may never have received its own.
+    db.prepare("SELECT hash, source FROM keys WHERE account_id = ? AND choice = ''").bind(key.account_id)
   ]);
   const account = accounts.results[0];
   if (!account || !keys.results.some(row => row.hash === key.hash)) throw new HttpError(401, 'signed_out');
@@ -167,7 +161,7 @@ async function store(db, key, upload, now) {
       ...figures,
       // Months this upload did not touch may have other prices; '' has refresh() do them all.
       price_rev: account.price_rev === figures.price_rev || account.by_month === '{}' ? figures.price_rev : '',
-      all_time: JSON.stringify(allTime), status, reasons: JSON.stringify([...reasons].slice(-MAX_REASONS)),
+      all_time: JSON.stringify(allTime), status, reasons: JSON.stringify(reasons.slice(-MAX_REASONS)),
       utc_offset: upload.offset, updated_at: now,
       ...(account.show_live && usedToday ? { live_at: now, live_tool: topTool } : {}),
       upload_log: JSON.stringify(log.slice(-LOG_ENTRIES)),
@@ -184,9 +178,8 @@ async function store(db, key, upload, now) {
   return { changedDays: changedDates.size, status, leftOut };
 }
 
-export async function handleUpload(request, env, now) {
+export async function handleUpload(request, env, key, now) {
   const db = env.LEADERBOARD;
-  const key = await requireKey(request, db);
   const upload = parseUpload(await readJson(request, MAX_BODY_BYTES), now);
   await loadPrices(db);
   for (let attempt = 1; ; attempt += 1) {
