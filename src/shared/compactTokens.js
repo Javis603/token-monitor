@@ -1,6 +1,9 @@
+// @ts-check
 'use strict';
 
-(function exposeCompactTokens(root, factory) {
+/** @typedef {{ fractionDigits?: number | string | null, style?: string, keepTrailingZeros?: boolean }} CompactOptions */
+
+(function exposeCompactTokens(/** @type {any} */ root, /** @type {() => any} */ factory) {
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.TokenMonitorCompactTokens = api;
@@ -12,18 +15,22 @@
     { divisor: 1e12, suffix: 'T' }
   ];
 
+  /** @param {unknown} [value] */
   function normalizeCompactTokenUnits(value) {
     return value === 'localized' ? 'localized' : 'western';
   }
 
+  /** @param {string | null} [locale] */
   function normalizedLocale(locale) {
     return String(locale || '').replace(/_/g, '-').toLowerCase();
   }
 
+  /** @param {string | null} [locale] */
   function supportsLocalizedCompactTokenUnits(locale) {
     return /^(zh|ja|ko)(?:-|$)/.test(normalizedLocale(locale));
   }
 
+  /** @param {unknown} [unitSystem] @param {string | null} [locale] */
   function effectiveCompactTokenUnits(unitSystem, locale) {
     const normalized = normalizeCompactTokenUnits(unitSystem);
     return normalized === 'localized' && supportsLocalizedCompactTokenUnits(locale)
@@ -31,6 +38,7 @@
       : 'western';
   }
 
+  /** @param {string | null} [locale] */
   function localizedSuffixes(locale) {
     const language = normalizedLocale(locale);
     if (language.startsWith('ko')) return ['만', '억', '조'];
@@ -42,11 +50,13 @@
     return ['萬', '億', '兆'];
   }
 
+  /** @param {unknown} unitSystem @param {string | null} [locale] */
   function unitsFor(unitSystem, locale) {
     if (effectiveCompactTokenUnits(unitSystem, locale) !== 'localized') return WESTERN_UNITS;
     return localizedSuffixes(locale).map((suffix, index) => ({ divisor: 1e4 ** (index + 1), suffix }));
   }
 
+  /** @param {string} unitSystem @param {number} unitIndex @param {number} scaled @param {CompactOptions} options */
   function decimalsFor(unitSystem, unitIndex, scaled, options = {}) {
     if (options.fractionDigits !== null && options.fractionDigits !== '') {
       const requested = Number(options.fractionDigits);
@@ -57,6 +67,7 @@
     return 1;
   }
 
+  /** @param {unknown} value @param {unknown} [unitSystem] @param {string | null} [locale] @param {CompactOptions} [options] */
   function formatCompactValue(value, unitSystem = 'western', locale = 'en', options = {}) {
     const requested = normalizeCompactTokenUnits(unitSystem);
     const effective = effectiveCompactTokenUnits(requested, locale);
@@ -98,10 +109,12 @@
     return `${display}${units[unitIndex].suffix}`;
   }
 
+  /** @param {unknown} value @param {unknown} [unitSystem] @param {string | null} [locale] @param {CompactOptions} [options] */
   function formatCompactTokens(value, unitSystem = 'western', locale = 'en', options = {}) {
     return formatCompactValue(Math.round(Number(value || 0)), unitSystem, locale, options);
   }
 
+  /** @param {unknown} [unitSystem] @param {string | null} [locale] */
   function compactTokenUnitThreshold(unitSystem, locale) {
     return effectiveCompactTokenUnits(unitSystem, locale) === 'localized' ? 1e4 : 1e3;
   }
