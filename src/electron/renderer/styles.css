@@ -7946,6 +7946,13 @@ html.is-windows .limit-live-badge {
   min-width: 0;
   flex-shrink: 1;
 }
+.footer:has(.footer-update-actions.is-disclosed) .tool-detail-footer,
+.footer:has(.utility-actions:hover) .tool-detail-footer,
+.footer:has(.utility-actions :focus-visible) .tool-detail-footer,
+.footer:has(.utility-actions:not(.is-swapped) .refresh-button:is(.is-refreshing, .is-refreshed, .is-refresh-error)) .tool-detail-footer {
+  min-width: 0;
+  flex-shrink: 1;
+}
 .tool-detail-footer-option {
   min-width: 0;
   overflow: hidden;
@@ -8192,6 +8199,7 @@ button.live-rate-figure:is(:hover, :focus-visible) .live-rate-swap { opacity: 1;
   --view-switcher-max-width: min(112px, max(0px, calc(50% - 66px)));
 }
 .footer.live-token-rate-obscured :is(.live-token-rate, .live-token-rate-card),
+.footer:has(.footer-update-actions.is-disclosed) :is(.live-token-rate, .live-token-rate-card),
 .footer:has(.utility-actions:hover) :is(.live-token-rate, .live-token-rate-card),
 .footer:has(.utility-actions :focus-visible) :is(.live-token-rate, .live-token-rate-card),
 .footer:has(.refresh-button:is(.is-refreshing, .is-refreshed, .is-refresh-error)) :is(.live-token-rate, .live-token-rate-card),
@@ -8575,6 +8583,10 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   align-items: center;
   gap: 8px;
 }
+.footer-update-actions:has(.update-pill.hidden) {
+  padding-left: var(--footer-disclosure-width, 0px);
+  transition: padding-left 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
 /* Without an update, the group is only as wide as the primary button.
    Bridge its gap only after disclosure so direct gap entry stays inert. */
 .footer-update-actions.is-disclosed:has(.update-pill.hidden)::before {
@@ -8593,7 +8605,8 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
      The resting 0ms delay disables it immediately when the controls collapse. */
   --footer-secondary-reveal-delay: 180ms;
 }
-.footer-update-actions:has(.update-pill.hidden) .utility-actions {
+.footer:not(:has(.tool-detail-footer:not(.hidden))) .footer-update-actions:has(.update-pill.hidden) .utility-actions,
+.shell.settings-open .footer-update-actions:has(.update-pill.hidden) .utility-actions {
   --footer-secondary-reveal-delay: 0ms;
 }
 /* Pointer disclosure stays open across the update button and the gaps, so
@@ -8617,13 +8630,18 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .footer-update-actions:has(.utility-actions :focus-visible) .utility-actions > button {
   transition: none;
 }
+.footer-update-actions:has(.utility-actions :focus-visible) {
+  transition: none;
+}
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-reduce-motion="off"]) .update-pill { transition: none; }
+  :root:not([data-reduce-motion="off"]) .footer-update-actions:has(.update-pill.hidden) { transition: none; }
   :root:not([data-reduce-motion="off"]) .footer-update-actions .utility-actions {
     --footer-secondary-reveal-delay: 0ms;
   }
 }
 :root[data-reduce-motion="on"] .update-pill { transition: none; }
+:root[data-reduce-motion="on"] .footer-update-actions:has(.update-pill.hidden) { transition: none; }
 :root[data-reduce-motion="on"] .footer-update-actions .utility-actions {
   --footer-secondary-reveal-delay: 0ms;
 }

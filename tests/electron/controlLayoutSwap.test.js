@@ -358,3 +358,49 @@ test('refresh button exposes busy, success, and error feedback states', () => {
     'settings-specific notice file was consolidated into the shared icon notice file',
   );
 });
+
+test('footer reserves disclosure width and prevents overlap when the update pill is hidden', () => {
+  const css = readRendererFile('styles.css');
+
+  const reserve = cssRule(css, '.footer-update-actions:has(.update-pill.hidden)');
+  assert.equal(declaration(reserve, 'padding-left'), 'var(--footer-disclosure-width, 0px)');
+  assert.match(declaration(reserve, 'transition'), /padding-left 180ms/);
+
+  const keyboard = cssRule(css, '.footer-update-actions:has(.utility-actions :focus-visible)');
+  assert.equal(declaration(keyboard, 'transition'), 'none', 'keyboard focus clears reserved width immediately');
+
+  assert.match(
+    css,
+    /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?:root:not\(\[data-reduce-motion="off"\]\) \.footer-update-actions:has\(\.update-pill\.hidden\) \{ transition: none; \}/,
+    'system reduced motion disables the padding-left transition',
+  );
+  assert.match(
+    css,
+    /:root\[data-reduce-motion="on"\] \.footer-update-actions:has\(\.update-pill\.hidden\) \{ transition: none; \}/,
+    'explicit reduced motion disables the padding-left transition',
+  );
+
+  const instantReveal = cssRule(
+    css,
+    '.footer:not(:has(.tool-detail-footer:not(.hidden))) .footer-update-actions:has(.update-pill.hidden) .utility-actions,\n.shell.settings-open .footer-update-actions:has(.update-pill.hidden) .utility-actions',
+  );
+  assert.equal(declaration(instantReveal, '--footer-secondary-reveal-delay'), '0ms');
+  assert.doesNotMatch(
+    css,
+    /(^|\n)\.footer-update-actions:has\(\.update-pill\.hidden\) \.utility-actions\s*\{/,
+    'active tool/project detail toggles wait for the 180ms slide before unclipping the secondary action',
+  );
+
+  const detailShrink = cssRule(
+    css,
+    '.footer:has(.footer-update-actions.is-disclosed) .tool-detail-footer,\n.footer:has(.utility-actions:hover) .tool-detail-footer,\n.footer:has(.utility-actions :focus-visible) .tool-detail-footer,\n.footer:has(.utility-actions:not(.is-swapped) .refresh-button:is(.is-refreshing, .is-refreshed, .is-refresh-error)) .tool-detail-footer',
+  );
+  assert.equal(declaration(detailShrink, 'min-width'), '0');
+  assert.equal(declaration(detailShrink, 'flex-shrink'), '1');
+
+  assert.match(
+    css,
+    /\.footer\.live-token-rate-obscured :is\(\.live-token-rate, \.live-token-rate-card\),\s*\.footer:has\(\.footer-update-actions\.is-disclosed\) :is\(\.live-token-rate, \.live-token-rate-card\),/,
+    'live token rate stays hidden across the disclosure gap while is-disclosed is active',
+  );
+});
