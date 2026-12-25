@@ -60,7 +60,7 @@ function fixture({ visible = true, focused = visible, platform = 'darwin', histo
     process: { platform }, performance: { now: () => now }, screen,
     popoverBlurMatchesPress, popoverToggleAction, trayToggleAction, windowToggleShortcutAction,
     suppressNextBlurHide: false, quitRequested: false, screenUiSuspended: false, floatingBubbleState: { collapsed: false },
-    popoverBounds: () => ({}), popoverSize: (current) => current, restoredBounds: () => null, DEFAULT_WINDOW: {},
+    popoverBounds: () => ({}), intendedWindowBounds: (bounds) => bounds,
     setTimeout: (fn) => timers.push(fn),
     applyMacActivationPolicy() {}, applyMacSpaceBehavior() {}, applyWindowSettings() {},
     nudgeTaskbarZOrder() {}, scheduleFloatingBubbleAutoCollapse() {}, expandFloatingBubble() {},

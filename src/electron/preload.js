@@ -18,6 +18,15 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     const { workbuddyManagedAccounts: _managedAccounts, ...safePatch } = patch || {};
     return ipcRenderer.invoke('settings:update', safePatch);
   },
+  leaderboard: async (action, ...args) => {
+    const result = await ipcRenderer.invoke('leaderboard:call', action, ...args);
+    return result.ok ? result.value : Promise.reject({ code: result.code, message: result.code });
+  },
+  onLeaderboardPush: (callback) => {
+    const listener = (_event, status) => callback(status);
+    ipcRenderer.on('leaderboard:push', listener);
+    return () => ipcRenderer.removeListener('leaderboard:push', listener);
+  },
   // Subscriptions are shared across devices when a hub is configured, so they
   // have their own channel: the write is a network round trip main.js has to
   // await, and it can fail in ways a settings write cannot.
@@ -64,7 +73,25 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     ready: () => ipcRenderer.send('dashboard:ready'),
     openAppSettings: () => ipcRenderer.send('dashboard:openAppSettings'),
     minimize: () => ipcRenderer.send('dashboard:minimize'),
-    close: () => ipcRenderer.send('dashboard:close')
+    close: () => ipcRenderer.send('dashboard:close'),
+    copyImage: (dataUrl) => ipcRenderer.invoke('dashboard:copyImage', dataUrl),
+    saveImage: (payload) => ipcRenderer.invoke('dashboard:saveImage', payload)
+  },
+  recap: {
+    due: () => ipcRenderer.invoke('recap:due'),
+    open: () => ipcRenderer.invoke('recap:open'),
+    later: () => ipcRenderer.send('recap:later'),
+    seen: () => ipcRenderer.send('recap:seen'),
+    onSettled: (callback) => {
+      const listener = () => { try { callback(); } catch (_) {} };
+      ipcRenderer.on('recap:settled', listener);
+      return () => ipcRenderer.removeListener('recap:settled', listener);
+    },
+    onPlay: (callback) => {
+      const listener = () => { try { callback(); } catch (_) {} };
+      ipcRenderer.on('recap:play', listener);
+      return () => ipcRenderer.removeListener('recap:play', listener);
+    }
   },
   getSyncContentStatus: (refresh = true) => ipcRenderer.invoke('syncContent:status', refresh),
   previewSyncContent: (kind) => ipcRenderer.invoke('syncContent:preview', kind),

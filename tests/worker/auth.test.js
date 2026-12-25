@@ -127,3 +127,16 @@ test('Worker rejects a wrong, empty, or length-mismatched header secret', async 
     'x-token-monitor-secret': 'nope'
   }))).status, 401);
 });
+
+test('Worker leaves sessions out of the device list on request and keeps the totals', async () => {
+  const hub = await hubDO();
+  const headers = { authorization: 'Bearer shh', 'content-type': 'application/json' };
+  await hub.fetch(request('https://hub.example/api/ingest', headers, { method: 'POST', body: JSON.stringify({
+    deviceId: 'dev-a', today: { totalTokens: 5, sessions: { a: { client: 'codex', sessionId: 'a', totalTokens: 5 } } }
+  }) }));
+  const read = async (query) => (await (await hub.fetch(request(`https://hub.example/api/devices${query}`, headers))).json()).devices[0];
+  const [full, light] = [await read(''), await read('?sessions=0')];
+  assert.equal(Object.keys(full.periods.today.sessions).length, 1);
+  for (const period of Object.values(full.periods)) delete period.sessions;
+  assert.deepEqual(light, full);
+});

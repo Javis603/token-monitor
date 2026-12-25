@@ -427,7 +427,7 @@ test('node children inherit owner and NODE_OPTIONS while non-node children are f
     require('node:fs').writeFileSync(child, '');
     const result = spawnSync(process.execPath, [child], { stdio: 'ignore' });
     if (result.status !== 0) process.exit(1);
-    console.log(process.pid);
+    process.stdout.write(String(process.pid));
   `);
   assertCleanRun(nodeRun);
   const parentPid = Number(nodeRun.result.stdout.trim().split(/\s+/).pop());
@@ -488,7 +488,7 @@ test('NODE_OPTIONS require spellings count as probe coverage', (t) => {
   ]) {
     const run = runFixture(t, `
       const env = { ...process.env, NODE_OPTIONS: ${JSON.stringify(nodeOptions)} };
-      const child = require('node:child_process').spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { env, encoding: 'utf8' });
+      const child = require('node:child_process').spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { env, encoding: 'utf8' });
       if (child.status !== 0) {
         console.error(child.stderr || child.stdout);
         process.exit(1);
@@ -1081,7 +1081,7 @@ test('timezone manifest NODE_OPTIONS quoting loads the probe from a path with sp
       env: { ...process.env }, encoding: 'utf8'
     });
     require('node:assert/strict').equal(child.status, 0, child.stderr);
-    console.log(child.pid);
+    process.stdout.write(String(child.pid));
   `);
   const env = {
     ...process.env,

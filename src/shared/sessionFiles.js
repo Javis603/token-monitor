@@ -221,8 +221,8 @@ function resolveSessionFile(client, sessionId, home, options = {}) {
     // is named after the agent id, so the name-based lookup cannot find it. The
     // fallback reads the first record of each sub-agent transcript and runs only
     // when the session's own file is absent — a parent session always resolves
-    // to its own transcript, and the collector's per-tick path, which calls
-    // findSessionFiles directly, is untouched. Sub-agent usage stays the scan's
+    // to its own transcript. The collector's per-tick path has its own bounded
+    // lookup in the same module. Sub-agent usage stays the scan's
     // separate sessions; nothing here merges it into the parent.
     return findSessionFiles(projectsRoot, [id]).get(id)
       || findSubagentSessionFile(projectsRoot, id, { fs: options.fs })

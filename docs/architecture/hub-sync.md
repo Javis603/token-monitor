@@ -45,7 +45,7 @@ When supported, publish 31 local dates together only if they reconstruct the acc
 
 ### Reading
 
-Verify the calendar and published revision before combining devices. Use the local scan captured with displayed stats in Hub Client and iCloud modes. History supplies missing totals and Trends. For Yesterday, Week, Last 7 days and Last 30 days, Edge Dock prefers matching local collector ranges or resolved device ranges in sync mode before falling back to History. Sessions and Projects require exact detail for every contributor. A matching History snapshot with zero tokens and zero cost proves a device contributes nothing. Open transcripts only for local sessions.
+Verify the calendar and published revision before combining devices. Use the local scan captured with displayed stats in Hub Client and iCloud modes. History supplies missing totals and Trends. For Yesterday, Week, Last 7 days and Last 30 days, Edge Dock prefers matching local collector ranges or resolved device ranges in sync mode before falling back to History. Sessions and Projects require exact detail for every contributor through the day of its latest snapshot. If retained History has usage after that day, use History for that device and leave detail unavailable. Accounting queries require the full range. A matching History snapshot with zero tokens and zero cost proves a device contributes nothing. Open transcripts only for local sessions.
 
 Warm visible tabs serially. During refresh keep a complete snapshot with its own totals only while source, devices, calendar and settings match.
 
