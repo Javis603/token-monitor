@@ -69,6 +69,8 @@ export function updateAccount(db, account, columns, key = null) {
     .bind(account.rev, key, key, ...Object.values(columns), account.id);
 }
 
+export const isRaceLost = (error) => /NOT NULL constraint failed: accounts\.rev/.test(String(error?.message));
+
 const tokensOf = (day) => day ? Object.values(day[1]).reduce((sum, row) => sum + row[0], 0) : 0;
 
 async function store(db, key, upload, now) {
@@ -188,7 +190,7 @@ export async function handleUpload(request, env, key, now) {
       const result = await store(db, key, upload, now);
       return { ...result, nextUploadAfter: await uploadInterval(db) };
     } catch (error) {
-      if (!/NOT NULL constraint failed: accounts\.rev/.test(String(error?.message))) throw error;
+      if (!isRaceLost(error)) throw error;
       if (attempt === 4) throw new HttpError(503, 'busy', { retryAfter: 30 });
     }
   }

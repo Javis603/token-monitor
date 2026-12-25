@@ -80,7 +80,8 @@ function renameDevice(db, hash, source) {
 export async function recount(db, id, now) {
   try {
     await loadPrices(db);
-    await refresh(db, [id], now);
+    // An upload that got in between has only counted its own months.
+    for (let attempt = 1, ids = [id]; attempt <= 4 && ids.length; attempt += 1) ids = await refresh(db, ids, now);
   } catch (error) {
     console.error('Counting again failed:', error);
   }

@@ -1029,6 +1029,27 @@ test('a personal page never shows usage that is held back while it is read', asy
   assert.equal(page.status, 404, page.text.slice(0, 200));
 });
 
+test('an upload that arrives while a device left out is taken off does not bring its days back', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100)), source(B, usage(2400, '2026-10-05'))]);
+  service.advance(300);
+  const { prepare } = service.db;
+  service.db.prepare = (sql) => {
+    const statement = prepare(sql);
+    if (!sql.startsWith('SELECT source, month, data')) return statement;
+    return { bind: (...values) => ({ all: async () => {
+      service.db.prepare = prepare;
+      const read = await statement.bind(...values).all();
+      assert.equal((await service.upload(key, [source(A, usage(700))])).status, 200);
+      return read;
+    } }) };
+  };
+  await service.call('PATCH', '/v1/me', { key, body: { leaveOut: [B] } });
+  assert.equal(service.db.prepare, prepare);
+  assert.equal((await service.call('GET', '/v1/people/ann')).body.totals.tokens, 700);
+});
+
 test('more than one page of followed people is found', async (t) => {
   const service = await createService(t);
   const logins = Array.from({ length: 60 }, (_, index) => `user${index}`);

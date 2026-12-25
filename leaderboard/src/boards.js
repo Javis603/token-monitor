@@ -1,6 +1,6 @@
 // The job that runs every minute: one scan of the accounts table becomes ready-made boards, so
 // a page view reads a board row and the 50 people on it instead of ranking anyone.
-import { DEFAULT_INTERVAL, accountFigures, parseRows, updateAccount } from './upload.js';
+import { DEFAULT_INTERVAL, accountFigures, isRaceLost, parseRows, updateAccount } from './upload.js';
 import { loadPrices, priceRev } from './prices.js';
 import { addDays, addSummaries, localDay, mergeRows, weekStart } from './usage.js';
 
@@ -107,8 +107,10 @@ async function buildMixes(db, now) {
 }
 
 // Works out the figures of accounts again without an upload: after a new price list, once a day
-// that a device further east already sent begins, or when a device starts over.
+// that a device further east already sent begins, or when a device starts over. Returns the
+// accounts that changed meanwhile and still have to be done.
 export async function refresh(db, ids, now) {
+  const missed = [];
   for (const id of ids) {
     const account = await db.prepare('SELECT id, rev, utc_offset FROM accounts WHERE id = ?').bind(id).first();
     if (!account) continue;
@@ -116,9 +118,12 @@ export async function refresh(db, ids, now) {
     const merged = mergeRows(parseRows(results));
     const months = new Set([...merged.keys()].map(date => date.slice(0, 7)));
     const figures = accountFigures({}, merged, months, localDay(now, account.utc_offset));
-    // Losing a race to an upload is fine: the next run picks the account up again.
-    await updateAccount(db, account, figures).run().catch(() => {});
+    await updateAccount(db, account, figures).run().catch((error) => {
+      missed.push(id);
+      if (!isRaceLost(error)) console.error(`Counting account ${id} again failed:`, error);
+    });
   }
+  return missed;
 }
 
 export async function rebuildBoards(env, now) {
