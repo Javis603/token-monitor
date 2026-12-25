@@ -7690,6 +7690,7 @@ app.whenReady().then(() => {
     localDeviceId: () => settings.deviceId,
     loadDevices: async () => (await resolveCompleteHistoryWithDevices({ ...historyResolverOptions(), sessions: false })).deviceHistories,
     lookupPrice: lookupModelPricing,
+    isOwnPage: (event) => [mainWindow, dashboardWindow].some(win => win && !win.isDestroyed() && event.senderFrame === win.webContents.mainFrame),
     push: (status) => {
       sendMainWindowEvent('leaderboard:push', status);
       if (dashboardWindow && !dashboardWindow.isDestroyed()) sendWhenRendererReady(dashboardWindow.webContents, 'leaderboard:push', status);

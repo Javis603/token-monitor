@@ -27,10 +27,10 @@ function connect(t, url) {
     fetch: async (target) => { requests.push(target); throw new TypeError('fetch failed'); },
     ipcMain: { handle: (_channel, run) => { handler = run; } },
     getCredentialStore: () => ({ readLeaderboardKey: () => '', writeLeaderboardKey() {} }),
-    language: () => 'en', localDeviceId: () => 'laptop', loadDevices: async () => []
+    language: () => 'en', localDeviceId: () => 'laptop', loadDevices: async () => [], isOwnPage: event => event.own
   });
   t.after(() => connection.stop());
-  return { call: (...args) => handler({}, ...args), connection, requests };
+  return { call: (...args) => handler({ own: true }, ...args), fromElsewhere: (...args) => handler({}, ...args), connection, requests };
 }
 
 test('without a service address the App makes no request and reports nothing to show', async (t) => {
@@ -42,8 +42,9 @@ test('without a service address the App makes no request and reports nothing to 
 });
 
 test('the renderer channel runs only listed actions and passes on a code, not the error', async (t) => {
-  const { call } = connect(t, 'https://board.example');
+  const { call, fromElsewhere } = connect(t, 'https://board.example');
   assert.equal((await call('status')).value.phase, 'out');
+  assert.deepEqual(await fromElsewhere('status'), { ok: false, code: 'unknown' }, 'only for the pages that show the leaderboard');
   assert.deepEqual(await call('constructor'), { ok: false, code: 'unknown' });
   assert.deepEqual(await call('preview'), { ok: false, code: 'unavailable' });
 });

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { IpcMain } from 'electron';
+import type { IpcMain, IpcMainInvokeEvent } from 'electron';
 import credentialStore from '../../shared/credentialStore.js';
 import { createLeaderboardService, type BoardQuery, type JoinChoice, type Membership, type ServiceOptions } from './service.mts';
 
@@ -11,6 +11,8 @@ type Host = Pick<ServiceOptions, 'url' | 'fetch' | 'openExternal' | 'language' |
   userData: string;
   ipcMain: Pick<IpcMain, 'handle'>;
   getCredentialStore: () => { readLeaderboardKey(): string; writeLeaderboardKey(key: string): unknown };
+  /** Whether a call comes from a page of the App that shows the leaderboard. */
+  isOwnPage: (event: IpcMainInvokeEvent) => boolean;
   push: (status: object) => void;
 };
 
@@ -49,7 +51,7 @@ function readState(file: string): Membership | null {
 }
 
 /** Connects the leaderboard service to the desktop App and its renderer channels. */
-export function connectLeaderboard({ url, userData, fetch: request, ipcMain, openExternal, getCredentialStore, language, localDeviceId, loadDevices, lookupPrice, push }: Host) {
+export function connectLeaderboard({ url, userData, fetch: request, ipcMain, openExternal, getCredentialStore, language, localDeviceId, loadDevices, lookupPrice, isOwnPage, push }: Host) {
   const file = path.join(userData, STATE_FILE);
   const service = url ? createLeaderboardService({
     url, fetch: request, openExternal, language, localDeviceId, loadDevices, lookupPrice,
@@ -86,8 +88,8 @@ export function connectLeaderboard({ url, userData, fetch: request, ipcMain, ope
     setShowLive: async (showLive) => { await service?.setShowLive(showLive === true); return currentStatus(); },
     leave: async () => { await service?.leave(); return currentStatus(); }
   };
-  ipcMain.handle('leaderboard:call', async (_event, action, ...args) => {
-    if (!Object.hasOwn(actions, action)) return { ok: false, code: 'unknown' };
+  ipcMain.handle('leaderboard:call', async (event, action, ...args) => {
+    if (!isOwnPage(event) || !Object.hasOwn(actions, action)) return { ok: false, code: 'unknown' };
     try {
       return { ok: true, value: await actions[action](...args) };
     } catch (error) {
