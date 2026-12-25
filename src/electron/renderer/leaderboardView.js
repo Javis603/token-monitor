@@ -153,7 +153,7 @@
     let previews = 0;
     const choices = { includePast: true };
     let failure = '';
-    let confirming = false;
+    let confirming = /** @type {'' | 'signOut' | 'leave'} */ ('');
     let busy = false;
     /** @type {Map<number, Promise<string>>} */
     const pictures = new Map();
@@ -200,12 +200,12 @@
       return node;
     }
 
-    /** @param {string} className @param {string} label @param {() => void} run @param {...(Node | string | null)} children */
+    /** @param {string} className @param {string} label @param {(event: MouseEvent) => void} run @param {...(Node | string | null)} children */
     function button(className, label, run, ...children) {
       const node = h('button', className, ...(children.length ? children : [label]));
       if (children.length) node.setAttribute('aria-label', label);
       data(node, run);
-      node.addEventListener('click', () => data(node)());
+      node.addEventListener('click', (/** @type {MouseEvent} */ event) => data(node)(event));
       return node;
     }
 
@@ -893,16 +893,35 @@
         toggle('showLive', status.showLive, checked => void run(() => api.leaderboard('setShowLive', checked))),
         section(t('leaderboard.devices'), t('leaderboard.onlyYou'), ...deviceRows(false), h('p', 'leaderboard-line', t('leaderboard.devicesNote'))),
         sentLink(),
-        confirming ? h('div', 'leaderboard-confirm', h('p', 'leaderboard-line', t('leaderboard.leaveNote')), h('div', '',
-          button('leaderboard-retry', t('leaderboard.cancel'), () => { confirming = false; paint(); }),
-          button('leaderboard-retry is-danger', t('leaderboard.leaveConfirm'), () => void run(async () => {
-            const next = await api.leaderboard('leave');
+        ending());
+    }
+
+    /** The two ways out. Pressing one says what it does, and the same row then holds the answers. */
+    function ending() {
+      /** @param {'' | 'signOut' | 'leave'} action */
+      const ask = action => { confirming = action; paint(); scroller().scrollTop = scroller().scrollHeight; };
+      const action = confirming;
+      if (!action) {
+        return h('div', 'leaderboard-ending', h('div', '',
+          button('leaderboard-retry leaderboard-sign-out', t('leaderboard.signOut'), () => ask('signOut')),
+          button('leaderboard-retry is-danger', t('leaderboard.leave'), () => ask('leave'))));
+      }
+      const answers = [
+        button('leaderboard-retry', t('leaderboard.cancel'), () => ask('')),
+        button(`leaderboard-retry${action === 'leave' ? ' is-danger' : ''}`, t(`leaderboard.${action}Confirm`), event => {
+          // The second half of a double click on the button that was here before.
+          if (event.detail > 1) return;
+          void run(async () => {
+            const next = await api.leaderboard(action);
             boards.clear();
             near.clear();
             devices = null;
             return next;
-          }))))
-          : button('leaderboard-link leaderboard-leave', t('leaderboard.leave'), () => { confirming = true; paint(); scroller().scrollTop = scroller().scrollHeight; }));
+          });
+        })
+      ];
+      for (const answer of answers) answer.disabled = busy;
+      return h('div', 'leaderboard-ending', h('p', 'leaderboard-line', t(`leaderboard.${action}Note`)), h('div', '', ...answers));
     }
 
     // ---- Page ------------------------------------------------------------------
@@ -949,7 +968,7 @@
       if (page === 'board') boardScroll = scroller().scrollTop;
       const from = page === 'person' ? person?.row.login : '';
       page = next;
-      confirming = false;
+      confirming = '';
       failure = '';
       if (next === 'join' && !back) devices = null;
       paint();

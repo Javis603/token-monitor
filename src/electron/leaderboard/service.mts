@@ -109,6 +109,8 @@ export function createLeaderboardService(options: ServiceOptions) {
   let timer: any = null;
   let running: Promise<void> | null = null;
   let stopped = false;
+  // The other devices that upload for themselves. The service ignores what this one sends for them.
+  let signedIn: string[] = [];
   // The devices the person could choose from before joining.
   let offered: string[] = [];
   // Changes with every join and leave, so an answer meant for an earlier one is dropped.
@@ -185,7 +187,9 @@ export function createLeaderboardService(options: ServiceOptions) {
   function forget() {
     key = '';
     account = null;
-    credentials.remove();
+    signedIn = [];
+    // The key is dead by now. One that cannot be removed gets a 401 next time and comes back here.
+    try { credentials.remove(); } catch (error) { console.error('Removing the leaderboard key failed:', error); }
   }
 
   /** When the pace this person chose allows the next upload. */
@@ -204,12 +208,12 @@ export function createLeaderboardService(options: ServiceOptions) {
     if (!member || member.source === source) return;
     const startedIn = session;
     const { excluded } = member;
-    const { leftOut } = await call('/v1/me', { method: 'PATCH', body: { source } });
+    const answer = await call('/v1/me', { method: 'PATCH', body: { source } });
     if (session !== startedIn || !member) return;
     // The service keeps the days under the new name, so they are not sent again.
     const own = member.sent[member.source] || {};
     // An answer from before a choice made here is too old.
-    if (member.excluded === excluded) setExcluded(leftOut);
+    if (member.excluded === excluded) followDevices(answer);
     member = { ...member, source, sent: { ...member.sent, [source]: own } };
     options.writeState(member);
   }
@@ -225,7 +229,7 @@ export function createLeaderboardService(options: ServiceOptions) {
       const rows = await devices();
       const publicModel = await publicModels(rows);
       const plan = planUpload({
-        devices: rows.map(row => ({ ...row, included: row.local || !current.excluded.includes(row.source) })),
+        devices: rows.filter(row => !signedIn.includes(row.source)).map(row => ({ ...row, included: row.local || !current.excluded.includes(row.source) })),
         sent: current.sent, since: current.since, publicModel
       });
       if (member !== current) {
@@ -239,14 +243,17 @@ export function createLeaderboardService(options: ServiceOptions) {
         // The answer can get lost after the service stored the days. They can still be withdrawn then.
         member = { ...current, sent: markSent(current.sent, plan.batch.map(change => ({ ...change, hash: UNSURE }))) };
         options.writeState(member);
+        const others = signedIn;
         const result = await call('/v1/usage', { method: 'POST', body: { offset: -new Date(now()).getTimezoneOffset(), sources: plan.sources } });
         if (session !== startedIn || !member) return;
-        // Days sent while a device was left out or included again may be gone, so they stay unsure.
-        const unchanged = member.excluded === current.excluded;
+        // Days sent while a device was left out, included again, signed in or signed out may be gone,
+        // so they stay unsure.
+        const unchanged = member.excluded === current.excluded && signedIn === others;
+        dirty ||= !unchanged;
         member = { ...member, sent: markSent(member.sent, unchanged ? plan.batch : []), lastUploadAt: now() };
         options.writeState(member);
         // So a device left out on another computer is not sent from here again.
-        if (unchanged) setExcluded(result.leftOut);
+        if (unchanged) followDevices(result);
         const interval = Number(result.nextUploadAfter) || DEFAULT_INTERVAL_S;
         stretched = interval > DEFAULT_INTERVAL_S;
         waitMs = Math.max(MIN_SPACING_MS, interval * 1000);
@@ -257,6 +264,11 @@ export function createLeaderboardService(options: ServiceOptions) {
           pressing = true;
           waitMs = MIN_SPACING_MS;
         }
+      } else if (signedIn.length) {
+        // The change can be from a device that has signed out since and needs this one again.
+        const me = await call('/v1/me');
+        if (session !== startedIn) return;
+        if (member?.excluded === current.excluded) followDevices(me);
       }
       failures = 0;
       error = '';
@@ -298,15 +310,24 @@ export function createLeaderboardService(options: ServiceOptions) {
     };
   }
 
-  /** Follows the service. A device whose place changes is sent from the start once it counts again. */
-  function setExcluded(excluded: string[]) {
-    const before = member as Membership;
-    const changed = [...before.excluded, ...excluded].filter(id => before.excluded.includes(id) !== excluded.includes(id));
-    if (!changed.length) return;
-    member = { ...before, excluded, sent: Object.fromEntries(Object.entries(before.sent).filter(([source]) => !changed.includes(source))) };
-    options.writeState(member);
+  /**
+   * Follows what the service says about the account's devices. One whose place changes, or that
+   * signs out, is sent from the start: what this App sent for it before says nothing by then.
+   */
+  function followDevices({ leftOut, signedIn: others }: { leftOut: string[]; signedIn: string[] }) {
+    const { excluded, sent } = member as Membership;
+    const moved = [...excluded, ...leftOut].filter(id => excluded.includes(id) !== leftOut.includes(id));
+    const signedOut = signedIn.some(source => !others.includes(source));
+    // Stays the same list while nothing changed, so an upload on its way can tell.
+    if (signedOut || others.length !== signedIn.length) signedIn = others;
+    const stale = [...moved, ...others];
+    if (moved.length || others.some(source => sent[source])) {
+      member = { ...member as Membership, excluded: moved.length ? leftOut : excluded, sent: Object.fromEntries(Object.entries(sent).filter(([source]) => !stale.includes(source))) };
+      options.writeState(member);
+    }
+    if (!moved.length && !signedOut) return;
     dirty = true;
-    pressing = true;
+    pressing ||= moved.length > 0;
     schedule();
   }
 
@@ -322,9 +343,11 @@ export function createLeaderboardService(options: ServiceOptions) {
       if (!failures) error = '';
       account = { status: me.status, reasons: me.reasons, showLive: me.showLive };
       // Another device may have left one out. An answer from before a choice made here is too old.
-      if (member?.excluded === excluded) setExcluded(me.leftOut);
-      if (member && (me.login !== member.login || me.name !== member.name)) {
-        member = { ...member, login: me.login, name: me.name };
+      if (member?.excluded === excluded) followDevices(me);
+      // The service remembers the first start, also when this App lost its own record of it.
+      const since = me.since || member?.since;
+      if (member && (me.login !== member.login || me.name !== member.name || since !== member.since)) {
+        member = { ...member, login: me.login, name: me.name, since };
         options.writeState(member);
       }
     } catch (cause) {
@@ -434,12 +457,13 @@ export function createLeaderboardService(options: ServiceOptions) {
       const source = deviceSource(options.localDeviceId());
       // A device left out before stays out when it was not there to choose.
       const include = (member?.excluded || []).filter(id => offered.includes(id) && !excluded.includes(id));
+      const today = localDate(now());
       try {
-        const { key: next, account: joined } = await signIn({ url, source, fresh: !includePast, leaveOut: excluded, include, fetch: options.fetch, openExternal: options.openExternal, language: options.language(), signal: joining.signal });
+        const { key: next, account: joined } = await signIn({ url, source, since: includePast ? '' : today, leaveOut: excluded, include, fetch: options.fetch, openExternal: options.openExternal, language: options.language(), signal: joining.signal });
         // Another GitHub account, or one joined anew, holds nothing from this App.
         const known = member?.account === joined ? member : null;
         const stillOut = new Set([...(known?.excluded || []), ...excluded].filter(id => !include.includes(id)));
-        const joinedAs: Membership = { source, account: joined, login: '', name: '', since: includePast ? '' : known?.since || localDate(now()), excluded: [...stillOut], paused: false, sent: markUnsure(known?.sent || {}), lastUploadAt: 0, every: member?.every || 0 };
+        const joinedAs: Membership = { source, account: joined, login: '', name: '', since: includePast ? '' : known?.since || today, excluded: [...stillOut], paused: false, sent: markUnsure(known?.sent || {}), lastUploadAt: 0, every: member?.every || 0 };
         // First, so a key can never be found next to someone else's choices. One is still there
         // when only the state file was lost.
         if (key) credentials.remove();
@@ -468,8 +492,8 @@ export function createLeaderboardService(options: ServiceOptions) {
     async setDeviceIncluded(source: string, included: boolean) {
       const startedIn = session;
       // Leaving a device out also ends the uploads it makes itself, or another device makes for it.
-      const { leftOut } = await call('/v1/me', { method: 'PATCH', body: { [included ? 'include' : 'leaveOut']: [source] } });
-      if (session === startedIn && member) setExcluded(leftOut);
+      const answer = await call('/v1/me', { method: 'PATCH', body: { [included ? 'include' : 'leaveOut']: [source] } });
+      if (session === startedIn && member) followDevices(answer);
       return status();
     },
 
@@ -495,6 +519,26 @@ export function createLeaderboardService(options: ServiceOptions) {
       const startedIn = session;
       await call('/v1/me', { method: 'PATCH', body: { showLive } });
       if (session === startedIn && account) account = { ...account, showLive };
+      onChange();
+      return status();
+    },
+
+    /**
+     * Ends this computer's sign-in only. What it uploaded stays, and so do the choices made here,
+     * for signing in again.
+     */
+    async signOut() {
+      const startedIn = session;
+      try {
+        await call('/v1/token', { method: 'DELETE' });
+      } catch (cause) {
+        if ((cause as Failure).status !== 401) throw cause;
+      }
+      if (session !== startedIn) return status();
+      session += 1;
+      forget();
+      error = '';
+      schedule();
       onChange();
       return status();
     },

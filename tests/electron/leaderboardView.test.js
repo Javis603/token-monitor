@@ -127,6 +127,7 @@ async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devic
     status: async () => ({ available: true, phase: me ? 'joined' : 'out', id: me, login: `dev-${me}`, error: '', status: 'ok', excluded: [] }), opened: async () => {}, avatar: async () => 'data:,', preview: async () => { page.previews += 1; return page.preview ? page.preview() : devices; },
     join: async (choice) => { page.joined = choice; return calls.status(); },
     refresh: () => calls.status(),
+    signOut: async () => { page.signedOut = true; return { ...await calls.status(), phase: 'signed_out' }; },
     async board({ offset }) {
       page.offsets.push(offset);
       const rows = Array.from({ length: Math.min(50, people - offset) }, (_, index) => place(offset + index)).filter(row => !gone.includes(row.rank));
@@ -227,6 +228,25 @@ test('a device left out on another computer switches off while its page is open'
   assert.equal(isOn(), true);
   page.push({ available: true, phase: 'joined', id: 1, login: 'dev-1', error: '', status: 'ok', excluded: ['desktop'] });
   assert.equal(isOn(), false);
+});
+
+test('signing out says what happens first, then goes back to the ranking', async (t) => {
+  const page = await openBoard(t, { me: 1 });
+  page.view.openAccount();
+  await page.settle();
+  page.panel.querySelector('.leaderboard-sign-out').fire('click');
+  assert.equal(page.signedOut, undefined);
+  const cancel = page.panel.querySelector('.leaderboard-retry');
+  assert.deepEqual([page.panel.querySelector('.leaderboard-ending').textContent.includes('en:leaderboard.signOutNote'), page.panel.querySelector('.is-danger')], [true, null]);
+  page.panel.querySelectorAll('.leaderboard-retry')[1].fire('click', { detail: 2 });
+  assert.equal(page.signedOut, undefined, 'a double click does not answer the question');
+  cancel.fire('click');
+  assert.ok(page.panel.querySelector('.leaderboard-sign-out'));
+  page.panel.querySelector('.leaderboard-sign-out').fire('click');
+  page.panel.querySelectorAll('.leaderboard-retry')[1].fire('click');
+  assert.deepEqual(page.panel.querySelectorAll('.leaderboard-retry').map(answer => answer.disabled), [true, true], 'one answer is enough');
+  await page.settle();
+  assert.deepEqual([page.signedOut, page.panel.dataset.page], [true, 'board']);
 });
 
 test('places give every token, and a line once there are two ranks to join', async (t) => {

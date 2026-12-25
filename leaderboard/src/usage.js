@@ -24,6 +24,9 @@ const DAY_MS = 86_400_000;
 
 const dayKey = (ms) => new Date(ms).toISOString().slice(0, 10);
 export const localDay = (now, offsetMinutes) => dayKey(now + offsetMinutes * 60_000);
+export const isDate = (value) => typeof value === 'string' && /^20\d{2}-\d{2}-\d{2}$/.test(value)
+  && !Number.isNaN(Date.parse(value)) && dayKey(Date.parse(value)) === value;
+
 export const addDays = (key, days) => dayKey(Date.parse(key) + days * DAY_MS);
 
 export function weekStart(key) {
@@ -79,9 +82,7 @@ export function parseUpload(body, now) {
     const byDate = new Map();
     for (const day of source.days) {
       const date = day?.date;
-      if (typeof date !== 'string' || !/^20\d{2}-\d{2}-\d{2}$/.test(date)
-        || Number.isNaN(Date.parse(date)) || dayKey(Date.parse(date)) !== date
-        || date > latest || date < '2023-01-01' || byDate.has(date)) throw invalid('date');
+      if (!isDate(date) || date > latest || date < '2023-01-01' || byDate.has(date)) throw invalid('date');
       const tools = checkRows(day.tools, TOOL_FIELDS, 'tools', toolName);
       const models = checkRows(day.models, MODEL_FIELDS, 'models', modelName);
       if (sumTokens(tools) !== sumTokens(models)) throw invalid('models');
