@@ -788,29 +788,42 @@ test("docs code blocks receive a single copy button when app.js and docs.js run 
   const ready = [];
   const headChildren = [];
   const blockChildren = [];
+  const copied = [];
   function node(tag) {
+    const classes = new Set();
+    const listeners = {};
     return {
       tagName: tag.toUpperCase(),
       className: "",
       attrs: {},
-      classList: { contains: () => false, add() {}, remove() {}, toggle() {} },
+      listeners,
+      classList: {
+        contains: name => classes.has(name),
+        add: name => classes.add(name),
+        remove: name => classes.delete(name),
+        toggle(name, force) { if (force === undefined ? !classes.has(name) : force) classes.add(name); else classes.delete(name); }
+      },
       setAttribute(k, v) { this.attrs[k] = v; },
       getAttribute(k) { return this.attrs[k]; },
-      addEventListener() {}
+      addEventListener(event, fn) { (listeners[event] ||= []).push(fn); }
     };
   }
   const head = {
     querySelector: selector => selector === ".code-copy" ? headChildren.find(child => child.className === "code-copy") || null : null,
     appendChild(child) { headChildren.push(child); }
   };
-  const pre = { hasAttribute: () => true, textContent: "prompt" };
+  const pre = { hasAttribute: () => true, textContent: "prompt\n" };
   const block = {
     classList: { contains: name => name === "prompt-card" },
     querySelector: selector => selector === ".code-head" ? head : selector === "pre" ? pre : null,
     appendChild(child) { blockChildren.push(child); }
   };
+  const navigator = { language: "en", clipboard: { writeText: text => { copied.push(text); return Promise.resolve(); } } };
   const context = {
     URL,
+    navigator,
+    setTimeout: () => 1,
+    clearTimeout() {},
     document: {
       readyState: "loading",
       body: { classList: { contains: () => false }, getAttribute: () => null, hasAttribute: () => false },
@@ -821,14 +834,19 @@ test("docs code blocks receive a single copy button when app.js and docs.js run 
       querySelector: () => null,
       querySelectorAll: selector => selector === ".code" ? [block] : []
     },
-    window: { location: { href: "https://docs.test/docs/", pathname: "/docs/", search: "", hash: "" }, navigator: { language: "en" }, addEventListener() {} }
+    window: { location: { href: "https://docs.test/docs/", pathname: "/docs/", search: "", hash: "" }, navigator, addEventListener() {} }
   };
   for (const script of ["app.js", "docs.js"]) {
     runInNewContext(await readFile(new URL(`_site/${script}`, root), "utf8"), context);
   }
   for (const fn of ready) fn();
-  assert.equal(headChildren.filter(child => child.className === "code-copy").length, 1);
+  const buttons = headChildren.filter(child => child.className === "code-copy");
+  assert.equal(buttons.length, 1);
   assert.equal(blockChildren.length, 1);
+  buttons[0].listeners.click[0]();
+  await Promise.resolve();
+  assert.deepEqual(copied, ["prompt"]);
+  assert.equal(buttons[0].classList.contains("is-copied"), true);
 });
 
 test("homepage assets resolve from source stylesheets and from the Pages bundle", async () => {
@@ -1017,5 +1035,6 @@ test("social image, favicons, manifest, crawl metadata, 404, and trimmed docs CS
   assert.ok(Buffer.byteLength(docsCss) < 32 * 1024);
   assert.match(docsCss, /--bg:\s*#06070a/);
   assert.ok(docsCss.includes(".docs-shell"));
+  assert.match(docsCss, /html:not\(\.js\)\s+\.docs-page\s+\.site-header::before\{opacity:1\}/);
   assert.match(await readFile(new URL("site.css", output), "utf8"), /html:not\(\.js\)\s+\.desk-screen\{display:none\}/);
 });

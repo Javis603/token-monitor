@@ -17,6 +17,8 @@ html[lang="pt-BR"] .doc-lang[lang="pt-BR"] { display: block; }
   min-height: 100vh;
 }
 .docs-page .nav-docs-link[aria-current] { color: var(--ink); }
+/* Without JS, main.js cannot toggle .is-scrolled; keep the fixed header legible over scrolling text. */
+html:not(.js) .docs-page .site-header::before { opacity: 1; }
 
 .docs-shell {
   position: relative;
