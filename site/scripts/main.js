@@ -231,8 +231,9 @@ function setupMenu(menu) {
   });
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape" && menu.hasAttribute("open")) {
+      // Another menu may hold the focus while this one is only hovered.
+      if (menu.contains(document.activeElement)) summary?.focus();
       closeMenu();
-      if (summary) summary.focus();
     }
   });
 }
