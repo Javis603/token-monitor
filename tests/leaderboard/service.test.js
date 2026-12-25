@@ -278,11 +278,21 @@ test('a model that a tool names itself gets its own row, and the rest come last 
   const { rows } = (await service.call('GET', '/v1/models?period=month')).body;
   assert.deepEqual(rows.map(({ name, tokens }) => [name, tokens]), expected);
   const { models } = (await service.call('GET', '/v1/people/ann')).body;
-  assert.deepEqual(models.map(({ name, tokens }) => [name, tokens]), expected);
-  assert.ok(rows.every(row => row.cost === null), 'no price is known for any of them');
-  assert.equal((await board(service)).rows[0].model, 'swe-2.1');
+  assert.deepEqual(models.map(row => row.name), ['other', 'swe-2.1', 'codex-auto-review', 'grok-bot'], 'a page without ranks goes by size');
+  assert.ok([...rows, ...models].every(row => row.cost === null), 'no price is known for any of them');
   const { names } = (await service.call('GET', '/v1/model-names')).body;
   assert.equal(names['swe-2-1'], 'swe-2.1');
+});
+
+test('a large rest stays on a full list of models', async (t) => {
+  const service = await createService(t);
+  const { modelNames } = await load('prices.js');
+  const names = [...new Set(Object.values(modelNames()))].slice(0, 101);
+  const models = { 'acme-secret': 3e6, ...Object.fromEntries(names.map(name => [name, 100])) };
+  await service.upload(await service.join(1, 'ann', A), [source(A, day(TODAY, { codex: 3e6 + names.length * 100 }, models))]);
+  await service.rebuild();
+  const { rows } = (await service.call('GET', '/v1/models?period=month')).body;
+  assert.deepEqual([rows.length, rows.at(-1).name, rows.at(-1).tokens], [100, 'other', 3e6]);
 });
 
 test('a known cost that rounds to nothing is not a missing one', async (t) => {

@@ -603,12 +603,12 @@
     /** @param {string} title @param {string} detail @param {...Node} content */
     const section = (title, detail, ...content) => h('section', 'leaderboard-section', h('h3', '', h('span', '', title), h('span', '', detail)), ...content);
 
-    /** @param {Share[]} rows @param {(row: Share) => [Node | null, string, string, string?]} describe @param {number} [limit] */
+    /** @param {Array<Omit<Share, 'cost'> & { cost: number | null }>} rows @param {(row: { name: string, tokens: number }) => [Node | null, string, string, string?]} describe @param {number} [limit] */
     function bars(rows, describe, limit = 5) {
       const top = rows.slice(0, limit);
       const most = Math.max(1, ...top.map(row => row.tokens));
       return h('div', 'leaderboard-bars', ...top.map(row => {
-        const [icon, name, color, note = formatCost(row.cost)] = describe(row);
+        const [icon, name, color, note = row.cost === null ? '—' : formatCost(row.cost)] = describe(row);
         const bar = h('i');
         bar.style.width = `${row.tokens / most * 100}%`;
         bar.style.setProperty('--leaderboard-tool', color);

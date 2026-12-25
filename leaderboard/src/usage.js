@@ -5,8 +5,7 @@ import { HttpError } from './http.js';
 import { priceFor, publicName } from './prices.js';
 
 export const OTHER = 'other';
-// What has no public name is many things at once, so it comes after everything that has one.
-export const byTokens = (rows) => Object.entries(rows).sort((a, b) => (a[0] === OTHER) - (b[0] === OTHER) || b[1][0] - a[1][0]);
+export const byTokens = (rows) => Object.entries(rows).sort((a, b) => b[1][0] - a[1][0]);
 const TOOLS = new Set(catalog.CLIENT_IDS);
 // These tools report the whole account on every device, so devices are not added.
 const ACCOUNT_WIDE_TOOLS = new Set(['cursor']);
