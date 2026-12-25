@@ -483,6 +483,9 @@ Object.assign(els, {
 });
 Object.assign(els, {
   appTitleMark: document.querySelector('.app-title-mark'),
+  totalCostRow: document.getElementById('totalCostRow'),
+  viewBackRow: document.getElementById('viewBackRow'),
+  viewListActions: document.querySelector('.view-list-actions'),
   backHomeButton: document.getElementById('backHomeButton'),
   systemGlassInputs: Array.from(document.querySelectorAll('input[name="systemGlassOption"]')),
   floatingBubbleOptions: document.getElementById('floatingBubbleOptions'),
@@ -715,6 +718,19 @@ Object.assign(els, {
   sessionDetail: document.getElementById('session-detail'),
   sessionDetailHead: document.getElementById('session-detail-head')
 });
+
+// Matches the styles.css breakpoint that drops Back to Home from short windows.
+const backHomeCollapsedMedia = window.matchMedia('(max-height: 240px)');
+
+// Sort and search share the return row only while Back to Home is on it. Alone
+// there they would cost the list a row, so they otherwise sit beside the cost.
+function placeListActions() {
+  const backShown = !els.backHomeButton.classList.contains('hidden') && !backHomeCollapsedMedia.matches;
+  const row = backShown ? els.viewBackRow : els.totalCostRow;
+  // moveBefore keeps focus on the control when a resize crosses the breakpoint.
+  if (els.viewListActions.parentElement !== row) row.moveBefore(els.viewListActions, null);
+}
+backHomeCollapsedMedia.addEventListener('change', placeListActions);
 
 const SYNC_MODE_DESCRIPTIONS = {
   local: 'settings.sync.localOnlyDesc',
@@ -8730,6 +8746,7 @@ function renderAppContent({ fromSearch = false } = {}) {
     renderViewSwitcher(); signalContentReady();
     return;
   }
+  placeListActions();
   if (!state.stats) {
     renderStatsPending();
     return;

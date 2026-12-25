@@ -4733,6 +4733,18 @@ input.tm-ui-input:focus,
 }
 .cost { margin-top: var(--total-cost-gap); color: var(--readable-muted); font-size: 0.75rem; }
 .cost { display: flex; align-items: center; gap: 3px; }
+.total-cost-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: var(--total-cost-gap);
+}
+.total-cost-row .cost {
+  min-width: 0;
+  margin-top: 0;
+}
 .session-sort-toggle,
 .session-search-toggle {
   height: 28px;
@@ -4824,6 +4836,14 @@ input.tm-ui-input:focus,
   gap: 4px;
   margin-inline-start: auto;
 }
+/* Beside the cost, the 28px buttons overhang the text line instead of growing it.
+   Both rows end the search button 2px past the list so its 14px icon lines up with
+   the numbers. The cost row starts 2px further in, from the panel's padding. */
+.total-cost-row .view-list-actions {
+  margin-block: -7px;
+  margin-inline-end: -4px;
+}
+.view-back-row .view-list-actions { margin-inline-end: -2px; }
 .view-back-row:not(:has(button:not(.hidden))),
 .view-list-actions:not(:has(button:not(.hidden))) {
   display: none;
@@ -8925,8 +8945,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   .footer { display: none; }
 }
 @media (max-height: 240px) {
-  .view-back-row:not(:has(.view-list-actions button:not(.hidden))),
-  .back-home-button,
+  .view-back-row,
   .limits-panel,
   .home-panel,
   .service-status-panel,
@@ -8940,7 +8959,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   .total-number { font-size: clamp(22px, 13vw, 60px); }
   .total-compact { font-size: calc(clamp(11px, 3vw, 16px) * var(--ui-text-scale)); }
   .cost { font-size: calc(clamp(12px, 2.8vw, 18px) * var(--ui-text-scale)); }
-  .view-back-row,
+  .view-list-actions,
   .session-search-host,
   .breakdown,
   .home-panel,

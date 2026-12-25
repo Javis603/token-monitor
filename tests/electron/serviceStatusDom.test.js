@@ -353,6 +353,48 @@ test('Home-launched secondary views expose an accessible return action', () => {
   assert.match(backIconRule, /transform:\s*translateX\(-2px\)/);
 });
 
+test('list actions share the return row only while Back to Home is shown', () => {
+  const html = readRendererFile('index.html');
+  const app = readRendererFile('app.js');
+  const css = readRendererFile('styles.css');
+  assert.match(html, /id="totalCostRow"[\s\S]*?id="cost"[\s\S]*?class="view-list-actions"[\s\S]*?<\/section>[\s\S]*?id="viewBackRow"/);
+  assert.match(cssRule(css, '.view-back-row:not(:has(button:not(.hidden))),\n.view-list-actions:not(:has(button:not(.hidden)))'), /display:\s*none/);
+  assert.match(css, /@media \(max-height: 240px\) \{\s*\.view-back-row,/, 'the return row leaves at the breakpoint placeListActions follows');
+  assert.match(css, /@media \(max-height: 200px\) \{[^@]*\.view-list-actions,[^@]*\.breakdown,/, 'list actions leave with the list');
+
+  const start = app.indexOf('const backHomeCollapsedMedia =');
+  const listen = "backHomeCollapsedMedia.addEventListener('change', placeListActions);";
+  const end = app.indexOf(listen, start) + listen.length;
+  assert.ok(start !== -1 && end > start);
+  let onChange;
+  let moves = 0;
+  const media = { matches: false, addEventListener: (_type, listener) => { onChange = listener; } };
+  const row = () => ({ moveBefore(node) { moves++; node.parentElement = this; } });
+  const els = { totalCostRow: row(), viewBackRow: row(), backHomeButton: { classList: { contains: () => backHidden } } };
+  els.viewListActions = { parentElement: els.totalCostRow };
+  let backHidden = true;
+  const place = Function('els', 'window', `${app.slice(start, end)}\nreturn placeListActions;`)(els, {
+    matchMedia: (query) => { assert.equal(query, '(max-height: 240px)'); return media; }
+  });
+
+  place();
+  assert.equal(moves, 0, 'a directly opened view leaves the actions beside the cost');
+  backHidden = false;
+  place();
+  place();
+  assert.equal(els.viewListActions.parentElement, els.viewBackRow);
+  assert.equal(moves, 1, 'repaints do not move the actions again');
+  media.matches = true;
+  onChange();
+  assert.equal(els.viewListActions.parentElement, els.totalCostRow, 'a short window drops Back to Home');
+  media.matches = false;
+  onChange();
+  assert.equal(els.viewListActions.parentElement, els.viewBackRow);
+  backHidden = true;
+  place();
+  assert.equal(els.viewListActions.parentElement, els.totalCostRow);
+});
+
 test('Projects view separates visibility from metadata collection', () => {
   const app = readRendererFile('app.js');
   assert.match(app, /projectsEnabled === false\) ids\.push\('project'\)/);

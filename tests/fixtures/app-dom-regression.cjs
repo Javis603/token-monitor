@@ -113,11 +113,26 @@
     const search = rect(els.sessionSearchToggle);
     assert(Boolean(back.width) === backVisible && Boolean(sort.width) === sortVisible && search.width,
       'list actions keep their own visibility when the return button is hidden');
-    assert(rect(els.cost).bottom < search.top, 'list actions sit below the total cost');
-    assert(search.right <= rect(els.breakdown).right, 'list actions fit inside the list width');
+    assert(document.querySelectorAll('#sessionSortToggle, #sessionSearchToggle').length === 2, 'list actions exist once');
+    assert(search.right === rect(els.cost.closest('.total-panel')).right + 2,
+      'search keeps one horizontal position, optically aligned with the numbers, in both rows');
+    assert(search.right < rect(els.shell).right && document.documentElement.scrollWidth <= window.innerWidth,
+      'list actions stay inside the window');
     if (backVisible) {
       assert(back.right < search.left && back.top < search.bottom && search.top < back.bottom,
         'list actions share the return row');
+      assert(rect(els.cost).bottom < search.top, 'list actions sit below the total cost');
+    } else {
+      const cost = rect(els.cost);
+      assert(!rect(document.querySelector('.view-back-row')).height, 'the return row takes no space without Back to Home');
+      assert(cost.right < (sortVisible ? sort : search).left && Math.abs((cost.top + cost.bottom - search.top - search.bottom) / 2) <= 1,
+        'list actions share the total cost row');
+      const actions = document.querySelector('.view-list-actions');
+      const list = rect(els.breakdown);
+      actions.style.display = 'none';
+      const bare = rect(els.breakdown);
+      actions.style.display = '';
+      assert(list.top === bare.top && list.height === bare.height, 'list actions take no height from the list');
     }
     if (sortVisible) assert(sort.right < search.left, 'sorting sits to the left of search');
   };
