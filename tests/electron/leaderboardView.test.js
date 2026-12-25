@@ -237,7 +237,9 @@ test('signing out says what happens first, then goes back to the ranking', async
   page.panel.querySelector('.leaderboard-sign-out').fire('click');
   assert.equal(page.signedOut, undefined);
   const cancel = page.panel.querySelector('.leaderboard-retry');
-  assert.deepEqual([page.panel.querySelector('.leaderboard-confirm').textContent.includes('en:leaderboard.signOutNote'), page.panel.querySelector('.is-danger')], [true, null]);
+  assert.deepEqual([page.panel.querySelector('.leaderboard-ending').textContent.includes('en:leaderboard.signOutNote'), page.panel.querySelector('.is-danger')], [true, null]);
+  page.panel.querySelectorAll('.leaderboard-retry')[1].fire('click', { detail: 2 });
+  assert.equal(page.signedOut, undefined, 'a double click does not answer the question');
   cancel.fire('click');
   assert.ok(page.panel.querySelector('.leaderboard-sign-out'));
   page.panel.querySelector('.leaderboard-sign-out').fire('click');
