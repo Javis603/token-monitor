@@ -5843,6 +5843,10 @@ document.addEventListener('pointerdown', (ev) => {
 
 els.stage?.addEventListener('scroll', hideTooltip, { passive: true });
 
+document.getElementById('recapTab')?.addEventListener('pointerdown', () => {
+  if (!recapController) recapViewApi?.prime();
+});
+
 els.tabsContainer.addEventListener('click', event => {
   const tab = event.target.closest('.dash-tab[data-tab]');
   if (!tab) return;
@@ -5853,6 +5857,7 @@ els.tabsContainer.addEventListener('click', event => {
 });
 
 function openTab(id) {
+  if (id === 'recap' && !recapController) recapViewApi?.prime();
   hideTooltip();
   state.tab = id;
   state.motion = 'entry';

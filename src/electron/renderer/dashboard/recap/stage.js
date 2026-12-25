@@ -13,7 +13,7 @@
   );
   if (isNode) module.exports = api;
   if (win) win.TokenMonitorRecapStage = api;
-})(typeof window !== 'undefined' ? window : null, /** @param {any} engineApi @param {any} formationsApi */ function createRecapStageApi(engineApi, formationsApi) {
+})(typeof window !== 'undefined' ? window : typeof self !== 'undefined' ? self : null, /** @param {any} engineApi @param {any} formationsApi */ function createRecapStageApi(engineApi, formationsApi) {
   const { ease, lerp, clamp } = formationsApi;
   const CAMERA_SECONDS = 2.5;
   // A tunnel is left by racing ahead, then out through its side and round to face
@@ -116,6 +116,16 @@
     return { ...cam, eye: [cam.look[0] + Math.sin(y) * Math.cos(p) * r, cam.look[1] + Math.sin(p) * r, cam.look[2] + Math.cos(y) * Math.cos(p) * r] };
   }
 
+  /** @param {any} maker @param {any} field @param {any} shape @param {any} o */
+  function drawStill(maker, field, shape, o) {
+    maker.deal(field);
+    maker.aim(shape, undefined);
+    maker.render({
+      t: SETTLED, flowT: 0, swirl: 0, width: o.width, height: o.height, camera: shape.camera(0), pointer: [0, 0, 0], quiet: [0, 0, -9, -9], edge: [-1, -1],
+      light: o.light, ink: o.ink, gain: maker.kind === 'gpu' ? (o.light ? 1.45 : 1.15) : 1, glow: o.light ? 0.05 : 0.16, minPx: 1.3, lineFade: 1, mirrorFade: 1
+    });
+  }
+
   /**
    * `onFrame` places the words and returns the room they need; `onDrawn` runs
    * once the frame is out and may change the formation.
@@ -161,7 +171,9 @@
     const pointer = { x: 0, y: 0, on: 0, want: 0, sx: 0, sy: 0, at: [0, 0] };
     const spin = { yaw: 0, pitch: 0, vy: 0, vp: 0, held: false };
 
+    let warming = 0;
     function boot() {
+      clearTimeout(warming);
       engine = engineApi.createEngine(canvas);
       if (field) engine?.deal(field);
     }
@@ -279,6 +291,16 @@
     }
 
     return {
+      // Let the tab paint and compile shaders while the worker builds the opening.
+      warm() {
+        if (engine || lost) return;
+        clearTimeout(warming);
+        warming = window.setTimeout(() => { if (active && !lost) boot(); }, 0);
+      },
+      /** @param {any} layout */
+      preload(layout) {
+        if (active && !rush) engine?.preload?.(layout);
+      },
       /** @param {any} next */
       setField(next) {
         if (!engine && !lost) boot();
@@ -388,12 +410,7 @@
         const sheet = document.createElement('canvas');
         const maker = engineApi.createEngine(sheet);
         if (!maker) return null;
-        maker.deal(field);
-        maker.aim(shape, undefined);
-        maker.render({
-          t: SETTLED, flowT: 0, swirl: 0, width: o.width, height: o.height, camera: shape.camera(0), pointer: [0, 0, 0], quiet: [0, 0, -9, -9], edge: [-1, -1],
-          light: o.light, ink: o.ink, gain: maker.kind === 'gpu' ? (o.light ? 1.45 : 1.15) : 1, glow: o.light ? 0.05 : 0.16, minPx: 1.3, lineFade: 1, mirrorFade: 1
-        });
+        drawStill(maker, field, shape, o);
         const copy = document.createElement('canvas');
         copy.width = o.width;
         copy.height = o.height;
@@ -406,5 +423,5 @@
     };
   }
 
-  return { createStage, drift, mixCamera, turn, facing, swing, turnOut, rushSpeed, RUSH_SPEED, SWING_SECONDS };
+  return { createStage, drawStill, drift, mixCamera, turn, facing, swing, turnOut, rushSpeed, RUSH_SPEED, SWING_SECONDS };
 });

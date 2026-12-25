@@ -9,7 +9,7 @@ const { MESSAGES, translate } = require('../../src/electron/renderer/i18n');
 const { addDays, buildRecapSnapshot } = require(`${recap}/model`);
 const { BEATS, KIND, NONE, beatsOf, dealParticles, particleUnit } = require(`${recap}/formations`);
 const { cameraMatrix, createFlatEngine, outline, project, runOn } = require(`${recap}/engine`);
-const { RUSH_SPEED, SWING_SECONDS, createStage, drift, facing, mixCamera, rushSpeed, swing, turn, turnOut } = require(`${recap}/stage`);
+const { RUSH_SPEED, SWING_SECONDS, createStage, drawStill, drift, facing, mixCamera, rushSpeed, swing, turn, turnOut } = require(`${recap}/stage`);
 const { CHAPTER_NAMES, createFormat, tell, yearSoFar } = require(`${recap}/story`);
 const { SIZES, cardLayout, drawBrand, placeArt, shareColumns } = require(`${recap}/card`);
 const { legible, outgrown, weigh } = require(`${recap}/view`);
@@ -69,6 +69,279 @@ const glyph = new Float32Array([-1, -0.4, 1, 0.4, 0, 0]);
 const palette = { ink: [0.9, 0.9, 0.9], accent: [0.4, 0.7, 1], tools: field.toolIds.map(() => [0.2, 0.6, 0.6]) };
 /** @param {number} width @param {number} height @param {boolean} [revealed] @param {any} [of] */
 const env = (width, height, revealed = true, of = snap) => ({ snap: of, palette, glyph, width, height, gutter: 190, aspect: width / height, revealed, still: false });
+
+test('the next picture follows reveals, skipped chapters, short years and reduced motion', () => {
+  const { nextBeat } = require(`${recap}/view`);
+  const story = { chapterIds: ['open', 'year', 'clock', 'output', 'finale'], activeDays: 7 };
+  const seen = new Set();
+  assert.deepEqual(nextBeat(story, 1, 0, seen, false), { id: 'year', beat: 1, revealed: false });
+  assert.deepEqual(nextBeat({ ...story, activeDays: 1 }, 1, 0, seen, false), { id: 'clock', beat: 0, revealed: false });
+  assert.deepEqual(nextBeat(story, 2, 0, seen, false), { id: 'clock', beat: 0, revealed: true });
+  assert.deepEqual(nextBeat(story, 3, 0, seen, false), { id: 'output', beat: 0, revealed: true });
+  seen.add('clock').add('output');
+  assert.deepEqual(nextBeat(story, 2, 0, seen, false), { id: 'output', beat: 0, revealed: false });
+  assert.deepEqual(nextBeat(story, 2, 0, seen, true), { id: 'output', beat: 0, revealed: true });
+  assert.deepEqual(nextBeat(story, 3, 0, seen, true), { id: 'finale', beat: 2, revealed: false });
+  assert.equal(nextBeat(story, 4, 2, seen, false), null);
+});
+
+test('worker layouts transfer without functions and reproduce the same pictures and motion', () => {
+  const vm = require('node:vm');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  /** @type {any} */
+  let reply;
+  /** @type {any} */
+  const scope = {
+    importScripts(/** @type {string[]} */ ...files) { for (const file of files) load(file); },
+    postMessage(/** @type {any} */ data, /** @type {ArrayBuffer[]} */ transfer) {
+      assert.ok(transfer.includes(data.layout.pos.buffer));
+      reply = structuredClone(data, { transfer });
+      assert.equal(data.layout.pos.byteLength, 0);
+    }
+  };
+  const context = vm.createContext({ self: scope });
+  /** @param {string} file */
+  function load(file) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, recap, file), 'utf8'), context, { filename: file });
+  }
+  load('formationWorker.js');
+  scope.onmessage({ data: { snap: structuredClone(snap) } });
+  scope.onmessage({ data: { ticket: 1, id: 'open', beat: 0, options: { glyph, palette } } });
+  assert.deepEqual(reply.field, field);
+  const opening = BEATS.open[0];
+  // A resize during startup changes the camera, not the particle positions.
+  for (const [w, h] of [[1200, 780], [720, 900]]) {
+    const direct = opening(field, env(w, h));
+    const ready = opening.animate({ ...reply.layout, aspect: w / h });
+    for (const key of ['pos', 'col', 'delay', 'origin', 'originCol']) assert.deepEqual(ready[key], direct[key], key);
+    assert.deepEqual(ready.camera(1), direct.camera(1));
+  }
+  scope.onmessage({ data: { ticket: 2, id: 'year', beat: 0, options: env(1200, 780) } });
+  assert.deepEqual(reply.layout.pos, BEATS.year[0](field, env(1200, 780)).pos);
+  const small = dealParticles(snap, 3000);
+  scope.onmessage({ data: structuredClone({ field: small, snap }) });
+  for (const id of snap.chapterIds.slice(1)) {
+    for (const [beat, make] of beatsOf(id, snap).entries()) {
+      const options = env(1200, 780);
+      const direct = make(small, options);
+      scope.onmessage({ data: { ticket: 7, id, beat, options } });
+      assert.equal(reply.ticket, 7);
+      const ready = make.animate(reply.layout);
+      for (const key of ['pos', 'col', 'delay', 'lines', 'anchors', 'ticks', 'seconds']) assert.deepEqual(ready[key], direct[key], id + ' ' + key);
+      for (const t of [0, 1.8, 4]) {
+        assert.deepEqual(ready.camera(t, 0.4), direct.camera(t, 0.4));
+        assert.equal(ready.flow?.pace(t), direct.flow?.pace(t));
+        assert.equal(ready.progress?.(t, ready.seconds), direct.progress?.(t, direct.seconds));
+        assert.equal(ready.tally?.(t), direct.tally?.(t));
+        assert.equal(ready.flare?.(t), direct.flare?.(t));
+      }
+    }
+  }
+});
+
+test('preparation keeps only the requested beat and falls back on misses or worker failure', () => {
+  const vm = require('node:vm');
+  /** @type {any} */
+  let worker;
+  /** @type {any} */
+  let idle;
+  /** @type {any} */
+  let expire;
+  /** @type {any} */
+  const window = { TokenMonitorRecapFormations: require(`${recap}/formations`) };
+  const context = vm.createContext({
+    window,
+    Worker: class {
+      constructor() { worker = this; }
+      terminate() { Object.assign(this, { terminated: true }); }
+      postMessage(/** @type {any} */ message) { worker.message = message; }
+    },
+    requestIdleCallback: (/** @type {any} */ fn) => { idle = fn; return 1; },
+    cancelIdleCallback: () => { idle = null; },
+    setTimeout: (/** @type {any} */ fn) => { expire = fn; }
+  });
+  vm.runInContext(require('node:fs').readFileSync(require.resolve(`${recap}/view`), 'utf8'), context);
+  const preloaded = /** @type {any[]} */ ([]);
+  const ahead = window.TokenMonitorRecapView.createLookahead((/** @type {any} */ data) => preloaded.push(data));
+  window.TokenMonitorRecapView.prime();
+  assert.equal(worker.message, undefined, 'a press alone sends no usage');
+  expire();
+  assert.equal(worker.terminated, true, 'a cancelled press releases its worker');
+  window.TokenMonitorRecapView.prime();
+  const first = worker;
+  window.TokenMonitorRecapView.prime();
+  ahead.deal(snap);
+  expire();
+  assert.equal(worker, first);
+  assert.ok(!first.terminated, 'expiry cannot stop the active worker');
+  assert.equal(first.message.snap, snap);
+  ahead.open({ glyph, palette }, () => assert.fail('the old visit was cancelled'));
+  const cancelled = first.message.ticket;
+  ahead.clear();
+  ahead.deal(snap);
+  let started = 0;
+  ahead.open({ glyph, palette }, (/** @type {any} */ next) => { started++; assert.equal(next, field); });
+  first.onmessage({ data: { ticket: cancelled, layout: {} } });
+  first.onerror();
+  assert.ok(ahead.opening);
+  worker.onmessage({ data: { ticket: worker.message.ticket, layout: {}, field } });
+  assert.equal(started, 1);
+  assert.ok(!ahead.opening);
+  const opts = env(1200, 780);
+  const make = BEATS.output[0];
+  ahead.prepare(field, snap, { id: 'output', beat: 0 }, () => opts);
+  idle();
+  const late = worker.message.ticket;
+  ahead.prepare(field, snap, { id: 'output', beat: 0 }, () => opts);
+  idle();
+  worker.onmessage({ data: { ticket: late, layout: {} } });
+  assert.ok(!ahead.take(field, make, opts));
+  const layout = {};
+  worker.onmessage({ data: { ticket: worker.message.ticket, layout } });
+  assert.deepEqual(preloaded, []);
+  idle();
+  assert.deepEqual(preloaded, [layout]);
+  assert.equal(ahead.take(field, make, opts), layout);
+  for (const change of [{ width: 780 }, { palette: {} }, { revealed: false }, { gutter: 200 }]) {
+    assert.ok(!ahead.take(field, make, { ...opts, ...change }));
+  }
+  assert.ok(!ahead.take({}, make, opts));
+  assert.ok(!ahead.take(field, BEATS.projects[0], opts));
+  ahead.prepare(field, snap, { id: 'output', beat: 0 }, () => opts);
+  worker.onerror();
+  assert.equal(idle, null);
+  assert.equal(worker.terminated, true);
+  assert.ok(!ahead.take(field, make, opts));
+  const broken = window.TokenMonitorRecapView.createLookahead();
+  broken.deal(snap);
+  let fallback = 0;
+  broken.open({ glyph, palette }, () => fallback++);
+  worker.onerror();
+  worker.onerror();
+  assert.equal(fallback, 1);
+  assert.ok(!broken.opening);
+});
+
+function gpuFixture() {
+  const { createGpuEngine } = require(`${recap}/engine`);
+  const writes = /** @type {any[]} */ ([]);
+  const bindings = /** @type {any[]} */ ([]);
+  const draws = /** @type {any[]} */ ([]);
+  const cameras = new Map();
+  let program = /** @type {unknown} */ (null);
+  const gl = new Proxy(/** @type {any} */ ({
+    LINK_STATUS: 0x8B82, ACTIVE_UNIFORMS: 0x8B86, POINTS: 0,
+    getExtension: () => ({}), createProgram: () => ({}),
+    useProgram: (/** @type {unknown} */ p) => { program = p; },
+    getProgramParameter(/** @type {unknown} */ _p, /** @type {number} */ key) {
+      return key === this.ACTIVE_UNIFORMS ? 1 : key === this.LINK_STATUS;
+    },
+    getActiveUniform: () => ({ name: 'uCam' }),
+    getUniformLocation: (/** @type {unknown} */ p, /** @type {string} */ name) => ({ program: p, name }),
+    uniformMatrix4fv(/** @type {any} */ location, /** @type {boolean} */ transpose, /** @type {Float32Array} */ matrix) {
+      cameras.set(program, { location, transpose, matrix });
+    },
+    drawArrays(/** @type {number} */ mode, /** @type {number} */ first, /** @type {number} */ count) {
+      draws.push({ mode, first, count, program, camera: cameras.get(program) });
+    },
+    NO_ERROR: 0, getError: () => 0,
+    createBuffer: () => ({}), createVertexArray: () => ({}),
+    bindVertexArray: (/** @type {unknown} */ vao) => { if (vao) bindings.push(vao); },
+    bufferSubData: (/** @type {unknown[]} */ ...args) => writes.push(args[2])
+  }), { get: (target, key) => target[key] ?? (() => {}) });
+  const engine = createGpuEngine(/** @type {any} */ ({ getContext: () => gl }));
+  const shape = () => ({ pos: new Float32Array(4), col: new Float32Array(4), delay: new Float32Array(1) });
+  return { engine, gl, writes, bindings, draws, shape };
+}
+
+test('the GPU draws the full particle field with the camera uniform from its own program', () => {
+  const { engine, gl, draws } = gpuFixture();
+  const opening = BEATS.open[0](field, env(320, 200));
+  drawStill(engine, field, opening, { width: 320, height: 200, light: false, ink: palette.ink });
+
+  const points = draws.find((draw) => draw.mode === gl.POINTS);
+  assert.ok(points, 'the particle pass must draw points');
+  assert.deepEqual([points.first, points.count], [0, field.n]);
+  assert.equal(points.camera?.location?.name, 'uCam');
+  assert.equal(points.camera.location.program, points.program);
+  assert.equal(points.camera.transpose, false);
+  assert.deepEqual(points.camera.matrix, cameraMatrix(opening.camera(0), 320 / 200));
+});
+
+test('preloaded GPU destinations switch only on a match, after capturing the outgoing picture', () => {
+  const { engine, gl, writes, bindings, draws, shape } = gpuFixture();
+  let checks = 0;
+  gl.getError = () => { checks++; return gl.NO_ERROR; };
+  const a = shape(), b = shape(), c = shape();
+  engine.deal({ n: 1, seed: new Float32Array(4) });
+  engine.aim(a, null);
+  const first = bindings[0];
+  engine.preload(b);
+  writes.length = 0;
+  engine.aim({ ...b }, {});
+  assert.equal(bindings.at(-1), first);
+  assert.equal(draws.filter((draw) => draw.mode === gl.POINTS).length, 1, 'capture the outgoing particles');
+  assert.equal(writes.length, 0, 'prepared targets need no upload on the transition frame');
+  engine.preload(a);
+  writes.length = 0;
+  engine.aim(c, {});
+  assert.equal(bindings.at(-1), bindings[3]);
+  assert.equal(writes.length, 3);
+  assert.equal(writes[0], c.pos, 'a skipped prediction uses the requested picture');
+  assert.equal(checks, 2, 'one error check per idle upload, none on the transition');
+});
+
+for (const failure of ['createBuffer', 'createVertexArray', 'bufferData', 'bufferSubData']) {
+  test(`a failed spare ${failure} keeps the working GPU destination`, () => {
+    const { engine, gl, shape, writes } = gpuFixture();
+    const particles = { n: 1, seed: new Float32Array(4) };
+    const bound = /** @type {any[]} */ ([]);
+    const deleted = new Set();
+    gl.bindBuffer = (/** @type {number} */ _target, /** @type {any} */ b) => { if (b) bound.push(b); };
+    gl.deleteBuffer = gl.deleteVertexArray = (/** @type {any} */ b) => { if (b) deleted.add(b); };
+    engine.deal(particles);
+    engine.aim(shape(), null);
+    const active = bound.slice(-3);
+    const next = shape();
+    const original = gl[failure];
+    let error = 0;
+    gl.getError = () => { const code = error; error = 0; return code; };
+    gl[failure] = () => {
+      gl[failure] = original;
+      if (failure.startsWith('create')) return null;
+      error = failure === 'bufferData' ? 0x0505 : 0x0501;
+    };
+    engine.preload(next);
+    writes.length = 0;
+    engine.aim(next, {});
+    assert.deepEqual(writes, [next.pos, next.col, next.delay]);
+    assert.ok(active.every((b, i) => bound.at(i - 3) === b && !deleted.has(b)));
+    assert.ok(deleted.size > 0, 'release partial staging resources');
+    engine.preload(shape());
+    assert.equal(writes.length, 3, 'do not retry a failed spare on every transition');
+
+    engine.deal(particles);
+    engine.aim(shape(), null);
+    engine.preload(next);
+    writes.length = 0;
+    engine.aim(next, {});
+    assert.equal(writes.length, 0, 'a new field can preload again');
+  });
+}
+
+test('a failed replacement upload invalidates the earlier prediction', () => {
+  const { engine, gl, shape, writes } = gpuFixture();
+  engine.deal({ n: 1, seed: new Float32Array(4) });
+  engine.aim(shape(), null);
+  const next = shape();
+  engine.preload(next);
+  gl.getError = () => 0x0501;
+  engine.preload(shape());
+  writes.length = 0;
+  engine.aim(next, {});
+  assert.deepEqual(writes, [next.pos, next.col, next.delay]);
+});
 
 test('one particle is a round number of tokens and the field fits its budget', () => {
   assert.equal(particleUnit(78.9e9, 90_000), 1_000_000);
