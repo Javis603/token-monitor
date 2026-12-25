@@ -357,11 +357,11 @@ function watchTopic(headings) {
   mark();
 }
 
-function setupCopyButtons() {
+function setupDocsCopyButtons() {
   document.querySelectorAll('.code').forEach(function (block) {
     var head = block.querySelector('.code-head');
     var pre = block.querySelector('pre');
-    if (!head || !pre) return;
+    if (!head || !pre || head.querySelector('.code-copy')) return;
     if (!pre.hasAttribute('tabindex')) pre.tabIndex = 0;
     var prompt = block.classList.contains('prompt-card');
     var btn = document.createElement('button');
@@ -380,6 +380,7 @@ function setupCopyButtons() {
     var timer = null;
     function fallback() {
       clearTimeout(timer);
+      btn.classList.remove('is-copied');
       btn.innerHTML = copyIcon;
       status.classList.remove('copy-success');
       pre.focus();
@@ -396,9 +397,10 @@ function setupCopyButtons() {
       navigator.clipboard.writeText(value).then(function () {
         status.classList.add('copy-success');
         status.textContent = docsMessages()['docs.copied'];
+        btn.classList.add('is-copied');
         btn.innerHTML = checkIcon;
         clearTimeout(timer);
-        timer = setTimeout(function () { btn.innerHTML = copyIcon; status.textContent = ''; }, 1600);
+        timer = setTimeout(function () { btn.classList.remove('is-copied'); btn.innerHTML = copyIcon; status.textContent = ''; }, 1600);
       }, fallback);
     });
     head.appendChild(btn);
@@ -481,7 +483,7 @@ document.addEventListener("DOMContentLoaded", function () {
   // The shared site script has already applied the language.
   if (redirectLegacyGuide()) return;
   docsReady = true;
-  setupCopyButtons();
+  setupDocsCopyButtons();
   setupDocsMenu();
   refreshDocs(true);
 });

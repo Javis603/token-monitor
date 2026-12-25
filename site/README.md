@@ -2,7 +2,7 @@
 
 Run `npm ci --prefix site`, `npm run build --prefix site`, then `npm test --prefix site`. Serve `_site/` with any local static server to inspect the production output, including generated references. The build does not publish; `.github/workflows/pages.yml` handles deployment from main.
 
-The landing page and six-language guides are editable HTML under `site/`; shared documentation navigation, language and copy behavior live in `scripts/docs.js`. Keep the guide examples executable and describe the supported product behavior. Do not add research history or inspiration comparisons to user-facing instructions.
+The landing page and six-language guides are editable HTML under `site/`; shared documentation navigation, language and copy behavior live in `scripts/docs.js`. Docs and leaderboard share the landing page's `styles/site/foundation.css`, `styles/site/closing.css`, header and footer. Keep the guide examples executable and describe the supported product behavior. Do not add research history or inspiration comparisons to user-facing instructions.
 
 ## Embedded App pages
 

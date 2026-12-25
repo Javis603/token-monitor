@@ -18,7 +18,7 @@ export function addLeaderboardLink(page) {
 const SIGN_IN = '<button type="button" class="nav-cta" id="lbSignIn" hidden></button>';
 const ACCOUNT = '<details class="lang-menu" id="lbAccount" data-lang-menu hidden><summary class="nav-icon-btn" aria-haspopup="menu" aria-expanded="false"></summary><div class="lang-pop" role="menu"></div></details>';
 
-function landingPart(landing, tag) {
+export function landingPart(landing, tag) {
   const part = landing.match(new RegExp(`<${tag} class="site-${tag}"[\\s\\S]*?</${tag}>`))?.[0];
   if (!part) throw new Error(`The landing page has no site ${tag}`);
   return part.replace(/(href|src)="(?!https?:)([^"]*)"/g, (_, name, target) => `${name}="../${target === "#top" ? "" : target}"`);

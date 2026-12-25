@@ -275,7 +275,7 @@ test("topic navigation encodes fragment text and highlights the final Unicode se
     scrollY: 500, innerHeight: 500, innerWidth: 390,
     addEventListener() {}, removeEventListener() {}, requestAnimationFrame(fn) { fn(); }, setTimeout(fn) { fn(); }
   } };
-  runInNewContext(source.slice(source.indexOf('function buildTopicNav('), source.indexOf('function setupCopyButtons(')), context);
+  runInNewContext(source.slice(source.indexOf('function buildTopicNav('), source.indexOf('function setupDocsCopyButtons(')), context);
   context.watchTopic(context.buildTopicNav({ querySelectorAll: () => headings }));
   const links = parent.querySelectorAll('a');
   assert.equal(links.length, 2);
@@ -783,9 +783,57 @@ test("the homepage ships dark first frames at both densities for each demo local
   }
 });
 
+test("docs code blocks receive a single copy button when app.js and docs.js run together", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const ready = [];
+  const headChildren = [];
+  const blockChildren = [];
+  function node(tag) {
+    return {
+      tagName: tag.toUpperCase(),
+      className: "",
+      attrs: {},
+      classList: { contains: () => false, add() {}, remove() {}, toggle() {} },
+      setAttribute(k, v) { this.attrs[k] = v; },
+      getAttribute(k) { return this.attrs[k]; },
+      addEventListener() {}
+    };
+  }
+  const head = {
+    querySelector: selector => selector === ".code-copy" ? headChildren.find(child => child.className === "code-copy") || null : null,
+    appendChild(child) { headChildren.push(child); }
+  };
+  const pre = { hasAttribute: () => true, textContent: "prompt" };
+  const block = {
+    classList: { contains: name => name === "prompt-card" },
+    querySelector: selector => selector === ".code-head" ? head : selector === "pre" ? pre : null,
+    appendChild(child) { blockChildren.push(child); }
+  };
+  const context = {
+    URL,
+    document: {
+      readyState: "loading",
+      body: { classList: { contains: () => false }, getAttribute: () => null, hasAttribute: () => false },
+      documentElement: { lang: "en" },
+      createElement: node,
+      addEventListener(event, callback) { if (event === "DOMContentLoaded") ready.push(callback); },
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: selector => selector === ".code" ? [block] : []
+    },
+    window: { location: { href: "https://docs.test/docs/", pathname: "/docs/", search: "", hash: "" }, navigator: { language: "en" }, addEventListener() {} }
+  };
+  for (const script of ["app.js", "docs.js"]) {
+    runInNewContext(await readFile(new URL(`_site/${script}`, root), "utf8"), context);
+  }
+  for (const fn of ready) fn();
+  assert.equal(headChildren.filter(child => child.className === "code-copy").length, 1);
+  assert.equal(blockChildren.length, 1);
+});
+
 test("homepage assets resolve from source stylesheets and from the Pages bundle", async () => {
   for (const path of ["site/styles/site/foundation.css", "site/styles/site/hero.css",
-    "site/styles/site/surfaces.css", "_site/site.css"]) {
+    "site/styles/site/surfaces.css", "site/styles/docs.css", "_site/site.css", "_site/docs.css"]) {
     const url = new URL(path, root);
     const css = await readFile(url, "utf8");
     const assets = [...css.matchAll(/url\((["']?)((?:\.\.\/)*assets\/[^"')]+)\1\)/g)];
@@ -899,6 +947,13 @@ test("built pages include absolute social metadata, canonical links, favicons, a
     assert.ok(html.includes('href="../site.webmanifest"'), name);
     assert.ok(html.includes('src="../assets/brand-small.png"'), name);
     assert.ok(!html.includes("../assets/icon.png"), name);
+    assert.ok(html.includes('<meta name="theme-color" content="#06070a">'), name);
+    assert.ok(html.includes('<body class="docs-page"'), name);
+    assert.ok(html.includes('<header class="site-header" data-site-header>'), name);
+    assert.ok(html.includes('<a class="nav-cta" href="../#download"'), name);
+    assert.ok(html.includes('<footer class="site-footer">'), name);
+    assert.ok(!html.includes('../styles.css'), name);
+    assert.ok(html.includes('href="../docs.css?v='), name);
     assert.ok(html.includes('documentElement.classList.add("js")'), name);
     assert.ok(html.includes("preferredLanguage()"), name);
     if (legacyRoutes.has(name)) {
@@ -957,6 +1012,10 @@ test("social image, favicons, manifest, crawl metadata, 404, and trimmed docs CS
   assert.ok(notFound.includes('href="/token-monitor/site.webmanifest"'));
   assert.ok(notFound.includes('href="/token-monitor/"'));
 
-  assert.ok((await stat(new URL("styles.css", output))).size < 15 * 1024);
+  await assert.rejects(stat(new URL("styles.css", output)), { code: "ENOENT" });
+  const docsCss = await readFile(new URL("docs.css", output), "utf8");
+  assert.ok(Buffer.byteLength(docsCss) < 32 * 1024);
+  assert.match(docsCss, /--bg:\s*#06070a/);
+  assert.ok(docsCss.includes(".docs-shell"));
   assert.match(await readFile(new URL("site.css", output), "utf8"), /html:not\(\.js\)\s+\.desk-screen\{display:none\}/);
 });
