@@ -127,11 +127,12 @@ export async function search(url, db) {
   return { rows: results.map(({ id, login, name }) => ({ id, login, name })) };
 }
 
+// A cost of null means that no price is known. A known one can still round to 0.
 export async function getMix(url, db, kind) {
   const period = checkPeriod(url.searchParams.get('period') || 'month');
   const row = await db.prepare('SELECT built_at, data FROM boards WHERE key = ? AND sort = ?').bind(period, kind).first();
   return { period, builtAt: row?.built_at ?? null,
-    rows: row ? JSON.parse(row.data).map(item => ({ ...item, cost: dollars(item.cost) })) : [] };
+    rows: row ? JSON.parse(row.data).map(item => ({ ...item, cost: item.cost ? dollars(item.cost) : null })) : [] };
 }
 
 export async function getPerson(login, db, now) {

@@ -279,9 +279,17 @@ test('a model that a tool names itself gets its own row, and the rest come last 
   assert.deepEqual(rows.map(({ name, tokens }) => [name, tokens]), expected);
   const { models } = (await service.call('GET', '/v1/people/ann')).body;
   assert.deepEqual(models.map(({ name, tokens }) => [name, tokens]), expected);
+  assert.ok(rows.every(row => row.cost === null), 'no price is known for any of them');
   assert.equal((await board(service)).rows[0].model, 'swe-2.1');
   const { names } = (await service.call('GET', '/v1/model-names')).body;
   assert.equal(names['swe-2-1'], 'swe-2.1');
+});
+
+test('a known cost that rounds to nothing is not a missing one', async (t) => {
+  const service = await createService(t);
+  await service.upload(await service.join(1, 'ann', A), [source(A, day(TODAY, { codex: 100 }, { 'gpt-5-mini': 100 }))]);
+  await service.rebuild();
+  for (const kind of ['models', 'tools']) assert.equal((await service.call('GET', `/v1/${kind}?period=month`)).body.rows[0].cost, 0, kind);
 });
 
 test('model names resolve across provider paths, dates and effort suffixes', async () => {

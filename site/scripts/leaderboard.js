@@ -338,7 +338,7 @@ function mixRow(row, index, most) {
     h("span", { class: "lb-who" }, isTool ? icon(row.name) : modelIcon(row.name), h("span", {}, h("b", {}, isTool ? catalog.CLIENT_LABELS[row.name] || row.name : modelName(row.name)), h("small", {}, isRest ? say("unlisted") : say("users", { count: count(row.people) })))),
     h("span", { class: "lb-mix is-share" }, h("i", { style: { width: `${row.people / most * 100}%` } })), figure(row, "tokens"),
     // Without a price there is no cost to show, which is not the same as free.
-    row.cost ? figure(row, "cost") : h("span", { class: figureClass("cost") }, "—"));
+    row.cost !== null ? figure(row, "cost") : h("span", { class: figureClass("cost") }, "—"));
 }
 
 const ghost = (kind = "", width = null) => h("i", { class: `lb-ghost ${kind}`, style: width ? { width } : {} });
@@ -565,7 +565,8 @@ function paintPerson() {
   const stats = [tokens(totals.tokens), cost(totals.cost), count(activeDays), count(streak.current), count(streak.longest), tokens(peak.tokens), modelName(detail.models[0]?.name || "—"), tokens(totals.messages)];
   const share = (value, total) => new Intl.NumberFormat(locale(), { style: "percent", maximumFractionDigits: 1 }).format(value / (total || 1));
   const parts = [["cacheRead", "dashboard.anatomy.cacheRead"], ["cacheWrite", "dashboard.anatomy.cacheWrite"], ["input", "dashboard.anatomy.input"], ["output", "leaderboard.output"], ["unclassified", "dashboard.tooltip.unclassified"]].filter(([key]) => totals[key] > 0);
-  const largest = (rows) => rows[0]?.tokens || 1;
+  // Not always the first row: models without a public name come last at any size.
+  const largest = (rows) => Math.max(1, ...rows.map(row => row.tokens));
   const prompt = totals.cacheRead + totals.cacheWrite + totals.input;
 
   const rise = view.rankLine(ranks, 560, 120);
