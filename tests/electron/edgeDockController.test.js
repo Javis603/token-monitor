@@ -3688,10 +3688,10 @@ for (const platform of ['darwin', 'win32']) for (const side of ['left', 'right']
   });
 }
 
-for (const side of ['left', 'right']) {
-  test(`distant short cards and rapid reversals animate continuously (${side})`, (t) => {
+for (const osRelease of ['10.0.19045', '10.0.26300']) for (const side of ['left', 'right']) {
+  test(`distant short cards and rapid reversals animate continuously (${side}, ${osRelease})`, (t) => {
     const advance = mockDockClock(t);
-    const fixture = createFixture({ prefersReducedMotion: () => false, settings: { edgeDockSide: side } });
+    const fixture = createFixture({ osRelease, prefersReducedMotion: () => false, settings: { edgeDockSide: side } });
     t.after(() => fixture.controller.stop());
     fixture.controller.setCells(Array.from({ length: 8 }, (_, index) => ({ id: `short-${index}`, kind: 'provider' })));
     const rail = fixture.windowFor('rail'), card = fixture.windowFor('bubble');
@@ -3711,13 +3711,21 @@ for (const side of ['left', 'right']) {
     open(0);
     advance(160);
     const host = card.getBounds();
+    const firstSwitch = card.shapeCalls.length;
     for (const next of [7, 0, 5, 2, 7]) {
       const previous = paintedCardBounds(card);
       open(next);
       assert.deepEqual(paintedCardBounds(card), previous, 'every selection starts at the current painted position');
       const targetY = card.getBounds().y + sentPayload(card, 'bubble').shape.contentTarget.y;
       advanceCardFrames(48);
-      assert.notEqual(paintedCardBounds(card).y, previous.y, 'distant cards also move instead of jumping');
+      const frame = paintedCardBounds(card);
+      assert.notEqual(frame.y, previous.y, 'distant cards also move instead of jumping');
+      assert.equal(card.ignoreMouse, true);
+      if (osRelease === '10.0.19045') {
+        assert.ok(card.region.length, 'Windows 10 must never expose the full-height canvas');
+        assert.equal(host.y + card.region[0].y, frame.y);
+        assert.equal(host.y + card.region.at(-1).y + card.region.at(-1).height, frame.y + frame.height);
+      } else assert.deepEqual(card.region, [], 'Windows 11 lets Chromium clip during motion');
       advance(720);
       assert.equal(paintedCardBounds(card).y, targetY);
       assert.deepEqual(card.getBounds(), host);
@@ -3728,6 +3736,8 @@ for (const side of ['left', 'right']) {
     assert.deepEqual(paintedCardBounds(card), moving, 'rapid reversal retains position continuity');
     advance(720);
     assert.deepEqual(card.getBounds(), host, 'the Windows host remains fixed after a reversal');
+    assert.equal(card.ignoreMouse, false);
+    if (osRelease === '10.0.19045') assert.ok(card.shapeCalls.slice(firstSwitch).every(region => region.length > 0));
   });
 }
 
