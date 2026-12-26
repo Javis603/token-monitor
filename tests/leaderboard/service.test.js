@@ -967,6 +967,24 @@ test('tokens and cost each have their own ranks, moves and history', async (t) =
   assert.equal((await service.call('GET', '/v1/board?sort=output')).status, 400);
 });
 
+test('nearby rankings require the target to stay visible between rebuilds', async (t) => {
+  const service = await createService(t);
+  const ann = await service.join(1, 'ann', A);
+  const bob = await service.join(2, 'bob', A);
+  await service.upload(ann, [source(A, usage(100))]);
+  await service.upload(bob, [source(A, usage(200))]);
+  await service.rebuild();
+  const nearby = id => service.call('GET', '/v1/board?near=' + id);
+  assert.deepEqual((await nearby(1)).body.rows.map(row => row.id), [2, 1]);
+
+  service.advance(300);
+  assert.equal((await service.upload(ann, [source(A, usage(600e9))])).body.status, 'review');
+  const held = await nearby(1);
+  assert.deepEqual([held.status, held.body.error], [404, 'not_ranked']);
+  assert.equal(held.headers.get('cache-control'), 'no-store');
+  assert.deepEqual((await nearby(2)).body.rows.map(row => row.id), [2]);
+});
+
 test('suspicious usage waits for review, and approval brings it back', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);

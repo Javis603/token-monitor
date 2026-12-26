@@ -188,14 +188,15 @@ export async function getBoard(url, db, now) {
   if (value !== null && (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(near))) throw new HttpError(400, 'invalid_near');
   const { version, boards: [parts] } = await readRankings(db, [boardQuery(db, period, sort, offset, near)]);
   if (!parts.length) return { period, sort, builtAt: null, version: 0, people: 0, rows: [] };
-  if (near && parts[0].target === null) throw new HttpError(404, 'not_ranked');
   const target = parts[0].target;
-  const rows = selectRows(parts, near ? { first: target - NEAR, end: target + NEAR + 1 }
+  const selected = target === null ? [] : selectRows(parts, near ? { first: target - NEAR, end: target + NEAR + 1 }
     : { first: target, end: target + PAGE });
+  const rows = await hydrate(db, selected, { period, sort }, now);
+  // An upload can put the target in review while its rank is still published.
+  if (near && !rows.some(row => row.id === near)) throw new HttpError(404, 'not_ranked');
   return {
     period, sort, builtAt: parts[0].built_at, version, people: sum(parts, 'n'),
-    tokens: sum(parts, 'tokens'), cost: dollars(sum(parts, 'cost')),
-    rows: await hydrate(db, rows, { period, sort }, now)
+    tokens: sum(parts, 'tokens'), cost: dollars(sum(parts, 'cost')), rows
   };
 }
 
