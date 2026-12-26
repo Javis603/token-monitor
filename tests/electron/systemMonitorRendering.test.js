@@ -32,18 +32,23 @@ function el(/** @type {string} */ tag, cls='', text='') {
   return node;
 }
 
-test('a fast marker stays with its trace without driving other tiles at its rate', t=>{
+/** @param {import('node:test').TestContext} t */
+function chartTiles(t, moving=()=>true) {
   t.mock.timers.enable({apis:['Date','setTimeout'],now:60000});
   const context=vm.createContext({window:{},Date,performance:{now:Date.now},setTimeout,clearTimeout,devicePixelRatio:2});
   vm.runInContext(source('charts.js'),context);
-  let moving=true;
   const row={at:60000,deviceId:'local',cpu:90,gpu:25};
   const {graph}=context.window.createSystemCharts({
-    el,svg:()=>el('svg'),moving:()=>moving,metrics:{cpu:['','cpu'],gpu:['','gpu']},
+    el,svg:()=>el('svg'),moving,metrics:{cpu:['','cpu'],gpu:['','gpu']},
     history:()=>[{at:0},{at:59000,cpu:5,gpu:25},row],
     state:{snapshot:{localDeviceId:'local'},minutes:1}
   });
-  const fast=graph('cpu',row,true), slow=graph('gpu',row,true);
+  return {fast:graph('cpu',row,true), slow:graph('gpu',row,true)};
+}
+
+test('a fast marker stays with its trace without driving other tiles at its rate', t=>{
+  let moving=true;
+  const {fast,slow}=chartTiles(t,()=>moving);
   const trace=fast.querySelector('.sm-trace').times;
   for(let i=0;i<95;i++) t.mock.timers.tick(10);
   assert.ok(trace.length>2);
@@ -54,6 +59,22 @@ test('a fast marker stays with its trace without driving other tiles at its rate
   const count=trace.length;
   t.mock.timers.tick(1000);
   assert.equal(trace.length,count);
+});
+
+test('detached plots stop immediately and connected plots finish once at the local deadline', t=>{
+  const {fast,slow}=chartTiles(t);
+  const detached=fast.querySelector('.sm-trace');
+  const trace=slow.querySelector('.sm-trace').times;
+  t.mock.timers.tick(500);
+  assert.ok(detached.times.length>0 && trace.length>0);
+  detached.isConnected=false;
+  const count=detached.times.length;
+  t.mock.timers.tick(3200);
+  assert.equal(trace.at(-1),3500);
+  const finished=trace.length;
+  t.mock.timers.tick(1000);
+  assert.equal(trace.length,finished);
+  assert.equal(detached.times.length,count);
 });
 
 test('sensor and expanded chart updates preserve the process list until the next ranking', async()=>{
