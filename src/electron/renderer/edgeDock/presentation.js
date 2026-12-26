@@ -629,9 +629,9 @@
       ? projected.find((account) => account.summary.active
         && (account.summary.headlineRemaining !== null || account.summary.headlineIsMoney)) || null
       : null;
-    // A fixed third-party headline must not silently switch to a sibling when
-    // the selected account is hidden, missing, stale or unable to report.
-    const specificMode = id === 'thirdparty' && options.accountMode === 'specific';
+    // An explicit headline is tied to the selected account even if it is
+    // hidden, missing, stale or unable to report.
+    const specificMode = dockItems.supportsSpecificAccount(id) && options.accountMode === 'specific';
     const specificAccount = specificMode
       ? projected.find((account) => options.accountKey && account.record.accountKey === options.accountKey) || null
       : null;

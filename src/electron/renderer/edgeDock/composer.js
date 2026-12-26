@@ -447,7 +447,7 @@
           void updateItem(id, { accountMode });
         }));
       }
-      if (!limitsOnly && item.provider === 'thirdparty') {
+      if (!limitsOnly && itemsApi.supportsSpecificAccount(item.provider)) {
         pane.append(choiceRow('settings.edgeDock.limitValue', item.accountMode, [
           { value: 'lowest', labelKey: 'trayComposer.account.lowest' },
           { value: 'specific', labelKey: 'trayComposer.account.specific' }
