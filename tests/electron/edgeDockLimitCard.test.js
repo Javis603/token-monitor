@@ -4003,6 +4003,7 @@ test('Limits marks reset pace and the quota gap without changing the reading dir
     assert.equal(row.find('limit-meter').style['--limit-window-pace'], marker);
     assert.equal(row.find('limit-meter').getAttribute('role'), 'img');
     assert.equal(row.find('limit-meter').getAttribute('aria-label'), '60% of the window left');
+    assert.deepEqual(row.textOf('limit-detail-tooltip-full'), ['60% of the window left']);
     assert.deepEqual(row.textOf('limit-window-pace'), ['Est. quota ahead by 25 pp']);
     assert.deepEqual(limitWindowNode('Session', { ...window, remainingPercent: 80 }, '#aabbcc')
       .textOf('limit-window-pace'), ['Est. reset ahead by 20 pp']);

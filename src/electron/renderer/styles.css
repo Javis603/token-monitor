@@ -7377,6 +7377,9 @@ html.is-windows .limit-live-badge {
 }
 .limit-meter.has-window-pace {
   position: relative;
+  display: block;
+  width: 100%;
+  height: 6px;
 }
 .limit-meter.has-window-pace::after {
   position: absolute;

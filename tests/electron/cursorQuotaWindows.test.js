@@ -20,6 +20,7 @@ test('Cursor quota rows display the period and retain their saved visibility ide
       providerWindowLabel: (provider, window, fallback) => limitWindowLabel(provider.provider, window, fallback),
       providerWindowText: () => ({ value: null, detail: '' }),
       motion: { remainingPercent: window => window.remainingPercent, displayPercent: value => value, windowKey: label => label },
+      quotaPaceRemainingPercent: () => null,
       ...require('../../src/electron/renderer/limits/displayMode'),
       formatPercent: value => `${Math.round(value)}%`,
       colorWithAlpha: value => value, applyBarScale() {}

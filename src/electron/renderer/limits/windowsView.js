@@ -675,7 +675,7 @@
         meter.classList.add('has-window-pace');
         meter.style.setProperty('--limit-window-pace', `${showUsed ? 100 - pace : pace}%`);
         meter.setAttribute('role', 'img');
-        meter.setAttribute('aria-label', t('limits.windowPace.timeLeft', { percent: formatPercent(pace) }));
+        setDetailTooltip(meter, [{ full: t('limits.windowPace.timeLeft', { percent: formatPercent(pace) }) }]);
 
         const status = document.createElement('div');
         status.className = 'limit-window-pace';
