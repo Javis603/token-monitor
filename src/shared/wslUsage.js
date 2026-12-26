@@ -135,7 +135,7 @@ function probeWslState(deps = {}) {
 }
 
 async function collectWslUsage(options = {}, deps = {}) {
-  const { clients, trackedClients = clients, allTimeSince, commandTimeoutMs, allTimeTimeoutMs = commandTimeoutMs, runTokscale, logger, decoratePeriods } = options;
+  const { clients, trackedClients = clients, allTimeSince, commandTimeoutMs, allTimeTimeoutMs = commandTimeoutMs, runTokscale, scanWindows, logger, decoratePeriods } = options;
   const existsSync = deps.existsSync || fs.existsSync;
   const readdirSync = deps.readdirSync || fs.readdirSync;
   const bundle = emptyWslBundle();
@@ -163,17 +163,22 @@ async function collectWslUsage(options = {}, deps = {}) {
     // Keep the empty guard because an empty --client expands to all clients.
     if (clientsCsv.length === 0 || typeof runTokscale !== 'function') continue;
     try {
-      // Serial on purpose (issue #15): never run these concurrently.
-      const todayJson = await runTokscale({ clients: clientsCsv, flags: ['--today', '--home', home], commandTimeoutMs, signal: options.signal });
+      let reports = await scanWindows?.(clientsCsv, { home });
       throwIfAborted(options.signal, 'WSL usage scan aborted');
-      const monthJson = await runTokscale({ clients: clientsCsv, flags: ['--month', '--home', home], commandTimeoutMs, signal: options.signal });
-      throwIfAborted(options.signal, 'WSL usage scan aborted');
-      const allTimeJson = await runTokscale({ clients: clientsCsv, flags: ['--since', allTimeSince, '--home', home], commandTimeoutMs: allTimeTimeoutMs, signal: options.signal });
-      throwIfAborted(options.signal, 'WSL usage scan aborted');
+      if (!reports) {
+        // Older binaries need three serial scans (issue #15).
+        const today = await runTokscale({ clients: clientsCsv, flags: ['--today', '--home', home], commandTimeoutMs, signal: options.signal });
+        throwIfAborted(options.signal, 'WSL usage scan aborted');
+        const month = await runTokscale({ clients: clientsCsv, flags: ['--month', '--home', home], commandTimeoutMs, signal: options.signal });
+        throwIfAborted(options.signal, 'WSL usage scan aborted');
+        const allTime = await runTokscale({ clients: clientsCsv, flags: ['--since', allTimeSince, '--home', home], commandTimeoutMs: allTimeTimeoutMs, signal: options.signal });
+        throwIfAborted(options.signal, 'WSL usage scan aborted');
+        reports = { today, month, allTime };
+      }
       const periods = {
-        today: extractUsageFromTokscale(todayJson),
-        month: extractUsageFromTokscale(monthJson),
-        allTime: extractUsageFromTokscale(allTimeJson)
+        today: extractUsageFromTokscale(reports.today),
+        month: extractUsageFromTokscale(reports.month),
+        allTime: extractUsageFromTokscale(reports.allTime)
       };
       if (typeof decoratePeriods === 'function') decoratePeriods(periods, home);
       bundle.today = mergePeriods(bundle.today, periods.today);

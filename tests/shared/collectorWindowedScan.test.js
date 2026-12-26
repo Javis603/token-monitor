@@ -125,6 +125,31 @@ test('a full tick reads every period from one windowed scan in the captured cale
   assert.equal(requests[0].clients, 'claude');
 });
 
+test('each running WSL home publishes three calendar windows from one scoped scan', async () => {
+  const { collectWslUsage } = require('../../src/shared/wslUsage');
+  const home = ['', '', 'wsl$', 'Ubuntu', 'home', 'alice'].join(String.fromCharCode(92));
+  const deps = {
+    platform: 'win32',
+    exec: (cmd) => cmd === 'reg' ? 'Lxss' : 'Ubuntu\n',
+    readdirSync: () => ['alice'],
+    existsSync: (file) => file === [home, '.claude', 'projects'].join(String.fromCharCode(92))
+  };
+  const wsl = { today: report(2), month: report(30), allTime: report(500) };
+  await withSpawn((args) => ({ stdout: JSON.stringify(args.includes('--home')
+    ? (args.includes('--window') ? { schemaVersion: 1, windows: wsl } : wsl[args.includes('--today') ? 'today' : args.includes('--month') ? 'month' : 'allTime'])
+    : WINDOWED) }), async (calls, { collectUsageOnce }) => {
+    const result = await collectUsageOnce(baseOptions({
+      wslScanEnabled: true,
+      collectWslUsage: (options) => collectWslUsage(options, deps)
+    }));
+    const scoped = scanCalls(calls).filter((args) => args.includes('--home'));
+    assert.equal(scoped.length, 1);
+    assert.equal(scoped[0][scoped[0].indexOf('--home') + 1], home);
+    assert.deepEqual(scoped[0].filter((arg, i, args) => arg === '--window' || args[i - 1] === '--window'), WINDOW_FLAGS);
+    assert.deepEqual([result.today.totalTokens, result.month.totalTokens, result.allTime.totalTokens], [3, 50, 800]);
+  });
+});
+
 test('a windowed result missing a window fails the tick instead of publishing the rest', async () => {
   // Absent, or present without the entries every report carries: neither may
   // publish as zero All Time usage.

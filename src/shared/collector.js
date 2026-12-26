@@ -573,7 +573,7 @@ function isUnknownTokscaleWindowError(error) {
 
 // Resolves to the reports keyed by window name, or null when this binary has no
 // windowed mode. Malformed output is an error, not a silent fallback.
-async function runTokscaleWindows({ windows, ...input }) {
+async function runTokscaleWindows({ windows, flags = [], ...input }) {
   const { identity } = tokscaleCommand();
   if (tokscaleWindowSupport.get(identity) === false) return null;
   const leadingFlags = windows.flatMap(({ name, since = '', until = '' }) => ['--window', `${name}:${since}:${until}`]);
@@ -583,7 +583,7 @@ async function runTokscaleWindows({ windows, ...input }) {
   };
   let json;
   try {
-    json = await runTokscale({ ...input, flags: [], leadingFlags, emptyResult });
+    json = await runTokscale({ ...input, flags, leadingFlags, emptyResult });
   } catch (error) {
     if (!isUnknownTokscaleWindowError(error)) throw error;
     tokscaleWindowSupport.set(identity, false);
@@ -1182,15 +1182,19 @@ async function collectUsageOnce(options) {
   // The full tick's Today, Month, All Time and native-range days from one scan,
   // in the calendar this collection captured. Null when the binary has no
   // windowed mode.
-  const runFullWindowsFn = async (clientsCsv) => {
+  const runFullWindowsFn = async (clientsCsv, { home } = {}) => {
     if (!runTokscaleWindowsScan) return null;
-    const plan = planScanWindows(periodWindows.today.key, allTimeSince, options);
+    const plan = planScanWindows(periodWindows.today.key, allTimeSince, home ? {} : options);
     if (!plan) return null;
     const { windows } = plan;
-    const includesCursor = cursorSnapshot && normalizeClientsCsv(clientsCsv).split(',').includes('cursor');
+    const includesCursor = !home && cursorSnapshot && normalizeClientsCsv(clientsCsv).split(',').includes('cursor');
     const scanClients = includesCursor ? withoutCursor(clientsCsv) : clientsCsv;
     const reports = scanClients
-      ? await runTokscaleWindowsScan({ clients: scanClients, windows, antigravityAcpPaths, commandTimeoutMs: allTimeTimeoutMs, signal: options.signal, timeZone: periodWindows.timeZone })
+      ? await runTokscaleWindowsScan({
+        clients: scanClients, windows, antigravityAcpPaths: home ? [] : antigravityAcpPaths,
+        ...(home ? { flags: ['--home', home], offline: Boolean(cursorSnapshot) } : {}),
+        commandTimeoutMs: allTimeTimeoutMs, signal: options.signal, timeZone: periodWindows.timeZone
+      })
       : Object.fromEntries(windows.map(({ name }) => [name, { entries: [] }]));
     if (!reports) return null;
     assertCollectionCalendar();
@@ -1626,7 +1630,7 @@ async function collectUsageOnce(options) {
   let wslBundle = emptyWslBundle();
   let wslDetected = [];
   if (normalizedClients && options.wslScanEnabled === true) {
-    if (options.refreshWsl) {
+    if (options.refreshWsl || (!options.wslAnchor && !anchorUsed)) {
       const wslResult = await collectWsl({
         clients: normalizedClients,
         trackedClients: normalizedClients,
@@ -1635,6 +1639,7 @@ async function collectUsageOnce(options) {
         allTimeTimeoutMs,
         signal: options.signal,
         runTokscale: runTokscaleFn,
+        scanWindows: runFullWindowsFn,
         logger: options.logger,
         decoratePeriods: (periods, home) => applySessionMetadata(periods, home, { scopedHome: true, resolveProjects: projectsEnabled })
       });
@@ -1642,20 +1647,6 @@ async function collectUsageOnce(options) {
       wslDetected = wslResult.detected;
     } else if (options.wslAnchor) {
       wslBundle = options.wslAnchor;
-    } else if (!anchorUsed) {
-      const wslResult = await collectWsl({
-        clients: normalizedClients,
-        trackedClients: normalizedClients,
-        allTimeSince,
-        commandTimeoutMs,
-        allTimeTimeoutMs,
-        signal: options.signal,
-        runTokscale: runTokscaleFn,
-        logger: options.logger,
-        decoratePeriods: (periods, home) => applySessionMetadata(periods, home, { scopedHome: true, resolveProjects: projectsEnabled })
-      });
-      wslBundle = wslResult.bundle;
-      wslDetected = wslResult.detected;
     }
   }
   // The host periods are already normalized. Re-normalizing them here walked
