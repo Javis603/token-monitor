@@ -618,9 +618,10 @@ function createSyncContentRuntime({
             baseRevision: base.revisions[kind], value: normalizeValue(kind, value)
           });
           assertCurrent(captured);
+          // Main sends this revision with the applied values in settings:push.
+          // A separate status push here would let an editor pair it with the old list.
           documents[kind] = document(kind, result);
           error = '';
-          emit();
         } catch (failure) {
           if (isCurrent(captured)) error = failure.code || 'unreachable';
           emit();
