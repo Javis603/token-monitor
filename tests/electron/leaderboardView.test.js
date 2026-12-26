@@ -167,7 +167,7 @@ async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devic
   t.after(() => { delete global.IntersectionObserver; });
   const settle = () => new Promise(resolve => { setImmediate(resolve); });
   const place = index => ({ id: index + 1, login: `dev-${index + 1}`, name: '', rank: index + 1, tokens: 1000 - index, cost: 1, trend, tools: [] });
-  const page = { watched, offsets: [], previews: 0, time: 1e6, language: 'en', document, panel, headline, tabs, settle,
+  const page = { watched, offsets: [], saved: null, previews: 0, time: 1e6, language: 'en', document, panel, headline, tabs, settle,
     rows: () => panel.querySelector('.leaderboard-list').children.filter(node => node.classList.contains('leaderboard-row')),
     scrollTo(top) { panel.querySelector('.leaderboard-list').scrollTop = top; },
     async scrollOn() { page.scrollTo(500); watched[0].seen([{ isIntersecting: true }]); await settle(); } };
@@ -177,8 +177,9 @@ async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devic
     refresh: () => calls.status(),
     person: async () => page.person,
     signOut: async () => { page.signedOut = true; return { ...await calls.status(), phase: 'signed_out' }; },
-    async board({ offset }) {
+    async board({ offset, following }) {
       page.offsets.push(offset);
+      page.following = following;
       const rows = Array.from({ length: Math.min(50, people - offset) }, (_, index) => place(offset + index)).filter(row => !gone.includes(row.rank));
       return { builtAt: 1, rows, people, tokens: 1, cost: 1, near: rows.filter(row => me && Math.abs(row.rank - me) < 3) };
     }
@@ -186,7 +187,7 @@ async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devic
   // The calendar arrives as markup, which these elements cannot read.
   const charts = { computeHeatmapIntensities: days => days, contribHeatmap: days => days, heatmapSvg: days => days, modelColor: () => '', modelVendorFor: () => '' };
   page.view = createLeaderboardView({
-    document, api: { leaderboard: (action, query) => calls[action](query), onLeaderboardPush(run) { page.push = run; } }, storage: { getItem: () => null }, charts, counters: { animate() {}, cancel() {} }, domApi,
+    document, api: { leaderboard: (action, query) => calls[action](query), onLeaderboardPush(run) { page.push = run; } }, storage: { getItem: () => page.saved, setItem: (_key, value) => { page.saved = value; } }, charts, counters: { animate() {}, cancel() {} }, domApi,
     els: { panel, headline, tabs, shell }, translate: (key, { value, rank } = {}) => `${page.language}:${key}${rank ? ` ${value} ${rank}` : ''}`, getLocale: () => page.language,
     formatTokens: value => `${value} short`, formatFullTokens: value => `${value} tokens`, formatCost: value => `$${value}`, toolColor: () => '', toolLabel: id => id, hasToolIcon: () => false, now: () => page.time
   });
@@ -207,6 +208,22 @@ test('a longer list keeps its rows and pictures, and does not end where someone 
   assert.equal(page.rows()[0], first);
   assert.equal(first.querySelector('img'), picture);
   assert.equal(page.panel.querySelector('.leaderboard-more'), null);
+});
+
+test('following keeps the GitHub id, which stays the same when a login changes', async (t) => {
+  const page = await openBoard(t);
+  const press = async (selector) => { page.panel.querySelector(selector).fire('click'); await page.settle(); };
+  for (const saved of ['[3]', '[]']) {
+    page.rows()[2].fire('click');
+    await page.settle();
+    await press('.leaderboard-follow');
+    assert.equal(page.saved, saved);
+    await press('.back-home-button');
+    page.time += 3_600_000;
+    page.view.show();
+    await page.settle();
+    assert.deepEqual(page.following, JSON.parse(saved));
+  }
 });
 
 test('a refresh waits while someone is further down a long list', async (t) => {

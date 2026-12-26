@@ -283,10 +283,11 @@
     const boardKey = () => `${period}|${sort}|${scope}`;
     const nearRows = () => near.get(`${period}|${sort}`) || [];
     const ownRow = () => nearRows().find(isMe);
+    /** GitHub ids, because a login can be given up and taken by someone else. */
     const following = () => {
       try {
         const saved = JSON.parse(storage.getItem(FOLLOWING_KEY) || '[]');
-        return Array.isArray(saved) ? saved.filter(login => typeof login === 'string') : [];
+        return Array.isArray(saved) ? saved.filter(Number.isSafeInteger) : [];
       } catch {
         return [];
       }
@@ -410,7 +411,7 @@
       else boards.set(key, { loading: true, rows: null });
       try {
         const offset = more ? held.end : 0;
-        const next = await api.leaderboard('board', { period, sort, scope, offset, logins: following() });
+        const next = await api.leaderboard('board', { period, sort, scope, offset, following: following() });
         // Counted in places, because someone who just left the ranking is missing from the rows.
         const end = offset + PAGE_SIZE;
         const done = !paged || end >= next.people;
@@ -754,10 +755,10 @@
     function paintPerson() {
       const { row, detail, failed } = person;
       const mine = isMe(row);
-      const followed = following().includes(row.login);
+      const followed = following().includes(row.id);
       const action = mine ? button('leaderboard-link', t('leaderboard.manage'), () => { float?.close(); open('manage'); })
         : button(`leaderboard-link leaderboard-follow${followed ? ' is-followed' : ''}`, t(followed ? 'leaderboard.unfollow' : 'leaderboard.follow'), () => {
-          storage.setItem(FOLLOWING_KEY, JSON.stringify(followed ? following().filter(login => login !== row.login) : [...following(), row.login]));
+          storage.setItem(FOLLOWING_KEY, JSON.stringify(followed ? following().filter(id => id !== row.id) : [...following(), row.id]));
           for (const key of boards.keys()) if (key.endsWith('|following')) boards.delete(key);
           paint();
         });
