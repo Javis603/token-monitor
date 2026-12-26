@@ -7,7 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { connectLeaderboard, leaderboardUrl } = require('../../src/electron/leaderboard/index.mts');
 const domApi = require('../../src/electron/renderer/domReconcile');
-const { costFormatter, createLeaderboardView, dailyMix, figureDays, latestDay, mixOf, noticeKey, rankLine } = require('../../src/electron/renderer/leaderboardView');
+const { boardFreshFrom, costFormatter, createLeaderboardView, dailyMix, extendBoard, figureDays, latestDay, mixOf, noticeKey, rankLine } = require('../../src/electron/renderer/leaderboardView');
 const { translate } = require('../../src/electron/renderer/i18n');
 const { Element } = require('../helpers/notchPanel');
 
@@ -137,8 +137,8 @@ test('the rank line puts the best rank on top and needs two points', () => {
 });
 
 /** The page over a ranking of `people` places; those in `gone` left since it was built. `me` is this person's place. */
-async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devices = [] } = {}) {
-  const document = { activeElement: null, hidden: false };
+async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = [], devices = [] } = {}) {
+  const document = Object.assign(new EventTarget(), { activeElement: null, hidden: false, defaultView: new EventTarget() });
   document.createElementNS = (_space, tag) => document.createElement(tag);
   document.createElement = tag => {
     const node = new Element(tag, document);
@@ -179,11 +179,12 @@ async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devic
     refresh: () => calls.status(),
     person: async () => page.person,
     signOut: async () => { page.signedOut = true; return { ...await calls.status(), phase: 'signed_out' }; },
-    async board({ offset, following }) {
+    async board({ offset, following, refresh }) {
       page.offsets.push(offset);
       page.following = following;
       const rows = Array.from({ length: Math.min(50, people - offset) }, (_, index) => place(offset + index)).filter(row => !gone.includes(row.rank));
-      return { builtAt: 1, rows, people, tokens: 1, cost: 1, near: rows.filter(row => me && Math.abs(row.rank - me) < 3) };
+      if (page.respond) return page.respond({ offset, refresh, rows, place });
+      return { version: 2, builtAt: page.time - age, rows, people, tokens: 1, cost: 1, near: rows.filter(row => me && Math.abs(row.rank - me) < 3) };
     }
   };
   // The calendar arrives as markup, which these elements cannot read.
@@ -212,6 +213,47 @@ test('a longer list keeps its rows and pictures, and does not end where someone 
   assert.equal(page.panel.querySelector('.leaderboard-more'), null);
 });
 
+test('a stale second page cannot drop the person who moved into 51st place', async (t) => {
+  const page = await openBoard(t, { people: 51 });
+  page.respond = ({ refresh, rows, place }) => ({
+    version: refresh ? 2 : 1, builtAt: 1, people: 51, rows: refresh ? rows : [place(49)]
+  });
+  await page.scrollOn();
+  assert.deepEqual(page.offsets, [0, 50, 50]);
+  assert.equal(page.rows().length, 51);
+  assert.match(page.rows().at(-1).textContent, /dev-51/);
+});
+
+test('a departure during pagination replaces the old prefix even with the same build time', async (t) => {
+  const page = await openBoard(t, { people: 52 });
+  page.respond = ({ offset, place }) => ({
+    version: 3, builtAt: 1, people: 51, near: [], tokens: 1, cost: 1,
+    rows: Array.from({ length: Math.min(50, 51 - offset) }, (_, i) => ({ ...place(offset + i + 1), rank: offset + i + 1 }))
+  });
+  await page.scrollOn();
+  assert.equal(page.rows().length, 51);
+  assert.match(page.rows()[0].textContent, /dev-2/);
+  assert.match(page.rows().at(-1).textContent, /dev-52/);
+  assert.equal(page.panel.querySelector('.leaderboard-more'), null);
+});
+
+test('a second change during page recovery discards the partial replay and bounds deep reads', async () => {
+  const requests = [];
+  const read = async (offset, refresh) => {
+    requests.push([offset, refresh]);
+    return { version: offset === 50 ? 4 : 3, rows: [offset], people: 500 };
+  };
+  const held = { version: 2, rows: [0, 50], end: 100 };
+  const restarted = await extendBoard(held, read);
+  assert.deepEqual(requests, [[100, false], [0, true], [50, true]]);
+  assert.deepEqual([restarted.rows, restarted.end, restarted.done], [[0], 50, false]);
+  assert.deepEqual(held.rows, [0, 50]);
+  requests.length = 0;
+  const deep = await extendBoard({ ...held, end: 400 }, read);
+  assert.deepEqual(requests, [[400, false], [0, true]]);
+  assert.deepEqual(deep.rows, [0]);
+});
+
 test('following keeps the GitHub id, which stays the same when a login changes', async (t) => {
   const page = await openBoard(t);
   const press = async (selector) => { page.panel.querySelector(selector).fire('click'); await page.settle(); };
@@ -237,17 +279,143 @@ test('Follow is about the person on screen, also when someone else took the name
   assert.equal(page.saved, '[900]');
 });
 
+test('returning to a visible leaderboard refreshes once after a minute, without opening it again', async (t) => {
+  const page = await openBoard(t);
+  const focus = () => page.document.defaultView.dispatchEvent(new Event('focus'));
+  const visibility = () => page.document.dispatchEvent(new Event('visibilitychange'));
+  page.time += 59_999;
+  focus();
+  page.time++;
+  page.document.hidden = true;
+  visibility();
+  focus();
+  assert.deepEqual(page.offsets, [0]);
+  page.document.hidden = false;
+  visibility();
+  focus();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0]);
+  page.time += 60_000;
+  focus();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0, 0]);
+  page.view.openAccount();
+  page.time += 60_000;
+  focus();
+  page.view.hide();
+  visibility();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0, 0]);
+});
+
+test('missing, invalid or future build times cannot extend freshness beyond receipt', () => {
+  for (const builtAt of [null, undefined, 0, -1, 1.5, '123', NaN, 100_001]) {
+    assert.equal(boardFreshFrom(builtAt, 100_000, false), 100_000);
+  }
+  assert.equal(boardFreshFrom(41_000, 100_000, true), 41_000);
+});
+
+test('a cached ranking only has the remainder of its minute on return', async (t) => {
+  const page = await openBoard(t, { age: 59_000 });
+  const focus = () => page.document.defaultView.dispatchEvent(new Event('focus'));
+  page.time += 999;
+  focus();
+  assert.deepEqual(page.offsets, [0]);
+  page.time++;
+  focus();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0]);
+});
+
+test('an overdue build refreshes on return without repeating the same uncached request on focus', async (t) => {
+  const page = await openBoard(t, { age: 90_000 });
+  const focus = () => page.document.defaultView.dispatchEvent(new Event('focus'));
+  focus();
+  await page.settle();
+  focus();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0]);
+  page.time += 5_000;
+  focus();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0, 0]);
+});
+
 test('a refresh waits while someone is further down a long list', async (t) => {
   const page = await openBoard(t);
   await page.scrollOn();
   page.time += 3_600_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
   page.view.show();
   await page.settle();
   assert.equal(page.rows().length, 100);
   page.scrollTo(0);
-  page.view.show();
+  page.document.dispatchEvent(new Event('scroll'));
   await page.settle();
   assert.deepEqual(page.offsets, [0, 50, 0]);
+  assert.equal(page.rows().length, 50);
+});
+
+test('scrolling down during a return request keeps the expanded list until the next scroll to the top', async (t) => {
+  const page = await openBoard(t);
+  await page.scrollOn();
+  page.scrollTo(0);
+  page.time += 60_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  page.scrollTo(500);
+  await page.settle();
+  assert.equal(page.rows().length, 100);
+  page.scrollTo(0);
+  page.document.dispatchEvent(new Event('scroll'));
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50, 0, 0]);
+  assert.equal(page.rows().length, 50);
+});
+
+test('a missed intersection during a return refresh can still load the next page', async (t) => {
+  const page = await openBoard(t);
+  await page.scrollOn();
+  page.scrollTo(0);
+  page.time += 60_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  const observer = page.watched[0];
+  page.scrollTo(6000);
+  observer.seen([{ isIntersecting: true }]);
+  await page.settle();
+  assert.notEqual(page.watched[0], observer, 'observe again even when the last row never left view');
+  page.watched[0].seen([{ isIntersecting: true }]);
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50, 0, 100]);
+  assert.equal(page.rows().length, 120);
+});
+
+test('returning while a profile is open refreshes the long list on scrolling back to the top', async (t) => {
+  const page = await openBoard(t);
+  await page.scrollOn();
+  page.person = personPage({ id: 53, login: 'dev-53' });
+  page.rows()[52].fire('click');
+  await page.settle();
+  page.time += 60_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  page.panel.querySelector('.back-home-button').fire('click');
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50]);
+  page.scrollTo(0);
+  page.document.dispatchEvent(new Event('scroll'));
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50, 0]);
+});
+
+test('a return to the top during pagination refreshes once after the page arrives', async (t) => {
+  const page = await openBoard(t);
+  await page.scrollOn();
+  page.time += 60_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  page.watched[0].seen([{ isIntersecting: true }]);
+  page.scrollTo(0);
+  page.document.dispatchEvent(new Event('scroll'));
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50, 100, 0]);
   assert.equal(page.rows().length, 50);
 });
 

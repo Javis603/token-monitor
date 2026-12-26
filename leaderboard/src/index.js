@@ -8,16 +8,28 @@ import { loadPrices, modelNames, updatePrices } from './prices.js';
 import { getBoard, getMix, getPeople, getPerson, search } from './public.js';
 import { handleUpload } from './upload.js';
 
-// Workers Cache answers repeat reads without running this Worker, and runs it once
-// when many people ask for the same thing. An answer lives as long as a ranking does.
-// Do not keep it longer and count on a rebuild to refresh it: on the real service
-// invalidate() from the scheduled job left answers from several rankings ago.
-const PUBLIC_CACHE = { 'cache-control': 'public, max-age=60', 'cache-tag': PUBLIC_TAG };
+// A read started before a deletion can finish after the purge. Count the read
+// against the minute promised on leaving, including background revalidation.
+function publicCache(started) {
+  const remaining = 60 - Math.ceil((Date.now() - started) / 1000);
+  if (remaining <= 0) return {};
+  const fresh = Math.min(30, remaining);
+  // Workers Cache can otherwise serve stale data indefinitely on a failed fill.
+  const stale = remaining - fresh;
+  const background = stale ? `, stale-while-revalidate=${stale}` : '';
+  return { 'cache-control': `public, max-age=${fresh}${background}, stale-if-error=${stale}`, 'cache-tag': PUBLIC_TAG };
+}
+
 // The daily one of the two schedules in wrangler.toml.
 const PRICE_CRON = '40 19 * * *';
 
 const signedIn = (handler) => async (call) => json(200, await handler(call, await requireKey(call.request, call.env.LEADERBOARD, call.now)));
-const publicRead = (handler) => async ({ url, env, now, part }) => json(200, await handler(url, env.LEADERBOARD, now, part), PUBLIC_CACHE);
+const publicRead = (handler) => async ({ url, env, now, part }) => {
+  const result = await handler(url, env.LEADERBOARD, now, part);
+  // Two readers can return on either side of a rebuild in the same minute.
+  // Explicit refreshes keep json()'s no-store default.
+  return json(200, result, url.searchParams.get('refresh') === '1' ? {} : publicCache(now));
+};
 
 // Each address, the methods it takes and what answers it. `part` is what its pattern picks out.
 const ROUTES = [
