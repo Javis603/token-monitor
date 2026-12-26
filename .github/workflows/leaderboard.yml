@@ -51,7 +51,19 @@ jobs:
         run: |
           npx wrangler d1 migrations apply LEADERBOARD --remote
           npx wrangler deploy
-      - name: Check that it answers
+      - name: Check model names and wait for the scheduled ranking publication
         env:
           SERVICE_URL: ${{ vars.TOKEN_MONITOR_LEADERBOARD_URL }}
-        run: curl --fail --silent --show-error --retry 5 --retry-all-errors --output /dev/null "$SERVICE_URL/v1/model-names"
+        run: |
+          curl --fail --silent --show-error --retry 5 --retry-all-errors --output /dev/null "$SERVICE_URL/v1/model-names"
+          expected=$(node --input-type=module -e "import { BOARD_FORMAT } from './src/boards.js'; console.log(BOARD_FORMAT)")
+          for attempt in {1..12}; do
+            if actual=$(curl --fail --silent --show-error --max-time 10 --output /dev/null \
+              --write-out '%header{x-board-format}' "$SERVICE_URL/v1/board?refresh=1&deploy=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$attempt") &&
+              [[ "$actual" == "$expected" ]]; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Timed out waiting for ranking format $expected" >&2
+          exit 1

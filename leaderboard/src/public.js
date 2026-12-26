@@ -1,7 +1,7 @@
 // Everything a visitor can read without signing in. Rows are built field by field:
 // never spread an account row into a response.
 import { HttpError } from './http.js';
-import { PERIODS, SORTS, trendColumn } from './boards.js';
+import { BOARD_FORMAT, PERIODS, SORTS, trendColumn } from './boards.js';
 import { loadPrices } from './prices.js';
 import { parseRows } from './upload.js';
 import { OTHER, addDays, addSummaries, allTimeTypes, byTokens, localDay, mergeRows, streaks, summarize, typesOf, weekStart } from './usage.js';
@@ -15,11 +15,69 @@ const USD = 1e6;
 const dollars = (micro) => Math.round(micro / USD * 100) / 100;
 const PERSON = 'id, login, name, status, utc_offset, by_month, recent, show_live, live_at, live_tool, day_key, week_key';
 
-async function readBoard(db, key, sort) {
-  const row = await db.prepare(`SELECT built_at, data, (SELECT value FROM meta WHERE key = 'board_version') AS version
-    FROM boards WHERE key = ? AND sort = ?`).bind(key, sort).first();
-  return row && { builtAt: row.built_at, version: Number(row.version), ...JSON.parse(row.data) };
+// Check the format in the same D1 snapshot as the ranks. Only the scheduled
+// job rebuilds them, so a burst of readers cannot start concurrent scans.
+async function readRankings(db, statements) {
+  const [{ results: [publication] }, ...answers] = await db.batch([
+    db.prepare(`SELECT (SELECT value FROM meta WHERE key = 'board_format') AS format,
+      (SELECT value FROM meta WHERE key = 'board_version') AS version, built_at
+      FROM boards WHERE sort IN ('tokens', 'cost') LIMIT 1`),
+    ...statements
+  ]);
+  if (publication && publication.format !== BOARD_FORMAT) {
+    throw new HttpError(503, 'rebuilding', { retryAfter: 60 });
+  }
+  return { builtAt: publication?.built_at ?? null, version: Number(publication?.version ?? 0), boards: answers.map(answer => answer.results) };
 }
+
+// A removal shortens just its own part. Count the places actually left in earlier
+// parts, including for pages and neighbourhoods that now straddle a boundary.
+// Read the totals and matching parts in one snapshot, even across a rebuild.
+function boardQuery(db, period, sort, { offset = 0, near, ids }) {
+  const parts = `SELECT key, built_at, people AS n, tokens, cost
+    FROM boards WHERE sort = ?2 AND key GLOB ?1`;
+  const starts = `SELECT *, coalesce(sum(n) OVER (ORDER BY length(key), key
+    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS start FROM (${parts})`;
+  const match = ids
+    ? "EXISTS (SELECT 1 FROM json_each(b.data, '$.ids') WHERE value IN (SELECT value FROM json_each(?3)))"
+    : 'p.start < target + ?4 AND p.start + p.n > target - ?5';
+  const target = near
+    ? `(SELECT start + j.key FROM positions JOIN boards AS r USING (key), json_each(r.data, '$.ids') AS j
+        WHERE r.sort = ?2 AND j.value = ?3 LIMIT 1)`
+    : '?3';
+  const bounds = ids ? '' : `CROSS JOIN (SELECT ${target} AS target)`;
+  const query = db.prepare(`SELECT * FROM (
+    WITH positions AS (${starts})
+    SELECT p.*, ${ids ? '' : 'target,'} CASE WHEN ${match} THEN b.data END AS data
+    FROM positions AS p JOIN boards AS b ON b.key = p.key AND b.sort = ?2 ${bounds}
+    ORDER BY p.start)`);
+  const args = [`${period}:*`, sort];
+  return ids ? query.bind(...args, JSON.stringify(ids))
+    : query.bind(...args, near ?? offset, near ? NEAR + 1 : PAGE, near ? NEAR : 0);
+}
+
+function selectRows(parts, { near, ids } = {}) {
+  const target = parts[0]?.target;
+  const first = near ? target - NEAR : target;
+  const end = near ? target + NEAR + 1 : target + PAGE;
+  const rows = [];
+  for (const { start, data } of parts) {
+    if (!data) continue;
+    const part = JSON.parse(data);
+    const from = ids ? 0 : Math.max(0, first - start);
+    const to = ids ? part.ids.length : Math.min(part.ids.length, end - start);
+    for (let i = from; i < to; i++) {
+      const id = part.ids[i];
+      if (ids && !ids.has(id)) continue;
+      const rank = start + i + 1;
+      rows.push({ id, rank, tokens: part.t[i], cost: dollars(part.c[i]), unpricedTokens: part.u[i],
+        ...(part.prev[i] ? { move: part.prev[i] - rank } : {}) });
+    }
+  }
+  return rows;
+}
+
+const sum = (parts, key) => parts.reduce((total, part) => total + part[key], 0);
 
 function checkPeriod(value) {
   if (PERIODS.includes(value)) return value;
@@ -44,27 +102,21 @@ function summaryFor(account, period, now) {
   return byMonth[localDay(now, account.utc_offset).slice(0, 7)];
 }
 
-const figures = (board, index) => ({
-  rank: index + 1, tokens: board.t[index], cost: dollars(board.c[index]), unpricedTokens: board.u[index],
-  ...(board.prev[index] ? { move: board.prev[index] - index - 1 } : {})
-});
-
-// positions: where on the board the wanted people are, best first.
-async function hydrate(db, board, positions, { period, sort }, now) {
-  if (!positions.length) return [];
-  const ids = positions.map(position => board.ids[position]);
+async function hydrate(db, rows, { period, sort }, now) {
+  if (!rows.length) return [];
+  const ids = rows.map(row => row.id);
   const { results } = await db.prepare(`SELECT ${PERSON}, trend FROM accounts WHERE status = 'ok' AND id IN (SELECT value FROM json_each(?))`)
     .bind(JSON.stringify(ids)).all();
   const people = new Map(results.map(row => [row.id, row]));
-  return positions.flatMap((position) => {
-    const account = people.get(board.ids[position]);
+  return rows.flatMap((row) => {
+    const account = people.get(row.id);
     if (!account) return [];
     const mix = summaryFor(account, period, now) || summarize([]);
     return [{
-      ...identity(account, now), ...figures(board, position),
+      ...identity(account, now), ...row,
       tools: byTokens(mix.c).slice(0, 4).map(([name, [tokens]]) => ({ name, tokens })),
       model: byTokens(mix.m)[0]?.[0] || OTHER,
-      ...(PERIODS.indexOf(period) >= 2 ? { trend: trendOf(account.trend, sort, period, position + 1, now).slice(-14).map(([, rank]) => rank) } : {})
+      ...(PERIODS.indexOf(period) >= 2 ? { trend: trendOf(account.trend, sort, period, row.rank, now).slice(-14).map(([, rank]) => rank) } : {})
     }];
   });
 }
@@ -98,23 +150,19 @@ const BY_LOGIN = "FROM accounts WHERE login_key = ? AND status = 'ok' ORDER BY s
 export async function getBoard(url, db, now) {
   const period = checkPeriod(url.searchParams.get('period') || 'month');
   const sort = checkSort(url.searchParams.get('sort') || 'tokens');
-  const board = await readBoard(db, period, sort);
-  if (!board) return { period, sort, builtAt: null, version: 0, people: 0, rows: [] };
-  let from = Number(url.searchParams.get('offset') || 0);
-  if (!Number.isInteger(from) || from < 0) throw new HttpError(400, 'invalid_offset');
-  let to = from + PAGE;
-  const near = url.searchParams.get('near');
-  if (near) {
-    const account = await db.prepare(`SELECT id ${BY_LOGIN}`).bind(near.toLowerCase()).first();
-    const index = account ? board.ids.indexOf(account.id) : -1;
-    if (index < 0) throw new HttpError(404, 'not_ranked');
-    [from, to] = [Math.max(0, index - NEAR), index + NEAR + 1];
-  }
-  const sum = (column) => column.reduce((total, value) => total + value, 0);
+  const offset = Number(url.searchParams.get('offset') || 0);
+  if (!Number.isSafeInteger(offset) || offset < 0) throw new HttpError(400, 'invalid_offset');
+  const login = url.searchParams.get('near');
+  const account = login && await db.prepare(`SELECT id ${BY_LOGIN}`).bind(login.toLowerCase()).first();
+  const near = account?.id;
+  const { version, boards: [parts] } = await readRankings(db, [boardQuery(db, period, sort, { offset, near })]);
+  if (!parts.length) return { period, sort, builtAt: null, version: 0, people: 0, rows: [] };
+  if (login && (!near || parts[0].target === null)) throw new HttpError(404, 'not_ranked');
+  const rows = selectRows(parts, { near });
   return {
-    period, sort, builtAt: board.builtAt, version: board.version, people: board.ids.length,
-    tokens: sum(board.t), cost: dollars(sum(board.c)),
-    rows: await hydrate(db, board, board.ids.slice(from, to).map((_, index) => from + index), { period, sort }, now)
+    period, sort, builtAt: parts[0].built_at, version, people: sum(parts, 'n'),
+    tokens: sum(parts, 'tokens'), cost: dollars(sum(parts, 'cost')),
+    rows: await hydrate(db, rows, { period, sort }, now)
   };
 }
 
@@ -124,10 +172,9 @@ export async function getPeople(url, db, now) {
   const period = checkPeriod(url.searchParams.get('period') || 'month');
   const sort = checkSort(url.searchParams.get('sort') || 'tokens');
   const wanted = new Set((url.searchParams.get('ids') || '').split(',').slice(0, MOST_FOLLOWED).map(Number));
-  const board = await readBoard(db, period, sort);
-  if (!board) return { period, sort, builtAt: null, rows: [] };
-  const pick = board.ids.flatMap((id, index) => wanted.has(id) ? [index] : []);
-  return { period, sort, builtAt: board.builtAt, rows: await hydrate(db, board, pick, { period, sort }, now) };
+  const { builtAt, boards: [results] } = await readRankings(db, [boardQuery(db, period, sort, { ids: [...wanted] })]);
+  const rows = selectRows(results, { ids: wanted });
+  return { period, sort, builtAt, rows: await hydrate(db, rows, { period, sort }, now) };
 }
 
 export async function search(url, db) {
@@ -153,8 +200,8 @@ export async function getPerson(login, db, now) {
     `source, month, data FROM usage WHERE account_id = (SELECT id ${BY_LOGIN})`]
     .map(query => db.prepare(`SELECT ${query}`).bind(login.toLowerCase())));
   if (!account || account.by_month === '{}') throw new HttpError(404, 'not_found');
-  const boards = await db.batch(SORTS.flatMap(sort => PERIODS.map(period =>
-    db.prepare('SELECT data FROM boards WHERE key = ? AND sort = ?').bind(period, sort))));
+  const { boards } = await readRankings(db, SORTS.flatMap(sort => PERIODS.map(period =>
+    boardQuery(db, period, sort, { near: account.id }))));
   await loadPrices(db);
   const today = localDay(now, account.utc_offset);
   const rows = parseRows(usage.results);
@@ -166,10 +213,11 @@ export async function getPerson(login, db, now) {
   const peak = days.reduce((best, [date, { t: [value] }]) => value > best.tokens ? { date, tokens: value } : best, { date: null, tokens: 0 });
   const bySort = (list) => Object.fromEntries(SORTS.map(sort => [sort, Object.fromEntries(list(sort))]));
   const periods = bySort(sort => PERIODS.flatMap((period, index) => {
-    const row = boards[SORTS.indexOf(sort) * PERIODS.length + index].results[0];
-    const board = row && JSON.parse(row.data);
-    const position = board ? board.ids.indexOf(account.id) : -1;
-    return position < 0 ? [] : [[period, { ...figures(board, position), people: board.ids.length }]];
+    const parts = boards[SORTS.indexOf(sort) * PERIODS.length + index];
+    const row = selectRows(parts, { near: account.id }).find(entry => entry.id === account.id);
+    if (!row) return [];
+    const { id, ...place } = row;
+    return [[period, { ...place, people: sum(parts, 'n') }]];
   }));
   const since = addDays(today, -HEATMAP_DAYS);
   const short = (rows) => byTokens(rows).map(([name, [tokens, cost]]) => [name, tokens, fine(cost)]);

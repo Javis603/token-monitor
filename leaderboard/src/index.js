@@ -1,6 +1,6 @@
 import { handleMe } from './account.js';
 import { accountPage, exchangeCode, gitHubCallback, joinedPage, loginPage, requireKey, signOut, webSignIn } from './auth.js';
-import { PUBLIC_TAG, rebuildBoards } from './boards.js';
+import { BOARD_FORMAT, PUBLIC_TAG, rebuildBoards } from './boards.js';
 import { deskPage } from './desk.js';
 import { HttpError, errorResponse, json, networkOf } from './http.js';
 import { reportHeld } from './notify.js';
@@ -28,7 +28,9 @@ const publicRead = (handler) => async ({ url, env, now, part }) => {
   const result = await handler(url, env.LEADERBOARD, now, part);
   // Two readers can return on either side of a rebuild in the same minute.
   // Explicit refreshes keep json()'s no-store default.
-  return json(200, result, url.searchParams.get('refresh') === '1' ? {} : publicCache(now));
+  const headers = url.searchParams.get('refresh') === '1' ? {} : publicCache(now);
+  if (handler === getBoard && result.builtAt !== null) headers['x-board-format'] = BOARD_FORMAT;
+  return json(200, result, headers);
 };
 
 // Each address, the methods it takes and what answers it. `part` is what its pattern picks out.
