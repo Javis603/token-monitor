@@ -5,8 +5,11 @@ import { readFile, readdir, stat } from "node:fs/promises";
 import { imageSize } from "image-size";
 import { renderReference, referenceHref, references } from "./build-docs.mjs";
 import { SCRIPT_TAG } from "./app-demo/buildAppDemo.mjs";
-import { DEMO_UPDATE_MS, demoStats, demoStatsWithThroughputAt, homepageDemoStats } from "./app-demo/demoFleet.js";
+import { DEMO_UPDATE_MS, adoptHomepageHistory, demoStats, demoStatsWithThroughputAt, hasHomepageHistory, homepageDemoStats } from "./app-demo/demoFleet.js";
 import { demoUsageHistory } from "./app-demo/demoHistoryData.js";
+import { setupReveals } from "./scripts/landingReveal.js";
+import { TOOLS_DIRECTORY } from "./scripts/telemetryStore.js";
+import appText from "../src/electron/renderer/i18n.js";
 import dashboardModel from "../src/electron/renderer/dashboard/dashboardModel.js";
 import historyModel from "../src/electron/renderer/limits/historyModel.js";
 import tokenRate from "../src/electron/renderer/tokenRatePresentation.js";
@@ -207,6 +210,63 @@ test("generic agent prompt is readable without scripts and consistent across ent
   assert.deepEqual(prompts[0], prompts[1]);
 });
 
+test("published tool counts and icons agree with the directory in every language", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const output = new URL("_site/", root);
+  const count = TOOLS_DIRECTORY.length;
+  assert.equal(new Set(TOOLS_DIRECTORY.map(tool => tool.name)).size, count);
+  for (const { icon } of TOOLS_DIRECTORY) await stat(new URL(`assets/icons/${icon}.svg`, output));
+  const context = { document: { readyState: "loading", addEventListener() {} } };
+  runInNewContext(await readFile(new URL("landing.js", output), "utf8"), context);
+  for (const [lang, messages] of Object.entries(context.translations)) {
+    for (const key of ["meta.description", "meta.ogDescription", "hero.lede"]) {
+      assert.equal(messages[key].match(/\d+/)?.[0], String(count), lang + " " + key);
+    }
+  }
+  for (const page of ["index.html", "site.webmanifest", "llms.txt"]) {
+    const text = await readFile(new URL(page, output), "utf8");
+    assert.ok(text.includes(count + "+ AI"), page);
+  }
+});
+
+test("guides and rankings use shared navigation without loading the landing dictionaries", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const output = new URL("_site/", root);
+  const bundles = {};
+  for (const file of ["app", "landing"]) {
+    const context = { document: { readyState: "loading", addEventListener() {} } };
+    runInNewContext(await readFile(new URL(file + ".js", output), "utf8"), context);
+    bundles[file] = context.translations;
+  }
+  const home = await readFile(new URL("index.html", output), "utf8");
+  assert.match(home, /src="landing\.js\?v=/);
+  const heroBoot = home.match(/<div class="shell hero-head">[\s\S]*?<script>([\s\S]*?)<\/script>/)[1];
+  const pages = ["docs/index.html"];
+  if (process.env.TOKEN_MONITOR_LEADERBOARD_URL) pages.push("leaderboard/index.html");
+  for (const page of pages) {
+    const html = await readFile(new URL(page, output), "utf8");
+    assert.match(html, /src="\.\.\/app\.js\?v=/);
+    assert.doesNotMatch(html, /src="\.\.\/landing\.js/);
+  }
+  for (const [lang, messages] of Object.entries(bundles.app)) {
+    assert.equal(messages["hero.titleA"], undefined);
+    assert.ok(bundles.landing[lang]["hero.titleA"]);
+    assert.ok(bundles.landing[lang]["tools.autoScroll"], `${lang} must name the marquee switch`);
+    const nodes = ["nav.docs", "nav.download", "hero.release", "hero.titleA", "hero.titleB", "hero.lede", "cta.download.generic"]
+      .map(i18n => ({ dataset: { i18n } }));
+    runInNewContext(heroBoot, { document: {
+      documentElement: { lang, dataset: { platform: "mac" } },
+      querySelector: () => nodes.at(-1), querySelectorAll: () => nodes
+    } });
+    assert.equal(nodes.at(-1).dataset.i18n, "cta.download.mac");
+    for (const node of nodes) assert.equal(node.textContent, bundles.landing[lang][node.dataset.i18n]);
+    for (const key of ["nav.docs", "nav.leaderboard", "footer.privacy"]) {
+      assert.ok(messages[key], lang + " " + key);
+      assert.equal(bundles.landing[lang][key], messages[key]);
+    }
+  }
+});
+
 test("guide labels use the selected language on first load", async () => {
   const { runInNewContext } = await import("node:vm");
   const ready = [];
@@ -240,7 +300,7 @@ test("topic navigation encodes fragment text and highlights the final Unicode se
   function element(tag) {
     const attrs = {};
     const node = {
-      tagName: tag.toUpperCase(), children: [], hidden: false,
+      tagName: tag.toUpperCase(), children: [], hidden: false, isConnected: true,
       classList: { toggle() {} },
       setAttribute(key, value) { attrs[key] = value; },
       getAttribute(key) { return key === 'href' ? this.href : attrs[key]; },
@@ -268,12 +328,13 @@ test("topic navigation encodes fragment text and highlights the final Unicode se
     scrollingElement: { scrollHeight: 1000 }, activeElement: null,
     createElement: element,
     querySelector(selector) {
-      return selector.includes('aria-current') ? { parentNode: parent } : nodes.find(node => node.className === 'docs-topic-links');
+      return selector.includes('aria-current') ? { parentNode: parent } : nodes.find(node => '.' + node.className === selector);
     }
   };
+  const events = {};
   const context = { document, docsMessages: () => ({ 'docs.toc': 'Contents' }), window: {
     scrollY: 500, innerHeight: 500, innerWidth: 390,
-    addEventListener() {}, removeEventListener() {}, requestAnimationFrame(fn) { fn(); }, setTimeout(fn) { fn(); }
+    addEventListener(type, fn) { events[type] = fn; }, removeEventListener() {}, requestAnimationFrame(fn) { fn(); }, setTimeout(fn) { fn(); }
   } };
   runInNewContext(source.slice(source.indexOf('function buildTopicNav('), source.indexOf('function setupDocsCopyButtons(')), context);
   context.watchTopic(context.buildTopicNav({ querySelectorAll: () => headings }));
@@ -284,6 +345,15 @@ test("topic navigation encodes fragment text and highlights the final Unicode se
   assert.equal(links[1].getAttribute('aria-current'), 'location');
   assert.equal(links[0].getAttribute('aria-current'), undefined);
   assert.equal(links[1].textContent, headings[1].textContent);
+  context.window.scrollY = 0;
+  events.scroll();
+  assert.equal(links[0].getAttribute('aria-current'), 'location');
+  assert.equal(links[1].getAttribute('aria-current'), undefined);
+  links[0].setAttribute = () => assert.fail('scroll within one section rewrote the active link');
+  events.scroll();
+  headings[1].getBoundingClientRect = () => ({ top: 172.42 });
+  events.resize();
+  assert.equal(links[1].getAttribute('aria-current'), 'location');
 });
 
 test("legacy tutorial redirects reach real sections for every supported language", async () => {
@@ -573,18 +643,269 @@ test("the built widget demo sends a live reading when enabled and extends its ch
   assert.equal(readings[6].history.length, 1, "switching scopes starts a chart for the selected scope");
 });
 
+test("the widget only receives per-device demo histories when requested", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const history = {
+    daily: [{ date: "2026-12-01", tokens: 42 }],
+    fixedPeriods: { historyTransportAvailable: true },
+    deviceHistories: [{ deviceId: "macbook-pro", history: { daily: [] } }]
+  };
+  const window = {
+    location: new URL("https://example.test/app/src/electron/renderer/index.en.html"),
+    parent: { tokenMonitorSiteDemo: { read: () => ({ history }), subscribe() {} } },
+    setTimeout() {}, clearInterval() {}, addEventListener() {}
+  };
+  runInNewContext(await readFile(new URL("_site/app/bridge.js", root), "utf8"), {
+    window, document: {}, URLSearchParams, console
+  });
+  const home = await window.tokenMonitor.getDashboardHistory();
+  assert.equal(Object.hasOwn(home, "deviceHistories"), false);
+  assert.equal(home.daily[0].tokens, 42);
+  assert.equal(home.fixedPeriods.historyTransportAvailable, true);
+  const dashboard = await window.tokenMonitor.getDashboardHistory({ includeDevices: true });
+  assert.equal(dashboard.deviceHistories[0].deviceId, "macbook-pro");
+  assert.notEqual(dashboard.deviceHistories, history.deviceHistories);
+});
+
+test("a language change while the demo scripts load reaches the initialized renderer", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const listeners = new Map();
+  const window = {
+    location: new URL("https://example.test/app/src/electron/renderer/index.en.html?lang=en"),
+    addEventListener: (name, listener) => listeners.set(name, listener),
+    setTimeout() {}, setInterval() {}
+  };
+  runInNewContext(await readFile(new URL("_site/app/bridge.js", root), "utf8"), {
+    window, document: {}, URLSearchParams, console
+  });
+  listeners.get("message")({
+    origin: window.location.origin,
+    data: { type: "token-monitor-demo-language", language: "zh-TW" }
+  });
+  assert.equal((await window.tokenMonitor.getSettings()).language, "en");
+  window.TokenMonitorI18n = appText;
+  listeners.get("DOMContentLoaded")();
+  await Promise.resolve();
+  assert.equal((await window.tokenMonitor.getSettings()).language, "zh-TW");
+});
+
+async function demoHostPage(t, fleet, Worker, nativeEnd = false) {
+  const { runInNewContext } = await import("node:vm");
+  const { transform } = await import("esbuild");
+  const main = await readFile(new URL("site/scripts/main.js", root), "utf8");
+  const source = await readFile(new URL("site/scripts/demoHost.js", root), "utf8");
+  const { code } = await transform(source, { format: "cjs" });
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
+  const listeners = {};
+  class IntersectionObserver {
+    constructor(report) { this.report = report; }
+    observe(section) { section.visible = isIntersecting => this.report([{ isIntersecting }]); }
+    disconnect() {}
+  }
+  const window = {
+    setTimeout, clearTimeout, setInterval, IntersectionObserver, Worker,
+    addEventListener(name, fn) { listeners[name] = fn; },
+    dispatchEvent() {}
+  };
+  const document = { readyState: "loading", addEventListener: window.addEventListener };
+  if (nativeEnd) document.onscrollend = null;
+  runInNewContext(main + "\nwindow.afterPreviewScroll = createPreviewScroll();\n" + code, {
+    window, document, Event, Date, performance: { now: Date.now }, IntersectionObserver, AbortController,
+    __TM_DEMO_WORKER__: "demoHistory.js", Worker,
+    require: () => ({ DEMO_UPDATE_MS, ...fleet })
+  });
+  return { host: window.tokenMonitorSiteDemo, listeners };
+}
+
+test("overlapping previews build one archive and cancel only when the last preview leaves", async t => {
+  const workers = [];
+  class Worker {
+    postMessage() { workers.push(this); }
+    terminate() { this.stopped = true; }
+  }
+  let cache;
+  const { host } = await demoHostPage(t, {
+    hasHomepageHistory: () => !!cache,
+    adoptHomepageHistory: (_, archive) => { cache = archive; }
+  }, Worker);
+  const first = new AbortController();
+  const cancelled = host.prepare(first.signal);
+  first.abort();
+  await cancelled;
+  assert.equal(workers[0].stopped, true);
+  assert.equal(cache, undefined);
+  const second = new AbortController();
+  const hero = host.prepare(second.signal);
+  const desktop = host.prepare();
+  second.abort();
+  await hero;
+  assert.equal(workers.length, 2);
+  assert.ok(!workers[1].stopped);
+  workers[1].onmessage({ data: "shared archive" });
+  await desktop;
+  assert.equal(cache, "shared archive");
+  assert.equal(workers[1].stopped, true);
+  await host.prepare();
+  assert.equal(workers.length, 2);
+});
+
+test("history expiry and returning previews keep archive rebuilds off the scroll path", async t => {
+  const workers = [];
+  let warm = true;
+  const readings = [];
+  const { host, listeners } = await demoHostPage(t, {
+    hasHomepageHistory: () => warm,
+    adoptHomepageHistory: () => { warm = true; },
+    homepageDemoStats() {
+      assert.ok(warm, "a main-thread reading would rebuild the archive");
+      return Date.now();
+    }
+  }, class {
+    postMessage() { workers.push(this); }
+    terminate() {}
+  });
+  const section = {};
+  host.subscribe(value => readings.push(value), section);
+  section.visible(true);
+  warm = false;
+  t.mock.timers.tick(DEMO_UPDATE_MS);
+  assert.equal(workers.length, 1);
+  listeners.scroll();
+  workers[0].onmessage({ data: {} });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(readings.length, 1, "a swipe resumed while the worker was running");
+  t.mock.timers.tick(120);
+  assert.equal(readings.length, 2);
+  section.visible(false);
+  warm = false;
+  t.mock.timers.tick(DEMO_UPDATE_MS * 2);
+  assert.equal(workers.length, 1, "offscreen previews do not refresh the archive");
+  section.visible(true);
+  assert.equal(workers.length, 2);
+  workers[1].onmessage({ data: {} });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(readings.length, 3);
+});
+
+test("visible previews share one update after a swipe and skip surfaces passed in flight", async t => {
+  let samples = 0;
+  const { host, listeners } = await demoHostPage(t, { homepageDemoStats: () => ++samples });
+  const active = {}, passing = {}, readings = [];
+  host.subscribe(value => readings.push(value), active);
+  host.subscribe(() => assert.fail("offscreen preview updated"), passing);
+  active.visible(true);
+  assert.deepEqual(readings, [1]);
+  t.mock.timers.tick(DEMO_UPDATE_MS - 40);
+  listeners.scroll();
+  passing.visible(true);
+  t.mock.timers.tick(80);
+  passing.visible(false);
+  listeners.scroll();
+  t.mock.timers.tick(100);
+  assert.equal(samples, 1, "scrolling resumed before the update could run");
+  t.mock.timers.tick(40);
+  assert.deepEqual(readings, [1, 2]);
+  t.mock.timers.tick(DEMO_UPDATE_MS);
+  assert.deepEqual(readings, [1, 2, 3]);
+});
+
+test("native scrollend releases live readings and startup reads together after a slow drag", async t => {
+  let samples = 0;
+  const { host, listeners } = await demoHostPage(t, { homepageDemoStats: () => ++samples }, undefined, true);
+  const active = {}, passing = {}, readings = [];
+  host.subscribe(value => readings.push(value), active);
+  host.subscribe(() => assert.fail("offscreen preview updated"), passing);
+  active.visible(true);
+  t.mock.timers.tick(DEMO_UPDATE_MS - 40);
+  listeners.scroll();
+  let released = false;
+  const startup = host.waitForScroll().then(() => { released = true; });
+  passing.visible(true);
+  t.mock.timers.tick(600);
+  await Promise.resolve();
+  assert.equal(released, false);
+  assert.deepEqual(readings, [1]);
+  passing.visible(false);
+  listeners.scroll();
+  listeners.scrollend();
+  assert.deepEqual(readings, [1, 2]);
+  await startup;
+  assert.ok(released);
+  t.mock.timers.tick(DEMO_UPDATE_MS);
+  assert.deepEqual(readings, [1, 2, 3]);
+});
+
+test("a missed native end event recovers from the most recent movement", async t => {
+  const { host, listeners } = await demoHostPage(t, {}, undefined, true);
+  listeners.scroll();
+  let released = 0;
+  const handoff = host.waitForScroll().then(() => released++);
+  t.mock.timers.tick(1500);
+  listeners.scroll();
+  t.mock.timers.tick(500);
+  await Promise.resolve();
+  assert.equal(released, 0);
+  t.mock.timers.tick(1500);
+  await handoff;
+  assert.equal(released, 1);
+});
+
+test("initial preview reads allow input between renders without delaying later reads", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const code = await readFile(new URL("_site/app/bridge.js", root), "utf8");
+  for (const useScheduler of [true, false]) {
+    const pending = [];
+    const scrollWaits = [];
+    const window = {
+      parent: { tokenMonitorSiteDemo: {
+        opening: () => ({ stats: { value: 1 }, history: { daily: [] } }),
+        waitForScroll: () => new Promise(resolve => scrollWaits.push(resolve))
+      } },
+      location: new URL("https://example.test/app/src/electron/renderer/index.en.html?embed=hero-widget"),
+      frameElement: { closest: () => ({}), inert: true },
+      addEventListener() {},
+      scheduler: useScheduler ? { yield: () => new Promise(resolve => pending.push(resolve)) } : undefined,
+      setTimeout(callback) { pending.push(callback); }
+    };
+    runInNewContext(code, { window, document: {}, URLSearchParams, console });
+    pending.length = 0; // Ignore the initial stream status notification.
+    for (const name of ["getSettings", "getAppUpdateState", "getStats", "getDashboardHistory"]) {
+      if (name === "getDashboardHistory") window.frameElement.inert = false;
+      const first = window.tokenMonitor[name]();
+      assert.equal(pending.length, 1, name);
+      pending.shift()();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(scrollWaits.length, window.frameElement.inert ? 1 : 0, name);
+      scrollWaits.shift()?.();
+      const result = await first;
+      const second = window.tokenMonitor[name]();
+      assert.equal(pending.length, 0, name);
+      assert.equal(scrollWaits.length, 0, name);
+      assert.deepEqual(await second, result);
+    }
+  }
+});
+
 test("the homepage Dashboard finishes its first paint before restoring normal motion", async () => {
   const { runInNewContext } = await import("node:vm");
   const frames = [];
   const messages = [];
   const listeners = new Map();
   const style = {};
-  const parent = { postMessage: message => messages.push(message) };
+  let opened = 0;
+  const parent = {
+    postMessage: message => messages.push(message),
+    tokenMonitorSiteDemo: {
+      opening() { opened++; return homepageDemoStats(new Date()); },
+      read() { assert.fail("the live clock must not replace the poster's opening sample"); }
+    }
+  };
   const window = {
     parent,
     location: new URL("https://example.test/app/src/electron/renderer/dashboard/dashboard.html?embed=hero"),
     frameElement: { closest: () => ({}) },
     addEventListener: (name, listener) => listeners.set(name, listener),
+    scheduler: { yield: () => Promise.resolve() },
     setTimeout() {}
   };
   const document = {
@@ -598,6 +919,7 @@ test("the homepage Dashboard finishes its first paint before restoring normal mo
   });
 
   const { tokenMonitor } = window;
+  assert.equal(opened, 1);
   assert.equal((await tokenMonitor.getSettings()).reduceMotion, "on");
   tokenMonitor.dashboard.ready();
   assert.equal(messages.length, 0);
@@ -613,6 +935,114 @@ test("the homepage Dashboard finishes its first paint before restoring normal mo
     data: { type: "tm-demo-hero-visible" }
   });
   assert.equal((await tokenMonitor.getSettings()).reduceMotion, "system");
+});
+
+async function notchBridge(compact) {
+  const { runInNewContext } = await import("node:vm");
+  const events = [];
+  const listeners = {};
+  const window = {
+    location: new URL("https://example.test/app/edgeDock/index.en.html?surface=notch"),
+    parent: {
+      postMessage: message => events.push(message),
+      tokenMonitorSiteDemo: { read: () => ({ stats: {} }), subscribe(fn) { listeners.refresh = fn; } }
+    },
+    frameElement: { closest: selector => compact && selector.includes('data-demo-surface="notch"') },
+    addEventListener(name, fn) { listeners[name] = fn; },
+    setTimeout() {}, clearInterval() {},
+    TokenMonitorNotchPanel: { panelContentHeight: ({ attached }) => attached ? 200 : 234 },
+    TokenMonitorEdgeDockPresentation: { buildEdgeDockCells: () => [] }
+  };
+  const classes = new Set(["is-entering"]);
+  const frames = [];
+  const document = {
+    addEventListener() {}, documentElement: { addEventListener() {} },
+    querySelector: selector => selector === ".notch-panel" ? { classList: { remove: name => classes.delete(name) } } : null
+  };
+  runInNewContext(await readFile(new URL("_site/app/bridge-dock.js", root), "utf8"), {
+    window, document, URLSearchParams, console, queueMicrotask, requestAnimationFrame: callback => frames.push(callback)
+  });
+  window.__TM_NOTCH__ = { notchPanelItems: () => [], buildNotchData: () => ({}) };
+  return { bridge: window.tokenMonitorEdgeDock, window, events, listeners, classes, frames };
+}
+
+test("the desktop Notch updates geometry between renders and keeps it on a live refresh", async () => {
+  const { bridge, window, listeners } = await notchBridge(false);
+  const render = [], motion = [];
+  bridge.onRender(payload => render.push(payload));
+  bridge.onMotion(frame => motion.push(frame));
+  const send = data => listeners.message({ origin: window.location.origin, data });
+  const first = { progress: 0.1, shape: { key: "start" } };
+  const middle = { progress: 0.6, shape: { key: "opening" }, done: false };
+  const last = { progress: 1, shape: { key: "open" }, done: true };
+  send({ type: "tm-demo-layout", layout: { expanded: true, motion: first, shape: first.shape } });
+  send({ type: "tm-demo-notch-motion", motion: middle });
+  assert.equal(render.length, 1);
+  listeners.refresh({ stats: {} });
+  assert.equal(render[1].motion, middle);
+  assert.equal(render[1].shape, middle.shape);
+  send({ type: "tm-demo-notch-motion", motion: last });
+  assert.equal(render.length, 2);
+  assert.deepEqual(motion, [middle, last]);
+});
+
+test("the compact Notch measures once and keeps the poster's bars through the first render", async () => {
+  const { bridge, window, events, listeners, classes, frames } = await notchBridge(true);
+  const slots = { left: 45, right: 10 };
+  await bridge.ready();
+  assert.equal(events.length, 0);
+  frames.shift()();
+  assert.equal(events.shift().height, 200);
+  bridge.onRender(() => {
+    bridge.reportNotchSize(0, slots);
+    bridge.reportNotchSize(200);
+  });
+  const layout = { origin: window.location.origin, data: { type: "tm-demo-layout", layout: { expanded: true } } };
+  listeners.message(layout);
+  await Promise.resolve();
+  assert.equal(classes.has("is-entering"), false);
+  assert.deepEqual(events.map(m => [m.event, m.height, m.slots]), [["notchSize", 200, slots]]);
+  classes.add("is-entering");
+  listeners.message(layout);
+  await Promise.resolve();
+  assert.ok(classes.has("is-entering"), "a later opening still animates");
+  await bridge.reportNotchSize(0, { left: 50, right: 12 });
+  assert.equal(events.at(-1).slots.left, 50);
+  assert.equal(events.at(-1).height, 0);
+});
+
+test("a background archive is reused without replacing newer work or advancing the live clock", async () => {
+  const worker = await import("./app-demo/demoFleet.js?worker");
+  const now = new Date(2027, 0, 19, 12, 1);
+  const archive = structuredClone(worker.buildHomepageHistory(now, 500));
+  const next = new Date(+now + 300000);
+  assert.equal(hasHomepageHistory(now), false);
+  adoptHomepageHistory(next, archive);
+  assert.equal(hasHomepageHistory(now), false, "ignore a reply from an expired five-minute window");
+  adoptHomepageHistory(now, archive);
+  const tick = homepageDemoStats(now, 2000);
+  assert.equal(tick.history, archive.history);
+  assert.equal(tick.records[0].history.daily, archive.byDevice.get(tick.records[0].deviceId).history.daily);
+  const expected = worker.homepageDemoStats(now, 2000);
+  assert.deepEqual(tick.stats.periods, expected.stats.periods);
+  assert.deepEqual(tick.stats.historyPreview, expected.stats.historyPreview);
+  assert.equal(tick.sampleAt, expected.sampleAt);
+  adoptHomepageHistory(now, structuredClone(archive));
+  assert.equal(homepageDemoStats(now, 4000, tick).history, archive.history);
+});
+
+test("demo history revisions follow the cached snapshot across ticks and refreshes", () => {
+  const now = new Date(2027, 0, 12, 12, 1);
+  const opening = homepageDemoStats(now);
+  const tick = homepageDemoStats(new Date(+now + DEMO_UPDATE_MS), DEMO_UPDATE_MS, opening);
+  const refresh = homepageDemoStats(new Date(+now + 300000), 300000, tick);
+  assert.equal(tick.history, opening.history);
+  assert.notEqual(refresh.history, opening.history);
+  for (const key of ["historyRevision", "deviceHistoryRevision"]) {
+    assert.ok(opening.stats[key]);
+    assert.equal(tick.stats[key], opening.stats[key]);
+    assert.notEqual(refresh.stats[key], opening.stats[key]);
+  }
 });
 
 test("homepage captures and new preview frames start from the same demo reading", () => {
@@ -765,7 +1195,13 @@ test("the homepage ships dark first frames at both densities for each demo local
   const { runInNewContext } = await import("node:vm");
   const languageScript = await readFile(new URL("site/scripts/language.js", root), "utf8");
   const languages = runInNewContext(languageScript + "\nsupportedLanguages", {});
+  const camera = imageSize(await readFile(new URL("_site/assets/desktop-camera.png", root)));
+  assert.deepEqual([camera.type, camera.width, camera.height], ["png", 712, 74]);
   for (const lang of languages) {
+    const rail = imageSize(await readFile(new URL(`_site/assets/desktop-rail-${lang}.png`, root)));
+    assert.deepEqual([rail.type, rail.width, rail.height], ["png", 128, 904], lang);
+    const notch = imageSize(await readFile(new URL(`_site/assets/desktop-notch-${lang}.webp`, root)));
+    assert.deepEqual([notch.type, notch.width, notch.height], ["webp", 700, 240], lang);
     for (const [poster, width, height] of [
       [`dashboard-${lang}`, 1180, 760],
       [`dashboard-${lang}-windows`, 1180, 760],
@@ -860,15 +1296,537 @@ test("homepage assets resolve from source stylesheets and from the Pages bundle"
   }
 });
 
-test("the Pages build loads the desktop preview through a separate module", async () => {
+test("the landing entry defers React, telemetry and the individual showcases", async () => {
   const indexUrl = new URL("_site/index.html", root);
   const html = await readFile(indexUrl, "utf8");
+  assert.match(html, /<div (?=[^>]*data-react-island="tools-directory")[^>]*data-reveal-item="tools"/);
   const entry = html.match(/<script type="module" src="(islands\.js\?v=[^"]+)"><\/script>/);
   assert.ok(entry);
   const script = await readFile(new URL(entry[1], indexUrl), "utf8");
-  const desktop = script.match(/import\("(\.\/chunks\/LiveDesktop-[^"]+\.js)"\)/);
-  assert.ok(desktop);
-  assert.ok((await stat(new URL(desktop[1], indexUrl))).isFile());
+  const lazy = new Map([...script.matchAll(/import\("(\.\/chunks\/(\w+)-[^"]+\.js)"\)/g)]
+    .map(([, path, name]) => [name, path]));
+  for (const name of ["renderIsland", "demoHost", "ToolsDirectory", "LiveDesktop", "SurfacesBento", "PluginsShowcase", "SyncPrivacySection"]) {
+    assert.ok(lazy.has(name), name);
+    assert.ok((await stat(new URL(lazy.get(name), indexUrl))).isFile());
+  }
+  const host = await readFile(new URL(lazy.get("demoHost"), indexUrl), "utf8");
+  const worker = host.match(/new Worker\("(demoHistory\.js\?v=[^"]+)"/);
+  assert.ok(worker);
+  assert.ok((await stat(new URL(worker[1], indexUrl))).isFile());
+  // Count static imports too. esbuild can hoist an object literal into the
+  // common runtime and charge all visitors for a below-the-fold sample.
+  let startupBytes = Buffer.byteLength(script);
+  for (const [, path] of script.matchAll(/import(?:\{[^}]*\}from)?"(\.\/chunks\/[^"]+\.js)"/g)) {
+    startupBytes += (await stat(new URL(path, indexUrl))).size;
+  }
+  assert.ok(startupBytes < 10 * 1024);
+  const surfaces = await readFile(new URL(lazy.get("SurfacesBento"), indexUrl), "utf8");
+  assert.ok(surfaces.includes("assets/menu-quotas.png"));
+  const tray = imageSize(await readFile(new URL("assets/menu-quotas.png", indexUrl)));
+  assert.deepEqual([tray.width, tray.height], [198, 44], "reserve the poster aspect ratio in both tray previews");
+});
+
+async function revealPage({ css, reduced = false, height = 800 } = {}) {
+  const { runInNewContext } = await import("node:vm");
+  const listeners = {};
+  const watched = new Set();
+  const motion = { matches: reduced };
+  let notify, bottom;
+  class IntersectionObserver {
+    constructor(callback, { rootMargin }) {
+      assert.equal(notify, undefined);
+      notify = callback;
+      bottom = height + parseFloat(rootMargin.split(" ")[2]);
+    }
+    observe(item) { watched.add(item); }
+    unobserve(item) { watched.delete(item); }
+  }
+  class Item {
+    hasAttribute() { return Boolean(this.state); }
+    getAttribute() { return this.state; }
+    setAttribute(_, value) { this.state = value; }
+    removeAttribute() { delete this.state; }
+    matches(selector) { return this.match && selector.includes(this.match); }
+  }
+  const observe = runInNewContext(`(${setupReveals})()`, {
+    document: { addEventListener(name, fn) { listeners[name] = fn; } },
+    Element: Item, IntersectionObserver,
+    window: { CSS: css, matchMedia: () => motion, IntersectionObserver, innerHeight: height }
+  });
+  function mount(...tops) {
+    const items = tops.map(top => Object.assign(new Item(), { top }));
+    observe({ querySelectorAll: () => items });
+    return items;
+  }
+  function sample() {
+    const entries = [];
+    for (const target of watched) {
+      const isIntersecting = target.top <= bottom;
+      if (isIntersecting === target.intersecting) continue;
+      target.intersecting = isIntersecting;
+      entries.push({ target, isIntersecting, boundingClientRect: { top: target.top }, rootBounds: { bottom } });
+    }
+    if (entries.length) notify(entries);
+  }
+  return { mount, sample, watched, listeners, motion };
+}
+
+test("native timelines and reduced motion bypass the entrance fallback", async () => {
+  const css = await readFile(new URL("_site/site.css", root), "utf8");
+  const supports = condition => css.replaceAll(/\s/g, "").includes("@supports" + condition.replaceAll(/\s/g, ""));
+  for (const options of [{ css: { supports } }, { reduced: true }]) {
+    const { mount, watched, listeners } = await revealPage(options);
+    mount(940, 450);
+    assert.equal(watched.size, 0);
+    assert.deepEqual(Object.keys(listeners), []);
+  }
+});
+
+test("fallback never dims a restored page or a late mount in the strip above the fold", async () => {
+  for (const height of [400, 800, 1200]) {
+    const { mount, sample, watched } = await revealPage({ height });
+    const [title] = mount(height + 80);
+    sample();
+    title.top = height - 1;
+    const [late, restored] = mount(title.top, 100);
+    sample();
+    assert.equal(title.state, "pending");
+    assert.ok(!late.state && !restored.state);
+    assert.deepEqual([...watched], [title]);
+    title.top = height - 70;
+    sample();
+    assert.equal(title.state, "entering");
+  }
+});
+
+test("paired and stacked rows enter once at their own edges, including dynamically mounted cards", async () => {
+  const { mount, sample, watched, listeners } = await revealPage();
+  const [screen] = mount(880);
+  sample();
+  screen.top = 740;
+  const [left, right, later] = mount(900, 900, 1250);
+  sample();
+  assert.equal(screen.state, "entering");
+  assert.equal(left.state, "pending");
+  left.top = right.top = 740;
+  sample();
+  assert.equal(left.state, "entering");
+  assert.equal(right.state, "entering");
+  assert.deepEqual([...watched], [later]);
+  listeners.transitionend({ target: screen, propertyName: "transform" });
+  listeners.transitioncancel({ target: left, propertyName: "transform" });
+  assert.ok(!screen.state && !left.state);
+  later.top = 735;
+  sample();
+  assert.equal(later.state, "entering");
+  assert.equal(watched.size, 0);
+});
+
+test("jumps, focus, anchors and a switch to reduced motion bypass the transition", async () => {
+  const { mount, sample, watched, motion } = await revealPage();
+  const [jump, focused, link, last] = mount(900, 940, 970, 1120);
+  sample();
+  jump.top = 100;
+  focused.match = ":focus-within";
+  link.match = ":target *";
+  focused.top = link.top = 730;
+  sample();
+  assert.ok(!jump.state && !focused.state && !link.state);
+  motion.matches = true;
+  last.top = 730;
+  sample();
+  assert.equal(last.state, undefined);
+  assert.equal(watched.size, 0);
+});
+
+async function heroPreview({ compact = true, decode, nativeEnd = false } = {}) {
+  const { runInNewContext } = await import("node:vm");
+  const main = await readFile(new URL("site/scripts/main.js", root), "utf8");
+  const frames = [];
+  const listeners = {};
+  const documentListeners = {};
+  let now = 0;
+  listeners.move = () => {
+    documentListeners.scroll();
+    listeners.scroll?.();
+  };
+  const media = { matches: compact, addEventListener(name, handler) { listeners[name] = handler; } };
+  const action = { dataset: {} };
+  const button = {
+    querySelector: () => action, matches: () => false,
+    addEventListener(type, handler) { if (type === "click") this.click = handler; }
+  };
+  const poster = { querySelector: () => ({ lang: "zh-TW", decode }), removeAttribute() {}, setAttribute() {} };
+  const view = { append: frame => frames.push(frame) };
+  const shell = {
+    querySelector: selector => ({ ".hero-activate": button, ".hero-poster": poster,
+      ".hero-view-widget": view, ".hero-view-dash": view })[selector],
+    getBoundingClientRect: () => ({ width: media.matches ? 340 : 1180 })
+  };
+  const stage = { querySelector: () => shell, removeAttribute() {}, dataset: {} };
+  const document = {
+    documentElement: { lang: "zh-TW" }, readyState: "loading",
+    querySelector: () => stage, addEventListener(name, handler) { documentListeners[name] = handler; },
+    createElement: () => ({
+      style: { setProperty() {} }, hasAttribute: () => false, dataset: {},
+      contentWindow: { postMessage() {} }, remove() { this.removed = true; }
+    })
+  };
+  if (nativeEnd) document.onscrollend = null;
+  const window = {
+    location: { origin: "https://example.test" }, scrollY: 0,
+    matchMedia: () => media,
+    addEventListener(name, handler) { listeners[name] = handler; },
+    removeEventListener(name, handler) { if (listeners[name] === handler) delete listeners[name]; },
+    setTimeout(handler, ms) {
+      const key = ms === 15000 ? "timeout" : "settle";
+      listeners[key] = () => { delete listeners[key]; now += ms; handler(); };
+      listeners[key].delay = ms;
+      return key;
+    },
+    clearTimeout(key) { delete listeners[key]; },
+    requestAnimationFrame(handler) {
+      listeners.paint = (time = 0) => { delete listeners.paint; return handler(time); };
+      return "paint";
+    },
+    cancelAnimationFrame(key) { delete listeners[key]; },
+    dispatchEvent() {}
+  };
+  class IntersectionObserver {
+    constructor(callback, options) { this.callback = callback; listeners.options = options; }
+    observe() {
+      listeners.intersection = ratio => this.callback([{ isIntersecting: ratio > 0, intersectionRatio: ratio }], this);
+    }
+    disconnect() { delete listeners.intersection; }
+  }
+  runInNewContext(main + "\nsetupHeroPreview(); window.whenPreviewSettles = whenPreviewSettles", {
+    window, document, performance: { now: () => now }, Event, AbortController, IntersectionObserver, translateElement() {}, translations: { "zh-TW": {} }
+  });
+  return { window, listeners, documentListeners, button, action, frames, stage, media };
+}
+
+test("the desktop hero skips a fling past the poster and starts when it settles in view", async () => {
+  const decoded = Promise.withResolvers();
+  const { listeners, button, frames, window, stage } = await heroPreview({ compact: false, decode: () => decoded.promise });
+  assert.equal(button.hidden, true);
+  listeners.intersection?.(0.3);
+  decoded.resolve();
+  await new Promise(setImmediate);
+  assert.equal(frames.length, 0, "decoding alone must not launch the dashboard");
+  listeners.intersection(0.3);
+  assert.equal(listeners.settle, undefined, "an unscrolled first view needs no debounce");
+  listeners.paint();
+  listeners.move();
+  assert.equal(listeners.paint, undefined);
+  assert.equal(listeners.settle.delay, 120);
+  listeners.intersection(0);
+  assert.equal(listeners.settle, undefined);
+  assert.equal(listeners.scroll, undefined);
+  assert.equal(frames.length, 0);
+  window.scrollY = 300;
+  listeners.intersection(0.1);
+  assert.equal(listeners.settle.delay, 120);
+  listeners.settle();
+  listeners.paint();
+  await listeners.paint();
+  assert.equal(listeners.intersection, undefined);
+  assert.equal(frames.length, 1);
+  assert.match(frames[0].src, /dashboard\/dashboard\.zh-TW\.html\?lang=zh-TW&embed=hero$/);
+  assert.equal(frames[0].inert, true);
+  listeners.message({ origin: window.location.origin, source: frames[0].contentWindow,
+    data: { type: "tm-demo-event", event: "heroReady" } });
+  assert.equal(stage.dataset.live, "");
+  assert.equal(frames[0].inert, false);
+});
+
+test("a stalled desktop dashboard can be retried without a late frame taking over", async () => {
+  const { window, listeners, frames, button, action, stage } = await heroPreview({ compact: false, decode: async () => {} });
+  listeners.intersection(0.5);
+  listeners.paint();
+  await listeners.paint();
+  assert.equal(button.hidden, true);
+  listeners.timeout();
+  assert.equal(button.hidden, false);
+  assert.equal(button.disabled, false);
+  assert.equal(action.dataset.i18n, "hero.retry");
+  button.click();
+  assert.equal(button.hidden, true);
+  assert.equal(frames[0].removed, true);
+  assert.equal(frames[1].src, frames[0].src);
+  const ready = frame => listeners.message({ origin: window.location.origin, source: frame.contentWindow,
+    data: { type: "tm-demo-event", event: "heroReady" } });
+  ready(frames[0]);
+  assert.equal(stage.dataset.live, undefined);
+  assert.equal(frames[1].inert, true);
+  ready(frames[1]);
+  assert.equal(stage.dataset.live, "");
+  assert.equal(frames[1].inert, false);
+  assert.equal(listeners.timeout, undefined);
+});
+
+test("a late dashboard decode cannot start a preview after switching to mobile", async () => {
+  const decoded = Promise.withResolvers();
+  const { listeners, media, frames, button } = await heroPreview({ compact: false, decode: () => decoded.promise });
+  media.matches = true;
+  listeners.change();
+  decoded.resolve();
+  await Promise.resolve();
+  assert.equal(listeners.intersection, undefined);
+  assert.equal(frames.length, 0);
+  button.click();
+  assert.match(frames[0].src, /embed=hero-widget$/);
+});
+
+test("a failed poster decode still allows a visible dashboard to start without a scroll", async () => {
+  const { listeners, frames } = await heroPreview({ compact: false, decode: () => Promise.reject(new Error("poster")) });
+  listeners.intersection(0.01);
+  assert.equal(listeners.settle, undefined);
+  listeners.intersection(0.35);
+  listeners.paint();
+  await listeners.paint();
+  assert.equal(frames.length, 1);
+});
+
+test("the mobile hero loads once after scrolling settles with the widget still visible", async () => {
+  const { window, listeners, frames, stage, button } = await heroPreview();
+  listeners.move();
+  assert.equal(listeners.intersection, undefined);
+  assert.equal(frames.length, 0);
+  window.scrollY = 1500;
+  listeners.move();
+  assert.equal(listeners.scroll, undefined);
+  listeners.intersection(0);
+  listeners.intersection(0.06);
+  assert.equal(listeners.options.rootMargin, "-60px 0px 0px");
+  listeners.intersection(0.21);
+  assert.equal(listeners.settle, undefined, "the visible tail should not start a second renderer beside the Notch");
+  assert.equal(frames.length, 0);
+  window.scrollY = 120;
+  listeners.intersection(0.5);
+  const first = listeners.settle;
+  assert.ok(first);
+  assert.equal(listeners.scroll, undefined, "only the shared scroll listener runs during a swipe");
+  listeners.move();
+  assert.equal(listeners.settle, first, "a swipe shares one fallback timer");
+  listeners.intersection(0.06);
+  assert.equal(listeners.settle, undefined);
+  assert.equal(listeners.scroll, undefined);
+  assert.equal(frames.length, 0);
+  listeners.intersection(0.4);
+  listeners.settle();
+  listeners.paint();
+  listeners.move();
+  assert.equal(listeners.paint, undefined, "late scroll cancels the queued launch");
+  assert.equal(frames.length, 0);
+  listeners.settle();
+  listeners.paint();
+  await listeners.paint();
+  assert.equal(listeners.scroll, undefined);
+  assert.equal(listeners.intersection, undefined);
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0].inert, true);
+  listeners.message({ origin: window.location.origin, source: frames[0].contentWindow,
+    data: { type: "tm-demo-event", event: "heroReady" } });
+  assert.equal(listeners.timeout, undefined);
+  assert.equal(frames[0].inert, false);
+  assert.equal(stage.dataset.live, "");
+  assert.equal(button.hidden, true);
+});
+
+test("the mobile hero follows native scrollend before and after entering the viewport", async () => {
+  const { window, listeners, documentListeners, frames } = await heroPreview({ nativeEnd: true });
+  window.scrollY = 140;
+  listeners.move();
+  listeners.intersection(0.5);
+  assert.equal(listeners.paint, undefined, "the first scroll preceded the intersection");
+  documentListeners.scrollend();
+  assert.equal(listeners.settle, undefined);
+  listeners.paint();
+  listeners.move();
+  assert.equal(listeners.paint, undefined, "a second swipe cancels the pending launch");
+  listeners.intersection(0);
+  documentListeners.scrollend();
+  assert.equal(listeners.paint, undefined, "offscreen work must not resume");
+  listeners.intersection(0.5);
+  assert.equal(listeners.settle, undefined, "do not wait for an end event that already fired");
+  listeners.paint();
+  await listeners.paint();
+  assert.equal(frames.length, 1);
+});
+
+test("an automatic preview waits out a new swipe even before the demo host loads", async () => {
+  for (const compact of [true, false]) {
+    const { window, listeners, documentListeners, frames, stage } =
+      await heroPreview({ compact, nativeEnd: true, decode: async () => {} });
+    window.scrollY = 140;
+    listeners.move();
+    listeners.intersection(0.5);
+    documentListeners.scrollend();
+    listeners.paint();
+    await listeners.paint();
+    listeners.move();
+    listeners.message({ origin: window.location.origin, source: frames[0].contentWindow,
+      data: { type: "tm-demo-event", event: "heroReady" } });
+    assert.equal(listeners.timeout, undefined);
+    assert.equal(frames[0].inert, true);
+    assert.equal(stage.dataset.live, undefined);
+    documentListeners.scrollend();
+    assert.equal(frames[0].inert, false);
+    assert.equal(stage.dataset.live, "");
+  }
+});
+
+test("a delayed handoff cannot reveal a replacement frame or delay a direct tap", async () => {
+  const { window, listeners, frames, button, stage, media } = await heroPreview({ compact: false, decode: async () => {} });
+  listeners.intersection(0.5);
+  listeners.paint();
+  await listeners.paint();
+  const ready = index => listeners.message({ origin: window.location.origin, source: frames[index].contentWindow,
+    data: { type: "tm-demo-event", event: "heroReady" } });
+  listeners.move();
+  ready(0);
+  assert.ok(listeners.settle);
+  media.matches = true;
+  listeners.change();
+  assert.equal(listeners.settle, undefined, "discard the pending handoff together with its iframe");
+  button.click();
+  ready(0);
+  assert.equal(frames[1].inert, true);
+  assert.equal(stage.dataset.live, undefined);
+  ready(1);
+  assert.equal(frames[1].inert, false);
+  assert.equal(stage.dataset.live, "");
+});
+
+test("a stalled display is not a quiet scroll window for starting a preview", async () => {
+  const { window, listeners, stage } = await heroPreview();
+  let starts = 0;
+  window.whenPreviewSettles(stage, () => starts++);
+  listeners.intersection(1);
+  listeners.paint(0);
+  listeners.paint(1252);
+  assert.equal(starts, 0, "do not mount a renderer on the first frame after a stall");
+  listeners.move();
+  assert.equal(listeners.paint, undefined, "a new swipe cancels recovery");
+  listeners.settle();
+  listeners.paint(1640);
+  listeners.paint(1765);
+  listeners.paint(1889);
+  assert.equal(starts, 0);
+  listeners.paint(1906);
+  assert.equal(starts, 1);
+});
+
+test("a persistently low refresh rate cannot strand the poster", async () => {
+  const { window, listeners, stage } = await heroPreview();
+  let starts = 0;
+  window.whenPreviewSettles(stage, () => starts++);
+  listeners.intersection(1);
+  for (let time = 0; time <= 2500 && listeners.paint; time += 125) listeners.paint(time);
+  assert.equal(starts, 1);
+});
+
+test("resuming a swipe cancels pending Notch work before it can mount the iframe", async () => {
+  const { window, listeners, stage } = await heroPreview();
+  const pending = [];
+  let started = 0;
+  window.whenPreviewSettles(stage, () => started++, {
+    prepare: signal => new Promise(resolve => pending.push({ signal, resolve }))
+  });
+  assert.equal(listeners.options.rootMargin, "-60px 0px 0px");
+  listeners.intersection(0.0001);
+  assert.equal(listeners.settle, undefined, "a fractional edge cannot launch a preview");
+  listeners.intersection(1);
+  function settle() {
+    listeners.settle?.();
+    listeners.paint();
+    return listeners.paint();
+  }
+  settle();
+  listeners.move();
+  assert.ok(pending[0].signal.aborted);
+  settle();
+  pending[0].resolve();
+  await new Promise(setImmediate);
+  assert.equal(started, 0);
+  pending[1].resolve();
+  await new Promise(setImmediate);
+  assert.equal(started, 1);
+  assert.equal(listeners.intersection, undefined);
+});
+
+test("a second swipe aborts automatic hero preparation but a tap opens immediately", async () => {
+  const { window, listeners, frames, button } = await heroPreview();
+  const pending = Promise.withResolvers();
+  let preparation;
+  window.prepareSiteDemo = signal => {
+    assert.ok(signal instanceof AbortSignal);
+    preparation = signal;
+    return pending.promise;
+  };
+  window.scrollY = 140;
+  listeners.move();
+  listeners.intersection(0.5);
+  listeners.settle();
+  listeners.paint();
+  const loading = listeners.paint();
+  assert.equal(frames.length, 0);
+  listeners.move();
+  assert.equal(preparation.aborted, true);
+  button.click();
+  assert.equal(frames.length, 1);
+  pending.resolve();
+  await loading;
+  assert.equal(frames.length, 1);
+});
+
+test("the mobile poster can also start the widget directly and retry after timeout", async () => {
+  const { window, button, action, listeners, frames } = await heroPreview();
+  assert.equal(button.hidden, false);
+  assert.equal(frames.length, 0);
+  window.scrollY = 90;
+  listeners.move();
+  listeners.intersection(0.55);
+  button.click();
+  assert.equal(listeners.settle, undefined);
+  assert.equal(listeners.scroll, undefined);
+  assert.equal(frames.length, 1);
+  assert.match(frames[0].src, /index\.zh-TW\.html\?lang=zh-TW&embed=hero-widget$/);
+  assert.equal(frames[0].inert, true);
+  assert.equal(button.disabled, true);
+  listeners.timeout();
+  assert.equal(button.disabled, false);
+  assert.equal(action.dataset.i18n, "hero.retry");
+  button.click();
+  assert.equal(frames[0].removed, true);
+  assert.equal(frames.length, 2);
+  assert.equal(button.disabled, true);
+});
+
+test("localized frames use only English plus the requested App dictionary and retain scrollbar setup", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const renderer = new URL("_site/app/src/electron/renderer/", root);
+  const runtime = await readFile(new URL("i18n-base.js", renderer), "utf8");
+  for (const lang of Object.keys(appText.MESSAGES)) {
+    const window = {};
+    runInNewContext(runtime, { window });
+    const languages = lang === "en" ? ["en"] : ["en", lang];
+    if (lang !== "en") runInNewContext(await readFile(new URL(`i18n-${lang}.js`, renderer), "utf8"), { window });
+    const api = window.TokenMonitorI18n;
+    assert.deepEqual(Object.keys(api.MESSAGES), languages);
+    assert.deepEqual({ ...api.MESSAGES[lang] }, appText.MESSAGES[lang]);
+    assert.equal(api.translate(lang, "settings.sync.listeningLoopback", { port: 123 }), appText.translate(lang, "settings.sync.listeningLoopback", { port: 123 }));
+    for (const [page, surface] of [["index", "widget"], ["dashboard/dashboard", "dashboard"], ["edgeDock/index", "notch"], ["limits/history", null]]) {
+      const url = new URL(`${page}.${lang}.html`, renderer);
+      const html = await readFile(url, "utf8");
+      const scripts = [...html.matchAll(SCRIPT_TAG)];
+      const dictionaries = scripts.map(match => match[1].split("/").at(-1).split("?")[0]).filter(file => file.startsWith("i18n"));
+      assert.deepEqual(dictionaries, languages.map(key => `i18n-${key === "en" ? "base" : key}.js`));
+      assert.ok(!html.includes("overlayScrollbar.js"), page);
+      if (surface) assert.equal(scripts.find(tag => tag[2])?.[2], surface);
+      for (const [, src] of scripts) assert.ok((await stat(new URL(src, url))).isFile(), src);
+    }
+  }
 });
 
 test("the live preview pages preserve synchronous bootstrap and defer subsequent scripts in order", async () => {

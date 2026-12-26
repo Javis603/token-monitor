@@ -1,33 +1,6 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { formatCompact, formatCurrency, useSiteLang } from "../telemetryStore.js";
 import { BrandIcon } from "../sharedUi.jsx";
-
-var WDG_LAYOUTS = {
-  cluster: {
-    sceneW: 1140,
-    sceneH: 382,
-    pos: {
-      dash: [0, 0, 364, 382],
-      activity: [388, 0, 364, 170],
-      quota: [388, 194, 364, 170],
-      breakdown: [776, 0, 364, 170],
-      "small-a": [776, 194, 170, 170],
-      "small-b": [970, 194, 170, 170]
-    }
-  },
-  stack: {
-    sceneW: 364,
-    sceneH: 1142,
-    pos: {
-      dash: [0, 0, 364, 382],
-      activity: [0, 398, 364, 170],
-      quota: [0, 584, 364, 170],
-      breakdown: [0, 770, 364, 170],
-      "small-a": [0, 956, 170, 170],
-      "small-b": [194, 956, 170, 170]
-    }
-  }
-};
 
 // The native SmoothTrendShape uses these same cubic control points.
 function Trend({ points }) {
@@ -123,43 +96,67 @@ function WidgetGallery({ snapshot }) {
   var { t, locale } = useSiteLang();
   // macOS widgets state
   var [widgetPeriod, setWidgetPeriod] = useState("day");
-  var [wdgScale, setWdgScale] = useState({ scale: 1, stack: false, wallH: 430 });
   var wdgWallRef = useRef(null);
+  var [showCharts, setShowCharts] = useState(!window.IntersectionObserver);
 
-  useEffect(function layoutWidgets() {
-    var wall = wdgWallRef.current;
-    if (!wall) return undefined;
-    function sync() {
-      var pad = wall.clientWidth < 620 ? 14 : 24;
-      var availW = Math.max(240, wall.clientWidth - pad * 2);
-      var stack = availW < 760;
-      var def = stack ? WDG_LAYOUTS.stack : WDG_LAYOUTS.cluster;
-      var scale = Math.min(1, availW / def.sceneW);
-      setWdgScale({
-        scale: scale,
-        stack: stack,
-        wallH: Math.ceil(def.sceneH * scale + pad * 2)
-      });
-    }
-    sync();
-    var ro = typeof ResizeObserver === "function" ? new ResizeObserver(sync) : null;
-    if (ro) ro.observe(wall);
-    return function () { if (ro) ro.disconnect(); };
+  // Reserve the full grid height immediately. On phones the two heatmaps
+  // are still a screen away when the menu and bubble first mount.
+  useEffect(function prepareCharts() {
+    if (!window.IntersectionObserver) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      observer.disconnect();
+      setShowCharts(true);
+    }, { rootMargin: "480px 0px" });
+    observer.observe(wdgWallRef.current);
+    return () => observer.disconnect();
   }, []);
 
-  var def = wdgScale.stack ? WDG_LAYOUTS.stack : WDG_LAYOUTS.cluster;
-  var period = snapshot?.periods[widgetPeriod];
-  var points = period?.trend.points || [];
+  // Scale the native widget grid without re-rendering its charts on resize.
+  useLayoutEffect(function layoutWidgets() {
+    var wall = wdgWallRef.current;
+    var unit = 170, gap = 24;
+    wall.style.setProperty("--wdg-unit", unit + "px");
+    wall.style.setProperty("--wdg-gap", gap + "px");
+    function span(tracks) { return tracks * (unit + gap) - gap; }
+    function sync(width) {
+      var pad = width < 620 ? 12 : 20;
+      var available = width - pad * 2;
+      // One large, three medium and two small widgets occupy 12 square tracks.
+      var columns = available >= 920 ? 6 : available >= 570 ? 4 : 2;
+      var rows = 12 / columns;
+      var scale = Math.min(1, available / span(columns));
+      wall.style.setProperty("--wdg-columns", columns);
+      wall.style.setProperty("--wdg-scale", scale);
+      wall.style.height = Math.ceil(span(rows) * scale + pad * 2) + "px";
+    }
+    if (!window.ResizeObserver) return sync(wall.clientWidth);
+    // Let the browser measure the new grid before paint instead of forcing
+    // layout during React's commit. Resume observation after our height write
+    // so it cannot trigger another delivery in this same frame.
+    let width, pending;
+    const observer = new ResizeObserver(([entry]) => {
+      if (width === entry.contentRect.width) return;
+      width = entry.contentRect.width;
+      observer.disconnect();
+      sync(width);
+      pending = requestAnimationFrame(() => observer.observe(wall));
+    });
+    observer.observe(wall);
+    return () => {
+      cancelAnimationFrame(pending);
+      observer.disconnect();
+    };
+  }, []);
+
+  var period = snapshot.periods[widgetPeriod];
+  var points = period.trend.points;
   var first = points.find(point => point.totalTokens > 0)?.totalTokens;
   var change = first && Math.round((points.at(-1).totalTokens / first - 1) * 100);
   function periodLabel(key) {
     return key === "day" ? t("widgets.demo.today") : t("widgets.demo.month");
   }
-  function place(id) {
-    var [left, top, width, height] = def.pos[id];
-    return { left, top, width, height };
-  }
-  return <article className="bento-card bento-widgets-panel">
+  return <article className="bento-card bento-widgets-panel" data-reveal-item="card">
     <div className="bento-card-head">
       <div><h3>{t("widgets.title")}</h3><p>{t("widgets.lede")}</p></div>
       <div className="bento-presets" role="group" aria-label={t("widgets.title")}>
@@ -167,9 +164,9 @@ function WidgetGallery({ snapshot }) {
           className={widgetPeriod === key ? "is-active" : ""} onClick={() => setWidgetPeriod(key)}>{periodLabel(key)}</button>)}
       </div>
     </div>
-    <div className={"wdg-wall" + (wdgScale.stack ? " is-stack" : "")} ref={wdgWallRef} style={{ height: wdgScale.wallH }}>
-      {period && <div className="wdg-scene" style={{ width: def.sceneW, height: def.sceneH, transform: "scale(" + wdgScale.scale + ")" }}>
-        <div className="wdg wdg-dash" style={place("dash")}>
+    <div className="wdg-wall" ref={wdgWallRef}>
+      {showCharts && <div className="wdg-scene">
+        <div className="wdg wdg-dash">
           <div className="wdg-dash-head">
             <div className="wdg-metric"><span className="wdg-period">{periodLabel(widgetPeriod)}</span>
               <strong className="wdg-metric-num">{formatCompact(period.overview.totalTokens)}</strong>
@@ -187,12 +184,12 @@ function WidgetGallery({ snapshot }) {
               <div className="wdg-dbd-rows"><Breakdown rows={period.models} snapshot={snapshot} compact /></div></div>
           </div>
         </div>
-        <div className="wdg wdg-activity" style={place("activity")}><Heatmap activity={period.activity} locale={locale} t={t} /></div>
-        <div className="wdg wdg-breakdown" style={place("breakdown")}><Breakdown rows={period.tools} snapshot={snapshot} /></div>
-        <div className="wdg wdg-quota" style={place("quota")}><Quotas snapshot={snapshot} t={t} locale={locale} /></div>
+        <div className="wdg wdg-activity"><Heatmap activity={period.activity} locale={locale} t={t} /></div>
+        <div className="wdg wdg-breakdown"><Breakdown rows={period.tools} snapshot={snapshot} /></div>
+        <div className="wdg wdg-quota"><Quotas snapshot={snapshot} t={t} locale={locale} /></div>
         {["day", "month"].map(key => {
           var data = snapshot.periods[key];
-          return <div key={key} className="wdg wdg-small" style={place(key === "day" ? "small-a" : "small-b")}>
+          return <div key={key} className="wdg wdg-small">
             <div className="wdg-small-metric"><span className="wdg-period">{periodLabel(key)}</span>
               <strong className="wdg-small-num">{formatCompact(data.overview.totalTokens)}</strong>
               <span className="wdg-small-cost">{formatCurrency(data.overview.costUsd)}</span></div>

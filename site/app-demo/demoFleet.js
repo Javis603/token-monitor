@@ -8,6 +8,7 @@ import historyApi from "../../src/shared/history.js";
 import tokenRate from "../../src/electron/renderer/tokenRatePresentation.js";
 
 export const DEMO_UPDATE_MS = 4000;
+const openingSample = new Date(2026, 11, 4, 17, 15);
 
 // The homepage's captures and live counters start at the same point on the
 // activity curve. Record timestamps and calendar labels still use local time.
@@ -15,7 +16,6 @@ export function homepageDemoStats(now, elapsedMs = 0, previous) {
   var openingDay = previous?.openingDay || localKey(now);
   // Subsequent visitor days follow the local clock, including the daily reset.
   if (openingDay !== localKey(now)) return { ...demoStats(now, previous), openingDay };
-  var openingSample = new Date(2026, 11, 4, 17, 15);
   var sample = new Date(openingSample.getTime() + elapsedMs);
   return { ...demoStats(now, previous, sample, openingSample), openingDay };
 }
@@ -124,28 +124,13 @@ function localKey(date) {
 // traffic) and fresh input/output, close to what the collector reports.
 function costFor(tokens, perMillion) { return round2((tokens / 1e6) * perMillion * 0.72); }
 
-// One period's client/model breakdown in the ingest shape.
+// Build directly in the Hub's merge shape so historical days can be summed
+// without normalizing every generated client, model and project a second time.
 function periodFrom(totalTokens, clientMix, extra) {
-  var period = {
-    capabilities: { tokenComponents: true, throughput: extra?.timedDurationMs != null },
-    totalTokens: 0,
-    costUsd: 0,
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
-    outputTokens: 0,
-    clients: {},
-    clientCosts: {},
-    clientCacheReads: {},
-    clientCacheWrites: {},
-    clientOutputs: {},
-    models: {},
-    modelCosts: {},
-    modelCacheReads: {},
-    modelCacheWrites: {},
-    modelOutputs: {},
-    clientModels: {},
-    clientModelCosts: {}
-  };
+  var period = usage.emptyPeriod();
+  // Only today's live payload adds measured throughput, below.
+  period.capabilities.throughput = false;
+  delete period.modelThroughput;
   Object.keys(clientMix).forEach(function (client) {
     var clientTokens = Math.round(totalTokens * clientMix[client]);
     var clientCost = 0;
@@ -249,7 +234,7 @@ function historyFor(device, now, liveToday, activityAt) {
   var month = localKey(now).slice(0, 7);
   var rows = weights.map(function (entry) {
     var dayTokens = Math.max(1000000, Math.round(targetPast * entry.weight / totalWeight));
-    var period = usage.normalizePeriod(periodFrom(dayTokens, device.clients, { projects: projectsFor(device, dayTokens) }));
+    var period = periodFrom(dayTokens, device.clients, { projects: projectsFor(device, dayTokens) });
     usage.addPeriodInto(priorLifetime, period);
     if (localKey(entry.date).startsWith(month)) usage.addPeriodInto(priorMonth, period);
     return historyRow(device, entry.date, dayTokens, rand);
@@ -558,8 +543,26 @@ function annotateSessionSources(stats, records) {
 // Like a collector history upload, the trend snapshot has a slower cadence
 // than the live counters. Retain just the current five-minute window.
 var cachedHistory;
+function historyBucket(now, day) {
+  return Math.floor(now.getTime() / 300000) + ":" + localKey(day);
+}
+
+export function hasHomepageHistory(now) {
+  return cachedHistory?.bucket === historyBucket(now, openingSample);
+}
+
+export function buildHomepageHistory(now, elapsedMs) {
+  homepageDemoStats(now, elapsedMs);
+  return cachedHistory;
+}
+
+// Another preview may have populated the cache during worker startup.
+export function adoptHomepageHistory(now, cache) {
+  if (!hasHomepageHistory(now) && cache.bucket === historyBucket(now, openingSample)) cachedHistory = cache;
+}
+
 export function demoStats(now, previous, activityAt = now, activityDay) {
-  var bucket = Math.floor(now.getTime() / 300000) + ":" + localKey(activityDay || activityAt);
+  var bucket = historyBucket(now, activityDay || activityAt);
   if (cachedHistory?.bucket !== bucket) cachedHistory = { bucket, byDevice: new Map() };
   var records = demoPayloads(now, cachedHistory.byDevice, activityAt, activityDay || activityAt).map(function (payload) {
     return usage.mergeSyncDeviceRecord(undefined, Object.assign({}, payload, { receivedAt: now.toISOString() }), { preserveSessionTitles: true });
@@ -569,10 +572,14 @@ export function demoStats(now, previous, activityAt = now, activityDay) {
   annotateSessionSources(stats, records);
   if (!cachedHistory.history) {
     cachedHistory.history = fleetHistory(records);
+    // These synthetic histories are immutable and always replaced together.
+    // Identify that generation by its two input clocks instead of serializing
+    // 548 days of aggregate and device rows just to invalidate renderer caches.
+    var revision = "demo:" + now.getTime() + ":" + activityAt.getTime();
     cachedHistory.fields = {
       historyPreview: historyApi.historyPreview(cachedHistory.history),
-      historyRevision: historyApi.historyRevision(cachedHistory.history),
-      deviceHistoryRevision: historyApi.deviceHistoryRevision(records)
+      historyRevision: revision,
+      deviceHistoryRevision: revision
     };
   }
   Object.assign(stats, cachedHistory.fields);

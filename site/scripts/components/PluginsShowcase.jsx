@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { useSiteLang } from "../telemetryStore.js";
-import { IconMask } from "../sharedUi.jsx";
 
 var PLACEMENTS = [
   { id: "main", labelKey: "plugins.place.main", fallback: "Main Window" },
@@ -97,8 +96,8 @@ export default function PluginsShowcase() {
 
   return (
     <div className="plugins-showcase-grid">
-      <div className="plugins-left-stage">
-        <div className="plugins-placement-bar" role="group" aria-label="Plugin placement surface">
+      <div className="plugins-left-stage" data-reveal-item="card">
+        <div className="plugins-placement-bar" role="group" aria-label={t("plugins.sec.title")}>
           {PLACEMENTS.map(function (p) {
             var active = placement === p.id;
             return (
@@ -116,7 +115,7 @@ export default function PluginsShowcase() {
         </div>
 
         <div className="plugins-live-frame">
-          <div className="plugins-frame-meta">
+          <div className="plugins-frame-meta" aria-live="polite">
             <div className="plugins-mini-screen" data-target={placement} aria-hidden="true">
               <span className="pms-menubar" />
               <span className="pms-notch" />
@@ -179,17 +178,21 @@ export default function PluginsShowcase() {
       </div>
 
       <aside className="plugins-prompt-aside">
-        <div className="plugins-prompt-card">
+        <div className="plugins-prompt-card" data-reveal-item="card">
           <div className="plugins-prompt-head">
             <span className="section-kicker">{t("plugins.build.kicker", "Build with AI")}</span>
-            <button type="button" className="plugins-copy-btn" onClick={copyPrompt}>
+            <button type="button" className="plugins-copy-btn" onClick={copyPrompt} aria-live="polite">
+              <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                <rect x="7" y="7" width="10" height="11" rx="2" />
+                <path d="M4.5 13H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v.5" />
+              </svg>
               {t(copyStatus || "plugins.copyPrompt")}
             </button>
           </div>
           <h3>{t("plugins.build.title", "Ship a .tmplugin in minutes")}</h3>
           <p>{t("plugins.build.body", "Same-page UI + optional local Node backend. Inject cards into Main Window, Notch, Edge Dock, Menu Bar, or Floating Bubble.")}</p>
 
-          <pre className="plugins-prompt-pre"><code ref={promptRef}>{AGENT_PROMPTS[lang] || AGENT_PROMPTS.en}</code></pre>
+          <pre className="plugins-prompt-pre" role="region" aria-label={t("plugins.build.title")} tabIndex={0}><code ref={promptRef}>{AGENT_PROMPTS[lang] || AGENT_PROMPTS.en}</code></pre>
 
           <div className="plugins-doc-links">
             <a href="docs/plugins.html">{t("plugins.link.using", "Using plugins")} →</a>
