@@ -13105,7 +13105,6 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-figures b { color: var(--text); font-size: 0.78125rem; font-weight: 500; }
 .leaderboard-figures > .ghost-bar { justify-self: end; margin-block: 4px; }
 .leaderboard-ghost-total { display: block; width: 72px; height: 0.72em; margin-block: 0.14em; border-radius: 8px; }
-.leaderboard-ghost-plot { height: auto; aspect-ratio: 310 / 46; }
 .leaderboard-ghost-share { display: flex; align-items: center; justify-content: space-between; height: 24px; }
 .leaderboard-ghost-lines { display: grid; gap: 7px; padding: 4px 0; }
 .leaderboard-row.is-ghost .leaderboard-rank { opacity: 0.55; }
