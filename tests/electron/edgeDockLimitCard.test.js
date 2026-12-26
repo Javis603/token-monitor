@@ -1349,6 +1349,40 @@ test('Home credit bars match the Limits page and keep showing the remaining bala
   }
 });
 
+test('Home prioritizes and highlights exhausted plugin balances without a meter', () => {
+  const { normalizeReading } = require('../../src/electron/plugins/limits');
+  const { homeLimitAccountsForProviders } = require('../../src/electron/renderer/homeOverview');
+  const provider = 'plugin:openai-api-credit:credits';
+  const providerOptions = [{ id: 'codex', label: 'Codex' }, { id: provider, label: 'OpenAI' }];
+  const codex = { provider: 'codex', status: 'ok', windows: [{ kind: 'weekly', remainingPercent: 30 }] };
+
+  for (const meter of [
+    { creditsDisplay: 'balance', limit: 200 },
+    { creditsDisplay: 'percent', limit: null },
+    { creditsDisplay: 'percent', limit: 200, showMeter: false }
+  ]) {
+    const options = (remaining) => ({
+      providers: [codex, normalizeReading({ status: 'ok', windows: [{
+        kind: 'billing', metric: 'credits', label: 'API credits', currency: 'USD', remaining, ...meter
+      }] }, provider)],
+      providerOptions,
+      limit: 1
+    });
+    assert.equal(homeLimitAccountsForProviders(options(1))[0].providerId, 'codex');
+    const rows = homeLimitAccountsForProviders(options(0));
+    assert.equal(rows[0].providerId, provider, JSON.stringify(meter));
+    assert.equal(rows[0].lowestRemaining, 0);
+    for (const homeLimitDisplayMode of ['rows', 'bars', 'text']) {
+      const home = renderHomeLimitFixture(rows, { homeLimitDisplayMode, showHomeLimitBars: true });
+      const amount = home.find('home-list-value');
+      assert.equal(amount.textContent, '$0.00');
+      assert.equal(amount.classList.contains('home-limit-value-critical'), true);
+      assert.equal(home.find('home-limit-track'), null);
+      assert.equal(home.find('limit-meter-fill'), null);
+    }
+  }
+});
+
 test('Home renders Ollama included quota before balance on separate rows with the shared tooltip', () => {
   const { parseOllamaBalance } = require('../../src/shared/providers/ollama/limits');
   const { homeLimitAccounts } = require('../../src/electron/renderer/homeOverview');

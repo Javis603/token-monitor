@@ -7492,9 +7492,9 @@ function renderHomeLimitModule() {
   // Low-limit colour is opt-in in every layout; the reading and meter length
   // already show how much is left.
   const highlightLow = state.settings?.showHomeLimitBars === true;
-  function applyWarning(metric, value, remainingPercent) {
+  function applyWarning(metric, value, window) {
     if (!highlightLow) return;
-    const warning = homeOverviewApi.limitWarning(remainingPercent);
+    const warning = homeOverviewApi.limitWarning(homeOverviewApi.limitStatusPercent(window));
     if (warning === 'exhausted') {
       value.classList.add('home-limit-value-critical');
       metric.classList.add('is-exhausted');
@@ -7592,7 +7592,7 @@ function renderHomeLimitModule() {
         value.setAttribute('data-limit-motion-value', String(readingPercent));
         value.setAttribute('data-limit-motion-text', value.textContent);
       }
-      applyWarning(metric, value, remainingPercent);
+      applyWarning(metric, value, window);
       // An untouched window needs no attention, so it steps back.
       if (remainingPercent === 100 && !fixedValue) metric.classList.add('is-untouched');
       let reading = value;
@@ -7720,7 +7720,7 @@ function renderClassicHomeLimits(module, body, rows, showBars, applyWarning) {
       value.className = 'home-list-value';
       value.textContent = window.value || formatHomeLimitWindowValue(window, showUsed);
       const remainingPercent = optionalFiniteNumber(window.remainingPercent);
-      applyWarning(metric, value, remainingPercent);
+      applyWarning(metric, value, window);
       const info = limitWindowsView.limitDetailInfoNode(window.detailEntries);
       if (info) {
         const right = document.createElement('span');

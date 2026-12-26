@@ -130,6 +130,11 @@
         : window);
   }
 
+  function limitStatusPercent(window) {
+    // A known empty plugin balance is exhausted even when its meter is hidden.
+    return window.remainingPercent ?? (window.creditsDisplay && window.remaining === 0 ? 0 : null);
+  }
+
   function limitWarning(remainingPercent) {
     if (!Number.isFinite(remainingPercent)) return null;
     if (remainingPercent <= 0) return 'exhausted';
@@ -220,7 +225,7 @@
           name: account.name || '',
           plan: account.plan || '',
           color: account.color || '',
-          lowestRemaining: Math.min(...shownWindows.map((window) => window.remainingPercent ?? 100)),
+          lowestRemaining: Math.min(...shownWindows.map((window) => limitStatusPercent(window) ?? 100)),
           ...(resetCount > 0 ? { resetCount } : {}),
           windows: shownWindows,
           index
@@ -621,6 +626,7 @@
     homeActivityScrollTarget,
     homeActivityScrollRecord,
     homeActiveDaysPresentation,
+    limitStatusPercent,
     limitWarning,
     limitWindowPaceRemainingPercent,
     remainingPercent,
