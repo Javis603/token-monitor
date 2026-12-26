@@ -4505,6 +4505,16 @@ test('dashboard resolves synced fixed periods (yesterday, week, last7, last30) w
   assert.equal(partial.sessions.length, 0);
   assert.equal(partial.workspaces.length, 0);
 
+  const refreshing = context.attachSyncedSessionPages({
+    ...baseStats,
+    fixedRangeRevisions: { ...baseStats.fixedRangeRevisions, 'mac-1': 'rev-m2' }
+  });
+  const stale = dashboardModel.buildScopedOverview({
+    stats: refreshing, periodKey: 'yesterday', selectedDeviceId: 'mac-1', statsMode: 'sync', nowMs: now.getTime()
+  });
+  assert.equal(stale.hero.tokens, 40, 'keep the previous projection while refreshing');
+  assert.equal(stale.sessionsIncomplete, true, 'previous device detail cannot certify the new revision');
+
   missingDevice = '';
   context.ensureSyncedSessionPages('yesterday');
   await new Promise((r) => setTimeout(r, 0));

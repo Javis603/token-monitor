@@ -131,8 +131,14 @@ async function resolveSyncedFixedPeriod(selection, devices, revisions, options) 
     // allowed to open a local transcript only with positive local provenance.
     if (!session.sourceDevice) sessions[key] = { ...session, sourceDevice: { ambiguous: true } };
   }
-  const deviceDetails = options.includeDevicePeriods
-    ? { detailDeviceIds: sessionSources.map(device => device.deviceId) } : {};
+  // Device filtering drops shared rows, so only certify scans whose rows
+  // still have that device as their unique owner after aggregation.
+  const deviceDetails = options.includeDevicePeriods ? {
+    detailDeviceIds: sessionSources
+      .filter(device => Object.keys(device[selection].sessions).every(key =>
+        sessions[key]?.sourceDevice?.deviceId === device.deviceId))
+      .map(device => device.deviceId)
+  } : {};
   if (!fallback) {
     return { status: 'devicesOnly', selection, devices: rows, ...deviceDetails, detailsAvailable: false, period: { sessions } };
   }

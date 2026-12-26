@@ -4262,7 +4262,8 @@ function attachSyncedSessionPages(stats) {
             .map(device => [device.deviceId, device.range]))
         },
         syncedFixedPeriodDetailDeviceIds: {
-          ...nextStats.syncedFixedPeriodDetailDeviceIds, [periodKey]: entry.detailDeviceIds
+          ...nextStats.syncedFixedPeriodDetailDeviceIds,
+          [periodKey]: entry.revisionsKey === revisionsKey ? entry.detailDeviceIds : []
         },
         syncedFixedPeriodDetailsAvailable: {
           ...(nextStats.syncedFixedPeriodDetailsAvailable || {}),

@@ -616,3 +616,29 @@ test('only an opted-in Dashboard gets revision-checked, redacted device-only ses
   current = { ...stats, fixedRangeRevisions: { ready: 'new' } };
   assert.equal(await read(1, 1, 'yesterday', request), null);
 });
+
+test('shared sessions leave both scanned devices incomplete when a peer has no History', async () => {
+  const { buildScopedOverview } = require('../../src/electron/renderer/dashboard/dashboardModel');
+  const devices = [device('a'), device('b'), device('pending')];
+  const result = await resolveSyncedFixedPeriod('yesterday', devices, { a: '1', b: '2' }, {
+    ...options, includeDevicePeriods: true, history: () => null,
+    read: id => period('shared', id === 'a' ? 10 : 20)
+  });
+  assert.equal(result.status, 'devicesOnly');
+  assert.deepEqual(result.period.sessions['claude:shared'].sourceDevice, { ambiguous: true });
+  const stats = {
+    mode: 'sync',
+    devices: devices.map(row => ({
+      ...row, periods: { yesterday: result.devices.find(d => d.deviceId === row.deviceId)?.period }
+    })),
+    syncedFixedPeriodDeviceSessions: { yesterday: result.period.sessions },
+    syncedFixedPeriodDetailDeviceIds: { yesterday: result.detailDeviceIds },
+    syncedFixedPeriodDetailsAvailable: { yesterday: result.detailsAvailable }
+  };
+  for (const selectedDeviceId of ['a', 'b']) {
+    const view = buildScopedOverview({ stats, selectedDeviceId, periodKey: 'yesterday', nowMs: options.now });
+    assert.equal(view.hero.tokens, selectedDeviceId === 'a' ? 10 : 20);
+    assert.equal(view.sessions.length, 0);
+    assert.equal(view.sessionsIncomplete, true);
+  }
+});
