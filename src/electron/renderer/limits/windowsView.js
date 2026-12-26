@@ -674,7 +674,8 @@
               : motionRemaining < pace ? 'quotaAhead' : 'resetAhead';
         meter.classList.add('has-window-pace');
         meter.style.setProperty('--limit-window-pace', `${showUsed ? 100 - pace : pace}%`);
-        meter.title = t('limits.windowPace.timeLeft', { percent: formatPercent(pace) });
+        meter.setAttribute('role', 'img');
+        meter.setAttribute('aria-label', t('limits.windowPace.timeLeft', { percent: formatPercent(pace) }));
 
         const status = document.createElement('div');
         status.className = 'limit-window-pace';
