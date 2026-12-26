@@ -22,6 +22,17 @@ test('the one-time Home layout reset survives a save, a user choice and a second
   assert.equal(readViewPreferences({}, defaults).homeLimitDisplayModePending, false);
 });
 
+test('Home defaults to hiding System and respects saved visibility independently of module order', () => {
+  const first = readViewPreferences({}, defaults).preferences;
+  assert.ok(first.hiddenHomeModules.split(',').includes('system'));
+  for (const hiddenHomeModules of ['tool', 'tool,system']) {
+    const saved = { homeModuleOrder: 'limits,trends', hiddenHomeModules };
+    const { preferences } = readViewPreferences(saved, defaults);
+    assert.equal(preferences.hiddenHomeModules, hiddenHomeModules);
+    assert.equal(readViewPreferences(preferences, defaults).preferences.hiddenHomeModules, hiddenHomeModules);
+  }
+});
+
 test('client aliases migrate across ordering, hiding and pinning without changing tracking', () => {
   const raw = Object.freeze({
     clients: 'codex', secret: 'fixture', clientDisplayOrder: 'kilocode,devin-cli,micode,other',

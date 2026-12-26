@@ -6,7 +6,7 @@ The hub exposes a small JSON HTTP API.
 
 Authentication requirements differ between the Node hub and the Cloudflare Worker. `/api/health` is always unauthenticated, and the Worker can also serve `GET /api/public/stats` without a secret when `PUBLIC_STATS_ENABLED=1` (see [the Worker README](../worker/README.md)); every other data endpoint requires the shared secret when the runtime has one configured.
 
-A Node hub with no secret configured (neither `TOKEN_MONITOR_SECRET` nor the `secret` CLI argument) authorizes every request but binds to loopback only, so it is not directly reachable from other devices. Local processes that can reach the listener can read synced account data, including email addresses, without authentication. Set a shared secret to require authentication on that listener. A Worker without a secret refuses every other data route with `503`.
+A Node hub with no secret configured (neither `TOKEN_MONITOR_SECRET` nor the `secret` CLI argument) authorizes requests except `/api/system` but binds to loopback only, so it is not directly reachable from other devices. Local processes that can reach the listener can read synced account data, including email addresses, without authentication. Set a shared secret to require authentication on that listener. A Worker without a secret refuses every other data route with `503`.
 
 Prefer a header (first-party clients already do this):
 
@@ -23,6 +23,16 @@ X-Token-Monitor-Secret: <secret>
 The Node hub is header-only. The Cloudflare Worker still accepts `?secret=` as a limited compatibility / migration path for iOS widget runtimes that cannot set `Authorization`. A secret in the URL can appear in proxy, platform, and history logs; new clients should send a header.
 
 During Node Hub shutdown, new requests are rejected with `503`, `{ "error": "hub_stopping" }` and `Connection: close`, including requests completed on previously connected sockets. A client still sending a request body may instead observe a closed or reset connection before it receives the response. Already-admitted uploads can finish during the drain period; remaining HTTP connections are force-closed after a five-second timer target. Pending usage is saved before and after draining. This lifecycle response does not apply to the Cloudflare Worker.
+
+## `PUT /api/system` and `GET /api/system`
+
+Both routes require a configured Hub secret. A Node Hub without a secret returns 403. A Worker without a secret returns 503. The desktop System tab lets each device opt in separately for its current Hub URL and device ID. Headless agents can set `TOKEN_MONITOR_SYSTEM=1` with an authenticated Hub. One-shot and dry-run agents never publish readings.
+
+The shared Hub secret grants access to read and publish live readings for any device ID. The Hub accepts the ID supplied by the publisher without verifying device ownership. A viewer can fetch the entire live list even when it has local sharing turned off. Use HTTPS or an encrypted tunnel for both GET and PUT on untrusted networks. Plain HTTP exposes the Hub secret and readings in either direction. A plain HTTP GET can expose readings that other devices published over HTTPS.
+
+PUT accepts a JSON object up to 4096 bytes with a nonblank `deviceId` (up to 200 characters), positive `total` memory bytes and `ram` bytes in use. Optional `cpu` and `gpu` are percentages from 0 to 100. Optional `rx`, `tx`, `read` and `write` are nonnegative bytes per second. Missing measurements are null. Successful writes return `{"ok":true,"watched":<boolean>}`, where `watched` reports whether any client has read the list in the last 15 seconds. Invalid readings return 400 and oversized bodies return 413.
+
+GET returns `{"devices":[...]}` with the latest reading and Hub-provided `ageMs` for each reporting device. Publishers send every ten seconds while `watched` is true and every 30 seconds while it is false; a Hub that omits the field gets the ten-second cadence. Each Hub instance stores the latest readings for at most 128 devices in memory. GET removes readings that were received 45 seconds or more ago before returning the list. On an idle Hub those readings may remain in memory until the next GET, replacement, capacity eviction, restart or Worker eviction. Process names and PIDs stay local. Accounting, public stats, history and SSE do not carry these readings.
 
 ## `GET /api/health`
 

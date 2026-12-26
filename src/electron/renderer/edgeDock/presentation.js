@@ -770,6 +770,7 @@
   }
 
   function statCell(stats, metric, options = {}) {
+    if (metric.startsWith('sys')) return {id:'stat:' + metric, kind:'stat', metric, available:true};
     if (metric === 'liveRate') {
       const sample = options.liveRate || null;
       return {
@@ -933,6 +934,7 @@
     const cells = [];
     for (const item of items) {
       if (item.type === 'stat') {
+        if (item.metric.startsWith('sys') && options.systemMonitorEnabled !== true) continue;
         // The item's own choices ride along: they are what a stored `sessions`
         // item was configured with, and the projection is the only place that
         // knows how to apply them.

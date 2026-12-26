@@ -1,0 +1,874 @@
+// @ts-check
+'use strict';
+
+(() => {
+  /**
+   * @typedef {import('./charts').SystemReading} SystemReading
+   * @typedef {import('./charts').SystemSnapshot} SystemSnapshot
+   * @typedef {import('./charts').SystemMetric} SystemMetric
+   * @typedef {import('./charts').SystemEl} SystemEl
+   * @typedef {Parameters<typeof import('../liveRateCard').describe>[0]} LiveRateOptions
+   * @typedef {NonNullable<LiveRateOptions['sample']>} LiveRateSample
+   * @typedef {{generation:number, share?:boolean, shareTarget?:string|null, hasSavedApproval?:boolean}} Prefs
+   * A device from the Dashboard's device list, with its live AI activity.
+   * @typedef {{deviceId:string, name?:string, deviceKind?:string, platformLabel?:string, isLocal?:boolean,
+   *   stale?:boolean, activeSessionCount?:number, liveTokPerSec?:number}} Machine
+   */
+  /** @type {any} */
+  const host = window;
+  /** @type {{systemRead(request:object): Promise<any>, systemSetShare(value:boolean, expectedTarget:string|null): Promise<Prefs|null>, onSystemPrefs(listener:(prefs:Prefs) => void): void}} */
+  const api = host.tokenMonitorEdgeDock || host.tokenMonitor;
+  const pane = document.getElementById('systemPane');
+  /** @type {LiveRateOptions['t']} */
+  const translate = (key, values) => host.TokenMonitorI18n.translate(document.documentElement.lang,key,values);
+  /** @param {string} key */
+  const t = key => translate('system.'+key);
+  /** @type {typeof import('../liveRateCard')} */
+  const rateCard = host.TokenMonitorLiveRateCard;
+  // Phosphor Bold paths use a 256-unit viewBox. See icons/THIRD_PARTY_NOTICES.md.
+  /** @type {Record<string,SystemMetric>} */
+  const metrics = {
+    sysCpu:['CPU','cpu','#71dfbd','M156 88h-56a12 12 0 0 0-12 12v56a12 12 0 0 0 12 12h56a12 12 0 0 0 12-12v-56a12 12 0 0 0-12-12m-12 56h-32v-32h32Zm88-4h-12v-24h12a12 12 0 0 0 0-24h-12V56a20 20 0 0 0-20-20h-36V24a12 12 0 0 0-24 0v12h-24V24a12 12 0 0 0-24 0v12H56a20 20 0 0 0-20 20v36H24a12 12 0 0 0 0 24h12v24H24a12 12 0 0 0 0 24h12v36a20 20 0 0 0 20 20h36v12a12 12 0 0 0 24 0v-12h24v12a12 12 0 0 0 24 0v-12h36a20 20 0 0 0 20-20v-36h12a12 12 0 0 0 0-24m-36 56H60V60h136Z'],
+    sysRam:['memory','ram','#b69afa','M232 52H24A20 20 0 0 0 4 72v128a12 12 0 0 0 24 0v-12h20v12a12 12 0 0 0 24 0v-12h20v12a12 12 0 0 0 24 0v-12h24v12a12 12 0 0 0 24 0v-12h20v12a12 12 0 0 0 24 0v-12h20v12a12 12 0 0 0 24 0V72a20 20 0 0 0-20-20M28 76h200v88H28Zm92 64v-40a12 12 0 0 0-12-12H56a12 12 0 0 0-12 12v40a12 12 0 0 0 12 12h52a12 12 0 0 0 12-12m-24-12H68v-16h28Zm52 24h52a12 12 0 0 0 12-12v-40a12 12 0 0 0-12-12h-52a12 12 0 0 0-12 12v40a12 12 0 0 0 12 12m12-40h28v16h-28Z'],
+    sysGpu:['GPU','gpu','#7fbaff','M232 44H16A12 12 0 0 0 4 56v152a12 12 0 0 0 24 0v-12h16v12a12 12 0 0 0 24 0v-12h16v12a12 12 0 0 0 24 0v-12h16v12a12 12 0 0 0 24 0v-12h84a20 20 0 0 0 20-20V64a20 20 0 0 0-20-20m-4 128H28V68h200Zm-52-12a40 40 0 1 0-40-40a40 40 0 0 0 40 40m0-56a16 16 0 1 1-16 16a16 16 0 0 1 16-16m-96 56a40 40 0 1 0-40-40a40 40 0 0 0 40 40m0-56a16 16 0 1 1-16 16a16 16 0 0 1 16-16'],
+    sysNet:['network','rx','#5cd4eb','M120.49 167.51a12 12 0 0 1 0 17l-32 32a12 12 0 0 1-17 0l-32-32a12 12 0 1 1 17-17L68 179V48a12 12 0 0 1 24 0v131l11.51-11.52a12 12 0 0 1 16.98.03m96-96l-32-32a12 12 0 0 0-17 0l-32 32a12 12 0 0 0 17 17L164 77v131a12 12 0 0 0 24 0V77l11.51 11.52a12 12 0 0 0 17-17Z','tx','down','up'],
+    sysDisk:['disk','read','#ffb072','M224 60H32a20 20 0 0 0-20 20v96a20 20 0 0 0 20 20h192a20 20 0 0 0 20-20V80a20 20 0 0 0-20-20m-4 112H36V84h184Zm-56-44a16 16 0 1 1 16 16a16 16 0 0 1-16-16','write','read','write'],
+    sysFleet:['fleet','','#93dece','M224 72h-12v-8a28 28 0 0 0-28-28H40a28 28 0 0 0-28 28v88a28 28 0 0 0 28 28h96v12a28 28 0 0 0 28 28h60a28 28 0 0 0 28-28v-92a28 28 0 0 0-28-28M40 156a4 4 0 0 1-4-4V64a4 4 0 0 1 4-4h144a4 4 0 0 1 4 4v8h-24a28 28 0 0 0-28 28v56Zm188 36a4 4 0 0 1-4 4h-60a4 4 0 0 1-4-4v-92a4 4 0 0 1 4-4h60a4 4 0 0 1 4 4Zm-104 16a12 12 0 0 1-12 12H88a12 12 0 0 1 0-24h24a12 12 0 0 1 12 12m88-84a12 12 0 0 1-12 12h-12a12 12 0 0 1 0-24h12a12 12 0 0 1 12 12']
+  };
+  const keys = Object.keys(metrics).filter(key=>key!=='sysFleet');
+  const label = (/** @type {string} */ key) => ['sysCpu','sysGpu'].includes(key) ? metrics[key][0] : t(metrics[key][0]);
+  /** @type {Map<string,SystemReading[]>} */
+  const histories = new Map();
+  /** @type {Set<HTMLElement>} */
+  const meters = new Set();
+  // Set by the first reading; nothing paints before it.
+  /** @type {SystemSnapshot|undefined} */
+  let snapshot;
+  let generation = 0;
+  let active = false, session = 0;
+  /** @type {ReturnType<typeof setTimeout>|undefined} */
+  let timer;
+  let surfaceHidden = false, busy = false, enabled = false, paused = false;
+  /** @type {Machine[]} */
+  let machines = [];
+  /** @type {Record<string,LiveRateSample|null>} */
+  let rateSamples = {};
+  let compactUnits = 'western';
+  let scope = 'all', selected = '', detail = 'sysCpu', minutes = 1;
+  /** @type {SystemEl} */
+  const el = (tag,cls,text) => {
+    const node = document.createElement(tag);
+    node.className = cls;
+    if (text != null) node.textContent = String(text);
+    return node;
+  };
+  /** @param {string} cls @param {string} text @param {() => void} click */
+  function button(cls,text,click) {
+    const node = el('button',cls,text);
+    node.type = 'button';
+    node.onclick = click;
+    return node;
+  }
+  /** @param {string} tag @param {Record<string,string|number|boolean>} [attrs] */
+  function svg(tag,attrs={}) {
+    const node = document.createElementNS('http://www.w3.org/2000/svg',tag);
+    for (const [k,v] of Object.entries(attrs)) node.setAttribute(k,String(v));
+    return node;
+  }
+  /** @param {string} key */
+  function icon(key,monochrome=false) {
+    const [, ,color,d] = metrics[key];
+    const node = svg('svg',{viewBox:'0 0 256 256',width:18,height:18,'aria-hidden':true});
+    node.append(svg('path',{d,fill:monochrome?'currentColor':color}));
+    return node;
+  }
+  /** @param {string} key @param {number|null|undefined} n */
+  function fmt(key,n,short=false) {
+    if (n==null || !Number.isFinite(n)) return '—';
+    if (key==='cpu'||key==='gpu') return Math.round(n)+'%';
+    if (key==='ram') {
+      const unit = n>=2**30 ? 3 : n>=2**20 ? 2 : n>=1024 ? 1 : 0;
+      const amount = n/1024**unit;
+      const digits = unit===3 ? (short?1:2) : 0;
+      return Number(amount.toFixed(digits))+(short?['B','K','M','G'][unit]:[' B',' KiB',' MiB',' GiB'][unit]);
+    }
+    const power = Math.min(3,Math.max(0,Math.floor(Math.log10(n||1)/3)));
+    const value = n/1000**power;
+    return value.toFixed(value>=10||power===0?0:1)+(short?'':' ')+['B','K','M','G'][power]+(short?'':(power?'B/s':'/s'));
+  }
+  /** @param {string} key */
+  function title(key) {
+    const node = el('div','sm-title');
+    node.append(icon(key),el('span','',label(key)));
+    return node;
+  }
+  const history = (/** @type {string} */ id) => histories.get(id) || [];
+  /** @param {SystemReading} row */
+  function record(row) {
+    const list = history(row.deviceId);
+    if (list.length && row.at-list[list.length-1].at < 500) return;
+    list.push(row);
+    while (list.length>900 || list[0].at<row.at-900000) list.shift();
+    histories.set(row.deviceId,list);
+  }
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  function moving() {
+    return !paused && !document.hidden && !surfaceHidden &&
+      !host.TokenMonitorMotionPreference.shouldReduceMotion(document.documentElement.dataset.reduceMotion,reducedMotion.matches);
+  }
+  const {graph,chartTip} = host.createSystemCharts({
+    el,svg,t,fmt,metrics,moving,history,
+    state: { get snapshot(){return snapshot;},get minutes(){return minutes;},get paused(){return paused;} }
+  });
+  /** @param {string} key @param {SystemReading} row */
+  function value(key,row) {
+    const [,field,color,,second='',a='',b=''] = metrics[key];
+    const line = el('div','sm-value');
+    if (second) line.append(el('small','',t(a)));
+    line.append(el('strong','',fmt(field,row[field])));
+    if (second) line.append(el('small','',t(b)),el('span','',fmt(second,row[second])));
+    else if (field==='ram') line.append(el('small','','/ '+fmt(field,row.total)));
+    line.style.setProperty('--ink',color);
+    return line;
+  }
+  /** @param {string} key @param {SystemReading} row */
+  function stats(key,row) {
+    const [,field,,,second='',a='',b=''] = metrics[key];
+    const bar = el('div','sm-stats');
+    const data = history(row.deviceId).filter(x=>row.at-x.at<=minutes*60000);
+    /** @param {string} name @param {string} k */
+    function stat(name,k,peak=false) {
+      const nums = data.map(p=>p[k]).filter(Number.isFinite);
+      const n = nums.length ? (peak?Math.max(...nums):nums.reduce((a,b)=>a+b,0)/nums.length) : null;
+      const item = el('div','',name);
+      item.append(el('b','',fmt(k,n)));
+      bar.append(item);
+    }
+    stat(t('avg')+(second?' · '+t(a):''),field);
+    if (second) stat(t('avg')+' · '+t(b),second);
+    else stat(t('peak'),field,true);
+    if (field==='ram') {
+      const item = el('div','',t('free'));
+      item.append(el('b','',fmt('ram',row.total-row.ram)));
+      bar.append(item);
+    }
+    return bar;
+  }
+  /** @param {{pid:number, name:string, icon?:string}} task */
+  function processName(task) {
+    const name = el('span','sm-process');
+    let image;
+    if (task.icon) {
+      image = el('img','');
+      image.alt = '';
+      image.src = task.icon;
+    } else {
+      image = el('span','sm-process-fallback');
+      image.setAttribute('aria-hidden','true');
+      const client = task.name.toLowerCase().replace(/\.exe$/,'');
+      if (['claude','codex','opencode','cursor','copilot','kiro','ollama'].includes(client)) {
+        image.classList.add('sm-process-client','row-icon-'+client);
+      } else {
+        image.textContent = /^(node|python|bash|zsh|sh|tokscale|git|cargo|ruby|java|deno|bun)(\d|\.|$)/i.test(task.name)
+          ? '›_' : Array.from(task.name)[0]?.toUpperCase();
+      }
+    }
+    name.append(image,el('span','sm-process-text',task.name));
+    name.ariaLabel = task.name+' · PID '+task.pid;
+    return name;
+  }
+  let compare = 'cpu';
+  const panel = pane && host.createProcessPanel({
+    el, button, svg, t, fmt, processName, chartTip, icon, label, metrics,
+    selectMetric:(/** @type {string} */ key)=>{ detail=key; },
+    readDevice:()=>api.systemRead({deviceInfo:true}),
+    focus:(/** @type {SystemReading} */ row)=>focus(detail,row)
+  });
+  const percentOf = (/** @type {string} */ key,/** @type {SystemReading} */ row) => key==='sysRam' ? row.ram/row.total*100 : row[metrics[key][1]];
+  const clampPercent = (/** @type {number} */ n) => Number.isFinite(n) ? Math.min(100,Math.max(0,n)) : 0;
+  /** @param {string} key @param {number} percent */
+  function usageBar(key,percent) {
+    const rail=el('div','sm-track');
+    const bar=el('div','');
+    bar.style.width=clampPercent(percent)+'%';
+    bar.style.background=metrics[key][2];
+    rail.append(bar);
+    return rail;
+  }
+  const rankingFields = ['cpu','ram','read'];
+  /** @param {string} key */
+  function compactRanking(key) {
+    const field=metrics[key][1];
+    if (!snapshot || !rankingFields.includes(field)) return;
+    const box=el('div','sm-rank');
+    const entries=snapshot.top[field] || [];
+    // Windows ranks processes by all I/O, including cached reads.
+    if (/^Win/.test(navigator.platform) && field==='read') {
+      const note=el('small','sm-dim',t('ioRead'));
+      note.setAttribute('aria-description',t('ioNote'));
+      box.append(note);
+    }
+    if (!entries.length) box.append(el('span','sm-dim',t('waiting')));
+    for (const task of entries) {
+      const line=el('div','sm-task');
+      line.append(processName(task),usageBar(key,task.value/entries[0].value*100),el('span','',fmt(field,task.value)));
+      box.append(line);
+    }
+    return box;
+  }
+  /** @param {string} id */
+  function deviceName(id) {
+    return machines.find(m=>m.deviceId===id)?.name || id;
+  }
+  function devices() {
+    if (!snapshot) return [];
+    return snapshot.local ? [snapshot.local,...snapshot.remote] : snapshot.remote;
+  }
+  /** @param {Iterable<string>} reportingIds @param {boolean} includeMachines */
+  function fleetIds(reportingIds,includeMachines) {
+    const known = new Set(snapshot ? [snapshot.localDeviceId,...reportingIds] : reportingIds);
+    if (includeMachines) for (const machine of machines) known.add(machine.deviceId);
+    return known;
+  }
+  /** @param {HTMLElement} activity @param {ReturnType<typeof rateCard.describe>} details */
+  function sessionDisclosure(activity,details) {
+    const disclosure=el('div','sm-sessions');
+    const trigger=el('button','sm-session-trigger');
+    trigger.type='button';
+    const panel=el('div','settings-help-popover sm-session-list');
+    panel.setAttribute('popover','auto');
+    panel.setAttribute('role','dialog');
+    panel.setAttribute('aria-label',translate('dashboard.hero.liveRate'));
+    panel.tabIndex=-1;
+    panel.autofocus=true;
+    trigger.popoverTargetElement=panel;
+    trigger.setAttribute('aria-haspopup','dialog');
+    const chevron=el('span','dash-device-trigger-chevron');
+    chevron.setAttribute('aria-hidden','true');
+    trigger.append(activity,chevron);
+    const models=el('div','live-rate-models');
+    for (const entry of details.entries) {
+      if (Array.isArray(entry)) models.append(rateCard.modelRow(document,entry[0],entry[1]));
+    }
+    panel.append(models.childElementCount ? models : el('span','sm-dim',t(details.live?'unavailable':'waiting')));
+    disclosure.append(trigger,panel);
+    return disclosure;
+  }
+  function fleetSort() {
+    const sort=el('div','sm-range sm-fleet-sort');
+    for (const key of [...keys,'ai']) {
+      const field=key==='ai'?'ai':metrics[key][1];
+      const active=field===compare;
+      const tab=button('sm-option'+(active?' on':''),(key==='ai'?'tok/s':label(key))+(active?' ↓':''),()=>{
+        compare=field;
+        paint();
+      });
+      tab.setAttribute('aria-pressed',String(active));
+      sort.append(tab);
+    }
+    return sort;
+  }
+  /** @param {SystemReading} row */
+  function deviceReadings(row) {
+    const grid=el('div','sm-peer-metrics');
+    for (const key of keys) {
+      const [,field,,,other,primary='',secondary=''] = metrics[key];
+      const item=el('div','sm-peer-metric');
+      const n=row[field];
+      item.append(title(key));
+      if (other) {
+        for (const [caption,value] of [[primary,n],[secondary,row[other]]]) {
+          const line=el('div','sm-io');
+          line.append(el('small','sm-dim',t(caption)),el('b','',fmt(field,value)));
+          item.append(line);
+        }
+      } else {
+        const percent=percentOf(key,row);
+        const line=el('div','sm-peer-number');
+        line.append(el('strong','',fmt('cpu',percent)));
+        if (field==='ram') line.append(el('small','sm-dim',fmt(field,n)+' / '+fmt(field,row.total)));
+        item.append(line,usageBar(key,percent));
+      }
+      grid.append(item);
+    }
+    return grid;
+  }
+  /** @param {string} id @param {SystemReading|undefined} row @param {Machine|undefined} machine @param {string} status */
+  function peerCard(id,row,machine,status) {
+    const card=button('sm-card sm-peer','',()=>{selected=id;paint();refresh();});
+    card.dataset.key=id;
+    card.disabled=!row;
+    const head=el('div','sm-peer-head');
+    const mark=el('span','device-kind-icon device-kind-'+(machine?.deviceKind || 'desktop'));
+    mark.setAttribute('aria-hidden','true');
+    head.append(mark,el('b','',deviceName(id)));
+    if (machine?.platformLabel) head.append(el('span','sm-dim sm-platform',machine.platformLabel));
+    head.append(el('small',row?'sm-online':'sm-dim',status));
+    const sessions=machine?.activeSessionCount, tokPerSec=machine?.liveTokPerSec;
+    if (sessions!=null && Number.isFinite(sessions)) {
+      head.append(el('span','sm-dim sm-session-count',t('sessions')+' '+sessions));
+    }
+    if (tokPerSec!=null && Number.isFinite(tokPerSec)) {
+      const rate=el('strong','sm-peer-rate',Math.round(tokPerSec));
+      rate.append(el('small','sm-dim',' tok/s'));
+      head.append(rate);
+    }
+    card.append(head);
+    if (row) card.append(deviceReadings(row));
+    return card;
+  }
+  /** @param {boolean} compact */
+  function fleet(compact) {
+    const box = el('div','sm-fleet');
+    const readings = new Map(devices().map(row=>[row.deviceId,row]));
+    const known = fleetIds(readings.keys(),!compact);
+    const score=(/** @type {string} */ id)=>{
+      if (compare==='ai') return machines.find(m=>m.deviceId===id)?.liveTokPerSec ?? -1;
+      const r=readings.get(id);
+      if (!r) return -2;
+      return compare==='ram'?r.ram/r.total:r[compare] ?? -1;
+    };
+    const ids=[...known];
+    if (!compact) {
+      ids.sort((a,b)=>score(b)-score(a));
+    }
+    for (const id of ids) {
+      const row = readings.get(id);
+      const machine = machines.find(m=>m.deviceId===id);
+      const status = !row?t('unavailable'):id===snapshot?.localDeviceId?t('local'):Math.max(0,Math.floor((Date.now()-row.at)/1000))+' s';
+      if (!compact) {
+        box.append(peerCard(id,row,machine,status));
+        continue;
+      }
+      const card=el('div','sm-peer');
+      const head=el('div','sm-between');
+      head.append(el('b','',deviceName(id)),el('small',row?'sm-online':'sm-dim',status));
+      card.append(head,strip(row));
+      box.append(card);
+    }
+    return box;
+  }
+  /** @param {SystemReading|undefined} row */
+  function strip(row) {
+    const line = el('div','sm-strip');
+    for (const k of keys) {
+      const [,field,,,,a] = metrics[k];
+      const item = el('div','sm-item');
+      item.ariaLabel = label(k)+(a?' · '+t(a):'');
+      item.append(icon(k),el('span','',fmt(field,row?.[field],true)));
+      line.append(item);
+    }
+    return line;
+  }
+  /** @param {string} key @param {SystemReading} row */
+  function tile(key,row) {
+    const active = detail===key && (panel.whole() || row.deviceId!==snapshot?.localDeviceId);
+    const card = button('sm-card sm-tile'+(active?' on':''),'',()=>{
+      panel.select(key);
+      paint();refresh();
+    });
+    card.dataset.key=key;
+    card.setAttribute('aria-pressed',String(active));
+    card.style.setProperty('--ink',metrics[key][2]);
+    const [,field,,,other='',a='',b=''] = metrics[key];
+    const heading = title(key);
+    const sensors=snapshot && row.deviceId===snapshot.localDeviceId && snapshot.sensors;
+    const temp=sensors && sensors[field+'Temp'];
+    if (Number.isFinite(temp)) {
+      heading.append(el('small','sm-temp',Math.round(temp)+' °C'));
+    } else if (a) {
+      heading.append(el('small','sm-dim',t(b)+' '+fmt(other,row[other])));
+    } else if (field==='ram' && row.total && Number.isFinite(row.ram)) {
+      heading.append(el('small','sm-dim',Math.round(100*row.ram/row.total)+'%'));
+    }
+    card.append(heading,value(key,row),graph(key,row,true));
+    return card;
+  }
+  /** @param {string} key @param {SystemReading} row @param {Element|null} [owner] */
+  function focus(key,row,owner=null) {
+    const compact = Boolean(owner);
+    const section = el('div','sm-focus');
+    const box = el('div',compact?'sm-detail':'sm-detail sm-card');
+    const heading=title(key);
+    if (compact) box.append(heading,value(key,row));
+    else {
+      const [,,,,second,a='',b='']=metrics[key];
+      if (second) {
+        heading.style.setProperty('--ink',metrics[key][2]);
+        heading.append(el('small','',t(a)),el('small','',t(b)));
+      }
+      box.append(heading);
+    }
+    box.append(graph(key,row,false,owner),stats(key,row));
+    section.append(box);
+    if (compact) {
+      const rank = compactRanking(key);
+      if (rank) section.append(rank);
+    }
+    return section;
+  }
+  /** @param {HTMLElement} header */
+  function appendPauseControl(header) {
+    const togglePause=button('icon-button sm-pause'+(paused?' is-paused':''),'',()=>{
+      const focused=document.activeElement===togglePause;
+      paused=!paused;
+      paint();
+      if (!snapshot) pane?.replaceChildren(el('p','sm-dim',t('waiting')));
+      if (focused) /** @type {HTMLElement|null} */ (pane?.querySelector('.sm-pause'))?.focus();
+      refresh();
+    });
+    const pauseLabel=t(paused?'resume':'pause');
+    togglePause.setAttribute('aria-label',pauseLabel);
+    const pauseTip=el('div','tm-ui tm-ui-tooltip',pauseLabel);
+    pauseTip.id='systemPauseTip';
+    pauseTip.popover='hint';
+    pauseTip.setAttribute('role','tooltip');
+    togglePause.setAttribute('interestfor',pauseTip.id);
+    header.append(togglePause,pauseTip);
+  }
+  function dashboardView() {
+    if (!pane || !snapshot) return;
+    const header = el('div','sm-toolbar');
+    const body = el('div','sm-body');
+    const name = el('div','sm-heading');
+    const localId = snapshot.localDeviceId;
+    const all = scope==='all' && (machines.some(m=>m.deviceId!==localId) || snapshot.remote.length>0 || Boolean(selected && selected!==localId));
+    if (!all && scope==='all' && selected===localId) selected='';
+    const id = scope!=='all'?scope:selected || (!all?localId:'');
+    const row = devices().find(p=>p.deviceId===id);
+    if (all && selected) name.append(button('sm-option','‹ '+t('fleet'),()=>{
+      selected=''; panel.reset(); paint(); refresh();
+    }));
+    name.append(icon('sysFleet'),el('b','',id?deviceName(id):t('fleet')));
+    if (!id) {
+      const reporting = devices();
+      name.append(el('small','sm-dim',reporting.length+' / '+fleetIds(reporting.map(m=>m.deviceId),true).size+' '+t('reporting')));
+    }
+    if (row) name.append(el('small','sm-dim',id===localId?t('local'):new Date(row.at).toLocaleTimeString()));
+    const machine=machines.find(m=>m.deviceId===id) || (id===localId && machines.find(m=>m.isLocal));
+    if (machine && !machine.stale) {
+      const ai=el('span','sm-activity');
+      const count=machine.activeSessionCount || 0;
+      if (count>0) {
+        const sessions=el('span','sm-activity-count',count);
+        sessions.setAttribute('role','img');
+        sessions.setAttribute('aria-label',t('sessions')+' '+count);
+        ai.append(sessions);
+      }
+      const sample=Object.hasOwn(rateSamples,machine.deviceId) ? rateSamples[machine.deviceId] : null;
+      const details=rateCard.describe({t:translate,locale:document.documentElement.lang,compactUnits,
+        sample:sample?.idle ? null : sample,mode:'speed'});
+      if (details.live) ai.append(el('b','',details.reading));
+      if (count>0 || details.live) name.append(sessionDisclosure(ai,details));
+    }
+    header.append(name);
+    if (!id) header.append(fleetSort());
+    if (row) {
+      const range = el('div','sm-range');
+      for (const m of [1,5,15]) range.append(button('sm-option '+(m===minutes?'on':''),m+' min',()=>{minutes=m;paint();}));
+      header.append(range);
+    }
+    appendPauseControl(header);
+    if (!id) body.append(fleet(false));
+    else if (!row) body.append(el('p','sm-dim',t('unavailable')));
+    else {
+      const grid = el('div','sm-grid sm-side');
+      for (const k of keys) grid.append(tile(k,row));
+      body.append(grid);
+      if (id!==localId) body.append(focus(detail,row));
+    }
+    if (!id && snapshot.failed) header.insertBefore(el('small','sm-dim',t('syncError')),header.lastChild);
+    if (pane.querySelector(':active:is(button,input)')) return;
+    const localPanel=row && id===localId;
+    const shape = JSON.stringify([id,detail,minutes,paused,all,compare,document.documentElement.lang,
+      row?.deviceId, snapshot.failed]);
+    if (localPanel) {
+      const workbench=panel.view(row,minutes);
+      if (pane.dataset.shape!==shape || !pane.contains(workbench)) body.append(workbench);
+    }
+    const previous = pane.querySelector('.sm-body');
+    if (pane.dataset.shape !== shape || !previous) {
+      pane.dataset.shape = shape;
+      pane.replaceChildren(header,body);
+    } else {
+      const oldName = pane.querySelector('.sm-heading');
+      if (oldName?.textContent!==name.textContent) {
+        const openSessions = oldName?.querySelector('.sm-session-list:popover-open');
+        const nextSessions = name.querySelector('.sm-session-list');
+        if (openSessions && nextSessions) {
+          // Keep the popover mounted so a new sample cannot dismiss it.
+          const activity = name.querySelector('.sm-activity');
+          if (activity) oldName?.querySelector('.sm-activity')?.replaceWith(activity);
+          if (openSessions.textContent!==nextSessions.textContent) openSessions.replaceChildren(...nextSessions.childNodes);
+        } else {
+          const refocus = Boolean(oldName?.querySelector('.sm-session-trigger:focus'));
+          oldName?.replaceWith(name);
+          if (refocus) /** @type {HTMLElement|null} */ (name.querySelector('.sm-session-trigger'))?.focus();
+        }
+      }
+      // Keep the toolbar and card buttons mounted across samples. Pointer and
+      // keyboard activation must survive a new reading during a press.
+      const oldCards = /** @type {NodeListOf<HTMLButtonElement>} */ (previous.querySelectorAll('button.sm-card'));
+      const nextCards = /** @type {NodeListOf<HTMLButtonElement>} */ (body.querySelectorAll('button.sm-card'));
+      // Fleet cards follow the live CPU ranking. A reorder rebuilds them and
+      // keeps keyboard focus on the same device.
+      const order = (/** @type {NodeListOf<HTMLButtonElement>} */ cards)=>[...cards].map(card=>card.dataset.key).join('\n');
+      if (order(oldCards)!==order(nextCards)) {
+        const focused = previous.contains(document.activeElement) ? /** @type {HTMLElement|null} */ (document.activeElement)?.dataset?.key : undefined;
+        previous.replaceWith(body);
+        if (focused) [...nextCards].find(card=>card.dataset.key===focused)?.focus();
+        return;
+      }
+      nextCards.forEach((card,i)=>{
+        const old = oldCards[i];
+        old.onclick = card.onclick;
+        old.className = card.className;
+        const pressed = card.getAttribute('aria-pressed');
+        if (pressed!==null) old.setAttribute('aria-pressed',pressed);
+        old.disabled = card.disabled;
+        old.replaceChildren(...card.childNodes);
+      });
+      const focusPanel=body.querySelector('.sm-focus');
+      if (focusPanel) previous.querySelector('.sm-focus')?.replaceWith(focusPanel);
+    }
+  }
+  // Home reuses its own rows and meters; only
+  // the readings change each second, so the markup is built once and updated.
+  const usageKeys = ['sysCpu','sysRam','sysGpu'];
+  /** @param {Node} node @param {string} text */
+  function setText(node,text) {
+    if (node.textContent!==text) node.textContent=text;
+  }
+  /** @param {ParentNode} node @param {string} selector */
+  const child = (node,selector) => /** @type {HTMLElement} */ (node.querySelector(selector));
+  // A last-minute trace on a fixed 0–100% scale; a sampling pause leaves a gap.
+  /** @param {string} cls */
+  function spark(cls) {
+    const node = svg('svg',{class:cls,viewBox:'0 0 60 100',preserveAspectRatio:'none','aria-hidden':true});
+    node.append(svg('path',{class:'sm-spark-area'}),svg('path',{class:'sm-spark-line'}));
+    return node;
+  }
+  /** @param {Element} node @param {string} key @param {SystemReading} row */
+  function paintSpark(node,key,row) {
+    let line = '', area = '';
+    /** @type {[number,number][]} */
+    let run = [];
+    const flush = () => {
+      if (run.length>1) {
+        line += run.map(([x,y],i)=>(i?'L':'M')+x+' '+y).join('');
+        area += 'M'+run[0][0]+' 100'+run.map(([x,y])=>'L'+x+' '+y).join('')+'L'+run[run.length-1][0]+' 100Z';
+      }
+      run = [];
+    };
+    /** @type {SystemReading|undefined} */
+    let last;
+    for (const point of history(row.deviceId)) {
+      const age = (row.at-point.at)/1000;
+      const percent = percentOf(key,point);
+      if (age>61) continue;
+      if (!Number.isFinite(percent)) { flush(); continue; }
+      if (last && point.at-last.at>3000) flush();
+      const x = +(60-Math.max(0,age)).toFixed(2), y = +(100-clampPercent(percent)).toFixed(1);
+      run.push([x,y]);
+      last = point;
+    }
+    flush();
+    const [areaNode,lineNode] = node.children;
+    if (lineNode.getAttribute('d')!==line) { lineNode.setAttribute('d',line); areaNode.setAttribute('d',area); }
+  }
+  const usageValue = (/** @type {string} */ key,/** @type {SystemReading} */ row) => fmt(key==='sysRam' ? 'cpu' : metrics[key][1],percentOf(key,row));
+  /** @param {ParentNode} node @param {SystemReading} row */
+  function paintRates(node,row) {
+    for (const value of /** @type {NodeListOf<HTMLElement>} */ (node.querySelectorAll('[data-field]'))) {
+      const field = /** @type {string} */ (value.dataset.field);
+      setText(value,fmt(field,row[field]));
+    }
+  }
+  /** @param {HTMLElement} node */
+  function homeParts(node) {
+    const stats = el('div','sm-home-stats');
+    for (const key of usageKeys) {
+      const stat = el('div','sm-home-stat');
+      stat.dataset.key = key;
+      stat.append(el('span','home-list-sub',label(key)),el('span','sm-home-value'),spark('sm-spark'));
+      stats.append(stat);
+    }
+    node.replaceChildren(stats);
+    for (const key of ['sysNet','sysDisk']) {
+      const [,field,,,other='',a='',b=''] = metrics[key];
+      const line = el('div','sm-home-rate');
+      line.dataset.key = key;
+      line.append(el('span','home-list-sub',label(key)));
+      for (const [k,name] of [[field,a],[other,b]]) {
+        const pair = el('span','sm-rate');
+        const value = el('span','home-list-value');
+        value.dataset.field = k;
+        pair.append(el('span','sm-rate-name',t(name)),value);
+        line.append(pair);
+      }
+      node.append(line);
+    }
+  }
+  /** @param {HTMLElement} node @param {SystemReading} row */
+  function paintHome(node,row) {
+    // Labels are built once per language; the page can set it after a meter connects.
+    if (!node.querySelector('.sm-home-stats') || node.dataset.lang!==document.documentElement.lang) {
+      homeParts(node);
+      node.dataset.lang=document.documentElement.lang;
+    }
+    for (const stat of /** @type {NodeListOf<HTMLElement>} */ (node.querySelectorAll('.sm-home-stat'))) {
+      const key = /** @type {string} */ (stat.dataset.key);
+      setText(child(stat,'.sm-home-value'),usageValue(key,row));
+      paintSpark(child(stat,'.sm-spark'),key,row);
+    }
+    paintRates(node,row);
+  }
+  /** @param {HTMLElement} node */
+  function paintMeter(node) {
+    const key = /** @type {string} */ (node.dataset.key), mode = node.getAttribute('mode');
+    const row = snapshot?.local;
+    if (mode==='home') {
+      if (row) paintHome(node,row);
+      else node.replaceChildren(el('span','sm-dim',t('unavailable')));
+      return;
+    }
+    if (mode==='bubble') {
+      if (key==='sysFleet' && snapshot) {
+        const scroll = node.querySelector('.sm-fleet')?.scrollTop ?? 0;
+        const list = fleet(true);
+        node.replaceChildren(title(key),list);
+        list.scrollTop = scroll;
+      }
+      else if (row) node.replaceChildren(focus(key,row,node));
+      else node.replaceChildren(title(key),el('span','sm-dim',t('unavailable')));
+      return;
+    }
+    const value = /** @type {ChildNode} */ (node.lastChild);
+    if (key==='sysFleet') {
+      const count = snapshot ? String(devices().length) : '—';
+      setText(value,count);
+      node.ariaLabel = label(key)+' · '+count;
+      return;
+    }
+    const [,field,,,,a] = metrics[key];
+    const n = row?.[field];
+    const fraction = row && (field==='ram'?n/row.total*100:a?n/Math.max(1,...history(row.deviceId).map(p=>p[field]))*100:n);
+    node.ariaLabel = label(key)+(a?' · '+t(a):'');
+    const arc = /** @type {SVGElement|null} */ (node.querySelector('.edge-dock-ring-fill'));
+    if (arc) {
+      const percent = clampPercent(fraction);
+      node.dataset.ringRemaining = String(percent);
+      arc.style.transition = moving() ? '' : 'none';
+      arc.setAttribute('stroke-dashoffset',String(Number(arc.getAttribute('stroke-dasharray'))*(1-percent/100)));
+    }
+    setText(value,fmt(field,n,true));
+  }
+  const shown = (/** @type {HTMLElement} */ node) => node.checkVisibility() && !node.closest('.shell.settings-open');
+  function paint() {
+    if (!snapshot) return;
+    if (enabled) dashboardView();
+    for (const node of meters) if (shown(node)) paintMeter(node);
+  }
+  function clearSnapshot() {
+    snapshot = undefined;
+    for (const node of meters) paintMeter(node);
+  }
+  // Invalidate already painted readings on a binding push, even during a read.
+  /** @param {number} next */
+  function acceptGeneration(next) {
+    if (next < generation) return false;
+    if (next === generation) return true;
+    generation = next;
+    histories.clear();
+    if (snapshot) {
+      clearSnapshot();
+      panel?.reset();
+      selected = '';
+      if (pane) {
+        const header = el('div','sm-toolbar');
+        header.append(el('span','sm-dim',t('waiting')));
+        if (paused) appendPauseControl(header);
+        pane.replaceChildren(header);
+      }
+    }
+    return true;
+  }
+  async function refresh() {
+    clearTimeout(timer);
+    timer = undefined;
+    if (!active || busy || document.hidden || surfaceHidden) return;
+    const started = session;
+    // A meter stays connected while its view is only CSS-hidden (Home behind
+    // another view) or covered by Settings. It
+    // creates no demand then, but is re-checked each second.
+    const visible = [...meters].filter(shown);
+    if ((!enabled || paused) && !visible.length) {
+      if (meters.size) timer=setTimeout(refresh,1000);
+      return;
+    }
+    busy = true;
+    try {
+      const bubble = visible.find(n=>n.getAttribute('mode')==='bubble');
+      const metric = bubble?.dataset.key;
+      const localId = snapshot?.localDeviceId;
+      const local = (!selected || selected===localId) && (scope==='all'||scope===localId);
+      const field = enabled ? 'cpu' : metric && metrics[metric]?.[1];
+      const fleetView = enabled && scope==='all' && !selected &&
+        (machines.some(m=>m.deviceId!==localId) || snapshot?.remote.length);
+      const rank = !fleetView && local && rankingFields.includes(String(field));
+      const needIo = enabled || visible.some(n=>{
+        const mode = n.getAttribute('mode');
+        const key = n.dataset.key;
+        return mode==='home' || (mode==='bubble' && key==='sysFleet')
+          || ['sysGpu','sysNet','sysDisk'].includes(key || '');
+      });
+      /** @type {SystemSnapshot|null} */
+      const next = await api.systemRead({rank,field,needIo,...(enabled && rank?panel.request():{}),fleet:enabled||visible.some(n=>n.dataset.key==='sysFleet'),since:snapshot?.local?.at});
+      if (started === session && next && acceptGeneration(next.generation)) {
+        if (enabled && rank && next.local) panel.update(next);
+        snapshot=next;
+        for (const row of next.history) record(row);
+        if (next.local) record(next.local);
+        for (const row of next.remote) record(row);
+        for (const [id,list] of histories) if (list[list.length-1].at<Date.now()-900000) histories.delete(id);
+        if (!paused) paint();
+      }
+    } catch {
+      if (started !== session) return;
+      if (snapshot && meters.size) clearSnapshot();
+      // A paused view keeps its toolbar, so Resume stays available.
+      if (enabled && !paused) pane?.replaceChildren(el('p','sm-dim',t('unavailable')));
+    } finally {
+      if (started === session) { busy=false; timer=setTimeout(refresh,1000); }
+    }
+  }
+  const shareControl = /** @type {HTMLInputElement|null} */ (document.getElementById('monitor-share'));
+  const revokeShare = /** @type {HTMLButtonElement|null} */ (document.getElementById('monitor-share-revoke'));
+  // Only the widget displays consent. Read once, then follow main's preference pushes.
+  /** @type {Prefs} */
+  let prefs = {generation};
+  let savingShare = false;
+  function syncControls() {
+    if (!shareControl) return;
+    shareControl.checked = Boolean(prefs.share);
+    shareControl.disabled = savingShare || !prefs.shareTarget;
+    if (revokeShare) {
+      revokeShare.parentElement?.classList.toggle('hidden',!prefs.hasSavedApproval || Boolean(prefs.share));
+      revokeShare.disabled = savingShare;
+    }
+  }
+  /** @param {boolean} value */
+  async function saveShare(value) {
+    if (savingShare) return;
+    const started = session;
+    savingShare=true;
+    if (shareControl) shareControl.disabled=true;
+    if (revokeShare) revokeShare.disabled=true;
+    try {
+      const saved = await api.systemSetShare(value,prefs.shareTarget ?? null);
+      if (started === session && saved && acceptGeneration(saved.generation)) prefs=saved;
+    } catch { /* Restore the last persisted state below. */ }
+    finally {
+      if (started === session) { savingShare=false; syncControls(); }
+    }
+  }
+  if (shareControl) shareControl.addEventListener('change',()=>void saveShare(shareControl.checked));
+  revokeShare?.addEventListener('click',()=>void saveShare(false));
+  /** @param {Prefs|null} p */
+  function preferences(p) {
+    if (!p) return stop();
+    if (!active || !acceptGeneration(p.generation)) return;
+    prefs=p;
+    syncControls();
+    refresh();
+  }
+  class SystemMeter extends HTMLElement {
+    connectedCallback() {
+      if (snapshot) paintMeter(this);
+      if (this.closest('.edge-dock-card[aria-hidden="true"]')) return;
+      meters.add(this);
+      if (!busy && (!timer || this.getAttribute('mode')==='bubble')) queueMicrotask(refresh);
+    }
+    disconnectedCallback() {
+      meters.delete(this);
+    }
+  }
+  function start() {
+    if (active) return;
+    active = true;
+    const started = session;
+    if (shareControl) api.systemRead({prefs:true}).then(p => {
+      if (started === session && p) preferences(p);
+    }).catch(()=>{});
+  }
+  function stop() {
+    if (!active) return;
+    active = busy = enabled = paused = savingShare = false;
+    session++;
+    clearTimeout(timer);
+    timer = undefined;
+    histories.clear();
+    clearSnapshot();
+    panel?.reset();
+    pane?.replaceChildren();
+    pane?.classList.add('hidden');
+    machines = [];
+    rateSamples = {};
+    selected = '';
+    generation = 0;
+    prefs = {generation};
+    syncControls();
+  }
+  host.SystemMonitor = {label,icon,start,stop,
+    get active() { return active; },
+    /** @param {string} key @param {string} [id] */
+    focus(key,id) {
+      scope='all';
+      if (keys.includes(key)) panel.select(key);
+      selected=key==='sysFleet'?'':id || snapshot?.localDeviceId || '';
+      paused=false;
+      if (enabled) { paint(); refresh(); }
+    },
+    /** @param {boolean} hidden */
+    visibility(hidden) { surfaceHidden=hidden; syncVisibility(); },
+    /** @param {string} mode @param {string} [key] @param {(percent:number, color:string, mark:HTMLElement) => Node} [ringNode] */
+    meter(mode,key='sysCpu',ringNode) {
+      const node = document.createElement('system-meter');
+      node.setAttribute('mode',mode);
+      node.dataset.domIsland = mode+'-'+key;
+      node.dataset.key=key;
+      if (mode==='rail' && key==='sysFleet') {
+        node.append(icon(key,true),el('span','edge-dock-stat-value','—'));
+      } else if (mode==='rail') {
+        const mark = el('span','edge-dock-mark sm-rail-mark');
+        mark.append(icon(key,true));
+        node.append(/** @type {NonNullable<typeof ringNode>} */ (ringNode)(0,metrics[key][2],mark),el('span','edge-dock-value','—'));
+      }
+      return node;
+    },
+    /** @param {boolean} on @param {string} id @param {Machine[]} list @param {Record<string,LiveRateSample|null>} [samples] */
+    dashboard(on,id,list,samples={},units='western') {
+      if (!active || !pane) return;
+      pane.classList.toggle('hidden',!on);
+      const changed = enabled!==on || scope!==id;
+      if (scope!==id) selected='';
+      if (scope!==id || (enabled && !on)) panel.reset();
+      scope=id; machines=list; enabled=on; rateSamples=samples; compactUnits=units;
+      if (!on) paused=false;
+      if (changed) { if (enabled) paint(); refresh(); }
+    }
+  };
+  customElements.define('system-meter',SystemMeter);
+  reducedMotion.addEventListener('change',()=>{ if (enabled || meters.size) paint(); });
+  function syncVisibility() {
+    if (surfaceHidden || document.hidden) {
+      for (const arc of /** @type {NodeListOf<SVGElement>} */ (document.querySelectorAll('system-meter[mode=rail] .edge-dock-ring-fill'))) arc.style.transition='none';
+      for (const stage of document.querySelectorAll('.sm-stage')) {
+        for (const animation of stage.getAnimations({subtree:true})) animation.pause();
+      }
+    }
+    refresh();
+  }
+  document.addEventListener('visibilitychange',syncVisibility);
+  api.onSystemPrefs(preferences);
+})();

@@ -1,0 +1,47 @@
+import path from 'node:path';
+import type { createSampler } from '../../shared/system/sampler.js';
+
+type Row = ReturnType<ReturnType<typeof createSampler>['processList']>[number];
+
+export function processTable(rows: Row[], bundleFor: (pid: number) => string | undefined,
+  nameFor: (pid: number, name: string) => string | undefined = () => undefined) {
+  const byPid = new Map(rows.map(row=>[row.pid,row]));
+  // Keep paths in main. Choose the oldest member so newly spawned helpers
+  // cannot change which row anchors an open group.
+  const bundles = new Map<string, Row>();
+  const paths = new Map<number, string>();
+  for (const row of rows) {
+    const bundle=bundleFor(row.pid);
+    if (!bundle) continue;
+    paths.set(row.pid,bundle);
+    const old=bundles.get(bundle);
+    if (!old || (row.start ?? row.pid)<(old.start ?? old.pid) ||
+        (row.start===old.start && row.pid<old.pid)) bundles.set(bundle,row);
+  }
+  const groupNames = new Map<number, string>();
+  const result = rows.map(row=>{
+    const bundle = paths.get(row.pid);
+    let root = row;
+    if (bundle) {
+      root = bundles.get(bundle)!;
+    } else {
+      const seen = new Set<number>();
+      while (root.ppid && root.ppid>1 && !seen.has(root.pid)) {
+        seen.add(root.pid);
+        const parent = byPid.get(root.ppid);
+        if (!parent || (parent.start && root.start && parent.start>root.start)) break;
+        // An OS launcher or interactive shell is not the application.
+        if (/^(explorer|services|svchost|systemd|bash|sh|zsh|cmd|powershell|pwsh|gnome-shell|plasmashell)$/i.test(parent.name)) break;
+        root = parent;
+      }
+    }
+    const group = root.pid;
+    let app = bundle ? path.basename(bundle).slice(0,-4) : groupNames.get(group);
+    if (app === undefined) {
+      app = nameFor(group,root.name) || root.name;
+      groupNames.set(group,app);
+    }
+    return {...row,group,app};
+  });
+  return {rows:result};
+}

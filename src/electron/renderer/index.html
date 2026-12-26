@@ -137,6 +137,16 @@
                 <span class="settings-section-disclosure" aria-hidden="true"></span>
               </button>
             </div>
+            <div class="settings-subgroup settings-page-card settings-experimental">
+              <div class="settings-group-header"><span data-i18n="settings.general.experimental">Experimental features</span></div>
+              <div class="checkbox-label settings-item">
+                <span class="settings-item-text">
+                  <label for="systemMonitorInput" class="settings-item-title is-prominent" data-i18n="settings.general.systemMonitor">System monitor</label>
+                </span>
+                <input id="systemMonitorInput" type="checkbox" aria-describedby="systemMonitorDescription" />
+                <span id="systemMonitorDescription" class="settings-item-desc" data-i18n="settings.general.systemMonitorDescription">Show CPU, memory, GPU, disk and network activity. Hub sharing is optional.</span>
+              </div>
+            </div>
             <div id="advancedSettingsGroup" class="settings-subgroup settings-page-card advanced-settings">
               <button id="advancedSettingsToggle" class="settings-group-header advanced-settings-toggle" type="button" aria-expanded="false" aria-controls="advancedSettingsDetails">
                 <span data-i18n="settings.advanced.title">Advanced</span>
@@ -1614,6 +1624,8 @@
                   <option value="1800000" data-i18n="settings.sync.uploadInterval.30m">Every 30 minutes</option>
                 </select>
               </div>
+              <div id="monitorShareRow" class="checkbox-label settings-item hidden"><span class="settings-item-text"><label for="monitor-share" class="settings-item-title" data-i18n="system.share"></label></span><input type="checkbox" id="monitor-share" disabled /><span class="settings-item-desc" data-i18n="system.syncHint"></span></div>
+              <div class="settings-actions hidden"><button id="monitor-share-revoke" type="button" data-i18n="system.revokeShare">Revoke saved sharing approval</button></div>
               <div id="syncContentGroup" class="settings-group cursor-account-group theme-color-accordion">
                 <button id="syncContentToggle" class="settings-group-header cursor-settings-toggle" type="button" aria-expanded="false" aria-controls="syncContentDetails">
                   <span data-i18n="settings.sync.content.title">Additional sync</span>

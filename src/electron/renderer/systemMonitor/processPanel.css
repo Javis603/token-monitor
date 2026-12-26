@@ -1,0 +1,59 @@
+.sm-list-frame { flex:1; min-height:0; --row:40px; }
+.sm-results { overflow:auto; height:round(down,100%,var(--row)); scrollbar-width:thin; scroll-snap-type:y proximity; }
+.sm-results > button { box-sizing:border-box; height:var(--row); scroll-snap-align:start; }
+.sm-find { padding:6px 9px; background:var(--sm-fill); border:1px solid var(--sm-line); color:inherit; border-radius:8px; font:inherit; min-width:0; flex:1; }
+.sm-find:focus { outline:1px solid var(--accent); }
+.sm-inspect-data { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; padding-block:12px; border-block:1px solid var(--sm-line); }
+.sm-inspect-data b { display:block; color:var(--text); font-weight:550; font-size:17px; margin-top:4px; }
+.sm-member { display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:10px; padding-block:7px; font-size:12px; }
+.sm-member b { min-width:70px; text-align:end; font-weight:500; }
+.sm-workbench {display:grid;grid-template-columns:minmax(535px,1.48fr) minmax(365px,1fr);gap:14px;--panel-height:clamp(438px,56vh,600px)}
+.sm-workbench > * {height:var(--panel-height);min-width:0}
+.sm-table,.sm-inspector {display:flex;flex-direction:column;gap:12px}
+.sm-table .sm-find {margin-left:auto;max-width:45%;flex:0 1 180px}
+.sm-table .sm-between {justify-content:flex-start}
+.sm-columns {display:grid;grid-template-columns:minmax(0,1fr) 12% 17% 16% 16%;gap:2px;align-items:center;width:100%;text-align:right;padding:0 6px;font-size:12px;min-height:28px}
+.sm-gpu .sm-columns {grid-template-columns:minmax(0,1fr) 10% 10% 15% 14% 14%}
+.sm-columns > :first-child {text-align:left}
+#systemPane .sm-columns button {text-align:right;background:transparent;padding:4px;border:0;color:var(--muted)}
+#systemPane .sm-columns button.sm-sorted {color:var(--rank)}
+#systemPane .sm-columns button:hover {color:var(--text)}
+.sm-chart-scale {position:absolute;top:0;left:0;font-size:10px;color:var(--muted);pointer-events:none}
+#systemPane .sm-table .sm-task {background:none;border:0;text-align:right;font-size:12px;border-radius:7px}
+#systemPane .sm-table .sm-task:hover,#systemPane .sm-member:hover {background:var(--sm-fill)}
+#systemPane .sm-table .sm-task[aria-pressed=true] {background:color-mix(in srgb,var(--rank) 11%,transparent)}
+.sm-table .sm-task > span:not(:first-child) {padding:6px 3px;white-space:nowrap;border-radius:5px}
+.sm-table .sm-sorted {color:var(--rank);font-weight:600;background:linear-gradient(90deg,color-mix(in srgb,var(--rank) 15%,transparent) var(--load,0%),transparent var(--load,0%))}
+.sm-table .sm-process small {font-size:10px}
+.sm-inspector .sm-process {font-size:16px;font-weight:600}
+.sm-inspector .sm-process img {height:26px;width:26px}
+.sm-inspector strong {font-size:21px;color:var(--ink);letter-spacing:-.03em;white-space:nowrap}
+#systemPane .sm-inspector .sm-option {padding:5px 7px;overflow:hidden;text-overflow:ellipsis}
+.sm-inspector .sm-between b {color:var(--text)}
+.sm-members {overflow-y:auto;min-height:0;scrollbar-width:thin}
+#systemPane .sm-member {width:100%;border:0;background:none;font-size:12px}
+.sm-app-chart {position:relative;flex:0 0 30%}
+.sm-app-chart svg {display:block;width:100%;height:calc(100% - 20px)}
+.sm-app-chart:hover .sm-tip:not([hidden]):not(:empty) {display:block}
+@media(max-width:980px) {
+  .sm-workbench {grid-template-columns:minmax(0,1fr)}
+  .sm-workbench > * {height:410px}
+}
+.sm-device {display:flex;flex-direction:column;gap:12px;overflow:auto}
+.sm-device .sm-system {padding-bottom:14px;border-bottom:1px solid var(--sm-line)}
+.sm-device .sm-system b {font-size:21px;letter-spacing:-.03em}
+.sm-spec {display:flex;flex-direction:column;justify-content:center;gap:7px;flex:1;min-height:57px}
+.sm-spec-head {display:grid;grid-template-columns:auto auto minmax(0,1fr) auto;align-items:center;gap:8px}
+.sm-spec-head span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sm-spec-head b:last-child {color:var(--ink);font-size:15px}
+.sm-spec .sm-track {height:5px;flex:none}
+.sm-spec .sm-track div {background:var(--ink)}
+.sm-spec .sm-between {font-size:11.5px;gap:4px;flex-wrap:wrap}
+.sm-spec .sm-between span:last-child {margin-inline-start:auto}
+.sm-device > .sm-between:last-child {padding-top:13px;border-top:1px solid var(--sm-line)}
+.sm-inspector .sm-between .sm-process {margin-right:auto}
+@media(max-width:980px) {
+  .sm-device {gap:8px;padding-block:14px}
+  .sm-device .sm-system {padding-bottom:9px}
+  .sm-device > .sm-between:last-child {padding-top:9px}
+}

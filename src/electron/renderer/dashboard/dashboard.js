@@ -4885,12 +4885,18 @@ function renderNow() {
   els.trendsPane.classList.toggle('hidden', state.tab !== 'trends');
   els.activityPane.classList.toggle('hidden', state.tab !== 'activity');
   els.subscriptionsPane?.classList.toggle('hidden', state.tab !== 'subscriptions');
+  const systemOpen = state.tab === 'system';
+  const systemRateSamples = systemOpen && desktopLiveRates
+    ? Object.fromEntries(Object.entries(desktopLiveRates.devices).map(([id, { sample }]) => [id, sample]))
+    : cardRateSamples;
+  globalThis.SystemMonitor?.dashboard(systemOpen, state.selectedDeviceId, overview?.fleet?.machines || [],
+    systemRateSamples, effectiveCompactTokenUnits());
   els.recapPane?.classList.toggle('hidden', state.tab !== 'recap');
   els.leaderboardPane?.classList.toggle('hidden', state.tab !== 'leaderboard');
   if (state.tab !== 'leaderboard') dashboardLeaderboard?.hide();
   dashboardPlugins?.sync();
   if (els.periodSelect) {
-    const periodOff = ['subscriptions', 'recap', 'leaderboard'].includes(state.tab);
+    const periodOff = ['subscriptions', 'system', 'recap', 'leaderboard'].includes(state.tab);
     els.periodSelect.classList.toggle('is-off', periodOff);
     els.periodSelect.inert = periodOff;
   }
@@ -5513,6 +5519,21 @@ async function refreshAfterAccountingRollover() {
   if (!document.hidden && state.overview?.fleet?.accountingExpired) await refresh();
 }
 
+async function syncSystemTab() {
+  const tab = document.getElementById('systemTab');
+  if (state.settings?.systemMonitorEnabled !== true) {
+    tab.classList.add('hidden');
+    window.SystemMonitor?.stop();
+    if (state.tab === 'system') openTab('activity');
+  } else {
+    await import('../systemMonitor/load.mjs');
+    if (!state.settings.systemMonitorEnabled) return;
+    window.SystemMonitor.start();
+    tab.classList.remove('hidden');
+  }
+  syncSegIndicator(els.tabsContainer);
+}
+
 async function boot() {
   const materialPush = window.tokenMonitor.onNativeMaterialState;
   if (typeof materialPush === 'function') {
@@ -5540,6 +5561,7 @@ async function boot() {
   const settings = { ...initialSettings, ...state.settings };
   state.locale = i18n.resolveLocale(settings.locale || settings.language, navigator.languages);
   state.settings = settings;
+  if (settings.systemMonitorEnabled === true) await syncSystemTab();
   state.currency = settings.currency || 'USD';
   state.compactTokenUnits = compactTokenApi.normalizeCompactTokenUnits(settings.compactTokenUnits);
   if (settings.currencyRatesEffective && window.TokenMonitorCurrency?.configureRates) {
@@ -5581,6 +5603,7 @@ window.tokenMonitor.onSettingsPush?.((next) => {
   const prevHubMode = previousSettings?.hubMode;
   const prevHubUrl = previousSettings?.hubUrl;
   state.settings = { ...(state.settings || {}), ...next };
+  if (previousSettings?.systemMonitorEnabled !== state.settings.systemMonitorEnabled) void syncSystemTab();
   const destinationChanged = ('hubMode' in next && next.hubMode !== prevHubMode)
     || (state.settings.hubMode === 'client' && 'hubUrl' in next && next.hubUrl !== prevHubUrl);
   if (destinationChanged) {
@@ -5855,6 +5878,16 @@ document.addEventListener('pointerdown', (ev) => {
 });
 
 els.stage?.addEventListener('scroll', hideTooltip, { passive: true });
+
+window.tokenMonitor.onSystemMetric?.(async metric => {
+  if (!state.settings?.systemMonitorEnabled) return;
+  if (!globalThis.SystemMonitor?.active) await syncSystemTab();
+  if (!globalThis.SystemMonitor?.active) return;
+  closeDrawer({ restoreFocus: false });
+  state.selectedDeviceId = 'all';
+  globalThis.SystemMonitor.focus(metric, state.settings?.deviceId);
+  openTab('system');
+});
 
 document.getElementById('recapTab')?.addEventListener('pointerdown', () => {
   if (!recapController) recapViewApi?.prime();

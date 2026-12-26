@@ -53,6 +53,24 @@
     return { mode, unit, hasSample, live, value, reading, secondary: secondary.join(' · '), entries };
   }
 
+  /** @param {Document} document @param {string} model @param {string} reading */
+  function modelRow(document, model, reading) {
+    const row = document.createElement('div');
+    row.className = 'live-rate-model';
+    row.dataset.key = model;
+    const icon = document.createElement('span');
+    icon.className = `row-icon row-icon-${modelVendorFor(model) || 'token-monitor'} model-icon`;
+    icon.setAttribute('aria-hidden', 'true');
+    const name = document.createElement('span');
+    name.className = 'live-rate-model-name';
+    name.textContent = model;
+    const value = document.createElement('span');
+    value.className = 'live-rate-model-value';
+    value.textContent = reading;
+    row.append(icon, name, value);
+    return row;
+  }
+
   const MIN_SPAN_MS = 60_000;
   const TRANSITION_MS = 500;
   /** @typedef {{ at: number, y: number }} PlotPoint */
@@ -296,18 +314,13 @@
         continue;
       }
       const [model, modelReading] = entry;
-      const row = node('div', 'live-rate-model');
-      row.dataset.key = model;
-      const icon = node('span', `row-icon row-icon-${modelVendorFor(model) || 'token-monitor'} model-icon`);
-      icon.setAttribute('aria-hidden', 'true');
-      row.append(icon, node('span', 'live-rate-model-name', model), node('span', 'live-rate-model-value', modelReading));
-      models.append(row);
+      models.append(modelRow(document, model, modelReading));
     }
     if (entries.length) card.append(models);
     return { figure, unitNode, title };
   }
 
-  const api = { describe, formatRate, render, updatePlot };
+  const api = { describe, formatRate, modelRow, render, updatePlot };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) Object.assign(root, { TokenMonitorLiveRateCard: api });
 })();
