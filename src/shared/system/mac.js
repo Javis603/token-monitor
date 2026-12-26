@@ -1,17 +1,30 @@
 // @ts-check
 'use strict';
 
+// Mach send rights belong to the process. A desktop worker borrows its
+// parent's port so even forced termination releases the right on exit.
+function openMacHost() {
+  const ffi = require('koffi');
+  const lib = ffi.load('/usr/lib/libSystem.B.dylib');
+  const task = ffi.decode(lib.symbol('mach_task_self_', 'uint'), 'uint');
+  const deallocate = lib.func('int mach_port_deallocate(uint, uint)');
+  let port = lib.func('uint mach_host_self()')();
+  return { port, close() {
+    if (port) deallocate(task, port);
+    port = 0;
+  } };
+}
+
 // 64-bit Darwin ABI. Keep native pointers inside synchronous calls and release
 // each owned IOKit/CoreFoundation reference before returning to the caller.
-function mac() {
+/** @param {number} [borrowedHost] */
+function mac(borrowedHost) {
   const ffi = require('koffi');
   const lib = ffi.load('/usr/lib/libSystem.B.dylib');
   const io = ffi.load('/System/Library/Frameworks/IOKit.framework/IOKit');
   const cf = ffi.load('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation');
   const sysctl = lib.func('int sysctl(int*, uint, void*, size_t*, void*, size_t)');
   const stats = lib.func('int host_statistics64(uint, int, void*, uint*)');
-  const task = ffi.decode(lib.symbol('mach_task_self_', 'uint'), 'uint');
-  const deallocate = lib.func('int mach_port_deallocate(uint, uint)');
   const page = lib.func('int getpagesize()')();
   const list = lib.func('int proc_listallpids(void*, int)');
   const usage = lib.func('int proc_pid_rusage(int, int, void*)');
@@ -153,13 +166,9 @@ function mac() {
     }
     return rows;
   }
-  // The host send right belongs to the process and outlives the sampler thread.
-  let host = lib.func('uint mach_host_self()')();
-  return { counters, processes,
-    close() {
-      if (host) deallocate(task, host);
-      host = 0;
-    },
+  const owned = borrowedHost === undefined ? openMacHost() : undefined;
+  const host = borrowedHost ?? owned?.port;
+  return { counters, processes, close: owned?.close,
     /** @param {number} pid */
     label(pid) {
       const out = Buffer.alloc(256);
@@ -172,4 +181,4 @@ function mac() {
     }
   };
 }
-module.exports = { mac };
+module.exports = { mac, openMacHost };

@@ -29,7 +29,7 @@ test('monitor deltas, unavailable hardware and reused PIDs', () => {
   assert.equal(rate(3,8,1000),null);
   assert.equal(rate(20,10,0),null);
 });
-test('macOS sampling and shutdown balance host port references', { skip: process.platform !== 'darwin' }, () => {
+test('macOS sampling and forced worker shutdown balance host port references', { skip: process.platform !== 'darwin' }, async () => {
   const ffi = require('koffi');
   const lib = ffi.load('/usr/lib/libSystem.B.dylib');
   const task = ffi.decode(lib.symbol('mach_task_self_', 'uint'), 'uint');
@@ -48,6 +48,17 @@ test('macOS sampling and shutdown balance host port references', { skip: process
     sampler.close();
     sampler.close();
     assert.equal(count(), before);
+
+    const { samplerClient } = require('../../src/electron/systemMonitor/samplerClient.mts');
+    const client = samplerClient();
+    try {
+      const started = require('node:events').once(process, 'worker');
+      await client.sample(undefined, false);
+      const [worker] = await started;
+      assert.equal(count(), before + 1);
+      await worker.terminate(); // Skip the close message, as on a native timeout.
+      assert.equal(count(), before);
+    } finally { client.close(); }
   } finally {
     lib.func('int mach_port_deallocate(uint, uint)')(task, host);
   }

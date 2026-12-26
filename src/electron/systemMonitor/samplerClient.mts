@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { stopWorker } from './stopWorker.mts';
+import { openMacHost } from '../../shared/system/mac.js';
 import type { createSampler } from '../../shared/system/sampler.js';
 import type { processTable } from './processTable.mts';
 import type { HostSensors } from './hostSensors.mts';
@@ -31,7 +32,20 @@ export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: num
     waiting.clear();
   }
   function start() {
-    const owned: Worker = worker = new Worker(path.join(import.meta.dirname, 'samplerWorker.js'));
+    let host: ReturnType<typeof openMacHost> | undefined;
+    if (process.platform === 'darwin') {
+      try { host = openMacHost(); } catch { /* The worker can fall back to Node counters. */ }
+    }
+    let owned: Worker;
+    try {
+      owned = worker = new Worker(path.join(import.meta.dirname, 'samplerWorker.js'), {
+        workerData: { macHost: host?.port ?? null }
+      });
+    } catch (error) {
+      host?.close();
+      throw error;
+    }
+    if (host) owned.once('exit', host.close);
     owned.unref();
     owned.on('message', ({id, result, error}: {id: number; result: never; error?: string}) => {
       const call = waiting.get(id);

@@ -10,10 +10,11 @@ const os = require('node:os');
 function rate(n,before,ms) {
   return n != null && before != null && n >= before && ms > 0 ? (n-before)*1000/ms : null;
 }
-/** @returns {Source} */
-function platform() {
+/** @param {number|null} [macHost] The agent owns its port. A worker with no borrowed port uses Node counters.
+ * @returns {Source} */
+function platform(macHost) {
   try {
-    if (process.platform === 'darwin') return require('./mac').mac();
+    if (process.platform === 'darwin' && macHost !== null) return require('./mac').mac(macHost);
     if (process.platform === 'win32') return require('./windows').windows();
     if (process.platform === 'linux') return require('./linux').linux();
   } catch { /* CPU and memory are still available through Node. */ }
@@ -85,4 +86,4 @@ function createSampler(source = platform()) {
   }
   return {sample,rank,processList,stopRanking(){ current=[]; tasks.clear(); source.stopRanking?.(); },close(){source.close?.();}};
 }
-module.exports = {createSampler,rate};
+module.exports = {createSampler,platform,rate};

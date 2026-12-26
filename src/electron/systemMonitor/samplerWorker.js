@@ -1,8 +1,8 @@
 // @ts-check
 'use strict';
 
-const { parentPort } = require('node:worker_threads');
-const { createSampler } = require('../../shared/system/sampler');
+const { parentPort, workerData } = require('node:worker_threads');
+const { createSampler, platform } = require('../../shared/system/sampler');
 const { processTable } = require('./processTable.mts');
 const { appNames } = require('./appNames.mts');
 const { hostSensorReader } = require('./sensors.mts');
@@ -10,7 +10,7 @@ const { hostSensorReader } = require('./sensors.mts');
 // Readings, process enumeration, app names and host sensors are synchronous
 // OS calls that take tens of milliseconds on Windows. Electron's main process
 // routes every window's input and IPC, so they run here instead.
-const sampler = createSampler();
+const sampler = createSampler(platform(workerData.macHost));
 /** @type {ReturnType<typeof appNames> | undefined} */
 let names;
 /** @type {ReturnType<typeof hostSensorReader> | undefined} */
