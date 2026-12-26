@@ -12,8 +12,6 @@
     <script src="../../../shared/vendorPresentation.js"></script>
     <script src="../themePresets.js"></script>
     <script src="../appearanceBoot.js"></script>
-    <link rel="stylesheet" href="../systemMonitor/index.css" />
-    <link rel="stylesheet" href="../systemMonitor/processPanel.css" />
   </head>
   <body>
     <div id="dashShell" class="dash-shell">
@@ -31,7 +29,7 @@
             <button id="activityTab" type="button" class="dash-tab active" data-tab="activity" data-i18n="dashboard.tab.activity">Overview</button>
             <button id="trendsTab" type="button" class="dash-tab" data-tab="trends" data-i18n="dashboard.tab.trends">Trends</button>
             <button id="subscriptionsTab" type="button" class="dash-tab" data-tab="subscriptions" data-i18n="dashboard.tab.subscriptions">Subscriptions</button>
-            <button id="systemTab" type="button" class="dash-tab" data-tab="system" data-i18n="system.tab">System</button>
+            <button id="systemTab" type="button" class="dash-tab hidden" data-tab="system" data-i18n="system.tab">System</button>
             <button id="leaderboardTab" type="button" class="dash-tab hidden" data-tab="leaderboard" data-i18n="views.leaderboard">Leaderboard</button>
             <button id="recapTab" type="button" class="dash-tab" data-tab="recap" data-i18n="dashboard.tab.recap">Recap</button>
             <button id="dashPluginMore" type="button" class="dash-tab hidden" popovertarget="dashPluginMenu" data-i18n-aria-label="settings.edgeDock.moreOptions">⋯</button>
@@ -416,10 +414,6 @@
     <script src="../pluginUi.js"></script>
     <script src="../pluginViews.js"></script>
     <script src="dashboardPlugins.js"></script>
-    <script src="../systemMonitor/processHistory.js"></script>
-    <script src="../systemMonitor/processPanel.js"></script>
-    <script src="../systemMonitor/charts.js"></script>
-    <script src="../systemMonitor/index.js"></script>
     <script src="recap/model.js"></script>
     <script src="recap/formations.js"></script>
     <script src="recap/engine.js"></script>

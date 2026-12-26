@@ -47,6 +47,7 @@
   /** @type {SystemSnapshot|undefined} */
   let snapshot;
   let generation = 0;
+  let active = false, session = 0;
   /** @type {ReturnType<typeof setTimeout>|undefined} */
   let timer;
   let surfaceHidden = false, busy = false, enabled = false, paused = false;
@@ -697,7 +698,8 @@
   async function refresh() {
     clearTimeout(timer);
     timer = undefined;
-    if (busy || document.hidden || surfaceHidden) return;
+    if (!active || busy || document.hidden || surfaceHidden) return;
+    const started = session;
     // A meter stays connected while its view is only CSS-hidden (Home behind
     // another view) or covered by Settings. It
     // creates no demand then, but is re-checked each second.
@@ -724,7 +726,7 @@
       });
       /** @type {SystemSnapshot|null} */
       const next = await api.systemRead({rank,field,needIo,...(enabled && rank?panel.request():{}),fleet:enabled||visible.some(n=>n.dataset.key==='sysFleet'),since:snapshot?.local?.at});
-      if (next && acceptGeneration(next.generation)) {
+      if (started === session && next && acceptGeneration(next.generation)) {
         if (enabled && rank && next.local) panel.update(next);
         snapshot=next;
         for (const row of next.history) record(row);
@@ -734,10 +736,13 @@
         if (!paused) paint();
       }
     } catch {
+      if (started !== session) return;
       if (snapshot && meters.size) clearSnapshot();
       // A paused view keeps its toolbar, so Resume stays available.
       if (enabled && !paused) pane?.replaceChildren(el('p','sm-dim',t('unavailable')));
-    } finally { busy=false; timer=setTimeout(refresh,1000); }
+    } finally {
+      if (started === session) { busy=false; timer=setTimeout(refresh,1000); }
+    }
   }
   const shareControl = /** @type {HTMLInputElement|null} */ (document.getElementById('monitor-share'));
   const revokeShare = /** @type {HTMLButtonElement|null} */ (document.getElementById('monitor-share-revoke'));
@@ -757,23 +762,24 @@
   /** @param {boolean} value */
   async function saveShare(value) {
     if (savingShare) return;
+    const started = session;
     savingShare=true;
     if (shareControl) shareControl.disabled=true;
     if (revokeShare) revokeShare.disabled=true;
     try {
       const saved = await api.systemSetShare(value,prefs.shareTarget ?? null);
-      if (saved && acceptGeneration(saved.generation)) prefs=saved;
+      if (started === session && saved && acceptGeneration(saved.generation)) prefs=saved;
     } catch { /* Restore the last persisted state below. */ }
     finally {
-      savingShare=false;
-      syncControls();
+      if (started === session) { savingShare=false; syncControls(); }
     }
   }
   if (shareControl) shareControl.addEventListener('change',()=>void saveShare(shareControl.checked));
   revokeShare?.addEventListener('click',()=>void saveShare(false));
   /** @param {Prefs|null} p */
   function preferences(p) {
-    if (!p || !acceptGeneration(p.generation)) return;
+    if (!p) return stop();
+    if (!active || !acceptGeneration(p.generation)) return;
     prefs=p;
     syncControls();
     refresh();
@@ -789,7 +795,34 @@
       meters.delete(this);
     }
   }
-  host.SystemMonitor = {label,icon,
+  function start() {
+    if (active) return;
+    active = true;
+    const started = session;
+    if (shareControl) api.systemRead({prefs:true}).then(p => {
+      if (started === session && p) preferences(p);
+    }).catch(()=>{});
+  }
+  function stop() {
+    if (!active) return;
+    active = busy = enabled = paused = savingShare = false;
+    session++;
+    clearTimeout(timer);
+    timer = undefined;
+    histories.clear();
+    clearSnapshot();
+    panel?.reset();
+    pane?.replaceChildren();
+    pane?.classList.add('hidden');
+    machines = [];
+    rateSamples = {};
+    selected = '';
+    generation = 0;
+    prefs = {generation};
+    syncControls();
+  }
+  host.SystemMonitor = {label,icon,start,stop,
+    get active() { return active; },
     /** @param {string} key @param {string} [id] */
     focus(key,id) {
       scope='all';
@@ -817,7 +850,7 @@
     },
     /** @param {boolean} on @param {string} id @param {Machine[]} list @param {Record<string,LiveRateSample|null>} [samples] */
     dashboard(on,id,list,samples={},units='western') {
-      if (!pane) return;
+      if (!active || !pane) return;
       pane.classList.toggle('hidden',!on);
       const changed = enabled!==on || scope!==id;
       if (scope!==id) selected='';
@@ -840,5 +873,4 @@
   }
   document.addEventListener('visibilitychange',syncVisibility);
   api.onSystemPrefs(preferences);
-  if (shareControl) api.systemRead({prefs:true}).then(preferences).catch(()=>{});
 })();

@@ -18,7 +18,7 @@ export function sensorValues(values: Float64Array) {
 // switching tabs or pausing needs no timer or separate subscription loop. The
 // worker exits when the Dashboard stops reading.
 export function sensorReader() {
-  if (process.platform !== 'darwin' || process.arch !== 'arm64') return () => null;
+  if (process.platform !== 'darwin' || process.arch !== 'arm64') return Object.assign(() => null, { close() {} });
   let sample: ReturnType<typeof sensorValues> | null = null;
   let started = -Infinity;
   let busy = false;
@@ -34,7 +34,7 @@ export function sensorReader() {
     worker = undefined;
     busy = false;
   }
-  return () => {
+  const read = () => {
     const now = performance.now();
     if (now - started > 10000) sample = null;
     if (worker !== null && !busy && now - started >= 2850) {
@@ -65,6 +65,7 @@ export function sensorReader() {
     if (worker) idle = setTimeout(stop, 15000).unref();
     return sample;
   };
+  return Object.assign(read, { close() { clearTimeout(idle); stop(); } });
 }
 
 // Windows and Linux sensors are counter, D3DKMT and sysfs reads made by the

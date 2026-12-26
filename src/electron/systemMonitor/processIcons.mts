@@ -69,5 +69,5 @@ export function processIcons(electron: typeof import('electron')) {
       return icon === undefined ? row : {...row,icon};
     });
   }
-  return { decorate, clear: () => icons.clear() };
+  return { decorate, clear() { pending.clear(); icons.clear(); } };
 }

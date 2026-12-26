@@ -87,6 +87,7 @@ function renderer(tokenMonitor, pane = null, share = null) {
     clearTimeout
   });
   vm.runInContext(source, context);
+  context.window.SystemMonitor.start();
   return context.window.SystemMonitor;
 }
 
@@ -225,6 +226,37 @@ test('a failed local read clears Home and Dock values until the next sample', as
     assert.equal(home.querySelector('.sm-home-value')?.textContent ?? home.textContent,
       value === '—' ? 'system.unavailable' : value);
   }
+});
+
+test('switching off discards a late reading even after re-enabling the monitor', async () => {
+  const events = new EventEmitter();
+  let calls = 0;
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead() {
+      const cpu = ++calls * 10;
+      if (calls === 2) await once(events, 'release');
+      const local = { deviceId: 'local', at: Date.now(), cpu, ram: 1, total: 4 };
+      return { generation: 1, localDeviceId: 'local', local, history: [], remote: [] };
+    }
+  });
+  const home = monitor.meter('home');
+  home.connectedCallback();
+  monitor.visibility(false);
+  await settle();
+  assert.match(home.textContent, /10%/);
+  monitor.visibility(false);
+  monitor.stop();
+  monitor.visibility(false);
+  assert.equal(home.textContent, 'system.unavailable');
+  assert.equal(calls, 2);
+  monitor.start();
+  monitor.visibility(false);
+  await settle();
+  events.emit('release');
+  await settle();
+  assert.match(home.textContent, /30%/);
+  assert.equal(calls, 3);
 });
 
 test('a blocked Dock read cannot keep or restore the former Fleet after a Hub change', async () => {

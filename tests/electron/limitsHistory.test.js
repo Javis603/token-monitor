@@ -2127,7 +2127,7 @@ test('open Edge Dock history refreshes when quota display settings change withou
     historyProviderCatalog: [], historyVendorColors: () => ({}), trayMenuLocale: () => 'en',
     fontSettingsApi: require('../../src/shared/fontSettings'), windowsFontContext: () => undefined,
     crypto: require('node:crypto'), systemPreferences: {},
-    syncSystemBinding: null, settingsForRenderer: () => settings, limitsHistoryController: null, syncDockSurfaces() {},
+    syncSystemBinding() {}, settingsForRenderer: () => settings, limitsHistoryController: null, syncDockSurfaces() {},
     edgeDockController: { notifyHistoryChanged }, mainWindow: null, dashboardWindow: null
   });
   vm.runInContext(

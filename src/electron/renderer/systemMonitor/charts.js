@@ -1,7 +1,7 @@
 // @ts-check
 'use strict';
 
-// Shared by the System monitor scripts, which load as classic scripts.
+// Shared by the System monitor views.
 /**
  * A reading arrives over IPC or from the Hub; any measured field may be missing.
  * @typedef {{deviceId:string, at:number, total:number, ram:number, [field:string]:any}} SystemReading

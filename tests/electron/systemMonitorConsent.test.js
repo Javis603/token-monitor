@@ -7,6 +7,30 @@ const { pathToFileURL } = require('node:url');
 const test = require('node:test');
 const { registerSystemMonitor } = require('../../src/electron/systemMonitor/register.mts');
 
+test('the default desktop does not load the monitor and toggling it owns a single service', () => {
+  const { createDefaultSettings } = require('../../src/electron/settings/defaults.mts');
+  const settings = createDefaultSettings({ env: {}, platform: 'darwin', getDefaultDeviceId: () => 'local' });
+  assert.equal(settings.systemMonitorEnabled, false);
+  const main = require('node:fs').readFileSync(path.resolve(__dirname, '../../src/electron/main.js'), 'utf8');
+  const calls = [];
+  const sync = require('node:vm').runInNewContext(main.slice(main.indexOf('let systemMonitor ='), main.indexOf('function pushSettingsToRenderer()')) + 'syncSystemBinding', {
+    settings, dashboardWindow: null, fetchFromHub() {},
+    require(id) {
+      calls.push(id);
+      return { registerSystemMonitor: () => ({ syncBinding: () => calls.push('sync'), close: () => calls.push('close') }) };
+    }
+  });
+  sync();
+  assert.deepEqual(calls, []);
+  settings.systemMonitorEnabled = true;
+  sync();
+  sync();
+  settings.systemMonitorEnabled = false;
+  sync();
+  sync();
+  assert.deepEqual(calls, ['./systemMonitor/register.mts', 'electron', 'sync', 'close']);
+});
+
 test('desktop sharing consent applies only to the Hub and device shown by the control', async t => {
   const handlers = new Map();
   const app = new EventEmitter();
@@ -22,7 +46,7 @@ test('desktop sharing consent applies only to the Hub and device shown by the co
     getURL: () => pathToFileURL(path.resolve(__dirname, '../../src/electron/renderer/edgeDock/index.html')).href,
     send: (channel, payload) => pushes.push({ channel, payload })
   };
-  const syncBinding = registerSystemMonitor({
+  const { syncBinding, close } = registerSystemMonitor({
     settings: () => settings,
     save: () => { saves++; return persist; },
     hub: () => hub,
@@ -30,7 +54,7 @@ test('desktop sharing consent applies only to the Hub and device shown by the co
     transport: async () => { publications++; return Response.json({ watched: false }); }
   }, {
     app,
-    ipcMain: { handle: (name, callback) => handlers.set(name, callback) },
+    ipcMain: { handle: (name, callback) => handlers.set(name, callback), removeHandler: name => handlers.delete(name) },
     webContents: { getAllWebContents: () => [dock] }
   });
   t.after(() => app.emit('will-quit'));
@@ -90,6 +114,12 @@ test('desktop sharing consent applies only to the Hub and device shown by the co
   assert.equal(revoked.share, false);
   assert.equal(revoked.hasSavedApproval, false);
   assert.equal(settings.systemShareTarget, null, 'revocation clears approval while no Hub is configured');
+
   hub.url = previousUrl;
   assert.equal((await prefs()).share, false, 'reconnecting does not resume revoked sharing');
+
+  close();
+  assert.equal(handlers.size, 0);
+  assert.equal(app.listenerCount('will-quit'), 0);
+  assert.deepEqual(pushes.at(-1), { channel: 'system:prefs', payload: null });
 });

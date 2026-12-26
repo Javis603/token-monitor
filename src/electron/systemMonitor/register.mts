@@ -50,12 +50,16 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
   function publishPrefs(generation: number) {
     const saved = prefs(config(),generation);
     publishedGeneration = generation;
+    sendPrefs(saved);
+    return saved;
+  }
+  function sendPrefs(saved: ReturnType<typeof prefs> | null) {
     for (const wc of webContents.getAllWebContents()) {
       if (wc.isDestroyed() || !allowed.has(page(wc.getURL()))) continue;
       try { wc.send('system:prefs',saved); } catch { /* window closing */ }
     }
-    return saved;
   }
+  let closed = false;
   let rankTimeout: NodeJS.Timeout | undefined;
   ipcMain.handle('system:set-share',(event,value,expectedTarget) => {
     if (event.senderFrame !== event.sender.mainFrame || page(event.sender.getURL()) !== widget || typeof value !== 'boolean') return null;
@@ -85,6 +89,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
     }
     const needIo = request?.needIo !== false;
     const snapshot = await service.snapshot(rank,request?.fleet === true,Number(request?.since)||0,needIo);
+    if (closed) return null;
     let details;
     if (rank && snapshot.local && source===dashboard) {
       // A sampler ranking is shared for three seconds. Only the local Dashboard
@@ -97,8 +102,11 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
         table = await sampler.table().catch(() => undefined);
         if (table) tables.set(snapshot.top,table);
       }
+      if (closed) return null;
       const ids = new Set(Array.isArray(request.icons) ? request.icons.slice(0,12) : []);
-      details = {sensors:await sensors(),top:{},revision:table?.revision,
+      const readings = await sensors();
+      if (closed) return null;
+      details = {sensors:readings,top:{},revision:table?.revision,
         icons:table ? icons.decorate(table.rows.filter(r=>ids.has(r.pid))) : [],
         processes:!table || request.revision===table.revision ? undefined : table.rows};
     } else {
@@ -111,10 +119,23 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
     if (snapshot.generation !== service.currentGeneration()) throw Error('system binding changed');
     return {...snapshot,...details};
   });
-  app.once('will-quit',()=>{clearTimeout(rankTimeout);service.close();});
+  function close() {
+    closed = true;
+    app.off('will-quit', close);
+    ipcMain.removeHandler('system:read');
+    ipcMain.removeHandler('system:set-share');
+    clearTimeout(rankTimeout);
+    service.close();
+    appleSensors.close();
+    icons.clear();
+    // Dock windows receive cells rather than the widget's settings pushes.
+    sendPrefs(null);
+  }
+  app.once('will-quit', close);
   // A paused Dashboard or a blocked Dock read may never get a replacement snapshot.
-  return function syncSystemBinding() {
+  function syncSystemBinding() {
     const generation = service.currentGeneration();
     if (generation !== publishedGeneration) publishPrefs(generation);
-  };
+  }
+  return { syncBinding: syncSystemBinding, close };
 }

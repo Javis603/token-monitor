@@ -390,12 +390,13 @@ test('the add menu groups unpinned system monitors separately from usage', () =>
     const metrics = ['sysCpu', 'sysRam', 'sysGpu', 'sysNet', 'sysDisk', 'sysFleet'];
     const all = node => [node, ...node.children.flatMap(all)];
     for (const pinned of [0, 1, metrics.length]) {
+      let systemMonitorEnabled = true;
       const root = new Element('div');
       const edgeDockItems = metrics.slice(0, pinned).map(metric => ({ type: 'stat', metric }));
       const composer = createEdgeDockComposer({
         root, itemsApi, t: key => key,
         presentationApi: { connectedLimitProviders: () => [] },
-        getSettings: () => ({ edgeDockItems }), getStats: () => ({}),
+        getSettings: () => ({ edgeDockItems, systemMonitorEnabled }), getStats: () => ({}),
         createRowDrag: () => ({ deferRender: () => false })
       });
       composer.render();
@@ -407,6 +408,12 @@ test('the add menu groups unpinned system monitors separately from usage', () =>
       const usage = entries('settings.edgeDock.addUsage');
       assert.ok(usage.includes('edgeDock.period.cacheHit'));
       assert.ok(!usage.some(label => metrics.includes(label)));
+      systemMonitorEnabled = false;
+      composer.render();
+      assert.ok(!all(root).some(n => n.textContent === 'system.system' || metrics.includes(n.textContent) || n.dataset.itemId?.startsWith('stat:sys')));
+      const { buildEdgeDockCells } = require('../../src/electron/renderer/edgeDock/presentation');
+      assert.deepEqual(buildEdgeDockCells({}, { items: edgeDockItems }), []);
+      assert.deepEqual(buildEdgeDockCells({}, { items: edgeDockItems, systemMonitorEnabled: true }).map(cell => cell.metric), metrics.slice(0, pinned));
     }
   } finally { global.document = previous; }
 });

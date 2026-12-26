@@ -2618,8 +2618,22 @@ const notchRenderer = surface === 'notch'
 
 // ---- Wiring ---------------------------------------------------------------
 
+let pendingSystemRender;
 function render(payload) {
   if (!payload || payload.surface !== surface) return;
+  pendingSystemRender = null;
+  if (!window.SystemMonitor?.active && (payload.cell?.metric?.startsWith('sys') ||
+      payload.cells?.some(cell => cell.metric?.startsWith('sys')))) {
+    pendingSystemRender = payload;
+    void import('../systemMonitor/load.mjs').then(() => {
+      if (pendingSystemRender !== payload) return;
+      pendingSystemRender = null;
+      window.SystemMonitor.start();
+      window.SystemMonitor.visibility(root.classList.contains('is-surface-hidden'));
+      render(payload);
+    });
+    return;
+  }
   if (payload.reveal !== state.payload?.reveal || payload.cell?.id !== state.payload?.cell?.id
       || payload.appearance?.limitsHistoryOpenMode !== state.payload?.appearance?.limitsHistoryOpenMode) {
     inlineHistory = pendingHistory = null;

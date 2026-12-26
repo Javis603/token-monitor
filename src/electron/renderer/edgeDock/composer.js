@@ -112,6 +112,7 @@
     }
 
     function itemAvailable(item) {
+      if (item.type === 'stat' && item.metric.startsWith('sys')) return getSettings()?.systemMonitorEnabled === true;
       return itemStatus(item) === 'active';
     }
 
@@ -218,7 +219,7 @@
           .map(metric => ({ type: 'stat', metric }))
           .filter(item => !present.has(itemsApi.itemId(item)));
         section('settings.edgeDock.addUsage', available.filter(item => !item.metric.startsWith('sys')));
-        section('system.system', available.filter(item => item.metric.startsWith('sys')));
+        if (getSettings()?.systemMonitorEnabled === true) section('system.system', available.filter(item => item.metric.startsWith('sys')));
       }
       // Sessions is its own section rather than another usage figure: it lists
       // the tracked clients' work, not a period's spend, and it is the only
@@ -533,6 +534,7 @@
         pluginMetadata: items.map(item => item.type === 'plugin' ? pluginView?.(item.ref) : moduleView?.(item.provider)),
         selected: ui.selected,
         menuOpen: ui.menuOpen,
+        systemMonitorEnabled: getSettings()?.systemMonitorEnabled === true,
         automatic: isAutomatic(),
         connected: isAutomatic() ? connectedProviders() : null,
         addable: ui.menuOpen ? enabledLimitProviders?.() : null,

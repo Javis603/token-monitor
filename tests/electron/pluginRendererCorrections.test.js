@@ -27,13 +27,28 @@ Element.prototype.getBoundingClientRect=function(){return {x:0,y:80,left:0,top:8
 function makeDoc(){const d={activeElement:null,hidden:false,addEventListener(){}};d.createElement=tag=>new Element(tag,d);d.createElementNS=(_,tag)=>d.createElement(tag);d.body=d.createElement('body');d.documentElement=d.createElement('html');d.querySelector=s=>d.body.querySelector(s);d.getElementById=id=>walk(d.body).find(x=>x.id===id)||null;return d;}
 function walk(n){return [n,...n.children.flatMap(walk)];}
 
+test('disabling system monitoring hides Home controls without losing the saved slot', async () => {
+ const state = {settings: {homeModuleOrder: 'limits,system,tool', hiddenHomeModules: ''}};
+ const c = scope(['homeModuleOptions','homeModuleIds','hiddenHomeModuleSet','mergeHomeOrder','onHomeModuleMove'], {
+   state, HOME_MODULE_OPTIONS: ['limits','tool','system'].map(id => ({id})),
+   homeModulePreferencesApi: prefs, settingsListFilterApi: req('src/electron/renderer/settingsListFilter.js'),
+   saveSettings(patch) { Object.assign(state.settings, patch); }, renderHomeIfVisible() {}
+ });
+ assert.equal(c.homeModuleOptions().some(item => item.id === 'system'), false);
+ assert.equal(c.homeModuleIds().join(','), 'limits,tool');
+ await c.onHomeModuleMove('tool','up');
+ assert.equal(state.settings.homeModuleOrder, 'tool,system,limits');
+ state.settings.systemMonitorEnabled = true;
+ assert.equal(c.homeModuleIds().join(','), 'tool,system,limits');
+});
+
 test('Home drag preserves inactive plugin placement and hidden slot through re-enable', () => {
  // 3: actual Home options and exact production drag callback, real settings normalization/placement lookup.
  const builtins=['limits','tool','model','session','device','trends'].map(id=>({id}));
  const token='plugin:system-monitor/overview';
  const state={settings:{homeModuleOrder:['limits',token,...builtins.slice(1).map(x=>x.id)].join(',')},pluginCatalog:{plugins:[{id:'system-monitor',name:'System Monitor',status:'active',views:[{ref:'system-monitor/overview',title:'Overview',surfaces:['home']}]}]}};
  const saves=[];
- const c=scope(['homeModuleOptions','createMainPreferenceRowDrag'],{state,HOME_MODULE_OPTIONS:builtins,pluginPlacementsApi:placements,homeModulePreferencesApi:prefs,MAIN_PREFERENCE_DRAG_EXCLUDED:'unused',rowDragControllerApi:{createRowDragController:x=>x},verticalDragSortApi:{},preserveSettingsPanelScroll(){},saveSettings(patch){saves.push(patch);state.settings={...state.settings,homeModuleOrder:prefs.normalizeHomeModuleOrder(patch.homeModuleOrder,builtins).join(',')};}});
+ const c=scope(['homeModuleOptions','mergeHomeOrder','createMainPreferenceRowDrag'],{state,settingsListFilterApi:req('src/electron/renderer/settingsListFilter.js'),HOME_MODULE_OPTIONS:builtins,pluginPlacementsApi:placements,homeModulePreferencesApi:prefs,MAIN_PREFERENCE_DRAG_EXCLUDED:'unused',rowDragControllerApi:{createRowDragController:x=>x},verticalDragSortApi:{},preserveSettingsPanelScroll(){},saveSettings(patch){saves.push(patch);state.settings={...state.settings,homeModuleOrder:prefs.normalizeHomeModuleOrder(patch.homeModuleOrder,builtins).join(',')};}});
  const original=state.settings.homeModuleOrder;
  assert.equal(c.homeModuleOptions().length,7);
  state.pluginCatalog.plugins[0].status='disabled';
