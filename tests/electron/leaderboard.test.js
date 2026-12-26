@@ -236,6 +236,19 @@ test('a ranking says when it was built, so the App can tell whether it holds the
   assert.ok(board.builtAt > app.status().lastUploadAt);
 });
 
+test('signed-out following includes the global headline and loads the selected account by id', async (t) => {
+  const { app, server, store } = await createApp(t);
+  const source = deviceSource('desktop');
+  const key = await server.join(3, 'dev', source);
+  const { day } = require('../helpers/leaderboard');
+  await server.upload(key, [{ id: source, days: [day('2026-12-23', { codex: 100 }, { 'gpt-5': 100 })] }]);
+  await server.rebuild();
+  const board = await app.board({ period: 'month', sort: 'tokens', scope: 'following', following: [3] });
+  assert.deepEqual([board.rows.length, board.people, board.tokens], [1, 1, 100]);
+  assert.equal((await app.person(board.rows[0].id)).login, 'dev');
+  assert.equal(store.reads.length, 2);
+});
+
 test('only a return refresh asks for an uncached ranking', async (t) => {
   const { app, store } = await createApp(t);
   const request = { period: 'month', sort: 'tokens' };
@@ -277,7 +290,7 @@ test('a day synced without token types says so, with the cost the App shows', as
   delete synced.tokenComponentsAvailable;
   await app.join();
   await runTimer();
-  const { totals } = (await server.call('GET', '/v1/people/ann')).body;
+  const { totals } = (await server.call('GET', '/v1/profiles/1')).body;
   assert.deepEqual([totals.input, totals.unclassified], [0, 1000]);
 });
 
@@ -292,7 +305,7 @@ test('a synced device sends its all-time token types only when its days lack the
   await runTimer();
   const sent = (/** @type {any[]} */ sources) => devices.map(({ deviceId }) => sources.find(({ id }) => id === deviceSource(deviceId))?.allTime);
   assert.deepEqual(sent(store.requests.find(request => request.path === '/v1/usage').body.sources), [undefined, [1000, 20, 900, 30, 0]]);
-  const { totals } = (await server.call('GET', '/v1/people/ann')).body;
+  const { totals } = (await server.call('GET', '/v1/profiles/1')).body;
   assert.deepEqual([totals.cacheRead, totals.unclassified], [50 + 900, 0]);
 });
 

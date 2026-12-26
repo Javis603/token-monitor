@@ -57,11 +57,14 @@ function save(key, value) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* the page works without storage */ }
 }
 /** Who signed in here, as { id, login, name }. */
-const account = () => { const saved = readSaved(ME_KEY, null); return typeof saved?.login === "string" ? saved : null; };
-const me = () => account()?.login || "";
-const sameLogin = (a, b) => a.toLowerCase() === b.toLowerCase();
+const validId = id => Number.isSafeInteger(id) && id > 0;
+const account = () => {
+  const saved = readSaved(ME_KEY, null);
+  return validId(saved?.id) && typeof saved.login === "string" ? saved : null;
+};
+const me = () => account()?.id;
 /** By number, here and below: a GitHub name can be given up and taken by someone else. */
-const following = () => { const list = readSaved(FOLLOWING_KEY, []); return Array.isArray(list) ? list.filter(Number.isSafeInteger) : []; };
+const following = () => view.followedIds(readSaved(FOLLOWING_KEY, []));
 const isMe = (row) => row.id === account()?.id;
 
 /** @returns {any} An element; strings become text, never markup. */
@@ -113,14 +116,15 @@ const move = (places) => h("span", { class: `lb-move${places > 0 ? " is-up" : ""
 function readAddress() {
   const query = new URLSearchParams(location.search);
   const pick = (name, allowed, fallback) => (allowed.includes(query.get(name)) ? query.get(name) : fallback);
-  const user = query.get("u") || "";
-  return { user: /^[a-z\d][a-z\d_-]{0,49}$/i.test(user) ? user : "", view: pick("view", VIEWS, "people"), period: pick("period", PERIODS, "month"), sort: pick("sort", SORTS, "tokens"), scope: pick("scope", SCOPES, "all") };
+  const id = query.get("id");
+  const scope = pick("scope", SCOPES, "all");
+  return { user: /^[1-9]\d*$/.test(id) && validId(Number(id)) ? Number(id) : null, view: pick("view", VIEWS, "people"), period: pick("period", PERIODS, "month"), sort: pick("sort", SORTS, "tokens"), scope: scope === "near" && !me() ? "all" : scope };
 }
 function addressOf(state_) {
   const url = new URL(location.href);
-  const defaults = { user: "", view: "people", period: "month", sort: "tokens", scope: "all" };
+  const defaults = { user: null, view: "people", period: "month", sort: "tokens", scope: "all" };
   for (const [name, fallback] of Object.entries(defaults)) {
-    const key = name === "user" ? "u" : name;
+    const key = name === "user" ? "id" : name;
     if (state_[name] === fallback) url.searchParams.delete(key);
     else url.searchParams.set(key, state_[name]);
   }
@@ -142,7 +146,7 @@ function finishSignIn() {
   history.replaceState(null, "", location.pathname + (asked ? trip.search : location.search));
   if (!asked) return;
   sessionStorage.removeItem(TRIP_KEY);
-  if (answer.login) save(ME_KEY, { id: Number(answer.id), login: answer.login, name: answer.name });
+  if (answer.login && validId(Number(answer.id))) save(ME_KEY, { id: Number(answer.id), login: answer.login, name: answer.name });
 }
 function signOut() {
   localStorage.removeItem(ME_KEY);
@@ -195,7 +199,7 @@ async function fetchNearby() {
   const held = nearby.get(key);
   if (held && Date.now() - held.at < FRESH_MS) return held;
   if (pendingNearby.has(key)) return pendingNearby.get(key);
-  const request = get(`/v1/board?period=${state.period}&sort=${state.sort}&near=${encodeURIComponent(me())}${held ? "&refresh=1" : ""}`)
+  const request = get(`/v1/board?period=${state.period}&sort=${state.sort}&near=${me()}${held ? "&refresh=1" : ""}`)
     .catch((error) => { if (error.status === 404) return { rows: [] }; throw error; })
     .then(board => ({ ...board, at: view.boardFreshFrom(board.builtAt, Date.now(), Boolean(held)) }));
   pendingNearby.set(key, request);
@@ -247,23 +251,24 @@ async function loadList({ more = false, of = state } = {}) {
 
 const asked = new Map();
 /** Asks for a person once at a time, so an old answer cannot arrive after a newer one. */
-function loadPerson(login) {
-  const key = login.toLowerCase();
-  if (!asked.has(key)) asked.set(key, fetchPerson(login, key).finally(() => asked.delete(key)));
-  return asked.get(key);
+function loadPerson(id) {
+  if (!asked.has(id)) asked.set(id, fetchPerson(id).finally(() => asked.delete(id)));
+  return asked.get(id);
 }
 
-async function fetchPerson(login, key) {
-  const held = people.get(key);
+async function fetchPerson(id) {
+  const held = people.get(id);
   if (held?.detail && Date.now() - held.at < FRESH_MS) return;
   try {
-    people.set(key, { detail: await get(`/v1/people/${login}${held?.detail ? "?refresh=1" : ""}`), at: Date.now() });
+    const detail = await get(`/v1/profiles/${id}${held?.detail ? "?refresh=1" : ""}`);
+    if (detail.id !== id) throw new Error("Unexpected GitHub account");
+    people.set(id, { detail, at: Date.now() });
   } catch (error) {
     // Someone who left is gone from an open page too; any other failure keeps what it shows.
     const missing = error.status === 404;
-    if (missing || !held?.detail) people.set(key, { missing, failed: true });
+    if (missing || !held?.detail) people.set(id, { missing, failed: true });
   }
-  if (sameLogin(state.user, login)) paintPerson();
+  if (state.user === id) paintPerson();
 }
 
 /** A person floats over the ranking: opening one is a step in the history, changes inside replace it. */
@@ -279,7 +284,7 @@ function go(change, { replace = false } = {}) {
 /** Closing goes back to the ranking as it was, or to it from a shared link. */
 function leavePerson() {
   if (history.state?.opened) history.back();
-  else go({ user: "" });
+  else go({ user: null });
 }
 
 // ---- Ranking -----------------------------------------------------------------
@@ -349,7 +354,7 @@ function paintAccount() {
   summary.dataset.of = who.id;
   const item = (label, run) => button("", label, run, { role: "menuitem" });
   put(menu.querySelector(".lang-pop"), h("p", {}, h("b", {}, nameOf(who)), h("small", {}, `@${who.login}`)),
-    people.get(who.login.toLowerCase())?.missing ? null : item(say("myPage"), () => go({ user: who.login })),
+    people.get(who.id)?.missing ? null : item(say("myPage"), () => go({ user: who.id })),
     item(say("manage"), () => location.assign(`${LEADERBOARD_API}/account`)), item(say("signOut"), signOut));
 }
 
@@ -379,9 +384,9 @@ function refreshBoard() {
 
 /** Without a place in this period, the personal page tells a quiet day from someone who is not in the ranking. */
 async function findMe() {
-  const login = me();
+  const id = me();
   try {
-    if (!(await fetchNearby()).rows.length) await loadPerson(login);
+    if (!(await fetchNearby()).rows.length) await loadPerson(id);
   } catch { /* the list says what is wrong */ }
   paintPin();
   paintAccount();
@@ -408,7 +413,7 @@ const figure = (row, id) => h("span", { class: figureClass(id) }, amount(row, id
 function personRow(row, note = `@${row.login}`) {
   const mix = h("span", { class: "lb-mix" }, row.tools.map(tool => h("i", { style: { "flex-grow": tool.tokens, "--c": toolColor(tool.name) } })));
   mix.dataset.tip = row.tools.map(tool => `${toolName(tool.name)}\t${tokens(tool.tokens)}`).join("\n");
-  return h("a", { class: `lb-row${hasTrend() ? "" : " is-plain"}${isMe(row) ? " is-me" : ""}`, href: addressOf({ ...state, user: row.login }), "data-person": row.login, style: { "--c": toolColor(row.tools[0]?.name) } },
+  return h("a", { class: `lb-row${hasTrend() ? "" : " is-plain"}${isMe(row) ? " is-me" : ""}`, href: addressOf({ ...state, user: row.id }), "data-person": row.id, style: { "--c": toolColor(row.tools[0]?.name) } },
     h("span", { class: `lb-rank${row.rank <= 3 ? ` is-top-${row.rank}` : ""}` }, count(row.rank)), hasTrend() ? move(row.move) : null,
     h("span", { class: "lb-who" }, avatar(row, 36), h("span", {}, h("b", {}, nameOf(row), liveNote(row)), h("small", {}, note))),
     hasTrend() ? rankChart(row.trend || [], 130, 24) : null, mix, SORTS.map(id => figure(row, id)));
@@ -523,11 +528,11 @@ function paintPin() {
   const pin = byId("lbPin");
   const rows = nearby.get(placeKey())?.rows || [];
   const mine = rows.find(isMe);
-  pin.hidden = state.view !== "people" || state.scope === "near" || (Boolean(me()) && !mine && !people.get(me().toLowerCase())?.missing);
+  pin.hidden = state.view !== "people" || state.scope === "near" || (Boolean(me()) && !mine && !people.get(me())?.missing);
   if (pin.hidden) return;
   if (!mine) {
     pin.className = "lb-glass is-invite";
-    pin.replaceChildren(h("span", {}, me() ? say("unranked", { login: me() }) : say("invite")), h("a", { class: "lb-button is-primary", href: "../#download" }, say("get")));
+    pin.replaceChildren(h("span", {}, me() ? say("unranked", { login: account().login }) : say("invite")), h("a", { class: "lb-button is-primary", href: "../#download" }, say("get")));
     return;
   }
   // The place above, or for first place the one below.
@@ -559,7 +564,7 @@ function setupSearch() {
     const rows = await get(`/v1/search?q=${encodeURIComponent(query)}`).then(answer => answer.rows, () => null);
     if (own !== asked || query !== input.value.trim()) return;
     shown = query;
-    found.replaceChildren(...(rows?.length ? rows.slice(0, 8).map(row => h("a", { href: addressOf({ ...state, user: row.login }), "data-person": row.login }, avatar(row, 26), h("b", {}, nameOf(row), liveNote(row)), h("small", {}, `@${row.login}`)))
+    found.replaceChildren(...(rows?.length ? rows.slice(0, 8).map(row => h("a", { href: addressOf({ ...state, user: row.id }), "data-person": row.id }, avatar(row, 26), h("b", {}, nameOf(row), liveNote(row)), h("small", {}, `@${row.login}`)))
       : [h("p", {}, rows ? say("noMatch") : app("leaderboard.errorUnavailable"))]));
     found.hidden = false;
   };
@@ -589,7 +594,7 @@ let heatMetric = "tokens";
 /** Whether the days are split by tools or by models. */
 let dailyKind = "tools";
 /** The day picked in the calendar, and whose it is. */
-const NO_DAY = { login: "", date: "" };
+const NO_DAY = { id: null, date: "" };
 let picked = NO_DAY;
 /** Which figure below the calendar keeps its days bright. */
 let lit = -1;
@@ -653,7 +658,7 @@ function typeBar(totals) {
 
 /** What the period was made of, or the day picked in the calendar. */
 function usageLists(detail) {
-  const date = picked.login === detail.login ? picked.date : "";
+  const date = picked.id === detail.id ? picked.date : "";
   const day = date && view.dayOf(detail, date);
   // Without usage in this period there is nothing to split up.
   const mix = view.mixOf(detail, state.period, date);
@@ -673,7 +678,7 @@ const TOTALS = ["dashboard.stat.totalTokens", "dashboard.stat.totalCost", "dashb
 /** What the calendar adds up to, below it. */
 const DAY_FIGURES = ["trends.activeDays", "trends.currentStreak", "trends.longestStreak", "trends.peakDay"];
 /** The name on GitHub, with the mark from the page's header. */
-const githubLink = (login) => h("a", { href: `https://github.com/${login}`, rel: "noopener", "aria-label": `GitHub @${login}` }, document.querySelector(".nav-github-link svg").cloneNode(true), `@${login}`);
+const githubLink = ({ id, login }) => h("a", { href: `${LEADERBOARD_API}/github/${id}`, rel: "noopener", "aria-label": `GitHub @${login}` }, document.querySelector(".nav-github-link svg").cloneNode(true), `@${login}`);
 
 const totalList = (values) => h("dl", { class: "lb-total" }, TOTALS.map((label, index) => h("div", {}, h("dd", {}, values[index]), h("dt", {}, app(label)))));
 
@@ -687,7 +692,7 @@ function dayFigures(detail) {
 /** Leaves only the days of one figure bright in the calendar, and names them above it. -1 brings all of them back. */
 function lightDays(at) {
   const holder = byId("lbPerson");
-  const { detail } = people.get(state.user.toLowerCase()) || {};
+  const { detail } = people.get(state.user) || {};
   if (!detail || !holder.querySelector(".lb-stats button")) return;
   const dates = dayFigures(detail)[at]?.[1] || [];
   const bright = new Set(dates);
@@ -704,15 +709,17 @@ function lightDays(at) {
 
 /** The panel while its numbers are on the way: the same parts in the same places. */
 function pendingPerson() {
-  const row = [...lists.values()].flatMap(list => list.rows || []).find(other => other.login && sameLogin(other.login, state.user));
+  const showTrend = view.hasRankTrend(state.period);
+  const row = [...lists.values()].flatMap(list => list.rows || []).find(other => other.id === state.user);
   const face = row ? avatar(row, 76) : ghost("is-face");
   if (row) face.dataset.of = row.id;
   const canvas = h("div", { class: "lb-heat" });
   canvas.innerHTML = charts.heatmapSvg(heatmap({ days: [], today: new Date().toISOString().slice(0, 10) }, 16, 4), { radius: 3.5, monthLabel });
   const shares = () => Array.from({ length: 4 }, () => h("div", { class: "lb-share-row" }, null, ghost("", "60%"), h("b", {}, ghost("", "38px")), h("small", {}, ghost("is-end")), h("u")));
-  return [h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, row ? nameOf(row) : state.user), h("p", {}, githubLink(state.user))), totalList(TOTALS.map(() => ghost("is-figure"))), h("div", { class: "lb-actions" }, ghost("is-action"))),
+  return [h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, row ? nameOf(row) : ghost("is-figure")), h("p", {}, row ? githubLink(row) : null)), totalList(TOTALS.map(() => ghost("is-figure"))), h("div", { class: "lb-actions" }, ghost("is-action"))),
     h("div", { class: "lb-now" }, h("div", { class: "lb-standing" }, h("div", {}, h("span", {}, title()), h("strong", {}, ghost("is-figure"))), SORTS.map(id => h("div", {}, h("span", {}, app(`leaderboard.sort.${id}`)), h("b", {}, ghost("is-figure")))), h("div", { class: "lb-periods", "data-group": "person-period" })),
-    h("div", { class: "lb-pair" }, section(sortedTitle(say("daily")), "", ghost("is-chart")), section(app("leaderboard.rankTrend"), "", ghost("is-chart")))),
+    h("div", { class: showTrend ? "lb-pair" : "lb-pair is-single" }, section(sortedTitle(say("daily")), "", ghost("is-chart")),
+      showTrend ? section(app("leaderboard.rankTrend"), "", ghost("is-chart")) : null)),
     h("section", { class: "lb-activity" }, h("h3", {}, app("dashboard.heatmap.title")), canvas, h("div", { class: "lb-stats" }, DAY_FIGURES.map(label => h("button", { type: "button", disabled: "" }, h("b", {}, ghost("is-figure")), h("span", {}, app(label)))))),
     h("div", { class: "lb-use" }, h("div", { class: "lb-types" }, section(app("dashboard.anatomy.title"), "", h("div", { class: "lb-mix" }, ghost()), h("ul", {}, h("li", {}, ghost("", "120px"))))),
       h("div", { class: "lb-shares" }, ["leaderboard.tools", "leaderboard.models"].map(label => section(app(label), "", shares()))))];
@@ -720,10 +727,11 @@ function pendingPerson() {
 
 function paintPerson() {
   const holder = byId("lbPerson").firstElementChild;
-  const { detail, missing, failed } = people.get(state.user.toLowerCase()) || {};
+  const { detail, missing, failed } = people.get(state.user) || {};
   const close = h("div", { class: "lb-close" }, button("", "", () => byId("lbPerson").close(), { "aria-label": say("close"), "data-focus": "close" }));
   if (!detail) {
-    document.title = `@${state.user} · Token Monitor`;
+    document.title = `#${state.user} · Token Monitor`;
+    byId("lbPerson").setAttribute("aria-label", document.title);
     const text = missing ? say("notFound") : app("leaderboard.errorUnavailable");
     if (!failed) {
       const focused = holder.contains(document.activeElement) ? document.activeElement.dataset.id : "";
@@ -738,24 +746,24 @@ function paintPerson() {
   const { periods, totals, login } = detail;
   const standing = periods[state.sort][state.period];
   const mine = isMe(detail);
-  const followed = following().includes(detail.id);
-  const history_ = detail.trend[state.sort];
-  const past = history_[state.period === "all" ? "all" : "month"];
+  const { full, label } = view.followChoice(following(), detail.id);
+  const past = view.rankTrend(detail, state.sort, state.period);
   const ranks = past.map(entry => entry[1]);
-  // A rank that never changed says nothing. Asked of both, so another period does not move the chart beside it.
-  const moved = past.length > 0 && Object.values(history_).some(entries => new Set(entries.map(entry => entry[1])).size > 1);
+  const moved = new Set(ranks).size > 1;
   document.title = `${nameOf(detail)} · Token Monitor`;
+  byId("lbPerson").setAttribute("aria-label", `@${login}`);
 
   // Kept across repaints, so the picture does not blink.
   const shown = holder.querySelector(".lb-profile > .lb-avatar");
   const face = shown?.dataset.of === `${detail.id}` ? shown : avatar(detail, 76);
   face.dataset.of = detail.id;
   const actions = h("div", { class: "lb-actions" },
-    mine ? null : button("lb-button", app(followed ? "leaderboard.unfollow" : "leaderboard.follow"), () => {
-      save(FOLLOWING_KEY, followed ? following().filter(id => id !== detail.id) : [...following(), detail.id]);
+    mine ? null : button("lb-button", app(label, { count: view.FOLLOW_LIMIT }), () => {
+      const { next } = view.followChoice(following(), detail.id);
+      if (next) save(FOLLOWING_KEY, next);
       for (const key of lists.keys()) if (key.endsWith("|following")) lists.delete(key);
       paintPerson();
-    }, { "data-focus": "follow" }),
+    }, { "data-focus": "follow", disabled: full }),
     button("lb-button is-primary", say("share"), () => void openShare(detail), { "data-focus": "share" }));
 
   const rise = view.rankLine(ranks, 560, 120);
@@ -765,7 +773,7 @@ function paintPerson() {
 
   const canvas = h("div", { class: "lb-heat", "data-focus": "heat", ...stepped(app("dashboard.heatmap.title"), 7) });
   canvas.innerHTML = charts.heatmapSvg(heatmap(detail, 16, 4), { radius: 3.5, monthLabel });
-  if (picked.login === login) canvas.querySelector(`[data-d="${picked.date}"]`)?.classList.add("is-picked");
+  if (picked.id === detail.id) canvas.querySelector(`[data-d="${picked.date}"]`)?.classList.add("is-picked");
   const metric = h("div", { class: "lb-tabs", "data-group": "heat" });
   const legend = h("div", { class: "lb-legend" }, app("home.less"), [0, 1, 2, 3, 4].map(level => h("i", { class: `lvl-${level}` })), app("home.more"));
 
@@ -773,7 +781,7 @@ function paintPerson() {
   const difference = own && standing && !mine ? standing[state.sort] - own[state.sort] : 0;
   const focused = holder.contains(document.activeElement) ? document.activeElement.dataset.focus || document.activeElement.dataset.id : "";
   put(holder, close,
-    h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, nameOf(detail), liveNote(detail)), h("p", {}, githubLink(login), h("span", {}, app("leaderboard.joined", { month: joinedMonth(detail.joined) })))), totalList([tokens(totals.tokens), cost(totals.cost), tokens(totals.messages)]), actions),
+    h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, nameOf(detail), liveNote(detail)), h("p", {}, githubLink(detail), h("span", {}, app("leaderboard.joined", { month: joinedMonth(detail.joined) })))), totalList([tokens(totals.tokens), cost(totals.cost), tokens(totals.messages)]), actions),
     h("div", { class: "lb-now" }, h("div", { class: "lb-standing" },
       h("div", {}, h("span", {}, title()), h("strong", {}, standing ? count(standing.rank) : "—", standing ? h("small", {}, `/ ${count(standing.people)}`) : null, standing?.move ? move(standing.move) : null)),
       SORTS.map(id => h("div", {}, h("span", {}, app(`leaderboard.sort.${id}`)), h("b", {}, standing ? amount(standing, id) : "—"))),
@@ -794,10 +802,10 @@ function paintPerson() {
 
 /** The lists below the calendar show this day, or the period again when it already was the one. The rest is not drawn again. */
 function pickDay(cell) {
-  const { detail } = people.get(state.user.toLowerCase()) || {};
+  const { detail } = people.get(state.user) || {};
   if (!detail || !cell) return;
   const isOpen = cell.matches(".is-picked");
-  picked = { login: detail.login, date: isOpen ? "" : cell.dataset.d };
+  picked = { id: detail.id, date: isOpen ? "" : cell.dataset.d };
   cell.closest("svg").querySelector(".is-picked")?.classList.remove("is-picked");
   cell.classList.toggle("is-picked", !isOpen);
   const lists_ = usageLists(detail);
@@ -887,7 +895,6 @@ function showPerson() {
   if (!dialog.open) { picked = NO_DAY; lit = -1; }
   hideTip();
   paintPerson();
-  dialog.setAttribute("aria-label", `@${state.user}`);
   if (!dialog.open) {
     dialog.showModal();
     dialog.scrollTop = 0;
@@ -977,7 +984,7 @@ document.addEventListener("click", event => {
   const link = event.target.closest?.("a[data-person]");
   if (!link || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
-  go({ user: link.dataset.person });
+  go({ user: Number(link.dataset.person) });
 });
 // Only the area around a dialog's content is the dialog itself. A press that starts inside stays inside.
 for (const dialog of [byId("lbPerson"), byId("lbShare")]) {

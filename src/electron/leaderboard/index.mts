@@ -34,9 +34,13 @@ export function leaderboardUrl(value: string = SERVICE_URL): string {
   }
 }
 
+function isAccountId(id: unknown): id is number {
+  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
+}
+
 /** A GitHub picture as a data URL: the renderer may not load remote images. */
 async function avatar(request: typeof fetch, id: unknown): Promise<string> {
-  if (!Number.isInteger(id)) return '';
+  if (!isAccountId(id)) return '';
   const response = await request(`https://avatars.githubusercontent.com/u/${id}?s=80&v=4`, { signal: AbortSignal.timeout(15_000) });
   const type = (response.headers.get('content-type') || '').split(';')[0];
   if (!response.ok || !/^image\/(?:png|jpeg|gif|webp)$/.test(type)) return '';
@@ -81,9 +85,9 @@ export function connectLeaderboard({ url, userData, fetch: request, ipcMain, ope
     // Opening the page sends anything still waiting, so the person sees themselves up to date.
     opened: () => { void service?.uploadSoon(); },
     board: (query: BoardQuery) => service?.board(query),
-    person: (login) => service?.person(String(login)),
+    person: (id) => isAccountId(id) ? service?.person(id) : undefined,
     avatar: (id) => avatar(request, id),
-    openProfile: (login) => (/^[\w-]{1,50}$/.test(login) ? openExternal(`https://github.com/${login}`) : undefined),
+    openProfile: (id) => url && isAccountId(id) ? openExternal(`${url}/github/${id}`) : undefined,
     join: async (choice: JoinChoice) => { await service?.join(choice); return currentStatus(); },
     cancelJoin: () => service?.cancelJoin(),
     setDeviceIncluded: async (source, included) => { await service?.setDeviceIncluded(String(source), included === true); return currentStatus(); },

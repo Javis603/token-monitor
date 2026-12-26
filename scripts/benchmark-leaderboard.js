@@ -96,7 +96,7 @@ async function benchmark(people) {
     const burst20Ms = await measure(1, () => Promise.all(Array.from({ length: 20 }, (_, i) =>
       board(i * 50 % (Math.floor(people / 50) * 50)))));
     const nearMs = await measure(10, async () => {
-      const page = await read('/v1/board?period=all&near=dev-0');
+      const page = await read('/v1/board?period=all&near=100000000');
       assert.ok(page.rows.some((/** @type {{ id: number }} */ row) => row.id === 100_000_000));
     });
     const follows = (/** @type {number} */ count) => {
@@ -110,7 +110,7 @@ async function benchmark(people) {
     const follows200Ms = people >= 200 ? await follows(200) : null;
     // No usage history: isolate the cost of finding one person's ranks on all eight boards.
     const profileMs = await measure(10, async () => {
-      const person = await read('/v1/people/dev-0');
+      const person = await read('/v1/profiles/100000000');
       assert.equal(person.periods.tokens.all.people, people);
     });
     console.log(JSON.stringify({ people, parts: sizes.length, largest: sizes[0], overLimit: sizes.filter(row => Number(row.bytes) > D1_ROW_BYTES).length,

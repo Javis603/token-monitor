@@ -168,7 +168,8 @@ span.lb-mix { display: flex; gap: 2px; padding: 0 6px; }
 #lbPin .lb-row::before { display: none; }
 #lbPin.is-invite { display: flex; align-items: center; justify-content: space-between; gap: 10px 20px; padding: 12px 12px 12px 20px; color: var(--ink-soft); font-size: 14.5px; text-wrap: balance; }
 .ranking .lb-button { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 16px; border-radius: 10px; background: rgba(226, 233, 244, 0.1); font-size: 14px; font-weight: 550; white-space: nowrap; transition: background 0.15s; }
-.ranking .lb-button:hover { background: rgba(226, 233, 244, 0.17); }
+.ranking .lb-button:disabled { color: var(--ink-mute); cursor: default; }
+.ranking .lb-button:enabled:hover { background: rgba(226, 233, 244, 0.17); }
 .ranking .lb-button.is-primary { background: var(--ink); color: #0b0e13; }
 .ranking .lb-button.is-primary:hover { background: #dce5ef; }
 .ranking .lb-button.is-plain { background: none; color: var(--ink-mute); }
