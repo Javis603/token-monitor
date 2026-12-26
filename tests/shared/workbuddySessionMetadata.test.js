@@ -322,3 +322,61 @@ test('WorkBuddy accepts a previously resolved parent and rejects conflicting par
   writeChild(home, '.workbuddy-ai', 'other');
   assert.equal(collect().parentSessionId, undefined);
 });
+
+test('WorkBuddy watch ticks accept a parent only when represented in a decorated or retained period', () => {
+  const home = makeHome('.workbuddy');
+  writeChild(home, '.workbuddy');
+  for (const period of [null, 'month', 'allTime']) {
+    const child = { client: 'workbuddy', sessionId: 'child' };
+    const parent = { client: 'workbuddy', sessionId: SESSION };
+    const retainedProjectPeriods = period ? { [period]: { sessions: { [`workbuddy:${SESSION}`]: parent } } } : {};
+    applySessionMetadata({ today: { sessions: { 'workbuddy:child': child } } }, home, { retainedProjectPeriods });
+    assert.equal(child.parentSessionId, period ? SESSION : undefined);
+    assert.deepEqual(parent, { client: 'workbuddy', sessionId: SESSION });
+  }
+});
+
+for (const evidence of ['conflicting directory', 'named transcript']) {
+  test(`WorkBuddy revokes only inferred parents after a later ${evidence}`, () => {
+    const home = makeHome('.workbuddy');
+    writeChild(home, '.workbuddy');
+    writeChild(home, '.workbuddy-ai', 'other');
+    const deps = { metadataCache: new Map(), retryMisses: true };
+    const child = () => ({ client: 'workbuddy', sessionId: 'child' });
+    const today = { sessions: {
+      [`workbuddy:${SESSION}`]: { client: 'workbuddy', sessionId: SESSION },
+      'workbuddy:child': child()
+    } };
+    const month = { sessions: { 'workbuddy:child': { ...child(), parentSessionId: SESSION } } };
+    applySessionMetadata({ today, month }, home, deps);
+    assert.equal(today.sessions['workbuddy:child'].parentSessionId, SESSION);
+
+    const allTime = { sessions: { 'workbuddy:child': child() } };
+    if (evidence === 'conflicting directory') {
+      allTime.sessions['workbuddy:other'] = { client: 'workbuddy', sessionId: 'other' };
+    } else {
+      const file = path.join(home, '.workbuddy', 'projects', 'c-Users-me-WorkBuddy', 'child.jsonl');
+      fs.writeFileSync(file, transcript().replaceAll(SESSION, 'child'));
+    }
+    applySessionMetadata({ today, month, allTime }, home, deps);
+    assert.equal(allTime.sessions['workbuddy:child'].parentSessionId, undefined);
+    assert.equal(today.sessions['workbuddy:child'].parentSessionId, undefined);
+    assert.equal(month.sessions['workbuddy:child'].parentSessionId, SESSION);
+    assert.equal(deps.metadataCache.get('workbuddy:child')?.parentSessionId, undefined);
+  });
+}
+
+test('an initial WorkBuddy parent conflict leaves the session timestamp fallback available', () => {
+  const home = makeHome('.workbuddy');
+  const sessionId = '2026-01-02T03:04:05.000Z';
+  for (const parent of [SESSION, 'other']) {
+    const file = writeChild(home, '.workbuddy', parent);
+    fs.writeFileSync(file, transcript().replaceAll(SESSION, sessionId));
+  }
+  const sessions = Object.fromEntries([SESSION, 'other', sessionId].map(id => [
+    `workbuddy:${id}`, { client: 'workbuddy', sessionId: id }
+  ]));
+  applySessionMetadata({ today: { sessions } }, home, {});
+  assert.equal(sessions[`workbuddy:${sessionId}`].startedAt, sessionId);
+  assert.equal(sessions[`workbuddy:${sessionId}`].parentSessionId, undefined);
+});

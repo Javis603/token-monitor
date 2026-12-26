@@ -221,7 +221,10 @@ function createProjectsResolver(projectsRoots, { extension = false } = {}) {
     const files = new Map();
     const roots = projectsRoots(context);
     const candidates = new Map();
-    const periods = Object.values(context.periods || {});
+    const periods = [
+      ...Object.values(context.periods || {}),
+      ...Object.values(deps.retainedProjectPeriods || {})
+    ];
     for (const root of roots) {
       const children = new Map();
       const onFile = client === 'workbuddy' ? (dir, name) => {
@@ -251,6 +254,8 @@ function createProjectsResolver(projectsRoots, { extension = false } = {}) {
         filePath,
         metadata.get(`${client}:${sessionId}`)
       );
+      // A named WorkBuddy transcript supersedes any earlier directory inference.
+      if (client === 'workbuddy') delete meta.parentSessionId;
       result.set(sessionId, {
         ...meta,
         ...(local.title ? { title: local.title } : {}),
@@ -262,8 +267,10 @@ function createProjectsResolver(projectsRoots, { extension = false } = {}) {
       const parents = new Map();
       for (const [root, children] of candidates) subagentParents(root, children, parents, deps.codebuddySubagentDeps);
       for (const [id, parentSessionId] of parents) {
-        if (!parentSessionId || !sessionIds.has(id) || files.has(id)) continue;
-        result.set(id, { ...result.get(id), parentSessionId });
+        if (!sessionIds.has(id) || files.has(id)) continue;
+        // Don't mask the session-id timestamp fallback for a first-pass conflict.
+        if (!parentSessionId && !metadata.get(`workbuddy:${id}`)?.parentSessionId) continue;
+        result.set(id, { ...result.get(id), parentSessionId: parentSessionId || undefined });
       }
     }
     if (extension) applyExtensionMetadata(sessionIds, context, result);

@@ -561,6 +561,10 @@ function applySessionIdentities(periods, home, deps = {}) {
   return deps.deferT3SessionParents || applyT3SessionParents(periods, home, deps);
 }
 
+// Progress passes can reuse rows. Only undo a link we supplied, even when
+// another period's scan supplied the very same parent id.
+const inferredWorkBuddyParents = new WeakMap();
+
 function applySessionMetadata(periods, home, deps = {}) {
   const metadata = sessionMetadataMap(periods, home, deps);
   for (const [periodName, period] of Object.entries(periods || {})) {
@@ -582,8 +586,16 @@ function applySessionMetadata(periods, home, deps = {}) {
       if ((meta.t3Title || meta.catalogTitle) && !Object.prototype.hasOwnProperty.call(meta, 'titleFallback')) {
         meta.titleFallback = session.title;
       }
+      const inferredParent = session.client === 'workbuddy' && inferredWorkBuddyParents.get(session);
+      if (inferredParent && inferredParent !== meta.parentSessionId) {
+        if (session.parentSessionId === inferredParent && !session.t3ParentLink && !session.parentClient) {
+          delete session.parentSessionId;
+        }
+        inferredWorkBuddyParents.delete(session);
+      }
       if (meta.parentSessionId && meta.parentSessionId !== session.sessionId && !session.parentSessionId) {
         session.parentSessionId = meta.parentSessionId;
+        if (session.client === 'workbuddy') inferredWorkBuddyParents.set(session, meta.parentSessionId);
       }
       if (meta.title) session.title = meta.title;
       if (session.client === 'codex' && meta.nativeSessionId) session.nativeSessionId = meta.nativeSessionId;
