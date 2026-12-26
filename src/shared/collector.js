@@ -37,7 +37,7 @@ const {
   normalizePeriod,
   UNATTRIBUTED_USAGE_CLIENT
 } = require('./usage');
-const { collectWslUsage: collectWslUsageImpl, emptyWslBundle, probeWslState: probeWslStateImpl } = require('./wslUsage');
+const { collectWslUsage: collectWslUsageImpl, createWslRefresh, emptyWslBundle, probeWslState: probeWslStateImpl } = require('./wslUsage');
 const { createWatcherHost } = require('./watcherHost');
 const { createWatchBatch } = require('./usage/watchBatch');
 const {
@@ -551,7 +551,7 @@ function isUnknownTokscaleWindowError(error) {
 
 // Resolves to the reports keyed by window name, or null when this binary has no
 // windowed mode. Malformed output is an error, not a silent fallback.
-async function runTokscaleWindows({ windows, ...input }) {
+async function runTokscaleWindows({ windows, flags = [], ...input }) {
   const { identity } = tokscaleCommand();
   if (tokscaleWindowSupport.get(identity) === false) return null;
   const leadingFlags = windows.flatMap(({ name, since = '', until = '' }) => ['--window', `${name}:${since}:${until}`]);
@@ -561,7 +561,7 @@ async function runTokscaleWindows({ windows, ...input }) {
   };
   let json;
   try {
-    json = await runTokscale({ ...input, flags: [], leadingFlags, emptyResult });
+    json = await runTokscale({ ...input, flags, leadingFlags, emptyResult });
   } catch (error) {
     if (!isUnknownTokscaleWindowError(error)) throw error;
     tokscaleWindowSupport.set(identity, false);
@@ -1163,15 +1163,20 @@ async function collectUsageOnce(options) {
   // The full tick's Today, Month, All Time and native-range days from one scan,
   // in the calendar this collection captured. Null when the binary has no
   // windowed mode.
-  const runFullWindowsFn = async (clientsCsv) => {
+  const runFullWindowsFn = async (clientsCsv, home, signal = options.signal) => {
     if (!runTokscaleWindowsScan) return null;
-    const plan = planScanWindows(periodWindows.today.key, allTimeSince, options);
+    // WSL contributes only the core periods. Its explicit home must neither
+    // inherit host ACP roots nor substitute the host Cursor snapshot.
+    const plan = planScanWindows(periodWindows.today.key, allTimeSince, home ? {} : options);
     if (!plan) return null;
     const { windows } = plan;
-    const includesCursor = cursorSnapshot && normalizeClientsCsv(clientsCsv).split(',').includes('cursor');
+    const includesCursor = !home && cursorSnapshot && normalizeClientsCsv(clientsCsv).split(',').includes('cursor');
     const scanClients = includesCursor ? withoutCursor(clientsCsv) : clientsCsv;
     const reports = scanClients
-      ? await runTokscaleWindowsScan({ clients: scanClients, windows, antigravityAcpPaths, commandTimeoutMs: allTimeTimeoutMs, signal: options.signal, timeZone: periodWindows.timeZone })
+      ? await runTokscaleWindowsScan({
+        clients: scanClients, windows, commandTimeoutMs: allTimeTimeoutMs, signal, timeZone: periodWindows.timeZone,
+        ...(home ? { flags: ['--home', home], antigravityAcpPaths: [], offline: Boolean(cursorSnapshot) } : { antigravityAcpPaths })
+      })
       : Object.fromEntries(windows.map(({ name }) => [name, { entries: [] }]));
     if (!reports) return null;
     assertCollectionCalendar();
@@ -1594,23 +1599,17 @@ async function collectUsageOnce(options) {
     nativePastRanges = { todayKey, weekStartsOn, starts, periods };
   }
 
-  // WSL contribution (Windows only; no-op elsewhere). Full tick scans running WSL
-  // homes; watch tick reuses the frozen snapshot so the Windows-only delta anchor
-  // above stays exact (issue #15). Merged before deriveClientStatus so a client
-  // that only exists inside WSL still reports as active.
-  //
-  // Three WSL refresh modes:
-  // 1. refreshWsl (interval or manual anchored tick): scan WSL fresh without
-  //    rescanning the broader Windows usage periods.
-  // 2. wslAnchor (watch anchored tick): reuse the frozen snapshot — WSL is heavy
-  //    and watch ticks fire every few seconds.
-  // 3. !anchorUsed (full scan): scan WSL as part of the complete rescan.
+  // WSL stays outside the native delta anchor. Watch ticks and slow resident
+  // refreshes reuse only a snapshot from this accounting day and configuration.
   const windowsPeriods = { today, month, allTime };
   let wslBundle = emptyWslBundle();
   let wslDetected = [];
+  let reuseWsl = false;
+  let wslResult = null;
   if (normalizedClients && options.wslScanEnabled === true) {
-    if (options.refreshWsl) {
-      const wslResult = await collectWsl({
+    reuseWsl = !options.refreshWsl && (anchorUsed || Boolean(options.wslAnchor));
+    if (!reuseWsl) {
+      const request = {
         clients: normalizedClients,
         trackedClients: normalizedClients,
         allTimeSince,
@@ -1618,29 +1617,21 @@ async function collectUsageOnce(options) {
         allTimeTimeoutMs,
         signal: options.signal,
         runTokscale: runTokscaleFn,
+        runWindows: runFullWindowsFn,
         logger: options.logger,
         decoratePeriods: (periods, home) => applySessionMetadata(periods, home, { scopedHome: true, resolveProjects: projectsEnabled })
-      });
-      wslBundle = wslResult.bundle;
-      wslDetected = wslResult.detected;
-    } else if (options.wslAnchor) {
-      wslBundle = options.wslAnchor;
-    } else if (!anchorUsed) {
-      const wslResult = await collectWsl({
-        clients: normalizedClients,
-        trackedClients: normalizedClients,
-        allTimeSince,
-        commandTimeoutMs,
-        allTimeTimeoutMs,
-        signal: options.signal,
-        runTokscale: runTokscaleFn,
-        logger: options.logger,
-        decoratePeriods: (periods, home) => applySessionMetadata(periods, home, { scopedHome: true, resolveProjects: projectsEnabled })
-      });
-      wslBundle = wslResult.bundle;
-      wslDetected = wslResult.detected;
+      };
+      wslResult = options.wslRefresh
+        ? await options.wslRefresh.read(options.wslContext, request, anchorUsed)
+        : await collectWsl(request);
+      if (wslResult) {
+        wslBundle = wslResult.bundle;
+        wslDetected = wslResult.detected;
+      } else reuseWsl = true;
     }
+    if (reuseWsl && options.wslAnchor) wslBundle = options.wslAnchor;
   }
+  const wslPending = Boolean(!wslResult && options.wslRefresh?.pending);
   // The host periods are already normalized. Re-normalizing them here walked
   // every retained session on each watch tick; only the WSL overlay is new.
   today = mergeNormalizedPeriods(windowsPeriods.today, wslBundle.today);
@@ -1682,13 +1673,12 @@ async function collectUsageOnce(options) {
   // and stall the fast refresh path (issue #15's load concern).
   let wslStatus = null;
   if (platformValue === 'win32' && normalizedClients) {
-    const reuseFrozen = !options.refreshWsl && options.wslAnchor && options.wslStatus;
     if (options.wslScanEnabled !== true) {
       wslStatus = { state: 'disabled', detected: [], withData: [] };
-    } else if (reuseFrozen) {
-      wslStatus = options.wslStatus;
+    } else if (reuseWsl && (options.wslStatus || wslPending)) {
+      wslStatus = options.wslStatus || null;
     } else {
-      const probe = probeWslStateFn({});
+      const probe = wslResult?.state ?? probeWslStateFn({});
       if (probe !== 'ok') {
         wslStatus = { state: probe, detected: [], withData: [] };
       } else {
@@ -1733,7 +1723,7 @@ async function collectUsageOnce(options) {
   }
 
   const codexDotsUsage = Boolean(codexLocalView?.sessionKeys?.length && periodHasUsage(codexLocalView.allTime));
-  const nativeRangeSnapshot = options.nativeRangesEnabled === true && nativePastRanges?.weekStartsOn === weekStartsOn
+  const nativeRangeSnapshot = !wslPending && options.nativeRangesEnabled === true && nativePastRanges?.weekStartsOn === weekStartsOn
     ? composeNativeRanges(nativePastRanges, today, {
       allTimeSince,
       wslAllTime: wslBundle.allTime,
@@ -1775,7 +1765,7 @@ async function collectUsageOnce(options) {
     periodWindows,
     historyAvailable: options.historyEnabled !== false,
     // Private archive hint: these three report requests finished this tick.
-    sessionUsageArchiveFullScan: !anchorUsed,
+    sessionUsageArchiveFullScan: !anchorUsed && !wslPending,
     today,
     month,
     allTime,
@@ -1844,6 +1834,8 @@ async function collectUsageOnce(options) {
       catalogProjects,
       wslBundle,
       wslStatus,
+      wslResult,
+      wslPending,
       ...(nativePastRanges ? {
         // A cold seed cannot check the Dots ledger. Record whether this
         // observation included Dots, leaving it unknown if the ledger was
@@ -2413,6 +2405,11 @@ function startCollector(options) {
   let publishedAntigravityMetadata;
   let wslAnchor = null;
   let wslStatusAnchor = null;
+  const wslRefresh = options.wslScanEnabled === true && !options.awaitWslScan ? createWslRefresh(
+    options.collectWslUsage || collectWslUsageImpl,
+    () => { void runTick('wsl', { todayOnly: true }); },
+    log
+  ) : null;
   // The last-activity days a history refresh produced, carried across the ticks
   // that skip history. Read back out of the record this collector just published
   // rather than kept as a second copy, so the two cannot drift; a restart simply
@@ -2663,6 +2660,7 @@ function startCollector(options) {
           dateKey: saved.dateKey,
           calendarKey: saved.calendarKey,
           sessionIdentityVersion: saved.sessionIdentityVersion,
+          wslCoverageIncomplete: options.wslScanEnabled === true && saved.wslCoverageIncomplete === true,
           // Normalize persisted periods once at the disk boundary so warm ticks
           // and downstream archive replay never see legacy aliases or missing maps.
           today: normalizePeriod(saved.today, { projectsEnabled: options.projectsEnabled }),
@@ -2692,7 +2690,7 @@ function startCollector(options) {
         // anchor for previews and let the first interval tick rebuild it.
         const needsDailyRescan = options.dailySessionSyncEnabled === true
           && anchor.nativePastRanges && !anchor.dailySessionPastDays;
-        if (trust.capturedAtMs !== null && !needsDailyRescan) lastFullScanAt = trust.capturedAtMs;
+        if (trust.capturedAtMs !== null && !needsDailyRescan && !anchor.wslCoverageIncomplete) lastFullScanAt = trust.capturedAtMs;
       }
     } catch (_) {}
   }
@@ -2744,6 +2742,7 @@ function startCollector(options) {
         catalogTitleSources: anchor.catalogTitleSources,
         catalogProjects: anchor.catalogProjects,
         wslBundle: wslAnchor,
+        ...(anchor.wslCoverageIncomplete ? { wslCoverageIncomplete: true } : {}),
         wslStatus: wslStatusAnchor,
         ...(anchor.nativeSessions ? { nativeSessions: anchor.nativeSessions } : {}),
         ...(anchor.nativeProjects ? { nativeProjects: anchor.nativeProjects } : {}),
@@ -2794,6 +2793,9 @@ function startCollector(options) {
   const sourcesChangedDuringScan = Symbol('scan sources changed during scan');
 
   async function performTick(reason, tickOptions = {}) {
+    // A deferred full scan still owes the archive a complete observation.
+    // Reconcile through the ordinary tick so no late result can overwrite newer host usage.
+    if (wslRefresh?.fullDue) tickOptions = { ...tickOptions, todayOnly: false };
     const ampImportInProgress = Boolean(ampImport);
     const tickAmpCacheRevision = ampCacheRevision;
     const tickAmpCacheMarker = ampImportInProgress ? publishedAmpCacheMarker : ampCacheMarker();
@@ -2885,7 +2887,7 @@ function startCollector(options) {
     // scans consume. Claim only this pass's scope before the first await, so
     // writes during collection, even to the same client, remain pending.
     let retryIntervalActivity = intervalRequiresActivity && intervalActivity.claim(anchored && targetAnchorReady ? requestedTargetClients : []);
-    const refreshWsl = Boolean(tickOptions.refreshWsl);
+    const refreshWsl = Boolean(tickOptions.refreshWsl || wslRefresh?.ready);
     const hadPreviousFailure = tickHadFailure;
     lastTickAttemptAt = tickStartedAt;
     lastTickReasonCode = tickReasonCode(reason);
@@ -3002,10 +3004,12 @@ function startCollector(options) {
         sessionMetadataFallback,
         todayOnlyAnchor: anchored ? anchor : null,
         watchEvent,
-        wslAnchor: anchored ? wslAnchor : null,
-        wslStatus: anchored ? wslStatusAnchor : null,
+        wslRefresh,
+        wslContext: wslRefresh && JSON.stringify([todayKey, tickCalendarKey, tickPricingRevision, tickSourceRevision]),
+        wslAnchor: anchor?.dateKey === todayKey ? wslAnchor : null,
+        wslStatus: anchor?.dateKey === todayKey ? wslStatusAnchor : null,
         lastActivityDays: activityDaysAnchor,
-        refreshWsl: anchored ? refreshWsl : false,
+        refreshWsl: !anchored || refreshWsl,
         onAnchorComputed: (x) => { captured = x; },
         onProgress: (partial) => {
           if (scanSourceFingerprint(normalizedClients, sourceOptions) !== tickSourceRevision) sourceChangeObserved = true;
@@ -3111,6 +3115,9 @@ function startCollector(options) {
           dateKey: todayKey,
           calendarKey: tickCalendarKey,
           sessionIdentityVersion: captured.sessionIdentityVersion,
+          // Anchor writes also run on publication failure. Only a committed
+          // full WSL observation can make this checkpoint complete.
+          wslCoverageIncomplete: captured.wslPending || Boolean(captured.wslResult),
           today: captured.windowsPeriods.today,
           month: captured.windowsPeriods.month,
           allTime: captured.windowsPeriods.allTime,
@@ -3205,11 +3212,12 @@ function startCollector(options) {
         anchor.todayT3Titles = captured.t3Titles;
         if (captured.nativeSessions) anchor.nativeSessions = captured.nativeSessions;
         if (captured.nativeProjects) anchor.nativeProjects = captured.nativeProjects;
-        if (refreshWsl) {
+        if (refreshWsl && captured.wslResult) {
+          anchorChanged = true;
           wslAnchor = captured.wslBundle;
           wslStatusAnchor = captured.wslStatus || null;
         }
-        anchorChanged = titlesChanged || projectsChanged || sourcesChanged || identitiesUpgraded
+        anchorChanged ||= titlesChanged || projectsChanged || sourcesChanged || identitiesUpgraded
           || revokedLinks.length > 0 || changedLinks.length > 0;
       }
       if (catalogOnly && !anchorChanged && antigravityMetadata === publishedAntigravityMetadata) {
@@ -3223,6 +3231,10 @@ function startCollector(options) {
       let transformedSummary;
       try {
         transformedSummary = await onUpdate?.(summary, reason);
+        if (captured?.wslResult) {
+          if (!anchored) anchor.wslCoverageIncomplete = false;
+          wslRefresh?.accept(captured.wslResult);
+        }
       } finally {
         const isWatchTick = anchored && watchEvent && !stopped;
         if (anchorChanged) {
@@ -3892,6 +3904,7 @@ function startCollector(options) {
       activityGated &&
       initialCollectionComplete &&
       !fullScanDue &&
+      !wslRefresh?.ready &&
       !antigravitySourceScanDue &&
       antigravityStartupSync !== 'synced' &&
       !qoderHistoryChanged &&
@@ -3982,7 +3995,7 @@ function startCollector(options) {
     if (cursorRestartRead) return cursorRestartRead.then(() => whenIdle());
     const usageIdle = !tickInFlight ? Promise.resolve() : new Promise((resolve) => idleWaiters.push(resolve));
     return usageIdle.then(() => activityUpdate).then(() => stopped
-      ? Promise.all([anchorWrites, pricingRefresher?.whenIdle(), codexLocalSource?.whenIdle(), cursorSource?.whenIdle(), ampImport?.promise])
+      ? Promise.all([anchorWrites, wslRefresh?.whenIdle(), pricingRefresher?.whenIdle(), codexLocalSource?.whenIdle(), cursorSource?.whenIdle(), ampImport?.promise])
       : anchorWrites);
   }
 

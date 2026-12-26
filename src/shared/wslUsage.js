@@ -136,8 +136,6 @@ function probeWslState(deps = {}) {
 
 async function collectWslUsage(options = {}, deps = {}) {
   const { clients, trackedClients = clients, allTimeSince, commandTimeoutMs, allTimeTimeoutMs = commandTimeoutMs, runTokscale, logger, decoratePeriods } = options;
-  const existsSync = deps.existsSync || fs.existsSync;
-  const readdirSync = deps.readdirSync || fs.readdirSync;
   const bundle = emptyWslBundle();
   const detected = new Set();
   throwIfAborted(options.signal, 'WSL usage scan aborted');
@@ -151,10 +149,10 @@ async function collectWslUsage(options = {}, deps = {}) {
   const clientsCsv = String(clients || '').split(',').map((c) => c.trim()).filter(Boolean)
     .filter((client) => !WSL_EXCLUDED_CLIENTS.has(client))
     .join(',');
-  for (const home of wslUsageHomes(deps)) {
+  const { homes, state } = await discoverWslHomes(deps, options.signal);
+  throwIfAborted(options.signal, 'WSL usage scan aborted');
+  for (const { home, clients: homeDataClients } of homes) {
     throwIfAborted(options.signal, 'WSL usage scan aborted');
-    // Attribution is marker-based, independent of whether a parser returns data.
-    const homeDataClients = homeHasData(home, existsSync, readdirSync);
     for (const id of homeDataClients) {
       if (tracked.has(id)) detected.add(id);
     }
@@ -163,18 +161,19 @@ async function collectWslUsage(options = {}, deps = {}) {
     // Keep the empty guard because an empty --client expands to all clients.
     if (clientsCsv.length === 0 || typeof runTokscale !== 'function') continue;
     try {
-      // Serial on purpose (issue #15): never run these concurrently.
-      const todayJson = await runTokscale({ clients: clientsCsv, flags: ['--today', '--home', home], commandTimeoutMs, signal: options.signal });
+      // Only a binary without window support (or a legacy date) needs
+      // separate scans. Never retry a failed window by reading the home again.
+      const reports = await options.runWindows?.(clientsCsv, home, options.signal);
       throwIfAborted(options.signal, 'WSL usage scan aborted');
-      const monthJson = await runTokscale({ clients: clientsCsv, flags: ['--month', '--home', home], commandTimeoutMs, signal: options.signal });
-      throwIfAborted(options.signal, 'WSL usage scan aborted');
-      const allTimeJson = await runTokscale({ clients: clientsCsv, flags: ['--since', allTimeSince, '--home', home], commandTimeoutMs: allTimeTimeoutMs, signal: options.signal });
-      throwIfAborted(options.signal, 'WSL usage scan aborted');
-      const periods = {
-        today: extractUsageFromTokscale(todayJson),
-        month: extractUsageFromTokscale(monthJson),
-        allTime: extractUsageFromTokscale(allTimeJson)
-      };
+      const periods = {};
+      for (const [name, flags] of [['today', ['--today']], ['month', ['--month']], ['allTime', ['--since', allTimeSince]]]) {
+        const report = reports ? reports[name] : await runTokscale({
+          clients: clientsCsv, flags: [...flags, '--home', home],
+          commandTimeoutMs: name === 'allTime' ? allTimeTimeoutMs : commandTimeoutMs, signal: options.signal
+        });
+        throwIfAborted(options.signal, 'WSL usage scan aborted');
+        periods[name] = extractUsageFromTokscale(report);
+      }
       if (typeof decoratePeriods === 'function') decoratePeriods(periods, home);
       bundle.today = mergePeriods(bundle.today, periods.today);
       bundle.month = mergePeriods(bundle.month, periods.month);
@@ -184,12 +183,78 @@ async function collectWslUsage(options = {}, deps = {}) {
       if (typeof logger === 'function') logger(`wsl usage scan failed for ${home}: ${error.message}`);
     }
   }
-  return { bundle, detected: [...detected] };
+  return { bundle, detected: [...detected], state };
 }
 
-function defaultExecAsync(cmd, args) {
+// Give fast homes one second to join the initiating publication. A slow
+// scan keeps running independently; only a collector tick may publish it.
+function createWslRefresh(collect, onReady, log) {
+  let current = null;
+
+  async function read(context, request, todayOnly) {
+    if (current?.context === context) {
+      current.todayOnly &&= todayOnly;
+      if (!current.result || (todayOnly && !current.todayOnly)) return null;
+      return current.result;
+    }
+    // Calendar, source or pricing change. Wait for the old subprocess to
+    // close before starting its replacement, even when it was aborted.
+    const previous = current;
+    previous?.controller.abort();
+    const controller = new AbortController();
+    const signal = request.signal ? AbortSignal.any([controller.signal, request.signal]) : controller.signal;
+    const job = { context, controller, todayOnly };
+    current = job;
+    job.promise = Promise.resolve(previous?.promise).then(() => {
+      throwIfAborted(signal);
+      return collect({ ...request, signal });
+    });
+    let timer;
+    try {
+      const result = await Promise.race([
+        job.promise,
+        new Promise(resolve => { timer = setTimeout(() => resolve(null), 1000); })
+      ]);
+      if (result) {
+        job.result = result;
+        return result;
+      }
+      job.promise = job.promise.then(value => {
+        if (signal.aborted) return;
+        job.result = value;
+        // The next tick may itself replace this job. Never make its
+        // subprocess barrier depend on that tick finishing.
+        onReady();
+      }).catch(error => {
+        if (current === job) current = null;
+        if (!signal.aborted) log(`wsl usage refresh failed: ${error.message}`);
+      });
+      return null;
+    } catch (error) {
+      if (current === job) current = null;
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return {
+    read,
+    // A read may belong to a tick discarded before publication.
+    accept(result) {
+      if (result && current?.result === result) current = null;
+    },
+    get ready() { return Boolean(current?.result); },
+    get fullDue() { return Boolean(current?.result && !current.todayOnly); },
+    get pending() { return Boolean(current); },
+    whenIdle: () => current?.promise
+  };
+}
+
+function defaultExecAsync(cmd, args, signal) {
   return new Promise((resolve, reject) => {
     const child = childProcess.execFile(cmd, args, {
+      signal,
       timeout: 5000,
       windowsHide: true,
       encoding: 'buffer'
@@ -210,29 +275,30 @@ async function pathExistsAsync(target) {
   }
 }
 
-async function detectWslClientsAsync(deps = {}) {
-  const platform = deps.platform || process.platform;
-  if (platform !== 'win32') return [];
-  const target = deps.clients ? new Set([...deps.clients].map((c) => String(c || '').trim().toLowerCase()).filter(Boolean)) : null;
-  if (target && target.size === 0) return [];
+// Settings can stop at the first match for each requested client. Usage
+// needs every marked home, including homes with duplicate client ids.
+async function discoverWslHomes(deps, signal, target = null) {
+  const homes = [];
+  const detected = new Set();
+  const result = { homes, detected, state: 'not-installed' };
+  if ((deps.platform || process.platform) !== 'win32' || target?.size === 0) return result;
   const exec = deps.exec || defaultExecAsync;
-  const exists = deps.exists || pathExistsAsync;
-  const readdir = deps.readdir || fs.promises.readdir;
-  try {
-    await exec('reg', ['query', LXSS_KEY]);
-  } catch (_) {
-    return [];
-  }
+  const exists = deps.exists || deps.existsSync || pathExistsAsync;
+  const readdir = deps.readdir || deps.readdirSync || fs.promises.readdir;
   let out;
   try {
-    out = await exec('wsl.exe', ['--list', '--quiet', '--running']);
+    await exec('reg', ['query', LXSS_KEY], signal);
+    throwIfAborted(signal);
+    result.state = 'not-running';
+    out = await exec('wsl.exe', ['--list', '--quiet', '--running'], signal);
   } catch (_) {
-    return [];
+    throwIfAborted(signal);
+    return result;
   }
   const distros = parseRunningWslDistros(out);
-  const ids = new Set();
-  const wants = (client) => Boolean(client) && !ids.has(client) && (!target || target.has(client));
+  if (distros.length) result.state = 'ok';
   for (const distro of distros) {
+    throwIfAborted(signal);
     const candidates = [];
     const homeRoot = `\\\\wsl$\\${distro}\\home`;
     try {
@@ -242,7 +308,10 @@ async function detectWslClientsAsync(deps = {}) {
     } catch (_) { /* distro has no /home or it is unreadable */ }
     candidates.push(`\\\\wsl$\\${distro}\\root`);
     for (const home of candidates) {
+      const ids = new Set();
+      const wants = client => client && !ids.has(client) && (!target || (target.has(client) && !detected.has(client)));
       for (const rel of WSL_DATA_MARKERS) {
+        throwIfAborted(signal);
         const client = MARKER_CLIENTS[rel];
         if (!wants(client)) continue;
         if (await exists(wslHomePath(home, rel))) ids.add(client);
@@ -251,6 +320,7 @@ async function detectWslClientsAsync(deps = {}) {
         const workspaceRoot = wslHomePath(home, '.config/Code/User/workspaceStorage');
         try {
           for (const workspace of await readdir(workspaceRoot)) {
+            throwIfAborted(signal);
             if (await exists(`${workspaceRoot}\\${workspace}\\chatSessions`)) {
               ids.add('copilot');
               break;
@@ -261,6 +331,7 @@ async function detectWslClientsAsync(deps = {}) {
       if (wants('mcode')) {
         try {
           for (const name of await readdir(home)) {
+            throwIfAborted(signal);
             if (isMcodeProfileDir(name) && await exists(wslHomePath(home, `${name}/v2/sessions`))) {
               ids.add('mcode');
               break;
@@ -268,16 +339,26 @@ async function detectWslClientsAsync(deps = {}) {
           }
         } catch (_) { /* home unreadable */ }
       }
-      if (target && ids.size === target.size) return [...ids];
+      throwIfAborted(signal);
+      if (ids.size) homes.push({ home, clients: ids });
+      for (const id of ids) detected.add(id);
+      if (target && detected.size === target.size) return result;
     }
   }
-  return [...ids];
+  return result;
+}
+
+async function detectWslClientsAsync(deps = {}) {
+  const target = deps.clients ? new Set([...deps.clients].map((c) => String(c || '').trim().toLowerCase()).filter(Boolean)) : null;
+  const { detected } = await discoverWslHomes(deps, deps.signal, target);
+  return [...detected];
 }
 
 module.exports = {
   WSL_DATA_MARKERS,
   MARKER_CLIENTS,
   collectWslUsage,
+  createWslRefresh,
   detectWslClientsAsync,
   emptyWslBundle,
   homeHasData,
