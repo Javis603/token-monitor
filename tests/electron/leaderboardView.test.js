@@ -7,7 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { connectLeaderboard, leaderboardUrl } = require('../../src/electron/leaderboard/index.mts');
 const domApi = require('../../src/electron/renderer/domReconcile');
-const { costFormatter, createLeaderboardView, dailyMix, extendBoard, figureDays, latestDay, mixOf, noticeKey, rankLine } = require('../../src/electron/renderer/leaderboardView');
+const { boardFreshFrom, costFormatter, createLeaderboardView, dailyMix, extendBoard, figureDays, latestDay, mixOf, noticeKey, rankLine } = require('../../src/electron/renderer/leaderboardView');
 const { translate } = require('../../src/electron/renderer/i18n');
 const { Element } = require('../helpers/notchPanel');
 
@@ -137,7 +137,7 @@ test('the rank line puts the best rank on top and needs two points', () => {
 });
 
 /** The page over a ranking of `people` places; those in `gone` left since it was built. `me` is this person's place. */
-async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devices = [] } = {}) {
+async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = [], devices = [] } = {}) {
   const document = Object.assign(new EventTarget(), { activeElement: null, hidden: false, defaultView: new EventTarget() });
   document.createElementNS = (_space, tag) => document.createElement(tag);
   document.createElement = tag => {
@@ -184,7 +184,7 @@ async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devic
       page.following = following;
       const rows = Array.from({ length: Math.min(50, people - offset) }, (_, index) => place(offset + index)).filter(row => !gone.includes(row.rank));
       if (page.respond) return page.respond({ offset, refresh, rows, place });
-      return { version: 2, builtAt: 1, rows, people, tokens: 1, cost: 1, near: rows.filter(row => me && Math.abs(row.rank - me) < 3) };
+      return { version: 2, builtAt: page.time - age, rows, people, tokens: 1, cost: 1, near: rows.filter(row => me && Math.abs(row.rank - me) < 3) };
     }
   };
   // The calendar arrives as markup, which these elements cannot read.
@@ -304,6 +304,39 @@ test('returning to a visible leaderboard refreshes once after a minute, without 
   focus();
   page.view.hide();
   visibility();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0, 0]);
+});
+
+test('missing, invalid or future build times cannot extend freshness beyond receipt', () => {
+  for (const builtAt of [null, undefined, 0, -1, 1.5, '123', NaN, 100_001]) {
+    assert.equal(boardFreshFrom(builtAt, 100_000, false), 100_000);
+  }
+  assert.equal(boardFreshFrom(41_000, 100_000, true), 41_000);
+});
+
+test('a cached ranking only has the remainder of its minute on return', async (t) => {
+  const page = await openBoard(t, { age: 59_000 });
+  const focus = () => page.document.defaultView.dispatchEvent(new Event('focus'));
+  page.time += 999;
+  focus();
+  assert.deepEqual(page.offsets, [0]);
+  page.time++;
+  focus();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0]);
+});
+
+test('an overdue build refreshes on return without repeating the same uncached request on focus', async (t) => {
+  const page = await openBoard(t, { age: 90_000 });
+  const focus = () => page.document.defaultView.dispatchEvent(new Event('focus'));
+  focus();
+  await page.settle();
+  focus();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0]);
+  page.time += 5_000;
+  focus();
   await page.settle();
   assert.deepEqual(page.offsets, [0, 0, 0]);
 });

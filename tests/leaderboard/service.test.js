@@ -517,6 +517,7 @@ test('boards sort three ways, page by 50, and find neighbours, names and followe
     ['user33', 'user32', 'user31', 'user30', 'user29', 'user28', 'user27']);
   const get = async (path) => (await service.call('GET', path)).body.rows;
   assert.deepEqual((await get('/v1/search?q=gra')).map(row => row.login), ['user7']);
+  assert.equal((await service.call('GET', '/v1/people?ids=999')).body.builtAt, first.builtAt);
   assert.deepEqual((await get('/v1/people?ids=3,50,999,nobody')).map(row => [row.login, row.rank]), [['user50', 12], ['user3', 59]]);
   assert.deepEqual((await get('/v1/tools')).map(row => [row.name, row.people]), [['codex', 60], ['claude', 1]]);
   assert.equal((await service.call('GET', '/v1/board?period=forever')).status, 400);
@@ -561,6 +562,16 @@ test('pages, neighbours, follows and daily ranks stay global across ranking part
   assert.deepEqual(boundaries(), [2, size + 2, 2 * size + 1]);
   const remaining = await get(`people?ids=1,${size + 1},${size + 2},${count}`);
   assert.deepEqual(remaining.rows.map(row => [row.id, row.rank]), [[size + 2, size], [count, count - 2]]);
+  // Compare the full 200-id request with short indexed reads after two parts shrank.
+  const ids = [count, 1, size + 1, size + 2, size, size, count + 1, ...Array.from({ length: 193 }, (_, i) => i + 2)];
+  const list = group => get('people?sort=cost&ids=' + group.join(','));
+  const bulk = await list(ids);
+  const expected = new Map();
+  for (let i = 0; i < ids.length; i += 20) {
+    for (const row of (await list(ids.slice(i, i + 20))).rows) expected.set(row.id, row);
+  }
+  assert.equal(bulk.builtAt, followed.builtAt);
+  assert.deepEqual(bulk.rows, [...expected.values()].sort((a, b) => a.rank - b.rank));
   const shifted = await page('sort=cost&offset=' + (size - 2));
   assert.deepEqual(shifted.rows.slice(0, 2).map(row => [row.id, row.rank]), [[size, size - 1], [size + 2, size]]);
   assert.equal(shifted.people, count - 2);
@@ -624,6 +635,24 @@ test('deleting an account without updating the index cannot leave its id in a pa
   const { rows } = (await service.call('GET', '/v1/people?ids=1,2')).body;
   assert.deepEqual(rows.map(row => [row.id, row.rank]), [[2, 1]]);
 });
+
+for (const published of [false, true]) {
+  test(`a direct deletion during the ${published ? 'next' : 'first'} build cannot republish the scanned id`, async (t) => {
+    const service = await createService(t);
+    const { sqlite, batch } = service.db;
+    const key = await service.join(1, 'ann', A);
+    await service.upload(key, [source(A, usage(100))]);
+    if (published) await service.rebuild();
+    // Delete after scanning accounts, just before the publication transaction.
+    t.mock.method(service.db, 'batch', statements => {
+      sqlite.exec('DELETE FROM accounts WHERE id = 1');
+      return batch(statements);
+    }, { times: 1 });
+    await service.rebuild();
+    assert.equal(sqlite.prepare('SELECT count(*) AS n FROM rank_index').get().n, 0);
+    assert.equal((await service.call('GET', '/v1/board')).body.people, 0);
+  });
+}
 
 test('only a complete scheduled publication makes rankings readable after a format change', async (t) => {
   const service = await createService(t);

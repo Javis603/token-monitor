@@ -8,6 +8,9 @@ import { OTHER, addDays, addSummaries, allTimeTypes, byTokens, localDay, mergeRo
 
 const PAGE = 50;
 const MOST_FOLLOWED = 200;
+// For long lists, parse each matching part once instead of seeking and
+// extracting the same JSON columns for every id (see benchmark-leaderboard).
+const INDEXED_FOLLOWS = 20;
 const NEAR = 3;
 const LIVE_MS = 30 * 60_000;
 const HEATMAP_DAYS = 370;
@@ -20,14 +23,14 @@ const PERSON = 'id, login, name, status, utc_offset, by_month, recent, show_live
 async function readRankings(db, statements) {
   const [{ results: [publication] }, ...answers] = await db.batch([
     db.prepare(`SELECT (SELECT value FROM meta WHERE key = 'board_format') AS format,
-      (SELECT value FROM meta WHERE key = 'board_version') AS version
-      WHERE EXISTS (SELECT 1 FROM boards WHERE sort IN ('tokens', 'cost'))`),
+      (SELECT value FROM meta WHERE key = 'board_version') AS version, built_at
+      FROM boards WHERE sort IN ('tokens', 'cost') LIMIT 1`),
     ...statements
   ]);
   if (publication && publication.format !== BOARD_FORMAT) {
     throw new HttpError(503, 'rebuilding', { retryAfter: 60 });
   }
-  return { version: Number(publication?.version ?? 0), boards: answers.map(answer => answer.results) };
+  return { builtAt: publication?.built_at ?? null, version: Number(publication?.version ?? 0), boards: answers.map(answer => answer.results) };
 }
 
 // People leaving can shorten any part. Count actual places before it, even
@@ -70,7 +73,13 @@ function boardQuery(db, period, sort, offset, near) {
     .bind(`${period}:*`, sort, offset);
 }
 
-// Return just the matched figures to the Worker, even for a long following list.
+function followedParts(db, period, sort, ids) {
+  return db.prepare(`SELECT p.start, b.data FROM (${POSITIONS}) AS p
+    JOIN boards AS b ON b.key = p.key AND b.sort = ?2
+    WHERE EXISTS (SELECT 1 FROM json_each(b.data, '$.ids') WHERE value IN (SELECT value FROM json_each(?3)))
+    ORDER BY p.start`).bind(`${period}:*`, sort, JSON.stringify(ids));
+}
+
 function peopleQuery(db, period, sort, ids) {
   return indexedQuery(db, period, sort, ids, `SELECT id, start + place + 1 AS rank,
       (SELECT sum(n) FROM positions) AS people,
@@ -83,10 +92,7 @@ const figures = (rank, [t, c, u, prev]) => ({
   rank, tokens: t, cost: dollars(c), unpricedTokens: u, ...(prev ? { move: prev - rank } : {})
 });
 
-function selectRows(parts, near) {
-  const target = parts[0].target;
-  const first = near ? target - NEAR : target;
-  const end = near ? target + NEAR + 1 : target + PAGE;
+function selectRows(parts, { first = 0, end = Infinity, followed }) {
   const rows = [];
   for (const { start, data } of parts) {
     if (!data) continue;
@@ -94,6 +100,7 @@ function selectRows(parts, near) {
     const from = Math.max(0, first - start);
     const to = Math.min(part.ids.length, end - start);
     for (let i = from; i < to; i++) {
+      if (followed && !followed.has(part.ids[i])) continue;
       rows.push({ id: part.ids[i], ...figures(start + i + 1, [part.t[i], part.c[i], part.u[i], part.prev[i]]) });
     }
   }
@@ -181,7 +188,9 @@ export async function getBoard(url, db, now) {
   const { version, boards: [parts] } = await readRankings(db, [boardQuery(db, period, sort, offset, near)]);
   if (!parts.length) return { period, sort, builtAt: null, version: 0, people: 0, rows: [] };
   if (login && (!near || parts[0].target === null)) throw new HttpError(404, 'not_ranked');
-  const rows = selectRows(parts, near);
+  const target = parts[0].target;
+  const rows = selectRows(parts, near ? { first: target - NEAR, end: target + NEAR + 1 }
+    : { first: target, end: target + PAGE });
   return {
     period, sort, builtAt: parts[0].built_at, version, people: sum(parts, 'n'),
     tokens: sum(parts, 'tokens'), cost: dollars(sum(parts, 'cost')),
@@ -196,9 +205,12 @@ export async function getPeople(url, db, now) {
   const sort = checkSort(url.searchParams.get('sort') || 'tokens');
   const wanted = new Set((url.searchParams.get('ids') || '').split(',').slice(0, MOST_FOLLOWED).map(Number));
   const ids = [...wanted].filter(id => Number.isSafeInteger(id) && id > 0);
-  const { boards: [results] } = await readRankings(db, [peopleQuery(db, period, sort, ids)]);
-  const rows = results.map(row => ({ id: row.id, ...figures(row.rank, JSON.parse(row.stats)) }));
-  return { period, sort, rows: await hydrate(db, rows, { period, sort }, now) };
+  const bulk = ids.length > INDEXED_FOLLOWS;
+  const query = bulk ? followedParts(db, period, sort, ids) : peopleQuery(db, period, sort, ids);
+  const { builtAt, boards: [results] } = await readRankings(db, [query]);
+  const rows = bulk ? selectRows(results, { followed: wanted })
+    : results.map(row => ({ id: row.id, ...figures(row.rank, JSON.parse(row.stats)) }));
+  return { period, sort, builtAt, rows: await hydrate(db, rows, { period, sort }, now) };
 }
 
 export async function search(url, db) {

@@ -6,6 +6,14 @@ CREATE TABLE rank_index (
   ranks BLOB NOT NULL
 );
 
+-- Even the first publication can have scanned an account before it is
+-- deleted. Invalidate that scan whether or not an index entry exists yet.
+CREATE TRIGGER count_account_deletion AFTER DELETE ON accounts
+BEGIN
+  INSERT INTO meta (key, value) VALUES ('removals', 1)
+    ON CONFLICT (key) DO UPDATE SET value = value + 1;
+END;
+
 -- Normally the deletion batch erases the index entry first. If a writer
 -- deletes the account alone, discard the derived index rather than retain
 -- the id or serve a partial index before the next publication.

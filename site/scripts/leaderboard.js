@@ -179,7 +179,8 @@ async function fetchList({ view, period, sort, scope }, offset, refresh) {
   const place = `period=${period}&sort=${sort}${refresh ? "&refresh=1" : ""}`;
   if (scope === "following") {
     const ids = following();
-    return { rows: ids.length ? (await get(`/v1/people?${place}&ids=${ids.join(",")}`)).rows : [], done: true };
+    const board = ids.length ? await get(`/v1/people?${place}&ids=${ids.join(",")}`) : { rows: [] };
+    return { ...board, done: true };
   }
   if (scope === "near") return { ...await fetchNearby(), done: true };
   const board = await get(`/v1/board?${place}&offset=${offset}`);
@@ -196,7 +197,7 @@ async function fetchNearby() {
   if (pendingNearby.has(key)) return pendingNearby.get(key);
   const request = get(`/v1/board?period=${state.period}&sort=${state.sort}&near=${encodeURIComponent(me())}${held ? "&refresh=1" : ""}`)
     .catch((error) => { if (error.status === 404) return { rows: [] }; throw error; })
-    .then(board => ({ ...board, at: Date.now() }));
+    .then(board => ({ ...board, at: view.boardFreshFrom(board.builtAt, Date.now(), Boolean(held)) }));
   pendingNearby.set(key, request);
   try {
     const board = await request;
@@ -227,7 +228,10 @@ async function loadList({ more = false, of = state } = {}) {
       if (!state.user) resumeBoard();
       return;
     }
-    if (!more || entry.version !== next.version) entry.at = Date.now();
+    if (!more || entry.version !== next.version) {
+      // Tool and model totals are rebuilt hourly, independently of rankings.
+      entry.at = of.view === "people" ? view.boardFreshFrom(next.builtAt, Date.now(), Boolean(entry.rows)) : Date.now();
+    }
     Object.assign(entry, next);
   } catch {
     entry.failed = true;

@@ -99,18 +99,22 @@ async function benchmark(people) {
       const page = await read('/v1/board?period=all&near=dev-0');
       assert.ok(page.rows.some((/** @type {{ id: number }} */ row) => row.id === 100_000_000));
     });
-    const ids = Array.from({ length: 20 }, (_, i) => 100_000_000 + Math.floor(i * people / 20));
-    const followsMs = await measure(10, async () => {
-      const list = await read('/v1/people?ids=' + ids.join(','));
-      assert.equal(list.rows.length, ids.length);
-    });
+    const follows = (/** @type {number} */ count) => {
+      const ids = Array.from({ length: count }, (_, i) => 100_000_000 + Math.floor(i * people / count));
+      return measure(10, async () => {
+        const list = await read('/v1/people?ids=' + ids.join(','));
+        assert.equal(list.rows.length, count);
+      });
+    };
+    const followsMs = await follows(20);
+    const follows200Ms = people >= 200 ? await follows(200) : null;
     // No usage history: isolate the cost of finding one person's ranks on all eight boards.
     const profileMs = await measure(10, async () => {
       const person = await read('/v1/people/dev-0');
       assert.equal(person.periods.tokens.all.people, people);
     });
     console.log(JSON.stringify({ people, parts: sizes.length, largest: sizes[0], overLimit: sizes.filter(row => Number(row.bytes) > D1_ROW_BYTES).length,
-      index, dailyMs, minuteMs, minuteWrites, hourlyMs, pageMs, burst20Ms, profileMs, nearMs, followsMs }));
+      index, dailyMs, minuteMs, minuteWrites, hourlyMs, pageMs, burst20Ms, profileMs, nearMs, followsMs, follows200Ms }));
   } finally {
     db.sqlite.close();
   }

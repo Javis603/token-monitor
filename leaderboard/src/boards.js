@@ -256,7 +256,6 @@ export function removeFromBoards(db, id) {
   const columns = ['ids', 't', 'c', 'u', 'prev'].map(name => `'$.${name}[' || found.place || ']'`).join(', ');
   return [
     advanceVersion(db),
-    db.prepare("INSERT INTO meta (key, value) VALUES ('removals', 1) ON CONFLICT (key) DO UPDATE SET value = value + 1"),
     // Erase both the entry and, when it was the first member, the page key.
     db.prepare(`UPDATE rank_index SET ranks = jsonb_remove(ranks, '$."' || CAST(?1 AS INTEGER) || '"'),
         first_id = CASE WHEN first_id = ?1 THEN coalesce(
