@@ -13022,7 +13022,7 @@ button[data-icon=""]::before { content: none; }
 .shell.leaderboard-subpage .leaderboard-panel { margin-top: -3px; padding-top: 3px; }
 .leaderboard-panel > * { flex-shrink: 0; }
 :is(.leaderboard-panel, .leaderboard-waiting) > h2 { margin: 12px 0 8px; color: var(--number); font-family: var(--display-font, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif); font-size: 1.3125rem; font-weight: 620; line-height: 1.3; }
-.leaderboard-panel button:not(.leaderboard-primary, .leaderboard-retry) { border: 0; background: transparent; font: inherit; cursor: pointer; }
+.leaderboard-panel button:not(.leaderboard-primary, .leaderboard-retry, .settings-help-trigger) { border: 0; background: transparent; font: inherit; cursor: pointer; }
 .leaderboard-panel button:focus-visible,
 .leaderboard-join:focus-visible { outline: 2px solid rgba(var(--accent-rgb), 0.5); outline-offset: 1px; }
 .leaderboard-tools {
@@ -13179,6 +13179,8 @@ label.leaderboard-option > input { pointer-events: auto; }
 .leaderboard-identity + .leaderboard-option,
 .leaderboard-section > h3 + .leaderboard-option { border-top: 0; }
 .leaderboard-section .leaderboard-option { padding: 6px 0; }
+.leaderboard-section .settings-help-popover { font-size: 0.75rem; }
+.leaderboard-panel .leaderboard-section + button.leaderboard-more { border-top: 1px solid var(--row-divider); }
 .leaderboard-share-summary {
   display: flex;
   align-items: center;

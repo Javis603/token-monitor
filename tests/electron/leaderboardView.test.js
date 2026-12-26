@@ -150,6 +150,9 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
   document.createElementNS = (_space, tag) => document.createElement(tag);
   document.createElement = tag => {
     const node = new Element(tag, document);
+    node.matches = selector => selector === ':popover-open' && node.open;
+    node.showPopover = () => { node.open = true; };
+    node.hidePopover = () => { node.open = false; };
     // An attribute, as in a real page.
     Object.defineProperty(node, 'disabled', { get: () => node.getAttribute('disabled') !== undefined, set: on => { if (on) node.setAttribute('disabled', ''); else node.removeAttribute('disabled'); } });
     Object.defineProperty(node, 'innerHTML', { set(days) { node.append(...days.map(({ date, tokens }) => {
@@ -184,6 +187,7 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
   const calls = {
     status: async () => ({ available: true, phase: me ? 'joined' : 'out', id: me, login: `dev-${me}`, error: '', status: 'ok', excluded: [] }), opened: async () => {}, avatar: async () => 'data:,', preview: async () => { page.previews += 1; return page.preview ? page.preview() : devices; },
     join: async (choice) => { page.joined = choice; return calls.status(); },
+    setPace: async seconds => { page.pace = seconds; return calls.status(); },
     refresh: () => calls.status(),
     person: async () => page.person,
     signOut: async () => { page.signedOut = true; return { ...await calls.status(), phase: 'signed_out' }; },
@@ -196,7 +200,7 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
     }
   };
   // The calendar arrives as markup, which these elements cannot read.
-  const charts = { localDayKey: () => '2026-12-23', computeHeatmapIntensities: days => days, contribHeatmap: days => days, heatmapSvg: days => days, modelColor: () => '', modelVendorFor: () => '' };
+  const charts = { localDayKey: () => page.today || '2026-12-23', computeHeatmapIntensities: days => days, contribHeatmap: days => days, heatmapSvg: days => days, modelColor: () => '', modelVendorFor: () => '' };
   page.view = createLeaderboardView({
     document, api: { leaderboard: (action, query) => calls[action](query), onLeaderboardPush(run) { page.push = run; } }, storage: { getItem: () => page.saved, setItem: (_key, value) => { page.saved = value; } }, charts, counters: { animate() {}, cancel() {} }, domApi,
     els: { panel, headline, tabs, shell }, translate: (key, { value, rank } = {}) => `${page.language}:${key}${rank ? ` ${value} ${rank}` : ''}`, getLocale: () => page.language,
@@ -477,6 +481,88 @@ test('the upload preview lets the person inspect any shared date without changin
   click('.back-home-button');
   click('.leaderboard-primary');
   assert.deepEqual(page.joined, { includePast: false, excluded: [] });
+});
+
+test('the management date picker and upload frequency keep separate change handlers in both directions', async (t) => {
+  const daily = [12, 34].map((tokens, i) => ({ date: `2026-12-2${i + 2}`, tools: { codex: [tokens, 0, 0, 0, 0, 0, 1] }, models: {} }));
+  const device = { source: 'laptop', name: 'Laptop', local: true, included: true, days: 2, tokens: 46, cost: 0, daily, modelNames: {} };
+  const page = await openBoard(t, { me: 1, devices: [device] });
+  page.view.openAccount();
+  await page.settle();
+  const change = value => {
+    const select = page.panel.querySelector('select');
+    select.value = value;
+    select.fire('change');
+  };
+  page.panel.querySelector('.leaderboard-more').fire('click');
+  change('2026-12-22');
+  await page.settle();
+  assert.equal(page.pace, undefined);
+  assert.match(page.panel.querySelector('.leaderboard-sent-rows').textContent, /codex12 short/);
+  assert.deepEqual(JSON.parse(page.panel.querySelector('.leaderboard-json').textContent).sources[0].days, [daily[0]]);
+  page.panel.querySelector('.back-home-button').fire('click');
+  change('3600');
+  assert.equal(page.pace, 3600);
+});
+
+test('device help stays in the heading and closes on leaving management', async (t) => {
+  const page = await openBoard(t, { me: 1 });
+  page.view.openAccount();
+  await page.settle();
+  const trigger = page.panel.querySelector('.leaderboard-section').querySelector('h3').querySelector('.settings-help-trigger');
+  const note = page.panel.querySelector('.settings-help-popover');
+  assert.equal(trigger.getAttribute('aria-describedby'), note.id);
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  assert.match(note.textContent, /leaderboard\.devicesNote/);
+  trigger.getBoundingClientRect = () => ({ left: 70, top: 200, right: 88, bottom: 218, width: 18 });
+  trigger.fire('click');
+  assert.equal(note.open, true);
+  page.view.render();
+  assert.equal(page.panel.querySelector('.settings-help-trigger'), trigger);
+  page.panel.querySelector('.leaderboard-more').fire('click');
+  assert.equal(note.open, false);
+});
+
+test('a first join across midnight refreshes the cutoff without losing device choices', async (t) => {
+  const page = await openBoard(t);
+  page.today = '2026-12-23';
+  page.preview = () => ['laptop', 'desktop'].map((source, index) => {
+    const tokens = page.today === '2026-12-23' ? 10 : 20;
+    return { source, name: source, local: !index, included: true, tokens, cost: 1, days: 1, modelNames: {},
+      withoutPast: { from: page.today, tokens, cost: 1 }, daily: [{ date: page.today, tools: { codex: [tokens, 0, 0, 0, 0, 0, 1] }, models: {} }] };
+  });
+  page.view.openAccount();
+  await page.settle();
+  for (const input of page.panel.querySelectorAll('.settings-switch')) {
+    input.checked = false;
+    input.fire('change');
+  }
+  page.today = '2026-12-24';
+  page.panel.querySelector('.leaderboard-more').fire('click');
+  assert.doesNotMatch(page.panel.textContent, /2026-12-23/);
+  await page.settle();
+  assert.equal(page.previews, 2);
+  assert.match(page.panel.querySelector('.leaderboard-share-summary').textContent, /20 short/);
+  const { sources } = JSON.parse(page.panel.querySelector('.leaderboard-json').textContent);
+  assert.deepEqual(sources.map(s => [s.id, s.days[0].date]), [['laptop', '2026-12-24']]);
+  page.panel.querySelector('.back-home-button').fire('click');
+  page.panel.querySelector('.leaderboard-primary').fire('click');
+  assert.deepEqual(page.joined, { includePast: false, excluded: ['desktop'] });
+});
+
+test('a remembered start remains an estimate across midnight and still includes earlier days', async (t) => {
+  const from = '2026-12-21';
+  const device = { source: 'laptop', name: 'Laptop', local: true, included: true, tokens: 8, cost: 1, days: 1,
+    withoutPast: { from, tokens: 8, cost: 1 }, daily: [{ date: from, tools: { codex: [8, 0, 0, 0, 0, 0, 1] }, models: {} }], modelNames: {} };
+  const page = await openBoard(t, { devices: [device] });
+  page.push({ phase: 'signed_out', since: from, error: '', status: 'ok', excluded: [] });
+  page.view.openAccount();
+  await page.settle();
+  page.today = '2026-12-24';
+  page.panel.querySelector('.leaderboard-more').fire('click');
+  assert.equal(page.previews, 1);
+  assert.match(page.panel.querySelector('.leaderboard-share-summary').textContent, /estimatedShareRange/);
+  assert.match(page.panel.querySelector('.leaderboard-json').textContent, /2026-12-21/);
 });
 
 test('the management preview drops a selected day when its device is left out', async (t) => {

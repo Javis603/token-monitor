@@ -2,10 +2,11 @@
 'use strict';
 
 (function exposeLeaderboardView(root, factory) {
-  const api = factory();
+  const helpApi = typeof module === 'object' && module.exports ? require('./helpPopover') : /** @type {any} */ (root).TokenMonitorHelpPopover;
+  const api = factory(helpApi);
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) /** @type {any} */ (root).TokenMonitorLeaderboardView = api;
-})(typeof window !== 'undefined' ? window : null, function createLeaderboardViewApi() {
+})(typeof window !== 'undefined' ? window : null, function createLeaderboardViewApi(/** @type {typeof import('./helpPopover')} */ helpApi) {
   const SORTS = ['tokens', 'cost'];
   /** @type {[number, string][]} */
   const PACES = [[0, 'auto'], [3600, 'hour'], [6 * 3600, 'sixHours'], [24 * 3600, 'day']];
@@ -345,7 +346,12 @@
     let dailyKind = 'tools';
     /** @type {Device[] | null} */
     let devices = null;
+    /** @type {{dispose: () => void} | null} */
+    let deviceHelp = null;
     let previews = 0;
+    let previewDate = '';
+    /** @type {Map<string, boolean>} Choices made before signing in, kept across a date change. */
+    const pickedDevices = new Map();
     const choices = { includePast: true };
     let failure = '';
     let confirming = /** @type {'' | 'signOut' | 'leave'} */ ('');
@@ -829,7 +835,7 @@
           joined ? h('span', '', t('leaderboard.joined', { month: joined })) : null)));
     }
 
-    /** @param {string} title @param {string} detail @param {...Node} content */
+    /** @param {string | Node} title @param {string} detail @param {...Node} content */
     const section = (title, detail, ...content) => h('section', 'leaderboard-section', h('h3', '', h('span', '', title), h('span', '', detail)), ...content);
 
     /** @param {Share[]} rows @param {(row: Share) => [Node | null, string, string, string?]} describe @param {number} [limit] */
@@ -1150,14 +1156,35 @@
     function clearPreview() {
       previews += 1;
       devices = null;
+      pickedDevices.clear();
+    }
+
+    // Only a first join without history has a moving cutoff. A returning
+    // member's saved start does not move when the local day changes.
+    function previewExpired() {
+      return devices && !choices.includePast && !status.since && status.phase !== 'joining'
+        && (page === 'join' || (page === 'sent' && sentFrom === 'join'))
+        && previewDate !== charts.localDayKey(new Date(now()));
+    }
+
+    function refreshPreview() {
+      devices = null;
+      failure = '';
+      void loadDevices().catch(() => { failure = 'leaderboard.errorUnavailable'; }).then(() => {
+        if (page === 'join' || page === 'manage' || page === 'sent') paint();
+      });
     }
 
     /** Only the newest answer counts: the switches on the page may have been used since an older one was asked for. */
     async function loadDevices() {
       const asked = ++previews;
+      previewDate = charts.localDayKey(new Date(now()));
       const next = await api.leaderboard('preview').catch((/** @type {any} */ error) => { if (asked === previews) throw error; });
       if (asked !== previews) return;
       devices = next;
+      for (const device of devices || []) {
+        if (!device.local) device.included = pickedDevices.get(device.source) ?? device.included;
+      }
       if (!devices?.length) failure = 'leaderboard.noHistory';
     }
 
@@ -1178,6 +1205,7 @@
         return h('label', 'leaderboard-option', text, switchInput(device.source, device.included, checked => {
           if (plain) {
             device.included = checked;
+            pickedDevices.set(device.source, checked);
             return paint();
           }
           void run(() => api.leaderboard('setDeviceIncluded', device.source, checked));
@@ -1198,6 +1226,8 @@
     function previewPicker(dates, date, text) {
       const label = t('leaderboard.dailyDetails');
       const row = h('div', 'leaderboard-option leaderboard-preview-day', h('span', '', label));
+      // The upload frequency select has a different change handler.
+      row.dataset.key = 'preview-day';
       if (dates.length === 1) {
         row.append(h('span', '', text(date)));
         return row;
@@ -1235,8 +1265,9 @@
       const range = first === last ? dateLabel(first) : `${dateLabel(first)} – ${dateLabel(last)}`;
       const count = new Intl.NumberFormat(getLocale(), { style: 'unit', unit: 'day', unitDisplay: 'long' }).format(dates.length);
       const total = sharingTotals(rows, past);
+      const estimated = sentFrom === 'join' && !past && status.since && status.since !== today;
       const summary = h('div', 'leaderboard-share-summary',
-        h('div', '', h('small', '', t('leaderboard.shareRange'), ' · ', count), h('b', '', range)),
+        h('div', '', h('small', '', t(estimated ? 'leaderboard.estimatedShareRange' : 'leaderboard.shareRange'), ' · ', count), h('b', '', range)),
         h('div', 'leaderboard-figures', h('b', '', formatTokens(total.tokens), ' ', t('leaderboard.sort.tokens')), h('span', '', formatCost(total.cost))));
       content.push(summary, privacy, previewPicker(dates, date, dateLabel));
       const day = previewDay(rows, past, date);
@@ -1259,6 +1290,12 @@
         ...(body.sources.some(source => source.allTime) ? [h('p', 'leaderboard-line', t('leaderboard.sentAllTime'))] : []));
     }
 
+    function joinWithPreview() {
+      if (previewExpired()) return paint();
+      const excluded = (devices || []).filter(device => !device.included).map(device => device.source);
+      void run(() => api.leaderboard('join', { ...choices, excluded }));
+    }
+
     function paintJoin() {
       if (status.phase === 'joining') {
         fill(els.panel, head(t('views.leaderboard')), h('div', 'leaderboard-waiting', h('h2', '', t('leaderboard.waiting')), h('p', 'leaderboard-line', t('leaderboard.waitingNote')),
@@ -1270,8 +1307,7 @@
       // Nobody joins with devices this page did not show first.
       const join = !devices?.length && failure
         ? button('leaderboard-primary', t('leaderboard.retry'), () => void run(loadDevices))
-        : button('leaderboard-primary', label, () => void run(() => api.leaderboard('join', { ...choices, excluded: (devices || []).filter(device => !device.included).map(device => device.source) })),
-          h('span', 'about-settings-github-mark'), label);
+        : button('leaderboard-primary', label, joinWithPreview, h('span', 'about-settings-github-mark'), label);
       join.disabled = busy || !devices?.length && !failure;
       fill(els.panel, head(t('views.leaderboard')), h('h2', '', t('leaderboard.joinTitle')),
         h('div', 'leaderboard-row is-me is-sample', h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark')), h('span', 'leaderboard-name', t('leaderboard.yourName'), h('small', '', choices.includePast ? t('leaderboard.allTime') : laterDays())),
@@ -1284,14 +1320,21 @@
     function paintManage() {
       const mine = (near.get(`${period}|tokens`) || []).find(isMe) || { id: 0, login: status.login, name: status.name };
       const updated = status.paused ? t('leaderboard.paused') : status.lastUploadAt ? t('leaderboard.lastUpload', { time: when(status.lastUploadAt) }) : t('leaderboard.notUploaded');
+      const trigger = h('button', 'settings-help-trigger', h('span', '', 'i'));
+      trigger.setAttribute('aria-label', t('leaderboard.devicesHelp'));
+      const heading = h('span', 'settings-help-heading', t('leaderboard.devices'), trigger);
+      const popover = h('div', 'settings-help-popover', t('leaderboard.devicesNote'));
+      popover.id = 'leaderboard-devices-help';
+      popover.setAttribute('popover', 'auto');
       fill(els.panel, head(t('views.leaderboard'), h('span', 'leaderboard-updated', updated)), identity(mine, status.login),
         ...[message()].filter(node => node !== null),
         toggle('keepUploading', !status.paused, checked => void run(() => api.leaderboard('setPaused', !checked))),
         ...(status.paused ? [] : [pace()]),
         toggle('showLive', status.showLive, checked => void run(() => api.leaderboard('setShowLive', checked))),
-        section(t('leaderboard.devices'), t('leaderboard.onlyYou'), ...deviceRows(false), h('p', 'leaderboard-line', t('leaderboard.devicesNote'))),
+        section(heading, t('leaderboard.onlyYou'), ...deviceRows(false), popover),
         sentLink(),
         ending());
+      deviceHelp ??= helpApi.createHelpPopover({ trigger: dom.resolve(trigger), popover: dom.resolve(popover), document, align: 'start', preferAbove: true });
     }
 
     /** The two ways out. Pressing one says what it does, and the same row then holds the answers. */
@@ -1336,6 +1379,7 @@
 
     function paint() {
       if (!shown) return;
+      if (previewExpired()) refreshPreview();
       moreObserver?.disconnect();
       moreObserver = null;
       stuckObserver?.disconnect();
@@ -1361,6 +1405,10 @@
 
     /** @param {'board' | 'person' | 'join' | 'manage' | 'sent'} next */
     function open(next) {
+      if (page === 'manage' && next !== page) {
+        deviceHelp?.dispose();
+        deviceHelp = null;
+      }
       const back = page === 'sent' && next === sentFrom;
       if (next === 'sent') {
         sentFrom = page === 'manage' ? 'manage' : 'join';
@@ -1370,8 +1418,11 @@
       const from = page === 'person' ? person?.row.login : '';
       page = next;
       confirming = '';
-      failure = '';
-      if (next === 'board' || (!back && (next === 'join' || next === 'manage'))) clearPreview();
+      if (!back) {
+        failure = '';
+        if (next === 'board' || next === 'join' || next === 'manage') clearPreview();
+        if (next === 'join' || next === 'manage') refreshPreview();
+      }
       paint();
       scroller().scrollTop = next === 'board' ? boardScroll : 0;
       if (next === 'board') {
@@ -1384,9 +1435,6 @@
         link?.scrollIntoView({ block: 'nearest' });
         return;
       } else focus('.back-home-button');
-      if (next === 'join' || next === 'manage') {
-        void loadDevices().catch(() => { failure = 'leaderboard.errorUnavailable'; }).then(() => { if (page === next || page === 'sent') paint(); });
-      }
       if (next === 'manage') void api.leaderboard('refresh').then(accept, () => {});
     }
 
@@ -1416,6 +1464,7 @@
     });
     const resumeBoard = onLeaderboardReturn(document, readingOn, () => {
       if (shown && page === 'board') void loadBoard();
+      else if (shown && previewExpired()) paint();
     });
     api.onLeaderboardPush(accept);
     void api.leaderboard('status').then(accept, () => {});
@@ -1425,13 +1474,15 @@
       show() {
         const opening = !shown;
         shown = true;
-        if (opening || painted !== look()) paint();
+        if (opening || painted !== look() || previewExpired()) paint();
         if (opening) void api.leaderboard('opened').catch(() => {});
         if (page === 'board' && !document.hidden && (opening || !readingOn())) void loadBoard();
       },
       hide() {
         if (!shown) return;
         shown = false;
+        deviceHelp?.dispose();
+        deviceHelp = null;
         clearPreview();
         clearTimeout(rankingSoon);
         float?.close();
