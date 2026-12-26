@@ -22,8 +22,9 @@ export async function deleteAccount(db, ctx, id) {
     db.prepare('DELETE FROM keys WHERE account_id = ?').bind(id),
     db.prepare('DELETE FROM logins WHERE account_id = ?').bind(id),
     db.prepare('DELETE FROM usage WHERE account_id = ?').bind(id),
-    db.prepare('DELETE FROM accounts WHERE id = ?').bind(id),
-    ...removeFromBoards(db, id)
+    // Remove the index entry before deleting its owner (see invalidate_orphaned_ranks).
+    ...removeFromBoards(db, id),
+    db.prepare('DELETE FROM accounts WHERE id = ?').bind(id)
   ]);
   await purgePublic(ctx);
 }
