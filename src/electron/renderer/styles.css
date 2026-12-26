@@ -13252,7 +13252,7 @@ label.leaderboard-option > input { pointer-events: auto; }
 .leaderboard-retry.is-danger { border-color: color-mix(in srgb, var(--red) 45%, transparent); color: var(--red); }
 .leaderboard-waiting { display: grid; justify-items: start; }
 .leaderboard-waiting .leaderboard-retry { margin-top: 14px; }
-.leaderboard-ending { margin-top: 14px; padding-top: 4px; border-top: 1px solid var(--row-divider); }
+.leaderboard-ending { padding-top: 4px; border-top: 1px solid var(--row-divider); }
 .leaderboard-ending > div { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 6px; }
 @media (max-height: 240px) { .leaderboard-panel { display: none; } }
 
