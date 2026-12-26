@@ -601,6 +601,14 @@ test('Antigravity picks the newest subagent status and retains the real prompt t
   promptStore.db.prepare('UPDATE conversation_summaries SET last_modified_time = ? WHERE conversation_id = ?')
     .run('2026-10-09T09:00:25.000Z', 'child');
   assertCatalogs(false);
+
+  const anchor = {};
+  const deps = { ...promptStore.deps, env: { ANTIGRAVITY_HOME: completedStore.dir } };
+  const watch = () => readRecentTurns(promptStore.home, deps, now, anchor).get('child');
+  assert.equal(watch()?.turnEnded, false);
+  promptStore.close();
+  fs.renameSync(promptStore.dbPath, promptStore.dbPath + '.unavailable');
+  assert.equal(watch()?.turnEnded, true, 'a readable completion takes precedence over a cached open status');
 });
 
 test('Antigravity catalog renames preserve transcript activity, turn state and project attribution', { skip: !sqlite }, (t) => {

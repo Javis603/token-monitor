@@ -301,8 +301,10 @@ function readRecentTurns(home, deps, now, anchor) {
       }
     }
   }
-  // On equal timestamps, prefer a catalog that was readable this tick.
-  for (const [id, turn] of unreadableTurns) rememberTurn(turns, id, turn);
+  // A cached status fills a gap only when no readable catalog reports a turn.
+  for (const [id, turn] of unreadableTurns) {
+    if (!turns.has(id)) turns.set(id, turn);
+  }
   if (anchor) retainedTurnsByAnchor.set(anchor, turns);
   return turns;
 }
