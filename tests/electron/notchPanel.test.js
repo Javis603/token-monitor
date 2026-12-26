@@ -1682,6 +1682,23 @@ test('Notch renders Codex numeric and unlimited credits and hides them when unch
   assert.deepEqual(f.all('notch-limit-number').map(node => node.textContent), ['80']);
 });
 
+test('Notch renders Vercel 5-hour percent and money credits without warning on unmetered $0', async t => {
+  const f = panelFixture(t, { notchWarnColors: true });
+  const { fetchVercelLimits } = require('../../src/shared/providers/vercel/limits');
+  const cells = async window => buildEdgeDockCells({ limits: { providers: [await fetchVercelLimits({ vercelApiKey: 'fixture' }, {
+    env: {}, fetch: async () => Response.json({ balance: '0', token_pass: { remaining: '12.34', window } })
+  })] } }, { items: [{ type: 'limit', provider: 'vercel' }] });
+  f.panel.render({ ...payload(), cells: await cells({ used: '1.25', limit: '4' }) });
+  assert.deepEqual(f.all('notch-fuel-value').map(node => node.textContent), ['69%', '$12.34']);
+  f.panel.selectPage('limits');
+  assert.deepEqual(f.all('notch-limit-number').map(node => node.textContent), ['69']);
+  assert.deepEqual(f.all('notch-limit-money').map(node => node.textContent), ['$12.34', '$0.00']);
+  assert.equal(f.all('notch-limit-window')[2].dataset.tone, undefined);
+  f.panel.render({ ...payload(), cells: await cells(null) });
+  assert.deepEqual(f.all('notch-limit-money').map(node => node.textContent), ['$12.34', '$0.00']);
+  assert.deepEqual(f.all('notch-limit-window').map(node => node.dataset.tone), [undefined, undefined]);
+});
+
 test('a sole third-party column is titled by its account while several keep the provider name', t => {
   const f = panelFixture(t);
   const row = (accountName, adapterId = 'custom') => ({

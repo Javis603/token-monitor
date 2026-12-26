@@ -3067,15 +3067,11 @@ test('deepseek source label and capability tags', () => {
   assert.deepEqual(presentation.limitProviderCapabilityTags('deepseek'), ["API key/Web"]);
 });
 
-test('deepseek status copy: notConfigured -> Add API key, unauthorized -> Update API key', () => {
-  assert.deepEqual(
-    presentation.limitProviderStatusLabel({ provider: 'deepseek', status: 'notConfigured' }),
-    { label: 'Add API key', tone: 'setup' }
-  );
-  assert.deepEqual(
-    presentation.limitProviderStatusLabel({ provider: 'deepseek', status: 'unauthorized' }),
-    { label: 'Update API key', tone: 'setup' }
-  );
+test('API-key setup status copy: notConfigured -> Add API key, unauthorized -> Update API key', () => {
+  for (const provider of ['deepseek', 'vercel']) {
+    assert.deepEqual(presentation.limitProviderStatusLabel({ provider, status: 'notConfigured' }), { label: 'Add API key', tone: 'setup' });
+    assert.deepEqual(presentation.limitProviderStatusLabel({ provider, status: 'unauthorized' }), { label: 'Update API key', tone: 'setup' });
+  }
 });
 
 test('OpenRouter uses API-key setup copy and pay-as-you-go capability tags', () => {

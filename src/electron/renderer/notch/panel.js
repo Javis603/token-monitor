@@ -605,7 +605,7 @@
       if (!record) return [];
       return orderedWindows(record).map((windowValue) => {
         const credits = balance.isCreditsWindow(windowValue);
-        const remaining = credits && record.provider === 'codex' && windowValue.showMeter === false
+        const remaining = credits && (record.provider === 'codex' || record.provider === 'vercel') && windowValue.showMeter === false
           ? balance.creditsMeterPercent(record, windowValue, { inferBalance: false })
           : trayText.remainingPercent(windowValue, record);
         return { window: windowValue, record, remaining: remaining === null ? null : Math.round(remaining), credits, nowMs };
