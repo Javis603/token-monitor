@@ -442,6 +442,8 @@
         // The reader may have moved into a later page while the first was in flight.
         if (!more && key === boardKey() && page === 'board' && readingOn()) {
           held.loading = false;
+          // Reobserve the end. It may have entered view while loading blocked pagination.
+          paint();
           resumeBoard();
           return;
         }
@@ -1259,7 +1261,7 @@
       paint();
       scroller().scrollTop = next === 'board' ? boardScroll : 0;
       if (next === 'board') {
-        if (!readingOn()) void loadBoard();
+        resumeBoard();
         if (from) focusRow(from);
       } else if (back) {
         // The choices made on that page are still there, so it is not loaded again.

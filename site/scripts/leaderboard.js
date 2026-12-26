@@ -174,13 +174,9 @@ const everyTool = () => ({ ...state, view: "tools" });
 const hasTrend = () => state.view === "people" && view.hasRankTrend(state.period);
 const placeKey = () => `${state.period}|${state.sort}|${me()}`;
 
-// A return refresh shares one new address per minute across readers, even if
-// the public cache is still revalidating the initial ranking.
-const refreshKey = () => `&refresh=${Math.floor(Date.now() / FRESH_MS)}`;
-
 async function fetchList({ view, period, sort, scope }, offset, refresh) {
   if (view !== "people") return { ...await get(`/v1/${view}?period=${period}`), done: true };
-  const place = `period=${period}&sort=${sort}${refresh ? refreshKey() : ""}`;
+  const place = `period=${period}&sort=${sort}${refresh ? "&refresh=1" : ""}`;
   if (scope === "following") {
     const ids = following();
     return { rows: ids.length ? (await get(`/v1/people?${place}&ids=${ids.join(",")}`)).rows : [], done: true };
@@ -198,7 +194,7 @@ async function fetchNearby() {
   const held = nearby.get(key);
   if (held && Date.now() - held.at < FRESH_MS) return held;
   if (pendingNearby.has(key)) return pendingNearby.get(key);
-  const request = get(`/v1/board?period=${state.period}&sort=${state.sort}&near=${encodeURIComponent(me())}${held ? refreshKey() : ""}`)
+  const request = get(`/v1/board?period=${state.period}&sort=${state.sort}&near=${encodeURIComponent(me())}${held ? "&refresh=1" : ""}`)
     .catch((error) => { if (error.status === 404) return { rows: [] }; throw error; })
     .then(board => ({ ...board, at: Date.now() }));
   pendingNearby.set(key, request);
@@ -225,6 +221,8 @@ async function loadList({ more = false, of = state } = {}) {
     const next = await fetchList(of, more ? entry.end : 0, !more && Boolean(entry.rows));
     if (!more && key === listKey() && readingOn()) {
       entry.loading = false;
+      // The last row may have entered view while the refresh blocked pagination.
+      paintRows();
       if (!state.user) resumeBoard();
       return;
     }
@@ -254,7 +252,7 @@ async function fetchPerson(login, key) {
   const held = people.get(key);
   if (held?.detail && Date.now() - held.at < FRESH_MS) return;
   try {
-    people.set(key, { detail: await get(`/v1/people/${login}`), at: Date.now() });
+    people.set(key, { detail: await get(`/v1/people/${login}${held?.detail ? "?refresh=1" : ""}`), at: Date.now() });
   } catch (error) {
     // Someone who left is gone from an open page too; any other failure keeps what it shows.
     const missing = error.status === 404;
@@ -369,6 +367,7 @@ const readingOn = () => state.view === "people" && state.scope === "all" && list
 
 function refreshBoard() {
   if (!readingOn()) void loadList();
+  else if (!state.user) resumeBoard();
   for (const of of [everyone(), everyTool()]) if (listKey(of) !== listKey()) void loadList({ of });
   if (me() && state.view === "people") void findMe();
 }

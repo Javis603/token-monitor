@@ -297,6 +297,40 @@ test('scrolling down during a return request keeps the expanded list until the n
   assert.equal(page.rows().length, 50);
 });
 
+test('a missed intersection during a return refresh can still load the next page', async (t) => {
+  const page = await openBoard(t);
+  await page.scrollOn();
+  page.scrollTo(0);
+  page.time += 60_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  const observer = page.watched[0];
+  page.scrollTo(6000);
+  observer.seen([{ isIntersecting: true }]);
+  await page.settle();
+  assert.notEqual(page.watched[0], observer, 'observe again even when the last row never left view');
+  page.watched[0].seen([{ isIntersecting: true }]);
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50, 0, 100]);
+  assert.equal(page.rows().length, 120);
+});
+
+test('returning while a profile is open refreshes the long list on scrolling back to the top', async (t) => {
+  const page = await openBoard(t);
+  await page.scrollOn();
+  page.person = personPage({ id: 53, login: 'dev-53' });
+  page.rows()[52].fire('click');
+  await page.settle();
+  page.time += 60_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  page.panel.querySelector('.back-home-button').fire('click');
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50]);
+  page.scrollTo(0);
+  page.document.dispatchEvent(new Event('scroll'));
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50, 0]);
+});
+
 test('a return to the top during pagination refreshes once after the page arrives', async (t) => {
   const page = await openBoard(t);
   await page.scrollOn();
