@@ -50,7 +50,7 @@ Continuous Cursor and Amp imports run independently of local collection. Cursor 
 
 Windows and WSL have separate user homes and should track disjoint sources. WSL scanning is opt-in. The widget preserves saved choices and the agent accepts `TOKEN_MONITOR_WSL_SCAN=1` or `--wslScan=true`. `src/shared/wslUsage.js` scans only running distros, serially, after checking the Windows WSL registry key. Never start a stopped distro or invoke the install-prompt stub on a machine without WSL.
 
-Full scans and scheduled or manual Today refreshes rescan enabled WSL sources. Where Tokscale supports date windows, each WSL home supplies Today, Month and All Time in one scan. Anchored watch ticks reuse `wslAnchor` so native deltas stay exact. Host watches do not extend into WSL. Merge WSL usage before deriving client status.
+Full scans and scheduled or manual Today refreshes rescan enabled WSL sources. Where Tokscale supports date windows, each WSL home supplies Today, Month and All Time in one scan. An invalid window report falls back to serial scans for that home. Anchored watch ticks reuse `wslAnchor` so native deltas stay exact. Host watches do not extend into WSL. Merge WSL usage before deriving client status.
 
 ## Subprocess lifecycle
 

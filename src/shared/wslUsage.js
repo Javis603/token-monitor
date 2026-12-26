@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const childProcess = require('node:child_process');
 const { throwIfAborted } = require('./abortSignal');
 const { emptyPeriod, extractUsageFromTokscale, mergePeriods } = require('./usage');
+const { TokscaleWindowReportError } = require('./usage/scanWindows');
 const { REASONIX_CLIENT } = require('./providers/reasonix/paths');
 const { WSL_DATA_MARKERS, MARKER_CLIENTS } = require('./clientSourceRegistration');
 const { isMcodeProfileDir } = require('./providers/mcode/paths');
@@ -163,10 +164,15 @@ async function collectWslUsage(options = {}, deps = {}) {
     // Keep the empty guard because an empty --client expands to all clients.
     if (clientsCsv.length === 0 || typeof runTokscale !== 'function') continue;
     try {
-      let reports = await scanWindows?.(clientsCsv, { home });
+      let reports;
+      try {
+        reports = await scanWindows?.(clientsCsv, { home });
+      } catch (error) {
+        if (!(error instanceof TokscaleWindowReportError)) throw error;
+      }
       throwIfAborted(options.signal, 'WSL usage scan aborted');
       if (!reports) {
-        // Older binaries need three serial scans (issue #15).
+        // Older binaries and invalid window reports use three serial scans.
         const today = await runTokscale({ clients: clientsCsv, flags: ['--today', '--home', home], commandTimeoutMs, signal: options.signal });
         throwIfAborted(options.signal, 'WSL usage scan aborted');
         const month = await runTokscale({ clients: clientsCsv, flags: ['--month', '--home', home], commandTimeoutMs, signal: options.signal });

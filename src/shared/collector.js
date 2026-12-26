@@ -66,7 +66,7 @@ const { createSessionActivityScheduler } = require('./sessionActivityScheduler')
 const { activityWatchSources, activityClientsForPath, comparablePath } = require('./sessionActivityWatch');
 const { readT3AntigravityContextStamp } = require('./t3/sessionMetadata');
 const {
-  NATIVE_RANGE_NAMES, nativeRangeStart, nativeRangePastDays, planScanWindows, readScanWindows
+  NATIVE_RANGE_NAMES, TokscaleWindowReportError, nativeRangeStart, nativeRangePastDays, planScanWindows, readScanWindows
 } = require('./usage/scanWindows');
 const { localDayKey, parseGraphResult, normalizeHistory, mergeHistories, mergeDailyMaps } = require('./history');
 const {
@@ -590,7 +590,7 @@ async function runTokscaleWindows({ windows, flags = [], ...input }) {
     return null;
   }
   if (json?.schemaVersion !== TOKSCALE_WINDOW_SCHEMA_VERSION || !json.windows) {
-    throw new Error('tokscale --window output has an unsupported shape');
+    throw new TokscaleWindowReportError('tokscale --window output has an unsupported shape');
   }
   return json.windows;
 }
