@@ -11,6 +11,7 @@
   const PACES = [[0, 'auto'], [3600, 'hour'], [6 * 3600, 'sixHours'], [24 * 3600, 'day']];
   const SCOPES = ['all', 'near', 'following'];
   const PAGE_SIZE = 50;
+  const MAX_REPLAY_PAGES = 4;
   // The service rebuilds its boards every minute.
   const STALE_MS = 60_000;
   // Right after an upload the ranking on screen is older than it; the next one follows within a minute.
@@ -116,6 +117,35 @@
       const middle = Math.round((px + x) * 5) / 10;
       return `C${middle},${py} ${middle},${y} ${x},${y}`;
     }).join('');
+  }
+
+  /**
+   * The site and App both page by rank. A cached page can predate the one
+   * already on screen. Deduplicating across versions would silently skip ids.
+   * @param {{ version: number, rows: any[], end: number }} held
+   * @param {(offset: number, refresh: boolean) => Promise<any>} read
+   */
+  async function extendBoard(held, read) {
+    const offset = held.end;
+    let next = await read(offset, false);
+    if (next.version < held.version) next = await read(offset, true);
+    const end = offset + PAGE_SIZE;
+    if (next.version === held.version) {
+      return { ...held, rows: held.rows.concat(next.rows), end, done: end >= next.people };
+    }
+
+    // A new publication overtook the reader. Keep their depth for short
+    // lists, but never replay an unbounded number of requests on one scroll.
+    const first = await read(0, true);
+    const restart = { ...first, end: PAGE_SIZE, done: PAGE_SIZE >= first.people };
+    if (first.version !== next.version || restart.done || offset > MAX_REPLAY_PAGES * PAGE_SIZE) return restart;
+    const rows = first.rows.slice();
+    for (let at = PAGE_SIZE; at < offset && at < first.people; at += PAGE_SIZE) {
+      const part = await read(at, true);
+      if (part.version !== first.version) return restart;
+      rows.push(...part.rows);
+    }
+    return { ...first, rows: rows.concat(next.rows), end, done: end >= first.people };
   }
 
   /**
@@ -437,8 +467,11 @@
       if (held) held.loading = more ? 'more' : true;
       else boards.set(key, { loading: true, rows: null });
       try {
-        const offset = more ? held.end : 0;
-        const next = await api.leaderboard('board', { period, sort, scope, offset, following: following(), refresh: !more && Boolean(held?.rows) });
+        // Keep retries on the original selection if the reader changes tabs.
+        const query = { period, sort, scope, following: following() };
+        /** @param {number} offset @param {boolean} refresh */
+        const read = (offset, refresh) => api.leaderboard('board', { ...query, offset, refresh });
+        const next = more ? await extendBoard(held, read) : await read(0, Boolean(held?.rows));
         // The reader may have moved into a later page while the first was in flight.
         if (!more && key === boardKey() && page === 'board' && readingOn()) {
           held.loading = false;
@@ -447,12 +480,10 @@
           resumeBoard();
           return;
         }
-        // Counted in places, because someone who just left the ranking is missing from the rows.
-        const end = offset + PAGE_SIZE;
-        const done = !paged || end >= next.people;
-        const rows = more ? [...held.rows, ...next.rows.filter((/** @type {any} */ row) => !held.rows.some((/** @type {any} */ old) => old.id === row.id))] : next.rows;
-        boards.set(key, more ? { ...held, rows, end, loading: false, refreshAfterPage: false, done } : { ...next, end, at: now(), loading: false, done });
-        if (!more) {
+        const replaced = !more || next.version !== held.version;
+        boards.set(key, { ...next, loading: false, refreshAfterPage: false, at: replaced ? now() : held.at,
+          end: more ? next.end : PAGE_SIZE, done: more ? next.done : !paged || PAGE_SIZE >= next.people });
+        if (replaced) {
           // The ranks moved, so the other lists for this period and sort are out of date too.
           if (JSON.stringify(near.get(place)) !== JSON.stringify(next.near)) {
             for (const [other, board] of boards) if (other !== key && other.startsWith(`${place}|`)) board.at = 0;
@@ -1336,5 +1367,5 @@
     };
   }
 
-  return { costFormatter, createLeaderboardView, dailyMix, dayOf, figureDays, hasRankTrend, latestDay, mixOf, noticeKey, onLeaderboardReturn, rankLine };
+  return { costFormatter, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, hasRankTrend, latestDay, mixOf, noticeKey, onLeaderboardReturn, rankLine };
 });

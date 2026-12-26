@@ -16,8 +16,9 @@ const dollars = (micro) => Math.round(micro / USD * 100) / 100;
 const PERSON = 'id, login, name, status, utc_offset, by_month, recent, show_live, live_at, live_tool, day_key, week_key';
 
 async function readBoard(db, key, sort) {
-  const row = await db.prepare('SELECT built_at, data FROM boards WHERE key = ? AND sort = ?').bind(key, sort).first();
-  return row && { builtAt: row.built_at, ...JSON.parse(row.data) };
+  const row = await db.prepare(`SELECT built_at, data, (SELECT value FROM meta WHERE key = 'board_version') AS version
+    FROM boards WHERE key = ? AND sort = ?`).bind(key, sort).first();
+  return row && { builtAt: row.built_at, version: Number(row.version), ...JSON.parse(row.data) };
 }
 
 function checkPeriod(value) {
@@ -98,7 +99,7 @@ export async function getBoard(url, db, now) {
   const period = checkPeriod(url.searchParams.get('period') || 'month');
   const sort = checkSort(url.searchParams.get('sort') || 'tokens');
   const board = await readBoard(db, period, sort);
-  if (!board) return { period, sort, builtAt: null, people: 0, rows: [] };
+  if (!board) return { period, sort, builtAt: null, version: 0, people: 0, rows: [] };
   let from = Number(url.searchParams.get('offset') || 0);
   if (!Number.isInteger(from) || from < 0) throw new HttpError(400, 'invalid_offset');
   let to = from + PAGE;
@@ -111,7 +112,7 @@ export async function getBoard(url, db, now) {
   }
   const sum = (column) => column.reduce((total, value) => total + value, 0);
   return {
-    period, sort, builtAt: board.builtAt, people: board.ids.length,
+    period, sort, builtAt: board.builtAt, version: board.version, people: board.ids.length,
     tokens: sum(board.t), cost: dollars(sum(board.c)),
     rows: await hydrate(db, board, board.ids.slice(from, to).map((_, index) => from + index), { period, sort }, now)
   };

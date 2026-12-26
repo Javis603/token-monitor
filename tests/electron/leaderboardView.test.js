@@ -7,7 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { connectLeaderboard, leaderboardUrl } = require('../../src/electron/leaderboard/index.mts');
 const domApi = require('../../src/electron/renderer/domReconcile');
-const { costFormatter, createLeaderboardView, dailyMix, figureDays, latestDay, mixOf, noticeKey, rankLine } = require('../../src/electron/renderer/leaderboardView');
+const { costFormatter, createLeaderboardView, dailyMix, extendBoard, figureDays, latestDay, mixOf, noticeKey, rankLine } = require('../../src/electron/renderer/leaderboardView');
 const { translate } = require('../../src/electron/renderer/i18n');
 const { Element } = require('../helpers/notchPanel');
 
@@ -179,11 +179,12 @@ async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devic
     refresh: () => calls.status(),
     person: async () => page.person,
     signOut: async () => { page.signedOut = true; return { ...await calls.status(), phase: 'signed_out' }; },
-    async board({ offset, following }) {
+    async board({ offset, following, refresh }) {
       page.offsets.push(offset);
       page.following = following;
       const rows = Array.from({ length: Math.min(50, people - offset) }, (_, index) => place(offset + index)).filter(row => !gone.includes(row.rank));
-      return { builtAt: 1, rows, people, tokens: 1, cost: 1, near: rows.filter(row => me && Math.abs(row.rank - me) < 3) };
+      if (page.respond) return page.respond({ offset, refresh, rows, place });
+      return { version: 2, builtAt: 1, rows, people, tokens: 1, cost: 1, near: rows.filter(row => me && Math.abs(row.rank - me) < 3) };
     }
   };
   // The calendar arrives as markup, which these elements cannot read.
@@ -210,6 +211,47 @@ test('a longer list keeps its rows and pictures, and does not end where someone 
   assert.equal(page.rows()[0], first);
   assert.equal(first.querySelector('img'), picture);
   assert.equal(page.panel.querySelector('.leaderboard-more'), null);
+});
+
+test('a stale second page cannot drop the person who moved into 51st place', async (t) => {
+  const page = await openBoard(t, { people: 51 });
+  page.respond = ({ refresh, rows, place }) => ({
+    version: refresh ? 2 : 1, builtAt: 1, people: 51, rows: refresh ? rows : [place(49)]
+  });
+  await page.scrollOn();
+  assert.deepEqual(page.offsets, [0, 50, 50]);
+  assert.equal(page.rows().length, 51);
+  assert.match(page.rows().at(-1).textContent, /dev-51/);
+});
+
+test('a departure during pagination replaces the old prefix even with the same build time', async (t) => {
+  const page = await openBoard(t, { people: 52 });
+  page.respond = ({ offset, place }) => ({
+    version: 3, builtAt: 1, people: 51, near: [], tokens: 1, cost: 1,
+    rows: Array.from({ length: Math.min(50, 51 - offset) }, (_, i) => ({ ...place(offset + i + 1), rank: offset + i + 1 }))
+  });
+  await page.scrollOn();
+  assert.equal(page.rows().length, 51);
+  assert.match(page.rows()[0].textContent, /dev-2/);
+  assert.match(page.rows().at(-1).textContent, /dev-52/);
+  assert.equal(page.panel.querySelector('.leaderboard-more'), null);
+});
+
+test('a second change during page recovery discards the partial replay and bounds deep reads', async () => {
+  const requests = [];
+  const read = async (offset, refresh) => {
+    requests.push([offset, refresh]);
+    return { version: offset === 50 ? 4 : 3, rows: [offset], people: 500 };
+  };
+  const held = { version: 2, rows: [0, 50], end: 100 };
+  const restarted = await extendBoard(held, read);
+  assert.deepEqual(requests, [[100, false], [0, true], [50, true]]);
+  assert.deepEqual([restarted.rows, restarted.end, restarted.done], [[0], 50, false]);
+  assert.deepEqual(held.rows, [0, 50]);
+  requests.length = 0;
+  const deep = await extendBoard({ ...held, end: 400 }, read);
+  assert.deepEqual(requests, [[400, false], [0, true]]);
+  assert.deepEqual(deep.rows, [0]);
 });
 
 test('following keeps the GitHub id, which stays the same when a login changes', async (t) => {
