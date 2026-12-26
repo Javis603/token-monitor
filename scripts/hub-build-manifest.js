@@ -15,7 +15,6 @@ const BUILD_ID_PATTERN = /^sha256:[a-f0-9]{64}$/;
 const WORKER_SHARED_MODULES = Object.freeze([
   'limits/providers.js',
   'limits/core.js',
-  'liveActivity.js',
   'limits/products.js',
   'limits/providerPolicies.js',
   'providers/alibaba/corePolicy.js',
@@ -62,13 +61,11 @@ const CORE_SOURCE_FILES = WORKER_SHARED_MODULES.map((name) => `src/shared/${name
 const NODE_RUNTIME_SOURCE_FILES = Object.freeze([
   'src/hub/server.js',
   'src/hub/sqliteStore.js',
-  'src/hub/liveActivityPush.js',
   'src/shared/http.js',
   'src/shared/config.js'
 ]);
 const WORKER_RUNTIME_SOURCE_FILES = Object.freeze([
   'worker/src/index.js',
-  'worker/src/liveActivityPush.js',
   'worker/wrangler.toml'
 ]);
 

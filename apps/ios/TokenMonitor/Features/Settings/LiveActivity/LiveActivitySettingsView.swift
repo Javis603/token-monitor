@@ -34,7 +34,7 @@ struct LiveActivitySettingsView: View {
         return SurfaceCard {
             VStack(alignment: .leading, spacing: 12) {
                 Toggle("Enable Live Activity", isOn: $preferences.liveActivityEnabled)
-                Text("Live Activity starts when the app is open and ends when all sessions stop. With APNs, your Hub can also start it in the background and notify you.")
+                Text("Open the app to start tracking active sessions. Background updates depend on iOS.")
                     .font(.footnote).foregroundStyle(.secondary)
                 if preferences.liveActivityEnabled {
                     statusLine.font(.footnote)
@@ -53,7 +53,7 @@ struct LiveActivitySettingsView: View {
         return SurfaceCard {
             VStack(alignment: .leading, spacing: 8) {
                 Toggle("Show session titles and projects", isOn: $preferences.showSessionNames)
-                Text("Names can appear on the Lock Screen and Dynamic Island. Remote updates send them through Apple’s push service.")
+                Text("Session titles and project names can appear on the Lock Screen and Dynamic Island.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
@@ -81,22 +81,14 @@ struct LiveActivitySettingsView: View {
             Text("Allow Live Activities in iOS Settings.").foregroundStyle(.secondary)
         } else if let error = liveActivity.errorMessage {
             Text(error).foregroundStyle(DesignTokens.critical)
-        } else if !liveActivity.isActive {
-            if liveActivity.automaticStartEnabled {
-                Text("Automatic start configured").foregroundStyle(.secondary)
-            } else {
-                Text("Session tracking can only start while the app is open.").foregroundStyle(.secondary)
-            }
-        } else if liveActivity.remoteUpdatesEnabled {
-            Text("Remote push active").foregroundStyle(.secondary)
-        } else if let message = liveActivity.remoteUpdateMessage {
-            Text(message).foregroundStyle(.secondary)
+        } else if liveActivity.isActive {
+            Text("Active").foregroundStyle(.secondary)
         } else {
-            Text("Updating locally").foregroundStyle(.secondary)
+            Text("Waiting").foregroundStyle(.secondary)
         }
     }
 
-    /// The example never enters publication or registration.
+    /// The example is only for preview.
     private var realPreview: ActivityState? {
         guard let snapshot = operationalSnapshot else { return nil }
         let state = LiveActivityController.contentState(snapshot: snapshot, preferences: preferences.sharedPreferences)

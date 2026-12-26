@@ -474,7 +474,6 @@
 		8E011227ABF38B4426F07A60 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				APS_ENVIRONMENT = production;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Config/TokenMonitor.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
@@ -498,7 +497,6 @@
 		AA474A0DB6FBF6785694076E /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				APS_ENVIRONMENT = development;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Config/TokenMonitor.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";

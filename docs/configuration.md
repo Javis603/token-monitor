@@ -84,12 +84,6 @@ For unattended configuration, use a `.env` file in the project root (copy it fro
 ```env
 TOKEN_MONITOR_HUB_URL=               # required in sync mode — Worker URL or http://<lan-ip>:17321
 TOKEN_MONITOR_SECRET=                # shared secret; must match the hub
-TOKEN_MONITOR_APNS_KEY_ID=           # optional ActivityKit APNs key id
-TOKEN_MONITOR_APNS_TEAM_ID=          # optional Apple Developer team id
-TOKEN_MONITOR_APNS_PRIVATE_KEY_FILE= # optional path to the APNs .p8 key
-TOKEN_MONITOR_APNS_PRIVATE_KEY=      # optional inline APNs .p8 key
-TOKEN_MONITOR_APNS_BUNDLE_ID=com.javis.tokenmonitor.ios
-TOKEN_MONITOR_APNS_ENVIRONMENT=production # production or sandbox
 TOKEN_MONITOR_DEVICE_ID=             # optional — defaults to the hostname
 TOKEN_MONITOR_DATA_FILE=             # standalone Hub only — defaults to data/devices.sqlite
 TOKEN_MONITOR_PERSIST_INTERVAL_MS=   # Node Hub only — 0/default saves each upload; 300000 batches for 5min
@@ -130,19 +124,7 @@ The standalone Node Hub accepts `--persistIntervalMs` or `TOKEN_MONITOR_PERSIST_
 
 On SIGINT/SIGTERM, the Node Hub saves pending usage before waiting for already-admitted uploads, rejects new requests, ends SSE streams, and saves again after draining. Remaining HTTP connections are force-closed after a five-second drain target; a busy event loop can delay this timer. A failed final save is reported with a nonzero exit code. SIGKILL and crashes cannot run this shutdown path.
 
-### iOS Live Activity remote updates
-
-Enable Live Activity in the iOS app. With the app open, a fresh reading with a running or waiting session starts an activity locally, even if an APNs push fails. The authenticated Hub can also [start, update and end activities](API.md#post-apilive-activitiesregister-start) while the app is suspended. iOS registers a push-to-start token and a separate update token for each activity. Start alerts omit names. Session and project names go through APNs only when the user enables them.
-
-For remote delivery, the Hub operator sets `TOKEN_MONITOR_APNS_KEY_ID`, `TOKEN_MONITOR_APNS_TEAM_ID` and either `TOKEN_MONITOR_APNS_PRIVATE_KEY_FILE` or `TOKEN_MONITOR_APNS_PRIVATE_KEY`. Keep the private key on the Hub. The bundle ID and credentials must match the signed iOS app. Use `sandbox` for development and `production` for distribution. The health flag `liveActivityPushEnabled` and registration flag `pushEnabled` report configuration. Confirm delivery on a signed device.
-
-The Hub pushes changes to visible sessions and a low-priority heartbeat after four minutes without changes to a fresh, complete activity. A confirmed idle reading ends the activity and allows the next automatic start. APNs delivery is best-effort. Each request times out after 10 seconds. The next registration or data update can retry failed deliveries. The Hub removes invalid tokens.
-
-The Node Hub persists Live Activity registrations, including ActivityKit push tokens and activity IDs, alongside device records in its configured data file (`data/devices.sqlite` by default). Treat this file and its backups as sensitive; remove the `liveActivities` registrations from any copy shared publicly for diagnostics.
-
-### One-shot agent
-
-Collect once and exit (useful for cron / launchd):
+One-shot run (collect once and exit — useful for cron / launchd):
 
 ```bash
 npm run agent -- --clients=claude,codex,opencode --once

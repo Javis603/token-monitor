@@ -56,13 +56,16 @@ struct MainAlignmentTests {
         #expect(WidgetPresentation.usageCost(1, unpricedTokens: 50, displayCode: "USD", locale: locale).hasSuffix(" + ?"))
     }
 
-    @Test func pendingActivityExpiresAndKeepsUsageUnchanged() throws {
+    @Test func reportedAntigravityActivityExpiresWithoutChangingUsage() throws {
         let now = try #require(Date.hubTimestamp(from: "2026-12-02T12:00:00Z"))
-        var stats = try decode(HubStats.self, #"{"periods":{"today":{"totalTokens":42}},"devices":[{"deviceId":"studio","pendingAntigravityActivity":{"demo":"2026-12-02T12:00:00Z"}}]}"#)
-        stats.includePendingActivity(now: now)
+        let stats = try decode(HubStats.self, """
+        {"periods":{"today":{"totalTokens":42,"sessions":{"antigravity:demo":{
+          "client":"antigravity","sessionId":"demo","totalTokens":42,"lastUsedAt":"2026-12-02T10:00:00Z",
+          "liveActivity":{"state":"running","observedAt":"2026-12-02T12:00:00Z"}
+        }}}}}
+        """)
         let session = try #require(stats.period(.today).sessions?["antigravity:demo"])
         #expect(stats.period(.today).totalTokens == 42)
-        #expect(session.sourceDeviceName == "studio")
         #expect(session.activityState(at: now) == .running)
         #expect(session.activityState(at: now.addingTimeInterval(30)) == .idle)
         #expect(TokenMonitorSharedPayload.Snapshot.make(stats: stats, history: .empty, now: now).agents?.running == 1)

@@ -157,7 +157,6 @@ nonisolated struct SessionUsage: Decodable, Sendable {
     /// Clients whose collectors publish `sessionActivity` observations
     /// (`SESSION_ACTIVITY_CLIENTS` in shared/sessionActivityProviders.js).
     static let activityClients: Set<String> = ["claude", "codex", "antigravity"]
-    var native: Bool? = nil
     /// The one device that reported the session; nil when several did.
     var sourceDeviceID: String? = nil
     var sourceDeviceName: String? = nil
@@ -186,7 +185,6 @@ nonisolated struct SessionUsage: Decodable, Sendable {
             default: break
             }
         }
-        if client == "antigravity" && native == true { return .idle }
         guard isRecent(at: now) else { return .idle }
         if turnEnded == true { return .ended }
         if isGrokBot(key: ""), turnEnded != false { return .idle }

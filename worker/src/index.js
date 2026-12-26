@@ -1,9 +1,3 @@
-import {
-  deliverLiveActivities, replaceLiveActivityRegistration,
-  recoverActivityDevice,
-  normalizeLiveActivityRegistration
-} from './shared/liveActivity.js';
-import { createLiveActivityPushClient } from './liveActivityPush.js';
 import projectPages from './shared/projectPages.js';
 import uploadDelta from './shared/uploadDelta.js';
 import fixedRangeUploads from './shared/fixedRangeUploads.js';
@@ -195,10 +189,6 @@ export class HubDO {
     this.pendingBroadcast = null;
     this.broadcasting = false;
     this.encoder = new TextEncoder();
-    this.apns = createLiveActivityPushClient({ env });
-    this.lastActivityPush = new Map();
-    this.liveActivityPushPromise = null;
-    this.liveActivityPushPending = false;
     this.mutationTail = Promise.resolve();
     this.titlePrivacyServerEnabled = null;
     this.titlePrivacyCleanup = null;
@@ -394,10 +384,7 @@ export class HubDO {
         }
         return jsonResponse(200, { complete });
       }));
-      if (result.ok && (await result.clone().json()).complete) {
-        this.queueBroadcast();
-        this.scheduleLiveActivityPush();
-      }
+      if (result.ok && (await result.clone().json()).complete) this.queueBroadcast();
       return result;
     }
     if (request.method !== 'GET') return jsonResponse(405, { error: 'method_not_allowed' });
@@ -573,10 +560,7 @@ export class HubDO {
     }));
     // Agents revalidate an enabled policy every minute; that stores nothing, so
     // only a stored change broadcasts, matching the Node Hub.
-    if (changed) {
-      this.broadcast('sync-titles').catch(() => {});
-      if (!enabled || claim) this.scheduleLiveActivityPush();
-    }
+    if (changed) this.broadcast('sync-titles').catch(() => {});
     return policy;
   }
 
@@ -663,91 +647,6 @@ export class HubDO {
     const syncSettings = Object.fromEntries(await Promise.all(syncContent.SHARED_SYNC_KINDS.map(async kind => [kind, await this.getSyncSettings(kind)])));
     stats.syncSettingsRevisions = Object.fromEntries(Object.entries(syncSettings).map(([kind, document]) => [kind, document.revision]));
     return projectLimitPlanLabels(stats, syncSettings.limitAccountPresentation.value);
-  }
-
-  async listLiveActivities() {
-    const entries = await this.state.storage.list({ prefix: 'activity:' });
-    return Array.from(entries.values());
-  }
-
-  async registerLiveActivity(input, pushToStart = false) {
-    const registration = normalizeLiveActivityRegistration(input, pushToStart);
-    // Re-registering the same token can change preferences within one millisecond.
-    // A late APNs result belongs to this exact stored registration, not its token.
-    registration.registrationID = crypto.randomUUID();
-    await this.mutate(async () => {
-      const key = `activity:${registration.activityID}`;
-      const previous = await this.state.storage.get(key);
-      await this.state.storage.put(key, replaceLiveActivityRegistration(registration, previous));
-    });
-    this.scheduleLiveActivityPush();
-    return registration;
-  }
-
-  async unregisterLiveActivity(activityID) {
-    const key = `activity:${String(activityID || '').trim()}`;
-    await this.mutate(() => this.state.storage.delete(key));
-    this.lastActivityPush.delete(activityID);
-  }
-
-  keepAlive(promise) {
-    if (typeof this.state.waitUntil === 'function') this.state.waitUntil(promise);
-  }
-
-  scheduleLiveActivityPush() {
-    if (!this.apns.enabled) return;
-    this.liveActivityPushPending = true;
-    if (this.liveActivityPushPromise) return;
-    // Coalesce a burst while keeping the full delivery and cleanup alive.
-    this.liveActivityPushPromise = new Promise(resolve => setTimeout(resolve, 0)).then(async () => {
-      this.liveActivityPushPending = false;
-      const registrations = await this.listLiveActivities();
-      if (!registrations.length) return;
-      const now = Date.now();
-      const devices = await this.listDevices();
-      for (const [i, device] of devices.entries()) {
-        if (!device.sessionDetailsOmitted) continue;
-        const index = await this.state.storage.get(`fixedRanges:${device.deviceId}`);
-        devices[i] = await recoverActivityDevice(device, index,
-          page => this.state.storage.get(fixedRangePageKey(device.deviceId, index.revision, page)), now);
-      }
-      const stats = aggregateDevices(devices, this.staleAfterMs, now);
-      const refreshAt = await this.pushLiveActivityStats(stats, registrations);
-      await this.scheduleLiveActivityRefresh(refreshAt);
-    }).catch((error) => {
-      console.warn(`ActivityKit push update failed: ${error.message}`);
-    }).finally(() => {
-      this.liveActivityPushPromise = null;
-      if (this.liveActivityPushPending) this.scheduleLiveActivityPush();
-    });
-    this.keepAlive(this.liveActivityPushPromise);
-  }
-
-  // A running session that goes quiet changes the island's agent count without
-  // any ingest to trigger a push; a Durable Object alarm survives eviction.
-  async scheduleLiveActivityRefresh(refreshAt) {
-    const storage = this.state.storage;
-    if (typeof storage?.setAlarm !== 'function') return;
-    if (refreshAt === null) await storage.deleteAlarm?.();
-    else await storage.setAlarm(refreshAt);
-  }
-
-  async alarm() {
-    this.scheduleLiveActivityPush();
-    await this.liveActivityPushPromise;
-  }
-
-  async pushLiveActivityStats(stats, registrations) {
-    registrations ??= await this.listLiveActivities();
-    if (!registrations.length || !this.apns.enabled) return null;
-    return deliverLiveActivities(stats, registrations, this.apns, (previous, next) => this.mutate(async () => {
-      const key = `activity:${previous.activityID}`;
-      const current = await this.state.storage.get(key);
-      if (!current || current.registrationID !== previous.registrationID || current.started !== previous.started) return false;
-      if (next) await this.state.storage.put(key, next);
-      else await this.state.storage.delete(key);
-      return true;
-    }), message => console.warn(message), this.lastActivityPush);
   }
 
   ensureHeartbeat() {
@@ -919,7 +818,6 @@ export class HubDO {
         hubBuild: hubBuildIdentity.currentHubBuild('cloudflare-worker'),
         deviceCount: this.deviceHeads.size,
         secretRequired: Boolean(this.secret),
-        liveActivityPushEnabled: Boolean(this.apns.enabled),
         now: new Date().toISOString()
       }, {}, request);
     }
@@ -991,36 +889,6 @@ export class HubDO {
     if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/api/history') {
       const devices = await this.listDevices();
       return jsonResponse(200, aggregateHistory(devices), {}, request);
-    }
-
-    if (request.method === 'POST' && (url.pathname === '/api/live-activities/register' || url.pathname === '/api/live-activities/register-start')) {
-      let payload;
-      try { payload = await request.json(); }
-      catch (error) { return jsonResponse(400, { error: 'bad_request', message: error.message }); }
-      try {
-        const registration = await this.registerLiveActivity(payload, url.pathname.endsWith('/register-start'));
-        return jsonResponse(200, {
-          ok: true,
-          activityID: registration.activityID,
-          pushEnabled: Boolean(this.apns.enabled)
-        });
-      } catch (error) {
-        if (error.message === 'invalid_live_activity_registration') {
-          return jsonResponse(400, { error: error.message });
-        }
-        throw error;
-      }
-    }
-
-    if (request.method === 'DELETE' && url.pathname.startsWith('/api/live-activities/')) {
-      let activityID;
-      try { activityID = decodeURIComponent(url.pathname.slice('/api/live-activities/'.length)); }
-      catch (_) { return jsonResponse(400, { error: 'invalid_live_activity_id' }); }
-      if (!/^[A-Za-z0-9_-]{1,128}$/.test(activityID)) {
-        return jsonResponse(400, { error: 'invalid_live_activity_id' });
-      }
-      await this.unregisterLiveActivity(activityID);
-      return jsonResponse(200, { ok: true, activityID });
     }
 
     if (request.method === 'GET' && url.pathname === '/api/stats/stream') {
@@ -1153,7 +1021,6 @@ export class HubDO {
         throw error;
       }
       this.queueBroadcast();
-      this.scheduleLiveActivityPush();
       const response = {
         ok: true, deviceId: record.deviceId,
         ...(record.allTimeProjectsRevision ? { allTimeProjectPages: 1, allTimeProjectsRevision } : {}),
@@ -1251,7 +1118,6 @@ export class HubDO {
         this.streamDevices?.delete(`dev:${deviceId}`);
       }));
       this.broadcast('delete').catch(() => {});
-      this.scheduleLiveActivityPush();
       return jsonResponse(200, { ok: true, deviceId });
     }
 

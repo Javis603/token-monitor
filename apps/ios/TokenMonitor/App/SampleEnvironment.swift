@@ -148,6 +148,7 @@ enum SampleEnvironment {
         if LaunchOptions.has("sample-live-single") {
             activity.agents = .init(running: 1, clients: ["codex"], rows: [.init(client: "codex", waiting: false)])
         }
+        liveActivity.configure(owner: Data("sample".utf8), enabled: true)
         await liveActivity.setEnabled(true, snapshot: activity, preferences: shared)
     }
 }

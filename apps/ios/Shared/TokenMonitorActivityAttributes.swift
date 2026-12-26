@@ -5,8 +5,12 @@ typealias ActivityState = TokenMonitorActivityAttributes.ContentState
 
 /// Only the live conversation summary crosses into ActivityKit.
 nonisolated struct TokenMonitorActivityAttributes: ActivityAttributes {
-    /// Opaque subscription identity for remote starts. Never a Hub URL or credential.
-    var startID: String?
+    /// Same opaque owner tag as the Widget snapshot. Never a Hub URL or credential.
+    let owner: Data
+
+    func belongs(to selectedOwner: Data?) -> Bool {
+        owner == selectedOwner
+    }
 
     struct ContentState: Codable, Hashable, Sendable {
         var updatedAt: Date
@@ -41,7 +45,7 @@ nonisolated struct TokenMonitorActivityAttributes: ActivityAttributes {
         }
 
         /// JSON escaping can expand even short labels. Preserve counts and tool
-        /// identities ahead of optional names, leaving space for APNs metadata.
+        /// identities ahead of optional names, leaving space for the static attributes.
         static let byteBudget = 3500
 
         func fittingBudget() -> Self {

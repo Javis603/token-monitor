@@ -547,7 +547,6 @@ final class TokenMonitorStore {
         liveRateTracker.observe(incoming, aliases: modelAliases, at: .now)
         rawLimits = incoming.limits
         var projected = incoming
-        projected.includePendingActivity()
         projected.limits = accountPresentation?.apply(to: rawLimits) ?? rawLimits
         stats = projected
         syncAccounts(configuration: configuration, generation: generation)

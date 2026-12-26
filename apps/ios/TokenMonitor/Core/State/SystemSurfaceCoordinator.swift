@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import BackgroundTasks
+import UIKit
 import WidgetKit
 
 @MainActor
@@ -13,7 +14,7 @@ protocol SystemSurfacePublishing: AnyObject {
 final class SystemSurfaceCoordinator: SystemSurfacePublishing {
     static let backgroundTaskIdentifier = "com.javis.tokenmonitor.ios.refresh"
 
-    let liveActivityController: LiveActivityController
+    private let liveActivityController: LiveActivityController
 
     private let client: any HubDataClient
     private let snapshotStore: SharedSnapshotStore
@@ -72,7 +73,10 @@ final class SystemSurfaceCoordinator: SystemSurfacePublishing {
             try? snapshotStore.clearSnapshot()
         }
         reloadWidgets()
-        liveActivityController.configure(configuration)
+        liveActivityController.configure(
+            owner: snapshotOwner,
+            enabled: payload?.preferences.liveActivityEnabled == true
+        )
         if configuration == nil {
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.backgroundTaskIdentifier)
         } else {
@@ -95,7 +99,7 @@ final class SystemSurfaceCoordinator: SystemSurfacePublishing {
         return Data(HMAC<SHA256>.authenticationCode(for: Data(identity.utf8), using: key))
     }
 
-    func scheduleBackgroundRefresh() {
+    private func scheduleBackgroundRefresh() {
         guard configuration != nil else { return }
         let request = BGAppRefreshTaskRequest(
             identifier: Self.backgroundTaskIdentifier
@@ -113,7 +117,6 @@ final class SystemSurfaceCoordinator: SystemSurfacePublishing {
         do {
             var stats = try await client.fetchStats(configuration: configuration)
             await stats.recoverSystemSurfaceDetails(client: client, configuration: configuration)
-            stats.includePendingActivity()
             if let revision = stats.syncSettingsRevisions?["limitAccountPresentation"], revision > 0 {
                 guard let document = try await client.fetchAccountPresentation(configuration: configuration),
                       document.revision >= revision else { return }
@@ -181,6 +184,11 @@ final class SystemSurfaceCoordinator: SystemSurfacePublishing {
                     if self.publication == publication { self.liveTask = nil; return }
                 }
             }
+        }
+        // Both the final refresh and an iOS background task can be suspended
+        // as soon as their caller returns. Finish the pending card update first.
+        if UIApplication.shared.applicationState == .background {
+            await liveTask?.value
         }
     }
 

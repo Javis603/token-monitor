@@ -16,14 +16,12 @@ Sources: [Apple's Widget Liquid Glass guidance](https://developer.apple.com/docu
 
 ## Freeze a candidate
 
-1. Start from current `main` and run `npm run verify` and the native tests.
+1. Run the [native tests](README.md#local-validation) on the candidate source.
 2. Freeze the commit SHA, iOS marketing version and build number. Use a new build number for the next App Store Connect upload. Keep the app and extension versions identical. Do not infer an available build number from the local project alone.
 
 ## GitHub setup and delivery channels
 
-Source, the Xcode project, privacy manifests, documentation and the unsigned iOS CI belong in this repository. Merging them does not require an App Store Connect account, Apple signing secrets or a GitHub Release. The root MIT license covers the iOS source; do not commit provisioning profiles or private keys.
-
-The iOS workflow is path-filtered, so it does not run on unrelated pull requests. Making `build-and-test` a required check needs a ruleset that allows for this.
+The root MIT license covers the iOS source. Building and testing in the Simulator requires no signing secrets or App Store Connect account.
 
 For the first beta, create the App Store Connect record and use Xcode Organizer for the reviewed signed build. GitHub Actions can later automate signed builds and App Store Connect uploads, or Xcode Cloud can perform that role; either needs a separately configured signing and credential flow. The existing Electron `v*` workflow publishes desktop installers only. A GitHub Release or CI artifact is not a generally installable iPhone app.
 
@@ -38,9 +36,9 @@ The existing project uses:
 | Shared App Group | `group.com.javis.tokenmonitor.ios` |
 | Configured team | `Z9JR236A9N` |
 
-Confirm the owning paid Developer Program team, App Store Connect app record and identifiers. Both targets need the App Group capability and matching provisioning. The app needs Push Notifications for remote Live Activity updates. Release sets `APS_ENVIRONMENT=production`; Debug uses development. The exported distribution app's signed entitlement must agree with its production profile and the Hub's APNs environment.
+Confirm the owning paid Developer Program team, App Store Connect app record and identifiers. Both targets need the App Group capability and matching provisioning.
 
-Do not put certificates, `.p8` keys, provisioning profiles, Hub secrets or App Store Connect API keys into Git. Keep the APNs provider key on the selected Hub/Worker. Prefer Xcode's signing UI or the owner's established secure CI secrets when these credentials are needed.
+Do not put certificates, `.p8` keys, provisioning profiles, Hub secrets or App Store Connect API keys into Git. Prefer Xcode's signing UI or the owner's established secure CI secrets when these credentials are needed.
 
 `Config/ExportOptions.plist` is a **local export** template. Its destination is `export`, not `upload`; its team must match the final owner's setup. Automatic build-number management is disabled so the reviewed version/build remains explicit.
 
@@ -51,9 +49,9 @@ Do not put certificates, `.p8` keys, provisioning profiles, Hub secrets or App S
 Data flow to review with the owner before publishing the privacy policy:
 
 - The user selects a Hub; the app receives usage, costs, provider/account metadata, device information, history and session summaries from that Hub. It does not collect local tool logs, provider login credentials or session transcripts.
-- The Hub URL/preferences stay on the device. The shared secret and pending Live Activity cleanup context use Keychain. Clearing the saved secret is an explicit operation; do not claim that uninstalling necessarily deletes Keychain items.
+- The Hub URL/preferences stay on the device. The shared secret is stored in Keychain. Clearing the saved secret is an explicit operation; do not claim that uninstalling necessarily deletes Keychain items.
 - Widgets read the App Group cache. Account email display labels are masked before that cache is written. The app can display account identity provided by the Hub.
-- If remote Live Activities are enabled, the selected Hub receives a push-to-start token, a separate update token for each activity, random registration IDs and the session name preference. It sends counts and tool identifiers through Apple Push Notification service. If enabled, available session titles and project names are also sent.
+- The app updates ActivityKit locally with counts, tool identifiers and statuses. Session titles and project names appear only when the user opts in. The app writes no settings or activity data to the Hub.
 - There is no analytics/advertising SDK or developer telemetry endpoint in the reviewed iOS source. A developer-operated review or production Hub would need its own data-retention and access policy and may change the store privacy answers.
 
 Publish a real privacy-policy URL and support/contact URL, then expose the privacy policy inside the app. These public URLs and the owner's final App Store Connect privacy declaration are still pending. Answer export-compliance questions for the actual binary; current HTTPS/Keychain usage relies on OS encryption. `ITSAppUsesNonExemptEncryption` is not set yet.
@@ -98,13 +96,13 @@ python3 apps/ios/scripts/verify_release.py \
   '/private/tmp/TokenMonitor-export-unpacked/Payload/Token Monitor.app' --distribution
 ```
 
-The distribution check also requires valid signatures, App Group entitlements, provisioning profiles, a distribution application identifier, disabled debugging entitlement and production APNs on the app. Do not use `--allow-unsigned` for that check. Use Xcode Organizer's Validate App before requesting upload approval.
+The distribution check also requires valid signatures, App Group entitlements, provisioning profiles, a distribution application identifier and a disabled debugging entitlement. Do not use `--allow-unsigned` for that check. Use Xcode Organizer's Validate App before requesting upload approval.
 
 ## TestFlight acceptance and review access
 
 Use the signed Release build on a physical iPhone. Check first launch/local-network permission, HTTPS and LAN Hub connection, invalid/changed secret, reconnect/offline/stale states, hidden/multiple provider accounts, every Widget size and system Clear/Tinted appearance, Lock Screen accessories, Dynamic Island and device restart. Test at least one supported iPad layout if iPad remains a target.
 
-Verify production APNs with the app backgrounded and terminated, including the generic start alert, the subsequent update token, disabling session names, stale expiry, the last session ending and the next session starting without reopening the app. Check dismissal, Update now, disabling Live Activity and switching Hubs. Test foreground starts with APNs disabled and with APNs configured but delivery interrupted. Restore delivery and verify only one card remains after a delayed remote start. A Simulator local Activity or a successful registration response is not proof of remote delivery. Keep the review Hub available throughout review and document the supported Hub build/protocol.
+Start a running or waiting session with the app open and check the Lock Screen and Dynamic Island. Check title privacy, dismissal, Update now, stale expiry and ending on a fresh idle reading. Verify that disabling Live Activity or switching Hubs removes the existing card. Background refresh timing is controlled by iOS. Start another session while the app is closed and verify that reopening it picks up the session if still active. Keep the review Hub available throughout review and document the supported Hub build.
 
 The Release build omits the `--sample-data` launch mode; Debug screenshots do not give App Review access. Prepare an isolated, public HTTPS review Hub with synthetic data and a dedicated read-only review credential, or explicitly implement and disclose a full review demo mode before submission. Never supply personal/provider credentials or production-user data.
 

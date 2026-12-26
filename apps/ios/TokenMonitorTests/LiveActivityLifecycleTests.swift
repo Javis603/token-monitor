@@ -46,20 +46,13 @@ struct LiveActivityLifecycleTests {
         #expect(next.isConfirmedIdle)
     }
 
-    @Test func remoteSessionUsesTheSameActivityKitSchemaAsLocalUpdates() throws {
-        let decoder = JSONDecoder()
-        let attributes = try decoder.decode(TokenMonitorActivityAttributes.self, from: Data(
-            #"{"startID":"start-7C4D9D4A-0A57-4E7A-AF7B-4A2D5C3A0D8F"}"#.utf8
-        ))
-        #expect(attributes.startID == "start-7C4D9D4A-0A57-4E7A-AF7B-4A2D5C3A0D8F")
-        let state = try decoder.decode(ActivityState.self, from: Data("""
-        {"updatedAt":821692800,"sourceStale":false,"agents":{
-            "running":0,"waiting":1,"clients":["codex"],"rows":[{"client":"codex","waiting":true}]
-        }}
-        """.utf8))
-        let frame = snapshot(.init(running: 0, clients: ["codex"], waiting: 1,
-                                   rows: [.init(client: "codex", waiting: true)]))
-        #expect(state == LiveActivityController.contentState(snapshot: frame, preferences: .default, now: now))
+    @Test func restoredActivityRequiresTheSameHubAndCredentials() throws {
+        let owner = Data([1, 2, 3])
+        let encoded = try JSONEncoder().encode(TokenMonitorActivityAttributes(owner: owner))
+        let attributes = try JSONDecoder().decode(TokenMonitorActivityAttributes.self, from: encoded)
+        #expect(attributes.belongs(to: owner))
+        #expect(!attributes.belongs(to: Data([4, 5, 6])))
+        #expect(!attributes.belongs(to: nil))
     }
 
     @Test func incompleteOrStaleReadingsNeitherStartNorEndAnActivity() {

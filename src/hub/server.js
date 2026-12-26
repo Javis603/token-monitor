@@ -49,13 +49,6 @@ const { isAuthorized, readJsonBody, sendJson, sendText } = require('../shared/ht
 const { loadDotEnv, parseArgs, projectRoot, readJson, writeJsonAtomic } = require('../shared/config');
 const { openHubDatabase } = require('./sqliteStore');
 
-const {
-  deliverLiveActivities, replaceLiveActivityRegistration,
-  recoverActivityDevice,
-  normalizeLiveActivityRegistration
-} = require('../shared/liveActivity');
-const { createLiveActivityPushClientFromEnv } = require('./liveActivityPush');
-
 const DEFAULT_DATABASE = path.join(projectRoot(), 'data', 'devices.sqlite');
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 const SHUTDOWN_DRAIN_TIMEOUT_MS = 5000;
@@ -81,8 +74,7 @@ function createHub({
   persistIntervalMs = 0,
   dataFile = DEFAULT_DATABASE,
   legacyFile = dataFile === DEFAULT_DATABASE ? path.join(projectRoot(), 'data', 'devices.json') : undefined,
-  logger = console,
-  apns = createLiveActivityPushClientFromEnv({ logger })
+  logger = console
 } = {}) {
   if (!Number.isFinite(persistIntervalMs) || persistIntervalMs < 0 || persistIntervalMs > 2147483647) {
     throw new RangeError('persistIntervalMs must be a finite number between 0 and 2147483647 milliseconds');
@@ -114,7 +106,6 @@ function createHub({
     store.devices = Object.assign(Object.create(null), store.devices);
     store.syncTitlePolicies = Object.assign(Object.create(null), store.syncTitlePolicies || {});
     store.syncSettings = Object.assign(Object.create(null), store.syncSettings || {});
-    store.liveActivities = Object.assign(Object.create(null), store.liveActivities || {});
     store.fixedRanges = Object.assign(Object.create(null), store.fixedRanges || {});
     store.projectPages = Object.assign(Object.create(null), store.projectPages || {});
     const beforeCleanup = JSON.stringify([store.devices, store.syncTitlePolicies, store.fixedRanges]);
@@ -218,7 +209,6 @@ function createHub({
       throw error;
     }
     queueStatsBroadcast('fixed-ranges');
-    if (store.devices[id]?.sessionDetailsOmitted) scheduleLiveActivityPush();
   }
   const bindHost = resolveBindHost(host, secret);
   const uploadBaselines = createUploadBaselines();
@@ -291,12 +281,6 @@ function createHub({
   let broadcastTimer = null;
   let queuedListenerReason = '';
   let lastSseContentKey = '';
-  let liveActivityPushTimer = null;
-  let liveActivityRefreshTimer = null;
-  let liveActivityPushPromise = null;
-  let liveActivityPushPending = false;
-  const lastActivityPush = new Map();
-  let stopped = false;
   let lastSseStats = null;
   let streamRevision = 0;
 
@@ -378,96 +362,6 @@ function createHub({
     }, Math.max(0, Number(broadcastDelayMs) || 0));
   }
 
-  function scheduleLiveActivityPush() {
-    if (stopped || !apns?.enabled || Object.keys(store.liveActivities).length === 0) return;
-    liveActivityPushPending = true;
-    if (liveActivityPushTimer || liveActivityPushPromise) return;
-    liveActivityPushTimer = setTimeout(() => {
-      liveActivityPushTimer = null;
-      if (stopped) return;
-      liveActivityPushPending = false;
-      // Build at dispatch, not ingest time: a coalesced batch must use latest data.
-      liveActivityPushPromise = dispatchLiveActivityUpdates()
-        .catch((error) => logger.warn?.(`ActivityKit push update failed: ${error.message}`))
-        .finally(() => {
-          liveActivityPushPromise = null;
-          if (liveActivityPushPending) scheduleLiveActivityPush();
-        });
-    }, 0);
-  }
-
-  async function dispatchLiveActivityUpdates() {
-    const devices = [];
-    const now = Date.now();
-    for (const device of Object.values(store.devices)) {
-      const snapshot = device.sessionDetailsOmitted && getFixedRanges(device.deviceId);
-      devices.push(snapshot
-        ? await recoverActivityDevice(device, snapshot, page => snapshot.pages[page], now)
-        : device);
-    }
-    if (stopped) return;
-    const stats = aggregateDevices(devices, staleAfterMs, now);
-    const refreshAt = await pushLiveActivityStats(stats);
-    if (!stopped) scheduleLiveActivityRefresh(refreshAt);
-  }
-
-  // Session expiry and heartbeats must also run when ingest goes quiet.
-  function scheduleLiveActivityRefresh(refreshAt) {
-    if (liveActivityRefreshTimer) clearTimeout(liveActivityRefreshTimer);
-    liveActivityRefreshTimer = null;
-    if (refreshAt === null) return;
-    liveActivityRefreshTimer = setTimeout(() => {
-      liveActivityRefreshTimer = null;
-      scheduleLiveActivityPush();
-    }, Math.max(0, refreshAt - Date.now()));
-    liveActivityRefreshTimer.unref?.();
-  }
-
-  async function pushLiveActivityStats(stats) {
-    const registrations = Object.values(store.liveActivities);
-    if (!registrations.length || !apns?.enabled) return null;
-    return deliverLiveActivities(stats, registrations, apns, (previous, next) => {
-      if (stopped || store.liveActivities[previous.activityID] !== previous) return false;
-      saveLiveActivity(previous.activityID, next);
-      return true;
-    }, message => logger.warn?.(message), lastActivityPush);
-  }
-
-  function saveLiveActivity(id, next) {
-    const previous = store.liveActivities[id];
-    if (next) store.liveActivities[id] = next;
-    else delete store.liveActivities[id];
-    try { persist(); } catch (error) {
-      if (previous) store.liveActivities[id] = previous;
-      else delete store.liveActivities[id];
-      throw error;
-    }
-  }
-
-  function registerLiveActivity(input, pushToStart = false) {
-    const registration = normalizeLiveActivityRegistration(input, pushToStart);
-    const id = registration.activityID;
-    saveLiveActivity(id, replaceLiveActivityRegistration(registration, store.liveActivities[id]));
-    scheduleLiveActivityPush();
-    return registration;
-  }
-
-  function unregisterLiveActivity(activityID) {
-    const key = normalizedActivityID(activityID);
-    const existed = Boolean(store.liveActivities[key]);
-    if (existed) saveLiveActivity(key, null);
-    lastActivityPush.delete(key);
-    return existed;
-  }
-
-  function normalizedActivityID(value) {
-    const activityID = String(value || '').trim();
-    if (!activityID || activityID.length > 128 || !/^[A-Za-z0-9_-]+$/.test(activityID)) {
-      throw new Error('invalid_live_activity_id');
-    }
-    return activityID;
-  }
-
   // Transport-agnostic core: both the HTTP POST handler and the same-process
   // widget call these, so a host-mode widget never has to loopback to itself.
   function ingest(payload) {
@@ -509,7 +403,6 @@ function createHub({
     if (previous?.updatedAt !== record.updatedAt || dayChanged || projectsChanged) fixedRangeUploads.discard(deviceId);
     if (previous?.allTimeProjectsRevision !== record.allTimeProjectsRevision) projectUploads.discard(deviceId);
     queueStatsBroadcast('ingest');
-    scheduleLiveActivityPush();
     return withoutFixedRangeObservation(record);
   }
 
@@ -537,7 +430,6 @@ function createHub({
     fixedRangeUploads.discard(deviceId);
     projectUploads.discard(deviceId);
     broadcastStats('delete');
-    scheduleLiveActivityPush();
   }
 
   function getSyncContent() {
@@ -598,7 +490,6 @@ function createHub({
     }
     fixedRangeUploads.discard(deviceId);
     broadcastStats('sync-titles');
-    if (scrubTitles) scheduleLiveActivityPush();
     return next;
   }
 
@@ -681,7 +572,6 @@ function createHub({
         hubBuild: currentHubBuild('node-hub'),
         deviceCount: Object.keys(store.devices).length,
         secretRequired: Boolean(secret),
-        liveActivityPushEnabled: Boolean(apns?.enabled),
         now: new Date().toISOString()
       });
     }
@@ -782,44 +672,6 @@ function createHub({
       return sendJson(res, 200, projectLimitPlanLabels({ devices: devicesForRequest(getDevices(), url.searchParams) }, getSyncSettings('limitAccountPresentation').value));
     }
     if (req.method === 'GET' && url.pathname === '/api/history') return sendJson(res, 200, getHistory());
-
-    if (req.method === 'POST' && (url.pathname === '/api/live-activities/register' || url.pathname === '/api/live-activities/register-start')) {
-      try {
-        const registration = registerLiveActivity(await readJsonBody(req), url.pathname.endsWith('/register-start'));
-        return sendJson(res, 200, {
-          ok: true,
-          activityID: registration.activityID,
-          pushEnabled: Boolean(apns?.enabled)
-        });
-      } catch (error) {
-        if (error.code === 'payload_too_large') {
-          res.shouldKeepAlive = false;
-          return sendJson(res, 413, { error: 'payload_too_large' }, { connection: 'close' });
-        }
-        if (error instanceof SyntaxError || error.message.startsWith('Invalid JSON body:')) {
-          return sendJson(res, 400, { error: 'bad_request' });
-        }
-        if (error.message === 'invalid_live_activity_registration') {
-          return sendJson(res, 400, { error: error.message });
-        }
-        throw error;
-      }
-    }
-
-    if (req.method === 'DELETE' && url.pathname.startsWith('/api/live-activities/')) {
-      try {
-        const activityID = normalizedActivityID(
-          decodeURIComponent(url.pathname.slice('/api/live-activities/'.length))
-        );
-        unregisterLiveActivity(activityID);
-        return sendJson(res, 200, { ok: true, activityID });
-      } catch (error) {
-        if (error instanceof URIError || error.message === 'invalid_live_activity_id') {
-          return sendJson(res, 400, { error: error.message });
-        }
-        throw error;
-      }
-    }
 
     if (req.method === 'GET' && url.pathname === '/api/stats/stream') {
       const stats = getStats();
@@ -974,13 +826,11 @@ function createHub({
     if (stopPromise) return Promise.reject(new Error('Hub is stopping'));
     if (sqlite && !database) store = loadStore();
     stopping = false;
-    stopped = false;
     return new Promise((resolve, reject) => {
       const onError = (err) => { server.off('listening', onListening); reject(err); };
       const onListening = () => {
         server.off('error', onError);
         if (persistPending) queuePersist();
-        scheduleLiveActivityPush();
         resolve();
       };
       server.once('error', onError);
@@ -992,13 +842,6 @@ function createHub({
   function stop() {
     if (stopPromise) return stopPromise;
     stopping = true;
-    stopped = true;
-    apns?.close?.();
-    liveActivityPushPending = false;
-    if (liveActivityPushTimer) clearTimeout(liveActivityPushTimer);
-    liveActivityPushTimer = null;
-    if (liveActivityRefreshTimer) clearTimeout(liveActivityRefreshTimer);
-    liveActivityRefreshTimer = null;
     const operation = new Promise((resolve, reject) => {
       clearTimeout(persistTimer);
       persistTimer = null;
@@ -1034,7 +877,6 @@ function createHub({
 
   return {
     start, stop, server, getStats, getHistory, getDevices, ingest, deleteDevice, onStats, bindHost,
-    registerLiveActivity, unregisterLiveActivity,
     getSubscriptions, setSubscriptions, getSyncContent, getSyncSettings, setSyncSettings, setSyncTitlePolicy,
     acceptProjectPage,
     getProjectPages,

@@ -76,9 +76,7 @@ struct AppShellView: View {
         Binding { navigation.paths[tab] ?? [] } set: { navigation.paths[tab] = $0 }
     }
 
-    /// One last fetch and Live Activity update while the system still grants
-    /// time; remote pushes take over afterwards. An unreachable Hub outlasts
-    /// that time, and the system ends an app whose task has not finished.
+    /// Cancel the final refresh if iOS runs out of background execution time.
     private func refreshBeforeSuspension() {
         let refresh = Task { await store.refresh() }
         let taskID = UIApplication.shared.beginBackgroundTask { refresh.cancel() }

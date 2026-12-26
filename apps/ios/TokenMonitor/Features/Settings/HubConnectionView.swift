@@ -4,7 +4,6 @@ import SwiftUI
 struct HubConnectionView: View {
     @Environment(ConnectionSettings.self) private var settings
     @Environment(TokenMonitorStore.self) private var store
-    @Environment(LiveActivityController.self) private var liveActivity
 
     var body: some View {
         @Bindable var settings = settings
@@ -14,7 +13,6 @@ struct HubConnectionView: View {
                     ForEach(settings.savedURLs, id: \.self) { url in
                         Button {
                             if let config = settings.select(url) {
-                                liveActivity.configure(config)
                                 store.configure(config)
                             }
                         } label: {
@@ -54,7 +52,6 @@ struct HubConnectionView: View {
 
                 Button {
                     guard let configuration = settings.save() else { return }
-                    liveActivity.configure(configuration)
                     store.configure(configuration)
                 } label: {
                     Text("Save & Connect").frame(maxWidth: .infinity)

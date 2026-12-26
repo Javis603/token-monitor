@@ -8,8 +8,6 @@
     </array>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
-	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
-	<true/>
 	<key>CFBundleDisplayName</key>
 	<string>Token Monitor</string>
 	<key>CFBundleDevelopmentRegion</key>

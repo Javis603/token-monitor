@@ -83,7 +83,6 @@ nonisolated struct SessionListEntry: Identifiable, Sendable {
     ) -> [SessionListEntry] {
         let ordered = sessions.filter { key, value in
             // Same session partition as desktop; background runs are source-tagged, never title-guessed.
-            !(value.native == true && value.tokenDataUnavailable == true && value.liveActivity?.expiryAt(now: now) == nil) &&
             !(value.client == "reasonix" && key.contains("reasonix-stats:")) &&
             (includeZeroUsage || value.measuredTokens != 0 || value.liveActivity?.expiryAt(now: now) != nil || activity?[key]?.expiryAt(now: now) != nil) && (value.matches(query)
                 || (value.isBackgroundReview && "Codex Auto Review".localizedStandardContains(query))

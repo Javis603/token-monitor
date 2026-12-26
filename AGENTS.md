@@ -38,7 +38,6 @@ Start with the section for the behavior you are changing. Follow other links onl
 | Add or rename a limits provider | [Limits checklist](docs/providers/README.md#adding-a-limits-provider) |
 | Desktop windows, publication or plugins | [Desktop](docs/architecture/desktop.md) or [publication](docs/architecture/desktop.md#publication) |
 | Hub persistence, sync or subscriptions | [Storage](docs/architecture/hub-sync.md#storage-and-shutdown), [sync](docs/architecture/hub-sync.md#shared-sync-content) or [subscriptions](docs/architecture/hub-sync.md#shared-subscriptions) |
-| iOS app | [Structure](apps/ios/README.md#architecture) and [design rules](apps/ios/DESIGN.md) |
 | Device wire fields or HTTP endpoints | Matching endpoint in [API](docs/API.md). For ingest start with the [field index](docs/API.md#post-apiingest) |
 
 Before changing runtime behavior, identify the relevant entry point, authoritative implementation, and affected callers. Scale investigation to the task; resolve any mismatch with documented contracts before editing.

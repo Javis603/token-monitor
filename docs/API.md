@@ -24,49 +24,6 @@ The Node hub is header-only. The Cloudflare Worker still accepts `?secret=` as a
 
 During Node Hub shutdown, new requests are rejected with `503`, `{ "error": "hub_stopping" }` and `Connection: close`, including requests completed on previously connected sockets. A client still sending a request body may instead observe a closed or reset connection before it receives the response. Already-admitted uploads can finish during the drain period; remaining HTTP connections are force-closed after a five-second timer target. Pending usage is saved before and after draining. This lifecycle response does not apply to the Cloudflare Worker.
 
-## `POST /api/live-activities/register-start`
-
-Registers an ActivityKit push-to-start token at the authenticated Hub. Generate one random `start-<UUID>` per opt-in at a Hub and keep the ID when iOS rotates the token.
-
-```json
-{
-  "activityID": "start-7C4D9D4A-0A57-4E7A-AF7B-4A2D5C3A0D8F",
-  "token": "<hex ActivityKit push-to-start token>",
-  "showSessionNames": false
-}
-```
-
-The first fresh, complete reading with running or waiting conversations triggers a priority 10 ActivityKit `start` with `input-push-token: 1`, the subscription ID in `attributes.startID` and a generic localized alert. Expiration 0 prevents deferred alerts. A linked activity already on the phone consumes the same start. The Hub remembers this across restarts and token rotation. Only a fresh, complete idle reading re-arms the subscription.
-
-## `POST /api/live-activities/register`
-
-Registers the ActivityKit update token of a running activity at the authenticated Hub. Include the subscription in `startID` for both local and remote starts when available.
-
-```json
-{
-  "activityID": "example-activity",
-  "token": "<hex ActivityKit update token>",
-  "startID": "start-7C4D9D4A-0A57-4E7A-AF7B-4A2D5C3A0D8F",
-  "showSessionNames": false
-}
-```
-
-Both registration endpoints return `{ "ok": true, "activityID": "…", "pushEnabled": true }`. The flag reports APNs configuration. Delivery is best-effort. Re-registering replaces the token and name preference. IDs allow 1–128 ASCII letters, digits, underscores or hyphens. The `start-<UUID>` format is reserved for subscriptions. Tokens are even-length hexadecimal strings of 32–4096 characters. Invalid registrations return `400`. Node applies the ingest body limit and returns `413` when exceeded.
-
-The ActivityKit `content-state` contains only session information.
-
-- `updatedAt` is the source timestamp in seconds since 2001-01-01 UTC. `sourceStale` flags outdated observations. APNs uses Unix seconds for `timestamp` and `stale-date`. The stale deadline is 15 minutes after the source timestamp or earlier for an already stale source.
-- `agents.running` and optional `agents.waiting` count conversation groups using macOS grouping rules. A running member takes precedence over waiting. `clients` lists up to three distinct active tools. Up to five `rows` show waiting conversations first, then running ones, newest first within each status. Each row has `client` and `waiting`. Only explicit `showSessionNames: true` permits `title` and `project`.
-- When inline session details are missing, the Hub checks daily pages from the same observation. With details still missing, `agents.incomplete` marks counts as lower bounds. Neither incomplete nor stale data can start or end an activity. A confirmed idle reading ends it with immediate dismissal.
-
-Both backends serialize batches and send the latest state. First updates, changes to counts, tools or completeness, and end events use priority 10. Name-only changes and four-minute heartbeats use priority 5. Unchanged observations otherwise skip delivery. The Hub schedules lease and inactivity deadlines even without ingest. Heartbeats preserve the source timestamp. Deduplication of updates is in memory, so a restart can resend the current state.
-
-The content-state budget is 3,500 UTF-8 bytes. Drop names before rows to preserve counts. Both transports enforce APNs’ 4,096-byte body limit. Updates expire after 15 minutes. Invalid tokens are removed only if the registration is still current. Network failures leave the registration available for the next data update.
-
-## `DELETE /api/live-activities/{activityID}`
-
-Removes the specified update token or push-to-start subscription. The app retires only the update token when an activity ends. Disabling Live Activity or switching Hubs retires both at the original destination.
-
 ## `GET /api/health`
 
 Health check. Does not require authentication.
@@ -91,7 +48,6 @@ Example response:
   },
   "deviceCount": 2,
   "secretRequired": true,
-  "liveActivityPushEnabled": true,
   "now": "2026-05-18T00:00:00.000Z"
 }
 ```
@@ -481,8 +437,6 @@ When a producer supplies a complete activity calendar, `history.dailyTotalsRevis
 When the producer omits an oversized `allTime.projects` rollup, it can include `allTimeProjectsRevision`, a SHA-256 hex digest of the JSON array of project tuples sorted by project key. A supporting Hub acknowledges `allTimeProjectPages: 1` and returns the current readable revision or null as `allTimeProjectsRevision`. If the revisions differ, the producer sends pages in order with `deviceId` in the query and `{revision, page, pageCount, rows}` in the body. A page is limited to 512 KiB of rows and a publication to 32 pages. Only a complete publication matching the device's accepted revision is readable. Restart an interrupted upload at page zero. An unchanged rollup can be reused after a new usage observation. For a page whose ordered keys match the previously published page, a producer can send `baseRevision` and changed rows as `changes` in place of `rows`. A missing base returns 409. Retry with full pages starting at page zero.
 
 Authenticated stats expose the readable revisions as `allTimeProjectRevisions`. GET with `deviceId` returns the revision and page count. Fetch each zero-based `page` with the same `revision`, then verify the digest before using the rollup. The Hub removes the stored pages when the device is deleted or turns off Projects. Legacy readers continue to use the inline rollup and its omission marker.
-
-On an ordinary usage upload, a device may include `pendingAntigravityActivity`, a map of ACP session IDs to running observation timestamps before the first measured tokens. Authenticated stats retain up to 64 entries per device. Readers expire each observation after 30 seconds and prefer a measured session with the same identity. These observations carry no titles or accounting totals.
 
 ## `GET /api/stats`
 

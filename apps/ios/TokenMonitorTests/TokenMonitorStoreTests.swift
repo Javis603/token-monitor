@@ -174,21 +174,6 @@ struct TokenMonitorStoreTests {
         #expect(stats.usageDevices(for: .allTime, now: now).first?.period(.allTime).totalTokens == 42)
     }
 
-    @Test func resumedArchivedAntigravityKeepsCountersAndExpiresWithLease() throws {
-        let now = try #require(Date.hubTimestamp(from: "2026-12-02T12:00:00Z"))
-        var stats = try JSONDecoder().decode(HubStats.self, from: Data("""
-        {"periods":{"today":{"totalTokens":42,"sessions":{"antigravity:x":{"client":"antigravity","sessionId":"x",
-          "archived":true,"lastUsedAt":"2026-12-02T11:59:00Z","totalTokens":42,"costUsd":2}}}},
-         "devices":[{"deviceId":"a","pendingAntigravityActivity":{"x":"2026-12-02T12:00:00Z"}}]}
-        """.utf8))
-        stats.includePendingActivity(now: now)
-        let row = try #require(stats.period(.today).sessions?["antigravity:x"])
-        #expect(row.totalTokens == 42 && row.costUsd == 2)
-        #expect(row.activityState(at: now) == .running)
-        #expect(row.activityState(at: now.addingTimeInterval(30)) == .idle)
-        #expect(TokenMonitorSharedPayload.Snapshot.make(stats: stats, history: .empty, now: now).agents?.running == 1)
-    }
-
     @Test func connectionNoticeSuppressesTransientRetriesAndStaysVisibleUntilRecovery() async throws {
         let store = TokenMonitorStore(systemSurfaces: RecordingSurfaces(), connectionNoticeDelay: .milliseconds(30))
         store.stats = try stats(10)

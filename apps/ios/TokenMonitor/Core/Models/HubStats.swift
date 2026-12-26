@@ -82,40 +82,6 @@ nonisolated struct HubStats: Decodable, Sendable {
 }
 
 extension HubStats {
-    mutating func includePendingActivity(now: Date = .now) {
-        guard var today = periods?["today"] else { return }
-        let measured = today.sessions ?? [:]
-        var sessions = measured
-        for device in devices ?? [] {
-            for (id, observedAt) in device.pendingAntigravityActivity ?? [:] {
-                let key = "antigravity:\(id)"
-                let live = LiveSessionActivity(state: "running", observedAt: observedAt)
-                guard measured[key] == nil || measured[key]?.isArchived == true,
-                      live.expiryAt(now: now) != nil,
-                      live.canReplace(sessions[key]?.liveActivity, now: now) else { continue }
-                var row = measured[key] ?? SessionUsage(client: "antigravity", sessionId: id, title: nil, projectLabel: nil,
-                    totalTokens: 0, costUsd: 0, messageCount: nil, outputTokens: nil,
-                    timedOutputTokens: nil, timedDurationMs: nil, lastUsedAt: nil, startedAt: observedAt,
-                    contextTokens: nil, contextWindow: nil, turnEnded: nil, tokenDataUnavailable: true)
-                // The retained accounting record can belong to a previous
-                // archived run. Only the new ACP lease proves it is active.
-                row.archived = false
-                row.deleted = false
-                row.sourceDeleted = false
-                row.startedAt = row.startedAt ?? observedAt
-                row.liveActivity = live
-                row.native = true
-                row.sourceDeviceID = device.id
-                row.sourceDeviceName = device.displayName
-                sessions[key] = row
-            }
-        }
-        today.sessions = sessions
-        periods?["today"] = today
-    }
-}
-
-extension HubStats {
     /// Replace each recovered device's inline project contribution as a whole.
     /// Daily pages contain complete project totals, including inline sessions.
     mutating func recoverPeriodDetails(_ key: UsagePeriodKey, readings: [String: UsagePeriod],
@@ -141,15 +107,7 @@ extension HubStats {
                     for (id, row) in missing {
                         owners[id, default: []].append(device.id)
                         if let prior = usage.sessions?[id] {
-                            // A local pending overlay is not measured accounting.
-                            var combined = prior.combiningUsage(with: row, now: now)
-                            if prior.native == true, prior.liveActivity?.expiryAt(now: now) != nil {
-                                combined.native = true
-                                combined.archived = false
-                                combined.deleted = false
-                                combined.sourceDeleted = false
-                            }
-                            usage.sessions?[id] = combined
+                            usage.sessions?[id] = prior.combiningUsage(with: row, now: now)
                         } else {
                             if usage.sessions == nil { usage.sessions = [:] }
                             usage.sessions?[id] = row

@@ -51,9 +51,7 @@ function localDependencySpecifiers(file, source) {
   const messages = linter.verify(source, [{
     languageOptions: {
       ecmaVersion: 'latest',
-      sourceType: file.startsWith('worker/src/') && !file.startsWith('worker/src/shared/')
-        ? 'module'
-        : 'commonjs'
+      sourceType: file === 'worker/src/index.js' ? 'module' : 'commonjs'
     }
   }], { filename: file });
   assert.deepEqual(messages.filter((message) => message.fatal), [], `cannot parse dependencies in ${file}`);

@@ -41,19 +41,6 @@ https://token-monitor-hub.<your-subdomain>.workers.dev
 
 Point each agent and widget at that URL.
 
-### Enable remote Live Activity updates
-
-The Worker can [start, update and end Live Activities](../docs/API.md#post-apilive-activitiesregister-start) through APNs while the iOS app is suspended. Configure the optional ActivityKit provider credentials on
-the Hub (the APNs key must belong to the app's signing team):
-
-```bash
-npx wrangler secret put TOKEN_MONITOR_APNS_KEY_ID
-npx wrangler secret put TOKEN_MONITOR_APNS_TEAM_ID
-npx wrangler secret put TOKEN_MONITOR_APNS_PRIVATE_KEY  # paste the .p8 contents
-```
-
-Set `TOKEN_MONITOR_APNS_BUNDLE_ID` and `TOKEN_MONITOR_APNS_ENVIRONMENT` in `wrangler.toml`. Use `sandbox` for development-signed apps and `production` for distribution-signed apps. The Durable Object keeps delivery and token cleanup alive with `waitUntil`. Its alarm handles inactivity deadlines and low-priority heartbeats. See [delivery and configuration](../docs/configuration.md#ios-live-activity-remote-updates) for the shared Hub behavior.
-
 ### Troubleshooting the one-click deploy
 
 Cloudflare's **Deploy to Cloudflare** button is convenient but has been
@@ -277,9 +264,6 @@ endpoint includes account hashes for de-duplication. When enabled,
 | GET    | `/api/public/stats`        | none   | Public aggregate stats without devices/account ids when `PUBLIC_STATS_ENABLED=1` |
 | GET    | `/api/stats`               | secret | Aggregated stats (today / month / allTime) |
 | GET    | `/api/stats/stream`        | secret | SSE snapshot plus coalesced live changes   |
-| POST   | `/api/live-activities/register-start` | secret | Register an ActivityKit push-to-start token |
-| POST   | `/api/live-activities/register` | secret | Register an ActivityKit update token |
-| DELETE | `/api/live-activities/{activityID}` | secret | Remove an ActivityKit push token         |
 | GET    | `/api/devices`             | secret | Raw per-device records                     |
 | POST   | `/api/ingest`              | secret | Upsert a device's usage summary            |
 | DELETE | `/api/devices/{deviceId}`  | secret | Remove a device record                     |

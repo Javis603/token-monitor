@@ -1,6 +1,6 @@
 import Foundation
 
-nonisolated struct HubConfiguration: Codable, Equatable, Sendable {
+nonisolated struct HubConfiguration: Equatable, Sendable {
     let baseURL: URL
     let secret: String
 

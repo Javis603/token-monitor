@@ -6,7 +6,7 @@ struct ActivityContext {
     let isStale: Bool
 
     init(state: ActivityState, preferences: TokenMonitorSharedPayload.Preferences, isStale: Bool, now: Date = .now) {
-        // Recheck the local privacy preference even for a push already in flight.
+        // Respect the latest privacy preference even when showing an older snapshot.
         self.state = preferences.showSessionNames ? state : state.hidingNames()
         locale = Self.locale(for: preferences.languageCode ?? "auto")
         self.isStale = isStale || state.sourceStale || state.updatedAt > now

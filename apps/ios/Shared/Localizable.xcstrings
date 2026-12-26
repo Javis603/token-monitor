@@ -931,41 +931,6 @@
         }
       }
     },
-    "A session is active." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "A session is active."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "アクティブなセッションがあります。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "활성 세션이 있습니다."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "有会话正在活动。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "有會話正在進行。"
-          }
-        }
-      }
-    },
     "About" : {
       "localizations" : {
         "ja" : {
@@ -4152,40 +4117,6 @@
         }
       }
     },
-    "Hub accepted the Activity, but APNs remote updates are not configured." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Hub accepted the Activity, but APNs remote updates are not configured."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "HubはActivityを受け付けましたが、APNsリモート更新が設定されていません。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "허브가 활동을 수락했지만 APNs 원격 업데이트가 구성되지 않았습니다."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Hub 已接受 Activity，但未配置 APNs 远程更新。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Hub 已接受 Activity，但未設定 APNs 遠端更新。"
-          }
-        }
-      }
-    },
     "Hub Connection" : {
       "localizations" : {
         "ja" : {
@@ -4297,40 +4228,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Hub 已離線。%@"
-          }
-        }
-      }
-    },
-    "Hub registration failed; remote updates are unavailable." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Hub registration failed; remote updates are unavailable."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Hubの登録に失敗しました。リモート更新は利用できません。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "허브 등록 실패 — 원격 업데이트를 사용할 수 없습니다."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Hub 注册失败；远程更新不可用。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Hub 註冊失敗；無法使用遠端更新。"
           }
         }
       }
@@ -5796,37 +5693,37 @@
         }
       }
     },
-    "Names can appear on the Lock Screen and Dynamic Island. Remote updates send them through Apple’s push service." : {
+    "Session titles and project names can appear on the Lock Screen and Dynamic Island." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Names can appear on the Lock Screen and Dynamic Island. Remote updates send them through Apple’s push service."
+            "value" : "Session titles and project names can appear on the Lock Screen and Dynamic Island."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "タイトルとプロジェクト名はロック画面とDynamic Islandに表示されます。リモート更新ではAppleのプッシュ通知サービスを経由して送信されます。"
+            "value" : "ロック画面と Dynamic Island にセッションのタイトルとプロジェクト名が表示されることがあります。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "제목과 프로젝트 이름이 잠금 화면과 Dynamic Island에 표시될 수 있습니다. 원격 업데이트 시 Apple 푸시 알림 서비스를 통해 전송됩니다."
+            "value" : "잠금 화면과 Dynamic Island에 세션 제목과 프로젝트 이름이 표시될 수 있습니다."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "标题和项目名称可能会显示在锁定屏幕和灵动岛上。远程更新时会通过 Apple 推送服务发送这些信息。"
+            "value" : "会话标题和项目名称可能会显示在锁定屏幕和灵动岛上。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "標題和專案名稱可能會顯示在鎖定畫面和動態島上。遠端更新時會透過 Apple 推播服務傳送這些資料。"
+            "value" : "會話標題和專案名稱可能會顯示在鎖定畫面和動態島上。"
           }
         }
       }
@@ -6741,37 +6638,37 @@
         }
       }
     },
-    "Live Activity starts when the app is open and ends when all sessions stop. With APNs, your Hub can also start it in the background and notify you." : {
+    "Open the app to start tracking active sessions. Background updates depend on iOS." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Live Activity starts when the app is open and ends when all sessions stop. With APNs, your Hub can also start it in the background and notify you."
+            "value" : "Open the app to start tracking active sessions. Background updates depend on iOS."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "アプリを開くと進行中のセッションがライブアクティビティに表示され、すべてのセッションが終了すると消えます。APNs を設定すると、Hub がバックグラウンドでも開始して通知します。"
+            "value" : "アプリを開くと進行中のセッションの追跡が始まります。バックグラウンドでの更新は iOS が管理します。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "앱을 열면 진행 중인 세션이 실시간 현황에 표시되고 모든 세션이 끝나면 사라집니다. APNs를 설정하면 Hub가 백그라운드에서도 실시간 현황을 시작하고 알림을 보낼 수 있습니다."
+            "value" : "앱을 열면 진행 중인 세션 추적이 시작됩니다. 백그라운드 업데이트 시점은 iOS가 결정합니다."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "打开 App 时，如有进行中的会话，就会显示实时活动。所有会话结束后会自动收起。配置 APNs 后，Hub 还可在后台启动并通知你。"
+            "value" : "打开 App 即可跟踪进行中的会话。后台更新时机由 iOS 决定。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "開啟 App 時，如有進行中的會話，就會顯示即時動態。所有會話結束後會自動收起。設定 APNs 後，Hub 亦可在背景啟動並通知你。"
+            "value" : "開啟 App 即可追蹤進行中的會話。背景更新時間由 iOS 決定。"
           }
         }
       }
@@ -7710,40 +7607,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "剩餘"
-          }
-        }
-      }
-    },
-    "Remote push active" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Remote push active"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "リモートプッシュ有効"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "원격 푸시 활성화됨"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "远程推送已启用"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "遠端推送已啟用"
           }
         }
       }
@@ -10757,40 +10620,6 @@
         }
       }
     },
-    "Updating locally" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Updating locally"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ローカルで更新中"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "로컬로 업데이트 중"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "本地更新中"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "本機更新中"
-          }
-        }
-      }
-    },
     "Usable at a limit only" : {
       "localizations" : {
         "ja" : {
@@ -11174,110 +11003,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "等待中"
-          }
-        }
-      }
-    },
-    "Waiting for an APNs push token." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Waiting for an APNs push token."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "APNsプッシュトークンを待機しています。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "APNs 푸시 토큰을 기다리는 중입니다."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "等待 APNs 推送令牌。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "等待 APNs 推送權杖。"
-          }
-        }
-      }
-    },
-    "Session tracking can only start while the app is open." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Session tracking can only start while the app is open."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "アプリを開いているときのみセッションの追跡を開始できます。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "앱이 열려 있을 때만 세션 추적을 시작할 수 있습니다."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅在 App 打开时才能开始跟踪会话。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "只可在 App 開啟時開始追蹤會話。"
-          }
-        }
-      }
-    },
-    "Automatic start configured" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Automatic start configured"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "自動開始は設定済みです"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "자동 시작 설정됨"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已配置自动启动"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已設定自動啟動"
           }
         }
       }

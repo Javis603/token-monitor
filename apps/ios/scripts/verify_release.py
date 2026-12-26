@@ -111,8 +111,6 @@ def verify(product, allow_unsigned=False, distribution=False):
             errors.append(f"{bundle.name}: missing distribution application identifier.")
         if not (bundle / "embedded.mobileprovision").is_file():
             errors.append(f"{bundle.name}: missing provisioning profile.")
-        if bundle == app and values.get("aps-environment") != "production":
-            errors.append("App: production APNs signing entitlement is required.")
 
     frameworks = app.rglob("*.framework")
     for framework in frameworks:
@@ -146,7 +144,7 @@ def main():
         print("NOTE: final export/distribution signing is not certified by this run.")
     if errors:
         return 1
-    print("PASS: archive checks passed; account setup, device/APNs acceptance and App Review remain separate.")
+    print("PASS: archive checks passed; account setup, device acceptance and App Review remain separate.")
     return 0
 
 

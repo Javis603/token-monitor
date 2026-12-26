@@ -22,11 +22,6 @@ extension HubDataClient {
     func fetchSubscriptions(configuration: HubConfiguration) async throws -> SubscriptionDocument? { nil }
 }
 
-nonisolated protocol LiveActivityClient: Sendable {
-    func registerLiveActivity(_ payload: LiveActivityRegistrationPayload, configuration: HubConfiguration) async throws -> Bool
-    func unregisterLiveActivity(activityID: String, configuration: HubConfiguration) async throws
-}
-
 // Credentials must never follow an HTTP redirect, even within the same host:
 // a reverse proxy may redirect an authenticated API request to a login service.
 nonisolated final class HubRedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
@@ -40,7 +35,7 @@ nonisolated final class HubRedirectGuard: NSObject, URLSessionTaskDelegate, Send
     }
 }
 
-actor HubClient: HubDataClient, LiveActivityClient {
+actor HubClient: HubDataClient {
     private let session: URLSession
     private let decoder = JSONDecoder()
 
@@ -85,35 +80,6 @@ actor HubClient: HubDataClient, LiveActivityClient {
 
     func fetchAccountPresentation(configuration: HubConfiguration) async throws -> AccountPresentationDocument? {
         try await fetch(AccountPresentationDocument.self, path: "api/sync/settings/limitAccountPresentation", configuration: configuration)
-    }
-
-    func registerLiveActivity(
-        _ payload: LiveActivityRegistrationPayload, configuration: HubConfiguration
-    ) async throws -> Bool {
-        var request = request(path: payload.path, configuration: configuration)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(payload)
-        let (data, response) = try await session.data(for: request, delegate: redirectGuard)
-        try Self.validate(response)
-        let result = try decoder.decode(
-            LiveActivityRegistrationResponse.self,
-            from: data
-        )
-        return result.pushEnabled
-    }
-
-    func unregisterLiveActivity(
-        activityID: String,
-        configuration: HubConfiguration
-    ) async throws {
-        var request = request(
-            path: "api/live-activities/\(activityID)",
-            configuration: configuration
-        )
-        request.httpMethod = "DELETE"
-        let (_, response) = try await session.data(for: request, delegate: redirectGuard)
-        try Self.validate(response)
     }
 
     func statsStream(
@@ -303,21 +269,4 @@ actor HubClient: HubDataClient, LiveActivityClient {
             throw HubClientError.httpStatus(response.statusCode)
         }
     }
-}
-
-/// Only data choices cross to the Hub; presentation stays in the app group.
-nonisolated struct LiveActivityRegistrationPayload: Encodable, Equatable, Sendable {
-    let activityID: String
-    let token: String
-    let showSessionNames: Bool
-    /// Update tokens link to the subscription so foreground starts suppress a duplicate push.
-    let startID: String?
-
-    var path: String {
-        activityID.hasPrefix("start-") ? "api/live-activities/register-start" : "api/live-activities/register"
-    }
-}
-
-nonisolated struct LiveActivityRegistrationResponse: Decodable, Sendable {
-    let pushEnabled: Bool
 }
