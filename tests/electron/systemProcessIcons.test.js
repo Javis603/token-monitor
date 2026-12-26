@@ -15,22 +15,28 @@ test('clearing process icons drops queued work without starting a second loader'
     iconKey: pid => String(pid),
     async artwork(key) {
       calls.push(key);
-      if (key === '1') await once(first, 'done');
+      if (calls.length === 1) {
+        await once(first, 'done');
+        return 'old-icon';
+      }
       return 'icon-' + key;
     }
   });
   icons.decorate([{ pid: 1 }, { pid: 2 }]);
   await settle();
   icons.clear();
-  icons.decorate([{ pid: 3 }, { pid: 3 }]);
+  icons.decorate([{ pid: 1 }, { pid: 3 }, { pid: 3 }]);
   await settle();
   assert.deepEqual(calls, ['1']);
 
   first.emit('done');
   await settle();
+  assert.deepEqual(icons.decorate([{ pid: 1 }]), [{ pid: 1 }], 'the old result was discarded');
   t.mock.timers.runAll();
   await settle();
-  assert.deepEqual(calls, ['1', '3']);
-  assert.deepEqual(icons.decorate([{ pid: 3 }, { pid: 1 }]), [{ pid: 3, icon: 'icon-3' }, { pid: 1 }]);
+  t.mock.timers.runAll();
+  await settle();
+  assert.deepEqual(calls, ['1', '1', '3']);
+  assert.deepEqual(icons.decorate([{ pid: 1 }, { pid: 3 }]), [{ pid: 1, icon: 'icon-1' }, { pid: 3, icon: 'icon-3' }]);
   icons.clear();
 });

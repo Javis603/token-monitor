@@ -2,6 +2,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { once } = require('node:events');
 const { samplerClient } = require('../../src/electron/systemMonitor/samplerClient.mts');
 
 test('the sampler worker reads, ranks and groups processes off the calling thread', async () => {
@@ -56,14 +57,23 @@ test('the sampler worker exits once nothing has read for the idle period', async
 test('a stalled sampler releases all readers even when another surface asks for data', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const client = samplerClient();
+  const replacement = samplerClient();
   try {
     // Advance time before the worker can deliver any messages.
+    const started = once(process, 'worker');
     const first = client.sample();
+    const [worker] = await started;
+    worker.ref();
+    const exited = once(worker, 'exit');
     t.mock.timers.tick(9000);
     const second = client.rank();
     t.mock.timers.tick(1000);
     await Promise.all([assert.rejects(first, /timed out/), assert.rejects(second, /timed out/)]);
-  } finally { client.close(); }
+    client.close();
+    await assert.rejects(replacement.sample(), /still stopping/);
+    await exited;
+    assert.ok((await replacement.sample()).total > 0);
+  } finally { client.close(); replacement.close(); }
 });
 
 test('the sampler worker forwards the optional IO-read flag', async () => {

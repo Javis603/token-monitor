@@ -41,23 +41,25 @@ export function processIcons(electron: typeof import('electron')) {
 
 export function iconQueue(apps: ReturnType<typeof platformApps>) {
   const icons = new Map<string, string>();
-  const pending = new Set<string>();
+  let pending = new Set<string>();
   // clear() drops demand, but a scheduled or running loader still owns the queue.
   let loading = false;
   async function loadNext() {
-    const key = pending.values().next().value;
+    // A new queue can request the same key while its old artwork is in flight.
+    const queue = pending;
+    const key = queue.values().next().value;
     if (!key || !apps) {
       loading = false;
       return;
     }
     try {
       const image = await apps.artwork(key);
-      if (!pending.has(key)) return;
+      if (queue !== pending) return;
       if (icons.size>=64) icons.delete(icons.keys().next().value || '');
       icons.set(key,image);
     } catch { /* Keep the renderer fallback if the app has disappeared. */ }
     finally {
-      pending.delete(key);
+      queue.delete(key);
       if (pending.size) setTimeout(loadNext, 34);
       else loading = false;
     }
@@ -83,5 +85,5 @@ export function iconQueue(apps: ReturnType<typeof platformApps>) {
       return icon === undefined ? row : {...row,icon};
     });
   }
-  return { decorate, clear() { pending.clear(); icons.clear(); } };
+  return { decorate, clear() { pending = new Set(); icons.clear(); } };
 }

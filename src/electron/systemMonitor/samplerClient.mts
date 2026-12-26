@@ -7,13 +7,16 @@ import type { HostSensors } from './hostSensors.mts';
 type Sampler = ReturnType<typeof createSampler>;
 type Call = { resolve(value: never): void; reject(error: Error): void; deadline: NodeJS.Timeout };
 
+// Toggling monitoring creates a new client, but a native read can outlive
+// terminate(). Only the old worker's exit permits a replacement in this process.
+let stopping: Worker | undefined;
+
 // The sampler, process table and host sensors run in samplerWorker.js. The
 // worker starts on first use and ends on close or once no surface has read for
 // idleMs, so a monitor that was shown and then hidden releases its memory. A
 // crashed or stopped worker is replaced by the next call.
 export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: number; onIdle?: () => void} = {}) {
   let worker: Worker | undefined;
-  let stalled: Worker | undefined;
   let idle: NodeJS.Timeout | undefined;
   let next = 0;
   // Table revisions span worker replacements, so a new worker's first table
@@ -44,7 +47,7 @@ export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: num
     };
     owned.on('error', lost);
     owned.on('exit', () => {
-      if (stalled === owned) stalled = undefined;
+      if (stopping === owned) stopping = undefined;
       lost(Error('sampler worker exited'));
     });
     return owned;
@@ -53,6 +56,7 @@ export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: num
     clearTimeout(idle);
     const owned = worker;
     worker = undefined;
+    if (owned && waiting.size) stopping = owned;
     fail(error);
     if (!owned) return;
     // Terminating a thread skips its cleanup, so let the worker close its
@@ -65,8 +69,7 @@ export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: num
     else if (worker) { stop(); onIdle(); }
   }
   function call<T>(method: string, needIo?: boolean) {
-    // A blocked native call can outlive terminate(). Do not accumulate threads.
-    if (stalled) return Promise.reject<T>(Error('sampler timed out'));
+    if (stopping) return Promise.reject<T>(Error('previous sampler still stopping'));
     clearTimeout(idle);
     idle = setTimeout(rest, idleMs).unref();
     return new Promise<T>((resolve, reject) => {
@@ -75,7 +78,6 @@ export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: num
       try { (worker ?? start()).postMessage({id, method, ...(needIo === undefined ? {} : {needIo})}); } catch (error) { return reject(error as Error); }
       // New requests reset the idle timer, but must not extend a pending read.
       const deadline = setTimeout(() => {
-        stalled = worker;
         stop(Error('sampler timed out'));
       }, 10000).unref();
       waiting.set(id, {resolve, reject, deadline});
