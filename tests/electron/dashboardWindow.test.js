@@ -27,7 +27,7 @@ test('dashboard session drawer shows exact usage per reply and escapes prompt pr
   const detail = {
     found: true,
     exchanges: [{
-      promptPreview: '<script>alert(1)</script>', startedAt: '2026-12-01T00:00:00Z',
+      promptPreview: '<em>Review & sort</em>', startedAt: '2026-12-01T00:00:00Z',
       tokens: { total: 1200 },
       turns: [{ tokens: { total: 1200 } }, { tokensAvailable: false }],
       turnCount: 2
@@ -55,8 +55,8 @@ test('dashboard session drawer shows exact usage per reply and escapes prompt pr
   await new Promise(setImmediate);
   assert.match(drawerBody.innerHTML, /Original summary/);
   assert.match(drawerBody.innerHTML, /dashboard\.turnUsage\.title/);
-  assert.match(drawerBody.innerHTML, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
-  assert.doesNotMatch(drawerBody.innerHTML, /<script>/);
+  assert.ok(drawerBody.innerHTML.includes('&lt;em&gt;Review &amp; sort&lt;/em&gt;'));
+  assert.ok(!drawerBody.innerHTML.includes(detail.exchanges[0].promptPreview));
   assert.match(drawerBody.innerHTML, /Reply #1.*1,200/);
   assert.match(drawerBody.innerHTML, /Reply #2.*detailTokenUnavailable/);
   assert.match(drawerBody.innerHTML, /dash-drawer-exchange-reading.*Awaiting first reply/);
