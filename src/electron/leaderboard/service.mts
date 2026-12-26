@@ -432,7 +432,9 @@ export function createLeaderboardService(options: ServiceOptions) {
       const from = member?.since || localDate(now());
       return rows.map(({ source, local, name, days, period }) => {
         const built = days.map(day => buildDay(day, publicModel)).filter(day => Object.keys(day.tools).length);
-        const latest = built.at(-1);
+        // Reuse the redacted upload rows for every selectable day. Only public
+        // model labels belong in the preview, once per key rather than per day.
+        const keys = new Set(built.flatMap(day => Object.keys(day.models)));
         // The App's own figures. The board prices the same tokens from the public list.
         const cost = (day: HistoryDay) => Object.values(day.perClient || {}).reduce((sum, row) => sum + (Number(row.cost) || 0), 0);
         const sum = <Row,>(list: Row[], value: (row: Row) => number) => list.reduce((total, row) => total + value(row), 0);
@@ -440,10 +442,8 @@ export function createLeaderboardService(options: ServiceOptions) {
           source, local, name, ...allTimeTypes(period, built), included: local || !member?.excluded.includes(source),
           days: built.length, firstDate: built[0]?.date || '',
           tokens: sum(built, dayTokens), cost: sum(days, cost),
-          withoutPast: { tokens: sum(built.filter(day => day.date >= from), dayTokens), cost: sum(days.filter(day => day.date >= from), cost) },
-          latest: latest ? { date: latest.date, exact: latest,
-            tools: Object.entries(latest.tools).map(([tool, row]) => ({ name: tool, tokens: row[0], cost: row[5] / 1e6 })),
-            models: Object.entries(latest.models).map(([model, row]) => ({ name: names.get(model) || model, tokens: row[0], cost: row[5] / 1e6 })) } : null
+          withoutPast: { from, tokens: sum(built.filter(day => day.date >= from), dayTokens), cost: sum(days.filter(day => day.date >= from), cost) },
+          daily: built, modelNames: Object.fromEntries([...keys].map(key => [key, names.get(key) || key]))
         };
       });
     },

@@ -36,9 +36,10 @@
 
   /**
    * @typedef {{ name: string, tokens: number, cost: number }} Share
+   * @typedef {{date: string, tools: Record<string, number[]>, models: Record<string, number[]>}} UploadDay
    * @typedef {{
-   *   source: string, local: boolean, name: string, included: boolean, days: number, firstDate: string, tokens: number, cost: number, allTime?: number[],
-   *   withoutPast: { tokens: number, cost: number }, latest: { date: string, exact: object, tools: Share[], models: Share[] } | null
+   *   source: string, local: boolean, name: string, included: boolean, days: number, tokens: number, cost: number, allTime?: number[],
+   *   withoutPast: { from: string, tokens: number, cost: number }, daily: UploadDay[], modelNames: Record<string, string>
    * }} Device
    */
 
@@ -48,28 +49,54 @@
    */
   const restLast = rows => [...rows].sort((a, b) => Number(a.name === 'other') - Number(b.name === 'other'));
 
-  /**
-   * The newest day across the devices that count, added up the way the board shows it.
-   * @param {Device[]} devices
-   */
-  function latestDay(devices, from = '') {
-    const days = devices.flatMap(device => (device.included && device.latest && device.latest.date >= from ? [device.latest] : []));
-    const date = days.map(day => day.date).sort().at(-1);
-    if (!date) return null;
-    /** @param {'tools' | 'models'} kind */
-    const total = kind => {
-      /** @type {Map<string, Share>} */
-      const sums = new Map();
-      for (const day of days) {
-        if (day.date !== date) continue;
-        for (const { name, tokens, cost } of day[kind]) {
-          const sum = sums.get(name) || { name, tokens: 0, cost: 0 };
-          sums.set(name, { name, tokens: sum.tokens + tokens, cost: sum.cost + cost });
-        }
-      }
-      return restLast([...sums.values()].sort((a, b) => b.tokens - a.tokens));
-    };
-    return { date, tools: total('tools'), models: total('models') };
+  /** Both pages count the same devices and the same sharing window. @param {Device[]} devices @param {boolean} past */
+  function sharingTotals(devices, past) {
+    let tokens = 0;
+    let cost = 0;
+    for (const device of devices) {
+      if (!device.included) continue;
+      const usage = past ? device : device.withoutPast;
+      tokens += usage.tokens;
+      cost += usage.cost;
+    }
+    return { tokens, cost };
+  }
+
+  /** A day counts once even when several devices have usage that day. @param {Device[]} devices @param {boolean} past */
+  function sharingDates(devices, past) {
+    const dates = new Set();
+    for (const device of devices) {
+      if (!device.included) continue;
+      for (const { date } of device.daily) if (past || date >= device.withoutPast.from) dates.add(date);
+    }
+    return [...dates].sort().reverse();
+  }
+
+  /** Build the table and JSON from exactly the same rows. @param {Device[]} devices @param {boolean} past @param {string} date */
+  function previewDay(devices, past, date) {
+    const sources = [];
+    /** @type {Map<string, Share>} */
+    const tools = new Map();
+    /** @type {Map<string, Share>} */
+    const models = new Map();
+    /** @param {Map<string, Share>} sums @param {string} name @param {number[]} row */
+    function add(sums, name, row) {
+      const sum = sums.get(name) || { name, tokens: 0, cost: 0 };
+      sum.tokens += row[0];
+      sum.cost += row[5] / 1e6;
+      sums.set(name, sum);
+    }
+    for (const device of devices) {
+      if (!device.included || (!past && date < device.withoutPast.from)) continue;
+      const day = device.daily.find(row => row.date === date);
+      if (!day) continue;
+      sources.push({ id: device.source, ...(past && device.allTime ? { allTime: device.allTime } : {}), days: [day] });
+      for (const [tool, row] of Object.entries(day.tools)) add(tools, tool, row);
+      for (const [key, row] of Object.entries(day.models)) add(models, device.modelNames[key], row);
+    }
+    /** @param {Map<string, Share>} sums */
+    const sorted = sums => restLast([...sums.values()].sort((a, b) => b.tokens - a.tokens));
+    return { sources, tools: sorted(tools), models: sorted(models) };
   }
 
   /**
@@ -293,6 +320,7 @@
     let page = 'board';
     /** @type {'join' | 'manage'} Where the page about uploaded data goes back to. */
     let sentFrom = 'join';
+    let sentDate = '';
     let shown = false;
     let period = 'month';
     let sort = 'tokens';
@@ -1118,6 +1146,12 @@
       }
     }
 
+    // Release the daily rows when leaving the preview flow, including any still in flight.
+    function clearPreview() {
+      previews += 1;
+      devices = null;
+    }
+
     /** Only the newest answer counts: the switches on the page may have been used since an older one was asked for. */
     async function loadDevices() {
       const asked = ++previews;
@@ -1160,30 +1194,67 @@
       return link;
     }
 
-    /** Everything an upload holds: in words, as the latest day reads, and as the request carries it. */
+    /** @param {string[]} dates @param {string} date @param {(key: string) => string} text */
+    function previewPicker(dates, date, text) {
+      const label = t('leaderboard.dailyDetails');
+      const row = h('div', 'leaderboard-option leaderboard-preview-day', h('span', '', label));
+      if (dates.length === 1) {
+        row.append(h('span', '', text(date)));
+        return row;
+      }
+      const select = document.createElement('select');
+      select.setAttribute('aria-label', label);
+      data(select, { value: date });
+      for (const key of dates) {
+        const option = document.createElement('option');
+        option.value = key;
+        option.textContent = text(key);
+        option.selected = key === date;
+        select.append(option);
+      }
+      select.addEventListener('change', () => { sentDate = select.value; paint(); });
+      row.append(select);
+      return row;
+    }
+
     function paintSent() {
       const past = sentFrom === 'join' ? choices.includePast : !status.since;
-      // Without past usage, a day from before joining is not sent and so not shown.
-      const day = latestDay(devices || [], past ? '' : status.since || charts.localDayKey(new Date(now())));
-      const content = [head(t(sentFrom === 'join' ? 'leaderboard.joinTitle' : 'leaderboard.manage'), '', sentFrom), h('h2', '', t('leaderboard.sentExact')),
-        h('div', 'leaderboard-scope-lists', section(t('leaderboard.sentTitle'), '', marked('sent', past ? 'UsagePast' : 'Usage', 'Names', 'Profile')), section(t('leaderboard.keptTitle'), '', marked('kept', 'Text', 'Places', 'Names')))];
-      if (!day) return fill(els.panel, ...content);
+      const rows = devices || [];
+      const dates = sharingDates(rows, past);
+      const content = [head(t(sentFrom === 'join' ? 'leaderboard.joinTitle' : 'leaderboard.manage'), '', sentFrom), h('h2', '', t('leaderboard.sentExact'))];
+      const privacy = h('div', 'leaderboard-scope-lists', section(t('leaderboard.sentTitle'), '', marked('sent', past ? 'UsagePast' : 'Usage', 'Names', 'Profile')), section(t('leaderboard.keptTitle'), '', marked('kept', 'Text', 'Places', 'Names')));
+      if (!dates.length) return fill(els.panel, ...content, devices || failure ? h('p', 'leaderboard-line', t(failure || 'leaderboard.noSharedDays')) : ghost('name'), privacy);
+
+      const today = charts.localDayKey(new Date(now()));
+      const date = dates.includes(sentDate) ? sentDate : dates.includes(today) ? today : dates[0];
+      const first = dates[dates.length - 1];
+      const last = dates[0];
+      const showYear = [first, last].some(key => key.slice(0, 4) !== today.slice(0, 4));
+      const format = new Intl.DateTimeFormat(getLocale(), { month: 'short', day: 'numeric', year: showYear ? 'numeric' : undefined });
+      const dateLabel = (/** @type {string} */ key) => format.format(new Date(key + 'T12:00:00'));
+      const range = first === last ? dateLabel(first) : `${dateLabel(first)} – ${dateLabel(last)}`;
+      const count = new Intl.NumberFormat(getLocale(), { style: 'unit', unit: 'day', unitDisplay: 'long' }).format(dates.length);
+      const total = sharingTotals(rows, past);
+      const summary = h('div', 'leaderboard-share-summary',
+        h('div', '', h('small', '', t('leaderboard.shareRange'), ' · ', count), h('b', '', range)),
+        h('div', 'leaderboard-figures', h('b', '', formatTokens(total.tokens), ' ', t('leaderboard.sort.tokens')), h('span', '', formatCost(total.cost))));
+      content.push(summary, privacy, previewPicker(dates, date, dateLabel));
+      const day = previewDay(rows, past, date);
       const line = (/** @type {Share} */ row, /** @type {string} */ name, /** @type {Node} */ icon) => h('div', 'leaderboard-sent-row', icon, h('span', 'leaderboard-name', name),
         h('b', '', formatTokens(row.tokens)), h('span', '', formatCost(row.cost)));
-      const body = { offset: -new Date().getTimezoneOffset(), sources: (devices || []).flatMap(device =>
-        (device.included && device.latest?.date === day.date
-          ? [{ id: device.source, ...(past && device.allTime ? { allTime: device.allTime } : {}), days: [device.latest.exact] }] : [])) };
+      const body = { offset: -new Date(now()).getTimezoneOffset(), sources: day.sources };
       const json = JSON.stringify(body, null, 2).replace(/\[[\d,\s]+\]/g, numbers => numbers.replace(/\s+/g, '').replaceAll(',', ', '));
       // The order of the numbers in each row (leaderboard/src/usage.js).
       const fields = ['leaderboard.sort.tokens', 'leaderboard.output', 'dashboard.anatomy.cacheRead', 'dashboard.anatomy.cacheWrite', 'dashboard.tooltip.unclassified', 'leaderboard.sort.cost', 'dashboard.stat.messages'].map(key => t(key));
       const code = h('pre', 'leaderboard-json', json);
+      code.dataset.key = date;
       code.tabIndex = 0;
       code.setAttribute('role', 'region');
       code.setAttribute('aria-label', 'JSON');
       fill(els.panel, ...content,
-        section(t('leaderboard.sent', { date: shortDate(day.date) }), `${t('leaderboard.sort.tokens')} / ${t('leaderboard.sort.cost')}`,
-          h('div', 'leaderboard-sent-rows', ...day.tools.map(row => line(row, options.toolLabel(row.name), toolIcon(row.name))), h('hr'),
-            ...day.models.map(row => line(row, modelName(row.name), modelIcon(row.name))))),
+        h('div', 'leaderboard-sent-rows', ...day.tools.map(row => line(row, options.toolLabel(row.name), toolIcon(row.name))), h('hr'),
+          ...day.models.map(row => line(row, modelName(row.name), modelIcon(row.name)))),
+        h('h3', 'leaderboard-json-title', t('leaderboard.sent', { date: dateLabel(date) })),
         code, h('p', 'leaderboard-line', t('leaderboard.sentOrder', { fields: new Intl.ListFormat(getLocale()).format(fields) })),
         ...(body.sources.some(source => source.allTime) ? [h('p', 'leaderboard-line', t('leaderboard.sentAllTime'))] : []));
     }
@@ -1194,9 +1265,7 @@
           button('leaderboard-retry', t('leaderboard.cancel'), () => void api.leaderboard('cancelJoin'))));
         return;
       }
-      // The same days as the devices below, so the figures add up.
-      const counted = (devices || []).filter(device => device.included);
-      const sum = (/** @type {'tokens' | 'cost'} */ field) => counted.reduce((total, device) => total + (choices.includePast ? device : device.withoutPast)[field], 0);
+      const total = sharingTotals(devices || [], choices.includePast);
       const label = t(status.phase === 'signed_out' ? 'leaderboard.signInAgain' : 'leaderboard.join');
       // Nobody joins with devices this page did not show first.
       const join = !devices?.length && failure
@@ -1206,7 +1275,7 @@
       join.disabled = busy || !devices?.length && !failure;
       fill(els.panel, head(t('views.leaderboard')), h('h2', '', t('leaderboard.joinTitle')),
         h('div', 'leaderboard-row is-me is-sample', h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark')), h('span', 'leaderboard-name', t('leaderboard.yourName'), h('small', '', choices.includePast ? t('leaderboard.allTime') : laterDays())),
-          h('span', 'leaderboard-figures', ...(devices || failure ? [h('b', '', devices ? formatTokens(sum('tokens')) : '—'), h('span', '', devices ? formatCost(sum('cost')) : '—')] : [ghost('num'), ghost('num-sm')]))),
+          h('span', 'leaderboard-figures', ...(devices || failure ? [h('b', '', devices ? formatTokens(total.tokens) : '—'), h('span', '', devices ? formatCost(total.cost) : '—')] : [ghost('num'), ghost('num-sm')]))),
         ...[message()].filter(node => node !== null), marked('sent', 'Short'), marked('kept', 'Short'), sentLink(),
         ...(devices ? devices.length : !failure) ? [section(t('leaderboard.devices'), '', ...deviceRows(true))] : [],
         toggle('includePast', choices.includePast, checked => { choices.includePast = checked; paint(); }, status.since ? t('leaderboard.includePastSince', { date: shortDate(status.since) }) : undefined), join);
@@ -1244,7 +1313,7 @@
             const next = await api.leaderboard(action);
             boards.clear();
             near.clear();
-            devices = null;
+            clearPreview();
             return next;
           });
         })
@@ -1293,13 +1362,16 @@
     /** @param {'board' | 'person' | 'join' | 'manage' | 'sent'} next */
     function open(next) {
       const back = page === 'sent' && next === sentFrom;
-      if (next === 'sent') sentFrom = page === 'manage' ? 'manage' : 'join';
+      if (next === 'sent') {
+        sentFrom = page === 'manage' ? 'manage' : 'join';
+        sentDate = '';
+      }
       if (page === 'board') boardScroll = scroller().scrollTop;
       const from = page === 'person' ? person?.row.login : '';
       page = next;
       confirming = '';
       failure = '';
-      if (next === 'join' && !back) devices = null;
+      if (next === 'board' || (!back && (next === 'join' || next === 'manage'))) clearPreview();
       paint();
       scroller().scrollTop = next === 'board' ? boardScroll : 0;
       if (next === 'board') {
@@ -1360,6 +1432,7 @@
       hide() {
         if (!shown) return;
         shown = false;
+        clearPreview();
         clearTimeout(rankingSoon);
         float?.close();
         page = 'board';
@@ -1378,5 +1451,5 @@
     };
   }
 
-  return { boardFreshFrom, costFormatter, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, hasRankTrend, latestDay, mixOf, noticeKey, onLeaderboardReturn, rankLine };
+  return { boardFreshFrom, costFormatter, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, hasRankTrend, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, sharingDates };
 });

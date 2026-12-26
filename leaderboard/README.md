@@ -86,6 +86,8 @@ An upload is `{ offset, sources: [{ id, allTime?, days: [{ date, tools, models }
 
 ## App side
 
+**What is uploaded** shows the date range, number of distinct days with usage and totals for the selected devices. The daily breakdown opens on today when available, otherwise the newest included day. Picking another date changes the breakdown and sample JSON locally. It leaves the sharing choices and upload schedule alone. The App uses the same redacted daily rows for the example and the upload, which can batch multiple days and omit unchanged ones.
+
 `src/electron/renderer/leaderboardView.js` draws the page in both the widget and the Dashboard, which uses its `wide` layout. `src/electron/leaderboard/` signs in, decides when to upload, signs out and leaves. The upload key is in the App's credential store. `userData/leaderboard.json` remembers what was sent, so only changed days go out. Usage changes trigger an upload, never a timer alone, and never sooner than the interval the service last returned or the slower pace the person chose. A device included again and the rest of a long history do not wait for that pace. Opening the page may send as early as a minute after the last upload, unless the service has stretched its interval. Days are marked before they are sent, so one whose answer got lost can still be withdrawn.
 
 ## Rules worth keeping

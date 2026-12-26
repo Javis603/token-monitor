@@ -98,7 +98,11 @@ test('joining signs in through the browser and uploads exactly what the preview 
   await runTimer();
   assert.equal((await board())[0].tokens, preview.reduce((sum, row) => sum + row.tokens, 0));
   const { sources } = store.requests.find(request => request.path === '/v1/usage').body;
-  for (const row of preview) assert.deepEqual(sources.find(source => source.id === row.source).days.find(day => day.date === row.latest.date), JSON.parse(JSON.stringify(row.latest.exact)));
+  for (const row of preview) {
+    const sent = sources.find(source => source.id === row.source).days;
+    assert.deepEqual(sent, [...row.daily].reverse(), 'every day is previewed, uploads send newest first');
+    assert.equal(row.withoutPast.from, '2026-12-23');
+  }
 });
 
 test('a ranking says when it was built, so the App can tell whether it holds the last upload', async (t) => {
@@ -144,10 +148,10 @@ test('a day synced without token types says so, with the cost the App shows', as
   const cost = { tokens: 1000, cost: 2.5 };
   const synced = { date: '2026-11-02', tokens: 1000, perClient: { codex: { ...cost, messages: 4 } }, perModel: { 'gpt-6.1-sol': cost } };
   const { app, server, runTimer } = await createApp(t, { devices: [deviceHistory('laptop'), deviceHistory('desktop', synced)] });
-  const exact = (await app.preview())[1].latest.exact;
+  const exact = (await app.preview())[1].daily[0];
   assert.deepEqual([exact.tools.codex, exact.models['gpt-6-1-sol']], [[1000, 0, 0, 0, 1000, 2_500_000, 4], [1000, 0, 0, 0, 1000, 2_500_000]]);
   synced.tokenComponentsAvailable = true;
-  assert.deepEqual((await app.preview())[1].latest.exact.tools.codex.slice(0, 5), [1000, 0, 0, 0, 0], 'a complete day has only input left');
+  assert.deepEqual((await app.preview())[1].daily[0].tools.codex.slice(0, 5), [1000, 0, 0, 0, 0], 'a complete day has only input left');
   delete synced.tokenComponentsAvailable;
   await app.join();
   await runTimer();
@@ -216,12 +220,13 @@ test('an internal model name goes out as the public model only when that explain
   // A synced day without token types cannot check a price, so it follows what the full day showed.
   const synced = { date: '2026-11-02', perClient: { codex: { tokens: 50, cost: 9, messages: 1 } }, perModel: { 'gemini-4-neon-control': { tokens: 50, cost: 9 } } };
   const { app, store, runTimer } = await createApp(t, { prices, devices: [deviceHistory('laptop', synced, day)] });
-  const { latest } = (await app.preview())[0];
-  assert.deepEqual(latest.models.map(model => [model.name, model.tokens]), [['gemini-4-neon', 300], ['other', 1800]]);
+  const { daily, modelNames } = (await app.preview())[0];
+  assert.doesNotMatch(JSON.stringify({ daily, modelNames }), /acme|neon-control/);
+  assert.deepEqual(Object.entries(daily[1].models).map(([key, row]) => [modelNames[key], row[0]]), [['gemini-4-neon', 300], ['other', 1800]]);
   await app.join();
   await runTimer();
   const { days } = store.requests.find(request => request.path === '/v1/usage').body.sources[0];
-  assert.deepEqual(days.find(({ date }) => date === day.date).models, latest.exact.models);
+  assert.deepEqual(days.find(({ date }) => date === day.date).models, daily[1].models);
   assert.deepEqual(Object.keys(days.find(({ date }) => date === synced.date).models), ['gemini-4-neon']);
   assert.deepEqual(store.lookups, ['gemini-4-neon-control', 'acme-review', 'acme-llm', 'acme-bot'], 'once per unknown name with a cost');
 });

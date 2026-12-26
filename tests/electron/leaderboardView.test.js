@@ -7,7 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { connectLeaderboard, leaderboardUrl } = require('../../src/electron/leaderboard/index.mts');
 const domApi = require('../../src/electron/renderer/domReconcile');
-const { boardFreshFrom, costFormatter, createLeaderboardView, dailyMix, extendBoard, figureDays, latestDay, mixOf, noticeKey, rankLine } = require('../../src/electron/renderer/leaderboardView');
+const { boardFreshFrom, costFormatter, createLeaderboardView, dailyMix, extendBoard, figureDays, mixOf, noticeKey, previewDay, rankLine, sharingDates } = require('../../src/electron/renderer/leaderboardView');
 const { translate } = require('../../src/electron/renderer/i18n');
 const { Element } = require('../helpers/notchPanel');
 
@@ -50,15 +50,23 @@ test('the renderer channel runs only listed actions and passes on a code, not th
   assert.deepEqual(await call('preview'), { ok: false, code: 'unavailable' });
 });
 
-test('the preview adds up the newest day of the devices that count', () => {
-  const device = (included, date, tokens) => ({ included, latest: { date, tools: [{ name: 'codex', tokens, cost: tokens / 10 }], models: [{ name: 'other', tokens, cost: 0 }] } });
-  const day = latestDay([device(true, '2026-12-23', 5), device(true, '2026-12-23', 7), device(true, '2026-12-20', 100), device(false, '2026-12-23', 1000)]);
-  assert.deepEqual(day, { date: '2026-12-23', tools: [{ name: 'codex', tokens: 12, cost: 1.2 }], models: [{ name: 'other', tokens: 12, cost: 0 }] });
+test('shared days count once and exclude unselected devices and days outside the window', () => {
+  const device = (included, date, tokens) => ({
+    included, withoutPast: { from: '2026-12-21' }, modelNames: { other: 'other' },
+    daily: [{ date, tools: { codex: [tokens, 0, 0, 0, 0, tokens * 100000] }, models: { other: [tokens, 0, 0, 0, 0, 0] } }]
+  });
+  const devices = [device(true, '2026-12-23', 5), device(true, '2026-12-23', 7), device(true, '2026-12-20', 100), device(false, '2026-12-24', 1000)];
+  assert.deepEqual(sharingDates(devices, true), ['2026-12-23', '2026-12-20']);
+  assert.deepEqual(sharingDates(devices, false), ['2026-12-23']);
+  const day = previewDay(devices, true, '2026-12-23');
+  assert.deepEqual(day.tools, [{ name: 'codex', tokens: 12, cost: 1.2 }]);
+  assert.deepEqual(day.models, [{ name: 'other', tokens: 12, cost: 0 }]);
+  assert.deepEqual(previewDay(devices, true, '2026-12-24').sources, []);
+  assert.deepEqual(previewDay(devices, false, '2026-12-20').sources, []);
   const mixed = device(true, '2026-12-23', 5);
-  mixed.latest.models.push({ name: 'gpt-5.5', tokens: 3, cost: 0 }, { name: 'gpt-5.4', tokens: 4, cost: 0 });
-  assert.deepEqual(latestDay([mixed]).models.map(row => row.name), ['gpt-5.4', 'gpt-5.5', 'other'], 'what has no public name comes last');
-  assert.equal(latestDay([device(false, '2026-12-23', 5)]), null);
-  assert.equal(latestDay([device(true, '2026-12-23', 5)], '2026-12-24'), null, 'from before joining');
+  Object.assign(mixed.modelNames, { a: 'gpt-5.5', b: 'gpt-5.4' });
+  Object.assign(mixed.daily[0].models, { a: [3, 0, 0, 0, 0, 0], b: [4, 0, 0, 0, 0, 0] });
+  assert.deepEqual(previewDay([mixed], true, '2026-12-23').models.map(row => row.name), ['gpt-5.4', 'gpt-5.5', 'other']);
 });
 
 test('each standing has one message, and every message exists', () => {
@@ -188,7 +196,7 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
     }
   };
   // The calendar arrives as markup, which these elements cannot read.
-  const charts = { computeHeatmapIntensities: days => days, contribHeatmap: days => days, heatmapSvg: days => days, modelColor: () => '', modelVendorFor: () => '' };
+  const charts = { localDayKey: () => '2026-12-23', computeHeatmapIntensities: days => days, contribHeatmap: days => days, heatmapSvg: days => days, modelColor: () => '', modelVendorFor: () => '' };
   page.view = createLeaderboardView({
     document, api: { leaderboard: (action, query) => calls[action](query), onLeaderboardPush(run) { page.push = run; } }, storage: { getItem: () => page.saved, setItem: (_key, value) => { page.saved = value; } }, charts, counters: { animate() {}, cancel() {} }, domApi,
     els: { panel, headline, tabs, shell }, translate: (key, { value, rank } = {}) => `${page.language}:${key}${rank ? ` ${value} ${rank}` : ''}`, getLocale: () => page.language,
@@ -431,8 +439,63 @@ test('a pressed switch stays in place while the page around it changes', async (
   assert.match(page.panel.querySelector('.is-sample').textContent, /trayComposer\.period\.today/);
 });
 
+test('the upload preview lets the person inspect any shared date without changing the choice', async (t) => {
+  const day = (date, tokens) => ({ date, tools: { codex: [tokens, 0, 0, 0, 0, 1000000, 1] }, models: { model: [tokens, 0, 0, 0, 0, 1000000] } });
+  const laptop = { source: 'laptop', name: 'Laptop', local: true, included: true, days: 2, tokens: 1200, cost: 2,
+    withoutPast: { from: '2026-12-23', tokens: 200, cost: 1 }, daily: [day('2025-12-23', 1000), day('2026-12-23', 200)], modelNames: { model: 'Public model' } };
+  const desktop = { ...laptop, source: 'desktop', local: false, tokens: 450, daily: [day('2026-12-22', 150), day('2026-12-23', 300)],
+    allTime: [450, 0, 0, 0, 0], withoutPast: { from: '2026-12-23', tokens: 300, cost: 1 } };
+  const page = await openBoard(t, { devices: [laptop, desktop] });
+  page.view.openAccount();
+  await page.settle();
+  const click = selector => page.panel.querySelector(selector).fire('click');
+  const sources = () => JSON.parse(page.panel.querySelector('.leaderboard-json').textContent).sources;
+  const summary = () => page.panel.querySelector('.leaderboard-share-summary').textContent;
+  click('.leaderboard-more');
+  const select = page.panel.querySelector('select');
+  assert.ok(select, 'there is a date picker when sharing multiple days');
+  assert.deepEqual(select.children.map(option => option.textContent), ['Dec 23, 2026', 'Dec 22, 2026', 'Dec 23, 2025']);
+  assert.equal(select.value, '2026-12-23');
+  assert.match(summary(), /1650 short/);
+  assert.match(summary(), /2025/);
+  assert.match(page.panel.querySelector('.leaderboard-sent-rows').textContent, /Public model500 short/);
+  assert.deepEqual(sources().map(row => row.id), ['laptop', 'desktop']);
+  select.value = '2026-12-22';
+  select.fire('change');
+  assert.deepEqual(sources(), [{ id: 'desktop', allTime: desktop.allTime, days: [desktop.daily[0]] }]);
+  assert.match(page.panel.querySelector('.leaderboard-sent-rows').textContent, /codex150 short/);
+  assert.match(summary(), /1650 short/);
+  assert.equal(page.previews, 1);
+  click('.back-home-button');
+  const past = page.panel.querySelectorAll('.settings-switch').at(-1);
+  past.checked = false;
+  past.fire('change');
+  click('.leaderboard-more');
+  assert.equal(page.panel.querySelector('select'), null);
+  assert.match(summary(), /500 short/);
+  assert.deepEqual(sources(), [{ id: 'laptop', days: [laptop.daily[1]] }, { id: 'desktop', days: [desktop.daily[1]] }]);
+  click('.back-home-button');
+  click('.leaderboard-primary');
+  assert.deepEqual(page.joined, { includePast: false, excluded: [] });
+});
+
+test('the management preview drops a selected day when its device is left out', async (t) => {
+  const yesterday = { date: '2026-12-22', tools: { codex: [15, 0, 0, 0, 0, 0, 1] }, models: {} };
+  const desktop = { source: 'desktop', name: 'Desktop', local: false, included: true, days: 1, tokens: 15, cost: 0,
+    withoutPast: { from: '2026-12-23', tokens: 0, cost: 0 }, daily: [yesterday], modelNames: {} };
+  const page = await openBoard(t, { me: 1, devices: [desktop] });
+  page.view.openAccount();
+  await page.settle();
+  page.panel.querySelector('.leaderboard-more').fire('click');
+  assert.match(page.panel.querySelector('.leaderboard-json').textContent, /2026-12-22/, 'the newest available day when today is missing');
+  page.push({ available: true, phase: 'joined', id: 1, login: 'dev-1', error: '', status: 'ok', excluded: ['desktop'] });
+  assert.match(page.panel.textContent, /leaderboard.noSharedDays/);
+  assert.equal(page.panel.querySelector('.leaderboard-json'), null);
+  assert.equal(page.panel.querySelector('.leaderboard-share-summary'), null);
+});
+
 test('joining waits for the devices the page shows, and a failed list is only read again', async (t) => {
-  const device = (source, included = true) => ({ source, local: false, name: source, included, days: 1, tokens: 5, withoutPast: { tokens: 5, cost: 1 }, latest: null });
+  const device = (source, included = true) => ({ source, local: false, name: source, included, days: 1, tokens: 5, withoutPast: { tokens: 5, cost: 1 }, daily: [], modelNames: {} });
   const page = await openBoard(t);
   const join = () => page.panel.querySelector('.leaderboard-primary');
   const answers = [];
@@ -467,7 +530,7 @@ test('joining waits for the devices the page shows, and a failed list is only re
 });
 
 test('a device left out on another computer switches off while its page is open', async (t) => {
-  const device = { source: 'desktop', local: false, name: 'Desktop', included: true, days: 1, tokens: 5, withoutPast: { tokens: 5, cost: 1 }, latest: null };
+  const device = { source: 'desktop', local: false, name: 'Desktop', included: true, days: 1, tokens: 5, withoutPast: { tokens: 5, cost: 1 }, daily: [], modelNames: {} };
   const page = await openBoard(t, { me: 1, devices: [device] });
   page.view.openAccount();
   await page.settle();
