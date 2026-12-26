@@ -228,15 +228,9 @@
 
   // Resolve the effective vendor colours: brand defaults with valid overrides
   // applied. `brand` is the canonical clientColors map (incl. "default").
-  function mergeVendorColors(brand, overrides, palette) {
+  function mergeVendorColors(brand, overrides) {
     const clean = normalizeOverrides(overrides, Object.keys(brand || {}));
-    const colors = { ...brand, ...clean };
-    // Meters need a hex for their translucent tracks. Light's muted ink
-    // also avoids the dashboard's brightness boost for near-black marks.
-    if (brand?.vercel && !clean.vercel && isLightHex(palette?.bg)) {
-      colors.vercel = normalizeHex(palette.muted) || THEME_PRESETS.find(preset => preset.id === 'light').colors.muted;
-    }
-    return colors;
+    return { ...(brand || {}), ...clean };
   }
 
   // Ordered list of vendor ids to render in the picker, given the live brand

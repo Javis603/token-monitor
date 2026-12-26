@@ -9358,9 +9358,6 @@ function applyAppearanceSettings(settings) {
     }
     applyThemeColors(themePresetsApi.themePalette(settings, key));
     if (changed) {
-      // A system palette switch can arrive without a settings update.
-      applyVendorColorOverrides(settings.vendorColors);
-      statsRenderScheduler.request();
       invalidateThemeCodeFeedback();
       buildAppearanceColorControls(true);
       renderSettingsSummaries();
@@ -9518,7 +9515,7 @@ function applyThemeColors(overrides) {
 }
 
 function applyVendorColorOverrides(overrides) {
-  const merged = themePresetsApi.mergeVendorColors(BRAND_VENDOR_COLORS, overrides, appliedThemeOverrides);
+  const merged = themePresetsApi.mergeVendorColors(BRAND_VENDOR_COLORS, overrides);
   window.TokenMonitorUsageCharts.applyVendorColors(merged);
 }
 
@@ -11765,8 +11762,8 @@ function syncSettingsForm() {
 function applyVisibleSettingsAppearance() {
   applySettingsTranslations();
   syncPeriodTabs();
-  applyAppearanceSettings(state.settings);
   applyVendorColorOverrides(state.settings.vendorColors);
+  applyAppearanceSettings(state.settings);
 }
 
 function enabledClientSet() {
