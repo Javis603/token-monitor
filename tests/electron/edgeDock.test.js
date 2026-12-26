@@ -4071,6 +4071,25 @@ test('a fixed third-party account owns quota selection as well as its balance', 
   assert.equal(cell.accounts.length, 2);
 });
 
+test('a WorkBuddy rail item can show a chosen account without hiding its siblings', () => {
+  const quota = (accountKey, remainingPercent) => provider('workbuddy', {
+    accountKey, windows: [{ kind: 'weekly', label: 'Weekly', remainingPercent }]
+  });
+  const chosen = quota('primary', 80);
+  const sibling = quota('secondary', 5);
+  const [item] = normalizeEdgeDockItems([{ type: 'limit', provider: 'workbuddy', accountMode: 'specific', accountKey: ' primary ' }]);
+  assert.equal(item.accountMode, 'specific');
+  assert.equal(item.accountKey, 'primary');
+  const build = (providers, patch = {}) => buildEdgeDockCells({ limits: { providers } }, { items: [{ ...item, ...patch }] })[0];
+  const pinned = build([sibling, chosen]);
+  assert.equal(pinned.remainingPercent, 80);
+  assert.equal(pinned.accounts.length, 2);
+  assert.equal(build([sibling, chosen], { accountMode: 'lowest' }).remainingPercent, 5);
+  assert.equal(build([sibling]).remainingPercent, null);
+  assert.equal(build([sibling, chosen], { hiddenAccounts: ['primary'] }).accounts.length, 1);
+  assert.equal(build([sibling, chosen], { hiddenAccounts: ['primary'] }).remainingPercent, null);
+});
+
 test('third-party headline account settings survive normalization without changing other providers', () => {
   const [item] = normalizeEdgeDockItems([{ type: 'limit', provider: 'thirdparty', accountMode: 'specific', accountKey: '  sha256:chosen  ' }]);
   assert.equal(item.accountMode, 'specific');

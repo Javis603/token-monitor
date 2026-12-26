@@ -499,13 +499,13 @@ test('Notch refresh action uses the shared composer without changing side settin
   } finally { global.document = previous; }
 });
 
-test('third-party headline controls persist a specific account independently of card visibility', () => {
+function assertSpecificHeadlineControls(provider) {
   const previousDocument = global.document;
   global.document = { createElement: (tag) => new Element(tag), activeElement: null };
   try {
     const root = new Element('div');
-    const settings = { edgeDockItems: [{ type: 'limit', provider: 'thirdparty', hiddenAccounts: ['c'] }] };
-    let rows = ['a', 'b', 'c'].map(accountKey => ({ provider: 'thirdparty', accountKey, accountName: `Account ${accountKey}`,
+    const settings = { edgeDockItems: [{ type: 'limit', provider, hiddenAccounts: ['c'] }] };
+    let rows = ['a', 'b', 'c'].map(accountKey => ({ provider, accountKey, accountName: `Account ${accountKey}`,
       accountDisplayName: `Shared ${accountKey}` }));
     const saves = [];
     const composer = createEdgeDockComposer({
@@ -552,7 +552,13 @@ test('third-party headline controls persist a specific account independently of 
   } finally {
     global.document = previousDocument;
   }
-});
+}
+
+for (const provider of ['thirdparty', 'workbuddy']) {
+  test(`${provider} headline controls persist a specific account independently of card visibility`, () => {
+    assertSpecificHeadlineControls(provider);
+  });
+}
 
 test('app-wired composer preserves account edits while asynchronous settings writes are pending', async () => {
   const previousDocument = global.document;
