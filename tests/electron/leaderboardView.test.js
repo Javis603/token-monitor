@@ -644,6 +644,34 @@ test('a changed device list refreshes the join preview and keeps switches until 
   assert.deepEqual(attempts[1].offered.map(row => row.source), ['studio', 'desktop', 'new', 'laptop']);
 });
 
+test('join choices follow a missing device until this preview is closed', async (t) => {
+  const device = source => ({ source, name: source, local: source === 'laptop', included: true, tokens: 0, cost: 0, daily: [], modelNames: {} });
+  const page = await openBoard(t);
+  let sources = ['laptop', 'desktop'];
+  page.preview = () => sources.map(device);
+  page.join = () => Promise.reject({ code: 'devices_changed' });
+  const refresh = async next => {
+    sources = next;
+    page.panel.querySelector('.leaderboard-primary').fire('click');
+    await page.settle();
+  };
+  page.view.openAccount();
+  await page.settle();
+  const toggle = page.panel.querySelector('.settings-switch');
+  toggle.checked = false;
+  toggle.fire('change');
+  await refresh(['laptop']);
+  assert.equal(page.panel.querySelector('.settings-switch'), null);
+  await refresh(['laptop', 'new', 'desktop']);
+  assert.deepEqual(page.joined.offered, [{ source: 'laptop', local: true }]);
+  assert.deepEqual(page.joined.excluded, ['desktop'], 'the submission while offline still excludes it');
+  assert.deepEqual(page.panel.querySelectorAll('.settings-switch').map(node => node.checked), [true, false]);
+  page.panel.querySelector('.back-home-button').fire('click');
+  page.view.openAccount();
+  await page.settle();
+  assert.deepEqual(page.panel.querySelectorAll('.settings-switch').map(node => node.checked), [true, true]);
+});
+
 test('a failed join preview refresh keeps exclusions for the next device check', async (t) => {
   const desktop = { source: 'desktop', name: 'Desktop', local: false, included: true, tokens: 0, cost: 0, daily: [], modelNames: {} };
   const page = await openBoard(t, { devices: [desktop] });

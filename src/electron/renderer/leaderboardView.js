@@ -337,6 +337,8 @@
     let dailyKind = 'tools';
     /** @type {Device[] | null} */
     let devices = null;
+    /** Explicit switch choices outlive individual sync snapshots. @type {Map<string, boolean>} */
+    const joinChoices = new Map();
     /** @type {{dispose: () => void} | null} */
     let deviceHelp = null;
     let previews = 0;
@@ -1145,11 +1147,13 @@
     function clearPreview() {
       previews += 1;
       devices = null;
+      joinChoices.clear();
     }
 
-    /** Only the newest answer counts. @param {Device[]} [previous] Choices to retain when reviewing a changed list. */
-    async function loadDevices(previous = []) {
+    /** Only the newest answer counts, including when reviewing a changed list. */
+    async function loadDevices() {
       const asked = ++previews;
+      const refreshing = devices?.length;
       // Another computer can change which devices are included.
       if (page === 'manage') {
         const current = await api.leaderboard('refresh').catch(() => null);
@@ -1158,15 +1162,17 @@
       }
       const next = await api.leaderboard('preview').catch(() => null);
       if (asked !== previews) return;
-      if (previous.length && !next) {
+      if (refreshing && !next) {
         // Keep the switches for the next attempt, which checks the list again.
         failure = 'leaderboard.errorUnavailable';
         return;
       }
-      if (previous.length && next.length) {
-        const choices = new Map(previous.filter(row => !row.local).map(row => [row.source, row.included]));
-        for (const row of next) if (!row.local) row.included = choices.get(row.source) ?? row.included;
-        failure = 'leaderboard.devicesChanged';
+      if (next?.length) {
+        for (const row of next) {
+          if (row.local) joinChoices.delete(row.source);
+          else row.included = joinChoices.get(row.source) ?? row.included;
+        }
+        if (refreshing) failure = 'leaderboard.devicesChanged';
       }
       devices = next;
       if (!devices?.length) failure = devices ? 'leaderboard.noHistory' : 'leaderboard.errorUnavailable';
@@ -1181,6 +1187,7 @@
         if (device.local) return h('div', 'leaderboard-option', text, h('small', '', t('leaderboard.thisDevice')));
         return h('label', 'leaderboard-option', text, switchInput(device.source, device.included, checked => {
           if (plain) {
+            joinChoices.set(device.source, checked);
             device.included = checked;
             return paint();
           }
@@ -1290,13 +1297,16 @@
       const rows = devices;
       if (!rows?.length) return;
       const offered = rows.map(({ source, local }) => ({ source, local }));
-      const excluded = rows.filter(row => !row.included).map(row => row.source);
+      // A relay can come back after joining. Keep its exclusion even while it is missing.
+      const choices = new Map(joinChoices);
+      for (const row of rows) choices.set(row.source, row.included);
+      const excluded = [...choices].filter(([, included]) => !included).map(([source]) => source);
       void run(async () => {
         try {
           return await api.leaderboard('join', { offered, excluded });
         } catch (error) {
           if (/** @type {{code?: string}} */ (error).code !== 'devices_changed') throw error;
-          if (devices === rows) await loadDevices(rows);
+          if (devices === rows) await loadDevices();
         }
       });
     }

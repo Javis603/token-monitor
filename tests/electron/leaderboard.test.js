@@ -142,12 +142,77 @@ test('joining checks the devices shown in this window even after another window 
   assert.deepEqual(store.requests.at(-1).body.sources.map(row => row.id), [deviceSource('laptop')]);
 });
 
-test('cancelling while the join list is being checked does not open the browser', async (t) => {
-  const { app, store } = await createApp(t, { devices: [deviceHistory('laptop')] });
-  store.reading = () => app.cancelJoin();
-  const result = await app.join();
-  assert.deepEqual([result.phase, result.error, store.page], ['out', '', undefined]);
+test('an exclusion survives joining while a previously previewed device is unavailable', async (t) => {
+  const laptop = deviceHistory('laptop', historyDay('2026-12-23', 100));
+  const desktop = deviceHistory('desktop', historyDay('2026-12-23', 200));
+  const { app, store, server, board, runTimer } = await createApp(t, { devices: [laptop, desktop] });
+  const offered = await app.preview();
+  const excluded = [deviceSource('desktop')];
+  store.devices = [laptop];
+  await assert.rejects(app.join({ offered, excluded }), { code: 'devices_changed' });
+  const current = await app.preview();
+  for (const id of ['unseen', 'laptop']) {
+    await assert.rejects(app.join({ offered: current, excluded: [deviceSource(id)] }), { code: 'devices_changed' });
+  }
+  assert.equal((await app.join({ offered: current, excluded })).phase, 'joined');
+  assert.deepEqual(store.requests.find(req => req.path === '/v1/token').body.leaveOut, excluded);
+  await runTimer();
+  store.devices = [laptop, desktop, deviceHistory('new', historyDay('2026-12-23', 50))];
+  server.advance(310);
+  app.usageChanged();
+  await runTimer();
+  assert.deepEqual(store.requests.at(-1).body.sources.map(row => row.id), [deviceSource('new')]);
+  assert.equal((await board())[0].tokens, 150);
 });
+
+test('cancelling the initial device read allows a retry before it finishes', async (t) => {
+  const { app, store } = await createApp(t, { devices: [deviceHistory('laptop')] });
+  const read = Promise.withResolvers();
+  store.reading = () => read.promise;
+  const first = app.join();
+  app.cancelJoin();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.status().phase, 'out');
+  const result = await first;
+  assert.deepEqual([result.phase, result.error, store.page], ['out', '', undefined]);
+  store.reading = null;
+  assert.equal((await app.join()).phase, 'joined');
+  read.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.status().phase, 'joined');
+  assert.equal(store.requests.filter(req => req.path === '/v1/token').length, 1);
+});
+
+for (const reason of ['cancel', 'timeout']) {
+  test(`${reason} interrupts the device read after the browser callback`, async (t) => {
+    const deadline = new AbortController();
+    const timeout = AbortSignal.timeout;
+    t.mock.method(AbortSignal, 'timeout', ms => ms === 300_000 ? deadline.signal : timeout(ms));
+    const checking = Promise.withResolvers();
+    const read = Promise.withResolvers();
+    const { app, store } = await createApp(t, {
+      devices: [deviceHistory('laptop')],
+      browser: (url, state) => {
+        state.reading = () => { checking.resolve(); return read.promise; };
+        state.page = state.finish(url);
+      }
+    });
+    const joining = app.join();
+    await checking.promise;
+    if (reason === 'cancel') app.cancelJoin();
+    else deadline.abort();
+    try {
+      const result = await Promise.race([joining, new Promise(resolve => setTimeout(resolve, 1000, null).unref())]);
+      assert.ok(result, 'sign-in must finish while the read is still pending');
+      assert.deepEqual([result.phase, result.error], ['out', reason === 'timeout' ? 'timeout' : '']);
+      assert.equal((await store.page).location, `${ORIGIN}/login?lang=ja`);
+    } finally {
+      read.resolve();
+      await joining;
+    }
+    assert.deepEqual([store.key, store.requests], ['', []]);
+  });
+}
 
 test('a device arriving during GitHub sign-in stops the exchange before an upload key is issued', async (t) => {
   const { app, store, waits } = await createApp(t, {

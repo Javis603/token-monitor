@@ -88,7 +88,7 @@ An upload is `{ offset, sources: [{ id, allTime?, days: [{ date, tools, models }
 
 ## App side
 
-The widget and Dashboard can show different device lists. Before opening GitHub and again before exchanging the sign-in code, the App checks the devices against the list in the window where the person clicked Join. If that list changed, the App refreshes the preview, keeps the choices for devices still present and waits for another click. Devices that start syncing after sign-in are still included by default.
+The widget and Dashboard each keep their own device choices while the join page is open. Before opening GitHub and again before exchanging the sign-in code, the App checks the device list in the window where the person clicked Join. A change refreshes the preview and requires another click. If an excluded device stops syncing, it stays excluded when it returns, even after sign-in. New devices are included by default. Cancelling or timing out ends either check without waiting for the Hub to respond.
 
 Joining shares all available history for the selected devices. Both the join page and **What is uploaded** show the date range, number of distinct days with usage, total tokens and cost. The daily breakdown opens on today when available, otherwise the newest included day. Picking another date changes the breakdown and sample JSON locally. It leaves the sharing choices and upload schedule alone. The App uses the same redacted daily rows for the example and the upload, which can batch multiple days and omit unchanged ones.
 

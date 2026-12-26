@@ -103,6 +103,8 @@ export function createLeaderboardService(options: ServiceOptions) {
   let stopped = false;
   // The other devices that upload for themselves. The service ignores what this one sends for them.
   let signedIn: string[] = [];
+  // An explicitly excluded device can drop out of sync before the next join attempt.
+  const previewedRemotes = new Set<string>();
   // Changes with every join and leave, so an answer meant for an earlier one is dropped.
   let session = 0;
   let models: { at: number; names: Map<string, string>; keys: Map<string, string> } = { at: 0, names: new Map(), keys: new Map() };
@@ -416,6 +418,7 @@ export function createLeaderboardService(options: ServiceOptions) {
       const publicModel = await publicModels(rows);
       const { names } = models;
       return rows.map(({ source, local, name, days, period }) => {
+        if (!local && !(key && member)) previewedRemotes.add(source);
         const built = days.map(day => buildDay(day, publicModel)).filter(day => Object.keys(day.tools).length);
         // Reuse the redacted upload rows for every selectable day. Only public
         // model labels belong in the preview, once per key rather than per day.
@@ -446,20 +449,19 @@ export function createLeaderboardService(options: ServiceOptions) {
       joining = new AbortController();
       const { signal } = joining;
       error = '';
+      onChange();
       const checkDevices = async () => {
         const current = await devices();
-        signal.throwIfAborted();
         if (source !== deviceSource(options.localDeviceId()) || current.length !== shown.size
-          || current.some(row => shown.get(row.source) !== row.local) || excluded.some(id => shown.get(id) !== false)) {
+          || current.some(row => shown.get(row.source) !== row.local)
+          || excluded.some(id => id === source || (!shown.has(id) && !previewedRemotes.has(id)))) {
           throw Object.assign(new Error('Leaderboard devices changed'), { code: 'devices_changed' });
         }
       };
       try {
-        await checkDevices();
-        onChange();
         const { key: next, account: joined } = await signIn({
           url, source, leaveOut: excluded, include, fetch: options.fetch, openExternal: options.openExternal,
-          language: options.language(), signal, beforeExchange: checkDevices
+          language: options.language(), signal, checkDevices
         });
         // Another GitHub account, or one joined anew, holds nothing from this App.
         const known = member?.account === joined ? member : null;
@@ -473,6 +475,7 @@ export function createLeaderboardService(options: ServiceOptions) {
         session += 1;
         key = next;
         member = joinedAs;
+        previewedRemotes.clear();
         failures = 0;
         nextAt = 0;
         dirty = true;
