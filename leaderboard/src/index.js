@@ -8,14 +8,28 @@ import { loadPrices, modelNames, updatePrices } from './prices.js';
 import { getBoard, getMix, getPeople, getPerson, search } from './public.js';
 import { handleUpload } from './upload.js';
 
-// Revalidate in the background within the minute promised on leaving, even if
-// purging fails. Workers Cache and browsers both see this same freshness budget.
-const PUBLIC_CACHE = { 'cache-control': 'public, max-age=30, stale-while-revalidate=30', 'cache-tag': PUBLIC_TAG };
+// A read started before a deletion can finish after the purge. Count the read
+// against the minute promised on leaving, including background revalidation.
+function publicCache(started) {
+  const remaining = 60 - Math.ceil((Date.now() - started) / 1000);
+  if (remaining <= 0) return {};
+  const fresh = Math.min(30, remaining);
+  const stale = remaining > fresh ? `, stale-while-revalidate=${remaining - fresh}` : '';
+  return { 'cache-control': `public, max-age=${fresh}${stale}`, 'cache-tag': PUBLIC_TAG };
+}
+
 // The daily one of the two schedules in wrangler.toml.
 const PRICE_CRON = '40 19 * * *';
 
 const signedIn = (handler) => async (call) => json(200, await handler(call, await requireKey(call.request, call.env.LEADERBOARD, call.now)));
-const publicRead = (handler, headers = PUBLIC_CACHE) => async ({ url, env, now, part }) => json(200, await handler(url, env.LEADERBOARD, now, part), headers);
+const publicRead = (handler) => async ({ url, env, now, part }) => {
+  const result = await handler(url, env.LEADERBOARD, now, part);
+  // Two readers can return on either side of a rebuild in the same minute.
+  // Explicit refreshes keep json()'s no-store default.
+  const headers = url.searchParams.get('refresh') === '1' ? {} : publicCache(now);
+  if (handler === getBoard && result.builtAt !== null) headers['x-board-format'] = BOARD_FORMAT;
+  return json(200, result, headers);
+};
 
 // Each address, the methods it takes and what answers it. `part` is what its pattern picks out.
 const ROUTES = [
@@ -32,7 +46,7 @@ const ROUTES = [
     ? await exchangeCode(request, env, now)
     : await signOut(request, env.LEADERBOARD))],
   [/^\/v1\/me$/, 'GET PATCH DELETE', signedIn(({ request, env, ctx }, key) => handleMe(request, env, ctx, key))],
-  [/^\/v1\/board$/, 'GET', publicRead(getBoard, { ...PUBLIC_CACHE, 'x-board-format': BOARD_FORMAT })],
+  [/^\/v1\/board$/, 'GET', publicRead(getBoard)],
   [/^\/v1\/people$/, 'GET', publicRead(getPeople)],
   [/^\/v1\/people\/([a-z\d][a-z\d_-]{0,49})$/i, 'GET', publicRead((_url, db, now, login) => getPerson(login, db, now))],
   [/^\/v1\/search$/, 'GET', publicRead(search)],

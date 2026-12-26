@@ -398,9 +398,7 @@ export function createLeaderboardService(options: ServiceOptions) {
      * row with its neighbours, once they are ranked.
      */
     async board({ period, sort, scope = 'all', offset = 0, refresh = false, following = [] }: BoardQuery) {
-      // Returning readers share one new address per minute, separate from the
-      // previous ranking that may still be revalidating in the public cache.
-      const base = { period: String(period), sort: String(sort), ...(refresh ? { refresh: String(Math.floor(Date.now() / 60_000)) } : {}) };
+      const base = { period: String(period), sort: String(sort), ...(refresh ? { refresh: '1' } : {}) };
       const read = (path: string, query: Record<string, string>) =>
         call(`${path}?${new URLSearchParams({ ...base, ...query })}`, { authorized: false });
       const login = key && member?.login;

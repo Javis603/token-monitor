@@ -57,6 +57,13 @@ jobs:
         run: |
           curl --fail --silent --show-error --retry 5 --retry-all-errors --output /dev/null "$SERVICE_URL/v1/model-names"
           expected=$(node --input-type=module -e "import { BOARD_FORMAT } from './src/boards.js'; console.log(BOARD_FORMAT)")
-          actual=$(curl --fail --silent --show-error --retry 8 --retry-delay 15 --retry-max-time 180 --retry-all-errors --max-time 15 \
-            --output /dev/null --write-out '%header{x-board-format}' "$SERVICE_URL/v1/board?deploy=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT")
-          test "$actual" = "$expected"
+          for attempt in {1..12}; do
+            if actual=$(curl --fail --silent --show-error --max-time 10 --output /dev/null \
+              --write-out '%header{x-board-format}' "$SERVICE_URL/v1/board?refresh=1&deploy=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$attempt") &&
+              [[ "$actual" == "$expected" ]]; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Timed out waiting for ranking format $expected" >&2
+          exit 1

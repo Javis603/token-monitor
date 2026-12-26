@@ -155,7 +155,7 @@ export async function getBoard(url, db, now) {
   const account = login && await db.prepare(`SELECT id ${BY_LOGIN}`).bind(login.toLowerCase()).first();
   const near = account?.id;
   const [{ results: parts }] = await readRankings(db, [boardQuery(db, period, sort, { offset, near })]);
-  if (!parts.length) throw new HttpError(503, 'rebuilding', { retryAfter: 60 });
+  if (!parts.length) return { period, sort, builtAt: null, people: 0, rows: [] };
   if (login && (!near || parts[0].target === null)) throw new HttpError(404, 'not_ranked');
   const rows = selectRows(parts, { near });
   return {
