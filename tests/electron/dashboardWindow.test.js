@@ -6045,10 +6045,14 @@ test('leaving a rebuilt Trends legend restores the pinned series on an unchanged
     render({ keys: ['opencode'], bars: [{ segments: [{ key: 'opencode', value: 1 }] }] });
   };
   const dimmed = () => segments.map(seg => seg.classList['is-dimmed']);
+  state.soloKey = 'opencode';
+  refresh();
+  assert.match(legend.innerHTML, /aria-pressed="true"/);
   for (const key of [null, 'cursor']) {
     state.soloKey = key;
     refresh();
     row.mouseenter();
+    assert.match(legend.innerHTML, /aria-pressed="false"/);
     assert.deepEqual(dimmed(), [true, false]);
     refresh();
     legend.onmouseleave();
@@ -6071,12 +6075,12 @@ test('Dashboard repaints unknown model colors when only the fallback palette cha
     apply(overrides, dark);
     assert.equal(charts.modelColor('unknown-3'), '#f0d66a');
     assert.equal(apply(overrides, light), true);
-    assert.equal(charts.modelColor('unknown-3'), light.text);
+    assert.equal(charts.modelColor('unknown-3'), '#9c8b45');
     assert.equal(charts.modelColor('claude-sonnet-4'), '#ffffff');
     assert.equal(apply(overrides, light), false);
     assert.equal(apply(overrides, dark), true);
     assert.equal(charts.modelColor('unknown-3'), '#f0d66a');
   } finally {
-    charts.applyVendorColors(brand);
+    charts.applyVendorPalette({ colors: brand });
   }
 });

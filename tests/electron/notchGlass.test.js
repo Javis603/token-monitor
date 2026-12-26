@@ -172,9 +172,9 @@ test('Dock and Notch use the active surface for default vendors and fallback mod
     assert.equal(charts.clientColors.cursor, '#000000');
     context.surface = 'bubble';
     context.applyAppearance({ appearance });
-    assert.equal(charts.modelColor('unknown-3'), ink);
+    assert.equal(charts.modelColor('unknown-3'), '#9c8b45');
     assert.equal(charts.modelColor('claude-sonnet-4'), '#ffffff');
   } finally {
-    charts.applyVendorColors(context.BRAND_VENDOR_COLORS);
+    charts.applyVendorPalette({ colors: context.BRAND_VENDOR_COLORS });
   }
 });

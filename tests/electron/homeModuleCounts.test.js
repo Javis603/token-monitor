@@ -199,13 +199,13 @@ test('Home adapts unknown model colours across themes without changing pinned ve
   try {
     context.appliedThemeOverrides = { bg: '#ffffff', text: '#1f1e1c' };
     context.applyVendorColorOverrides({ claude: '#ffffff' });
-    assert.equal(charts.modelColor('unknown-3'), '#1f1e1c');
+    assert.equal(charts.modelColor('unknown-3'), '#9c8b45');
     assert.equal(charts.modelColor('claude-sonnet-4'), '#ffffff');
     context.appliedThemeOverrides = { bg: '#121212', text: '#ecebe8' };
     context.applyVendorColorOverrides({ claude: '#ffffff' });
     assert.equal(charts.modelColor('unknown-3'), '#f0d66a');
   } finally {
-    charts.applyVendorColors(brand);
+    charts.applyVendorPalette({ colors: brand });
   }
 });
 

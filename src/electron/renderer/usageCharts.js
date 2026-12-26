@@ -438,7 +438,7 @@
   const defaultFallbackColors = ['#6ab4f0', '#5fbf8a', '#a57df0', '#d97bc4', '#f0d66a', '#f06a7b'];
   const fallbackModelColors = [...defaultFallbackColors];
 
-  function applyVendorColors(colors, resolveFallback) {
+  function applyVendorPalette({ colors, resolveFallback }) {
     let changed = Object.keys(colors).some(id => colors[id] !== clientColors[id]);
     for (const [index, color] of defaultFallbackColors.entries()) {
       const next = resolveFallback ? resolveFallback(color) : color;
@@ -725,7 +725,7 @@
     localDayKey, weekStartKey, dailyBarsChart, candleChart, computeHeatmapIntensities, contribHeatmap, rollingYearHeatmap, statsCards, sparklinePreview,
     areaLineChart, areaLineSvg,
     selectPreviewSeries, patchTodayBar, sparklineSvg,
-    applyVendorColors, modelColors, clientColors, limitProviderBrandColor, fallbackModelColors, modelVendorFor, modelColor, clampDaily, dailyWindow, foldClientMap,
+    applyVendorPalette, modelColors, clientColors, limitProviderBrandColor, fallbackModelColors, modelVendorFor, modelColor, clampDaily, dailyWindow, foldClientMap,
     barsChartSvg, candleChartSvg, heatmapSvg, statsCardsHtml, statCardColumnWidths
   };
 });

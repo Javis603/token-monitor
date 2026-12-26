@@ -594,8 +594,7 @@ function applyThemeColors(overrides) {
 }
 
 function applyVendorColorOverrides(overrides, theme) {
-  const colors = themePresetsApi.displayVendorColors(BRAND_VENDOR_COLORS, overrides, theme);
-  return charts.applyVendorColors(colors, themePresetsApi.vendorInk(theme));
+  return charts.applyVendorPalette(themePresetsApi.vendorPalette(BRAND_VENDOR_COLORS, overrides, theme));
 }
 
 function formatCompact(value) {
@@ -896,8 +895,9 @@ function renderLegend(model, daily) {
     .sort((a, b) => b.value - a.value);
   withPreservedFocus(els.legend, '.dash-legend-row[data-legend-key]', (r) => r.dataset.legendKey || '', () => {
     els.legend.innerHTML = rows.map((r) => {
-      const soloCls = state.soloKey === r.key ? ' is-solo' : (state.soloKey && state.soloKey !== r.key ? ' is-dimmed' : '');
-      return `<div class="dash-legend-row${soloCls}" data-legend-key="${escapeHtml(r.key)}" tabindex="0" role="button">`
+      const selected = state.soloKey === r.key;
+      const soloCls = selected ? ' is-solo' : (state.soloKey ? ' is-dimmed' : '');
+      return `<div class="dash-legend-row${soloCls}" data-legend-key="${escapeHtml(r.key)}" tabindex="0" role="button" aria-pressed="${selected}">`
         + `<span class="dash-legend-name"><span class="dash-legend-swatch" data-c="${colorFor(r.key)}"></span>${escapeHtml(r.key)}</span>`
         + `<span class="dash-legend-val">${state.trendMetric === 'cost' ? formatCost(r.value) : formatCompact(r.value)}</span>`
         + `<span class="dash-legend-pct">${(r.value / grand * 100).toFixed(1)}%</span>`

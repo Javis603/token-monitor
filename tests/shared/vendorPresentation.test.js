@@ -160,7 +160,7 @@ test('Gemini CLI keeps its own artwork and shares the Gemini vendor colour', () 
     assert.equal(VENDOR_LABELS.gemini, 'Gemini');
     assert.equal(trayIconFile('gemini'), 'gemini-cli');
     assert.equal(VENDOR_IDS.includes('gemini-cli'), false);
-    charts.applyVendorColors({ ...original, gemini: '#123456', codex: '#654321' });
+    charts.applyVendorPalette({ colors: { ...original, gemini: '#123456', codex: '#654321' } });
     assert.equal(charts.modelColor('gemini-3.1-pro-preview'), '#123456');
     assert.equal(clients.gemini, '#123456');
     assert.equal(clients.codex, '#654321');
@@ -168,7 +168,7 @@ test('Gemini CLI keeps its own artwork and shares the Gemini vendor colour', () 
     assert.equal(charts.clientColors, clients, 'existing client readers retain the same map');
     assert.equal(charts.modelColors, models);
   } finally {
-    charts.applyVendorColors(original);
+    charts.applyVendorPalette({ colors: original });
   }
   assert.deepEqual(widgetVendorPalette().gemini, {
     color: '#4285f4', icon: 'gemini-cli', modelIcon: 'gemini'

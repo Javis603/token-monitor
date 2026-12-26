@@ -240,8 +240,7 @@ function applyAppearance(payload) {
       text: hex(parseColor(css.getPropertyValue('--text')))
     };
   }
-  const vendors = themePresetsApi.displayVendorColors(BRAND_VENDOR_COLORS, appearance.vendorColors, theme);
-  window.TokenMonitorUsageCharts.applyVendorColors(vendors, themePresetsApi.vendorInk(theme));
+  window.TokenMonitorUsageCharts.applyVendorPalette(themePresetsApi.vendorPalette(BRAND_VENDOR_COLORS, appearance.vendorColors, theme));
   const { interfaceFont, displayFont } = fontSettingsApi.resolveEffectiveFontSettings(appearance, appearance.fontContext);
   style.setProperty('--ui-font', interfaceFont);
   style.setProperty('--display-font', displayFont);
