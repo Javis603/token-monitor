@@ -187,6 +187,25 @@ test('malformed WSL windows fall back to three serial scans for that home', asyn
   }
 });
 
+test('a failed grouped WSL command falls back to the original serial scans after it closes', async () => {
+  const { deps, wsl } = wslFixture();
+  for (const detail of [{ code: 'ETIMEDOUT' }, { tokscaleExitCode: 1 }, { code: 'termination-unconfirmed' }]) {
+    const flags = [];
+    const { bundle } = await collectWslUsage({
+      clients: 'claude', allTimeSince: '2024-01-01',
+      scanWindows: async () => { throw Object.assign(new Error('grouped scan failed'), detail); },
+      runTokscale: async ({ flags: args }) => {
+        flags.push(args[0]);
+        return wsl[args[0] === '--today' ? 'today' : args[0] === '--month' ? 'month' : 'allTime'];
+      }
+    }, deps);
+    const canRetry = detail.code !== 'termination-unconfirmed';
+    assert.deepEqual(flags, canRetry ? ['--today', '--month', '--since'] : []);
+    assert.deepEqual([bundle.today.totalTokens, bundle.month.totalTokens, bundle.allTime.totalTokens],
+      canRetry ? [2, 30, 500] : [0, 0, 0]);
+  }
+});
+
 test('an abort during WSL window validation does not start serial scans', async () => {
   const { deps } = wslFixture();
   const controller = new AbortController();

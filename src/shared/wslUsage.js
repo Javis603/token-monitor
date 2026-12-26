@@ -168,11 +168,14 @@ async function collectWslUsage(options = {}, deps = {}) {
       try {
         reports = await scanWindows?.(clientsCsv, { home });
       } catch (error) {
-        if (!(error instanceof TokscaleWindowReportError)) throw error;
+        // Only retry once the grouped scanner has exited. Keep cancellation
+        // and unconfirmed termination on the existing error path.
+        if (!(error instanceof TokscaleWindowReportError)
+          && error?.code !== 'ETIMEDOUT' && !Number.isInteger(error?.tokscaleExitCode)) throw error;
       }
       throwIfAborted(options.signal, 'WSL usage scan aborted');
       if (!reports) {
-        // Older binaries and invalid window reports use three serial scans.
+        // Use the original serial scans when the grouped scan fails or is unsupported.
         const today = await runTokscale({ clients: clientsCsv, flags: ['--today', '--home', home], commandTimeoutMs, signal: options.signal });
         throwIfAborted(options.signal, 'WSL usage scan aborted');
         const month = await runTokscale({ clients: clientsCsv, flags: ['--month', '--home', home], commandTimeoutMs, signal: options.signal });
