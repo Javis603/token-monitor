@@ -3991,3 +3991,27 @@ test('Limits and the dock card title a sole third-party account by name, includi
   assert.deepEqual(card([]), ['Third-party APIs', 'Kimi', 'DeepSeek']);
   assert.deepEqual(card(['key-Kimi']), ['DeepSeek']);
 });
+
+test('Vercel offers independent Token Pass and Gateway Credits toggles on the card and raw windows', async () => {
+  const { fetchVercelLimits } = require('../../src/shared/providers/vercel/limits');
+  const usage = require('../../src/shared/limits/usageItems');
+  for (const granted of [5, undefined]) {
+    const provider = await fetchVercelLimits({ vercelApiKey: 'fixture' }, {
+      fetch: async () => Response.json({ balance: 7, token_pass: { remaining: 3, granted } })
+    });
+    const items = dockView().limitProviderUsageItems([provider]);
+    assert.deepEqual(items.map(item => item.label), ['Token Pass', 'Gateway Credits']);
+    const legacy = { vercel: ['credits'], codex: ['credits'] };
+    assert.equal(dockView({ limitProviderHiddenItems: legacy }).renderProviderWindows(provider, '#FFFFFF').children.length, 0);
+    for (const item of items) {
+      const hidden = usage.setUsageItemHidden(legacy, 'vercel', item.id, false);
+      const other = items.find(entry => entry.id !== item.id);
+      assert.deepEqual(hidden, usage.setUsageItemHidden({ codex: ['credits'] }, 'vercel', other.id, true));
+      assert.equal(usage.usageItemFallbackLabel('vercel', item.id), item.label);
+      const card = dockView({ limitProviderHiddenItems: hidden }).renderProviderWindows(provider, '#FFFFFF');
+      assert.deepEqual(card.children.map(row => row.dataset.usageItem), [item.id]);
+      const shown = provider.windows.filter(w => !usage.isLimitWindowHidden(hidden, 'vercel', w));
+      assert.deepEqual(shown.map(w => w.label), [item.label]);
+    }
+  }
+});

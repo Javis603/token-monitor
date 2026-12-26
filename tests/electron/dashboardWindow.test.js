@@ -6027,3 +6027,24 @@ test('opening a reconciled drawer after session detail removes the previous summ
     assert.deepEqual(drawerBody.children.map(child => child.textContent), [kind]);
   }
 });
+
+test('Vercel quota meters keep contrasting theme ink through dashboard color adjustment', () => {
+  const themePresetsApi = require('../../src/electron/renderer/themePresets');
+  const brand = require('../../src/shared/vendorPresentation').vendorColors();
+  const context = { themePresetsApi, BRAND_VENDOR_COLORS: brand, charts: {
+    applyVendorColors(colors) { this.clientColors = colors; }
+  } };
+  const apply = dashboardFunction('applyVendorColorOverrides', '\nfunction formatCompact(', context);
+  const display = dashboardFunction('displayColor', '\nfunction colorFor(', context);
+  const light = themePresetsApi.THEME_PRESETS.find(preset => preset.id === 'light').colors;
+  const settings = { themeBase: 'light', themeColors: light, macGlassFollowSystem: false };
+  const palette = themePresetsApi.themePalette(settings, themePresetsApi.themePaletteKey(settings, 'dark'));
+  assert.equal(palette.bg, '#ffffff');
+  apply({}, palette);
+  assert.equal(display(context.charts.clientColors.vercel), palette.muted);
+  apply({}, themePresetsApi.themePalette({}, 'macGlassDarkColors'));
+  assert.equal(display(context.charts.clientColors.vercel), '#FFFFFF');
+  apply({ vercel: '#336699' }, palette);
+  assert.equal(display(context.charts.clientColors.vercel), '#336699');
+  assert.equal(brand.vercel, '#FFFFFF');
+});

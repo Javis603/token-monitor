@@ -60,3 +60,37 @@ test('not configured makes no request; 403 uses the standard unauthorized status
   assert.equal((await fetchVercelLimits({}, { env: {}, fetch() { throw new Error('unexpected'); } })).status, 'notConfigured');
   assert.equal((await get({}, 'fixture', 403)).status, 'unauthorized');
 });
+
+test('Vercel retains a missing or malformed Gateway wallet while updating Token Pass', async t => {
+  const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
+  let clock = Date.parse('2026-11-01T00:00:00Z');
+  let body;
+  const now = () => clock;
+  const runtime = createLimitsRuntime({ limitProviders: ['vercel'] }, {
+    autoStart: false, now, probeProvider: async () => [await get(body, 'fixture', 200, { now })]
+  });
+  t.after(() => runtime.stop());
+  async function refresh(payload) {
+    body = payload;
+    clock += 60_000;
+    await runtime.refresh({ provider: 'vercel' }, 'credential-edit');
+    return runtime.getSnapshot().providers[0];
+  }
+  const before = await refresh(standard);
+  const wallet = row => row.windows.find(w => w.limitId === 'vercel-gateway-balance');
+  assert.equal(wallet(before).remaining, 7.25);
+  for (const [remaining, balance] of [[3, undefined], [2, null], [1, 'invalid'], [0, false]]) {
+    const after = await refresh({ balance, token_pass: { remaining } });
+    assert.deepEqual(wallet(after), wallet(before));
+    assert.equal(after.windows.find(w => w.limitId === 'vercel-token-pass').remaining, remaining);
+    assert.equal(after.windows.some(w => w.kind === 'session'), false);
+    assert.equal(after.status, 'unavailable');
+    assert.equal(after.updatedAt, before.updatedAt);
+    assert.equal(Object.hasOwn(after, 'invalidateCachedWindowLabels'), false);
+  }
+  const cancelled = await refresh({ token_pass: null });
+  assert.deepEqual(cancelled.windows, [wallet(before)]);
+  const recovered = await refresh({ balance: 0, token_pass: null });
+  assert.equal(recovered.status, 'ok');
+  assert.equal(wallet(recovered).remaining, 0);
+});

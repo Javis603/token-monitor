@@ -558,8 +558,9 @@ function applyAppearance(settings) {
   applyReduceMotionPreference(settings?.reduceMotion);
   applyFontSettings(settings);
   const paletteKey = themePresetsApi.themePaletteKey(settings, nativeMaterialState.colorScheme);
-  applyThemeColors(themePresetsApi.themePalette(settings, paletteKey));
-  applyVendorColorOverrides(settings?.vendorColors);
+  const palette = themePresetsApi.themePalette(settings, paletteKey);
+  applyThemeColors(palette);
+  applyVendorColorOverrides(settings?.vendorColors, palette);
   els.body.classList.toggle('flat', settings?.dashboardBackdrop === 'solid');
   els.body.classList.toggle('desktop-mode', settings?.dashboardWindowBehavior === 'desktop');
   skylineController?.refreshTheme?.();
@@ -587,8 +588,8 @@ function applyThemeColors(overrides) {
   }
 }
 
-function applyVendorColorOverrides(overrides) {
-  const merged = themePresetsApi.mergeVendorColors(BRAND_VENDOR_COLORS, overrides);
+function applyVendorColorOverrides(overrides, palette) {
+  const merged = themePresetsApi.mergeVendorColors(BRAND_VENDOR_COLORS, overrides, palette);
   charts.applyVendorColors(merged);
 }
 

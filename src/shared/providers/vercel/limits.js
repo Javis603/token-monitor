@@ -62,7 +62,9 @@ async function fetchVercelLimits(options = {}, deps = {}) {
       return parsed;
     }, { signal: deps.signal, deadlineMs: Number(deps.fetchTimeoutMs) || 12_000 });
     const windows = parseWindows(body);
-    if (windows.length) return row('ok', windows);
+    if (windows.some(w => w.limitId === 'vercel-gateway-balance')) return row('ok', windows);
+    // Keep a prior Gateway wallet, but replace the Pass and its optional cap together.
+    if (windows.length) return { ...row('ok', windows), invalidateCachedWindowLabels: ['5-hour'] };
     // Null is a confirmed cancellation even if the ordinary wallet is unreadable.
     return { ...row('unavailable'), invalidateCachedWindowLabels: ['Token Pass', '5-hour'] };
   } catch (error) {
