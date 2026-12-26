@@ -7,7 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { connectLeaderboard, leaderboardUrl } = require('../../src/electron/leaderboard/index.mts');
 const domApi = require('../../src/electron/renderer/domReconcile');
-const { boardFreshFrom, costFormatter, createLeaderboardView, dailyMix, extendBoard, figureDays, mixOf, noticeKey, previewDay, rankLine, sharingDates } = require('../../src/electron/renderer/leaderboardView');
+const { boardFreshFrom, costFormatter, createLeaderboardView, dailyMix, extendBoard, figureDays, mixOf, noticeKey, previewDay, rankLine, sharingTotals } = require('../../src/electron/renderer/leaderboardView');
 const { translate } = require('../../src/electron/renderer/i18n');
 const { Element } = require('../helpers/notchPanel');
 
@@ -52,11 +52,11 @@ test('the renderer channel runs only listed actions and passes on a code, not th
 
 test('shared days count once across all selected devices', () => {
   const device = (included, date, tokens) => ({
-    included, modelNames: { other: 'other' },
+    included, tokens, cost: tokens / 10, modelNames: { other: 'other' },
     daily: [{ date, tools: { codex: [tokens, 0, 0, 0, 0, tokens * 100000] }, models: { other: [tokens, 0, 0, 0, 0, 0] } }]
   });
   const devices = [device(true, '2026-12-23', 5), device(true, '2026-12-23', 7), device(true, '2026-12-20', 100), device(false, '2026-12-24', 1000)];
-  assert.deepEqual(sharingDates(devices), ['2026-12-23', '2026-12-20']);
+  assert.deepEqual(sharingTotals(devices), { dates: ['2026-12-23', '2026-12-20'], tokens: 112, cost: 11.2 });
   const day = previewDay(devices, '2026-12-23');
   assert.deepEqual(day.tools, [{ name: 'codex', tokens: 12, cost: 1.2 }]);
   assert.deepEqual(day.models, [{ name: 'other', tokens: 12, cost: 0 }]);
@@ -432,7 +432,7 @@ test('a return to the top during pagination refreshes once after the page arrive
 
 test('the upload preview lets the person inspect any shared date without changing the choice', async (t) => {
   const day = (date, tokens) => ({ date, tools: { codex: [tokens, 0, 0, 0, 0, 1000000, 1] }, models: { model: [tokens, 0, 0, 0, 0, 1000000] } });
-  const laptop = { source: 'laptop', name: 'Laptop', local: true, included: true, days: 2, tokens: 1200, cost: 2,
+  const laptop = { source: 'laptop', name: 'Laptop', local: true, included: true, tokens: 1200, cost: 2,
     daily: [day('2025-12-23', 1000), day('2026-12-23', 200)], modelNames: { model: 'Public model' } };
   const desktop = { ...laptop, source: 'desktop', local: false, tokens: 450, daily: [day('2026-12-22', 150), day('2026-12-23', 300)],
     allTime: [450, 0, 0, 0, 0] };
@@ -480,7 +480,7 @@ test('the upload preview lets the person inspect any shared date without changin
 
 test('the management date picker and upload frequency keep separate change handlers in both directions', async (t) => {
   const daily = [12, 34].map((tokens, i) => ({ date: `2026-12-2${i + 2}`, tools: { codex: [tokens, 0, 0, 0, 0, 0, 1] }, models: {} }));
-  const device = { source: 'laptop', name: 'Laptop', local: true, included: true, days: 2, tokens: 46, cost: 0, daily, modelNames: {} };
+  const device = { source: 'laptop', name: 'Laptop', local: true, included: true, tokens: 46, cost: 0, daily, modelNames: {} };
   const page = await openBoard(t, { me: 1, devices: [device] });
   page.view.openAccount();
   await page.settle();
@@ -520,7 +520,7 @@ test('device help stays in the heading and closes on leaving management', async 
 
 test('signing in again shows the whole available history without a date switch', async (t) => {
   const day = { date: '2026-12-21', tools: { codex: [8, 0, 0, 0, 0, 0, 1] }, models: {} };
-  const device = { source: 'laptop', name: 'Laptop', local: true, included: true, tokens: 8, cost: 1, days: 1, daily: [day], modelNames: {} };
+  const device = { source: 'laptop', name: 'Laptop', local: true, included: true, tokens: 8, cost: 1, daily: [day], modelNames: {} };
   const page = await openBoard(t, { devices: [device] });
   page.push({ phase: 'signed_out', error: '', status: 'ok', excluded: [] });
   page.view.openAccount();
@@ -541,7 +541,7 @@ test('opening upload details during an account refresh uses the latest device ch
   const refresh = Promise.withResolvers();
   page.refresh = () => refresh.promise;
   page.preview = () => ['laptop', 'desktop'].map((source, index) => ({
-    source, local: !index, name: source, included: !index, tokens: 10, days: 1, cost: 0, modelNames: {},
+    source, local: !index, name: source, included: !index, tokens: 10, cost: 0, modelNames: {},
     daily: [{ date: '2026-12-23', tools: { codex: [10, 0, 0, 0, 0, 0, 1] }, models: {} }]
   }));
   page.view.openAccount();
@@ -555,7 +555,7 @@ test('opening upload details during an account refresh uses the latest device ch
 
 test('the management preview drops a selected day when its device is left out', async (t) => {
   const yesterday = { date: '2026-12-22', tools: { codex: [15, 0, 0, 0, 0, 0, 1] }, models: {} };
-  const desktop = { source: 'desktop', name: 'Desktop', local: false, included: true, days: 1, tokens: 15, cost: 0,
+  const desktop = { source: 'desktop', name: 'Desktop', local: false, included: true, tokens: 15, cost: 0,
     daily: [yesterday], modelNames: {} };
   const page = await openBoard(t, { me: 1, devices: [desktop] });
   page.view.openAccount();
@@ -569,7 +569,7 @@ test('the management preview drops a selected day when its device is left out', 
 });
 
 test('joining waits for the devices the page shows, and a failed list is only read again', async (t) => {
-  const device = (source, included = true) => ({ source, local: false, name: source, included, days: 1, tokens: 5, daily: [], modelNames: {} });
+  const device = (source, included = true) => ({ source, local: false, name: source, included, tokens: 0, cost: 0, daily: [], modelNames: {} });
   const page = await openBoard(t);
   const join = () => page.panel.querySelector('.leaderboard-primary');
   const answers = [];
@@ -604,7 +604,7 @@ test('joining waits for the devices the page shows, and a failed list is only re
 });
 
 test('a device left out on another computer switches off while its page is open', async (t) => {
-  const device = { source: 'desktop', local: false, name: 'Desktop', included: true, days: 1, tokens: 5, daily: [], modelNames: {} };
+  const device = { source: 'desktop', local: false, name: 'Desktop', included: true, tokens: 0, cost: 0, daily: [], modelNames: {} };
   const page = await openBoard(t, { me: 1, devices: [device] });
   page.view.openAccount();
   await page.settle();

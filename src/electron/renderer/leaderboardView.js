@@ -39,7 +39,7 @@
    * @typedef {{ name: string, tokens: number, cost: number }} Share
    * @typedef {{date: string, tools: Record<string, number[]>, models: Record<string, number[]>}} UploadDay
    * @typedef {{
-   *   source: string, local: boolean, name: string, included: boolean, days: number, tokens: number, cost: number, allTime?: number[],
+   *   source: string, local: boolean, name: string, included: boolean, tokens: number, cost: number, allTime?: number[],
    *   daily: UploadDay[], modelNames: Record<string, string>
    * }} Device
    */
@@ -50,26 +50,18 @@
    */
   const restLast = rows => [...rows].sort((a, b) => Number(a.name === 'other') - Number(b.name === 'other'));
 
-  /** @param {Device[]} devices */
+  /** A day counts once even when several devices have usage that day. @param {Device[]} devices */
   function sharingTotals(devices) {
+    const dates = new Set();
     let tokens = 0;
     let cost = 0;
     for (const device of devices) {
       if (!device.included) continue;
       tokens += device.tokens;
       cost += device.cost;
-    }
-    return { tokens, cost };
-  }
-
-  /** A day counts once even when several devices have usage that day. @param {Device[]} devices */
-  function sharingDates(devices) {
-    const dates = new Set();
-    for (const device of devices) {
-      if (!device.included) continue;
       for (const { date } of device.daily) dates.add(date);
     }
-    return [...dates].sort().reverse();
+    return { tokens, cost, dates: [...dates].sort().reverse() };
   }
 
   /** Build the table and JSON from exactly the same rows. @param {Device[]} devices @param {string} date */
@@ -1153,14 +1145,6 @@
       devices = null;
     }
 
-    function refreshPreview() {
-      devices = null;
-      failure = '';
-      void loadDevices().catch(() => { failure = 'leaderboard.errorUnavailable'; }).then(() => {
-        if (page === 'join' || page === 'manage' || page === 'sent') paint();
-      });
-    }
-
     /** Only the newest answer counts: the switches on the page may have been used since an older one was asked for. */
     async function loadDevices() {
       const asked = ++previews;
@@ -1170,17 +1154,18 @@
         if (current && asked === previews) accept(current);
         if (asked !== previews) return;
       }
-      const next = await api.leaderboard('preview').catch((/** @type {any} */ error) => { if (asked === previews) throw error; });
+      const next = await api.leaderboard('preview').catch(() => null);
       if (asked !== previews) return;
       devices = next;
-      if (!devices?.length) failure = 'leaderboard.noHistory';
+      if (!devices?.length) failure = devices ? 'leaderboard.noHistory' : 'leaderboard.errorUnavailable';
+      if (!busy) paint();
     }
 
     /** The devices, with a switch for each one this computer only relays. @param {boolean} plain */
     function deviceRows(plain) {
       if (!devices) return failure ? [] : [h('div', 'ghost-list is-pending', h('div', 'leaderboard-option is-ghost', h('span', 'leaderboard-ghost-lines', ghost('name'), ghost('sub')), ghost('num')))];
       return devices.map(device => {
-        const text = h('span', '', device.name, h('small', '', t('leaderboard.deviceDays', { days: device.days, tokens: formatTokens(device.tokens) })));
+        const text = h('span', '', device.name, h('small', '', t('leaderboard.deviceDays', { days: device.daily.length, tokens: formatTokens(device.tokens) })));
         if (device.local) return h('div', 'leaderboard-option', text, h('small', '', t('leaderboard.thisDevice')));
         return h('label', 'leaderboard-option', text, switchInput(device.source, device.included, checked => {
           if (plain) {
@@ -1228,7 +1213,7 @@
 
     /** The join page and upload details describe the same selected devices. @param {Device[]} rows */
     function sharingPreview(rows) {
-      const dates = sharingDates(rows);
+      const { dates, tokens, cost } = sharingTotals(rows);
       if (!dates.length) return null;
       const today = charts.localDayKey(new Date(now()));
       const first = dates[dates.length - 1];
@@ -1238,10 +1223,9 @@
       const dateLabel = (/** @type {string} */ key) => format.format(new Date(key + 'T12:00:00'));
       const range = first === last ? dateLabel(first) : `${dateLabel(first)} – ${dateLabel(last)}`;
       const count = new Intl.NumberFormat(getLocale(), { style: 'unit', unit: 'day', unitDisplay: 'long' }).format(dates.length);
-      const total = sharingTotals(rows);
       const summary = h('div', 'leaderboard-share-summary',
         h('div', '', h('small', '', t('leaderboard.shareRange'), ' · ', count), h('b', '', range)),
-        h('div', 'leaderboard-figures', h('b', '', formatTokens(total.tokens), ' ', t('leaderboard.sort.tokens')), h('span', '', formatCost(total.cost))));
+        h('div', 'leaderboard-figures', h('b', '', formatTokens(tokens), ' ', t('leaderboard.sort.tokens')), h('span', '', formatCost(cost))));
       return { dates, today, dateLabel, summary };
     }
 
@@ -1404,7 +1388,7 @@
       if (!back) {
         failure = '';
         if (next === 'board' || next === 'join' || next === 'manage') clearPreview();
-        if (next === 'join' || next === 'manage') refreshPreview();
+        if (next === 'join' || next === 'manage') void loadDevices();
       }
       paint();
       scroller().scrollTop = next === 'board' ? boardScroll : 0;
@@ -1482,5 +1466,5 @@
     };
   }
 
-  return { boardFreshFrom, costFormatter, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, hasRankTrend, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, sharingDates };
+  return { boardFreshFrom, costFormatter, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, hasRankTrend, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, sharingTotals };
 });

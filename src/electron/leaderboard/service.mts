@@ -221,7 +221,7 @@ export function createLeaderboardService(options: ServiceOptions) {
       const rows = await devices();
       const publicModel = await publicModels(rows);
       const plan = planUpload({
-        devices: rows.filter(row => !signedIn.includes(row.source)).map(row => ({ ...row, included: row.local || !current.excluded.includes(row.source) })),
+        devices: rows.filter(({ source, local }) => !signedIn.includes(source) && (local || !current.excluded.includes(source))),
         sent: current.sent, publicModel
       });
       if (member !== current) {
@@ -432,7 +432,7 @@ export function createLeaderboardService(options: ServiceOptions) {
         }
         return {
           source, local, name, ...allTimeTypes(period, built), included: local || !member?.excluded.includes(source),
-          days: built.length, tokens, cost: micros / 1e6,
+          tokens, cost: micros / 1e6,
           daily: built, modelNames: Object.fromEntries([...keys].map(key => [key, names.get(key) || key]))
         };
       });

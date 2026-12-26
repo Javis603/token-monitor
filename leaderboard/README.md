@@ -34,7 +34,7 @@ Once, from a computer signed in with `npx wrangler login`:
 
 After that, the **Deploy leaderboard** workflow runs on every merge to `main` that changes the service, including the shared files it imports. It can also be run from the Actions tab. It tests, migrates, deploys and checks the published ranking format against `BOARD_FORMAT`. Migrations run before the new code, so they must keep the running version working.
 
-Migration `0005_full_history.sql` signs out preview accounts with a saved or pending start date, including devices that can upload for them. They must confirm full sharing before uploading again. It keeps uploaded usage and leaves the empty `accounts.starts` column in place for the Worker running during deployment. Drop that column in a subsequent migration after the new Worker is live.
+Migration `0005_full_history.sql` signs out preview accounts with a saved or pending start date, including devices that can upload for them. They must confirm full sharing before uploading again. It keeps uploaded usage. During deployment the previous Worker can still read `accounts.starts`, but a trigger prevents it from issuing more date-restricted keys. Drop the column and trigger in a subsequent migration once the new Worker is live.
 
 ### Ranking format changes and rollback
 

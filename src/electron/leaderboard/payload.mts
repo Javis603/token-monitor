@@ -33,7 +33,7 @@ export type HistoryDay = {
 export type AllTime = Usage & { totalTokens?: number; capabilities?: { tokenComponents?: boolean } };
 
 type PlanInput = {
-  devices: Array<{ source: string; included: boolean; days: HistoryDay[]; period?: AllTime }>;
+  devices: Array<{ source: string; days: HistoryDay[]; period?: AllTime }>;
   sent: Sent;
   publicModel: PublicModel;
 };
@@ -129,8 +129,7 @@ const dayHash = (day: Day) => crypto.createHash('sha256').update(JSON.stringify(
 export function planUpload({ devices, sent, publicModel }: PlanInput) {
   const changes: Change[] = [];
   const totals = new Map<string, { allTime?: number[] }>();
-  for (const { source, included, days, period } of devices) {
-    if (!included) continue;
+  for (const { source, days, period } of devices) {
     const known = sent[source] || {};
     const built: Day[] = [];
     for (const raw of days) {

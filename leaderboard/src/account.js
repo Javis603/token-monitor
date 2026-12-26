@@ -29,15 +29,6 @@ export async function deleteAccount(db, ctx, id) {
   await purgePublic(ctx);
 }
 
-// Statements that remove everything stored for some devices of one account, whichever device sent
-// it. `which` selects their account_id and source, with numbered parameters as it is used twice.
-const dropDevices = (db, which, ...values) => [
-  db.prepare(`DELETE FROM usage WHERE (account_id, source) IN (${which})`).bind(...values),
-  db.prepare(`UPDATE accounts SET rev = rev + 1, price_rev = '', live_at = 0, all_time = (SELECT json_group_object(kept.key, json(kept.value))
-    FROM json_each(accounts.all_time) AS kept WHERE (accounts.id, kept.key) NOT IN (${which}))
-    WHERE id IN (SELECT account_id FROM (${which}))`).bind(...values)
-];
-
 /** The devices a request leaves out of the account, and those it includes again. */
 export function deviceChoice({ leaveOut = [], include = [] }) {
   if (![leaveOut, include].every(list => Array.isArray(list) && list.every(isSource))) throw new HttpError(400, 'invalid_setting');
@@ -59,7 +50,10 @@ export function chooseDevices(db, hash, { leaveOut, include }) {
       WHERE id = (SELECT account_id FROM keys WHERE hash = ?1)`).bind(hash, out, JSON.stringify(include)),
     ...(leaveOut.length ? [
       db.prepare(`DELETE FROM keys WHERE (account_id, source) IN (${which})`).bind(hash, out),
-      ...dropDevices(db, which, hash, out)
+      db.prepare(`DELETE FROM usage WHERE (account_id, source) IN (${which})`).bind(hash, out),
+      db.prepare(`UPDATE accounts SET rev = rev + 1, price_rev = '', live_at = 0, all_time = (SELECT json_group_object(kept.key, json(kept.value))
+        FROM json_each(accounts.all_time) AS kept WHERE (accounts.id, kept.key) NOT IN (${which}))
+        WHERE id IN (SELECT account_id FROM (${which}))`).bind(hash, out)
     ] : [])
   ];
 }

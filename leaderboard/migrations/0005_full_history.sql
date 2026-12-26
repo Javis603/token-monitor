@@ -1,3 +1,11 @@
+-- Until deployment finishes, the previous Worker can still issue restricted
+-- keys. Skip those inserts so the exchange fails without granting wider access.
+CREATE TRIGGER reject_restricted_key BEFORE INSERT ON keys
+WHEN json_extract(nullif(NEW.choice, ''), '$.since') <> ''
+BEGIN
+  SELECT RAISE(IGNORE);
+END;
+
 -- All devices can relay usage. Require a fresh sign-in on the whole account
 -- before sharing more history than anyone agreed to in the preview builds.
 DELETE FROM keys WHERE account_id IN (

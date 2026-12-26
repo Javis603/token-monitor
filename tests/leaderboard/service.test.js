@@ -94,7 +94,10 @@ test('full history requires new consent from accounts with an active or pending 
     (3, 'active', 'e', 1, ''), (3, 'full', 'f', 1, '{"since":""}');
     INSERT INTO usage VALUES (1, 'a', '2026-12', '{}')`);
   migrate('0005_full_history.sql');
-  assert.deepEqual(db.prepare('SELECT hash FROM keys ORDER BY hash').all().map(row => row.hash), ['active', 'full']);
+  // The old Worker can still exchange a login code until the new one is live.
+  db.exec(`INSERT INTO keys (account_id, hash, source, created_at, choice) VALUES
+    (3, 'late', 'g', 2, '{"since":"2026-12-24"}'), (3, 'new', 'h', 2, '{"include":[],"leaveOut":[]}')`);
+  assert.deepEqual(db.prepare('SELECT hash FROM keys ORDER BY hash').all().map(row => row.hash), ['active', 'full', 'new']);
   assert.equal(db.prepare('SELECT count(*) AS n FROM usage').get().n, 1);
 });
 

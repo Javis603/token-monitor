@@ -42,9 +42,12 @@ async function createApp(t, { devices, browser, prices = {}, key = '' } = {}) {
     },
     openExternal: browser ? (url) => browser(url, store) : (url) => { store.page = finishInBrowser(url); },
     language: () => 'ja',
-    credentials: { read: () => store.key, write: (key) => { store.savedFirst = { ...store.state, key: store.key }; store.key = key; }, remove: () => { if (store.locked) throw new Error('locked'); store.key = ''; } },
+    credentials: { read: () => store.key, write: (key) => { store.key = key; }, remove: () => { if (store.locked) throw new Error('locked'); store.key = ''; } },
     readState: () => store.state,
-    writeState: (state) => { store.state = state && JSON.parse(JSON.stringify(state)); },
+    writeState: (state) => {
+      store.keyAtFirstWrite ??= store.key;
+      store.state = state && JSON.parse(JSON.stringify(state));
+    },
     localDeviceId: () => store.deviceId,
     loadDevices: async () => { await store.reading?.(); return store.devices; },
     lookupPrice: async (model) => {
@@ -88,7 +91,7 @@ test('joining signs in through the browser and uploads exactly what the preview 
     deviceHistory('desktop', historyDay('2026-12-23', 300))
   ] });
   const preview = await app.preview();
-  assert.deepEqual(preview.map(row => [row.name, row.local, row.days, row.tokens]), [['laptop name', true, 2, 1200], ['desktop name', false, 1, 300]]);
+  assert.deepEqual(preview.map(row => [row.name, row.local, row.daily.length, row.tokens]), [['laptop name', true, 2, 1200], ['desktop name', false, 1, 300]]);
   assert.deepEqual(preview.map(row => row.cost), [2, 1]);
   const status = await app.join();
   assert.deepEqual([status.phase, status.login, (await store.page).location], ['joined', 'ann', `${ORIGIN}/joined?lang=ja`]);
@@ -302,9 +305,9 @@ test('a very detailed history is split before the service finds it too long', ()
   const history = (days) => Array.from({ length: days }, (_, index) => ({
     ...historyDay(new Date(Date.UTC(2026, 11, 23 - index)).toISOString().slice(0, 10), 2e8), perModel
   }));
-  const laptop = [{ source: deviceSource('laptop'), included: true, days: history(300) }];
+  const laptop = [{ source: deviceSource('laptop'), days: history(300) }];
   // One month of many devices is too long by itself.
-  const many = Array.from({ length: 15 }, (_, index) => ({ source: deviceSource(`device-${index}`), included: true, days: history(23) }));
+  const many = Array.from({ length: 15 }, (_, index) => ({ source: deviceSource(`device-${index}`), days: history(23) }));
   for (const [devices, days] of [[laptop, 300], [many, 345]]) {
     const parts = [];
     for (let sent = {}, plan = null; !plan || plan.remaining; sent = markSent(sent, plan.batch)) {
@@ -520,10 +523,10 @@ test('a device left out after an upload whose answer got lost is still removed',
 });
 
 test('a day or device that goes missing locally is not withdrawn', () => {
-  const first = planUpload({ devices: [{ source: 'a', included: true, days: [historyDay('2026-12-22', 100)] }], sent: {}, publicModel: String });
+  const first = planUpload({ devices: [{ source: 'a', days: [historyDay('2026-12-22', 100)] }], sent: {}, publicModel: String });
   assert.equal(first.batch.length, 1);
   const sent = { a: { '2026-12-22': first.batch[0].hash }, gone: { '2026-12-22': 'x' } };
-  assert.equal(planUpload({ devices: [{ source: 'a', included: true, days: [] }], sent, publicModel: String }).batch.length, 0);
+  assert.equal(planUpload({ devices: [{ source: 'a', days: [] }], sent, publicModel: String }).batch.length, 0);
 });
 
 test('a device left out stays out when it was missing while signing in again', async (t) => {
@@ -553,7 +556,7 @@ test('a device left out stays out when it was missing while signing in again', a
 test('signing in with a lost state file never pairs the old key with the new choices', async (t) => {
   const { app, store } = await createApp(t, { key: 'a'.repeat(64), devices: [deviceHistory('laptop', historyDay('2026-12-23', 200))] });
   await app.join();
-  assert.equal(store.savedFirst.key, '');
+  assert.equal(store.keyAtFirstWrite, '');
 });
 
 test('leaving out a device that signed in itself removes its usage and signs it out', async (t) => {
@@ -562,7 +565,7 @@ test('leaving out a device that signed in itself removes its usage and signs it 
   ] });
   const desktop = await server.join(1, 'ann', deviceSource('desktop'));
   const own = (tokens) => planUpload({ sent: {}, publicModel: () => 'gpt-6-1-sol',
-    devices: [{ source: deviceSource('desktop'), included: true, days: [historyDay('2026-12-21', 40), historyDay('2026-12-23', tokens)] }] }).sources;
+    devices: [{ source: deviceSource('desktop'), days: [historyDay('2026-12-21', 40), historyDay('2026-12-23', tokens)] }] }).sources;
   await server.upload(desktop, own(300));
   await app.join();
   await runTimer();
@@ -581,7 +584,7 @@ test('joining without a device that signed in itself does the same', async (t) =
   for (const { deviceId, history } of [desktop, tablet]) {
     const source = deviceSource(deviceId);
     keys[deviceId] = await server.join(1, 'ann', source);
-    await server.upload(keys[deviceId], planUpload({ devices: [{ source, included: true, days: history.daily }], sent: {}, publicModel: () => 'gpt-6-1-sol' }).sources);
+    await server.upload(keys[deviceId], planUpload({ devices: [{ source, days: history.daily }], sent: {}, publicModel: () => 'gpt-6-1-sol' }).sources);
   }
   assert.equal((await board())[0].tokens, 700);
 
@@ -927,7 +930,7 @@ test('signing in with another account under a new Device ID leaves its other com
   server.db.sqlite.exec('DELETE FROM usage; DELETE FROM accounts; DELETE FROM keys');
   await app.refreshAccount();
   const other = await server.join(2, 'bob', deviceSource('laptop'));
-  await server.upload(other, planUpload({ devices: [{ source: deviceSource('laptop'), included: true, days: [historyDay('2026-12-22', 600)] }], sent: {}, publicModel: () => 'gpt-6-1-sol' }).sources);
+  await server.upload(other, planUpload({ devices: [{ source: deviceSource('laptop'), days: [historyDay('2026-12-22', 600)] }], sent: {}, publicModel: () => 'gpt-6-1-sol' }).sources);
   store.deviceId = 'studio';
   store.devices = [deviceHistory('studio', historyDay('2026-12-23', 300))];
   store.who = { id: 2, login: 'bob', name: '' };
