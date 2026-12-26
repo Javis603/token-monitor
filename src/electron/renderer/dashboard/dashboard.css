@@ -2956,6 +2956,25 @@ html.native-liquid-glass .dash-skyline-reset-btn {
   border-top: 1px solid var(--usage-line);
   padding-top: 16px;
 }
+.dash-drawer-exchange {
+  border-bottom: 1px solid var(--usage-line);
+  font-size: calc(12px * var(--ui-text-scale, 1));
+}
+.dash-drawer-exchange-reading, .dash-drawer-exchange summary, .dash-drawer-exchange li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+}
+.dash-drawer-exchange-reading { padding-inline-start: 16px; }
+.dash-drawer-exchange summary { cursor: pointer; }
+.dash-drawer-exchange summary::before { content: '\25B8'; color: var(--readable-muted, var(--muted)); }
+.dash-drawer-exchange[open] summary::before { content: '\25BE'; }
+.dash-drawer-exchange-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dash-drawer-exchange-name small { display: block; color: var(--readable-muted, var(--muted)); }
+.dash-drawer-exchange strong { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dash-drawer-exchange ul { list-style: none; margin: 0; padding: 0 0 0 16px; }
 .dash-drawer-related .dash-drawer-section-title:has(.seg) {
   display: flex;
   align-items: center;

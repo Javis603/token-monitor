@@ -22,6 +22,51 @@ function dashboardFunction(name, endMarker, context) {
   return new vm.Script(`${body}\n${name};`).runInNewContext(context);
 }
 
+test('dashboard session drawer shows exact usage per reply and escapes prompt previews', async () => {
+  const drawerBody = { innerHTML: '' };
+  const detail = {
+    found: true,
+    exchanges: [{
+      promptPreview: '<script>alert(1)</script>', startedAt: '2026-12-01T00:00:00Z',
+      tokens: { total: 1200 },
+      turns: [{ tokens: { total: 1200 } }, { tokensAvailable: false }],
+      turnCount: 2
+    }, {
+      promptPreview: 'Awaiting first reply', startedAt: '2026-12-01T00:01:00Z', tokensAvailable: false
+    }]
+  };
+  const context = {
+    window: {
+      TokenMonitorSessionDetail: require('../../src/electron/renderer/sessionDetail'),
+      tokenMonitor: { getSessionDetail: async () => detail }
+    },
+    state: { periodKey: 'today', stats: {}, drawer: {} },
+    fixedPeriodRangesApi: null,
+    drawerRequestToken: 1,
+    modelApi: null,
+    els: { drawerBody },
+    applySwatchColors() {},
+    formatExactTokens: (value) => value.toLocaleString('en-US'),
+    t: (key) => key
+  };
+  context.escapeHtml = dashboardFunction('escapeHtml', '\nfunction applyTranslations(', context);
+  const load = dashboardFunction('loadSessionDrawerDetail', '\nfunction openDrawer(', context);
+  load({ client: 'codex', sessionId: 'fixture' }, 1, '<div>Original summary</div>');
+  await new Promise(setImmediate);
+  assert.match(drawerBody.innerHTML, /Original summary/);
+  assert.match(drawerBody.innerHTML, /dashboard\.turnUsage\.title/);
+  assert.match(drawerBody.innerHTML, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.doesNotMatch(drawerBody.innerHTML, /<script>/);
+  assert.match(drawerBody.innerHTML, /Reply #1.*1,200/);
+  assert.match(drawerBody.innerHTML, /Reply #2.*detailTokenUnavailable/);
+  assert.match(drawerBody.innerHTML, /dash-drawer-exchange-reading.*Awaiting first reply/);
+  assert.equal((drawerBody.innerHTML.match(/<details/g) || []).length, 1);
+  drawerBody.innerHTML = 'Another session';
+  load({ client: 'codex', sessionId: 'fixture' }, 0, '');
+  await new Promise(setImmediate);
+  assert.equal(drawerBody.innerHTML, 'Another session');
+});
+
 function dashboardWindowFixture(platform = 'win32', settings = {}) {
   const windows = [];
   const backdrops = new Map();

@@ -3603,7 +3603,7 @@ function loadSessionDrawerDetail(s, token, baseGrid) {
     const currentBaseGrid = typeof state.drawer?.detailBaseGrid === 'string'
       ? state.drawer.detailBaseGrid
       : baseGrid;
-    els.drawerBody.innerHTML = currentBaseGrid + drawerTokenComposition(anatomy?.segments);
+    els.drawerBody.innerHTML = currentBaseGrid + drawerTokenComposition(anatomy?.segments) + drawerTurnUsage(detail);
     applySwatchColors(els.drawerBody);
   }).catch(() => {});
 }
@@ -3645,6 +3645,23 @@ function drawerTokenComposition(segments) {
   ).join('');
   return `<div class="dash-drawer-composition"><div class="dash-drawer-section-title">${escapeHtml(t('dashboard.anatomy.title'))}</div>`
     + `<div class="dash-ribbon" aria-hidden="true">${ribbon}</div>${parts}</div>`;
+}
+
+function drawerTurnUsage(detail) {
+  const rows = window.TokenMonitorSessionDetail?.exchangeRows(detail);
+  if (!rows?.length) return '';
+  const heading = escapeHtml(t('dashboard.turnUsage.title'));
+  const tokenValue = (row) => escapeHtml(row.tokensAvailable ? formatExactTokens(row.value) : t('detailTokenUnavailable'));
+  const exchanges = rows.map((row) => {
+    const replies = row.turns.map((turn) =>
+      `<li><span>${escapeHtml(turn.label)}</span><strong>${tokenValue(turn)}</strong></li>`).join('');
+    const label = `<span class="dash-drawer-exchange-name">${escapeHtml(row.title)}<small>${escapeHtml(row.subtitle)}</small></span>`
+      + `<strong>${tokenValue(row)}</strong>`;
+    return replies
+      ? `<details class="dash-drawer-exchange"><summary>${label}</summary><ul>${replies}</ul></details>`
+      : `<div class="dash-drawer-exchange dash-drawer-exchange-reading">${label}</div>`;
+  }).join('');
+  return `<section class="dash-drawer-related"><h3 class="dash-drawer-section-title">${heading}</h3>${exchanges}</section>`;
 }
 
 function drawerGroupMembers(session) {
