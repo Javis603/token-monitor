@@ -574,7 +574,7 @@ test('Antigravity ends a fully idle subagent with no user input without advancin
   assert.equal(session.lastUsedAt, modified);
 });
 
-test('Antigravity keeps the real prompt time when a newer subagent copy supplies the status', { skip: !sqlite }, (t) => {
+test('Antigravity picks the newest subagent status and retains the real prompt time across catalogs', { skip: !sqlite }, (t) => {
   const promptStore = summaryStore(t);
   const completedStore = summaryStore(t);
   const input = '2026-10-09T09:00:00.000Z';
@@ -586,15 +586,21 @@ test('Antigravity keeps the real prompt time when a newer subagent copy supplies
   addParentSummaryColumns(completedStore.db).putSummary.run(
     'child', 'Browser', '', null, modified, 'parent', 'browser', 'CASCADE_RUN_STATUS_IDLE', 0, '0001-01-01 00:00:00+00:00', null
   );
-  for (const [primary, other] of [[promptStore, completedStore], [completedStore, promptStore]]) {
-    const deps = { ...primary.deps, env: { ANTIGRAVITY_HOME: other.dir } };
-    const meta = resolveSessionMetadata(new Set(['child']), { home: primary.home, deps, now }).get('child');
-    assert.equal(meta?.turnEnded, true);
-    assert.equal(meta?.lastUsedAt, input);
-    const recent = readRecentTurns(primary.home, deps, now).get('child');
-    assert.equal(recent?.turnEnded, true);
-    assert.equal(recent?.inputAt, Date.parse(input));
+  function assertCatalogs(turnEnded) {
+    for (const [primary, other] of [[promptStore, completedStore], [completedStore, promptStore]]) {
+      const deps = { ...primary.deps, env: { ANTIGRAVITY_HOME: other.dir } };
+      const meta = resolveSessionMetadata(new Set(['child']), { home: primary.home, deps, now }).get('child');
+      assert.equal(meta?.turnEnded, turnEnded);
+      assert.equal(meta?.lastUsedAt, input);
+      const recent = readRecentTurns(primary.home, deps, now).get('child');
+      assert.equal(recent?.turnEnded, turnEnded);
+      assert.equal(recent?.inputAt, Date.parse(input));
+    }
   }
+  assertCatalogs(true);
+  promptStore.db.prepare('UPDATE conversation_summaries SET last_modified_time = ? WHERE conversation_id = ?')
+    .run('2026-10-09T09:00:25.000Z', 'child');
+  assertCatalogs(false);
 });
 
 test('Antigravity catalog renames preserve transcript activity, turn state and project attribution', { skip: !sqlite }, (t) => {

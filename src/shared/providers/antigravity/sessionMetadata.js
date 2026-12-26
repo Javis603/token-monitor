@@ -209,9 +209,10 @@ const subagentColumns = ['parent_conversation_id', 'agent_name'];
 function readTurn(row) {
   const inputAt = Math.max(0, catalogTime(row.last_user_input_time) || 0);
   const isSubagent = subagentColumns.some((column) => typeof row[column] === 'string' && row[column].trim());
-  // A subagent can finish without a user prompt. Use the catalog timestamp to
-  // order those status readings without exposing it as prompt activity.
-  const observedAt = inputAt || (isSubagent ? Math.max(0, catalogTime(row.last_modified_time) || 0) : 0);
+  // Copies of a subagent can disagree on whether there was a user prompt.
+  // Compare their status by catalog modification time and keep inputAt separate.
+  const modifiedAt = isSubagent ? catalogTime(row.last_modified_time) : NaN;
+  const observedAt = modifiedAt > 0 ? modifiedAt : inputAt;
   const idle = row.status === 'CASCADE_RUN_STATUS_IDLE';
   if (row.status === 'CASCADE_RUN_STATUS_RUNNING' || (idle && isSubagent && row.not_fully_idle === 1 && observedAt > 0)) {
     return { turnEnded: false, inputAt, observedAt };
