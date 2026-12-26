@@ -176,6 +176,47 @@ test('applyCustomPricing preserves manual provider rules when managed models cha
   }
 });
 
+test('applyCustomPricing leaves a pricing file it cannot parse untouched', () => {
+  const dir = tmpDir();
+  try {
+    const pricingPath = path.join(dir, 'custom-pricing.json');
+    const sidecarPath = path.join(dir, 'sidecar.json');
+    const overrides = [{ modelId: 'managed', inputPerM: 3 }];
+    // Hand-edited, with a trailing comma after the last entry.
+    const broken = '{ "models": { "manual": { "input_cost_per_million_tokens": 5 }, } }';
+    fs.writeFileSync(pricingPath, broken);
+
+    assert.throws(() => applyCustomPricing(overrides, { pricingPath, sidecarPath }), SyntaxError);
+    assert.equal(fs.readFileSync(pricingPath, 'utf8'), broken);
+    assert.equal(fs.existsSync(sidecarPath), false);
+
+    // Once the file is valid again the next call merges as usual.
+    fs.writeFileSync(pricingPath, broken.replace('}, }', '} }'));
+    applyCustomPricing(overrides, { pricingPath, sidecarPath });
+    assert.deepEqual(JSON.parse(fs.readFileSync(pricingPath, 'utf8')), {
+      models: { manual: { input_cost_per_million_tokens: 5 }, managed: { input_cost_per_million_tokens: 3 } }
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('applyCustomPricing still fills a blank pricing file', () => {
+  const dir = tmpDir();
+  try {
+    const pricingPath = path.join(dir, 'custom-pricing.json');
+    fs.writeFileSync(pricingPath, '\n');
+
+    applyCustomPricing([{ modelId: 'managed', inputPerM: 3 }], { pricingPath, sidecarPath: path.join(dir, 'sidecar.json') });
+
+    assert.deepEqual(JSON.parse(fs.readFileSync(pricingPath, 'utf8')), {
+      models: { managed: { input_cost_per_million_tokens: 3 } }
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('applyCustomPricing is a no-op when no overrides and no prior state (no files created)', () => {
   const dir = tmpDir();
   try {

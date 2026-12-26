@@ -10,7 +10,7 @@
   const api = factory(isNode ? require('../../usageCharts') : win?.TokenMonitorUsageCharts);
   if (isNode) module.exports = api;
   if (win) win.TokenMonitorRecapModel = api;
-})(typeof window !== 'undefined' ? window : null, /** @param {any} usageCharts */ function createRecapModelApi(usageCharts) {
+})(typeof window !== 'undefined' ? window : typeof self !== 'undefined' ? self : null, /** @param {any} usageCharts */ function createRecapModelApi(usageCharts) {
   const DAY_MS = 86_400_000;
   const CLOCK_BINS = 144;
   // Less than this, in US dollars, would be written as zero.

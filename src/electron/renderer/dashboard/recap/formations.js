@@ -11,7 +11,7 @@
   const api = factory(isNode ? require('./model') : win?.TokenMonitorRecapModel);
   if (isNode) module.exports = api;
   if (win) win.TokenMonitorRecapFormations = api;
-})(typeof window !== 'undefined' ? window : null, /** @param {any} model */ function createRecapFormationsApi(model) {
+})(typeof window !== 'undefined' ? window : typeof self !== 'undefined' ? self : null, /** @param {any} model */ function createRecapFormationsApi(model) {
   const { daysBetween, weekdayOf, CLOCK_BINS } = model;
   const TAU = Math.PI * 2;
   const NONE = 255;
@@ -151,6 +151,19 @@
     };
   }
 
+  /**
+   * Only the layout crosses the worker boundary. The camera and other functions
+   * are attached in the page, using the very same path for synchronous draws.
+   * @template T
+   * @param {(field: any, env: any) => T} layout
+   * @param {(data: T) => any} motion
+   */
+  function beat(layout, motion) {
+    /** @param {T} data */
+    const animate = (data) => ({ ...data, ...motion(data) });
+    return Object.assign((/** @type {any} */ field, /** @type {any} */ env) => animate(layout(field, env)), { layout, animate });
+  }
+
   /** @param {number} n */
   const blank = (n) => ({ pos: new Float32Array(n * 4), col: new Float32Array(n * 4), delay: new Float32Array(n) });
 
@@ -252,13 +265,15 @@
   }
 
   // ---- open: the period spelled out in particles
-  /** @param {any} field @param {any} env */
-  function open(field, env) {
+  const open = beat((field, { glyph, palette, aspect }) => {
     const f = blank(field.n);
-    const { glyph, palette } = env;
     const points = glyph.length / 2;
+    const origin = new Float32Array(field.n * 4);
+    const originCol = new Float32Array(field.n * 4);
+    const { seed } = field;
     for (let i = 0; i < field.n; i += 1) {
-      const [a, b, c, d] = field.seed.subarray(i * 4, i * 4 + 4);
+      const j = i * 4;
+      const a = seed[j], b = seed[j + 1], c = seed[j + 2], d = seed[j + 3];
       if (a < 0.05 || !points) {
         const theta = b * TAU;
         const r = 1.4 + c * 4;
@@ -269,21 +284,23 @@
         put(f, i, glyph[g] + (d - 0.5) * 0.006, glyph[g + 1] + (a - 0.5) * 0.006, depth, 0.0062, mix(palette.ink, palette.accent, clamp(0.5 - depth * 3) * 0.7), 0.2 + 0.32 * clamp(0.5 + depth * 3.4));
       }
       f.delay[i] = c * 0.9;
+      const p = onSphere(b, c);
+      const radius = 1.1 + d ** 2 * 5;
+      origin[j] = p[0] * radius * 1.5;
+      origin[j + 1] = p[1] * radius * 0.8;
+      origin[j + 2] = p[2] * radius;
+      origin[j + 3] = 0.006;
+      originCol[j] = f.col[j];
+      originCol[j + 1] = f.col[j + 1];
+      originCol[j + 2] = f.col[j + 2];
     }
-    const origin = new Float32Array(field.n * 4);
-    const originCol = f.col.slice();
-    for (let i = 0; i < field.n; i += 1) {
-      const p = onSphere(field.seed[i * 4 + 1], field.seed[i * 4 + 2]);
-      const r = 1.1 + field.seed[i * 4 + 3] ** 2 * 5;
-      origin.set([p[0] * r * 1.5, p[1] * r * 0.8, p[2] * r, 0.006], i * 4);
-      originCol[i * 4 + 3] = 0;
-    }
-    const dist = fitDistance(env.aspect < 1.1 ? 1.34 : 1.42, 0.9, env.aspect);
+    return { ...f, origin, originCol, anchors: [], aspect };
+  }, ({ aspect }) => {
+    const dist = fitDistance(aspect < 1.1 ? 1.34 : 1.42, 0.9, aspect);
     return {
-      ...f, origin, originCol, anchors: [],
-      camera: (/** @type {number} */ t) => orbit({ yaw: 0.3 * Math.sin(t * 0.22 - 0.6), pitch: 0.05 + 0.05 * Math.sin(t * 0.17), dist: dist * (1.06 - 0.1 * ease(t / 9)), aperture: 0.016, shift: env.aspect < 1.1 ? [0, 0.26] : [0, 0.12] })
+      camera: (/** @type {number} */ t) => orbit({ yaw: 0.3 * Math.sin(t * 0.22 - 0.6), pitch: 0.05 + 0.05 * Math.sin(t * 0.17), dist: dist * (1.06 - 0.1 * ease(t / 9)), aperture: 0.016, shift: aspect < 1.1 ? [0, 0.26] : [0, 0.12] })
     };
-  }
+  });
 
   // ---- year: an avenue with one tower a day, then the whole city
   const AVENUE_STEP = 0.17;
@@ -304,8 +321,7 @@
     return [x / last - 0.5, z / last - 0.5];
   }
 
-  /** @param {any} field @param {any} env */
-  function avenue(field, env) {
+  const avenue = beat((field, env) => {
     const f = blank(field.n);
     const { m, ring, levels } = towerShape(field);
     const rise = 2.7 / levels;
@@ -321,10 +337,12 @@
     const from = -Math.floor(field.firstDay / 2) * AVENUE_STEP;
     const to = -Math.floor(field.lastDay / 2) * AVENUE_STEP;
     const seconds = clamp(2.8 + (field.lastDay - field.firstDay) * 0.05, 3, 7.4);
+    return { ...f, anchors: [], mirror: 0.32, seconds, from, to };
+  }, ({ seconds, from, to }) => {
     /** @param {number} t @param {number} end */
     const progress = (t, end) => { const x = clamp((t - 0.5) / (end - 0.5)); return x * x * (3 - 2 * x) * 0.6 + x * 0.4; };
     return {
-      ...f, anchors: [], mirror: 0.32, seconds, progress,
+      progress,
       camera: (/** @type {number} */ t) => {
         const p = progress(t, seconds);
         const z = lerp(from + 2.2, to + 1.5, p);
@@ -335,10 +353,9 @@
         };
       }
     };
-  }
+  });
 
-  /** @param {any} field @param {any} env */
-  function skyline(field, env) {
+  const skyline = beat((field, env) => {
     const f = blank(field.n);
     const { m, ring, levels } = towerShape(field);
     const rise = 1.15 / levels;
@@ -389,16 +406,17 @@
     const dist = fitDistance(half * 1.13 + 0.05, 1.5, env.aspect);
     return {
       ...f, anchors, ticks, lines: hairlines(lines), mirror: 0.16, towers: env.snap.days.map((/** @type {any} */ _d, /** @type {number} */ d) => ({ day: d, at: topOf(d) })),
-      camera: (/** @type {number} */ t) => orbit({ yaw: -0.42 + 0.1 * Math.sin(t * 0.16), pitch: 0.4, dist: dist * (1 - 0.05 * ease(t / 8)), look: [0, 0.2, 0], aperture: 0.01, shift: env.aspect < 1.1 ? [0, 0.05] : [0.06, 0.1] })
+      dist, narrow: env.aspect < 1.1
     };
-  }
+  }, ({ dist, narrow }) => ({
+    camera: (/** @type {number} */ t) => orbit({ yaw: -0.42 + 0.1 * Math.sin(t * 0.16), pitch: 0.4, dist: dist * (1 - 0.05 * ease(t / 8)), look: [0, 0.2, 0], aperture: 0.01, shift: narrow ? [0, 0.05] : [0.06, 0.1] })
+  }));
 
   // ---- agent: as many lanes as ran at once, streaming past
   const LANE_NEAR = 2.4;
   const LANE_LENGTH = 17;
   const LANE_SPEED = 1.9;
-  /** @param {any} field @param {any} env */
-  function agent(field, env) {
+  const agent = beat((field, env) => {
     const f = blank(field.n);
     const known = env.snap.agent?.maxConcurrent > 1 ? Math.min(96, env.snap.agent.maxConcurrent) : 12;
     // A handful of lanes are drawn as bundles, so they still fill the tunnel.
@@ -434,15 +452,15 @@
       put(f, i, Math.cos(theta) * radius + (d - 0.5) * spread, Math.sin(theta) * radius + ((turn % 1) - 0.5) * spread, LANE_NEAR - LANE_LENGTH + start + length * along, along > 0.96 ? 0.012 : 0.0088, mix(env.palette.accent, env.palette.ink, along * along), along > 0.96 ? 1.3 : 0.14 + 0.62 * along * along);
       f.delay[i] = b * 0.5;
     }
-    return {
-      // It gathers pace while it is watched, and is left at full speed.
-      ...f, anchors: [], flow: { near: LANE_NEAR, length: LANE_LENGTH, speed: LANE_SPEED, pace: (/** @type {number} */ t) => 0.8 + 0.9 * ease(t / 9) }, tunnel: true,
-      camera: (/** @type {number} */ t, /** @type {number} */ rush = 0) => ({
-        eye: [0.16 * Math.sin(t * 0.21) * (1 - rush), 0.1 * Math.cos(t * 0.17) * (1 - rush), 1.5], look: [0.12 * (1 - rush), 0.06 * (1 - rush), -6], roll: t * 0.035 + rush * 0.12,
-        fov: FOV * (1.9 + 0.75 * rush), focus: 3.4, aperture: 0.007, shift: env.aspect < 1.1 ? [0, 0.12] : [0.16, 0.08], fog: 0.12 - 0.05 * rush
-      })
-    };
-  }
+    return { ...f, anchors: [], narrow: env.aspect < 1.1 };
+  }, ({ narrow }) => ({
+    // It gathers pace while it is watched, and is left at full speed.
+    flow: { near: LANE_NEAR, length: LANE_LENGTH, speed: LANE_SPEED, pace: (/** @type {number} */ t) => 0.8 + 0.9 * ease(t / 9) }, tunnel: true,
+    camera: (/** @type {number} */ t, /** @type {number} */ rush = 0) => ({
+      eye: [0.16 * Math.sin(t * 0.21) * (1 - rush), 0.1 * Math.cos(t * 0.17) * (1 - rush), 1.5], look: [0.12 * (1 - rush), 0.06 * (1 - rush), -6], roll: t * 0.035 + rush * 0.12,
+      fov: FOV * (1.9 + 0.75 * rush), focus: 3.4, aperture: 0.007, shift: narrow ? [0, 0.12] : [0.16, 0.08], fog: 0.12 - 0.05 * rush
+    })
+  }));
 
   /** A year of daily amounts, smoothed so a band has a readable edge. @param {number} span @param {any} field @param {(d: number) => number} amount @param {number} sigma */
   function smoothed(span, field, amount, sigma) {
@@ -459,8 +477,7 @@
   }
 
   // ---- tools: one river, a band per tool
-  /** @param {any} field @param {any} env */
-  function tools(field, env) {
+  const tools = beat((field, env) => {
     const f = blank(field.n);
     const { snap, palette } = env;
     const span = field.span;
@@ -500,15 +517,13 @@
     const lines = [[[-width / 2, floor, 0], [width / 2, floor, 0], 0.2]];
     for (const { cal } of months) lines.push([[place(cal), floor, 0], [place(cal), floor + 0.035, 0], 0.4]);
     const { dist, shiftX } = fitLabelled(env, width / 2 + 0.12, width / 2 + 0.12, 1.2, env.gutter);
-    return {
-      ...f, anchors, ticks, stream: true, lines: hairlines(lines),
-      camera: (/** @type {number} */ t) => orbit({ yaw: 0.15 * Math.cos(t * 0.17), pitch: 0.08, dist, aperture: 0.01, shift: [shiftX, narrow ? 0.24 : 0.2] })
-    };
-  }
+    return { ...f, anchors, ticks, stream: true, lines: hairlines(lines), dist, shiftX, narrow };
+  }, ({ dist, shiftX, narrow }) => ({
+    camera: (/** @type {number} */ t) => orbit({ yaw: 0.15 * Math.cos(t * 0.17), pitch: 0.08, dist, aperture: 0.01, shift: [shiftX, narrow ? 0.24 : 0.2] })
+  }));
 
   // ---- models: a ridge per model, in the order they took over
-  /** @param {any} field @param {any} env */
-  function models(field, env) {
+  const models = beat((field, env) => {
     const f = blank(field.n);
     const { snap, palette } = env;
     const span = field.span;
@@ -548,11 +563,10 @@
     const lines = ids.map((/** @type {string} */ _id, /** @type {number} */ row) => [[-width / 2, 0, depth(row)], [width / 2, 0, depth(row)], 0.12]);
     for (const { cal } of months) lines.push([[place(cal), 0, depth(0)], [place(cal), 0, front], 0.1]);
     const dist = fitDistance(width / 2 + 0.3, 1.31, env.aspect);
-    return {
-      ...f, anchors, ticks, stream: true, lines: hairlines(lines),
-      camera: (/** @type {number} */ t) => orbit({ yaw: 0.34 + 0.12 * Math.sin(t * 0.16), pitch: 0.4, dist: dist * 1.12, look: [0, 0.2, 0], aperture: 0.007, shift: narrow ? [0, 0.16] : [0.1, 0.13] })
-    };
-  }
+    return { ...f, anchors, ticks, stream: true, lines: hairlines(lines), dist, narrow };
+  }, ({ dist, narrow }) => ({
+    camera: (/** @type {number} */ t) => orbit({ yaw: 0.34 + 0.12 * Math.sin(t * 0.16), pitch: 0.4, dist: dist * 1.12, look: [0, 0.2, 0], aperture: 0.007, shift: narrow ? [0, 0.16] : [0.1, 0.13] })
+  }));
 
   // ---- clock: sessions by the minute they began
   const DIAL = 0.52;
@@ -563,8 +577,7 @@
     const size = CLOCK_BINS / merge;
     return Array.from({ length: size }, (_, b) => snap.clock.bins.slice(b * merge, (b + 1) * merge).reduce((/** @type {number} */ s, /** @type {number} */ v) => s + v, 0));
   }
-  /** @param {any} field @param {any} env */
-  function clock(field, env) {
+  const clock = beat((field, env) => {
     const f = blank(field.n);
     const { snap, palette, revealed } = env;
     const bins = clockBins(snap);
@@ -603,8 +616,10 @@
       return [[Math.cos(theta) * inner, Math.sin(theta) * inner, 0], [Math.cos(theta) * DIAL * 0.985, Math.sin(theta) * DIAL * 0.985, 0], hour % 6 ? 0.3 : 0.7];
     });
     const { dist, shift } = beside(env, 1.32, 1.42, DIAL + 0.7);
-    return { ...f, anchors: [], ticks, lines: hairlines(lines), dial: DIAL, camera: (/** @type {number} */ t) => orbit({ yaw: 0.06 * Math.sin(t * 0.3), pitch: 0.03, dist, aperture: 0.006, shift }) };
-  }
+    return { ...f, anchors: [], ticks, lines: hairlines(lines), dial: DIAL, dist, shift };
+  }, ({ dist, shift }) => ({
+    camera: (/** @type {number} */ t) => orbit({ yaw: 0.06 * Math.sin(t * 0.3), pitch: 0.03, dist, aperture: 0.006, shift })
+  }));
 
   /** @param {number} a @param {number} b */
   function onSphere(a, b) {
@@ -624,8 +639,7 @@
   }
 
   // ---- peak: the biggest day beside a typical one, everything else as sky
-  /** @param {any} field @param {any} env */
-  function peak(field, env) {
+  const peak = beat((field, env) => {
     const f = blank(field.n);
     const { snap, palette } = env;
     const narrow = env.aspect < 1.1;
@@ -658,8 +672,10 @@
       { id: 'usualDay', at: [other[0], other[1] + small + 0.03, other[2]], side: 'top', after: 1.7 }
     ];
     const dist = fitDistance(1.85, 1.42, env.aspect);
-    return { ...f, anchors, camera: (/** @type {number} */ t) => orbit({ yaw: 0.16 * Math.sin(t * 0.18), pitch: 0.05, dist, aperture: 0.004, shift: narrow ? [0.06, 0.3] : [0.24, 0.03] }) };
-  }
+    return { ...f, anchors, dist, narrow };
+  }, ({ dist, narrow }) => ({
+    camera: (/** @type {number} */ t) => orbit({ yaw: 0.16 * Math.sin(t * 0.18), pitch: 0.05, dist, aperture: 0.004, shift: narrow ? [0.06, 0.3] : [0.24, 0.03] })
+  }));
 
   /**
    * Spheres by volume, pulled together until they nearly touch.
@@ -687,8 +703,7 @@
   }
 
   // ---- projects: one planet each
-  /** @param {any} field @param {any} env */
-  function projects(field, env) {
+  const projects = beat((field, env) => {
     const f = blank(field.n);
     const { palette } = env;
     const { top, totalTokens } = env.snap.projects;
@@ -726,8 +741,10 @@
     }));
     const tall = Math.max(...spots.map((s, i) => Math.abs(s[1]) + radii[i]));
     const { dist, shift } = beside(env, (reach + 0.26 + belt) * (env.aspect < 1.1 ? 1.1 : 1.52), reach + 0.4, tall, 44);
-    return { ...f, anchors, camera: (/** @type {number} */ t) => orbit({ yaw: 0.16 * Math.sin(t * 0.2), pitch: 0.12, dist, aperture: 0.014, shift }) };
-  }
+    return { ...f, anchors, dist, shift };
+  }, ({ dist, shift }) => ({
+    camera: (/** @type {number} */ t) => orbit({ yaw: 0.16 * Math.sin(t * 0.2), pitch: 0.12, dist, aperture: 0.014, shift })
+  }));
 
   /** Smooth noise, 0 to 1. @param {number} x @param {number} y */
   function cloud(x, y) {
@@ -741,8 +758,7 @@
   }
 
   // ---- output: the whole year as one sky, then only the stars the AI wrote
-  /** @param {any} field @param {any} env */
-  function output(field, env) {
+  const output = beat((field, env) => {
     const f = blank(field.n);
     const { palette, revealed } = env;
     const narrow = env.aspect < 1.1;
@@ -815,12 +831,13 @@
         anchors.push({ id, at: [...f.pos.subarray(j, j + 3)], side: 'top', after: id === 'written' ? 1.2 : 1.9 });
       }
     }
-    return { ...f, anchors, camera: (/** @type {number} */ t) => orbit({ yaw: 0.035 * Math.sin(t * 0.16), pitch: 0.012 * Math.sin(t * 0.21), dist: dist - 0.03 * t, focus: dist, aperture: 0.0035 }) };
-  }
+    return { ...f, anchors, dist };
+  }, ({ dist }) => ({
+    camera: (/** @type {number} */ t) => orbit({ yaw: 0.035 * Math.sin(t * 0.16), pitch: 0.012 * Math.sin(t * 0.21), dist: dist - 0.03 * t, focus: dist, aperture: 0.0035 })
+  }));
 
   // ---- value: what was paid at the foot of what it bought
-  /** @param {any} field @param {any} env */
-  function value(field, env) {
+  const value = beat((field, env) => {
     const f = blank(field.n);
     const { palette } = env;
     const { multiple } = env.snap.value;
@@ -865,8 +882,10 @@
     const { dist, shift } = beside(env, Math.max(1.45, reach * 1.35), height / 2 + 0.5, height / 2 + 0.3);
     // The figures stand at the right edge, so the plates make room for them.
     shift[0] = Math.min(shift[0], 1 - (env.gutter * 2) / env.width - reach / (dist * HALF * env.aspect));
-    return { ...f, anchors, camera: (/** @type {number} */ t) => orbit({ yaw: -0.62 + t * 0.05, pitch: lerp(0.02, stacks > 1 ? 0.42 : 0.3, ease(t / 4)), dist, aperture: 0.012, shift }) };
-  }
+    return { ...f, anchors, dist, shift, stacks };
+  }, ({ dist, shift, stacks }) => ({
+    camera: (/** @type {number} */ t) => orbit({ yaw: -0.62 + t * 0.05, pitch: lerp(0.02, stacks > 1 ? 0.42 : 0.3, ease(t / 4)), dist, aperture: 0.012, shift })
+  }));
 
   // ---- finale: an eclipse whose corona is the year, one ray for every active
   // day. First its limb, then the year around it, and only then the words.
@@ -926,11 +945,11 @@
     }
     return { ...f, anchors: [], lines: hairlines(lines), cast: 'eclipse' };
   }
-  /** Alone in the middle of the stage. @param {any} env @param {number} dist @param {number} t */
-  const centred = (env, dist, t) => orbit({ yaw: 0.05 * Math.sin(t * 0.3), pitch: 0.03, dist: dist * fitDistance(1.6, 1.62, env.aspect), aperture: 0.008, shift: [0, env.aspect < 1.1 ? 0.04 : -0.01] });
+  /** Alone in the middle of the stage. @param {number} aspect @param {number} dist @param {number} t */
+  const centred = (aspect, dist, t) => orbit({ yaw: 0.05 * Math.sin(t * 0.3), pitch: 0.03, dist: dist * fitDistance(1.6, 1.62, aspect), aperture: 0.008, shift: [0, aspect < 1.1 ? 0.04 : -0.01] });
 
-  /** Every ray waits at its own place on the limb. @param {any} field @param {any} env */
-  function limb(field, env) {
+  // Every ray waits at its own place on the limb.
+  const limb = beat((field, env) => {
     const shape = corona(field, env);
     const crowd = clamp(20_000 / field.n, 0.2, 1);
     for (let i = 0; i < field.n; i += 1) {
@@ -943,30 +962,32 @@
       shape.col[j + 3] = 0.12 * crowd * (0.5 + c);
       shape.delay[i] = d * 0.25;
     }
-    return { ...shape, seconds: 1.9, camera: (/** @type {number} */ t) => centred(env, 1.1, t) };
-  }
+    return { ...shape, seconds: 1.9, aspect: env.aspect };
+  }, ({ aspect }) => ({
+    camera: (/** @type {number} */ t) => centred(aspect, 1.1, t)
+  }));
 
-  /** The year goes once around the disc, and the figure in it fills. @param {any} field @param {any} env */
-  function eclipse(field, env) {
+  // The year goes once around the disc, and the figure in it fills.
+  const eclipse = beat((field, env) => {
     const shape = corona(field, env);
     const whole = Math.max(1, field.lastDay - field.firstDay);
     for (let i = 0; i < field.n; i += 1) shape.delay[i] = ((field.calendar[field.day[i]] - field.firstDay) / whole) * 1.7 + field.seed[i * 4 + 2] * 0.1;
     const lit = 2.6;
-    return {
-      ...shape, seconds: lit + 2.4, lit,
-      tally: (/** @type {number} */ t) => clamp((t - 0.6) / (lit - 0.6)),
-      // All of it shines out once the last day is in.
-      flare: (/** @type {number} */ t) => (t < lit ? ease((t - lit + 0.4) / 0.4) : Math.exp((lit - t) * 1.9)),
-      camera: (/** @type {number} */ t) => centred(env, 1.1 - 0.1 * ease(t / 3.4), t)
-    };
-  }
+    return { ...shape, seconds: lit + 2.4, lit, aspect: env.aspect };
+  }, ({ lit, aspect }) => ({
+    tally: (/** @type {number} */ t) => clamp((t - 0.6) / (lit - 0.6)),
+    // All of it shines out once the last day is in.
+    flare: (/** @type {number} */ t) => (t < lit ? ease((t - lit + 0.4) / 0.4) : Math.exp((lit - t) * 1.9)),
+    camera: (/** @type {number} */ t) => centred(aspect, 1.1 - 0.1 * ease(t / 3.4), t)
+  }));
 
-  /** @param {any} field @param {any} env */
-  function finale(field, env) {
+  const finale = beat((field, env) => {
     const portrait = env.aspect < 1.1;
     const dist = env.still ? fitDistance(1.6, 1.6, 1) : fitDistance(portrait ? 1.8 : 1.6, 1.7, env.aspect);
-    return { ...corona(field, env), disc: DISC, camera: (/** @type {number} */ t) => orbit({ yaw: 0.05 * Math.sin(t * 0.3), pitch: 0.03 * Math.cos(t * 0.24), dist, aperture: 0.008, shift: env.still ? [0, 0] : portrait ? [0, 0.27] : [-0.25, -0.02] }) };
-  }
+    return { ...corona(field, env), disc: DISC, dist, portrait, still: env.still };
+  }, ({ dist, portrait, still }) => ({
+    camera: (/** @type {number} */ t) => orbit({ yaw: 0.05 * Math.sin(t * 0.3), pitch: 0.03 * Math.cos(t * 0.24), dist, aperture: 0.008, shift: still ? [0, 0] : portrait ? [0, 0.27] : [-0.25, -0.02] })
+  }));
 
   // Beats play in order inside one chapter. A chapter with a reveal waits on
   // its first beat for the reader (the clock) or for the clock (the output).

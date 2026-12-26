@@ -53,6 +53,7 @@ const els = {
   trendsPane: document.getElementById('trendsPane'),
   activityPane: document.getElementById('activityPane'),
   subscriptionsPane: document.getElementById('subscriptionsPane'),
+  leaderboardPane: document.getElementById('leaderboardPane'),
   recapPane: document.getElementById('recapPane'),
   heroActive: document.getElementById('dashHeroActive'),
   heroTokens: document.getElementById('dashHeroTokens'),
@@ -4150,7 +4151,9 @@ function syncedSessionPagesKeyFor(stats, periodKey) {
 function isSyncedSessionPagesLoaded(stats = state.stats, periodKey = state.periodKey) {
   const key = syncedSessionPagesKeyFor(stats, periodKey);
   const entry = syncedSessionPagesByPeriod.get(periodKey);
-  return Boolean(key && entry?.key === key && (!entry.derived || entry.detailsAvailable));
+  if (!key || entry?.key !== key) return false;
+  return !entry.derived || entry.detailsAvailable
+    || (state.selectedDeviceId !== 'all' && entry.detailDeviceIds?.includes(state.selectedDeviceId) === true);
 }
 
 let renderedFixedCalendar = null;
@@ -4218,7 +4221,8 @@ function attachSyncedSessionPages(stats) {
     if (entry?.derived === true) {
       // Keep the last available projection during a refresh of the same calendar range.
       // The exact revision check still blocks transcript reads while ownership is pending.
-      if (!revisionsKey || entry.calendarKey !== syncedPeriodCalendarKey(stats, periodKey)) {
+      if (!revisionsKey || (entry.devicesOnly && entry.revisionsKey !== revisionsKey)
+        || entry.calendarKey !== syncedPeriodCalendarKey(stats, periodKey)) {
         syncedSessionPagesByPeriod.delete(periodKey);
         continue;
       }
@@ -4245,14 +4249,21 @@ function attachSyncedSessionPages(stats) {
       nextStats = {
         ...nextStats,
         ...(nextDevices !== nextStats.devices ? { devices: nextDevices } : {}),
-        periods: {
-          ...(nextStats.periods || {}),
-          [periodKey]: attachedPeriod
-        },
+        ...(entry.devicesOnly ? {
+          syncedFixedPeriodDeviceSessions: {
+            ...nextStats.syncedFixedPeriodDeviceSessions, [periodKey]: attachedSessions
+          }
+        } : {
+          periods: { ...nextStats.periods, [periodKey]: attachedPeriod }
+        }),
         syncedFixedPeriodDeviceWindows: {
           ...(nextStats.syncedFixedPeriodDeviceWindows || {}),
           [periodKey]: Object.fromEntries(entry.devices.filter(device => device.range)
             .map(device => [device.deviceId, device.range]))
+        },
+        syncedFixedPeriodDetailDeviceIds: {
+          ...nextStats.syncedFixedPeriodDetailDeviceIds,
+          [periodKey]: entry.revisionsKey === revisionsKey ? entry.detailDeviceIds : []
         },
         syncedFixedPeriodDetailsAvailable: {
           ...(nextStats.syncedFixedPeriodDetailsAvailable || {}),
@@ -4401,7 +4412,7 @@ function ensureSyncedSessionPages(targetPeriodKey = state.periodKey) {
   const request = { key, calendarKey };
   syncedSessionPagesRequests.set(periodKey, request);
   void Promise.resolve()
-    .then(() => window.tokenMonitor.getSyncedFixedPeriod(snapshot.id, snapshot.source, periodKey))
+    .then(() => window.tokenMonitor.getSyncedFixedPeriod(snapshot.id, snapshot.source, periodKey, { includeDevicePeriods: derived }))
     .catch(() => null)
     .then((result) => {
       if (syncedSessionPagesRequests.get(periodKey) !== request) return;
@@ -4410,7 +4421,8 @@ function ensureSyncedSessionPages(targetPeriodKey = state.periodKey) {
         if (state.periodKey === periodKey) ensureSyncedSessionPages();
         return;
       }
-      if (derived && result?.period && result.status === 'ready') {
+      const devicesOnly = result?.status === 'devicesOnly';
+      if (derived && result?.period && (result.status === 'ready' || devicesOnly)) {
         // Preserve a complete projection through a temporary failure. Partial totals
         // are still useful on a cold load, and the next refresh can retry this revision.
         if (result.detailsAvailable !== true && existing?.detailsAvailable && existing.calendarKey === calendarKey) return;
@@ -4418,6 +4430,8 @@ function ensureSyncedSessionPages(targetPeriodKey = state.periodKey) {
           key,
           revisionsKey,
           derived: true,
+          devicesOnly,
+          detailDeviceIds: result.detailDeviceIds,
           calendarKey,
           snapshot: { id: snapshot.id, source: snapshot.source },
           period: result.period,
@@ -4431,7 +4445,7 @@ function ensureSyncedSessionPages(targetPeriodKey = state.periodKey) {
         state.stats = applyLocalSessionActivity(attached);
         state.motion = 'update';
         render();
-        if (result.detailsAvailable) syncOpenSessionDrawer(periodKey, result.period.sessions || null, snapshot);
+        if (isSyncedSessionPagesLoaded(state.stats, periodKey)) syncOpenSessionDrawer(periodKey, result.period.sessions || null, snapshot);
       } else if (!derived && result?.detailsAvailable && result?.period?.sessions) {
         syncedSessionPagesByPeriod.set(periodKey, {
           key,
@@ -4587,7 +4601,7 @@ function applyIncomingStats(nextStats, { expectedPushSeq = null, fromPush = fals
       }
     } else {
       const stillOmitted = state.stats?.sessionDetailsOmitted?.[drawerPeriodKey] > 0;
-      const authoritativeSessions = stillOmitted
+      const authoritativeSessions = stillOmitted || syncedSessionPagesByPeriod.get(drawerPeriodKey)?.devicesOnly
         ? (syncedSessionPagesByPeriod.get(drawerPeriodKey)?.sessions || null)
         : (state.stats?.periods?.[drawerPeriodKey]?.sessions || null);
       syncOpenSessionDrawer(drawerPeriodKey, authoritativeSessions, state.stats?.snapshot || null);
@@ -4654,6 +4668,25 @@ function getDashboardSubscriptions() {
     hideTooltip
   });
   return dashboardSubscriptionsInstance;
+}
+
+let dashboardLeaderboard = null;
+function connectDashboardLeaderboard() {
+  const tabs = document.getElementById('leaderboardPeriods');
+  document.getElementById('leaderboardTab').classList.remove('hidden');
+  const selects = window.TokenMonitorAppSelects.mount({ document, t, fonts: fontSettingsApi, root: document.getElementById('leaderboardBody') });
+  window.addEventListener('unload', () => selects.destroy(), { once: true });
+  dashboardLeaderboard = window.TokenMonitorLeaderboardView.createLeaderboardView({
+    document, api: window.tokenMonitor, storage: localStorage, charts, domApi: window.TokenMonitorDomReconcile,
+    els: { panel: document.getElementById('leaderboardBody'), headline: document.getElementById('leaderboardHeadline'), tabs, shell: els.leaderboardPane, scroller: els.stage },
+    translate: t, getLocale: () => state.locale, formatTokens: formatCompact, formatFullTokens: formatExactTokens, formatCost: window.TokenMonitorLeaderboardView.costFormatter(currencyApi, () => state.currency),
+    toolLabel: id => window.TokenMonitorClientCatalog.CLIENT_LABELS[id] || id, toolColor: id => charts.clientColors[id] || charts.clientColors.default,
+    hasToolIcon: id => window.TokenMonitorVendorPresentation.VENDOR_IDS.includes(id), monthLabel,
+    counters: window.TokenMonitorRowNumberMotion.create({
+      numbers: window.TokenMonitorTokenNumberAnimation, mode: () => state.settings?.tokenNumberAnimation, reducedMotion: prefersReducedMotion, format: formatExactTokens, clock: window
+    }),
+    wide: { onPaint: syncSegIndicator }
+  });
 }
 
 function scopedRecapHistory() {
@@ -4853,9 +4886,11 @@ function renderNow() {
   els.activityPane.classList.toggle('hidden', state.tab !== 'activity');
   els.subscriptionsPane?.classList.toggle('hidden', state.tab !== 'subscriptions');
   els.recapPane?.classList.toggle('hidden', state.tab !== 'recap');
+  els.leaderboardPane?.classList.toggle('hidden', state.tab !== 'leaderboard');
+  if (state.tab !== 'leaderboard') dashboardLeaderboard?.hide();
   dashboardPlugins?.sync();
   if (els.periodSelect) {
-    const periodOff = state.tab === 'subscriptions' || state.tab === 'recap';
+    const periodOff = ['subscriptions', 'recap', 'leaderboard'].includes(state.tab);
     els.periodSelect.classList.toggle('is-off', periodOff);
     els.periodSelect.inert = periodOff;
   }
@@ -4899,12 +4934,13 @@ function renderNow() {
     renderActivity(overview, cardRateSamples);
   } else {
     if (typeof recapController !== 'undefined') recapController?.setActive?.(false);
+    if (state.tab === 'leaderboard') dashboardLeaderboard?.show();
   }
 
   syncAllSegIndicators({ animate: !prefersReducedMotion() });
   if (lastRenderedTab !== state.tab) {
     lastRenderedTab = state.tab;
-    const targets = state.tab === 'subscriptions'
+    const targets = state.tab === 'leaderboard' ? els.leaderboardPane.children : state.tab === 'subscriptions'
       ? (els.subscriptionsPane?.querySelectorAll('.dash-subs-top > *, .dash-subs-catalog') || [])
       : state.tab === 'trends'
         ? els.trendsPane.querySelectorAll('.dash-trends-open, .dash-ledger-open')
@@ -5525,6 +5561,7 @@ async function boot() {
   syncDashboardSettings(settings);
   populatePeriodSelect();
   populateRangeSelect();
+  if (appInfo?.leaderboardAvailable) connectDashboardLeaderboard();
   const streamSourceGeneration = statsSourceGeneration;
   try {
     const streamStatus = await window.tokenMonitor.getStreamStatus?.();
@@ -5819,6 +5856,10 @@ document.addEventListener('pointerdown', (ev) => {
 
 els.stage?.addEventListener('scroll', hideTooltip, { passive: true });
 
+document.getElementById('recapTab')?.addEventListener('pointerdown', () => {
+  if (!recapController) recapViewApi?.prime();
+});
+
 els.tabsContainer.addEventListener('click', event => {
   const tab = event.target.closest('.dash-tab[data-tab]');
   if (!tab) return;
@@ -5829,6 +5870,7 @@ els.tabsContainer.addEventListener('click', event => {
 });
 
 function openTab(id) {
+  if (id === 'recap' && !recapController) recapViewApi?.prime();
   hideTooltip();
   state.tab = id;
   state.motion = 'entry';
@@ -6432,7 +6474,10 @@ window.addEventListener('keydown', (ev) => {
   }
 });
 
-els.refreshBtn.addEventListener('click', () => { void manualRefresh(); });
+els.refreshBtn.addEventListener('click', () => {
+  if (state.tab === 'leaderboard') void dashboardLeaderboard?.refresh();
+  void manualRefresh();
+});
 els.minBtn.addEventListener('click', () => window.tokenMonitor.dashboard.minimize());
 els.closeBtn.addEventListener('click', () => window.tokenMonitor.dashboard.close());
 

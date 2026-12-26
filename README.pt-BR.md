@@ -226,6 +226,7 @@ Abra o app para começar a acompanhar o uso local deste dispositivo, sem configu
 - **Compositor de layout da barra de menus** — a barra de menus e a bolha flutuante podem usar uma predefinição embutida ou um layout montado por você: escolha "Personalizado…" para adicionar ícones de ferramentas de IA, barras de cota, porcentagens, horários de reset, custo, taxa de tokens ao vivo ou texto personalizado, arraste para reordenar com uma prévia ao vivo e dê a cada item sua própria ferramenta de IA, conta, janela de cota e fonte
 - **Modo Bolha Flutuante** — reduz o widget a uma mini-janela arrastável com prévia ao clicar ou passar o mouse e conteúdo no estilo da bandeja
 - **Widgets nativos do macOS** — veja uso de tokens e custo, tendências, cota restante das ferramentas de IA e horários de reset, mapas de calor de atividade e detalhamentos por ferramenta ou modelo nos layouts Pequeno, Médio e Grande no macOS 14+
+- **Liquid Glass nativo (macOS 26+)** — Ative o Liquid Glass nativo da Apple no widget da área de trabalho, no Edge Dock e no painel do notch.
 - **Telas de detalhamento** — agrupadas por limites, assinaturas, sessões, ferramentas, projetos, modelos, dispositivos, tendências ou status
 - **Controles de aparência** — temas da interface (inclusive um modo claro) com cores personalizadas, cores por fornecedor de ferramenta, estilos de vidro nativos no macOS e no Windows, imagem de fundo, tamanho do texto e fontes
 - **Lista de ferramentas personalizável** — oculte, fixe e reordene ferramentas no painel principal sem alterar o que é acompanhado
@@ -505,7 +506,7 @@ Consulte a [referência de configuração](docs/configuration.md) para ver todas
 
 ## Privacidade
 
-O Token Monitor processa os registros de uso localmente e não envia analytics nem telemetria ao mantenedor do projeto. O acesso à rede ocorre apenas para recursos documentados ou habilitados pelo usuário. Consulte a [política de privacidade](docs/privacy.md) para ver os dados usados pelas atualizações, pelas integrações de provedores, pelo Discord Rich Presence e pela sincronização multidispositivo opcional.
+O Token Monitor processa os registros de uso localmente e não envia analytics nem telemetria ao mantenedor do projeto. O acesso à rede ocorre apenas para recursos documentados ou habilitados pelo usuário. Consulte a [política de privacidade](docs/privacy.md) para ver os dados usados pelas atualizações, pelas integrações de provedores, pelo Discord Rich Presence, pela sincronização multidispositivo opcional e pelo ranking da comunidade, de participação voluntária.
 
 ## Histórico de estrelas
 

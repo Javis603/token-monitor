@@ -304,6 +304,7 @@ const { completeHistorySource, resolveCompleteHistory, resolveCompleteHistoryWit
 const { fixedPeriodHistoryMeta } = require('./fixedPeriodHistory');
 const { readSessionDetailForPlatform, runSessionDetailWorker } = require('../shared/sessionDetailResolver');
 const { startDiscordRpc, stopDiscordRpc, updateDiscordRpc } = require('./discordRpc');
+const { connectLeaderboard, leaderboardUrl } = require('./leaderboard/index.mts');
 const {
   commitMacWidgetSnapshot,
   discardMacWidgetSnapshot,
@@ -2412,6 +2413,8 @@ let sseRetryTimer = null;
 let streamConnected = false;
 let streamFailure = null;
 let lastCollectedDevice = null;
+/** @type {ReturnType<typeof connectLeaderboard> | null} */
+let leaderboard = null;
 // Before the first scan, the cold-start seed already carries the replayed archive.
 const localArchivedSessionCount = createLocalArchivedSessionCounter(() => lastCollectedDevice || anchorSeedDevice);
 let latestHubStats = null;
@@ -3958,6 +3961,7 @@ function sendPush(payload, options = {}) {
     });
     scheduleMacWidgetSnapshot(visibleStats, options.widgetProducerOwner);
     pluginRuntime?.publishStats(visibleStats, latestStats);
+    if (!options.cachedHubStats) leaderboard?.usageChanged();
     updateEdgeDockCells(visibleStats, { accounting: true });
     syncCodexPresentationActiveAccount();
     updateTrayDisplay();
@@ -7372,10 +7376,10 @@ function createDashboardWindow({ playRecap = false } = {}) {
   return win;
 }
 
-async function getSyncedFixedPeriod(snapshotId, source, selection, deviceId) {
+async function getSyncedFixedPeriod(snapshotId, source, selection, request) {
   const stats = rendererSnapshots.get(snapshotId, source);
-  if (selection === 'allTimeProjects') return resolveAllTimeProjects(stats, source, deviceId);
-  return resolveSyncedPeriodForStats(stats, source, selection);
+  if (selection === 'allTimeProjects') return resolveAllTimeProjects(stats, source, request);
+  return resolveSyncedPeriodForStats(stats, source, selection, { includeDevicePeriods: request?.includeDevicePeriods === true });
 }
 
 async function resolveAllTimeProjects(stats, source, id) {
@@ -7407,7 +7411,7 @@ async function resolveAllTimeProjects(stats, source, id) {
   }
 }
 
-async function resolveSyncedPeriodForStats(stats, source, selection, { loadHistory, onRangeReadMiss, accountingOnly = false, deviceId = null } = {}) {
+async function resolveSyncedPeriodForStats(stats, source, selection, { loadHistory, onRangeReadMiss, accountingOnly = false, deviceId = null, includeDevicePeriods = false } = {}) {
   const revisions = stats?.fixedRangeRevisions || {};
   const legacyPeriod = selection === 'today' || selection === 'month';
   if (mode !== 'sync' || source !== hubModeGeneration || (!legacyPeriod && !fixedPeriodRangesApi.isDerived(selection))
@@ -7442,7 +7446,7 @@ async function resolveSyncedPeriodForStats(stats, source, selection, { loadHisto
   const devices = deviceId === null ? stats.devices || [] : stats.devices.filter(d => d.deviceId === deviceId);
   const fixed = legacyPeriod
     ? await resolveSyncedSessionPeriod(selection, stats.devices || [], revisions, { ...options, read })
-    : await resolveSyncedFixedPeriod(selection, devices, revisions, { ...options, localDevice, read, history, onRangeReadMiss, accountingOnly });
+    : await resolveSyncedFixedPeriod(selection, devices, revisions, { ...options, localDevice, read, history, onRangeReadMiss, accountingOnly, includeDevicePeriods });
   if (!fixed || source !== hubModeGeneration) return null;
   const current = config.hubMode === 'icloud'
     ? config.icloudSync?.getStats() : currentHubStatsCache();
@@ -7678,6 +7682,20 @@ app.whenReady().then(() => {
   });
 
   desktopSubscriptions.registerIpc(ipcMain);
+  leaderboard = connectLeaderboard({
+    url: leaderboardUrl(process.env.TOKEN_MONITOR_LEADERBOARD_URL),
+    userData: app.getPath('userData'), fetch: electronLimitsFetch(), ipcMain,
+    openExternal: (url) => shell.openExternal(url), getCredentialStore: ensureCredentialStore,
+    language: trayMenuLocale,
+    localDeviceId: () => settings.deviceId,
+    loadDevices: async () => (await resolveCompleteHistoryWithDevices({ ...historyResolverOptions(), sessions: false })).deviceHistories,
+    lookupPrice: lookupModelPricing,
+    isOwnPage: (event) => [mainWindow, dashboardWindow].some(win => win && !win.isDestroyed() && event.senderFrame === win.webContents.mainFrame),
+    push: (status) => {
+      sendMainWindowEvent('leaderboard:push', status);
+      if (dashboardWindow && !dashboardWindow.isDestroyed()) sendWhenRendererReady(dashboardWindow.webContents, 'leaderboard:push', status);
+    }
+  });
 
   ipcMain.handle('sessionUsageArchive:clear', async () => {
     // A worker-hosted collector writes both archives from its own thread, so it
@@ -8442,7 +8460,8 @@ app.whenReady().then(() => {
     customScanClientIds: CUSTOM_SCAN_CLIENT_IDS,
     loginItemSupported: loginItemEnabledHere(),
     loginItemOpenAtLogin: currentLoginItemState(),
-    systemDarkUi: currentSystemDarkTrayUi()
+    systemDarkUi: currentSystemDarkTrayUi(),
+    leaderboardAvailable: Boolean(leaderboardUrl(process.env.TOKEN_MONITOR_LEADERBOARD_URL))
   }));
   ipcMain.handle('diagnostics:generate', async () => {
     const report = await diagnosticReportGenerator.generate();
