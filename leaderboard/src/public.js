@@ -4,7 +4,7 @@ import { HttpError } from './http.js';
 import { PERIODS, SORTS, trendColumn } from './boards.js';
 import { loadPrices } from './prices.js';
 import { parseRows } from './upload.js';
-import { OTHER, addDays, addSummaries, allTimeTypes, byTokens, localDay, mergeRows, streaks, summarize } from './usage.js';
+import { OTHER, addDays, addSummaries, allTimeTypes, byTokens, localDay, mergeRows, streaks, summarize, typesOf } from './usage.js';
 
 const PAGE = 50;
 const MOST_FOLLOWED = 200;
@@ -78,6 +78,17 @@ function trendOf(text, sort, period, rank, now) {
   return rank ? [...ended, [localDay(now, 0), rank]] : ended;
 }
 
+const list = (rows) => byTokens(rows).map(([name, [tokens, cost]]) => ({ name, tokens, cost: dollars(cost) }));
+// [input, output, cache read, cache write, unclassified]
+const summaryTypes = (t) => [...typesOf([t[0], t[2], t[4], t[5], t[6]]), t[6]];
+// What a summary holds, with the tokens by type.
+function usageOf({ t, c, m }, [input, output, cacheRead, cacheWrite, unclassified] = summaryTypes(t)) {
+  return {
+    totals: { tokens: t[0], cost: dollars(t[1]), unpricedTokens: t[3], input, output, cacheRead, cacheWrite, unclassified, messages: t[7] },
+    tools: list(c), models: list(m)
+  };
+}
+
 const BY_LOGIN = "FROM accounts WHERE login_key = ? AND status = 'ok' ORDER BY signed_in_at DESC LIMIT 1";
 
 export async function getBoard(url, db, now) {
@@ -136,7 +147,7 @@ export async function getMix(url, db, kind) {
 
 export async function getPerson(login, db, now) {
   // Together, so usage that is held back meanwhile does not show.
-  const [{ results: [account] }, usage] = await db.batch([`${PERSON}, trend, all_time ${BY_LOGIN}`,
+  const [{ results: [account] }, usage] = await db.batch([`${PERSON}, trend, all_time, created_at ${BY_LOGIN}`,
     `source, month, data FROM usage WHERE account_id = (SELECT id ${BY_LOGIN})`]
     .map(query => db.prepare(`SELECT ${query}`).bind(login.toLowerCase())));
   if (!account || account.by_month === '{}') throw new HttpError(404, 'not_found');
@@ -146,11 +157,9 @@ export async function getPerson(login, db, now) {
   const today = localDay(now, account.utc_offset);
   const rows = parseRows(usage.results);
   const merged = mergeRows(rows);
-  const days = [...merged].map(([date, day]) => [date, summarize([day]).t]).filter(([, t]) => t[0] > 0);
+  const days = [...merged].map(([date, day]) => [date, summarize([day])]).filter(([, { t }]) => t[0] > 0);
   const all = summaryFor(account, 'all', now);
-  const [tokens, cost, , unpricedTokens, , , , messages] = all.t;
-  const [input, output, cacheRead, cacheWrite, unclassified] = allTimeTypes(all, rows, JSON.parse(account.all_time));
-  const peak = days.reduce((best, [date, [value]]) => value > best.tokens ? { date, tokens: value } : best, { date: null, tokens: 0 });
+  const peak = days.reduce((best, [date, { t: [value] }]) => value > best.tokens ? { date, tokens: value } : best, { date: null, tokens: 0 });
   const bySort = (list) => Object.fromEntries(SORTS.map(sort => [sort, Object.fromEntries(list(sort))]));
   const periods = bySort(sort => PERIODS.flatMap((period, index) => {
     const row = boards[SORTS.indexOf(sort) * PERIODS.length + index].results[0];
@@ -159,13 +168,15 @@ export async function getPerson(login, db, now) {
     return position < 0 ? [] : [[period, { ...figures(board, position), people: board.ids.length }]];
   }));
   const since = addDays(today, -HEATMAP_DAYS);
-  const list = (rows) => byTokens(rows).map(([name, [value, micro]]) => ({ name, tokens: value, cost: dollars(micro) }));
+  const short = (rows) => byTokens(rows).map(([name, [tokens, cost]]) => [name, tokens, dollars(cost)]);
   return {
-    ...identity(account, now), today, periods,
-    totals: { tokens, cost: dollars(cost), unpricedTokens, input, output, cacheRead, cacheWrite, unclassified, messages },
+    ...identity(account, now), today, joined: localDay(account.created_at, account.utc_offset).slice(0, 7), periods,
+    ...usageOf(all, allTimeTypes(all, rows, JSON.parse(account.all_time))),
+    // Being on a board also means that the figures are from the period of today.
+    mixes: Object.fromEntries(['day', 'week', 'month'].flatMap(period => (periods.tokens[period] ? [[period, usageOf(summaryFor(account, period, now) || summarize([]))]] : []))),
     activeDays: days.length, streak: streaks(days.map(([date]) => date), today), peak,
-    tools: list(all.c), models: list(all.m),
-    days: days.filter(([date]) => date > since).map(([date, t]) => [date, t[0], dollars(t[1])]),
+    // [date, tokens, cost, messages, tools, models, types], with tools and models as [name, tokens, cost]
+    days: days.filter(([date]) => date > since).map(([date, { t, c, m }]) => [date, t[0], dollars(t[1]), t[7], short(c), short(m), summaryTypes(t)]),
     trend: bySort(sort => ['month', 'all'].map(period => [period, trendOf(account.trend, sort, period, periods[sort][period]?.rank, now)]))
   };
 }

@@ -191,7 +191,8 @@ export function summarize(days) {
   return { t: totals, c, m };
 }
 
-const typesOf = ([tokens, output, cacheRead, cacheWrite, unclassified]) => [tokens - output - cacheRead - cacheWrite - unclassified, output, cacheRead, cacheWrite];
+// [input, output, cache read, cache write] of a row or of the same fields of a summary
+export const typesOf = ([tokens, output, cacheRead, cacheWrite, unclassified]) => [tokens - output - cacheRead - cacheWrite - unclassified, output, cacheRead, cacheWrite];
 const atMost = (values, limit) => {
   const sum = values.reduce((total, value) => total + value, 0);
   return sum > limit ? values.map(value => Math.floor(value * limit / sum)) : values;
