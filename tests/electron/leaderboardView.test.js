@@ -188,7 +188,7 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
     status: async () => ({ available: true, phase: me ? 'joined' : 'out', id: me, login: `dev-${me}`, error: '', status: 'ok', excluded: [] }), opened: async () => {}, avatar: async () => 'data:,', preview: async () => { page.previews += 1; return page.preview ? page.preview() : devices; },
     join: async (choice) => { page.joined = choice; return calls.status(); },
     setPace: async seconds => { page.pace = seconds; return calls.status(); },
-    refresh: () => calls.status(),
+    refresh: () => page.refresh ? page.refresh() : calls.status(),
     person: async () => page.person,
     signOut: async () => { page.signedOut = true; return { ...await calls.status(), phase: 'signed_out' }; },
     async board({ offset, following, refresh }) {
@@ -526,7 +526,7 @@ test('device help stays in the heading and closes on leaving management', async 
 test('a first join across midnight refreshes the cutoff without losing device choices', async (t) => {
   const page = await openBoard(t);
   page.today = '2026-12-23';
-  page.preview = () => ['laptop', 'desktop'].map((source, index) => {
+  page.preview = () => (page.previews === 1 ? ['laptop', 'desktop', 'tablet'] : ['laptop', 'tablet']).map((source, index) => {
     const tokens = page.today === '2026-12-23' ? 10 : 20;
     return { source, name: source, local: !index, included: true, tokens, cost: 1, days: 1, modelNames: {},
       withoutPast: { from: page.today, tokens, cost: 1 }, daily: [{ date: page.today, tools: { codex: [tokens, 0, 0, 0, 0, 0, 1] }, models: {} }] };
@@ -547,7 +547,8 @@ test('a first join across midnight refreshes the cutoff without losing device ch
   assert.deepEqual(sources.map(s => [s.id, s.days[0].date]), [['laptop', '2026-12-24']]);
   page.panel.querySelector('.back-home-button').fire('click');
   page.panel.querySelector('.leaderboard-primary').fire('click');
-  assert.deepEqual(page.joined, { includePast: false, excluded: ['desktop'] });
+  assert.deepEqual(page.joined, { includePast: false, excluded: ['desktop', 'tablet'] },
+    'both exclusions survive, even though the desktop disappeared during refresh');
 });
 
 test('a remembered start remains an estimate across midnight and still includes earlier days', async (t) => {
@@ -563,6 +564,27 @@ test('a remembered start remains an estimate across midnight and still includes 
   assert.equal(page.previews, 1);
   assert.match(page.panel.querySelector('.leaderboard-share-summary').textContent, /estimatedShareRange/);
   assert.match(page.panel.querySelector('.leaderboard-json').textContent, /2026-12-21/);
+});
+
+test('opening upload details during an account refresh uses the confirmed sharing dates', async (t) => {
+  const page = await openBoard(t, { me: 1 });
+  const status = { phase: 'joined', id: 1, login: 'dev-1', error: '', status: 'ok', excluded: [], since: '2026-12-23' };
+  page.push({ ...status });
+  const refresh = Promise.withResolvers();
+  page.refresh = () => refresh.promise;
+  page.preview = () => {
+    const daily = ['2026-12-22', '2026-12-23'].map(date => ({ date, tools: { codex: [10, 0, 0, 0, 0, 0, 1] }, models: {} }));
+    return [{ source: 'laptop', name: 'Laptop', local: true, included: true, tokens: 20, days: 2, cost: 0, daily,
+      withoutPast: { from: status.since, tokens: status.since === '2026-12-22' ? 20 : 10, cost: 0 }, modelNames: {} }];
+  };
+  page.view.openAccount();
+  await page.settle();
+  page.panel.querySelector('.leaderboard-more').fire('click');
+  status.since = '2026-12-22';
+  refresh.resolve(status);
+  await page.settle();
+  assert.match(page.panel.querySelector('.leaderboard-share-summary').textContent, /20 short/);
+  assert.equal(page.panel.querySelector('select').children.length, 2);
 });
 
 test('the management preview drops a selected day when its device is left out', async (t) => {

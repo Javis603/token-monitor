@@ -1178,6 +1178,12 @@
     /** Only the newest answer counts: the switches on the page may have been used since an older one was asked for. */
     async function loadDevices() {
       const asked = ++previews;
+      // The account refresh can change which days the service includes in the preview.
+      if (page === 'manage') {
+        const current = await api.leaderboard('refresh').catch(() => null);
+        if (current && asked === previews) accept(current);
+        if (asked !== previews) return;
+      }
       previewDate = charts.localDayKey(new Date(now()));
       const next = await api.leaderboard('preview').catch((/** @type {any} */ error) => { if (asked === previews) throw error; });
       if (asked !== previews) return;
@@ -1292,7 +1298,10 @@
 
     function joinWithPreview() {
       if (previewExpired()) return paint();
-      const excluded = (devices || []).filter(device => !device.included).map(device => device.source);
+      // A relay may be missing from the refreshed history. Its explicit exclusion still applies.
+      const included = new Map(pickedDevices);
+      for (const device of devices || []) included.set(device.source, device.included);
+      const excluded = [...included].flatMap(([source, on]) => on ? [] : [source]);
       void run(() => api.leaderboard('join', { ...choices, excluded }));
     }
 
@@ -1435,7 +1444,6 @@
         link?.scrollIntoView({ block: 'nearest' });
         return;
       } else focus('.back-home-button');
-      if (next === 'manage') void api.leaderboard('refresh').then(accept, () => {});
     }
 
     /** @param {any} next */
