@@ -117,16 +117,14 @@ export async function getBoard(url, db, now) {
   };
 }
 
-// Following is kept on the reader's side, so it asks for a list of names.
+// Following is kept on the reader's side, so it asks for a list of GitHub ids: a login can
+// change hands. A board already holds the ids.
 export async function getPeople(url, db, now) {
   const period = checkPeriod(url.searchParams.get('period') || 'month');
   const sort = checkSort(url.searchParams.get('sort') || 'tokens');
-  const logins = [...new Set((url.searchParams.get('logins') || '').toLowerCase().split(',').filter(Boolean))].slice(0, MOST_FOLLOWED);
+  const wanted = new Set((url.searchParams.get('ids') || '').split(',').slice(0, MOST_FOLLOWED).map(Number));
   const board = await readBoard(db, period, sort);
-  if (!board || !logins.length) return { period, sort, rows: [] };
-  const { results } = await db.prepare(`SELECT id FROM accounts WHERE status = 'ok' AND login_key IN (SELECT value FROM json_each(?))`)
-    .bind(JSON.stringify(logins)).all();
-  const wanted = new Set(results.map(row => row.id));
+  if (!board) return { period, sort, rows: [] };
   const pick = board.ids.flatMap((id, index) => wanted.has(id) ? [index] : []);
   return { period, sort, rows: await hydrate(db, board, pick, { period, sort }, now) };
 }

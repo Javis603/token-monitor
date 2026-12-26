@@ -70,7 +70,7 @@ export type ServiceOptions = {
   clearTimer?: (timer: any) => void;
 };
 
-export type BoardQuery = { period: string; sort: string; scope?: string; offset?: number; logins?: string[] };
+export type BoardQuery = { period: string; sort: string; scope?: string; offset?: number; following?: number[] };
 export type JoinChoice = { includePast?: boolean; excluded?: string[] };
 
 type Account = { status: string; reasons: string[]; showLive: boolean };
@@ -397,7 +397,7 @@ export function createLeaderboardService(options: ServiceOptions) {
      * One page of the public board. The first page also carries this person's own
      * row with its neighbours, once they are ranked.
      */
-    async board({ period, sort, scope = 'all', offset = 0, logins = [] }: BoardQuery) {
+    async board({ period, sort, scope = 'all', offset = 0, following = [] }: BoardQuery) {
       const base = { period: String(period), sort: String(sort) };
       const read = (path: string, query: Record<string, string>) =>
         call(`${path}?${new URLSearchParams({ ...base, ...query })}`, { authorized: false });
@@ -407,7 +407,7 @@ export function createLeaderboardService(options: ServiceOptions) {
         .catch(error => { if (error.status === 404) return null; throw error; });
       const near = login && !offset ? place() : null;
       let [page, mine] = await Promise.all([
-        scope === 'near' ? near : scope === 'following' ? read('/v1/people', { logins: logins.join(',') }) : list(),
+        scope === 'near' ? near : scope === 'following' ? read('/v1/people', { ids: following.join(',') }) : list(),
         near
       ]);
       // The service's cache keeps each address on its own, so the list can be a ranking older

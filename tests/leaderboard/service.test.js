@@ -517,7 +517,7 @@ test('boards sort three ways, page by 50, and find neighbours, names and followe
     ['user33', 'user32', 'user31', 'user30', 'user29', 'user28', 'user27']);
   const get = async (path) => (await service.call('GET', path)).body.rows;
   assert.deepEqual((await get('/v1/search?q=gra')).map(row => row.login), ['user7']);
-  assert.deepEqual((await get('/v1/people?logins=user3,user50,nobody')).map(row => [row.login, row.rank]), [['user50', 12], ['user3', 59]]);
+  assert.deepEqual((await get('/v1/people?ids=3,50,999,nobody')).map(row => [row.login, row.rank]), [['user50', 12], ['user3', 59]]);
   assert.deepEqual((await get('/v1/tools')).map(row => [row.name, row.people]), [['codex', 60], ['claude', 1]]);
   assert.equal((await service.call('GET', '/v1/board?period=forever')).status, 400);
 });
@@ -1235,10 +1235,20 @@ test('one account can change its devices only so often', async (t) => {
 
 test('more than one page of followed people is found', async (t) => {
   const service = await createService(t);
-  const logins = Array.from({ length: 60 }, (_, index) => `user${index}`);
-  for (const [index, login] of logins.entries()) await service.upload(await service.join(index + 1, login, A), [source(A, usage(100 * (index + 1)))]);
+  const ids = Array.from({ length: 60 }, (_, index) => index + 1);
+  for (const id of ids) await service.upload(await service.join(id, `user${id}`, A), [source(A, usage(100 * id))]);
   await service.rebuild();
-  assert.equal((await service.call('GET', `/v1/people?logins=${logins.join(',')}`)).body.rows.length, 60);
+  assert.equal((await service.call('GET', `/v1/people?ids=${ids.join(',')}`)).body.rows.length, 60);
+});
+
+test('a followed person stays followed after a rename, and whoever takes the old name is not', async (t) => {
+  const service = await createService(t);
+  await service.upload(await service.join(1, 'ann', A), [source(A, usage(100))]);
+  await service.join(1, 'ann-new', A);
+  await service.upload(await service.join(2, 'ann', B), [source(B, usage(900))]);
+  await service.rebuild();
+  const { rows } = (await service.call('GET', '/v1/people?ids=1')).body;
+  assert.deepEqual(rows.map(row => [row.id, row.login, row.rank]), [[1, 'ann-new', 2]]);
 });
 
 test('public answers never carry private account fields', async (t) => {
@@ -1246,7 +1256,7 @@ test('public answers never carry private account fields', async (t) => {
   const key = await service.join(1, 'ann', A);
   await service.upload(key, [source(A, usage(100))]);
   await service.rebuild();
-  for (const path of ['/v1/board', '/v1/people/ann', '/v1/people?logins=ann', '/v1/search?q=ann']) {
+  for (const path of ['/v1/board', '/v1/people/ann', '/v1/people?ids=1', '/v1/search?q=ann']) {
     const { text, status } = await service.call('GET', path);
     assert.equal(status, 200, path);
     assert.match(text, /ann/);

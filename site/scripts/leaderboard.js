@@ -59,9 +59,9 @@ function save(key, value) {
 /** Who signed in here, as { id, login, name }. */
 const account = () => { const saved = readSaved(ME_KEY, null); return typeof saved?.login === "string" ? saved : null; };
 const me = () => account()?.login || "";
-const following = () => { const list = readSaved(FOLLOWING_KEY, []); return Array.isArray(list) ? list.filter(login => typeof login === "string") : []; };
 const sameLogin = (a, b) => a.toLowerCase() === b.toLowerCase();
-/** By number: a GitHub name can be given up and taken by someone else. */
+/** By number, here and below: a GitHub name can be given up and taken by someone else. */
+const following = () => { const list = readSaved(FOLLOWING_KEY, []); return Array.isArray(list) ? list.filter(Number.isSafeInteger) : []; };
 const isMe = (row) => row.id === account()?.id;
 
 /** @returns {any} An element; strings become text, never markup. */
@@ -177,8 +177,8 @@ async function fetchList({ view, period, sort, scope }, offset) {
   if (view !== "people") return { ...await get(`/v1/${view}?period=${period}`), done: true };
   const place = `period=${period}&sort=${sort}`;
   if (scope === "following") {
-    const logins = following();
-    return { rows: logins.length ? (await get(`/v1/people?${place}&logins=${encodeURIComponent(logins.join(","))}`)).rows : [], done: true };
+    const ids = following();
+    return { rows: ids.length ? (await get(`/v1/people?${place}&ids=${ids.join(",")}`)).rows : [], done: true };
   }
   if (scope === "near") return { ...await fetchNearby(), done: true };
   const board = await get(`/v1/board?${place}&offset=${offset}`);
@@ -702,7 +702,7 @@ function paintPerson() {
   const { periods, totals, login } = detail;
   const standing = periods[state.sort][state.period];
   const mine = isMe(detail);
-  const followed = following().some(other => sameLogin(other, login));
+  const followed = following().includes(detail.id);
   const history_ = detail.trend[state.sort];
   const past = history_[state.period === "all" ? "all" : "month"];
   const ranks = past.map(entry => entry[1]);
@@ -716,7 +716,7 @@ function paintPerson() {
   face.dataset.of = detail.id;
   const actions = h("div", { class: "lb-actions" },
     mine ? null : button("lb-button", app(followed ? "leaderboard.unfollow" : "leaderboard.follow"), () => {
-      save(FOLLOWING_KEY, followed ? following().filter(other => !sameLogin(other, login)) : [...following(), login]);
+      save(FOLLOWING_KEY, followed ? following().filter(id => id !== detail.id) : [...following(), detail.id]);
       for (const key of lists.keys()) if (key.endsWith("|following")) lists.delete(key);
       paintPerson();
     }, { "data-focus": "follow" }),

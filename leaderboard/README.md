@@ -68,7 +68,7 @@ To take a new price at once, run `npm run update:prices`, read the change and de
 | `GET /account` | Browser | Sign out devices or erase data without the App |
 | `GET /review`, `GET, POST /review/:login` | Browser, maintainer | Accounts held back, one account's days, `approve` or `hide` |
 | `GET /v1/board?period=&sort=&offset=&near=` | Anyone | Ranking, 50 a page. `period` is `day`, `week`, `month` or `all` |
-| `GET /v1/people/:login`, `GET /v1/people?logins=`, `GET /v1/search?q=` | Anyone | Personal page, followed people, name search |
+| `GET /v1/people/:login`, `GET /v1/people?ids=`, `GET /v1/search?q=` | Anyone | Personal page, followed people, name search |
 | `GET /v1/tools`, `GET /v1/models` | Anyone | Totals by tool and model, rebuilt hourly |
 | `GET /v1/model-names` | App | Public model names. The App never uploads any other name |
 
