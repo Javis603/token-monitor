@@ -28,6 +28,7 @@ const { normalizeCustomScanPaths, customScanPathsFingerprint, tokscaleExtraDirsE
 const { TOKSCALE_CLIENT_ALIASES, tokscaleScanClientIds } = require('./tokscaleClientMapping');
 const {
   applyPeriodDelta,
+  copyParentProvenance,
   emptyPeriod,
   extractUsageBundleFromTokscale,
   mergeNormalizedPeriods,
@@ -82,6 +83,7 @@ const { createCursorSelfSync } = require('./providers/cursor/selfSync');
 const { createCursorUsageSource, snapshotUsageKey } = require('./providers/cursor/usageSource');
 const { isCursorDesktopStateWrite } = require('./providers/cursor/desktopState');
 const {
+  revokeWorkBuddyParent,
   applySessionMetadata,
   applyT3SessionParents,
   applySessionIdentities,
@@ -707,6 +709,7 @@ function propagateTodayProjects(today, periods, titleMetadata = {}) {
       // deleted, say) yields to the fresh link when that one resolves.
       if (session.nativeSessionId) target.nativeSessionId = session.nativeSessionId;
       if (session.t3ThreadId && !target.t3ParentLink) target.t3ThreadId = session.t3ThreadId;
+      if (titleMetadata.rejectedWorkBuddyParents?.has(key)) revokeWorkBuddyParent(target);
       const parentClient = session.parentClient || session.client;
       const targetParentClient = target.parentClient || target.client;
       if (session.parentSessionId && ((target.t3ParentLink && !session.t3ParentLink
@@ -717,6 +720,7 @@ function propagateTodayProjects(today, periods, titleMetadata = {}) {
           && (!target.parentSessionId || (!sessionHasPeriodUsage(period, targetParentClient, target.parentSessionId)
             && sessionHasPeriodUsage(period, parentClient, session.parentSessionId)))))) {
         target.parentSessionId = session.parentSessionId;
+        copyParentProvenance(target, session);
         if (session.t3ParentLink) target.t3ParentLink = true;
         else delete target.t3ParentLink;
         if (parentClient !== target.client) target.parentClient = parentClient;
@@ -821,6 +825,7 @@ function copySessionLinks(source, target, { preserveRangeParents = false } = {})
       if (preserveRangeParents
         && sessionHasPeriodUsage(target, session.parentClient || session.client, session.parentSessionId)) continue;
       session.parentSessionId = resolved.parentSessionId;
+      copyParentProvenance(session, resolved);
       if (resolved.t3ParentLink) session.t3ParentLink = true;
       else delete session.t3ParentLink;
       if (resolved.parentClient && resolved.parentClient !== session.client) session.parentClient = resolved.parentClient;
@@ -1240,6 +1245,7 @@ async function collectUsageOnce(options) {
     invalidatedTitleKeys: new Set(),
     t3Titles: {},
     catalogTitleSources: {},
+    rejectedWorkBuddyParents: new Set(),
     revokedT3ThreadKeys: new Set(),
     changedT3ThreadKeys: new Set(),
     completeT3ParentRows: new WeakSet(),
