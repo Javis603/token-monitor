@@ -6,9 +6,17 @@ import { describeWindowBehavior, floatingAlwaysOnTopLevel, normalizeWindowBehavi
 import taskbar from './windowsTaskbarZOrder.js';
 
 type Settings = Pick<ReturnType<typeof createDefaultSettings>,
-  | 'windowBehavior' | 'dashboardWindowBehavior' | 'keepAboveTaskbar'
+  | 'windowBehavior' | 'desktopClickThrough' | 'dashboardWindowBehavior' | 'keepAboveTaskbar'
   | 'showTrayIcon' | 'trayMode' | 'hideAppIcon' | 'floatingBubbleEnabled'
 >;
+
+export function canUseDesktopClickThrough(settings: Settings, platform = process.platform) {
+  return platform === 'win32' && settings.windowBehavior === 'desktop' && !settings.trayMode && settings.showTrayIcon;
+}
+
+function desktopClickThroughActive(settings: Settings, platform: NodeJS.Platform) {
+  return settings.desktopClickThrough && canUseDesktopClickThrough(settings, platform);
+}
 
 // Compare normalized preferences only for an existing window. Creation, reveal
 // and bubble expansion always apply a complete profile to the live window.
@@ -16,7 +24,8 @@ export function planWindowTransition(previous: Settings, current: Settings, plat
   const trayModeChanged = previous.trayMode !== current.trayMode;
   const trayIconChanged = previous.showTrayIcon !== current.showTrayIcon;
   return {
-    main: previous.windowBehavior !== current.windowBehavior,
+    main: previous.windowBehavior !== current.windowBehavior
+      || desktopClickThroughActive(previous, platform) !== desktopClickThroughActive(current, platform),
     dashboard: previous.dashboardWindowBehavior !== current.dashboardWindowBehavior,
     bubble: bubble.canUseFloatingBubble(previous) !== bubble.canUseFloatingBubble(current),
     taskbarEntry: skipTaskbarForSettings(previous) !== skipTaskbarForSettings(current),
@@ -41,9 +50,9 @@ function applyProfile(win: ProfileWindow, mode: string, platform: NodeJS.Platfor
   return behavior;
 }
 
-export function applyWidgetProfile(win: Widget, settings: Settings, platform = process.platform) {
+export function applyWidgetProfile(win: Widget, settings: Settings, platform = process.platform, trayAvailable = false) {
   const behavior = applyProfile(win, settings.windowBehavior, platform);
-  win.setIgnoreMouseEvents?.(behavior.mousePassthrough);
+  win.setIgnoreMouseEvents?.(behavior.mousePassthrough || (trayAvailable && desktopClickThroughActive(settings, platform)));
   win.setFocusable?.(behavior.focusable);
   win.setSkipTaskbar?.(skipTaskbarForSettings(settings));
   if (!behavior.focusable) win.blur?.();

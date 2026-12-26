@@ -5,7 +5,7 @@ import { windowBehaviorSelection, normalizeWindowBehaviorSettings } from '../win
 import shortcuts from '../windowShortcut.js';
 
 type Input = Partial<Record<
-  | 'windowBehavior' | 'alwaysOnTop' | 'keepAboveTaskbar' | 'windowMaximized' | 'zoomFactor'
+  | 'windowBehavior' | 'desktopClickThrough' | 'alwaysOnTop' | 'keepAboveTaskbar' | 'windowMaximized' | 'zoomFactor'
   | 'showTrayIcon' | 'trayMode' | 'hideAppIcon' | 'trayContent' | 'trayCustomLayout' | 'showTrayProviderBadge'
   | 'floatingBubbleEnabled' | 'floatingBubbleTrigger' | 'floatingBubbleContent' | 'floatingBubbleCustomLayout'
   | 'windowToggleShortcut', unknown>>;
@@ -38,6 +38,7 @@ function sharedPreferences(current: Input, patch: Input) {
     }),
     // Maximization belongs to the native window, never to a renderer edit.
     windowMaximized: parseBoolean(current.windowMaximized, false),
+    desktopClickThrough: parseBoolean(patch.desktopClickThrough ?? current.desktopClickThrough, false),
     keepAboveTaskbar: parseBoolean(patch.keepAboveTaskbar ?? current.keepAboveTaskbar, false),
     trayCustomLayout: trayLayout.normalizeTrayLayout(patch.trayCustomLayout ?? current.trayCustomLayout),
     showTrayProviderBadge: parseBoolean(patch.showTrayProviderBadge ?? current.showTrayProviderBadge, false),

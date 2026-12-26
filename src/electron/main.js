@@ -410,7 +410,7 @@ const {
   settingsLimitInvalidationPlan
 } = require('./deviceRuntimeCoordinator');
 const { normalizeWindowBehaviorSettings } = require('./windowBehavior.mts');
-const { applyBubbleProfile, applyDashboardProfile, applyWidgetProfile, planWindowTransition } = require('./windowPresentation.mts');
+const { applyBubbleProfile, applyDashboardProfile, applyWidgetProfile, canUseDesktopClickThrough, planWindowTransition } = require('./windowPresentation.mts');
 const { createTaskbarZOrderKeeper, taskbarZOrderEnabled } = require('./windowsTaskbarZOrder');
 const { subscribeForegroundChange } = require('./windowsForegroundHook');
 const { windowToggleShortcutAction } = require('./windowShortcut');
@@ -2318,7 +2318,7 @@ function applyWindowSettings() {
     applyCollapsedFloatingBubbleLimits(mainWindow.getBounds());
     return;
   }
-  applyWidgetProfile(mainWindow, settings);
+  applyWidgetProfile(mainWindow, settings, process.platform, Boolean(tray && !tray.isDestroyed()));
   syncTaskbarZOrder();
 }
 
@@ -5658,6 +5658,12 @@ function setWindowPresentationFromMenu(value) {
   pushSettingsToRenderer();
 }
 
+function toggleDesktopClickThroughFromMenu() {
+  if (!canUseDesktopClickThrough(settings) || !tray || tray.isDestroyed()) return;
+  settings = { ...settings, desktopClickThrough: !settings.desktopClickThrough };
+  if (saveSettings()) applyWindowSettings();
+}
+
 function openSettingsFromTray(section) {
   focusExistingWindow();
   // The tray action can render before the reveal sync's snapshot lands; send
@@ -5793,6 +5799,7 @@ function ensureTray() {
         trayContent: settings?.trayContent || 'tokens',
         trayMode: Boolean(settings?.trayMode),
         windowBehavior: settings?.windowBehavior || 'floating',
+        desktopClickThrough: settings.desktopClickThrough,
         codexAccounts: codex.accounts,
         activeCodexAccountId: codex.activeAccountId,
         codexSwitching: codex.switching,
@@ -5830,6 +5837,7 @@ function ensureTray() {
     onRefresh: () => { void refreshFromTray(); },
     onSetTrayContent: setTrayContentFromMenu,
     onSetWindowPresentation: setWindowPresentationFromMenu,
+    onToggleDesktopClickThrough: toggleDesktopClickThroughFromMenu,
     onSetEdgeDock: setEdgeDockFromMenu,
     onSetNotch: setNotchFromMenu,
     onSwitchCodexAccount: (accountId) => { void switchCodexAccountFromTray(accountId); },
@@ -5837,6 +5845,7 @@ function ensureTray() {
     onQuit: requestAppQuit,
     translateMenu: (key, params) => translate(trayMenuLocale(), key, params)
   });
+  if (settings.desktopClickThrough && canUseDesktopClickThrough(settings)) applyWindowSettings();
   updateTrayDisplay();
   return true;
 }
@@ -5844,6 +5853,9 @@ function ensureTray() {
 function destroyTray() {
   if (tray && !tray.isDestroyed()) tray.destroy();
   tray = null;
+  if (settings.desktopClickThrough && canUseDesktopClickThrough(settings) && mainWindow && !mainWindow.isDestroyed()) {
+    applyWindowSettings();
+  }
 }
 
 function enterTrayMode() {

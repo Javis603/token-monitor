@@ -413,12 +413,23 @@ function buildTrayMenuTemplate(options = {}) {
     },
     {
       label: t('trayMenu.windowPresentation'),
-      submenu: WINDOW_PRESENTATION_MENU_ITEMS.map(([value, labelKey]) => ({
-        label: t(labelKey),
-        type: 'radio',
-        checked: presentation === value,
-        click: () => callback('onSetWindowPresentation')(value)
-      }))
+      submenu: [
+        ...WINDOW_PRESENTATION_MENU_ITEMS.map(([value, labelKey]) => ({
+          label: t(labelKey),
+          type: 'radio',
+          checked: presentation === value,
+          click: () => callback('onSetWindowPresentation')(value)
+        })),
+        ...(platform === 'win32' && presentation === 'desktop' ? [
+          { type: 'separator' },
+          {
+            label: t('trayMenu.desktopClickThrough'),
+            type: 'checkbox',
+            checked: state.desktopClickThrough === true,
+            click: callback('onToggleDesktopClickThrough')
+          }
+        ] : [])
+      ]
     },
     ...(edgeDockItem ? [edgeDockItem] : []),
     ...(notchItem ? [notchItem] : []),
@@ -472,6 +483,7 @@ function createTray({
   onRefresh,
   onSetTrayContent,
   onSetWindowPresentation,
+  onToggleDesktopClickThrough,
   onSetEdgeDock,
   onSetNotch,
   onSwitchCodexAccount,
@@ -499,6 +511,7 @@ function createTray({
     onQuit,
     onRefresh,
     onSetTrayContent,
+    onToggleDesktopClickThrough,
     // Non-tray presentation changes can keep an existing Linux tray alive,
     // so re-export the D-Bus menu after the callback mutates settings.
     onSetWindowPresentation: (value) => {
