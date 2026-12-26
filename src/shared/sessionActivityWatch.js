@@ -45,12 +45,24 @@ function activityWatchSources(clients, options = {}) {
   return sources;
 }
 
+function isRegistryRecord(source, file) {
+  return source.kind === 'pid-registry' && path.dirname(file) === comparablePath(source.target)
+    && /^[1-9]\d*\.json$/.test(path.basename(file));
+}
+
+// A registry inside a recursive custom scan path also belongs to a usage root,
+// but its records never carry tokens.
+function isActivityRegistryPath(filePath, sources) {
+  const file = comparablePath(path.resolve(filePath || '.'));
+  return sources.some((source) => isRegistryRecord(source, file));
+}
+
 function matches(source, file) {
   const target = comparablePath(source.target);
   // Keep just the ancestor chain so a missing sessions/userdata directory can
   // appear later. A registry's children are numeric PID files only.
   if (inside(file, target)) return true;
-  if (source.kind === 'pid-registry') return path.dirname(file) === target && /^[1-9]\d*\.json$/.test(path.basename(file));
+  if (source.kind === 'pid-registry') return isRegistryRecord(source, file);
   return file === target || file === `${target}-wal`
     || (source.runtimeFile && file === comparablePath(source.runtimeFile));
 }
@@ -98,4 +110,4 @@ function activityWatchIgnored(usageIgnored, usageDirs, sources) {
   };
 }
 
-module.exports = { activityWatchSources, activityClientsForPath, activityWatchIgnored, comparablePath };
+module.exports = { activityWatchSources, activityClientsForPath, isActivityRegistryPath, activityWatchIgnored, comparablePath };
