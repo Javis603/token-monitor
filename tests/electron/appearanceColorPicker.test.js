@@ -88,6 +88,19 @@ test('two queued failures still allow pinning the persisted vendor default', asy
   assert.deepEqual(attempts, ['#111111', '#222222', '#000000']);
 });
 
+test('a failed vendor edit restores the last saved colour while the picker stays open', async () => {
+  const { picker, target, pick, flush, hex } = vendorPicker(async color => {
+    if (color === '#222222') throw new Error('save failed');
+    picker.setSwatch(target.button, color);
+  });
+  pick('#111111');
+  await flush();
+  pick('#222222');
+  await flush();
+  assert.equal(hex.value, '#111111');
+  assert.equal(target.button.dataset.color, '#111111');
+});
+
 test('a superseded failure leaves a later successful edit committed', async () => {
   const attempts = [];
   const { pick, flush, hex } = vendorPicker(async color => {

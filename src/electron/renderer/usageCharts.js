@@ -582,9 +582,10 @@
         const h = Math.max(0, s.height);
         const segmentClass = o.highlightKey != null && s.key !== o.highlightKey ? 'bar-seg is-dimmed' : 'bar-seg';
         const fill = o.colorFor(s.key);
-        const boundary = o.separateMatching && h > 1 && previousFill === fill
+        const dividerFill = o.separateMatching && h > 1 ? fill.toLowerCase() : null;
+        const boundary = dividerFill && previousFill === dividerFill
           ? `<line class="bar-divider" x1="${svgRound(s.x)}" x2="${svgRound(s.x + s.width)}" y1="${svgRound(s.y + h)}" y2="${svgRound(s.y + h)}"></line>` : '';
-        if (h > 0) previousFill = h > 1 ? fill : null;
+        if (h > 0) previousFill = dividerFill;
         const series = `data-series="${escapeXml(s.key)}"`;
         if (i === top && h > 0) {
           return `<path ${series} d="${topRoundedPath(s.x, s.y, s.width, h, o.radius)}" fill="${fill}" class="${segmentClass}"></path>${boundary}`;

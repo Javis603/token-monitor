@@ -9519,7 +9519,7 @@ function applyThemeColors(overrides) {
 
 function applyVendorColorOverrides(overrides) {
   const merged = themePresetsApi.displayVendorColors(BRAND_VENDOR_COLORS, overrides, appliedThemeOverrides);
-  window.TokenMonitorUsageCharts.applyVendorColors(merged);
+  window.TokenMonitorUsageCharts.applyVendorColors(merged, themePresetsApi.vendorInk(appliedThemeOverrides));
 }
 
 // Current resolved palette value for an interface colour key.

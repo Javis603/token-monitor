@@ -329,7 +329,8 @@ test('Dashboard separates adjacent equal fills without changing segment sizes or
   const model = dailyBarsChart([{ date: '2026-06-01', perClient: {
     cursor: { tokens: 30 }, opencode: { tokens: 20 }, copilot: { tokens: 10 }, claude: { tokens: 5 }, codex: { tokens: 0.01 }
   } }], { width: 100, height: 100 });
-  const colorFor = key => ['claude', 'codex'].includes(key) ? '#cc7c5e' : '#000000';
+  // Brand defaults can be uppercase while saved overrides are normalized.
+  const colorFor = key => ({ claude: '#cc7c5e', codex: '#cc7c5e', opencode: '#ffffff' })[key] || '#FFFFFF';
   const svg = barsChartSvg(model, { colorFor, separateMatching: true, highlightKey: 'opencode' });
   assert.equal((svg.match(/class="bar-divider"/g) || []).length, 2);
   assert.match(svg, /data-series="opencode"[^>]*class="bar-seg"/);

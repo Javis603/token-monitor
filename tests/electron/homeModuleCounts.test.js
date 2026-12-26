@@ -188,6 +188,27 @@ test('failed Home count saves restore persisted controls without rejecting the c
   }
 });
 
+test('Home adapts unknown model colours across themes without changing pinned vendor colours', () => {
+  const charts = require('../../src/electron/renderer/usageCharts');
+  const brand = { ...charts.clientColors };
+  const context = {
+    window: { TokenMonitorUsageCharts: charts }, BRAND_VENDOR_COLORS: brand,
+    themePresetsApi: require('../../src/electron/renderer/themePresets')
+  };
+  vm.runInNewContext(source('applyVendorColorOverrides', 'resolvedThemeColor'), context);
+  try {
+    context.appliedThemeOverrides = { bg: '#ffffff', text: '#1f1e1c' };
+    context.applyVendorColorOverrides({ claude: '#ffffff' });
+    assert.equal(charts.modelColor('unknown-3'), '#1f1e1c');
+    assert.equal(charts.modelColor('claude-sonnet-4'), '#ffffff');
+    context.appliedThemeOverrides = { bg: '#121212', text: '#ecebe8' };
+    context.applyVendorColorOverrides({ claude: '#ffffff' });
+    assert.equal(charts.modelColor('unknown-3'), '#f0d66a');
+  } finally {
+    charts.applyVendorColors(brand);
+  }
+});
+
 test('Home drops keep modules and their panels above the fixed vendor colour setting before save', () => {
   const definitions = app.slice(app.indexOf('const HOME_MODULE_SUBGROUPS ='), app.indexOf('function expandedPreferenceSubgroups('));
   const order = ['device', 'session', 'model', 'tool', 'limits', 'trends'];
