@@ -8,6 +8,7 @@ import { OTHER, addDays, addSummaries, byTokens, localDay, mergeRows, weekStart 
 export const PUBLIC_TAG = 'public';
 export const PERIODS = ['day', 'week', 'month', 'all'];
 export const SORTS = ['tokens', 'cost'];
+export const BOARD_FORMAT = 'parts-v1';
 const SCAN_PAGE = 5000;
 // Keep each ranking and the daily trend bindings well below D1's 2 MB per value.
 export const PART_SIZE = 5000;
@@ -41,7 +42,7 @@ const lastRanks = (text) => text.split(';').at(-2)?.split(',') || [];
 
 const sum = values => values.reduce((a, b) => a + b, 0);
 
-// The first part keeps the period key. Further parts are numbered in ranking order.
+// Number even the first part so a single-row reader cannot mistake it for a whole ranking.
 // Each part carries its own totals so a page need not download the other parts.
 function writeRanking(db, period, sort, now, entries, writes, ranks) {
   const index = SORTS.indexOf(sort);
@@ -56,13 +57,13 @@ function writeRanking(db, period, sort, now, entries, writes, ranks) {
     if (ranks && before) ids.forEach((id, i) => {
       (ranks[id] ||= RANKED.map(() => 0))[before - 1] = start + i + 1;
     });
-    writes.push(putBoard(db, start ? `${period}:${start}` : period, sort, now, {
+    writes.push(putBoard(db, `${period}:${start}`, sort, now, {
       ids, t: column(0), c: column(1), u: column(2), prev: part.map(entry => Number(entry.ranks[before]) || 0)
     }));
   }
   // Only discard parts left over from a longer ranking, even if rebuilt at the same time.
   writes.push(db.prepare(`DELETE FROM boards WHERE sort = ? AND key GLOB ?
-    AND CAST(substr(key, instr(key, ':') + 1) AS INTEGER) >= ?`).bind(sort, `${period}:*`, ranked.length));
+    AND CAST(substr(key, instr(key, ':') + 1) AS INTEGER) >= ?`).bind(sort, `${period}:*`, Math.max(1, ranked.length)));
 }
 
 const putBoard = (db, key, sort, now, data) => db.prepare(`INSERT INTO boards (key, sort, built_at, data, people, tokens, cost)
@@ -170,7 +171,10 @@ export async function rebuildBoards(env, now) {
   });
 
   const ranks = meta.trend_day !== utcDay ? {} : null;
-  const writes = [];
+  // Discard incompatible rankings in the publication batch. A different writer
+  // may have published since the account scan, so check the marker again here.
+  const writes = [db.prepare(`DELETE FROM boards WHERE sort IN ('tokens', 'cost')
+    AND (SELECT value FROM meta WHERE key = 'board_format') IS NOT ?`).bind(BOARD_FORMAT)];
   for (const period of PERIODS) {
     for (const sort of SORTS) writeRanking(db, period, sort, now, entries[period], writes, ranks);
     delete entries[period];
@@ -204,6 +208,7 @@ export async function rebuildBoards(env, now) {
   writes.push(db.prepare(`INSERT INTO meta (key, value)
     VALUES ('removals', CASE WHEN (SELECT value FROM meta WHERE key = 'removals') IS ?1 THEN coalesce(?1, '0') END)
     ON CONFLICT (key) DO UPDATE SET value = excluded.value`).bind(meta.removals ?? null));
+  writes.push(putMeta(db, 'board_format', BOARD_FORMAT));
   try {
     await db.batch(writes);
   } catch (error) {

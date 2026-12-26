@@ -32,7 +32,13 @@ Once, from a computer signed in with `npx wrangler login`:
 4. `npx wrangler secret put` for each of `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `SESSION_SECRET`. Use `openssl rand -hex 32` for the last one. Set your GitHub account number as `MAINTAINER_ID` in `wrangler.toml`.
 5. In the repository settings, add an environment named `leaderboard` limited to `main`, with the secrets `CLOUDFLARE_API_TOKEN` (permissions: Workers Scripts edit, D1 edit and, for the domain, Workers Routes edit) and `CLOUDFLARE_ACCOUNT_ID` and the variable `TOKEN_MONITOR_LEADERBOARD_URL`.
 
-After that, the **Deploy leaderboard** workflow runs on every merge to `main` that changes the service, including the shared files it imports. It can also be run from the Actions tab. It tests, migrates, deploys and checks that the service answers. Migrations run before the new code, so they must keep the running version working. `npx wrangler rollback` returns to the previous version but does not undo a migration.
+After that, the **Deploy leaderboard** workflow runs on every merge to `main` that changes the service, including the shared files it imports. It can also be run from the Actions tab. It tests, migrates, deploys and checks the published ranking format against `BOARD_FORMAT`. Migrations run before the new code, so they must keep the running version working.
+
+### Ranking format changes and rollback
+
+Change `BOARD_FORMAT` whenever a reader would misinterpret a previous publication. The minute job rebuilds from account figures and stamps `meta.board_format` in the same D1 batch. While the stored format differs, ranking requests return an uncached 503 with a 60-second retry delay. The deploy check waits for the new format. If it fails, check the scheduled job and D1 errors before retrying.
+
+Only roll back the Worker within the same format. `wrangler rollback` leaves D1 as it is. A single-row reader cannot serve numbered parts, and its next build can exceed D1's row limit. If an incompatible Worker ran, deploy the current code and wait for the next successful publication. Verify the `X-Board-Format` header on a fresh `/v1/board` request. Previously cached responses can take a minute to expire. Leave accounts, usage and trend history intact.
 
 Apps in use keep the service address they were released with, `SERVICE_URL` in `src/electron/leaderboard/index.mts`. To change it, add the new one to `routes` and leave the old one there until those Apps are gone.
 

@@ -1,7 +1,7 @@
 // Everything a visitor can read without signing in. Rows are built field by field:
 // never spread an account row into a response.
 import { HttpError } from './http.js';
-import { PERIODS, SORTS, trendColumn } from './boards.js';
+import { BOARD_FORMAT, PERIODS, SORTS, trendColumn } from './boards.js';
 import { loadPrices } from './prices.js';
 import { parseRows } from './upload.js';
 import { OTHER, addDays, addSummaries, allTimeTypes, byTokens, localDay, mergeRows, streaks, summarize, typesOf, weekStart } from './usage.js';
@@ -15,31 +15,42 @@ const USD = 1e6;
 const dollars = (micro) => Math.round(micro / USD * 100) / 100;
 const PERSON = 'id, login, name, status, utc_offset, by_month, recent, show_live, live_at, live_tool, day_key, week_key';
 
+// Check the format in the same D1 snapshot as the ranks. Only the scheduled
+// job rebuilds them, so a burst of readers cannot start concurrent scans.
+async function readRankings(db, statements) {
+  const [format, ...answers] = await db.batch([
+    db.prepare(`SELECT (SELECT value FROM meta WHERE key = 'board_format') AS version
+      WHERE EXISTS (SELECT 1 FROM boards WHERE sort IN ('tokens', 'cost'))`),
+    ...statements
+  ]);
+  if (format.results.length && format.results[0].version !== BOARD_FORMAT) {
+    throw new HttpError(503, 'rebuilding', { retryAfter: 60 });
+  }
+  return answers;
+}
+
 // A removal shortens just its own part. Count the places actually left in earlier
 // parts, including for pages and neighbourhoods that now straddle a boundary.
 // Read the totals and matching parts in one snapshot, even across a rebuild.
 function boardQuery(db, period, sort, { offset = 0, near, ids }) {
-  // Until the first rebuild after migration, the existing board has no stored totals.
-  const parts = `SELECT key, built_at, coalesce(people, json_array_length(data, '$.ids')) AS n,
-      coalesce(tokens, (SELECT total(value) FROM json_each(boards.data, '$.t'))) AS tokens,
-      coalesce(cost, (SELECT total(value) FROM json_each(boards.data, '$.c'))) AS cost
-    FROM boards WHERE sort = ?2 AND (key = ?1 OR key GLOB ?3)`;
+  const parts = `SELECT key, built_at, people AS n, tokens, cost
+    FROM boards WHERE sort = ?2 AND key GLOB ?1`;
   const starts = `SELECT *, coalesce(sum(n) OVER (ORDER BY length(key), key
     ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS start FROM (${parts})`;
   const match = ids
-    ? "EXISTS (SELECT 1 FROM json_each(b.data, '$.ids') WHERE value IN (SELECT value FROM json_each(?4)))"
-    : 'p.start < target + ?5 AND p.start + p.n > target - ?6';
+    ? "EXISTS (SELECT 1 FROM json_each(b.data, '$.ids') WHERE value IN (SELECT value FROM json_each(?3)))"
+    : 'p.start < target + ?4 AND p.start + p.n > target - ?5';
   const target = near
     ? `(SELECT start + j.key FROM positions JOIN boards AS r USING (key), json_each(r.data, '$.ids') AS j
-        WHERE r.sort = ?2 AND j.value = ?4 LIMIT 1)`
-    : '?4';
+        WHERE r.sort = ?2 AND j.value = ?3 LIMIT 1)`
+    : '?3';
   const bounds = ids ? '' : `CROSS JOIN (SELECT ${target} AS target)`;
   const query = db.prepare(`SELECT * FROM (
     WITH positions AS (${starts})
     SELECT p.*, ${ids ? '' : 'target,'} CASE WHEN ${match} THEN b.data END AS data
     FROM positions AS p JOIN boards AS b ON b.key = p.key AND b.sort = ?2 ${bounds}
     ORDER BY p.start)`);
-  const args = [period, sort, `${period}:*`];
+  const args = [`${period}:*`, sort];
   return ids ? query.bind(...args, JSON.stringify(ids))
     : query.bind(...args, near ?? offset, near ? NEAR + 1 : PAGE, near ? NEAR : 0);
 }
@@ -143,8 +154,8 @@ export async function getBoard(url, db, now) {
   const login = url.searchParams.get('near');
   const account = login && await db.prepare(`SELECT id ${BY_LOGIN}`).bind(login.toLowerCase()).first();
   const near = account?.id;
-  const { results: parts } = await boardQuery(db, period, sort, { offset, near }).all();
-  if (!parts.length) return { period, sort, builtAt: null, people: 0, rows: [] };
+  const [{ results: parts }] = await readRankings(db, [boardQuery(db, period, sort, { offset, near })]);
+  if (!parts.length) throw new HttpError(503, 'rebuilding', { retryAfter: 60 });
   if (login && (!near || parts[0].target === null)) throw new HttpError(404, 'not_ranked');
   const rows = selectRows(parts, { near });
   return {
@@ -160,7 +171,7 @@ export async function getPeople(url, db, now) {
   const period = checkPeriod(url.searchParams.get('period') || 'month');
   const sort = checkSort(url.searchParams.get('sort') || 'tokens');
   const wanted = new Set((url.searchParams.get('ids') || '').split(',').slice(0, MOST_FOLLOWED).map(Number));
-  const { results } = await boardQuery(db, period, sort, { ids: [...wanted] }).all();
+  const [{ results }] = await readRankings(db, [boardQuery(db, period, sort, { ids: [...wanted] })]);
   const rows = selectRows(results, { ids: wanted });
   return { period, sort, rows: await hydrate(db, rows, { period, sort }, now) };
 }
@@ -188,7 +199,7 @@ export async function getPerson(login, db, now) {
     `source, month, data FROM usage WHERE account_id = (SELECT id ${BY_LOGIN})`]
     .map(query => db.prepare(`SELECT ${query}`).bind(login.toLowerCase())));
   if (!account || account.by_month === '{}') throw new HttpError(404, 'not_found');
-  const boards = await db.batch(SORTS.flatMap(sort => PERIODS.map(period =>
+  const boards = await readRankings(db, SORTS.flatMap(sort => PERIODS.map(period =>
     boardQuery(db, period, sort, { near: account.id }))));
   await loadPrices(db);
   const today = localDay(now, account.utc_offset);
