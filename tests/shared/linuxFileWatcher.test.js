@@ -392,6 +392,50 @@ test('IN_DELETE_SELF / IN_MOVE_SELF basename rename checks dir without rescannin
   assert.equal(events.at(-1)[0], 'unlinkDir');
 });
 
+test('a self-rename with unchanged directory identity replaces the stream and reconciles children', async t => {
+  const root = fixture(t);
+  const oldFile = path.join(root, 'old.jsonl');
+  const newFile = path.join(root, 'new.jsonl');
+  fs.writeFileSync(oldFile, 'old');
+  const open = streams(t);
+  const { events } = await start(t, root, { reconcileIntervalMs: 0 });
+  const old = open.get(root);
+  // Keep even the birth timestamp identical to exercise coarse filesystem clocks.
+  fs.unlinkSync(oldFile);
+  fs.writeFileSync(newFile, 'new');
+  old.notify('rename', path.basename(root));
+  await until(() => events.length >= 2);
+  assert.deepEqual(events, [['unlink', oldFile], ['add', newFile]]);
+  assert.notEqual(open.get(root), old);
+  open.get(root).notify('change', 'new.jsonl');
+  await until(() => events.length >= 3);
+  assert.deepEqual(events[2], ['change', newFile]);
+});
+
+test('permission errors during root discovery and streaming recover independently', async t => {
+  const locked = fixture(t);
+  const healthy = fixture(t);
+  const open = streams(t);
+  const denied = Object.assign(new Error('denied'), { code: 'EACCES' });
+  const lstat = fs.lstatSync;
+  let deny = true;
+  t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    if (file === locked && deny) throw denied;
+    return lstat(file, ...args);
+  });
+  const { watcher } = await start(t, [locked, healthy]);
+  const live = open.get(healthy);
+  assert.ok(live);
+  assert.ok(watcher.unread.has(locked));
+  deny = false;
+  await until(() => open.has(locked));
+  open.get(locked).emit('error', denied);
+  assert.ok(watcher.unread.has(locked));
+  await until(() => open.has(locked));
+  assert.equal(open.get(healthy), live);
+  assert.equal(watcher.unread.size, 0);
+});
+
 test('a missing root is discovered and fatal stream errors report code and watch count once', async t => {
   const root = path.join(fixture(t), 'new');
   const open = streams(t);

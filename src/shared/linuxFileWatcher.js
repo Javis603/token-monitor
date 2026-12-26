@@ -33,7 +33,7 @@ const SLICE_MS = 12;
  * @typedef {{file: string, stats: fs.Stats, link: fs.Stats, children?: Set<string>,
  *   listed?: DirListing, pendingAddDir?: boolean, targetReal?: string,
  *   pending?: {event: 'add' | 'change', timer: NodeJS.Timeout}}} Entry
- * @typedef {{watcher: fs.FSWatcher, real: string, overflow?: NodeJS.Timeout}} DirWatch
+ * @typedef {{watcher: fs.FSWatcher, real: string, possibleSelfRename?: string, overflow?: NodeJS.Timeout}} DirWatch
  * @typedef {{watcher: fs.FSWatcher, dirStats: fs.Stats, links: Map<string, Set<string>>,
  *   allLinks: Set<string>, overflow?: NodeJS.Timeout}} TargetDirWatch
  * @typedef {{notified: boolean, rescan: boolean, membership: boolean}} Work
@@ -161,7 +161,7 @@ class LinuxFileWatcher extends EventEmitter {
         if (!root && link?.isSymbolicLink() && !this.options.ignored?.(file, link)) {
           this.links.add(file);
         }
-      } else if (UNREADABLE.has(codeOf(error)) && !root) this.unread.add(file);
+      } else if (UNREADABLE.has(codeOf(error))) this.unread.add(file);
       else if (root && !entry) this.fail(error);
       return;
     }
@@ -201,6 +201,14 @@ class LinuxFileWatcher extends EventEmitter {
 
     if (entry.children) {
       if (!linkedDir) this.links.delete(file);
+      const watch = this.dirWatches.get(file);
+      if (watch?.possibleSelfRename) {
+        // A deleted watch stays dead even if ext4 immediately reuses its inode.
+        // Re-arm before listing. A same-named child also produces this event,
+        // so keep its ordinary single-path lookup when the child is present.
+        this.detachDir(file);
+        rescan ||= previous?.birthtimeMs !== stats.birthtimeMs || !fs.existsSync(watch.possibleSelfRename);
+      }
       if (!this.dirWatches.has(file)) {
         const attached = this.attachDir(file, stats, isSymlink);
         if (attached === 'cycle' || attached === 'gone' || attached === 'failed') {
@@ -305,7 +313,7 @@ class LinuxFileWatcher extends EventEmitter {
     let real;
     try { real = fs.realpathSync.native(file); } catch (error) {
       if (GONE.has(codeOf(error))) return 'gone';
-      if (UNREADABLE.has(codeOf(error)) && !this.roots.has(file)) return 'unread';
+      if (UNREADABLE.has(codeOf(error))) return 'unread';
       this.fail(error);
       return 'failed';
     }
@@ -336,12 +344,13 @@ class LinuxFileWatcher extends EventEmitter {
         }
         const nameStr = typeof name === 'string' ? name : String(name);
         // On Linux, libuv reports IN_DELETE_SELF / IN_MOVE_SELF as ('rename', basename).
-        // Re-verify the directory itself without enumerating its siblings.
+        if (nameStr === '.' || nameStr === '..' || nameStr.includes(path.sep)) return;
+        const child = path.join(file, nameStr);
         if (event === 'rename' && (nameStr === realBase || nameStr === dirBase)) {
+          current.possibleSelfRename = child;
           this.enqueue(file);
         }
-        if (nameStr === '.' || nameStr === '..' || nameStr.includes(path.sep)) return;
-        this.enqueue(path.join(file, nameStr), true);
+        this.enqueue(child, true);
       });
       this.dirWatches.set(file, { watcher, real });
       watcher.on('error', error => {
@@ -351,7 +360,7 @@ class LinuxFileWatcher extends EventEmitter {
         if (GONE.has(code)) {
           this.remove(file);
           this.enqueue(file);
-        } else if (UNREADABLE.has(code) && !this.roots.has(file)) {
+        } else if (UNREADABLE.has(code)) {
           this.unread.add(file);
         } else {
           this.fail(error);
@@ -361,7 +370,7 @@ class LinuxFileWatcher extends EventEmitter {
     } catch (error) {
       const code = codeOf(error);
       if (GONE.has(code)) return 'gone';
-      if (UNREADABLE.has(code) && !this.roots.has(file)) return 'unread';
+      if (UNREADABLE.has(code)) return 'unread';
       this.fail(error);
       return 'failed';
     }
