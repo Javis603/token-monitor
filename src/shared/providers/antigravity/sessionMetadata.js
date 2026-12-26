@@ -212,17 +212,26 @@ function readTurn(row) {
   // A subagent can finish without a user prompt. Use the catalog timestamp to
   // order those status readings without exposing it as prompt activity.
   const observedAt = inputAt || (isSubagent ? Math.max(0, catalogTime(row.last_modified_time) || 0) : 0);
-  if (row.status === 'CASCADE_RUN_STATUS_RUNNING') {
+  const idle = row.status === 'CASCADE_RUN_STATUS_IDLE';
+  if (row.status === 'CASCADE_RUN_STATUS_RUNNING' || (idle && isSubagent && row.not_fully_idle === 1 && observedAt > 0)) {
     return { turnEnded: false, inputAt, observedAt };
   }
-  if (row.status === 'CASCADE_RUN_STATUS_IDLE' && row.not_fully_idle === 0 && observedAt > 0) {
+  if (idle && row.not_fully_idle === 0 && observedAt > 0) {
     return { turnEnded: true, inputAt, observedAt };
   }
   return null;
 }
 
 function rememberTurn(turns, id, turn) {
-  if (turn && turn.observedAt > (turns.get(id)?.observedAt ?? -1)) turns.set(id, turn);
+  if (!turn) return;
+  const previous = turns.get(id);
+  if (!previous) {
+    turns.set(id, turn);
+    return;
+  }
+  // A newer status can lack a prompt timestamp still present in another catalog.
+  const status = turn.observedAt > previous.observedAt ? turn : previous;
+  turns.set(id, { ...status, inputAt: Math.max(previous.inputAt, turn.inputAt) });
 }
 
 function canReadTurns(dbPath) {
@@ -254,7 +263,7 @@ function readRecentTurns(home, deps, now) {
           FROM conversation_summaries
           WHERE status = 'CASCADE_RUN_STATUS_RUNNING'
             OR julianday(last_user_input_time) >= julianday(?1)
-            OR (status = 'CASCADE_RUN_STATUS_IDLE' AND not_fully_idle = 0
+            OR (status = 'CASCADE_RUN_STATUS_IDLE' AND not_fully_idle IN (0, 1)
               AND julianday(last_modified_time) >= julianday(?1))
         `).all({ '?1': new Date(since).toISOString() });
         cached = { stamp, since, rows };

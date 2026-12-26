@@ -556,12 +556,45 @@ test('Antigravity ends a fully idle subagent with no user input without advancin
   assert.equal(metadata.get('child')?.lastUsedAt, undefined);
   assert.equal(recent.get('child')?.turnEnded, true);
   assert.equal(recent.get('child')?.inputAt, 0);
-  for (const id of ['empty', 'pending']) {
-    assert.equal(metadata.get(id)?.turnEnded, undefined);
-    assert.equal(recent.has(id), false);
+  assert.equal(metadata.get('empty')?.turnEnded, undefined);
+  assert.equal(recent.has('empty'), false);
+  for (const id of ['pending', 'running']) {
+    assert.equal(metadata.get(id)?.turnEnded, false);
+    assert.equal(recent.get(id)?.turnEnded, false);
   }
-  assert.equal(metadata.get('running')?.turnEnded, false);
-  assert.equal(recent.get('running')?.turnEnded, false);
+
+  const session = { client: 'antigravity', sessionId: 'child', lastUsedAt: modified };
+  const periods = { today: { sessions: { 'antigravity:child': session } } };
+  applySessionMetadata(periods, store.home, store.deps);
+  assert.equal(session.turnEnded, true);
+  update.run('parent', 'browser', 'CASCADE_RUN_STATUS_IDLE', 1, 'child');
+  applySessionMetadata(periods, store.home, store.deps);
+  assert.equal(session.turnEnded, false);
+  assert.equal(readRecentTurns(store.home, store.deps, now).get('child')?.turnEnded, false);
+  assert.equal(session.lastUsedAt, modified);
+});
+
+test('Antigravity keeps the real prompt time when a newer subagent copy supplies the status', { skip: !sqlite }, (t) => {
+  const promptStore = summaryStore(t);
+  const completedStore = summaryStore(t);
+  const input = '2026-10-09T09:00:00.000Z';
+  const modified = '2026-10-09T09:00:20.000Z';
+  const now = Date.parse('2026-10-09T09:00:30Z');
+  addParentSummaryColumns(promptStore.db).putSummary.run(
+    'child', 'Browser', '', null, input, 'parent', 'browser', 'CASCADE_RUN_STATUS_RUNNING', 1, input, null
+  );
+  addParentSummaryColumns(completedStore.db).putSummary.run(
+    'child', 'Browser', '', null, modified, 'parent', 'browser', 'CASCADE_RUN_STATUS_IDLE', 0, '0001-01-01 00:00:00+00:00', null
+  );
+  for (const [primary, other] of [[promptStore, completedStore], [completedStore, promptStore]]) {
+    const deps = { ...primary.deps, env: { ANTIGRAVITY_HOME: other.dir } };
+    const meta = resolveSessionMetadata(new Set(['child']), { home: primary.home, deps, now }).get('child');
+    assert.equal(meta?.turnEnded, true);
+    assert.equal(meta?.lastUsedAt, input);
+    const recent = readRecentTurns(primary.home, deps, now).get('child');
+    assert.equal(recent?.turnEnded, true);
+    assert.equal(recent?.inputAt, Date.parse(input));
+  }
 });
 
 test('Antigravity catalog renames preserve transcript activity, turn state and project attribution', { skip: !sqlite }, (t) => {
