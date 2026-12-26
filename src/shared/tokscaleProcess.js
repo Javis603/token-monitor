@@ -117,17 +117,19 @@ function captureTokscale(command, args, options) {
   });
 }
 
+class TokscaleJsonOutputError extends Error {}
+
 /** @param {string} stdout */
 function parseJsonOutput(stdout) {
   const text = String(stdout || '').trim();
-  if (!text) throw new Error('tokscale produced empty stdout');
+  if (!text) throw new TokscaleJsonOutputError('tokscale produced empty stdout');
   try { return JSON.parse(text); } catch (_) {
     const starts = [text.indexOf('{'), text.indexOf('[')].filter((value) => value >= 0).sort((a, b) => a - b);
     for (const start of starts) {
       try { return JSON.parse(text.slice(start)); } catch (_inner) {}
     }
   }
-  throw new Error(`Could not parse tokscale JSON output: ${text.slice(0, 300)}`);
+  throw new TokscaleJsonOutputError(`Could not parse tokscale JSON output: ${text.slice(0, 300)}`);
 }
 
 /**
@@ -167,4 +169,4 @@ async function spawnTokscaleHelp(command, options = {}) {
   return parseSupportedClients(`${stdout}\n${stderr}`);
 }
 
-module.exports = { liveScanEnvironment, spawnTokscaleJson, spawnTokscaleHelp, TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS };
+module.exports = { TokscaleJsonOutputError, liveScanEnvironment, spawnTokscaleJson, spawnTokscaleHelp, TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS };

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const childProcess = require('node:child_process');
 const { throwIfAborted } = require('./abortSignal');
 const { emptyPeriod, extractUsageFromTokscale, mergePeriods } = require('./usage');
+const { TokscaleWindowReportError } = require('./usage/scanWindows');
 const { REASONIX_CLIENT } = require('./providers/reasonix/paths');
 const { WSL_DATA_MARKERS, MARKER_CLIENTS } = require('./clientSourceRegistration');
 const { isMcodeProfileDir } = require('./providers/mcode/paths');
@@ -135,7 +136,7 @@ function probeWslState(deps = {}) {
 }
 
 async function collectWslUsage(options = {}, deps = {}) {
-  const { clients, trackedClients = clients, allTimeSince, commandTimeoutMs, allTimeTimeoutMs = commandTimeoutMs, runTokscale, logger, decoratePeriods } = options;
+  const { clients, trackedClients = clients, allTimeSince, commandTimeoutMs, allTimeTimeoutMs = commandTimeoutMs, runTokscale, scanWindows, logger, decoratePeriods } = options;
   const existsSync = deps.existsSync || fs.existsSync;
   const readdirSync = deps.readdirSync || fs.readdirSync;
   const bundle = emptyWslBundle();
@@ -163,17 +164,30 @@ async function collectWslUsage(options = {}, deps = {}) {
     // Keep the empty guard because an empty --client expands to all clients.
     if (clientsCsv.length === 0 || typeof runTokscale !== 'function') continue;
     try {
-      // Serial on purpose (issue #15): never run these concurrently.
-      const todayJson = await runTokscale({ clients: clientsCsv, flags: ['--today', '--home', home], commandTimeoutMs, signal: options.signal });
+      let reports;
+      try {
+        reports = await scanWindows?.(clientsCsv, { home });
+      } catch (error) {
+        // Only retry once the grouped scanner has exited. Keep cancellation
+        // and unconfirmed termination on the existing error path.
+        if (!(error instanceof TokscaleWindowReportError)
+          && error?.code !== 'ETIMEDOUT' && !Number.isInteger(error?.tokscaleExitCode)) throw error;
+      }
       throwIfAborted(options.signal, 'WSL usage scan aborted');
-      const monthJson = await runTokscale({ clients: clientsCsv, flags: ['--month', '--home', home], commandTimeoutMs, signal: options.signal });
-      throwIfAborted(options.signal, 'WSL usage scan aborted');
-      const allTimeJson = await runTokscale({ clients: clientsCsv, flags: ['--since', allTimeSince, '--home', home], commandTimeoutMs: allTimeTimeoutMs, signal: options.signal });
-      throwIfAborted(options.signal, 'WSL usage scan aborted');
+      if (!reports) {
+        // Use the original serial scans when the grouped scan fails or is unsupported.
+        const today = await runTokscale({ clients: clientsCsv, flags: ['--today', '--home', home], commandTimeoutMs, signal: options.signal });
+        throwIfAborted(options.signal, 'WSL usage scan aborted');
+        const month = await runTokscale({ clients: clientsCsv, flags: ['--month', '--home', home], commandTimeoutMs, signal: options.signal });
+        throwIfAborted(options.signal, 'WSL usage scan aborted');
+        const allTime = await runTokscale({ clients: clientsCsv, flags: ['--since', allTimeSince, '--home', home], commandTimeoutMs: allTimeTimeoutMs, signal: options.signal });
+        throwIfAborted(options.signal, 'WSL usage scan aborted');
+        reports = { today, month, allTime };
+      }
       const periods = {
-        today: extractUsageFromTokscale(todayJson),
-        month: extractUsageFromTokscale(monthJson),
-        allTime: extractUsageFromTokscale(allTimeJson)
+        today: extractUsageFromTokscale(reports.today),
+        month: extractUsageFromTokscale(reports.month),
+        allTime: extractUsageFromTokscale(reports.allTime)
       };
       if (typeof decoratePeriods === 'function') decoratePeriods(periods, home);
       bundle.today = mergePeriods(bundle.today, periods.today);

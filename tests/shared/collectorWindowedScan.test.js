@@ -12,6 +12,9 @@ const path = require('node:path');
 const test = require('node:test');
 const { EventEmitter } = require('node:events');
 
+const { collectWslUsage } = require('../../src/shared/wslUsage');
+const { TokscaleWindowReportError } = require('../../src/shared/usage/scanWindows');
+
 const collectorPath = require.resolve('../../src/shared/collector');
 
 function freshCollector() {
@@ -123,6 +126,98 @@ test('a full tick reads every period from one windowed scan in the captured cale
     { name: 'allTime', since: '2024-01-01', until: '' }
   ]);
   assert.equal(requests[0].clients, 'claude');
+});
+
+function wslFixture() {
+  const home = ['', '', 'wsl$', 'Ubuntu', 'home', 'alice'].join(String.fromCharCode(92));
+  const deps = {
+    platform: 'win32',
+    exec: (cmd) => cmd === 'reg' ? 'Lxss' : 'Ubuntu\n',
+    readdirSync: () => ['alice'],
+    existsSync: (file) => file === [home, '.claude', 'projects'].join(String.fromCharCode(92))
+  };
+  return { home, deps, wsl: { today: report(2), month: report(30), allTime: report(500) } };
+}
+
+test('each running WSL home publishes three calendar windows from one scoped scan', async () => {
+  const { home, deps, wsl } = wslFixture();
+  await withSpawn((args) => ({ stdout: JSON.stringify(args.includes('--home')
+    ? (args.includes('--window') ? { schemaVersion: 1, windows: wsl } : wsl[args.includes('--today') ? 'today' : args.includes('--month') ? 'month' : 'allTime'])
+    : WINDOWED) }), async (calls, { collectUsageOnce }) => {
+    const result = await collectUsageOnce(baseOptions({
+      wslScanEnabled: true,
+      collectWslUsage: (options) => collectWslUsage(options, deps)
+    }));
+    const scoped = scanCalls(calls).filter((args) => args.includes('--home'));
+    assert.equal(scoped.length, 1);
+    assert.equal(scoped[0][scoped[0].indexOf('--home') + 1], home);
+    assert.deepEqual(scoped[0].filter((arg, i, args) => arg === '--window' || args[i - 1] === '--window'), WINDOW_FLAGS);
+    assert.deepEqual([result.today.totalTokens, result.month.totalTokens, result.allTime.totalTokens], [3, 50, 800]);
+  });
+});
+
+test('malformed WSL windows fall back to three serial scans for that home', async () => {
+  const { deps, wsl } = wslFixture();
+  for (const stdout of [
+    '{"schemaVersion":1,"windows":',
+    '',
+    JSON.stringify({ schemaVersion: 0, windows: wsl }),
+    JSON.stringify({ schemaVersion: 1, windows: { today: wsl.today, month: wsl.month } })
+  ]) {
+    await withSpawn((args) => {
+      if (!args.includes('--home')) return { stdout: JSON.stringify(WINDOWED) };
+      if (args.includes('--window')) return { stdout };
+      const period = args.includes('--today') ? 'today' : args.includes('--month') ? 'month' : 'allTime';
+      return { stdout: JSON.stringify(wsl[period]) };
+    }, async (calls, { collectUsageOnce }) => {
+      const result = await collectUsageOnce(baseOptions({
+        wslScanEnabled: true,
+        collectWslUsage: (options) => collectWslUsage(options, deps)
+      }));
+      assert.deepEqual([result.today.totalTokens, result.month.totalTokens, result.allTime.totalTokens], [3, 50, 800]);
+      const scans = scanCalls(calls);
+      assert.equal(scans.filter((args) => !args.includes('--home')).length, 1);
+      const scoped = scans.filter((args) => args.includes('--home'));
+      assert.equal(scoped.length, 4);
+      assert.ok(scoped[0].includes('--window'));
+      for (const [index, flag] of ['--today', '--month', '--since'].entries()) {
+        assert.ok(scoped[index + 1].includes(flag));
+      }
+    });
+  }
+});
+
+test('a failed grouped WSL command falls back to the original serial scans after it closes', async () => {
+  const { deps, wsl } = wslFixture();
+  for (const detail of [{ code: 'ETIMEDOUT' }, { tokscaleExitCode: 1 }, { code: 'termination-unconfirmed' }]) {
+    const flags = [];
+    const { bundle } = await collectWslUsage({
+      clients: 'claude', allTimeSince: '2024-01-01',
+      scanWindows: async () => { throw Object.assign(new Error('grouped scan failed'), detail); },
+      runTokscale: async ({ flags: args }) => {
+        flags.push(args[0]);
+        return wsl[args[0] === '--today' ? 'today' : args[0] === '--month' ? 'month' : 'allTime'];
+      }
+    }, deps);
+    const canRetry = detail.code !== 'termination-unconfirmed';
+    assert.deepEqual(flags, canRetry ? ['--today', '--month', '--since'] : []);
+    assert.deepEqual([bundle.today.totalTokens, bundle.month.totalTokens, bundle.allTime.totalTokens],
+      canRetry ? [2, 30, 500] : [0, 0, 0]);
+  }
+});
+
+test('an abort during WSL window validation does not start serial scans', async () => {
+  const { deps } = wslFixture();
+  const controller = new AbortController();
+  await assert.rejects(collectWslUsage({
+    clients: 'claude',
+    signal: controller.signal,
+    scanWindows: async () => {
+      controller.abort();
+      throw new TokscaleWindowReportError('missing All Time report');
+    },
+    runTokscale: async () => assert.fail('serial scan after abort')
+  }, deps), { name: 'AbortError' });
 });
 
 test('a windowed result missing a window fails the tick instead of publishing the rest', async () => {

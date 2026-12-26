@@ -6,6 +6,8 @@ const { dayKeyAddDays } = require('../history');
 const NATIVE_RANGE_NAMES = Object.freeze(['yesterday', 'week', 'last7', 'last30']);
 const NATIVE_RANGE_PAST_DAYS = 29;
 
+class TokscaleWindowReportError extends Error {}
+
 // A key is a calendar date already captured in the producer's time zone.
 // UTC arithmetic on the key avoids crossing a DST boundary in elapsed hours.
 /** @param {string} name @param {string} todayKey @param {number} [weekStartsOn] */
@@ -68,7 +70,7 @@ function readScanWindows(plan, reports, cursorSnapshot) {
   function required(name) {
     const report = reports[name];
     if (!Array.isArray(report?.entries)) {
-      throw new Error(`tokscale --window output is missing the ${name} window`);
+      throw new TokscaleWindowReportError(`tokscale --window output is missing the ${name} window`);
     }
     return report;
   }
@@ -87,4 +89,4 @@ function readScanWindows(plan, reports, cursorSnapshot) {
   return { periods, days, daysComplete };
 }
 
-module.exports = { NATIVE_RANGE_NAMES, nativeRangeStart, nativeRangePastDays, planScanWindows, readScanWindows };
+module.exports = { NATIVE_RANGE_NAMES, TokscaleWindowReportError, nativeRangeStart, nativeRangePastDays, planScanWindows, readScanWindows };
