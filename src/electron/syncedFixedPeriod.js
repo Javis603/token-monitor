@@ -58,24 +58,40 @@ function createFixedRangeReadCache(maxEntries = 16) {
   } };
 }
 
+// Retained History can be newer than the usage snapshot after a limits-only
+// ingest or a westward time zone change.
+async function hasHistoryAfterSnapshot(device, snapshotKey, history) {
+  const [source] = await history([device]) || [];
+  return Boolean(source?.daily.some(row => row.date > snapshotKey && (row.tokens > 0 || row.cost > 0)));
+}
+
 async function resolveSyncedFixedPeriod(selection, devices, revisions, options) {
   const entries = await Promise.all(devices.map(async (device) => {
     const revision = Object.hasOwn(revisions, device.deviceId) && revisions[device.deviceId];
     const day = deviceDayState(device, options);
     const range = day && rangeForSelection(selection, { ...options, todayKey: day.currentKey });
     if (!range) return { device };
+    // A snapshot can only cover dates through its own day. Accounting queries
+    // still require the whole range.
+    const readRange = options.accountingOnly || day.snapshotKey >= range.end
+      ? range : { start: range.start, end: day.snapshotKey };
     const local = options.localDevice;
     const localWindow = local?.nativeRangeWindows?.[selection];
     const localPeriod = local?.nativeRanges?.[selection];
-    if (localPeriod && local.deviceId === device.deviceId && local.updatedAt === device.updatedAt
-      && localWindow?.start === range.start && localWindow.end === range.end) {
-      return { device, range, period: normalizePeriod(localPeriod, { projectsEnabled: local.projectsEnabled !== false }) };
-    }
-    if (!revision) return { device };
     let period;
-    try { period = await options.read(device.deviceId, selection, range, revision); }
-    catch (_) { /* the existing History fallback handles an unavailable transport */ }
-    if (!period) options.onRangeReadMiss?.();
+    if (readRange.end < readRange.start) {
+      period = emptyPeriod();
+    } else if (localPeriod && local.deviceId === device.deviceId && local.updatedAt === device.updatedAt
+      && localWindow?.start === readRange.start && localWindow.end === readRange.end) {
+      period = normalizePeriod(localPeriod, { projectsEnabled: local.projectsEnabled !== false });
+    } else {
+      if (!revision) return { device };
+      try { period = await options.read(device.deviceId, selection, readRange, revision); }
+      catch (_) { /* the existing History fallback handles an unavailable transport */ }
+      if (!period) options.onRangeReadMiss?.();
+    }
+    if (period && readRange.end < range.end
+      && await hasHistoryAfterSnapshot(device, day.snapshotKey, options.history)) return { device };
     return { device, range, period };
   }));
   const scanned = entries.filter(entry => entry.period);
@@ -90,7 +106,9 @@ async function resolveSyncedFixedPeriod(selection, devices, revisions, options) 
     return { period };
   }
   const fallback = missing.length ? await options.history(missing) : [];
-  if (missing.length && !fallback) return null;
+  // Only the Dashboard can present an exact device independently. Never
+  // expose the scanned subtotal as a fleet period when a peer is unknown.
+  if (!fallback && !options.includeDevicePeriods) return null;
   const derived = new Map((fallback || []).map(entry => [entry.deviceId, entry]));
   const period = emptyPeriod();
   const rows = [];
@@ -98,7 +116,7 @@ async function resolveSyncedFixedPeriod(selection, devices, revisions, options) 
   for (const entry of entries) {
     const { device } = entry;
     const source = entry.period ? entry : derived.get(device.deviceId);
-    if (!source) continue; // The History resolver found no usage for this device.
+    if (!source) continue; // Verified empty History, or outside the device-only result.
     const { sessions, projects, ...totals } = entry.period
       || normalizePeriod(source.period, { projectsEnabled: false });
     const range = source.range;
@@ -113,12 +131,23 @@ async function resolveSyncedFixedPeriod(selection, devices, revisions, options) 
     // allowed to open a local transcript only with positive local provenance.
     if (!session.sourceDevice) sessions[key] = { ...session, sourceDevice: { ambiguous: true } };
   }
+  // Device filtering drops shared rows, so only certify scans whose rows
+  // still have that device as their unique owner after aggregation.
+  const deviceDetails = options.includeDevicePeriods ? {
+    detailDeviceIds: sessionSources
+      .filter(device => Object.keys(device[selection].sessions).every(key =>
+        sessions[key]?.sourceDevice?.deviceId === device.deviceId))
+      .map(device => device.deviceId)
+  } : {};
+  if (!fallback) {
+    return { status: 'devicesOnly', selection, devices: rows, ...deviceDetails, detailsAvailable: false, period: { sessions } };
+  }
   const range = rows.reduce((bounds, row) => ({
     start: !bounds || row.range.start < bounds.start ? row.range.start : bounds.start,
     end: !bounds || row.range.end > bounds.end ? row.range.end : bounds.end
   }), null);
   return {
-    status: 'ready', selection, range, devices: rows,
+    status: 'ready', selection, range, devices: rows, ...deviceDetails,
     detailsAvailable: fallback.every(({ period }) => period.totalTokens === 0 && period.costUsd === 0),
     period: { ...period, sessions }
   };

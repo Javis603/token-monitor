@@ -285,10 +285,11 @@ const VIEW_DISPLAY_OPTIONS = [
   { id: 'device', labelKey: 'views.device' },
   { id: 'trends', labelKey: 'views.trends' },
   { id: 'subscriptions', labelKey: 'views.subscriptions' },
+  { id: 'leaderboard', labelKey: 'views.leaderboard' },
   { id: 'status', labelKey: 'views.status' }
 ];
 const viewPeriodValues = new Set(fixedPeriodRangesApi.PERIOD_TAB_OPTIONS);
-const viewBreakdownValues = new Set(['home', ...baseBreakdownOrder, 'status', 'limits', 'trends', 'subscriptions']);
+const viewBreakdownValues = new Set(['home', ...baseBreakdownOrder, 'status', 'limits', 'trends', 'subscriptions', 'leaderboard']);
 const HOME_MODULE_OPTIONS = [
   { id: 'limits', labelKey: 'home.limits', viewId: 'limits' },
   { id: 'tool', labelKey: 'home.tools', viewId: 'tool' },
@@ -322,7 +323,8 @@ const VIEW_ICON_CLASSES = {
   session: 'view-icon-session',
   limits: 'view-icon-limits',
   trends: 'view-icon-trends',
-  subscriptions: 'view-icon-subscriptions'
+  subscriptions: 'view-icon-subscriptions',
+  leaderboard: 'view-icon-leaderboard'
 };
 // Mirrors SERVICE_STATUS_PROVIDERS in src/electron/serviceStatus.js — same ids,
 // labels and order — so the rows and the settings list render before the first
@@ -447,7 +449,7 @@ const els = {
   sessionToolSubtotalShare: document.getElementById('sessionToolSubtotalShare'),
   sessionToolSubtotalTokens: document.getElementById('sessionToolSubtotalTokens'),
   sessionToolSubtotalCost: document.getElementById('sessionToolSubtotalCost'),
-  shell: document.querySelector('.shell'), status: document.getElementById('status'), liveDot: document.getElementById('liveDot'), tokenRateReveal: document.getElementById('tokenRateReveal'), liveTokenRate: document.getElementById('liveTokenRate'), liveTokenRateValue: document.getElementById('liveTokenRateValue'), totalTokens: document.getElementById('totalTokens'), totalTokensCompact: document.getElementById('totalTokensCompact'), cost: document.getElementById('cost'), homePanel: document.getElementById('homePanel'), breakdown: document.getElementById('breakdown'), sessionPagerHost: document.getElementById('sessionPagerHost'), sessionToolFilter: document.getElementById('sessionToolFilter'), sessionToolFilterItems: document.getElementById('sessionToolFilterItems'), sessionToolPrevious: document.getElementById('sessionToolPrevious'), sessionToolNext: document.getElementById('sessionToolNext'), serviceStatusPanel: document.getElementById('serviceStatusPanel'), limitsPanel: document.getElementById('limitsPanel'), trendsPanel: document.getElementById('trendsPanel'), subscriptionTotalPanel: document.getElementById('subscriptionTotalPanel'), subscriptionsPanel: document.getElementById('subscriptionsPanel'), viewSwitcher: document.getElementById('viewSwitcher'), pinButton: document.getElementById('pinButton'), utilityActions: document.getElementById('utilityActions'), settingsButton: document.getElementById('settingsButton'), settingsPanel: document.getElementById('settingsPanel'), languageInput: document.getElementById('languageInput'), currencyInput: document.getElementById('currencyInput'), currencyRateRow: document.getElementById('currencyRateRow'), currencyRateModeAuto: document.getElementById('currencyRateModeAuto'), currencyRateModeManual: document.getElementById('currencyRateModeManual'), currencyRateManualField: document.getElementById('currencyRateManualField'), currencyRateOverrideInput: document.getElementById('currencyRateOverrideInput'), currencyRateStatus: document.getElementById('currencyRateStatus'), hubUrlInput: document.getElementById('hubUrlInput'), secretInput: document.getElementById('secretInput'), deviceIdInput: document.getElementById('deviceIdInput'), limitProviderCheckboxes: document.getElementById('limitProviderCheckboxes'), limitsRefreshInput: document.getElementById('limitsRefreshInput'), showLimitSourceInput: document.getElementById('showLimitSourceInput'), maskLimitAccountEmailsInput: document.getElementById('maskLimitAccountEmailsInput'), showLimitUsedInputs: Array.from(document.querySelectorAll('input[name="showLimitUsed"]')), liveDotInput: document.getElementById('liveDotInput'), toolIconsInput: document.getElementById('toolIconsInput'), floatingBubbleInput: document.getElementById('floatingBubbleInput'), floatingBubbleTriggerInputs: Array.from(document.querySelectorAll('input[name="floatingBubbleTrigger"]')), floatingBubbleTriggerRow: document.getElementById('floatingBubbleTriggerRow'), floatingBubbleContentInput: document.getElementById('floatingBubbleContentInput'), floatingBubbleContentRow: document.getElementById('floatingBubbleContentRow'), floatingBubbleComposer: document.getElementById('floatingBubbleComposer'), floatingBubbleContent: document.getElementById('floatingBubbleContent'), discordRpcInput: document.getElementById('discordRpcInput'), windowBehaviorInput: document.getElementById('windowBehaviorInput'), keepAboveTaskbarInput: document.getElementById('keepAboveTaskbarInput'), keepAboveTaskbarRow: document.getElementById('keepAboveTaskbarRow'), showTrayIconInput: document.getElementById('showTrayIconInput'), showTrayProviderBadgeInput: document.getElementById('showTrayProviderBadgeInput'), hideAppIconInput: document.getElementById('hideAppIconInput'), hideAppIconRow: document.getElementById('hideAppIconRow'), hideAppIconOptions: document.getElementById('hideAppIconOptions'), trayModeInput: document.getElementById('trayModeInput'), trayContentInput: document.getElementById('trayContentInput'), trayComposer: document.getElementById('trayComposer'), windowToggleShortcutValue: document.getElementById('windowToggleShortcutValue'), windowToggleShortcutClearButton: document.getElementById('windowToggleShortcutClearButton'), windowToggleShortcutNote: document.getElementById('windowToggleShortcutNote'), glassInput: document.getElementById('glassInput'), blurInput: document.getElementById('blurInput'), zoomInput: document.getElementById('zoomInput'), resetGlassButton: document.getElementById('resetGlassButton'), resetDepthButton: document.getElementById('resetDepthButton'), resetZoomButton: document.getElementById('resetZoomButton'), saveSettingsButton: document.getElementById('saveSettingsButton'), clientDisplayList: document.getElementById('clientDisplayList'), wslScanInput: document.getElementById('wslScanInput'), wslScanRow: document.getElementById('wslScanRow'), wslPanel: document.getElementById('wslPanel'), openConfigButton: document.getElementById('openConfigButton'), exportAutoInput: document.getElementById('exportAutoInput'), exportAutoDetails: document.getElementById('exportAutoDetails'), exportAutoStatus: document.getElementById('exportAutoStatus'), exportDirLabel: document.getElementById('exportDirLabel'), exportPickDirButton: document.getElementById('exportPickDirButton'), exportIntervalInput: document.getElementById('exportIntervalInput'), exportNowButton: document.getElementById('exportNowButton'), refreshButton: document.getElementById('refreshButton'), minButton: document.getElementById('minButton'), closeButton: document.getElementById('closeButton'), floatingBubbleTab: document.getElementById('floatingBubbleTab'),
+  shell: document.querySelector('.shell'), status: document.getElementById('status'), liveDot: document.getElementById('liveDot'), tokenRateReveal: document.getElementById('tokenRateReveal'), liveTokenRate: document.getElementById('liveTokenRate'), liveTokenRateValue: document.getElementById('liveTokenRateValue'), totalTokens: document.getElementById('totalTokens'), totalTokensCompact: document.getElementById('totalTokensCompact'), cost: document.getElementById('cost'), homePanel: document.getElementById('homePanel'), recapCard: document.getElementById('recapCard'), breakdown: document.getElementById('breakdown'), sessionPagerHost: document.getElementById('sessionPagerHost'), sessionToolFilter: document.getElementById('sessionToolFilter'), sessionToolFilterItems: document.getElementById('sessionToolFilterItems'), sessionToolPrevious: document.getElementById('sessionToolPrevious'), sessionToolNext: document.getElementById('sessionToolNext'), serviceStatusPanel: document.getElementById('serviceStatusPanel'), limitsPanel: document.getElementById('limitsPanel'), trendsPanel: document.getElementById('trendsPanel'), subscriptionTotalPanel: document.getElementById('subscriptionTotalPanel'), subscriptionsPanel: document.getElementById('subscriptionsPanel'), viewSwitcher: document.getElementById('viewSwitcher'), pinButton: document.getElementById('pinButton'), utilityActions: document.getElementById('utilityActions'), settingsButton: document.getElementById('settingsButton'), settingsPanel: document.getElementById('settingsPanel'), languageInput: document.getElementById('languageInput'), currencyInput: document.getElementById('currencyInput'), currencyRateRow: document.getElementById('currencyRateRow'), currencyRateModeAuto: document.getElementById('currencyRateModeAuto'), currencyRateModeManual: document.getElementById('currencyRateModeManual'), currencyRateManualField: document.getElementById('currencyRateManualField'), currencyRateOverrideInput: document.getElementById('currencyRateOverrideInput'), currencyRateStatus: document.getElementById('currencyRateStatus'), hubUrlInput: document.getElementById('hubUrlInput'), secretInput: document.getElementById('secretInput'), deviceIdInput: document.getElementById('deviceIdInput'), limitProviderCheckboxes: document.getElementById('limitProviderCheckboxes'), limitsRefreshInput: document.getElementById('limitsRefreshInput'), showLimitSourceInput: document.getElementById('showLimitSourceInput'), maskLimitAccountEmailsInput: document.getElementById('maskLimitAccountEmailsInput'), showLimitUsedInputs: Array.from(document.querySelectorAll('input[name="showLimitUsed"]')), liveDotInput: document.getElementById('liveDotInput'), toolIconsInput: document.getElementById('toolIconsInput'), floatingBubbleInput: document.getElementById('floatingBubbleInput'), floatingBubbleTriggerInputs: Array.from(document.querySelectorAll('input[name="floatingBubbleTrigger"]')), floatingBubbleTriggerRow: document.getElementById('floatingBubbleTriggerRow'), floatingBubbleContentInput: document.getElementById('floatingBubbleContentInput'), floatingBubbleContentRow: document.getElementById('floatingBubbleContentRow'), floatingBubbleComposer: document.getElementById('floatingBubbleComposer'), floatingBubbleContent: document.getElementById('floatingBubbleContent'), discordRpcInput: document.getElementById('discordRpcInput'), windowBehaviorInput: document.getElementById('windowBehaviorInput'), keepAboveTaskbarInput: document.getElementById('keepAboveTaskbarInput'), keepAboveTaskbarRow: document.getElementById('keepAboveTaskbarRow'), showTrayIconInput: document.getElementById('showTrayIconInput'), showTrayProviderBadgeInput: document.getElementById('showTrayProviderBadgeInput'), hideAppIconInput: document.getElementById('hideAppIconInput'), hideAppIconRow: document.getElementById('hideAppIconRow'), hideAppIconOptions: document.getElementById('hideAppIconOptions'), trayModeInput: document.getElementById('trayModeInput'), trayContentInput: document.getElementById('trayContentInput'), trayComposer: document.getElementById('trayComposer'), windowToggleShortcutValue: document.getElementById('windowToggleShortcutValue'), windowToggleShortcutClearButton: document.getElementById('windowToggleShortcutClearButton'), windowToggleShortcutNote: document.getElementById('windowToggleShortcutNote'), glassInput: document.getElementById('glassInput'), blurInput: document.getElementById('blurInput'), zoomInput: document.getElementById('zoomInput'), resetGlassButton: document.getElementById('resetGlassButton'), resetDepthButton: document.getElementById('resetDepthButton'), resetZoomButton: document.getElementById('resetZoomButton'), saveSettingsButton: document.getElementById('saveSettingsButton'), clientDisplayList: document.getElementById('clientDisplayList'), wslScanInput: document.getElementById('wslScanInput'), wslScanRow: document.getElementById('wslScanRow'), wslPanel: document.getElementById('wslPanel'), openConfigButton: document.getElementById('openConfigButton'), exportAutoInput: document.getElementById('exportAutoInput'), exportAutoDetails: document.getElementById('exportAutoDetails'), exportAutoStatus: document.getElementById('exportAutoStatus'), exportDirLabel: document.getElementById('exportDirLabel'), exportPickDirButton: document.getElementById('exportPickDirButton'), exportIntervalInput: document.getElementById('exportIntervalInput'), exportNowButton: document.getElementById('exportNowButton'), refreshButton: document.getElementById('refreshButton'), minButton: document.getElementById('minButton'), closeButton: document.getElementById('closeButton'), floatingBubbleTab: document.getElementById('floatingBubbleTab'),
   subscriptionList: document.getElementById('subscriptionList'), subscriptionAddForm: document.getElementById('subscriptionAddForm'), subscriptionAddToggle: document.getElementById('subscriptionAddToggle'), subscriptionAddDetails: document.getElementById('subscriptionAddDetails'), subscriptionEditorHost: document.getElementById('subscriptionEditorHost'), subscriptionOrphanNotice: document.getElementById('subscriptionOrphanNotice'), subscriptionOrphanText: document.getElementById('subscriptionOrphanText'), subscriptionOrphanAdopt: document.getElementById('subscriptionOrphanAdopt'), subscriptionOrphanDiscard: document.getElementById('subscriptionOrphanDiscard'), subscriptionSyncError: document.getElementById('subscriptionSyncError'), subscriptionTotalRow: document.getElementById('subscriptionTotalRow'), subscriptionEndedToggle: document.getElementById('subscriptionEndedToggle'), subscriptionCloseEditor: document.getElementById('subscriptionCloseEditor'), subscriptionSheet: document.getElementById('subscriptionSheet'), subscriptionScopeTabs: document.getElementById('subscriptionScopeTabs')
 };
 Object.assign(els, {
@@ -474,8 +476,17 @@ Object.assign(els, {
   periodMonthModeInput: document.getElementById('periodMonthModeInput')
 });
 Object.assign(els, {
+  leaderboardPanel: document.getElementById('leaderboardPanel'),
+  leaderboardTotalPanel: document.getElementById('leaderboardTotalPanel'),
+  leaderboardScopeTabs: document.getElementById('leaderboardScopeTabs'),
+  leaderboardSettingsRow: document.getElementById('leaderboardSettingsRow'),
+  leaderboardSettingsValue: document.getElementById('leaderboardSettingsValue')
+});
+Object.assign(els, {
   appTitleMark: document.querySelector('.app-title-mark'),
+  totalCostRow: document.getElementById('totalCostRow'),
   viewBackRow: document.getElementById('viewBackRow'),
+  viewListActions: document.querySelector('.view-list-actions'),
   backHomeButton: document.getElementById('backHomeButton'),
   systemGlassInputs: Array.from(document.querySelectorAll('input[name="systemGlassOption"]')),
   floatingBubbleOptions: document.getElementById('floatingBubbleOptions'),
@@ -559,6 +570,12 @@ Object.assign(els, {
   syncUploadIntervalRow: document.getElementById('syncUploadIntervalRow'),
   hubHostFields: document.getElementById('hubHostFields'),
   hubPortInput: document.getElementById('hubPortInput'),
+  hubHttpsSection: document.getElementById('hubHttpsSection'),
+  hubHttpsToggle: document.getElementById('hubHttpsToggle'),
+  hubHttpsSummary: document.getElementById('hubHttpsSummary'),
+  hubHttpsBody: document.getElementById('hubHttpsBody'),
+  hubHttpsUrlInput: document.getElementById('hubHttpsUrlInput'),
+  hubLegacyHostNote: document.getElementById('hubLegacyHostNote'),
   hubSecretInput: document.getElementById('hubSecretInput'),
   hubSecretCopyButton: document.getElementById('hubSecretCopyButton'),
   hubSecretRegenButton: document.getElementById('hubSecretRegenButton'),
@@ -703,6 +720,19 @@ Object.assign(els, {
   sessionDetailHead: document.getElementById('session-detail-head')
 });
 
+// Matches the styles.css breakpoint that drops Back to Home from short windows.
+const backHomeCollapsedMedia = window.matchMedia('(max-height: 240px)');
+
+// Sort and search share the return row only while Back to Home is on it. Alone
+// there they would cost the list a row, so they otherwise sit beside the cost.
+function placeListActions() {
+  const backShown = !els.backHomeButton.classList.contains('hidden') && !backHomeCollapsedMedia.matches;
+  const row = backShown ? els.viewBackRow : els.totalCostRow;
+  // moveBefore keeps focus on the control when a resize crosses the breakpoint.
+  if (els.viewListActions.parentElement !== row) row.moveBefore(els.viewListActions, null);
+}
+backHomeCollapsedMedia.addEventListener('change', placeListActions);
+
 const SYNC_MODE_DESCRIPTIONS = {
   local: 'settings.sync.localOnlyDesc',
   client: 'settings.sync.connectHubDesc',
@@ -845,11 +875,30 @@ const codexAccountControl = codexAccountControlApi.createCodexAccountControl({
 
 window.TokenMonitorContentBlur.create({ document, window, root: els.shell });
 
+let leaderboardLogin = '';
 const diagnosticsPanel = window.TokenMonitorDiagnosticsPanel?.createDiagnosticsPanel({
   api: window.tokenMonitor,
   translate: t,
   getLocale: currentLocale
 });
+
+const leaderboardView = window.TokenMonitorLeaderboardView?.createLeaderboardView({
+  document, api: window.tokenMonitor, storage: localStorage, charts: window.TokenMonitorUsageCharts, domApi: window.TokenMonitorDomReconcile,
+  els: { panel: els.leaderboardPanel, headline: els.leaderboardTotalPanel, tabs: els.leaderboardScopeTabs, shell: els.shell },
+  translate: t, getLocale: currentLocale, formatTokens: value => formatCompact(value), formatFullTokens: formatNumber,
+  formatCost: window.TokenMonitorLeaderboardView.costFormatter(currencyApi, currentCurrency),
+  toolLabel: id => clientLabels[id] || id, toolColor: id => clientColors[id] || clientColors.default,
+  hasToolIcon: id => clientsWithIcon.has(id), monthLabel: compactMonthLabel,
+  counters: window.TokenMonitorRowNumberMotion.create({
+    numbers: tokenNumberAnimationApi, mode: () => state.settings?.tokenNumberAnimation, reducedMotion: () => prefersReducedMotion(), format: value => formatNumber(value), clock: window
+  }),
+  onStatus: status => { leaderboardLogin = status.phase === 'joined' ? status.login : ''; renderLeaderboardSettingsRow(); }
+});
+function renderLeaderboardSettingsRow() {
+  els.leaderboardSettingsRow?.classList.toggle('hidden', !state.appInfo?.leaderboardAvailable);
+  els.leaderboardSettingsValue.textContent = leaderboardLogin ? `@${leaderboardLogin}` : t('leaderboard.notJoined');
+}
+els.leaderboardSettingsRow?.addEventListener('click', () => { openViewFromTray('leaderboard'); leaderboardView?.openAccount(); });
 
 function translatedLimitCapabilityTag(label) {
   const key = LIMIT_CAPABILITY_TAG_KEYS[label];
@@ -866,6 +915,8 @@ function applySettingsTranslations() {
   i18n.applyTranslations(document, currentLocale(), state.appInfo?.platform);
   setThirdPartyAdapterFields();
   diagnosticsPanel?.render();
+  leaderboardView?.render();
+  renderLeaderboardSettingsRow();
   renderAboutStars();
 }
 
@@ -986,13 +1037,19 @@ function limitsRefreshSummaryLabel(settings) {
     : refreshIntervalLabel(settings.limitsRefreshMs);
 }
 
+// The saved order covers every view; only the settings lists leave out one that is turned off.
+function viewDisplayOptions() {
+  return VIEW_DISPLAY_OPTIONS.filter(({ id }) => id !== 'leaderboard' || state.appInfo?.leaderboardAvailable);
+}
+
 function viewsSummary() {
+  const views = viewDisplayOptions();
   const visible = viewDisplayPreferencesApi.visibleViewCount({
-    views: VIEW_DISPLAY_OPTIONS,
+    views,
     hiddenValue: state.settings?.hiddenViews,
     disabledIds: disabledViewIds()
   });
-  return t('settings.summary.views', { visible, total: VIEW_DISPLAY_OPTIONS.length });
+  return t('settings.summary.views', { visible, total: views.length });
 }
 
 function settingsSectionSummary(section) {
@@ -3740,6 +3797,7 @@ function availableBreakdownIds() {
   const order = ['home', baseBreakdownOrder[0], 'status', 'trends', 'subscriptions', ...baseBreakdownOrder.slice(1)];
   let available = state.settings?.historyEnabled === false ? order.filter((id) => id !== 'trends') : order;
   if (state.settings?.projectsEnabled === false) available = available.filter((id) => id !== 'project');
+  if (state.appInfo?.leaderboardAvailable) available = [...available, 'leaderboard'];
   return [...(limitViewAvailable() ? [...available, 'limits'] : available), ...pluginPageOptions().map(page => page.id)];
 }
 
@@ -6916,8 +6974,8 @@ function fixedPeriodMessageKey(snapshot, breakdown = '') {
 }
 
 const PERIOD_LOADING_KEYS = new Set(['periodRange.loading', 'periodRange.sessionLoading', 'periodRange.projectLoading']);
-// Limits, Subscriptions and Status read nothing from the selected range.
-const PERIOD_INDEPENDENT_VIEWS = new Set(['limits', 'subscriptions', 'status']);
+// Limits, Subscriptions, Leaderboard and Status read nothing from the selected range.
+const PERIOD_INDEPENDENT_VIEWS = new Set(['limits', 'subscriptions', 'leaderboard', 'status']);
 function hidePeriodContentForMessage(message) {
   hideHomeTrendTooltip();
   els.fixedPeriodMessage.textContent = message;
@@ -7360,6 +7418,8 @@ function homeLimitRows() {
         const product = mimoProductLabel(provider);
         if (product) return showProviderTitle ? `${providerTitle} · ${product}` : product;
       }
+      const soleTitle = limitWindowsView.soleAccountTitle(provider);
+      if (soleTitle) return showProviderTitle ? `${providerTitle} · ${soleTitle}` : soleTitle;
       return providerTitle;
     }
   });
@@ -8424,6 +8484,14 @@ function renderHomeSystemModule() {
   return module;
 }
 
+// The panel shows only in its own mode, so no other view has to hide it.
+function syncLeaderboardMode() {
+  const active = state.breakdown === 'leaderboard';
+  els.shell.classList.toggle('leaderboard-mode', active);
+  els.leaderboardPanel?.classList.toggle('hidden', !active);
+  if (!active) leaderboardView?.hide();
+}
+
 function renderSubscriptionsPanel() {
   if (!els.subscriptionsPanel) return;
   const scope = ['month', 'year', 'all'].includes(state.subscriptionsHeroScope) ? state.subscriptionsHeroScope : 'month';
@@ -8462,7 +8530,7 @@ function renderHome() {
     empty.append(title, body, action);
     const current = els.homePanel.querySelector('.home-empty');
     if (current) rendererDom.reconcile(current, empty);
-    else els.homePanel.replaceChildren(rendererDom.reconcile(null, empty));
+    else els.homePanel.replaceChildren(els.recapCard, rendererDom.reconcile(null, empty));
     updateHomeActivity();
     return;
   }
@@ -8499,7 +8567,7 @@ function renderHome() {
   // pushes must not discard focused drafts or cancel captured drawing gestures.
   // A module-level selector places author controls beside the module. Reorder
   // those outlets with their anchor instead of moving them back after rendering.
-  const ordered = nodes.flatMap(node => [node, ...pluginContent?.nodesFor(node) || []]);
+  const ordered = [els.recapCard, ...nodes.flatMap(node => [node, ...pluginContent?.nodesFor(node) || []])];
   ordered.forEach((node, index) => {
     const current = els.homePanel.children[index];
     if (node === current) return;
@@ -8633,7 +8701,7 @@ function renderMainPluginContent() {
   const target = `main.${state.breakdown}.content`;
   pluginContent.retain(visible ? [target, 'main.navigation.content'] : []);
   if (!visible || state.breakdown.startsWith('plugin:')) return;
-  const roots = { home: els.homePanel, limits: els.limitsPanel, trends: els.trendsPanel, subscriptions: els.subscriptionsPanel, status: els.serviceStatusPanel };
+  const roots = { home: els.homePanel, limits: els.limitsPanel, trends: els.trendsPanel, subscriptions: els.subscriptionsPanel, leaderboard: els.leaderboardPanel, status: els.serviceStatusPanel };
   const native = state.breakdown === 'session' && state.openSession ? els.sessionDetail : roots[state.breakdown] || els.breakdown;
   pluginContent.render(target, native, {
     surface: 'page', period: state.period, source: state.settings?.hubMode, stats: state.stats,
@@ -8655,15 +8723,16 @@ function renderStatsPending() {
   els.shell.classList.toggle('session-mode', state.breakdown === 'session');
   els.shell.classList.toggle('home-mode', state.breakdown === 'home');
   els.shell.classList.toggle('subscriptions-mode', state.breakdown === 'subscriptions');
+  syncLeaderboardMode();
   renderViewSwitcher();
-  els.viewBackRow?.classList.toggle('hidden', state.breakdown === 'home' || !state.homeReturnVisible);
-  const panels = { home: els.homePanel, limits: els.limitsPanel, trends: els.trendsPanel, subscriptions: els.subscriptionsPanel, status: els.serviceStatusPanel };
+  const panels = { home: els.homePanel, limits: els.limitsPanel, trends: els.trendsPanel, subscriptions: els.subscriptionsPanel, leaderboard: els.leaderboardPanel, status: els.serviceStatusPanel };
   for (const [id, panel] of Object.entries(panels)) panel?.classList.toggle('hidden', id !== state.breakdown);
   els.breakdown.classList.toggle('hidden', Boolean(panels[state.breakdown]));
   if (state.breakdown === 'home') renderHome();
   else if (state.breakdown === 'limits') renderLimits();
   else if (state.breakdown === 'trends') renderTrends();
   else if (state.breakdown === 'subscriptions') renderSubscriptionsPanel();
+  else if (state.breakdown === 'leaderboard') leaderboardView?.show();
   else if (state.breakdown === 'status') { ensureServiceStatusTicker(); renderServiceStatus(); }
   else renderPeriodLoadingRows(state.periodLoadingReason);
 }
@@ -8676,6 +8745,7 @@ function renderAppContent({ fromSearch = false } = {}) {
   }
   state.searchRowsCache = null;
   ensureBreakdownVisible();
+  els.backHomeButton?.classList.toggle('hidden', state.breakdown === 'home' || !state.homeReturnVisible);
   if (state.breakdown !== 'session') sessionRowLabelCache.entries = null;
   loadReasonixSessionList();
   syncSessionSearchChrome();
@@ -8686,15 +8756,17 @@ function renderAppContent({ fromSearch = false } = {}) {
   const pluginPage = pluginMainPages?.render(pluginPageOptions(), state.breakdown) || false;
   els.shell.classList.toggle('plugin-page-mode', pluginPage);
   if (pluginPage) {
+    syncLeaderboardMode();
     stopHomeSessionRepaint(); stopSessionStatusRepaint(); stopServiceStatusTicker(); hideHomeActivityTooltip(); hideHomeTrendTooltip();
     cancelNumberAnimation();
     state.openSession = null;
     for (const panel of [els.homePanel, els.breakdown, els.limitsPanel, els.trendsPanel, els.subscriptionsPanel, els.serviceStatusPanel,
-      els.sessionDetail, els.sessionDetailHead, els.sessionPagerHost, els.sessionSearchHost, els.toolDetailFooter, els.projectBreakdownFooter, els.fixedPeriodMessage, els.viewBackRow]) panel?.classList.add('hidden');
+      els.sessionDetail, els.sessionDetailHead, els.sessionPagerHost, els.sessionSearchHost, els.toolDetailFooter, els.projectBreakdownFooter, els.fixedPeriodMessage, els.backHomeButton]) panel?.classList.add('hidden');
     els.shell.classList.remove('home-mode', 'session-mode');
     renderViewSwitcher(); signalContentReady();
     return;
   }
+  placeListActions();
   if (!state.stats) {
     renderStatsPending();
     return;
@@ -8765,6 +8837,7 @@ function renderAppContent({ fromSearch = false } = {}) {
   if (messageKey && !state.periodLoadingReason) {
     // Leaving Subscriptions for a held view still swaps its scope tabs back.
     els.shell.classList.toggle('subscriptions-mode', state.breakdown === 'subscriptions');
+    syncLeaderboardMode();
     els.sessionSortToggle.classList.add('hidden');
     els.sessionSearchToggle.classList.add('hidden');
     els.sessionSearchHost.classList.add('hidden');
@@ -8812,9 +8885,9 @@ function renderAppContent({ fromSearch = false } = {}) {
   els.shell.classList.toggle('session-mode', state.breakdown === 'session');
   els.shell.classList.toggle('home-mode', state.breakdown === 'home');
   els.shell.classList.toggle('subscriptions-mode', state.breakdown === 'subscriptions');
+  syncLeaderboardMode();
   syncSessionSearchChrome();
   if (state.breakdown !== 'session' || state.openSession) els.sessionPagerHost.classList.add('hidden');
-  els.viewBackRow?.classList.toggle('hidden', state.breakdown === 'home' || !state.homeReturnVisible);
   // Leaving Home only CSS-hides the panel, so its charts may not see pointerleave.
   if (state.breakdown !== 'home') { hideHomeActivityTooltip(); hideHomeTrendTooltip(); }
   if (state.breakdown !== 'trends') hideTrendTooltip();
@@ -8852,6 +8925,9 @@ function renderAppContent({ fromSearch = false } = {}) {
     els.serviceStatusPanel?.classList.add('hidden');
     els.subscriptionsPanel?.classList.remove('hidden');
     renderSubscriptionsPanel();
+  } else if (state.breakdown === 'leaderboard') {
+    for (const panel of [els.homePanel, els.breakdown, els.limitsPanel, els.trendsPanel, els.subscriptionsPanel, els.serviceStatusPanel]) panel?.classList.add('hidden');
+    leaderboardView?.show();
   } else if (state.breakdown === 'status') {
     els.homePanel.classList.add('hidden');
     els.breakdown.classList.add('hidden');
@@ -9912,6 +9988,8 @@ function applyFloatingBubbleState(payload = {}, options = {}) {
       }
     }
   }
+  // The recap invitation would cover it too, and is a card on Home afterwards.
+  if (state.floatingBubble.collapsed) recapInvite.putAside();
   const title = t('floatingBubble.expand');
   if (els.floatingBubbleTab) {
     els.floatingBubbleTab.setAttribute('aria-label', title);
@@ -10395,7 +10473,25 @@ function renderHubStatus() {
   if (!els.hubStatusRow || !els.hubAddressList) return;
   const info = state.hubInfo;
   const port = Number(state.settings.hubHostPort || 17321);
-  if (!info) {
+  const httpsOrigin = String(state.settings.hubHostHttpsUrl || info?.httpsUrl || '');
+  const hasHttps = Boolean(httpsOrigin);
+  if (els.hubLegacyHostNote) els.hubLegacyHostNote.hidden = hasHttps;
+  if (els.hubHttpsSummary) {
+    els.hubHttpsSummary.textContent = t(hasHttps ? 'settings.sync.httpsProxyEnabled' : 'settings.sync.httpsProxyOptional');
+  }
+  if (els.hubHttpsSection) {
+    els.hubHttpsSection.dataset.active = String(hasHttps);
+    if ((els.hubHttpsSection.dataset.syncedHttps || '') !== httpsOrigin) {
+      els.hubHttpsSection.dataset.syncedHttps = httpsOrigin;
+      if (hasHttps && els.hubHttpsBody) {
+        els.hubHttpsBody.hidden = false;
+        els.hubHttpsToggle?.setAttribute('aria-expanded', 'true');
+      }
+    }
+  }
+  const awaitingHost = info?.listening && !info.error
+    && (state.settings.hubHostHttpsUrl || '') !== (info.httpsUrl || '');
+  if (!info || awaitingHost) {
     els.hubStatusRow.textContent = t('settings.sync.starting');
     els.hubStatusRow.className = 'hub-status';
     els.hubAddressList.replaceChildren();
@@ -10414,9 +10510,9 @@ function renderHubStatus() {
     els.hubAddressList.replaceChildren();
     return;
   }
-  els.hubStatusRow.textContent = t('settings.sync.listening', { port: info.listeningPort });
+  els.hubStatusRow.textContent = t(info.httpsUrl ? 'settings.sync.listeningLoopback' : 'settings.sync.listening', { port: info.listeningPort });
   els.hubStatusRow.className = 'hub-status ok';
-  renderHubAddresses(info.lanAddresses || [], info.listeningPort);
+  renderHubAddresses(info.lanAddresses || [], info.listeningPort, info.httpsUrl);
 }
 
 const SYNC_PANEL_AGE_REFRESH_MS = 30_000;
@@ -10722,15 +10818,14 @@ function renderHubBuildStatus() {
 }
 
 let hubAddressesExpanded = false;
-function hubAddressRow(addr, port) {
-  const url = `http://${addr.address}:${port}`;
+function hubAddressRow(url, interfaceName = '') {
   const row = document.createElement('div');
   row.className = 'hub-address-row';
   const code = document.createElement('code');
   code.textContent = url;
   const ifaceLabel = document.createElement('span');
   ifaceLabel.className = 'hub-address-iface';
-  ifaceLabel.textContent = addr.interface;
+  ifaceLabel.textContent = interfaceName;
   const copy = document.createElement('button');
   copy.type = 'button';
   copy.className = 'icon-button';
@@ -10741,8 +10836,15 @@ function hubAddressRow(addr, port) {
   return row;
 }
 
-function renderHubAddresses(addresses, port) {
+function renderHubAddresses(addresses, port, httpsUrl = '') {
   els.hubAddressList.replaceChildren();
+  if (httpsUrl) {
+    const header = document.createElement('div');
+    header.className = 'hub-address-header';
+    header.textContent = t('settings.sync.connectWith');
+    els.hubAddressList.append(header, hubAddressRow(httpsUrl));
+    return;
+  }
   if (addresses.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'hub-address-empty';
@@ -10757,14 +10859,15 @@ function renderHubAddresses(addresses, port) {
   const header = document.createElement('div');
   header.className = 'hub-address-header';
   header.textContent = t('settings.sync.connectWith');
-  els.hubAddressList.append(header, hubAddressRow(ordered[0], port));
+  const lanRow = (addr) => hubAddressRow(`http://${addr.address}:${port}`, addr.interface);
+  els.hubAddressList.append(header, lanRow(ordered[0]));
   const rest = ordered.slice(1);
   if (rest.length === 0) return;
   const extra = document.createElement('div');
   extra.className = 'hub-address-extra';
   extra.id = 'hubAddressExtra';
   extra.hidden = !hubAddressesExpanded;
-  extra.append(...rest.map(addr => hubAddressRow(addr, port)));
+  extra.append(...rest.map(lanRow));
   const more = document.createElement('button');
   more.type = 'button';
   more.className = 'hub-address-more';
@@ -10935,11 +11038,14 @@ function syncPeriodButtonName(button, period, { tooltip = false } = {}) {
 }
 
 function placePeriodChips(list, order) {
-  if (Array.from(list.children).every((chip, index) => chip.dataset.period === order[index])
-    && list.children.length === order.length) return;
-  const focused = document.activeElement;
-  list.append(...order.map(period => periodChips.get(period)));
-  if (list.contains(focused) && document.activeElement !== focused) focused.focus({ preventScroll: true });
+  order.forEach((period, index) => {
+    const chip = periodChips.get(period);
+    const before = list.children[index] || null;
+    if (chip === before) return;
+    // Preserve focus while moving live chips so their tooltips don't reopen.
+    if (chip.isConnected) list.moveBefore(chip, before);
+    else list.insertBefore(chip, before);
+  });
 }
 
 async function savePeriodTabOrder(order, focusPeriod) {
@@ -10966,9 +11072,10 @@ const periodChips = new Map(fixedPeriodRangesApi.PERIOD_TAB_OPTIONS.map(period =
   chip.className = 'tab period-tab-chip';
   chip.dataset.period = period;
   chip.append(document.createElement('span'));
+  const dismissTooltip = () => chip.querySelector('.limit-detail-tooltip:popover-open')?.hidePopover();
   chip.addEventListener('pointerdown', event => {
     if (!periodOrderSaving && chip.parentElement === shownPeriodTabs) {
-      chip.querySelector('.limit-detail-tooltip:popover-open')?.hidePopover();
+      dismissTooltip();
       periodTabDrag.startRowDrag(event, period);
     }
   });
@@ -10980,7 +11087,7 @@ const periodChips = new Map(fixedPeriodRangesApi.PERIOD_TAB_OPTIONS.map(period =
     draggedPeriod = period;
     event.dataTransfer.effectAllowed = 'move';
     event.dataTransfer.setData('text/plain', period);
-    chip.querySelector('.limit-detail-tooltip:popover-open')?.hidePopover();
+    dismissTooltip();
     chip.classList.add('dragging');
   });
   chip.addEventListener('dragend', () => {
@@ -10991,6 +11098,7 @@ const periodChips = new Map(fixedPeriodRangesApi.PERIOD_TAB_OPTIONS.map(period =
   });
   chip.addEventListener('click', () => {
     if (periodOrderSaving || draggedPeriod || periodTabDrag.isDragging() || chip.getAttribute('aria-disabled') === 'true') return;
+    dismissTooltip();
     const order = shownPeriodOrder();
     const next = order.includes(period) ? order.filter(id => id !== period) : [...order, period];
     void savePeriodTabOrder(next, period);
@@ -11005,6 +11113,7 @@ const periodChips = new Map(fixedPeriodRangesApi.PERIOD_TAB_OPTIONS.map(period =
     const target = index + offset;
     if (target < 0 || target >= order.length) return;
     order.splice(target, 0, ...order.splice(index, 1));
+    dismissTooltip();
     void savePeriodTabOrder(order, period);
   });
   return [period, chip];
@@ -11143,7 +11252,8 @@ const HUB_DRAFT_FIELDS = [
   ['hubUrl', 'hubUrlInput'],
   ['secret', 'secretInput'],
   ['deviceId', 'deviceIdInput'],
-  ['hubHostPort', 'hubPortInput']
+  ['hubHostPort', 'hubPortInput'],
+  ['hubHostHttpsUrl', 'hubHttpsUrlInput']
 ];
 const hubDraftDirty = Object.fromEntries(HUB_DRAFT_FIELDS.map(([field]) => [field, false]));
 const hubDraftRevisions = Object.fromEntries(HUB_DRAFT_FIELDS.map(([field]) => [field, 0]));
@@ -11268,7 +11378,7 @@ function finishClientConnectionSave(submittedRevisions, editRevision) {
 }
 
 function hubDraftFieldIsActive(field) {
-  return field !== 'hubHostPort' || state.settings?.hubMode === 'host';
+  return !['hubHostPort', 'hubHostHttpsUrl'].includes(field) || state.settings?.hubMode === 'host';
 }
 
 function syncHubDraftDirty(field) {
@@ -11348,7 +11458,7 @@ function normalizeHubDraftValue(field, value, fallback) {
 function hubDraftValuesFromInputs() {
   const values = {};
   for (const [field, inputId] of HUB_DRAFT_FIELDS) {
-    if (field === 'hubHostPort' && state.settings?.hubMode !== 'host') continue;
+    if (!hubDraftFieldIsActive(field)) continue;
     // The client URL and secret only apply to (and are only visible in) client
     // mode; another mode's Save must not apply a pending client draft.
     if ((field === 'hubUrl' || field === 'secret') && state.settings?.hubMode !== 'client') continue;
@@ -11362,7 +11472,7 @@ function hubDraftValuesFromInputs() {
 function hubDraftValuesFromSettings() {
   const values = {};
   for (const [field] of HUB_DRAFT_FIELDS) {
-    if (field === 'hubHostPort' && state.settings?.hubMode !== 'host') continue;
+    if (!hubDraftFieldIsActive(field)) continue;
     // The client URL and secret only apply to (and are only visible in) client
     // mode; another mode's Save must not apply a pending client draft.
     if ((field === 'hubUrl' || field === 'secret') && state.settings?.hubMode !== 'client') continue;
@@ -11712,6 +11822,7 @@ function disabledViewIds() {
   if (state.settings?.historyEnabled === false) ids.push('trends');
   if (state.settings?.projectsEnabled === false) ids.push('project');
   if (!limitViewAvailable()) ids.push('limits');
+  if (!state.appInfo?.leaderboardAvailable) ids.push('leaderboard');
   return ids;
 }
 
@@ -12033,7 +12144,7 @@ function renderViewPreferences() {
   // repaint during a drag is held until the controller lands or aborts.
   if (deferMainPreferenceRender()) return;
   const disabled = new Set(disabledViewIds());
-  const views = viewDisplayPreferencesApi.orderedViews(VIEW_DISPLAY_OPTIONS, effectiveViewDisplayOrderValue());
+  const views = viewDisplayPreferencesApi.orderedViews(viewDisplayOptions(), effectiveViewDisplayOrderValue());
   const hasCustomOrder = viewDisplayPreferencesApi.hasCustomViewDisplayOrder(state.settings?.viewDisplayOrder);
   if (els.resetViewDisplayOrderButton) els.resetViewDisplayOrderButton.disabled = !hasCustomOrder;
   const shownIds = new Set(shownViewDisplayOrder().shown);
@@ -13004,7 +13115,8 @@ function patchRenderedNode(current, next) {
     if (current.getAttribute(name) !== value) current.setAttribute(name, value);
   }
   if (current instanceof HTMLInputElement && current.type === 'checkbox'
-    && (current.id.startsWith('codexDots') || current.id.startsWith('toolTrackEnabled-qoder') || current.id === 'qoderSeparateDisplay')) {
+    && (current.id.startsWith('codexDots') || current.id === 'codexCloudInput'
+      || current.id.startsWith('toolTrackEnabled-qoder') || current.id === 'qoderSeparateDisplay')) {
     current.checked = next.checked;
   }
   const currentChildren = Array.from(current.childNodes);
@@ -13014,6 +13126,11 @@ function patchRenderedNode(current, next) {
     const nextChild = nextChildren[index];
     if (!currentChild) {
       current.append(nextChild);
+    } else if (currentChild.dataset?.codexSettingHelp
+      && currentChild.dataset.codexSettingHelp === nextChild.dataset?.codexSettingHelp
+      && currentChild.textContent === nextChild.textContent) {
+      // Keep focus and the open tooltip's measured position on health refresh.
+      continue;
     } else if (sameRenderedNode(currentChild, nextChild)) {
       patchRenderedNode(currentChild, nextChild);
     } else {
@@ -13136,7 +13253,7 @@ async function removeCustomScanPath(clientId, dir) {
 // Values are formatted here and nowhere else — the presentation helper returns
 // three semantic groups containing only raw numbers, timestamps and i18n keys.
 function codexDotsSettingState(key) {
-  let checked = key === 'codexDotsEnabled' ? state.settings?.[key] === true : state.settings?.[key] !== false;
+  let checked = key === 'codexDotsVisible' ? state.settings?.[key] !== false : state.settings?.[key] === true;
   let pending = false;
   for (const patch of pendingSettingsPatches) {
     if (!Object.prototype.hasOwnProperty.call(patch, key)) continue;
@@ -13162,6 +13279,44 @@ function qoderCollectionControls(group) {
     onVisibility: onClientVisibilityToggle, onPin: onClientPinnedToggle,
     formatTime: stamp => formatAgo(Math.max(0, Date.now() - (Date.parse(stamp) || Date.now())))
   });
+}
+
+function codexCollectionSetting(setting, inputId, labelKey) {
+  const row = document.createElement('div');
+  row.className = 'checkbox-label codex-dots-setting';
+  const heading = document.createElement('span');
+  heading.className = 'settings-help-heading';
+  const label = document.createElement('label');
+  label.htmlFor = inputId;
+  label.textContent = t(`settings.tools.${labelKey}`);
+  const info = limitWindowsView.limitDetailInfoNode([{ full: t(`settings.tools.${labelKey}Note`) }]);
+  info.setAttribute('data-codex-setting-help', inputId);
+  const tooltip = info.querySelector('[role="tooltip"]');
+  tooltip.id = `${inputId}Help`;
+  tooltip.classList.add('is-centered');
+  heading.append(label, info);
+
+  const input = document.createElement('input');
+  input.id = inputId;
+  input.type = 'checkbox';
+  input.setAttribute('aria-describedby', tooltip.id);
+  const { checked, pending } = codexDotsSettingState(setting);
+  input.checked = checked;
+  input.disabled = pending;
+  input.addEventListener('change', async () => {
+    if (codexDotsSettingState(setting).pending) return;
+    input.disabled = true;
+    try {
+      await saveSettings({ [setting]: input.checked });
+    } catch (_) {
+      input.checked = codexDotsSettingState(setting).checked;
+    } finally {
+      input.disabled = false;
+      refillOpenClientHealthPanel();
+    }
+  });
+  row.append(heading, input);
+  return row;
 }
 
 function clientHealthGroup(group, notes, clientId) {
@@ -13241,61 +13396,13 @@ function clientHealthGroup(group, notes, clientId) {
     if (clientId === 'qoder') body.append(qoderCollectionControls(group));
     else body.append(summary);
     if (clientId === 'codex') {
-      const row = document.createElement('label');
-      row.className = 'checkbox-label codex-dots-setting';
-      const label = document.createElement('span');
-      label.textContent = t('settings.tools.codexDots');
-      const input = document.createElement('input');
-      input.id = 'codexDotsInput';
-      input.type = 'checkbox';
-      const collectionState = codexDotsSettingState('codexDotsEnabled');
-      input.checked = collectionState.checked;
-      input.disabled = collectionState.pending;
-      input.setAttribute('aria-describedby', 'codexDotsNote');
-      input.addEventListener('change', async () => {
-        if (codexDotsSettingState('codexDotsEnabled').pending) return;
-        input.disabled = true;
-        try {
-          await saveSettings({ codexDotsEnabled: input.checked });
-        } catch (_) {
-          input.checked = state.settings?.codexDotsEnabled === true;
-        } finally {
-          input.disabled = false;
-          refillOpenClientHealthPanel();
-        }
-      });
-      const note = document.createElement('div');
-      note.id = 'codexDotsNote';
-      note.className = 'tool-health-group-meta';
-      note.textContent = t('settings.tools.codexDotsNote');
-      row.append(label, input);
-      const visibility = document.createElement('label');
-      visibility.className = 'checkbox-label codex-dots-setting';
-      const visibilityLabel = document.createElement('span');
-      visibilityLabel.textContent = t('settings.tools.codexDotsVisible');
-      const visibilityInput = document.createElement('input');
-      visibilityInput.id = 'codexDotsVisibleInput';
-      visibilityInput.type = 'checkbox';
-      const visibilityState = codexDotsSettingState('codexDotsVisible');
-      visibilityInput.checked = visibilityState.checked;
-      visibilityInput.disabled = visibilityState.pending;
-      visibilityInput.setAttribute('aria-describedby', 'codexDotsNote');
-      visibilityInput.addEventListener('change', async () => {
-        if (codexDotsSettingState('codexDotsVisible').pending) return;
-        visibilityInput.disabled = true;
-        try {
-          await saveSettings({ codexDotsVisible: visibilityInput.checked });
-        } catch (_) {
-          visibilityInput.checked = state.settings?.codexDotsVisible !== false;
-        } finally {
-          visibilityInput.disabled = false;
-          refillOpenClientHealthPanel();
-        }
-      });
-      visibility.append(visibilityLabel, visibilityInput);
       const dots = document.createElement('div');
       dots.className = 'codex-dots-settings';
-      dots.append(row, visibility, note);
+      dots.append(
+        codexCollectionSetting('codexDotsEnabled', 'codexDotsInput', 'codexDots'),
+        codexCollectionSetting('codexCloudEnabled', 'codexCloudInput', 'codexCloud'),
+        codexCollectionSetting('codexDotsVisible', 'codexDotsVisibleInput', 'codexDotsVisible')
+      );
       body.append(dots);
     }
     const stamps = [
@@ -13673,7 +13780,7 @@ function settingsListIcon(id, label, iconSet, extraClass = '') {
   icon.setAttribute('aria-hidden', 'true');
   const pluginModule = iconSet.has(id) ? null : pluginLimitMetadata(id);
   if (iconSet.has(id)) {
-    icon.className = `settings-list-icon ink-icon row-icon-${id}${extraClass ? ` ${extraClass}` : ''}`;
+    icon.className = `settings-list-icon row-icon-${id}${extraClass ? ` ${extraClass}` : ''}`;
   } else if (pluginModule?.presentation?.icon || pluginModule?.identityIcon) {
     icon.className = 'settings-list-icon settings-list-plugin-icon';
     const mark = window.TokenMonitorPluginViews.navigationIcon(document, pluginModule, 14);
@@ -13762,10 +13869,7 @@ function restoreSettingsListFocus(focusedId) {
     || (focusedId.endsWith('-trigger') ? document.getElementById(focusedId.slice(0, -'-trigger'.length)) : null);
   const group = target?.closest('.settings-list-group');
   const toggle = group?.inert ? document.getElementById(`${group.id}Toggle`) : null;
-  const control = target?.hidden && target.matches('.settings-reset-button')
-    ? settingResetControl(target.closest('.settings-item'))
-    : target;
-  (toggle || control)?.focus({ preventScroll: true });
+  (toggle || target)?.focus({ preventScroll: true });
   // The toggle can sit below the fold of a long list. Reveal it after the
   // repaint's scroll preservation, by id since a later repaint may replace it,
   // and as an interaction so a pending restore does not scroll it away again.
@@ -13860,6 +13964,7 @@ function toolPreferenceRenderSignature(untrackedTags) {
       state.settings?.compactTokenUnits || '',
       state.settings?.codexDotsEnabled === true,
       state.settings?.codexDotsVisible !== false,
+      state.settings?.codexCloudEnabled === true,
       JSON.stringify(state.settings?.customScanPaths || {})
     ],
     query: toolPreferenceQuery(),
@@ -14012,7 +14117,9 @@ function renderToolPreferencesNow() {
     trackInput.indeterminate = id === 'qoder' && qoderTracking.mixed;
     trackInput.setAttribute('aria-label', t('settings.tools.trackClient', { name: label }));
     trackInput.addEventListener('change', () => { state.settingsListMotion = { kind: 'client', id, enabled: trackInput.checked }; });
-    trackInput.addEventListener('change', id === 'qoder' ? () => onQoderTrackingToggle(trackInput.checked) : onToolTrackingToggle);
+    trackInput.addEventListener('change', id === 'qoder' ? () => onQoderTrackingToggle(trackInput.checked)
+      : id === 'cursor' ? () => legacyAccountOwners.cursor.onTrackToggle(trackInput, onToolTrackingToggle)
+        : onToolTrackingToggle);
     // The drag handle is gone, so the switch carries the keyboard reorder
     // shortcuts. A checkbox has no native arrow-key behaviour, so the existing
     // key bindings transfer unchanged. Only the tracked group is ordered.
@@ -14466,6 +14573,9 @@ function renderLimitProviderCheckboxesNow() {
     if (usageItems.length) optionsInner?.append(limitProviderUsageItemsList(id, usageItems, reusableSettingInputs));
     const settingsList = settings ? limitProviderSettingsList(id, settings, reusableSettingInputs) : null;
     if (settingsList) optionsInner.append(settingsList);
+    // An account owner's own switch sits with the provider's other settings, not
+    // inside its account list. Its listeners live on the node, so it is moved.
+    moveLimitProviderLiveNode(optionsInner, document.querySelector(`[data-live-provider-settings="${id}"]`));
     if (pluginModule) {
       const authorSettings = pluginLimitSettings?.node(pluginModule);
       if (authorSettings?.isConnected) moveLimitProviderLiveNode(optionsInner, authorSettings);
@@ -14957,8 +15067,7 @@ function limitProviderSettingsList(providerId, settings, reusableInputs = null) 
     // not part of the title cell, so the switch stays on the title's line and
     // the note wraps full-width underneath instead of squeezing it onto its own
     // row.
-    const canReset = setting.key === 'workbuddyQuotaTotalEnabled';
-    const item = document.createElement(canReset ? 'div' : 'label');
+    const item = document.createElement('label');
     item.className = 'checkbox-label settings-item';
     const copy = document.createElement('span');
     copy.className = 'settings-item-text';
@@ -14991,14 +15100,6 @@ function limitProviderSettingsList(providerId, settings, reusableInputs = null) 
     desc.className = 'settings-note settings-item-desc';
     desc.textContent = t(setting.descKey);
     item.append(copy, input, desc);
-    if (canReset) {
-      desc.id = 'workbuddyQuotaTotalNote';
-      input.setAttribute('aria-describedby', desc.id);
-      input.setAttribute('aria-label', title.textContent);
-      addRenderedSettingReset(item, copy, title, setting.key);
-      const reset = copy.querySelector('.settings-reset-button');
-      if (reset) reset.id = 'resetWorkbuddyQuotaTotalButton';
-    }
     list.append(item);
   }
   return list;
@@ -16325,6 +16426,13 @@ els.currencyRateOverrideInput?.addEventListener('change', async () => {
   await saveSettings({ currencyRates: next });
 });
 
+els.hubHttpsToggle?.addEventListener('click', () => {
+  if (!els.hubHttpsBody) return;
+  const nextOpen = els.hubHttpsBody.hidden;
+  els.hubHttpsBody.hidden = !nextOpen;
+  els.hubHttpsToggle.setAttribute('aria-expanded', String(nextOpen));
+});
+
 els.hubSecretCopyButton?.addEventListener('click', () => {
   copyToClipboard(els.hubSecretInput.value, els.hubSecretCopyButton);
 });
@@ -17147,6 +17255,7 @@ els.refreshButton.addEventListener('click', () => {
       reasonixSessionList = null;
       loadReasonixSessionList();
     }
+    if (state.breakdown === 'leaderboard') void leaderboardView?.refresh();
     refreshStats({ force: true, feedback: true });
   }
 });
@@ -17400,6 +17509,26 @@ function renderConnectionStatus(surface = visibleStatsSurface()) {
   if (isSettingsSurfaceVisible()) renderSyncPanel();
 }
 
+const recapPicture = (id) => window.TokenMonitorRecapInvite.createPicture(document.getElementById(id), {
+  // The recap colours particles by tool, so the invitation uses the busiest ones.
+  getColors: () => Object.entries(state.stats?.periods?.allTime?.clients || {})
+    .sort((a, b) => b[1] - a[1]).slice(0, 3).map(([id]) => clientColors[id]).filter(Boolean),
+  reduceMotion: prefersReducedMotion
+});
+const recapInvite = window.TokenMonitorRecapInvite.create({
+  dialog: document.getElementById('recapInvite'),
+  dialogPicture: recapPicture('recapInvitePicture'),
+  play: document.getElementById('recapInvitePlay'),
+  later: document.getElementById('recapInviteLater'),
+  card: els.recapCard,
+  cardPicture: recapPicture('recapCardPicture'),
+  cardPlay: document.getElementById('recapCardPlay'),
+  cardDismiss: document.getElementById('recapCardDismiss'),
+  api: window.tokenMonitor.recap,
+  isClear: () => Boolean(state.stats) && visibleStatsSurface() === 'main' && !isSettingsPanelOpen() && !document.querySelector(':modal, :popover-open'),
+  historySource: () => JSON.stringify([state.settings?.hubMode, state.settings?.hubUrl, state.settings?.historyEnabled])
+});
+
 function renderStatsUpdate() {
   const surface = visibleStatsSurface();
   renderConnectionStatus(surface);
@@ -17428,7 +17557,10 @@ function renderStatsUpdate() {
 
 const statsRenderScheduler = statsRenderSchedulerApi.createStatsRenderScheduler({
   isHidden: isRendererWindowHidden,
-  render: renderStatsUpdate
+  render: () => {
+    renderStatsUpdate();
+    void recapInvite.consider();
+  }
 });
 // Only TOTAL sessions and projects need the full history.
 // Settings' archived count is counted in main (requestArchivedSessionCount), and

@@ -7,7 +7,7 @@
  * @typedef {ReturnType<typeof import('../../../providers/cursor/accountService').createCursorAccountService>} CursorService
  * @typedef {Awaited<ReturnType<CursorService['status']>>} CursorStatus
  * @typedef {CursorStatus['accounts'][number]} Account
- * @param {{document: Document, window: {tokenMonitor: {cursor: Pick<CursorService, 'status' | 'isKeychainEnabled' | 'setKeychainEnabled' | 'loginManual' | 'logout' | 'setAccountEnabled'> & {onAccounts: (callback: () => void) => void}, openExternal: (url: string) => void},
+ * @param {{document: Document, window: {tokenMonitor: {cursor: Pick<CursorService, 'status' | 'isKeychainEnabled' | 'setKeychainEnabled' | 'loginManual' | 'loginBrowser' | 'cancelBrowserLogin' | 'logout' | 'setAccountEnabled'> & {onAccounts: (callback: () => void) => void}, openExternal: (url: string) => void},
  * TokenMonitorLegacyAccountList: typeof import('../legacyAccountList')},
  * initial: {cursorAccount: {status: CursorStatus | null, busy: boolean, error: string}, cursorAccountExpanded: boolean},
  * getSettings: () => object, getAccountContext: () => object,
@@ -20,6 +20,10 @@
  let statusRevision = 0;
  let keychainBusy = false;
  let initialKeychainEnabled = false;
+ /** @type {boolean | undefined} Unknown until an account status settles. */
+ let loginUsable;
+ let trackToggleRevision = 0;
+ let browserLoginBusy = false;
  // Host exposes named capabilities, never the application state object.
  const { document, window, setAccountGroupExpanded, isSettingsSurfaceVisible, accountShellApi, t, accountShellErrors, setCursorStatusText, setSettingsSectionExpanded, renderSettingsSummaries, refreshStats, setAccountShellError, accountProfileSaves } = host;
  const state = {cursorAccount: host.initial.cursorAccount, cursorAccountExpanded: host.initial.cursorAccountExpanded};
@@ -48,7 +52,6 @@ function renderCursorStatus() {
   const enabled = status?.keychainEnabled ?? initialKeychainEnabled;
   const showKeychain = enabled || Boolean(status?.keychainAvailable && encrypted);
   const hideDesktopFallback = encrypted || showKeychain;
-  document.getElementById('cursorAccountsNote')?.classList.toggle('hidden', hideDesktopFallback);
   document.getElementById('cursorCookieMissing')?.classList.toggle('hidden', hideDesktopFallback);
   document.getElementById('cursorDiscoveryNotice')?.classList.toggle('hidden', !encrypted || status.keychainAvailable);
   const input = /** @type {HTMLInputElement | null} */ (document.getElementById('cursorKeychainInput'));
@@ -61,19 +64,22 @@ function renderCursorStatus() {
   const accounts = Array.isArray(status?.accounts) ? status.accounts : [];
   if (!accountList) accountList = window.TokenMonitorLegacyAccountList.create({
       sourceLabel: /** @param {{sourceName: string}} account */ account => account.sourceName,
-      editor: { submit: 'cursorManualSubmit', nodes: ['cursorManualDetails'], visibility: 'cursorManualDetails', cancel: () => setCursorManualExpanded(false) },
+      editor: { allowBusyCancel: true, submit: 'cursorManualSubmit', nodes: ['cursorManualDetails'], visibility: 'cursorManualDetails', cancel: () => {
+        if (browserLoginBusy) void window.tokenMonitor.cursor.cancelBrowserLogin();
+        setCursorManualExpanded(false);
+      } },
     document, provider: 'cursor', label: host.providerLabel || 'Cursor',
     add: () => setCursorManualExpanded(document.getElementById('cursorManualDetails')?.classList.contains('hidden')), container: listEl, t, bridge: window.tokenMonitor,
     getContext: host.getAccountContext, preserveScroll: host.preserveScroll,
     enabled: /** @param {Account} account @param {boolean} value */ (account, value) => window.tokenMonitor.cursor.setAccountEnabled(account.id, value),
     remove: /** @param {Account} account */ account => window.tokenMonitor.cursor.logout(account.id),
-    changed: /** @param {{status?: CursorStatus}} result */ result => { if (result.status) { statusRevision++; state.cursorAccount = { status: result.status, error: "", busy: false }; } }, refresh: refreshCursorStatus, busy: () => state.cursorAccount.busy,
+    changed: /** @param {{status?: CursorStatus}} result */ result => { if (result.status) { statusRevision++; state.cursorAccount = { status: result.status, error: "", busy: false }; } }, refresh: refreshCursorStatus, busy: () => state.cursorAccount.busy || browserLoginBusy,
     readings: () => host.localProviderStatuses('cursor'),
     // A failed or pending status check says so in place of the count.
     status: { element: () => document.getElementById('cursorAccountStatus'), empty: () => t('settings.cursor.notLoggedIn'),
       active: () => !state.cursorAccount.error && Boolean(state.cursorAccount.status) }
   });
-  accountList.update(accounts.map(account => ({ ...account, sourceId: account.removable ? 'manual' : 'desktop', sourceName: t(account.removable ? 'settings.limits.sources.web' : 'settings.limits.sources.desktop'), canPause: true, removable: account.removable === true })), host.localProviderStatuses('cursor'));
+  accountList.update(accounts.map(account => ({ ...account, sourceId: account.source === 'web' ? 'manual' : account.source, sourceName: t(`settings.limits.sources.${account.source}`), canPause: true, removable: account.removable === true })), host.localProviderStatuses('cursor'));
 
   if (state.cursorAccount.error) {
     setCursorStatusText(statusEl, t('settings.common.error'));
@@ -120,12 +126,40 @@ async function refreshCursorStatus({ force = false, discover = false } = {}) {
 
 /** @param {boolean} enabled */
 function setCursorCheckboxesEnabled(enabled) {
+  loginUsable = enabled;
   const row = document.querySelector('#clientDisplayList .tool-preference-row[data-client="cursor"]');
   const input = /** @type {HTMLInputElement | null | undefined} */ (row?.querySelector('input[data-preference="track"]'));
-  row?.classList.toggle('disabled', !enabled);
+  // Login is only needed to turn tracking on. Keep opting out reachable.
+  const locked = !enabled && !input?.checked;
+  row?.classList.toggle('disabled', locked);
   if (input) {
-    input.disabled = !enabled;
-    input.setAttribute('aria-description', enabled ? '' : t('settings.cursor.loginRequired'));
+    input.disabled = locked;
+    input.setAttribute('aria-description', locked ? t('settings.cursor.loginRequired') : '');
+  }
+}
+function refreshTrackLock() {
+  if (loginUsable !== undefined) setCursorCheckboxesEnabled(loginUsable);
+}
+/**
+ * The row is repainted only once the save settles, so the lock follows the
+ * switch here, and a rejected save puts the switch back.
+ * @param {HTMLInputElement} input
+ * @param {() => Promise<unknown>} save
+ */
+async function onTrackToggle(input, save) {
+  const revision = ++trackToggleRevision;
+  const saved = save();
+  refreshTrackLock();
+  try {
+    await saved;
+  } catch (error) {
+    // A newer toggle owns the switch; otherwise show what is actually saved.
+    if (revision === trackToggleRevision) {
+      const { clients } = /** @type {{ clients?: string }} */ (host.getSettings());
+      input.checked = String(clients || '').split(',').includes('cursor');
+      refreshTrackLock();
+    }
+    throw error;
   }
 }
 /** @param {boolean | undefined} expanded */
@@ -134,6 +168,45 @@ function setCursorManualExpanded(expanded) {
   document.getElementById('cursorAddAccountButton')?.setAttribute('aria-expanded', String(next));
   document.getElementById('cursorManualDetails')?.classList.toggle('hidden', !next);
   document.getElementById('cursorManualPanel')?.classList.toggle('expanded', next);
+}
+/** @param {boolean} open */
+function setCursorCookieOpen(open) {
+  document.getElementById('cursorCookieDetails')?.classList.toggle('hidden', !open);
+  document.getElementById('cursorManualSubmit')?.classList.toggle('hidden', !open);
+  const toggle = document.getElementById('cursorCookieToggle');
+  toggle?.classList.toggle('hidden', open);
+  toggle?.setAttribute('aria-expanded', String(open));
+}
+/** @param {boolean} busy */
+function setBrowserLoginBusy(busy) {
+  browserLoginBusy = busy;
+  document.getElementById('cursorBrowserLoginStatus')?.classList.toggle('hidden', !busy);
+  for (const id of ['cursorBrowserLoginButton', 'cursorCookieToggle']) {
+    const button = /** @type {HTMLButtonElement | null} */ (document.getElementById(id));
+    if (button) button.disabled = busy;
+  }
+  // Account rows stay locked until the sign-in settles.
+  renderCursorStatus();
+}
+async function startBrowserLogin() {
+  if (browserLoginBusy) return;
+  setAccountShellError('cursor', '');
+  setCursorCookieOpen(false);
+  setBrowserLoginBusy(true);
+  /** @type {Awaited<ReturnType<CursorService['loginBrowser']>>} */
+  let result;
+  try { result = await window.tokenMonitor.cursor.loginBrowser(); }
+  catch { result = { ok: false, errorCode: 'LOGIN_FAILED' }; }
+  finally { setBrowserLoginBusy(false); }
+  if (!('status' in result)) {
+    if (result.errorCode !== 'CANCELLED') setAccountShellError('cursor', t(result.errorCode === 'TIMEOUT' ? 'settings.cursor.browserLoginTimeout' : 'settings.cursor.browserLoginFailed'));
+    return;
+  }
+  statusRevision++;
+  state.cursorAccount = { status: result.status, error: '', busy: false };
+  renderCursorStatus();
+  setCursorManualExpanded(false);
+  await refreshStats({ force: true });
 }
 function setup() {
   window.tokenMonitor.cursor.onAccounts(() => {
@@ -175,6 +248,12 @@ function setup() {
   });
   setCursorManualExpanded(false);
 
+  document.getElementById('cursorBrowserLoginButton')?.addEventListener('click', startBrowserLogin);
+  document.getElementById('cursorCookieToggle')?.addEventListener('click', () => {
+    setCursorCookieOpen(true);
+    document.getElementById('cursorManualInput')?.focus();
+  });
+
   document.getElementById('cursorLoginButton')?.addEventListener('click', () => {
     window.tokenMonitor.openExternal('https://cursor.com');
   });
@@ -203,5 +282,5 @@ function setup() {
 
 
 }
- return { state, setCursorAccountExpanded, renderCursorStatus, refreshReadings: () => accountList?.refreshReadings(), refreshCursorStatus, setCursorCheckboxesEnabled, setup };
+ return { state, setCursorAccountExpanded, renderCursorStatus, refreshReadings: () => accountList?.refreshReadings(), refreshCursorStatus, setCursorCheckboxesEnabled, onTrackToggle, setup };
 });

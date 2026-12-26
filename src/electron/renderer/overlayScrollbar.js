@@ -21,7 +21,7 @@
       '.notch-limits-composer .edge-dock-composer-rail'
     ].join(', '),
     dashboard: [
-      SELECTS, '.dash-device-menu', '.dash-trend-filter-options', '.dash-ledger',
+      SELECTS, '.leaderboard-float', '.dash-device-menu', '.dash-trend-filter-options', '.dash-ledger',
       '.dash-drawer-body', '.dash-settings'
     ].join(', '),
     notch: '.notch-active-list, .notch-recent-list',

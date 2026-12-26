@@ -221,7 +221,7 @@ for (const failure of ['cleanup', 'preferences', 'bind']) test(`host ${failure} 
     settings: { hubMode: 'host', hubHostPort: 17321, hubHostSecret: '', syncContentState: originalState },
     embeddedHub: null, embeddedHubError: null, createSourceLifecycle: require('../../src/electron/sourceLifecycle.mts').createSourceLifecycle,
     startIcloudCollector() {}, getAccountPresentationSync: () => ({ refresh() {} }), hubModeGeneration: 0,
-    console: { log: () => {} }, normalizeHubPort: value => value,
+    console: { log: () => {} }, normalizeHubPort: value => value, URL,
     normalizeSyncContentState: value => structuredClone(value), generateHubSecret: () => 'generated-secret',
     syncContentContext: value => value,
     getSyncContentRuntime: () => ({
@@ -251,7 +251,8 @@ for (const failure of ['cleanup', 'preferences', 'bind']) test(`host ${failure} 
     startLocalCollector: () => events.push('local'), startHostStats: () => events.push('hostStats'),
     startHostCollector: () => events.push('hostCollector'), reconcileSharedSubscriptions: () => {}
   });
-  vm.runInContext(extract('function createEmbeddedHost(', '\nfunction ownsUsageRuntime()')
+  vm.runInContext(extract('function normalizeHubHostHttpsUrl(', '\nfunction isBoundsOnScreen(')
+    + extract('function createEmbeddedHost(', '\nfunction ownsUsageRuntime()')
     + extract('const sourceLifecycle = createSourceLifecycle(', '\n// Reconciled on every mode change') + '\nthis.lifecycle = sourceLifecycle;', sandbox);
   sandbox.startMode();
   await sandbox.lifecycle.pending;

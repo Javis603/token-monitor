@@ -35,7 +35,11 @@
       || clean(source.profileId)
       || 'default';
     const id = normalized(source.provider);
-    return opaqueKey(id === 'alibaba' ? [id, identity, clean(source.region) || 'cn'] : [id, identity]);
+    if (id === 'alibaba') return opaqueKey([id, identity, clean(source.region) || 'cn']);
+    // Muse Web and Muse Code are complementary quota lanes; keep anonymous rows
+    // distinct without splitting transport fallbacks on other providers.
+    if (id === 'muse') return opaqueKey([id, identity, normalized(source.source)]);
+    return opaqueKey([id, identity]);
   }
 
   function windowKey(label, window = {}) {

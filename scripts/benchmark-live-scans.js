@@ -84,7 +84,8 @@ try {
   const liveDir = path.join(home, 'live');
   const baseline = { ...common, TOKSCALE_CONFIG_DIR: baselineDir };
   const live = liveScanEnvironment({ ...common, TOKSCALE_CONFIG_DIR: liveDir });
-  assert.ok(live.RAYON_NUM_THREADS, 'Run on a Mac where the Live scan policy applies');
+  assert.ok(process.platform === 'darwin' && live.RAYON_NUM_THREADS,
+    'This benchmark requires macOS /usr/bin/time and a Mac where the Live scan policy applies');
   fs.mkdirSync(dir, { recursive: true });
   for (let i = 0; i < sessions; i++) {
     fs.writeFileSync(file(i), Array.from({ length: turns + 1 }, (_, turn) => record(i, turn)).join(''));

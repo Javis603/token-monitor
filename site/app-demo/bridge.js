@@ -505,6 +505,8 @@ var handlers = {
     if (/^https:\/\//.test(String(url || ""))) window.open(String(url), "_blank", "noopener");
     return true;
   },
+  // The demo has no community ranking.
+  "leaderboard": function () { return { available: false }; },
   // Edge Dock window events, forwarded to the host page.
   "ready": function () { toHost({ event: "ready" }); },
   "click": function (cellIndex) { toHost({ event: "click", cellIndex: cellIndex }); },

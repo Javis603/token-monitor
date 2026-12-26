@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 const assert = require('node:assert/strict');
@@ -31,6 +32,8 @@ test('compact token formatter uses western units and promotes rounded values', (
   assert.equal(compactTokens.formatCompactTokens(2_000_000), '2M');
   assert.equal(compactTokens.formatCompactTokens(999_950), '1M');
   assert.equal(compactTokens.formatCompactTokens(999_950_000), '1B');
+  assert.equal(compactTokens.formatCompactTokens(999_950_000_000), '1T');
+  assert.equal(compactTokens.formatCompactTokens(1_234_567_890_123), '1.2T');
 });
 
 test('compact value core preserves fractional input while token formatting stays integer-based', () => {
@@ -47,6 +50,11 @@ test('compact token formatter uses locale-specific East Asian units', () => {
   assert.equal(compactTokens.formatCompactTokens(295_116_445, 'localized', 'ja'), '2.95億');
   assert.equal(compactTokens.formatCompactTokens(295_116_445, 'localized', 'ko'), '2.95억');
   assert.equal(compactTokens.formatCompactTokens(99_999_500, 'localized', 'zh-TW'), '1億');
+  assert.equal(compactTokens.formatCompactTokens(999_950_000_000, 'localized', 'zh-TW'), '9999.5億');
+  assert.equal(compactTokens.formatCompactTokens(999_999_000_000, 'localized', 'zh-TW'), '1兆');
+  for (const [locale, expected] of [['zh-TW', '1.23兆'], ['zh-CN', '1.23万亿'], ['ja', '1.23兆'], ['ko', '1.23조']]) {
+    assert.equal(compactTokens.formatCompactTokens(1_234_567_890_123, 'localized', locale), expected);
+  }
 });
 
 test('compact value core preserves localized fractional boundaries', () => {
@@ -58,6 +66,7 @@ test('compact value core preserves localized fractional boundaries', () => {
 test('tray formatting keeps its existing western precision while sharing localized units', () => {
   assert.equal(compactTokens.formatCompactTokens(12_000, 'western', 'en', { style: 'tray' }), '12.0K');
   assert.equal(compactTokens.formatCompactTokens(1_234_567_890, 'western', 'en', { style: 'tray' }), '1.23B');
+  assert.equal(compactTokens.formatCompactTokens(1_234_567_890_123, 'western', 'en', { style: 'tray' }), '1.23T');
   assert.equal(compactTokens.formatCompactTokens(12_000, 'localized', 'zh-TW', { style: 'tray' }), '1.2萬');
 });
 

@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="../styles.css" />
     <link rel="stylesheet" href="../pluginViews.css" />
     <link rel="stylesheet" href="dashboard.css" />
+    <link rel="stylesheet" href="recap/recap.css" />
     <script src="../../../shared/clientCatalog.js"></script>
     <script src="../../../shared/vendorPresentation.js"></script>
     <script src="../themePresets.js"></script>
@@ -31,6 +32,8 @@
             <button id="trendsTab" type="button" class="dash-tab" data-tab="trends" data-i18n="dashboard.tab.trends">Trends</button>
             <button id="subscriptionsTab" type="button" class="dash-tab" data-tab="subscriptions" data-i18n="dashboard.tab.subscriptions">Subscriptions</button>
             <button id="systemTab" type="button" class="dash-tab" data-tab="system" data-i18n="system.tab">System</button>
+            <button id="leaderboardTab" type="button" class="dash-tab hidden" data-tab="leaderboard" data-i18n="views.leaderboard">Leaderboard</button>
+            <button id="recapTab" type="button" class="dash-tab" data-tab="recap" data-i18n="dashboard.tab.recap">Recap</button>
             <button id="dashPluginMore" type="button" class="dash-tab hidden" popovertarget="dashPluginMenu" data-i18n-aria-label="settings.edgeDock.moreOptions">⋯</button>
           </nav>
         </div>
@@ -315,6 +318,18 @@
 
           <section id="systemPane" class="dash-pane hidden"></section>
           <section id="subscriptionsPane" class="dash-pane hidden" data-i18n-aria-label="dashboard.tab.subscriptions" aria-label="Subscriptions"></section>
+          <section id="recapPane" class="dash-pane dash-recap-pane hidden"></section>
+
+          <section id="leaderboardPane" class="dash-pane dash-leaderboard hidden" data-i18n-aria-label="views.leaderboard" aria-label="Leaderboard">
+            <div id="leaderboardHeadline" class="dash-glass-card dash-leaderboard-hero"></div>
+            <div id="leaderboardPeriods" class="seg" role="group" data-i18n-aria-label="dashboard.period.label" aria-label="Period">
+              <button type="button" class="seg-btn" data-scope="day" data-i18n="dashboard.period.today">DAY</button>
+              <button type="button" class="seg-btn" data-scope="week" data-i18n="dashboard.period.week">WEEK</button>
+              <button type="button" class="seg-btn" data-scope="month" data-i18n="dashboard.period.month">MONTH</button>
+              <button type="button" class="seg-btn" data-scope="all" data-i18n="dashboard.period.allTime">TOTAL</button>
+            </div>
+            <div id="leaderboardBody" class="leaderboard-panel"></div>
+          </section>
         </main>
       </div>
 
@@ -342,6 +357,7 @@
     <script src="../../../shared/limits/providers.js"></script>
     <script src="../../../shared/limits/windowLabels.js"></script>
     <script src="../../../shared/limits/usageItems.js"></script>
+    <script src="../../../shared/limits/accountScope.js"></script>
     <script src="../limits/providerOrder.js"></script>
     <script src="../../../shared/compactTokens.js"></script>
     <script src="../../../shared/limits/balanceDisplay.js"></script>
@@ -367,6 +383,8 @@
     <script src="../tokenRatePresentation.js"></script>
     <script src="../../tokenNumberAnimation.js"></script>
     <script src="../usageCharts.js"></script>
+    <script src="../rowNumberMotion.js"></script>
+    <script src="../leaderboardView.js"></script>
     <script src="../liveRateCard.js"></script>
     <script src="../i18n.js"></script>
     <script src="../../../shared/currency.js"></script>
@@ -402,6 +420,13 @@
     <script src="../systemMonitor/processPanel.js"></script>
     <script src="../systemMonitor/charts.js"></script>
     <script src="../systemMonitor/index.js"></script>
+    <script src="recap/model.js"></script>
+    <script src="recap/formations.js"></script>
+    <script src="recap/engine.js"></script>
+    <script src="recap/stage.js"></script>
+    <script src="recap/story.js"></script>
+    <script src="recap/card.js"></script>
+    <script src="recap/view.js"></script>
     <script src="activitySkyline3d.js"></script>
     <script src="topologyBeams.js"></script>
     <script src="dashboard.js"></script>

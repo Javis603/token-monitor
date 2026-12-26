@@ -533,7 +533,7 @@ test('Home omits reset rows that have no visible reset content', () => {
 test('capability tags explain how each provider is collected in settings', () => {
   assert.deepEqual(limitProviderCapabilityTags('claude'), ["OAuth/CLI/Web"]);
   assert.deepEqual(limitProviderCapabilityTags('codex'), ["OAuth/Desktop app/CLI"]);
-  assert.deepEqual(limitProviderCapabilityTags('cursor'), ["Desktop app/Web"]);
+  assert.deepEqual(limitProviderCapabilityTags('cursor'), ["Desktop app/OAuth/Web"]);
   assert.deepEqual(limitProviderCapabilityTags('antigravity'), ["CLI/Desktop app/OAuth"]);
   assert.deepEqual(limitProviderCapabilityTags('opencode'), ["API key/OAuth/Web/Local"]);
   assert.deepEqual(limitProviderCapabilityTags('grok'), ["CLI/Web"]);
@@ -3152,6 +3152,27 @@ for (const id of ['mimo', 'minimax']) {
   });
 }
 
+test('Muse Settings prefers its live Web lane over an unconfigured Code lane', () => {
+  const web = { provider: 'muse', source: 'web', status: 'ok' };
+  const cli = { provider: 'muse', source: 'cli', status: 'notConfigured' };
+  assert.equal(presentation.limitProviderSettingsRecord([web, cli], 'muse'), web);
+  assert.equal(presentation.limitProviderSettingsRecord([cli, web], 'muse'), web);
+});
+
+test('Muse Settings ignores a stale successful Code lane when Web is fresh', () => {
+  const web = { provider: 'muse', source: 'web', status: 'ok', stale: false };
+  const staleCode = { provider: 'muse', source: 'cli', status: 'ok', stale: true };
+  assert.equal(presentation.limitProviderSettingsRecord([web, staleCode], 'muse'), web);
+  assert.equal(presentation.limitProviderSettingsRecord([staleCode, web], 'muse'), web);
+});
+
+test('Muse Settings keeps a stale successful reading ahead of a non-stale failed Web lane', () => {
+  const staleCode = { provider: 'muse', source: 'cli', status: 'ok', stale: true };
+  const failedWeb = { provider: 'muse', source: 'web', status: 'unavailable', stale: false };
+  assert.equal(presentation.limitProviderSettingsRecord([staleCode, failedWeb], 'muse'), staleCode);
+  assert.equal(presentation.limitProviderSettingsRecord([failedWeb, staleCode], 'muse'), staleCode);
+});
+
 test('OpenRouter grouped plan policy separates profile identities, explicit plans, and recovery status', () => {
   const view = createLimitWindowsView({ presentation: require('../../src/electron/renderer/limits/providerPresentation') });
   for (const [status, recovery] of [['ok', ''], ['unauthorized', 'Sign in again'], ['unavailable', 'Unavailable']]) {
@@ -3399,9 +3420,8 @@ test('Kimi, Droid and MiMo limits reuse their tracked-client colors; Gemini keep
   );
   assert.equal(dockColor('mimo'), '#111111');
   assert.equal(dockColor('factory'), '#333333');
-  // Gemini CLI paints its usage rows near-black; the Gemini app limits row is
-  // the vendor's product and keeps the Gemini blue.
-  assert.equal(usageCharts.clientColors.gemini, '#1E1E2E');
+  // Gemini CLI usage rows and the Gemini app limits row share the Gemini blue.
+  assert.equal(usageCharts.clientColors.gemini, '#4285f4');
   assert.equal(usageCharts.limitProviderBrandColor('gemini'), usageCharts.modelColors.gemini);
   assert.equal(usageCharts.limitProviderBrandColor('mimo'), usageCharts.clientColors.mimo);
 });
@@ -5025,6 +5045,10 @@ test('Home shows an Antigravity 5-hour lane blocked by its spent weekly quota as
   assert.deepEqual(limitProviderHomeWindow('antigravity', blocked, helpers), {
     ...blocked, showMeter: true, remainingPercent: 0, usedPercent: 100, resetDescription: ''
   });
+  const resetOwned = { ...blocked, resetsAt: '2026-12-16T21:00:00.000Z' };
+  assert.deepEqual(limitProviderHomeWindow('antigravity', resetOwned, { ...helpers, windows: [resetOwned, spent] }), {
+    ...resetOwned, showMeter: true, remainingPercent: 0, usedPercent: 100, resetDescription: ''
+  }, 'a reset on the blocked bucket keeps its countdown; only the note is cleared');
   const otherGroup = { ...spent, label: 'Gemini weekly' };
   assert.equal(limitProviderHomeWindow('antigravity', blocked, { ...helpers, windows: [blocked, otherGroup] }), blocked,
     'another group\'s spent weekly quota does not block this lane');

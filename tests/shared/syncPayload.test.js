@@ -218,7 +218,7 @@ test('syncPayload keeps component detail for fixed ranges without carrying it ac
   assert.equal(summary.history.daily[0].tokenComponentsAvailable, true);
 });
 
-test('serializeSyncPayload drops additive History components before existing payload detail', () => {
+test('serializeSyncPayload drops History components when Month sessions cannot make room', () => {
   const row = {
     date: '2026-08-13',
     tokens: 100,
@@ -245,7 +245,7 @@ test('serializeSyncPayload drops additive History components before existing pay
     deviceId: 'dev-a',
     periodWindows: { today: { key: '2026-08-13' } },
     today: { totalTokens: 1, sessions: { keep: { totalTokens: 1 } } },
-    month: { totalTokens: 1, sessions: { keep: { totalTokens: 1 } } },
+    month: { totalTokens: 1 },
     allTime: { totalTokens: 1, projects: { keep: { label: 'Keep', tokens: 1 } } },
     history: { daily: [row], monthly: [], summary: {} }
   };
@@ -256,8 +256,48 @@ test('serializeSyncPayload drops additive History components before existing pay
   assert.equal(Object.hasOwn(compact.payload.history.daily[0], 'tokenComponentsAvailable'), false);
   assert.equal(Object.hasOwn(compact.payload.history.daily[0], 'unclassifiedTokens'), false);
   assert.ok(compact.payload.today.sessions.keep);
-  assert.ok(compact.payload.month.sessions.keep);
   assert.ok(compact.payload.allTime.projects.keep);
+});
+
+test('serializeSyncPayload trims Month sessions before 30-day History components', () => {
+  const counts = { tokens: 100, cost: 1, cacheReadTokens: 60, cacheWriteTokens: 10, outputTokens: 20, unclassifiedTokens: 0 };
+  const daily = Array.from({ length: 30 }, (_, index) => ({
+    date: `2026-09-${String(index + 1).padStart(2, '0')}`,
+    ...counts,
+    tokenComponentsAvailable: true,
+    perClient: { claude: counts },
+    perModel: Object.fromEntries(Array.from({ length: 8 }, (_, model) => [`model-${model}`, counts]))
+  }));
+  const session = { client: 'claude', totalTokens: 100, projectId: 'sha256:p', projectLabel: 'x'.repeat(400) };
+  const summary = {
+    deviceId: 'busy-month',
+    periodWindows: { today: { key: '2026-09-30' } },
+    today: { totalTokens: 100, sessions: { 'claude:live': { ...session, sessionId: 'live' } } },
+    month: {
+      totalTokens: 600_000,
+      sessions: Object.fromEntries(Array.from({ length: 6000 }, (_, index) => [`claude:s${index}`, {
+        ...session, sessionId: `s${index}`, lastUsedAt: new Date(Date.UTC(2026, 8, 1) + index * 60_000).toISOString()
+      }]))
+    },
+    allTime: { totalTokens: 600_000, projects: { keep: { label: 'Keep', tokens: 1 } } },
+    history: { daily, monthly: [], summary: {} }
+  };
+
+  const { payload, bytes } = serializeSyncPayload(summary);
+  assert.ok(bytes <= SYNC_PAYLOAD_BUDGET_BYTES);
+  assert.deepEqual(payload.history.daily, daily);
+  assert.ok(payload.month.sessions['claude:s5999']);
+  assert.equal(Object.keys(payload.month.sessions).length + payload.sessionDetailsOmitted.month, 6000);
+  assert.ok(payload.today.sessions['claude:live']);
+
+  // Just over budget: components alone used to make room here, so the project
+  // rollup must not become the new casualty.
+  const full = serializeSyncPayload(summary, { maxBytes: Number.MAX_SAFE_INTEGER });
+  const slightly = serializeSyncPayload(summary, { maxBytes: full.bytes - 1 });
+  assert.ok(slightly.bytes < full.bytes);
+  assert.deepEqual(slightly.payload.history.daily, daily);
+  assert.ok(slightly.payload.allTime.projects.keep);
+  assert.ok(slightly.payload.sessionDetailsOmitted.month > 0);
 });
 
 test('serializeSyncPayload keeps payload reductions monotonic across components and projects', () => {

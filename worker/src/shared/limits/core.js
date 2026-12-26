@@ -5,7 +5,7 @@
 
 const { normalizeLimitProductId } = require('./products');
 const { staleAfterMsForSyncUpload } = require('../syncUploadInterval');
-const { LIMIT_PROVIDER_CATALOG, LIMIT_PROVIDER_IDS, VALID_LIMIT_WINDOW_METRICS, supportsManualPlanLabel } = require('./providers');
+const { LIMIT_PROVIDER_CATALOG, LIMIT_PROVIDER_IDS, VALID_LIMIT_WINDOW_METRICS } = require('./providers');
 const { providerPolicies } = require('./providerPolicies');
 const { mergeCodexTransientWindows } = require('../providers/codex/corePolicy').createRetentionPolicy({ normalizeLimitsSummary, timestampMs });
 const { openCodeWindowKey, groupOpenCodeCandidates, mergeOpenCodeProviderComponents } = require('../providers/opencode/corePolicy').createComponentPolicy({
@@ -750,8 +750,9 @@ function aggregateLimits(devices, staleAfterMs = 0, nowMs = Date.now()) {
   }
 
   for (const [key, candidates] of candidatesByKey) {
-    byKey.set(key, candidates.reduce((current, candidate) =>
-      pickBetterProvider(current, candidate, multiAccountProviders.has(candidate.provider)), null));
+    const winner = candidates.reduce((current, candidate) =>
+      pickBetterProvider(current, candidate, multiAccountProviders.has(candidate.provider)), null);
+    byKey.set(key, providerPolicies[winner.provider]?.withAccountPlan?.(winner, candidates) ?? winner);
   }
   for (const candidates of groupOpenCodeCandidates(openCodeCandidates)) {
     const provider = mergeOpenCodeProviderComponents(candidates);
@@ -833,11 +834,9 @@ function publicLimits(limits) {
   };
 }
 
-// Sync to the authenticated hub carries the full account identity (key, email,
-// display name, legacy label, and explicit plan label) so other devices can show
-// which managed account each limit belongs to. Hub ingest is Secret-protected;
-// the PUBLIC surface is still scrubbed by publicLimits() above, which drops all
-// account and plan labels together with the account identifiers.
+// Sync keeps account identity for display and history, including on a loopback
+// Node Hub without a secret. The Worker's public route uses publicLimits() to
+// strip account identifiers and labels.
 function syncLimits(limits) {
   const normalized = normalizeLimitsSummary(limits);
   return {
@@ -851,13 +850,15 @@ function syncLimits(limits) {
 // Compose the existing wire field on read. The collector's stored quota record
 // retains its own fields and can be replaced by the next reading independently.
 function projectLimitPlanLabels(snapshot, presentation) {
-  const labels = presentation?.antigravity?.planLabels;
-  if (!snapshot || !labels) return snapshot;
+  if (!snapshot || !presentation || !Object.values(presentation).some(group => group?.planLabels)) return snapshot;
   const project = record => {
     const providers = record?.limits?.providers;
     if (!Array.isArray(providers)) return record;
+    const aggregate = record === snapshot && Array.isArray(snapshot.devices);
     const rows = providers.map(row => {
-      if (!supportsManualPlanLabel(row) || !Object.hasOwn(labels, row.accountKey)) return row;
+      const labels = presentation[row.provider]?.planLabels;
+      if (!labels || !Object.hasOwn(labels, row.accountKey)
+        || !providerPolicies[row.provider]?.canApplyPlanLabel?.(row, aggregate)) return row;
       const planLabel = labels[row.accountKey];
       return planLabel === row.planLabel ? row : { ...row, planLabel };
     });

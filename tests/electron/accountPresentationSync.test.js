@@ -461,3 +461,31 @@ test('real destination identities replay offline edits after A to B to A and res
   assert.equal(puts[0].value.deepseek.labels.a, 'For A');
   assert.deepEqual(journal, []);
 });
+
+test('reconcile skips saveJournal writes when the pending journal is unchanged and retries after failures', async () => {
+  let writes = 0, online = false, failWrite = false, saved = [];
+  const runtime = createAccountPresentationSync({
+    getContext: () => ({ mode: 'client', url: 'https://hub' }), identity: () => 'hub',
+    getCacheIdentity: () => 'hub', getSeed: () => ({}), apply: () => {},
+    loadJournal: () => [{ invalid: true }],
+    saveJournal: v => { writes += 1; if (failWrite) throw new Error('busy'); saved = structuredClone(v); },
+    request: async () => online ? { status: 200, body: { revision: 1, value: {} } } : { status: 503 }
+  });
+  await runtime.refresh();
+  await runtime.refresh();
+  assert.equal(writes, 1);
+  assert.deepEqual(saved, []);
+  failWrite = true;
+  await runtime.publish([{ provider: 'deepseek', type: 'rename', key: 'a', label: 'Offline' }]);
+  failWrite = false;
+  await runtime.refresh();
+  assert.equal(saved.length, 1);
+  const before = writes;
+  await runtime.refresh();
+  assert.equal(writes, before);
+  online = true;
+  await runtime.refresh();
+  await runtime.refresh();
+  assert.equal(writes, before + 1);
+  assert.deepEqual(saved, []);
+});

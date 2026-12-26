@@ -69,8 +69,8 @@ const ids = ['limits', 'tool', 'model', 'session', 'device', 'trends'];
 const homeModuleIds = () => ids;
 window.TokenMonitorEdgeDockPresentation = { ...load('edgeDock/presentation'), recentSessionRows: () => sessions };
 document.head.innerHTML = '<link rel="stylesheet" href="file://' + root + '/src/electron/renderer/styles.css">';
-document.body.innerHTML = '<div class="home-panel" style="height:700px;overflow:auto"></div>';
-const els = { homePanel: document.querySelector('.home-panel') };
+document.body.innerHTML = '<div class="home-panel" style="height:700px;overflow:auto"><div class="recap-card" hidden></div></div>';
+const els = { homePanel: document.querySelector('.home-panel'), recapCard: document.querySelector('.recap-card') };
 async function check() {
   renderHome();
   await new Promise(resolve => setTimeout(resolve, 200));

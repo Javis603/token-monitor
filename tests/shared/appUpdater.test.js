@@ -990,8 +990,8 @@ test('release template exposes marked summaries for every bundled locale', () =>
   assert.doesNotMatch(template, /其他語言|user-content-release-notes-/);
   assert.doesNotMatch(
     template,
-    /^- \*\*[^*\n]+\*\*\S/gm,
-    'bold release-note labels should be separated from their body text'
+    /^- \*\*[^*\n]+[:：]\*\*\S/gm,
+    'a bold label ending in a colon should be followed by a space'
   );
   assert.match(template, /## 繁體中文[\s\S]*## 下載/);
   assert.match(template, /## 한국어[\s\S]*## 다운로드/);

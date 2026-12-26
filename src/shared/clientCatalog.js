@@ -96,7 +96,9 @@
     { id: 'prime-agent', label: 'Prime Agent' },
     { id: 'jcode', label: 'Jcode' },
     { id: 'junie', label: 'Junie' },
-    { id: 'opencodereview', label: 'OpenCodeReview' }
+    { id: 'opencodereview', label: 'OpenCodeReview' },
+    { id: 'raven', label: 'Raven' },
+    { id: 'augment', label: 'Augment Code' }
   ].map((client) => Object.freeze({
     defaultTracked: true,
     forkOnly: false,

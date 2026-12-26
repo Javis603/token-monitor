@@ -468,6 +468,57 @@ test('runCursorSync rejects when the tokscale stdin pipe breaks', async () => {
   assert.equal(killed, true);
 });
 
+function exitedSync(code, result, stderr = '') {
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  child.stdin = new EventEmitter();
+  child.stdin.end = () => {};
+  child.kill = () => true;
+  return runCursorSync({
+    spawn: () => {
+      setImmediate(() => {
+        child.stdout.emit('data', typeof result === 'string' ? result : JSON.stringify(result, null, 2));
+        child.stderr.emit('data', stderr);
+        child.emit('close', code);
+      });
+      return child;
+    },
+    tokscaleCommand: () => ({ bin: 'tokscale', prefixArgs: [], env: {} }),
+    timeoutMs: 60_000
+  });
+}
+
+test('runCursorSync keeps saved progress when tokscale exits non-zero for incomplete coverage', async () => {
+  const warning = 'Cursor Billing V2 backfill incomplete; checked coverage ...; still pending ...';
+  assert.deepEqual(
+    await exitedSync(1, { synced: true, rows: 42, error: warning }, `Error: Cursor sync incomplete: ${warning}`),
+    { synced: true, rows: 42, error: warning, notAuthenticated: false }
+  );
+});
+
+test('runCursorSync treats a non-zero signed-out result as signed out, not a failure', async () => {
+  assert.deepEqual(
+    await exitedSync(1, { synced: false, rows: 0, error: 'Not authenticated' }, 'Error: Cursor sync failed: Not authenticated'),
+    { synced: false, rows: 0, error: 'Not authenticated', notAuthenticated: true }
+  );
+});
+
+test('runCursorSync still reports the process exit for real failures', async () => {
+  for (const [code, stdout, stderr] of [
+    [1, { synced: false, rows: 0, error: 'request timed out' }, 'Error: Cursor sync failed: request timed out'],
+    [2, '', "error: unexpected argument '--stored-only'"],
+    [101, '{"synced": tr', 'thread panicked'],
+    [null, { synced: true, rows: 42, error: null }, 'terminated']
+  ]) {
+    await assert.rejects(exitedSync(code, stdout, stderr), error => {
+      assert.equal(error.syncFailureStage, 'process-exit');
+      assert.ok(error.message.includes(stderr), error.message);
+      return true;
+    });
+  }
+});
+
 test('runCursorSync timeout requests termination and waits for child close', async () => {
   const child = new EventEmitter();
   child.stdout = new EventEmitter();
@@ -685,4 +736,86 @@ test('aborting desktop import also stops its Keychain helper', { skip: process.p
   } finally {
     if (helper) try { process.kill(helper, 'SIGTERM'); } catch { /* already stopped */ }
   }
+});
+
+test('runCursorDiscover keeps a working session unless the desktop token for the same account is newer', async () => {
+  const accountId = 'user_01DESKTOP';
+  const jwt = ([time, exp], id) => `header.${Buffer.from(JSON.stringify({ sub: `auth0|${accountId}`, time: String(time), exp, id })).toString('base64url')}.signature`;
+  const seconds = Math.floor(Date.now() / 1000);
+  for (const [savedTimes, desktopTimes, kept] of [
+    // [issued, expires] of the saved session, then of the desktop token.
+    [[seconds - 100, seconds + 3600], [seconds - 200, seconds - 60], true],
+    [[seconds - 7200, seconds - 3600], [seconds - 200, seconds - 60], false],
+    [[seconds - 100, seconds + 3600], [seconds - 200, seconds + 60], true],
+    [[seconds - 200, seconds + 3600], [seconds - 100, seconds + 60], false],
+    [[seconds - 200, seconds + 3600], [seconds - 100, seconds - 60], true]
+  ]) {
+    const saved = `${accountId}%3A%3A${jwt(savedTimes, 'saved')}`;
+    const { home, credPath, cleanup } = withTempHome({
+      version: 1, activeAccountId: accountId, accounts: { [accountId]: { sessionToken: saved, userId: accountId } }
+    });
+    const dbPath = path.join(home, '.config', 'Cursor', 'User', 'globalStorage', 'state.vscdb');
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    fs.writeFileSync(dbPath, 'fixture');
+    try {
+      const desktop = jwt(desktopTimes, 'desktop');
+      const result = await runCursorDiscover({ home, platform: 'linux', sqlite: sqliteReturning(desktop) });
+      assert.equal(result.accountId, accountId);
+      assert.equal(JSON.parse(fs.readFileSync(credPath, 'utf8')).accounts[accountId].sessionToken,
+        kept ? saved : `${accountId}%3A%3A${desktop}`);
+    } finally { cleanup(); }
+  }
+});
+
+test('replaceCursorSession updates only the session renewal started from', async () => {
+  const { replaceCursorSession } = require('../../src/shared/providers/cursor/auth');
+  const accountId = 'user_01RENEW';
+  const jwt = `header.${Buffer.from(JSON.stringify({ sub: `auth0|${accountId}` })).toString('base64url')}.next`;
+  const { home, credPath, cleanup } = withTempHome({
+    version: 1, activeAccountId: accountId, accounts: { [accountId]: { sessionToken: 'current', label: 'work' } }
+  });
+  const read = () => JSON.parse(fs.readFileSync(credPath, 'utf8')).accounts[accountId];
+  try {
+    assert.equal(await replaceCursorSession(accountId, 'stale', jwt, { home }), false);
+    assert.equal(await replaceCursorSession('user_removed', 'current', jwt, { home }), false);
+    assert.equal(read().sessionToken, 'current');
+    assert.equal(await replaceCursorSession(accountId, 'current', jwt, { home }), true);
+    assert.deepEqual(read(), { sessionToken: `${accountId}%3A%3A${jwt}`, label: 'work' });
+  } finally { cleanup(); }
+});
+
+test('a renewal queued before desktop discovery is not replaced by the expired desktop token', async t => {
+  const { replaceCursorSession } = require('../../src/shared/providers/cursor/auth');
+  const { withCursorLifecycle } = require('../../src/shared/providers/cursor/lifecycle');
+  const accountId = 'user_01QUEUED';
+  const jwt = (offset, id) => `header.${Buffer.from(JSON.stringify({ sub: `auth0|${accountId}`, exp: Math.floor(Date.now() / 1000) + offset, id })).toString('base64url')}.signature`;
+  const saved = `${accountId}%3A%3A${jwt(-10, 'saved')}`;
+  const { home, credPath, cleanup } = withTempHome({
+    version: 1, activeAccountId: accountId, accounts: { [accountId]: { sessionToken: saved, userId: accountId } }
+  });
+  t.after(cleanup);
+  const dbPath = path.join(home, '.config', 'Cursor', 'User', 'globalStorage', 'state.vscdb');
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  fs.writeFileSync(dbPath, 'fixture');
+  const gate = Promise.withResolvers();
+  const busy = withCursorLifecycle(() => gate.promise);
+  const renewed = jwt(3600, 'renewed');
+  const renewal = replaceCursorSession(accountId, saved, renewed, { home });
+  const discovery = runCursorDiscover({ home, platform: 'linux', sqlite: sqliteReturning(jwt(-60, 'desktop')) });
+  gate.resolve();
+  await Promise.all([busy, renewal, discovery]);
+  assert.equal(JSON.parse(fs.readFileSync(credPath, 'utf8')).accounts[accountId].sessionToken, `${accountId}%3A%3A${renewed}`);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(credPath).mode & 0o777, 0o600);
+});
+
+test('a failed directory sync after the credential rename still counts as saved', { skip: process.platform === 'win32' }, async t => {
+  const { home, credPath, cleanup } = withTempHome();
+  t.after(cleanup);
+  const fsync = fs.fsyncSync;
+  t.mock.method(fs, 'fsyncSync', descriptor => {
+    if (fs.fstatSync(descriptor).isDirectory()) throw Object.assign(new Error('unsupported'), { code: 'EINVAL' });
+    return fsync(descriptor);
+  });
+  assert.equal(await runCursorLogin('user_01SAVED::token', { home }), 'user_01SAVED');
+  assert.ok(JSON.parse(fs.readFileSync(credPath, 'utf8')).accounts.user_01SAVED);
 });

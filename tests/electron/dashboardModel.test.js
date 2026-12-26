@@ -1393,6 +1393,39 @@ test('buildQuotaAccounts preserves MiMo expired plan metadata without fabricatin
   assert.equal(expiredWin.remainingPercent, null);
 });
 
+test('buildQuotaAccounts keeps anonymous Muse Web and Code distinguishable while honoring named slots', () => {
+  const stats = {
+    limits: {
+      providers: [
+        { provider: 'muse', source: 'cli', status: 'ok', windows: [{ kind: 'weekly', label: 'Weekly', remainingPercent: 20 }] },
+        { provider: 'muse', source: 'web', status: 'ok', windows: [{ kind: 'weekly', label: 'Weekly', remainingPercent: 90 }] }
+      ]
+    }
+  };
+  const iconOnly = model.buildQuotaAccounts(stats, { limitProviders: 'muse' }, Date.now());
+  assert.deepEqual(iconOnly.map((account) => account.name), ['Code', 'Web']);
+
+  const withTitles = model.buildQuotaAccounts(stats, {
+    limitProviders: 'muse',
+    showHomeLimitProviderNames: true
+  }, Date.now());
+  assert.deepEqual(withTitles.map((account) => account.name), ['Muse · Code', 'Muse · Web']);
+
+  const namedStats = {
+    limits: {
+      providers: [
+        { provider: 'muse', source: 'cli', status: 'ok', windows: [{ kind: 'weekly', label: 'Weekly', remainingPercent: 20 }] },
+        { provider: 'muse', source: 'web', accountKey: 'slot-1', accountDisplayName: 'Work', status: 'ok', windows: [{ kind: 'weekly', label: 'Weekly', remainingPercent: 90 }] }
+      ]
+    }
+  };
+  const named = model.buildQuotaAccounts(namedStats, {
+    limitProviders: 'muse',
+    showHomeLimitProviderNames: true
+  }, Date.now());
+  assert.deepEqual(named.map((account) => account.name), ['Muse · Code', 'Muse · Work']);
+});
+
 test('buildLiveVelocityModel computes exact per-device totals from real tracker samples including unattributed devices', () => {
   const { createLiveTokenRateGroupTracker } = require('../../src/electron/renderer/tokenRatePresentation');
   let now = 1_760_000_000_000;
@@ -2976,4 +3009,58 @@ test('linked sessions use just the model portion of mixed sessions and exclude o
   const overview = { periodKey: 'today', sessions };
   assert.deepEqual(model.attributionSessions(overview, 'model', 'A').map(r => [r.key, r.tokens]), [['b', 50], ['a', 5]]);
   assert.deepEqual(model.attributionSessions(overview, 'client', 'codex').map(r => r.tokens), [100, 50]);
+});
+
+test('buildQuotaAccounts titles a sole third-party account by name and leaves groups unchanged', () => {
+  const row = (accountName, adapterId = 'custom') => ({
+    provider: 'thirdparty', adapterId, accountKey: `key-${accountName}`, accountName, accountLabel: accountName,
+    planLabel: adapterId === 'custom' ? 'Custom' : 'Account', status: 'ok',
+    windows: [{ kind: 'billing', metric: 'credits', label: 'Balance', remaining: 45.99, currency: 'CNY', showMeter: false }]
+  });
+  const names = (providers, settings = {}, labels = {}) => model.buildQuotaAccounts({ limits: { providers } }, {
+    limitProviders: 'thirdparty', limitAccountPresentation: { thirdparty: { labels } }, ...settings
+  }).map((account) => account.name);
+  assert.deepEqual(names([row('Kimi')]), ['Kimi']);
+  assert.equal(model.buildQuotaAccounts({ limits: { providers: [row('Kimi')] } }, { limitProviders: 'thirdparty' })[0].plan, 'Custom');
+  assert.deepEqual(names([row('Kimi')], {}, { 'key-Kimi': 'Moonshot' }), ['Moonshot']);
+  assert.deepEqual(names([row('Kimi')], {}, { 'key-Kimi': '' }), ['Kimi']);
+  assert.deepEqual(names([row('Kimi')], { maskLimitAccountEmails: true }, { 'key-Kimi': 'someone@example.com' }), ['s***e@example.com']);
+  assert.deepEqual(names([row('work', 'newapi-account')]), ['Third-party APIs']);
+  assert.deepEqual(names([row('work', 'newapi-account')], {}, { 'key-work': 'Relay' }), ['Relay']);
+  assert.deepEqual(names([row('environment', 'newapi-token')]), ['Third-party APIs']);
+  assert.deepEqual(names([row('Kimi')], { showHomeLimitProviderNames: true }), ['Third-party APIs · Kimi']);
+  assert.deepEqual(names([row('Kimi')], { showToolIcons: false }), ['Third-party APIs · Kimi']);
+  assert.deepEqual(names([row('Kimi'), row('DeepSeek')]), ['Kimi', 'DeepSeek']);
+});
+
+test('a missing peer History leaves verified device totals and activity accessible without a fleet total', () => {
+  const periodWindows = { today: { key: '2026-11-25', endsAt: '2026-11-26T00:00:00Z' } };
+  const devices = ['healthy', 'pending', 'idle'].map(deviceId => ({ deviceId, periods: {}, periodWindows }));
+  const stats = { mode: 'sync', devices };
+  const history = {
+    fixedPeriods: { historyTransportAvailable: true },
+    deviceHistories: [
+      { ...devices[0], historyAvailable: true, history: { daily: [
+        { date: '2026-11-24', tokens: 42, cost: 3, messages: 5, activeTimeMs: 1000 }
+      ] } },
+      { ...devices[1], historyAvailable: false },
+      { ...devices[2], historyAvailable: true, history: { daily: [] } }
+    ]
+  };
+  for (const periodKey of ['yesterday', 'week', 'last7', 'last30']) {
+    const view = selectedDeviceId => model.buildScopedOverview({
+      stats, history, periodKey, selectedDeviceId, nowMs: Date.parse('2026-11-25T12:00:00Z')
+    });
+    const selected = view('healthy');
+    assert.equal(selected.hero.accountingStatus, 'ready');
+    assert.equal(selected.hero.tokens, 42);
+    assert.equal(selected.hero.cost, 3);
+    assert.equal(selected.hero.messages, 5);
+    assert.equal(selected.sessionsIncomplete, true);
+    assert.equal(selected.fleet.accountingComplete, false);
+    assert.equal(view('all').hero.accountingStatus, 'unavailable');
+    assert.equal(view('pending').hero.accountingStatus, 'unavailable');
+    assert.equal(view('idle').hero.accountingStatus, 'ready');
+    assert.equal(view('idle').hero.tokens, 0);
+  }
 });

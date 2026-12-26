@@ -1140,8 +1140,9 @@ async function collectUsageOnce(options) {
     onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-scan')
   }));
   const scanTitleClears = new Set();
+  const scanProjectIdentityCache = new Map();
   const finishScanJson = (json, period, includesCursor, cursorReport = cursorSnapshot?.[period]) => {
-    applyTokscaleSessionMetadata(json, { resolveProjects: projectsEnabled });
+    applyTokscaleSessionMetadata(json, { resolveProjects: projectsEnabled, projectIdentityCache: scanProjectIdentityCache });
     if (period === 'today') {
       for (const session of Array.isArray(json?.sessions) ? json.sessions : []) {
         if (session?.client === 'pi' && session.sessionId && session.title === '') {
@@ -1274,6 +1275,7 @@ async function collectUsageOnce(options) {
   let retainedAntigravityTurns;
   let dailyHistoryLiveDays = options.dailyHistoryLiveDays;
   let todayPartitions = null;
+  let timedOutClients = [];
   let scannedAntigravityToday;
   const anchor = options.todayOnlyAnchor;
   const anchorUsed = Boolean(
@@ -1346,13 +1348,29 @@ async function collectUsageOnce(options) {
       if (cachedAntigravityToday) {
         freshPartitions.antigravity = copyAntigravityUsage(cachedAntigravityToday);
       } else if (scanClients) {
-        const todayJson = await runTokscaleFn({
-          clients: scanClients, flags: ['--today'], commandTimeoutMs, signal: options.signal,
-          liveScan: targetRequested && options.watchEvent === true
-        });
-        throwIfAborted(options.signal);
-        const bundle = extractScanBundle(todayJson);
-        freshPartitions = bundle.byClient;
+        // Each isolated --today invocation resolves its own date. Check both
+        // sides of the scan in case the child starts after midnight.
+        const assertRetryDate = () => {
+          if (localTodayKey(collectionDate(options.retryClock ?? options.now)) !== periodWindows.today.key) {
+            throw new Error('Local date changed during Today retry; retry the full scan');
+          }
+        };
+        const scanToday = async (clients) => {
+          if (clients !== scanClients) assertRetryDate();
+          const json = await runTokscaleFn({
+            clients, flags: ['--today'], commandTimeoutMs, signal: options.signal,
+            liveScan: targetRequested && options.watchEvent === true
+          });
+          throwIfAborted(options.signal);
+          if (clients !== scanClients) assertRetryDate();
+          return { byClient: extractScanBundle(json).byClient, report: cursorReports.get(json) || json };
+        };
+        const result = await scanTodayPartitions(scanClients, anchor, scanToday, options.signal);
+        freshPartitions = result.byClient;
+        timedOutClients = result.timedOutClients;
+        if (timedOutClients.length) {
+          options.logger?.(`Today scan timed out for ${timedOutClients.join(', ')}; retaining previous usage`);
+        }
         const unattributed = freshPartitions[UNATTRIBUTED_USAGE_CLIENT];
         const attributedClients = Object.keys(freshPartitions).filter((client) => client !== UNATTRIBUTED_USAGE_CLIENT);
         const missingTargets = targetClients.length > 1
@@ -1398,11 +1416,13 @@ async function collectUsageOnce(options) {
       todayPartitions = useTargetedPartitions
         ? replaceTodayPartitions(anchor.todayPartitions, freshPartitions, targetClients)
         : completeTodayPartitions(freshPartitions, normalizedClients);
-      antigravityScanned = !cachedAntigravityToday && (!useTargetedPartitions || targetClientSet.has('antigravity'));
+      antigravityScanned = !cachedAntigravityToday && !timedOutClients.includes('antigravity')
+        && (!useTargetedPartitions || targetClientSet.has('antigravity'));
       today = mergeTodayPartitions(todayPartitions);
-      if (useTargetedPartitions) {
+      if (useTargetedPartitions || timedOutClients.length) {
         for (const [key, session] of Object.entries(today.sessions || {})) {
-          if (!targetClientSet.has(session.client) && session.projectId === localSessionMetadataDeps.catalogProjects.today[key]) {
+          if (((useTargetedPartitions && !targetClientSet.has(session.client)) || timedOutClients.includes(session.client))
+            && session.projectId === localSessionMetadataDeps.catalogProjects.today[key]) {
             localSessionMetadataDeps.catalogProjectRows.add(session);
           }
         }
@@ -1832,6 +1852,7 @@ async function collectUsageOnce(options) {
       sessionIdentityVersion: sessionIdentitiesComplete ? SESSION_IDENTITY_VERSION : (anchor?.sessionIdentityVersion || 1),
       windowsPeriods,
       todayPartitions,
+      timedOutClients,
       ...(scannedAntigravityToday ? { scannedAntigravityToday } : {}),
       t3Titles,
       catalogTitleSources,
@@ -2109,6 +2130,47 @@ function wslPeriodsForPreview(wslAnchor, anchorDateKey, todayKey) {
     today: key === todayKey ? wslAnchor.today : null,
     month: key.slice(0, 7) === todayKey.slice(0, 7) ? wslAnchor.month : null
   };
+}
+
+// Keep the single scan on the hot path. Only a confirmed timeout with
+// exact rolling partitions permits serial retries after the child closes.
+async function scanTodayPartitions(clients, anchor, scan, signal) {
+  const timedOutClients = [];
+  let timeout;
+  try {
+    return { byClient: (await scan(clients)).byClient, timedOutClients };
+  } catch (error) {
+    throwIfAborted(signal);
+    if (error.code !== 'ETIMEDOUT') throw error;
+    timeout = error;
+  }
+  const requested = clients.split(',');
+  if (requested.length < 2 || !canTargetTodayPartitions(anchor, requested)) throw timeout;
+
+  const byClient = Object.create(null);
+  for (const client of requested) {
+    let result;
+    try {
+      result = await scan(client);
+    } catch (error) {
+      throwIfAborted(signal);
+      if (error.code !== 'ETIMEDOUT') throw error;
+      timedOutClients.push(client);
+      byClient[client] = anchor.todayPartitions[client];
+      continue;
+    }
+    // Empty reports have an empty unattributed partition. Reject actual
+    // unattributed usage, another client's rows and unrecognized empties.
+    const partitions = result.byClient;
+    const unexpected = Object.keys(partitions).some(id => id !== client && id !== UNATTRIBUTED_USAGE_CLIENT);
+    const empty = Array.isArray(result.report?.entries) && result.report.entries.length === 0;
+    if (unexpected || periodHasUsage(partitions[UNATTRIBUTED_USAGE_CLIENT]) || (!partitions[client] && !empty)) {
+      throw new Error(`Invalid isolated Today report for ${client}`);
+    }
+    byClient[client] = partitions[client] || emptyPeriod();
+  }
+  if (timedOutClients.length === requested.length) throw timeout;
+  return { byClient, timedOutClients };
 }
 
 function completeTodayPartitions(partitions, clientsCsv) {
@@ -2409,6 +2471,8 @@ function startCollector(options) {
   let lastTickReasonCode = null;
   let lastTickFailureCode = null;
   let watchFallbackCode = null;
+  let watchFallbackDirectoryWatches;
+  let watchFallbackFileWatches;
   let lastWatchFailureCode = null;
   let tickHadFailure = false;
   let antigravitySourceScanDue = false;
@@ -2474,7 +2538,7 @@ function startCollector(options) {
       throwIfAborted(signal);
       if (reports) {
         const { periods, days } = readScanWindows(plan, reports);
-        const metadata = { resolveProjects: options.projectsEnabled !== false };
+        const metadata = { resolveProjects: options.projectsEnabled !== false, projectIdentityCache: new Map() };
         for (const report of Object.values(periods)) applyTokscaleSessionMetadata(report, metadata);
         Object.assign(next, periods);
         if (days.length) {
@@ -2485,10 +2549,11 @@ function startCollector(options) {
           }
         }
       } else {
+        const metadata = { resolveProjects: options.projectsEnabled !== false, projectIdentityCache: new Map() };
         for (const [period, flags] of [['today', ['--today']], ['month', ['--month']], ['allTime', ['--since', allTimeSince]]]) {
           next[period] = await scan({ ...input, flags, commandTimeoutMs: period === 'allTime' ? allTimeScanTimeoutMs(options) : commandTimeoutMs });
           throwIfAborted(signal);
-          applyTokscaleSessionMetadata(next[period], { resolveProjects: options.projectsEnabled !== false });
+          applyTokscaleSessionMetadata(next[period], metadata);
         }
       }
       next.graph = null;
@@ -2903,6 +2968,7 @@ function startCollector(options) {
         agentRuntime,
         osInfo: deviceOsInfo,
         now: collectedAt,
+        retryClock: options.now ?? Date.now,
         expectedCalendarKey: tickCalendarKey,
         includeHistory,
         qoderHistoryChanged,
@@ -3237,7 +3303,16 @@ function startCollector(options) {
       lastTickDurationMs = Math.max(0, tickFinishedAt - tickStartedAt);
       lastTickFailureCode = null;
       tickHadFailure = false;
-      if (scansAntigravity) {
+      // An isolated timeout published the other clients only. Keep the
+      // missed work pending without starting a new debounce or idle poll.
+      if (captured?.timedOutClients.length) {
+        if (retryIntervalActivity) intervalActivity.record(captured.timedOutClients);
+        if (watchTriggersCollection) {
+          scheduledUsageWatch = true;
+          liveBatch.record(captured.timedOutClients);
+        }
+      }
+      if (scansAntigravity && !captured?.timedOutClients.includes('antigravity')) {
         antigravitySourceScanDue = false;
         if (!anchored && antigravityStartupSync === 'synced') antigravityStartupSync = null;
       }
@@ -3250,7 +3325,7 @@ function startCollector(options) {
       }
       // A newly written Senpi header can expose a different project's child
       // tree during an anchored Today tick, before the fallback interval.
-      if (!anchored || trackedClients.has('senpi') || JSON.stringify(customCodexHomes()) !== watchedCodexHomes) setupWatchers();
+      if (!anchored || (trackedClients.has('senpi') && (!watchEvent || targetClients.length === 0 || targetClients.includes('senpi'))) || JSON.stringify(customCodexHomes()) !== watchedCodexHomes) setupWatchers();
       initialCollectionComplete = true;
       retryIntervalActivity = false;
       if (skipAntigravitySync) {
@@ -3560,6 +3635,9 @@ function startCollector(options) {
     if (!WATCH_DESCRIPTOR_ERROR_CODES.has(error?.code)) return;
     watchDescriptorFallback = true;
     watchFallbackCode = error.code;
+    // Only the macOS native watcher counts its watches.
+    watchFallbackDirectoryWatches = error.directoryWatches;
+    watchFallbackFileWatches = error.fileWatches;
     emitDiagnosticEvent({
       subsystem: 'watcher',
       code: 'watcher-polling-fallback',
@@ -3580,7 +3658,9 @@ function startCollector(options) {
     const watchOptions = {
       ...sourceOptions,
       antigravityAcpPaths,
-      ...(trackedClients.has('antigravity') ? { orcaUserDataDirs: orcaUserDataDirs(sourceOptions) } : {}),
+      ...(trackedClients.has('antigravity') || trackedClients.has('opencode')
+        ? { orcaUserDataDirs: orcaUserDataDirs(sourceOptions) }
+        : {}),
       codexHomes: customCodexHomes(),
       qoderMigrationSources: trackedClients.has('qoder') ? qoderMigrationWatchSources(sourceOptions) : [],
       ...(trackedClients.has('senpi') ? { senpiSources: senpiWatchSources(sourceOptions) } : {})
@@ -3596,7 +3676,9 @@ function startCollector(options) {
       Object.entries(watchRoots)
         .map(([client, dirs]) => [client, dirs.map(canonicalWatchPath)])
     );
-    const copilotExporter = rootsByClient.copilot ? copilotExporterWatch(os.homedir()) : null;
+    const copilotExporter = rootsByClient.copilot
+      ? copilotExporterWatch(sourceOptions.homeDir || os.homedir(), sourceOptions.env, sourceOptions.platform)
+      : null;
     const attributionOptions = { ...watchOptions, copilotExporter };
     // Watch targets and attribution prefixes are the same list everywhere except
     // a custom Copilot exporter, whose parent must be watched without becoming a
@@ -3929,6 +4011,8 @@ function startCollector(options) {
       watchEnabled,
       watchMode,
       watchFallbackCode,
+      watchFallbackDirectoryWatches,
+      watchFallbackFileWatches,
       lastWatchFailureCode,
       tickInFlight,
       tickPending,
@@ -3987,11 +4071,17 @@ function startCollector(options) {
     }, options.sessionActivityTimers);
     activityScheduler.start();
   }
-  if (trackedClients.has('codex') && options.codexLocalUsageEnabled !== false
-    && (options.codexDotsEnabled === true || (options.codexDotsEnabled === undefined
-      && (options.env || process.env).TOKEN_MONITOR_CODEX_LOCAL_USAGE === '1'))) {
+  const collectorEnv = options.env || process.env;
+  // Saved widget selections win; the headless agent has only its environment.
+  const codexWorkUsage = options.codexDotsEnabled === true
+    || (options.codexDotsEnabled === undefined && collectorEnv.TOKEN_MONITOR_CODEX_LOCAL_USAGE === '1');
+  const codexCloudUsage = options.codexCloudEnabled === true
+    || (options.codexCloudEnabled === undefined && collectorEnv.TOKEN_MONITOR_CODEX_CLOUD_USAGE === '1');
+  if (trackedClients.has('codex') && options.codexLocalUsageEnabled !== false && (codexWorkUsage || codexCloudUsage)) {
     codexLocalSource = createLocalUsageSource({
       ...sourceOptions,
+      workUsage: codexWorkUsage,
+      cloudUsage: codexCloudUsage,
       agentRuntime: options.agentRuntime,
       store: options.codexLocalUsageStore,
       onChange() {

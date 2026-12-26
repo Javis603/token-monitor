@@ -31,6 +31,7 @@ const readAllTimeProjects = window.TokenMonitorProjectRows?.createPagedProjectRe
 
 const skylineApi = window.TokenMonitorActivitySkyline3D;
 const topologyBeamsApi = window.TokenMonitorTopologyBeams;
+const recapViewApi = window.TokenMonitorRecapView;
 const rendererDom = window.TokenMonitorDomReconcile.create();
 
 // Canonical brand colours captured before overrides (clientColors is shared by reference).
@@ -52,6 +53,8 @@ const els = {
   trendsPane: document.getElementById('trendsPane'),
   activityPane: document.getElementById('activityPane'),
   subscriptionsPane: document.getElementById('subscriptionsPane'),
+  leaderboardPane: document.getElementById('leaderboardPane'),
+  recapPane: document.getElementById('recapPane'),
   heroActive: document.getElementById('dashHeroActive'),
   heroTokens: document.getElementById('dashHeroTokens'),
   heroApprox: document.getElementById('dashHeroApprox'),
@@ -231,6 +234,8 @@ const topologyBeamEdgeEls = new Map();
 let skylineController = null;
 let skylineResizeObserver = null;
 let skylineHintDismissed = false;
+let recapController = null;
+let recapPlayWanted = false;
 let lastRenderedTab = state.tab;
 let activeHover = null;
 let spotlightFrame = 0;
@@ -571,6 +576,7 @@ function applyFontSettings(settings) {
   });
   root.setProperty('--ui-font', interfaceFont);
   root.setProperty('--display-font', displayFont);
+  root.setProperty('--ui-text-scale', String(fontSettingsApi.textScaleForSize(settings?.textSize)));
 }
 
 function applyThemeColors(overrides) {
@@ -620,6 +626,21 @@ function formatCostCompact(usd, unpricedTokens) {
     effectiveCompactTokenUnits(),
     state.locale
   );
+}
+
+// Cents say nothing beside three whole digits, and the recap sets money large.
+function formatRecapCost(usd) {
+  const amount = currencyApi.convertUsd(usd, state.currency);
+  const units = effectiveCompactTokenUnits();
+  const whole = amount >= 100 && amount < compactTokenApi.compactTokenUnitThreshold(units, state.locale);
+  return compactMoneyApi.formatCompactCurrencyFromUsd(usd, state.currency, units, state.locale, whole ? { fractionDigits: 0 } : {});
+}
+
+// Beside a token count written out in full. Cents are kept or dropped by where
+// the running amount ends, so its last digits do not vanish on the way there.
+function formatRecapCostInFull(usd, finalUsd) {
+  const whole = currencyApi.convertUsd(finalUsd, state.currency) >= 100;
+  return currencyApi.formatCurrencyAmount(currencyApi.convertUsd(usd, state.currency), state.currency, whole ? 0 : undefined);
 }
 
 function formatResetShort(resetsAt) {
@@ -4130,7 +4151,9 @@ function syncedSessionPagesKeyFor(stats, periodKey) {
 function isSyncedSessionPagesLoaded(stats = state.stats, periodKey = state.periodKey) {
   const key = syncedSessionPagesKeyFor(stats, periodKey);
   const entry = syncedSessionPagesByPeriod.get(periodKey);
-  return Boolean(key && entry?.key === key && (!entry.derived || entry.detailsAvailable));
+  if (!key || entry?.key !== key) return false;
+  return !entry.derived || entry.detailsAvailable
+    || (state.selectedDeviceId !== 'all' && entry.detailDeviceIds?.includes(state.selectedDeviceId) === true);
 }
 
 let renderedFixedCalendar = null;
@@ -4198,7 +4221,8 @@ function attachSyncedSessionPages(stats) {
     if (entry?.derived === true) {
       // Keep the last available projection during a refresh of the same calendar range.
       // The exact revision check still blocks transcript reads while ownership is pending.
-      if (!revisionsKey || entry.calendarKey !== syncedPeriodCalendarKey(stats, periodKey)) {
+      if (!revisionsKey || (entry.devicesOnly && entry.revisionsKey !== revisionsKey)
+        || entry.calendarKey !== syncedPeriodCalendarKey(stats, periodKey)) {
         syncedSessionPagesByPeriod.delete(periodKey);
         continue;
       }
@@ -4225,14 +4249,21 @@ function attachSyncedSessionPages(stats) {
       nextStats = {
         ...nextStats,
         ...(nextDevices !== nextStats.devices ? { devices: nextDevices } : {}),
-        periods: {
-          ...(nextStats.periods || {}),
-          [periodKey]: attachedPeriod
-        },
+        ...(entry.devicesOnly ? {
+          syncedFixedPeriodDeviceSessions: {
+            ...nextStats.syncedFixedPeriodDeviceSessions, [periodKey]: attachedSessions
+          }
+        } : {
+          periods: { ...nextStats.periods, [periodKey]: attachedPeriod }
+        }),
         syncedFixedPeriodDeviceWindows: {
           ...(nextStats.syncedFixedPeriodDeviceWindows || {}),
           [periodKey]: Object.fromEntries(entry.devices.filter(device => device.range)
             .map(device => [device.deviceId, device.range]))
+        },
+        syncedFixedPeriodDetailDeviceIds: {
+          ...nextStats.syncedFixedPeriodDetailDeviceIds,
+          [periodKey]: entry.revisionsKey === revisionsKey ? entry.detailDeviceIds : []
         },
         syncedFixedPeriodDetailsAvailable: {
           ...(nextStats.syncedFixedPeriodDetailsAvailable || {}),
@@ -4381,7 +4412,7 @@ function ensureSyncedSessionPages(targetPeriodKey = state.periodKey) {
   const request = { key, calendarKey };
   syncedSessionPagesRequests.set(periodKey, request);
   void Promise.resolve()
-    .then(() => window.tokenMonitor.getSyncedFixedPeriod(snapshot.id, snapshot.source, periodKey))
+    .then(() => window.tokenMonitor.getSyncedFixedPeriod(snapshot.id, snapshot.source, periodKey, { includeDevicePeriods: derived }))
     .catch(() => null)
     .then((result) => {
       if (syncedSessionPagesRequests.get(periodKey) !== request) return;
@@ -4390,7 +4421,8 @@ function ensureSyncedSessionPages(targetPeriodKey = state.periodKey) {
         if (state.periodKey === periodKey) ensureSyncedSessionPages();
         return;
       }
-      if (derived && result?.period && result.status === 'ready') {
+      const devicesOnly = result?.status === 'devicesOnly';
+      if (derived && result?.period && (result.status === 'ready' || devicesOnly)) {
         // Preserve a complete projection through a temporary failure. Partial totals
         // are still useful on a cold load, and the next refresh can retry this revision.
         if (result.detailsAvailable !== true && existing?.detailsAvailable && existing.calendarKey === calendarKey) return;
@@ -4398,6 +4430,8 @@ function ensureSyncedSessionPages(targetPeriodKey = state.periodKey) {
           key,
           revisionsKey,
           derived: true,
+          devicesOnly,
+          detailDeviceIds: result.detailDeviceIds,
           calendarKey,
           snapshot: { id: snapshot.id, source: snapshot.source },
           period: result.period,
@@ -4411,7 +4445,7 @@ function ensureSyncedSessionPages(targetPeriodKey = state.periodKey) {
         state.stats = applyLocalSessionActivity(attached);
         state.motion = 'update';
         render();
-        if (result.detailsAvailable) syncOpenSessionDrawer(periodKey, result.period.sessions || null, snapshot);
+        if (isSyncedSessionPagesLoaded(state.stats, periodKey)) syncOpenSessionDrawer(periodKey, result.period.sessions || null, snapshot);
       } else if (!derived && result?.detailsAvailable && result?.period?.sessions) {
         syncedSessionPagesByPeriod.set(periodKey, {
           key,
@@ -4433,7 +4467,7 @@ const allTimeSessions = allTimeSessionsApi?.createAllTimeSessionsLoader
   ? allTimeSessionsApi.createAllTimeSessionsLoader({
       fetchSessions: (snapshotId) => window.tokenMonitor.getAllTimeSessions(snapshotId),
       currentSnapshot: () => state.stats?.snapshot,
-      needed: () => (state.periodKey === 'allTime' || state.drawer?.detailPeriodKey === 'allTime')
+      needed: () => (state.periodKey === 'allTime' || state.tab === 'recap' || state.drawer?.detailPeriodKey === 'allTime')
         && typeof window.tokenMonitor?.getAllTimeSessions === 'function',
       projectSessions: (sessions) => (
         state.settings?.sessionTitlesEnabled === false && sessionTitleDisplayApi?.withoutSessionTitles
@@ -4567,7 +4601,7 @@ function applyIncomingStats(nextStats, { expectedPushSeq = null, fromPush = fals
       }
     } else {
       const stillOmitted = state.stats?.sessionDetailsOmitted?.[drawerPeriodKey] > 0;
-      const authoritativeSessions = stillOmitted
+      const authoritativeSessions = stillOmitted || syncedSessionPagesByPeriod.get(drawerPeriodKey)?.devicesOnly
         ? (syncedSessionPagesByPeriod.get(drawerPeriodKey)?.sessions || null)
         : (state.stats?.periods?.[drawerPeriodKey]?.sessions || null);
       syncOpenSessionDrawer(drawerPeriodKey, authoritativeSessions, state.stats?.snapshot || null);
@@ -4634,6 +4668,143 @@ function getDashboardSubscriptions() {
     hideTooltip
   });
   return dashboardSubscriptionsInstance;
+}
+
+let dashboardLeaderboard = null;
+function connectDashboardLeaderboard() {
+  const tabs = document.getElementById('leaderboardPeriods');
+  document.getElementById('leaderboardTab').classList.remove('hidden');
+  const selects = window.TokenMonitorAppSelects.mount({ document, t, fonts: fontSettingsApi, root: document.getElementById('leaderboardBody') });
+  window.addEventListener('unload', () => selects.destroy(), { once: true });
+  dashboardLeaderboard = window.TokenMonitorLeaderboardView.createLeaderboardView({
+    document, api: window.tokenMonitor, storage: localStorage, charts, domApi: window.TokenMonitorDomReconcile,
+    els: { panel: document.getElementById('leaderboardBody'), headline: document.getElementById('leaderboardHeadline'), tabs, shell: els.leaderboardPane, scroller: els.stage },
+    translate: t, getLocale: () => state.locale, formatTokens: formatCompact, formatFullTokens: formatExactTokens, formatCost: window.TokenMonitorLeaderboardView.costFormatter(currencyApi, () => state.currency),
+    toolLabel: id => window.TokenMonitorClientCatalog.CLIENT_LABELS[id] || id, toolColor: id => charts.clientColors[id] || charts.clientColors.default,
+    hasToolIcon: id => window.TokenMonitorVendorPresentation.VENDOR_IDS.includes(id), monthLabel,
+    counters: window.TokenMonitorRowNumberMotion.create({
+      numbers: window.TokenMonitorTokenNumberAnimation, mode: () => state.settings?.tokenNumberAnimation, reducedMotion: prefersReducedMotion, format: formatExactTokens, clock: window
+    }),
+    wide: { onPaint: syncSegIndicator }
+  });
+}
+
+function scopedRecapHistory() {
+  const effectiveDeviceId = state.overview?.fleet
+    ? (state.overview.fleet.isFleetMode && state.overview.activeMachine ? state.overview.activeMachine.deviceId : 'all')
+    : state.selectedDeviceId;
+  const history = effectiveDeviceId === 'all'
+    ? state.history
+    : (state.history?.deviceHistories?.find((d) => String(d?.deviceId || '').trim() === effectiveDeviceId)?.history
+        || state.overview?.scopedHistory
+        || modelApi?.selectScopedHistory?.(state.history, effectiveDeviceId));
+  return { effectiveDeviceId, history };
+}
+
+// What a year's recap can only learn during that year, by device and year. Kept
+// on this device: losing it costs a finished year two of its figures.
+const RECAP_YEAR_NOTES_KEY = 'tokenMonitor.recapYearNotes';
+
+function storedRecapYearNotes() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(RECAP_YEAR_NOTES_KEY) || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+// Two hubs can each know a device by the same id, usually its host name.
+function recapNotesKey(deviceId) {
+  const { hubMode, hubUrl } = state.settings || {};
+  return `${hubMode === 'client' ? hubUrl : hubMode}:${deviceId}`;
+}
+
+function noteRecapYears(history) {
+  const noteYear = window.TokenMonitorRecapModel?.noteYear;
+  if (!noteYear) return;
+  const notes = storedRecapYearNotes();
+  let changed = false;
+  for (const { deviceId, history: own } of [{ deviceId: 'all', history }, ...(history?.deviceHistories || [])]) {
+    const key = recapNotesKey(deviceId);
+    const kept = notes[key];
+    const next = noteYear(own, kept);
+    if (!next || next === kept) continue;
+    notes[key] = next;
+    changed = true;
+  }
+  if (!changed) return;
+  try {
+    localStorage.setItem(RECAP_YEAR_NOTES_KEY, JSON.stringify(notes));
+  } catch (_) {}
+}
+
+function renderRecap() {
+  if (!els.recapPane || !recapViewApi) return;
+  recapController ??= recapViewApi.createRecapController({
+    container: els.recapPane,
+    t,
+    getTodayKey: todayKey,
+    formatTokens: formatCompact,
+    formatDuration: formatDurationCompact,
+    formatCost: formatRecapCost,
+    formatCostInFull: formatRecapCostInFull,
+    clientLabel: modelApi.clientDisplayLabel,
+    clientIcon: (id) => (window.TokenMonitorVendorPresentation?.ROW_ICON_MASKS?.[id] ? `row-icon-${id}` : ''),
+    vendorColor: (id) => (Object.hasOwn(charts.clientColors, id) ? charts.clientColors[id] : charts.clientColors.default),
+    copyImage: window.tokenMonitor.dashboard?.copyImage,
+    saveImage: window.tokenMonitor.dashboard?.saveImage,
+    reduceMotion: prefersReducedMotion
+  });
+  const { effectiveDeviceId, history } = scopedRecapHistory();
+  allTimeSessions?.ensure?.();
+  ensureSyncedSessionPages?.('allTime');
+  const recapStats = state.stats?.allTimeProjectRevisions && readAllTimeProjects
+    ? readAllTimeProjects(state.stats, state.settings)
+    : state.stats;
+  const periodData = recapStats?.periods?.allTime;
+  // Asked for only when the story is told anew: a row for every session there
+  // has ever been would hold up the picture each time usage arrives.
+  const recapSessions = () => (periodData
+    ? modelApi.buildSessionList({
+        stats: recapStats,
+        periodData,
+        periodKey: 'allTime',
+        selectedDeviceId: effectiveDeviceId,
+        settings: state.settings,
+        statsMode: state.statsMode
+      })
+    : []);
+  /** @type {Record<string, string>} */
+  const deviceNames = {};
+  for (const dev of [...(state.stats?.devices || []), ...(state.overview?.fleet?.devices || [])]) {
+    const id = String(dev?.deviceId || dev?.id || '').trim();
+    const name = String(dev?.displayName || dev?.deviceName || dev?.name || '').trim();
+    if (id && name) deviceNames[id] ??= name;
+  }
+  // Subscriptions are bought for every device, so one device has no return of its own.
+  const values = effectiveDeviceId === 'all' ? getDashboardSubscriptions()?.getYearValues() || {} : {};
+  const paletteKey = themePresetsApi.themePaletteKey(state.settings, nativeMaterialState.colorScheme);
+  if (recapPlayWanted) {
+    recapPlayWanted = false;
+    recapController.playFromStart();
+  }
+  recapController.update({
+    history,
+    sessions: recapSessions,
+    sessionWeight: window.TokenMonitorRecapModel.weighSessions(recapStats, effectiveDeviceId, window.TokenMonitorSessionLive?.isGrokBotSession),
+    titlesKey: String(state.settings?.sessionTitlesEnabled !== false),
+    deviceNames,
+    namesKey: JSON.stringify(deviceNames),
+    sourceKey: state.stats?.snapshot?.source ?? null,
+    deviceId: effectiveDeviceId,
+    values,
+    yearNotes: storedRecapYearNotes()[recapNotesKey(effectiveDeviceId)],
+    locale: state.locale,
+    formatKey: `${state.currency}:${effectiveCompactTokenUnits()}`,
+    lookKey: JSON.stringify([themePresetsApi.themePalette(state.settings, paletteKey), state.settings?.vendorColors, state.settings?.textSize, document.documentElement.style.getPropertyValue('--display-font')])
+  });
+  recapController.setActive(!document.hidden && state.tab === 'recap');
 }
 
 function renderNow() {
@@ -4720,9 +4891,12 @@ function renderNow() {
     : cardRateSamples;
   globalThis.SystemMonitor?.dashboard(systemOpen, state.selectedDeviceId, overview?.fleet?.machines || [],
     systemRateSamples, effectiveCompactTokenUnits());
+  els.recapPane?.classList.toggle('hidden', state.tab !== 'recap');
+  els.leaderboardPane?.classList.toggle('hidden', state.tab !== 'leaderboard');
+  if (state.tab !== 'leaderboard') dashboardLeaderboard?.hide();
   dashboardPlugins?.sync();
   if (els.periodSelect) {
-    const periodOff = state.tab === 'subscriptions' || state.tab === 'system';
+    const periodOff = ['subscriptions', 'system', 'recap', 'leaderboard'].includes(state.tab);
     els.periodSelect.classList.toggle('is-off', periodOff);
     els.periodSelect.inert = periodOff;
   }
@@ -4738,10 +4912,12 @@ function renderNow() {
   syncSegmentSelection(els.workModeBtns, 'work', state.workMode);
 
   if (state.tab === 'subscriptions') {
+    if (typeof recapController !== 'undefined') recapController?.setActive?.(false);
     heatmapMotionGeneration += 1;
     els.heatmap.classList.remove('is-motion-pending');
     getDashboardSubscriptions()?.render(els.subscriptionsPane, { entry: lastRenderedTab !== state.tab });
   } else if (state.tab === 'trends') {
+    if (typeof recapController !== 'undefined') recapController?.setActive?.(false);
     heatmapMotionGeneration += 1;
     els.heatmap.classList.remove('is-motion-pending');
     const history = trendHistory();
@@ -4755,17 +4931,27 @@ function renderNow() {
       ? overview.dailyLedger
       : modelApi.buildDailyLedger(projected, state.stackBy);
     renderDailyLedger({ dailyLedger }, state.stackBy, selection);
+  } else if (state.tab === 'recap') {
+    heatmapMotionGeneration += 1;
+    els.heatmap.classList.remove('is-motion-pending');
+    if (typeof renderRecap === 'function') renderRecap();
   } else if (state.tab === 'activity') {
+    if (typeof recapController !== 'undefined') recapController?.setActive?.(false);
     renderActivity(overview, cardRateSamples);
+  } else {
+    if (typeof recapController !== 'undefined') recapController?.setActive?.(false);
+    if (state.tab === 'leaderboard') dashboardLeaderboard?.show();
   }
 
   syncAllSegIndicators({ animate: !prefersReducedMotion() });
   if (lastRenderedTab !== state.tab) {
     lastRenderedTab = state.tab;
-    const targets = state.tab === 'subscriptions'
+    const targets = state.tab === 'leaderboard' ? els.leaderboardPane.children : state.tab === 'subscriptions'
       ? (els.subscriptionsPane?.querySelectorAll('.dash-subs-top > *, .dash-subs-catalog') || [])
       : state.tab === 'trends'
         ? els.trendsPane.querySelectorAll('.dash-trends-open, .dash-ledger-open')
+        : state.tab === 'recap'
+          ? els.recapPane?.querySelectorAll('.dash-recap-shell') || []
         : els.activityPane.querySelectorAll('.dash-hero-band, .dash-visual-band, .dash-cards, .dash-lower-band');
     if (!state.tab.startsWith('plugin:')) animateSectionReveal(targets);
   }
@@ -4806,6 +4992,7 @@ function handleDashboardVisibilityChange() {
     if (typeof state !== 'undefined' && state.stageView === 'flow' && state.overview?.topology) {
       layoutTopologyLinks(state.overview.topology);
     }
+    if (typeof recapController !== 'undefined') recapController?.setActive?.(typeof state !== 'undefined' && state.tab === 'recap');
     return;
   }
   state.flowTooltipWarmUntil = 0;
@@ -4813,6 +5000,7 @@ function handleDashboardVisibilityChange() {
     clearTopologyFocus();
     hideTooltip();
   }
+  if (typeof recapController !== 'undefined') recapController?.setActive?.(false);
   if (typeof topologyBeams !== 'undefined') topologyBeams?.stop?.(true);
   if (dashboardRefreshFrame) cancelAnimationFrame(dashboardRefreshFrame);
   dashboardRefreshFrame = 0;
@@ -5280,6 +5468,7 @@ async function pullDashboardData({ manual = false } = {}) {
   if (seq > appliedHistoryRequestSeq && acceptHistory) {
     appliedHistoryRequestSeq = seq;
     state.history = history;
+    if (typeof noteRecapYears === 'function') noteRecapYears(history);
     state.motion = state.overview ? 'update' : 'entry';
     render();
   }
@@ -5378,12 +5567,14 @@ async function boot() {
   syncDashboardSettings(settings);
   populatePeriodSelect();
   populateRangeSelect();
+  if (appInfo?.leaderboardAvailable) connectDashboardLeaderboard();
   const streamSourceGeneration = statsSourceGeneration;
   try {
     const streamStatus = await window.tokenMonitor.getStreamStatus?.();
     if (streamSourceGeneration === statsSourceGeneration && streamStatus?.mode) state.statsMode = streamStatus.mode;
   } catch (_) {}
-  render();
+  if (new URLSearchParams(window.location.search).get('recap') === 'play') playRecap();
+  else render();
   document.fonts?.ready?.then?.(() => syncAllSegIndicators({ animate: false })).catch(() => {});
   await refresh();
   dashboardReady = true;
@@ -5672,24 +5863,43 @@ document.addEventListener('pointerdown', (ev) => {
 els.stage?.addEventListener('scroll', hideTooltip, { passive: true });
 
 window.tokenMonitor.onSystemMetric?.(metric => {
+  closeDrawer({ restoreFocus: false });
   state.selectedDeviceId = 'all';
-  state.tab = 'system';
-  syncSegmentSelection(els.tabsContainer.querySelectorAll('[data-tab]'), 'tab', state.tab);
   globalThis.SystemMonitor.focus(metric, state.settings?.deviceId);
-  render();
+  openTab('system');
+});
+
+document.getElementById('recapTab')?.addEventListener('pointerdown', () => {
+  if (!recapController) recapViewApi?.prime();
 });
 
 els.tabsContainer.addEventListener('click', event => {
   const tab = event.target.closest('.dash-tab[data-tab]');
   if (!tab) return;
   if (state.tab === tab.dataset.tab) return;
+  openTab(tab.dataset.tab);
+  // Found without the widget's invitation, which then has nothing left to say.
+  if (state.tab === 'recap') window.tokenMonitor.recap?.seen();
+});
+
+function openTab(id) {
+  if (id === 'recap' && !recapController) recapViewApi?.prime();
   hideTooltip();
-  state.tab = tab.dataset.tab;
+  state.tab = id;
   state.motion = 'entry';
   syncSegmentSelection(els.tabsContainer.querySelectorAll('[data-tab]'), 'tab', state.tab);
   syncSegIndicator(els.tabsContainer);
   render();
-});
+}
+
+/** Asked for outside the Dashboard, where the year on offer is that of every device. */
+function playRecap() {
+  closeDrawer({ restoreFocus: false });
+  state.selectedDeviceId = 'all';
+  recapPlayWanted = true;
+  openTab('recap');
+}
+window.tokenMonitor.recap?.onPlay(playRecap);
 
 function updateTrendSelection() {
   hideTooltip();
@@ -6277,7 +6487,10 @@ window.addEventListener('keydown', (ev) => {
   }
 });
 
-els.refreshBtn.addEventListener('click', () => { void manualRefresh(); });
+els.refreshBtn.addEventListener('click', () => {
+  if (state.tab === 'leaderboard') void dashboardLeaderboard?.refresh();
+  void manualRefresh();
+});
 els.minBtn.addEventListener('click', () => window.tokenMonitor.dashboard.minimize());
 els.closeBtn.addEventListener('click', () => window.tokenMonitor.dashboard.close());
 
@@ -6382,6 +6595,7 @@ window.addEventListener('resize', () => {
   setDeviceMenuOpen(false);
   syncAllSegIndicators({ animate: false });
   skylineController?.resize?.();
+  recapController?.resize?.();
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => { state.motion = 'none'; render(); }, 120);
 });

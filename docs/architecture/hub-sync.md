@@ -13,6 +13,8 @@ Explicit JSON files retain atomic replacement. Opt-in batching uses a fixed firs
 
 **Node Hub shutdown.** `stop()` closes HTTP/direct-ingest admission before ending response-owned SSE streams, flushes before draining admitted HTTP bodies, and flushes again afterward. Force-close lingering connections after the drain timer; event-loop load can delay timers, so they are not hard bounds. Concurrent stops share completion; final-save failures reject without discarding pending data. Clear batch timers on stop and re-arm retained data on successful restart. Standalone signal handlers use this lifecycle and report failures. The [API reference](../API.md) defines client-visible shutdown behavior.
 
+**HTTPS Host pairing.** An optional HTTPS address in Host settings selects a same-machine reverse proxy. The embedded Hub listens on loopback with its shared-secret gate and advertises only the configured HTTPS address. The proxy terminates TLS and must support streaming `/api/stats/stream`. A malformed saved address stops Host startup so it cannot expose a plaintext LAN listener. A blank address selects direct LAN hosting.
+
 ## Device updates
 
 `DeviceState` combines collected usage, runtime metadata and limits. [Limits-only updates](../API.md#limits-only-updates) preserve usage time. Node and Worker normalize on ingest and aggregate on read without provider credentials.
@@ -43,7 +45,7 @@ When supported, publish 31 local dates together only if they reconstruct the acc
 
 ### Reading
 
-Verify the calendar and published revision before combining devices. Use the local scan captured with displayed stats in Hub Client and iCloud modes. History supplies missing totals and Trends. For Yesterday, Week, Last 7 days and Last 30 days, Edge Dock prefers matching local collector ranges or resolved device ranges in sync mode before falling back to History. Sessions and Projects require exact detail for every contributor. A matching History snapshot with zero tokens and zero cost proves a device contributes nothing. Open transcripts only for local sessions.
+Verify the calendar and published revision before combining devices. Use the local scan captured with displayed stats in Hub Client and iCloud modes. History supplies missing totals and Trends. For Yesterday, Week, Last 7 days and Last 30 days, Edge Dock prefers matching local collector ranges or resolved device ranges in sync mode before falling back to History. Sessions and Projects require exact detail for every contributor through the day of its latest snapshot. If retained History has usage after that day, use History for that device and leave detail unavailable. Accounting queries require the full range. A matching History snapshot with zero tokens and zero cost proves a device contributes nothing. Open transcripts only for local sessions. The Dashboard can show a single device’s verified pages or History independently when another device lacks coverage. Device-only results carry session ownership and per-device periods without a fleet total. Keep aggregate detail unavailable until every contributor is covered.
 
 Warm visible tabs serially. During refresh keep a complete snapshot with its own totals only while source, devices, calendar and settings match.
 

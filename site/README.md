@@ -2,7 +2,7 @@
 
 Run `npm ci --prefix site`, `npm run build --prefix site`, then `npm test --prefix site`. Serve `_site/` with any local static server to inspect the production output, including generated references. The build does not publish; `.github/workflows/pages.yml` handles deployment from main.
 
-The landing page and six-language guides are editable HTML under `site/`; shared documentation navigation, language and copy behavior live in `scripts/docs.js`. Keep the guide examples executable and describe the supported product behavior. Do not add research history or inspiration comparisons to user-facing instructions.
+The landing page and six-language guides are editable HTML under `site/`; shared documentation navigation, language and copy behavior live in `scripts/docs.js`. Docs and leaderboard share the landing page's `styles/site/foundation.css`, `styles/site/closing.css`, header and footer. Keep the guide examples executable and describe the supported product behavior. Do not add research history or inspiration comparisons to user-facing instructions.
 
 ## Embedded App pages
 
@@ -15,6 +15,12 @@ Update the captures in `assets/hero-{dashboard,widget}-<language>.webp` when the
 Use a CSS viewport of 1180 × 760 for `dashboard/dashboard.html?embed=hero&lang=<language>` and 340 × 650 for `index.html?embed=hero-widget&lang=<language>`, under `app/src/electron/renderer/`. Keep that viewport size for both captures and set the device scale to 2 for the `-2x.webp` variant. Preserve transparency and compare each capture with the first live render on the homepage.
 
 The full desktop demo keeps its wallpaper visible while the menu bar, tray widget, Notch and Edge Dock prepare. It reveals them together after their first populated renders. The menu bar reserves room for its quota image and clock so their updates do not reposition the tray widget.
+
+## Leaderboard
+
+`leaderboard.html`, `scripts/leaderboard.js` and `styles/leaderboard.css` are the public community ranking. `build-leaderboard.mjs` adds the page, its sitemap entry and the header links only when `TOKEN_MONITOR_LEADERBOARD_URL` names the [service](../leaderboard/README.md), so an ordinary build publishes none of them. The header and footer come from `index.html` and most wording from the App's translations. `scripts/leaderboardText.js` holds what only the page needs.
+
+Signing in only tells the page who is reading, so it can show their own place. The service sends the browser to GitHub and back with the name after `#`; the page keeps it in the browser with the followed people. Nothing on this page needs a session.
 
 ## Reading routes
 

@@ -895,7 +895,7 @@ export class HubDO {
     }
 
     if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/api/devices') {
-      const devices = await this.listDevices();
+      const devices = hubProtocol.devicesForRequest(await this.listDevices(), url.searchParams);
       const presentation = (await this.getSyncSettings('limitAccountPresentation')).value;
       return jsonResponse(200, projectLimitPlanLabels({ devices: devices.map(fixedRangeUploads.withoutFixedRangeObservation) }, presentation), {}, request);
     }

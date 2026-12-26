@@ -83,7 +83,9 @@ async function pump() {
             type: 'error',
             revision,
             message: error?.message || String(error),
-            code: error?.code || ''
+            code: error?.code || '',
+            directoryWatches: error?.directoryWatches,
+            fileWatches: error?.fileWatches
           }));
           // `ready` is a notification, not a lifecycle step. Awaiting it here
           // held the pump for the length of an initial scan, so a configure

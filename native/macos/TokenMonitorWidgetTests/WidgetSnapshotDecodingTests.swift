@@ -383,16 +383,14 @@ final class WidgetSnapshotDecodingTests: XCTestCase {
         let snapshot = try decode("""
         {"schemaVersion":10,"generatedAt":"2026-07-17T09:00:00Z",
          "periods":{"day":{"tools":[{"id":"gemini","displayName":"Gemini CLI","totalTokens":29,"costUsd":0,"sharePercent":100}]}},
-         "vendors":{"gemini":{"icon":"gemini-cli","ink":true,"fullColor":true,"modelIcon":"gemini","modelColor":"#4285f4"}},
+         "vendors":{"gemini":{"color":"#4285f4","icon":"gemini-cli","modelIcon":"gemini"}},
          "status":{"isStale":false}}
         """)
         XCTAssertEqual(snapshot.tools.first?.id, "gemini")
         let palette = WidgetVendorPalette(styles: snapshot.vendors)
         XCTAssertEqual(palette.iconName(for: "gemini"), "gemini-cli")
         XCTAssertEqual(palette.iconName(for: "gemini", model: true), "gemini")
-        XCTAssertEqual(palette.ink(for: "gemini"), .adaptive)
-        XCTAssertEqual(palette.ink(for: "gemini", model: true), .hex("#4285f4"))
-        XCTAssertEqual(snapshot.vendors["gemini"]?.fullColor, true)
+        XCTAssertEqual(palette.ink(for: "gemini"), .hex("#4285f4"))
     }
 
     func testSnapshotWithoutPaletteOrToolNamesStillDecodes() throws {
@@ -523,6 +521,30 @@ final class WidgetSnapshotDecodingTests: XCTestCase {
             )
             XCTAssertEqual(WidgetFormat.cost(12.25, presentation: presentation), expected)
             XCTAssertEqual(WidgetFormat.windowValue(window), expected)
+        }
+    }
+
+    func testCompactTokensReachTrillionsInEveryUnitSystem() {
+        for (units, locale, expected) in [
+            ("western", "zh-TW", "1.2T"), ("localized", "en", "1.2T"),
+            ("localized", "zh-TW", "1.23兆"), ("localized", "zh-CN", "1.23万亿"),
+            ("localized", "ja", "1.23兆"), ("localized", "ko", "1.23조")
+        ] {
+            let presentation = WidgetPresentation(
+                currencyCode: "USD", currencySymbol: "$", currencyRate: 1,
+                numberStyle: "compact", compactTokenUnits: units,
+                showCost: true, locale: locale, theme: "system"
+            )
+            XCTAssertEqual(WidgetFormat.tokens(1_234_567_890_123, presentation: presentation), expected, locale)
+        }
+    }
+
+    func testCompactTokensMoveToTheNextUnitInsteadOfAThousandOfOne() {
+        for (value, expected) in [
+            (999, "999"), (1_000, "1.0K"), (999_949, "999.9K"), (999_950, "1.0M"),
+            (999_950_000, "1.0B"), (999_949_999_999, "999.9B"), (999_950_000_000, "1.0T")
+        ] {
+            XCTAssertEqual(WidgetFormat.tokens(value), expected)
         }
     }
 

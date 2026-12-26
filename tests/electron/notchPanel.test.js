@@ -1681,3 +1681,23 @@ test('Notch renders Codex numeric and unlimited credits and hides them when unch
   assert.equal(f.all('notch-limit-money').length, 0);
   assert.deepEqual(f.all('notch-limit-number').map(node => node.textContent), ['80']);
 });
+
+test('a sole third-party column is titled by its account while several keep the provider name', t => {
+  const f = panelFixture(t);
+  const row = (accountName, adapterId = 'custom') => ({
+    provider: 'thirdparty', adapterId, accountKey: `key-${accountName}`, accountName, accountLabel: accountName, status: 'ok',
+    windows: [{ kind: 'billing', metric: 'credits', label: 'Balance', remaining: 45.99, currency: 'CNY', showMeter: false }]
+  });
+  const names = (providers, hiddenAccounts = []) => {
+    f.panel.render({ ...payload(), cells: buildEdgeDockCells({ limits: { providers } },
+      { items: [{ type: 'limit', provider: 'thirdparty', hiddenAccounts }] }) });
+    f.panel.selectPage('limits');
+    return f.all('notch-limit-name').map(node => node.textContent);
+  };
+  const [provider] = names([row('work', 'newapi-account')]);
+  assert.notEqual(provider, 'work');
+  assert.deepEqual(names([row('Kimi')]), ['Kimi']);
+  assert.deepEqual(names([row('Kimi'), row('DeepSeek')]), [provider, provider]);
+  assert.deepEqual(f.all('notch-limit-account').map(node => node.textContent), ['Kimi', 'DeepSeek']);
+  assert.deepEqual(names([row('Kimi'), row('DeepSeek')], ['key-Kimi']), ['DeepSeek']);
+});
