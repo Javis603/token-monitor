@@ -769,11 +769,12 @@ test('a retained Antigravity subagent stays open through a missed catalog read',
     ] }),
     onAnchorComputed: (value) => { captured = value; }
   };
+  const makeAnchor = (summary) => ({ dateKey: localTodayKey(now), today: summary.today, month: summary.month,
+    allTime: summary.allTime, todayPartitions: captured.todayPartitions });
   const initial = await collectUsageOnce(options);
-  const anchor = { dateKey: localTodayKey(now), today: initial.today, month: initial.month,
-    allTime: initial.allTime, todayPartitions: captured.todayPartitions };
-  const watch = (deps = store.deps, time = now) => collectUsageOnce({
-    ...options, now: time, sessionMetadataDeps: deps, todayOnlyAnchor: anchor, targetClients: ['antigravity']
+  const anchor = makeAnchor(initial);
+  const watch = (deps = store.deps, time = now, baseline = anchor) => collectUsageOnce({
+    ...options, now: time, sessionMetadataDeps: deps, todayOnlyAnchor: baseline, targetClients: ['antigravity']
   });
   const assertState = (summary, turnEnded, state, time = now) => {
     assert.equal(summary.today.sessions[key], undefined);
@@ -807,9 +808,15 @@ test('a retained Antigravity subagent stays open through a missed catalog read',
   fs.renameSync(unavailablePath, store.dbPath);
   const restored = new sqlite.DatabaseSync(store.dbPath);
   store.handles.push(restored);
-  const completedAt = new Date(now.getTime() + 1_000);
+  const reopenedAgain = new Date(now.getTime() + 1_000);
+  assertState(await watch(store.deps, reopenedAgain), false, 'running', reopenedAgain);
+  const completedAt = new Date(now.getTime() + 2_000);
   restored.prepare('UPDATE conversation_summaries SET not_fully_idle = 0, last_modified_time = ?')
     .run(completedAt.toISOString());
+  const refreshed = await collectUsageOnce({ ...options, now: completedAt });
+  assertState(refreshed, true, 'ended', completedAt);
+  const refreshedAnchor = makeAnchor(refreshed);
+  assertState(await watch(unreadable, completedAt, refreshedAnchor), true, 'ended', completedAt);
   assertState(await watch(store.deps, completedAt), true, 'ended', completedAt);
 });
 

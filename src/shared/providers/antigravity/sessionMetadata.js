@@ -27,6 +27,7 @@ function resolveSqlite(deps = {}) {
 
 const titleCache = new Map();
 const recentTurnCache = new Map();
+const retainedTurnsByAnchor = new WeakMap();
 const conversationTurnCache = new Map();
 const STEP_DONE = 3;
 
@@ -246,11 +247,12 @@ function canReadTurns(dbPath) {
 // Anchored scans only reload today's usage. A resumed conversation can still
 // have all its tokens in earlier days, so query running rows and recent idle updates
 // instead of looking up every historical session on each watch tick.
-function readRecentTurns(home, deps, now) {
+function readRecentTurns(home, deps, now, anchor) {
   const turns = new Map();
   const sqlite = resolveSqlite(deps);
   if (typeof sqlite?.DatabaseSync !== 'function') return turns;
   const since = now - RUNNING_WINDOW_MS;
+  const previousTurns = retainedTurnsByAnchor.get(anchor);
   const unreadableTurns = new Map();
   for (const dbPath of antigravityConversationSummaryCandidates({ home, env: deps.env, antigravityAcpPaths: deps.antigravityAcpPaths })) {
     if (!canReadTurns(dbPath)) continue;
@@ -283,9 +285,11 @@ function readRecentTurns(home, deps, now) {
     for (const row of cached?.rows || []) {
       const turn = readTurn(row);
       if (!readable) {
-        // A missed read should not reapply the anchor's old completion.
-        // Keep only recent open subagent status without supplying activity.
-        if (turn?.turnEnded === false && turn.observedAt >= since && isCatalogSubagent(row)) {
+        // Reuse only a recent open status already selected for this anchor.
+        // A full scan may have confirmed a newer completion.
+        const previous = previousTurns?.get(row.conversation_id);
+        if (previous?.turnEnded === false && turn?.turnEnded === false
+          && turn.observedAt === previous.observedAt && turn.observedAt >= since && isCatalogSubagent(row)) {
           rememberTurn(unreadableTurns, row.conversation_id, { ...turn, inputAt: 0 });
         }
         continue;
@@ -299,6 +303,7 @@ function readRecentTurns(home, deps, now) {
   }
   // On equal timestamps, prefer a catalog that was readable this tick.
   for (const [id, turn] of unreadableTurns) rememberTurn(turns, id, turn);
+  if (anchor) retainedTurnsByAnchor.set(anchor, turns);
   return turns;
 }
 

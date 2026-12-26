@@ -1492,7 +1492,7 @@ async function collectUsageOnce(options) {
       }
       propagateTodayProjects(today, { month, allTime }, { ...localSessionMetadataDeps, t3Titles: anchor.t3Titles, scanTitleClears });
       if (trackedClientSet.has('antigravity')) {
-        retainedAntigravityTurns = readRecentAntigravityTurns(options.homeDir || os.homedir(), localSessionMetadataDeps, collectedAt.getTime());
+        retainedAntigravityTurns = readRecentAntigravityTurns(options.homeDir || os.homedir(), localSessionMetadataDeps, collectedAt.getTime(), anchor);
         projectRetainedAntigravityTurns(today, [month, allTime], retainedAntigravityTurns);
       }
       // A delegated child may be new today while its idle parent exists only in
