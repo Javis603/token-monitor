@@ -756,7 +756,7 @@ for (const [source, dir] of [
   });
 }
 
-test('a retained Antigravity subagent stays open through a missed catalog read', { skip: !sqlite }, async (t) => {
+test('a retained Antigravity subagent keeps its confirmed turn status through missed catalog reads', { skip: !sqlite }, async (t) => {
   const store = summaryStore(t);
   const { putSummary } = addParentSummaryColumns(store.db);
   const key = 'antigravity:child';
@@ -826,6 +826,22 @@ test('a retained Antigravity subagent stays open through a missed catalog read',
   const refreshedAnchor = makeAnchor(refreshed);
   assertState(await watch(unreadable, completedAt, refreshedAnchor), true, 'ended', completedAt);
   assertState(await watch(store.deps, completedAt), true, 'ended', completedAt);
+
+  const reopen = restored.prepare('UPDATE conversation_summaries SET not_fully_idle = ?, last_modified_time = ?');
+  reopen.run(1, completedAt.toISOString());
+  const running = await collectUsageOnce({ ...options, now: completedAt });
+  assertState(running, false, 'running', completedAt);
+  const runningAnchor = makeAnchor(running);
+  assertState(await watch(store.deps, completedAt, runningAnchor), false, 'running', completedAt);
+
+  const finishedAt = new Date(now.getTime() + 3_000);
+  reopen.run(0, finishedAt.toISOString());
+  assertState(await watch(store.deps, finishedAt, runningAnchor), true, 'ended', finishedAt);
+  restored.close();
+  store.handles.pop();
+  fs.renameSync(store.dbPath, unavailablePath);
+  assertState(await watch(store.deps, finishedAt, runningAnchor), true, 'ended', finishedAt);
+  assert.equal(runningAnchor.month.sessions[key].turnEnded, false, 'the usage anchor still holds the older running status');
 });
 
 test('Antigravity retries failed rows without losing successful cached titles', (t) => {

@@ -285,10 +285,9 @@ function readRecentTurns(home, deps, now, anchor) {
     for (const row of cached?.rows || []) {
       const turn = readTurn(row);
       if (!readable) {
-        // Reuse only a recent open status already selected for this anchor.
-        // A full scan may have confirmed a newer completion.
+        // Keep a recent status only if it was already confirmed for this anchor.
         const previous = previousTurns?.get(row.conversation_id);
-        if (previous?.turnEnded === false && turn?.turnEnded === false
+        if (previous && turn && turn.turnEnded === previous.turnEnded
           && turn.observedAt === previous.observedAt && turn.observedAt >= since && isCatalogSubagent(row)) {
           rememberTurn(unreadableTurns, row.conversation_id, { ...turn, inputAt: 0 });
         }
