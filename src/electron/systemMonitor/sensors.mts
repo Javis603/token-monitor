@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { stopWorker } from './stopWorker.mts';
 import { linuxSensors, windowsSensors, type HostSensors } from './hostSensors.mts';
 
 export function sensorValues(values: Float64Array) {
@@ -14,6 +15,8 @@ export function sensorValues(values: Float64Array) {
   };
 }
 
+const stopping = new Set<Worker>();
+
 // Only the local Dashboard requests sensors. Poll from existing reads so
 // switching tabs or pausing needs no timer or separate subscription loop. The
 // worker exits when the Dashboard stops reading.
@@ -25,16 +28,12 @@ export function sensorReader() {
   let worker: Worker | null | undefined;
   let idle: NodeJS.Timeout | undefined;
   function stop() {
-    // Let the worker release its CoreFoundation objects; terminate if it hangs.
-    const owned = worker;
-    if (owned) {
-      owned.postMessage('dispose');
-      setTimeout(() => void owned.terminate(), 2000).unref();
-    }
+    if (worker) stopWorker(worker, 'dispose', stopping);
     worker = undefined;
     busy = false;
   }
   const read = () => {
+    if (!worker && stopping.size) return null;
     const now = performance.now();
     if (now - started > 10000) sample = null;
     if (worker !== null && !busy && now - started >= 2850) {

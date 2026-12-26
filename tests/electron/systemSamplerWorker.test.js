@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
 const { samplerClient } = require('../../src/electron/systemMonitor/samplerClient.mts');
+const { sensorReader } = require('../../src/electron/systemMonitor/sensors.mts');
 
 test('the sampler worker reads, ranks and groups processes off the calling thread', async () => {
   const client = samplerClient();
@@ -81,4 +82,44 @@ test('the sampler worker forwards the optional IO-read flag', async () => {
   try {
     assert.ok((await client.sample(undefined, false)).total > 0);
   } finally { client.close(); }
+});
+
+test('a replacement waits for sampler cleanup that outlives the termination deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const client = samplerClient();
+  const started = once(process, 'worker');
+  try {
+    await client.sample();
+    const [worker] = await started;
+    worker.ref();
+    const exited = once(worker, 'exit');
+    client.close();
+    t.mock.timers.tick(2000);
+    await assert.rejects(client.sample(), /still stopping/);
+    await exited;
+    assert.ok((await client.sample()).total > 0);
+  } finally { client.close(); }
+});
+
+test('reopening Apple sensors waits for the previous worker to exit', {
+  skip: process.platform !== 'darwin' || process.arch !== 'arm64'
+}, async t => {
+  const first = sensorReader();
+  const second = sensorReader();
+  const started = once(process, 'worker');
+  first();
+  const [worker] = await started;
+  worker.ref();
+  // The native interfaces may be unavailable. Only thread lifetime matters here.
+  const exited = new Promise(resolve => worker.once('exit', resolve));
+  const restarts = t.mock.fn();
+  process.on('worker', restarts);
+  t.after(() => { process.off('worker', restarts); first.close(); second.close(); });
+  first.close();
+  assert.equal(second(), null);
+  await exited;
+  assert.equal(restarts.mock.callCount(), 0);
+  second();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(restarts.mock.callCount(), 1);
 });

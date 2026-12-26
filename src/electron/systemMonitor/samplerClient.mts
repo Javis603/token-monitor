@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { stopWorker } from './stopWorker.mts';
 import type { createSampler } from '../../shared/system/sampler.js';
 import type { processTable } from './processTable.mts';
 import type { HostSensors } from './hostSensors.mts';
@@ -7,9 +8,7 @@ import type { HostSensors } from './hostSensors.mts';
 type Sampler = ReturnType<typeof createSampler>;
 type Call = { resolve(value: never): void; reject(error: Error): void; deadline: NodeJS.Timeout };
 
-// Toggling monitoring creates a new client, but a native read can outlive
-// terminate(). Only the old worker's exit permits a replacement in this process.
-let stopping: Worker | undefined;
+const stopping = new Set<Worker>();
 
 // The sampler, process table and host sensors run in samplerWorker.js. The
 // worker starts on first use and ends on close or once no surface has read for
@@ -46,30 +45,22 @@ export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: num
       fail(error);
     };
     owned.on('error', lost);
-    owned.on('exit', () => {
-      if (stopping === owned) stopping = undefined;
-      lost(Error('sampler worker exited'));
-    });
+    owned.on('exit', () => lost(Error('sampler worker exited')));
     return owned;
   }
   function stop(error = Error('sampler closed')) {
     clearTimeout(idle);
     const owned = worker;
     worker = undefined;
-    if (owned && waiting.size) stopping = owned;
+    if (owned) stopWorker(owned, {method: 'close'}, stopping, waiting.size > 0);
     fail(error);
-    if (!owned) return;
-    // Terminating a thread skips its cleanup, so let the worker close its
-    // Windows PDH queries first; terminate it if it does not exit.
-    owned.postMessage({method: 'close'});
-    setTimeout(() => void owned.terminate(), 2000).unref();
   }
   function rest() {
     if (waiting.size) idle = setTimeout(rest, idleMs).unref();
     else if (worker) { stop(); onIdle(); }
   }
   function call<T>(method: string, needIo?: boolean) {
-    if (stopping) return Promise.reject<T>(Error('previous sampler still stopping'));
+    if (!worker && stopping.size) return Promise.reject<T>(Error('previous sampler still stopping'));
     clearTimeout(idle);
     idle = setTimeout(rest, idleMs).unref();
     return new Promise<T>((resolve, reject) => {
