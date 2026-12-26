@@ -179,17 +179,35 @@ function loadStore(read, storePath, legacyStorePath) {
   return { store: {}, migrated: false };
 }
 
-// deps: { readJson, writeJsonAtomic } injectable for tests.
-function recordConsumption({ accountKey, currency, paid, now, storePath, legacyStorePath }, deps = {}) {
-  const read = deps.readJson || readJson;
-  const write = deps.writeJsonAtomic || writeJsonAtomic;
+/**
+ * Load one account snapshot per refresh. The tracked currency is undefined
+ * until the first observation. Call `record` once with the selected row to
+ * persist any changes and return the updated spend totals.
+ *
+ * @param {{ accountKey: string, now: number, storePath: string, legacyStorePath?: string | null }} options
+ * @param {{ readJson?: typeof readJson, writeJsonAtomic?: typeof writeJsonAtomic }} [deps]
+ * @returns {{
+ *   currency: string | undefined,
+ *   record: (row: { currency: string, paid: number }) => ReturnType<typeof computeCompactConsumption>
+ * }}
+ */
+function loadBalanceHistory({ accountKey, now, storePath, legacyStorePath }, deps = {}) {
+  const loaded = loadStore(deps.readJson || readJson, storePath, legacyStorePath);
+  return {
+    currency: loaded.store[accountKey]?.currency,
+    record: ({ currency, paid }) => recordConsumption(
+      { accountKey, currency, paid, now, storePath }, loaded, deps.writeJsonAtomic || writeJsonAtomic
+    )
+  };
+}
+
+function recordConsumption({ accountKey, currency, paid, now, storePath }, loaded, write) {
   const nowMs = validDateMs(now);
   const paidAmount = Number(paid);
   if (!accountKey || !currency || !storePath || nowMs === null || !Number.isFinite(paidAmount)) {
     throw new TypeError('invalid DeepSeek balance observation');
   }
 
-  const loaded = loadStore(read, storePath, legacyStorePath);
   const compacted = compactLegacyEntries(loaded.store, nowMs);
   const store = compacted.store;
   const normalized = normalizedCompactEntry(store[accountKey], currency, nowMs);
@@ -219,7 +237,7 @@ function recordConsumption({ accountKey, currency, paid, now, storePath, legacyS
 }
 
 module.exports = {
-  recordConsumption,
+  loadBalanceHistory,
   round2,
   startOfLocalDay,
   startOfLocalMonth
