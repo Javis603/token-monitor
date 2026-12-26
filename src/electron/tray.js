@@ -423,7 +423,8 @@ function buildTrayMenuTemplate(options = {}) {
         ...(platform === 'win32' && presentation === 'desktop' ? [
           { type: 'separator' },
           {
-            label: t('trayMenu.desktopClickThrough'),
+            label: t(state.desktopClickThroughTemporarilyOff
+              ? 'trayMenu.desktopClickThroughTemporarilyOff' : 'trayMenu.desktopClickThrough'),
             type: 'checkbox',
             checked: state.desktopClickThrough === true,
             click: callback('onToggleDesktopClickThrough')

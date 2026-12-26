@@ -5667,7 +5667,11 @@ function toggleDesktopClickThroughFromMenu() {
   settings = { ...settings, desktopClickThrough: enable };
   // Keep input enabled for this run when saving fails. Later saves may still
   // restore the on-disk preference, so keep this override outside settings.
-  desktopClickThroughSuspended = !saveSettings();
+  const suspended = !saveSettings() && settings.desktopClickThrough === true;
+  if (suspended !== desktopClickThroughSuspended) {
+    desktopClickThroughSuspended = suspended;
+    refreshTrayContextMenu();
+  }
   applyWindowSettings();
 }
 
@@ -5807,6 +5811,7 @@ function ensureTray() {
         trayMode: Boolean(settings?.trayMode),
         windowBehavior: settings?.windowBehavior || 'floating',
         desktopClickThrough: settings.desktopClickThrough && !desktopClickThroughSuspended,
+        desktopClickThroughTemporarilyOff: settings.desktopClickThrough && desktopClickThroughSuspended,
         codexAccounts: codex.accounts,
         activeCodexAccountId: codex.activeAccountId,
         codexSwitching: codex.switching,

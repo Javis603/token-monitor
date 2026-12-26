@@ -7,7 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const { planSettingsPublication } = require('../../src/electron/settings/publication.mts');
-const { canUseDesktopClickThrough, planWindowTransition } = require('../../src/electron/windowPresentation.mts');
+const { applyWidgetProfile, canUseDesktopClickThrough, planWindowTransition } = require('../../src/electron/windowPresentation.mts');
 const { desktopSettings } = require('../fixtures/desktopSettings');
 
 const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
@@ -250,24 +250,40 @@ test('a failed login-item write leaves committed window, dashboard and bubble ef
 });
 
 test('the tray can restore mouse input when click-through cannot be saved', () => {
-  const { context, windows } = save({}, { platform: 'win32', initial: {
+  const { context } = save({}, { platform: 'win32', initial: {
     windowBehavior: 'desktop', desktopClickThrough: true
   } });
-  windows.length = 0;
-  context.tray = { isDestroyed: () => false };
-  context.persistSettingsAndCredentials = () => { throw Error('disk full'); };
-  const toggle = main.match(/function toggleDesktopClickThroughFromMenu\([^]*?\n\}/)?.[0];
-  assert.ok(toggle);
-  vm.runInContext(toggle + '\ntoggleDesktopClickThroughFromMenu()', context);
+  /** @type {boolean[]} */
+  const mouseStates = [];
+  /** @type {boolean[]} */
+  const menuStates = [];
+  Object.assign(context, {
+    process: { platform: 'win32' }, tray: { isDestroyed: () => false }, applyWidgetProfile,
+    refreshTrayContextMenu: () => menuStates.push(context.desktopClickThroughSuspended),
+    persistSettingsAndCredentials: () => { throw Error('disk full'); }
+  });
+  Object.assign(context.mainWindow, {
+    setAlwaysOnTop() {},
+    setIgnoreMouseEvents: (/** @type {boolean} */ ignored) => mouseStates.push(ignored)
+  });
+  for (const name of ['applyWindowSettings', 'toggleDesktopClickThroughFromMenu']) {
+    const source = main.match(new RegExp(`function ${name}\\([^]*?\\n\\}`))?.[0];
+    assert.ok(source, name);
+    vm.runInContext(source, context);
+  }
+  vm.runInContext('applyWindowSettings(); toggleDesktopClickThroughFromMenu()', context);
   assert.equal(context.desktopClickThroughSuspended, true);
   assert.equal(context.persistedSettingsSnapshot.desktopClickThrough, true);
-  assert.deepEqual(windows, ['main']);
+  assert.deepEqual(mouseStates, [true, false]);
+  assert.equal(menuStates.at(-1), true);
   assert.throws(() => vm.runInContext('settings = { ...settings, trayContent: "cost" }; saveSettings({ throwOnError: true });', context), /disk full/);
   assert.equal(context.desktopClickThroughSuspended, true, 'a later failed save must preserve mouse recovery');
   context.persistSettingsAndCredentials = () => {};
   vm.runInContext('toggleDesktopClickThroughFromMenu()', context);
   assert.equal(context.desktopClickThroughSuspended, false, 'the user can turn click-through back on');
   assert.equal(context.persistedSettingsSnapshot.desktopClickThrough, true);
+  assert.deepEqual(mouseStates, [true, false, true]);
+  assert.equal(menuStates.at(-1), false);
 });
 
 test('removing the tray restores mouse input before a later settings write can fail', () => {
