@@ -658,8 +658,17 @@ test('a personal page tells what each day and each period was made of', async (t
   assert.doesNotMatch(JSON.stringify(body), /secret/);
 
   service.advance(86_400);
+  assert.deepEqual(Object.keys((await service.call('GET', '/v1/people/ann')).body.mixes), ['week', 'month'], 'nothing used today yet, also before the ranking is built again');
+});
+
+test('a tool that cost less than a cent in a day still has a cost', async (t) => {
+  const service = await createService(t);
+  const ann = await service.join(1, 'ann', A);
+  await service.upload(ann, [source(A, day(TODAY, { claude: 1200, codex: 1200 }, { 'gpt-5': 2400 }))]);
   await service.rebuild();
-  assert.deepEqual(Object.keys((await service.call('GET', '/v1/people/ann')).body.mixes), ['week', 'month'], 'nothing used today yet');
+  const [[, , cost, , tools]] = (await service.call('GET', '/v1/people/ann')).body.days;
+  assert.ok(tools.every(([, , part]) => part > 0 && part < 0.005), JSON.stringify(tools));
+  assert.ok(Math.abs(tools.reduce((sum, [, , part]) => sum + part, 0) - cost) < 0.0002);
 });
 
 test('the history of someone new starts with today and makes a line after one night', async (t) => {

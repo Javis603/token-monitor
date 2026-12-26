@@ -673,15 +673,16 @@ const githubLink = (login) => h("a", { href: `https://github.com/${login}`, rel:
 
 const totalList = (values) => h("dl", { class: "lb-total" }, TOTALS.map((label, index) => h("div", {}, h("dd", {}, values[index]), h("dt", {}, app(label)))));
 
-/** Each figure about the days, with the days it is about. What lies outside the calendar has none to show. */
+/** Each figure about the days, with the days it is about. Of the current run that is the part in the calendar. What lies outside has none to show. */
 function dayFigures({ days, activeDays, streak, peak }) {
   const runs = [];
   for (const [date] of days) {
     if (Date.parse(date) - Date.parse(runs.at(-1)?.at(-1)) === 864e5) runs.at(-1).push(date);
     else runs.push([date]);
   }
-  const run = (length) => runs.findLast(dates => dates.length === length) || [];
-  return [[count(activeDays), days.map(([date]) => date)], [count(streak.current), run(streak.current)], [count(streak.longest), run(streak.longest)], [tokens(peak.tokens), days.map(([date]) => date).filter(date => date === peak.date)]];
+  const current = streak.current ? runs.at(-1) || [] : [];
+  const longest = streak.longest === streak.current ? current : runs.findLast(dates => dates.length === streak.longest) || [];
+  return [[count(activeDays), days.map(([date]) => date)], [count(streak.current), current], [count(streak.longest), longest], [tokens(peak.tokens), days.map(([date]) => date).filter(date => date === peak.date)]];
 }
 
 /** Leaves only the days of one figure bright in the calendar, and names them above it. -1 brings all of them back. */
@@ -696,8 +697,9 @@ function lightDays(at) {
   for (const cell of heat.querySelectorAll(".heat")) cell.classList.toggle("is-on", bright.has(cell.dataset.d));
   holder.querySelector(".lb-range").textContent = at > 0 && dates.length ? [...new Set([dates[0], dates.at(-1)])].map(dayLabel).join(" – ") : "";
   holder.querySelectorAll(".lb-stats button").forEach((figure, index) => figure.setAttribute("aria-pressed", String(index === lit)));
-  // A narrow screen shows only a part of the year: the newest weeks, or the middle of these days.
-  const [first, last] = [dates[0], dates.at(-1)].map(date => at > 0 && heat.querySelector(`[data-d="${date}"]`)?.getBoundingClientRect());
+  // A narrow screen shows only a part of the year: the middle of these days, the day picked, or else the newest weeks.
+  const shown = at > 0 && dates.length ? dates : [heat.querySelector(".is-picked")?.dataset.d];
+  const [first, last] = [shown[0], shown.at(-1)].map(date => heat.querySelector(`[data-d="${date}"]`)?.getBoundingClientRect());
   heat.scrollLeft = first && last ? heat.scrollLeft + (first.left + last.right) / 2 - heat.getBoundingClientRect().left - heat.clientWidth / 2 : heat.scrollWidth;
 }
 

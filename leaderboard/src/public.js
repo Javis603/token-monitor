@@ -4,7 +4,7 @@ import { HttpError } from './http.js';
 import { PERIODS, SORTS, trendColumn } from './boards.js';
 import { loadPrices } from './prices.js';
 import { parseRows } from './upload.js';
-import { OTHER, addDays, addSummaries, allTimeTypes, byTokens, localDay, mergeRows, streaks, summarize, typesOf } from './usage.js';
+import { OTHER, addDays, addSummaries, allTimeTypes, byTokens, localDay, mergeRows, streaks, summarize, typesOf, weekStart } from './usage.js';
 
 const PAGE = 50;
 const MOST_FOLLOWED = 200;
@@ -77,6 +77,9 @@ function trendOf(text, sort, period, rank, now) {
     .map(entry => [entry[0], Number(entry[column])]);
   return rank ? [...ended, [localDay(now, 0), rank]] : ended;
 }
+
+// A tool or model can cost less than a cent in a day, and still has a place in its chart.
+const fine = (micro) => Math.round(micro / USD * 1e4) / 1e4;
 
 const list = (rows) => byTokens(rows).map(([name, [tokens, cost]]) => ({ name, tokens, cost: dollars(cost) }));
 // [input, output, cache read, cache write, unclassified]
@@ -168,15 +171,20 @@ export async function getPerson(login, db, now) {
     return position < 0 ? [] : [[period, { ...figures(board, position), people: board.ids.length }]];
   }));
   const since = addDays(today, -HEATMAP_DAYS);
-  const short = (rows) => byTokens(rows).map(([name, [tokens, cost]]) => [name, tokens, dollars(cost)]);
+  const short = (rows) => byTokens(rows).map(([name, [tokens, cost]]) => [name, tokens, fine(cost)]);
+  const monday = weekStart(today);
+  const inPeriod = { day: date => date === today, week: date => date >= monday && date < addDays(monday, 7), month: date => date.slice(0, 7) === today.slice(0, 7) };
   return {
     ...identity(account, now), today, joined: localDay(account.created_at, account.utc_offset).slice(0, 7), periods,
     ...usageOf(all, allTimeTypes(all, rows, JSON.parse(account.all_time))),
-    // Being on a board also means that the figures are from the period of today.
-    mixes: Object.fromEntries(['day', 'week', 'month'].flatMap(period => (periods.tokens[period] ? [[period, usageOf(summaryFor(account, period, now) || summarize([]))]] : []))),
+    // From the days themselves, so they agree with the calendar also when midnight passes or a device is taken out.
+    mixes: Object.fromEntries(Object.entries(inPeriod).flatMap(([period, holds]) => {
+      const held = days.filter(([date]) => holds(date)).map(([, day]) => day);
+      return held.length ? [[period, usageOf(addSummaries(held))]] : [];
+    })),
     activeDays: days.length, streak: streaks(days.map(([date]) => date), today), peak,
     // [date, tokens, cost, messages, tools, models, types], with tools and models as [name, tokens, cost]
-    days: days.filter(([date]) => date > since).map(([date, { t, c, m }]) => [date, t[0], dollars(t[1]), t[7], short(c), short(m), summaryTypes(t)]),
+    days: days.filter(([date]) => date > since).map(([date, { t, c, m }]) => [date, t[0], fine(t[1]), t[7], short(c), short(m), summaryTypes(t)]),
     trend: bySort(sort => ['month', 'all'].map(period => [period, trendOf(account.trend, sort, period, periods[sort][period]?.rank, now)]))
   };
 }
