@@ -13,6 +13,11 @@ struct SessionsView: View {
                     list(now: timeline.date)
                 }
                 .refreshable { await store.refresh() }
+                .onChange(of: clients) { _, tools in
+                    if let client = filter.client, !tools.contains(client) || tools.count < 2 {
+                        filter.client = nil
+                    }
+                }
                 .searchable(text: $query, prompt: "Search sessions")
             } else {
                 HubUnavailableView(page: .sessions, phase: store.phase, isRefreshing: store.isRefreshing) { Task { await store.refresh() } }
@@ -24,7 +29,7 @@ struct SessionsView: View {
                 ToolbarItem { PeriodPicker(selection: sessionsPeriod, scopes: [.day, .week, .month]) }
                     .sharedBackgroundVisibility(.hidden)
                 ToolbarSpacer(.fixed)
-                ToolbarItem { SessionFilterMenu(filter: $filter, clients: clients) }
+                ToolbarItem { SessionSortMenu(sortsByTokens: $filter.sortsByTokens) }
             }
         }
     }
@@ -38,23 +43,55 @@ struct SessionsView: View {
     }
 
     private var clients: [String] {
-        Set((usage.clients ?? [:]).keys)
-            .union((usage.sessions ?? [:]).values.compactMap(\.client))
-            .union([filter.client].compactMap { $0 })
-            .sorted()
+        Set((usage.sessions ?? [:]).values.compactMap(\.client)).sorted()
     }
 
     /// What the listed tool, or every tool, used in the period.
-    private var reading: String? {
+    private var summary: some View {
         let tokens: Double?, cost: Double?, unpriced: Double?
         if let client = filter.client {
             (tokens, cost, unpriced) = (usage.clients?[client], usage.clientCosts?[client], usage.clientUnpricedTokens?[client])
         } else {
             (tokens, cost, unpriced) = (usage.totalTokens, usage.costUsd, usage.unpricedTokens)
         }
-        guard let tokens else { return nil }
-        let price = cost.map { MetricFormatter.compactUsageCost($0, unpricedTokens: unpriced ?? 0, currency: preferences.currency) }
-        return [MetricFormatter.exactTokens(tokens), price].compactMap { $0 }.joined(separator: " · ")
+        let periodMenu = PeriodVariantMenu(selection: sessionsPeriod)
+            .font(.subheadline)
+            .frame(minHeight: DesignTokens.controlHeight)
+        let total = VStack(alignment: .leading, spacing: 2) {
+            if let tokens {
+                Text(MetricFormatter.exactTokens(tokens))
+                    .font(.title.weight(.semibold))
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .accessibilityLabel("Total tokens")
+                    .accessibilityValue(MetricFormatter.exactTokens(tokens))
+                if let cost {
+                    Text(MetricFormatter.compactUsageCost(cost, unpricedTokens: unpriced ?? 0, currency: preferences.currency))
+                        .font(.subheadline)
+                }
+            }
+        }
+        .monospacedDigit()
+        return VStack(alignment: .leading, spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 12) {
+                    total.fixedSize()
+                    Spacer(minLength: 0)
+                    periodMenu.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    periodMenu
+                    total
+                }
+            }
+            let tools = clients
+            if tools.count > 1 {
+                SessionToolPicker(selection: $filter.client, clients: tools)
+            }
+        }
+        .textCase(nil)
+        .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 8, trailing: 4))
     }
 
     private func list(now: Date) -> some View {
@@ -75,7 +112,7 @@ struct SessionsView: View {
                     rows(entries, maximum: maximum, now: now)
                 }
             } header: {
-                PeriodSectionHeader(period: sessionsPeriod, reading: reading)
+                summary
             }
             .listSectionSpacing(days.isEmpty ? .default : .compact)
             ForEach(days) { day in

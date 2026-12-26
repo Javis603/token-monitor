@@ -66,7 +66,7 @@ Show a static `LoadingSkeleton` only while waiting for the first Hub snapshot or
 
 ## Components
 
-- **`UsageRow`** is the row for every usage list: mark, title, quiet detail, value and a meter ranked against the largest row. Tools, models, sessions, devices, projects and months all use it. Extend it rather than writing a new row.
+- **`UsageRow`** is the row for every usage list: mark, title, quiet detail, value and a meter ranked against the largest row. Tools, models, sessions, devices, projects and months all use it. Use its full-width footer for session activity and context so the gauge can move below the activity at narrow widths. Overview uses compact session rows with the tool, live state and token count.
 - **`UsageMeter`** draws every bar. An unknown value draws a track without a fill; a nonzero value is always visible.
 - **`CompositionBar`** splits a Live Flow project by tool.
 - **Live Flow** switches to grouped rows for VoiceOver and text sizes above XL. Preserve the destinations and describe the relationships between devices, projects or tools, and sessions.

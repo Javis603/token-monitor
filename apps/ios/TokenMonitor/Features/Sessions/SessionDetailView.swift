@@ -28,12 +28,12 @@ struct SessionDetailView: View {
                 header(entry, now: now)
             }
             if let session = entry.session {
-                if !entry.isSessionGroup { usage(of: session) }
+                usage(of: SessionMetrics(entry))
                 context(of: session, now: now)
             }
             models(of: entry)
             members(of: entry, now: now)
-            if let session = entry.session { about(session) }
+            if let session = entry.session { about(session, lastActivity: entry.lastActivity) }
         }
         .refreshable { await store.refresh() }
     }
@@ -51,7 +51,7 @@ struct SessionDetailView: View {
                     ProviderMark(provider: entry.client, size: 16, isClient: true)
                     if title != identity { Text(identity) }
                     Spacer(minLength: 8)
-                    SessionStatusLabel(state: entry.activityState(at: now), session: nil, now: now)
+                    SessionStatusLabel(state: entry.activityState(at: now))
                 }
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -79,12 +79,12 @@ struct SessionDetailView: View {
         .listRowInsets(EdgeInsets(top: 8, leading: 4, bottom: 0, trailing: 4))
     }
 
-    @ViewBuilder private func usage(of session: SessionUsage) -> some View {
-        let calls = session.messageCount.flatMap { $0 > 0 ? MetricFormatter.exactTokens(Double($0)) : nil }
-        if session.cacheHitReading != nil || session.outputSpeedReading != nil || calls != nil {
+    @ViewBuilder private func usage(of metrics: SessionMetrics) -> some View {
+        let calls = metrics.calls > 0 ? MetricFormatter.exactTokens(Double(metrics.calls)) : nil
+        if metrics.cacheHitReading != nil || metrics.outputSpeedReading != nil || calls != nil {
             Section("Usage") {
-                reading("Cache hit rate", session.cacheHitReading)
-                reading("Average speed", session.outputSpeedReading)
+                reading("Cache hit rate", metrics.cacheHitReading)
+                reading("Average speed", metrics.outputSpeedReading)
                 reading("Calls", calls)
             }
         }
@@ -98,7 +98,7 @@ struct SessionDetailView: View {
                 if let used {
                     VStack(alignment: .leading, spacing: 8) {
                         LabeledContent("Context used", value: MetricFormatter.percent(used))
-                        UsageMeter(value: used, maximum: 100, color: SessionStatusLabel.tone(used: used), height: 5)
+                        UsageMeter(value: used, maximum: 100, color: SessionContextLabel.tone(used: used), height: 5)
                     }
                     if let tokens = session.contextTokens, let window = session.contextWindow, tokens > 0, window > 0 {
                         reading("Context window", "\(MetricFormatter.exactTokens(tokens)) / \(MetricFormatter.exactTokens(window))")
@@ -140,19 +140,19 @@ struct SessionDetailView: View {
             Section(title) {
                 ForEach(sessions, id: \.0) { key, session in
                     NavigationLink(value: AppRoute.session(id: key, period: period)) {
-                        SessionRow(entry: SessionListEntry(id: key, session: session, reviews: []), maximum: maximum, now: now)
+                        SessionRow(entry: SessionListEntry(id: key, session: session, reviews: []), maximum: maximum, now: now, style: .member)
                     }
                 }
             }
         }
     }
 
-    private func about(_ session: SessionUsage) -> some View {
+    private func about(_ session: SessionUsage, lastActivity: Date) -> some View {
         Section("Details") {
             reading("Project", session.projectLabel)
             reading("Device", session.sourceDeviceName)
-            date("Started", session.startedAt)
-            date("Last activity", session.lastUsedAt)
+            date("Started", Date.hubTimestamp(from: session.startedAt))
+            date("Last activity", lastActivity == .distantPast ? nil : lastActivity)
             if let id = session.sessionId {
                 LabeledContent("Session ID") {
                     Text(verbatim: id).font(.footnote.monospaced()).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
@@ -165,8 +165,8 @@ struct SessionDetailView: View {
         if let value, !value.isEmpty { LabeledContent(title, value: value).monospacedDigit() }
     }
 
-    @ViewBuilder private func date(_ title: LocalizedStringKey, _ raw: String?) -> some View {
-        if let date = Date.hubTimestamp(from: raw) {
+    @ViewBuilder private func date(_ title: LocalizedStringKey, _ date: Date?) -> some View {
+        if let date {
             LabeledContent(title) { Text(date, format: .dateTime.month().day().hour().minute()) }
         }
     }

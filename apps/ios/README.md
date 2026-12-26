@@ -77,7 +77,7 @@ Overview, Sessions and the breakdown pages share one period: day, week, month or
 
 ### Sessions
 
-Sessions groups continuations and subagents into conversations as desktop does. Filter by tool, sort by recent activity or tokens, and search by tool, model or project. The total above the list includes usage without session details. Conversation titles appear only when the sending device and Hub have title sync enabled, and transcripts are never fetched. As on another desktop connected to the same Hub, a session visible only on the source machine appears here once it is synced.
+Sessions groups continuations and subagents into conversations as desktop does. Tap a tool icon to filter, sort by recent activity or tokens, or search by title, tool, model, project or device. A match keeps the whole conversation visible. The total above the list covers the selected tool or all tools for the period, including usage without session details. Calls, cache hit rate and speed cover the group, while context and prompt cache describe the latest main run. Conversation titles appear only when the sending device and Hub have title sync enabled, and transcripts are never fetched. As on another desktop connected to the same Hub, a session visible only on the source machine appears here once it is synced.
 
 ### Insights
 

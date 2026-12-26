@@ -256,10 +256,8 @@ final class TokenMonitorStore {
 
     func sessionEntries(in period: UsagePeriodKey, filter: SessionFilter = .init(), query: String = "", now: Date) -> [SessionListEntry] {
         let usage = displayPeriod(period)
-        var sessions = usage.sessions ?? [:]
-        if let client = filter.client { sessions = sessions.filter { $0.value.client == client } }
         let entries = SessionListEntry.rows(
-            sessions, activity: usage.sessionActivity, query: query,
+            usage.sessions ?? [:], activity: usage.sessionActivity, query: query, client: filter.client,
             grokBotIDs: SessionListEntry.grokBotIDs(stats?.periods ?? [:], authoritative: stats?.grokBotSessionIds), now: now
         )
         return filter.sortsByTokens ? entries.sorted { ($0.tokens ?? -1) > ($1.tokens ?? -1) } : entries

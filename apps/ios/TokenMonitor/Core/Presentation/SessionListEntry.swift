@@ -77,6 +77,7 @@ nonisolated struct SessionListEntry: Identifiable, Sendable {
         _ sessions: [String: SessionUsage],
         activity: [String: LiveSessionActivity]? = nil,
         query: String = "",
+        client: String? = nil,
         grokBotIDs: Set<String> = [],
         includeZeroUsage: Bool = false,
         now: Date = .now
@@ -84,10 +85,7 @@ nonisolated struct SessionListEntry: Identifiable, Sendable {
         let ordered = sessions.filter { key, value in
             // Same session partition as desktop; background runs are source-tagged, never title-guessed.
             !(value.client == "reasonix" && key.contains("reasonix-stats:")) &&
-            (includeZeroUsage || value.measuredTokens != 0 || value.liveActivity?.expiryAt(now: now) != nil || activity?[key]?.expiryAt(now: now) != nil) && (value.matches(query)
-                || (value.isBackgroundReview && "Codex Auto Review".localizedStandardContains(query))
-                || ((value.isGrokBot(key: key) || (value.client == "cursor" && grokBotIDs.contains(value.identityKey(fallback: key))))
-                    && "Grok Bot".localizedStandardContains(query)))
+            (includeZeroUsage || value.measuredTokens != 0 || value.liveActivity?.expiryAt(now: now) != nil || activity?[key]?.expiryAt(now: now) != nil)
         }
         .map { key, value in
             Ranked(id: key, lastActivity: value.lastActivity ?? .distantPast, tokens: value.measuredTokens ?? 0,
@@ -120,6 +118,23 @@ nonisolated struct SessionListEntry: Identifiable, Sendable {
         if !bots.isEmpty {
             primary.append(SessionListEntry(id: "session-group:cursor-grok-bot", session: nil,
                                             reviews: bots, group: .grokBot))
+        }
+        // Like desktop, both filters select whole conversations, including cross-tool groups.
+        if let client {
+            primary.removeAll { entry in
+                entry.client != client && !entry.members.contains { $0.session.client == client }
+            }
+        }
+        let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        if !terms.isEmpty {
+            primary.removeAll { entry in
+                !terms.allSatisfy { term in
+                    entry.group?.title.localizedStandardContains(term) == true ||
+                    entry.session?.matches(term) == true ||
+                    entry.members.contains { $0.session.matches(term) } ||
+                    entry.reviews.contains { $0.value.matches(term) }
+                }
+            }
         }
         return primary
             .map { Ranked(id: $0.id, lastActivity: $0.lastActivity, tokens: $0.tokens ?? 0, cost: $0.cost ?? 0, element: $0) }

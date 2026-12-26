@@ -31,10 +31,9 @@ struct SessionsPreviewSection: View {
                     CardPlaceholder(title: usage.lacksSessionDetails(for: period) ? "Session details unavailable" : "No sessions in this period",
                                     systemImage: "bubble.left.and.bubble.right")
                 } else {
-                    let maximum = UsageRowPresentation.maximum(preview.rows.map(\.tokens))
                     CardRows(items: preview.rows) { entry in
                         NavigationLink(value: AppRoute.session(id: entry.id)) {
-                            SessionRow(entry: entry, maximum: maximum, now: timeline.date, compact: true)
+                            SessionRow(entry: entry, now: timeline.date, style: .overview)
                         }
                         .buttonStyle(.plain)
                         .navigationLinkIndicatorVisibility(.visible)

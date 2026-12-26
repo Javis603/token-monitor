@@ -13,8 +13,7 @@ private struct RootHeader<Controls: ToolbarContent>: ViewModifier {
             .navigationTitle(title)
             .toolbarTitleDisplayMode(.inline)
             .toolbar(removing: .title)
-            // The heading has no glass of its own to keep it apart from the page.
-            .scrollEdgeEffectStyle(.hard, for: .top)
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     heading

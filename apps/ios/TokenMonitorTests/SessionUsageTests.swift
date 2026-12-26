@@ -17,6 +17,59 @@ struct SessionUsageTests {
         #expect(row.tokens == 105)
     }
 
+    @Test func sessionFiltersKeepWholeCrossToolConversations() throws {
+        let sessions = [
+            "codex:parent": try decode(#"{"client":"codex","sessionId":"parent","title":"Fix checkout","totalTokens":900,"projectLabel":"Store"}"#),
+            "claude:child": try decode(#"{"client":"claude","sessionId":"child","parentClient":"codex","parentSessionId":"parent","title":"Verify receipt","totalTokens":100}"#)
+        ]
+        let whole = try #require(SessionListEntry.rows(sessions).first)
+        for client in [nil, "codex", "claude"] {
+            let rows = SessionListEntry.rows(sessions, query: "Store receipt", client: client)
+            #expect(rows.map(\.id) == [whole.id])
+            #expect(rows.first?.tokens == 1_000)
+            #expect(rows.first?.members.count == 2)
+        }
+        #expect(SessionListEntry.rows(sessions, client: "cursor").isEmpty)
+        #expect(SessionListEntry.rows(sessions, query: "Store missing").isEmpty)
+    }
+
+    @Test func sessionGroupSummarizesAllRunsButKeepsMainContext() throws {
+        let sessions = [
+            "codex:parent": try decode(#"{"client":"codex","sessionId":"parent","totalTokens":900,"messageCount":4,"inputTokens":90,"cacheReadTokens":10,"cacheWriteTokens":0,"timedOutputTokens":500,"outputTokens":100,"timedDurationMs":1000,"contextTokens":20,"contextWindow":100,"lastUsedAt":"2026-11-09T10:00:00Z"}"#),
+            "codex:child": try decode(#"{"client":"codex","sessionId":"child","parentSessionId":"parent","totalTokens":450,"messageCount":2,"inputTokens":10,"cacheReadTokens":290,"cacheWriteTokens":0,"timedOutputTokens":60,"outputTokens":200,"timedDurationMs":3000,"contextTokens":80,"contextWindow":100,"lastUsedAt":"2026-11-09T10:05:00Z"}"#)
+        ]
+        let now = try #require(Date.hubTimestamp(from: "2026-11-09T10:06:00Z"))
+        let entry = try #require(SessionListEntry.rows(sessions, now: now).first)
+        let metrics = SessionMetrics(entry)
+        #expect(metrics.calls == 6)
+        #expect(metrics.cacheHitPercent == 75)
+        #expect(metrics.speed == 40)
+        #expect(entry.session?.contextUsedPercent(at: now) == 20)
+        #expect(entry.lastActivity == sessions["codex:child"]?.lastActivity)
+        let summary = entry.activitySummary(now: now, locale: Locale(identifier: "en_US"))
+        #expect(summary.contains("6 calls"))
+        #expect(summary.contains("40 tok/s"))
+    }
+
+    @Test func sessionTimeKeepsEveningHoursAndShowsDatesBeforeToday() throws {
+        let date = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 10, day: 9, hour: 21, minute: 7)))
+        let session = try decode(#"{"client":"codex","lastUsedAt":"\#(date.ISO8601Format())","totalTokens":20}"#)
+        let row = try #require(SessionListEntry.rows(["codex:1": session]).first)
+        #expect(row.activityTime(now: date) == "21:07")
+        #expect(row.activityTime(now: date.addingTimeInterval(86400)) == "10/09 21:07")
+    }
+
+    @Test func unnamedSessionsUseProjectOnlyOnTheList() throws {
+        var session = try decode(#"{"client":"codex","projectLabel":"  App  ","totalTokens":99,"reasoningEffort":"high","latestModel":"gpt-6"}"#)
+        session.sourceDeviceName = "Office Mac"
+        let row = try #require(SessionListEntry.rows(["codex:1": session], query: "Office high").first)
+        #expect(row.listProject == "App")
+        #expect(row.title(locale: Locale(identifier: "en_US")) == "Codex · gpt-6 · high")
+        #expect(row.identity(locale: Locale(identifier: "en_US"), includeClient: false) == "gpt-6 · high")
+        session.title = "Named"
+        #expect(SessionListEntry.rows(["codex:1": session]).first?.listProject == nil)
+    }
+
     @Test func latestModelKeepsHistoricalModelBreakdownAndSearch() throws {
         let session = try JSONDecoder().decode(SessionUsage.self, from: Data(#"{"client":"codex","archived":true,"latestModel":"recent","models":{"old":90,"recent":10}}"#.utf8))
         #expect(session.modelSummary == "recent +1")

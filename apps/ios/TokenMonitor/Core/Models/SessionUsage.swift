@@ -300,7 +300,7 @@ nonisolated struct SessionUsage: Decodable, Sendable {
     func matches(_ query: String) -> Bool {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return true }
-        return ([displayTitle, client, sessionId, projectLabel, latestModel] + modelEntries.map { Optional($0.id) })
+        return ([displayTitle, client, sessionId, projectLabel, latestModel, displayReasoningEffort, sourceDeviceName] + modelEntries.map { Optional($0.id) })
             .compactMap { $0 }
             .contains { $0.localizedStandardContains(query) }
     }

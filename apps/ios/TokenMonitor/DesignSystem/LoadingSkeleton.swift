@@ -30,7 +30,13 @@ struct LoadingSkeleton: View {
                         }
                     }
                 }
-            case .sessions: rows(9)
+            case .sessions:
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack { bar(0.94, height: 2); bar(0.65, trailing: true) }
+                    bar(0.32)
+                    bar(0.64, height: 1.8)
+                }
+                rows(7)
             case .insights:
                 block("Live Flow") {
                     if liveFlowUsesRows { rows(3) } else { chart }

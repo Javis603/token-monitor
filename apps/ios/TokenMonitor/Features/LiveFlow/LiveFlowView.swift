@@ -164,7 +164,7 @@ struct LiveFlowView: View {
                     } detail: {
                         Text(verbatim: graph.sessionContext(for: session))
                     } status: {
-                        SessionStatusLabel(state: session.state, session: nil, now: .now)
+                        SessionStatusLabel(state: session.state)
                     }
                 }
             }

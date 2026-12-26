@@ -14,8 +14,8 @@ nonisolated extension SessionListEntry {
     }
 
     /// Tool, model and reasoning effort on one line.
-    func identity(locale: Locale) -> String {
-        [ClientPresentation.displayName(for: client),
+    func identity(locale: Locale, includeClient: Bool = true) -> String {
+        [includeClient ? ClientPresentation.displayName(for: client) : nil,
          group == nil ? SessionUsage.modelSummary(latest: session?.latestModel, entries: modelEntries, locale: locale) : nil,
          session?.displayReasoningEffort]
             .compactMap { $0 }.joined(separator: " · ")
@@ -31,21 +31,77 @@ nonisolated extension SessionListEntry {
     }
 
     func isRunning(at now: Date) -> Bool { activityState(at: now) == .running }
-}
 
-nonisolated extension SessionUsage {
-    /// "14:02" today, "12/18" before that, as the desktop writes it.
-    func activityTime(now: Date) -> String? {
-        guard let date = lastActivity else { return nil }
-        let time = Date.FormatStyle.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)
-            .locale(Locale(identifier: "en_US_POSIX"))
-        return date.formatted(Calendar.current.isDate(date, inSameDayAs: now) ? time : time.month(.twoDigits).day(.twoDigits))
+    /// Only standalone rows use the project as a fallback. Group and detail headings
+    /// still identify the conversation itself.
+    var listProject: String? {
+        guard !isSessionGroup, session?.displayTitle == nil,
+              let project = session?.projectLabel?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !project.isEmpty else { return nil }
+        return project
     }
 
-    /// English in every language, as desktop's session rows are.
+    /// Desktop uses the local 24-hour clock and adds the date outside today.
+    func activityTime(now: Date) -> String? {
+        let date = lastActivity
+        guard date != .distantPast else { return nil }
+        let calendar = Calendar.current
+        let parts = calendar.dateComponents([.month, .day, .hour, .minute], from: date)
+        guard let hour = parts.hour, let minute = parts.minute else { return nil }
+        let time = String(format: "%02d:%02d", hour, minute)
+        guard !calendar.isDate(date, inSameDayAs: now), let month = parts.month, let day = parts.day else { return time }
+        return String(format: "%02d/%02d ", month, day) + time
+    }
+
+    func activitySummary(now: Date, locale: Locale) -> String {
+        let metrics = SessionMetrics(self)
+        let archived = isSessionGroup ? members.allSatisfy { $0.session.isArchived } : session?.isArchived == true
+        return [archived ? String(localized: "Archived", locale: locale) : nil,
+                session?.isSubagent == true && !isSessionGroup ? String(localized: "Subagent", locale: locale) : nil,
+                activityTime(now: now), metrics.callCount, metrics.cacheHitReading, metrics.outputSpeedReading]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+/// Sum accounting members before dividing. Context and prompt cache stay with the main run.
+nonisolated struct SessionMetrics {
+    let calls: Int
+    let cacheHitPercent: Double?
+    let speed: Double?
+
+    init(_ entry: SessionListEntry) {
+        guard entry.isSessionGroup else {
+            calls = entry.session?.messageCount ?? 0
+            cacheHitPercent = entry.session?.cacheHitPercent
+            speed = entry.session?.measuredTokens == nil ? nil : entry.session?.outputTokensPerSecond
+            return
+        }
+        var count = 0
+        var input = 0.0, read = 0.0, write = 0.0
+        var output = 0.0, duration = 0.0
+        for member in entry.members {
+            let row = member.session
+            count += max(0, row.messageCount ?? 0)
+            guard row.measuredTokens != nil else { continue }
+            if let i = row.inputTokens, let r = row.cacheReadTokens, let w = row.cacheWriteTokens,
+               i >= 0, r >= 0, w >= 0 {
+                input += i
+                read += r
+                write += w
+            }
+            if let ms = row.timedDurationMs, ms > 0 {
+                duration += ms
+                output += min(max(0, row.timedOutputTokens ?? 0), max(0, row.outputTokens ?? 0))
+            }
+        }
+        calls = count
+        cacheHitPercent = read + write > 0 ? read / (input + read + write) * 100 : nil
+        speed = duration > 0 && output > 0 ? output / (duration / 1_000) : nil
+    }
+
     var callCount: String? {
-        guard let count = messageCount, count > 0 else { return nil }
-        return MetricFormatter.exactTokens(Double(count)) + (count == 1 ? " call" : " calls")
+        guard calls > 0 else { return nil }
+        return MetricFormatter.exactTokens(Double(calls)) + (calls == 1 ? " call" : " calls")
     }
 
     var cacheHitReading: String? {
@@ -53,16 +109,8 @@ nonisolated extension SessionUsage {
     }
 
     var outputSpeedReading: String? {
-        guard measuredTokens != nil, let speed = outputTokensPerSecond, speed.rounded() > 0 else { return nil }
+        guard let speed, speed.isFinite, speed.rounded() > 0 else { return nil }
         return "\(MetricFormatter.tokens(speed.rounded())) tok/s"
-    }
-
-    /// Desktop's `activityParts` in sessionRows.js.
-    func activitySummary(now: Date, locale: Locale) -> String {
-        [isArchived ? String(localized: "Archived", locale: locale) : nil,
-         isSubagent ? String(localized: "Subagent", locale: locale) : nil,
-         activityTime(now: now), callCount, cacheHitReading, outputSpeedReading]
-            .compactMap { $0 }.joined(separator: " · ")
     }
 }
 

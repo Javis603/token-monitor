@@ -4,47 +4,105 @@ import SwiftUI
 /// aggregate such as background reviews. Everything else lives a tap away in
 /// `SessionDetailView`. `compact` is the Overview's two-line form.
 struct SessionRow: View {
+    enum Style { case list, overview, member }
+
     @Environment(\.locale) private var locale
     @Environment(AppPreferences.self) private var preferences
     let entry: SessionListEntry
-    let maximum: Double
+    var maximum: Double = 0
     let now: Date
-    var compact = false
+    var style: Style = .list
 
-    private var titled: Bool { entry.group != nil || entry.session?.displayTitle != nil }
+    private var compact: Bool { style == .overview }
 
     var body: some View {
+        let state = entry.activityState(at: now)
+        let asset = ClientPresentation.assetName(for: entry.client)
+        let project = style == .member ? nil : entry.listProject
+        let named = entry.session?.displayTitle != nil || project != nil
+        let tokens = entry.tokens
         UsageRow(
-            title: entry.title(locale: locale),
-            value: entry.tokens.map(MetricFormatter.exactTokens) ?? "—",
-            valueDetail: entry.tokens == nil ? nil : entry.cost.map {
+            title: project ?? entry.title(locale: locale),
+            value: tokens.map { compact ? MetricFormatter.tokens($0) : MetricFormatter.exactTokens($0) } ?? "—",
+            valueDetail: compact || tokens == nil ? nil : entry.cost.map {
                 MetricFormatter.compactUsageCost($0, unpricedTokens: entry.unpricedTokens, currency: preferences.currency)
             },
-            meter: .init(value: entry.tokens, maximum: maximum, color: ClientPresentation.color(for: entry.client))
+            meter: compact ? nil : .init(value: tokens, maximum: maximum, color: ClientPresentation.color(for: entry.client)),
+            markLabel: markLabel(state: state, named: named)
         ) {
-            BrandMark(asset: ClientPresentation.assetName(for: entry.client))
+            BrandMark(asset: asset)
+                .overlay(alignment: .bottomTrailing) {
+                    if state == .running || state == .waiting {
+                        Image(systemName: state == .running ? "circle.fill" : "pause.circle.fill")
+                            .font(.system(size: state == .running ? 8 : 11, weight: .bold))
+                            .foregroundStyle(state == .running ? DesignTokens.running : DesignTokens.warning)
+                            .padding(1.5)
+                            .background(DesignTokens.surface, in: Circle())
+                            .offset(x: 3, y: 3)
+                    }
+                }
         } detail: {
             if let group = entry.group {
                 Text(group == .grokBot ? "\(entry.reviews.count) activity records" : "\(entry.reviews.count) background runs")
             } else if let session = entry.session {
-                let identity = titled ? entry.identity(locale: locale) : ""
-                let activity = compact ? session.activityTime(now: now) ?? "" : session.activitySummary(now: now, locale: locale)
-                if compact {
-                    line([identity, activity])
-                } else {
-                    if titled || entry.subagentCount > 0 { line([identity]) }
-                    if !activity.isEmpty { Text(verbatim: activity) }
-                    if let device = session.sourceDeviceName { Text(verbatim: device) }
+                let identity = named ? entry.identity(locale: locale, includeClient: asset == ProviderPresentation.fallbackAssetName) : ""
+                let subtitle = [compact ? session.sourceDeviceName : nil, identity, compact ? entry.activityTime(now: now) : nil]
+                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                if !subtitle.isEmpty || entry.subagentCount > 0 {
+                    HStack(spacing: 4) {
+                        if !subtitle.isEmpty { Text(verbatim: subtitle) }
+                        if entry.subagentCount > 0 {
+                            if !subtitle.isEmpty { Text(verbatim: "·") }
+                            Text("\(entry.subagentCount) subagents").layoutPriority(1)
+                        }
+                    }
                 }
             }
         } status: {
-            SessionStatusLabel(state: entry.activityState(at: now), session: entry.session, now: now)
+            if compact, let session = entry.session { context(session) }
+        } footer: {
+            if !compact, let session = entry.session {
+                VStack(alignment: .leading, spacing: 3) {
+                    let activity = entry.activitySummary(now: now, locale: locale)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            Text(verbatim: activity).fixedSize()
+                            Spacer(minLength: 0)
+                            context(session).fixedSize()
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            if !activity.isEmpty { Text(verbatim: activity) }
+                            context(session)
+                        }
+                    }
+                    if let device = session.sourceDeviceName {
+                        HStack(spacing: 4) {
+                            Image(systemName: "display").font(.caption2).accessibilityHidden(true)
+                            Text(verbatim: device).lineLimit(1)
+                        }
+                    }
+                    if style == .list, !entry.isSessionGroup, session.displayTitle == nil, let id = session.sessionId {
+                        Text(verbatim: id).lineLimit(1).truncationMode(.middle)
+                    }
+                }
+            }
         }
     }
 
-    private func line(_ parts: [String]) -> Text {
-        let subagents = entry.subagentCount > 0 ? String(localized: "\(entry.subagentCount) subagents", locale: locale) : ""
-        return Text(verbatim: (parts + [subagents]).filter { !$0.isEmpty }.joined(separator: " · "))
+    private func context(_ session: SessionUsage) -> some View {
+        SessionContextLabel(session: session, now: now)
+            .font(.caption2).monospacedDigit()
+    }
+
+    private func markLabel(state: SessionActivityState, named: Bool) -> Text? {
+        let client = named ? ClientPresentation.displayName(for: entry.client) : nil
+        let status: String? = switch state {
+        case .running: String(localized: "Running", locale: locale)
+        case .waiting: String(localized: "Waiting", locale: locale)
+        case .idle, .ended: nil
+        }
+        let label = [client, status].compactMap { $0 }.joined(separator: ", ")
+        return label.isEmpty ? nil : Text(verbatim: label)
     }
 }
 

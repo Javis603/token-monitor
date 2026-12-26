@@ -114,6 +114,7 @@ struct WidgetLayoutRenderTests {
                 let content = VStack(alignment: .leading, spacing: 20) {
                     ForEach(entries) { entry in
                         SessionRow(entry: entry, maximum: 500, now: now)
+                        SessionRow(entry: entry, now: now, style: .overview)
                     }
                 }
                 .padding(20).frame(width: 350).background(.background)
