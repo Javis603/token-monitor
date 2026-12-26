@@ -3,20 +3,13 @@ import { windowsApps } from './windowsApps.mts';
 import { linuxApps, iconFile } from './linuxApps.mts';
 import { appNames } from './appNames.mts';
 
-type Identity = { key: string; name?: string };
-
 // The application a process belongs to: its bundle on macOS, its executable on
 // Windows and its desktop entry on Linux. Icons load after the ranking returns.
 function platformApps(electron: typeof import('electron')) {
   const {app, nativeImage} = electron;
   if (process.platform === 'darwin') {
-    const {bundle} = appNames();
     return {
-      identity(pid: number): Identity | undefined {
-        // Helpers and renderers inherit the outer application's artwork.
-        const key = bundle(pid);
-        return key ? {key} : undefined;
-      },
+      iconKey: appNames().bundle,
       // Quick Look renders the bundle's own icon off the main thread;
       // app.getFileIcon returns generic artwork for application bundles.
       async artwork(key: string) {
@@ -25,12 +18,8 @@ function platformApps(electron: typeof import('electron')) {
     };
   }
   if (process.platform === 'win32') {
-    const windows = windowsApps();
     return {
-      identity(pid: number): Identity | undefined {
-        const key = windows.executable(pid);
-        return key ? {key,name:windows.name(key)} : undefined;
-      },
+      iconKey: windowsApps().executable,
       async artwork(key: string) {
         return (await app.getFileIcon(key,{size:'large'})).toDataURL();
       }
@@ -38,17 +27,10 @@ function platformApps(electron: typeof import('electron')) {
   }
   if (process.platform === 'linux') {
     const linux = linuxApps();
-    const icons = new Map<string, string | undefined>();
     return {
-      identity(pid: number, name?: string): Identity | undefined {
-        const entry = linux.entry(pid,name);
-        if (!entry) return;
-        if (entry.icon) icons.set(entry.id,entry.icon);
-        return {key:entry.id,name:entry.name};
-      },
+      iconKey: (pid: number, name?: string) => linux.entry(pid,name)?.icon,
       async artwork(key: string) {
-        const icon = icons.get(key);
-        const file = icon && iconFile(icon);
+        const file = iconFile(key);
         if (!file) return '';
         if (file.endsWith('.svg')) {
           if ((await fs.promises.stat(file)).size > 262144) return '';
@@ -79,13 +61,11 @@ export function processIcons(electron: typeof import('electron')) {
       if (pending.size) setTimeout(loadNext, 34);
     }
   }
-  function identity(pid: number, name?: string) {
-    try { return apps?.identity(pid,name); } catch { return; }
-  }
   // '' is a definitive miss, so the Dashboard moves on to other rows;
   // undefined means the artwork is still loading.
   function lookup(row: {pid:number; name?:string}) {
-    const key = identity(row.pid,row.name)?.key;
+    let key;
+    try { key = apps?.iconKey(row.pid,row.name); } catch { return ''; }
     if (!key) return '';
     if (icons.has(key)) return icons.get(key) || '';
     if (!pending.has(key) && pending.size<12) {
@@ -99,6 +79,5 @@ export function processIcons(electron: typeof import('electron')) {
       return icon === undefined ? row : {...row,icon};
     });
   }
-  // Artwork is only for the Dashboard's ranked rows; drop it with the sampler.
   return { decorate, clear: () => icons.clear() };
 }

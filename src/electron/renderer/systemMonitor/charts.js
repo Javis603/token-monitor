@@ -8,7 +8,7 @@
  * @typedef {{pid:number, name:string, icon?:string, value:number}} SystemTask
  * @typedef {{local:SystemReading|null, localDeviceId:string, remote:SystemReading[], history:SystemReading[],
  *   top:Record<string,SystemTask[]>, sensors?:Record<string,any>|null, generation:number,
- *   failed:boolean, share:boolean, connected:boolean, shareTarget?:string|null, hasSavedApproval?:boolean, processes?:any[], revision?:number,
+ *   failed:boolean, processes?:any[], revision?:number,
  *   icons?:{pid:number, name:string, start?:number, icon?:string}[]}} SystemSnapshot
  * Label, reading field, colour and icon path, then a rate's second field and
  * the captions of both directions.

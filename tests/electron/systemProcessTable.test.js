@@ -36,6 +36,12 @@ test('groups without a macOS bundle take the platform application name for their
   ]});
   sampler.rank();
   const names=new Map([[30,'Google Chrome']]);
-  const rows=processTable(sampler.processList(),()=>undefined,pid=>names.get(pid)).rows;
+  /** @type {number[]} */
+  const lookups=[];
+  const rows=processTable(sampler.processList(),()=>undefined,pid=>{
+    lookups.push(pid);
+    return names.get(pid);
+  }).rows;
+  assert.deepEqual(lookups,[30,40],'look up each application once per table');
   assert.deepEqual(rows.map(r=>[r.pid,r.group,r.app]),[[30,30,'Google Chrome'],[31,30,'Google Chrome'],[40,40,'tool']]);
 });

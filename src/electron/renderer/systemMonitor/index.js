@@ -5,12 +5,11 @@
   /**
    * @typedef {import('./charts').SystemReading} SystemReading
    * @typedef {import('./charts').SystemSnapshot} SystemSnapshot
-   * @typedef {import('./charts').SystemTask} SystemTask
    * @typedef {import('./charts').SystemMetric} SystemMetric
    * @typedef {import('./charts').SystemEl} SystemEl
    * @typedef {Parameters<typeof import('../liveRateCard').describe>[0]} LiveRateOptions
    * @typedef {NonNullable<LiveRateOptions['sample']>} LiveRateSample
-   * @typedef {{generation:number, share?:boolean, connected?:boolean, shareTarget?:string|null, hasSavedApproval?:boolean}} Prefs
+   * @typedef {{generation:number, share?:boolean, shareTarget?:string|null, hasSavedApproval?:boolean}} Prefs
    * A device from the Dashboard's device list, with its live AI activity.
    * @typedef {{deviceId:string, name?:string, deviceKind?:string, platformLabel?:string, isLocal?:boolean,
    *   stale?:boolean, activeSessionCount?:number, liveTokPerSec?:number}} Machine
@@ -38,7 +37,7 @@
     sysDisk:['disk','read','#ffb072','M224 60H32a20 20 0 0 0-20 20v96a20 20 0 0 0 20 20h192a20 20 0 0 0 20-20V80a20 20 0 0 0-20-20m-4 112H36V84h184Zm-56-44a16 16 0 1 1 16 16a16 16 0 0 1-16-16','write','read','write'],
     sysFleet:['fleet','','#93dece','M224 72h-12v-8a28 28 0 0 0-28-28H40a28 28 0 0 0-28 28v88a28 28 0 0 0 28 28h96v12a28 28 0 0 0 28 28h60a28 28 0 0 0 28-28v-92a28 28 0 0 0-28-28M40 156a4 4 0 0 1-4-4V64a4 4 0 0 1 4-4h144a4 4 0 0 1 4 4v8h-24a28 28 0 0 0-28 28v56Zm188 36a4 4 0 0 1-4 4h-60a4 4 0 0 1-4-4v-92a4 4 0 0 1 4-4h60a4 4 0 0 1 4 4Zm-104 16a12 12 0 0 1-12 12H88a12 12 0 0 1 0-24h24a12 12 0 0 1 12 12m88-84a12 12 0 0 1-12 12h-12a12 12 0 0 1 0-24h12a12 12 0 0 1 12 12']
   };
-  const keys = Object.keys(metrics).slice(0,5);
+  const keys = Object.keys(metrics).filter(key=>key!=='sysFleet');
   const label = (/** @type {string} */ key) => ['sysCpu','sysGpu'].includes(key) ? metrics[key][0] : t(metrics[key][0]);
   /** @type {Map<string,SystemReading[]>} */
   const histories = new Map();
@@ -48,8 +47,6 @@
   /** @type {SystemSnapshot|undefined} */
   let snapshot;
   let generation = 0;
-  /** @type {Prefs} */
-  let prefs = {generation};
   /** @type {ReturnType<typeof setTimeout>|undefined} */
   let timer;
   let surfaceHidden = false, busy = false, enabled = false, paused = false;
@@ -183,16 +180,19 @@
   }
   let compare = 'cpu';
   const panel = pane && host.createProcessPanel({
-    el, button, svg, t, fmt, processName, selectMetric, chartTip, icon, label, metrics,
+    el, button, svg, t, fmt, processName, chartTip, icon, label, metrics,
+    selectMetric:(/** @type {string} */ key)=>{ detail=key; },
     readDevice:()=>api.systemRead({deviceInfo:true}),
     focus:(/** @type {SystemReading} */ row)=>focus(detail,row)
   });
-  /** @param {string} field @param {number} n @param {number} max */
-  function usageBar(field,n,max) {
+  const percentOf = (/** @type {string} */ key,/** @type {SystemReading} */ row) => key==='sysRam' ? row.ram/row.total*100 : row[metrics[key][1]];
+  const clampPercent = (/** @type {number} */ n) => Number.isFinite(n) ? Math.min(100,Math.max(0,n)) : 0;
+  /** @param {string} key @param {number} percent */
+  function usageBar(key,percent) {
     const rail=el('div','sm-track');
     const bar=el('div','');
-    bar.style.width=(max>0 && n>0?n/max*100:0)+'%';
-    bar.style.background=metrics[field==='cpu'?'sysCpu':field==='ram'?'sysRam':'sysDisk'][2];
+    bar.style.width=clampPercent(percent)+'%';
+    bar.style.background=metrics[key][2];
     rail.append(bar);
     return rail;
   }
@@ -209,9 +209,9 @@
       box.append(note);
     }
     if (!entries.length) box.append(el('span','sm-dim',t('waiting')));
-    for (const task of entries.slice(0,2)) {
+    for (const task of entries) {
       const line=el('div','sm-task');
-      line.append(processName(task),usageBar(field,task.value,entries[0].value),el('span','',fmt(field,task.value)));
+      line.append(processName(task),usageBar(key,task.value/entries[0].value*100),el('span','',fmt(field,task.value)));
       box.append(line);
     }
     return box;
@@ -273,7 +273,7 @@
   function deviceReadings(row) {
     const grid=el('div','sm-peer-metrics');
     for (const key of keys) {
-      const [,field,ink,,other,primary='',secondary=''] = metrics[key];
+      const [,field,,,other,primary='',secondary=''] = metrics[key];
       const item=el('div','sm-peer-metric');
       const n=row[field];
       item.append(title(key));
@@ -284,17 +284,11 @@
           item.append(line);
         }
       } else {
-        const ram=field==='ram';
-        const percent=ram && row.total && Number.isFinite(n)?n/row.total*100:n;
+        const percent=percentOf(key,row);
         const line=el('div','sm-peer-number');
         line.append(el('strong','',fmt('cpu',percent)));
-        if (ram) line.append(el('small','sm-dim',fmt(field,n)+' / '+fmt(field,row.total)));
-        const track=el('div','sm-track');
-        const bar=el('div','');
-        bar.style.width=(percent || 0)+'%';
-        bar.style.background=ink;
-        track.append(bar);
-        item.append(line,track);
+        if (field==='ram') line.append(el('small','sm-dim',fmt(field,n)+' / '+fmt(field,row.total)));
+        item.append(line,usageBar(key,percent));
       }
       grid.append(item);
     }
@@ -350,26 +344,22 @@
       const card=el('div','sm-peer');
       const head=el('div','sm-between');
       head.append(el('b','',deviceName(id)),el('small',row?'sm-online':'sm-dim',status));
-      card.append(head,strip(row,true));
+      card.append(head,strip(row));
       box.append(card);
     }
     return box;
   }
-  /** @param {SystemReading|undefined} row @param {boolean} small */
-  function strip(row,small) {
+  /** @param {SystemReading|undefined} row */
+  function strip(row) {
     const line = el('div','sm-strip');
     for (const k of keys) {
       const [,field,,,,a] = metrics[k];
       const item = el('div','sm-item');
       item.ariaLabel = label(k)+(a?' · '+t(a):'');
-      item.append(icon(k),el('span','',fmt(field,row?.[field],small)));
+      item.append(icon(k),el('span','',fmt(field,row?.[field],true)));
       line.append(item);
     }
     return line;
-  }
-  /** @param {string} key */
-  function selectMetric(key) {
-    detail=key;
   }
   /** @param {string} key @param {SystemReading} row */
   function tile(key,row) {
@@ -497,12 +487,11 @@
       const workbench=panel.view(row,minutes);
       if (pane.dataset.shape!==shape || !pane.contains(workbench)) body.append(workbench);
     }
-    if (pane.dataset.shape !== shape || !pane.querySelector('.sm-body')) {
+    const previous = pane.querySelector('.sm-body');
+    if (pane.dataset.shape !== shape || !previous) {
       pane.dataset.shape = shape;
       pane.replaceChildren(header,body);
     } else {
-      const previous = pane.querySelector('.sm-body');
-      if (!previous) { pane.replaceChildren(header,body); return; }
       const oldName = pane.querySelector('.sm-heading');
       if (oldName?.textContent!==name.textContent) {
         const openSessions = oldName?.querySelector('.sm-session-list:popover-open');
@@ -547,8 +536,6 @@
   // Home reuses its own rows and meters; only
   // the readings change each second, so the markup is built once and updated.
   const usageKeys = ['sysCpu','sysRam','sysGpu'];
-  const percentOf = (/** @type {string} */ key,/** @type {SystemReading} */ row) => key==='sysRam' ? row.ram/row.total*100 : row[metrics[key][1]];
-  const clampPercent = (/** @type {number} */ n) => Number.isFinite(n) ? Math.min(100,Math.max(0,n)) : 0;
   /** @param {Node} node @param {string} text */
   function setText(node,text) {
     if (node.textContent!==text) node.textContent=text;
@@ -591,25 +578,6 @@
     if (lineNode.getAttribute('d')!==line) { lineNode.setAttribute('d',line); areaNode.setAttribute('d',area); }
   }
   const usageValue = (/** @type {string} */ key,/** @type {SystemReading} */ row) => fmt(key==='sysRam' ? 'cpu' : metrics[key][1],percentOf(key,row));
-  // Each rate row names both directions with the same words on every surface.
-  /** @type {[string,[string,string][]][]} */
-  const rateRows = [['sysNet',[['rx','down'],['tx','up']]],['sysDisk',[['read','read'],['write','write']]]];
-  /** @param {string} cls @param {string} labelCls @param {string} valueCls */
-  function rates(cls,labelCls,valueCls) {
-    return rateRows.map(([key,pairs])=>{
-      const line = el('div',cls);
-      line.dataset.key = key;
-      line.append(el('span',labelCls,label(key)));
-      for (const [field,name] of pairs) {
-        const pair = el('span','sm-rate');
-        const value = el('span',valueCls);
-        value.dataset.field = field;
-        pair.append(el('span','sm-rate-name',t(name)),value);
-        line.append(pair);
-      }
-      return line;
-    });
-  }
   /** @param {ParentNode} node @param {SystemReading} row */
   function paintRates(node,row) {
     for (const value of /** @type {NodeListOf<HTMLElement>} */ (node.querySelectorAll('[data-field]'))) {
@@ -626,7 +594,21 @@
       stat.append(el('span','home-list-sub',label(key)),el('span','sm-home-value'),spark('sm-spark'));
       stats.append(stat);
     }
-    node.replaceChildren(stats,...rates('sm-home-rate','home-list-sub','home-list-value'));
+    node.replaceChildren(stats);
+    for (const key of ['sysNet','sysDisk']) {
+      const [,field,,,other='',a='',b=''] = metrics[key];
+      const line = el('div','sm-home-rate');
+      line.dataset.key = key;
+      line.append(el('span','home-list-sub',label(key)));
+      for (const [k,name] of [[field,a],[other,b]]) {
+        const pair = el('span','sm-rate');
+        const value = el('span','home-list-value');
+        value.dataset.field = k;
+        pair.append(el('span','sm-rate-name',t(name)),value);
+        line.append(pair);
+      }
+      node.append(line);
+    }
   }
   /** @param {HTMLElement} node @param {SystemReading} row */
   function paintHome(node,row) {
@@ -675,7 +657,7 @@
     node.ariaLabel = label(key)+(a?' · '+t(a):'');
     const arc = /** @type {SVGElement|null} */ (node.querySelector('.edge-dock-ring-fill'));
     if (arc) {
-      const percent = Math.min(100,Math.max(0,fraction||0));
+      const percent = clampPercent(fraction);
       node.dataset.ringRemaining = String(percent);
       arc.style.transition = moving() ? '' : 'none';
       arc.setAttribute('stroke-dashoffset',String(Number(arc.getAttribute('stroke-dasharray'))*(1-percent/100)));
@@ -745,7 +727,6 @@
       if (next && acceptGeneration(next.generation)) {
         if (enabled && rank && next.local) panel.update(next);
         snapshot=next;
-        prefs={generation,share:next.share,connected:next.connected,shareTarget:next.shareTarget,hasSavedApproval:next.hasSavedApproval};
         for (const row of next.history) record(row);
         if (next.local) record(next.local);
         for (const row of next.remote) record(row);
@@ -760,17 +741,16 @@
   }
   const shareControl = /** @type {HTMLInputElement|null} */ (document.getElementById('monitor-share'));
   const revokeShare = /** @type {HTMLButtonElement|null} */ (document.getElementById('monitor-share-revoke'));
-  /** @type {string|null} */
-  let displayedShareTarget = null;
+  // Only the widget displays consent. Read once, then follow main's preference pushes.
+  /** @type {Prefs} */
+  let prefs = {generation};
   let savingShare = false;
-  /** @param {Prefs} p */
-  function syncControls(p) {
+  function syncControls() {
     if (!shareControl) return;
-    displayedShareTarget = p.shareTarget ?? null;
-    shareControl.checked = Boolean(p.share);
-    shareControl.disabled = savingShare || !p.connected || displayedShareTarget===null;
+    shareControl.checked = Boolean(prefs.share);
+    shareControl.disabled = savingShare || !prefs.shareTarget;
     if (revokeShare) {
-      revokeShare.parentElement?.classList.toggle('hidden',!p.hasSavedApproval || Boolean(p.share));
+      revokeShare.parentElement?.classList.toggle('hidden',!prefs.hasSavedApproval || Boolean(prefs.share));
       revokeShare.disabled = savingShare;
     }
   }
@@ -781,12 +761,12 @@
     if (shareControl) shareControl.disabled=true;
     if (revokeShare) revokeShare.disabled=true;
     try {
-      const saved = await api.systemSetShare(value,displayedShareTarget);
+      const saved = await api.systemSetShare(value,prefs.shareTarget ?? null);
       if (saved && acceptGeneration(saved.generation)) prefs=saved;
     } catch { /* Restore the last persisted state below. */ }
     finally {
       savingShare=false;
-      syncControls(prefs);
+      syncControls();
     }
   }
   if (shareControl) shareControl.addEventListener('change',()=>void saveShare(shareControl.checked));
@@ -795,17 +775,14 @@
   function preferences(p) {
     if (!p || !acceptGeneration(p.generation)) return;
     prefs=p;
-    syncControls(prefs);
+    syncControls();
     refresh();
   }
   class SystemMeter extends HTMLElement {
     connectedCallback() {
-      if (this.closest('.edge-dock-card[aria-hidden="true"]')) {
-        if (snapshot) paintMeter(this);
-        return;
-      }
-      meters.add(this);
       if (snapshot) paintMeter(this);
+      if (this.closest('.edge-dock-card[aria-hidden="true"]')) return;
+      meters.add(this);
       if (!busy && (!timer || this.getAttribute('mode')==='bubble')) queueMicrotask(refresh);
     }
     disconnectedCallback() {
@@ -820,9 +797,6 @@
       selected=key==='sysFleet'?'':id || snapshot?.localDeviceId || '';
       paused=false;
       if (enabled) { paint(); refresh(); }
-    },
-    syncControls() {
-      if (shareControl) api.systemRead({prefs:true}).then(p=>{ if (p && acceptGeneration(p.generation)) { prefs=p; syncControls(p); } }).catch(()=>{});
     },
     /** @param {boolean} hidden */
     visibility(hidden) { surfaceHidden=hidden; syncVisibility(); },
@@ -846,10 +820,10 @@
       if (!pane) return;
       pane.classList.toggle('hidden',!on);
       const changed = enabled!==on || scope!==id;
-      if (scope!==id) { selected=''; panel.reset(); }
+      if (scope!==id) selected='';
+      if (scope!==id || (enabled && !on)) panel.reset();
       scope=id; machines=list; enabled=on; rateSamples=samples; compactUnits=units;
       if (!on) paused=false;
-      if (!on) panel.reset();
       if (changed) { if (enabled) paint(); refresh(); }
     }
   };
@@ -866,5 +840,5 @@
   }
   document.addEventListener('visibilitychange',syncVisibility);
   api.onSystemPrefs(preferences);
-  api.systemRead({prefs:true}).then(preferences).catch(()=>{});
+  if (shareControl) api.systemRead({prefs:true}).then(preferences).catch(()=>{});
 })();

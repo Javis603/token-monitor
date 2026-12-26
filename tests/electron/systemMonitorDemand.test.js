@@ -12,8 +12,8 @@ const { Element: FixtureElement } = require('../helpers/notchPanel');
 
 const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/systemMonitor/index.js'), 'utf8');
 
-/** @param {object} tokenMonitor @param {InstanceType<typeof FixtureElement>|null} [pane] */
-function renderer(tokenMonitor, pane = null) {
+/** @param {object} tokenMonitor @param {InstanceType<typeof FixtureElement>|null} [pane] @param {InstanceType<typeof FixtureElement>|null} [share] */
+function renderer(tokenMonitor, pane = null, share = null) {
   class Meter extends FixtureElement {
     constructor() { super('system-meter', null); }
     get lastChild() { return this.children.at(-1); }
@@ -31,7 +31,7 @@ function renderer(tokenMonitor, pane = null) {
     document: {
       hidden: false,
       documentElement: { lang: 'en' },
-      getElementById: (/** @type {string} */ id) => id === 'systemPane' ? pane : null,
+      getElementById: (/** @type {string} */ id) => id === 'systemPane' ? pane : id === 'monitor-share' ? share : null,
       querySelectorAll: () => [],
       createElement: (/** @type {string} */ tag) => tag === 'system-meter' ? new SystemMeter() : new FixtureElement(tag, null),
       createElementNS: (/** @type {string} */ _ns, /** @type {string} */ tag) => new FixtureElement(tag, null),
@@ -86,6 +86,33 @@ function requestsFor(surfaces) {
   monitor.visibility(false);
   return requests;
 }
+
+test('only Settings reads initial consent and a late read cannot replace a pushed target', async () => {
+  const events = new EventEmitter();
+  const share = new FixtureElement('input', null);
+  let reads = 0;
+  let target;
+  const api = {
+    onSystemPrefs: events.on.bind(events, 'prefs'),
+    async systemRead() {
+      reads++;
+      await once(events, 'release');
+      return { generation: 1, connected: true, shareTarget: 'old' };
+    },
+    async systemSetShare(/** @type {boolean} */ _value, /** @type {string} */ displayed) {
+      target = displayed;
+    }
+  };
+  renderer(api, new FixtureElement('section', null));
+  renderer(api);
+  renderer(api, null, share);
+  events.emit('prefs', { generation: 2, connected: true, shareTarget: 'current' });
+  events.emit('release');
+  await settle();
+  share.fire('change');
+  assert.equal(target, 'current');
+  assert.equal(reads, 1);
+});
 
 test('visible Home requests GPU and disk I/O even when it is the only reading surface', () => {
   assert.deepEqual(requestsFor([{ mode: 'home' }]).map(request => request.needIo), [true]);

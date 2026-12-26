@@ -21,7 +21,6 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
   const dashboard = path.join(root,'dashboard','dashboard.html');
   const widget = path.join(root,'index.html');
   const icons = processIcons(electron);
-  const {decorate} = icons;
   // A sharing device must keep its worker, and so its CPU and rate baselines,
   // between unwatched publications; a cold sampler has no CPU reading.
   const sampler = samplerClient({idleMs: monitor.UNWATCHED_PUBLISH_MS+5000, onIdle: icons.clear});
@@ -58,9 +57,8 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
     return saved;
   }
   let rankTimeout: NodeJS.Timeout | undefined;
-  const setShare = (event: Electron.IpcMainInvokeEvent, value: unknown, expectedTarget: unknown) => {
-    const source = page(event.sender.getURL());
-    if (source !== widget || typeof value !== 'boolean') return null;
+  ipcMain.handle('system:set-share',(event,value,expectedTarget) => {
+    if (event.senderFrame !== event.sender.mainFrame || page(event.sender.getURL()) !== widget || typeof value !== 'boolean') return null;
     const current = config();
     // Grant consent only to the binding shown by the control. Revocation also
     // works while the approved binding is disconnected.
@@ -74,24 +72,12 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
     }
     service.configure();
     return publishPrefs(service.currentGeneration());
-  };
-  ipcMain.handle('system:set-share',(event,value,expectedTarget) => {
-    if (event.senderFrame !== event.sender.mainFrame) return null;
-    return setShare(event,value,expectedTarget);
   });
   ipcMain.handle('system:read',async (event,request) => {
     const source = page(event.sender.getURL());
     if (!allowed.has(source) || event.senderFrame !== event.sender.mainFrame) return null;
     if (request?.deviceInfo) return source === dashboard ? readDevice() : null;
     if (request?.prefs) return prefs();
-    const requested = config();
-    function currentPrefs() {
-      const current = config();
-      if (current.url!==requested.url || current.deviceId!==requested.deviceId || current.secret!==requested.secret) {
-        throw Error('system binding changed');
-      }
-      return prefs(current,snapshot.generation);
-    }
     const rank = request?.rank === true;
     if (rank) {
       clearTimeout(rankTimeout);
@@ -99,9 +85,8 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
     }
     const needIo = request?.needIo !== false;
     const snapshot = await service.snapshot(rank,request?.fleet === true,Number(request?.since)||0,needIo);
-    if (!snapshot.local) return {...snapshot,...currentPrefs()};
-    const field = request?.field;
-    if (rank && source===dashboard) {
+    let details;
+    if (rank && snapshot.local && source===dashboard) {
       // A sampler ranking is shared for three seconds. Only the local Dashboard
       // needs names and group membership, and only once per new sample.
       // Without a current ranking, or when the table read fails, the Dashboard
@@ -113,13 +98,18 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
         if (table) tables.set(snapshot.top,table);
       }
       const ids = new Set(Array.isArray(request.icons) ? request.icons.slice(0,12) : []);
-      const icons = table ? decorate(table.rows.filter(r=>ids.has(r.pid))) : [];
-      return {...snapshot,sensors:await sensors(),top:{},...currentPrefs(),icons,revision:table?.revision,
+      details = {sensors:await sensors(),top:{},revision:table?.revision,
+        icons:table ? icons.decorate(table.rows.filter(r=>ids.has(r.pid))) : [],
         processes:!table || request.revision===table.revision ? undefined : table.rows};
+    } else {
+      const field = request?.field;
+      const top = rank && ['cpu','ram','read','write'].includes(field)
+        ? {[field]:icons.decorate((snapshot.top[field] || []).slice(0,2))} : {};
+      details = {top};
     }
-    const top = rank && ['cpu','ram','read','write'].includes(field)
-      ? {[field]:decorate((snapshot.top[field] || []).slice(0,2))} : {};
-    return {...snapshot,top,...currentPrefs()};
+    // Sampling, table and sensor reads can outlive a change of Hub or device.
+    if (snapshot.generation !== service.currentGeneration()) throw Error('system binding changed');
+    return {...snapshot,...details};
   });
   app.once('will-quit',()=>{clearTimeout(rankTimeout);service.close();});
   // A paused Dashboard or a blocked Dock read may never get a replacement snapshot.

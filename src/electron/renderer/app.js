@@ -11711,7 +11711,6 @@ function syncSettingsForm() {
   if (els.detailTokensUseCompactUnitsInput) {
     els.detailTokensUseCompactUnitsInput.checked = state.settings.detailTokensUseCompactUnits === true;
   }
-  globalThis.SystemMonitor?.syncControls?.();
   els.showLiveTokenRateInput.checked = state.settings.showLiveTokenRate === true;
   if (els.liveTokenRateScopeInput) {
     els.liveTokenRateScopeInput.value = state.settings.liveTokenRateScope === 'device' ? 'device' : 'all';

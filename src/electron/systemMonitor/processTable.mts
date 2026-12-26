@@ -18,6 +18,7 @@ export function processTable(rows: Row[], bundleFor: (pid: number) => string | u
     if (!old || (row.start ?? row.pid)<(old.start ?? old.pid) ||
         (row.start===old.start && row.pid<old.pid)) bundles.set(bundle,row);
   }
+  const groupNames = new Map<number, string>();
   const result = rows.map(row=>{
     const bundle = paths.get(row.pid);
     let root = row;
@@ -35,7 +36,11 @@ export function processTable(rows: Row[], bundleFor: (pid: number) => string | u
       }
     }
     const group = root.pid;
-    const app = bundle ? path.basename(bundle).slice(0,-4) : nameFor(root.pid,root.name) || root.name;
+    let app = bundle ? path.basename(bundle).slice(0,-4) : groupNames.get(group);
+    if (app === undefined) {
+      app = nameFor(group,root.name) || root.name;
+      groupNames.set(group,app);
+    }
     return {...row,group,app};
   });
   return {rows:result};
