@@ -5,7 +5,7 @@ struct DevicePreviewSection: View {
     @Environment(TokenMonitorStore.self) private var store
 
     var body: some View {
-        PageSection("Devices", route: .devices) {
+        PageSection("Devices", route: .attribution(.devices, .tokens)) {
             let period = store.selectedPeriod
             let devices = store.usageDevices(for: period)
             let active = Array(devices.filter { $0.period(period).totalTokens != 0 }.prefix(preferences.homeCount("device")))

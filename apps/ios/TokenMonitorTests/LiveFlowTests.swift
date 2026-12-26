@@ -82,6 +82,13 @@ struct LiveFlowTests {
         #expect(byTool.sessionContext(for: toolSession) == "Codex")
     }
 
+    @Test func runningTotalIncludesWorkOutsideTheVisibleFlow() {
+        let entries = [session("a"), session("b"), session("ended", ended: true), session("old", minutesAgo: 80)]
+        let result = graph(entries, devices: [device("mac", tokens: 400)], capacity: .init(sessions: 1))
+        #expect(result.sessions.count == 1)
+        #expect(result.totals.running == 2)
+    }
+
     @Test func activeProjectsKeepTheirPlaceAndTotalsCountWhatIsLeftOut() {
         let entries = (0..<6).map { session("s\($0)", project: "p\($0)", tokens: Double($0 + 1) * 100, minutesAgo: 60) }
             + [session("live", project: "small", tokens: 1)]
@@ -105,16 +112,5 @@ struct LiveFlowTests {
         #expect(abs(FlowPulse.phase(at: landed, hop: 0) - 0.221) < 0.001)
         #expect(FlowPulse.sweep(at: landed, column: 1) != nil)
         #expect(FlowPulse.sweep(at: landed, column: 2) == nil)
-    }
-
-    @Test func skylineFindsTheDayUnderAFinger() throws {
-        let geometry = SkylineGeometry(size: CGSize(width: 340, height: 194), weeks: 20)
-        for (week, day) in [(0, 0), (19, 6), (7, 3)] {
-            let found = try #require(geometry.cell(at: geometry.ground(Double(week) + 0.5, Double(day) + 0.5)))
-            #expect(found == (week, day))
-        }
-        #expect(geometry.cell(at: .zero) == nil)
-        #expect(SkylineGeometry.height(.nan, peak: 10) == 0)
-        #expect(SkylineGeometry.height(10, peak: 10) == 1)
     }
 }

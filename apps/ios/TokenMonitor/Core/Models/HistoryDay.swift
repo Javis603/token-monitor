@@ -36,8 +36,4 @@ nonisolated struct HistoryDay: Decodable, Identifiable, Sendable {
     var localDateValue: Date? {
         Date.hubDay(from: date, timeZone: .autoupdatingCurrent)
     }
-
-    var dateValue: Date? {
-        Date.hubDay(from: date)
-    }
 }

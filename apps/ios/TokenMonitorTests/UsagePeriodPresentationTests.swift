@@ -9,6 +9,23 @@ struct UsagePeriodPresentationTests {
     private let now = Date.hubTimestamp(from: "2026-12-24T04:00:00Z")!
     private let english = Locale(identifier: "en_US")
 
+    @Test func todayComponentsSeparateUncachedInputAndUnknownUsage() throws {
+        var usage = UsagePeriod(totalTokens: 100, costUsd: nil, cacheReadTokens: 40, cacheWriteTokens: 10,
+                                outputTokens: 15, clients: nil, clientCosts: nil)
+        #expect(usage.components?.input == 35)
+        usage.capabilities = .init(tokenComponents: false, throughput: nil)
+        #expect(usage.components?.unclassified == 35)
+        #expect(usage.components?.input == 0)
+        usage.unclassifiedTokens = 20
+        let parts = try #require(usage.components)
+        #expect(parts.input == 15)
+        #expect(parts.input + parts.read + parts.write + parts.output + parts.unclassified == 100)
+        usage.unclassifiedTokens = 40
+        #expect(usage.components == nil)
+        #expect(UsagePeriod.unknown.components == nil)
+        #expect(UsagePeriod.empty.components == nil)
+    }
+
     @Test func everyPeriodBelongsToExactlyOneScope() {
         let listed = UsagePeriodScope.allCases.flatMap(\.variants)
         #expect(listed.count == UsagePeriodKey.allCases.count)
@@ -91,6 +108,18 @@ struct UsagePeriodPresentationTests {
         let present = try history(days: completed + [("2026-12-24", 900)])
         #expect(range.bars(in: past, now: today).average(.tokens) == 40)
         #expect(range.bars(in: present, now: today).average(.tokens) == 40)
+    }
+
+    @Test func dailyBreakdownUsesTheChartWindowBeforeWeeklyGrouping() throws {
+        let today = try #require(Date.hubDay(from: "2026-12-24", timeZone: .current))
+        let history = try history(days: [
+            ("2026-09-25", 50), ("2026-09-26", 0), ("2026-12-22", 11),
+            ("2026-12-24", 9), ("2026-12-25", 100)
+        ])
+        let range = TrendRange.days90
+        let days = range.days(in: history, now: today)
+        #expect(days.map(\.id) == ["2026-09-26", "2026-12-22", "2026-12-24"])
+        #expect(range.bars(in: history, now: today).compactMap(\.tokens) == [0, 20])
     }
 
     @Test func weeksKeepTheSplitByTool() throws {

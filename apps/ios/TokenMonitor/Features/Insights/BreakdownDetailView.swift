@@ -1,21 +1,27 @@
 import SwiftUI
 
 struct BreakdownDetailView: View {
+    @Environment(AppPreferences.self) private var preferences
     @Environment(TokenMonitorStore.self) private var store
     @State private var query = ""
     let kind: BreakdownKind
+    let metric: UsageMetric
 
     var body: some View {
         @Bindable var store = store
         let period = store.currentPeriod
-        let all = kind.entries(in: period)
+        let group: AttributionGroup = kind == .tool ? .tools : .models
+        let all = group.readings(in: period, metric: metric, period: store.selectedPeriod, devices: [], preview: false)
+        let total = metric == .cost && (period.unpricedTokens ?? 0) > 0 ? nil : period.amounts.value(metric)
         let entries = query.isEmpty ? all : all.filter { kind.displayName(for: $0.id).localizedStandardContains(query) }
-        let maximum = UsageRowPresentation.maximum(all.map(\.value))
+        let maximum = UsageRowPresentation.maximum(all.map { $0.amounts.value(metric) })
         PageList {
             Section {
-                ForEach(entries) { BreakdownRow(kind: kind, entry: $0, total: period.totalTokens, maximum: maximum) }
+                ForEach(entries) { row in
+                    BreakdownRow(kind: kind, id: row.id, amounts: row.amounts, total: total, maximum: maximum, metric: metric)
+                }
             } header: {
-                PeriodSectionHeader(store: store)
+                PeriodSectionHeader(store: store, metric: metric, currency: preferences.currency)
             }
             if kind == .model, query.isEmpty {
                 Section {

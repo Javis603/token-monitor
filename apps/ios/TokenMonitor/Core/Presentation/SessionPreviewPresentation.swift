@@ -29,13 +29,13 @@ nonisolated struct SessionPreviewPresentation {
         return Self(rows: rows, running: running.count)
     }
 
-    static func ranked(_ entries: [SessionListEntry], now: Date) -> [SessionListEntry] {
+    static func ranked(_ entries: [SessionListEntry], now: Date) -> Self {
         var running: [SessionListEntry] = []
         var remaining: [SessionListEntry] = []
         for entry in entries where entry.group == nil {
             if entry.isRunning(at: now) { running.append(entry) }
             else { remaining.append(entry) }
         }
-        return running + remaining
+        return Self(rows: running + remaining, running: running.count)
     }
 }

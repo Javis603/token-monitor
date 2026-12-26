@@ -60,7 +60,7 @@ nonisolated struct LiveFlowGraph: Equatable, Sendable {
     var deviceLinks: [Link] = []
     var sessionLinks: [Link] = []
     /// Everything in the period, including what did not fit.
-    var totals = (devices: 0, hubs: 0, sessions: 0)
+    var totals = (devices: 0, hubs: 0, sessions: 0, running: 0)
     var groupsByTool = false
 
     var isEmpty: Bool { sessions.isEmpty && hubs.isEmpty }
@@ -87,7 +87,8 @@ nonisolated struct LiveFlowGraph: Equatable, Sendable {
 
     static func make(entries: [SessionListEntry], usage: UsagePeriod, devices: [DeviceSnapshot], period: UsagePeriodKey,
                      now: Date, capacity: Capacity = Capacity(), locale: Locale = .current) -> LiveFlowGraph {
-        let entries = SessionPreviewPresentation.ranked(entries, now: now)
+        let ranked = SessionPreviewPresentation.ranked(entries, now: now)
+        let entries = ranked.rows
         let byTool = !entries.contains { $0.projectLabel != nil }
         let projectKeys = Dictionary((usage.projects ?? [:]).map { (folded($0.value.label), $0.key) }, uniquingKeysWith: min)
 
@@ -185,7 +186,7 @@ nonisolated struct LiveFlowGraph: Equatable, Sendable {
         let deviceIDs = Set(graph.devices.map(\.id))
         graph.deviceLinks = deviceLinks.values.filter { deviceIDs.contains($0.from) && rank[$0.to] != nil }.sorted { $0.id < $1.id }
 
-        graph.totals = (shownDevices.count, hubs.count, entries.count)
+        graph.totals = (shownDevices.count, hubs.count, entries.count, ranked.running)
         graph.deviceLinks = weighted(graph.deviceLinks)
         graph.sessionLinks = weighted(graph.sessionLinks)
         return graph

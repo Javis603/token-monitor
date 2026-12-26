@@ -5,17 +5,16 @@ struct DeviceRow: View {
     let device: DeviceSnapshot
     let period: UsagePeriodKey
     let maximum: Double
+    var metric = UsageMetric.tokens
 
     var body: some View {
-        let usage = device.period(period)
+        let amounts = device.period(period).amounts
+        let labels = amounts.labels(for: metric, currency: preferences.currency)
         UsageRow(
             title: device.displayName,
-            value: usage.totalTokens.map(MetricFormatter.exactTokens) ?? "—",
-            valueDetail: usage.costUsd.flatMap { cost in
-                cost.isFinite ? MetricFormatter.compactUsageCost(cost, unpricedTokens: usage.unpricedTokens ?? 0,
-                                                                 currency: preferences.currency) : nil
-            },
-            meter: .init(value: usage.totalTokens, maximum: maximum, color: DesignTokens.usage)
+            value: labels.primary,
+            valueDetail: labels.detail,
+            meter: .init(value: amounts.value(metric), maximum: maximum, color: DesignTokens.usage)
         ) {
             DeviceMark(platform: device.platform)
         } detail: {

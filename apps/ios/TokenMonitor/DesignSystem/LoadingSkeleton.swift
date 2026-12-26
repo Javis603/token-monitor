@@ -38,11 +38,15 @@ struct LoadingSkeleton: View {
                 }
                 rows(7)
             case .insights:
+                summary
                 block("Live Flow") {
                     if liveFlowUsesRows { rows(3) } else { chart }
                 }
+                block("Attribution") { rows(4) }
+                block("Trend") { chart }
                 block("Lifetime") { rows(2) }
                 block("Activity") { chart }
+                block("Subscriptions") { rows(1) }
             case .subscriptions:
                 rows(1)
                 rows(5)

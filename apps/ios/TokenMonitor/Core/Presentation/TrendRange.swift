@@ -24,15 +24,6 @@ nonisolated enum TrendRange: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// Segments share their row with the metric picker.
-    var shortLabel: LocalizedStringKey {
-        switch self {
-        case .days30: "30D"
-        case .days90: "90D"
-        case .year: "1Y"
-        }
-    }
-
     var totalCaption: LocalizedStringKey {
         switch self {
         case .days30: "30-day total"
@@ -51,12 +42,17 @@ nonisolated enum TrendRange: String, CaseIterable, Identifiable, Sendable {
         return start...end
     }
 
+    /// The chart and its daily breakdown use the same local calendar window.
+    func days(in history: UsageHistory, now: Date = .now) -> [HistoryDay] {
+        let window = dateWindow(endingAt: now, calendar: Calendar(identifier: .gregorian))
+        return (history.daily ?? []).filter { $0.localDateValue.map(window.contains) ?? false }
+    }
+
     /// The range's buckets, oldest first. Missing days stay missing.
     func bars(in history: UsageHistory, now: Date = .now) -> [UsageBar] {
         let calendar = Calendar(identifier: .gregorian)
-        let window = dateWindow(endingAt: now, calendar: calendar)
         let currentStart = calendar.dateInterval(of: unit, for: now)?.start
-        let days = (history.daily ?? []).filter { $0.localDateValue.map(window.contains) ?? false }
+        let days = days(in: history, now: now)
         let buckets = unit == .day ? days : UsageHistory.weeklyBuckets(days)
         return buckets.compactMap { day -> UsageBar? in
             guard let start = day.localDateValue else { return nil }

@@ -35,7 +35,8 @@ struct UsageLegend: View {
                 .monospacedDigit()
                 .contentTransition(.numericText())
         }
-        .lineLimit(1)
+        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+        .minimumScaleFactor(0.75)
         .accessibilityElement(children: .combine)
     }
 

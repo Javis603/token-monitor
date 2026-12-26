@@ -1,10 +1,7 @@
 import SwiftUI
 
 struct InsightsView: View {
-    @Environment(AppPreferences.self) private var preferences
     @Environment(TokenMonitorStore.self) private var store
-    /// Inner width of the Activity card, so the heatmap can fill it flush.
-    @State private var heatmapWidth = 0.0
 
     var body: some View {
         Group {
@@ -12,12 +9,14 @@ struct InsightsView: View {
                 let history = store.currentHistory
                 CardPage {
                     ConnectionStatusNotice(phase: store.connectionNoticePhase, retry: refresh)
-                    LiveFlowSection()
-                    PageSection("Lifetime") { LifetimeCard(summary: history.summary) }
-                    PageSection("Activity") { activity(history) }
-                    PageSection("Trend") { TrendCard(history: history) }
-                    PageSection("Explore") { links }
-                    PageSection("Monthly history") { MonthlyHistoryCard(months: history.monthly ?? []) }
+                    InsightsLiveSection()
+                    AttributionSection()
+                    TrendSection(history: history)
+                    if let summary = history.summary {
+                        PageSection("Lifetime") { LifetimeCard(summary: summary) }
+                    }
+                    ActivitySection(history: history)
+                    SubscriptionPreviewSection()
                 }
                 .refreshable { await store.refresh() }
             } else {
@@ -28,54 +27,9 @@ struct InsightsView: View {
         .rootHeader("Insights")
     }
 
-    private func activity(_ history: UsageHistory) -> some View {
-        SurfaceCard {
-            ActivityHeatmap(
-                model: .make(days: history.daily ?? [], metric: .tokens,
-                             weekCount: HeatmapModel.columnCount(forWidth: heatmapWidth)),
-                metric: .tokens,
-                currency: preferences.currency
-            )
-            .onGeometryChange(for: Double.self) { $0.size.width } action: { heatmapWidth = $0 }
-        }
-    }
-
-    private var links: some View {
-        CardRows(items: InsightLink.all) { link in
-            NavigationLink(value: link.route) {
-                HStack(spacing: UsageRowMetrics.markSpacing) {
-                    Image(systemName: link.systemImage)
-                        .foregroundStyle(.secondary)
-                        .frame(width: UsageRowMetrics.markSize)
-                    Text(link.title)
-                    Spacer()
-                }
-                .frame(minHeight: DesignTokens.controlHeight)
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .navigationLinkIndicatorVisibility(.visible)
-        }
-    }
-
     private func refresh() {
         Task { await store.refresh() }
     }
-}
-
-private struct InsightLink: Identifiable {
-    let title: LocalizedStringKey
-    let systemImage: String
-    let route: AppRoute
-    var id: AppRoute { route }
-
-    static let all = [
-        InsightLink(title: "Projects", systemImage: "folder", route: .projects),
-        InsightLink(title: "Tools", systemImage: "terminal", route: .tools),
-        InsightLink(title: "Models", systemImage: "cpu", route: .models),
-        InsightLink(title: "Devices", systemImage: "desktopcomputer", route: .devices),
-        InsightLink(title: "Subscriptions", systemImage: "creditcard", route: .subscriptions)
-    ]
 }
 
 #if DEBUG

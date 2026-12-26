@@ -122,6 +122,32 @@ struct MainAlignmentTests {
         return try decode(HubStats.self, #"{"devices":[{"deviceId":"mac","displayName":"Mac","stale":false,"periods":{"today":{"timedTokens":\#(a.0+b.0),"timedOutputTokens":\#(a.0+b.0),"timedDurationMs":\#(a.1+b.1)\#(attribution)}}}\#(unknown)]}"#)
     }
 
+    @Test func rateHistoryOnlyRecordsFreshSamplesAndResetsWithTheSource() throws {
+        var tracker = LiveTokenRateTracker()
+        let start = Date(timeIntervalSince1970: 1_000)
+        func observe(_ count: Int, _ seconds: Double) throws {
+            tracker.observe(try snapshot((count * count, count * 1_000), (0, 0)),
+                            at: start.addingTimeInterval(seconds))
+        }
+        try observe(0, 0)
+        try observe(1, 1)
+        try observe(2, 1.5)
+        try observe(2, 2)
+        #expect(tracker.history.map(\.rate) == [3])
+        try observe(3, 4)
+        #expect(tracker.reading(at: start.addingTimeInterval(15))?.isIdle == true)
+        #expect(tracker.history.map(\.rate) == [3, 5])
+        try observe(4, 302)
+        #expect(tracker.history.map(\.rate) == [5, 7])
+        try observe(0, 303)
+        #expect(tracker.history.isEmpty)
+        try observe(1, 304)
+        #expect(tracker.history.count == 1)
+        tracker.reset()
+        #expect(tracker.history.isEmpty)
+        #expect(tracker.reading(at: start.addingTimeInterval(305)) == nil)
+    }
+
     @Test func concurrentModelRatesRetainSamplesAndWeightDeviceHeadline() throws {
         var tracker = LiveTokenRateTracker()
         let start = Date(timeIntervalSince1970: 1_000)

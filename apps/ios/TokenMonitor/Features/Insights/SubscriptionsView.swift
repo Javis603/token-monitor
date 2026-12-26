@@ -63,3 +63,55 @@ struct SubscriptionsView: View {
         }
     }
 }
+
+struct SubscriptionPreviewSection: View {
+    @Environment(TokenMonitorStore.self) private var store
+    @Environment(AppPreferences.self) private var preferences
+    @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let state = store.subscriptions
+        PageSection("Subscriptions", route: .subscriptions) {
+            if let document = state.document, !document.subscriptions.isEmpty {
+                let today = BillingDay.string(from: .now)
+                let monthly = document.monthlyTotalUSD(today: today)
+                SurfaceCard {
+                    VStack(alignment: .leading, spacing: 12) {
+                        let layout = dynamicTypeSize.isAccessibilitySize
+                            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                            : AnyLayout(HStackLayout())
+                        layout {
+                            Label("Monthly equivalent", systemImage: "creditcard")
+                                .font(DesignTokens.rowTitle)
+                            if !dynamicTypeSize.isAccessibilitySize { Spacer() }
+                            Text(monthly.map { MetricFormatter.currencyFromUSD($0, currency: preferences.currency) } ?? "—")
+                                .font(.headline.monospacedDigit())
+                        }
+                        if state.isStale {
+                            Text("Showing the last loaded subscription records.").font(.footnote).foregroundStyle(.secondary)
+                        } else if let next = document.nextRenewal(today: today) {
+                            Divider()
+                            layout {
+                                Text(verbatim: next.record.displayName)
+                                if !dynamicTypeSize.isAccessibilitySize { Spacer() }
+                                Text("Renews \(BillingDay.label(next.date, locale: locale))")
+                            }
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            } else if state.isLoading {
+                SurfaceCard {
+                    Label("Monthly equivalent", systemImage: "creditcard")
+                        .redacted(reason: .placeholder)
+                        .accessibilityLabel("Loading subscriptions")
+                }
+            } else if state.errorMessage != nil || state.isUnsupported {
+                CardPlaceholder(title: "Subscriptions unavailable", systemImage: "creditcard")
+            } else {
+                CardPlaceholder(title: "No subscriptions", systemImage: "creditcard")
+            }
+        }
+    }
+}

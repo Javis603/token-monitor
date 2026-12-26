@@ -48,6 +48,22 @@ nonisolated struct UsagePeriod: Decodable, Sendable {
         modelCosts: [:]
     )
 
+    struct Components {
+        let input, read, write, output, unclassified: Double
+    }
+
+    /// Only infer uncached input when all the other counters are accounted for.
+    var components: Components? {
+        guard let totalTokens, totalTokens > 0 else { return nil }
+        let read = cacheReadTokens ?? 0, write = cacheWriteTokens ?? 0, output = outputTokens ?? 0
+        let remainder = totalTokens - read - write - output
+        let complete = cacheReadTokens != nil && cacheWriteTokens != nil && outputTokens != nil
+        let knownInput = complete && (capabilities?.tokenComponents != false || unclassifiedTokens != nil)
+        let unknown = knownInput ? (unclassifiedTokens ?? 0) : remainder
+        guard min(read, write, output, unknown) >= 0, unknown <= remainder else { return nil }
+        return Components(input: remainder - unknown, read: read, write: write, output: output, unclassified: unknown)
+    }
+
     /// The desktop input breakdown excludes output and unclassified tokens.
     var cacheHitPercent: Double? {
         guard let totalTokens, totalTokens.isFinite, totalTokens >= 0,
@@ -120,12 +136,21 @@ nonisolated struct UsagePeriod: Decodable, Sendable {
 nonisolated struct ProjectUsage: Decodable, Sendable {
     var label: String
     var tokens: Double
+    var costUsd: Double? = nil
+    var unpricedTokens: Double? = nil
     var clients: [String: Double]
     var models: [String: Double]?
 
     mutating func add(_ other: ProjectUsage) {
         label = min(label, other.label)
         tokens += other.tokens
+        // A missing device price cannot count as a free contribution.
+        if let costUsd, let added = other.costUsd {
+            self.costUsd = costUsd + added
+        } else {
+            costUsd = nil
+        }
+        if let added = other.unpricedTokens { unpricedTokens = (unpricedTokens ?? 0) + added }
         clients.merge(other.clients, uniquingKeysWith: +)
         if let additions = other.models { models = (models ?? [:]).merging(additions, uniquingKeysWith: +) }
     }

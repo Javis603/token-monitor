@@ -277,6 +277,8 @@ final class TokenMonitorStore {
         return .make(stats: surfaceStats(stats), history: currentHistory, showSessionNames: showSessionNames)
     }
 
+    var liveRateHistory: [LiveTokenRateTracker.Point] { liveRateTracker.history }
+
     func liveOutputRate(at date: Date = .now) -> LiveTokenRateTracker.Reading? {
         guard stats != nil else { return nil }
         return liveRateTracker.reading(at: date)

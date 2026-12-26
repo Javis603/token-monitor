@@ -83,7 +83,11 @@ Sessions groups continuations and subagents into conversations as desktop does. 
 
 ### Insights
 
-Insights opens with Live Flow, which links today's devices, projects and sessions. It groups by tool when no session names a project, and is left out at accessibility text sizes. Below it are history, activity and the breakdowns by project, tool, model and device.
+Insights opens with today's tokens, cost, component split and activity. When live speed is enabled, the sparkline shows up to five minutes of timed output samples. Tap the rate for the model breakdown. Live Flow links today's devices, projects and sessions. It groups by tool when no session names a project and switches to rows for VoiceOver and larger type.
+
+Attribution ranks up to four tools, models, projects or devices by tokens or cost. The period menu shares the Overview selection. Tap the heading for the complete list.
+
+The activity heatmap and trend each have their own metric. Daily breakdown lists the days reported for the selected trend range, even when the chart groups them into weeks. Open Trend for monthly history. Lifetime totals and the activity heatmap follow the trend. The subscription summary shows the monthly equivalent and next renewal from the shared subscription records.
 
 Model names follow the Hub's shared aliases and grouping without changing the recorded usage. Subscriptions shows the Hub's shared records with desktop's billing rules; edit them on desktop.
 

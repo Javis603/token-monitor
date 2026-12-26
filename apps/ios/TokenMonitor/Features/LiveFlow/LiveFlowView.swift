@@ -83,7 +83,7 @@ struct LiveFlowView: View {
     @ViewBuilder private func cards(_ metrics: FlowMetrics) -> some View {
         let devices = metrics.frames(graph.devices.map(\.id), column: 0)
         ForEach(graph.devices) { device in
-            FlowCard(route: .devices, value: device.tokens, title: device.name, frame: devices[device.id], isActive: device.active > 0) {
+            FlowCard(route: .attribution(.devices, .tokens), value: device.tokens, title: device.name, frame: devices[device.id], isActive: device.active > 0) {
                 DeviceMark(platform: device.platform)
             } footer: {
                 if let speed = speeds[device.id], speed > 0 {
@@ -122,8 +122,8 @@ struct LiveFlowView: View {
 
     private func route(_ hub: LiveFlowGraph.Hub) -> AppRoute {
         switch hub.kind {
-        case let .project(key): key.map { .project($0, period: .today) } ?? .projects
-        case .tool: .tools
+        case let .project(key): key.map { .project($0, period: .today) } ?? .attribution(.projects, .tokens)
+        case .tool: .attribution(.tools, .tokens)
         }
     }
 
@@ -134,7 +134,7 @@ struct LiveFlowView: View {
     private var rows: some View {
         SurfaceCard {
             VStack(spacing: 12) {
-                FlowGroup(title: "Devices", total: graph.totals.devices, items: graph.devices, route: { _ in .devices }) { device in
+                FlowGroup(title: "Devices", total: graph.totals.devices, items: graph.devices, route: { _ in .attribution(.devices, .tokens) }) { device in
                     UsageRow(title: device.name, value: tokens(device.tokens)) {
                         DeviceMark(platform: device.platform)
                     } detail: {

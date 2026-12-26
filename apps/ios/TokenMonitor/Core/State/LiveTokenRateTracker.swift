@@ -37,11 +37,20 @@ nonisolated struct LiveTokenRateTracker {
         }
         var speed: Double { duration > 0 ? min(1e12, output / duration * 1_000) : 0 }
     }
+    struct Point {
+        let at: Date
+        let rate: Double
+    }
+
+    static let activeInterval: TimeInterval = 8
+    static let historyInterval: TimeInterval = 300
+    private(set) var history: [Point] = []
+
     private struct Sample {
         let counters: Counters
         let at: Date
         var independent = false
-        func isActive(at now: Date) -> Bool { (0..<8).contains(now.timeIntervalSince(at)) }
+        func isActive(at now: Date) -> Bool { (0..<LiveTokenRateTracker.activeInterval).contains(now.timeIntervalSince(at)) }
     }
     private struct Device {
         var name: String
@@ -117,7 +126,7 @@ nonisolated struct LiveTokenRateTracker {
     private var devices: [String: Device] = [:]
     private var lastDisplay: (reading: Reading, at: Date)?
 
-    mutating func reset() { devices = [:]; lastDisplay = nil }
+    mutating func reset() { self = Self() }
 
     mutating func observe(_ stats: HubStats, aliases: ModelAliasSettings = .init(), at now: Date) {
         let entries: [(String, String, UsagePeriod)]
@@ -137,7 +146,19 @@ nonisolated struct LiveTokenRateTracker {
             if device.observe(period, resolver: resolver, at: now) { lastDisplay = nil }
             devices[id] = device
         }
-        if let live = liveReading(at: now) { lastDisplay = live }
+        // Keep five minutes at most, with one point per second. Replayed
+        // snapshots and UI clock ticks must not fabricate throughput samples.
+        history.removeAll { !(0..<Self.historyInterval).contains(now.timeIntervalSince($0.at)) }
+        guard let live = liveReading(at: now) else {
+            if lastDisplay == nil { history.removeAll() }
+            return
+        }
+        lastDisplay = live
+        guard live.at == now else { return }
+        if let last = history.last, last.at.timeIntervalSince1970.rounded(.down) == now.timeIntervalSince1970.rounded(.down) {
+            history.removeLast()
+        }
+        history.append(Point(at: now, rate: live.reading.tokensPerSecond))
     }
 
     mutating func reading(at now: Date) -> Reading? {

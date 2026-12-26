@@ -26,6 +26,34 @@ struct HeatmapModelTests {
         #expect(model.activeDays == 1)
     }
 
+    @Test func missingDayIsNotAReportedZero() throws {
+        let date = try #require(Date.hubDay(from: "2026-07-31", timeZone: .current))
+        let day = HistoryDay(date: "2026-07-31", tokens: 0, cost: 0, messages: nil, activeTimeMs: nil)
+        let model = HeatmapModel.make(days: [day], metric: .tokens, weekCount: 1, referenceDate: date)
+        let missing = try #require(model.cell(atColumn: 0, row: 0))
+        let zero = try #require(model.cell(on: date))
+        let locale = Locale(identifier: "en_US")
+        let noData = String(localized: "No data", locale: locale)
+        #expect(missing.readout(currency: .usd, locale: locale).hasSuffix(noData))
+        #expect(zero.readout(currency: .usd, locale: locale).hasSuffix(MetricFormatter.currencyFromUSD(0, currency: .usd)))
+    }
+
+    @Test func changingHeatmapMetricChangesIntensityButKeepsActivityAndPrices() throws {
+        let end = try #require(Date.hubDay(from: "2026-07-31", timeZone: .current))
+        let days = [
+            HistoryDay(date: "2026-07-30", tokens: 100, cost: 1, messages: nil, activeTimeMs: nil),
+            HistoryDay(date: "2026-07-31", tokens: 1, cost: 10, messages: nil, activeTimeMs: nil, unpricedTokens: 1)
+        ]
+        let tokens = HeatmapModel.make(days: days, metric: .tokens, weekCount: 1, referenceDate: end)
+        let cost = HeatmapModel.make(days: days, metric: .cost, weekCount: 1, referenceDate: end)
+        let selected = try #require(cost.cell(on: end))
+        #expect(selected.intensity == 4)
+        #expect(try #require(tokens.cell(on: end)).intensity < selected.intensity)
+        #expect(selected.unpricedTokens == 1)
+        #expect(tokens.activeDays == 2)
+        #expect(cost.activeDays == tokens.activeDays)
+    }
+
     @Test func selectedDayDistinguishesUnpricedUsageFromFreeUsage() throws {
         let date = try #require(Date.hubDay(from: "2026-07-31", timeZone: .current))
         let locale = Locale(identifier: "en_US")

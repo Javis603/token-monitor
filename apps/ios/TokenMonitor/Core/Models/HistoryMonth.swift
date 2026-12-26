@@ -28,8 +28,4 @@ nonisolated struct HistoryMonth: Decodable, Identifiable, Sendable {
     var localDateValue: Date? {
         Date.hubMonth(from: month, timeZone: .autoupdatingCurrent)
     }
-
-    var dateValue: Date? {
-        Date.hubMonth(from: month)
-    }
 }

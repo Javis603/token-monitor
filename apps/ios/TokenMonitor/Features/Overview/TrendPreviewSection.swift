@@ -15,7 +15,7 @@ struct TrendPreviewSection: View {
         let series = UsageBars.make(history: store.currentHistory, period: store.selectedPeriod, live: live)
         if !series.isEmpty {
             let composition = UsageComposition.make(bars: series.bars, metric: .tokens, period: period.clients)
-            PageSection("Trend", route: .trend) {
+            PageSection("Trend", route: .trend(.days30, .tokens)) {
                 SurfaceCard {
                     VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline) {

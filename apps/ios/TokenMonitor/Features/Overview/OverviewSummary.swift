@@ -8,7 +8,6 @@ struct OverviewSummary: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.locale) private var locale
     @ScaledMetric(relativeTo: .largeTitle) private var totalSize = 40.0
-    @State private var showsCacheNote = false
 
     private var period: UsagePeriod { store.currentPeriod }
     private var stacked: Bool { dynamicTypeSize > .xLarge }
@@ -38,11 +37,8 @@ struct OverviewSummary: View {
                         }
                     }
                 }
-                metrics
+                UsageSummaryMetrics(key: store.selectedPeriod, period: period)
             }
-        }
-        .onChange(of: store.selectedPeriod) {
-            showsCacheNote = false
         }
     }
 
@@ -71,15 +67,21 @@ struct OverviewSummary: View {
             .accessibilityValue(MetricFormatter.historyCostFromUSD(period.costUsd, unpricedTokens: period.unpricedTokens,
                                                                    currency: preferences.currency, spokenIn: locale))
     }
+}
 
-    /// How much was done, then how efficiently, on one row. Readings the period
-    /// does not have are left out rather than dashed.
-    @ViewBuilder private var metrics: some View {
+struct UsageSummaryMetrics: View {
+    @Environment(TokenMonitorStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var showsCacheNote = false
+    let key: UsagePeriodKey
+    let period: UsagePeriod
+
+    var body: some View {
         let activity = store.currentHistory.activity(
-            for: store.selectedPeriod, usedToday: (store.displayPeriod(.today).totalTokens ?? 0) > 0
+            for: key, usedToday: (store.displayPeriod(.today).totalTokens ?? 0) > 0
         )
         if activity != .init() || period.cacheHitPercent != nil {
-            let layout = stacked
+            let layout = dynamicTypeSize > .xLarge
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
                 : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
             Divider()
@@ -93,6 +95,7 @@ struct OverviewSummary: View {
                 }
                 if period.cacheHitPercent != nil { cacheHitRate }
             }
+            .onChange(of: key) { showsCacheNote = false }
         }
     }
 

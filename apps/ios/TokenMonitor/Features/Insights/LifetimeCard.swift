@@ -1,64 +1,60 @@
 import SwiftUI
 
-/// All-time totals: what was used, then how it was used.
+/// Desktop's lifetime strip wraps into two rows on a phone.
 struct LifetimeCard: View {
     @Environment(AppPreferences.self) private var preferences
-    @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    let summary: HistorySummary?
-
-    private var stacked: Bool { dynamicTypeSize.isAccessibilitySize }
+    @Environment(\.locale) private var locale
+    let summary: HistorySummary
 
     var body: some View {
+        let count = dynamicTypeSize.isAccessibilitySize ? 1 : dynamicTypeSize > .xLarge ? 2 : 3
         SurfaceCard {
-            VStack(alignment: .leading, spacing: 16) {
-                let layout = stacked
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
-                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 16))
-                layout {
-                    headline("Total tokens", value: summary?.totalTokens.map(MetricFormatter.tokens))
-                    headline("Total cost", value: summary?.totalCost.map {
-                        MetricFormatter.historyCostFromUSD($0, unpricedTokens: summary?.unpricedTokens, currency: preferences.currency)
-                    })
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: count),
+                      alignment: .leading, spacing: 16) {
+                if let tokens = summary.totalTokens {
+                    reading("Total tokens", MetricFormatter.tokens(tokens), spoken: MetricFormatter.exactTokens(tokens))
                 }
-                Divider()
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: stacked ? 1 : 3), alignment: .leading, spacing: 16) {
-                    MetricCell(title: "Active days", value: summary?.lifetimeActiveDays.map(MetricFormatter.exactTokens))
-                    MetricCell(title: "Current streak", value: summary?.currentStreak.map { MetricFormatter.days($0, locale: locale) })
-                    MetricCell(title: "Longest streak", value: summary?.longestStreak.map { MetricFormatter.days($0, locale: locale) })
-                    MetricCell(title: "Active time", value: summary?.activeTimeMs.map { MetricFormatter.duration(milliseconds: $0, locale: locale) })
-                    MetricCell(title: "Messages", value: summary?.messages.map(MetricFormatter.tokens),
-                               accessibleValue: summary?.messages.map(MetricFormatter.exactTokens))
-                    MetricCell(title: "Peak day", value: summary?.peakDayTokens.map(MetricFormatter.tokens))
+                if summary.totalCost != nil || (summary.unpricedTokens ?? 0) > 0 {
+                    reading("Total cost", cost(), spoken: cost(spokenIn: locale))
                 }
-                if let model = summary?.favoriteModel, !model.isEmpty {
-                    Divider()
-                    LabeledContent {
-                        HStack(spacing: 6) {
-                            ProviderMark(provider: ProviderPresentation.modelVendor(for: model), size: 16)
-                            Text(model).lineLimit(1).minimumScaleFactor(0.7)
-                        }
-                        .font(DesignTokens.rowTitle)
-                        .foregroundStyle(.primary)
-                    } label: {
-                        Text("Favorite model").font(.caption).foregroundStyle(.secondary)
-                    }
-                    .accessibilityElement(children: .combine)
+                if let time = summary.activeTimeMs {
+                    reading("Active time", MetricFormatter.hoursAndMinutes(milliseconds: time))
+                }
+                if let messages = summary.messages {
+                    reading("Messages", MetricFormatter.tokens(messages), spoken: MetricFormatter.exactTokens(messages))
+                }
+                if let peak = summary.peakDayTokens {
+                    reading("Peak day", MetricFormatter.tokens(peak), spoken: MetricFormatter.exactTokens(peak))
+                }
+                if let model = summary.favoriteModel, !model.isEmpty {
+                    reading("Favorite model", model)
                 }
             }
         }
     }
 
-    private func headline(_ title: LocalizedStringKey, value: String?) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value ?? "—")
-                .font(.title.weight(.semibold))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
+    private func reading(_ label: LocalizedStringKey, _ value: String, spoken: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: value)
+                .font(.headline.monospacedDigit())
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                .minimumScaleFactor(0.7)
+            Text(label).font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(label))
+        .accessibilityValue(spoken ?? value)
+    }
+
+    private func cost(spokenIn locale: Locale? = nil) -> String {
+        let currency = preferences.currency
+        if locale == nil, let usd = summary.totalCost, usd * currency.rateFromUSD >= 1_000 {
+            let amount = currency.symbol + MetricFormatter.tokens(usd * currency.rateFromUSD)
+            return (summary.unpricedTokens ?? 0) > 0 ? amount + " + ?" : amount
+        }
+        return MetricFormatter.historyCostFromUSD(summary.totalCost, unpricedTokens: summary.unpricedTokens,
+                                                   currency: currency, spokenIn: locale)
     }
 }

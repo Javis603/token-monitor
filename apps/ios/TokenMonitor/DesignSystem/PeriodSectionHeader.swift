@@ -24,9 +24,9 @@ struct PeriodSectionHeader: View {
 }
 
 extension PeriodSectionHeader {
-    /// The page-wide period and its total tokens.
-    init(store: TokenMonitorStore) {
+    init(store: TokenMonitorStore, metric: UsageMetric, currency: AppCurrency) {
         @Bindable var store = store
-        self.init(period: $store.selectedPeriod, reading: store.currentPeriod.totalTokens.map(MetricFormatter.exactTokens))
+        let total = store.currentPeriod.amounts.labels(for: metric, currency: currency)
+        self.init(period: $store.selectedPeriod, reading: total.primary)
     }
 }

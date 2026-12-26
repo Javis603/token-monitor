@@ -17,6 +17,9 @@ struct HeatmapModel: Equatable {
             var parts = [
                 date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().locale(locale))
             ]
+            if !hasData {
+                parts.append(String(localized: "No data", locale: locale))
+            }
             if tokens.isFinite {
                 parts.append(String(localized: "\(MetricFormatter.tokens(tokens)) tokens", locale: locale))
             }
@@ -94,12 +97,7 @@ struct HeatmapModel: Equatable {
 
         let valuesByDate = Dictionary(
             days.compactMap { day -> (Date, HistoryDay)? in
-                guard let date = day.dateValue else { return nil }
-                // Hub day keys are calendar dates, not UTC instants on the user's clock.
-                var sourceCalendar = Calendar(identifier: .gregorian)
-                sourceCalendar.timeZone = TimeZone(secondsFromGMT: 0)!
-                let components = sourceCalendar.dateComponents([.year, .month, .day], from: date)
-                guard let localDate = calendar.date(from: components),
+                guard let localDate = day.localDateValue,
                       localDate <= endDate, localDate >= firstWeekStart else {
                     return nil
                 }

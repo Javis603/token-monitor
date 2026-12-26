@@ -29,6 +29,19 @@ struct SharedSubscriptionTests {
         #expect(value.coverageStop == nil)
     }
 
+    @Test func previewUsesTheEarliestUpcomingRenewalAndSkipsCancelledPlans() throws {
+        let records = try [
+            record(#"{"id":"a","provider":"codex","currency":"USD","amountMinor":2000,"startDate":"2026-09-25","autoRenew":true}"#),
+            record(#"{"id":"b","provider":"claude","currency":"USD","amountMinor":2000,"startDate":"2026-09-11","autoRenew":false}"#),
+            record(#"{"id":"c","provider":"codex","currency":"USD","amountMinor":1000,"startDate":"2026-09-12","autoRenew":true}"#)
+        ]
+        let document = SubscriptionDocument(version: 2, updatedAt: "", subscriptions: records)
+        let next = try #require(document.nextRenewal(today: "2026-10-10"))
+        #expect(next.date == "2026-10-12")
+        #expect(next.record.id == "c")
+        #expect(document.monthlyTotalUSD(today: "2026-10-10") == 50)
+    }
+
     @Test func movedRenewalBecomesTheAnchor() throws {
         let value = try record(#"{"id":"a","provider":"claude","currency":"USD","periods":["#
             + plan(#""startDate":"2026-08-31","nextRenewalOverride":"2026-10-03","autoRenew":true"#) + "]}")

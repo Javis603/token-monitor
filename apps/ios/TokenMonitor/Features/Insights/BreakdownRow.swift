@@ -3,26 +3,34 @@ import SwiftUI
 struct BreakdownRow: View {
     @Environment(AppPreferences.self) private var preferences
     let kind: BreakdownKind
-    let entry: BreakdownEntry
+    let id: String
+    let amounts: UsageAmounts
     let total: Double?
     let maximum: Double
+    var metric = UsageMetric.tokens
 
     var body: some View {
+        let labels = amounts.labels(for: metric, currency: preferences.currency)
+        let value = amounts.value(metric)
         UsageRow(
-            title: kind.displayName(for: entry.id),
-            value: MetricFormatter.exactTokens(entry.value),
-            valueDetail: entry.cost.map {
-                MetricFormatter.compactUsageCost($0, unpricedTokens: entry.unpricedTokens, currency: preferences.currency)
-            },
-            meter: .init(value: entry.value, maximum: maximum, color: kind.color(for: entry.id))
+            title: kind.displayName(for: id),
+            value: labels.primary,
+            valueDetail: labels.detail,
+            meter: .init(value: value, maximum: maximum, color: kind.color(for: id))
         ) {
-            BrandMark(asset: kind.assetName(for: entry.id))
+            BrandMark(asset: kind.assetName(for: id))
         } detail: {
-            if let total {
-                Text(MetricFormatter.percent(UsageRowPresentation.share(entry.value, total: total) * 100))
+            if let total, let value, metric == .tokens || amounts.unpriced == 0 {
+                Text(MetricFormatter.percent(UsageRowPresentation.share(value, total: total) * 100))
             }
         } status: {
             EmptyView()
         }
+    }
+}
+
+extension BreakdownRow {
+    init(kind: BreakdownKind, entry: BreakdownEntry, total: Double?, maximum: Double) {
+        self.init(kind: kind, id: entry.id, amounts: entry.amounts, total: total, maximum: maximum)
     }
 }

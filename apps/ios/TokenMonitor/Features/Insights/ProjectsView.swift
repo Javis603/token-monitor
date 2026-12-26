@@ -1,31 +1,39 @@
 import SwiftUI
 
 struct ProjectsView: View {
+    let metric: UsageMetric
+    @Environment(AppPreferences.self) private var preferences
     @Environment(TokenMonitorStore.self) private var store
 
     var body: some View {
         @Bindable var store = store
-        let projects = ProjectEntry.ranked(store.currentPeriod.projects ?? [:])
-        let maximum = UsageRowPresentation.maximum(projects.map(\.usage.tokens))
+        let period = store.currentPeriod
+        let projects = AttributionGroup.projects.readings(in: period, metric: metric, period: store.selectedPeriod,
+                                                         devices: [], preview: false)
+        let maximum = UsageRowPresentation.maximum(projects.map { $0.amounts.value(metric) })
         PageList {
             Section {
                 ForEach(projects) { project in
                     NavigationLink(value: AppRoute.project(project.id)) {
+                        let labels = project.amounts.labels(for: metric, currency: preferences.currency)
                         UsageRow(
-                            title: project.usage.label,
-                            value: MetricFormatter.exactTokens(project.usage.tokens),
-                            meter: .init(value: project.usage.tokens, maximum: maximum, color: DesignTokens.usage)
+                            title: project.name ?? project.id,
+                            value: labels.primary,
+                            valueDetail: labels.detail,
+                            meter: .init(value: project.amounts.value(metric), maximum: maximum, color: DesignTokens.usage)
                         ) {
                             Image(systemName: "folder").foregroundStyle(.secondary)
                         } detail: {
-                            Text(verbatim: project.tools)
+                            let clients = period.projects?[project.id]?.clients ?? [:]
+                            Text(verbatim: BreakdownEntry.ranked(clients)
+                                .map { ClientPresentation.displayName(for: $0.id) }.joined(separator: " · "))
                         } status: {
                             EmptyView()
                         }
                     }
                 }
             } header: {
-                PeriodSectionHeader(store: store)
+                PeriodSectionHeader(store: store, metric: metric, currency: preferences.currency)
             } footer: {
                 if !projects.isEmpty, incomplete { Text("Project details may be incomplete.") }
             }
@@ -45,21 +53,6 @@ struct ProjectsView: View {
 
     private var incomplete: Bool {
         store.projectDetailsIncomplete || store.currentPeriod.totalTokens == nil
-    }
-}
-
-private struct ProjectEntry: Identifiable {
-    let id: String
-    let usage: ProjectUsage
-
-    static func ranked(_ projects: [String: ProjectUsage]) -> [Self] {
-        projects.map { Self(id: $0.key, usage: $0.value) }
-            .sorted { ($1.usage.tokens, $0.id) < ($0.usage.tokens, $1.id) }
-    }
-
-    var tools: String {
-        BreakdownEntry.ranked(usage.clients)
-            .map { ClientPresentation.displayName(for: $0.id) }.joined(separator: " · ")
     }
 }
 

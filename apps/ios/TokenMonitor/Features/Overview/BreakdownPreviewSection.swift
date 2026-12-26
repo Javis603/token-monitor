@@ -6,7 +6,7 @@ struct BreakdownPreviewSection: View {
     let limit: Int
 
     var body: some View {
-        PageSection(kind.title, route: kind == .tool ? .tools : .models) {
+        PageSection(kind.title, route: .attribution(kind == .tool ? .tools : .models, .tokens)) {
             let period = store.currentPeriod
             let entries = Array(kind.entries(in: period).prefix(limit))
             if entries.isEmpty {

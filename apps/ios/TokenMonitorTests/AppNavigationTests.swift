@@ -6,7 +6,7 @@ struct AppNavigationTests {
     @Test func overviewLinksResetOnlyTheRequestedTab() {
         var navigation = AppNavigation()
         navigation.paths[.sessions] = [.session(id: "previous")]
-        navigation.paths[.insights] = [.projects, .project("other")]
+        navigation.paths[.insights] = [.attribution(.projects, .tokens), .project("other")]
 
         navigation.selectedTab = .sessions
         #expect(navigation.paths[.sessions] == [.session(id: "previous")])
@@ -14,6 +14,6 @@ struct AppNavigationTests {
         navigation.open(.sessions)
         #expect(navigation.selectedTab == .sessions)
         #expect(navigation.paths[.sessions] == [])
-        #expect(navigation.paths[.insights] == [.projects, .project("other")])
+        #expect(navigation.paths[.insights] == [.attribution(.projects, .tokens), .project("other")])
     }
 }

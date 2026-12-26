@@ -1,50 +1,83 @@
 import SwiftUI
 
-/// The activity card body: a readout line, a width-filling weekday × week grid
-/// you can press and scrub, flat or as a skyline, and a Less → More legend.
-struct ActivityHeatmap: View {
+struct ActivitySection: View {
+    @Environment(AppPreferences.self) private var preferences
+    @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var metric = UsageMetric.tokens
+    @State private var gridWidth = 0.0
+    let history: UsageHistory
+
+    var body: some View {
+        PageSection {
+            SectionHeader(title: "Activity") { UsageMetricPicker(metric: $metric) }
+        } content: {
+            SurfaceCard {
+                VStack(alignment: .leading, spacing: 14) {
+                    let columns = HeatmapModel.columnCount(forWidth: gridWidth)
+                    ActivityHeatmap(
+                        model: .make(days: history.daily ?? [], metric: metric, weekCount: columns),
+                        currency: preferences.currency,
+                        gridWidth: gridWidth
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onGeometryChange(for: Double.self) { $0.size.width } action: { gridWidth = $0 }
+                    if let summary = history.summary {
+                        streaks(summary)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func streaks(_ summary: HistorySummary) -> some View {
+        if summary.lifetimeActiveDays != nil || summary.currentStreak != nil || summary.longestStreak != nil {
+            Divider()
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
+            layout {
+                if let active = summary.lifetimeActiveDays {
+                    MetricCell(title: "Lifetime active days", value: MetricFormatter.days(active, locale: locale))
+                }
+                if let current = summary.currentStreak {
+                    MetricCell(title: "Current streak", value: MetricFormatter.days(current, locale: locale))
+                }
+                if let longest = summary.longestStreak {
+                    MetricCell(title: "Longest streak", value: MetricFormatter.days(longest, locale: locale))
+                }
+            }
+        }
+    }
+}
+
+/// A week per column. A tap or a long press reads a day without hijacking vertical scrolling.
+private struct ActivityHeatmap: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let model: HeatmapModel
-    let metric: UsageMetric
     let currency: AppCurrency
-
-    @AppStorage("activity.flat") private var isFlat = false
+    let gridWidth: Double
     @State private var selectedDay: Date?
-    @State private var gridWidth = 0.0
 
     private let cellGap = 3.0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            readout
-
-            VStack(alignment: .leading, spacing: 4) {
-                if isFlat {
+            if model.peakValue.isFinite {
+                readout
+                VStack(alignment: .leading, spacing: 4) {
                     monthHeader
                     grid
-                } else {
-                    skyline
                 }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .onGeometryChange(for: Double.self) { proxy in
-                proxy.size.width
-            } action: { width in
-                gridWidth = width
-            }
-
-            HStack(spacing: 12) {
-                Picker("View", selection: $isFlat) {
-                    Text(verbatim: "3D").tag(false)
-                    Text(verbatim: "2D").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .fixedSize()
-                .sensoryFeedback(.selection, trigger: isFlat)
                 legend
+            } else {
+                Label("No data", systemImage: "calendar")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: selectedDay)
@@ -52,14 +85,13 @@ struct ActivityHeatmap: View {
 
     // MARK: - Readout
 
-    @ViewBuilder
     private var readout: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             if let cell = selectedCell {
                 Text(cell.readout(currency: currency, locale: locale))
                     .font(.subheadline.monospacedDigit())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .minimumScaleFactor(0.8)
                     .accessibilityLabel(Text(verbatim: accessibilityReadout))
                 Spacer(minLength: 4)
                 Button {
@@ -67,30 +99,31 @@ struct ActivityHeatmap: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.subheadline)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
+                        .frame(width: DesignTokens.controlHeight, height: DesignTokens.controlHeight)
+                        .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .padding(.vertical, -12)
+                .padding(.trailing, -10)
                 .accessibilityLabel("Clear selection")
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    Text(verbatim: "\(rangeLabel) · ")
+                    if model.weeks.count >= 50 {
+                        Text("Past year")
+                    } else {
+                        Text("Past \(model.weeks.count) weeks")
+                    }
+                    Text(verbatim: " · ")
                     Text("\(model.activeDays) active days")
                 }
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                 .minimumScaleFactor(0.8)
             }
         }
         .frame(minHeight: 20)
-    }
-
-    private var rangeLabel: String {
-        let weekCount = model.weeks.count
-        if weekCount >= 50 {
-            return String(localized: "Past year", locale: locale)
-        }
-        return String(localized: "Past \(weekCount) weeks", locale: locale)
     }
 
     private var selectedCell: HeatmapModel.Cell? {
@@ -135,24 +168,11 @@ struct ActivityHeatmap: View {
                 }
             }
         }
-        .modifier(picking(cell(at:)))
-    }
-
-    private var skyline: some View {
-        ActivitySkyline(model: model, selected: selectedCell?.date, color: color(for:), monthLabel: monthLabel(for:))
-            .modifier(picking { point in
-                let size = CGSize(width: gridWidth, height: gridWidth / SkylineGeometry.aspectRatio)
-                let place = SkylineGeometry(size: size, weeks: model.weeks.count).cell(at: point)
-                return place.flatMap { model.cell(atColumn: $0.week, row: $0.day) }.flatMap { $0.isFuture ? nil : $0 }
-            })
-    }
-
-    private func picking(_ cell: @escaping (CGPoint) -> HeatmapModel.Cell?) -> some ViewModifier {
-        DayPicking(selectedDay: $selectedDay, cell: cell, reading: accessibilityReadout, step: stepSelection)
+        .modifier(DayPicking(selectedDay: $selectedDay, cell: cell(at:), reading: accessibilityReadout, step: stepSelection))
     }
 
     private func dayCell(_ cell: HeatmapModel.Cell) -> some View {
-        let isSelected = selectedCell?.date == cell.date
+        let isSelected = selectedDay == cell.date
         let isToday = Calendar.current.isDateInToday(cell.date)
         return RoundedRectangle(cornerRadius: 3)
             .fill(cell.isFuture ? Color.clear : color(for: cell.intensity))
@@ -224,16 +244,15 @@ struct ActivityHeatmap: View {
             return nil
         }
 
-        if week.index > 0,
-           let previousDate = model.weeks[week.index - 1].cells.first?.date {
-            let calendar = Calendar.autoupdatingCurrent
-            let sameYear = calendar.component(.year, from: date)
-                == calendar.component(.year, from: previousDate)
-            let sameMonth = calendar.component(.month, from: date)
-                == calendar.component(.month, from: previousDate)
-            if sameYear && sameMonth {
-                return nil
-            }
+        let calendar = Calendar.autoupdatingCurrent
+        // A partial first month can have just one column before the next label.
+        if week.index == 0 {
+            if model.weeks.count > 2, let third = model.weeks[2].cells.first?.date,
+               !calendar.isDate(date, equalTo: third, toGranularity: .month) { return nil }
+        } else {
+            guard week.index < model.weeks.count - 1,
+                  let previous = model.weeks[week.index - 1].cells.first?.date,
+                  !calendar.isDate(date, equalTo: previous, toGranularity: .month) else { return nil }
         }
 
         return date.formatted(

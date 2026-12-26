@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Usage split by tool in vendor colors, largest first: desktop's usage ribbon.
+/// Proportional ribbon for token components or tools.
 struct CompositionBar: View {
     struct Segment {
         let value: Double
@@ -10,6 +10,11 @@ struct CompositionBar: View {
     let segments: [Segment]
     var height: Double
     private let gap = 1.0
+
+    init(segments: [Segment], height: Double) {
+        self.segments = segments
+        self.height = height
+    }
 
     init(values: [String: Double], height: Double) {
         segments = BreakdownEntry.ranked(values).map { Segment(value: $0.value, color: ClientPresentation.color(for: $0.id)) }
