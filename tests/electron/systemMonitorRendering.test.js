@@ -18,7 +18,11 @@ class Node extends Element {
   times = [];
   animate() {
     const times = this.times;
-    return {pause(){},set currentTime(/** @type {number} */ t){times.push(t);}};
+    return {
+      paused: false,
+      pause(){ this.paused=true; },
+      set currentTime(/** @type {number} */ t){ times.push(t); }
+    };
   }
   replaceWith(/** @type {Node} */ next) {
     this.parentNode.insertBefore(next,this);
@@ -48,7 +52,11 @@ function chartTiles(t, moving=()=>true) {
 
 test('a fast marker stays with its trace without driving other tiles at its rate', t=>{
   let moving=true;
+  const animate=t.mock.method(Node.prototype,'animate');
   const {fast,slow}=chartTiles(t,()=>moving);
+  for (const {result} of animate.mock.calls) {
+    assert.equal(result?.paused,true,'only the chart clock should advance animations');
+  }
   const trace=fast.querySelector('.sm-trace').times;
   for(let i=0;i<95;i++) t.mock.timers.tick(10);
   assert.ok(trace.length>2);
