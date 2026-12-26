@@ -309,7 +309,6 @@
     return {
       refresh, syncSettings, setExpanded, closeHelp, status: () => status, base: () => snapshotBase(status),
       decoratePatch: (patch, base) => decorateSettingsPatch(patch, status, base),
-      reportSettingsError: error => { if (isConflictError(error)) { message = 'conflict'; render(); } },
       dispose: () => { generation += 1; unsubscribe?.(); help.dispose(); closeDecision({ restoreFocus: false }); }
     };
   }

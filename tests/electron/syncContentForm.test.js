@@ -493,18 +493,41 @@ test('settings decoration applies only to opted-in mutations and never silently 
   assert.equal(Object.hasOwn(other, 'syncContentBase'), false);
 });
 
-test('grouping and pricing removal conflicts are visible next to their controls even without an open form', () => {
-  const document = dom();
-  const context = { document, window: { TokenMonitorSyncContentForm: api }, t: key => i18n.translate('en', key) };
-  vm.createContext(context);
-  vm.runInContext(sourceBetween('function setSyncContentEditError(', '\nasync function saveSettings('), context);
-  for (const [patch, id] of [[{ modelAliasGrouping: 'prefix' }, 'modelAliasesError'], [{ customModelPricing: [] }, 'customPricingSyncError']]) {
-    context.setSyncContentEditError(patch, Error('CAS 409 conflict'));
-    assert.equal(document.getElementById(id).classList.contains('hidden'), false);
-    assert.match(document.getElementById(id).textContent, /Shared settings changed on another device/);
-    context.setSyncContentEditError(patch, null);
-    assert.equal(document.getElementById(id).classList.contains('hidden'), true);
-  }
+for (const [kind, patch, id] of [
+  ['modelAliases', { modelAliasGrouping: 'prefix' }, 'modelAliasesError'],
+  ['customPricing', { customModelPricing: [] }, 'customPricingSyncError']
+]) test(`${kind} shows edit conflicts next to the controls and clears the sync notice on a successful retry`, async () => {
+  const f = fixture();
+  const current = status({ enabled: { [kind]: true } });
+  f.settings({ syncContentStatus: current });
+  const failed = { syncContentStatus: { ...current, error: 'conflict' } };
+  const tokenMonitor = {
+    updateSettings: async () => { f.push(failed.syncContentStatus); throw Error('CAS 409 conflict'); },
+    getSettings: async () => failed
+  };
+  const context = vm.createContext({
+    document: f.document, window: { TokenMonitorSyncContentForm: api, tokenMonitor }, syncContentForm: f.form,
+    t: key => i18n.translate('en', key), state: {}, appearancePreview: {}, pendingSettingsPatches: new Set(),
+    applyEffectiveCurrencyRates() {}, preserveSettingsPanelScroll: sync => sync(), syncSettingsForm: () => f.settings(context.state.settings),
+    isSettingsSurfaceVisible: () => true, render() {}, restartTimer() {}, maybeUpdateBarsIcon() {}, applyPersistedSettings() {}
+  });
+  vm.runInContext(functionSource('setSyncContentEditError', 'applyPersistedSettings'), context);
+  const inline = f.document.getElementById(id);
+  await assert.rejects(context.saveSettings(patch), /409/);
+  assert.equal(inline.classList.contains('hidden'), false);
+  assert.match(inline.textContent, /Shared settings changed on another device/);
+  assert.equal(f.get('Notice').hidden, false);
+
+  // Success delivers the revision with the settings, without a separate status push.
+  tokenMonitor.updateSettings = async () => {
+    const next = { ...patch, syncContentStatus: { ...current, revisions: { ...current.revisions, [kind]: current.revisions[kind] + 1 } } };
+    f.settings(next);
+    return next;
+  };
+  await context.saveSettings(patch);
+  assert.equal(inline.classList.contains('hidden'), true);
+  assert.equal(f.get('Notice').hidden, true);
+  assert.equal(f.get('Status').textContent, '');
 });
 
 
