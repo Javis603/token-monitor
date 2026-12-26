@@ -3,7 +3,7 @@
 'use strict';
 
 // Run with node scripts/benchmark-leaderboard.js [people ...]. No network or upload keys.
-// SQLite lets oversized boards through so we can measure how far they exceed D1's limit.
+// In-memory SQLite does not enforce D1's row size limit, so check it here.
 const assert = require('node:assert/strict');
 const { ORIGIN, createD1, load } = require('../tests/helpers/leaderboard');
 
@@ -57,7 +57,7 @@ async function measure(count, run) {
 
 /** @param {number} people */
 async function benchmark(people) {
-  const [{ rebuildBoards }, { default: worker }, { priceRev }] = await Promise.all(
+  const [{ rebuildBoards, PART_SIZE }, { default: worker }, { priceRev }] = await Promise.all(
     ['boards.js', 'index.js', 'prices.js'].map(load));
   const db = createD1();
   const env = { LEADERBOARD: db };
@@ -70,7 +70,9 @@ async function benchmark(people) {
     const hourlyMs = await measure(1, rebuild);
     const sizes = db.sqlite.prepare(`SELECT key, sort, length(CAST(data AS BLOB)) AS bytes FROM boards
       WHERE sort IN ('tokens','cost') ORDER BY bytes DESC`).all();
-    assert.equal(sizes.length, 8);
+    assert.equal(sizes.length, 8 * Math.ceil(people / PART_SIZE));
+    assert.ok(Number(sizes[0].bytes) < D1_ROW_BYTES);
+    assert.equal(db.sqlite.prepare("SELECT count(*) AS n FROM accounts WHERE trend <> ''").get().n, people);
     const read = async (/** @type {string} */ path) => {
       const response = await worker.fetch(new Request(ORIGIN + path), env, {});
       assert.equal(response.status, 200);
@@ -83,6 +85,7 @@ async function benchmark(people) {
       assert.equal(page.rows[0].rank, offset + 1);
     };
     await board(people - 50);
+    if (people > PART_SIZE) await board(PART_SIZE - 49);
     const pageMs = await measure(50, () => board(0));
     // Distinct pages bypass request coalescing. This is one process with synchronous SQLite.
     const burst20Ms = await measure(1, () => Promise.all(Array.from({ length: 20 }, (_, i) =>
@@ -92,7 +95,7 @@ async function benchmark(people) {
       const person = await read('/v1/people/dev-0');
       assert.equal(person.periods.tokens.all.people, people);
     });
-    console.log(JSON.stringify({ people, largest: sizes[0], overLimit: sizes.filter(row => Number(row.bytes) > D1_ROW_BYTES).length,
+    console.log(JSON.stringify({ people, parts: sizes.length, largest: sizes[0], overLimit: sizes.filter(row => Number(row.bytes) > D1_ROW_BYTES).length,
       dailyMs, minuteMs, hourlyMs, pageMs, burst20Ms, profileMs }));
   } finally {
     db.sqlite.close();

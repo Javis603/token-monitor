@@ -1,5 +1,5 @@
 // The job that runs every minute: one scan of the accounts table becomes ready-made boards, so
-// a page view reads a board row and the 50 people on it instead of ranking anyone.
+// a page view only needs the parts covering its 50 places.
 import { DEFAULT_INTERVAL, accountFigures, isRaceLost, parseRows, updateAccount } from './upload.js';
 import { loadPrices, priceRev } from './prices.js';
 import { OTHER, addDays, addSummaries, byTokens, localDay, mergeRows, weekStart } from './usage.js';
@@ -9,6 +9,8 @@ export const PUBLIC_TAG = 'public';
 export const PERIODS = ['day', 'week', 'month', 'all'];
 export const SORTS = ['tokens', 'cost'];
 const SCAN_PAGE = 5000;
+// Keep each ranking and the daily trend bindings well below D1's 2 MB per value.
+export const PART_SIZE = 5000;
 // Small enough for a page of the longest summaries: D1 answers at most 50 MB at once.
 const MIX_PAGE = 100;
 const REFRESH_PER_RUN = 100;
@@ -37,20 +39,36 @@ export const trendColumn = (sort, period) => RANKED.findIndex(([a, b]) => a === 
 const NEWEST_CHARS = 48;
 const lastRanks = (text) => text.split(';').at(-2)?.split(',') || [];
 
-// entries: [{ id, ranks, figures }], with the ranks of the last day. Columns are parallel arrays to keep the row small.
-function buildBoard(entries, sort, period) {
+const sum = values => values.reduce((a, b) => a + b, 0);
+
+// The first part keeps the period key. Further parts are numbered in ranking order.
+// Each part carries its own totals so a page need not download the other parts.
+function writeRanking(db, period, sort, now, entries, writes, ranks) {
   const index = SORTS.indexOf(sort);
   const before = trendColumn(sort, period);
   const ranked = entries.filter(entry => entry.figures[index] > 0)
     .sort((a, b) => b.figures[index] - a.figures[index] || b.figures[0] - a.figures[0] || a.id - b.id);
-  const column = (position) => ranked.map(entry => entry.figures[position]);
-  return { ids: ranked.map(entry => entry.id), t: column(0), c: column(1), u: column(2),
-    prev: ranked.map(entry => Number(entry.ranks[before]) || 0) };
+  // An empty first part still publishes the new build time.
+  for (let start = 0; start === 0 || start < ranked.length; start += PART_SIZE) {
+    const part = ranked.slice(start, start + PART_SIZE);
+    const column = position => part.map(entry => entry.figures[position]);
+    const ids = part.map(entry => entry.id);
+    if (ranks && before) ids.forEach((id, i) => {
+      (ranks[id] ||= RANKED.map(() => 0))[before - 1] = start + i + 1;
+    });
+    writes.push(putBoard(db, start ? `${period}:${start}` : period, sort, now, {
+      ids, t: column(0), c: column(1), u: column(2), prev: part.map(entry => Number(entry.ranks[before]) || 0)
+    }));
+  }
+  // Only discard parts left over from a longer ranking, even if rebuilt at the same time.
+  writes.push(db.prepare(`DELETE FROM boards WHERE sort = ? AND key GLOB ?
+    AND CAST(substr(key, instr(key, ':') + 1) AS INTEGER) >= ?`).bind(sort, `${period}:*`, ranked.length));
 }
 
-const putBoard = (db, key, sort, now, data) => db.prepare(`INSERT INTO boards (key, sort, built_at, data) VALUES (?, ?, ?, ?)
-  ON CONFLICT (key, sort) DO UPDATE SET built_at = excluded.built_at, data = excluded.data`)
-  .bind(key, sort, now, JSON.stringify(data));
+const putBoard = (db, key, sort, now, data) => db.prepare(`INSERT INTO boards (key, sort, built_at, data, people, tokens, cost)
+  VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (key, sort) DO UPDATE SET built_at = excluded.built_at,
+  data = excluded.data, people = excluded.people, tokens = excluded.tokens, cost = excluded.cost`)
+  .bind(key, sort, now, JSON.stringify(data), data.ids?.length ?? null, data.ids ? sum(data.t) : null, data.ids ? sum(data.c) : null);
 
 const putMeta = (db, key, value) => db.prepare(`INSERT INTO meta (key, value) VALUES (?, ?)
   ON CONFLICT (key) DO UPDATE SET value = excluded.value`).bind(key, String(value));
@@ -151,8 +169,12 @@ export async function rebuildBoards(env, now) {
     for (const period of PERIODS) entries[period].push({ id: row.id, ranks, figures: figuresFor(row, period, now) });
   });
 
-  const boards = Object.fromEntries(PERIODS.map(period => [period, SORTS.map(sort => buildBoard(entries[period], sort, period))]));
-  const writes = PERIODS.flatMap(period => SORTS.map((sort, index) => putBoard(db, period, sort, now, boards[period][index])));
+  const ranks = meta.trend_day !== utcDay ? {} : null;
+  const writes = [];
+  for (const period of PERIODS) {
+    for (const sort of SORTS) writeRanking(db, period, sort, now, entries[period], writes, ranks);
+    delete entries[period];
+  }
 
   const interval = chooseInterval(Number(meta.interval) || DEFAULT_INTERVAL, uploadsToday,
     (now % DAY_MS) / DAY_MS, Number(env.DAILY_WRITE_BUDGET) || 600_000);
@@ -164,19 +186,18 @@ export async function rebuildBoards(env, now) {
     writes.push(...mixes, putMeta(db, 'interval', interval), putMeta(db, 'hourly_at', now));
   }
 
-  if (meta.trend_day !== utcDay) {
-    const ranks = {};
-    RANKED.forEach(([sort, period], column) => boards[period][SORTS.indexOf(sort)].ids.forEach((id, index) => {
-      (ranks[id] ||= RANKED.map(() => 0))[column] = index + 1;
-    }));
-    const lines = Object.fromEntries(Object.entries(ranks).map(([id, list]) => [id, list.join()]));
+  if (ranks) {
     // The first ranking of a day is how the day before ended.
-    writes.push(db.prepare(`UPDATE accounts SET trend = substr(trend || ?1 || ',' || j.value || ';', -${TREND_CHARS})
-      FROM json_each(?2) AS j WHERE accounts.id = CAST(j.key AS INTEGER)`).bind(addDays(utcDay, -1), JSON.stringify(lines)),
-    putMeta(db, 'trend_day', utcDay),
-    db.prepare('DELETE FROM logins WHERE expires_at < ?').bind(now),
-    // Keys no App has ever used, from sign-ins that broke off.
-    db.prepare("DELETE FROM keys WHERE choice <> '' AND created_at < ?").bind(now - UNUSED_KEY_MS));
+    const ids = Object.keys(ranks);
+    for (let i = 0; i < ids.length; i += PART_SIZE) {
+      const lines = Object.fromEntries(ids.slice(i, i + PART_SIZE).map(id => [id, ranks[id].join()]));
+      writes.push(db.prepare(`UPDATE accounts SET trend = substr(trend || ?1 || ',' || j.value || ';', -${TREND_CHARS})
+        FROM json_each(?2) AS j WHERE accounts.id = CAST(j.key AS INTEGER)`).bind(addDays(utcDay, -1), JSON.stringify(lines)));
+    }
+    writes.push(putMeta(db, 'trend_day', utcDay),
+      db.prepare('DELETE FROM logins WHERE expires_at < ?').bind(now),
+      // Keys no App has ever used, from sign-ins that broke off.
+      db.prepare("DELETE FROM keys WHERE choice <> '' AND created_at < ?").bind(now - UNUSED_KEY_MS));
   }
   // Turns NULL when someone was removed since the scan. The NOT NULL column then fails the whole
   // batch, so nobody who is gone gets published again.
@@ -199,7 +220,10 @@ export function removeFromBoards(db, id) {
   const columns = ['ids', 't', 'c', 'u', 'prev'].map(name => `'$.${name}[' || found.place || ']'`).join(', ');
   return [
     db.prepare("INSERT INTO meta (key, value) VALUES ('removals', 1) ON CONFLICT (key) DO UPDATE SET value = value + 1"),
-    db.prepare(`UPDATE boards SET data = json_remove(data, ${columns})
+    db.prepare(`UPDATE boards SET people = people - 1,
+        tokens = tokens - json_extract(data, '$.t[' || found.place || ']'),
+        cost = cost - json_extract(data, '$.c[' || found.place || ']'),
+        data = json_remove(data, ${columns})
       FROM (SELECT boards.key AS period, boards.sort AS kind, ids.key AS place FROM boards, json_each(boards.data, '$.ids') AS ids
         WHERE boards.sort IN ('tokens', 'cost') AND ids.value = ?) AS found
       WHERE boards.key = found.period AND boards.sort = found.kind`).bind(id)

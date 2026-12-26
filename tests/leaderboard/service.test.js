@@ -522,6 +522,64 @@ test('boards sort three ways, page by 50, and find neighbours, names and followe
   assert.equal((await service.call('GET', '/v1/board?period=forever')).status, 400);
 });
 
+test('pages, neighbours, follows and daily ranks stay global across ranking parts and removals', async (t) => {
+  const { PART_SIZE: size } = await load('boards.js');
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(1_000_000))]);
+  const { sqlite } = service.db;
+  // Tied scores rank by id. Include two boundaries so numeric ordering matters.
+  const count = size * 2 + 3;
+  sqlite.prepare(`WITH RECURSIVE ids(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM ids WHERE i < ?)
+    INSERT INTO accounts (id, login, login_key, created_at, signed_in_at, month_key, month_t,
+      month_c, all_t, all_c, by_month, price_rev)
+    SELECT i, 'user'||i, 'user'||i, created_at, signed_in_at, month_key, month_t,
+      month_c, all_t, all_c, by_month, price_rev FROM ids, accounts WHERE id = 1`).run(count);
+  const get = async path => {
+    const result = await service.call('GET', '/v1/' + path);
+    assert.equal(result.status, 200);
+    return result.body;
+  };
+  const page = query => get('board?' + query);
+  const parts = () => sqlite.prepare("SELECT count(*) AS n FROM boards WHERE sort='tokens' AND key GLOB 'month*'").get().n;
+  await service.rebuild();
+  assert.equal(parts(), 3);
+  assert.deepEqual((await page('offset=' + (size - 2))).rows.map(row => row.id),
+    Array.from({ length: 50 }, (_, i) => size - 1 + i));
+  assert.deepEqual((await page('near=user' + size)).rows.map(row => row.rank),
+    Array.from({ length: 7 }, (_, i) => size - 3 + i));
+  const followed = await get(`people?ids=${count},${size},1,${size}`);
+  assert.deepEqual(followed.rows.map(row => row.rank), [1, size, count]);
+  assert.deepEqual(followed.rows.at(-1).trend, [count, count]);
+  const profile = async () => (await get('people/user' + count)).periods.cost.month;
+  assert.equal((await profile()).rank, count);
+  const { month_c: cost } = sqlite.prepare('SELECT month_c FROM accounts WHERE id = 1').get();
+  assert.equal((await service.call('DELETE', '/v1/me', { key })).body.deleted, true);
+  await service.review('user' + (size + 1), 'hide');
+  const shifted = await page('sort=cost&offset=' + (size - 2));
+  assert.deepEqual(shifted.rows.slice(0, 2).map(row => [row.id, row.rank]), [[size, size - 1], [size + 2, size]]);
+  assert.equal(shifted.people, count - 2);
+  assert.equal(shifted.tokens, (count - 2) * 1_000_000);
+  assert.equal(shifted.cost, Math.round(cost * (count - 2) / 1e4) / 100);
+  assert.equal((await profile()).rank, count - 2);
+  assert.deepEqual((await page('near=user' + (size + 2))).rows.map(row => row.rank),
+    Array.from({ length: 7 }, (_, i) => size - 3 + i));
+  sqlite.prepare("UPDATE accounts SET status='review' WHERE id > ?").run(size + 2);
+  await service.rebuild();
+  assert.equal(parts(), 1);
+  assert.equal((await page('')).people, size);
+  assert.deepEqual((await page('offset=' + size)).rows, []);
+  assert.equal((await service.call('GET', '/v1/board?near=user' + count)).status, 404);
+});
+
+test('the last ranking remains readable between the migration and the first rebuild', async (t) => {
+  const service = await createService(t);
+  service.db.sqlite.prepare("INSERT INTO boards (key, sort, built_at, data) VALUES ('month','tokens',1,?)")
+    .run(JSON.stringify({ ids: [1, 2], t: [100, 200], c: [10000, 20000], u: [0, 0], prev: [0, 0] }));
+  const { people, tokens, cost } = (await service.call('GET', '/v1/board')).body;
+  assert.deepEqual([people, tokens, cost], [2, 300, 0.03]);
+});
+
 test('the scheduled job ranks people without anyone asking', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);
