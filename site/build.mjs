@@ -1,6 +1,6 @@
 import { buildReferences, references } from "./build-docs.mjs";
 import { buildAppDemo } from "./app-demo/buildAppDemo.mjs";
-import { addLeaderboardLink, buildLeaderboard } from "./build-leaderboard.mjs";
+import { addLeaderboardLink, buildLeaderboard, landingPart } from "./build-leaderboard.mjs";
 import { mkdir, rm, writeFile, copyFile, readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { build as bundle, transform } from "esbuild";
@@ -13,10 +13,11 @@ const leaderboardUrl = (process.env.TOKEN_MONITOR_LEADERBOARD_URL || "").replace
 const rootPkg = JSON.parse(await readFile(new URL("../package.json", siteRoot), "utf8"));
 const appVersion = String(rootPkg.version || "").trim();
 
-// The guides keep the shared dark docs chrome; the landing page has its own
-// stylesheet (styles/site/). The App pages it embeds bring their own CSS.
-const cssFiles = ["styles/tokens.css", "styles/base.css", "styles/chrome.css"];
+// Landing, leaderboard and docs share foundation.css + closing.css for the same
+// dark palette, typography, header and footer. The App pages embedded by the
+// landing page bring their own CSS.
 const siteCssFiles = ["styles/site/foundation.css", "styles/site/hero.css", "styles/site/app-window.css", "styles/site/surfaces.css", "styles/site/closing.css"];
+const docsCssFiles = ["styles/site/foundation.css", "styles/site/closing.css", "styles/docs.css"];
 const languageFile = "scripts/language.js";
 const jsFiles = [languageFile, "scripts/i18n.js", "scripts/main.js"];
 // Stamped per build: the pages and the App frames they embed must never pair a
@@ -87,8 +88,6 @@ await mkdir(new URL("assets/icons/views/", outputRoot), { recursive: true });
 await mkdir(new URL("assets/icons/actions/", outputRoot), { recursive: true });
 await mkdir(new URL("assets/icons/devices/", outputRoot), { recursive: true });
 
-const bundledCss = (await concat(cssFiles)).replace(/url\((["']?)\.\.\/assets\//g, "url($1assets/");
-await writeFile(new URL("styles.css", outputRoot), await minifyCss(bundledCss));
 const siteCss = (await concat(siteCssFiles)).replace(/url\((["']?)\.\.\/\.\.\/assets\//g, "url($1assets/");
 await writeFile(new URL("site.css", outputRoot), await minifyCss(siteCss));
 await writeFile(new URL("app.js", outputRoot), await minifyJs(await concat(jsFiles)));
@@ -120,11 +119,14 @@ await writeFile(new URL("index.html", outputRoot), withLeaderboardLink(rewriteHt
 for (const [src, dest] of assets) await copyFile(new URL(src, siteRoot), new URL(dest, outputRoot));
 
 
-// Documentation keeps the landing page's base styles and i18n, with a small
-// page-specific sheet/script. Relative paths also work under a Pages project path.
+// Documentation shares the landing page's foundation, header, footer and i18n,
+// with a page-specific reading sheet/script. Relative paths also work under a Pages project path.
 await mkdir(new URL("docs/", outputRoot), { recursive: true });
-await writeFile(new URL("docs.css", outputRoot), await minifyCss(await readFile(new URL("styles/docs.css", siteRoot), "utf8")));
+const docsCss = (await concat(docsCssFiles)).replace(/url\((["']?)(?:\.\.\/)+assets\//g, "url($1assets/");
+await writeFile(new URL("docs.css", outputRoot), await minifyCss(docsCss));
 await writeFile(new URL("docs.js", outputRoot), await minifyJs(await readFile(new URL("scripts/docs.js", siteRoot), "utf8")));
+const docsHeader = landingPart(html, "header").replace(/href="\.\.\/docs\/"/, 'href="./" aria-current="page"');
+const docsFooter = landingPart(html, "footer");
 const docPages = ["index", "app", "plugins", "plugin-quickstart", "plugin-ui", "plugin-data", "plugin-share"];
 for (const page of docPages) {
   const source = await readFile(new URL(`docs/${page}.html`, siteRoot), "utf8");
@@ -135,7 +137,9 @@ for (const page of docPages) {
 function rewriteDocs(source, langBoot) {
   return source
     .replace(/<script src="\.\.\/scripts\/language\.js"><\/script>\s*<script>/, () => `<script>\n${langBoot}`)
-    .replace(/\s*<link rel="stylesheet" href="\.\.\/styles\/tokens\.css[^"]*">[\s\S]*?<link rel="stylesheet" href="\.\.\/styles\/docs\.css[^"]*">/, `\n    <link rel="stylesheet" href="../styles.css?v=${assetVersion}">\n    <link rel="stylesheet" href="../docs.css?v=${assetVersion}">`)
+    .replace(/\s*<link rel="stylesheet" href="\.\.\/styles\/site\/foundation\.css[^"]*">[\s\S]*?<link rel="stylesheet" href="\.\.\/styles\/docs\.css[^"]*">/, `\n    <link rel="stylesheet" href="../docs.css?v=${assetVersion}">`)
+    .replace(/<header class="site-header"[\s\S]*?<\/header>/, () => docsHeader)
+    .replace(/<footer class="site-footer"[\s\S]*?<\/footer>/, () => docsFooter)
     .replace(/\s*<script src="\.\.\/scripts\/i18n\.js[^"]*" defer><\/script>[\s\S]*?<script src="\.\.\/scripts\/docs\.js[^"]*" defer><\/script>/, `\n    <script src="../app.js?v=${assetVersion}" defer></script>\n    <script src="../docs.js?v=${assetVersion}" defer></script>`);
 }
 
