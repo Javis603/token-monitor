@@ -8,11 +8,9 @@ import { loadPrices, modelNames, updatePrices } from './prices.js';
 import { getBoard, getMix, getPeople, getPerson, search } from './public.js';
 import { handleUpload } from './upload.js';
 
-// Workers Cache answers repeat reads without running this Worker, and runs it once
-// when many people ask for the same thing. An answer lives as long as a ranking does.
-// Do not keep it longer and count on a rebuild to refresh it: on the real service
-// invalidate() from the scheduled job left answers from several rankings ago.
-const PUBLIC_CACHE = { 'cache-control': 'public, max-age=60', 'cache-tag': PUBLIC_TAG };
+// Revalidate in the background within the minute promised on leaving, even if
+// purging fails. Workers Cache and browsers both see this same freshness budget.
+const PUBLIC_CACHE = { 'cache-control': 'public, max-age=30, stale-while-revalidate=30', 'cache-tag': PUBLIC_TAG };
 // The daily one of the two schedules in wrangler.toml.
 const PRICE_CRON = '40 19 * * *';
 

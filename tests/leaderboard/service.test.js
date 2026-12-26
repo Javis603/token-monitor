@@ -1044,7 +1044,11 @@ test('public answers are kept no longer than a ranking and cleared when someone 
   await service.upload(key, [source(A, usage(100))]);
   await service.rebuild();
   const answer = await service.call('GET', '/v1/board');
-  assert.equal(answer.headers.get('cache-control'), 'public, max-age=60');
+  for (const path of ['/v1/board', '/v1/people/ann', '/v1/people?ids=1', '/v1/tools', '/v1/models', '/v1/search?q=ann']) {
+    const { headers } = await service.call('GET', path);
+    assert.equal(headers.get('cache-control'), 'public, max-age=30, stale-while-revalidate=30', path);
+    assert.equal(headers.get('cache-tag'), 'public');
+  }
   assert.equal(answer.headers.get('cloudflare-cdn-cache-control'), null, 'nothing keeps it longer at the edge');
   assert.equal((await service.call('GET', '/v1/me', { key })).headers.get('cache-control'), 'no-store');
   assert.equal((await service.call('GET', '/v1/people/nobody')).headers.get('cache-control'), 'no-store');

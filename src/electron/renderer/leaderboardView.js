@@ -202,6 +202,28 @@
   }
 
   /**
+   * Tabs become visible, but switching back to an already visible window only gives it focus.
+   * A longer list cannot be replaced with page one until the reader scrolls back up.
+   * @param {Document} document
+   * @param {() => boolean} readingOn
+   * @param {() => void} refresh
+   */
+  function onLeaderboardReturn(document, readingOn, refresh) {
+    function resume() {
+      if (document.hidden) return;
+      if (readingOn()) {
+        document.addEventListener('scroll', resume, true);
+        return;
+      }
+      document.removeEventListener('scroll', resume, true);
+      refresh();
+    }
+    document.addEventListener('visibilitychange', resume);
+    document.defaultView?.addEventListener('focus', resume);
+    document.defaultView?.addEventListener('pageshow', event => { if (event.persisted) resume(); });
+  }
+
+  /**
    * The leaderboard page: the ranking, one person, joining and managing. `wide` is the
    * Dashboard's version: a table instead of rows, and the period tabs inside the page.
    * @param {{
@@ -435,7 +457,7 @@
     }
 
     /** A new reading starts with the first page again, so it waits while someone is further down. */
-    const readingOn = () => (boards.get(boardKey())?.rows?.length || 0) > PAGE_SIZE && scroller().scrollTop > 0;
+    const readingOn = () => scope === 'all' && boards.get(boardKey())?.end > PAGE_SIZE && scroller().scrollTop > 0;
 
     /** Waits for the first ranking that includes this person, so joining ends with a rank on screen. */
     function lookAgainSoon() {
@@ -1259,6 +1281,9 @@
       const tab = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (event.target).closest('[data-scope]'));
       if (tab && tab.dataset.scope !== period) choose(() => { period = tab.dataset.scope || 'month'; });
     });
+    onLeaderboardReturn(document, readingOn, () => {
+      if (shown && page === 'board') void loadBoard();
+    });
     api.onLeaderboardPush(accept);
     void api.leaderboard('status').then(accept, () => {});
 
@@ -1292,5 +1317,5 @@
     };
   }
 
-  return { costFormatter, createLeaderboardView, dailyMix, dayOf, figureDays, hasRankTrend, latestDay, mixOf, noticeKey, rankLine };
+  return { costFormatter, createLeaderboardView, dailyMix, dayOf, figureDays, hasRankTrend, latestDay, mixOf, noticeKey, onLeaderboardReturn, rankLine };
 });

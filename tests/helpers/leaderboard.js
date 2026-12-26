@@ -181,4 +181,4 @@ function dayWithoutParts(value, reported) {
   return { ...value, tools: rows(value.tools), models: rows(value.models) };
 }
 
-module.exports = { ORIGIN, createService, day, dayWithoutParts, device, load };
+module.exports = { ORIGIN, createD1, createService, day, dayWithoutParts, device, load };

@@ -138,7 +138,7 @@ test('the rank line puts the best rank on top and needs two points', () => {
 
 /** The page over a ranking of `people` places; those in `gone` left since it was built. `me` is this person's place. */
 async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devices = [] } = {}) {
-  const document = { activeElement: null, hidden: false };
+  const document = Object.assign(new EventTarget(), { activeElement: null, hidden: false, defaultView: new EventTarget() });
   document.createElementNS = (_space, tag) => document.createElement(tag);
   document.createElement = tag => {
     const node = new Element(tag, document);
@@ -237,15 +237,45 @@ test('Follow is about the person on screen, also when someone else took the name
   assert.equal(page.saved, '[900]');
 });
 
+test('returning to a visible leaderboard refreshes once after a minute, without opening it again', async (t) => {
+  const page = await openBoard(t);
+  const focus = () => page.document.defaultView.dispatchEvent(new Event('focus'));
+  const visibility = () => page.document.dispatchEvent(new Event('visibilitychange'));
+  page.time += 59_999;
+  focus();
+  page.time++;
+  page.document.hidden = true;
+  visibility();
+  focus();
+  assert.deepEqual(page.offsets, [0]);
+  page.document.hidden = false;
+  visibility();
+  focus();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0]);
+  page.time += 60_000;
+  focus();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0, 0]);
+  page.view.openAccount();
+  page.time += 60_000;
+  focus();
+  page.view.hide();
+  visibility();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0, 0]);
+});
+
 test('a refresh waits while someone is further down a long list', async (t) => {
   const page = await openBoard(t);
   await page.scrollOn();
   page.time += 3_600_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
   page.view.show();
   await page.settle();
   assert.equal(page.rows().length, 100);
   page.scrollTo(0);
-  page.view.show();
+  page.document.dispatchEvent(new Event('scroll'));
   await page.settle();
   assert.deepEqual(page.offsets, [0, 50, 0]);
   assert.equal(page.rows().length, 50);

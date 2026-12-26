@@ -157,6 +157,7 @@ const lists = new Map();
 const people = new Map();
 /** The reader's own row and neighbours, by period, sort and name. */
 const nearby = new Map();
+const pendingNearby = new Map();
 
 async function get(path) {
   const response = await fetch(LEADERBOARD_API + path);
@@ -192,10 +193,18 @@ async function fetchNearby() {
   const key = placeKey();
   const held = nearby.get(key);
   if (held && Date.now() - held.at < FRESH_MS) return held;
-  const board = await get(`/v1/board?period=${state.period}&sort=${state.sort}&near=${encodeURIComponent(me())}`)
-    .catch((error) => { if (error.status === 404) return { rows: [] }; throw error; });
-  nearby.set(key, { ...board, at: Date.now() });
-  return nearby.get(key);
+  if (pendingNearby.has(key)) return pendingNearby.get(key);
+  const request = get(`/v1/board?period=${state.period}&sort=${state.sort}&near=${encodeURIComponent(me())}`)
+    .catch((error) => { if (error.status === 404) return { rows: [] }; throw error; })
+    .then(board => ({ ...board, at: Date.now() }));
+  pendingNearby.set(key, request);
+  try {
+    const board = await request;
+    nearby.set(key, board);
+    return board;
+  } finally {
+    pendingNearby.delete(key);
+  }
 }
 
 async function loadList({ more = false, of = state } = {}) {
@@ -334,12 +343,16 @@ function paintBoard() {
   const input = byId("lbSearch").querySelector("input");
   input.placeholder = say("search");
   input.setAttribute("aria-label", say("search"));
-  // A new reading starts with the first page again, so it waits while someone is further down.
-  const readingOn = painted.key.startsWith(`${listKey()}|`) && painted.rows > PAGE_SIZE && scrollY > 0;
   paintRows();
-  if (!readingOn) void loadList();
-  for (const of of [everyone(), everyTool()]) if (listKey(of) !== listKey()) void loadList({ of });
   paintAccount();
+  refreshBoard();
+}
+
+const readingOn = () => state.view === "people" && state.scope === "all" && lists.get(listKey())?.end > PAGE_SIZE && scrollY > 0;
+
+function refreshBoard() {
+  if (!readingOn()) void loadList();
+  for (const of of [everyone(), everyTool()]) if (listKey(of) !== listKey()) void loadList({ of });
   if (me() && state.view === "people") void findMe();
 }
 
@@ -462,9 +475,11 @@ function paintRows() {
     const appending = painted.key === signature && painted.at === list.at;
     const most = Math.max(1, ...list.rows.map(row => row.people || 0));
     const fresh = list.rows.slice(appending ? painted.rows : 0).map((row, index) => (state.view === "people" ? personRow(row) : mixRow(row, index, most)));
+    const focused = !appending && holder.contains(document.activeElement) && document.activeElement.dataset.person;
     if (!appending) holder.replaceChildren();
     holder.querySelector(".lb-empty")?.remove();
     holder.append(...fresh);
+    if (focused) fresh.find(row => row.dataset.person === focused)?.focus({ preventScroll: true });
     const isWholeBoard = state.view === "people" && state.scope === "all";
     if (!list.rows.length && isWholeBoard) holder.replaceChildren(...ghostRows());
     else if (!list.rows.length) holder.replaceChildren(h("p", { class: "lb-empty" }, app(state.scope === "following" ? "leaderboard.followingEmpty" : "leaderboard.empty")));
@@ -850,12 +865,20 @@ function showPerson() {
   const dialog = byId("lbPerson");
   if (!dialog.open) { picked = NO_DAY; lit = -1; }
   hideTip();
-  if (me() && !nearby.has(placeKey())) void fetchNearby().then(() => { if (state.user) paintPerson(); }, () => {});
   paintPerson();
   dialog.setAttribute("aria-label", `@${state.user}`);
   if (!dialog.open) {
     dialog.showModal();
     dialog.scrollTop = 0;
+  }
+  refreshPerson();
+}
+
+function refreshPerson() {
+  // The gap compares this profile with the reader's rank for the same period.
+  const key = placeKey();
+  if (me() && Date.now() - (nearby.get(key)?.at ?? 0) >= FRESH_MS) {
+    void fetchNearby().then(() => { if (state.user && placeKey() === key) paintPerson(); }, () => {});
   }
   void loadPerson(state.user);
 }
@@ -943,6 +966,10 @@ for (const dialog of [byId("lbPerson"), byId("lbShare")]) {
 }
 byId("lbPerson").addEventListener("close", () => { hideTip(); if (state.user) leavePerson(); });
 addEventListener("popstate", () => { state = readAddress(); show(); });
+view.onLeaderboardReturn(document, () => !state.user && readingOn(), () => {
+  if (state.user) refreshPerson();
+  else refreshBoard();
+});
 history.scrollRestoration = "manual";
 // The shared site script sets the language, then announces it; it also names the page.
 addEventListener("token-monitor-languagechange", show);
