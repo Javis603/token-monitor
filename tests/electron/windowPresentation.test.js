@@ -6,6 +6,7 @@ const test = require('node:test');
 const { applyBubbleProfile, applyDashboardProfile, applyWidgetProfile, planWindowTransition } =
   require('../../src/electron/windowPresentation.mts');
 const { normalizeTrayModeSettings } = require('../../src/electron/trayModeSettings.mts');
+const { readWindowPreferences, normalizeWindowPatch } = require('../../src/electron/settings/windowPreferences.mts');
 const { desktopSettings } = require('../fixtures/desktopSettings');
 
 function fixture() {
@@ -39,6 +40,31 @@ for (const platform of /** @type {const} */ (['win32', 'darwin', 'linux'])) {
     assert.deepEqual(calls, [['min', 54, 36], ['max', 54, 36], ['resizable', false], ['top', true, level], ['skip', true]]);
   });
 }
+
+test('desktop click-through persists and needs a visible Windows tray to stay active', () => {
+  const { calls, win } = fixture();
+  const defaults = desktopSettings({}, 'win32');
+  const saved = { ...defaults, windowBehavior: 'desktop', desktopClickThrough: true };
+  const enabled = { ...saved, ...readWindowPreferences(saved, saved) };
+  const disabled = { ...enabled, ...normalizeWindowPatch(enabled, { desktopClickThrough: false }) };
+  assert.equal(defaults.desktopClickThrough, false);
+  assert.equal(enabled.desktopClickThrough, true);
+  assert.equal(disabled.windowBehavior, 'desktop');
+  assert.equal(planWindowTransition(enabled, disabled, 'win32').main, true);
+  assert.equal(planWindowTransition(enabled, { ...enabled, showTrayIcon: false }, 'win32').main, true);
+  for (const [settings, platform, trayAvailable, expected] of /** @type {const} */ ([
+    [enabled, 'win32', true, true],
+    [enabled, 'win32', false, false],
+    [{ ...enabled, showTrayIcon: false }, 'win32', true, false],
+    [{ ...enabled, trayMode: true }, 'win32', true, false],
+    [{ ...enabled, windowBehavior: 'normal' }, 'win32', true, false],
+    [enabled, 'darwin', true, false],
+    [disabled, 'win32', true, false]
+  ])) {
+    applyWidgetProfile(win, settings, platform, trayAvailable);
+    assert.deepEqual(calls.splice(0).find(([name]) => name === 'ignore'), ['ignore', expected]);
+  }
+});
 
 test('all supported tray and widget combinations reach the same state as applying a fresh window profile', () => {
   const settings = desktopSettings();

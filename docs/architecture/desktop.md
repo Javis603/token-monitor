@@ -20,6 +20,8 @@ Sidebar and quota-history windows fit their painted card bounds, including durin
 
 Use a transparent background for Windows document windows. `windowsBackdrop.js` clears Accent policy on exit and restores transparency after removing system material. `setBackgroundMaterial('none')` alone cannot undo an opaque background. Keep a hidden host transparent until paint, handle paused frames and reapply system material just before reveal to avoid an opaque flash.
 
+On Windows, Window Presentation in the tray menu can make the desktop-pinned widget ignore mouse input. The saved preference only takes effect while the tray icon is available, so the same menu can restore interaction. The tray popover and Dashboard keep their own input behavior.
+
 The tray popover uses a standard Windows host with a transparent background and native DWM transitions disabled. Electron's transparent host can still scale the popover content with that flag. Switching modes transfers the retained page to the appropriate host, so the popover can appear at full size as soon as the page paints. Tray clicks and the global shortcut can toggle a pending reveal before the new host becomes visible.
 
 Never save a widget or Dashboard size straight from `getBounds()`. At fractional display scales it reads back larger than the size that was set, so a window opened from it grows every time. `keepIntendedSize()` keeps the saved size unless the user resized the window.

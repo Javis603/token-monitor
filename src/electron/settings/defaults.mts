@@ -50,6 +50,7 @@ export function createDefaultSettings({ env, platform, getDefaultDeviceId }: Def
     hubSyncSessionTitles: parseBoolean(env.TOKEN_MONITOR_SYNC_SESSION_TITLES, false),
     syncContentState: syncContent.normalizeSyncContentState(null),
     windowBehavior,
+    desktopClickThrough: false,
     alwaysOnTop: windowBehavior === 'floating',
     keepAboveTaskbar: false,
     refreshMs: Number(env.TOKEN_MONITOR_WIDGET_REFRESH_MS || 15000),

@@ -517,6 +517,27 @@ test('tray context menu complements the primary click with useful commands', () 
   ]);
 });
 
+test('the Windows desktop widget can toggle click-through from the tray', () => {
+  let toggles = 0;
+  const toggleItem = (platform, state) => buildTrayMenuTemplate({
+    platform, state, onToggleDesktopClickThrough: () => { toggles += 1; }
+  }).find(item => item.label === 'Window Presentation').submenu
+    .find(item => item.label?.startsWith('Click through desktop widget'));
+  const state = { windowBehavior: 'desktop', desktopClickThrough: true };
+  const item = toggleItem('win32', state);
+  assert.equal(item.type, 'checkbox');
+  assert.equal(item.checked, true);
+  item.click();
+  assert.equal(toggles, 1);
+  assert.equal(toggleItem('win32', { ...state, desktopClickThrough: false }).checked, false);
+  const temporary = toggleItem('win32', { ...state, desktopClickThrough: false, desktopClickThroughTemporarilyOff: true });
+  assert.equal(temporary.checked, false);
+  assert.equal(temporary.label, 'Click through desktop widget (off until restart)');
+  assert.equal(toggleItem('win32', { ...state, trayMode: true }), undefined);
+  assert.equal(toggleItem('win32', { ...state, windowBehavior: 'normal' }), undefined);
+  assert.equal(toggleItem('darwin', state), undefined);
+});
+
 test('the tray menu offers the yearly recap below Dashboard while it is in season', () => {
   const calls = [];
   const template = buildTrayMenuTemplate({ state: { recapYear: '2026' }, onOpenRecap: () => calls.push('recap') });
