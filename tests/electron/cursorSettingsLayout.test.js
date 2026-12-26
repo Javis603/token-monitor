@@ -1741,7 +1741,7 @@ test('legacy credential cleanup retries independently from the migration marker'
   const body = functionBody(main, 'loadCredentialSettings', 'migrateLegacyMimoCredentialFiles');
   assert.match(body, /store\.migrateLegacySettings\(saved\);/);
   assert.match(body, /if \(hasCredentialSettings\(saved\)\) \{/);
-  assert.match(body, /writePrivateJsonAtomic\(settingsPath, stripCredentialSettings\(saved\)\)/);
+  assert.match(body, /writeSettingsJsonAtomic\(settingsPath, stripCredentialSettings\(saved\)\)/);
   assert.doesNotMatch(body, /migration\.migrated/);
 });
 

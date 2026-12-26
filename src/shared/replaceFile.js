@@ -20,7 +20,8 @@ function replaceFileSync(staged, target, fsApi = fs) {
       try {
         return fsApi.renameSync(staged, target);
       } catch (error) {
-        if ((/** @type {NodeJS.ErrnoException} */ (error)).code !== 'EPERM') throw error;
+        const { code } = /** @type {NodeJS.ErrnoException} */ (error);
+        if (code !== 'EPERM' && code !== 'EBUSY') throw error;
       }
       Atomics.wait(waitBuffer, 0, 0, delay);
     }

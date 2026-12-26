@@ -326,6 +326,45 @@ test('credential fsync failures preserve the previous document and never write p
   }
 });
 
+for (const persistent of [false, true]) {
+  test(`Windows settings replacement ${persistent ? 'rolls credentials back after retry exhaustion' : 'recovers from EPERM and EBUSY'}`, t => {
+    const dir = tempDataDir(t);
+    const settingsPath = path.join(dir, 'settings.json');
+    const store = new CredentialStore(dir);
+    const previousSettings = { language: 'en', kimiApiKey: 'old-key' };
+    const settings = { language: 'zh-TW', kimiApiKey: 'new-key' };
+    store.replaceSettingsCredentials(previousSettings);
+    writePrivateJsonAtomic(settingsPath, stripCredentialSettings(previousSettings));
+
+    const original = Object.getOwnPropertyDescriptor(process, 'platform');
+    t.after(() => Object.defineProperty(process, 'platform', original));
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const rename = fs.renameSync;
+    const staged = [];
+    t.mock.method(fs, 'renameSync', (temp, target) => {
+      if (target === settingsPath) {
+        staged.push(temp);
+        assert.deepEqual(JSON.parse(fs.readFileSync(target, 'utf8')), { language: 'en' });
+        assert.deepEqual(JSON.parse(fs.readFileSync(temp, 'utf8')), { language: 'zh-TW' });
+        if (persistent || staged.length <= 2) {
+          throw Object.assign(new Error('locked'), { code: staged.length === 1 ? 'EPERM' : 'EBUSY' });
+        }
+      }
+      rename(temp, target);
+    });
+
+    const save = () => persistSettingsAndCredentials({ store, settingsPath, settings, previousSettings });
+    if (persistent) assert.throws(save, { code: 'EBUSY' });
+    else assert.equal(save(), true);
+    assert.equal(staged.length, persistent ? 4 : 3);
+    assert.equal(new Set(staged).size, 1);
+    const expected = persistent ? previousSettings : settings;
+    assert.equal(store.settingsCredentials().kimiApiKey, expected.kimiApiKey);
+    assert.deepEqual(JSON.parse(fs.readFileSync(settingsPath, 'utf8')), { language: expected.language });
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['credentials.json', 'settings.json']);
+  });
+}
+
 test('rolls back a credential clear when the settings write fails after commit', (t) => {
   const dataDir = tempDataDir(t);
   const settingsPath = path.join(dataDir, 'settings.json');

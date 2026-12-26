@@ -214,12 +214,16 @@ function credentialSettingsForRenderer(settings, options = {}) {
   return out;
 }
 
+function writeSettingsJsonAtomic(filePath, value) {
+  writePrivateJsonAtomic(filePath, value, { replace: replaceFileSync });
+}
+
 function persistSettingsAndCredentials({
   store,
   settingsPath,
   settings,
   previousSettings,
-  writeSettings = writePrivateJsonAtomic
+  writeSettings = writeSettingsJsonAtomic
 }) {
   const previousDocument = store.readDocument();
   let credentialsCommitted = false;
@@ -467,5 +471,6 @@ module.exports = {
   persistSettingsAndCredentials,
   readRegularFileNoFollow,
   stripCredentialSettings,
-  writePrivateJsonAtomic
+  writePrivateJsonAtomic,
+  writeSettingsJsonAtomic
 };

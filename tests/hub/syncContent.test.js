@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const test = require('node:test');
+const { failHubReplacement } = require('../helpers/hubReplacement');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
@@ -476,7 +477,7 @@ test('Worker: server permission changes purge offline titles at read time and re
   assert.equal((await readDevice(client)).periods.today.sessions['codex:a'].title, '');
 });
 
-test('Node: failed persistence rolls shared group and title policy back in memory', () => {
+test('Node: failed persistence rolls shared group and title policy back in memory', (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-sync-write-failure-'));
   const dataFile = path.join(directory, 'devices.json');
   const hub = createHub({ dataFile, syncSessionTitles: true });
@@ -484,7 +485,7 @@ test('Node: failed persistence rolls shared group and title policy back in memor
     const first = hub.setSyncTitlePolicy('a', true);
     hub.ingest(titledPayload(first.generation));
     hub.setSyncSettings('customPricing', { baseRevision: 0, value: [] });
-    fs.mkdirSync(`${dataFile}.tmp`);
+    failHubReplacement(t, dataFile);
     assert.throws(() => hub.setSyncSettings('customPricing', { baseRevision: 1, value: [{ modelId: 'gpt', inputPerM: 0 }] }));
     assert.equal(hub.getSyncSettings('customPricing').revision, 1);
     assert.throws(() => hub.setSyncTitlePolicy('a', false));

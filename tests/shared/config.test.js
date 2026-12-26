@@ -8,26 +8,31 @@ const test = require('node:test');
 
 const { pidFilePath, sharedDataDir, writeJsonAtomic } = require('../../src/shared/config');
 
-test('ordinary atomic JSON writes report EPERM when a second writer replaces the staged bytes', { skip: process.platform !== 'win32' }, (t) => {
+test('overlapping atomic JSON writes publish only their own staged bytes', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-config-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'cache.json');
-  fs.writeFileSync(file, '{"writer":"old"}');
-  const denied = Object.assign(new Error('temporarily denied'), { code: 'EPERM' });
-  const rename = fs.renameSync;
-  let attempts = 0;
-  t.mock.method(fs, 'renameSync', (staged, target) => {
-    if (target === file && ++attempts === 1) {
-      assert.deepEqual(JSON.parse(fs.readFileSync(staged, 'utf8')), { writer: 'first' });
-      fs.writeFileSync(staged, '{"writer":"second"}');
-      throw denied;
-    }
-    rename(staged, target);
+  const read = target => JSON.parse(fs.readFileSync(target, 'utf8'));
+  writeJsonAtomic(file, 'first', 2, (staged, target) => {
+    writeJsonAtomic(file, 'second');
+    assert.equal(read(target), 'second');
+    assert.equal(read(staged), 'first');
+    fs.renameSync(staged, target);
   });
+  assert.equal(read(file), 'first');
+});
 
-  assert.throws(() => writeJsonAtomic(file, { writer: 'first' }), error => error === denied);
-  assert.equal(attempts, 1);
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { writer: 'old' });
+test('failed ordinary JSON replacement reports the original error and cleans up only its own file', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-config-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'cache.json');
+  writeJsonAtomic(file, 'old');
+  const denied = Object.assign(new Error('temporarily denied'), { code: 'EPERM' });
+  const rename = t.mock.method(fs, 'renameSync', () => { throw denied; });
+  assert.throws(() => writeJsonAtomic(file, 'new'), error => error === denied);
+  assert.equal(rename.mock.callCount(), 1);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')), 'old');
+  assert.deepEqual(fs.readdirSync(dir), ['cache.json']);
 });
 
 test('sharedDataDir uses TOKEN_MONITOR_SHARED_DIR override', () => {
