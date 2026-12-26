@@ -175,13 +175,16 @@ nonisolated extension TokenMonitorSharedPayload.Snapshot {
                 .prefix(4)
                 .enumerated()
                 .map { windowIndex, window in
-                    TokenMonitorSharedPayload.LimitWindow(
+                    let amount: Double? = switch window.metric {
+                    case "credits": window.remaining ?? provider.balance?.amount
+                    case "spend": window.used
+                    default: nil
+                    }
+                    return TokenMonitorSharedPayload.LimitWindow(
                         id: "\(window.kind ?? "quota")-\(windowIndex)",
                         label: window.displayLabel(providerID: provider.provider),
                         remainingPercent: provider.remainingPercent(for: window),
-                        amount: window.isCredits
-                            ? window.remaining ?? provider.balance?.amount
-                            : nil,
+                        amount: amount,
                         currency: window.currency ?? provider.balance?.currency,
                         resetAt: Date.hubTimestamp(from: window.resetsAt),
                         windowMinutes: window.windowMinutes.flatMap { $0 > 0 ? $0 : nil },

@@ -3,6 +3,21 @@ import Testing
 @testable import TokenMonitor
 
 struct CreditsMeterTests {
+    @MainActor @Test func widgetSnapshotPreservesSpendSeparatelyFromCreditBalance() throws {
+        let stats = try JSONDecoder().decode(HubStats.self, from: Data(#"""
+        {"limits":{"providers":[{"provider":"ollama","balance":{"amount":20,"currency":"USD"},"windows":[
+            {"kind":"billing","metric":"credits","remaining":20},
+            {"kind":"billing","metric":"spend","used":13,"currency":"USD","showMeter":false}
+        ]}]}}
+        """#.utf8))
+        let snapshot = TokenMonitorSharedPayload.Snapshot.make(stats: stats, history: .empty)
+        let windows = try #require(snapshot.limits.first?.windows)
+        let values = windows.map {
+            WidgetWindowColumn(window: $0, providerID: "ollama", now: .now, locale: Locale(identifier: "en_US")).valueText
+        }
+        #expect(values == ["$20.00", "$13.00"])
+    }
+
     @Test func ollamaIncludedCreditsRetainMeterButWalletsHaveNoInferredQuota() throws {
         let provider = try JSONDecoder().decode(LimitProvider.self, from: Data(#"{"provider":"ollama","balance":{"amount":20,"currency":"USD","monthSpend":80},"windows":[{"kind":"billing","metric":"credits","label":"Included credits","remaining":5,"remainingPercent":25,"showMeter":true},{"kind":"billing","metric":"credits","label":"Credit balance","remaining":20,"showMeter":false}]}"#.utf8))
         let windows = try #require(provider.windows)
