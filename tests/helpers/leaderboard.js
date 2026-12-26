@@ -123,7 +123,7 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
     const { cookie } = await signIn(loginPath, { id, login, name });
     const done = await call('POST', loginPath, { headers: { cookie, origin: ORIGIN } });
     const code = new URL(done.headers.get('location')).searchParams.get('code');
-    return (await call('POST', '/v1/token', { body: { code, verifier, since: '', ...choice } })).body.key;
+    return (await call('POST', '/v1/token', { body: { code, verifier, ...choice } })).body.key;
   }
 
   // Like the App, which reads its account as soon as it has the key.

@@ -31,7 +31,7 @@ export async function deleteAccount(db, ctx, id) {
 
 // Statements that remove everything stored for some devices of one account, whichever device sent
 // it. `which` selects their account_id and source, with numbered parameters as it is used twice.
-export const dropDevices = (db, which, ...values) => [
+const dropDevices = (db, which, ...values) => [
   db.prepare(`DELETE FROM usage WHERE (account_id, source) IN (${which})`).bind(...values),
   db.prepare(`UPDATE accounts SET rev = rev + 1, price_rev = '', live_at = 0, all_time = (SELECT json_group_object(kept.key, json(kept.value))
     FROM json_each(accounts.all_time) AS kept WHERE (accounts.id, kept.key) NOT IN (${which}))
@@ -77,8 +77,7 @@ function renameDevice(db, hash, source) {
     `UPDATE usage SET source = ?2 WHERE (account_id, source) = (${mine})`,
     `UPDATE accounts SET rev = rev + 1, price_rev = '',
       all_time = (SELECT json_group_object(iif(key = mine.source, ?2, key), json(value)) FROM json_each(accounts.all_time) WHERE key <> ?2),
-      left_out = (SELECT json_group_array(value) FROM (SELECT value FROM json_each(accounts.left_out) UNION SELECT mine.source) WHERE value <> ?2),
-      starts = json_patch(starts, json_object(mine.source, NULL, ?2, json_extract(starts, '$."' || mine.source || '"')))
+      left_out = (SELECT json_group_array(value) FROM (SELECT value FROM json_each(accounts.left_out) UNION SELECT mine.source) WHERE value <> ?2)
       FROM (${mine}) AS mine WHERE id = mine.account_id`,
     'UPDATE keys SET source = ?2 WHERE hash = ?1'
   ].map(sql => db.prepare(sql).bind(hash, source));
@@ -95,12 +94,12 @@ export async function recount(db, id, now) {
   }
 }
 
-export async function handleMe(request, env, ctx, { account_id: id, hash, source: own }) {
+export async function handleMe(request, env, ctx, { account_id: id, hash }) {
   const db = env.LEADERBOARD;
   if (request.method === 'GET') {
-    const account = await db.prepare(`SELECT login, name, status, reasons, show_live, starts, ${DEVICES}`).bind(hash).first();
+    const account = await db.prepare(`SELECT login, name, status, reasons, show_live, ${DEVICES}`).bind(hash).first();
     if (!account) throw new HttpError(401, 'signed_out');
-    return { login: account.login, name: account.name, status: account.status, reasons: JSON.parse(account.reasons), showLive: Boolean(account.show_live), since: JSON.parse(account.starts)[own] || '', ...devicesIn(account) };
+    return { login: account.login, name: account.name, status: account.status, reasons: JSON.parse(account.reasons), showLive: Boolean(account.show_live), ...devicesIn(account) };
   }
   if (request.method === 'PATCH') {
     const { showLive, source, ...devices } = await readJson(request, 8192);

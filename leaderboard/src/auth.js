@@ -4,9 +4,9 @@
 // together with the PKCE verifier the App kept, and buys an upload-only key. The App
 // never sees a GitHub token.
 import { HttpError, bearer, hmac, limitAccount, randomToken, readJson, sameSecret, sha256 } from './http.js';
-import { chooseDevices, deleteAccount, deviceChoice, dropDevices, recount } from './account.js';
+import { chooseDevices, deleteAccount, deviceChoice, recount } from './account.js';
 import { TEXT, page } from './pages.js';
-import { isDate, isSource } from './usage.js';
+import { isSource } from './usage.js';
 
 const CODE_MS = 60_000;
 // The device that signed in longest ago makes room for one beyond these.
@@ -53,10 +53,11 @@ function parseLogin(url) {
 }
 
 export async function exchangeCode(request, env, now) {
-  const { code, verifier, since, ...devices } = await readJson(request, 8192);
+  const { code, verifier, ...devices } = await readJson(request, 8192);
   if (typeof code !== 'string' || typeof verifier !== 'string') throw new HttpError(400, 'invalid_code');
-  if (since !== '' && !isDate(since)) throw new HttpError(400, 'invalid_setting');
-  const choice = JSON.stringify({ since, ...deviceChoice(devices) });
+  // Never accept a sharing restriction the service cannot enforce.
+  if (Object.keys(devices).some(key => key !== 'leaveOut' && key !== 'include')) throw new HttpError(400, 'invalid_setting');
+  const choice = JSON.stringify(deviceChoice(devices));
   const db = env.LEADERBOARD;
   const key = randomToken();
   const [codeHash, hash] = [await sha256(code), await sha256(key)];
@@ -97,23 +98,17 @@ export async function signOut(request, db) {
 }
 
 async function startUsing(db, { hash, account_id: id, choice }, now) {
-  const { since, ...devices } = JSON.parse(choice);
+  const devices = JSON.parse(choice);
   try {
     await db.batch([
       // Turns NULL when another request with this key got here first. The NOT NULL column then
-      // fails the whole batch, or this one would drop the days that request has just stored.
+      // fails the whole batch rather than applying the same device choices twice.
       db.prepare("UPDATE keys SET choice = CASE WHEN choice <> '' THEN '' END WHERE hash = ?").bind(hash),
       // Signing in again on a device replaces its key.
       db.prepare('DELETE FROM keys WHERE hash <> ?1 AND (account_id, source) = (SELECT account_id, source FROM keys WHERE hash = ?1)').bind(hash),
       // The devices that signed in longest ago make room.
       db.prepare(`DELETE FROM keys WHERE hash IN (SELECT hash FROM keys WHERE hash <> ?1 AND choice = ''
         AND account_id = (SELECT account_id FROM keys WHERE hash = ?1) ORDER BY created_at DESC LIMIT -1 OFFSET ?2)`).bind(hash, MAX_KEYS - 1),
-      // Without past usage, what another device relayed for this one goes as well.
-      ...(since ? dropDevices(db, 'SELECT account_id, source FROM keys WHERE hash = ?1', hash) : []),
-      // Signing in again keeps the first start. With past usage, a null takes it away.
-      db.prepare(`UPDATE accounts SET starts = json_patch(starts, (SELECT json_object(source,
-          CASE WHEN ?2 <> '' THEN coalesce(json_extract(accounts.starts, '$."' || source || '"'), ?2) END) FROM keys WHERE hash = ?1))
-        WHERE id = (SELECT account_id FROM keys WHERE hash = ?1)`).bind(hash, since),
       // This also raises rev, so a relayed copy already on its way notices that this device now
       // speaks for itself.
       ...chooseDevices(db, hash, devices)
@@ -122,7 +117,7 @@ async function startUsing(db, { hash, account_id: id, choice }, now) {
     if (!/NOT NULL constraint failed: keys\.choice/.test(String(error?.message))) throw error;
     return;
   }
-  if (since || devices.leaveOut.length) await recount(db, id, now);
+  if (devices.leaveOut.length) await recount(db, id, now);
 }
 
 async function challengeFor(verifier) {

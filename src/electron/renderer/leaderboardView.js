@@ -40,7 +40,7 @@
    * @typedef {{date: string, tools: Record<string, number[]>, models: Record<string, number[]>}} UploadDay
    * @typedef {{
    *   source: string, local: boolean, name: string, included: boolean, days: number, tokens: number, cost: number, allTime?: number[],
-   *   withoutPast: { from: string, tokens: number, cost: number }, daily: UploadDay[], modelNames: Record<string, string>
+   *   daily: UploadDay[], modelNames: Record<string, string>
    * }} Device
    */
 
@@ -50,31 +50,30 @@
    */
   const restLast = rows => [...rows].sort((a, b) => Number(a.name === 'other') - Number(b.name === 'other'));
 
-  /** Both pages count the same devices and the same sharing window. @param {Device[]} devices @param {boolean} past */
-  function sharingTotals(devices, past) {
+  /** @param {Device[]} devices */
+  function sharingTotals(devices) {
     let tokens = 0;
     let cost = 0;
     for (const device of devices) {
       if (!device.included) continue;
-      const usage = past ? device : device.withoutPast;
-      tokens += usage.tokens;
-      cost += usage.cost;
+      tokens += device.tokens;
+      cost += device.cost;
     }
     return { tokens, cost };
   }
 
-  /** A day counts once even when several devices have usage that day. @param {Device[]} devices @param {boolean} past */
-  function sharingDates(devices, past) {
+  /** A day counts once even when several devices have usage that day. @param {Device[]} devices */
+  function sharingDates(devices) {
     const dates = new Set();
     for (const device of devices) {
       if (!device.included) continue;
-      for (const { date } of device.daily) if (past || date >= device.withoutPast.from) dates.add(date);
+      for (const { date } of device.daily) dates.add(date);
     }
     return [...dates].sort().reverse();
   }
 
-  /** Build the table and JSON from exactly the same rows. @param {Device[]} devices @param {boolean} past @param {string} date */
-  function previewDay(devices, past, date) {
+  /** Build the table and JSON from exactly the same rows. @param {Device[]} devices @param {string} date */
+  function previewDay(devices, date) {
     const sources = [];
     /** @type {Map<string, Share>} */
     const tools = new Map();
@@ -88,10 +87,10 @@
       sums.set(name, sum);
     }
     for (const device of devices) {
-      if (!device.included || (!past && date < device.withoutPast.from)) continue;
+      if (!device.included) continue;
       const day = device.daily.find(row => row.date === date);
       if (!day) continue;
-      sources.push({ id: device.source, ...(past && device.allTime ? { allTime: device.allTime } : {}), days: [day] });
+      sources.push({ id: device.source, ...(device.allTime ? { allTime: device.allTime } : {}), days: [day] });
       for (const [tool, row] of Object.entries(day.tools)) add(tools, tool, row);
       for (const [key, row] of Object.entries(day.models)) add(models, device.modelNames[key], row);
     }
@@ -349,10 +348,6 @@
     /** @type {{dispose: () => void} | null} */
     let deviceHelp = null;
     let previews = 0;
-    let previewDate = '';
-    /** @type {Map<string, boolean>} Choices made before signing in, kept across a date change. */
-    const pickedDevices = new Map();
-    const choices = { includePast: true };
     let failure = '';
     let confirming = /** @type {'' | 'signOut' | 'leave'} */ ('');
     let busy = false;
@@ -1110,8 +1105,8 @@
     }
 
     /** @param {string} key @param {boolean} checked @param {(checked: boolean) => void} change */
-    function toggle(key, checked, change, note = t(`leaderboard.${key}Note`)) {
-      return h('label', 'leaderboard-option', h('span', '', t(`leaderboard.${key}`), h('small', '', note)), switchInput(key, checked, change));
+    function toggle(key, checked, change) {
+      return h('label', 'leaderboard-option', h('span', '', t(`leaderboard.${key}`), h('small', '', t(`leaderboard.${key}Note`))), switchInput(key, checked, change));
     }
 
     /** Uploads by hour, or as often as the service allows. */
@@ -1156,15 +1151,6 @@
     function clearPreview() {
       previews += 1;
       devices = null;
-      pickedDevices.clear();
-    }
-
-    // Only a first join without history has a moving cutoff. A returning
-    // member's saved start does not move when the local day changes.
-    function previewExpired() {
-      return devices && !choices.includePast && !status.since && status.phase !== 'joining'
-        && (page === 'join' || (page === 'sent' && sentFrom === 'join'))
-        && previewDate !== charts.localDayKey(new Date(now()));
     }
 
     function refreshPreview() {
@@ -1178,40 +1164,27 @@
     /** Only the newest answer counts: the switches on the page may have been used since an older one was asked for. */
     async function loadDevices() {
       const asked = ++previews;
-      // The account refresh can change which days the service includes in the preview.
+      // Another computer can change which devices are included.
       if (page === 'manage') {
         const current = await api.leaderboard('refresh').catch(() => null);
         if (current && asked === previews) accept(current);
         if (asked !== previews) return;
       }
-      previewDate = charts.localDayKey(new Date(now()));
       const next = await api.leaderboard('preview').catch((/** @type {any} */ error) => { if (asked === previews) throw error; });
       if (asked !== previews) return;
       devices = next;
-      for (const device of devices || []) {
-        if (!device.local) device.included = pickedDevices.get(device.source) ?? device.included;
-      }
       if (!devices?.length) failure = 'leaderboard.noHistory';
-    }
-
-    /** The days that count without past usage: today, or since the first start date when signing in again. */
-    function laterDays() {
-      const today = status.since && charts.localDayKey(new Date(now()));
-      return status.since === today ? t('trayComposer.period.today') : `${shortDate(status.since)} – ${shortDate(today)}`;
     }
 
     /** The devices, with a switch for each one this computer only relays. @param {boolean} plain */
     function deviceRows(plain) {
       if (!devices) return failure ? [] : [h('div', 'ghost-list is-pending', h('div', 'leaderboard-option is-ghost', h('span', 'leaderboard-ghost-lines', ghost('name'), ghost('sub')), ghost('num')))];
       return devices.map(device => {
-        const text = h('span', '', device.name, h('small', '', plain && !choices.includePast
-          ? `${laterDays()} · ${formatTokens(device.withoutPast.tokens)}`
-          : t('leaderboard.deviceDays', { days: device.days, tokens: formatTokens(device.tokens) })));
+        const text = h('span', '', device.name, h('small', '', t('leaderboard.deviceDays', { days: device.days, tokens: formatTokens(device.tokens) })));
         if (device.local) return h('div', 'leaderboard-option', text, h('small', '', t('leaderboard.thisDevice')));
         return h('label', 'leaderboard-option', text, switchInput(device.source, device.included, checked => {
           if (plain) {
             device.included = checked;
-            pickedDevices.set(device.source, checked);
             return paint();
           }
           void run(() => api.leaderboard('setDeviceIncluded', device.source, checked));
@@ -1253,16 +1226,11 @@
       return row;
     }
 
-    function paintSent() {
-      const past = sentFrom === 'join' ? choices.includePast : !status.since;
-      const rows = devices || [];
-      const dates = sharingDates(rows, past);
-      const content = [head(t(sentFrom === 'join' ? 'leaderboard.joinTitle' : 'leaderboard.manage'), '', sentFrom), h('h2', '', t('leaderboard.sentExact'))];
-      const privacy = h('div', 'leaderboard-scope-lists', section(t('leaderboard.sentTitle'), '', marked('sent', past ? 'UsagePast' : 'Usage', 'Names', 'Profile')), section(t('leaderboard.keptTitle'), '', marked('kept', 'Text', 'Places', 'Names')));
-      if (!dates.length) return fill(els.panel, ...content, devices || failure ? h('p', 'leaderboard-line', t(failure || 'leaderboard.noSharedDays')) : ghost('name'), privacy);
-
+    /** The join page and upload details describe the same selected devices. @param {Device[]} rows */
+    function sharingPreview(rows) {
+      const dates = sharingDates(rows);
+      if (!dates.length) return null;
       const today = charts.localDayKey(new Date(now()));
-      const date = dates.includes(sentDate) ? sentDate : dates.includes(today) ? today : dates[0];
       const first = dates[dates.length - 1];
       const last = dates[0];
       const showYear = [first, last].some(key => key.slice(0, 4) !== today.slice(0, 4));
@@ -1270,13 +1238,24 @@
       const dateLabel = (/** @type {string} */ key) => format.format(new Date(key + 'T12:00:00'));
       const range = first === last ? dateLabel(first) : `${dateLabel(first)} – ${dateLabel(last)}`;
       const count = new Intl.NumberFormat(getLocale(), { style: 'unit', unit: 'day', unitDisplay: 'long' }).format(dates.length);
-      const total = sharingTotals(rows, past);
-      const estimated = sentFrom === 'join' && !past && status.since && status.since !== today;
+      const total = sharingTotals(rows);
       const summary = h('div', 'leaderboard-share-summary',
-        h('div', '', h('small', '', t(estimated ? 'leaderboard.estimatedShareRange' : 'leaderboard.shareRange'), ' · ', count), h('b', '', range)),
+        h('div', '', h('small', '', t('leaderboard.shareRange'), ' · ', count), h('b', '', range)),
         h('div', 'leaderboard-figures', h('b', '', formatTokens(total.tokens), ' ', t('leaderboard.sort.tokens')), h('span', '', formatCost(total.cost))));
+      return { dates, today, dateLabel, summary };
+    }
+
+    function paintSent() {
+      const rows = devices || [];
+      const preview = sharingPreview(rows);
+      const content = [head(t(sentFrom === 'join' ? 'leaderboard.joinTitle' : 'leaderboard.manage'), '', sentFrom), h('h2', '', t('leaderboard.sentExact'))];
+      const privacy = h('div', 'leaderboard-scope-lists', section(t('leaderboard.sentTitle'), '', marked('sent', 'Usage', 'Names', 'Profile')), section(t('leaderboard.keptTitle'), '', marked('kept', 'Text', 'Places', 'Names')));
+      if (!preview) return fill(els.panel, ...content, devices || failure ? h('p', 'leaderboard-line', t(failure || 'leaderboard.noSharedDays')) : ghost('name'), privacy);
+
+      const { dates, today, dateLabel, summary } = preview;
+      const date = dates.includes(sentDate) ? sentDate : dates.includes(today) ? today : dates[0];
       content.push(summary, privacy, previewPicker(dates, date, dateLabel));
-      const day = previewDay(rows, past, date);
+      const day = previewDay(rows, date);
       const line = (/** @type {Share} */ row, /** @type {string} */ name, /** @type {Node} */ icon) => h('div', 'leaderboard-sent-row', icon, h('span', 'leaderboard-name', name),
         h('b', '', formatTokens(row.tokens)), h('span', '', formatCost(row.cost)));
       const body = { offset: -new Date(now()).getTimezoneOffset(), sources: day.sources };
@@ -1297,12 +1276,8 @@
     }
 
     function joinWithPreview() {
-      if (previewExpired()) return paint();
-      // A relay may be missing from the refreshed history. Its explicit exclusion still applies.
-      const included = new Map(pickedDevices);
-      for (const device of devices || []) included.set(device.source, device.included);
-      const excluded = [...included].flatMap(([source, on]) => on ? [] : [source]);
-      void run(() => api.leaderboard('join', { ...choices, excluded }));
+      const excluded = (devices || []).filter(device => !device.included).map(device => device.source);
+      void run(() => api.leaderboard('join', { excluded }));
     }
 
     function paintJoin() {
@@ -1311,19 +1286,19 @@
           button('leaderboard-retry', t('leaderboard.cancel'), () => void api.leaderboard('cancelJoin'))));
         return;
       }
-      const total = sharingTotals(devices || [], choices.includePast);
       const label = t(status.phase === 'signed_out' ? 'leaderboard.signInAgain' : 'leaderboard.join');
       // Nobody joins with devices this page did not show first.
-      const join = !devices?.length && failure
+      const retry = !devices?.length && failure;
+      const join = retry
         ? button('leaderboard-primary', t('leaderboard.retry'), () => void run(loadDevices))
         : button('leaderboard-primary', label, joinWithPreview, h('span', 'about-settings-github-mark'), label);
-      join.disabled = busy || !devices?.length && !failure;
+      join.disabled = busy || (!devices?.length && !retry);
+      const summary = devices ? sharingPreview(devices)?.summary || h('p', 'leaderboard-line', t('leaderboard.noSharedDays')) : ghost('name');
       fill(els.panel, head(t('views.leaderboard')), h('h2', '', t('leaderboard.joinTitle')),
-        h('div', 'leaderboard-row is-me is-sample', h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark')), h('span', 'leaderboard-name', t('leaderboard.yourName'), h('small', '', choices.includePast ? t('leaderboard.allTime') : laterDays())),
-          h('span', 'leaderboard-figures', ...(devices || failure ? [h('b', '', devices ? formatTokens(total.tokens) : '—'), h('span', '', devices ? formatCost(total.cost) : '—')] : [ghost('num'), ghost('num-sm')]))),
+        ...(retry ? [] : [summary]),
         ...[message()].filter(node => node !== null), marked('sent', 'Short'), marked('kept', 'Short'), sentLink(),
-        ...(devices ? devices.length : !failure) ? [section(t('leaderboard.devices'), '', ...deviceRows(true))] : [],
-        toggle('includePast', choices.includePast, checked => { choices.includePast = checked; paint(); }, status.since ? t('leaderboard.includePastSince', { date: shortDate(status.since) }) : undefined), join);
+        ...(retry ? [] : [section(t('leaderboard.devices'), '', ...deviceRows(true))]),
+        join);
     }
 
     function paintManage() {
@@ -1388,7 +1363,6 @@
 
     function paint() {
       if (!shown) return;
-      if (previewExpired()) refreshPreview();
       moreObserver?.disconnect();
       moreObserver = null;
       stuckObserver?.disconnect();
@@ -1451,7 +1425,6 @@
       const joined = next.phase === 'joined';
       const changed = next.phase !== status.phase;
       if (changed) failure = '';
-      if (changed && next.phase === 'signed_out') choices.includePast = !next.since;
       const uploaded = next.lastUploadAt !== status.lastUploadAt;
       status = next;
       // Another computer can leave a device out while this page is open. Before joining, the switches are choices made here.
@@ -1472,7 +1445,6 @@
     });
     const resumeBoard = onLeaderboardReturn(document, readingOn, () => {
       if (shown && page === 'board') void loadBoard();
-      else if (shown && previewExpired()) paint();
     });
     api.onLeaderboardPush(accept);
     void api.leaderboard('status').then(accept, () => {});
@@ -1482,7 +1454,7 @@
       show() {
         const opening = !shown;
         shown = true;
-        if (opening || painted !== look() || previewExpired()) paint();
+        if (opening || painted !== look()) paint();
         if (opening) void api.leaderboard('opened').catch(() => {});
         if (page === 'board' && !document.hidden && (opening || !readingOn())) void loadBoard();
       },
