@@ -106,7 +106,9 @@ async function resolveSyncedFixedPeriod(selection, devices, revisions, options) 
     return { period };
   }
   const fallback = missing.length ? await options.history(missing) : [];
-  if (missing.length && !fallback) return null;
+  // Only the Dashboard can present an exact device independently. Never
+  // expose the scanned subtotal as a fleet period when a peer is unknown.
+  if (!fallback && !options.includeDevicePeriods) return null;
   const derived = new Map((fallback || []).map(entry => [entry.deviceId, entry]));
   const period = emptyPeriod();
   const rows = [];
@@ -114,7 +116,7 @@ async function resolveSyncedFixedPeriod(selection, devices, revisions, options) 
   for (const entry of entries) {
     const { device } = entry;
     const source = entry.period ? entry : derived.get(device.deviceId);
-    if (!source) continue; // The History resolver found no usage for this device.
+    if (!source) continue; // Verified empty History, or outside the device-only result.
     const { sessions, projects, ...totals } = entry.period
       || normalizePeriod(source.period, { projectsEnabled: false });
     const range = source.range;
@@ -129,12 +131,17 @@ async function resolveSyncedFixedPeriod(selection, devices, revisions, options) 
     // allowed to open a local transcript only with positive local provenance.
     if (!session.sourceDevice) sessions[key] = { ...session, sourceDevice: { ambiguous: true } };
   }
+  const deviceDetails = options.includeDevicePeriods
+    ? { detailDeviceIds: sessionSources.map(device => device.deviceId) } : {};
+  if (!fallback) {
+    return { status: 'devicesOnly', selection, devices: rows, ...deviceDetails, detailsAvailable: false, period: { sessions } };
+  }
   const range = rows.reduce((bounds, row) => ({
     start: !bounds || row.range.start < bounds.start ? row.range.start : bounds.start,
     end: !bounds || row.range.end > bounds.end ? row.range.end : bounds.end
   }), null);
   return {
-    status: 'ready', selection, range, devices: rows,
+    status: 'ready', selection, range, devices: rows, ...deviceDetails,
     detailsAvailable: fallback.every(({ period }) => period.totalTokens === 0 && period.costUsd === 0),
     period: { ...period, sessions }
   };

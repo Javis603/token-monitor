@@ -7376,10 +7376,10 @@ function createDashboardWindow({ playRecap = false } = {}) {
   return win;
 }
 
-async function getSyncedFixedPeriod(snapshotId, source, selection, deviceId) {
+async function getSyncedFixedPeriod(snapshotId, source, selection, request) {
   const stats = rendererSnapshots.get(snapshotId, source);
-  if (selection === 'allTimeProjects') return resolveAllTimeProjects(stats, source, deviceId);
-  return resolveSyncedPeriodForStats(stats, source, selection);
+  if (selection === 'allTimeProjects') return resolveAllTimeProjects(stats, source, request);
+  return resolveSyncedPeriodForStats(stats, source, selection, { includeDevicePeriods: request?.includeDevicePeriods === true });
 }
 
 async function resolveAllTimeProjects(stats, source, id) {
@@ -7411,7 +7411,7 @@ async function resolveAllTimeProjects(stats, source, id) {
   }
 }
 
-async function resolveSyncedPeriodForStats(stats, source, selection, { loadHistory, onRangeReadMiss, accountingOnly = false, deviceId = null } = {}) {
+async function resolveSyncedPeriodForStats(stats, source, selection, { loadHistory, onRangeReadMiss, accountingOnly = false, deviceId = null, includeDevicePeriods = false } = {}) {
   const revisions = stats?.fixedRangeRevisions || {};
   const legacyPeriod = selection === 'today' || selection === 'month';
   if (mode !== 'sync' || source !== hubModeGeneration || (!legacyPeriod && !fixedPeriodRangesApi.isDerived(selection))
@@ -7446,7 +7446,7 @@ async function resolveSyncedPeriodForStats(stats, source, selection, { loadHisto
   const devices = deviceId === null ? stats.devices || [] : stats.devices.filter(d => d.deviceId === deviceId);
   const fixed = legacyPeriod
     ? await resolveSyncedSessionPeriod(selection, stats.devices || [], revisions, { ...options, read })
-    : await resolveSyncedFixedPeriod(selection, devices, revisions, { ...options, localDevice, read, history, onRangeReadMiss, accountingOnly });
+    : await resolveSyncedFixedPeriod(selection, devices, revisions, { ...options, localDevice, read, history, onRangeReadMiss, accountingOnly, includeDevicePeriods });
   if (!fixed || source !== hubModeGeneration) return null;
   const current = config.hubMode === 'icloud'
     ? config.icloudSync?.getStats() : currentHubStatsCache();
