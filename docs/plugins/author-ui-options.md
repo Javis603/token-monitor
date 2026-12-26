@@ -167,7 +167,7 @@ dot.style.backgroundColor = ui?.providerColor?.('anthropic') ?? 'currentColor';
 ```
 
 - `modelIcon(model)` uses the App's model matching rules. `providerIcon(id)` looks up an exact native mark ID or provider alias. Both return a fresh decorative span sized to 1em that inherits the text colour. Supply an accessible label on icon-only controls.
-- `providerName(id)` returns the display name. `providerColor(id)` returns the current chart colour where available, otherwise the default palette colour. Read it again when rendering after an appearance change. Marks without a name or colour return `null` for that lookup.
+- `providerName(id)` returns the display name. `providerColor(id)` returns the configured vendor colour (user override or brand default) before the host adjusts contrast for its own charts. Read it again when rendering after an appearance change. Marks without a name or colour return `null` for that lookup.
 - Provider IDs are case insensitive. Aliases include `openai`, `anthropic`, `google`, `x-ai`, `z-ai`, `moonshotai` and `mistralai`. These helpers use bundled artwork and make no network requests.
 
 ## Shared dropdowns in the desktop App

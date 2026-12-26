@@ -229,13 +229,6 @@
     return entries;
   }
 
-  // Resolve the effective vendor colours: brand defaults with valid overrides
-  // applied. `brand` is the canonical clientColors map (incl. "default").
-  function mergeVendorColors(brand, overrides) {
-    const clean = normalizeOverrides(overrides, Object.keys(brand || {}));
-    return { ...(brand || {}), ...clean };
-  }
-
   function relativeLuminance(rgb) {
     const [r, g, b] = rgb.map(channel => {
       const c = channel / 255;
@@ -270,9 +263,10 @@
 
     // Only defaults adapt. An explicit choice can equal the original brand
     // hex, so resolve by vendor id before passing colours to the renderers.
-    const defaults = { ...brand };
-    for (const id of Object.keys(defaults)) defaults[id] = resolveFallback(defaults[id]);
-    return { colors: mergeVendorColors(defaults, overrides), resolveFallback };
+    const custom = normalizeOverrides(overrides, Object.keys(brand));
+    const colors = { ...brand };
+    for (const id of Object.keys(brand)) colors[id] = custom[id] ?? resolveFallback(brand[id]);
+    return { colors, providerColors: { ...brand, ...custom }, resolveFallback };
   }
 
   // Ordered list of vendor ids to render in the picker, given the live brand
@@ -316,7 +310,6 @@
     hexToRgbTriplet,
     isLightHex,
     themeCssVarEntries,
-    mergeVendorColors,
     vendorPalette,
     orderedVendorIds,
     vendorLabel

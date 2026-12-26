@@ -6040,9 +6040,9 @@ test('leaving a rebuilt Trends legend restores the pinned series on an unchanged
     withPreservedFocus: (_root, _selector, _key, update) => update(),
     escapeHtml: String, formatCompact: String, colorFor: () => '#000000', applySwatchColors() {}
   });
-  const refresh = () => {
+  const refresh = (keys = ['opencode', 'cursor']) => {
     row = { dataset: { legendKey: 'opencode' }, addEventListener(name, handler) { this[name] = handler; } };
-    render({ keys: ['opencode'], bars: [{ segments: [{ key: 'opencode', value: 1 }] }] });
+    render({ keys, bars: [{ segments: keys.map(key => ({ key, value: 1 })) }] });
   };
   const dimmed = () => segments.map(seg => seg.classList['is-dimmed']);
   state.soloKey = 'opencode';
@@ -6058,6 +6058,13 @@ test('leaving a rebuilt Trends legend restores the pinned series on an unchanged
     legend.onmouseleave();
     assert.deepEqual(dimmed(), [false, key !== null]);
   }
+  // A shorter range removes the pinned series from the legend.
+  state.soloKey = 'cursor';
+  refresh(['opencode']);
+  assert.equal(state.soloKey, null);
+  assert.doesNotMatch(legend.innerHTML, /is-dimmed/);
+  legend.onmouseleave();
+  assert.deepEqual(dimmed(), [false, false]);
 });
 
 test('Dashboard repaints unknown model colors when only the fallback palette changes', () => {

@@ -427,9 +427,10 @@
     return result;
   }
 
-  // Brand colours come from the vendor presentation table. One shared, mutable
-  // object: the renderers apply the user's vendor-colour overrides onto it.
-  const modelColors = vendorPresentation.vendorColors();
+  // Plugins choose their own contrast treatment, so keep their configured
+  // colours separate from the host's theme-adjusted chart colours.
+  const providerColors = vendorPresentation.vendorColors();
+  const modelColors = { ...providerColors };
   const clientColors = { ...modelColors };
 
   // Keep defaults distinct from named vendors so unknown models don't imply a brand.
@@ -438,13 +439,14 @@
   const defaultFallbackColors = ['#6ab4f0', '#5fbf8a', '#a57df0', '#d97bc4', '#f0d66a', '#f06a7b'];
   const fallbackModelColors = [...defaultFallbackColors];
 
-  function applyVendorPalette({ colors, resolveFallback }) {
-    let changed = Object.keys(colors).some(id => colors[id] !== clientColors[id]);
+  function applyVendorPalette({ colors, providerColors: configured = colors, resolveFallback }) {
+    let changed = Object.keys(colors).some(id => colors[id] !== clientColors[id] || configured[id] !== providerColors[id]);
     for (const [index, color] of defaultFallbackColors.entries()) {
       const next = resolveFallback ? resolveFallback(color) : color;
       if (fallbackModelColors[index] !== next) changed = true;
       fallbackModelColors[index] = next;
     }
+    Object.assign(providerColors, configured);
     Object.assign(modelColors, colors);
     Object.assign(clientColors, colors);
     return changed;
@@ -725,7 +727,7 @@
     localDayKey, weekStartKey, dailyBarsChart, candleChart, computeHeatmapIntensities, contribHeatmap, rollingYearHeatmap, statsCards, sparklinePreview,
     areaLineChart, areaLineSvg,
     selectPreviewSeries, patchTodayBar, sparklineSvg,
-    applyVendorPalette, modelColors, clientColors, limitProviderBrandColor, fallbackModelColors, modelVendorFor, modelColor, clampDaily, dailyWindow, foldClientMap,
+    applyVendorPalette, providerColors, modelColors, clientColors, limitProviderBrandColor, fallbackModelColors, modelVendorFor, modelColor, clampDaily, dailyWindow, foldClientMap,
     barsChartSvg, candleChartSvg, heatmapSvg, statsCardsHtml, statCardColumnWidths
   };
 });

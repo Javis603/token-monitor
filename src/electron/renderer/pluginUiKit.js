@@ -30,7 +30,7 @@ const pluginUiKit = {
      *     modelVendorFor: (model: string) => string | null, ROW_ICON_MASKS: Record<string,string>,
      *     VENDOR_LABELS: Record<string,string>, vendorColors: () => Record<string,string>
      *   },
-     *   TokenMonitorUsageCharts?: {modelColors: Record<string,string>}
+     *   TokenMonitorUsageCharts?: {providerColors: Record<string,string>}
      * }} */ (document.defaultView);
     const catalog = host?.TokenMonitorVendorPresentation;
     const defaults = catalog?.vendorColors();
@@ -59,7 +59,7 @@ const pluginUiKit = {
     function providerColor(provider) {
       const id = providerId(provider);
       if (!defaults || id === 'default' || !Object.hasOwn(defaults, id)) return null;
-      return host.TokenMonitorUsageCharts?.modelColors[id] ?? defaults[id];
+      return host.TokenMonitorUsageCharts?.providerColors[id] ?? defaults[id];
     }
 
     /** @param {string | null} id */

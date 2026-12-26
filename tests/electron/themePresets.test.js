@@ -25,7 +25,6 @@ const {
   defaultFollowSystemAppearance,
   themePaletteKey,
   themePalette,
-  mergeVendorColors,
   vendorPalette,
   orderedVendorIds,
   vendorLabel
@@ -295,18 +294,18 @@ test('chart preview, invalid input and reset share one isolated palette mapping'
   }
 });
 
-test('mergeVendorColors overrides brand defaults, ignoring junk', () => {
+test('plugin palette overrides brand defaults, ignoring junk', () => {
   const brand = { claude: '#cc7c5e', codex: '#49a3b0', default: '#6ab4f0' };
-  assert.deepEqual(mergeVendorColors(brand, {}), brand);
+  assert.deepEqual(vendorPalette(brand, {}).providerColors, brand);
   assert.deepEqual(
-    mergeVendorColors(brand, { claude: '#000000', unknown: '#fff000', codex: 'bad' }),
+    vendorPalette(brand, { claude: '#000000', unknown: '#fff000', codex: 'bad' }).providerColors,
     { claude: '#000000', codex: '#49a3b0', default: '#6ab4f0' }
   );
 });
 
 test('empty overrides resolve to exactly the live brand colours', () => {
-  assert.deepEqual(mergeVendorColors(clientColors, {}), clientColors);
-  assert.deepEqual(mergeVendorColors(clientColors, undefined), { ...clientColors });
+  assert.deepEqual(vendorPalette(clientColors, {}).providerColors, clientColors);
+  assert.deepEqual(vendorPalette(clientColors, undefined).providerColors, { ...clientColors });
 });
 
 test('orderedVendorIds covers every brand key once, tracked first, default last', () => {

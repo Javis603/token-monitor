@@ -893,6 +893,8 @@ function renderLegend(model, daily) {
   const rows = (model.keys || []).map((k) => ({ key: k, value: totals[k] || 0 }))
     .filter((r) => r.value > 0)
     .sort((a, b) => b.value - a.value);
+  // A range or metric change can remove the pinned series entirely.
+  if (state.soloKey != null && !rows.some(row => row.key === state.soloKey)) state.soloKey = null;
   withPreservedFocus(els.legend, '.dash-legend-row[data-legend-key]', (r) => r.dataset.legendKey || '', () => {
     els.legend.innerHTML = rows.map((r) => {
       const selected = state.soloKey === r.key;

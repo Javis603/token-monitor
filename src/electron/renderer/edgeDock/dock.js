@@ -2196,12 +2196,11 @@ function statCard(cell) {
   for (const entry of rows) {
     const row = el('div', 'edge-dock-client');
     row.dataset.key = entry.id;
-    // The same bar as the quota meters above it, built by the same helper.
+    // Tint only the track so the fill matches the chart colour on either theme.
     const meter = el('div', 'limit-meter');
     meter.style.background = colorWithAlpha(entry.color, 0.16);
     const fill = el('div', 'limit-meter-fill');
     fill.style.background = entry.color;
-    fill.style.opacity = '0.95';
     applyBarScale(fill, Math.max(0.02, entry.tokens / top));
     meter.append(fill);
     row.append(
