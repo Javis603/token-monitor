@@ -66,7 +66,7 @@ struct WidgetLimitHeader: View {
     }
 
     private var isStale: Bool {
-        limit.sourceStale == true
+        limit.sourceStale
             || limit.updatedAt.map { entry.date.timeIntervalSince($0) >= TokenMonitorWidgetEntry.freshnessInterval } == true
     }
 }

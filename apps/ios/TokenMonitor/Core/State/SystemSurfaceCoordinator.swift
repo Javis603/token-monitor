@@ -138,8 +138,9 @@ final class SystemSurfaceCoordinator: SystemSurfacePublishing {
     @concurrent
     private static func prepareSnapshot(stats: HubStats, history: UsageHistory,
                                         store: SharedSnapshotStore) async -> TokenMonitorSharedPayload.Snapshot {
-        let names = (try? store.load().preferences.showSessionNames) ?? false
-        return .make(stats: stats, history: history, showSessionNames: names)
+        let preferences = (try? store.load().preferences) ?? .default
+        return .make(stats: stats, history: history, includeLiveActivity: preferences.liveActivityEnabled,
+                     showSessionNames: preferences.showSessionNames)
     }
 
     func publish(stats: HubStats, history: UsageHistory, configuration: HubConfiguration) async {
@@ -150,11 +151,11 @@ final class SystemSurfaceCoordinator: SystemSurfacePublishing {
         // Another frame or a change of Hub invalidates in-flight work. Commit
         // on the same actor as preference writes and disconnects.
         guard !Task.isCancelled, publication == request else { return }
-        let preferences = (try? snapshotStore.load().preferences) ?? .default
+        let preferences: TokenMonitorSharedPayload.Preferences
         do {
-            try snapshotStore.updateSnapshot(snapshot, owner: snapshotOwner)
+            preferences = try snapshotStore.updateSnapshot(snapshot, owner: snapshotOwner)
         } catch { return }
-        latestSnapshot = (request, snapshot)
+        latestSnapshot = preferences.liveActivityEnabled ? (request, snapshot) : nil
         if shouldUpdate(lastWidgetReloadAt, minimumInterval: widgetInterval) {
             widgetTask?.cancel()
             widgetTask = nil

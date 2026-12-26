@@ -10,10 +10,8 @@ nonisolated struct LimitProvider: Decodable, Identifiable, Sendable {
     let workspaceKind: String?
     let status: String?
     let source: String?
-    let sourceDetail: String?
     let updatedAt: String?
     let windows: [LimitWindow]?
-    let balanceUsd: Double?
     let balance: ProviderBalance?
     let sourceDeviceId: String?
     let stale: Bool?
@@ -24,7 +22,7 @@ nonisolated struct LimitProvider: Decodable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case provider, accountKeyAliases, accountKey, accountLabel, planLabel, accountName, accountEmail, workspaceKind
-        case status, source, sourceDetail, updatedAt, windows, balanceUsd, balance, sourceDeviceId
+        case status, source, updatedAt, windows, balance, sourceDeviceId
         case stale, resetCredits, actionRequired, region
     }
 

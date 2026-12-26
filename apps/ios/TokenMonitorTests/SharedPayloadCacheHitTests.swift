@@ -2,8 +2,6 @@ import Foundation
 import Testing
 @testable import TokenMonitor
 
-/// `TokenMonitorSharedPayload.Usage.cacheHitPercent` mirrors
-/// `UsagePeriod.cacheHitPercent` for the widget snapshot.
 struct SharedPayloadCacheHitTests {
     private func usage(
         tokens: Double,
@@ -12,16 +10,16 @@ struct SharedPayloadCacheHitTests {
         unclassified: Double? = nil,
         components: Bool? = nil
     ) -> TokenMonitorSharedPayload.Usage {
-        TokenMonitorSharedPayload.Usage(
-            tokens: tokens,
-            cost: 0,
-            cacheReadTokens: cacheRead,
-            outputTokens: output,
-            tools: [],
-            models: [],
-            tokenComponentsKnown: components,
+        let period = UsagePeriod(
+            totalTokens: tokens, costUsd: 0, cacheReadTokens: cacheRead,
+            cacheWriteTokens: nil, outputTokens: output, clients: nil,
+            clientCosts: nil, models: nil, modelCosts: nil,
+            capabilities: .init(tokenComponents: components, throughput: nil),
             unclassifiedTokens: unclassified
         )
+        var stats = HubStats.sample
+        stats.periods = ["today": period]
+        return TokenMonitorSharedPayload.Snapshot.make(stats: stats, history: .empty).today
     }
 
     @Test func normalReadingSharesRateWithAppFormula() {

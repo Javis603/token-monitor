@@ -357,7 +357,7 @@ struct WidgetWindowColumn: View {
             )
         }
         if let fraction = WidgetPresentation.fraction(window.remainingPercent, total: 100) {
-            return WidgetPresentation.remaining(fraction * 100, locale: WidgetPresentation.desktopQuotaLocale)
+            return WidgetPresentation.remaining(fraction * 100)
         }
         return "—"
     }

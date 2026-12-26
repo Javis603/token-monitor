@@ -5,22 +5,14 @@ nonisolated extension TokenMonitorSharedPayload.Snapshot {
         stats: HubStats,
         history: UsageHistory,
         now: Date = .now,
-        limitProviderOrder: [String] = [],
-        hiddenLimitProviders: Set<String> = [],
+        includeLiveActivity: Bool = true,
         showSessionNames: Bool = false
     ) -> TokenMonitorSharedPayload.Snapshot {
-        let orderedLimits = LimitProviderOrder.ordered(
-            stats.limits?.providers ?? [],
-            order: limitProviderOrder,
-            hidden: hiddenLimitProviders
-        )
+        let orderedLimits = LimitProviderOrder.ordered(stats.limits?.providers ?? [], order: [])
         let sourceDate = stats.sourceUpdatedAt(now: now)
         // Aggregate periods belong to the Hub frame's day, not the last device
         // observation. The Hub can expire today to zero without another ingest.
         let reportDate = Date.hubTimestamp(from: stats.updatedAt).flatMap { $0 <= now ? $0 : nil }
-        let incomplete = ["today", "month"].contains { (stats.sessionDetailsOmitted?[$0] ?? 0) > 0 }
-        var activity = agents(from: stats, now: now, showSessionNames: showSessionNames)
-        activity.incomplete = incomplete ? true : nil
         return TokenMonitorSharedPayload.Snapshot(
             updatedAt: sourceDate ?? .distantPast,
             today: usage(from: stats.period(.today)),
@@ -28,18 +20,12 @@ nonisolated extension TokenMonitorSharedPayload.Snapshot {
             allTime: usage(from: stats.period(.allTime)),
             limits: limits(from: orderedLimits, now: now),
             activity: (history.daily ?? []).compactMap { day in
-                guard let date = day.date else {
-                    return nil
-                }
-                return TokenMonitorSharedPayload.Day(
-                    date: date,
-                    tokens: day.tokens ?? .nan,
-                    cost: day.cost ?? .nan
-                )
+                guard let date = day.date, let tokens = day.tokens, tokens >= 0 else { return nil }
+                return TokenMonitorSharedPayload.Day(date: date, tokens: tokens)
             },
             todayDate: reportDate.map { WidgetActivityModel.dayKey(for: $0) } ?? "",
             sourceStale: stats.allSourcesStale == true || sourceDate.map { now.timeIntervalSince($0) >= 900 } != false,
-            agents: activity
+            agents: includeLiveActivity ? agents(from: stats, now: now, showSessionNames: showSessionNames) : nil
         )
     }
 
@@ -119,8 +105,9 @@ nonisolated extension TokenMonitorSharedPayload.Snapshot {
             if clients.count == 3 { break }
         }
         let rows = Array((waitingRows + runningRows).prefix(5))
+        let incomplete = ["today", "month"].contains { (stats.sessionDetailsOmitted?[$0] ?? 0) > 0 }
         return .init(running: running, clients: clients, waiting: waiting == 0 ? nil : waiting,
-                     rows: rows.isEmpty ? nil : rows)
+                     incomplete: incomplete ? true : nil, rows: rows.isEmpty ? nil : rows)
     }
 
     private static func activityLabel(_ value: String?, bytes: Int) -> String? {
@@ -139,22 +126,17 @@ nonisolated extension TokenMonitorSharedPayload.Snapshot {
         from period: UsagePeriod
     ) -> TokenMonitorSharedPayload.Usage {
         TokenMonitorSharedPayload.Usage(
-            tokens: period.totalTokens ?? .nan,
-            cost: period.costUsd ?? .nan,
-            cacheReadTokens: period.cacheReadTokens ?? .nan,
-            outputTokens: period.outputTokens ?? .nan,
+            tokens: period.totalTokens,
+            cost: period.costUsd,
+            cacheHitPercent: period.cacheHitPercent,
+            outputTokens: period.outputTokens,
             tools: period.clientEntries.prefix(5).map {
                 TokenMonitorSharedPayload.Breakdown(id: $0.id, value: $0.value)
             },
             models: period.modelEntries.prefix(5).map {
                 TokenMonitorSharedPayload.Breakdown(id: $0.id, value: $0.value)
             },
-            tokensKnown: period.totalTokens != nil,
             unpricedTokens: period.unpricedTokens,
-            costKnown: period.costUsd != nil,
-            tokenComponentsKnown: period.capabilities?.tokenComponents,
-            throughputKnown: period.capabilities?.throughput,
-            unclassifiedTokens: period.unclassifiedTokens,
             outputTokensPerSecond: period.averageOutputTokensPerSecond
         )
     }
@@ -186,21 +168,16 @@ nonisolated extension TokenMonitorSharedPayload.Snapshot {
                         remainingPercent: provider.remainingPercent(for: window),
                         amount: amount,
                         currency: window.currency ?? provider.balance?.currency,
-                        resetAt: Date.hubTimestamp(from: window.resetsAt),
-                        windowMinutes: window.windowMinutes.flatMap { $0 > 0 ? $0 : nil },
-                        kind: window.kind?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        resetAt: Date.hubTimestamp(from: window.resetsAt)
                     )
                 }
             return TokenMonitorSharedPayload.Limit(
                 id: "\(providerID)-\(index)",
                 providerID: providerID,
                 planLabel: provider.secondaryTitle,
-                status: provider.status,
                 updatedAt: Date.hubTimestamp(from: provider.updatedAt).flatMap { $0 <= now ? $0 : nil },
                 windows: windows,
-                sourceStale: provider.stale,
-                accountKey: provider.accountKey?.trimmingCharacters(in: .whitespacesAndNewlines),
-                region: providerID == "alibaba" ? (provider.region ?? "cn") : nil,
+                sourceStale: provider.stale == true,
                 maskedAccountLabel: provider.presentationLabel ?? provider.accountEmail.flatMap { email in
                     // Reject malformed email-like identity rather than leaking
                     // an unmasked value from maskEmailAddress's fallback.

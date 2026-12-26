@@ -102,7 +102,6 @@ extension HubStats {
             devices: sampleDevices(today: today, month: month, allTime: allTime),
             limits: LimitsSummary(
                 updatedAt: Date.now.formatted(.iso8601),
-                refreshMs: 300_000,
                 providers: sampleLimits
             ),
             historyPreview: .sample,
@@ -178,7 +177,6 @@ extension HubStats {
                 workspaceKind: nil,
                 status: "ok",
                 source: "web",
-                sourceDetail: nil,
                 updatedAt: Date.now.formatted(.iso8601),
                 windows: [
                     LimitWindow(
@@ -214,7 +212,6 @@ extension HubStats {
                         windowMinutes: 10080
                     )
                 ],
-                balanceUsd: nil,
                 balance: nil,
                 sourceDeviceId: "macbook-m5",
                 stale: false
@@ -232,7 +229,6 @@ extension HubStats {
                 workspaceKind: "personal",
                 status: "ok",
                 source: "local",
-                sourceDetail: nil,
                 updatedAt: Date.now.formatted(.iso8601),
                 windows: [
                     LimitWindow(
@@ -268,7 +264,6 @@ extension HubStats {
                         windowMinutes: 10080
                     )
                 ],
-                balanceUsd: nil,
                 balance: nil,
                 sourceDeviceId: "macbook-m5",
                 stale: false
@@ -283,10 +278,8 @@ extension HubStats {
                 workspaceKind: nil,
                 status: "notConfigured",
                 source: nil,
-                sourceDetail: nil,
                 updatedAt: Date.now.formatted(.iso8601),
                 windows: [],
-                balanceUsd: nil,
                 balance: nil,
                 sourceDeviceId: "macbook-m5",
                 stale: false
@@ -301,7 +294,6 @@ extension HubStats {
                 workspaceKind: nil,
                 status: "ok",
                 source: "local",
-                sourceDetail: nil,
                 updatedAt: Date.now.formatted(.iso8601),
                 windows: [
                     LimitWindow(
@@ -336,7 +328,6 @@ extension HubStats {
                         showMeter: true
                     )
                 ],
-                balanceUsd: nil,
                 balance: nil,
                 sourceDeviceId: "macbook-m5",
                 stale: false
@@ -353,7 +344,7 @@ extension HubStats {
         LimitProvider(
             provider: "codex", accountKey: key, accountLabel: "Plus", planLabel: "",
             accountName: name, accountEmail: email, workspaceKind: nil,
-            status: "ok", source: "oauth", sourceDetail: nil,
+            status: "ok", source: "oauth",
             updatedAt: Date.now.formatted(.iso8601),
             windows: [
                 LimitWindow(
@@ -371,7 +362,7 @@ extension HubStats {
                     windowMinutes: 10080
                 )
             ],
-            balanceUsd: nil, balance: nil, sourceDeviceId: "macbook-m5", stale: false,
+            balance: nil, sourceDeviceId: "macbook-m5", stale: false,
             resetCredits: ProviderResetCredits(
                 availableCount: 3,
                 expirations: [14.0, 21.0, 29.0].map { Date.now.addingTimeInterval($0 * 86_400).formatted(.iso8601) }

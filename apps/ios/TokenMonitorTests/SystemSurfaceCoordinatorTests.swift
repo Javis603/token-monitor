@@ -34,7 +34,7 @@ struct SystemSurfaceCoordinatorTests {
         var preferences = TokenMonitorSharedPayload.Preferences.default
         preferences.liveActivityEnabled = true
         try snapshotStore.updatePreferences(preferences)
-        var published: [Double] = []
+        var published: [Double?] = []
         let coordinator = SystemSurfaceCoordinator(snapshotStore: snapshotStore,
             liveInterval: 0.05, reloadWidgets: {}, updateLiveActivity: { snapshot, _ in
                 published.append(snapshot.today.tokens)

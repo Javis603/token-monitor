@@ -99,7 +99,7 @@ Transparent and Liquid Glass use a private WidgetKit bridge, because the public 
 
 Enable Settings → Live Activity and allow Live Activities in iOS Settings. With the app open, a fresh, complete Hub reading starts a Live Activity when a session is running or waiting. The Dynamic Island and Lock Screen follow the macOS session-only mode, with waiting conversations first. Tap the activity to open today's sessions.
 
-Tool names and statuses appear by default. Enable Show session titles and projects to include available names on the Lock Screen and expanded Dynamic Island. The widget cache omits the conversation rows.
+Tool names and statuses appear by default. Enable Show session titles and projects to include available names on the Lock Screen and expanded Dynamic Island. Live Activity session data stays out of the widget cache.
 
 iOS schedules background refreshes and may delay them. A refresh can update an existing activity or end it when all sessions have stopped. Stale or incomplete data cannot start or end an activity. A new activity needs the app in the foreground. After dismissing a card, choose Update now to resume tracking or wait for the app to observe an idle interval and a new session.
 

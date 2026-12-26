@@ -65,9 +65,7 @@ struct LiveActivitySettingsView: View {
     }
 
     private var operationalSnapshot: TokenMonitorSharedPayload.Snapshot? {
-        store.systemSurfaceSnapshot(limitProviderOrder: preferences.limitProviderOrder,
-                                    hiddenLimitProviders: preferences.hiddenLimitProviders,
-                                    showSessionNames: preferences.showSessionNames)
+        store.systemSurfaceSnapshot(showSessionNames: preferences.showSessionNames)
     }
 
     private func apply() async {

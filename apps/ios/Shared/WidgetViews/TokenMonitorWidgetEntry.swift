@@ -48,17 +48,12 @@ struct TokenMonitorWidgetEntry: TimelineEntry {
         var days = (snapshot?.activity ?? [])
             .filter { !$0.date.isEmpty && $0.tokens.isFinite && $0.tokens >= 0 }
             .sorted { $0.date < $1.date }
-        guard let today = snapshot?.today,
-              today.tokens.isFinite, today.tokens >= 0,
-              today.tokensKnown != false else { return days }
-        guard let snapshot, snapshot.updatedAt > .distantPast else { return days }
+        guard let snapshot, snapshot.updatedAt > .distantPast,
+              let tokens = snapshot.today.tokens, tokens >= 0 else { return days }
         let key = snapshot.todayDate
         guard WidgetActivityModel.localDay(for: key) != nil,
               key <= WidgetActivityModel.dayKey(for: date) else { return days }
-        let cost = today.cost.isFinite
-            ? today.cost
-            : (days.first { $0.date == key }?.cost ?? 0)
-        let day = TokenMonitorSharedPayload.Day(date: key, tokens: today.tokens, cost: cost)
+        let day = TokenMonitorSharedPayload.Day(date: key, tokens: tokens)
         if let index = days.firstIndex(where: { $0.date == key }) {
             days[index] = day
         } else {
@@ -86,7 +81,7 @@ struct TokenMonitorWidgetEntry: TimelineEntry {
         case "activity":
             return !days.isEmpty
         default:
-            return usage.tokensKnown != false && usage.tokens.isFinite
+            return usage.tokens != nil
         }
     }
 
@@ -110,14 +105,11 @@ struct TokenMonitorWidgetEntry: TimelineEntry {
     }
 
     var currencyCode: String {
-        preferences.currencyCode ?? "USD"
+        preferences.currencyCode
     }
 
     var locale: Locale {
-        let languageCode = preferences.languageCode ?? "auto"
-        return languageCode == "auto"
-            ? .autoupdatingCurrent
-            : ActivityContext.locale(for: languageCode)
+        ActivityContext.locale(for: preferences.languageCode)
     }
 
     var periodTitle: LocalizedStringKey {
@@ -137,7 +129,7 @@ extension TokenMonitorWidgetEntry {
         today: TokenMonitorSharedPayload.Usage(
             tokens: 2_480_000,
             cost: 18.42,
-            cacheReadTokens: 1_060_000,
+            cacheHitPercent: 48.67,
             outputTokens: 182_000,
             tools: [
                 .init(id: "codex", value: 1_380_000),
@@ -153,17 +145,12 @@ extension TokenMonitorWidgetEntry {
                 .init(id: "gemini-3-pro", value: 96_000),
                 .init(id: "gpt-5.4-mini", value: 244_000)
             ],
-            tokensKnown: true,
-            costKnown: true,
-            tokenComponentsKnown: true,
-            throughputKnown: true,
-            unclassifiedTokens: 120_000,
             outputTokensPerSecond: 62
         ),
         month: TokenMonitorSharedPayload.Usage(
             tokens: 41_600_000,
             cost: 286.15,
-            cacheReadTokens: 17_200_000,
+            cacheHitPercent: 47.65,
             outputTokens: 3_400_000,
             tools: [
                 .init(id: "codex", value: 24_900_000),
@@ -179,17 +166,12 @@ extension TokenMonitorWidgetEntry {
                 .init(id: "gemini-3-pro", value: 980_000),
                 .init(id: "gpt-5.4-mini", value: 3_020_000)
             ],
-            tokensKnown: true,
-            costKnown: true,
-            tokenComponentsKnown: true,
-            throughputKnown: true,
-            unclassifiedTokens: 2_100_000,
             outputTokensPerSecond: 58
         ),
         allTime: TokenMonitorSharedPayload.Usage(
             tokens: 128_400_000,
             cost: 902.60,
-            cacheReadTokens: 51_300_000,
+            cacheHitPercent: 46.30,
             outputTokens: 11_200_000,
             tools: [
                 .init(id: "codex", value: 72_500_000),
@@ -205,11 +187,6 @@ extension TokenMonitorWidgetEntry {
                 .init(id: "gemini-3-pro", value: 4_200_000),
                 .init(id: "gpt-5.4-mini", value: 9_900_000)
             ],
-            tokensKnown: true,
-            costKnown: true,
-            tokenComponentsKnown: true,
-            throughputKnown: true,
-            unclassifiedTokens: 6_400_000,
             outputTokensPerSecond: 54
         ),
         limits: [
@@ -217,7 +194,6 @@ extension TokenMonitorWidgetEntry {
                 id: "codex",
                 providerID: "codex",
                 planLabel: "Pro",
-                status: nil,
                 updatedAt: .now,
                 windows: [
                     .init(
@@ -242,7 +218,6 @@ extension TokenMonitorWidgetEntry {
                 id: "claude",
                 providerID: "claude",
                 planLabel: "Max 5×",
-                status: nil,
                 updatedAt: .now,
                 windows: [
                     .init(
@@ -267,7 +242,6 @@ extension TokenMonitorWidgetEntry {
                 id: "openrouter",
                 providerID: "openrouter",
                 planLabel: nil,
-                status: nil,
                 updatedAt: .now,
                 windows: [
                     .init(
@@ -276,8 +250,7 @@ extension TokenMonitorWidgetEntry {
                         remainingPercent: nil,
                         amount: 12.40,
                         currency: "USD",
-                        resetAt: nil,
-                        kind: "credits"
+                        resetAt: nil
                     )
                 ]
             )
@@ -320,7 +293,7 @@ extension TokenMonitorWidgetEntry {
             if index == 11 || index == 33 || index == 90 { tokens = 0 }
             if index == 0 { tokens = 2_480_000 }
             let key = WidgetActivityModel.dayKey(for: date)
-            days.append(.init(date: key, tokens: tokens, cost: tokens / 140_000))
+            days.append(.init(date: key, tokens: tokens))
         }
         return days.sorted { $0.date < $1.date }
     }

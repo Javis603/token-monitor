@@ -186,7 +186,7 @@ final class LiveActivityController {
         let source = snapshot.updatedAt <= now ? snapshot.updatedAt : .distantPast
         let state = ActivityState(
             updatedAt: source,
-            sourceStale: snapshot.sourceStale == true || now.timeIntervalSince(source) >= 900,
+            sourceStale: snapshot.sourceStale || now.timeIntervalSince(source) >= 900,
             agents: snapshot.agents ?? .init(running: 0, clients: [], incomplete: true)
         )
         return (preferences.showSessionNames ? state : state.hidingNames()).fittingBudget()

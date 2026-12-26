@@ -37,15 +37,13 @@ struct SourceFreshnessTests {
         let stats = try decode(#"{"periods":{"today":{"totalTokens":0,"costUsd":0,"capabilities":{"tokenComponents":false,"throughput":false},"unclassifiedTokens":12}}}"#)
         let snapshot = TokenMonitorSharedPayload.Snapshot.make(stats: stats, history: .empty)
         let loaded = try JSONDecoder().decode(TokenMonitorSharedPayload.Snapshot.self, from: JSONEncoder().encode(snapshot))
-        #expect(loaded == snapshot)
         #expect(loaded.today.tokens == 0)
         #expect(loaded.today.cost == 0)
-        #expect(!loaded.month.tokens.isFinite)
-        #expect(!loaded.allTime.cost.isFinite)
-        #expect(loaded.month.tokensKnown == false)
-        #expect(loaded.today.tokenComponentsKnown == false)
-        #expect(loaded.today.throughputKnown == false)
-        #expect(loaded.today.unclassifiedTokens == 12)
+        #expect(loaded.month.tokens == nil)
+        #expect(loaded.allTime.cost == nil)
+        #expect(loaded.today.cacheHitPercent == nil)
+        #expect(loaded.today.outputTokensPerSecond == nil)
+        #expect(loaded.today == snapshot.today)
         #expect(stats.period(.month).totalTokens == nil)
     }
 
@@ -61,22 +59,17 @@ struct SourceFreshnessTests {
         #expect(try window(#"{"kind":"weekly","resetsAt":"a"}"#).id == window(#"{"kind":"weekly","resetsAt":"b"}"#).id)
     }
 
-    @Test func providerStaleAndUnknownHistorySurviveSnapshotRoundTrip() throws {
+    @Test func widgetKeepsStalenessAndReportedZeroButOmitsUnknownDays() throws {
         let now = try #require(Date.hubTimestamp(from: "2026-10-05T00:00:00Z"))
         let stats = try decode(#"{"limits":{"providers":[{"provider":"codex","updatedAt":"2026-10-05T00:00:00Z","stale":true,"windows":[{"kind":"weekly","remainingPercent":80}]},{"provider":"claude","updatedAt":"2099-01-01T00:00:00Z"}]}}"#)
         let history = try JSONDecoder().decode(UsageHistory.self, from: Data(#"{"daily":[{"date":"2026-10-01"},{"date":"2026-10-02","tokens":0,"cost":0}]}"#.utf8))
         let snapshot = TokenMonitorSharedPayload.Snapshot.make(stats: stats, history: history, now: now)
         let loaded = try JSONDecoder().decode(TokenMonitorSharedPayload.Snapshot.self, from: JSONEncoder().encode(snapshot))
-        #expect(loaded == snapshot)
         #expect(loaded.limits.first(where: { $0.providerID == "codex" })?.sourceStale == true)
         #expect(loaded.limits.first(where: { $0.providerID == "claude" })?.updatedAt == nil)
-        #expect(loaded.activity.first?.tokens.isNaN == true)
-        #expect(loaded.activity.first?.cost.isNaN == true)
-        #expect(loaded.activity.last?.tokens == 0)
-        #expect(loaded.activity.last?.cost == 0)
+        #expect(loaded.activity == [.init(date: "2026-10-02", tokens: 0)])
     }
 
-    #if os(iOS)
     @Test func activityContentPreservesSourceStaleWithoutDuplicatingQuotas() throws {
         let now = Date.now
         let stats = try decode("{\"updatedAt\":\"\(now.formatted(.iso8601))\",\"devices\":[{\"updatedAt\":\"\(now.formatted(.iso8601))\",\"stale\":true}],\"limits\":{\"providers\":[{\"provider\":\"codex\",\"status\":\"ok\",\"stale\":true,\"updatedAt\":\"\(now.formatted(.iso8601))\",\"windows\":[{\"kind\":\"weekly\",\"remainingPercent\":80}]}]}}")
@@ -171,7 +164,6 @@ struct SourceFreshnessTests {
         #expect(snapshot.limits.first?.windows.first?.currency == "USD")
         #expect(snapshot.limits.first?.windows.first?.remainingPercent == 20)
     }
-    #endif
 }
 
 

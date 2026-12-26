@@ -477,7 +477,7 @@ extension TokenMonitorStoreTests {
     @Test func previewDataWithoutAConfiguredDestinationCannotBecomeOperational() async {
         let store = TokenMonitorStore(client: ControlledHubClient(), systemSurfaces: RecordingSurfaces())
         store.stats = .sample
-        #expect(store.systemSurfaceSnapshot(limitProviderOrder: [], hiddenLimitProviders: []) == nil)
+        #expect(store.systemSurfaceSnapshot() == nil)
         let controller = LiveActivityController()
         var preferences = TokenMonitorSharedPayload.Preferences.default
         preferences.liveActivityEnabled = true

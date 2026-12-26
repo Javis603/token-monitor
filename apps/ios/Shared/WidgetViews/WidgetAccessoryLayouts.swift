@@ -233,8 +233,7 @@ struct WidgetAccessoryView: View {
     }
 
     private var costText: String {
-        guard usage.costKnown != false, usage.cost.isFinite else { return "—" }
-        return WidgetPresentation.usageCost(
+        WidgetPresentation.usageCost(
             usage.cost, unpricedTokens: usage.unpricedTokens, displayCode: entry.currencyCode, locale: entry.locale
         )
     }

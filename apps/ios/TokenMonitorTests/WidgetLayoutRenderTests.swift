@@ -38,7 +38,6 @@ struct WidgetLayoutRenderTests {
                 id: limit.id,
                 providerID: limit.providerID,
                 planLabel: limit.planLabel,
-                status: limit.status,
                 updatedAt: past,
                 windows: limit.windows
             )
@@ -173,7 +172,7 @@ struct WidgetLayoutRenderTests {
             preferences.languageCode = "zh-TW"
             let base = TokenMonitorWidgetEntry.placeholderSnapshot
             let limit = TokenMonitorSharedPayload.Limit(
-                id: "claude", providerID: "claude", planLabel: "Pro", status: "ok",
+                id: "claude", providerID: "claude", planLabel: "Pro",
                 updatedAt: .now,
                 windows: [0.0, 100.0].enumerated().map { index, value in
                     .init(id: "\(index)", label: index == 0 ? "Session" : "Weekly",
@@ -205,16 +204,16 @@ struct WidgetLayoutRenderTests {
                   amount: nil, currency: nil, resetAt: now.addingTimeInterval(hours * 3600))
         }
         let limits: [Limit] = [
-            .init(id: "claude-pro", providerID: "claude", planLabel: "Pro", status: "ok",
+            .init(id: "claude-pro", providerID: "claude", planLabel: "Pro",
                   updatedAt: now.addingTimeInterval(-180),
                   windows: [window("Session", 0, hours: 0.4), window("Weekly", 93, hours: 159)]),
-            .init(id: "codex-pro", providerID: "codex", planLabel: "Pro", status: "ok",
+            .init(id: "codex-pro", providerID: "codex", planLabel: "Pro",
                   updatedAt: now.addingTimeInterval(-120), windows: [window("Weekly", 28, hours: 131)],
                   maskedAccountLabel: "j***3@example.com"),
-            .init(id: "codex-free", providerID: "codex", planLabel: "Free", status: "ok",
+            .init(id: "codex-free", providerID: "codex", planLabel: "Free",
                   updatedAt: now.addingTimeInterval(-120), windows: [window("Monthly", 100, hours: 615)],
                   maskedAccountLabel: "l***3@example.com"),
-            .init(id: "codex-plus", providerID: "codex", planLabel: "Plus", status: "ok",
+            .init(id: "codex-plus", providerID: "codex", planLabel: "Plus",
                   updatedAt: now.addingTimeInterval(-120),
                   windows: [window("Session", 31, hours: 0.4), window("Weekly", 73, hours: 131)],
                   maskedAccountLabel: "l***8@example.com")

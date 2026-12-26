@@ -12,7 +12,7 @@ struct WidgetActivityModelTests {
     }
 
     private func day(_ key: String, _ tokens: Double) -> Day {
-        Day(date: key, tokens: tokens, cost: 0)
+        Day(date: key, tokens: tokens)
     }
 
     // MARK: - Grid
@@ -168,13 +168,12 @@ struct WidgetActivityModelTests {
 
     // MARK: - Live "today" merged into the history
 
-    private func entry(liveTokens: Double, known: Bool?, history: [Day]) -> TokenMonitorWidgetEntry {
+    private func entry(liveTokens: Double?, history: [Day]) -> TokenMonitorWidgetEntry {
         typealias P = TokenMonitorSharedPayload
         let today = P.Usage(
             tokens: liveTokens, cost: 12.3,
-            cacheReadTokens: 0, outputTokens: 0,
-            tools: [], models: [],
-            tokensKnown: known
+            cacheHitPercent: nil, outputTokens: 0,
+            tools: [], models: []
         )
         let snapshot = P.Snapshot(
             updatedAt: .now,
@@ -204,7 +203,7 @@ struct WidgetActivityModelTests {
     }
 
     @Test func liveTodayFillsHistoryGap() {
-        let entry = entry(liveTokens: 165_200_000, known: nil, history: [
+        let entry = entry(liveTokens: 165_200_000, history: [
             day(key(1), 40_000_000)
         ])
         let todayKey = key(0)
@@ -219,7 +218,7 @@ struct WidgetActivityModelTests {
     }
 
     @Test func liveTodayReplacesStaleHistoryDay() {
-        let entry = entry(liveTokens: 165_200_000, known: true, history: [
+        let entry = entry(liveTokens: 165_200_000, history: [
             day(key(0), 1_000),
             day(key(1), 40_000_000)
         ])
@@ -230,7 +229,7 @@ struct WidgetActivityModelTests {
     @Test func unknownLiveTokensLeavesHistoryUntouched() {
         let history = [day(key(1), 40_000_000), day(key(0), 1_000)]
         #expect(
-            entry(liveTokens: 165_200_000, known: false, history: history).days == history
+            entry(liveTokens: nil, history: history).days == history
         )
     }
 }
@@ -261,7 +260,7 @@ extension WidgetActivityModelTests {
 extension WidgetActivityModelTests {
     @Test func unknownReportDayLeavesHistoryUntouched() throws {
         let now = try #require(WidgetActivityModel.localDay(for: "2026-10-22"))
-        let usage = TokenMonitorSharedPayload.Usage(tokens: 100, cost: 1, cacheReadTokens: 0, outputTokens: 0, tools: [], models: [])
+        let usage = TokenMonitorSharedPayload.Usage(tokens: 100, cost: 1, cacheHitPercent: nil, outputTokens: 0, tools: [], models: [])
         let history = [day("2026-10-21", 50)]
         let snapshot = TokenMonitorSharedPayload.Snapshot(updatedAt: now, today: usage, month: usage,
             allTime: usage, limits: [], activity: history)
@@ -273,10 +272,10 @@ extension WidgetActivityModelTests {
     @Test func cachedReportNeverMovesIntoTheNextCalendarDay() throws {
         let before = try #require(WidgetActivityModel.localDay(for: "2026-10-21"))
         let after = try #require(WidgetActivityModel.localDay(for: "2026-10-22"))
-        let usage = TokenMonitorSharedPayload.Usage(tokens: 100, cost: 1, cacheReadTokens: 0, outputTokens: 0, tools: [], models: [])
+        let usage = TokenMonitorSharedPayload.Usage(tokens: 100, cost: 1, cacheHitPercent: nil, outputTokens: 0, tools: [], models: [])
         // The report keeps its explicit Hub day even when rendered the next day.
         let snapshot = TokenMonitorSharedPayload.Snapshot(updatedAt: before, today: usage, month: usage,
-            allTime: usage, limits: [], activity: [.init(date: "2026-10-21", tokens: 100, cost: 1)],
+            allTime: usage, limits: [], activity: [.init(date: "2026-10-21", tokens: 100)],
             todayDate: "2026-10-21")
         let entry = TokenMonitorWidgetEntry(date: after, snapshot: snapshot, preferences: .default,
             content: "activity", period: "today", providerID: nil, showsCost: false, showsUpdateTime: true, ink: .recommended)

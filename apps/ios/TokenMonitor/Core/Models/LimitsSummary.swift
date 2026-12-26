@@ -2,7 +2,6 @@ import Foundation
 
 nonisolated struct LimitsSummary: Decodable, Sendable {
     let updatedAt: String?
-    let refreshMs: Double?
     let providers: [LimitProvider]?
 }
 
@@ -47,6 +46,6 @@ nonisolated struct AccountPresentationDocument: Decodable, Sendable {
                 result.append(provider)
             }
         }
-        return LimitsSummary(updatedAt: summary.updatedAt, refreshMs: summary.refreshMs, providers: result)
+        return LimitsSummary(updatedAt: summary.updatedAt, providers: result)
     }
 }

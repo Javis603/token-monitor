@@ -43,9 +43,10 @@ struct ActivitySessionTests {
         defer { try? FileManager.default.removeItem(at: url) }
         let cache = SharedSnapshotStore(fileURL: url)
         try cache.updateSnapshot(named)
-        let cached = try #require(try cache.load().snapshot?.agents)
-        #expect(cached.count == 7)
-        #expect(cached.rows == nil)
-        #expect(try !String(contentsOf: url, encoding: .utf8).contains("Private Project"))
+        let cached = try #require(try cache.load().snapshot)
+        #expect(cached.agents == nil)
+        let json = try String(contentsOf: url, encoding: .utf8)
+        #expect(!json.contains(#""agents""#))
+        #expect(!json.contains("Private Project"))
     }
 }

@@ -20,7 +20,8 @@ struct SharedSnapshotStoreTests {
         #expect(try store.load().snapshot == nil)
         #expect(try store.load().preferences == preferences)
         try damaged.write(to: fileURL)
-        let snapshot = TokenMonitorSharedPayload.Snapshot.make(stats: .sample, history: .empty)
+        let snapshot = TokenMonitorSharedPayload.Snapshot.make(stats: .sample, history: .empty, includeLiveActivity: false)
+        #expect(snapshot.agents == nil)
         try store.updateSnapshot(snapshot)
         #expect(try store.load().snapshot == snapshot)
         #expect(try store.load().preferences == preferences)
@@ -30,7 +31,7 @@ struct SharedSnapshotStoreTests {
     }
 
     @Test
-    func roundTripsVersionedPrivacySafePayload() throws {
+    func roundTripsPrivacySafePayload() throws {
         let directory = FileManager.default.temporaryDirectory
             .appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -41,7 +42,7 @@ struct SharedSnapshotStoreTests {
             today: .init(
                 tokens: 42,
                 cost: 1.25,
-                cacheReadTokens: 20,
+                cacheHitPercent: 54,
                 outputTokens: 5,
                 tools: [.init(id: "codex", value: 42)],
                 models: [.init(id: "gpt-5.4", value: 42)]
@@ -53,7 +54,6 @@ struct SharedSnapshotStoreTests {
                     id: "codex-0",
                     providerID: "codex",
                     planLabel: nil,
-                    status: nil,
                     updatedAt: nil,
                     windows: [
                         .init(
@@ -68,7 +68,7 @@ struct SharedSnapshotStoreTests {
                 )
             ],
             activity: [
-                .init(date: "2026-07-31", tokens: 42, cost: 1.25)
+                .init(date: "2026-07-31", tokens: 42)
             ]
         )
 
@@ -79,7 +79,6 @@ struct SharedSnapshotStoreTests {
         try store.updatePreferences(preferences)
 
         let loaded = try store.load()
-        #expect(loaded.version == TokenMonitorSharedPayload.currentVersion)
         #expect(loaded.snapshot == snapshot)
         #expect(loaded.preferences == preferences)
 
@@ -93,11 +92,13 @@ struct SharedSnapshotStoreTests {
         #expect(!json.contains("credential"))
     }
     @Test func widgetAccountLabelsAreMasked() throws {
-        let stats = try JSONDecoder().decode(HubStats.self, from: Data(#"{"limits":{"providers":[{"provider":"codex","accountEmail":"javis@example.com","windows":[{"kind":"weekly","remainingPercent":28}]}]}}"#.utf8))
+        let stats = try JSONDecoder().decode(HubStats.self, from: Data(#"{"limits":{"providers":[{"provider":"codex","accountKey":"private-key","accountEmail":"javis@example.com","windows":[{"kind":"weekly","remainingPercent":28}]}]}}"#.utf8))
         let snapshot = TokenMonitorSharedPayload.Snapshot.make(stats: stats, history: .empty)
         #expect(snapshot.limits.first?.maskedAccountLabel == "j***s@example.com")
         let data = try JSONEncoder().encode(snapshot)
-        #expect(!String(decoding: data, as: UTF8.self).contains("javis@example.com"))
+        let json = String(decoding: data, as: UTF8.self)
+        #expect(!json.contains("javis@example.com"))
+        #expect(!json.contains("private-key"))
         let decoded = try JSONDecoder().decode(TokenMonitorSharedPayload.Snapshot.self, from: data)
         #expect(decoded.limits.first?.maskedAccountLabel == "j***s@example.com")
         let malformed = try JSONDecoder().decode(HubStats.self,

@@ -22,10 +22,8 @@ struct LimitProviderOrderTests {
             workspaceKind: nil,
             status: status,
             source: nil,
-            sourceDetail: nil,
             updatedAt: nil,
             windows: nil,
-            balanceUsd: nil,
             balance: nil,
             sourceDeviceId: nil,
             stale: stale

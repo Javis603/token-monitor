@@ -272,10 +272,9 @@ final class TokenMonitorStore {
         return snapshot
     }
 
-    func systemSurfaceSnapshot(limitProviderOrder: [String], hiddenLimitProviders: Set<String>, showSessionNames: Bool = false) -> TokenMonitorSharedPayload.Snapshot? {
+    func systemSurfaceSnapshot(showSessionNames: Bool = false) -> TokenMonitorSharedPayload.Snapshot? {
         guard configuration != nil, let stats else { return nil }
-        return .make(stats: surfaceStats(stats), history: currentHistory, limitProviderOrder: limitProviderOrder,
-                     hiddenLimitProviders: hiddenLimitProviders, showSessionNames: showSessionNames)
+        return .make(stats: surfaceStats(stats), history: currentHistory, showSessionNames: showSessionNames)
     }
 
     func liveOutputRate(at date: Date = .now) -> LiveTokenRateTracker.Reading? {

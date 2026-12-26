@@ -58,10 +58,8 @@ struct CreditsMeterTests {
             workspaceKind: nil,
             status: "ok",
             source: "api",
-            sourceDetail: nil,
             updatedAt: nil,
             windows: [window],
-            balanceUsd: nil,
             balance: ProviderBalance(
                 amount: 80,
                 currency: "USD",

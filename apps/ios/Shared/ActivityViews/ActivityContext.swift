@@ -8,7 +8,7 @@ struct ActivityContext {
     init(state: ActivityState, preferences: TokenMonitorSharedPayload.Preferences, isStale: Bool, now: Date = .now) {
         // Respect the latest privacy preference even when showing an older snapshot.
         self.state = preferences.showSessionNames ? state : state.hidingNames()
-        locale = Self.locale(for: preferences.languageCode ?? "auto")
+        locale = Self.locale(for: preferences.languageCode)
         self.isStale = isStale || state.sourceStale || state.updatedAt > now
             || now.timeIntervalSince(state.updatedAt) >= 900
     }

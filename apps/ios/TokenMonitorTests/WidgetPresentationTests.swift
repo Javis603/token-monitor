@@ -38,13 +38,13 @@ struct WidgetPresentationTests {
     private func limitsEntry(providerID: String?) -> TokenMonitorWidgetEntry {
         let base = TokenMonitorWidgetEntry.placeholderSnapshot
         let limits: [TokenMonitorSharedPayload.Limit] = [
-            .init(id: "claude", providerID: "claude", planLabel: "Pro", status: "ok",
+            .init(id: "claude", providerID: "claude", planLabel: "Pro",
                   updatedAt: reference, windows: [.init(id: "session", label: "Session", remainingPercent: 50, amount: nil, currency: nil, resetAt: nil)]),
-            .init(id: "codex-pro", providerID: "codex", planLabel: "Pro", status: "ok",
+            .init(id: "codex-pro", providerID: "codex", planLabel: "Pro",
                   updatedAt: reference, windows: [.init(id: "weekly", label: "Weekly", remainingPercent: 28, amount: nil, currency: nil, resetAt: nil)]),
-            .init(id: "codex-free", providerID: "codex", planLabel: "Free", status: "ok",
+            .init(id: "codex-free", providerID: "codex", planLabel: "Free",
                   updatedAt: reference, windows: [.init(id: "monthly", label: "Monthly", remainingPercent: 100, amount: nil, currency: nil, resetAt: nil)]),
-            .init(id: "codex-plus", providerID: "codex", planLabel: "Plus", status: "ok",
+            .init(id: "codex-plus", providerID: "codex", planLabel: "Plus",
                   updatedAt: reference, windows: [.init(id: "session", label: "Session", remainingPercent: 31, amount: nil, currency: nil, resetAt: nil)])
         ]
         let snapshot = TokenMonitorSharedPayload.Snapshot(updatedAt: reference, today: base.today,
@@ -93,7 +93,7 @@ struct WidgetPresentationTests {
         let base = limitsEntry(providerID: "codex")
         let snapshot = base.snapshot!
         let empty = TokenMonitorSharedPayload.Limit(id: "empty", providerID: "codex",
-            planLabel: "Pro", status: "notConfigured", updatedAt: nil, windows: [])
+            planLabel: "Pro", updatedAt: nil, windows: [])
         let modified = TokenMonitorSharedPayload.Snapshot(updatedAt: reference, today: snapshot.today,
             month: snapshot.month, allTime: snapshot.allTime,
             limits: [empty] + snapshot.limits, activity: [])

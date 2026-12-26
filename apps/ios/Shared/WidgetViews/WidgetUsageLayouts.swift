@@ -19,11 +19,10 @@ struct WidgetUsageView: View {
         WidgetPresentation.tokens(usage.tokens, locale: entry.locale)
     }
     private var costIsKnown: Bool {
-        usage.costKnown != false && usage.cost.isFinite
+        usage.cost != nil
     }
     private var costText: String {
-        guard costIsKnown else { return "—" }
-        return WidgetPresentation.usageCost(
+        WidgetPresentation.usageCost(
             usage.cost, unpricedTokens: usage.unpricedTokens, displayCode: entry.currencyCode, locale: entry.locale
         )
     }
@@ -177,14 +176,11 @@ struct WidgetUsageView: View {
     }
 
     private var outputText: String {
-        guard usage.outputTokens.isFinite else { return "—" }
-        return WidgetPresentation.tokens(usage.outputTokens, locale: entry.locale)
+        WidgetPresentation.tokens(usage.outputTokens, locale: entry.locale)
     }
 
     private var speedText: String {
-        guard usage.throughputKnown != false,
-              let speed = usage.outputTokensPerSecond,
-              speed.isFinite, speed > 0 else { return "—" }
+        guard let speed = usage.outputTokensPerSecond else { return "—" }
         return speed.formatted(.number.precision(.fractionLength(0)).locale(entry.locale)) + " tok/s"
     }
 

@@ -19,32 +19,25 @@ nonisolated struct SharedSnapshotStore: Sendable {
         }
         let data = try Data(contentsOf: fileURL)
         let decoder = JSONDecoder()
-        let payload: TokenMonitorSharedPayload
         do {
-            payload = try decoder.decode(TokenMonitorSharedPayload.self, from: data)
+            return try decoder.decode(TokenMonitorSharedPayload.self, from: data)
         } catch is DecodingError {
             // Recover independently readable preferences when the snapshot is damaged.
             struct Envelope: Decodable {
-                let version: Int
                 let preferences: TokenMonitorSharedPayload.Preferences
             }
-            guard let envelope = try? decoder.decode(Envelope.self, from: data),
-                  envelope.version == TokenMonitorSharedPayload.currentVersion else { return .init() }
-            return .init(preferences: envelope.preferences)
+            let envelope = try? decoder.decode(Envelope.self, from: data)
+            return .init(preferences: envelope?.preferences ?? .default)
         }
-        guard payload.version == TokenMonitorSharedPayload.currentVersion else {
-            return TokenMonitorSharedPayload()
-        }
-        return payload
     }
 
-    func updateSnapshot(_ snapshot: TokenMonitorSharedPayload.Snapshot, owner: Data? = nil) throws {
+    @discardableResult
+    func updateSnapshot(_ snapshot: TokenMonitorSharedPayload.Snapshot, owner: Data? = nil) throws -> TokenMonitorSharedPayload.Preferences {
         var payload = try load()
         payload.snapshotOwner = owner
         payload.snapshot = snapshot
-        // Session titles and projects are for the live activity only, never the widget cache.
-        payload.snapshot?.agents?.rows = nil
         try save(payload)
+        return payload.preferences
     }
 
     func clearSnapshot() throws {
