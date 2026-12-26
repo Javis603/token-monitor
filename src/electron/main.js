@@ -553,7 +553,7 @@ let initialLimitProvidersPending = false;
 let seededClientSplitsPending = false;
 // Set by readSettings() when the one-time reset of the Home limits layout to
 // `default` changed a saved value; saved at the same point as a client split.
-let homeViewMigrationPending = false;
+let homeLimitDisplayModePending = false;
 let persistedSettingsSnapshot = null;
 let credentialStore = null;
 let openrouterSlotsMigrated = false;
@@ -1356,13 +1356,13 @@ function ensureSettingsLoaded() {
       settings.codexManagedAccounts = hydratedCodexAccounts;
     }
   }
-  // A seeded client identity split and the one-time Home layout migrations are
+  // A seeded client identity split and the one-time Home limits layout reset are
   // in-memory changes at this point. Persist them with the same
   // retry-on-next-save tolerance as the migration above, so a read-only or
   // failing settings file delays the write instead of losing the change.
-  if (seededClientSplitsPending || homeViewMigrationPending) {
+  if (seededClientSplitsPending || homeLimitDisplayModePending) {
     seededClientSplitsPending = false;
-    homeViewMigrationPending = false;
+    homeLimitDisplayModePending = false;
     saveSettings();
   }
   rendererViewState = normalizeInitialRendererViewState(settings.lastViewState, rendererViewState);
@@ -1947,7 +1947,7 @@ function readSettings() {
     }
     const view = readViewPreferences(saved, defaults);
     Object.assign(merged, view.preferences);
-    homeViewMigrationPending = view.savePending;
+    homeLimitDisplayModePending = view.homeLimitDisplayModePending;
     merged.claudeCliFallbackEnabled = parseBoolean(merged.claudeCliFallbackEnabled, true);
     merged.antigravityQuotaSource = normalizeAntigravityQuotaSource(saved.antigravityQuotaSource);
     delete merged.antigravityLocalLimitsEnabled;

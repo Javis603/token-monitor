@@ -193,7 +193,6 @@ export function createDefaultSettings({ env, platform, getDefaultDeviceId }: Def
     homeVendorColors: false,
     homeLimitDisplayMode: 'default',
     homeLimitDisplayModeDefaulted: true,
-    homeSystemModuleOffered: true,
     homeSessionDisplayMode: 'compact',
     showHomeLimitProviderNames: false,
     projectsEnabled: parseBoolean(env.TOKEN_MONITOR_PROJECTS_ENABLED, true),

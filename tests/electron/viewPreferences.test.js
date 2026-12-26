@@ -10,28 +10,37 @@ const defaults = Object.freeze(desktopSettings());
 
 test('the one-time Home layout reset survives a save, a user choice and a second launch', () => {
   const first = readViewPreferences({ homeLimitDisplayMode: 'text' }, defaults);
-  assert.equal(first.savePending, true);
+  assert.equal(first.homeLimitDisplayModePending, true);
   assert.equal(first.preferences.homeLimitDisplayMode, 'default');
   assert.equal(first.preferences.homeLimitDisplayModeDefaulted, true);
   const edits = normalizeViewPatch({ homeLimitDisplayMode: 'bars' }, first.preferences);
   const saved = JSON.parse(JSON.stringify({ ...first.preferences, ...edits }));
   const next = readViewPreferences(saved, defaults);
-  assert.equal(next.savePending, false);
+  assert.equal(next.homeLimitDisplayModePending, false);
   assert.deepEqual(next.preferences, saved);
   assert.equal(next.preferences.homeLimitDisplayMode, 'bars');
-  assert.equal(readViewPreferences({ homeSystemModuleOffered: true }, defaults).savePending, false);
+  assert.equal(readViewPreferences({}, defaults).homeLimitDisplayModePending, false);
 });
 
 test('the System Home module starts hidden in saved layouts once, then keeps the user choice', () => {
   const first = readViewPreferences({ homeModuleOrder: 'limits,trends', hiddenHomeModules: 'tool' }, defaults);
-  assert.equal(first.savePending, true);
   assert.equal(first.preferences.hiddenHomeModules, 'tool,system');
   assert.ok(first.preferences.homeModuleOrder.endsWith(',system'));
   const shown = JSON.parse(JSON.stringify({ ...first.preferences, ...normalizeViewPatch({ hiddenHomeModules: 'tool' }, first.preferences) }));
   const next = readViewPreferences(shown, defaults);
-  assert.equal(next.savePending, false);
   assert.equal(next.preferences.hiddenHomeModules, 'tool');
   assert.ok(readViewPreferences({}, defaults).preferences.hiddenHomeModules.split(',').includes('system'));
+});
+
+test('saving Home in an older version hides System again on upgrade despite a stale marker', () => {
+  const saved = {
+    homeModuleOrder: 'limits,tool,model,session,device,trends,subscriptions',
+    hiddenHomeModules: 'tool,device',
+    homeSystemModuleOffered: true
+  };
+  const { preferences } = readViewPreferences(saved, defaults);
+  assert.equal(preferences.hiddenHomeModules, 'tool,device,system');
+  assert.equal(readViewPreferences(preferences, defaults).preferences.hiddenHomeModules, 'tool,device,system');
 });
 
 test('client aliases migrate across ordering, hiding and pinning without changing tracking', () => {
@@ -50,7 +59,7 @@ test('client aliases migrate across ordering, hiding and pinning without changin
 
 test('missing plugin views and quota modules keep their placements and hidden items across edits', () => {
   const raw = {
-    homeModuleOrder: 'plugin:demo/panel,session', hiddenHomeModules: 'plugin:demo/panel', homeSystemModuleOffered: true,
+    homeModuleOrder: 'plugin:demo/panel,session,system', hiddenHomeModules: 'plugin:demo/panel',
     homeLimitProviderOrder: 'plugin:demo:limits,claude', hiddenHomeLimitProviders: 'unknown,plugin:demo:limits,plugin:demo:limits',
     limitProviderHiddenItems: { 'plugin:demo:limits': ['credits', 'credits'] }
   };

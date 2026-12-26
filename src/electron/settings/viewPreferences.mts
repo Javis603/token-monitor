@@ -109,15 +109,14 @@ function normalize(input: Input, current: Preferences) {
   };
 }
 
-export function readViewPreferences(saved: Input & { homeLimitDisplayModeDefaulted?: unknown, homeSystemModuleOffered?: unknown }, defaults: Preferences) {
+export function readViewPreferences(saved: Input & { homeLimitDisplayModeDefaulted?: unknown }, defaults: Preferences) {
   // Merging defaults first would mask a missing marker on older installations.
   const display = home.migrateHomeLimitDisplayMode(saved.homeLimitDisplayMode, saved.homeLimitDisplayModeDefaulted);
   const preferences = normalize(saved, defaults);
-  // System readings sample the OS every second while shown, so the module
-  // starts hidden, including in layouts saved before it existed. The marker
-  // keeps a later choice to show it.
-  const offerSystem = saved.homeSystemModuleOffered !== true;
-  if (offerSystem) {
+  // Older versions drop System from both lists on save. Check the stored
+  // order before normalization adds it back, so a downgrade can't enable sampling.
+  const savedOrder = String(saved.homeModuleOrder ?? '').split(',');
+  if (!savedOrder.some(id => id.trim().toLowerCase() === 'system')) {
     preferences.hiddenHomeModules = home.normalizeHiddenHomeModules(`${preferences.hiddenHomeModules},system`, homeModules);
   }
   return {
@@ -125,10 +124,9 @@ export function readViewPreferences(saved: Input & { homeLimitDisplayModeDefault
       ...preferences,
       homeLimitDisplayMode: display.mode,
       homeLimitDisplayModeDefaulted: true,
-      homeSystemModuleOffered: true,
       homeLimitAccountCount: homeLimitAccountCount(saved.homeLimitAccountCount)
     },
-    savePending: display.changed || offerSystem
+    homeLimitDisplayModePending: display.changed
   };
 }
 

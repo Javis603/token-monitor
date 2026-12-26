@@ -115,7 +115,7 @@ test('Home limits reset a layout saved before `default` existed, once', () => {
   // The marker must come from the saved file: the merged defaults carry it as
   // true, which would skip the reset for every upgrading install.
   const migrated = readViewPreferences({ homeLimitDisplayMode: 'bars' }, desktopSettings());
-  assert.equal(migrated.savePending, true);
+  assert.equal(migrated.homeLimitDisplayModePending, true);
   assert.equal(migrated.preferences.homeLimitDisplayMode, 'default');
   assert.equal(desktopSettings().homeLimitDisplayModeDefaulted, true);
 });
