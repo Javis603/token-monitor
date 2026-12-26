@@ -34,21 +34,32 @@ function platformApps(electron: typeof import('electron')) {
 }
 
 export function processIcons(electron: typeof import('electron')) {
-  const icons = new Map<string, string>();
-  const pending = new Set<string>();
   let apps: ReturnType<typeof platformApps>;
   try { apps = platformApps(electron); } catch { /* Process identity is optional. */ }
+  return iconQueue(apps);
+}
+
+export function iconQueue(apps: ReturnType<typeof platformApps>) {
+  const icons = new Map<string, string>();
+  const pending = new Set<string>();
+  // clear() drops demand, but a scheduled or running loader still owns the queue.
+  let loading = false;
   async function loadNext() {
     const key = pending.values().next().value;
-    if (!key || !apps) return;
+    if (!key || !apps) {
+      loading = false;
+      return;
+    }
     try {
       const image = await apps.artwork(key);
+      if (!pending.has(key)) return;
       if (icons.size>=64) icons.delete(icons.keys().next().value || '');
       icons.set(key,image);
     } catch { /* Keep the renderer fallback if the app has disappeared. */ }
     finally {
       pending.delete(key);
       if (pending.size) setTimeout(loadNext, 34);
+      else loading = false;
     }
   }
   // '' is a definitive miss, so the Dashboard moves on to other rows;
@@ -60,7 +71,10 @@ export function processIcons(electron: typeof import('electron')) {
     if (icons.has(key)) return icons.get(key) || '';
     if (!pending.has(key) && pending.size<12) {
       pending.add(key);
-      if (pending.size===1) setImmediate(loadNext);
+      if (!loading) {
+        loading = true;
+        setImmediate(loadNext);
+      }
     }
   }
   function decorate<T extends {pid:number; name?:string}>(rows: T[]) {
