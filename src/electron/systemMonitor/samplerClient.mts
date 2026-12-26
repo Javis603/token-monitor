@@ -5,7 +5,7 @@ import type { processTable } from './processTable.mts';
 import type { HostSensors } from './hostSensors.mts';
 
 type Sampler = ReturnType<typeof createSampler>;
-type Call = { resolve(value: never): void; reject(error: Error): void };
+type Call = { resolve(value: never): void; reject(error: Error): void; deadline: NodeJS.Timeout };
 
 // The sampler, process table and host sensors run in samplerWorker.js. The
 // worker starts on first use and ends on close or once no surface has read for
@@ -13,6 +13,7 @@ type Call = { resolve(value: never): void; reject(error: Error): void };
 // crashed or stopped worker is replaced by the next call.
 export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: number; onIdle?: () => void} = {}) {
   let worker: Worker | undefined;
+  let stalled: Worker | undefined;
   let idle: NodeJS.Timeout | undefined;
   let next = 0;
   // Table revisions span worker replacements, so a new worker's first table
@@ -20,7 +21,10 @@ export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: num
   let revision = 0;
   const waiting = new Map<number, Call>();
   function fail(error: Error) {
-    for (const call of waiting.values()) call.reject(error);
+    for (const call of waiting.values()) {
+      clearTimeout(call.deadline);
+      call.reject(error);
+    }
     waiting.clear();
   }
   function start() {
@@ -29,6 +33,7 @@ export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: num
     owned.on('message', ({id, result, error}: {id: number; result: never; error?: string}) => {
       const call = waiting.get(id);
       if (!call) return;
+      clearTimeout(call.deadline);
       waiting.delete(id);
       if (error === undefined) call.resolve(result); else call.reject(Error(error));
     });
@@ -38,14 +43,17 @@ export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: num
       fail(error);
     };
     owned.on('error', lost);
-    owned.on('exit', () => lost(Error('sampler worker exited')));
+    owned.on('exit', () => {
+      if (stalled === owned) stalled = undefined;
+      lost(Error('sampler worker exited'));
+    });
     return owned;
   }
-  function stop() {
+  function stop(error = Error('sampler closed')) {
     clearTimeout(idle);
     const owned = worker;
     worker = undefined;
-    fail(Error('sampler closed'));
+    fail(error);
     if (!owned) return;
     // Terminating a thread skips its cleanup, so let the worker close its
     // Windows PDH queries first; terminate it if it does not exit.
@@ -57,13 +65,20 @@ export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: num
     else if (worker) { stop(); onIdle(); }
   }
   function call<T>(method: string, needIo?: boolean) {
+    // A blocked native call can outlive terminate(). Do not accumulate threads.
+    if (stalled) return Promise.reject<T>(Error('sampler timed out'));
     clearTimeout(idle);
     idle = setTimeout(rest, idleMs).unref();
     return new Promise<T>((resolve, reject) => {
       const id = ++next;
       // The OS can refuse a thread; such a call is not left waiting.
       try { (worker ?? start()).postMessage({id, method, ...(needIo === undefined ? {} : {needIo})}); } catch (error) { return reject(error as Error); }
-      waiting.set(id, {resolve, reject});
+      // New requests reset the idle timer, but must not extend a pending read.
+      const deadline = setTimeout(() => {
+        stalled = worker;
+        stop(Error('sampler timed out'));
+      }, 10000).unref();
+      waiting.set(id, {resolve, reject, deadline});
     });
   }
   return {

@@ -53,6 +53,19 @@ test('the sampler worker exits once nothing has read for the idle period', async
   } finally { client.close(); }
 });
 
+test('a stalled sampler releases all readers even when another surface asks for data', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const client = samplerClient();
+  try {
+    // Advance time before the worker can deliver any messages.
+    const first = client.sample();
+    t.mock.timers.tick(9000);
+    const second = client.rank();
+    t.mock.timers.tick(1000);
+    await Promise.all([assert.rejects(first, /timed out/), assert.rejects(second, /timed out/)]);
+  } finally { client.close(); }
+});
+
 test('the sampler worker forwards the optional IO-read flag', async () => {
   const client = samplerClient();
   try {

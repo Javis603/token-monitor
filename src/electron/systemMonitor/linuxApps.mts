@@ -81,22 +81,40 @@ export function desktopIndex({ env = process.env, home = os.homedir() } = {}) {
 
 // Prefer the largest raster and then scalable artwork in the hicolor theme,
 // which the Icon Theme Specification requires applications to install into.
-export function iconFile(icon: string, { env = process.env, home = os.homedir() } = {}) {
-  if (path.isAbsolute(icon)) return fs.existsSync(icon) ? icon : undefined;
+async function iconFile(icon: string, env: NodeJS.ProcessEnv, home: string) {
+  async function available(file: string) {
+    try {
+      const stat = await fs.promises.stat(file);
+      return stat.isFile() && stat.size <= 262144;
+    } catch { return false; }
+  }
+  if (path.isAbsolute(icon)) return await available(icon) ? icon : undefined;
   const themes = [path.join(home, '.local/share/icons'), path.join(home, '.icons'),
     ...dataDirs(env, home).map(dir => path.join(dir, 'icons'))];
   for (const base of themes) {
     for (const size of ['256x256', '128x128', '96x96', '64x64', '48x48', 'scalable', '32x32']) {
       for (const extension of size === 'scalable' ? ['svg'] : ['png']) {
         const file = path.join(base, 'hicolor', size, 'apps', icon + '.' + extension);
-        if (fs.existsSync(file)) return file;
+        if (await available(file)) return file;
       }
     }
   }
   for (const extension of ['png', 'svg']) {
     const file = path.join('/usr/share/pixmaps', icon + '.' + extension);
-    if (fs.existsSync(file)) return file;
+    if (await available(file)) return file;
   }
+}
+
+// Keep filesystem I/O asynchronous in Electron and let <img> decode the artwork.
+export async function linuxArtwork(icon: string, { env = process.env, home = os.homedir() } = {}) {
+  const file = await iconFile(icon, env, home);
+  if (!file) return '';
+  const data = await fs.promises.readFile(file);
+  if (data.length > 262144) return '';
+  const mime = file.endsWith('.svg') ? 'svg+xml'
+    : data.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) ? 'png'
+    : data[0] === 0xff && data[1] === 0xd8 ? 'jpeg' : null;
+  return mime ? 'data:image/' + mime + ';base64,' + data.toString('base64') : '';
 }
 
 export function linuxApps() {

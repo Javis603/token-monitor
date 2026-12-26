@@ -12,10 +12,33 @@ const { Element: FixtureElement } = require('../helpers/notchPanel');
 
 const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/systemMonitor/index.js'), 'utf8');
 
+class SystemElement extends FixtureElement {
+  /** @param {string} selector */
+  querySelectorAll(selector) {
+    if (selector === 'button.sm-card') return super.querySelectorAll('.sm-card').filter((/** @type {SystemElement} */ node) => node.tagName === 'BUTTON');
+    if (selector === ':active:is(button,input)') {
+      const pressed = this.ownerDocument?.pressed;
+      return pressed && this.contains(pressed) && ['BUTTON', 'INPUT'].includes(pressed.tagName) ? [pressed] : [];
+    }
+    return super.querySelectorAll(selector);
+  }
+  /** @param {SystemElement} next */
+  replaceWith(next) {
+    this.parentNode.insertBefore(next, this);
+    this.remove();
+  }
+}
+
 /** @param {object} tokenMonitor @param {InstanceType<typeof FixtureElement>|null} [pane] @param {InstanceType<typeof FixtureElement>|null} [share] */
 function renderer(tokenMonitor, pane = null, share = null) {
   class Meter extends FixtureElement {
     constructor() { super('system-meter', null); }
+    /** @param {string} selector */
+    closest(selector) {
+      if (selector !== '.shell.settings-open') return super.closest(selector);
+      const shell = super.closest('.shell');
+      return shell?.classList.contains('settings-open') ? shell : null;
+    }
     get lastChild() { return this.children.at(-1); }
     visible = true;
     checkVisibility() { return this.visible; }
@@ -30,10 +53,11 @@ function renderer(tokenMonitor, pane = null, share = null) {
     },
     document: {
       hidden: false,
+      get activeElement() { return pane?.ownerDocument?.activeElement; },
       documentElement: { lang: 'en' },
       getElementById: (/** @type {string} */ id) => id === 'systemPane' ? pane : id === 'monitor-share' ? share : null,
       querySelectorAll: () => [],
-      createElement: (/** @type {string} */ tag) => tag === 'system-meter' ? new SystemMeter() : new FixtureElement(tag, null),
+      createElement: (/** @type {string} */ tag) => tag === 'system-meter' ? new SystemMeter() : new SystemElement(tag, pane?.ownerDocument),
       createElementNS: (/** @type {string} */ _ns, /** @type {string} */ tag) => new FixtureElement(tag, null),
       addEventListener() {}
     },
@@ -130,6 +154,52 @@ test('the Fleet bubble requests full readings while the count-only rail skips lo
     .map(({ fleet, needIo }) => ({ fleet, needIo }));
   assert.deepEqual(fleetDemand('bubble'), [{ fleet: true, needIo: true }]);
   assert.deepEqual(fleetDemand('rail'), [{ fleet: true, needIo: false }]);
+});
+
+test('Settings suppresses demand from the covered Home module until closed', () => {
+  let reads = 0;
+  const monitor = renderer({ onSystemPrefs() {}, systemRead() { reads++; return null; } });
+  const shell = new FixtureElement('div', null);
+  shell.className = 'shell settings-open';
+  const home = monitor.meter('home');
+  shell.append(home);
+  home.connectedCallback();
+  monitor.visibility(false);
+  assert.equal(reads, 0);
+  shell.classList.remove('settings-open');
+  monitor.visibility(false);
+  assert.equal(reads, 1);
+});
+
+test('Fleet defers reordering during a press and restores focus to the same device', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const doc = { activeElement: null, pressed: null };
+  const pane = new SystemElement('section', doc);
+  let cpu = 10;
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead() {
+      const local = { deviceId: 'local', at: Date.now(), cpu, ram: 1, total: 4 };
+      return { generation: 1, localDeviceId: 'local', local, history: [], remote: [{ ...local, deviceId: 'peer', cpu: 50 }] };
+    }
+  }, pane);
+  monitor.dashboard(true, 'all', []);
+  await settle();
+  const cards = () => pane.querySelectorAll('button.sm-card');
+  const peer = cards()[0];
+  assert.equal(peer.dataset.key, 'peer');
+  peer.focus();
+  doc.pressed = peer;
+  cpu = 90;
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(cards()[0], peer);
+  doc.pressed = null;
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(cards()[0].dataset.key, 'local');
+  assert.equal(doc.activeElement, cards()[1]);
+  assert.equal(cards()[1].dataset.key, 'peer');
 });
 
 test('a failed local read clears Home and Dock values until the next sample', async () => {

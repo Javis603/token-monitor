@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { parseDesktopEntry, entryCommand, desktopIndex, iconFile } = require('../../src/electron/systemMonitor/linuxApps.mts');
+const { parseDesktopEntry, entryCommand, desktopIndex, linuxArtwork } = require('../../src/electron/systemMonitor/linuxApps.mts');
 
 test('desktop entries keep the unlocalized name, icon and launched program', () => {
   const entry = parseDesktopEntry('code', [
@@ -25,7 +25,7 @@ test('Exec commands skip env assignments and resolve flatpak commands', () => {
   assert.equal(entryCommand('/usr/bin/flatpak run org.example.App'), undefined);
 });
 
-test('desktop index honours data directory precedence and finds hicolor artwork', () => {
+test('desktop index honours data directory precedence and finds hicolor artwork without synchronous probes', async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-linux-apps-'));
   try {
     const user = path.join(home, '.local/share');
@@ -35,13 +35,22 @@ test('desktop index honours data directory precedence and finds hicolor artwork'
     write(path.join(user, 'applications/editor.desktop'), '[Desktop Entry]\nType=Application\nName=Mine\nExec=editor\nIcon=editor');
     write(path.join(system, 'applications/editor.desktop'), '[Desktop Entry]\nType=Application\nName=System\nExec=editor');
     write(path.join(system, 'applications/org.gnome.Nautilus.desktop'), '[Desktop Entry]\nType=Application\nName=Files\nExec=nautilus --new-window');
-    write(path.join(system, 'icons/hicolor/48x48/apps/editor.png'), 'png');
-    write(path.join(system, 'icons/hicolor/scalable/apps/editor.svg'), '<svg/>');
+    const icon = path.join(system, 'icons/hicolor/48x48/apps/editor.png');
+    const svg = path.join(system, 'icons/hicolor/scalable/apps/editor.svg');
+    write(svg, '<svg/>');
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    fs.mkdirSync(path.dirname(icon), { recursive: true });
+    fs.writeFileSync(icon, png, 'base64');
     const env = { XDG_DATA_HOME: user, XDG_DATA_DIRS: system };
     const index = desktopIndex({ env, home });
     assert.equal(index.get('editor')?.name, 'Mine');
     assert.equal(index.get('nautilus')?.name, 'Files');
-    assert.equal(iconFile('editor', { env, home }), path.join(system, 'icons/hicolor/48x48/apps/editor.png'));
-    assert.equal(iconFile('missing', { env, home }), undefined);
+    const exists = t.mock.method(fs, 'existsSync');
+    assert.equal(await linuxArtwork('editor', { env, home }), 'data:image/png;base64,' + png);
+    assert.equal(await linuxArtwork(svg), 'data:image/svg+xml;base64,PHN2Zy8+');
+    assert.equal(await linuxArtwork('missing', { env, home }), '');
+    write(svg, 'x'.repeat(262145));
+    assert.equal(await linuxArtwork(svg), '');
+    assert.equal(exists.mock.callCount(), 0);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });

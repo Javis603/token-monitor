@@ -1,6 +1,5 @@
-import fs from 'node:fs';
 import { windowsApps } from './windowsApps.mts';
-import { linuxApps, iconFile } from './linuxApps.mts';
+import { linuxApps, linuxArtwork } from './linuxApps.mts';
 import { appNames } from './appNames.mts';
 
 // The application a process belongs to: its bundle on macOS, its executable on
@@ -29,16 +28,7 @@ function platformApps(electron: typeof import('electron')) {
     const linux = linuxApps();
     return {
       iconKey: (pid: number, name?: string) => linux.entry(pid,name)?.icon,
-      async artwork(key: string) {
-        const file = iconFile(key);
-        if (!file) return '';
-        if (file.endsWith('.svg')) {
-          if ((await fs.promises.stat(file)).size > 262144) return '';
-          return 'data:image/svg+xml;base64,'+(await fs.promises.readFile(file)).toString('base64');
-        }
-        const image = nativeImage.createFromPath(file);
-        return (image.getSize().width>64 ? image.resize({width:64,height:64,quality:'best'}) : image).toDataURL();
-      }
+      artwork: linuxArtwork
     };
   }
 }
