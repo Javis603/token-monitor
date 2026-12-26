@@ -1132,6 +1132,32 @@ test('a malformed sign-in link cannot redirect elsewhere', async (t) => {
   assert.ok(!unknown.text.includes('lang=%22'), 'an unknown language is dropped');
 });
 
+test('the board version changes even for a same-time rebuild, a departure or a hide', async (t) => {
+  const service = await createService(t);
+  const ann = await service.join(1, 'ann', A);
+  const bob = await service.join(2, 'bob', B);
+  await service.upload(ann, [source(A, usage(100))]);
+  await service.upload(bob, [source(B, usage(200))]);
+  const read = async (query = '') => (await service.call('GET', '/v1/board' + query)).body;
+  await service.rebuild();
+  const first = await read();
+  assert.ok(first.version > 0);
+  assert.equal((await read('?offset=50')).version, first.version);
+  assert.equal((await read('?near=ann')).version, first.version);
+  await service.rebuild();
+  const again = await read();
+  assert.ok(again.version > first.version);
+  await service.call('DELETE', '/v1/me', { key: ann });
+  const left = await read();
+  assert.ok(left.version > again.version);
+  assert.equal(left.people, 1);
+  await service.review('bob', 'hide');
+  const hidden = await read();
+  assert.ok(hidden.version > left.version);
+  assert.equal(hidden.people, 0);
+  assert.equal(hidden.builtAt, first.builtAt);
+});
+
 test('public answers are kept no longer than a ranking and cleared when someone leaves', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);
@@ -1140,7 +1166,7 @@ test('public answers are kept no longer than a ranking and cleared when someone 
   const answer = await service.call('GET', '/v1/board');
   for (const path of ['/v1/board', '/v1/people/ann', '/v1/people?ids=1', '/v1/tools', '/v1/models', '/v1/search?q=ann']) {
     const { headers } = await service.call('GET', path);
-    assert.equal(headers.get('cache-control'), 'public, max-age=30, stale-while-revalidate=30', path);
+    assert.equal(headers.get('cache-control'), 'public, max-age=30, stale-while-revalidate=30, stale-if-error=30', path);
     assert.equal(headers.get('cache-tag'), 'public');
   }
   assert.equal(answer.headers.get('cloudflare-cdn-cache-control'), null, 'nothing keeps it longer at the edge');
@@ -1167,7 +1193,8 @@ test('time spent reading a profile counts towards the one-minute cache budget', 
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);
   await service.upload(key, [source(A, usage(100))]);
-  for (const [seconds, expected] of [[4, 'public, max-age=30, stale-while-revalidate=26'], [61, 'no-store']]) {
+  for (const [seconds, expected] of [[4, 'public, max-age=30, stale-while-revalidate=26, stale-if-error=26'],
+    [40, 'public, max-age=20, stale-if-error=0'], [61, 'no-store']]) {
     service.interrupt('after', () => service.advance(seconds));
     const response = await service.call('GET', '/v1/people/ann');
     assert.equal(response.status, 200);

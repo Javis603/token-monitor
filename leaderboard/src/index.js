@@ -14,8 +14,10 @@ function publicCache(started) {
   const remaining = 60 - Math.ceil((Date.now() - started) / 1000);
   if (remaining <= 0) return {};
   const fresh = Math.min(30, remaining);
-  const stale = remaining > fresh ? `, stale-while-revalidate=${remaining - fresh}` : '';
-  return { 'cache-control': `public, max-age=${fresh}${stale}`, 'cache-tag': PUBLIC_TAG };
+  // Workers Cache can otherwise serve stale data indefinitely on a failed fill.
+  const stale = remaining - fresh;
+  const background = stale ? `, stale-while-revalidate=${stale}` : '';
+  return { 'cache-control': `public, max-age=${fresh}${background}, stale-if-error=${stale}`, 'cache-tag': PUBLIC_TAG };
 }
 
 // The daily one of the two schedules in wrangler.toml.

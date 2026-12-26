@@ -410,14 +410,14 @@ export function createLeaderboardService(options: ServiceOptions) {
         scope === 'near' ? near : scope === 'following' ? read('/v1/people', { ids: following.join(',') }) : list(),
         near
       ]);
-      // The service's cache keeps each address on its own, so the list can be a ranking older
-      // than this person's place in it. A new address passes that cache.
-      if (scope === 'all' && page && mine && page.builtAt !== mine.builtAt) {
-        const at = String(Math.max(page.builtAt, mine.builtAt));
-        if (page.builtAt < mine.builtAt) page = await list({ at });
-        else mine = await place({ at });
+      // Pages and neighbourhoods have separate cache entries. A removal
+      // can change their version even when the build time is identical.
+      if (scope === 'all' && page && mine && page.version !== mine.version) {
+        if (page.version < mine.version) page = await list({ refresh: '1' });
+        else mine = await place({ refresh: '1' });
+        if (mine && page.version !== mine.version) mine = null;
       }
-      return { builtAt: page?.builtAt || mine?.builtAt || 0, rows: page?.rows || [], people: page?.people || mine?.people || 0, tokens: page?.tokens || 0, cost: page?.cost || 0, near: mine?.rows || [] };
+      return { version: page?.version, builtAt: page?.builtAt || mine?.builtAt || 0, rows: page?.rows || [], people: page?.people || mine?.people || 0, tokens: page?.tokens || 0, cost: page?.cost || 0, near: mine?.rows || [] };
     },
 
     person: (login: string) => call(`/v1/people/${encodeURIComponent(login)}`, { authorized: false }),

@@ -18,15 +18,16 @@ const PERSON = 'id, login, name, status, utc_offset, by_month, recent, show_live
 // Check the format in the same D1 snapshot as the ranks. Only the scheduled
 // job rebuilds them, so a burst of readers cannot start concurrent scans.
 async function readRankings(db, statements) {
-  const [format, ...answers] = await db.batch([
-    db.prepare(`SELECT (SELECT value FROM meta WHERE key = 'board_format') AS version
+  const [{ results: [publication] }, ...answers] = await db.batch([
+    db.prepare(`SELECT (SELECT value FROM meta WHERE key = 'board_format') AS format,
+      (SELECT value FROM meta WHERE key = 'board_version') AS version
       WHERE EXISTS (SELECT 1 FROM boards WHERE sort IN ('tokens', 'cost'))`),
     ...statements
   ]);
-  if (format.results.length && format.results[0].version !== BOARD_FORMAT) {
+  if (publication && publication.format !== BOARD_FORMAT) {
     throw new HttpError(503, 'rebuilding', { retryAfter: 60 });
   }
-  return answers;
+  return { version: Number(publication?.version ?? 0), boards: answers.map(answer => answer.results) };
 }
 
 // A removal shortens just its own part. Count the places actually left in earlier
@@ -154,12 +155,12 @@ export async function getBoard(url, db, now) {
   const login = url.searchParams.get('near');
   const account = login && await db.prepare(`SELECT id ${BY_LOGIN}`).bind(login.toLowerCase()).first();
   const near = account?.id;
-  const [{ results: parts }] = await readRankings(db, [boardQuery(db, period, sort, { offset, near })]);
-  if (!parts.length) return { period, sort, builtAt: null, people: 0, rows: [] };
+  const { version, boards: [parts] } = await readRankings(db, [boardQuery(db, period, sort, { offset, near })]);
+  if (!parts.length) return { period, sort, builtAt: null, version: 0, people: 0, rows: [] };
   if (login && (!near || parts[0].target === null)) throw new HttpError(404, 'not_ranked');
   const rows = selectRows(parts, { near });
   return {
-    period, sort, builtAt: parts[0].built_at, people: sum(parts, 'n'),
+    period, sort, builtAt: parts[0].built_at, version, people: sum(parts, 'n'),
     tokens: sum(parts, 'tokens'), cost: dollars(sum(parts, 'cost')),
     rows: await hydrate(db, rows, { period, sort }, now)
   };
@@ -171,7 +172,7 @@ export async function getPeople(url, db, now) {
   const period = checkPeriod(url.searchParams.get('period') || 'month');
   const sort = checkSort(url.searchParams.get('sort') || 'tokens');
   const wanted = new Set((url.searchParams.get('ids') || '').split(',').slice(0, MOST_FOLLOWED).map(Number));
-  const [{ results }] = await readRankings(db, [boardQuery(db, period, sort, { ids: [...wanted] })]);
+  const { boards: [results] } = await readRankings(db, [boardQuery(db, period, sort, { ids: [...wanted] })]);
   const rows = selectRows(results, { ids: wanted });
   return { period, sort, rows: await hydrate(db, rows, { period, sort }, now) };
 }
@@ -199,7 +200,7 @@ export async function getPerson(login, db, now) {
     `source, month, data FROM usage WHERE account_id = (SELECT id ${BY_LOGIN})`]
     .map(query => db.prepare(`SELECT ${query}`).bind(login.toLowerCase())));
   if (!account || account.by_month === '{}') throw new HttpError(404, 'not_found');
-  const boards = await readRankings(db, SORTS.flatMap(sort => PERIODS.map(period =>
+  const { boards } = await readRankings(db, SORTS.flatMap(sort => PERIODS.map(period =>
     boardQuery(db, period, sort, { near: account.id }))));
   await loadPrices(db);
   const today = localDay(now, account.utc_offset);
@@ -212,7 +213,7 @@ export async function getPerson(login, db, now) {
   const peak = days.reduce((best, [date, { t: [value] }]) => value > best.tokens ? { date, tokens: value } : best, { date: null, tokens: 0 });
   const bySort = (list) => Object.fromEntries(SORTS.map(sort => [sort, Object.fromEntries(list(sort))]));
   const periods = bySort(sort => PERIODS.flatMap((period, index) => {
-    const parts = boards[SORTS.indexOf(sort) * PERIODS.length + index].results;
+    const parts = boards[SORTS.indexOf(sort) * PERIODS.length + index];
     const row = selectRows(parts, { near: account.id }).find(entry => entry.id === account.id);
     if (!row) return [];
     const { id, ...place } = row;

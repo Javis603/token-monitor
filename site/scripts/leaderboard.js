@@ -218,7 +218,8 @@ async function loadList({ more = false, of = state } = {}) {
   const entry = held || { rows: null };
   lists.set(key, Object.assign(entry, { loading: more ? "more" : true, failed: false }));
   try {
-    const next = await fetchList(of, more ? entry.end : 0, !more && Boolean(entry.rows));
+    const read = (offset, refresh) => fetchList(of, offset, refresh);
+    const next = more ? await view.extendBoard(entry, read) : await read(0, Boolean(entry.rows));
     if (!more && key === listKey() && readingOn()) {
       entry.loading = false;
       // The last row may have entered view while the refresh blocked pagination.
@@ -226,8 +227,8 @@ async function loadList({ more = false, of = state } = {}) {
       if (!state.user) resumeBoard();
       return;
     }
-    const rows = more ? [...entry.rows, ...next.rows.filter(row => !entry.rows.some(old => old.id === row.id))] : next.rows;
-    Object.assign(entry, more ? { rows, end: next.end, done: next.done } : { ...next, at: Date.now() });
+    if (!more || entry.version !== next.version) entry.at = Date.now();
+    Object.assign(entry, next);
   } catch {
     entry.failed = true;
   }
@@ -481,7 +482,7 @@ function paintRows() {
   moreObserver?.disconnect();
   ownObserver?.disconnect();
   paintTotals();
-  const signature = `${listKey()}|${locale()}|${me()}`;
+  const signature = `${listKey()}|${locale()}|${me()}|${list?.version}`;
   holder.classList.toggle("is-loading", !list?.rows && !list?.failed);
   if (!list?.rows) {
     if (list?.failed) holder.replaceChildren(unavailable(() => void loadList()));
