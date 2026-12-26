@@ -119,7 +119,7 @@ async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devic
   t.after(() => { delete global.IntersectionObserver; });
   const settle = () => new Promise(resolve => { setImmediate(resolve); });
   const place = index => ({ id: index + 1, login: `dev-${index + 1}`, name: '', rank: index + 1, tokens: 1000 - index, cost: 1, trend, tools: [] });
-  const page = { watched, offsets: [], previews: 0, time: 1e6, language: 'en', panel, headline, settle,
+  const page = { watched, offsets: [], previews: 0, time: 1e6, language: 'en', panel, headline, tabs, settle,
     rows: () => panel.querySelector('.leaderboard-list').children.filter(node => node.classList.contains('leaderboard-row')),
     scrollTo(top) { panel.querySelector('.leaderboard-list').scrollTop = top; },
     async scrollOn() { page.scrollTo(500); watched[0].seen([{ isIntersecting: true }]); await settle(); } };
@@ -254,6 +254,18 @@ test('places give every token, and a line once there are two ranks to join', asy
     const [first] = (await openBoard(t, { trend })).rows();
     assert.equal(first.querySelector('.leaderboard-figures').textContent, '1000 tokens$1');
     assert.equal(first.querySelector('.leaderboard-trend').children.length, lines * 2);
+  }
+});
+
+test('today and this week leave out the rank line, which only a longer period has', async (t) => {
+  const page = await openBoard(t, { trend: [4, 1] });
+  const list = () => page.panel.querySelector('.leaderboard-list');
+  for (const [scope, lines] of [['day', 0], ['week', 0], ['all', 1], ['month', 1]]) {
+    page.tabs.fire('click', { target: { closest: () => ({ dataset: { scope } }) } });
+    await page.settle();
+    const [first] = page.rows();
+    assert.equal(first.querySelectorAll('.leaderboard-trend').length, lines, scope);
+    assert.deepEqual([first, list()].map(node => node.classList.contains('is-plain')), [!lines, !lines], scope);
   }
 });
 
