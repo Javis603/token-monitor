@@ -8,8 +8,13 @@ const { sensorReader } = require('../../src/electron/systemMonitor/sensors.mts')
 
 test('the sampler worker reads, ranks and groups processes off the calling thread', async () => {
   const client = samplerClient();
+  const started = once(process, 'worker');
+  /** @type {string[]} */
+  const order = [];
   try {
     const first = await client.sample();
+    const [worker] = await started;
+    worker.once('exit', () => order.push('exit'));
     assert.ok(first.total > 0);
     await client.rank();
     await new Promise(resolve => setTimeout(resolve, 300));
@@ -23,7 +28,12 @@ test('the sampler worker reads, ranks and groups processes off the calling threa
   // A closed client starts a new worker for the next call rather than hanging,
   // and that worker has no process table until it ranks.
   try {
+    process.once('worker', () => order.push('start'));
+    const cancelled = client.sample();
+    client.close();
+    await assert.rejects(cancelled, /sampler closed/);
     assert.ok((await client.sample()).total > 0);
+    assert.deepEqual(order, ['exit', 'start']);
     await assert.rejects(client.table(), /no ranking/);
   } finally { client.close(); }
 });
@@ -94,7 +104,9 @@ test('a replacement waits for sampler cleanup that outlives the termination dead
     worker.ref();
     const exited = once(worker, 'exit');
     client.close();
+    const reopening = client.sample();
     t.mock.timers.tick(2000);
+    await assert.rejects(reopening, /still stopping/);
     await assert.rejects(client.sample(), /still stopping/);
     await exited;
     assert.ok((await client.sample()).total > 0);

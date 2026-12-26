@@ -15,7 +15,7 @@ export function sensorValues(values: Float64Array) {
   };
 }
 
-const stopping = new Set<Worker>();
+const stopping = new Map<Worker, Promise<void>>();
 
 // Only the local Dashboard requests sensors. Poll from existing reads so
 // switching tabs or pausing needs no timer or separate subscription loop. The

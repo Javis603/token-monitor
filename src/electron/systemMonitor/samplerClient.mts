@@ -8,7 +8,7 @@ import type { HostSensors } from './hostSensors.mts';
 type Sampler = ReturnType<typeof createSampler>;
 type Call = { resolve(value: never): void; reject(error: Error): void; deadline: NodeJS.Timeout };
 
-const stopping = new Set<Worker>();
+const stopping = new Map<Worker, Promise<void>>();
 
 // The sampler, process table and host sensors run in samplerWorker.js. The
 // worker starts on first use and ends on close or once no surface has read for
@@ -17,6 +17,7 @@ const stopping = new Set<Worker>();
 export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: number; onIdle?: () => void} = {}) {
   let worker: Worker | undefined;
   let idle: NodeJS.Timeout | undefined;
+  let generation = 0;
   let next = 0;
   // Table revisions span worker replacements, so a new worker's first table
   // cannot match the revision the Dashboard already holds.
@@ -49,18 +50,24 @@ export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: num
     return owned;
   }
   function stop(error = Error('sampler closed')) {
+    generation++;
     clearTimeout(idle);
     const owned = worker;
     worker = undefined;
-    if (owned) stopWorker(owned, {method: 'close'}, stopping, waiting.size > 0);
+    if (owned) stopWorker(owned, {method: 'close'}, stopping, waiting.size === 0);
     fail(error);
   }
   function rest() {
     if (waiting.size) idle = setTimeout(rest, idleMs).unref();
     else if (worker) { stop(); onIdle(); }
   }
-  function call<T>(method: string, needIo?: boolean) {
-    if (!worker && stopping.size) return Promise.reject<T>(Error('previous sampler still stopping'));
+  async function call<T>(method: string, needIo?: boolean) {
+    if (!worker && stopping.size) {
+      const requested = generation;
+      await Promise.all(stopping.values());
+      if (requested !== generation) throw Error('sampler closed');
+      if (stopping.size) throw Error('previous sampler still stopping');
+    }
     clearTimeout(idle);
     idle = setTimeout(rest, idleMs).unref();
     return new Promise<T>((resolve, reject) => {
