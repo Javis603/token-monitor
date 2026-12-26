@@ -17,7 +17,7 @@
    */
   /** @type {any} */
   const host = window;
-  /** @type {{systemRead(request:object): Promise<any>, systemSetShare(value:boolean, expectedTarget:string|null): Promise<Prefs|null>, onSystemPrefs(listener:(prefs:Prefs) => void): void}} */
+  /** @type {{systemRead(request:object): Promise<any>, systemSetShare(value:boolean, expectedTarget:string|null): Promise<Prefs|null>, onSettingsPush?(listener:() => void): void, onSystemPrefs(listener:(prefs:Prefs) => void): void}} */
   const api = host.tokenMonitorEdgeDock || host.tokenMonitor;
   // The Notch shares the Edge Dock page but has no system bridge.
   if (!api?.systemRead) return;
@@ -45,8 +45,9 @@
   /** @type {Set<HTMLElement>} */
   const meters = new Set();
   // Set by the first reading; nothing paints before it.
-  /** @type {SystemSnapshot} */
+  /** @type {SystemSnapshot|undefined} */
   let snapshot;
+  let generation = 0;
   /** @type {Prefs} */
   let prefs = {};
   /** @type {ReturnType<typeof setTimeout>|undefined} */
@@ -199,7 +200,7 @@
   function compactRanking(key,row) {
     const field=metrics[key][1];
     const box=el('div','sm-rank sm-rank-compact');
-    if (row.deviceId!==snapshot.localDeviceId || !['cpu','ram','read','write'].includes(field)) return box;
+    if (!snapshot || row.deviceId!==snapshot.localDeviceId || !['cpu','ram','read','write'].includes(field)) return box;
     const entries=snapshot.top[field] || [];
     // Windows ranks processes by all I/O, including cached reads.
     if (/^Win/.test(navigator.platform) && (field==='read' || field==='write')) {
@@ -220,11 +221,12 @@
     return machines.find(m=>m.deviceId===id)?.name || id;
   }
   function devices() {
+    if (!snapshot) return [];
     return snapshot.local ? [snapshot.local,...snapshot.remote] : snapshot.remote;
   }
   /** @param {Iterable<string>} reportingIds @param {boolean} includeMachines */
   function fleetIds(reportingIds,includeMachines) {
-    const known = new Set([snapshot.localDeviceId,...reportingIds]);
+    const known = new Set(snapshot ? [snapshot.localDeviceId,...reportingIds] : reportingIds);
     if (includeMachines) for (const machine of machines) known.add(machine.deviceId);
     return known;
   }
@@ -340,7 +342,7 @@
     for (const id of ids) {
       const row = readings.get(id);
       const machine = machines.find(m=>m.deviceId===id);
-      const status = !row?t('unavailable'):id===snapshot.localDeviceId?t('local'):Math.max(0,Math.floor((Date.now()-row.at)/1000))+' s';
+      const status = !row?t('unavailable'):id===snapshot?.localDeviceId?t('local'):Math.max(0,Math.floor((Date.now()-row.at)/1000))+' s';
       if (!compact) {
         box.append(peerCard(id,row,machine,status));
         continue;
@@ -371,7 +373,7 @@
   }
   /** @param {string} key @param {SystemReading} row */
   function tile(key,row) {
-    const active = detail===key && (panel.whole() || row.deviceId!==snapshot.localDeviceId);
+    const active = detail===key && (panel.whole() || row.deviceId!==snapshot?.localDeviceId);
     const card = button('sm-card sm-tile'+(active?' on':''),'',()=>{
       panel.select(key);
       paint();refresh();
@@ -381,7 +383,7 @@
     card.style.setProperty('--ink',metrics[key][2]);
     const [,field,,,other='',a='',b=''] = metrics[key];
     const heading = title(key);
-    const sensors=row.deviceId===snapshot.localDeviceId && snapshot.sensors;
+    const sensors=snapshot && row.deviceId===snapshot.localDeviceId && snapshot.sensors;
     const temp=sensors && sensors[field+'Temp'];
     if (Number.isFinite(temp)) {
       heading.append(el('small','sm-temp',Math.round(temp)+' °C'));
@@ -416,8 +418,27 @@
     }
     return section;
   }
+  /** @param {HTMLElement} header */
+  function appendPauseControl(header) {
+    const togglePause=button('icon-button sm-pause'+(paused?' is-paused':''),'',()=>{
+      const focused=document.activeElement===togglePause;
+      paused=!paused;
+      paint();
+      if (!snapshot) pane?.replaceChildren(el('p','sm-dim',t('waiting')));
+      if (focused) /** @type {HTMLElement|null} */ (pane?.querySelector('.sm-pause'))?.focus();
+      refresh();
+    });
+    const pauseLabel=t(paused?'resume':'pause');
+    togglePause.setAttribute('aria-label',pauseLabel);
+    const pauseTip=el('div','tm-ui tm-ui-tooltip',pauseLabel);
+    pauseTip.id='systemPauseTip';
+    pauseTip.popover='hint';
+    pauseTip.setAttribute('role','tooltip');
+    togglePause.setAttribute('interestfor',pauseTip.id);
+    header.append(togglePause,pauseTip);
+  }
   function dashboardView() {
-    if (!pane) return;
+    if (!pane || !snapshot) return;
     const header = el('div','sm-toolbar');
     const body = el('div','sm-body');
     const name = el('div','sm-heading');
@@ -458,21 +479,7 @@
       for (const m of [1,5,15]) range.append(button('sm-option '+(m===minutes?'on':''),m+' min',()=>{minutes=m;paint();}));
       header.append(range);
     }
-    const togglePause=button('icon-button sm-pause'+(paused?' is-paused':''),'',()=>{
-      const focused=document.activeElement===togglePause;
-      paused=!paused;
-      paint();
-      if (focused) /** @type {HTMLElement|null} */ (pane.querySelector('.sm-pause'))?.focus();
-      refresh();
-    });
-    const pauseLabel=t(paused?'resume':'pause');
-    togglePause.setAttribute('aria-label',pauseLabel);
-    const pauseTip=el('div','tm-ui tm-ui-tooltip',pauseLabel);
-    pauseTip.id='systemPauseTip';
-    pauseTip.popover='hint';
-    pauseTip.setAttribute('role','tooltip');
-    togglePause.setAttribute('interestfor',pauseTip.id);
-    header.append(togglePause,pauseTip);
+    appendPauseControl(header);
     if (!id) body.append(fleet(false));
     else if (!row) body.append(el('p','sm-dim',t('unavailable')));
     else {
@@ -638,7 +645,7 @@
   /** @param {HTMLElement} node */
   function paintMeter(node) {
     const key = /** @type {string} */ (node.dataset.key), mode = node.getAttribute('mode');
-    const row = snapshot.local;
+    const row = snapshot?.local;
     if (mode==='home') {
       if (row) paintHome(node,row);
       else node.replaceChildren(el('span','sm-dim',t('unavailable')));
@@ -681,6 +688,27 @@
     if (enabled) dashboardView();
     for (const node of meters) if (shown(node)) paintMeter(node);
   }
+  // A paused Dashboard receives no replacement reading. Discard the previous
+  // binding on a settings push too, and reject late replies from older bindings.
+  /** @param {number} next */
+  function acceptGeneration(next) {
+    if (next < generation) return false;
+    if (next === generation) return true;
+    generation = next;
+    if (snapshot) {
+      snapshot = undefined;
+      histories.clear();
+      panel?.reset();
+      selected = '';
+      if (pane) {
+        const header = el('div','sm-toolbar');
+        header.append(el('span','sm-dim',t('waiting')));
+        if (paused) appendPauseControl(header);
+        pane.replaceChildren(header);
+      }
+    }
+    return true;
+  }
   async function refresh() {
     clearTimeout(timer);
     timer = undefined;
@@ -711,12 +739,7 @@
       });
       /** @type {SystemSnapshot|null} */
       const next = await api.systemRead({rank,field,needIo,...(enabled && rank?panel.request():{}),fleet:enabled||visible.some(n=>n.dataset.key==='sysFleet'),since:snapshot?.local?.at});
-      if (next) {
-        if (snapshot && next.generation!==snapshot.generation) {
-          histories.clear();
-          panel?.reset();
-          selected='';
-        }
+      if (next && acceptGeneration(next.generation)) {
         if (enabled && rank && next.local) panel.update(next);
         snapshot=next;
         prefs={share:next.share,connected:next.connected,shareTarget:next.shareTarget,hasSavedApproval:next.hasSavedApproval};
@@ -836,6 +859,12 @@
     refresh();
   }
   document.addEventListener('visibilitychange',syncVisibility);
+  if (pane) api.onSettingsPush?.(() => {
+    if (!snapshot && !busy) return;
+    api.systemRead({prefs:true}).then(p => {
+      if (p) acceptGeneration(p.generation);
+    }).catch(() => {});
+  });
   api.onSystemPrefs(preferences);
   api.systemRead({prefs:true}).then(preferences).catch(()=>{});
 })();

@@ -22,7 +22,7 @@
 /**
  * @param {{el:SystemEl, svg:SystemSvg, t:(key:string) => string, fmt:SystemFormat,
  *   metrics:Record<string,SystemMetric>, moving:() => boolean, history:(id:string) => SystemReading[],
- *   state:{readonly snapshot:SystemSnapshot, readonly minutes:number, readonly paused:boolean}}} host
+ *   state:{readonly snapshot:SystemSnapshot|undefined, readonly minutes:number, readonly paused:boolean}}} host
  */
 function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) {
   // Translate only the trace, leaving the grid, labels and pointer coordinates
@@ -95,7 +95,7 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
     const [,field,color,,second] = metrics[key];
     const {snapshot,minutes,paused} = state;
     const wrap = el('div',mini?'sm-plot sm-mini':'sm-plot');
-    const local = row.deviceId===snapshot.localDeviceId;
+    const local = row.deviceId===snapshot?.localDeviceId;
     const range = minutes*60000;
     const gap = local?3500:18500;
     const age = Math.max(0,Date.now()-row.at);

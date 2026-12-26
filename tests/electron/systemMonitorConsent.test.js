@@ -36,11 +36,16 @@ test('desktop sharing consent applies only to the Hub and device shown by the co
 
   const original = await prefs();
   assert.equal(typeof original.shareTarget, 'string');
+  assert.equal((await prefs()).generation, original.generation);
   hub.url = 'https://second.invalid';
+  const hubGeneration = (await prefs()).generation;
+  assert.ok(hubGeneration > original.generation);
   const switchedHub = setShare(true, original.shareTarget);
   assert.equal(switchedHub.share, false);
   assert.notEqual(switchedHub.shareTarget, original.shareTarget);
   deviceId = 'second-device';
+  const deviceGeneration = (await prefs()).generation;
+  assert.ok(deviceGeneration > hubGeneration);
   const switchedDevice = setShare(true, switchedHub.shareTarget);
   assert.equal(switchedDevice.share, false);
   assert.notEqual(switchedDevice.shareTarget, switchedHub.shareTarget);
@@ -54,9 +59,12 @@ test('desktop sharing consent applies only to the Hub and device shown by the co
   hub.secret = 'replacement-secret';
   await assert.rejects(oldSnapshot, /system binding changed/);
 
+  const secretGeneration = (await prefs()).generation;
+  assert.ok(secretGeneration > deviceGeneration);
   persist = true;
   assert.equal(setShare(true, switchedDevice.shareTarget).share, true);
   assert.equal(settings.systemShareTarget, switchedDevice.shareTarget);
+  assert.equal((await prefs()).generation, secretGeneration, 'consent alone keeps the same readings');
 
   const previousUrl = hub.url;
   hub.url = null;

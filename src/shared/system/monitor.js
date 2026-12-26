@@ -154,6 +154,10 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
     sampler?.stopRanking();
   }
   return {configure,stopRanking,
+    currentGeneration() {
+      context();
+      return generation;
+    },
     async snapshot(rank = false, fleet = false, since = 0, needIo = true) {
       const c = context();
       const requestedAt = performance.now();

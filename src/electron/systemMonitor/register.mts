@@ -77,7 +77,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
     const source = page(event.sender.getURL());
     if (!allowed.has(source) || event.senderFrame !== event.sender.mainFrame) return null;
     if (request?.deviceInfo) return source === dashboard ? readDevice() : null;
-    if (request?.prefs) return prefs();
+    if (request?.prefs) return {...prefs(), generation:service.currentGeneration()};
     const requested = config();
     function currentPrefs() {
       const current = config();
