@@ -6,7 +6,7 @@ import { build as bundle, transform } from "esbuild";
 import appText from "../src/electron/renderer/i18n.js";
 import { TEXT } from "./scripts/leaderboardText.js";
 
-const APP_KEYS = /^(leaderboard\.|views\.leaderboard$|home\.(less|more)$|dashboard\.(period|stat|anatomy|heatmap)\.|dashboard\.tooltip\.unclassified$|trends\.(activeDays|currentStreak|longestStreak|peakDay)$)/;
+const APP_KEYS = /^(leaderboard\.|views\.leaderboard$|home\.(less|more)$|dashboard\.(period|stat|anatomy|heatmap)\.|dashboard\.(hero\.cacheHit|tooltip\.unclassified)$|trends\.(activeDays|currentStreak|longestStreak|peakDay)$)/;
 
 /** Puts the link before the documentation link, at whichever depth the page sits. */
 export function addLeaderboardLink(page) {
@@ -18,7 +18,7 @@ export function addLeaderboardLink(page) {
 const SIGN_IN = '<button type="button" class="nav-cta" id="lbSignIn" hidden></button>';
 const ACCOUNT = '<details class="lang-menu" id="lbAccount" data-lang-menu hidden><summary class="nav-icon-btn" aria-haspopup="menu" aria-expanded="false"></summary><div class="lang-pop" role="menu"></div></details>';
 
-function landingPart(landing, tag) {
+export function landingPart(landing, tag) {
   const part = landing.match(new RegExp(`<${tag} class="site-${tag}"[\\s\\S]*?</${tag}>`))?.[0];
   if (!part) throw new Error(`The landing page has no site ${tag}`);
   return part.replace(/(href|src)="(?!https?:)([^"]*)"/g, (_, name, target) => `${name}="../${target === "#top" ? "" : target}"`);
@@ -49,7 +49,7 @@ export async function buildLeaderboard({ siteRoot, outputRoot, assetVersion, lan
     <script type="module" src="leaderboard.js?v=${assetVersion}"></script>`,
     header: addLeaderboardLink(landingPart(landing, "header")).replace(/href="\.\.\/leaderboard\/"/, 'href="./" aria-current="page"')
       .replace(/<a class="nav-cta"[^]*?<\/a>/, `${SIGN_IN}\n          ${ACCOUNT}`),
-    footer: landingPart(landing, "footer")
+    footer: landingPart(landing, "footer").replace("docs/privacy.md", "$&#community-leaderboard")
   };
   const page = (await read("leaderboard.html")).replace(/<!-- build:(\w+) -->/g, (_, name) => parts[name]);
   await writeFile(new URL("leaderboard/index.html", outputRoot), page);

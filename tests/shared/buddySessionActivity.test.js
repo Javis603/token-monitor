@@ -56,12 +56,13 @@ function harness(home, client = 'workbuddy') {
   return {
     opened,
     walks: () => walks,
-    tick({ ageMs = 1000, period = 'today', turnEnded } = {}) {
+    tick({ ageMs = 1000, period = 'today', includeParent = false, turnEnded } = {}) {
       const now = Date.now();
       const key = `${client}:${SUB}`;
       const row = { client, sessionId: SUB, lastUsedAt: new Date(now - ageMs).toISOString(), ...(turnEnded === undefined ? {} : { turnEnded }) };
       const periods = { today: { sessions: {} }, month: { sessions: {} }, allTime: { sessions: {} } };
       periods[period].sessions[key] = row;
+      if (includeParent) periods.month.sessions[`${client}:${PARENT}`] = { client, sessionId: PARENT };
       applySessionMetadata(periods, home, { ...deps, now });
       return { row, state: sessionActivityState(row, now) };
     }
@@ -252,4 +253,17 @@ test('unreadable, unnamed and missing transcripts leave the activity estimate in
     return openSync(target, ...args);
   });
   assert.equal(blocked.tick().state, 'running');
+});
+
+test('idle WorkBuddy grouping headers never displace the active second-root transcript', (t) => {
+  const home = tmpDir(t);
+  const old = writeSubagent(home, '.workbuddy', [prompt(), assistant()]);
+  fs.utimesSync(old, 1, 1);
+  writeSubagent(home, '.workbuddy-ai', [prompt(), reasoning, call]);
+  const device = harness(home);
+  for (let pass = 1; pass <= 2; pass++) {
+    const { row } = device.tick({ includeParent: true });
+    assert.equal(row.parentSessionId, PARENT);
+    assert.equal(row.turnEnded, false, `pass ${pass}`);
+  }
 });

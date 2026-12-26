@@ -3032,3 +3032,35 @@ test('buildQuotaAccounts titles a sole third-party account by name and leaves gr
   assert.deepEqual(names([row('Kimi')], { showToolIcons: false }), ['Third-party APIs · Kimi']);
   assert.deepEqual(names([row('Kimi'), row('DeepSeek')]), ['Kimi', 'DeepSeek']);
 });
+
+test('a missing peer History leaves verified device totals and activity accessible without a fleet total', () => {
+  const periodWindows = { today: { key: '2026-11-25', endsAt: '2026-11-26T00:00:00Z' } };
+  const devices = ['healthy', 'pending', 'idle'].map(deviceId => ({ deviceId, periods: {}, periodWindows }));
+  const stats = { mode: 'sync', devices };
+  const history = {
+    fixedPeriods: { historyTransportAvailable: true },
+    deviceHistories: [
+      { ...devices[0], historyAvailable: true, history: { daily: [
+        { date: '2026-11-24', tokens: 42, cost: 3, messages: 5, activeTimeMs: 1000 }
+      ] } },
+      { ...devices[1], historyAvailable: false },
+      { ...devices[2], historyAvailable: true, history: { daily: [] } }
+    ]
+  };
+  for (const periodKey of ['yesterday', 'week', 'last7', 'last30']) {
+    const view = selectedDeviceId => model.buildScopedOverview({
+      stats, history, periodKey, selectedDeviceId, nowMs: Date.parse('2026-11-25T12:00:00Z')
+    });
+    const selected = view('healthy');
+    assert.equal(selected.hero.accountingStatus, 'ready');
+    assert.equal(selected.hero.tokens, 42);
+    assert.equal(selected.hero.cost, 3);
+    assert.equal(selected.hero.messages, 5);
+    assert.equal(selected.sessionsIncomplete, true);
+    assert.equal(selected.fleet.accountingComplete, false);
+    assert.equal(view('all').hero.accountingStatus, 'unavailable');
+    assert.equal(view('pending').hero.accountingStatus, 'unavailable');
+    assert.equal(view('idle').hero.accountingStatus, 'ready');
+    assert.equal(view('idle').hero.tokens, 0);
+  }
+});

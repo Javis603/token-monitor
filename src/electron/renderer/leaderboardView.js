@@ -11,6 +11,7 @@
   const PACES = [[0, 'auto'], [3600, 'hour'], [6 * 3600, 'sixHours'], [24 * 3600, 'day']];
   const SCOPES = ['all', 'near', 'following'];
   const PAGE_SIZE = 50;
+  const MAX_REPLAY_PAGES = 4;
   // The service rebuilds its boards every minute.
   const STALE_MS = 60_000;
   // Right after an upload the ranking on screen is older than it; the next one follows within a minute.
@@ -21,7 +22,17 @@
   const WIDE_HEATMAP_DAYS = 369;
   const RISE = { width: 200, height: 48 };
   const FOLLOWING_KEY = 'token-monitor:leaderboard-following';
-  const STATS = ['dashboard.stat.totalTokens', 'dashboard.stat.totalCost', 'trends.activeDays', 'trends.currentStreak', 'trends.longestStreak', 'trends.peakDay', 'dashboard.stat.favoriteModel', 'dashboard.stat.messages'];
+  const DAY_FIGURES = ['trends.activeDays', 'trends.currentStreak', 'trends.longestStreak', 'trends.peakDay'];
+  /** What a period is called: in the App, and in the Dashboard with its tabs beside it. @type {Record<string, [string, string]>} */
+  const PERIOD_NAMES = {
+    day: ['trayComposer.period.today', 'dashboard.period.today'], week: ['periodRange.week', 'dashboard.period.week'],
+    month: ['periodRange.month', 'dashboard.period.month'], all: ['leaderboard.allTime', 'dashboard.period.allTime']
+  };
+  const DAILY_DAYS = 30;
+  /** This many names have a colour of their own in the daily chart, the rest share one. */
+  const DAILY_NAMES = 4;
+  /** Each type with its colour in the Dashboard's overview. */
+  const TOKEN_TYPES = [['input', 'cacheMiss', 'dashboard.anatomy.input'], ['cacheRead', 'cacheRead', 'dashboard.anatomy.cacheRead'], ['cacheWrite', 'cacheWrite', 'dashboard.anatomy.cacheWrite'], ['output', 'output', 'leaderboard.output'], ['unclassified', 'unclassified', 'dashboard.tooltip.unclassified']];
 
   /**
    * @typedef {{ name: string, tokens: number, cost: number }} Share
@@ -30,6 +41,12 @@
    *   withoutPast: { tokens: number, cost: number }, latest: { date: string, exact: object, tools: Share[], models: Share[] } | null
    * }} Device
    */
+
+  /**
+   * What has no public name is many things at once, so it comes last at any size.
+   * @param {Share[]} rows
+   */
+  const restLast = rows => [...rows].sort((a, b) => Number(a.name === 'other') - Number(b.name === 'other'));
 
   /**
    * The newest day across the devices that count, added up the way the board shows it.
@@ -50,7 +67,7 @@
           sums.set(name, { name, tokens: sum.tokens + tokens, cost: sum.cost + cost });
         }
       }
-      return [...sums.values()].sort((a, b) => b.tokens - a.tokens);
+      return restLast([...sums.values()].sort((a, b) => b.tokens - a.tokens));
     };
     return { date, tools: total('tools'), models: total('models') };
   }
@@ -79,6 +96,9 @@
     return currencyApi.formatCurrencyAmount(amount, currency, amount >= 100 ? 0 : undefined);
   };
 
+  /** Ranks are kept once a day, too few to draw today or this week. @param {string} period */
+  const hasRankTrend = (period) => period === 'month' || period === 'all';
+
   /**
    * A smooth line through ranks, best rank on top. '' when there is nothing to connect.
    * @param {number[]} ranks @param {number} width @param {number} height
@@ -97,6 +117,151 @@
       const middle = Math.round((px + x) * 5) / 10;
       return `C${middle},${py} ${middle},${y} ${x},${y}`;
     }).join('');
+  }
+
+  /**
+   * A cached board may already be a minute old. If even an uncached read
+   * is overdue, give the job five seconds before another focus can retry.
+   * @param {number | null | undefined} builtAt @param {number} receivedAt @param {boolean} refreshed
+   */
+  function boardFreshFrom(builtAt, receivedAt, refreshed) {
+    if (!builtAt || !Number.isSafeInteger(builtAt) || builtAt < 0 || builtAt > receivedAt) return receivedAt;
+    return refreshed && receivedAt - builtAt >= STALE_MS ? receivedAt - STALE_MS + 5_000 : builtAt;
+  }
+
+  /**
+   * The site and App both page by rank. A cached page can predate the one
+   * already on screen. Deduplicating across versions would silently skip ids.
+   * @param {{ version: number, rows: any[], end: number }} held
+   * @param {(offset: number, refresh: boolean) => Promise<any>} read
+   */
+  async function extendBoard(held, read) {
+    const offset = held.end;
+    let next = await read(offset, false);
+    if (next.version < held.version) next = await read(offset, true);
+    const end = offset + PAGE_SIZE;
+    if (next.version === held.version) {
+      return { ...held, rows: held.rows.concat(next.rows), end, done: end >= next.people };
+    }
+
+    // A new publication overtook the reader. Keep their depth for short
+    // lists, but never replay an unbounded number of requests on one scroll.
+    const first = await read(0, true);
+    const restart = { ...first, end: PAGE_SIZE, done: PAGE_SIZE >= first.people };
+    if (first.version !== next.version || restart.done || offset > MAX_REPLAY_PAGES * PAGE_SIZE) return restart;
+    const rows = first.rows.slice();
+    for (let at = PAGE_SIZE; at < offset && at < first.people; at += PAGE_SIZE) {
+      const part = await read(at, true);
+      if (part.version !== first.version) return restart;
+      rows.push(...part.rows);
+    }
+    return { ...first, rows: rows.concat(next.rows), end, done: end >= first.people };
+  }
+
+  /**
+   * A day of a person, as the service lists it.
+   * @typedef {[date: string, tokens: number, cost: number, messages: number, tools: [string, number, number][], models: [string, number, number][], types: number[]]} PersonDay
+   * @typedef {{ totals: Record<string, number>, tools: Share[], models: Share[] }} Mix
+   */
+
+  /** Also a day without usage. @param {{ days: PersonDay[] }} detail @param {string} date @returns {PersonDay} */
+  const dayOf = (detail, date) => detail.days.find(day => day[0] === date) || [date, 0, 0, 0, [], [], []];
+
+  /**
+   * What a period was made of, or one day of it. Undefined without usage in the period.
+   * @param {any} detail @param {string} period @param {string} [date]
+   * @returns {Mix | undefined}
+   */
+  function mixOf(detail, period, date = '') {
+    if (!date) return period === 'all' ? detail : detail.mixes[period];
+    const [, tokens, cost, messages, tools, models, [input, output, cacheRead, cacheWrite, unclassified]] = dayOf(detail, date);
+    const named = (/** @type {[string, number, number][]} */ rows) => rows.map(([name, tokens, cost]) => ({ name, tokens, cost }));
+    return { totals: { tokens, cost, messages, input, output, cacheRead, cacheWrite, unclassified }, tools: named(tools), models: named(models) };
+  }
+
+  /**
+   * The newest days in parts, by tools or by models. The names used most have a colour of their own;
+   * brands share colours, such as every Claude model, so the smaller ones of a brand are darker or lighter.
+   * @param {any} detail @param {'tools' | 'models'} kind @param {string} metric @param {(name: string) => string} colorOf
+   */
+  function dailyMix(detail, kind, metric, colorOf) {
+    const days = Array.from({ length: DAILY_DAYS }, (_, index) => {
+      const date = new Date(`${detail.today}T00:00:00Z`);
+      date.setUTCDate(date.getUTCDate() - (DAILY_DAYS - 1 - index));
+      return dayOf(detail, date.toISOString().slice(0, 10));
+    });
+    const column = metric === 'cost' ? 2 : 1;
+    /** @type {(day: PersonDay) => [string, number, number][]} */
+    const rowsOf = day => day[kind === 'tools' ? 4 : 5];
+    /** @type {Map<string, number>} */
+    const sums = new Map();
+    for (const day of days) for (const row of rowsOf(day)) sums.set(row[0], (sums.get(row[0]) || 0) + row[column]);
+    const ranked = [...sums].filter(([name]) => name !== 'other').sort((a, b) => b[1] - a[1]).map(([name]) => name);
+    const own = ranked.slice(0, DAILY_NAMES);
+    // One name left over takes no more room than "other" does.
+    if (ranked.length === DAILY_NAMES + 1 && !sums.has('other')) own.push(ranked[DAILY_NAMES]);
+    /** @type {Map<string, number>} */
+    const used = new Map();
+    // Over all time, so a colour stays with its name.
+    const colors = new Map(detail[kind].map((/** @type {Share} */ { name }) => {
+      const base = colorOf(name);
+      const place = used.get(base) || 0;
+      used.set(base, place + 1);
+      return [name, [base, `color-mix(in oklab, ${base} 58%, #11151b)`, `color-mix(in oklab, ${base} 55%, #fff)`, `color-mix(in oklab, ${base} 34%, #11151b)`][place % 4]];
+    }));
+    colors.delete('other');
+    const list = days.map(day => {
+      /** @type {Map<string, number>} */
+      const parts = new Map(own.map(name => [name, 0]));
+      for (const row of rowsOf(day)) {
+        const name = own.includes(row[0]) ? row[0] : 'other';
+        parts.set(name, (parts.get(name) || 0) + row[column]);
+      }
+      return { date: day[0], total: Number(day[column]), parts: [...parts].filter(([, value]) => value > 0) };
+    });
+    return { days: list, colors, most: Math.max(...list.map(day => day.total)) || 1, names: [...own, ...(list.some(day => day.parts.some(([name]) => name === 'other')) ? ['other'] : [])] };
+  }
+
+  /**
+   * The days each figure below the calendar is about, in the order of DAY_FIGURES. Of the current run
+   * that is the part in the calendar. What lies outside has none to show.
+   * @param {any} detail @returns {string[][]}
+   */
+  function figureDays({ days, streak, peak }) {
+    /** @type {string[][]} */
+    const runs = [];
+    const dates = days.map((/** @type {PersonDay} */ [date]) => date);
+    for (const date of dates) {
+      const run = runs.at(-1);
+      if (run && Date.parse(date) - Date.parse(run[run.length - 1]) === 864e5) run.push(date);
+      else runs.push([date]);
+    }
+    const current = streak.current ? runs.at(-1) || [] : [];
+    const longest = streak.longest === streak.current ? current : runs.filter(run => run.length === streak.longest).at(-1) || [];
+    return [dates, current, longest, dates.filter((/** @type {string} */ date) => date === peak.date)];
+  }
+
+  /**
+   * Tabs become visible, but switching back to an already visible window only gives it focus.
+   * A longer list cannot be replaced with page one until the reader scrolls back up.
+   * @param {Document} document
+   * @param {() => boolean} readingOn
+   * @param {() => void} refresh
+   */
+  function onLeaderboardReturn(document, readingOn, refresh) {
+    function resume() {
+      if (document.hidden) return;
+      if (readingOn()) {
+        document.addEventListener('scroll', resume, true);
+        return;
+      }
+      document.removeEventListener('scroll', resume, true);
+      refresh();
+    }
+    document.addEventListener('visibilitychange', resume);
+    document.defaultView?.addEventListener('focus', resume);
+    document.defaultView?.addEventListener('pageshow', event => { if (event.persisted) resume(); });
+    return resume;
   }
 
   /**
@@ -142,12 +307,20 @@
     /** @type {HTMLDialogElement | null} In the Dashboard a person floats over the ranking instead of replacing it. */
     let float = null;
     let floatPeriod = period;
+    /** The day picked in the calendar of the open person, or ''. */
+    let pickedDay = '';
+    /** Where the keyboard is in the calendar. The newest day until it moves. */
+    let calendarDay = '';
+    /** Which figure below the calendar keeps its days bright, or -1. */
+    let lit = -1;
+    /** @type {'tools' | 'models'} */
+    let dailyKind = 'tools';
     /** @type {Device[] | null} */
     let devices = null;
     let previews = 0;
     const choices = { includePast: true };
     let failure = '';
-    let confirming = false;
+    let confirming = /** @type {'' | 'signOut' | 'leave'} */ ('');
     let busy = false;
     /** @type {Map<number, Promise<string>>} */
     const pictures = new Map();
@@ -173,10 +346,11 @@
     const boardKey = () => `${period}|${sort}|${scope}`;
     const nearRows = () => near.get(`${period}|${sort}`) || [];
     const ownRow = () => nearRows().find(isMe);
+    /** GitHub ids, because a login can be given up and taken by someone else. */
     const following = () => {
       try {
         const saved = JSON.parse(storage.getItem(FOLLOWING_KEY) || '[]');
-        return Array.isArray(saved) ? saved.filter(login => typeof login === 'string') : [];
+        return Array.isArray(saved) ? saved.filter(Number.isSafeInteger) : [];
       } catch {
         return [];
       }
@@ -194,12 +368,12 @@
       return node;
     }
 
-    /** @param {string} className @param {string} label @param {() => void} run @param {...(Node | string | null)} children */
+    /** @param {string} className @param {string} label @param {(event: MouseEvent) => void} run @param {...(Node | string | null)} children */
     function button(className, label, run, ...children) {
       const node = h('button', className, ...(children.length ? children : [label]));
       if (children.length) node.setAttribute('aria-label', label);
       data(node, run);
-      node.addEventListener('click', () => data(node)());
+      node.addEventListener('click', (/** @type {MouseEvent} */ event) => data(node)(event));
       return node;
     }
 
@@ -278,7 +452,6 @@
     const figures = row => (sort === 'cost' ? [formatCost(row.cost), formatFullTokens(row.tokens)] : [formatFullTokens(row.tokens), formatCost(row.cost)]);
     /** @param {number} value A distance, short, in the unit people are ranked by. */
     const ranked = value => (sort === 'cost' ? formatCost : formatTokens)(value);
-    const trendTitle = () => `${t('leaderboard.rankTrend')} · ${t(`leaderboard.sort.${sort}`)}`;
 
     function message() {
       const key = failure || noticeKey(status);
@@ -295,19 +468,33 @@
       const key = boardKey();
       const paged = scope === 'all';
       const held = boards.get(key);
-      if (held?.loading || (!more && !force && held && now() - held.at < STALE_MS)) return;
+      if (!more && !force && held && now() - held.at < STALE_MS) return;
+      if (held?.loading) {
+        if (!more && held.loading === 'more') held.refreshAfterPage = true;
+        return;
+      }
       const place = `${period}|${sort}`;
-      if (held) held.loading = true;
+      if (held) held.loading = more ? 'more' : true;
       else boards.set(key, { loading: true, rows: null });
       try {
-        const offset = more ? held.end : 0;
-        const next = await api.leaderboard('board', { period, sort, scope, offset, logins: following() });
-        // Counted in places, because someone who just left the ranking is missing from the rows.
-        const end = offset + PAGE_SIZE;
-        const done = !paged || end >= next.people;
-        const rows = more ? [...held.rows, ...next.rows.filter((/** @type {any} */ row) => !held.rows.some((/** @type {any} */ old) => old.id === row.id))] : next.rows;
-        boards.set(key, more ? { ...held, rows, end, loading: false, done } : { ...next, end, at: now(), loading: false, done });
-        if (!more) {
+        // Keep retries on the original selection if the reader changes tabs.
+        const query = { period, sort, scope, following: following() };
+        /** @param {number} offset @param {boolean} refresh */
+        const read = (offset, refresh) => api.leaderboard('board', { ...query, offset, refresh });
+        const next = more ? await extendBoard(held, read) : await read(0, Boolean(held?.rows));
+        // The reader may have moved into a later page while the first was in flight.
+        if (!more && key === boardKey() && page === 'board' && readingOn()) {
+          held.loading = false;
+          // Reobserve the end. It may have entered view while loading blocked pagination.
+          paint();
+          resumeBoard();
+          return;
+        }
+        const replaced = !more || next.version !== held.version;
+        boards.set(key, { ...next, loading: false, refreshAfterPage: false,
+          at: replaced ? boardFreshFrom(next.builtAt, now(), Boolean(held?.rows)) : held.at,
+          end: more ? next.end : PAGE_SIZE, done: more ? next.done : !paged || PAGE_SIZE >= next.people });
+        if (replaced) {
           // The ranks moved, so the other lists for this period and sort are out of date too.
           if (JSON.stringify(near.get(place)) !== JSON.stringify(next.near)) {
             for (const [other, board] of boards) if (other !== key && other.startsWith(`${place}|`)) board.at = 0;
@@ -320,12 +507,18 @@
         else boards.delete(key);
         boardError = true;
       }
-      if (key === boardKey() && page === 'board') paint();
+      if (key === boardKey() && page === 'board') {
+        paint();
+        if (more && held.refreshAfterPage) {
+          held.refreshAfterPage = false;
+          resumeBoard();
+        }
+      }
       lookAgainSoon();
     }
 
     /** A new reading starts with the first page again, so it waits while someone is further down. */
-    const readingOn = () => (boards.get(boardKey())?.rows?.length || 0) > PAGE_SIZE && scroller().scrollTop > 0;
+    const readingOn = () => scope === 'all' && boards.get(boardKey())?.end > PAGE_SIZE && scroller().scrollTop > 0;
 
     /** Waits for the first ranking that includes this person, so joining ends with a rank on screen. */
     function lookAgainSoon() {
@@ -341,7 +534,7 @@
       const label = (/** @type {string} */ text) => h('div', 'label-row', h('span', '', text));
       if (status.phase === 'joined') return ownHeadline(board);
       closeHeadline();
-      dom.reconcileChildren(els.headline, [label('DEVELOPERS'),
+      dom.reconcileChildren(els.headline, [label('USERS'),
         h('div', 'leaderboard-mine', h('strong', 'total-number', board?.rows ? Number(board.people).toLocaleString('en-US') : boardError ? '—' : h('span', 'leaderboard-ghost-total ghost-fill')),
           status.phase === 'joining' ? button('leaderboard-join', t('leaderboard.waiting'), () => open('join'))
             : button('leaderboard-join', t(status.phase === 'signed_out' ? 'leaderboard.signInAgain' : 'leaderboard.joinShort'), () => open('join'))),
@@ -404,12 +597,15 @@
       return h('span', `leaderboard-move ${places > 0 ? 'is-up' : ''}`, `${places > 0 ? '▲' : '▼'}${Math.abs(places)}`);
     }
 
+    /** Without the columns that say how ranks moved. */
+    const plain = () => (hasRankTrend(period) ? '' : ' is-plain');
+
     /** @param {any} row */
     function boardRow(row) {
       const [main, second] = figures(row);
-      const node = button(`leaderboard-row${isMe(row) ? ' is-me' : ''}`, `#${row.rank} ${nameOf(row)}, ${main}, ${second}`, () => openPerson(row),
+      const node = button(`leaderboard-row${plain()}${isMe(row) ? ' is-me' : ''}`, `#${row.rank} ${nameOf(row)}, ${main}, ${second}`, () => openPerson(row),
         h('span', `leaderboard-rank${row.rank <= 3 ? ` is-top-${row.rank}` : ''}`, String(row.rank)), avatar(row),
-        h('span', 'leaderboard-name', nameOf(row)), rankChart(44, 16, row.trend || []),
+        h('span', 'leaderboard-name', nameOf(row)), ...(plain() ? [] : [rankChart(44, 16, row.trend || [])]),
         h('span', 'leaderboard-figures', h('b', '', main), h('span', '', second)));
       node.style.setProperty('--leaderboard-tool', options.toolColor(row.tools[0]?.name));
       node.dataset.key = row.login;
@@ -418,9 +614,9 @@
 
     /** The same person as a table row. @param {any} row */
     function wideRow(row) {
-      const node = button(`leaderboard-row is-wide${isMe(row) ? ' is-me' : ''}`, `#${row.rank} ${nameOf(row)}, ${figures(row).join(', ')}`, () => openPerson(row),
-        h('span', `leaderboard-rank${row.rank <= 3 ? ` is-top-${row.rank}` : ''}`, String(row.rank)), move(row.move) || h('span'), avatar(row),
-        h('span', 'leaderboard-who', h('b', '', nameOf(row)), h('span', '', `@${row.login}`)), rankChart(120, 22, row.trend || []), toolMix(row.tools),
+      const node = button(`leaderboard-row is-wide${plain()}${isMe(row) ? ' is-me' : ''}`, `#${row.rank} ${nameOf(row)}, ${figures(row).join(', ')}`, () => openPerson(row),
+        h('span', `leaderboard-rank${row.rank <= 3 ? ` is-top-${row.rank}` : ''}`, String(row.rank)), ...(plain() ? [] : [move(row.move) || h('span')]), avatar(row),
+        h('span', 'leaderboard-who', h('b', '', nameOf(row)), h('span', '', `@${row.login}`)), ...(plain() ? [] : [rankChart(120, 22, row.trend || [])]), toolMix(row.tools),
         ...SORTS.map(id => h('span', `leaderboard-figure${id === sort ? ' is-sorted' : ''}`, id === 'cost' ? formatCost(row.cost) : formatFullTokens(row.tokens))));
       node.style.setProperty('--leaderboard-tool', options.toolColor(row.tools[0]?.name));
       node.dataset.key = row.login;
@@ -453,7 +649,7 @@
     }
 
     function columnHeads() {
-      return h('div', 'leaderboard-row is-wide is-head', h('span'), h('span'), h('span'), h('span'), h('span', '', t('leaderboard.rankTrend')), h('span', '', t('leaderboard.tools')),
+      return h('div', `leaderboard-row is-wide is-head${plain()}`, h('span'), h('span'), h('span'), ...(plain() ? [] : [h('span'), h('span', '', t('leaderboard.rankTrend'))]), h('span', '', t('leaderboard.tools')),
         ...SORTS.map(id => {
           const head_ = button('leaderboard-column', `${t('leaderboard.sort')}: ${t(`leaderboard.sort.${id}`)}`, () => { if (sort !== id) choose(() => { sort = id; }); }, t(`leaderboard.sort.${id}`));
           head_.setAttribute('aria-pressed', String(sort === id));
@@ -469,12 +665,12 @@
 
     /** The places of a list that is loading or has nobody yet. @param {boolean} pending @param {boolean} [offered] whether first place is offered to a visitor */
     function places(pending, offered = false) {
-      const lead = (/** @type {number} */ rank) => [h('span', `leaderboard-rank${rank <= 3 ? ` is-top-${rank}` : ''}`, String(rank)), ...(wide ? [h('span')] : [])];
-      const shape = `leaderboard-row${wide ? ' is-wide' : ''}`;
+      const lead = (/** @type {number} */ rank) => [h('span', `leaderboard-rank${rank <= 3 ? ` is-top-${rank}` : ''}`, String(rank)), ...(wide && !plain() ? [h('span')] : [])];
+      const shape = `leaderboard-row${wide ? ' is-wide' : ''}${plain()}`;
       const first = offered ? [button(`${shape} is-open`, t('leaderboard.joinTitle'), () => open('join'), ...lead(1),
         h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark')), h('span', 'leaderboard-name', t('leaderboard.yourName')), h('span', 'cursor-disclosure-icon'))] : [];
       const rows = Array.from({ length: 9 - first.length }, (_, index) => h('div', `${shape} is-ghost`, ...lead(index + 1 + first.length), h('span', 'leaderboard-avatar ghost-fill'), h('span', '', ghost('name')),
-        ...(wide ? [h('span', '', ghost('name')), h('span', '', ghost('title')), ...SORTS.map(() => h('span', 'leaderboard-figure', ghost('num')))] : [h('span'), h('span', 'leaderboard-figures', ghost('num'))])));
+        ...(plain() ? [] : [h('span', '', wide ? ghost('name') : '')]), ...(wide ? [h('span', '', ghost('title')), ...SORTS.map(() => h('span', 'leaderboard-figure', ghost('num')))] : [h('span', 'leaderboard-figures', ghost('num'))])));
       const list = h('div', `ghost-list${pending ? ' is-pending' : ''}`, ...rows);
       list.setAttribute('aria-hidden', 'true');
       return [...first, list];
@@ -519,7 +715,7 @@
       // Tabs already on the page stay there; a stand-in marks their place.
       const periods = els.panel.contains(els.tabs) ? els.tabs.cloneNode(false) : els.tabs;
       // The rows are matched on their own: putting them into a new list would take them off the page.
-      const holder = h('div', 'leaderboard-list');
+      const holder = h('div', `leaderboard-list${plain()}`);
       holder.dataset.domIsland = 'rows';
       fill(els.panel, h('div', 'leaderboard-tools', scopes, wide ? periods : order), holder, ...(pin ? [pin] : []));
       const list = dom.resolve(holder);
@@ -565,6 +761,8 @@
     /** @param {any} row */
     function openPerson(row) {
       person = { row, detail: null, failed: false };
+      pickedDay = calendarDay = '';
+      lit = -1;
       const asked = person;
       if (wide) openFloat();
       else open('person');
@@ -585,6 +783,7 @@
         dialog.addEventListener('pointerdown', event => { outside = event.target === dialog; });
         dialog.addEventListener('click', event => { if (outside && event.target === dialog) dialog.close(); });
         dialog.addEventListener('close', () => { if (shown) focusRow(person.row.login); });
+        for (const type of ['pointerover', 'focusin']) dialog.addEventListener(type, readUnderPointer);
         els.shell.append(dialog);
         float = dialog;
       }
@@ -596,8 +795,10 @@
 
     /** @param {any} row @param {string} login */
     function identity(row, login) {
+      const joined = row.joined ? new Date(`${row.joined}-01T00:00:00Z`).toLocaleDateString(getLocale(), { year: 'numeric', month: 'long', timeZone: 'UTC' }) : '';
       return h('div', 'leaderboard-identity', avatar(row, 'is-large'), h('span', 'leaderboard-who', h('b', '', nameOf(row)),
-        h('span', '', row.rank ? t('leaderboard.rankLine', { login, rank: row.rank }) : `@${login}`)));
+        h('span', '', button('leaderboard-github', `GitHub @${login}`, () => void api.leaderboard('openProfile', login), h('span', 'about-settings-github-mark'), `@${login}`),
+          joined ? h('span', '', t('leaderboard.joined', { month: joined })) : null)));
     }
 
     /** @param {string} title @param {string} detail @param {...Node} content */
@@ -605,7 +806,7 @@
 
     /** @param {Share[]} rows @param {(row: Share) => [Node | null, string, string, string?]} describe @param {number} [limit] */
     function bars(rows, describe, limit = 5) {
-      const top = rows.slice(0, limit);
+      const top = restLast(rows.slice(0, limit));
       const most = Math.max(1, ...top.map(row => row.tokens));
       return h('div', 'leaderboard-bars', ...top.map(row => {
         const [icon, name, color, note = formatCost(row.cost)] = describe(row);
@@ -617,21 +818,40 @@
       }));
     }
 
+    /** The rank of a period, with how it moved beside it. @param {any} place @param {number[]} ranks */
+    function placeRow(place, ranks) {
+      // A rank that never changed says nothing.
+      const line = new Set(ranks).size > 1 ? rankLine(ranks, RISE.width, RISE.height) : '';
+      return h('div', 'leaderboard-mine', h('strong', 'total-number', place.rank ? Number(place.rank).toLocaleString('en-US') : '—'),
+        h('span', 'leaderboard-people', place.people ? `/ ${Number(place.people).toLocaleString('en-US')}` : ''), move(place.move), h('span', 'leaderboard-rise', ...(line ? riseChart(line) : [])));
+    }
+    /** @param {any} detail @param {string} period */
+    const ranksOf = (detail, period) => (detail?.trend[sort][period === 'all' ? 'all' : 'month'] || []).map((/** @type {any} */ entry) => entry[1]);
+    /** @param {number[]} ranks */
+    const bestOf = ranks => (new Set(ranks).size > 1 ? t('leaderboard.best', { rank: Math.min(...ranks) }) : '');
+    /** @param {any} place */
+    const facts = place => h('div', 'leaderboard-facts', ...SORTS.map(id => h('span', '',
+      h('b', '', place.tokens === undefined ? '—' : id === 'cost' ? formatCost(place.cost) : formatFullTokens(place.tokens)), t(`leaderboard.sort.${id}`))));
+    /** @param {string} period */
+    const periodName = period => t(PERIOD_NAMES[period][wide ? 1 : 0]);
+
     function paintPerson() {
       const { row, detail, failed } = person;
-      const mine = isMe(row);
-      const followed = following().includes(row.login);
+      // Whoever is on screen: a login can have changed hands since the ranking was read.
+      const { id } = detail || row;
+      const mine = isMe({ id });
+      const followed = following().includes(id);
       const action = mine ? button('leaderboard-link', t('leaderboard.manage'), () => { float?.close(); open('manage'); })
-        : button('leaderboard-link', t(followed ? 'leaderboard.unfollow' : 'leaderboard.follow'), () => {
-          storage.setItem(FOLLOWING_KEY, JSON.stringify(followed ? following().filter(login => login !== row.login) : [...following(), row.login]));
+        : button(`leaderboard-link leaderboard-follow${followed ? ' is-followed' : ''}`, t(followed ? 'leaderboard.unfollow' : 'leaderboard.follow'), () => {
+          storage.setItem(FOLLOWING_KEY, JSON.stringify(followed ? following().filter(other => other !== id) : [...following(), id]));
           for (const key of boards.keys()) if (key.endsWith('|following')) boards.delete(key);
           paint();
         });
       if (wide) return paintWidePerson(action);
-      const now_ = detail?.periods[sort][period] || row;
-      const content = [head(t('views.leaderboard'), action), identity({ ...row, ...detail, rank: now_.rank }, row.login),
-        h('div', 'leaderboard-facts', ...[[formatFullTokens(now_.tokens), 'tokens'], [formatCost(now_.cost), 'cost']]
-          .map(([value, id]) => h('span', '', h('b', '', value), t(`leaderboard.sort.${id}`))))];
+      const place = detail?.periods[sort][period] || row;
+      const ranks = ranksOf(detail, period);
+      const content = [head(t('views.leaderboard'), action), identity({ ...row, ...detail }, row.login),
+        section(periodName(period), bestOf(ranks), placeRow(place, ranks)), facts(place)];
       const me = ownRow();
       if (me && !mine) {
         const value = /** @type {'tokens' | 'cost'} */ (sort);
@@ -639,17 +859,11 @@
         content.push(h('p', 'leaderboard-line', t(gap >= 0 ? 'leaderboard.more' : 'leaderboard.less', { value: ranked(Math.abs(gap)) })));
       }
       if (failed) content.push(h('p', 'leaderboard-empty', t('leaderboard.errorUnavailable')));
-      else if (!detail) {
-        content.push(section(trendTitle(), '', h('div', 'home-ghost-plot leaderboard-ghost-plot')), section(t('leaderboard.halfYear'), '', heatmap(unread(), HEATMAP_DAYS)),
-          section(t('leaderboard.tools'), t('leaderboard.allTime'), ghostBars()), section(t('leaderboard.models'), t('leaderboard.allTime'), ghostBars()));
-      } else {
-        const ranks = detail.trend[sort][period === 'all' ? 'all' : 'month'].map((/** @type {any} */ entry) => entry[1]);
-        if (ranks.length > 1) content.push(section(trendTitle(), t('leaderboard.best', { rank: Math.min(...ranks) }), rankChart(310, 46, ranks)));
-        content.push(section(t('leaderboard.halfYear'), t('leaderboard.streak', { days: detail.streak.current }), heatmap(detail, HEATMAP_DAYS)));
-        content.push(section(t('leaderboard.tools'), t('leaderboard.allTime'), bars(detail.tools, ({ name }) => [toolIcon(name), options.toolLabel(name), options.toolColor(name)])));
-        content.push(section(t('leaderboard.models'), t('leaderboard.allTime'), bars(detail.models, ({ name }) => [modelIcon(name), modelName(name), 'var(--muted)'])));
+      else {
+        const lists = detail ? shares(detail, period, 5).slice(0, 2) : ['leaderboard.tools', 'leaderboard.models'].map(label => /** @type {[string, Node]} */ ([t(label), ghostBars()]));
+        content.push(section(t('leaderboard.halfYear'), detail ? t('leaderboard.streak', { days: detail.streak.current }) : '', heatmap(detail || unread(), HEATMAP_DAYS)),
+          ...(pickedDay ? [pickedLine(detail, period)] : []), ...lists.map(([title, rows]) => section(title, pickedDay ? '' : periodName(period), rows)));
       }
-      content.push(button('leaderboard-link leaderboard-github', 'GitHub', () => void api.leaderboard('openProfile', row.login), h('span', 'about-settings-github-mark'), `github.com/${row.login}`));
       fill(els.panel, ...content);
     }
 
@@ -665,7 +879,125 @@
       const canvas = h('div', 'home-activity-canvas leaderboard-heatmap');
       canvas.innerHTML = charts.heatmapSvg(map, { radius: cell / 5, monthLabel: (/** @type {any} */ month) => options.monthLabel(month.label),
         titleOf: (/** @type {any} */ cell) => `${shortDate(cell.date)} · ${formatTokens(cell.tokens)}` });
+      if (person.detail) {
+        const cells = [...canvas.querySelectorAll('.heat')];
+        const stop = cells.find(cell => cell.dataset.d === calendarDay) || cells[cells.length - 1];
+        for (const cell of cells) {
+          const { d: date, t: tokens } = cell.dataset;
+          cell.classList.toggle('is-picked', date === pickedDay);
+          for (const [name, value] of [['role', 'button'], ['tabindex', cell === stop ? '0' : '-1'], ['aria-pressed', String(date === pickedDay)], ['aria-label', `${shortDate(date)} · ${formatTokens(Number(tokens))}`]]) cell.setAttribute(name, value);
+        }
+        light(canvas, detail, lit);
+      }
+      // The first canvas stays in the page, also when it was drawn before the days arrived.
+      canvas.addEventListener('click', (/** @type {any} */ event) => pickDay(event.target.closest('.heat')));
+      canvas.addEventListener('keydown', walkDays);
       return canvas;
+    }
+
+    /** A second time brings the period back. @param {any} cell */
+    function pickDay(cell) {
+      if (!cell || !person.detail) return;
+      const date = calendarDay = cell.dataset.d;
+      pickedDay = date === pickedDay ? '' : date;
+      paintPerson();
+    }
+
+    /** One stop for the Tab key. The arrows go through the days, a week to each side. @param {any} event */
+    function walkDays(event) {
+      const from = event.target.closest('.heat');
+      if (!from || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const picks = event.key === 'Enter' || event.key === ' ';
+      /** @type {Record<string, number>} */
+      const steps = { ArrowLeft: -7, ArrowRight: 7, ArrowUp: -1, ArrowDown: 1, Home: -Infinity, End: Infinity };
+      if (!picks && !steps[event.key]) return;
+      event.preventDefault();
+      if (picks) return event.repeat ? undefined : pickDay(from);
+      const cells = [...event.currentTarget.querySelectorAll('.heat')];
+      const to = cells[Math.max(0, Math.min(cells.length - 1, cells.indexOf(from) + steps[event.key]))];
+      calendarDay = to.dataset.d;
+      from.setAttribute('tabindex', '-1');
+      to.setAttribute('tabindex', '0');
+      to.focus();
+    }
+
+    /** Leaves only the days of one figure bright. -1 brings all of them back. @param {any} canvas @param {any} detail @param {number} at */
+    function light(canvas, detail, at) {
+      const bright = new Set(figureDays(detail)[at]);
+      canvas.classList.toggle('is-lit', bright.size > 0);
+      for (const cell of canvas.querySelectorAll('.heat')) cell.classList.toggle('is-on', bright.has(cell.dataset.d));
+    }
+
+    /** The dates of the figure that is lit. @param {any} detail @param {number} at */
+    function rangeText(detail, at) {
+      const dates = at > 0 ? figureDays(detail)[at] : [];
+      return [...new Set([dates[0], dates.at(-1)])].flatMap(date => (date ? [shortDate(date)] : [])).join(' – ');
+    }
+
+    /** A day or a figure under the pointer, or with the focus, is read out in the heading of its card. @param {any} event */
+    function readUnderPointer(event) {
+      const { detail } = person;
+      const root = float?.firstElementChild;
+      if (!detail || !root) return;
+      const figure = event.target.closest('.leaderboard-day-figures button:enabled');
+      const at = figure ? [...figure.parentElement.children].indexOf(figure) : lit;
+      light(root.querySelector('.leaderboard-heatmap'), detail, at);
+      const cell = event.target.closest('.heat');
+      /** @type {HTMLElement} */ (root.querySelector('.leaderboard-range')).textContent = cell ? `${shortDate(cell.dataset.d)} · ${formatTokens(Number(cell.dataset.t))}` : rangeText(detail, at);
+      const bar = event.target.closest('.leaderboard-daily > div > span');
+      /** @type {HTMLElement} */ (root.querySelector('.leaderboard-daily-read')).textContent = bar?.dataset.read || '';
+    }
+
+    /** The day picked in the calendar, and the way back to the period. @param {any} detail @param {string} period */
+    function pickedLine(detail, period) {
+      const [date, tokens, cost, messages] = dayOf(detail, pickedDay);
+      return h('div', 'leaderboard-picked', h('b', '', shortDate(date)), h('span', '', formatFullTokens(tokens)), h('span', '', formatCost(cost)),
+        // A day without tokens is not in the list, and may have had messages.
+        wide && tokens ? h('span', '', `${t('dashboard.stat.messages')} ${messages.toLocaleString('en-US')}`) : null,
+        button('leaderboard-link', periodName(period), () => { pickedDay = ''; paintPerson(); }));
+    }
+
+    /** Tools and models of a period, or of the day picked. @param {any} detail @param {string} period @param {number} limit @returns {[string, Node][]} */
+    function shares(detail, period, limit) {
+      const mix = mixOf(detail, period, pickedDay);
+      if (!mix?.totals.tokens) return [];
+      return [
+        [t('leaderboard.tools'), bars(mix.tools, ({ name }) => [toolIcon(name), options.toolLabel(name), options.toolColor(name)], limit)],
+        [t('leaderboard.models'), bars(mix.models, ({ name }) => [modelIcon(name), modelName(name), name === 'other' ? 'var(--muted)' : charts.modelColor(name)], limit)]
+      ];
+    }
+
+    /** The same tokens by type, drawn like the Dashboard's overview. @param {any} totals */
+    function typeBar(totals) {
+      const types = TOKEN_TYPES.filter(([key]) => totals[key] > 0);
+      const prompt = totals.input + totals.cacheRead + totals.cacheWrite;
+      const rate = new Intl.NumberFormat(getLocale(), { style: 'percent', maximumFractionDigits: 1 }).format(totals.cacheRead / (prompt || 1));
+      const swatch = (/** @type {string} */ className, /** @type {string} */ kind) => h('span', `${className} dash-token-swatch kind-${kind}`);
+      return h('div', 'leaderboard-types', h('div', 'dash-ribbon', ...types.map(([key, kind]) => {
+        const part = swatch('dash-ribbon-seg', kind);
+        part.style.setProperty('--seg-weight', String(totals[key] / totals.tokens * 1000));
+        return part;
+      })), h('div', 'dash-hero-legend', h('div', 'dash-anatomy', ...types.map(([key, kind, label]) => h('span', 'dash-anatomy-item', swatch('dash-anatomy-dot', kind), t(label), h('strong', '', formatTokens(totals[key]))))),
+        prompt ? h('span', 'dash-hero-meta-item', h('span', 'dash-hero-metric-label dash-hero-metric-cache', t('dashboard.hero.cacheHit')), h('strong', 'dash-hero-meta-v', rate)) : null));
+    }
+
+    /** @param {any} detail */
+    function dailyChart(detail) {
+      const nameFor = dailyKind === 'tools' ? options.toolLabel : modelName;
+      const { days, names, colors, most } = dailyMix(detail, dailyKind, sort, dailyKind === 'tools' ? options.toolColor : charts.modelColor);
+      const paintIn = (/** @type {any} */ node, /** @type {string} */ name) => { node.style.setProperty('--leaderboard-tool', colors.get(name) || 'var(--muted)'); return node; };
+      return h('div', 'leaderboard-daily', h('div', '', ...days.map(day => {
+        const column = h('i', '', ...day.parts.map(([name, value]) => {
+          const part = paintIn(h('u'), name);
+          // Below 1 in all, flex-grow would leave a part of the bar empty.
+          part.style.flexGrow = String(value / day.total * 100);
+          return part;
+        }));
+        column.style.height = `${day.total / most * 100}%`;
+        const slot = h('span', '', column);
+        slot.dataset.read = [`${shortDate(day.date)} · ${ranked(day.total)}`, ...day.parts.slice(0, 2).map(([name, value]) => `${nameFor(name)} ${ranked(value)}`)].join('   ');
+        return slot;
+      })), h('p', '', h('span', '', shortDate(days[0].date)), ...names.map(name => paintIn(h('b', '', nameFor(name)), name)), h('span', '', shortDate(days[days.length - 1].date))));
     }
 
     /** The Dashboard has room for the whole year and every figure at once. @param {HTMLElement} action */
@@ -674,46 +1006,49 @@
       const dialog = /** @type {HTMLDialogElement} */ (float);
       const body = /** @type {HTMLElement} */ (dialog.firstElementChild);
       /** @type {any} The row is from the period the ranking shows. */
-      const standing_ = detail?.periods[sort][floatPeriod] || (floatPeriod === period ? row : {});
+      const place = detail?.periods[sort][floatPeriod] || (floatPeriod === period ? row : {});
       const close = button('leaderboard-close', t('settings.appUpdate.close'), () => dialog.close(), h('span'));
-      const tabs = h('div', 'seg', ...[...els.tabs.querySelectorAll('[data-scope]')].map(source => {
-        const id = /** @type {HTMLElement} */ (source).dataset.scope || '';
-        const tab = button(`seg-btn${id === floatPeriod ? ' active' : ''}`, source.textContent || '', () => { floatPeriod = id; paintPerson(); });
-        tab.setAttribute('aria-pressed', String(id === floatPeriod));
+      const segments = (/** @type {string} */ className, /** @type {[string, string][]} */ entries, /** @type {string} */ active, /** @type {(id: any) => void} */ choose) => h('div', className, ...entries.map(([id, label]) => {
+        const tab = button(`seg-btn${id === active ? ' active' : ''}`, label, () => { choose(id); paintPerson(); });
+        tab.setAttribute('aria-pressed', String(id === active));
         tab.dataset.key = id;
         return tab;
       }));
-      const amount = (/** @type {string} */ id) => (standing_.tokens === undefined ? '—' : id === 'cost' ? formatCost(standing_.cost) : formatFullTokens(standing_.tokens));
+      const tabs = segments('seg', [...els.tabs.querySelectorAll('[data-scope]')].map(source => [/** @type {HTMLElement} */ (source).dataset.scope || '', source.textContent || '']), floatPeriod, id => { floatPeriod = id; pickedDay = ''; });
+      const kinds = segments('seg seg--xs', [['tools', t('leaderboard.tools')], ['models', t('leaderboard.models')]], dailyKind, id => { dailyKind = id; });
       const card = (/** @type {string} */ className, /** @type {Node[]} */ ...content) => h('section', `dash-glass-card ${className}`, ...content);
-      const who = identity({ ...row, ...detail, rank: 0 }, row.login);
+      const title = (/** @type {string} */ text, /** @type {Node[]} */ ...rest) => h('div', 'dash-section-head', h('h2', 'dash-section-title', text), ...rest);
+      const figures = (/** @type {string} */ className, /** @type {[string, string | Node][]} */ entries) => h('div', className, ...entries.map(([label, value]) => h('span', '', h('b', '', value), t(label))));
+      const who = identity({ ...row, ...detail }, row.login);
       who.append(action);
-      const ranks = (detail?.trend[sort][floatPeriod === 'all' ? 'all' : 'month'] || []).map((/** @type {any} */ entry) => entry[1]);
-      const line = rankLine(ranks, RISE.width, RISE.height);
-      const place = h('div', 'leaderboard-mine', h('strong', 'total-number', standing_.rank ? Number(standing_.rank).toLocaleString('en-US') : '—'),
-        h('span', 'leaderboard-people', standing_.people ? `/ ${Number(standing_.people).toLocaleString('en-US')}` : ''), h('span', 'leaderboard-rise', ...(line ? riseChart(line) : [])));
-      const facts = h('div', 'leaderboard-facts', ...SORTS.map(id => h('span', '', h('b', '', amount(id)), t(`leaderboard.sort.${id}`))));
-      const content = [h('div', 'leaderboard-close-row', close), h('div', 'leaderboard-float-head', who, tabs), h('div', 'leaderboard-profile', card('', facts),
-        card('', h('div', 'dash-section-head', h('h2', 'dash-section-title', trendTitle()), h('span', 'dash-surface-sub', ranks.length ? t('leaderboard.best', { rank: Math.min(...ranks) }) : '')), place))];
-      const finish = (/** @type {Node[]} */ ...rest) => { fill(body, ...content, ...rest); wide?.onPaint(dom.resolve(tabs)); };
+      const { totals } = detail || {};
+      const ranks = ranksOf(detail, floatPeriod);
+      const content = [h('div', 'leaderboard-close-row', close),
+        h('div', 'leaderboard-float-head', who, figures('leaderboard-totals', [['dashboard.stat.totalTokens', totals ? formatTokens(totals.tokens) : ghost('num')], ['dashboard.stat.totalCost', totals ? formatCost(totals.cost) : ghost('num')], ['dashboard.stat.messages', totals ? formatTokens(totals.messages) : ghost('num')]])),
+        h('div', 'leaderboard-profile',
+          card('leaderboard-standing', tabs, placeRow(place, ranks), h('p', 'dash-surface-sub', bestOf(ranks)), facts(place)),
+          card('', title(`${t('periodRange.last30')} · ${t(`leaderboard.sort.${sort}`)}`, h('span', 'dash-surface-sub leaderboard-daily-read'), kinds), detail ? dailyChart(detail) : h('div', 'home-ghost-plot leaderboard-daily')))];
+      const finish = (/** @type {Node[]} */ ...rest) => { fill(body, ...content, ...rest); wide?.onPaint(dom.resolve(tabs)); wide?.onPaint(dom.resolve(kinds)); };
       if (failed) return finish(h('p', 'leaderboard-empty', t('leaderboard.errorUnavailable')));
       const legend = h('span', 'dash-heat-legend', h('span', 'dash-heat-legend-label', t('home.less')), ...[0, 1, 2, 3, 4].map(level => h('span', `dash-heat-legend-swatch lvl-${level}`)), h('span', 'dash-heat-legend-label', t('home.more')));
-      const statCards = (/** @type {[string, string | Node][]} */ entries) => h('div', 'dash-cards', ...entries.map(([label, value]) => h('div', 'dash-card', h('span', 'dash-card-v', value), h('span', 'dash-card-k', t(label)))));
-      const calendar = (/** @type {any} */ days) => card('', h('div', 'dash-section-head', h('h2', 'dash-section-title', t('dashboard.heatmap.title')), legend), heatmap(days, WIDE_HEATMAP_DAYS, Math.max(8, (body.clientWidth - 92) / 54 - 4), 4));
-      if (!detail) {
-        return finish(statCards(STATS.map(label => [label, ghost('num')])), calendar(unread()),
-          h('div', 'leaderboard-shares', ...['leaderboard.tools', 'leaderboard.models', 'dashboard.anatomy.title'].map(label => card('', section(t(label), t('leaderboard.allTime'), ghostBars())))));
-      }
-
-      const { totals, streak, peak, activeDays } = detail;
-      const stats = [formatTokens(totals.tokens), formatCost(totals.cost), activeDays, streak.current, streak.longest, formatTokens(peak.tokens), modelName(detail.models[0]?.name || '—'), formatTokens(totals.messages)];
-      const parts = [['input', 'dashboard.anatomy.input'], ['cacheRead', 'dashboard.anatomy.cacheRead'], ['cacheWrite', 'dashboard.anatomy.cacheWrite'], ['output', 'leaderboard.output'], ['unclassified', 'dashboard.tooltip.unclassified']]
-        .map(([key, label]) => ({ name: t(label), tokens: totals[key], cost: 0 })).filter(part => part.tokens > 0).sort((a, b) => b.tokens - a.tokens);
-      const share = (/** @type {number} */ tokens) => new Intl.NumberFormat(getLocale(), { style: 'percent', maximumFractionDigits: 1 }).format(tokens / (totals.tokens || 1));
-      finish(statCards(STATS.map((label, index) => [label, String(stats[index])])), calendar(detail),
-        h('div', 'leaderboard-shares',
-          card('', section(t('leaderboard.tools'), t('leaderboard.allTime'), bars(detail.tools, ({ name }) => [toolIcon(name), options.toolLabel(name), options.toolColor(name)], 8))),
-          card('', section(t('leaderboard.models'), t('leaderboard.allTime'), bars(detail.models, ({ name }) => [modelIcon(name), modelName(name), 'var(--muted)'], 8))),
-          card('', section(t('dashboard.anatomy.title'), t('leaderboard.allTime'), bars(parts, ({ name, tokens }) => [null, name, 'var(--chart-color)', share(tokens)])))));
+      const days = detail ? figureDays(detail) : [];
+      const values = detail ? [detail.activeDays, detail.streak.current, detail.streak.longest, formatTokens(detail.peak.tokens)] : [];
+      const calendar = card('leaderboard-calendar', title(t('dashboard.heatmap.title'), h('span', 'dash-surface-sub leaderboard-range', detail ? rangeText(detail, lit) : ''), legend),
+        heatmap(detail || unread(), WIDE_HEATMAP_DAYS, Math.max(8, (body.clientWidth - 92) / 54 - 4), 4),
+        h('div', 'leaderboard-day-figures', ...DAY_FIGURES.map((label, index) => {
+          const figure = button('', t(label), () => { lit = lit === index ? -1 : index; paintPerson(); }, h('b', '', detail ? String(values[index]) : ghost('num')), h('span', '', t(label)));
+          figure.removeAttribute('aria-label');
+          figure.setAttribute('aria-pressed', String(lit === index));
+          figure.disabled = !days[index]?.length;
+          return figure;
+        })));
+      const mix = detail && mixOf(detail, floatPeriod, pickedDay);
+      const during = pickedDay ? '' : periodName(floatPeriod);
+      const types = detail ? mix?.totals.tokens && typeBar(mix.totals) : h('div', 'leaderboard-types ghost-list is-pending', h('div', 'dash-ribbon'), ghost('name'));
+      const lists = detail ? shares(detail, floatPeriod, 6) : ['leaderboard.tools', 'leaderboard.models'].map(label => /** @type {[string, Node]} */ ([t(label), ghostBars()]));
+      finish(calendar, ...(pickedDay ? [pickedLine(detail, floatPeriod)] : []),
+        ...(types ? [card('', section(t('dashboard.anatomy.title'), during, types))] : []),
+        h('div', 'leaderboard-shares', ...lists.map(([label, rows]) => card('', section(label, during, rows)))));
     }
 
     /** @param {string} name */
@@ -887,16 +1222,35 @@
         toggle('showLive', status.showLive, checked => void run(() => api.leaderboard('setShowLive', checked))),
         section(t('leaderboard.devices'), t('leaderboard.onlyYou'), ...deviceRows(false), h('p', 'leaderboard-line', t('leaderboard.devicesNote'))),
         sentLink(),
-        confirming ? h('div', 'leaderboard-confirm', h('p', 'leaderboard-line', t('leaderboard.leaveNote')), h('div', '',
-          button('leaderboard-retry', t('leaderboard.cancel'), () => { confirming = false; paint(); }),
-          button('leaderboard-retry is-danger', t('leaderboard.leaveConfirm'), () => void run(async () => {
-            const next = await api.leaderboard('leave');
+        ending());
+    }
+
+    /** The two ways out. Pressing one says what it does, and the same row then holds the answers. */
+    function ending() {
+      /** @param {'' | 'signOut' | 'leave'} action */
+      const ask = action => { confirming = action; paint(); scroller().scrollTop = scroller().scrollHeight; };
+      const action = confirming;
+      if (!action) {
+        return h('div', 'leaderboard-ending', h('div', '',
+          button('leaderboard-retry leaderboard-sign-out', t('leaderboard.signOut'), () => ask('signOut')),
+          button('leaderboard-retry is-danger', t('leaderboard.leave'), () => ask('leave'))));
+      }
+      const answers = [
+        button('leaderboard-retry', t('leaderboard.cancel'), () => ask('')),
+        button(`leaderboard-retry${action === 'leave' ? ' is-danger' : ''}`, t(`leaderboard.${action}Confirm`), event => {
+          // The second half of a double click on the button that was here before.
+          if (event.detail > 1) return;
+          void run(async () => {
+            const next = await api.leaderboard(action);
             boards.clear();
             near.clear();
             devices = null;
             return next;
-          }))))
-          : button('leaderboard-link leaderboard-leave', t('leaderboard.leave'), () => { confirming = true; paint(); scroller().scrollTop = scroller().scrollHeight; }));
+          });
+        })
+      ];
+      for (const answer of answers) answer.disabled = busy;
+      return h('div', 'leaderboard-ending', h('p', 'leaderboard-line', t(`leaderboard.${action}Note`)), h('div', '', ...answers));
     }
 
     // ---- Page ------------------------------------------------------------------
@@ -943,13 +1297,13 @@
       if (page === 'board') boardScroll = scroller().scrollTop;
       const from = page === 'person' ? person?.row.login : '';
       page = next;
-      confirming = false;
+      confirming = '';
       failure = '';
       if (next === 'join' && !back) devices = null;
       paint();
       scroller().scrollTop = next === 'board' ? boardScroll : 0;
       if (next === 'board') {
-        if (!readingOn()) void loadBoard();
+        resumeBoard();
         if (from) focusRow(from);
       } else if (back) {
         // The choices made on that page are still there, so it is not loaded again.
@@ -988,6 +1342,9 @@
       const tab = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (event.target).closest('[data-scope]'));
       if (tab && tab.dataset.scope !== period) choose(() => { period = tab.dataset.scope || 'month'; });
     });
+    const resumeBoard = onLeaderboardReturn(document, readingOn, () => {
+      if (shown && page === 'board') void loadBoard();
+    });
     api.onLeaderboardPush(accept);
     void api.leaderboard('status').then(accept, () => {});
 
@@ -1021,5 +1378,5 @@
     };
   }
 
-  return { costFormatter, createLeaderboardView, latestDay, noticeKey, rankLine };
+  return { boardFreshFrom, costFormatter, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, hasRankTrend, latestDay, mixOf, noticeKey, onLeaderboardReturn, rankLine };
 });

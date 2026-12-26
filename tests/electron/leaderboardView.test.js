@@ -7,7 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { connectLeaderboard, leaderboardUrl } = require('../../src/electron/leaderboard/index.mts');
 const domApi = require('../../src/electron/renderer/domReconcile');
-const { costFormatter, createLeaderboardView, latestDay, noticeKey, rankLine } = require('../../src/electron/renderer/leaderboardView');
+const { boardFreshFrom, costFormatter, createLeaderboardView, dailyMix, extendBoard, figureDays, latestDay, mixOf, noticeKey, rankLine } = require('../../src/electron/renderer/leaderboardView');
 const { translate } = require('../../src/electron/renderer/i18n');
 const { Element } = require('../helpers/notchPanel');
 
@@ -54,6 +54,9 @@ test('the preview adds up the newest day of the devices that count', () => {
   const device = (included, date, tokens) => ({ included, latest: { date, tools: [{ name: 'codex', tokens, cost: tokens / 10 }], models: [{ name: 'other', tokens, cost: 0 }] } });
   const day = latestDay([device(true, '2026-12-23', 5), device(true, '2026-12-23', 7), device(true, '2026-12-20', 100), device(false, '2026-12-23', 1000)]);
   assert.deepEqual(day, { date: '2026-12-23', tools: [{ name: 'codex', tokens: 12, cost: 1.2 }], models: [{ name: 'other', tokens: 12, cost: 0 }] });
+  const mixed = device(true, '2026-12-23', 5);
+  mixed.latest.models.push({ name: 'gpt-5.5', tokens: 3, cost: 0 }, { name: 'gpt-5.4', tokens: 4, cost: 0 });
+  assert.deepEqual(latestDay([mixed]).models.map(row => row.name), ['gpt-5.4', 'gpt-5.5', 'other'], 'what has no public name comes last');
   assert.equal(latestDay([device(false, '2026-12-23', 5)]), null);
   assert.equal(latestDay([device(true, '2026-12-23', 5)], '2026-12-24'), null, 'from before joining');
 });
@@ -83,6 +86,50 @@ test('costs keep cents only while they are small in the currency shown', () => {
   assert.match(format(64.877), /^HK\$\d{3}$/);
 });
 
+/** @type {(date: string, tokens: number, tools?: [string, number, number][]) => any[]} */
+const personDay = (date, tokens, tools = [['codex', tokens, tokens / 100]]) => [date, tokens, tokens / 100, 3, tools, [['gpt', tokens, tokens / 100]], [1, 2, 3, 4, 5]];
+const personPage = (values) => ({ id: 1, login: 'dev-1', name: '', joined: '2026-07', today: '2026-07-30', streak: { current: 0, longest: 0 }, peak: { date: '' }, days: [],
+  periods: { tokens: {}, cost: {} }, trend: { tokens: { month: [], all: [] }, cost: { month: [], all: [] } }, mixes: {}, tools: [], models: [], totals: { tokens: 0 }, ...values });
+
+test('a period and a picked day are made of the same parts', () => {
+  const month = { totals: { tokens: 9 }, tools: [], models: [] };
+  const detail = { totals: { tokens: 12 }, tools: [], models: [], mixes: { month }, days: [personDay('2026-07-30', 100)] };
+  assert.equal(mixOf(detail, 'all'), detail);
+  assert.equal(mixOf(detail, 'month'), month);
+  assert.equal(mixOf(detail, 'day'), undefined, 'nothing used in this period');
+  assert.deepEqual(mixOf(detail, 'month', '2026-07-30'), {
+    totals: { tokens: 100, cost: 1, messages: 3, input: 1, output: 2, cacheRead: 3, cacheWrite: 4, unclassified: 5 },
+    tools: [{ name: 'codex', tokens: 100, cost: 1 }], models: [{ name: 'gpt', tokens: 100, cost: 1 }]
+  });
+  assert.equal(mixOf(detail, 'month', '2026-07-29').totals.tokens, 0, 'a day without usage');
+});
+
+test('the daily chart covers thirty days and groups all but the largest names', () => {
+  const names = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const rows = names.map((name, index) => [name, 60 - index * 10, index]);
+  const chart = (used, metric = 'tokens') => dailyMix({
+    today: '2026-07-30', tools: names.map(name => ({ name })),
+    days: [personDay('2026-06-30', 999, [['old', 999, 1]]), personDay('2026-07-30', 210, used)]
+  }, 'tools', metric, () => '#abc');
+  const { days, names: shown, colors, most } = chart(rows);
+  assert.deepEqual([days.length, days[0].date, days[0].total, days.at(-1).date, most], [30, '2026-07-01', 0, '2026-07-30', 210]);
+  assert.deepEqual(shown, ['a', 'b', 'c', 'd', 'other']);
+  assert.deepEqual(days.at(-1).parts, [['a', 60], ['b', 50], ['c', 40], ['d', 30], ['other', 30]]);
+  assert.equal(new Set(['a', 'b', 'c', 'd'].map(name => colors.get(name))).size, 4, 'one brand, four shades');
+  assert.deepEqual(chart(rows.slice(0, 5)).names, ['a', 'b', 'c', 'd', 'e'], 'a single name left over keeps its own');
+  assert.deepEqual(chart(rows, 'cost').names, ['f', 'e', 'd', 'c', 'other']);
+});
+
+test('each figure below the calendar points at its own days', () => {
+  const days = ['2026-07-20', '2026-07-21', '2026-07-22', '2026-07-29', '2026-07-30'].map((date, index) => personDay(date, index));
+  const [all, current, longest, peak] = figureDays({ days, streak: { current: 2, longest: 3 }, peak: { date: '2026-07-30' } });
+  assert.equal(all.length, 5);
+  assert.deepEqual([current, longest, peak], [['2026-07-29', '2026-07-30'], ['2026-07-20', '2026-07-21', '2026-07-22'], ['2026-07-30']]);
+  // The current run began before the calendar does, and the best day is older than it.
+  assert.deepEqual(figureDays({ days, streak: { current: 400, longest: 400 }, peak: { date: '2025-01-01' } }).slice(1), [current, current, []]);
+  assert.deepEqual(figureDays({ days, streak: { current: 0, longest: 90 }, peak: { date: '' } }).slice(1), [[], [], []]);
+});
+
 test('the rank line puts the best rank on top and needs two points', () => {
   assert.equal(rankLine([4], 44, 16), '');
   assert.equal(rankLine([5, 1], 44, 16), 'M2,13.5C21.5,13.5 21.5,2.5 41,2.5');
@@ -90,13 +137,19 @@ test('the rank line puts the best rank on top and needs two points', () => {
 });
 
 /** The page over a ranking of `people` places; those in `gone` left since it was built. `me` is this person's place. */
-async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devices = [] } = {}) {
-  const document = { activeElement: null, hidden: false };
+async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = [], devices = [] } = {}) {
+  const document = Object.assign(new EventTarget(), { activeElement: null, hidden: false, defaultView: new EventTarget() });
   document.createElementNS = (_space, tag) => document.createElement(tag);
   document.createElement = tag => {
     const node = new Element(tag, document);
     // An attribute, as in a real page.
     Object.defineProperty(node, 'disabled', { get: () => node.getAttribute('disabled') !== undefined, set: on => { if (on) node.setAttribute('disabled', ''); else node.removeAttribute('disabled'); } });
+    Object.defineProperty(node, 'innerHTML', { set(days) { node.append(...days.map(({ date, tokens }) => {
+      const cell = document.createElement('rect');
+      cell.setAttribute('class', 'heat');
+      Object.assign(cell.dataset, { d: date, t: tokens });
+      return cell;
+    })); } });
     const append = node.append.bind(node);
     node.append = (...children) => append(...children.map(child => {
       if (typeof child !== 'string') return child;
@@ -116,7 +169,7 @@ async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devic
   t.after(() => { delete global.IntersectionObserver; });
   const settle = () => new Promise(resolve => { setImmediate(resolve); });
   const place = index => ({ id: index + 1, login: `dev-${index + 1}`, name: '', rank: index + 1, tokens: 1000 - index, cost: 1, trend, tools: [] });
-  const page = { watched, offsets: [], previews: 0, time: 1e6, language: 'en', panel, headline, settle,
+  const page = { watched, offsets: [], saved: null, previews: 0, time: 1e6, language: 'en', document, panel, headline, tabs, settle,
     rows: () => panel.querySelector('.leaderboard-list').children.filter(node => node.classList.contains('leaderboard-row')),
     scrollTo(top) { panel.querySelector('.leaderboard-list').scrollTop = top; },
     async scrollOn() { page.scrollTo(500); watched[0].seen([{ isIntersecting: true }]); await settle(); } };
@@ -124,16 +177,22 @@ async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devic
     status: async () => ({ available: true, phase: me ? 'joined' : 'out', id: me, login: `dev-${me}`, error: '', status: 'ok', excluded: [] }), opened: async () => {}, avatar: async () => 'data:,', preview: async () => { page.previews += 1; return page.preview ? page.preview() : devices; },
     join: async (choice) => { page.joined = choice; return calls.status(); },
     refresh: () => calls.status(),
-    async board({ offset }) {
+    person: async () => page.person,
+    signOut: async () => { page.signedOut = true; return { ...await calls.status(), phase: 'signed_out' }; },
+    async board({ offset, following, refresh }) {
       page.offsets.push(offset);
+      page.following = following;
       const rows = Array.from({ length: Math.min(50, people - offset) }, (_, index) => place(offset + index)).filter(row => !gone.includes(row.rank));
-      return { builtAt: 1, rows, people, tokens: 1, cost: 1, near: rows.filter(row => me && Math.abs(row.rank - me) < 3) };
+      if (page.respond) return page.respond({ offset, refresh, rows, place });
+      return { version: 2, builtAt: page.time - age, rows, people, tokens: 1, cost: 1, near: rows.filter(row => me && Math.abs(row.rank - me) < 3) };
     }
   };
+  // The calendar arrives as markup, which these elements cannot read.
+  const charts = { computeHeatmapIntensities: days => days, contribHeatmap: days => days, heatmapSvg: days => days, modelColor: () => '', modelVendorFor: () => '' };
   page.view = createLeaderboardView({
-    document, api: { leaderboard: (action, query) => calls[action](query), onLeaderboardPush(run) { page.push = run; } }, storage: { getItem: () => null }, charts: {}, counters: { animate() {}, cancel() {} }, domApi,
+    document, api: { leaderboard: (action, query) => calls[action](query), onLeaderboardPush(run) { page.push = run; } }, storage: { getItem: () => page.saved, setItem: (_key, value) => { page.saved = value; } }, charts, counters: { animate() {}, cancel() {} }, domApi,
     els: { panel, headline, tabs, shell }, translate: (key, { value, rank } = {}) => `${page.language}:${key}${rank ? ` ${value} ${rank}` : ''}`, getLocale: () => page.language,
-    formatTokens: value => `${value} short`, formatFullTokens: value => `${value} tokens`, formatCost: value => `$${value}`, toolColor: () => '', now: () => page.time
+    formatTokens: value => `${value} short`, formatFullTokens: value => `${value} tokens`, formatCost: value => `$${value}`, toolColor: () => '', toolLabel: id => id, hasToolIcon: () => false, now: () => page.time
   });
   page.view.show();
   await settle();
@@ -154,17 +213,209 @@ test('a longer list keeps its rows and pictures, and does not end where someone 
   assert.equal(page.panel.querySelector('.leaderboard-more'), null);
 });
 
+test('a stale second page cannot drop the person who moved into 51st place', async (t) => {
+  const page = await openBoard(t, { people: 51 });
+  page.respond = ({ refresh, rows, place }) => ({
+    version: refresh ? 2 : 1, builtAt: 1, people: 51, rows: refresh ? rows : [place(49)]
+  });
+  await page.scrollOn();
+  assert.deepEqual(page.offsets, [0, 50, 50]);
+  assert.equal(page.rows().length, 51);
+  assert.match(page.rows().at(-1).textContent, /dev-51/);
+});
+
+test('a departure during pagination replaces the old prefix even with the same build time', async (t) => {
+  const page = await openBoard(t, { people: 52 });
+  page.respond = ({ offset, place }) => ({
+    version: 3, builtAt: 1, people: 51, near: [], tokens: 1, cost: 1,
+    rows: Array.from({ length: Math.min(50, 51 - offset) }, (_, i) => ({ ...place(offset + i + 1), rank: offset + i + 1 }))
+  });
+  await page.scrollOn();
+  assert.equal(page.rows().length, 51);
+  assert.match(page.rows()[0].textContent, /dev-2/);
+  assert.match(page.rows().at(-1).textContent, /dev-52/);
+  assert.equal(page.panel.querySelector('.leaderboard-more'), null);
+});
+
+test('a second change during page recovery discards the partial replay and bounds deep reads', async () => {
+  const requests = [];
+  const read = async (offset, refresh) => {
+    requests.push([offset, refresh]);
+    return { version: offset === 50 ? 4 : 3, rows: [offset], people: 500 };
+  };
+  const held = { version: 2, rows: [0, 50], end: 100 };
+  const restarted = await extendBoard(held, read);
+  assert.deepEqual(requests, [[100, false], [0, true], [50, true]]);
+  assert.deepEqual([restarted.rows, restarted.end, restarted.done], [[0], 50, false]);
+  assert.deepEqual(held.rows, [0, 50]);
+  requests.length = 0;
+  const deep = await extendBoard({ ...held, end: 400 }, read);
+  assert.deepEqual(requests, [[400, false], [0, true]]);
+  assert.deepEqual(deep.rows, [0]);
+});
+
+test('following keeps the GitHub id, which stays the same when a login changes', async (t) => {
+  const page = await openBoard(t);
+  const press = async (selector) => { page.panel.querySelector(selector).fire('click'); await page.settle(); };
+  for (const saved of ['[3]', '[]']) {
+    page.rows()[2].fire('click');
+    await page.settle();
+    await press('.leaderboard-follow');
+    assert.equal(page.saved, saved);
+    await press('.back-home-button');
+    page.time += 3_600_000;
+    page.view.show();
+    await page.settle();
+    assert.deepEqual(page.following, JSON.parse(saved));
+  }
+});
+
+test('Follow is about the person on screen, also when someone else took the name since the ranking was read', async (t) => {
+  const page = await openBoard(t);
+  page.person = personPage({ id: 900, login: 'dev-3' });
+  page.rows()[2].fire('click');
+  await page.settle();
+  page.panel.querySelector('.leaderboard-follow').fire('click');
+  assert.equal(page.saved, '[900]');
+});
+
+test('returning to a visible leaderboard refreshes once after a minute, without opening it again', async (t) => {
+  const page = await openBoard(t);
+  const focus = () => page.document.defaultView.dispatchEvent(new Event('focus'));
+  const visibility = () => page.document.dispatchEvent(new Event('visibilitychange'));
+  page.time += 59_999;
+  focus();
+  page.time++;
+  page.document.hidden = true;
+  visibility();
+  focus();
+  assert.deepEqual(page.offsets, [0]);
+  page.document.hidden = false;
+  visibility();
+  focus();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0]);
+  page.time += 60_000;
+  focus();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0, 0]);
+  page.view.openAccount();
+  page.time += 60_000;
+  focus();
+  page.view.hide();
+  visibility();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0, 0]);
+});
+
+test('missing, invalid or future build times cannot extend freshness beyond receipt', () => {
+  for (const builtAt of [null, undefined, 0, -1, 1.5, '123', NaN, 100_001]) {
+    assert.equal(boardFreshFrom(builtAt, 100_000, false), 100_000);
+  }
+  assert.equal(boardFreshFrom(41_000, 100_000, true), 41_000);
+});
+
+test('a cached ranking only has the remainder of its minute on return', async (t) => {
+  const page = await openBoard(t, { age: 59_000 });
+  const focus = () => page.document.defaultView.dispatchEvent(new Event('focus'));
+  page.time += 999;
+  focus();
+  assert.deepEqual(page.offsets, [0]);
+  page.time++;
+  focus();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0]);
+});
+
+test('an overdue build refreshes on return without repeating the same uncached request on focus', async (t) => {
+  const page = await openBoard(t, { age: 90_000 });
+  const focus = () => page.document.defaultView.dispatchEvent(new Event('focus'));
+  focus();
+  await page.settle();
+  focus();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0]);
+  page.time += 5_000;
+  focus();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0, 0]);
+});
+
 test('a refresh waits while someone is further down a long list', async (t) => {
   const page = await openBoard(t);
   await page.scrollOn();
   page.time += 3_600_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
   page.view.show();
   await page.settle();
   assert.equal(page.rows().length, 100);
   page.scrollTo(0);
-  page.view.show();
+  page.document.dispatchEvent(new Event('scroll'));
   await page.settle();
   assert.deepEqual(page.offsets, [0, 50, 0]);
+  assert.equal(page.rows().length, 50);
+});
+
+test('scrolling down during a return request keeps the expanded list until the next scroll to the top', async (t) => {
+  const page = await openBoard(t);
+  await page.scrollOn();
+  page.scrollTo(0);
+  page.time += 60_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  page.scrollTo(500);
+  await page.settle();
+  assert.equal(page.rows().length, 100);
+  page.scrollTo(0);
+  page.document.dispatchEvent(new Event('scroll'));
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50, 0, 0]);
+  assert.equal(page.rows().length, 50);
+});
+
+test('a missed intersection during a return refresh can still load the next page', async (t) => {
+  const page = await openBoard(t);
+  await page.scrollOn();
+  page.scrollTo(0);
+  page.time += 60_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  const observer = page.watched[0];
+  page.scrollTo(6000);
+  observer.seen([{ isIntersecting: true }]);
+  await page.settle();
+  assert.notEqual(page.watched[0], observer, 'observe again even when the last row never left view');
+  page.watched[0].seen([{ isIntersecting: true }]);
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50, 0, 100]);
+  assert.equal(page.rows().length, 120);
+});
+
+test('returning while a profile is open refreshes the long list on scrolling back to the top', async (t) => {
+  const page = await openBoard(t);
+  await page.scrollOn();
+  page.person = personPage({ id: 53, login: 'dev-53' });
+  page.rows()[52].fire('click');
+  await page.settle();
+  page.time += 60_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  page.panel.querySelector('.back-home-button').fire('click');
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50]);
+  page.scrollTo(0);
+  page.document.dispatchEvent(new Event('scroll'));
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50, 0]);
+});
+
+test('a return to the top during pagination refreshes once after the page arrives', async (t) => {
+  const page = await openBoard(t);
+  await page.scrollOn();
+  page.time += 60_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  page.watched[0].seen([{ isIntersecting: true }]);
+  page.scrollTo(0);
+  page.document.dispatchEvent(new Event('scroll'));
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50, 100, 0]);
   assert.equal(page.rows().length, 50);
 });
 
@@ -226,11 +477,42 @@ test('a device left out on another computer switches off while its page is open'
   assert.equal(isOn(), false);
 });
 
+test('signing out says what happens first, then goes back to the ranking', async (t) => {
+  const page = await openBoard(t, { me: 1 });
+  page.view.openAccount();
+  await page.settle();
+  page.panel.querySelector('.leaderboard-sign-out').fire('click');
+  assert.equal(page.signedOut, undefined);
+  const cancel = page.panel.querySelector('.leaderboard-retry');
+  assert.deepEqual([page.panel.querySelector('.leaderboard-ending').textContent.includes('en:leaderboard.signOutNote'), page.panel.querySelector('.is-danger')], [true, null]);
+  page.panel.querySelectorAll('.leaderboard-retry')[1].fire('click', { detail: 2 });
+  assert.equal(page.signedOut, undefined, 'a double click does not answer the question');
+  cancel.fire('click');
+  assert.ok(page.panel.querySelector('.leaderboard-sign-out'));
+  page.panel.querySelector('.leaderboard-sign-out').fire('click');
+  page.panel.querySelectorAll('.leaderboard-retry')[1].fire('click');
+  assert.deepEqual(page.panel.querySelectorAll('.leaderboard-retry').map(answer => answer.disabled), [true, true], 'one answer is enough');
+  await page.settle();
+  assert.deepEqual([page.signedOut, page.panel.dataset.page], [true, 'board']);
+});
+
 test('places give every token, and a line once there are two ranks to join', async (t) => {
   for (const [trend, lines] of [[[4], 0], [[4, 1], 1]]) {
     const [first] = (await openBoard(t, { trend })).rows();
     assert.equal(first.querySelector('.leaderboard-figures').textContent, '1000 tokens$1');
     assert.equal(first.querySelector('.leaderboard-trend').children.length, lines * 2);
+  }
+});
+
+test('today and this week leave out the rank line, which only a longer period has', async (t) => {
+  const page = await openBoard(t, { trend: [4, 1] });
+  const list = () => page.panel.querySelector('.leaderboard-list');
+  for (const [scope, lines] of [['day', 0], ['week', 0], ['all', 1], ['month', 1]]) {
+    page.tabs.fire('click', { target: { closest: () => ({ dataset: { scope } }) } });
+    await page.settle();
+    const [first] = page.rows();
+    assert.equal(first.querySelectorAll('.leaderboard-trend').length, lines, scope);
+    assert.deepEqual([first, list()].map(node => node.classList.contains('is-plain')), [!lines, !lines], scope);
   }
 });
 
@@ -256,6 +538,32 @@ test('a person sees their own row below the list while the list does not show it
   assert.equal((await openBoard(t)).panel.querySelector('.leaderboard-pin'), null, 'nobody signed in');
   page.push({ available: true, phase: 'joined', id: 2, login: 'dev-3', error: '', status: 'ok', excluded: [] });
   assert.match(page.panel.querySelector('.is-me').textContent, /dev-2/, 'known by number, as someone else can take the old name');
+});
+
+test('the keyboard walks the calendar and picks a day like a click does', async (t) => {
+  const page = await openBoard(t);
+  const dates = Array.from({ length: 21 }, (_, index) => `2026-07-${index + 10}`);
+  page.person = personPage({ days: dates.map((date, index) => personDay(date, index + 1)) });
+  page.rows()[0].fire('click');
+  await page.settle();
+  const canvas = () => page.panel.querySelector('.leaderboard-heatmap');
+  const days = () => canvas().querySelectorAll('.heat');
+  const stops = () => days().filter(day => day.getAttribute('tabindex') === '0').map(day => day.dataset.d);
+  const press = (key, options = {}) => canvas().fire('keydown', { key, target: page.document.activeElement, preventDefault() {}, ...options });
+  const picked = () => page.panel.querySelector('.leaderboard-picked')?.textContent;
+  assert.deepEqual(stops(), ['2026-07-30'], 'one stop, on the newest day');
+  days().at(-1).focus();
+  for (const [key, date] of [['ArrowRight', '30'], ['ArrowLeft', '23'], ['ArrowUp', '22'], ['Home', '10'], ['ArrowDown', '11']]) {
+    press(key);
+    assert.deepEqual([page.document.activeElement.dataset.d, stops()], [`2026-07-${date}`, [`2026-07-${date}`]], key);
+  }
+  press('Enter', { ctrlKey: true });
+  assert.equal(picked(), undefined);
+  press('Enter');
+  assert.match(picked(), /2 tokens/);
+  assert.deepEqual([stops(), days()[1].getAttribute('aria-pressed')], [['2026-07-11'], 'true'], 'the page around it was drawn again');
+  press(' ');
+  assert.equal(picked(), undefined);
 });
 
 test('another language or currency repaints an open page', async (t) => {

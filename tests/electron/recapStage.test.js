@@ -9,10 +9,10 @@ const { MESSAGES, translate } = require('../../src/electron/renderer/i18n');
 const { addDays, buildRecapSnapshot } = require(`${recap}/model`);
 const { BEATS, KIND, NONE, beatsOf, dealParticles, particleUnit } = require(`${recap}/formations`);
 const { cameraMatrix, createFlatEngine, outline, project, runOn } = require(`${recap}/engine`);
-const { RUSH_SPEED, SWING_SECONDS, createStage, drift, facing, mixCamera, rushSpeed, swing, turn, turnOut } = require(`${recap}/stage`);
+const { RUSH_SPEED, SWING_SECONDS, createStage, drawStill, drift, facing, mixCamera, rushSpeed, swing, turn, turnOut } = require(`${recap}/stage`);
 const { CHAPTER_NAMES, createFormat, tell, yearSoFar } = require(`${recap}/story`);
 const { SIZES, cardLayout, drawBrand, placeArt, shareColumns } = require(`${recap}/card`);
-const { legible, outgrown, weigh } = require(`${recap}/view`);
+const { legible, outgrown, sameField, weigh } = require(`${recap}/view`);
 
 const TODAY = '2026-12-06';
 const MIXES = { codex: 0.71, claude: 0.24, cursor: 0.0499, amp: 0.0001 };
@@ -69,6 +69,279 @@ const glyph = new Float32Array([-1, -0.4, 1, 0.4, 0, 0]);
 const palette = { ink: [0.9, 0.9, 0.9], accent: [0.4, 0.7, 1], tools: field.toolIds.map(() => [0.2, 0.6, 0.6]) };
 /** @param {number} width @param {number} height @param {boolean} [revealed] @param {any} [of] */
 const env = (width, height, revealed = true, of = snap) => ({ snap: of, palette, glyph, width, height, gutter: 190, aspect: width / height, revealed, still: false });
+
+test('the next picture follows reveals, skipped chapters, short years and reduced motion', () => {
+  const { nextBeat } = require(`${recap}/view`);
+  const story = { chapterIds: ['open', 'year', 'clock', 'output', 'finale'], activeDays: 7 };
+  const seen = new Set();
+  assert.deepEqual(nextBeat(story, 1, 0, seen, false), { id: 'year', beat: 1, revealed: false });
+  assert.deepEqual(nextBeat({ ...story, activeDays: 1 }, 1, 0, seen, false), { id: 'clock', beat: 0, revealed: false });
+  assert.deepEqual(nextBeat(story, 2, 0, seen, false), { id: 'clock', beat: 0, revealed: true });
+  assert.deepEqual(nextBeat(story, 3, 0, seen, false), { id: 'output', beat: 0, revealed: true });
+  seen.add('clock').add('output');
+  assert.deepEqual(nextBeat(story, 2, 0, seen, false), { id: 'output', beat: 0, revealed: false });
+  assert.deepEqual(nextBeat(story, 2, 0, seen, true), { id: 'output', beat: 0, revealed: true });
+  assert.deepEqual(nextBeat(story, 3, 0, seen, true), { id: 'finale', beat: 2, revealed: false });
+  assert.equal(nextBeat(story, 4, 2, seen, false), null);
+});
+
+test('worker layouts transfer without functions and reproduce the same pictures and motion', () => {
+  const vm = require('node:vm');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  /** @type {any} */
+  let reply;
+  /** @type {any} */
+  const scope = {
+    importScripts(/** @type {string[]} */ ...files) { for (const file of files) load(file); },
+    postMessage(/** @type {any} */ data, /** @type {ArrayBuffer[]} */ transfer) {
+      assert.ok(transfer.includes(data.layout.pos.buffer));
+      reply = structuredClone(data, { transfer });
+      assert.equal(data.layout.pos.byteLength, 0);
+    }
+  };
+  const context = vm.createContext({ self: scope });
+  /** @param {string} file */
+  function load(file) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, recap, file), 'utf8'), context, { filename: file });
+  }
+  load('formationWorker.js');
+  scope.onmessage({ data: { snap: structuredClone(snap) } });
+  scope.onmessage({ data: { ticket: 1, id: 'open', beat: 0, options: { glyph, palette } } });
+  assert.deepEqual(reply.field, field);
+  const opening = BEATS.open[0];
+  // A resize during startup changes the camera, not the particle positions.
+  for (const [w, h] of [[1200, 780], [720, 900]]) {
+    const direct = opening(field, env(w, h));
+    const ready = opening.animate({ ...reply.layout, aspect: w / h });
+    for (const key of ['pos', 'col', 'delay', 'origin', 'originCol']) assert.deepEqual(ready[key], direct[key], key);
+    assert.deepEqual(ready.camera(1), direct.camera(1));
+  }
+  scope.onmessage({ data: { ticket: 2, id: 'year', beat: 0, options: env(1200, 780) } });
+  assert.deepEqual(reply.layout.pos, BEATS.year[0](field, env(1200, 780)).pos);
+  const small = dealParticles(snap, 3000);
+  scope.onmessage({ data: structuredClone({ field: small, snap }) });
+  for (const id of snap.chapterIds.slice(1)) {
+    for (const [beat, make] of beatsOf(id, snap).entries()) {
+      const options = env(1200, 780);
+      const direct = make(small, options);
+      scope.onmessage({ data: { ticket: 7, id, beat, options } });
+      assert.equal(reply.ticket, 7);
+      const ready = make.animate(reply.layout);
+      for (const key of ['pos', 'col', 'delay', 'lines', 'anchors', 'ticks', 'seconds']) assert.deepEqual(ready[key], direct[key], id + ' ' + key);
+      for (const t of [0, 1.8, 4]) {
+        assert.deepEqual(ready.camera(t, 0.4), direct.camera(t, 0.4));
+        assert.equal(ready.flow?.pace(t), direct.flow?.pace(t));
+        assert.equal(ready.progress?.(t, ready.seconds), direct.progress?.(t, direct.seconds));
+        assert.equal(ready.tally?.(t), direct.tally?.(t));
+        assert.equal(ready.flare?.(t), direct.flare?.(t));
+      }
+    }
+  }
+});
+
+test('preparation keeps only the requested beat and falls back on misses or worker failure', () => {
+  const vm = require('node:vm');
+  /** @type {any} */
+  let worker;
+  /** @type {any} */
+  let idle;
+  /** @type {any} */
+  let expire;
+  /** @type {any} */
+  const window = { TokenMonitorRecapFormations: require(`${recap}/formations`) };
+  const context = vm.createContext({
+    window,
+    Worker: class {
+      constructor() { worker = this; }
+      terminate() { Object.assign(this, { terminated: true }); }
+      postMessage(/** @type {any} */ message) { worker.message = message; }
+    },
+    requestIdleCallback: (/** @type {any} */ fn) => { idle = fn; return 1; },
+    cancelIdleCallback: () => { idle = null; },
+    setTimeout: (/** @type {any} */ fn) => { expire = fn; }
+  });
+  vm.runInContext(require('node:fs').readFileSync(require.resolve(`${recap}/view`), 'utf8'), context);
+  const preloaded = /** @type {any[]} */ ([]);
+  const ahead = window.TokenMonitorRecapView.createLookahead((/** @type {any} */ data) => preloaded.push(data));
+  window.TokenMonitorRecapView.prime();
+  assert.equal(worker.message, undefined, 'a press alone sends no usage');
+  expire();
+  assert.equal(worker.terminated, true, 'a cancelled press releases its worker');
+  window.TokenMonitorRecapView.prime();
+  const first = worker;
+  window.TokenMonitorRecapView.prime();
+  ahead.deal(snap);
+  expire();
+  assert.equal(worker, first);
+  assert.ok(!first.terminated, 'expiry cannot stop the active worker');
+  assert.equal(first.message.snap, snap);
+  ahead.open({ glyph, palette }, () => assert.fail('the old visit was cancelled'));
+  const cancelled = first.message.ticket;
+  ahead.clear();
+  ahead.deal(snap);
+  let started = 0;
+  ahead.open({ glyph, palette }, (/** @type {any} */ next) => { started++; assert.equal(next, field); });
+  first.onmessage({ data: { ticket: cancelled, layout: {} } });
+  first.onerror();
+  assert.ok(ahead.opening);
+  worker.onmessage({ data: { ticket: worker.message.ticket, layout: {}, field } });
+  assert.equal(started, 1);
+  assert.ok(!ahead.opening);
+  const opts = env(1200, 780);
+  const make = BEATS.output[0];
+  ahead.prepare(field, snap, { id: 'output', beat: 0 }, () => opts);
+  idle();
+  const late = worker.message.ticket;
+  ahead.prepare(field, snap, { id: 'output', beat: 0 }, () => opts);
+  idle();
+  worker.onmessage({ data: { ticket: late, layout: {} } });
+  assert.ok(!ahead.take(field, make, opts));
+  const layout = {};
+  worker.onmessage({ data: { ticket: worker.message.ticket, layout } });
+  assert.deepEqual(preloaded, []);
+  idle();
+  assert.deepEqual(preloaded, [layout]);
+  assert.equal(ahead.take(field, make, opts), layout);
+  for (const change of [{ width: 780 }, { palette: {} }, { revealed: false }, { gutter: 200 }]) {
+    assert.ok(!ahead.take(field, make, { ...opts, ...change }));
+  }
+  assert.ok(!ahead.take({}, make, opts));
+  assert.ok(!ahead.take(field, BEATS.projects[0], opts));
+  ahead.prepare(field, snap, { id: 'output', beat: 0 }, () => opts);
+  worker.onerror();
+  assert.equal(idle, null);
+  assert.equal(worker.terminated, true);
+  assert.ok(!ahead.take(field, make, opts));
+  const broken = window.TokenMonitorRecapView.createLookahead();
+  broken.deal(snap);
+  let fallback = 0;
+  broken.open({ glyph, palette }, () => fallback++);
+  worker.onerror();
+  worker.onerror();
+  assert.equal(fallback, 1);
+  assert.ok(!broken.opening);
+});
+
+function gpuFixture() {
+  const { createGpuEngine } = require(`${recap}/engine`);
+  const writes = /** @type {any[]} */ ([]);
+  const bindings = /** @type {any[]} */ ([]);
+  const draws = /** @type {any[]} */ ([]);
+  const cameras = new Map();
+  let program = /** @type {unknown} */ (null);
+  const gl = new Proxy(/** @type {any} */ ({
+    LINK_STATUS: 0x8B82, ACTIVE_UNIFORMS: 0x8B86, POINTS: 0,
+    getExtension: () => ({}), createProgram: () => ({}),
+    useProgram: (/** @type {unknown} */ p) => { program = p; },
+    getProgramParameter(/** @type {unknown} */ _p, /** @type {number} */ key) {
+      return key === this.ACTIVE_UNIFORMS ? 1 : key === this.LINK_STATUS;
+    },
+    getActiveUniform: () => ({ name: 'uCam' }),
+    getUniformLocation: (/** @type {unknown} */ p, /** @type {string} */ name) => ({ program: p, name }),
+    uniformMatrix4fv(/** @type {any} */ location, /** @type {boolean} */ transpose, /** @type {Float32Array} */ matrix) {
+      cameras.set(program, { location, transpose, matrix });
+    },
+    drawArrays(/** @type {number} */ mode, /** @type {number} */ first, /** @type {number} */ count) {
+      draws.push({ mode, first, count, program, camera: cameras.get(program) });
+    },
+    NO_ERROR: 0, getError: () => 0,
+    createBuffer: () => ({}), createVertexArray: () => ({}),
+    bindVertexArray: (/** @type {unknown} */ vao) => { if (vao) bindings.push(vao); },
+    bufferSubData: (/** @type {unknown[]} */ ...args) => writes.push(args[2])
+  }), { get: (target, key) => target[key] ?? (() => {}) });
+  const engine = createGpuEngine(/** @type {any} */ ({ getContext: () => gl }));
+  const shape = () => ({ pos: new Float32Array(4), col: new Float32Array(4), delay: new Float32Array(1) });
+  return { engine, gl, writes, bindings, draws, shape };
+}
+
+test('the GPU draws the full particle field with the camera uniform from its own program', () => {
+  const { engine, gl, draws } = gpuFixture();
+  const opening = BEATS.open[0](field, env(320, 200));
+  drawStill(engine, field, opening, { width: 320, height: 200, light: false, ink: palette.ink });
+
+  const points = draws.find((draw) => draw.mode === gl.POINTS);
+  assert.ok(points, 'the particle pass must draw points');
+  assert.deepEqual([points.first, points.count], [0, field.n]);
+  assert.equal(points.camera?.location?.name, 'uCam');
+  assert.equal(points.camera.location.program, points.program);
+  assert.equal(points.camera.transpose, false);
+  assert.deepEqual(points.camera.matrix, cameraMatrix(opening.camera(0), 320 / 200));
+});
+
+test('preloaded GPU destinations switch only on a match, after capturing the outgoing picture', () => {
+  const { engine, gl, writes, bindings, draws, shape } = gpuFixture();
+  let checks = 0;
+  gl.getError = () => { checks++; return gl.NO_ERROR; };
+  const a = shape(), b = shape(), c = shape();
+  engine.deal({ n: 1, seed: new Float32Array(4) });
+  engine.aim(a, null);
+  const first = bindings[0];
+  engine.preload(b);
+  writes.length = 0;
+  engine.aim({ ...b }, {});
+  assert.equal(bindings.at(-1), first);
+  assert.equal(draws.filter((draw) => draw.mode === gl.POINTS).length, 1, 'capture the outgoing particles');
+  assert.equal(writes.length, 0, 'prepared targets need no upload on the transition frame');
+  engine.preload(a);
+  writes.length = 0;
+  engine.aim(c, {});
+  assert.equal(bindings.at(-1), bindings[3]);
+  assert.equal(writes.length, 3);
+  assert.equal(writes[0], c.pos, 'a skipped prediction uses the requested picture');
+  assert.equal(checks, 2, 'one error check per idle upload, none on the transition');
+});
+
+for (const failure of ['createBuffer', 'createVertexArray', 'bufferData', 'bufferSubData']) {
+  test(`a failed spare ${failure} keeps the working GPU destination`, () => {
+    const { engine, gl, shape, writes } = gpuFixture();
+    const particles = { n: 1, seed: new Float32Array(4) };
+    const bound = /** @type {any[]} */ ([]);
+    const deleted = new Set();
+    gl.bindBuffer = (/** @type {number} */ _target, /** @type {any} */ b) => { if (b) bound.push(b); };
+    gl.deleteBuffer = gl.deleteVertexArray = (/** @type {any} */ b) => { if (b) deleted.add(b); };
+    engine.deal(particles);
+    engine.aim(shape(), null);
+    const active = bound.slice(-3);
+    const next = shape();
+    const original = gl[failure];
+    let error = 0;
+    gl.getError = () => { const code = error; error = 0; return code; };
+    gl[failure] = () => {
+      gl[failure] = original;
+      if (failure.startsWith('create')) return null;
+      error = failure === 'bufferData' ? 0x0505 : 0x0501;
+    };
+    engine.preload(next);
+    writes.length = 0;
+    engine.aim(next, {});
+    assert.deepEqual(writes, [next.pos, next.col, next.delay]);
+    assert.ok(active.every((b, i) => bound.at(i - 3) === b && !deleted.has(b)));
+    assert.ok(deleted.size > 0, 'release partial staging resources');
+    engine.preload(shape());
+    assert.equal(writes.length, 3, 'do not retry a failed spare on every transition');
+
+    engine.deal(particles);
+    engine.aim(shape(), null);
+    engine.preload(next);
+    writes.length = 0;
+    engine.aim(next, {});
+    assert.equal(writes.length, 0, 'a new field can preload again');
+  });
+}
+
+test('a failed replacement upload invalidates the earlier prediction', () => {
+  const { engine, gl, shape, writes } = gpuFixture();
+  engine.deal({ n: 1, seed: new Float32Array(4) });
+  engine.aim(shape(), null);
+  const next = shape();
+  engine.preload(next);
+  gl.getError = () => 0x0501;
+  engine.preload(shape());
+  writes.length = 0;
+  engine.aim(next, {});
+  assert.deepEqual(writes, [next.pos, next.col, next.delay]);
+});
 
 test('one particle is a round number of tokens and the field fits its budget', () => {
   assert.equal(particleUnit(78.9e9, 90_000), 1_000_000);
@@ -886,4 +1159,331 @@ test('brand colours stay visible on either surface', () => {
   const teal = [0.29, 0.64, 0.69];
   assert.deepEqual(legible(teal, false, ink), teal);
   assert.ok(legible([0.1, 0.1, 0.4], false, ink)[2] > 0.4);
+});
+
+test('holding a formation uses its settled positions and colours on both engines', () => {
+  const { engine, writes } = gpuFixture();
+  const pos = new Float32Array([1, 2, 3, 0.01]);
+  const col = new Float32Array([0.8, 0.9, 1, 0.5]);
+  const origin = new Float32Array([9, 8, 7, 0.006]);
+  const originCol = new Float32Array([0.8, 0.9, 1, 0]);
+  const opening = { pos, col, delay: new Float32Array([0]), origin, originCol };
+  engine.deal({ n: 1, seed: new Float32Array(4) });
+  writes.length = 0;
+  engine.aim(opening, null);
+  assert.equal(writes[0], origin, 'starting a flight uses origin positions');
+  assert.equal(writes[1], originCol, 'starting a flight uses origin colours');
+  writes.length = 0;
+  engine.aim(opening, undefined);
+  assert.equal(writes[0], pos, 'holding uses settled positions');
+  assert.equal(writes[1], col, 'holding uses settled colours');
+
+  const flat = createFlatEngine(plainCanvas());
+  const seen = /** @type {number[]} */ ([]);
+  const flatPen = new Proxy(pen, {
+    get: (target, name) => (name === 'putImageData' ? (/** @type {{ data: Uint8ClampedArray }} */ img) => {
+      seen.push(img.data.reduce((sum, v, idx) => sum + (idx % 4 === 3 ? v : 0), 0));
+    } : target[name])
+  });
+  const flatCanvas = plainCanvas();
+  flatCanvas.getContext = (/** @type {string} */ kind) => (kind === '2d' ? flatPen : null);
+  const flatHeld = createFlatEngine(flatCanvas);
+  const frame = {
+    t: 0, flowT: 0, swirl: 0, width: 80, height: 80, light: false, ink: [1, 1, 1], quiet: [0, 0, -9, -9],
+    camera: { eye: [0, 0, 3], look: [0, 0, 0], roll: 0, fov: 0.7, focus: 3, aperture: 0, shift: [0, 0], fog: 0 }
+  };
+  const visible = { pos: new Float32Array([0, 0, 0, 0.08]), col: new Float32Array([1, 1, 1, 1]), delay: new Float32Array([0]), origin: new Float32Array([5, 0, 0, 0.08]), originCol: new Float32Array([1, 1, 1, 0]) };
+  flatHeld.deal({ n: 1, seed: new Float32Array(4) });
+  flatHeld.aim(visible, null);
+  flatHeld.render(frame);
+  flatHeld.aim(visible, undefined);
+  flatHeld.render(frame);
+  assert.equal(seen[0], 0, 'flat flight starts from originCol alpha 0');
+  assert.ok(seen[1] > 0, 'flat hold renders settled pos and col immediately');
+  assert.ok(flat);
+});
+
+test('sameField recognizes session-only snapshot updates and rejects history changes', () => {
+  const daily = Array.from({ length: 14 }, (_, i) => ({
+    date: addDays('2026-06-01', i), tokens: 20_000_000, cost: 20, activeTimeMs: 3_600_000,
+    perClient: { codex: { tokens: 20_000_000, cost: 20 } },
+    perModel: { 'gpt-5': { tokens: 20_000_000, cost: 20 } },
+    cacheReadTokens: 16_000_000, cacheWriteTokens: 1_000_000, outputTokens: 1_000_000
+  }));
+  const sessions = Array.from({ length: 30 }, (_, i) => ({
+    title: `S${i}`, totalTokens: 500_000, costUsd: 0.5, client: 'codex', projectLabel: i % 2 ? 'app' : 'api',
+    startedAt: `${addDays('2026-06-01', i % 14)}T10:00:00Z`
+  }));
+  const before = buildRecapSnapshot({ daily }, { todayKey: TODAY, sessions: [] });
+  const withSessions = buildRecapSnapshot({ daily }, { todayKey: TODAY, sessions });
+  assert.equal(sameField(before, withSessions), true);
+  assert.ok(withSessions.chapterIds.length > before.chapterIds.length);
+  const grown = buildRecapSnapshot({ daily: daily.map((d, i) => (i === 0 ? { ...d, tokens: d.tokens + 1 } : d)) }, { todayKey: TODAY, sessions });
+  assert.equal(sameField(withSessions, grown), false);
+});
+
+test('opening particle assembly survives late session loads and replays when returning to the cover', () => {
+  const vm = require('node:vm');
+  const fs = require('node:fs');
+  /** @param {string} tag */
+  function makeNode(tag) {
+    /** @type {Set<string>} */
+    const classes = new Set();
+    /** @type {any[]} */
+    const children = [];
+    /** @type {Record<string, any>} */
+    const attrs = {};
+    /** @type {Record<string, Array<(e?: any) => void>>} */
+    const listeners = {};
+    const node = {
+      tagName: tag.toUpperCase(),
+      dataset: /** @type {Record<string, string>} */ ({}),
+      style: { setProperty() {} },
+      classList: {
+        add(/** @type {string[]} */ ...names) { for (const name of names) classes.add(name); },
+        remove(/** @type {string[]} */ ...names) { for (const name of names) classes.delete(name); },
+        toggle(/** @type {string} */ name, /** @type {boolean} */ force) {
+          const on = force === undefined ? !classes.has(name) : Boolean(force);
+          if (on) classes.add(name); else classes.delete(name);
+          return on;
+        },
+        contains: (/** @type {string} */ name) => classes.has(name)
+      },
+      offsetWidth: 80,
+      offsetHeight: 20,
+      get className() { return [...classes].join(' '); },
+      set className(/** @type {string} */ value) {
+        classes.clear();
+        for (const token of String(value).split(/\s+/).filter(Boolean)) classes.add(token);
+      },
+      children,
+      append(/** @type {any[]} */ ...items) { children.push(...items); },
+      replaceChildren(/** @type {any[]} */ ...items) { children.length = 0; children.push(...items); },
+      setAttribute(/** @type {string} */ key, /** @type {string} */ value) { attrs[key] = value; },
+      getAttribute(/** @type {string} */ key) { return attrs[key] ?? null; },
+      addEventListener(/** @type {string} */ name, /** @type {(e?: any) => void} */ fn) { (listeners[name] ||= []).push(fn); },
+      contains: () => false,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
+      getContext: () => ({
+        font: '', textAlign: '', textBaseline: '',
+        measureText: () => ({ width: 200, actualBoundingBoxAscent: 100 }),
+        setTransform() {}, fillText() {},
+        getImageData: () => ({ data: new Uint8ClampedArray(900 * 400 * 4).fill(255) })
+      }),
+      click() { for (const fn of listeners.click || []) fn({}); }
+    };
+    return node;
+  }
+  /** @param {any} root @param {(n: any) => boolean} pred @returns {any[]} */
+  function findAll(root, pred) {
+    /** @type {any[]} */
+    const out = [];
+    for (const child of root.children || []) {
+      if (pred(child)) out.push(child);
+      out.push(...findAll(child, pred));
+    }
+    return out;
+  }
+
+  /** @param {boolean} withWorker */
+  function harness(withWorker) {
+    /** @type {any[]} */
+    const workers = [];
+    /** @type {Array<() => void>} */
+    const idles = [];
+    /** @type {any[][]} */
+    const calls = [];
+    let stageTime = 0;
+    const stage = {
+      size: { width: 1200, height: 780 },
+      get time() { return stageTime; },
+      warm() { calls.push(['warm']); },
+      preload(/** @type {any} */ layout) { calls.push(['preload', layout]); },
+      setField(/** @type {any} */ f) { calls.push(['setField', f]); },
+      clear() { calls.push(['clear']); },
+      wake() { calls.push(['wake']); },
+      setLook() {},
+      setQuiet() {},
+      show(/** @type {any} */ shape, /** @type {boolean} */ hold, /** @type {boolean} */ onward) {
+        calls.push(['show', Boolean(hold), Boolean(onward), shape]);
+        if (!hold) stageTime = 0;
+        return 0;
+      },
+      resize(/** @type {number} */ w, /** @type {number} */ h) {
+        const changed = stage.size.width !== w || stage.size.height !== h;
+        stage.size = { width: w, height: h };
+        return changed;
+      },
+      setActive(/** @type {boolean} */ on) { calls.push(['setActive', on]); }
+    };
+    let dealCount = 0;
+    const formationsApi = require(`${recap}/formations`);
+    const formations = {
+      ...formationsApi,
+      dealParticles(/** @type {any} */ of) {
+        dealCount += 1;
+        return formationsApi.dealParticles(of, 1000);
+      }
+    };
+    const container = makeNode('section');
+    const window = /** @type {any} */ ({
+      innerWidth: 1200, innerHeight: 780,
+      TokenMonitorRecapModel: require(`${recap}/model`),
+      TokenMonitorRecapFormations: formations,
+      TokenMonitorRecapStage: { createStage: () => stage },
+      TokenMonitorRecapStory: require(`${recap}/story`),
+      TokenMonitorRecapCard: require(`${recap}/card`)
+    });
+    const document = {
+      hidden: false, activeElement: null,
+      createElement: makeNode,
+      createElementNS: (/** @type {string} */ _ns, /** @type {string} */ tag) => makeNode(tag),
+      createRange: () => ({ selectNodeContents() {}, getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }) }),
+      addEventListener() {}
+    };
+    const WorkerClass = withWorker ? class {
+      constructor() {
+        this.messages = /** @type {any[]} */ ([]);
+        this.terminated = false;
+        workers.push(this);
+      }
+      postMessage(/** @type {any} */ msg) { this.messages.push(msg); }
+      terminate() { this.terminated = true; }
+    } : undefined;
+    const context = vm.createContext({
+      window, document,
+      Worker: WorkerClass,
+      getComputedStyle: () => ({ color: 'rgb(230, 235, 245)', backgroundColor: 'rgb(80, 140, 255)', fontFamily: 'sans-serif', getPropertyValue: () => '1' }),
+      requestIdleCallback: (/** @type {() => void} */ fn) => { idles.push(fn); return idles.length; },
+      cancelIdleCallback() {},
+      setTimeout() { return 1; }, clearTimeout() {}, setInterval() { return 1; }, clearInterval() {}
+    });
+    vm.runInContext(fs.readFileSync(require.resolve(`${recap}/view`), 'utf8'), context);
+    const controller = window.TokenMonitorRecapView.createRecapController({
+      container,
+      t: (/** @type {string} */ key, /** @type {any} */ vars) => translate('en', key, vars || {}),
+      getTodayKey: () => TODAY,
+      formatTokens: String, formatDuration: String, formatCost: String, formatCostInFull: String,
+      clientLabel: (/** @type {string} */ id) => id, clientIcon: () => '', vendorColor: () => '#4ea1ff',
+      reduceMotion: () => false
+    });
+    const root = container.children[0];
+    const bar = root.children[5];
+    const dots = () => findAll(bar, (n) => n.classList.contains('recap-stop'));
+    const daily = Array.from({ length: 14 }, (_, i) => ({
+      date: addDays('2026-06-01', i), tokens: 20_000_000, cost: 20, activeTimeMs: 3_600_000,
+      perClient: { codex: { tokens: 20_000_000, cost: 20 } },
+      perModel: { 'gpt-5': { tokens: 20_000_000, cost: 20 } },
+      cacheReadTokens: 16_000_000, cacheWriteTokens: 1_000_000, outputTokens: 1_000_000
+    }));
+    const sessions = Array.from({ length: 30 }, (_, i) => ({
+      title: `S${i}`, totalTokens: 500_000, costUsd: 0.5, client: 'codex', projectLabel: i % 2 ? 'app' : 'api',
+      startedAt: `${addDays('2026-06-01', i % 14)}T10:00:00Z`
+    }));
+    /** @param {{ sessions?: any[], daily?: any[], lookKey?: string }} [o] */
+    const props = (o = {}) => {
+      const list = o.sessions ?? [];
+      return {
+        history: { daily: o.daily ?? daily },
+        sessions: () => list,
+        sessionWeight: [list.length, list.reduce((s, r) => s + r.totalTokens, 0)],
+        titlesKey: 'true', deviceNames: {}, namesKey: '{}', sourceKey: 1, deviceId: 'all',
+        values: {}, yearNotes: null, locale: 'en', formatKey: 'USD:compact', lookKey: o.lookKey ?? 'dark'
+      };
+    };
+    return { controller, root, dots, workers, idles, calls, props, sessions, daily, formationsApi, get dealCount() { return dealCount; }, setTime: (/** @type {number} */ t) => { stageTime = t; } };
+  }
+
+  // 1. Sessions arrive AFTER opening worker finishes: keep the gathering flight running.
+  {
+    const h = harness(true);
+    h.controller.update(h.props({ sessions: [] }));
+    h.controller.setActive(true);
+    const w = h.workers[0];
+    const openMsg = w.messages.find((/** @type {any} */ m) => m.id === 'open');
+    const dealt = h.formationsApi.dealParticles(w.messages[0].snap, 1000);
+    const layout = BEATS.open[0].layout(dealt, { ...openMsg.options, snap: w.messages[0].snap });
+    w.onmessage({ data: { ticket: openMsg.ticket, field: dealt, layout } });
+    const initialDots = h.dots().length;
+    assert.deepEqual(h.calls.filter((c) => c[0] === 'show').map((c) => c[1]), [false]);
+    assert.equal(h.root.classList.contains('is-held'), false);
+
+    h.setTime(0.2);
+    h.calls.length = 0;
+    h.controller.update(h.props({ sessions: h.sessions }));
+    assert.equal(h.calls.length, 0, 'late sessions must not reset the field or call show({ hold: true })');
+    assert.equal(h.dealCount, 0, 'existing particle field is reused without re-dealing');
+    assert.equal(h.root.classList.contains('is-held'), false);
+    assert.ok(h.dots().length > initialDots, 'chapter bar adds newly available session chapters');
+    assert.equal(w.terminated, true, 'worker carrying stale sessionless snap is retired');
+    h.idles.at(-1)?.();
+    assert.equal(h.workers.length, 2, 'next beat prepares with updated snap');
+    assert.equal(h.workers[1].messages[0].field, dealt, 'fresh worker reuses the dealt field');
+
+    // Leaving Recap while still on open and returning replays the opening gather without re-dealing.
+    h.setTime(5);
+    h.controller.setActive(false);
+    h.calls.length = 0;
+    h.controller.update(h.props({ sessions: h.sessions }));
+    h.controller.setActive(true);
+    assert.deepEqual(h.calls.filter((c) => c[0] === 'setField'), [], 'returning with unchanged data keeps GPU field');
+    assert.deepEqual(h.calls.filter((c) => c[0] === 'clear' || c[0] === 'show').map((c) => c.slice(0, 2)), [['clear'], ['show', false]]);
+    assert.equal(h.dealCount, 0);
+
+    // Moving to a later chapter, leaving Recap, and returning still holds that chapter.
+    h.dots()[1].click();
+    h.setTime(4);
+    h.controller.setActive(false);
+    h.calls.length = 0;
+    h.controller.update(h.props({ sessions: h.sessions }));
+    h.controller.setActive(true);
+    assert.deepEqual(h.calls.filter((c) => c[0] === 'show').map((c) => c[1]), [true]);
+  }
+
+  // 2. Sessions arrive BEFORE opening worker finishes: keep the in-flight worker and still animate.
+  {
+    const h = harness(true);
+    h.controller.playFromStart();
+    h.controller.update(h.props({ sessions: [] }));
+    h.controller.setActive(true);
+    const w = h.workers[0];
+    const openMsg = w.messages.find((/** @type {any} */ m) => m.id === 'open');
+    h.controller.update(h.props({ sessions: h.sessions }));
+    assert.equal(w.terminated, false, 'do not cancel the opening worker when only sessions arrive');
+    assert.equal(h.workers.length, 1);
+
+    const dealt = h.formationsApi.dealParticles(w.messages[0].snap, 1000);
+    const layout = BEATS.open[0].layout(dealt, { ...openMsg.options, snap: w.messages[0].snap });
+    w.onmessage({ data: { ticket: openMsg.ticket, field: dealt, layout } });
+    assert.deepEqual(h.calls.filter((c) => c[0] === 'show').map((c) => c[1]), [false]);
+    assert.equal(h.root.classList.contains('is-held'), false);
+    assert.equal(w.terminated, true, 'retire the worker once opening lands so next beat gets the new snap');
+    const expectedChapters = buildRecapSnapshot({ daily: h.daily }, { todayKey: TODAY, sessions: h.sessions }).chapterIds;
+    assert.ok(expectedChapters.includes('clock') && expectedChapters.includes('projects'), 'fixture unlocks clock and projects chapters');
+    assert.deepEqual(
+      h.dots().map((/** @type {any} */ node) => node.children[0]?.textContent),
+      expectedChapters.map((/** @type {string} */ id) => translate('en', /** @type {any} */ (CHAPTER_NAMES)[id], {})),
+      'opening bar already includes session chapters'
+    );
+  }
+
+  // 3. Genuine history growth during mid-flight open does not snap to digits; after settling it holds.
+  {
+    const h = harness(false);
+    h.controller.update(h.props({ sessions: h.sessions }));
+    h.controller.setActive(true);
+    assert.deepEqual(h.calls.filter((c) => c[0] === 'show').map((c) => c[1]), [false]);
+    h.setTime(0.4);
+    h.calls.length = 0;
+    const grown = h.daily.map((d, i) => (i === 0 ? { ...d, tokens: d.tokens * 2 } : d));
+    h.controller.update(h.props({ sessions: h.sessions, daily: grown }));
+    assert.deepEqual(h.calls.filter((c) => c[0] === 'show').map((c) => c[1]), [false], 'mid-flight growth keeps the assembly animation');
+    h.setTime(4);
+    h.calls.length = 0;
+    const grownMore = grown.map((d, i) => (i === 0 ? { ...d, tokens: d.tokens * 2 } : d));
+    h.controller.update(h.props({ sessions: h.sessions, daily: grownMore }));
+    assert.deepEqual(h.calls.filter((c) => c[0] === 'show').map((c) => c[1]), [true], 'settled open updates in place');
+  }
 });

@@ -4,6 +4,12 @@ import { PUBLIC_TAG, refresh, removeFromBoards } from './boards.js';
 import { loadPrices } from './prices.js';
 import { isSource } from './usage.js';
 
+// What the App with the key ?1 has to know about its account's devices: those left out, and the
+// others that upload for themselves.
+const DEVICES = `left_out, (SELECT json_group_array(source) FROM keys WHERE account_id = accounts.id AND hash <> ?1 AND choice = '') AS signed_in
+  FROM accounts WHERE id = (SELECT account_id FROM keys WHERE hash = ?1)`;
+const devicesIn = (row) => ({ leftOut: JSON.parse(row.left_out), signedIn: JSON.parse(row.signed_in) });
+
 export async function purgePublic(ctx) {
   // What was asked for is done by now, so a failure here is no reason to answer with an error.
   const cleared = await ctx.cache?.purge({ tags: [PUBLIC_TAG] }).catch(error => ({ success: false, errors: [String(error)] }));
@@ -16,8 +22,9 @@ export async function deleteAccount(db, ctx, id) {
     db.prepare('DELETE FROM keys WHERE account_id = ?').bind(id),
     db.prepare('DELETE FROM logins WHERE account_id = ?').bind(id),
     db.prepare('DELETE FROM usage WHERE account_id = ?').bind(id),
-    db.prepare('DELETE FROM accounts WHERE id = ?').bind(id),
-    ...removeFromBoards(db, id)
+    // Remove the index entry before deleting its owner (see invalidate_orphaned_ranks).
+    ...removeFromBoards(db, id),
+    db.prepare('DELETE FROM accounts WHERE id = ?').bind(id)
   ]);
   await purgePublic(ctx);
 }
@@ -70,7 +77,8 @@ function renameDevice(db, hash, source) {
     `UPDATE usage SET source = ?2 WHERE (account_id, source) = (${mine})`,
     `UPDATE accounts SET rev = rev + 1, price_rev = '',
       all_time = (SELECT json_group_object(iif(key = mine.source, ?2, key), json(value)) FROM json_each(accounts.all_time) WHERE key <> ?2),
-      left_out = (SELECT json_group_array(value) FROM (SELECT value FROM json_each(accounts.left_out) UNION SELECT mine.source) WHERE value <> ?2)
+      left_out = (SELECT json_group_array(value) FROM (SELECT value FROM json_each(accounts.left_out) UNION SELECT mine.source) WHERE value <> ?2),
+      starts = json_patch(starts, json_object(mine.source, NULL, ?2, json_extract(starts, '$."' || mine.source || '"')))
       FROM (${mine}) AS mine WHERE id = mine.account_id`,
     'UPDATE keys SET source = ?2 WHERE hash = ?1'
   ].map(sql => db.prepare(sql).bind(hash, source));
@@ -87,12 +95,12 @@ export async function recount(db, id, now) {
   }
 }
 
-export async function handleMe(request, env, ctx, { account_id: id, hash }) {
+export async function handleMe(request, env, ctx, { account_id: id, hash, source: own }) {
   const db = env.LEADERBOARD;
   if (request.method === 'GET') {
-    const account = await db.prepare('SELECT login, name, status, reasons, show_live, left_out FROM accounts WHERE id = ?').bind(id).first();
+    const account = await db.prepare(`SELECT login, name, status, reasons, show_live, starts, ${DEVICES}`).bind(hash).first();
     if (!account) throw new HttpError(401, 'signed_out');
-    return { login: account.login, name: account.name, status: account.status, reasons: JSON.parse(account.reasons), showLive: Boolean(account.show_live), leftOut: JSON.parse(account.left_out) };
+    return { login: account.login, name: account.name, status: account.status, reasons: JSON.parse(account.reasons), showLive: Boolean(account.show_live), since: JSON.parse(account.starts)[own] || '', ...devicesIn(account) };
   }
   if (request.method === 'PATCH') {
     const { showLive, source, ...devices } = await readJson(request, 8192);
@@ -101,11 +109,11 @@ export async function handleMe(request, env, ctx, { account_id: id, hash }) {
       const choice = deviceChoice(devices);
       await limitAccount(env, id);
       const done = await db.batch([...(source ? renameDevice(db, hash, source) : chooseDevices(db, hash, choice)),
-        db.prepare('SELECT left_out FROM accounts WHERE id = (SELECT account_id FROM keys WHERE hash = ?)').bind(hash)]);
+        db.prepare(`SELECT ${DEVICES}`).bind(hash)]);
       const [account] = done.at(-1).results;
       if (!account) throw new HttpError(401, 'signed_out');
       if (source || choice.leaveOut.length) await recount(db, id, Date.now());
-      return { leftOut: JSON.parse(account.left_out) };
+      return devicesIn(account);
     }
     if (typeof showLive !== 'boolean') throw new HttpError(400, 'invalid_setting');
     await db.prepare('UPDATE accounts SET show_live = ?, live_at = 0 WHERE id = ?').bind(Number(showLive), id).run();

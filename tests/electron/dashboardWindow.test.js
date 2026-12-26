@@ -4385,6 +4385,7 @@ test('dashboard resolves synced fixed periods (yesterday, week, last7, last30) w
 
   let requestedSelection = null;
   let missingDevice = 'linux-2';
+  let missingHistory = true;
   let delayedRead;
   const detailCalls = [];
   const context = {
@@ -4444,14 +4445,15 @@ test('dashboard resolves synced fixed periods (yesterday, week, last7, last30) w
     t: (k) => k,
     window: {
       tokenMonitor: {
-        async getSyncedFixedPeriod(_id, _source, selection) {
+        async getSyncedFixedPeriod(_id, _source, selection, options) {
           requestedSelection = selection;
           if (delayedRead) await delayedRead;
           return resolveSyncedFixedPeriod(selection, baseStats.devices, baseStats.fixedRangeRevisions, {
+            includeDevicePeriods: options?.includeDevicePeriods,
             now: now.getTime(),
             weekStartsOn: 1,
             read: (devId, name) => devId === missingDevice ? null : remotePeriods[`${devId}:${name}`],
-            history: async devices => devices.map(device => ({
+            history: async devices => missingHistory ? null : devices.map(device => ({
               deviceId: device.deviceId,
               range: { start: yestKey, end: yestKey },
               period: { totalTokens: 30, costUsd: 0.03 }
@@ -4474,13 +4476,44 @@ test('dashboard resolves synced fixed periods (yesterday, week, last7, last30) w
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(requestedSelection, 'yesterday');
 
+  const isolated = selectedDeviceId => dashboardModel.buildScopedOverview({
+    stats: context.state.stats, periodKey: 'yesterday', selectedDeviceId, statsMode: 'sync', nowMs: now.getTime()
+  });
+  assert.equal(context.state.stats.periods.yesterday, undefined, 'no synthetic fleet period');
+  assert.equal(isolated('all').hero.accountingStatus, 'unavailable');
+  assert.equal(isolated('linux-2').hero.accountingStatus, 'unavailable');
+  assert.equal(isolated('all').sessions.length, 0);
+  const healthy = isolated('mac-1');
+  assert.equal(healthy.hero.tokens, 40);
+  assert.equal(healthy.sessionsIncomplete, false);
+  assert.deepEqual(healthy.sessions.map(row => row.sessionId), ['y1']);
+  assert.equal(healthy.workspaces[0].tokens, 40);
+  assert.equal(context.isSyncedSessionPagesLoaded(), false);
+  context.state.selectedDeviceId = 'mac-1';
+  assert.equal(context.isSyncedSessionPagesLoaded(), true);
+  context.state.selectedDeviceId = 'all';
+  missingHistory = false;
+  context.ensureSyncedSessionPages('yesterday');
+  await new Promise(setImmediate);
   const partial = dashboardModel.buildScopedOverview({
     stats: context.state.stats, periodKey: 'yesterday', statsMode: 'sync'
   });
   assert.equal(partial.hero.tokens, 70, 'keep History totals for the device without detail');
+  assert.equal(isolated('mac-1').sessions.length, 1, 'peer History recovery preserves scoped detail');
+  assert.equal(isolated('linux-2').sessionsIncomplete, true);
   assert.equal(partial.sessionsIncomplete, true);
   assert.equal(partial.sessions.length, 0);
   assert.equal(partial.workspaces.length, 0);
+
+  const refreshing = context.attachSyncedSessionPages({
+    ...baseStats,
+    fixedRangeRevisions: { ...baseStats.fixedRangeRevisions, 'mac-1': 'rev-m2' }
+  });
+  const stale = dashboardModel.buildScopedOverview({
+    stats: refreshing, periodKey: 'yesterday', selectedDeviceId: 'mac-1', statsMode: 'sync', nowMs: now.getTime()
+  });
+  assert.equal(stale.hero.tokens, 40, 'keep the previous projection while refreshing');
+  assert.equal(stale.sessionsIncomplete, true, 'previous device detail cannot certify the new revision');
 
   missingDevice = '';
   context.ensureSyncedSessionPages('yesterday');

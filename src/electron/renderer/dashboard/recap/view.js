@@ -28,6 +28,8 @@
   // The disc's figures are laid out for this radius and scaled to the real one.
   // A font size that followed the camera would build new fonts on every frame.
   const CORE_PX = 200;
+  // Longest particle flight during the opening assembly (delay + flight).
+  const OPEN_SETTLE_SECONDS = 3.1;
   const SVG = 'http://www.w3.org/2000/svg';
   const ICONS = {
     prev: ['M10 3.5 5.5 8l4.5 4.5'], next: ['M6 3.5 10.5 8 6 12.5'], play: ['M5.5 3.8v8.4L12 8z'], pause: ['M6 4v8', 'M10 4v8'], replay: ['M12.5 8a4.5 4.5 0 1 1-1.6-3.4', 'M11.2 2.2v2.6H8.6'], check: ['M3.4 8.4l3 3 6.2-6.6']
@@ -101,6 +103,25 @@
     return next.some((v, i) => Math.abs(v - last[i]) > 0.05 * Math.max(v, last[i]));
   }
 
+  /** @param {Map<string, number>} a @param {Map<string, number>} b */
+  function sameMap(a, b) {
+    if (a.size !== b.size) return false;
+    for (const [key, value] of a) if (b.get(key) !== value) return false;
+    return true;
+  }
+
+  /** True when two snapshots deal the exact same particle field. @param {any} a @param {any} b */
+  function sameField(a, b) {
+    if (!a?.hasData || !b?.hasData) return false;
+    if (a.rangeId !== b.rangeId || a.isYear !== b.isYear || a.startDate !== b.startDate || a.endDate !== b.endDate || a.totalTokens !== b.totalTokens || a.days.length !== b.days.length) return false;
+    for (let i = 0; i < a.days.length; i += 1) {
+      const x = a.days[i];
+      const y = b.days[i];
+      if (x.date !== y.date || x.tokens !== y.tokens || x.read !== y.read || x.write !== y.write || x.output !== y.output || x.unclassified !== y.unclassified || !sameMap(x.clients, y.clients) || !sameMap(x.models, y.models)) return false;
+    }
+    return true;
+  }
+
   /** Points inside big type, denser along its outline. @param {string} text @param {string} font */
   function glyphPoints(text, font) {
     const w = 900;
@@ -118,16 +139,16 @@
     ctx.setTransform(scale, 0, 0, scale, w / 2, h / 2 + (box.actualBoundingBoxAscent * scale) / 2);
     ctx.fillText(text, 0, 0);
     const alpha = ctx.getImageData(0, 0, w, h).data;
-    /** @param {number} x @param {number} y */
-    const on = (x, y) => x >= 0 && y >= 0 && x < w && y < h && alpha[(y * w + x) * 4 + 3] > 127;
     /** @type {number[]} */
     const fill = [];
     /** @type {number[]} */
     const edge = [];
     for (let y = 0; y < h; y += 1) {
       for (let x = 0; x < w; x += 1) {
-        if (!on(x, y)) continue;
-        const rim = !on(x - 2, y) || !on(x + 2, y) || !on(x, y - 2) || !on(x, y + 2);
+        const i = (y * w + x) * 4 + 3;
+        if (alpha[i] <= 127) continue;
+        const rim = x < 2 || x >= w - 2 || y < 2 || y >= h - 2
+          || alpha[i - 8] <= 127 || alpha[i + 8] <= 127 || alpha[i - 8 * w] <= 127 || alpha[i + 8 * w] <= 127;
         (rim ? edge : fill).push((x / w - 0.5) * 2.5, (0.5 - y / h) * 2.5 * (h / w));
       }
     }
@@ -136,6 +157,134 @@
     out.set(fill);
     for (let i = 0; i < copies; i += 1) out.set(edge, fill.length + i * edge.length);
     return out;
+  }
+
+  /** @param {any} snap @param {number} index @param {number} beat @param {Set<string>} seen @param {boolean} still */
+  function nextBeat(snap, index, beat, seen, still) {
+    const current = snap.chapterIds[index];
+    if (beat + 1 < beatsOf(current, snap).length) return { id: current, beat: beat + 1, revealed: seen.has(current) };
+    if ((current === 'clock' || current === 'output') && !seen.has(current)) return { id: current, beat, revealed: true };
+    const id = snap.chapterIds[index + 1];
+    if (!id) return null;
+    return { id, beat: still ? beatsOf(id, snap).length - 1 : 0, revealed: id === 'output' ? still : seen.has(id) };
+  }
+
+  // Loading worker scripts can overlap the press and the Dashboard render.
+  // No usage is sent until the tab opens. A cancelled press expires on its own.
+  /** @type {Worker | null} */
+  let primed = null;
+  function prime() {
+    if (primed || typeof Worker === 'undefined') return;
+    try {
+      const candidate = new Worker('recap/formationWorker.js');
+      primed = candidate;
+      const release = () => {
+        if (primed !== candidate) return;
+        primed = null;
+        candidate.terminate();
+      };
+      candidate.onerror = release;
+      setTimeout(release, 3000);
+    } catch { /* The ordinary opening also works without a worker. */ }
+  }
+
+  // Once the opening arrives, always keep one picture ahead. A missed
+  // prediction or a failed worker still takes the synchronous path.
+  /** @param {(layout: any) => void} [preload] */
+  function createLookahead(preload) {
+    /** @type {Worker | null} */
+    let worker = null;
+    /** @type {any} */
+    let slot = null;
+    let serial = 0;
+    let idle = 0;
+    let failed = false;
+
+    function discard() {
+      slot?.layout?.picture?.close();
+      slot = null;
+      if (idle) cancelIdleCallback(idle);
+      idle = 0;
+    }
+
+    function clear() {
+      discard();
+      worker?.terminate();
+      worker = null;
+    }
+
+    function fail() {
+      const resume = slot?.start;
+      failed = true;
+      clear();
+      resume?.();
+    }
+
+    function connect() {
+      const current = primed || new Worker('recap/formationWorker.js');
+      primed = null;
+      worker = current;
+      current.onerror = current.onmessageerror = () => { if (worker === current) fail(); };
+      current.onmessage = ({ data }) => {
+        if (slot?.ticket !== data.ticket) { data.layout.picture?.close(); return; }
+        if (slot.start) {
+          const { start } = slot;
+          slot = null;
+          start(data.field, data.layout);
+        } else {
+          slot.layout = data.layout;
+          if (!data.layout.picture && preload) {
+            idle = requestIdleCallback(() => {
+              idle = 0;
+              preload(data.layout);
+            });
+          }
+        }
+      };
+      return current;
+    }
+
+    return {
+      clear,
+      get opening() { return Boolean(slot?.start); },
+      /** Deal while the page measures its font and samples the glyph.
+       * @param {any} snap */
+      deal(snap) {
+        if (failed || typeof Worker === 'undefined') return;
+        try { connect().postMessage({ snap }); } catch { fail(); }
+      },
+      /** @param {any} options @param {(field?: any, layout?: any) => void} start */
+      open(options, start) {
+        if (!worker) { start(); return; }
+        const ticket = ++serial;
+        slot = { ticket, start };
+        try { worker.postMessage({ ticket, id: 'open', beat: 0, options }); } catch { fail(); }
+      },
+      /** @param {any} field @param {any} snap @param {{id: string, beat: number} | {preview: HTMLCanvasElement}} target @param {() => any} readOptions */
+      prepare(field, snap, target, readOptions) {
+        if (failed || typeof Worker === 'undefined') return;
+        if (slot && slot.field !== field) clear();
+        discard();
+        const ticket = ++serial;
+        const make = 'preview' in target ? target.preview : beatsOf(target.id, snap)[target.beat];
+        const job = 'preview' in target ? { preview: true } : { id: target.id, beat: target.beat };
+        slot = { field, make, ticket };
+        idle = requestIdleCallback(() => {
+          idle = 0;
+          try {
+            if (!worker) connect().postMessage({ field, snap });
+            slot.options = readOptions();
+            worker?.postMessage({ ticket, ...job, options: slot.options });
+          } catch { fail(); }
+        }, { timeout: 300 });
+      },
+      /** @param {any} field @param {any} make @param {any} options */
+      take(field, make, options) {
+        const match = slot?.layout && slot.field === field && slot.make === make
+          && Object.keys(options).every((key) => slot.options[key] === options[key]);
+        return match ? slot.layout : null;
+      }
+    };
   }
 
   /** @param {any} deps */
@@ -180,31 +329,47 @@
       const accent = rgbOf(style.backgroundColor);
       st.palette = {
         ink, accent,
-        tools: (st.field?.toolIds || []).map((/** @type {string} */ id) => legible(hexRgb(deps.vendorColor(id)), st.light, ink))
+        tools: st.snap.tools.map((/** @type {any} */ tool) => legible(hexRgb(deps.vendorColor(tool.id)), st.light, ink))
       };
       stage.setLook({ light: st.light, ink });
     }
 
-    /** The room this chapter's longest label takes, in the language and money it is written in. */
-    function gutter() {
-      const { labels } = story.tell(chapter(), { t, fmt: st.fmt, snap: st.snap, field: st.field, revealed: true, guess: null, names });
+    /** The room this chapter's longest label takes, in the language and money it is written in. @param {string} id */
+    function gutter(id) {
+      if (id !== 'tools' && id !== 'value') return 0;
+      const { labels } = story.tell(id, { t, fmt: st.fmt, snap: st.snap, field: st.field, revealed: true, guess: null, names });
       const style = getComputedStyle(ui.root);
       ui.pen.font = `600 ${13 * (parseFloat(style.getPropertyValue('--ui-text-scale')) || 1)}px ${style.fontFamily}`;
       return 44 + Math.max(0, .../** @type {any[]} */ (Object.values(labels)).map((label) => ui.pen.measureText(`${label.name} ${label.value} ${label.cost || ''}`).width));
     }
 
-    function env() {
+    /** @param {string} id @param {boolean} shown */
+    function env(id, shown) {
       const { width, height } = stage.size;
-      return { snap: st.snap, palette: st.palette, glyph: st.glyph, width, height, gutter: gutter(), aspect: width / Math.max(1, height), revealed: revealed(), still: false };
+      return { palette: st.palette, width, height, gutter: gutter(id), aspect: width / Math.max(1, height), revealed: shown, still: false };
+    }
+
+    const ahead = createLookahead(stage.preload);
+
+    function prepareNext() {
+      if (!st.active || !st.shape || !st.snap?.hasData) return;
+      const next = nextBeat(st.snap, st.index, st.beat, st.seen, reduceMotion());
+      if (!next) return;
+      ahead.prepare(st.field, st.snap, next, () => env(next.id, next.revealed));
     }
 
     // ---- moving through the story
-    /** `hold` redraws what is already on; `keepBeat` stays on this beat; `onward` moves on through the story. @param {{ hold?: boolean, keepBeat?: boolean, onward?: boolean }} [o] */
+    /** `hold` redraws what is already on; `keepBeat` stays on this beat; `onward` moves on through the story. @param {{ hold?: boolean, keepBeat?: boolean, onward?: boolean, opening?: any }} [o] */
     function show(o = {}) {
       if (!st.snap?.hasData || !stage.size.width) return;
       if (!o.keepBeat && !o.hold) st.beat = reduceMotion() ? beats().length - 1 : 0;
       if (reduceMotion() && chapter() === 'output') st.seen.add('output');
-      st.shape = beats()[Math.min(st.beat, beats().length - 1)](st.field, env());
+      const make = beats()[Math.min(st.beat, beats().length - 1)];
+      const options = env(chapter(), revealed());
+      // Only the opening camera depends on window size. It can change
+      // while the worker is dealing the particles.
+      const ready = o.opening ? { ...o.opening, aspect: options.aspect } : ahead.take(st.field, make, options);
+      st.shape = ready ? make.animate(ready) : make(st.field, { ...options, snap: st.snap, glyph: st.glyph });
       // The eclipse moves aside before its words come in.
       const aside = chapter() === 'finale' && o.keepBeat && !o.hold && !reduceMotion() ? 1.1 : 0;
       const wait = stage.show(st.shape, o.hold, o.onward) || aside;
@@ -213,6 +378,7 @@
       if (!o.hold) { st.wait = wait; st.dwell = -wait; ui.root.style.setProperty('--wait', `${wait}s`); }
       tell();
       drawBar();
+      prepareNext();
     }
 
     /** @param {number} index */
@@ -321,8 +487,8 @@
       ui.caption.replaceChildren(...(alone ? [] : copy));
       // The running figure would otherwise be read out on every frame.
       ui.caption.setAttribute('aria-live', live ? 'off' : 'polite');
-      buildMarks(live ? {} : told.labels);
       buildCore();
+      buildMarks(live ? {} : told.labels);
       measureCopy();
     }
 
@@ -402,13 +568,19 @@
         ui.marks.append(node);
         if (label.tool !== undefined) text.style.setProperty('--mark', `rgb(${st.palette.tools[label.tool].map((/** @type {number} */ v) => Math.round(v * 255)).join(' ')})`);
         text.classList.toggle('has-dot', label.tool !== undefined);
-        st.pins.push({ node, text, line, at: anchor.at, to: anchor.to, side: anchor.side, main: Boolean(label.strong) && !st.pins.some((/** @type {any} */ p) => p.main), after: anchor.after || 0, w: text.offsetWidth, h: text.offsetHeight, rise: 0 });
+        st.pins.push({ node, text, line, at: anchor.at, to: anchor.to, side: anchor.side, main: Boolean(label.strong) && !st.pins.some((/** @type {any} */ p) => p.main), after: anchor.after || 0, rise: 0 });
       }
       for (const tick of st.shape.ticks || []) {
         const node = el('span', 'recap-tick', tick.month ? st.fmt.shortMonth(tick.month) : tick.day ? st.fmt.day(tick.day) : String(tick.hour).padStart(2, '0'));
         node.setAttribute('aria-hidden', 'true');
         ui.marks.append(node);
-        st.pins.push({ node, tick: true, at: tick.at, after: tick.after || 0, w: node.offsetWidth, h: node.offsetHeight });
+        st.pins.push({ node, tick: true, at: tick.at, after: tick.after || 0 });
+      }
+      // Finish inserting every label before measuring any of them.
+      for (const pin of st.pins) {
+        const label = pin.text || pin.node;
+        pin.w = label.offsetWidth;
+        pin.h = label.offsetHeight;
       }
       ui.day = null;
     }
@@ -429,7 +601,7 @@
           && !(pin.tick && copy && p.x > copy.left - room && p.x < copy.right + room && p.y > copy.top - room && p.y < copy.bottom + room);
         if (pin.to) pin.seat = view.project(pin.to);
       }
-      const top = ui.root.getBoundingClientRect().top + 4;
+      const top = view.top;
       /** @param {any} q @param {number} x @param {number} y @param {any} pin @param {number} slack */
       const meets = (q, x, y, pin, slack) => x < q.x + q.w + 12 && x + pin.w + 12 > q.x && y < q.y + q.h + 5 + slack && y + pin.h + 5 + slack > q.y;
       /** @param {any} pin */
@@ -584,6 +756,8 @@
 
     /** @param {any} view */
     function onFrame(view) {
+      // Read the header edge before the running figures invalidate layout.
+      if (st.pins.length) view.top = ui.root.getBoundingClientRect().top + 4;
       st.last = view;
       if (ui.liveTitle) {
         const p = st.shape.progress(view.t, st.shape.seconds);
@@ -662,6 +836,11 @@
 
     function drawBar() {
       const { snap } = st;
+      // A reveal or a second beat usually leaves every control untouched.
+      const last = snap.hasData && st.index === snap.chapterIds.length - 1 && st.beat >= beats().length - 1;
+      const prior = ui.controls;
+      if (prior?.snap === snap && prior.index === st.index && prior.playing === st.playing && prior.hideNames === st.hideNames && prior.last === last) return;
+      ui.controls = { snap, index: st.index, playing: st.playing, hideNames: st.hideNames, last };
       const focused = /** @type {HTMLElement | null} */ (ui.bar.contains(document.activeElement) ? document.activeElement : null)?.dataset.key;
       const left = el('div', 'recap-bar-side');
       if (snap.availableRanges.length > 1) {
@@ -697,7 +876,7 @@
         seg.append(
           tool('prev', t('dashboard.recap.prev'), () => { st.playing = false; go(st.index - 1); }, st.index === 0),
           st.playing ? tool('pause', t('dashboard.recap.pause'), () => play(false)) : tool(end ? 'replay' : 'play', t(end ? 'dashboard.recap.replay' : 'dashboard.recap.play'), () => play(true)),
-          tool('next', t('dashboard.recap.next'), () => { st.playing = false; advance(); }, end && st.beat >= beats().length - 1)
+          tool('next', t('dashboard.recap.next'), () => { st.playing = false; advance(); }, last)
         );
         right.append(seg);
       }
@@ -747,7 +926,7 @@
           let answer = '';
           let failed = false;
           try {
-            const result = await send(makeCard(1).toDataURL('image/png'));
+            const result = await send(card.renderCard(cardOptions(1)).toDataURL('image/png'));
             if (!result?.canceled) answer = t(done);
           } catch {
             answer = t('dashboard.recap.exportFailed');
@@ -777,7 +956,8 @@
       // It goes from canvas to canvas: encoding a PNG only to show it would hold up a frame.
       const paint = () => {
         if (!preview.isConnected) return;
-        const made = makeCard(0.35);
+        const art = ahead.take(st.field, preview, {});
+        const made = card.renderCard({ ...cardOptions(0.35), preview: art });
         preview.width = made.width;
         preview.height = made.height;
         preview.getContext('2d')?.drawImage(made, 0, 0);
@@ -785,31 +965,59 @@
       };
       // Drawn once the flight in is over.
       clearTimeout(ui.previewTimer);
-      ui.previewTimer = setTimeout(paint, stage.time > 2 ? 0 : 1900 + st.wait * 1000);
+      const delay = stage.time > 2 ? 0 : 1900 + st.wait * 1000;
+      if (delay && st.active) ahead.prepare(st.field, st.snap, { preview }, () => card.artOptions(cardOptions(0.35)));
+      ui.previewTimer = setTimeout(paint, delay);
       return box;
     }
 
     /** @param {number} scale */
-    function makeCard(scale) {
+    function cardOptions(scale) {
       const light = st.cardLight ?? st.light;
       const told = story.tell('finale', { t, fmt: st.fmt, snap: st.snap, field: st.field, revealed: true, guess: null, names });
-      return card.renderCard({
+      return {
         ratio: st.ratio, scale, light, stage, field: st.field, snap: st.snap, told,
         tools: st.field.toolIds.map((/** @type {string} */ id) => hexRgb(deps.vendorColor(id))), legible,
         total: st.fmt.tokens(st.snap.totalTokens), unit: t('dashboard.recap.stat.tokens'), cost: st.snap.cost && st.cardCost ? st.fmt.money(st.snap.cost.total) : '',
         font: getComputedStyle(ui.root).fontFamily
-      });
+      };
     }
 
     // ---- data
-    function rebuild() {
+    /** @param {any} [was] */
+    function rebuild(was = st.props) {
       const props = st.props;
+      const prev = st.snap;
       st.fmt = story.createFormat({ locale: props.locale, formatTokens: deps.formatTokens, formatDuration: deps.formatDuration, formatMoney: deps.formatCost, formatMoneyInFull: deps.formatCostInFull, clientLabel: deps.clientLabel });
       const snap = model.buildRecapSnapshot(props.history, {
         todayKey: deps.getTodayKey(), rangeId: st.rangeId, sessions: props.sessions(), deviceNames: props.deviceNames, values: props.values, yearNotes: props.yearNotes, clientLabel: deps.clientLabel
       });
-      const at = st.snap?.hasData && snap.hasData && st.snap.rangeId === snap.rangeId ? snap.chapterIds.indexOf(chapter()) : -1;
-      const same = at >= 0 && !st.fromStart;
+      const at = prev?.hasData && snap.hasData && prev.rangeId === snap.rangeId ? snap.chapterIds.indexOf(chapter()) : -1;
+      const same = Boolean(st.field) && at >= 0 && !st.fromStart;
+      const sourceChanged = !was || was.sourceKey !== props.sourceKey || was.deviceId !== props.deviceId;
+      const lookChanged = Boolean(was) && was.lookKey !== props.lookKey;
+      const copyChanged = Boolean(was) && (was.locale !== props.locale || was.formatKey !== props.formatKey);
+      const keepField = !sourceChanged && sameField(prev, snap);
+      // Opening only depends on daily history, not sessions. When sessions arrive
+      // mid-opening, keep the in-flight worker or particle assembly untouched.
+      if (keepField && !st.fromStart && !lookChanged && at === 0) {
+        if (!st.field && ahead.opening) {
+          st.snap = snap;
+          st.weight = weigh(props);
+          return;
+        }
+        if (st.active && st.field && st.shape) {
+          ahead.clear();
+          st.snap = snap;
+          st.weight = weigh(props);
+          st.index = 0;
+          if (copyChanged) tell();
+          drawBar();
+          prepareNext();
+          return;
+        }
+      }
+      ahead.clear();
       st.snap = snap;
       st.weight = weigh(props);
       ui.root.classList.toggle('is-blank', !snap.hasData);
@@ -828,13 +1036,32 @@
       }
       if (!same) { st.seen.clear(); st.guess = null; }
       st.index = same ? at : 0;
-      st.field = formations.dealParticles(snap);
+      const onOpen = chapter() === 'open';
+      // Returning to the opening cover, or rebuilding it while still gathering,
+      // replays the particle assembly instead of snapping straight to the digits.
+      const hold = same && (!onOpen || (st.active && stage.time >= OPEN_SETTLE_SECONDS));
+      const firstVisit = !st.field && onOpen;
+      if (firstVisit) ahead.deal(snap);
       const { fontFamily } = getComputedStyle(ui.root);
       st.glyph = glyphPoints(snap.isYear ? snap.rangeId : '365', fontFamily);
       readPalette();
-      stage.setField(st.field);
-      show({ hold: same });
-      if (st.fromStart) { st.fromStart = false; play(true); }
+      if (st.fromStart) { st.fromStart = false; st.playing = true; }
+      /** @param {any} [field] @param {any} [opening] */
+      function start(field, opening) {
+        if (opening && st.snap !== snap) ahead.clear();
+        if (!keepField || !st.field) {
+          st.field = field || formations.dealParticles(st.snap);
+          stage.setField(st.field);
+        } else if (!hold) {
+          stage.clear();
+        }
+        show({ hold, opening });
+        keepTime();
+      }
+      if (firstVisit) {
+        ahead.open({ glyph: st.glyph, palette: st.palette }, start);
+        if (ahead.opening) stage.warm();
+      } else start();
     }
 
     // ---- input
@@ -879,7 +1106,7 @@
       setGuess(Math.round(((turnBy + 1) % 1) * 24));
     }
     document.addEventListener('keydown', (e) => {
-      if (!st.active || !st.snap?.hasData || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (!st.active || !st.shape || !st.snap?.hasData || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
       const target = /** @type {Element | null} */ (e.target);
       if (target?.closest?.('input, textarea, select, [contenteditable], [popover], [role="menu"], [role="dialog"]')) return;
       if (e.key === 'ArrowRight' || e.key === 'PageDown') { st.playing = false; advance(); }
@@ -902,7 +1129,7 @@
         stage.resize(window.innerWidth, window.innerHeight);
         const scope = !was || ['sourceKey', 'deviceId', 'locale', 'formatKey', 'namesKey', 'titlesKey'].some((k) => was[k] !== props[k]);
         // Every visit starts from the latest, names included.
-        if (scope || st.fromStart || !st.snap.hasData || !st.active || outgrown(weigh(props), st.weight)) rebuild();
+        if (scope || st.fromStart || !st.snap.hasData || !st.active || outgrown(weigh(props), st.weight) || (!st.field && props.lookKey !== was.lookKey)) rebuild(was);
         else if (props.lookKey !== was.lookKey) { readPalette(); show({ hold: true }); }
         if (st.still === reduceMotion()) return;
         // Motion can be turned off, or back on, while the story plays.
@@ -921,13 +1148,18 @@
       setActive(on) {
         const was = st.active;
         st.active = on;
-        if (on && !was) st.lastTime = 0;
+        if (on && !was) {
+          st.lastTime = 0;
+          if (st.snap?.hasData && !st.field && !ahead.opening) rebuild();
+        }
         if (on) measure();
         stage.setActive(on);
+        if (!on) ahead.clear();
+        else if (!was) prepareNext();
       },
       resize: measure
     };
   }
 
-  return { createRecapController, legible, weigh, outgrown };
+  return { createRecapController, prime, legible, weigh, outgrown, sameField, nextBeat, createLookahead };
 });

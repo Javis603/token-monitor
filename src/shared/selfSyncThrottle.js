@@ -93,7 +93,7 @@ function createSelfSyncThrottle(options = {}) {
   // machine: splitting them into parallel maps made adding cancellation state
   // depend on every method updating the same growing list of containers.
   const states = Object.fromEntries(SELF_SYNC_KINDS.map((kind) => [kind, {
-    // Rate-limit state. `lastSyncAt` is moved by claim(), not completion. A
+    // Rate-limit state. A claim reserves the allowance immediately. A
     // failure selects the longer floor everywhere so another client's event
     // cannot bypass the failed client's backoff.
     lastSyncAt: 0,
@@ -141,6 +141,9 @@ function createSelfSyncThrottle(options = {}) {
   // claim — a stamp from a clock that no longer exists is not something to wait
   // out.
   function msUntilDue(kind, minIntervalMs) {
+    // Leave source events queued while the writer is busy. Its checkpoint
+    // may only cover sessions read before those events arrived.
+    if (kind === 'antigravity' && states[kind].pendingAttemptSeq) return minIntervalMs;
     const elapsed = now() - states[kind].lastSyncAt;
     if (elapsed < 0) return 0;
     return Math.max(0, minIntervalMs - elapsed);
@@ -161,6 +164,9 @@ function createSelfSyncThrottle(options = {}) {
     const state = states[kind];
     if (attempt !== state.attemptSeq || state.pendingAttemptSeq !== attempt) return;
     state.pendingAttemptSeq = 0;
+    // A budgeted desktop import can outlast the entire source floor.
+    // Count the next interval from the checkpoint, including failure backoff.
+    if (kind === 'antigravity') state.lastSyncAt = now();
     state.hasCompletedAttempt = true;
     state.lastSyncFailed = failed;
     if (!failed) {

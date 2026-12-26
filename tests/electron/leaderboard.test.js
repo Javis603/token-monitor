@@ -42,7 +42,7 @@ async function createApp(t, { devices, browser, prices = {}, key = '' } = {}) {
     },
     openExternal: browser ? (url) => browser(url, store) : (url) => { store.page = finishInBrowser(url); },
     language: () => 'ja',
-    credentials: { read: () => store.key, write: (key) => { store.savedFirst = { ...store.state, key: store.key }; store.key = key; }, remove: () => { store.key = ''; } },
+    credentials: { read: () => store.key, write: (key) => { store.savedFirst = { ...store.state, key: store.key }; store.key = key; }, remove: () => { if (store.locked) throw new Error('locked'); store.key = ''; } },
     readState: () => store.state,
     writeState: (state) => { store.state = state && JSON.parse(JSON.stringify(state)); },
     localDeviceId: () => store.deviceId,
@@ -110,6 +110,14 @@ test('a ranking says when it was built, so the App can tell whether it holds the
   assert.ok(board.builtAt > app.status().lastUploadAt);
 });
 
+test('only a return refresh asks for an uncached ranking', async (t) => {
+  const { app, store } = await createApp(t);
+  const request = { period: 'month', sort: 'tokens' };
+  await app.board(request);
+  await app.board({ ...request, refresh: true });
+  assert.deepEqual(store.reads.map(path => new URL(path, ORIGIN).searchParams.get('refresh')), [null, '1']);
+});
+
 test('a list older than the own place is read again from the same ranking', async (t) => {
   const { app, server, store, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 1000))] });
   await server.rebuild();
@@ -119,11 +127,13 @@ test('a list older than the own place is read again from the same ranking', asyn
   server.advance(60);
   await server.rebuild();
   // The cache in front of the service still holds the list from before this person joined.
-  store.answer = (url) => (url.endsWith('&offset=0') ? Response.json(old) : null);
+  store.answer = (url) => (url.endsWith('&offset=0') && !url.includes('refresh=1') ? Response.json(old) : null);
   store.reads = [];
   const board = await app.board({ period: 'month', sort: 'tokens' });
   assert.deepEqual([board.people, board.rows.map(row => row.login), board.near.map(row => row.login)], [1, ['ann'], ['ann']]);
   assert.equal(store.reads.length, 3);
+  assert.ok(board.version > old.version);
+  assert.match(store.reads.at(-1), /refresh=1/);
   store.answer = null;
   store.reads = [];
   await app.board({ period: 'month', sort: 'tokens' });
@@ -196,12 +206,12 @@ test('an internal model name goes out as the public model only when that explain
   const pricing = { inputCostPerToken: 0.02, outputCostPerToken: 0.1, cacheReadInputTokenCost: 0.002 };
   const prices = {
     'gemini-4-neon-control': { matchedKey: 'google/gemini-4-neon', pricing },
-    'codex-auto-review': { matchedKey: 'openai/gpt-5.3-codex', pricing: { ...pricing, inputCostPerToken: 0.2 } },
+    'acme-review': { matchedKey: 'openai/gpt-5.3-codex', pricing: { ...pricing, inputCostPerToken: 0.2 } },
     'acme-llm': { matchedKey: 'acme-llm', pricing }
   };
   // 40% input, 10% output and 50% cache reads come to 0.019 a token.
   const row = (tokens, cost = tokens * 0.019) => ({ tokens, cost, outputTokens: tokens / 10, cacheReadTokens: tokens / 2, unclassifiedTokens: 0 });
-  const perModel = { 'gemini-4-neon': row(100), 'gemini-4-neon-control': row(200), 'codex-auto-review': row(300), 'acme-llm': row(400), 'grok-bot': row(500), 'swe-2-max': row(600, 0) };
+  const perModel = { 'gemini-4-neon': row(100), 'gemini-4-neon-control': row(200), 'acme-review': row(300), 'acme-llm': row(400), 'acme-bot': row(500), 'acme-free': row(600, 0) };
   const day = { date: '2026-12-23', perClient: { codex: { ...row(2100), messages: 1 } }, perModel };
   // A synced day without token types cannot check a price, so it follows what the full day showed.
   const synced = { date: '2026-11-02', perClient: { codex: { tokens: 50, cost: 9, messages: 1 } }, perModel: { 'gemini-4-neon-control': { tokens: 50, cost: 9 } } };
@@ -213,7 +223,7 @@ test('an internal model name goes out as the public model only when that explain
   const { days } = store.requests.find(request => request.path === '/v1/usage').body.sources[0];
   assert.deepEqual(days.find(({ date }) => date === day.date).models, latest.exact.models);
   assert.deepEqual(Object.keys(days.find(({ date }) => date === synced.date).models), ['gemini-4-neon']);
-  assert.deepEqual(store.lookups, ['gemini-4-neon-control', 'codex-auto-review', 'acme-llm', 'grok-bot'], 'once per unknown name with a cost');
+  assert.deepEqual(store.lookups, ['gemini-4-neon-control', 'acme-review', 'acme-llm', 'acme-bot'], 'once per unknown name with a cost');
 });
 
 test('only changed days are sent, at the pace the service asks for', async (t) => {
@@ -655,6 +665,115 @@ test('reading the account again clears its own error, and an answer from before 
   answerLate();
   await late;
   assert.deepEqual([app.status().phase, Boolean(store.key)], ['joined', true]);
+});
+
+test('signing out keeps the days and the choices, and a failed request keeps the App signed in', async (t) => {
+  const { app, server, store, runTimer, waits, board } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-22', 1000), historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-23', 300))] });
+  await app.join({ includePast: false, excluded: [deviceSource('desktop')] });
+  await runTimer();
+  store.offline = true;
+  await assert.rejects(app.signOut());
+  assert.equal(app.status().phase, 'joined');
+  store.offline = false;
+  const status = await app.signOut();
+  assert.deepEqual([status.phase, status.since, status.excluded, store.key, waits()], ['signed_out', '2026-12-23', [deviceSource('desktop')], '', []]);
+  assert.equal(server.db.sqlite.prepare('SELECT count(*) AS n FROM keys').get().n, 0);
+  assert.equal((await board())[0].tokens, 200);
+
+  server.advance(300);
+  store.devices[0].history.daily[1] = historyDay('2026-12-23', 250);
+  assert.equal((await app.join({ includePast: false, excluded: [deviceSource('desktop')] })).phase, 'joined');
+  await runTimer();
+  assert.equal((await board())[0].tokens, 250);
+});
+
+test('signing out works when the key had already stopped working', async (t) => {
+  const { app, server, store } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200))] });
+  await app.join();
+  server.db.sqlite.exec('DELETE FROM keys');
+  assert.deepEqual([(await app.signOut()).phase, store.key], ['signed_out', '']);
+});
+
+test('signing out ends here too when the dead key cannot be removed', async (t) => {
+  const { app, server, store } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200))] });
+  await app.join();
+  t.mock.method(console, 'error', () => {});
+  store.locked = true;
+  assert.equal((await app.signOut()).phase, 'signed_out');
+  assert.equal(server.db.sqlite.prepare('SELECT count(*) AS n FROM keys').get().n, 0);
+});
+
+test('a synced device sends for itself while it is signed in, and through this App once it signs out', async (t) => {
+  const [laptop, desktop] = [deviceHistory('laptop', historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-22', 40), historyDay('2026-12-23', 300))];
+  const { app, server, store, runTimer, board } = await createApp(t, { devices: [laptop, desktop] });
+  const uploads = () => store.requests.filter(request => request.path === '/v1/usage');
+  const sent = () => uploads().at(-1).body.sources.map(({ id, days }) => [id, days.map(day => day.date)]);
+  const changed = async (device, ...daily) => { device.history.daily.splice(-daily.length, daily.length, ...daily); server.advance(300); app.usageChanged(); await runTimer(); };
+  await app.join();
+  await runTimer();
+  const own = await server.join(1, 'ann', deviceSource('desktop'));
+  await changed(desktop, historyDay('2026-12-23', 350));
+  assert.equal((await board())[0].tokens, 540, 'the App has not heard of it yet');
+  await changed(desktop, historyDay('2026-12-23', 400));
+  await changed(laptop, historyDay('2026-12-23', 210));
+  assert.deepEqual([uploads().length, sent()], [3, [[deviceSource('laptop'), ['2026-12-23']]]], 'nothing is sent for it');
+
+  await server.call('DELETE', '/v1/token', { key: own });
+  await changed(desktop, historyDay('2026-12-23', 400));
+  await runTimer();
+  assert.deepEqual(sent(), [[deviceSource('desktop'), ['2026-12-23', '2026-12-22']]], 'from the start, as the service may hold other days by now');
+  assert.equal((await board())[0].tokens, 650);
+});
+
+test('an App without past usage does not withdraw days a synced device sent for itself', async (t) => {
+  const desktop = deviceHistory('desktop', historyDay('2026-12-22', 40), historyDay('2026-12-23', 300));
+  const { app, server, store, runTimer, board } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200)), desktop] });
+  await app.join();
+  await runTimer();
+  const { sources } = store.requests.at(-1).body;
+  server.db.sqlite.exec('DELETE FROM keys');
+  await app.refreshAccount();
+  const own = await server.join(1, 'ann', deviceSource('desktop'));
+  await server.upload(own, sources.filter(({ id }) => id === deviceSource('desktop')));
+  server.advance(300);
+  await app.join({ includePast: false });
+  await runTimer();
+  await server.call('DELETE', '/v1/token', { key: own });
+  for (const tokens of [310, 320]) {
+    desktop.history.daily[1] = historyDay('2026-12-23', tokens);
+    server.advance(300);
+    app.usageChanged();
+    await runTimer();
+  }
+  await runTimer().catch(() => {});
+  assert.equal((await board())[0].tokens, 200 + 40 + 320);
+});
+
+test('an answer to an upload says nothing about a device that signed in meanwhile', async (t) => {
+  const { app, server, store, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-23', 300))] });
+  const source = deviceSource('desktop');
+  await app.join();
+  store.answer = async (url, init) => {
+    if (!url.endsWith('/v1/usage')) return null;
+    store.answer = null;
+    const answer = await server.appFetch(url, init);
+    await server.join(1, 'ann', source, '', { since: '2026-12-23' });
+    await app.refreshAccount();
+    return answer;
+  };
+  await runTimer();
+  assert.ok(!/^[a-f0-9]{8}/.test(store.state.sent[source]?.['2026-12-23'] || ''), 'its day does not count as sent');
+  await runTimer();
+  assert.equal(store.state.sent[source], undefined);
+});
+
+test('an App that lost its record goes on from the start date the service remembers', async (t) => {
+  const { app, server, store, runTimer, board } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-21', 1000), historyDay('2026-12-22', 40), historyDay('2026-12-23', 200))] });
+  await server.join(1, 'ann', deviceSource('laptop'), '', { since: '2026-12-22' });
+  assert.equal((await app.join({ includePast: false })).since, '2026-12-22');
+  assert.equal(store.state.since, '2026-12-22');
+  await runTimer();
+  assert.equal((await board())[0].tokens, 240);
 });
 
 test('leaving deletes the account, and a failed request keeps the App signed in', async (t) => {

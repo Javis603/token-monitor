@@ -2,9 +2,10 @@
 // day, and what that day costs. No database access here.
 import catalog from '../../src/shared/clientCatalog.js';
 import { HttpError } from './http.js';
-import { priceFor } from './prices.js';
+import { priceFor, publicName } from './prices.js';
 
 export const OTHER = 'other';
+export const byTokens = (rows) => Object.entries(rows).sort((a, b) => b[1][0] - a[1][0]);
 const TOOLS = new Set(catalog.CLIENT_IDS);
 // These tools report the whole account on every device, so devices are not added.
 const ACCOUNT_WIDE_TOOLS = new Set(['cursor']);
@@ -23,6 +24,9 @@ const DAY_MS = 86_400_000;
 
 const dayKey = (ms) => new Date(ms).toISOString().slice(0, 10);
 export const localDay = (now, offsetMinutes) => dayKey(now + offsetMinutes * 60_000);
+export const isDate = (value) => typeof value === 'string' && /^20\d{2}-\d{2}-\d{2}$/.test(value)
+  && !Number.isNaN(Date.parse(value)) && dayKey(Date.parse(value)) === value;
+
 export const addDays = (key, days) => dayKey(Date.parse(key) + days * DAY_MS);
 
 export function weekStart(key) {
@@ -78,9 +82,7 @@ export function parseUpload(body, now) {
     const byDate = new Map();
     for (const day of source.days) {
       const date = day?.date;
-      if (typeof date !== 'string' || !/^20\d{2}-\d{2}-\d{2}$/.test(date)
-        || Number.isNaN(Date.parse(date)) || dayKey(Date.parse(date)) !== date
-        || date > latest || date < '2023-01-01' || byDate.has(date)) throw invalid('date');
+      if (!isDate(date) || date > latest || date < '2023-01-01' || byDate.has(date)) throw invalid('date');
       const tools = checkRows(day.tools, TOOL_FIELDS, 'tools', toolName);
       const models = checkRows(day.models, MODEL_FIELDS, 'models', modelName);
       if (sumTokens(tools) !== sumTokens(models)) throw invalid('models');
@@ -173,8 +175,8 @@ export function summarize(days) {
       const [cost, unpriced] = modelCost(name, row);
       dayCost += cost;
       [row[0], cost, row[1], unpriced, row[2], row[3], row[4]].forEach((value, index) => { totals[index] += value; });
-      // A name without a public price may be private, so it is never listed.
-      addInto(m, priceFor(name)?.[0] || OTHER, [row[0], cost]);
+      // Any other name may be private, so it is never listed.
+      addInto(m, publicName(name) || OTHER, [row[0], cost]);
     }
     // The day's cost is split between tools by what they reported.
     const rows = Object.entries(tools);
@@ -189,7 +191,8 @@ export function summarize(days) {
   return { t: totals, c, m };
 }
 
-const typesOf = ([tokens, output, cacheRead, cacheWrite, unclassified]) => [tokens - output - cacheRead - cacheWrite - unclassified, output, cacheRead, cacheWrite];
+// [input, output, cache read, cache write] of a row or of the same fields of a summary
+export const typesOf = ([tokens, output, cacheRead, cacheWrite, unclassified]) => [tokens - output - cacheRead - cacheWrite - unclassified, output, cacheRead, cacheWrite];
 const atMost = (values, limit) => {
   const sum = values.reduce((total, value) => total + value, 0);
   return sum > limit ? values.map(value => Math.floor(value * limit / sum)) : values;

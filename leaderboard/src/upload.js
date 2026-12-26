@@ -75,7 +75,7 @@ const tokensOf = (day) => day ? Object.values(day[1]).reduce((sum, row) => sum +
 
 async function store(db, key, upload, now) {
   const [accounts, keys] = await db.batch([
-    db.prepare(`SELECT id, rev, price_rev, status, reasons, cleared, by_month, all_time, upload_log, uploads_day, uploads_n, show_live, left_out
+    db.prepare(`SELECT id, rev, price_rev, status, reasons, cleared, by_month, all_time, upload_log, uploads_day, uploads_n, show_live, left_out, starts
       FROM accounts WHERE id = ?`).bind(key.account_id),
     // Without keys no App has used yet: that device may never have received its own.
     db.prepare("SELECT hash, source FROM keys WHERE account_id = ? AND choice = ''").bind(key.account_id)
@@ -86,8 +86,12 @@ async function store(db, key, upload, now) {
 
   // A device that uploads for itself is the authority on its own usage, and one left out does not count.
   const leftOut = JSON.parse(account.left_out);
-  const ignored = new Set([...keys.results.map(row => row.source), ...leftOut]);
-  const sources = [...upload.sources].filter(([source]) => source === own || !ignored.has(source));
+  const signedIn = keys.results.map(row => row.source).filter(source => source !== own);
+  const ignored = new Set([...signedIn, ...leftOut]);
+  // One that signed in without past usage keeps its first day when another device sends for it.
+  const starts = JSON.parse(account.starts);
+  const sources = [...upload.sources].filter(([source]) => source === own || !ignored.has(source))
+    .map(([source, days]) => [source, new Map([...days].filter(([date]) => !(date < starts[source])))]);
 
   const today = localDay(now, upload.offset);
   const touched = new Set(sources.flatMap(([, days]) => [...days.keys()].map(date => date.slice(0, 7))));
@@ -128,7 +132,7 @@ async function store(db, key, upload, now) {
       }
     }
   }
-  if (!changedRows.size) return { changedDays: 0, status: account.status, leftOut };
+  if (!changedRows.size) return { changedDays: 0, status: account.status, leftOut, signedIn };
 
   const log = JSON.parse(account.upload_log);
   const tag = own.slice(0, 8);
@@ -148,7 +152,8 @@ async function store(db, key, upload, now) {
 
   const allTime = JSON.parse(account.all_time);
   for (const [source] of sources) {
-    if (upload.allTime.has(source)) allTime[source] = upload.allTime.get(source);
+    // Its all-time types would include that past.
+    if (upload.allTime.has(source) && !starts[source]) allTime[source] = upload.allTime.get(source);
     else delete allTime[source];
   }
 
@@ -179,7 +184,7 @@ async function store(db, key, upload, now) {
       .bind(account.id, source, month, text))
   ]);
   if (!meta.changes) throw new HttpError(401, 'signed_out');
-  return { changedDays: changedDates.size, status, leftOut };
+  return { changedDays: changedDates.size, status, leftOut, signedIn };
 }
 
 export async function handleUpload(request, env, key, now) {

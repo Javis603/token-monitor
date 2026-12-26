@@ -184,11 +184,23 @@ function applyT3ThreadId(target, source) {
   } else target.t3ThreadId = id;
 }
 
+// Object spreads retain this local provenance. JSON and structured clone omit
+// symbol keys, and field-by-field copies carry it with the parent link below.
+const inferredWorkBuddyParent = Symbol('inferredWorkBuddyParent');
+
+function copyParentProvenance(target, source) {
+  if (source[inferredWorkBuddyParent] && source[inferredWorkBuddyParent] === source.parentSessionId
+    && !source.t3ParentLink && !source.parentClient) {
+    target[inferredWorkBuddyParent] = source.parentSessionId;
+  } else delete target[inferredWorkBuddyParent];
+}
+
 function applyParentLink(target, source) {
   const parentClient = normalizeClientName(source.parentClient ?? source.parent_client) || target.client;
   const parentSessionId = normalizeParentSessionId(source.parentSessionId ?? source.parent_session_id, target.sessionId, parentClient, target.client);
   if (!parentSessionId) return;
   target.parentSessionId = parentSessionId;
+  copyParentProvenance(target, source);
   if (source.t3ParentLink === true) target.t3ParentLink = true;
   else delete target.t3ParentLink;
   if (parentClient !== target.client) target.parentClient = parentClient;
@@ -2550,6 +2562,8 @@ function deltaValue(base, fresh, anchor, key) {
 
 module.exports = {
   PERIODS,
+  inferredWorkBuddyParent,
+  copyParentProvenance,
   UNATTRIBUTED_USAGE_CLIENT,
   addPeriodInto,
   isPeriodExpired,

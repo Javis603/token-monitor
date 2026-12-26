@@ -36,6 +36,7 @@ const { isDshSessionLogName } = require('./providers/dsh/sessionFiles');
 const { SELF_SYNC_KINDS } = require('./selfSyncThrottle');
 const { FSEVENTS_LIMIT_CODE } = require('./macFileWatcher');
 const { WINDOWS_WATCH_FAILED } = require('./winFileWatcher');
+const { LINUX_WATCH_FAILED } = require('./linuxFileWatcher');
 
 // A volume root already ends with the platform separator ("/" or "D:\"), so
 // appending another one would build a prefix no descendant can match.
@@ -959,7 +960,7 @@ function watchIgnoreMatcher(clientsCsv, options = {}) {
     }
     list.push(policy);
   }
-  return (target) => {
+  return (target, stats) => {
     const resolved = path.resolve(target);
     // A watch root is a source in its own right — a Hermes profile dir inside
     // the Hermes home, the parent of a database created later — so it survives
@@ -974,7 +975,7 @@ function watchIgnoreMatcher(clientsCsv, options = {}) {
           contained = true;
           const parts = path.relative(cursor, resolved).split(path.sep);
           for (let i = 0; i < policies.length; i += 1) {
-            if (!policies[i](parts, resolved)) return false;
+            if (!policies[i](parts, resolved, stats)) return false;
           }
         }
         const parent = path.dirname(cursor);
@@ -1038,7 +1039,7 @@ function resolveWatchUsePolling(preferred, env = process.env) {
 // override still does.
 // macOS can also refuse a directory stream with descriptors to spare; that keeps
 // its own code so the two are told apart in diagnostics.
-const WATCH_DESCRIPTOR_ERROR_CODES = new Set(['ENOSPC', 'EMFILE', 'ENFILE', FSEVENTS_LIMIT_CODE, WINDOWS_WATCH_FAILED]);
+const WATCH_DESCRIPTOR_ERROR_CODES = new Set(['ENOSPC', 'EMFILE', 'ENFILE', FSEVENTS_LIMIT_CODE, WINDOWS_WATCH_FAILED, LINUX_WATCH_FAILED]);
 
 // Polling needs no descriptors, but it holds a stat watcher per path and stats
 // every one of them each interval, so its cost grows with the tree rather than
@@ -1279,13 +1280,16 @@ const SELF_WATCHED_SQLITE_SIDECAR_CLIENTS = new Set([
   'hermes', 'kilo', 'kiro', 'mimo', 'mcode', 'opencode', 'openclaw', 'qoder', 'unsloth', 'zcode', 'zed'
 ]);
 const SQLITE_SIDECAR_PATTERN = /^[^/]+\.(?:db|sqlite|sqlite3|vscdb)-(shm|wal)$/;
-const pruneSqliteShm = (parts, resolved) => {
+const pruneSqliteShm = (parts, resolved, stats) => {
   if (SQLITE_SIDECAR_PATTERN.exec(parts[parts.length - 1] || '')?.[1] !== 'shm') return false;
+  if (stats && typeof stats.isDirectory === 'function' && !stats.isSymbolicLink?.()) {
+    return !stats.isDirectory();
+  }
   try { return !fs.statSync(resolved, { throwIfNoEntry: false })?.isDirectory(); }
   catch (_) { return true; }
 };
 const withSqliteShmPruned = (client, policy) => SELF_WATCHED_SQLITE_SIDECAR_CLIENTS.has(client)
-  ? (parts, resolved) => policy(parts, resolved) || pruneSqliteShm(parts, resolved)
+  ? (parts, resolved, stats) => policy(parts, resolved, stats) || pruneSqliteShm(parts, resolved, stats)
   : policy;
 
 function isSelfWatchSqliteSidecarEvent(filePath, rootsByClient = {}, event = null, emptyAntigravityWals = null) {

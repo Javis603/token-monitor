@@ -159,7 +159,10 @@ async function decide(db, ctx, form) {
   if (!Number.isSafeInteger(id) || !['approve', 'hide'].includes(action)) throw new HttpError(400, 'invalid_action');
   if (action === 'hide') {
     await db.batch([
-      db.prepare("UPDATE accounts SET rev = rev + 1, status = 'hidden' WHERE id = ?").bind(id), ...removeFromBoards(db, id)
+      db.prepare("UPDATE accounts SET rev = rev + 1, status = 'hidden' WHERE id = ?").bind(id),
+      // Hiding keeps the account, so the deletion trigger does not run.
+      db.prepare("INSERT INTO meta (key, value) VALUES ('removals', 1) ON CONFLICT (key) DO UPDATE SET value = value + 1"),
+      ...removeFromBoards(db, id)
     ]);
     await purgePublic(ctx);
     return true;

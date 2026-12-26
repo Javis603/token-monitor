@@ -4748,35 +4748,29 @@ input.tm-ui-input:focus,
 .session-sort-toggle,
 .session-search-toggle {
   height: 28px;
-  margin-block: -7px;
   border: 0;
   border-radius: 7px;
   background: transparent;
   color: var(--muted);
   cursor: pointer;
   transition: color 120ms ease, background-color 120ms ease;
+  -webkit-app-region: no-drag;
 }
 .session-sort-toggle {
   display: flex;
   align-items: center;
   gap: 4px;
   flex: 0 0 auto;
-  margin-inline-start: auto;
   padding: 0 7px;
   font-size: 0.6875rem;
   white-space: nowrap;
-  -webkit-app-region: no-drag;
 }
 .session-search-toggle {
   display: grid;
   place-items: center;
   flex: 0 0 28px;
   width: 28px;
-  margin-inline-end: -4px;
   padding: 0;
-}
-.session-sort-toggle:not(.hidden) + .session-search-toggle {
-  margin-inline-start: -4px;
 }
 .session-sort-toggle:hover,
 .session-sort-toggle:active,
@@ -4827,11 +4821,32 @@ input.tm-ui-input:focus,
   position: relative;
   z-index: 1;
   display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
   min-height: 26px;
   align-items: center;
+  column-gap: 4px;
   margin-top: -6px;
   margin-bottom: -2px;
   padding: 0;
+}
+.view-list-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+}
+/* Beside the cost, the 28px buttons overhang the text line instead of growing it.
+   Both rows end the search button 2px past the list so its 14px icon lines up with
+   the numbers. The cost row starts 2px further in, from the panel's padding. */
+.total-cost-row .view-list-actions {
+  margin-block: -7px;
+  margin-inline-end: -4px;
+}
+.view-back-row .view-list-actions { margin-inline-end: -2px; }
+.view-back-row:not(:has(button:not(.hidden))),
+.view-list-actions:not(:has(button:not(.hidden))) {
+  display: none;
 }
 .back-home-button {
   display: inline-flex;
@@ -7946,6 +7961,13 @@ html.is-windows .limit-live-badge {
   min-width: 0;
   flex-shrink: 1;
 }
+.footer:has(.footer-update-actions.is-disclosed) .tool-detail-footer,
+.footer:has(.utility-actions:hover) .tool-detail-footer,
+.footer:has(.utility-actions :focus-visible) .tool-detail-footer,
+.footer:has(.utility-actions:not(.is-swapped) .refresh-button:is(.is-refreshing, .is-refreshed, .is-refresh-error)) .tool-detail-footer {
+  min-width: 0;
+  flex-shrink: 1;
+}
 .tool-detail-footer-option {
   min-width: 0;
   overflow: hidden;
@@ -8192,6 +8214,7 @@ button.live-rate-figure:is(:hover, :focus-visible) .live-rate-swap { opacity: 1;
   --view-switcher-max-width: min(112px, max(0px, calc(50% - 66px)));
 }
 .footer.live-token-rate-obscured :is(.live-token-rate, .live-token-rate-card),
+.footer:has(.footer-update-actions.is-disclosed) :is(.live-token-rate, .live-token-rate-card),
 .footer:has(.utility-actions:hover) :is(.live-token-rate, .live-token-rate-card),
 .footer:has(.utility-actions :focus-visible) :is(.live-token-rate, .live-token-rate-card),
 .footer:has(.refresh-button:is(.is-refreshing, .is-refreshed, .is-refresh-error)) :is(.live-token-rate, .live-token-rate-card),
@@ -8340,9 +8363,20 @@ html.native-high-contrast :is(.dash-tooltip, .tm-ui-tooltip) {
    it. Top-layer children stay outside their ancestor's content filter. */
 .content-blur-source { filter: var(--content-blur-filter) !important; }
 .content-blur-surface {
-  background: linear-gradient(180deg, rgba(var(--overlay-rgb), 0.075), rgba(var(--overlay-rgb), 0.025)), rgba(var(--glass-rgb), var(--popup-surface-alpha, 0.46)) !important;
+  --blur-top: rgba(var(--overlay-rgb), 0.075);
+  --blur-bottom: rgba(var(--overlay-rgb), 0.025);
+  --blur-fill: rgba(var(--glass-rgb), var(--popup-surface-alpha, 0.46));
+  background: linear-gradient(180deg, var(--blur-top), var(--blur-bottom)), var(--blur-fill) !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
+}
+/* Keep light modals readable over dimmed backdrops while preserving frosted glass depth. */
+dialog.content-blur-surface:modal {
+  background:
+    linear-gradient(180deg,
+      light-dark(rgba(255, 255, 255, 0.12), var(--blur-top)),
+      light-dark(rgba(255, 255, 255, 0.03), var(--blur-bottom))),
+    light-dark(rgba(var(--glass-rgb), var(--popup-surface-alpha, 0.72)), var(--blur-fill)) !important;
 }
 html.native-reduced-transparency .content-blur-source,
 html.native-material-opaque .content-blur-source { filter: none !important; }
@@ -8575,6 +8609,10 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   align-items: center;
   gap: 8px;
 }
+.footer-update-actions:has(.update-pill.hidden) {
+  padding-left: var(--footer-disclosure-width, 0px);
+  transition: padding-left 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
 /* Without an update, the group is only as wide as the primary button.
    Bridge its gap only after disclosure so direct gap entry stays inert. */
 .footer-update-actions.is-disclosed:has(.update-pill.hidden)::before {
@@ -8593,7 +8631,8 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
      The resting 0ms delay disables it immediately when the controls collapse. */
   --footer-secondary-reveal-delay: 180ms;
 }
-.footer-update-actions:has(.update-pill.hidden) .utility-actions {
+.footer:not(:has(.tool-detail-footer:not(.hidden))) .footer-update-actions:has(.update-pill.hidden) .utility-actions,
+.shell.settings-open .footer-update-actions:has(.update-pill.hidden) .utility-actions {
   --footer-secondary-reveal-delay: 0ms;
 }
 /* Pointer disclosure stays open across the update button and the gaps, so
@@ -8617,13 +8656,18 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .footer-update-actions:has(.utility-actions :focus-visible) .utility-actions > button {
   transition: none;
 }
+.footer-update-actions:has(.utility-actions :focus-visible) {
+  transition: none;
+}
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-reduce-motion="off"]) .update-pill { transition: none; }
+  :root:not([data-reduce-motion="off"]) .footer-update-actions:has(.update-pill.hidden) { transition: none; }
   :root:not([data-reduce-motion="off"]) .footer-update-actions .utility-actions {
     --footer-secondary-reveal-delay: 0ms;
   }
 }
 :root[data-reduce-motion="on"] .update-pill { transition: none; }
+:root[data-reduce-motion="on"] .footer-update-actions:has(.update-pill.hidden) { transition: none; }
 :root[data-reduce-motion="on"] .footer-update-actions .utility-actions {
   --footer-secondary-reveal-delay: 0ms;
 }
@@ -8944,6 +8988,8 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   .total-number { font-size: clamp(22px, 13vw, 60px); }
   .total-compact { font-size: calc(clamp(11px, 3vw, 16px) * var(--ui-text-scale)); }
   .cost { font-size: calc(clamp(12px, 2.8vw, 18px) * var(--ui-text-scale)); }
+  .view-list-actions,
+  .session-search-host,
   .breakdown,
   .home-panel,
   .service-status-panel { display: none; }
@@ -13021,6 +13067,9 @@ button[data-icon=""]::before { content: none; }
   font-size: 0.78125rem;
   text-align: left;
 }
+/* Today and this week have no rank trend. */
+.leaderboard-list.is-plain,
+.leaderboard-panel .leaderboard-row.is-plain { grid-template-columns: minmax(20px, max-content) 24px minmax(0, 1fr) minmax(58px, max-content); }
 /* The list sizes the columns, so a long rank or amount moves every row alike.
    A highlight reaches past the text on both sides, the line under it does not. */
 .leaderboard-list > .leaderboard-row:not(.is-open, .is-wide) {
@@ -13067,7 +13116,6 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-figures b { color: var(--text); font-size: 0.78125rem; font-weight: 500; }
 .leaderboard-figures > .ghost-bar { justify-self: end; margin-block: 4px; }
 .leaderboard-ghost-total { display: block; width: 72px; height: 0.72em; margin-block: 0.14em; border-radius: 8px; }
-.leaderboard-ghost-plot { height: auto; aspect-ratio: 310 / 46; }
 .leaderboard-ghost-share { display: flex; align-items: center; justify-content: space-between; height: 24px; }
 .leaderboard-ghost-lines { display: grid; gap: 7px; padding: 4px 0; }
 .leaderboard-row.is-ghost .leaderboard-rank { opacity: 0.55; }
@@ -13102,7 +13150,20 @@ button[data-icon=""]::before { content: none; }
 :is(.leaderboard-bar, .leaderboard-sent-row) > .dot { justify-self: center; }
 .leaderboard-bar u { height: 5px; overflow: hidden; border-radius: 3px; background: rgba(var(--overlay-rgb), 0.08); }
 .leaderboard-bar u i { display: block; height: 100%; border-radius: 3px; background: color-mix(in srgb, var(--leaderboard-tool) 58%, light-dark(#a0a0a0, var(--text))); }
-.leaderboard-panel .leaderboard-github { display: inline-flex; align-self: flex-start; align-items: center; gap: 7px; margin: 14px 0 6px; }
+.leaderboard-who > span { display: flex; flex-wrap: wrap; gap: 0 10px; }
+.leaderboard-panel .leaderboard-github { display: inline-flex; align-items: center; gap: 5px; padding: 0; color: inherit; font: inherit; }
+.leaderboard-panel .leaderboard-github:hover { color: var(--text); }
+.leaderboard-github .about-settings-github-mark { width: 12px; height: 12px; }
+.leaderboard-heatmap .heat { cursor: pointer; transition: opacity 0.2s; }
+.leaderboard-heatmap .heat.is-picked { stroke: var(--text); stroke-width: 1.2; }
+.leaderboard-heatmap .heat:focus-visible { outline: none; stroke: var(--accent); stroke-width: 2; }
+.leaderboard-heatmap.is-lit .heat:not(.is-on) { opacity: 0.22; }
+.leaderboard-picked { display: flex; align-items: baseline; gap: 14px; margin-top: 14px; color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+.leaderboard-picked b { color: var(--text); font-weight: 600; }
+.leaderboard-picked .leaderboard-link { margin-left: auto; }
+.leaderboard-section > .leaderboard-mine { min-height: 48px; }
+.leaderboard-people + .leaderboard-move { align-self: flex-end; padding-bottom: 8px; }
+.leaderboard-section:has(> .leaderboard-mine) + .leaderboard-facts { margin-top: 10px; padding-top: 0; }
 /* As in Settings: the control sits on the title's line, the note runs below both,
    and only the switch itself can be clicked. */
 .leaderboard-option { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: center; gap: 2px 14px; padding: 10px 0; border-top: 1px solid var(--row-divider); color: var(--text); font-size: 0.75rem; overflow-wrap: anywhere; }
@@ -13158,7 +13219,8 @@ label.leaderboard-option > input { pointer-events: auto; }
   cursor: pointer;
 }
 .leaderboard-primary:hover { opacity: 0.9; }
-.leaderboard-primary:disabled { cursor: default; opacity: 0.5; }
+.leaderboard-primary:disabled,
+.leaderboard-retry:disabled { cursor: default; opacity: 0.5; }
 .leaderboard-join,
 .leaderboard-retry { min-height: 30px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: rgba(var(--overlay-rgb), var(--control-alpha)); color: var(--text); font: inherit; font-size: 0.75rem; cursor: pointer; }
 .leaderboard-join:hover,
@@ -13166,9 +13228,8 @@ label.leaderboard-option > input { pointer-events: auto; }
 .leaderboard-retry.is-danger { border-color: color-mix(in srgb, var(--red) 45%, transparent); color: var(--red); }
 .leaderboard-waiting { display: grid; justify-items: start; }
 .leaderboard-waiting .leaderboard-retry { margin-top: 14px; }
-.leaderboard-panel .leaderboard-leave { align-self: flex-start; margin: 16px 0 6px; color: var(--red); }
-.leaderboard-confirm { margin-top: 14px; padding-top: 6px; border-top: 1px solid var(--row-divider); }
-.leaderboard-confirm > div { display: flex; gap: 8px; margin: 10px 0 6px; }
+.leaderboard-ending { margin-top: 14px; padding-top: 4px; border-top: 1px solid var(--row-divider); }
+.leaderboard-ending > div { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 6px; }
 @media (max-height: 240px) { .leaderboard-panel { display: none; } }
 
 /* Local account slots keep live controls mounted across provider redraws. */
