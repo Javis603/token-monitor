@@ -17,7 +17,7 @@ function extract(source, start, end) {
   return source.slice(index, endIndex);
 }
 
-function hostSettings(httpsUrl) {
+function hostSettings(httpsUrl, { platform = process.platform, networkInterfaces = () => ({}) } = {}) {
   const context = vm.createContext({
     URL,
     normalizeHubPort: value => value,
@@ -25,14 +25,15 @@ function hostSettings(httpsUrl) {
     embeddedHub: null,
     embeddedHubError: null,
     icloudRuntimeHandle: null,
-    process,
+    process: { platform },
+    os: { networkInterfaces },
     hubDataFile: () => '/unused',
     createHub: options => ({ options }),
     lanIpv4Addresses: () => [{ address: '192.168.1.2', interface: 'Ethernet' }]
   });
   vm.runInContext([
     extract(main, 'function normalizeHubHostHttpsUrl(', '\nfunction isBoundsOnScreen('),
-    extract(main, 'function getHubInfo(', '\nasync function getHubBuildStatus('),
+    extract(main, 'function sendHubPush(', '\nasync function getHubBuildStatus('),
     extract(main, 'function createEmbeddedHost(', '\nasync function stopEmbeddedHub(')
   ].join('\n'), context);
   return context;
@@ -56,6 +57,29 @@ test('Host mode keeps direct LAN hosting when the HTTPS address is blank', () =>
   assert.equal(host.embeddedHub.hub.options.host, host.embeddedHub.host);
   assert.equal(host.getHubInfo().httpsUrl, '');
   assert.equal(host.getHubInfo().lanAddresses.length, 1);
+});
+
+test('direct macOS Host advertises Tailscale-range IPv4 on utun interfaces', () => {
+  const ipv4 = address => ({ family: 'IPv4', address, internal: false });
+  const networkInterfaces = () => ({
+    utun4: [
+      ipv4('100.64.20.30'), ipv4('100.127.20.30'),
+      ipv4('100.63.20.30'), ipv4('100.128.20.30'), ipv4('10.8.0.20'),
+      { family: 'IPv6', address: 'fd7a:115c:a1e0::20', internal: false },
+    ],
+    utun5: [ipv4('100.64.20.30')],
+    bridge0: [ipv4('100.90.20.30')],
+  });
+  const addresses = host => Array.from(host.getHubInfo().lanAddresses, item => [item.address, item.interface]);
+  const host = hostSettings('', { platform: 'darwin', networkInterfaces });
+  assert.deepEqual(addresses(host), [
+    ['192.168.1.2', 'Ethernet'], ['100.64.20.30', 'utun4'], ['100.127.20.30', 'utun4']
+  ]);
+  host.settings.hubHostHttpsUrl = 'https://hub.example.com:443';
+  assert.deepEqual(addresses(host), []);
+  assert.deepEqual(addresses(hostSettings('', { platform: 'linux', networkInterfaces })), [
+    ['192.168.1.2', 'Ethernet']
+  ]);
 });
 
 test('a malformed saved HTTPS origin cannot create a plaintext LAN listener', () => {
