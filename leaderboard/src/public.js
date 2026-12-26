@@ -18,15 +18,16 @@ const PERSON = 'id, login, name, status, utc_offset, by_month, recent, show_live
 // Check the format in the same D1 snapshot as the ranks. Only the scheduled
 // job rebuilds them, so a burst of readers cannot start concurrent scans.
 async function readRankings(db, statements) {
-  const [format, ...answers] = await db.batch([
-    db.prepare(`SELECT (SELECT value FROM meta WHERE key = 'board_format') AS version
+  const [{ results: [publication] }, ...answers] = await db.batch([
+    db.prepare(`SELECT (SELECT value FROM meta WHERE key = 'board_format') AS format,
+      (SELECT value FROM meta WHERE key = 'board_version') AS version
       WHERE EXISTS (SELECT 1 FROM boards WHERE sort IN ('tokens', 'cost'))`),
     ...statements
   ]);
-  if (format.results.length && format.results[0].version !== BOARD_FORMAT) {
+  if (publication && publication.format !== BOARD_FORMAT) {
     throw new HttpError(503, 'rebuilding', { retryAfter: 60 });
   }
-  return answers;
+  return { version: Number(publication?.version ?? 0), boards: answers.map(answer => answer.results) };
 }
 
 // People leaving can shorten any part. Count actual places before it, even
@@ -177,12 +178,12 @@ export async function getBoard(url, db, now) {
   const login = url.searchParams.get('near');
   const account = login && await db.prepare(`SELECT id ${BY_LOGIN}`).bind(login.toLowerCase()).first();
   const near = account?.id;
-  const [{ results: parts }] = await readRankings(db, [boardQuery(db, period, sort, offset, near)]);
-  if (!parts.length) return { period, sort, builtAt: null, people: 0, rows: [] };
+  const { version, boards: [parts] } = await readRankings(db, [boardQuery(db, period, sort, offset, near)]);
+  if (!parts.length) return { period, sort, builtAt: null, version: 0, people: 0, rows: [] };
   if (login && (!near || parts[0].target === null)) throw new HttpError(404, 'not_ranked');
   const rows = selectRows(parts, near);
   return {
-    period, sort, builtAt: parts[0].built_at, people: sum(parts, 'n'),
+    period, sort, builtAt: parts[0].built_at, version, people: sum(parts, 'n'),
     tokens: sum(parts, 'tokens'), cost: dollars(sum(parts, 'cost')),
     rows: await hydrate(db, rows, { period, sort }, now)
   };
@@ -195,7 +196,7 @@ export async function getPeople(url, db, now) {
   const sort = checkSort(url.searchParams.get('sort') || 'tokens');
   const wanted = new Set((url.searchParams.get('ids') || '').split(',').slice(0, MOST_FOLLOWED).map(Number));
   const ids = [...wanted].filter(id => Number.isSafeInteger(id) && id > 0);
-  const [{ results }] = await readRankings(db, [peopleQuery(db, period, sort, ids)]);
+  const { boards: [results] } = await readRankings(db, [peopleQuery(db, period, sort, ids)]);
   const rows = results.map(row => ({ id: row.id, ...figures(row.rank, JSON.parse(row.stats)) }));
   return { period, sort, rows: await hydrate(db, rows, { period, sort }, now) };
 }
@@ -223,7 +224,7 @@ export async function getPerson(login, db, now) {
     `source, month, data FROM usage WHERE account_id = (SELECT id ${BY_LOGIN})`]
     .map(query => db.prepare(`SELECT ${query}`).bind(login.toLowerCase())));
   if (!account || account.by_month === '{}') throw new HttpError(404, 'not_found');
-  const boards = await readRankings(db, SORTS.flatMap(sort => PERIODS.map(period =>
+  const { boards } = await readRankings(db, SORTS.flatMap(sort => PERIODS.map(period =>
     peopleQuery(db, period, sort, [account.id]))));
   await loadPrices(db);
   const today = localDay(now, account.utc_offset);
@@ -236,7 +237,7 @@ export async function getPerson(login, db, now) {
   const peak = days.reduce((best, [date, { t: [value] }]) => value > best.tokens ? { date, tokens: value } : best, { date: null, tokens: 0 });
   const bySort = (list) => Object.fromEntries(SORTS.map(sort => [sort, Object.fromEntries(list(sort))]));
   const periods = bySort(sort => PERIODS.flatMap(period => {
-    const [row] = boards[rankSlot(sort, period)].results;
+    const [row] = boards[rankSlot(sort, period)];
     return row ? [[period, { ...figures(row.rank, JSON.parse(row.stats)), people: row.people }]] : [];
   }));
   const since = addDays(today, -HEATMAP_DAYS);
