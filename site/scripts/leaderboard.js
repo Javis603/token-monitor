@@ -719,7 +719,7 @@ function paintPerson() {
       save(FOLLOWING_KEY, followed ? following().filter(other => !sameLogin(other, login)) : [...following(), login]);
       for (const key of lists.keys()) if (key.endsWith("|following")) lists.delete(key);
       paintPerson();
-    }, { "aria-pressed": String(followed), "data-focus": "follow" }),
+    }, { "data-focus": "follow" }),
     button("lb-button is-primary", say("share"), () => void openShare(detail), { "data-focus": "share" }));
 
   const rise = view.rankLine(ranks, 560, 120);

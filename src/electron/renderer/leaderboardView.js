@@ -756,12 +756,11 @@
       const mine = isMe(row);
       const followed = following().includes(row.login);
       const action = mine ? button('leaderboard-link', t('leaderboard.manage'), () => { float?.close(); open('manage'); })
-        : button('leaderboard-link', t(followed ? 'leaderboard.unfollow' : 'leaderboard.follow'), () => {
+        : button(`leaderboard-link leaderboard-follow${followed ? ' is-followed' : ''}`, t(followed ? 'leaderboard.unfollow' : 'leaderboard.follow'), () => {
           storage.setItem(FOLLOWING_KEY, JSON.stringify(followed ? following().filter(login => login !== row.login) : [...following(), row.login]));
           for (const key of boards.keys()) if (key.endsWith('|following')) boards.delete(key);
           paint();
         });
-      if (!mine) action.setAttribute('aria-pressed', String(followed));
       if (wide) return paintWidePerson(action);
       const place = detail?.periods[sort][period] || row;
       const ranks = ranksOf(detail, period);
