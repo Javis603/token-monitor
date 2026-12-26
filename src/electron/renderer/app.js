@@ -7602,15 +7602,15 @@ function renderHomeLimitModule() {
         reading.className = 'home-limit-window-value';
         reading.append(value, info);
       }
-      // Money and fixed labels retain a remaining meter; only percentage
-      // labels follow the global used/remaining display preference.
+      // Plugin percentage meters follow the display mode while Home keeps
+      // their balance labels in money.
       const meterPercent = window.showMeter !== false ? remainingPercent : null;
       if (meterPercent != null) {
         // A groove whose fill brightens toward a lit tail. The ghost is the
         // just-used chunk while it drains (limits/homeMotion.js).
         const track = document.createElement('div');
         track.className = 'home-limit-track';
-        const percentUsed = showUsed && !fixedValue;
+        const percentUsed = showUsed && (!fixedValue || window.creditsDisplay === 'percent');
         const fillPercent = Math.max(0, Math.min(100, limitFillPercent(meterPercent, null, percentUsed)));
         track.setAttribute('data-limit-fill', String(fillPercent));
         track.style.setProperty('--home-limit-fill', `${fillPercent}%`);
@@ -7731,10 +7731,9 @@ function renderClassicHomeLimits(module, body, rows, showBars, applyWarning) {
         line.append(label, value);
       }
       metric.append(line);
-      // Money and fixed labels retain a remaining meter; only percentage
-      // labels follow the global used/remaining display preference.
       if (showBars && window.showMeter !== false && remainingPercent != null) {
-        const fillPercent = limitFillPercent(remainingPercent, null, showUsed && !isCreditsWindow(window) && !window.value);
+        const percentUsed = showUsed && (window.creditsDisplay === 'percent' || (!isCreditsWindow(window) && !window.value));
+        const fillPercent = limitFillPercent(remainingPercent, null, percentUsed);
         const tone = window.kind === 'session' || window.kind === 'daily' ? 0.95 : 0.68;
         const meter = limitWindowsView.limitMeterNode(row.color, fillPercent, tone);
         meter.setAttribute('aria-hidden', 'true');

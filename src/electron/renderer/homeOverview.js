@@ -172,13 +172,15 @@
               // here rather than read off the wire.
               remainingPercent: credits
                 ? balanceDisplay.creditsMeterPercent(account, window, {
-                  inferBalance: (providerId !== 'ollama' && providerId !== 'codex') || window.showMeter !== false
+                  inferBalance: (providerId !== 'ollama' && providerId !== 'codex') || window.showMeter !== false,
+                  respectDisplay: true
                 })
                 : remainingPercent(window),
               remaining: credits
                 ? balanceDisplay.creditsAmount(account, window)
                 : finiteNumber(window.remaining),
               currency: credits ? balanceDisplay.creditsCurrency(account, window) : '',
+              ...(credits && window.creditsDisplay ? { creditsDisplay: window.creditsDisplay } : {}),
               resetsAt: window.resetsAt,
               ...(window.boundaryKind ? { boundaryKind: window.boundaryKind } : {}),
               ...(finiteNumber(window.windowMinutes) != null ? { windowMinutes: finiteNumber(window.windowMinutes) } : {}),
