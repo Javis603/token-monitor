@@ -1,0 +1,186 @@
+import Foundation
+import Testing
+@testable import TokenMonitor
+
+@MainActor
+struct AppPreferencesTests {
+    @Test
+    func defaultsHomeLimitCountToThreeAndClampsEdits() {
+        let suiteName = "AppPreferencesTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName) ?? .standard
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+        let preferences = AppPreferences(
+            defaults: defaults,
+            snapshotStore: SharedSnapshotStore(fileURL: nil)
+        )
+
+        #expect(preferences.homeLimitCount == 3)
+        #expect(preferences.showsLiveTokenRate)
+        #expect(!preferences.workbuddyQuotaTotalEnabled)
+        #expect(!preferences.showSessionNames)
+
+        preferences.homeLimitCount = 0
+        #expect(preferences.homeLimitCount == 1)
+
+        preferences.homeLimitCount = 99
+        #expect(preferences.homeLimitCount == 8)
+
+        preferences.showsLiveTokenRate = false
+        preferences.workbuddyQuotaTotalEnabled = true
+        let reloaded = AppPreferences(defaults: defaults, snapshotStore: SharedSnapshotStore(fileURL: nil))
+        #expect(!reloaded.showsLiveTokenRate)
+        #expect(reloaded.workbuddyQuotaTotalEnabled)
+    }
+
+    @Test
+    func overviewLayoutPersistsSectionOrderAndVisibility() {
+        let suiteName = "OverviewLayoutTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName) ?? .standard
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let preferences = AppPreferences(
+            defaults: defaults,
+            snapshotStore: SharedSnapshotStore(fileURL: nil)
+        )
+        preferences.overviewSectionOrder = ["models", "summary", "limits", "tools", "devices"]
+        preferences.hiddenOverviewSections = ["trend", "devices"]
+
+        let reloaded = AppPreferences(
+            defaults: defaults,
+            snapshotStore: SharedSnapshotStore(fileURL: nil)
+        )
+        #expect(OverviewSection.ordered(by: reloaded.overviewSectionOrder).map(\.id) ==
+            ["models", "summary", "limits", "sessions", "tools", "devices", "trend"])
+        #expect(reloaded.hiddenOverviewSections == ["trend", "devices"])
+    }
+
+    @Test
+    func persistsWidgetAndLiveActivityDefaultsToSharedPayload() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let fileURL = directory.appending(path: "surfaces.json")
+        let snapshotStore = SharedSnapshotStore(fileURL: fileURL)
+        let suiteName = "AppPreferencesTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName) ?? .standard
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+        let preferences = AppPreferences(
+            defaults: defaults,
+            snapshotStore: snapshotStore
+        )
+
+        preferences.widgetContent = .limits
+        preferences.widgetPeriod = .month
+        preferences.widgetProviderID = "claude"
+        preferences.widgetTextContrast = "light"
+        preferences.widgetLimitLayout = "rows"
+        preferences.widgetShowsResetTime = false
+        preferences.widgetActivityLayout = "summary"
+        preferences.liveActivityEnabled = true
+        preferences.showSessionNames = true
+        preferences.currency = .hkd
+        preferences.language = .traditionalChinese
+
+        let persisted = try snapshotStore.load().preferences
+        #expect(persisted.widgetContent == "limits")
+        #expect(persisted.widgetPeriod == "month")
+        #expect(persisted.widgetProviderID == "claude")
+        #expect(persisted.widgetTextContrast == "light")
+        #expect(persisted.widgetLimitLayout == "rows")
+        #expect(!persisted.widgetShowsResetTime)
+        #expect(persisted.widgetActivityLayout == "summary")
+        let reloaded = AppPreferences(defaults: defaults, snapshotStore: snapshotStore)
+        #expect(reloaded.widgetTextContrast == "light")
+        #expect(reloaded.widgetLimitLayout == "rows")
+        #expect(!reloaded.widgetShowsResetTime)
+        #expect(reloaded.widgetActivityLayout == "summary")
+        #expect(persisted.liveActivityEnabled)
+        #expect(persisted.showSessionNames == true)
+        #expect(reloaded.showSessionNames)
+        #expect(persisted.currencyCode == "HKD")
+        #expect(persisted.languageCode == "zh-TW")
+    }
+
+    @Test
+    func persistsRegionalPreferencesAndFormatsUSDWithoutCountryPrefix() {
+        let suiteName = "AppPreferencesTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName) ?? .standard
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+        let preferences = AppPreferences(
+            defaults: defaults,
+            snapshotStore: SharedSnapshotStore(fileURL: nil)
+        )
+
+        #expect(preferences.currency == .usd)
+        #expect(preferences.language == .system)
+        #expect(MetricFormatter.currencyFromUSD(48.4, currency: .usd) == "$48.40")
+        #expect(MetricFormatter.currencyFromUSD(10, currency: .hkd) == "HK$78.00")
+        #expect(
+            MetricFormatter.remaining(35) == "35% left"
+        )
+        #expect(
+            MetricFormatter.accountCount(
+                3,
+                locale: Locale(identifier: "en")
+            ) == "3 accounts"
+        )
+        #expect(
+            AppCurrency.hkd.displayName(
+                locale: Locale(identifier: "zh-Hant")
+            ) == "HKD — 港幣"
+        )
+
+        preferences.currency = .twd
+        preferences.language = .japanese
+
+        let reloaded = AppPreferences(
+            defaults: defaults,
+            snapshotStore: SharedSnapshotStore(fileURL: nil)
+        )
+        #expect(reloaded.currency == .twd)
+        #expect(reloaded.language == .japanese)
+    }
+
+    @Test
+    func sessionNamesRequireExplicitConsent() {
+        #expect(!TokenMonitorSharedPayload.Preferences.default.showSessionNames)
+    }
+
+    @Test
+    func widgetConfigurationStatusKeepsFailureDistinctFromZero() async {
+        var fails = false
+        let status = SystemSurfaceStatus(configurationKinds: {
+            if fails { throw CocoaError(.fileReadUnknown) }
+            return [TokenMonitorWidgetSurface.liquidGlass.kind,
+                    TokenMonitorWidgetSurface.solid.kind, "UnrelatedWidget"]
+        })
+        #expect(status.widgetCount == nil)
+        await status.refresh()
+        #expect(status.widgetCount == 2)
+        fails = true
+        await status.refresh()
+        #expect(status.widgetCount == nil)
+        let empty = SystemSurfaceStatus(configurationKinds: { [] })
+        await empty.refresh()
+        #expect(empty.widgetCount == 0)
+    }
+
+    @Test
+    func routesTokenMonitorLinksToNativeTabs() throws {
+        #expect(AppTab(url: try #require(URL(string: "tokenmonitor://overview"))) == .overview)
+        #expect(AppTab(url: try #require(URL(string: "tokenmonitor://limits"))) == .limits)
+        #expect(AppTab(url: try #require(URL(string: "tokenmonitor://insights"))) == .insights)
+        #expect(AppTab(url: try #require(URL(string: "tokenmonitor://settings"))) == .settings)
+        #expect(AppTab(url: try #require(URL(string: "tokenmonitor://sessions"))) == .sessions)
+        #expect(AppTab(url: try #require(URL(string: "tokenmonitor://overview/sessions"))) == .sessions)
+        #expect(AppTab(url: try #require(URL(string: "tokenmonitor://overview/sessions"))) == .sessions)
+        #expect(AppTab(url: try #require(URL(string: "https://example.com/sessions"))) == nil)
+        #expect(AppTab(url: try #require(URL(string: "https://example.com"))) == nil)
+        #expect(AppTab(url: try #require(URL(string: "tokenmonitor://unknown"))) == nil)
+    }
+}
