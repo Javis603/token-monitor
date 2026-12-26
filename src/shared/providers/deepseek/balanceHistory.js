@@ -179,7 +179,18 @@ function loadStore(read, storePath, legacyStorePath) {
   return { store: {}, migrated: false };
 }
 
-// Select the balance and record its drop against the same account snapshot.
+/**
+ * Load one account snapshot per refresh. The tracked currency is undefined
+ * until the first observation. Call `record` once with the selected row to
+ * persist any changes and return the updated spend totals.
+ *
+ * @param {{ accountKey: string, now: number, storePath: string, legacyStorePath?: string | null }} options
+ * @param {{ readJson?: typeof readJson, writeJsonAtomic?: typeof writeJsonAtomic }} [deps]
+ * @returns {{
+ *   currency: string | undefined,
+ *   record: (row: { currency: string, paid: number }) => ReturnType<typeof computeCompactConsumption>
+ * }}
+ */
 function loadBalanceHistory({ accountKey, now, storePath, legacyStorePath }, deps = {}) {
   const loaded = loadStore(deps.readJson || readJson, storePath, legacyStorePath);
   return {
