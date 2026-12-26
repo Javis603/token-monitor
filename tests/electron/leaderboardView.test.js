@@ -142,12 +142,12 @@ async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devic
     const node = new Element(tag, document);
     // An attribute, as in a real page.
     Object.defineProperty(node, 'disabled', { get: () => node.getAttribute('disabled') !== undefined, set: on => { if (on) node.setAttribute('disabled', ''); else node.removeAttribute('disabled'); } });
-    Object.defineProperty(node, 'innerHTML', { set: days => node.append(...days.map(({ date, tokens }) => {
+    Object.defineProperty(node, 'innerHTML', { set(days) { node.append(...days.map(({ date, tokens }) => {
       const cell = document.createElement('rect');
       cell.setAttribute('class', 'heat');
       Object.assign(cell.dataset, { d: date, t: tokens });
       return cell;
-    })) });
+    })); } });
     const append = node.append.bind(node);
     node.append = (...children) => append(...children.map(child => {
       if (typeof child !== 'string') return child;
