@@ -53,6 +53,7 @@ struct UsagePeriodPresentationTests {
         #expect(series.bars.count == 12)
         #expect(series.bars[10].tokens == 70)
         #expect(series.bars[11].tokens == nil)
+        #expect(series.bars.filter(\.isOpen).map(\.start) == [series.bars[11].start])
         #expect(!series.isEmpty)
     }
 
@@ -75,11 +76,21 @@ struct UsagePeriodPresentationTests {
         #expect(UsageComposition.make(bars: [bar(0, [:], total: 7)], metric: .tokens).isEmpty)
     }
 
-    @Test func averageSkipsTheOpenAndTheMissing() {
-        var bars = [bar(0, ["a": 10]), bar(1, ["a": 20]), bar(2, [:]), bar(3, ["a": 900])]
-        bars[2].tokens = nil
+    @Test func averageSkipsTheOpenAndTheMissing() throws {
+        let history = try history(days: [("2026-12-21", 10), ("2026-12-22", 20), ("2026-12-24", 900)])
+        let bars = UsageBars.make(history: history, period: .today, live: .unknown, now: now, timeZone: zone).bars
         #expect(bars.average(.tokens) == 15)
-        #expect(Array(bars.prefix(2)).average(.tokens) == nil)
+        #expect(Array(bars.suffix(3)).average(.tokens) == nil)
+    }
+
+    @Test(arguments: TrendRange.allCases)
+    func trendsKeepEveryCompletedBucketEvenWhenTheCurrentOneIsAbsent(range: TrendRange) throws {
+        let today = try #require(Date.hubDay(from: "2026-12-24", timeZone: .current))
+        let completed = [("2026-12-03", 20.0), ("2026-12-10", 40.0), ("2026-12-17", 60.0)]
+        let past = try history(days: completed)
+        let present = try history(days: completed + [("2026-12-24", 900)])
+        #expect(range.bars(in: past, now: today).average(.tokens) == 40)
+        #expect(range.bars(in: present, now: today).average(.tokens) == 40)
     }
 
     @Test func weeksKeepTheSplitByTool() throws {

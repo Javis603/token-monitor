@@ -165,7 +165,7 @@ nonisolated extension TokenMonitorSharedPayload.Snapshot {
                     return TokenMonitorSharedPayload.LimitWindow(
                         id: "\(window.kind ?? "quota")-\(windowIndex)",
                         label: window.displayLabel(providerID: provider.provider),
-                        remainingPercent: provider.remainingPercent(for: window),
+                        remainingPercent: provider.meterPercent(for: window),
                         amount: amount,
                         currency: window.currency ?? provider.balance?.currency,
                         resetAt: Date.hubTimestamp(from: window.resetsAt)

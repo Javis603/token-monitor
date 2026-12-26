@@ -53,12 +53,15 @@ nonisolated enum TrendRange: String, CaseIterable, Identifiable, Sendable {
 
     /// The range's buckets, oldest first. Missing days stay missing.
     func bars(in history: UsageHistory, now: Date = .now) -> [UsageBar] {
-        let window = dateWindow(endingAt: now)
+        let calendar = Calendar(identifier: .gregorian)
+        let window = dateWindow(endingAt: now, calendar: calendar)
+        let currentStart = calendar.dateInterval(of: unit, for: now)?.start
         let days = (history.daily ?? []).filter { $0.localDateValue.map(window.contains) ?? false }
         let buckets = unit == .day ? days : UsageHistory.weeklyBuckets(days)
-        return buckets.compactMap { day in
-            day.localDateValue.map { UsageBar(start: $0, tokens: day.tokens, cost: day.cost, unpricedTokens: day.unpricedTokens,
-                                                           clients: day.perClient ?? [:]) }
+        return buckets.compactMap { day -> UsageBar? in
+            guard let start = day.localDateValue else { return nil }
+            return UsageBar(start: start, tokens: day.tokens, cost: day.cost, unpricedTokens: day.unpricedTokens,
+                            isOpen: start == currentStart, clients: day.perClient ?? [:])
         }.sorted { $0.start < $1.start }
     }
 }

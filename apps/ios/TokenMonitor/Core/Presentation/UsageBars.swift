@@ -21,6 +21,7 @@ nonisolated struct UsageBar: Identifiable, Equatable, Sendable {
     var tokens: Double?
     var cost: Double?
     var unpricedTokens: Double?
+    var isOpen = false
     /// Inside the period the page is showing.
     var inPeriod = true
     var clients: [String: HistoryDay.Attribution] = [:]
@@ -41,10 +42,9 @@ nonisolated struct UsageBar: Identifiable, Equatable, Sendable {
 }
 
 nonisolated extension [UsageBar] {
-    /// The mean of the finished buckets. The newest is still filling, and a
-    /// missing one is unknown rather than zero.
+    /// Sparse history can end before the current calendar bucket.
     func average(_ metric: UsageMetric) -> Double? {
-        let values = dropLast().compactMap { $0.value(metric) }
+        let values = compactMap { $0.isOpen ? nil : $0.value(metric) }
         return values.count > 1 ? values.reduce(0, +) / Double(values.count) : nil
     }
 }
@@ -87,9 +87,10 @@ nonisolated struct UsageBars: Equatable, Sendable {
             let key = BillingDay.string(from: start, in: timeZone)
             let day = days[key]
             var bar = UsageBar(start: start, tokens: day?.tokens, cost: day?.cost, unpricedTokens: day?.unpricedTokens,
+                               isOpen: offset == 0,
                                inPeriod: window.map { $0.start <= key && key <= $0.end } ?? false,
                                clients: day?.perClient ?? [:])
-            if offset == 0 { bar.apply(live) }
+            if bar.isOpen { bar.apply(live) }
             return bar
         }
         return UsageBars(bars: bars, unit: .day)
@@ -102,8 +103,9 @@ nonisolated struct UsageBars: Equatable, Sendable {
             guard let start = calendar.date(byAdding: .month, value: -offset, to: current) else { return nil }
             let month = months[String(BillingDay.string(from: start, in: calendar.timeZone).prefix(7))]
             var bar = UsageBar(start: start, tokens: month?.tokens, cost: month?.cost, unpricedTokens: month?.unpricedTokens,
+                               isOpen: offset == 0,
                                clients: month?.perClient?.mapValues { .init(tokens: $0.tokens, cost: $0.cost) } ?? [:])
-            if offset == 0 { bar.apply(live) }
+            if bar.isOpen { bar.apply(live) }
             return bar
         }
         return UsageBars(bars: bars, unit: .month)

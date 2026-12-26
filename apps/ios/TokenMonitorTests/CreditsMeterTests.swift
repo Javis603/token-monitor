@@ -3,6 +3,19 @@ import Testing
 @testable import TokenMonitor
 
 struct CreditsMeterTests {
+    @Test func widgetOmitsDisabledMetersWithoutLosingAmounts() throws {
+        let stats = try JSONDecoder().decode(HubStats.self, from: Data(#"""
+        {"limits":{"providers":[
+            {"provider":"hermes","windows":[{"kind":"billing","metric":"credits","remaining":20,"currency":"USD","showMeter":false}]},
+            {"provider":"cursor","windows":[{"kind":"billing","metric":"spend","used":13,"usedPercent":65,"currency":"USD","showMeter":false}]}
+        ]}}
+        """#.utf8))
+        let snapshot = TokenMonitorSharedPayload.Snapshot.make(stats: stats, history: .empty)
+        let windows = snapshot.limits.flatMap(\.windows)
+        #expect(windows.compactMap(\.amount).sorted() == [13, 20])
+        #expect(windows.allSatisfy { $0.remainingPercent == nil })
+    }
+
     @MainActor @Test func widgetSnapshotPreservesSpendSeparatelyFromCreditBalance() throws {
         let stats = try JSONDecoder().decode(HubStats.self, from: Data(#"""
         {"limits":{"providers":[{"provider":"ollama","balance":{"amount":20,"currency":"USD"},"windows":[

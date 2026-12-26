@@ -88,7 +88,8 @@ struct TrendCard: View {
             }
             Spacer(minLength: 8)
             if let average = bars.average(metric) {
-                Text(range.averageLabel(reading(average, unpriced: unpriced(bars))))
+                let completed = bars.filter { !$0.isOpen }
+                Text(range.averageLabel(reading(average, unpriced: unpriced(completed))))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
