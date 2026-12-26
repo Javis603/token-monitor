@@ -8363,9 +8363,20 @@ html.native-high-contrast :is(.dash-tooltip, .tm-ui-tooltip) {
    it. Top-layer children stay outside their ancestor's content filter. */
 .content-blur-source { filter: var(--content-blur-filter) !important; }
 .content-blur-surface {
-  background: linear-gradient(180deg, rgba(var(--overlay-rgb), 0.075), rgba(var(--overlay-rgb), 0.025)), rgba(var(--glass-rgb), var(--popup-surface-alpha, 0.46)) !important;
+  --blur-top: rgba(var(--overlay-rgb), 0.075);
+  --blur-bottom: rgba(var(--overlay-rgb), 0.025);
+  --blur-fill: rgba(var(--glass-rgb), var(--popup-surface-alpha, 0.46));
+  background: linear-gradient(180deg, var(--blur-top), var(--blur-bottom)), var(--blur-fill) !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
+}
+/* Keep light modals readable over dimmed backdrops while preserving frosted glass depth. */
+dialog.content-blur-surface:modal {
+  background:
+    linear-gradient(180deg,
+      light-dark(rgba(255, 255, 255, 0.12), var(--blur-top)),
+      light-dark(rgba(255, 255, 255, 0.03), var(--blur-bottom))),
+    light-dark(rgba(var(--glass-rgb), var(--popup-surface-alpha, 0.72)), var(--blur-fill)) !important;
 }
 html.native-reduced-transparency .content-blur-source,
 html.native-material-opaque .content-blur-source { filter: none !important; }
