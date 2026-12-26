@@ -14,7 +14,7 @@ const childProcess = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { abortReason, throwIfAborted } = require('../../abortSignal');
+const { abortReason, throwIfAborted, waitForSharedOperation } = require('../../abortSignal');
 const { MAX_SYNC_DETAIL_INPUT_LENGTH, classifyClientSyncDetailCode } = require('../../clientHealth');
 const { normalizeClientsCsv } = require('../../clientTracking');
 const {
@@ -153,12 +153,41 @@ function repairAntigravitySyncLock({
 // constructed here would outlive that rebuild, splitting the state that decides
 // a sync from the state that schedules the catch-up waiting on it.
 function createAntigravitySelfSync({ selfSyncThrottle, tokscaleCommand }) {
+  let inFlight = null;
+
   async function maybeSyncAntigravity(clientsCsv, logger, home = os.homedir(), options = {}) {
     throwIfAborted(options.signal);
     const enabled = new Set(normalizeClientsCsv(clientsCsv).split(',').filter(Boolean));
     if (!enabled.has('antigravity')) return;
     if (!antigravityDataPresent(home)) return;
-    if (!selfSyncThrottle.claim('antigravity', options.minIntervalMs)) return;
+    // One writer owns the process-wide cache, even for forced refreshes.
+    // A replacement can claim again once an aborted owner releases its lock.
+    while (inFlight) {
+      const owner = inFlight;
+      try {
+        const synced = await waitForSharedOperation(owner.promise, options.signal);
+        if (synced) options.onDeferred?.();
+        else options.onFailure?.('antigravity');
+        return synced;
+      } catch (error) {
+        throwIfAborted(options.signal);
+        if (!owner.signal?.aborted) throw error;
+      }
+    }
+    if (!selfSyncThrottle.claim('antigravity', options.minIntervalMs)) {
+      options.onDeferred?.();
+      return;
+    }
+    const promise = sync(logger, home, options);
+    inFlight = { promise, signal: options.signal };
+    try {
+      return await promise;
+    } finally {
+      inFlight = null;
+    }
+  }
+
+  async function sync(logger, home, options) {
     const attempt = selfSyncThrottle.beginAttempt('antigravity');
     if (typeof options.run === 'function') {
       const cancelAttempt = () => selfSyncThrottle.cancelAttempt('antigravity', attempt);
@@ -186,6 +215,10 @@ function createAntigravitySelfSync({ selfSyncThrottle, tokscaleCommand }) {
       }
       return;
     }
+    // Leave time for manifest persistence and process exit. Keep a positive
+    // integer budget even for the short deadlines used by embedders and tests.
+    const timeoutMs = options.timeoutMs ?? 30_000;
+    const budgetMs = Math.max(1, Math.floor(timeoutMs - Math.min(5_000, timeoutMs / 2)));
     const { bin, prefixArgs, env } = tokscaleCommand();
     const syncLockPath = options.syncLockPath || antigravitySyncLockPath(home, env);
     // Every outcome resolves — a stuck sync must not hold the tick open — so a
@@ -195,7 +228,9 @@ function createAntigravitySelfSync({ selfSyncThrottle, tokscaleCommand }) {
     // interval, which is the latency this whole path exists to remove.
     const synced = await new Promise((resolve) => {
       const childStartedAt = Date.now();
-      const child = childProcess.spawn(bin, [...prefixArgs, 'antigravity', 'sync'], { env, windowsHide: true });
+      const child = childProcess.spawn(bin, [...prefixArgs, 'antigravity', 'sync', '--budget-ms', String(budgetMs)], {
+        env, windowsHide: true
+      });
       lowerSubprocessPriority(child);
       const termination = createSubprocessTermination(child, {
         ...(options.terminationOptions || {}),
@@ -249,7 +284,7 @@ function createAntigravitySelfSync({ selfSyncThrottle, tokscaleCommand }) {
         };
         timer = null;
         termination.request();
-      }, options.timeoutMs ?? 30000);
+      }, timeoutMs);
       child.stderr.on('data', (chunk) => {
         if (terminalOutcome || stderr.length >= MAX_SYNC_DETAIL_INPUT_LENGTH) return;
         const remaining = MAX_SYNC_DETAIL_INPUT_LENGTH - stderr.length;

@@ -88,13 +88,13 @@ function activityWatchIgnored(usageIgnored, usageDirs, sources) {
     }
     return directory(source.dir);
   });
-  return (filePath) => {
+  return (filePath, stats) => {
     const resolved = comparablePath(path.resolve(filePath));
     if (ancestors.has(resolved) || files.has(resolved)
       || registries.some((root) => resolved.startsWith(root) && /^[1-9]\d*\.json$/.test(resolved.slice(root.length)))) return false;
     if (roots.some((root) => resolved === root.dir || resolved.startsWith(root.prefix))
       && !usage.some((root) => resolved === root.dir || resolved.startsWith(root.prefix))) return true;
-    return usageIgnored?.(filePath) || false;
+    return usageIgnored?.(filePath, stats) || false;
   };
 }
 

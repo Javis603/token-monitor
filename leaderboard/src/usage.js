@@ -24,7 +24,7 @@ const DAY_MS = 86_400_000;
 
 const dayKey = (ms) => new Date(ms).toISOString().slice(0, 10);
 export const localDay = (now, offsetMinutes) => dayKey(now + offsetMinutes * 60_000);
-export const isDate = (value) => typeof value === 'string' && /^20\d{2}-\d{2}-\d{2}$/.test(value)
+const isDate = (value) => typeof value === 'string' && /^20\d{2}-\d{2}-\d{2}$/.test(value)
   && !Number.isNaN(Date.parse(value)) && dayKey(Date.parse(value)) === value;
 
 export const addDays = (key, days) => dayKey(Date.parse(key) + days * DAY_MS);

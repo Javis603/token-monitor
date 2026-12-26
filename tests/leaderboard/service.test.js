@@ -1,6 +1,9 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const test = require('node:test');
 const { ORIGIN, createService, day, dayWithoutParts, device, load } = require('../helpers/leaderboard');
 
@@ -71,40 +74,51 @@ test('signing out with a key that was never used drops the choices that came wit
   const service = await createService(t);
   const own = await service.join(1, 'ann', A);
   await service.upload(own, [source(A, usage(1000)), source(B, usage(500))]);
-  const unused = await service.token(1, 'ann', A, '', { since: TODAY, leaveOut: [B] });
+  const unused = await service.token(1, 'ann', A, '', { leaveOut: [B] });
   assert.equal((await service.call('DELETE', '/v1/token', { key: unused })).status, 200);
   assert.equal((await board(service)).rows[0].tokens, 1500);
   assert.equal((await service.call('GET', '/v1/me', { key: own })).status, 200, 'the key from before still works');
 });
 
-test('a device that left out past usage keeps its start when another one sends for it', async (t) => {
+test('the full-history migration drops date limits and unfinished sign-ins without deleting usage', (t) => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const migrate = file => db.exec(readFileSync(path.join(__dirname, '../../leaderboard/migrations', file), 'utf8'));
+  migrate('0001_init.sql');
+  migrate('0002_starts.sql');
+  migrate('0003_board_parts.sql');
+  migrate('0004_rank_index.sql');
+  db.exec(`INSERT INTO accounts (id, login, login_key, created_at, signed_in_at, starts) VALUES
+    (1, 'ann', 'ann', 1, 1, '{"a":"2026-12-23"}'), (2, 'bob', 'bob', 1, 1, '{}'), (3, 'cat', 'cat', 1, 1, '{}');
+    INSERT INTO keys (account_id, hash, source, created_at, choice) VALUES
+    (1, 'own', 'a', 1, ''), (1, 'relay', 'b', 1, ''),
+    (2, 'pending', 'c', 1, '{"since":"2026-12-23"}'), (2, 'other', 'd', 1, ''),
+    (3, 'active', 'e', 1, ''), (3, 'full', 'f', 1, '{"since":""}');
+    INSERT INTO usage VALUES (1, 'a', '2026-12', '{}')`);
+  migrate('0005_full_history.sql');
+  assert.equal(db.prepare("SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'starts'").get(), undefined);
+  assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = 'keys'").get(), undefined);
+  assert.deepEqual(db.prepare('SELECT hash FROM keys ORDER BY hash').all().map(row => row.hash), ['active']);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM usage').get().n, 1);
+});
+
+test('an upload key with unsupported settings cannot activate a device', async (t) => {
+  const service = await createService(t);
+  const key = await service.token(1, 'ann', A);
+  service.db.sqlite.exec(`UPDATE keys SET choice = json_set(choice, '$.since', '2026-12-23')`);
+  assert.equal((await service.upload(key, [source(A, usage(100))])).status, 401);
+  assert.equal(service.db.sqlite.prepare('SELECT count(*) AS n FROM usage').get().n, 0);
+});
+
+test('signing in on a previously synced device keeps its relayed history', async (t) => {
   const service = await createService(t);
   const relay = await service.join(1, 'ann', A);
   const past = dayWithoutParts(usage(1000, '2026-10-01'), 100);
-  const relayed = async (...days) => {
-    service.advance(900);
-    await service.upload(relay, [source(A, usage(100)), { ...source(B, ...days), allTime: [1500, 150, 1100, 50, 0] }]);
-    return (await board(service, 'period=all')).rows[0].tokens;
-  };
-  const signOut = (key) => service.call('DELETE', '/v1/token', { key });
-  assert.equal(await relayed(past, usage(500)), 1600);
-
-  await signOut(await service.join(1, 'ann', B, '', { since: TODAY }));
-  assert.equal(await relayed(past, usage(500)), 600);
-  assert.equal(service.db.sqlite.prepare('SELECT all_time FROM accounts').get().all_time, '{}');
-
-  const again = await service.join(1, 'ann', B, '', { since: '2026-12-24' });
-  const C = device('c');
-  await service.call('PATCH', '/v1/me', { key: again, body: { source: C } });
-  assert.deepEqual(JSON.parse(service.db.sqlite.prepare('SELECT starts FROM accounts').get().starts), { [C]: TODAY }, 'the first start, under its new name');
-
-  await signOut(await service.join(1, 'ann', C));
-  service.advance(900);
-  await service.upload(relay, [source(C, past, usage(500))]);
-  assert.equal((await board(service, 'period=all')).rows[0].tokens, 1600, 'signing in with past usage lifts it');
-  for (const since of ['today', '2026-02-30', [TODAY], undefined]) {
-    assert.equal((await service.call('POST', '/v1/token', { body: { code: 'x', verifier: 'y', since } })).body.error, 'invalid_setting');
-  }
+  await service.upload(relay, [source(A, usage(100)), { ...source(B, past), allTime: [1000, 150, 600, 50, 0] }]);
+  const key = await service.join(1, 'ann', B);
+  assert.equal((await board(service, 'period=all')).rows[0].tokens, 1100);
+  await service.upload(key, [source(B, usage(500))]);
+  assert.equal((await board(service, 'period=all')).rows[0].tokens, 1600);
 });
 
 test('a device that signs in is not overwritten by a relayed copy already on its way', async (t) => {
@@ -137,7 +151,7 @@ test('a failed count does not cost a device its new key, and is made up for with
   const { prepare } = service.db;
   t.mock.method(console, 'error', () => {});
   service.db.prepare = (sql) => { if (sql.startsWith('SELECT source, month, data')) throw new Error('D1 is busy'); return prepare(sql); };
-  const key = await service.join(1, 'ann', B, '', { since: TODAY });
+  const key = await service.join(1, 'ann', A, '', { leaveOut: [B] });
   service.db.prepare = prepare;
   assert.match(key, /^[a-f0-9]{64}$/);
   await service.rebuild();
@@ -1119,6 +1133,7 @@ test('sign-in returns to the App on this computer, and the code is useless to an
   assert.equal(back.headers.get('location'), path);
   const confirm = await service.call('GET', path, { headers: { cookie, 'accept-language': 'zh-HK' } });
   assert.match(confirm.text, /加入排行榜/);
+  assert.match(confirm.text, /每日用量與成本（含過往）/, 'the confirmation discloses past usage');
   assert.match(confirm.headers.get('content-security-policy'), /form-action 'self' http:\/\/127\.0\.0\.1:51004;/);
   assert.equal(confirm.headers.get('referrer-policy'), 'same-origin', 'no-referrer makes browsers send Origin: null');
   const post = (headers, target = path) => service.call('POST', target, { headers });
@@ -1127,12 +1142,16 @@ test('sign-in returns to the App on this computer, and the code is useless to an
   assert.equal(service.db.sqlite.prepare('SELECT count(*) AS n FROM accounts').get().n, 0, 'nothing is stored before Continue');
 
   const redirect = async () => new URL((await post({ cookie, origin: ORIGIN })).headers.get('location'));
-  const exchange = (code, secret) => service.call('POST', '/v1/token', { body: { code, verifier: secret, since: '' } });
+  const exchange = (code, secret) => service.call('POST', '/v1/token', { body: { code, verifier: secret } });
   const first = await redirect();
   assert.deepEqual([first.origin, first.pathname, first.searchParams.get('state')], ['http://127.0.0.1:51004', '/callback', 'app-state-0123456789']);
   assert.equal((await exchange(first.searchParams.get('code'), 'stolen')).status, 400);
   assert.equal((await exchange(first.searchParams.get('code'), verifier)).status, 400, 'one attempt per code');
   const second = await redirect();
+  for (const since of ['', TODAY]) {
+    const restricted = await service.call('POST', '/v1/token', { body: { code: second.searchParams.get('code'), verifier, since } });
+    assert.equal(restricted.body.error, 'invalid_setting', 'only device choices are accepted');
+  }
   assert.match((await exchange(second.searchParams.get('code'), verifier)).body.key, /^[a-f0-9]{64}$/);
   const late = await redirect();
   service.advance(61);
@@ -1148,7 +1167,7 @@ test('signing out everywhere also stops a sign-in and an upload that are under w
   const code = new URL((await service.call('POST', path, { headers })).headers.get('location')).searchParams.get('code');
   service.interrupt('after', () => service.call('POST', '/account/sign-out', { headers }));
   assert.equal((await service.upload(key, [source(A, usage(100))])).status, 401);
-  assert.equal((await service.call('POST', '/v1/token', { body: { code, verifier, since: '' } })).status, 400);
+  assert.equal((await service.call('POST', '/v1/token', { body: { code, verifier } })).status, 400);
   assert.deepEqual(['usage', 'keys'].map(name => service.db.sqlite.prepare(`SELECT count(*) AS n FROM ${name}`).get().n), [0, 0]);
 });
 
@@ -1300,16 +1319,16 @@ test('a sign-in whose key never reached the App changes nothing', async (t) => {
   const relay = await service.join(1, 'ann', A);
   const [C, past] = [device('c'), usage(1000, '2026-12-22')];
   await service.upload(relay, [source(A, usage(100)), source(B, past, usage(300)), source(C, usage(50))]);
-  const key = await service.token(1, 'ann', B, '', { since: TODAY, leaveOut: [C] });
+  const key = await service.token(1, 'ann', B, '', { leaveOut: [C] });
   service.advance(300);
   await service.upload(relay, [source(B, usage(400)), source(C, usage(60))]);
   assert.equal((await board(service)).rows[0].tokens, 1560, 'the others still speak for it');
 
   assert.deepEqual((await service.call('GET', '/v1/me', { key })).body.leftOut, [C]);
-  assert.equal((await board(service)).rows[0].tokens, 100);
+  assert.equal((await board(service)).rows[0].tokens, 1500);
   service.advance(300);
-  await service.upload(relay, [source(B, past), source(C, usage(70))]);
-  assert.equal((await board(service)).rows[0].tokens, 100);
+  await service.upload(relay, [source(B, usage(999)), source(C, usage(70))]);
+  assert.equal((await board(service)).rows[0].tokens, 1500);
 });
 
 test('signing in again on a device replaces its key once the App has the new one', async (t) => {
@@ -1326,13 +1345,13 @@ test('signing in again on a device replaces its key once the App has the new one
   assert.deepEqual([(await service.call('GET', '/v1/me', { key: old })).status, (await service.call('GET', '/v1/me', { key: relay })).status], [401, 200]);
 });
 
-test('two first requests with the same key start over once', async (t) => {
+test('two first requests with the same key apply device choices only once', async (t) => {
   const service = await createService(t);
   await service.upload(await service.join(1, 'ann', A), [source(A, usage(100)), source(B, usage(300, '2026-12-22'))]);
-  const key = await service.token(1, 'ann', B, '', { since: TODAY });
+  const key = await service.token(1, 'ann', B, '', { leaveOut: [A] });
   service.interrupt('before', () => service.upload(key, [source(B, usage(70))]));
   assert.equal((await service.call('GET', '/v1/me', { key })).status, 200);
-  assert.equal((await board(service)).rows[0].tokens, 170);
+  assert.equal((await board(service)).rows[0].tokens, 370);
 });
 
 test('a device signed out while it leaves out another changes nothing', async (t) => {

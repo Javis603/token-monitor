@@ -1368,88 +1368,44 @@ test('a failed sync moves the client off the fast source floor', async () => {
   }
 });
 
-test('a superseded sync attempt cannot rewrite the current backoff', async () => {
-  // stop() cannot cancel a sync already in flight, so a collector rebuilt by a
-  // settings change can have the previous one's attempt land after its own.
-  // Whichever attempt started last owns the flag — otherwise a stale failure
-  // parks a healthy client on the five-minute cadence, and a stale success
-  // clears a backoff the live collector still needs.
-  const home = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'tm-supersede-'));
-  fs.mkdirSync(path.join(home, '.gemini', 'antigravity'), { recursive: true });
-
-  try {
+for (const failed of [false, true]) test(
+  `overlapping forced Antigravity syncs share one ${failed ? 'failed' : 'successful'} attempt and its backoff`,
+  async t => {
+    const homeDir = withTmpHome([path.join('.gemini', 'antigravity')]);
+    t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
     const { collectUsageOnce, selfSyncThrottle } = freshCollector();
-    const sourceSyncFloorMs = (kind) => selfSyncThrottle.sourceFloorMs(kind);
+    const started = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    let attempts = 0;
+    let scans = 0;
+    let failures = 0;
     const options = {
-      clients: 'antigravity',
-      allTimeSince: '2024-01-01',
-      commandTimeoutMs: 1000,
-      deviceId: 'usage-only',
-      historyEnabled: false,
-      homeDir: home,
-      forceSelfSync: true,
-      runTokscale: async () => ({ entries: [] })
+      clients: 'antigravity', allTimeSince: '2024-01-01', deviceId: 'test',
+      homeDir, historyEnabled: false, forceSelfSync: true,
+      async runAntigravitySync() {
+        attempts++;
+        started.resolve();
+        await finish.promise;
+        if (failed) throw new Error('language server unavailable');
+      },
+      onSelfSyncFailed() { failures++; },
+      async runTokscale() { scans++; return { entries: [] }; }
     };
-
-    // The old attempt is still running when the new one starts and succeeds.
-    let releaseStale = null;
-    const staleStarted = new Promise((resolve) => {
-      const stale = collectUsageOnce({
-        ...options,
-        runAntigravitySync: () => new Promise((_, reject) => {
-          releaseStale = () => reject(new Error('language server went away'));
-          resolve();
-        })
-      });
-      stale.catch(() => {});
-    });
-    await staleStarted;
-
-    await collectUsageOnce({ ...options, runAntigravitySync: async () => {} });
-    assert.equal(sourceSyncFloorMs('antigravity'), SYNC_SOURCE_EVENT_MIN_INTERVAL_MS);
-
-    // Now the old one fails. It must not drag the live client into a backoff.
-    releaseStale();
-    for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
-    assert.notEqual(
-      sourceSyncFloorMs('antigravity'),
-      SYNC_MIN_INTERVAL_MS,
-      'the superseded failure was ignored'
-    );
-
-    // And the same in the other direction, which is the more dangerous one: a
-    // stale success must not clear a backoff the live client still needs.
-    let releaseStaleOk = null;
-    const staleOkStarted = new Promise((resolve) => {
-      const staleOk = collectUsageOnce({
-        ...options,
-        runAntigravitySync: () => new Promise((fulfil) => {
-          releaseStaleOk = () => fulfil();
-          resolve();
-        })
-      });
-      staleOk.catch(() => {});
-    });
-    await staleOkStarted;
-
-    await collectUsageOnce({
-      ...options,
-      runAntigravitySync: async () => { throw new Error('language server went away'); }
-    });
-    assert.equal(sourceSyncFloorMs('antigravity'), SYNC_MIN_INTERVAL_MS);
-
-    releaseStaleOk();
-    for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(
-      sourceSyncFloorMs('antigravity'),
-      SYNC_MIN_INTERVAL_MS,
-      'the superseded success did not clear the live backoff'
-    );
-  } finally {
-    delete require.cache[collectorPath];
-    fs.rmSync(home, { recursive: true, force: true });
+    const first = collectUsageOnce(options);
+    await started.promise;
+    const second = collectUsageOnce(options);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(scans, 0, 'each scan waits for the checkpoint');
+    finish.resolve();
+    await Promise.all([first, second]);
+    assert.equal(attempts, 1);
+    assert.equal(failures, failed ? 2 : 0, 'each caller can restore its own pending source');
+    assert.equal(selfSyncThrottle.sourceFloorMs('antigravity'),
+      failed ? SYNC_MIN_INTERVAL_MS : SYNC_SOURCE_EVENT_MIN_INTERVAL_MS);
+    await collectUsageOnce(options);
+    assert.equal(attempts, 2, 'a new explicit refresh still bypasses the floor');
   }
-});
+);
 
 test('a misbehaving sync child reports failure exactly once', async () => {
   // A child reports more than once: a SIGTERM'd timeout still emits close, and
@@ -5963,3 +5919,29 @@ test('non-senpi watch ticks do not rebuild watchers when senpi is tracked', asyn
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+for (const [timeoutMs, budget] of [[undefined, 25_000], [12_000, 7_000], [4_000, 2_000], [2, 1]]) {
+  test(`Antigravity reserves checkpoint time under a ${timeoutMs ?? 'default'} ms timeout`, async t => {
+    const homeDir = withTmpHome([path.join('.gemini', 'antigravity')]);
+    t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+    const { createAntigravitySelfSync } = require('../../src/shared/providers/antigravity/selfSync');
+    const { createSelfSyncThrottle } = require('../../src/shared/selfSyncThrottle');
+    const selfSyncThrottle = createSelfSyncThrottle();
+    const { maybeSyncAntigravity } = createAntigravitySelfSync({
+      selfSyncThrottle, tokscaleCommand: () => ({ bin: 'node', prefixArgs: ['bin.js'], env: {} })
+    });
+    const child = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.kill = t.mock.fn(() => true);
+    const spawn = t.mock.method(require('node:child_process'), 'spawn', () => child);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const sync = maybeSyncAntigravity('antigravity', null, homeDir, { timeoutMs });
+    const args = spawn.mock.calls[0].arguments[1];
+    t.mock.timers.tick((timeoutMs ?? 30_000) - 1);
+    child.emit('close', 0);
+    assert.equal(await sync, true);
+    assert.equal(child.kill.mock.callCount(), 0);
+    assert.deepEqual(args, ['bin.js', 'antigravity', 'sync', '--budget-ms', String(budget)]);
+    assert.equal(selfSyncThrottle.syncStatus('antigravity').state, 'ok');
+  });
+}
