@@ -560,7 +560,9 @@ Object.assign(els, {
   hubProfileNameInput: document.getElementById('hubProfileNameInput'),
   syncConnectionIdentity: document.getElementById('syncConnectionIdentity'),
   syncConnectionEndpoint: document.getElementById('syncConnectionEndpoint'),
+  syncConnectionActions: document.getElementById('syncConnectionActions'),
   syncConnectionEdit: document.getElementById('syncConnectionEdit'),
+  syncConnectionPairPhone: document.getElementById('syncConnectionPairPhone'),
   syncConnectionCancel: document.getElementById('syncConnectionCancel'),
   syncConnectionSaveError: document.getElementById('syncConnectionSaveError'),
   syncDeviceSettings: document.getElementById('syncDeviceSettings'),
@@ -577,6 +579,12 @@ Object.assign(els, {
   hubLegacyHostNote: document.getElementById('hubLegacyHostNote'),
   hubSecretInput: document.getElementById('hubSecretInput'),
   hubSecretCopyButton: document.getElementById('hubSecretCopyButton'),
+  hubPairingDialog: document.getElementById('hubPairingDialog'),
+  hubPairingAddress: document.getElementById('hubPairingAddress'),
+  hubPairingQr: document.getElementById('hubPairingQr'),
+  hubPairingHelp: document.getElementById('hubPairingHelp'),
+  hubPairingInternetHelp: document.getElementById('hubPairingInternetHelp'),
+  hubPairingError: document.getElementById('hubPairingError'),
   hubSecretRegenButton: document.getElementById('hubSecretRegenButton'),
   secretPasteButton: document.getElementById('secretPasteButton'),
   hubStatusRow: document.getElementById('hubStatusRow'),
@@ -922,7 +930,11 @@ function applySettingsTranslations() {
 let displaySettings = null;
 
 function applySettingsSectionDom(id, open) {
-  if (id === 'sync' && !open) { syncModeSelect?.close(); syncContentForm?.closeHelp(); }
+  if (id === 'sync' && !open) {
+    syncModeSelect?.close();
+    syncContentForm?.closeHelp();
+    closeHubPairingQr();
+  }
   if (id === 'appearance' && !open) appearanceColorPicker.close();
   if (id === 'window' && !open) { stopWindowShortcutRecording(); displaySettings?.close?.(); }
   const toggle = document.querySelector(`[data-settings-section="${id}"]`);
@@ -6484,6 +6496,7 @@ function openViewFromTray(viewId) {
   appearanceColorPicker.close();
   displaySettings?.close();
   els.settingsPanel?.classList.add('hidden');
+  closeHubPairingQr();
   els.shell.classList.remove('settings-open');
   state.untrackedWithDataProbed = null;
   syncPluginLimitsDemand();
@@ -8612,6 +8625,7 @@ function setRendererSettings(next) {
   const detailCompactChanged = (state.settings?.detailTokensUseCompactUnits === true) !== (next.detailTokensUseCompactUnits === true);
   const detailUnitsChanged = (state.settings?.compactTokenUnits === 'localized') !== (next.compactTokenUnits === 'localized');
   state.settings = next;
+  invalidateHubPairingQr();
   const localeChanged = previousLocale !== currentLocale();
   if (next.periodTabOrder?.length) ensureVisiblePeriod(next.periodTabOrder);
   else if (restoringPeriodTabs && fixedPeriodRangesApi.slotForSelection(state.period) === 'month') {
@@ -9944,6 +9958,7 @@ function applyFloatingBubbleState(payload = {}, options = {}) {
   const wasCollapsed = state.floatingBubble.collapsed;
   const side = payload?.collapsed && ['left', 'right'].includes(payload.side) ? payload.side : null;
   state.floatingBubble = { collapsed: Boolean(side), side };
+  invalidateHubPairingQr();
   syncPluginTrayDemand();
   syncPluginLimitsDemand();
   if (isRendererWindowHidden()) {
@@ -10452,6 +10467,7 @@ function renderHubStatus() {
   renderIcloudStatus();
   if (!els.hubStatusRow || !els.hubAddressList) return;
   const info = state.hubInfo;
+  invalidateHubPairingQr();
   const port = Number(state.settings.hubHostPort || 17321);
   const httpsOrigin = String(state.settings.hubHostHttpsUrl || info?.httpsUrl || '');
   const hasHttps = Boolean(httpsOrigin);
@@ -10798,6 +10814,103 @@ function renderHubBuildStatus() {
 }
 
 let hubAddressesExpanded = false;
+let hubPairingSelection = null;
+
+function hubAddressUrl(address, port) {
+  return `http://${address}:${port}`;
+}
+
+function supportsHostPairing(address) {
+  const [network, subnet] = address.split('.').map(Number);
+  return network === 10 || (network === 192 && subnet === 168)
+    || (network === 172 && subnet >= 16 && subnet <= 31)
+    || (network === 100 && subnet >= 64 && subnet <= 127);
+}
+
+const privatePairingSuffixes = new Set([
+  'local', 'localhost', 'localdomain', 'internal', 'lan', 'home', 'arpa',
+  'intranet', 'corp', 'onion', 'alt', 'invalid', 'test', 'example'
+]);
+
+function isPublicHttpsHubPairingUrl(url) {
+  if (typeof url !== 'string' || url.length > 512 || /[\s\p{Cc}]/u.test(url)) return false;
+  // Match the Android pairing address rules without rewriting the saved URL.
+  const match = /^https:\/\/([a-z0-9.-]+)(?::([0-9]+))?\/?$/i.exec(url);
+  if (!match) return false;
+  const host = match[1].toLowerCase().replace(/\.$/, '');
+  const port = match[2] === undefined ? 443 : Number(match[2]);
+  const labels = host.split('.');
+  const suffix = labels.at(-1);
+  return port >= 1 && port <= 65535 && host.length <= 253 && labels.length >= 2
+    && labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+    && !/^(?:\d+$|0x)/.test(suffix) && !privatePairingSuffixes.has(suffix)
+    && !host.endsWith('.ts.net');
+}
+
+function hubPairingPayload(url, secret) {
+  if (typeof secret !== 'string' || secret.length > 512
+    || !secret.trim() || /[\u0000-\u001f\u007f]/.test(secret)) return null;
+  const payload = JSON.stringify({ type: 'token-monitor-hub', version: 1, url, secret })
+    .replace(/[^\x00-\x7f]/g, char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
+  // The ASCII payload uses one byte per character. Version 40 at level M holds 2,331 bytes.
+  return payload.length <= 2331 ? payload : null;
+}
+
+function currentClientHubForPairing() {
+  if (state.settings?.hubMode !== 'client' || els.hubModeOptions.value !== 'client'
+    || clientConnectionEditing || clientConnectionHasDraft() || hubSaveBusy) return null;
+  const { hubUrl: url, secret } = state.settings;
+  const payload = isPublicHttpsHubPairingUrl(url) ? hubPairingPayload(url, secret) : null;
+  return payload ? { mode: 'client', url, payload } : null;
+}
+
+function syncClientHubPairingUi() {
+  const { syncConnectionPairPhone: button, syncConnectionActions: actions } = els;
+  const pairing = currentClientHubForPairing();
+  if (button) {
+    button.hidden = !pairing;
+    if (pairing) button.setAttribute('aria-label', t('settings.sync.pairPhoneAt', { url: pairing.url }));
+  }
+  if (actions) actions.hidden = els.syncConnectionEdit.hidden && !pairing;
+  invalidateHubPairingQr();
+}
+
+function currentHubForPairing(url) {
+  if (state.settings?.hubMode !== 'host') {
+    const saved = currentClientHubForPairing();
+    return saved?.url === url ? saved : null;
+  }
+  const info = state.hubInfo;
+  if (els.hubModeOptions.value !== 'host' || !info?.listening || info.error) return null;
+  const httpsUrl = info.httpsUrl || '';
+  if ((state.settings.hubHostHttpsUrl || '') !== httpsUrl) return null;
+  const advertised = httpsUrl
+    ? url === httpsUrl && isPublicHttpsHubPairingUrl(url)
+    : (info.lanAddresses || []).some(({ address }) =>
+      hubAddressUrl(address, info.listeningPort) === url && supportsHostPairing(address));
+  const payload = advertised ? hubPairingPayload(url, els.hubSecretInput?.value) : null;
+  return payload ? { mode: 'host', url, payload } : null;
+}
+
+function isHubPairingCurrent(selection) {
+  if (!state.settingsSections?.sync || !isSettingsSurfaceVisible()) return false;
+  const current = currentHubForPairing(selection.url);
+  return current?.mode === selection.mode && current.payload === selection.payload;
+}
+
+function closeHubPairingQr() {
+  hubPairingSelection = null;
+  const { hubPairingDialog: dialog, hubPairingAddress: address, hubPairingQr: canvas } = els;
+  if (!dialog) return;
+  canvas.width = 0;
+  address.textContent = '';
+  if (dialog.open) dialog.close();
+}
+
+function invalidateHubPairingQr() {
+  if (hubPairingSelection && !isHubPairingCurrent(hubPairingSelection)) closeHubPairingQr();
+}
+
 function hubAddressRow(url, interfaceName = '') {
   const row = document.createElement('div');
   row.className = 'hub-address-row';
@@ -10813,6 +10926,15 @@ function hubAddressRow(url, interfaceName = '') {
   copy.textContent = '⧉';
   copy.addEventListener('click', () => copyToClipboard(url, copy));
   row.append(code, ifaceLabel, copy);
+  if (els.hubPairingDialog && currentHubForPairing(url)?.mode === 'host') {
+    const pair = document.createElement('button');
+    pair.type = 'button';
+    pair.className = 'hub-pairing-button';
+    pair.textContent = t('settings.sync.pairPhone');
+    pair.setAttribute('aria-label', t('settings.sync.pairPhoneAt', { url }));
+    pair.addEventListener('click', () => showHubPairingQr(url, pair));
+    row.append(pair);
+  }
   return row;
 }
 
@@ -10839,7 +10961,7 @@ function renderHubAddresses(addresses, port, httpsUrl = '') {
   const header = document.createElement('div');
   header.className = 'hub-address-header';
   header.textContent = t('settings.sync.connectWith');
-  const lanRow = (addr) => hubAddressRow(`http://${addr.address}:${port}`, addr.interface);
+  const lanRow = (addr) => hubAddressRow(hubAddressUrl(addr.address, port), addr.interface);
   els.hubAddressList.append(header, lanRow(ordered[0]));
   const rest = ordered.slice(1);
   if (rest.length === 0) return;
@@ -10862,6 +10984,48 @@ function renderHubAddresses(addresses, port, httpsUrl = '') {
   // The toggle precedes the rows it reveals, so Tab reaches them next.
   els.hubAddressList.append(more, extra);
 }
+
+async function showHubPairingQr(url, trigger) {
+  const { hubPairingDialog: dialog, hubPairingAddress: address, hubPairingQr: canvas,
+    hubPairingHelp: help, hubPairingInternetHelp: internetHelp, hubPairingError: error } = els;
+  const selection = currentHubForPairing(url);
+  if (!dialog || dialog.open || !selection || !trigger.isConnected || !isHubPairingCurrent(selection)) return;
+  closeHubPairingQr();
+  hubPairingSelection = selection;
+
+  let draw;
+  try {
+    ({ drawHubPairingQr: draw } = await import('./hubPairingQr.mjs'));
+  } catch (_) {}
+  if (hubPairingSelection !== selection) return;
+  // A status refresh can replace the row even when the selection is unchanged.
+  if (!isHubPairingCurrent(selection)) {
+    closeHubPairingQr();
+    return;
+  }
+
+  let rendered = false;
+  try {
+    if (draw) {
+      draw(canvas, selection.payload);
+      rendered = true;
+    }
+  } catch (_) {
+    canvas.width = 0;
+  }
+  address.textContent = selection.url;
+  canvas.hidden = !rendered;
+  const internet = isPublicHttpsHubPairingUrl(selection.url);
+  help.hidden = !rendered || internet;
+  internetHelp.hidden = !rendered || !internet;
+  error.hidden = rendered;
+  dialog.showModal();
+}
+
+els.hubPairingDialog?.addEventListener('close', () => {
+  // A previously queued close event must not cancel a new encoder load.
+  if (!els.hubPairingDialog.open && els.hubPairingAddress.textContent) closeHubPairingQr();
+});
 
 async function copyToClipboard(text, button) {
   try {
@@ -11259,6 +11423,7 @@ function syncHubConnectionUi() {
     || els.syncDeviceSettings.contains(document.activeElement);
   els.syncConnectionEdit.hidden = !client || editing;
   els.syncConnectionEdit.disabled = hubSaveBusy;
+  syncClientHubPairingUi();
   if (client && !editing && focusedEditor && isSettingsSurfaceVisible()) {
     els.syncConnectionEdit.focus({ preventScroll: true });
   }
@@ -16192,6 +16357,7 @@ els.pinButton.addEventListener('click', (event) => {
 initFooterActionDisclosure();
 els.settingsButton.addEventListener('click', (event) => {
   els.settingsPanel.classList.toggle('hidden');
+  if (!isSettingsPanelOpen()) closeHubPairingQr();
   const settingsOpen = isSettingsPanelOpen();
   if (settingsOpen) {
     if (state.viewSwitcherOpen) setViewSwitcherOpen(false);
@@ -16268,6 +16434,10 @@ els.saveSettingsButton.addEventListener('click', async () => {
 });
 
 // While a Hub switch is in flight the fields still hold the previous Hub.
+els.syncConnectionPairPhone?.addEventListener('click', event => {
+  const pairing = currentClientHubForPairing();
+  if (pairing) void showHubPairingQr(pairing.url, event.currentTarget);
+});
 els.syncConnectionEdit?.addEventListener('click', () => {
   if (!hubSaveBusy) beginClientConnectionEdit({ focus: true });
 });
@@ -16419,6 +16589,7 @@ els.hubSecretCopyButton?.addEventListener('click', () => {
 els.hubSecretRegenButton?.addEventListener('click', async () => {
   if (!window.tokenMonitor.regenerateHubSecret) return;
   const info = await window.tokenMonitor.regenerateHubSecret();
+  if (hubPairingSelection?.mode === 'host') closeHubPairingQr();
   state.hubInfo = info;
   state.settings = { ...state.settings, hubHostSecret: info.secret };
   els.hubSecretInput.value = info.secret;
@@ -17473,6 +17644,7 @@ window.tokenMonitor.onHubPush?.((payload) => {
   // value back into state + input — otherwise the Shared Secret field stays
   // blank and other devices can't pair until the user clicks Regenerate.
   if (payload.info.secret && payload.info.secret !== state.settings?.hubHostSecret) {
+    if (hubPairingSelection?.mode === 'host') closeHubPairingQr();
     state.settings = { ...state.settings, hubHostSecret: payload.info.secret };
     if (settingsVisible && els.hubSecretInput && state.settings.hubMode === 'host') {
       els.hubSecretInput.value = payload.info.secret;
@@ -17565,6 +17737,7 @@ const allTimeSessions = allTimeSessionsApi.createAllTimeSessionsLoader({
   onError: (error) => console.log(`[stats] all-time sessions failed: ${error?.message || error}`)
 });
 function handleWindowVisibilityChange() {
+  invalidateHubPairingQr();
   syncPluginLimitsDemand();
   syncPluginTrayDemand();
   pluginViewHost?.refreshDemand();

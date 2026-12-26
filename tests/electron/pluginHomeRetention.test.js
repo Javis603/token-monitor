@@ -149,6 +149,7 @@ function fixture(t, mode = 'replace', selector = '.home-module-tool > .home-modu
     setViewSwitcherOpen(open) { state.viewSwitcherOpen = open; },
     visibleStatsSurface: () => 'main', openViewFromTray() {},
     isSettingsPanelOpen: () => !settingsPanel.classList.contains('hidden'),
+    closeHubPairingQr() {},
     isRendererWindowHidden: () => false, requestAnimationFrame() {},
     syncPluginLimitsDemand() {}, resetMainViewSettings() {}, syncSettingsForm() {},
     resetSettingsListSearch() {}, stopWindowShortcutRecording() {}, ensureServiceStatusTicker() {},

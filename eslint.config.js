@@ -42,7 +42,11 @@ module.exports = [
   },
 
   {
-    files: ['tests/fixtures/trusted-plugin/**/*.mjs', 'plugins/model-intelligence/**/*.mjs', 'plugins/quota-alerts/**/*.mjs', 'plugins/openai-api-credit/**/*.mjs'],
+    files: [
+      'tests/fixtures/trusted-plugin/**/*.mjs', 'plugins/model-intelligence/**/*.mjs',
+      'plugins/quota-alerts/**/*.mjs', 'plugins/openai-api-credit/**/*.mjs',
+      'src/electron/renderer/hubPairingQr.mjs',
+    ],
     languageOptions: { sourceType: 'module', globals: globals.browser },
   },
 

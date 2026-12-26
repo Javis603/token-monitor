@@ -385,6 +385,15 @@ In the widget on one always-on machine, open Settings → Multi-device Sync and 
 
 The hub runs while Token Monitor is running — quitting (not just closing the window) stops it for all connected devices.
 
+In **Multi-device Sync**, choose **Pair phone** next to a private Wi-Fi,
+Tailscale, or public HTTPS reverse proxy address in **Host hub on this device**.
+In **Connect to a hub**, the button appears next to **Change connection** when
+a public HTTPS Hub is saved. Scan the code with a compatible client.
+
+The QR contains the Hub's shared secret. An internet Hub QR works from anywhere,
+so anyone who photographs it can read your usage until you change the secret.
+Keep the code private and close it after pairing.
+
 #### Option B — Self-hosted Node hub (always-on headless machine)
 
 Requires [Node.js](https://nodejs.org/en/download) 22.22.0 or later. [CLI guide](docs/cli-npm.md)

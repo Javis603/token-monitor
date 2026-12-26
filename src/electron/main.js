@@ -2948,6 +2948,29 @@ function sendHubPush(payload) {
   }
 }
 
+function hubLanAddresses() {
+  const addresses = lanIpv4Addresses();
+  if (process.platform !== 'darwin') return addresses;
+
+  let interfaces;
+  try { interfaces = os.networkInterfaces(); } catch (_) { return addresses; }
+  const seen = new Set(addresses.map(({ address }) => address));
+  // The general LAN list skips utun. For desktop pairing, include the shared
+  // IPv4 range used by Tailscale on those tunnels.
+  for (const [name, entries] of Object.entries(interfaces)) {
+    if (!/^utun\d+$/.test(name)) continue;
+    for (const entry of entries || []) {
+      if (entry.family !== 'IPv4' || entry.internal || seen.has(entry.address)) continue;
+      const [network, subnet] = entry.address.split('.').map(Number);
+      if (network === 100 && subnet >= 64 && subnet <= 127) {
+        seen.add(entry.address);
+        addresses.push({ address: entry.address, interface: name });
+      }
+    }
+  }
+  return addresses;
+}
+
 function getHubInfo() {
   const port = normalizeHubPort(settings?.hubHostPort);
   return {
@@ -2958,7 +2981,7 @@ function getHubInfo() {
     listeningPort: embeddedHub ? embeddedHub.port : null,
     error: embeddedHubError,
     httpsUrl: embeddedHub?.httpsUrl || '',
-    lanAddresses: settings?.hubHostHttpsUrl || embeddedHub?.httpsUrl ? [] : lanIpv4Addresses(),
+    lanAddresses: settings?.hubHostHttpsUrl || embeddedHub?.httpsUrl ? [] : hubLanAddresses(),
     icloud: icloudRuntimeHandle?.getStatus?.() || {
       state: process.platform === 'darwin' ? 'waiting' : 'unavailable',
       availability: process.platform === 'darwin' ? 'unknown' : 'unavailable',

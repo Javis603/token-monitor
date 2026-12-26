@@ -197,6 +197,7 @@
     "image-size": "^2.0.4",
     "koffi": "^3.5.0",
     "markdown-it": "^15.0.3",
+    "qrcode-generator": "2.0.4",
     "semver": "^7.8.6",
     "tokscale": "^4.27.1",
     "undici": "^7.30.4"
