@@ -66,6 +66,20 @@ nonisolated struct LiveFlowGraph: Equatable, Sendable {
     var isEmpty: Bool { sessions.isEmpty && hubs.isEmpty }
     var hasLiveLink: Bool { deviceLinks.contains(where: \.isActive) || sessionLinks.contains(where: \.isActive) }
 
+    /// A single project can run on several devices. Only the project is
+    /// linked to all of them, not each of its sessions.
+    func linkedDeviceNames(for hub: Hub) -> [String] {
+        devices.filter { device in
+            deviceLinks.contains { $0.from == device.id && $0.to == hub.id }
+        }.map(\.name)
+    }
+
+    func sessionContext(for session: Session) -> String {
+        let client = ClientPresentation.displayName(for: session.client)
+        guard !groupsByTool, let hub = hubs.first(where: { $0.id == session.hub }) else { return client }
+        return "\(hub.title) · \(client)"
+    }
+
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.devices == rhs.devices && lhs.hubs == rhs.hubs && lhs.sessions == rhs.sessions
             && lhs.deviceLinks == rhs.deviceLinks && lhs.sessionLinks == rhs.sessionLinks && lhs.totals == rhs.totals

@@ -295,32 +295,61 @@ struct WidgetLayoutRenderTests {
 
 
 extension WidgetLayoutRenderTests {
-    @Test func automaticActivityRendersWorkAlertAndIdle() throws {
-        typealias State = TokenMonitorActivityAttributes.ContentState
-        let now = Date.now
-        for scenario in ["single", "active", "waiting", "mixed", "alert", "idle"] {
-            let state = State(updatedAt: now, usage: .init(today: .init(tokens: 45200, costUSD: 1.25), month: .init(tokens: 1000000)),
-                quotas: [.init(providerID: "codex", updatedAt: now,
-                    windows: [.init(label: "Weekly", kind: "weekly", remainingPercent: scenario == "idle" ? 50 : 5)])],
-                agents: .init(running: scenario == "single" ? 1 : (["active", "mixed"].contains(scenario) ? 2 : 0),
-                    clients: ["active", "mixed"].contains(scenario) ? ["codex", "claude", "cursor"] : ["codex"],
-                    waiting: ["waiting", "mixed"].contains(scenario) ? 1 : nil))
-            let context = ActivityContext(state: state, layout: .automatic, isStale: false, now: now)
+    @Test func compactActivityIncludesEveryToolInsideItsBounds() throws {
+        let clients = ["claude", "codex", "hermes"]
+        for count in 1...3 {
+            let group = ActivityAgentIcons(agents: .init(running: count, clients: Array(clients.prefix(count))))
+                .environment(\.colorScheme, .dark)
+            let renderer = ImageRenderer(content: group)
+            renderer.scale = 3
+            let image = try #require(renderer.uiImage)
+            #expect(image.size.width == 21 + CGFloat(count - 1) * 12)
+            // The leading circle must start inside the captured region.
+            let raster = try #require(image.cgImage)
+            let edge = try #require(raster.cropping(to: CGRect(x: 0, y: 28, width: 3, height: 6)))
+            let pixel = try #require(edge.dataProvider?.data) as Data
+            #expect(pixel.contains { $0 != 0 })
+            write(image, name: "sessions-icons-\(count)")
+        }
+    }
+
+    @Test func sessionActivityRendersWorkWaitingAndStaleStates() throws {
+        var preferences = TokenMonitorSharedPayload.Preferences.default
+        preferences.showSessionNames = true
+        for scenario in ["single", "active", "waiting", "mixed", "stale"] {
+            let waiting = ["waiting", "mixed"].contains(scenario)
+            let running = scenario == "single" ? 1 : scenario == "waiting" ? 0 : 7
+            let rows = (0..<min(5, running + (waiting ? 1 : 0))).map { index in
+                ActivityState.Row(client: index == 0 ? "codex" : "claude", waiting: waiting && index == 0,
+                                  title: index == 1 ? "Check the dashboard layout for very long titles" : "整理主頁佈局",
+                                  project: "Token Monitor")
+            }
+            let state = ActivityState(updatedAt: .now, agents: .init(running: running, clients: ["codex", "claude"],
+                                      waiting: waiting ? 1 : nil, rows: rows))
+            let context = ActivityContext(state: state, preferences: preferences, isStale: scenario == "stale")
+            if scenario == "mixed" {
+                for typeSize in DynamicTypeSize.allCases {
+                    let lock = ActivityLockScreenView(context: context)
+                        .frame(width: 330)
+                        .environment(\.dynamicTypeSize, typeSize)
+                    let size = try #require(ImageRenderer(content: lock).uiImage).size
+                    #expect(size.height <= 160, "Lock Screen height at \(typeSize) was \(size.height)")
+                }
+            }
             let view = VStack(spacing: 24) {
                 HStack {
-                    ActivityCompactItemView(context: context, slot: context.layout.compactLeading)
+                    ActivityAgentIcons(agents: context.agents)
                     Spacer().frame(width: 96)
-                    ActivityCompactItemView(context: context, slot: context.layout.compactTrailing)
+                    ActivityWorkStatus(agents: context.agents, updatedAt: state.updatedAt, isStale: context.isStale)
                 }.padding(12).background(.black, in: Capsule())
                 ActivityExpandedPreview(context: context)
                 ActivityLockScreenView(context: context)
             }.padding(16).frame(width: 360).environment(\.colorScheme, .dark).background(.black)
             let renderer = ImageRenderer(content: view)
             renderer.scale = 3
-            write(try #require(renderer.uiImage), name: "automatic-\(scenario)")
+            write(try #require(renderer.uiImage), name: "sessions-\(scenario)")
         }
     }
-
 
     @Test func hundredthsProduceOneDistinctWaveFramePerPair() throws {
         let font = CTFontCreateWithName("TokenMonitorActivityWaveSmooth" as CFString, 20, nil)
@@ -359,32 +388,6 @@ extension WidgetLayoutRenderTests {
             write(image, name: "notch-wave-\(name)")
             let bytes = try #require(image.cgImage?.dataProvider?.data) as Data
             #expect(bytes.contains { $0 > 0 && $0 < 255 })
-        }
-    }
-
-    @Test func staleQuotaRemainsVisibleInUsageAndOverviewTemplates() throws {
-        typealias State = TokenMonitorActivityAttributes.ContentState
-        let now = Date.now
-        let state = State(updatedAt: now, usage: .init(today: .init(tokens: 1000, costUSD: 1), month: .init()),
-            quotas: [.init(providerID: "codex", updatedAt: now, stale: false,
-                           windows: [.init(label: "Weekly", kind: "weekly", remainingPercent: 40)]),
-                     .init(providerID: "cursor", updatedAt: now.addingTimeInterval(-1000), stale: true,
-                           windows: [.init(label: "Monthly", kind: "billing", remainingPercent: 5)])], agents: .none)
-        var layout = LiveActivityLayout(mode: .custom)
-        layout.expanded = .usage
-        layout.expandedSource = .init(providerID: "cursor")
-        layout.lockScreen = .overview
-        layout.lockScreenSource = .init(providerID: "cursor")
-        let context = ActivityContext(state: state, layout: layout, isStale: false, now: now)
-        let images: [(String, AnyView)] = [
-            ("activity-expanded-usage-stale", AnyView(ActivityExpandedPreview(context: context))),
-            ("activity-lock-overview-stale", AnyView(ActivityLockScreenView(context: context)))
-        ]
-        for (name, view) in images {
-            let renderer = ImageRenderer(content: view.frame(width: 360).environment(\.colorScheme, .dark).background(Color.black))
-            renderer.scale = 3
-            let image = try #require(renderer.uiImage)
-            write(image, name: name)
         }
     }
 }

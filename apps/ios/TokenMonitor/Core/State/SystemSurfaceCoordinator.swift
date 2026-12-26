@@ -138,7 +138,8 @@ final class SystemSurfaceCoordinator: SystemSurfacePublishing {
         let preferences = (try? snapshotStore.load().preferences) ?? .default
         let snapshot = TokenMonitorSharedPayload.Snapshot.make(
             stats: stats,
-            history: history
+            history: history,
+            showSessionNames: preferences.showSessionNames
         )
         do {
             try snapshotStore.updateSnapshot(snapshot, owner: snapshotOwner)

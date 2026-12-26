@@ -30,8 +30,6 @@ nonisolated struct TokenMonitorSharedPayload: Codable, Equatable, Sendable {
         var sourceStale: Bool? = nil
         /// Reported session activity; nil when unavailable.
         var agents: TokenMonitorActivityAttributes.ContentState.Agents? = nil
-        /// The most recently used client and its share of usage, for Live Activity slots.
-        var recent: TokenMonitorActivityAttributes.ContentState.Recent? = nil
 
         func visibleLimits(for preferences: Preferences) -> [Limit] {
             let hidden = Set(preferences.hiddenLimitProviders ?? [])
@@ -129,7 +127,7 @@ nonisolated struct TokenMonitorSharedPayload: Codable, Equatable, Sendable {
         var widgetShowsResetTime: Bool
         var widgetActivityLayout: String
         var liveActivityEnabled: Bool
-        var liveLayout: LiveActivityLayout
+        var showSessionNames: Bool
         var currencyCode: String?
         var languageCode: String?
         var limitProviderOrder: [String]?
@@ -146,7 +144,7 @@ nonisolated struct TokenMonitorSharedPayload: Codable, Equatable, Sendable {
             widgetShowsResetTime: Bool = true,
             widgetActivityLayout: String = "chart",
             liveActivityEnabled: Bool = false,
-            liveLayout: LiveActivityLayout = .automatic,
+            showSessionNames: Bool = false,
             currencyCode: String? = "USD",
             languageCode: String? = "auto",
             limitProviderOrder: [String]? = nil,
@@ -162,7 +160,7 @@ nonisolated struct TokenMonitorSharedPayload: Codable, Equatable, Sendable {
             self.widgetShowsResetTime = widgetShowsResetTime
             self.widgetActivityLayout = widgetActivityLayout
             self.liveActivityEnabled = liveActivityEnabled
-            self.liveLayout = liveLayout
+            self.showSessionNames = showSessionNames
             self.currencyCode = currencyCode
             self.languageCode = languageCode
             self.limitProviderOrder = limitProviderOrder

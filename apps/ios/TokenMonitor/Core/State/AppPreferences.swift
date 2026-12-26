@@ -138,9 +138,7 @@ final class AppPreferences {
         didSet { persistSharedPreferences() }
     }
 
-    /// Device-side Live Activity presentation; the widget extension reads it
-    /// from the app group, so it never reaches the Hub.
-    var liveLayout: LiveActivityLayout {
+    var showSessionNames: Bool {
         didSet { persistSharedPreferences() }
     }
 
@@ -192,7 +190,7 @@ final class AppPreferences {
         widgetShowsResetTime = shared.widgetShowsResetTime
         widgetActivityLayout = shared.widgetActivityLayout
         liveActivityEnabled = shared.liveActivityEnabled
-        liveLayout = shared.liveLayout
+        showSessionNames = shared.showSessionNames
     }
 
     var sharedPreferences: TokenMonitorSharedPayload.Preferences {
@@ -207,7 +205,7 @@ final class AppPreferences {
             widgetShowsResetTime: widgetShowsResetTime,
             widgetActivityLayout: widgetActivityLayout,
             liveActivityEnabled: liveActivityEnabled,
-            liveLayout: liveLayout,
+            showSessionNames: showSessionNames,
             currencyCode: currency.rawValue,
             languageCode: language.rawValue,
             limitProviderOrder: limitProviderOrder,

@@ -1,5 +1,21 @@
 import SwiftUI
 
+struct TrendDetailView: View {
+    @Environment(TokenMonitorStore.self) private var store
+
+    var body: some View {
+        let history = store.currentHistory
+        CardPage {
+            ConnectionStatusNotice(phase: store.connectionNoticePhase) { Task { await store.refresh() } }
+            TrendCard(history: history)
+            PageSection("Monthly history") { MonthlyHistoryCard(months: history.monthly ?? []) }
+        }
+        .refreshable { await store.refresh() }
+        .navigationTitle("Trend")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 /// Usage over a chosen range. The headline follows the finger while scrubbing
 /// and returns to the range's total when it lifts.
 struct TrendCard: View {

@@ -32,7 +32,6 @@ struct SubscriptionsView: View {
                         NavigationLink(value: AppRoute.subscription(id: record.id)) {
                             SubscriptionRow(record: record, today: today)
                         }
-                        .navigationLinkIndicatorVisibility(.hidden)
                     }
                 } footer: {
                     Text("Manage these shared records in the Desktop app connected to this Hub.")

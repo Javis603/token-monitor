@@ -4,7 +4,7 @@ import WidgetKit
 @main
 struct TokenMonitorApp: App {
     @State private var store: TokenMonitorStore
-    @State private var settings = ConnectionSettings()
+    @State private var settings: ConnectionSettings
     @State private var preferences: AppPreferences
     @State private var liveActivityController: LiveActivityController
 
@@ -13,7 +13,14 @@ struct TokenMonitorApp: App {
 
     init() {
         let snapshotStore = SharedSnapshotStore()
+        let settings = ConnectionSettings()
+        _settings = State(initialValue: settings)
         let liveActivityController = LiveActivityController()
+        // A push-to-start wake may never display a window. Attach ActivityKit
+        // observers immediately so the Hub receives the per-activity token.
+        if !LaunchOptions.usesSampleData && !LaunchOptions.has("reload-widgets-only") {
+            liveActivityController.configure(settings.configuration)
+        }
         let systemSurfaces = SystemSurfaceCoordinator(
             snapshotStore: snapshotStore,
             liveActivityController: liveActivityController
@@ -64,11 +71,10 @@ struct TokenMonitorApp: App {
         #endif
         store.configure(settings.configuration)
         systemSurfaces.scheduleBackgroundRefresh()
-        let payload = try? snapshotStore.load()
-        await liveActivityController.setEnabled(
-            preferences.liveActivityEnabled,
-            snapshot: payload?.snapshot,
-            preferences: preferences.sharedPreferences
-        )
+        // Cached usage is not evidence of a running conversation. The first
+        // current Hub frame starts or reconciles the activity.
+        if !preferences.liveActivityEnabled {
+            await liveActivityController.setEnabled(false, snapshot: nil, preferences: preferences.sharedPreferences)
+        }
     }
 }

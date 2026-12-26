@@ -22,7 +22,9 @@ test('Worker APNs signs valid ES256 JWTs and distinguishes invalid tokens from t
       return { ok: status === 200, status, async json() { return status === 410 ? { reason: 'Unregistered' } : {}; } };
     }
   });
-  assert.deepEqual(await client.send('a'.repeat(64), { tokens: 123 }), { sent: true });
+  const first = await Promise.all(['a', 'b'].map(id => client.send(id.repeat(64), { agents: { running: 1, clients: ['codex'] } })));
+  assert.deepEqual(first, [{ sent: true }, { sent: true }]);
+  assert.equal(requests[0].options.headers.authorization, requests[1].options.headers.authorization);
   const { url, options } = requests[0];
   assert.ok(options.signal instanceof AbortSignal);
   assert.match(url, /^https:\/\/api\.sandbox\.push\.apple\.com\//);
@@ -32,13 +34,34 @@ test('Worker APNs signs valid ES256 JWTs and distinguishes invalid tokens from t
   assert.ok(crypto.verify('sha256', Buffer.from(`${header}.${payload}`), { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(signature, 'base64url')));
   const body = JSON.parse(options.body);
   assert.equal(body.aps.timestamp, 1_700_000_000);
-  assert.deepEqual(body.aps['content-state'], { tokens: 123 });
-  const priorities = [];
-  for (const agents of [{ running: 1 }, { running: 1 }, { running: 2 }]) {
-    await client.send('b'.repeat(64), { agents });
-    priorities.push(requests.at(-1).options.headers['apns-priority']);
-  }
-  assert.deepEqual(priorities, ['10', '5', '10'], 'only a change in running work spends the priority 10 budget');
+  assert.deepEqual(body.aps['content-state'], { agents: { running: 1, clients: ['codex'] } });
+  const sessions = { sourceStale: false,
+    agents: { running: 1, clients: ['claude'], rows: [{ client: 'claude', waiting: false, title: 'One' }] } };
+  const startID = 'start-55555555-1111-4444-8888-111111111111';
+  await client.send('d'.repeat(64), sessions, startID);
+  const startRequest = requests.at(-1).options;
+  const start = JSON.parse(startRequest.body).aps;
+  assert.equal(startRequest.headers['apns-expiration'], '0');
+  assert.equal(startRequest.headers['apns-priority'], '10');
+  assert.equal(start.event, 'start');
+  assert.equal(start['attributes-type'], 'TokenMonitorActivityAttributes');
+  assert.deepEqual(start.attributes, { startID });
+  assert.equal(start['input-push-token'], 1);
+  assert.deepEqual(start.alert, { title: 'Token Monitor', 'loc-key': 'A session is active.' });
+  assert.equal(start['content-state'].agents.running, 1);
+  assert.ok(Buffer.byteLength(startRequest.body) <= 4096);
+  const token = 'c'.repeat(64);
+  await client.send(token, sessions);
+  sessions.agents.rows[0].title = 'Other';
+  await client.send(token, sessions, undefined, 5);
+  assert.equal(requests.at(-1).options.headers['apns-priority'], '5');
+  assert.equal(JSON.parse(requests.at(-1).options.body).aps['content-state'].agents.rows[0].title, 'Other');
+  sessions.agents = { running: 0, clients: [] };
+  await client.send(token, { ...sessions, sourceStale: true });
+  assert.equal(JSON.parse(requests.at(-1).options.body).aps.event, 'update');
+  await client.send(token, sessions);
+  assert.equal(JSON.parse(requests.at(-1).options.body).aps.event, 'end');
+  assert.equal(requests.at(-1).options.headers['apns-priority'], '10');
   status = 410;
   assert.equal((await client.send('a'.repeat(64), {})).invalid, true);
   status = 503;
@@ -61,7 +84,7 @@ test('Worker APNs stale-date follows source age and status while timestamp stays
     env: { TOKEN_MONITOR_APNS_KEY_ID: 'KEY', TOKEN_MONITOR_APNS_TEAM_ID: 'TEAM', TOKEN_MONITOR_APNS_PRIVATE_KEY: pem },
     now: () => now, fetchImpl
   });
-  const registration = { preferences: { livePeriod: 'today' } };
+  const registration = {};
   const staleSource = buildLiveActivityContentState({
     updatedAt: new Date(now).toISOString(),
     devices: [{ updatedAt: '2026-10-03T00:00:00Z', stale: true }]

@@ -1,4 +1,4 @@
-import { STALE_AGE_SECONDS, liveActivityPushBody } from './shared/liveActivity.js';
+import { createLiveActivitySender } from './shared/liveActivity.js';
 
 const DEFAULT_BUNDLE_ID = 'com.javis.tokenmonitor.ios';
 
@@ -58,11 +58,7 @@ function createLiveActivityPushClient({
     return signingKeyPromise;
   }
 
-  async function providerToken() {
-    const issuedAt = Math.floor(now() / 1000);
-    if (cachedToken && issuedAt >= cachedToken.issuedAt && issuedAt - cachedToken.issuedAt < 50 * 60) {
-      return cachedToken.value;
-    }
+  async function signToken(issuedAt) {
     const header = base64urlJSON({ alg: 'ES256', kid: keyID });
     const payload = base64urlJSON({ iss: teamID, iat: issuedAt });
     const unsigned = `${header}.${payload}`;
@@ -72,58 +68,26 @@ function createLiveActivityPushClient({
       await signingKey(),
       new TextEncoder().encode(unsigned)
     );
-    const value = `${unsigned}.${base64urlBytes(new Uint8Array(signature))}`;
+    return `${unsigned}.${base64urlBytes(new Uint8Array(signature))}`;
+  }
+
+  function providerToken() {
+    const issuedAt = Math.floor(now() / 1000);
+    if (cachedToken && issuedAt >= cachedToken.issuedAt && issuedAt - cachedToken.issuedAt < 50 * 60) {
+      return cachedToken.value;
+    }
+    // The first batch may contain multiple devices. Share the pending signature.
+    const value = signToken(issuedAt).catch(error => {
+      if (cachedToken?.value === value) cachedToken = null;
+      throw error;
+    });
     cachedToken = { issuedAt, value };
     return value;
   }
 
-  function endpoint(activityToken) {
-    const host = environment === 'sandbox'
-      ? 'api.sandbox.push.apple.com'
-      : 'api.push.apple.com';
-    return `https://${host}/3/device/${encodeURIComponent(activityToken)}`;
-  }
-
-  // ActivityKit budgets priority 10 and throttles an app that overspends it.
-  // Keep it for a change in running work; new totals can wait for priority 5.
-  const sentAgents = new Map();
-
-  async function send(activityToken, contentState) {
-    if (!enabled) return { sent: false, skipped: true };
-    const agents = JSON.stringify(contentState.agents);
-    const timestamp = Math.floor(now() / 1000);
-    const response = await fetchImpl(endpoint(activityToken), {
-      method: 'POST',
-      signal: AbortSignal.timeout(requestTimeoutMs),
-      headers: {
-        authorization: `bearer ${await providerToken()}`,
-        'content-type': 'application/json',
-        'apns-topic': `${bundleID}.push-type.liveactivity`,
-        'apns-push-type': 'liveactivity',
-        'apns-priority': sentAgents.has(activityToken) && sentAgents.get(activityToken) === agents ? '5' : '10',
-        // APNs holds a reading for a sleeping device until it would be stale.
-        'apns-expiration': String(timestamp + STALE_AGE_SECONDS)
-      },
-      body: liveActivityPushBody(contentState, timestamp)
-    });
-    let body = null;
-    try { body = await response.json(); } catch (_) { /* APNs may return an empty body. */ }
-    if (response.ok) {
-      sentAgents.set(activityToken, agents);
-      return { sent: true };
-    }
-    const reason = String(body?.reason || '').trim();
-    const invalid = response.status === 410
-      || reason === 'BadDeviceToken'
-      || reason === 'Unregistered';
-    if (invalid) {
-      sentAgents.delete(activityToken);
-    } else {
-      logger.warn?.(`ActivityKit push failed with HTTP ${response.status}${reason ? ` (${reason})` : ''}.`);
-    }
-    return { sent: false, invalid, status: response.status, reason };
-  }
-
+  const send = createLiveActivitySender({
+    enabled, environment, bundleID, providerToken, fetchImpl, requestTimeoutMs, now, logger
+  });
   return { enabled, send };
 }
 

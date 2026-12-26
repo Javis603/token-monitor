@@ -13,7 +13,7 @@ struct PeriodSectionHeader: View {
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
         layout {
             PeriodVariantMenu(selection: $period)
-            if !stacked { Spacer(minLength: 0) }
+            if !stacked, period.scope.variants.count == 1 { Spacer(minLength: 0) }
             if let reading {
                 Text(verbatim: reading).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
             }

@@ -7,7 +7,6 @@ struct TrendPreviewSection: View {
     @Environment(\.locale) private var locale
     @ScaledMetric(relativeTo: .body) private var chartHeight = 120.0
     @State private var selectedBar: UsageBar?
-    let showAll: () -> Void
 
     private var period: UsagePeriod { store.currentPeriod }
 
@@ -16,7 +15,7 @@ struct TrendPreviewSection: View {
         let series = UsageBars.make(history: store.currentHistory, period: store.selectedPeriod, live: live)
         if !series.isEmpty {
             let composition = UsageComposition.make(bars: series.bars, metric: .tokens, period: period.clients)
-            PageSection("Trend", action: showAll) {
+            PageSection("Trend", route: .trend) {
                 SurfaceCard {
                     VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline) {

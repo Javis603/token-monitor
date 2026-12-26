@@ -9,89 +9,6 @@ const {
   normalizeLiveActivityRegistration
 } = require('../../src/shared/liveActivity');
 
-const basePreferences = {
-  hiddenLimitProviders: [],
-  providerIDs: [],
-  accountKeys: []
-};
-
-test('normalizes a Live Activity registration without retaining presentation or arbitrary preferences', () => {
-  const registration = normalizeLiveActivityRegistration({
-    activityID: 'activity-1',
-    token: 'A'.repeat(64),
-    locale: 'en-US',
-    preferences: {
-      ...basePreferences,
-      hiddenLimitProviders: ['Cursor', 'cursor', '', 42, 'opencode'],
-      providerIDs: ['Claude', 'claude'],
-      accountKeys: [' key-1 ', 7],
-      liveProviderID: 'codex',
-      liveCompactLeading: 'ring',
-      languageCode: 'en',
-      unexpected: 'should not persist'
-    }
-  });
-
-  assert.equal(registration.activityID, 'activity-1');
-  assert.equal(registration.token, 'a'.repeat(64));
-  assert.equal(registration.locale, undefined);
-  assert.deepEqual(registration.preferences, {
-    ...basePreferences,
-    hiddenLimitProviders: ['cursor', 'opencode'],
-    providerIDs: ['claude'],
-    accountKeys: ['key-1']
-  });
-});
-
-test('builds a compact ContentState v4 — data only, null fields omitted', () => {
-  const stats = {
-    updatedAt: '2026-08-01T00:00:00.000Z',
-    periods: {
-      today: { totalTokens: 62_800_000, costUsd: 2.5, models: { 'gpt-5': 1 } }
-    },
-    limits: {
-      providers: [{
-        provider: 'codex',
-        status: 'ok',
-        accountLabel: 'Plus',
-        updatedAt: '2026-08-01T00:00:00.000Z',
-        windows: [{ kind: 'weekly', usedPercent: 25, remainingPercent: 75, windowMinutes: 10080 }]
-      }]
-    }
-  };
-
-  const state = buildLiveActivityContentState(
-    stats,
-    normalizeLiveActivityRegistration({
-      activityID: 'activity-1',
-      token: 'a'.repeat(64),
-      preferences: basePreferences
-    }),
-    Date.parse('2026-08-01T00:00:00.000Z')
-  );
-
-  assert.deepEqual(state, {
-    updatedAt: 807235200,
-    sourceStale: false,
-    usage: {
-      today: { tokens: 62_800_000, costUSD: 2.5 },
-      month: {}
-    },
-    quotas: [{
-      providerID: 'codex',
-      planLabel: 'Plus',
-      updatedAt: 807235200,
-      windows: [{
-        label: 'Weekly',
-        kind: 'weekly',
-        remainingPercent: 75,
-        windowMinutes: 10080
-      }]
-    }],
-    agents: { running: 0, clients: [] }
-  });
-});
-
 test('registration rejects unremovable IDs and truncated or non-byte tokens', () => {
   for (const activityID of ['a/b', 'x'.repeat(129), {}, '', ['valid']]) {
     assert.throws(() => normalizeLiveActivityRegistration({ activityID, token: 'a'.repeat(64) }), /invalid_live_activity_registration/);
@@ -101,14 +18,104 @@ test('registration rejects unremovable IDs and truncated or non-byte tokens', ()
   }
 });
 
+test('only explicit name consent crosses the registration boundary', () => {
+  const registration = { activityID: 'activity', token: 'a'.repeat(64) };
+  for (const value of [false, 1, 'true', undefined, true]) {
+    assert.deepEqual(normalizeLiveActivityRegistration({ ...registration, showSessionNames: value,
+      arbitrary: 'not retained', started: true }), { ...registration, showSessionNames: value === true });
+  }
+});
+
 for (const [runtime, api] of [
   ['Node', require('../../src/shared/liveActivity')],
   ['Worker', require('../../worker/src/shared/liveActivity')]
 ]) {
   const now = Date.parse('2026-10-05T00:00:00Z');
   const appleSeconds = (iso) => Date.parse(iso) / 1000 - 978307200;
-  const registration = (preferences = {}) => ({
-    preferences: { ...basePreferences, ...preferences }
+
+  test(`${runtime} session pushes group live work and send only opted-in display names`, () => {
+    const at = seconds => new Date(now - seconds * 1000).toISOString();
+    const stats = { updatedAt: at(0), periods: { today: { totalTokens: 8123, sessions: {
+      'claude:head': { client: 'claude', sessionId: 'head', lastUsedAt: at(100), turnEnded: true,
+        title: '  Work   item ', projectLabel: 'Top Project', projectId: 'secret-project' },
+      'codex:child': { client: 'codex', sessionId: 'child', parentClient: 'claude', parentSessionId: 'head',
+        lastUsedAt: at(1), title: 'Child', projectLabel: 'Child Project' },
+      'claude:other': { client: 'claude', lastUsedAt: at(2), title: '/Users/owner/data', projectLabel: 'C:\\Users\\owner' },
+      'codex:waiting': { client: 'codex', lastUsedAt: at(30), waitingForInput: true,
+        firstUserMessage: 'Do not send', preview: 'Prompt', projectLabel: '  Another  project  ' },
+      'codex:review': { client: 'codex', lastUsedAt: at(0), sessionKind: 'background-review' }
+    } } } };
+    const build = options => api.buildLiveActivityContentState(stats, options, now);
+    const hidden = build({});
+    assert.deepEqual(hidden, {
+      updatedAt: appleSeconds(at(0)), sourceStale: false,
+      agents: { running: 2, waiting: 1, clients: ['codex', 'claude'], rows: [
+        { client: 'codex', waiting: true },
+        { client: 'codex', waiting: false },
+        { client: 'claude', waiting: false }
+      ] }
+    });
+    assert.deepEqual(build({ showSessionNames: true }).agents.rows, [
+      { client: 'codex', waiting: true, project: 'Another project' },
+      { client: 'codex', waiting: false, title: 'Work item', project: 'Top Project' },
+      { client: 'claude', waiting: false }
+    ]);
+    assert.equal(build({ showSessionNames: 'true' }).agents.rows[0].project, undefined);
+  });
+
+  test(`${runtime} session rows prefer the latest main continuation and the active member's client`, () => {
+    const at = seconds => new Date(now - seconds * 1000).toISOString();
+    const sessions = {
+      'codex:a': { client: 'codex', t3ThreadId: 'thread', lastUsedAt: at(90), turnEnded: true, title: 'Old' },
+      'codex:b': { client: 'codex', t3ThreadId: 'thread', lastUsedAt: at(30), waitingForInput: true, title: 'New' },
+      'claude:child': { client: 'claude', lastUsedAt: at(0), parentClient: 'codex',
+        parentSessionId: 'b', title: 'Child', projectLabel: 'Project' }
+    };
+    const state = api.buildLiveActivityContentState({ updatedAt: at(0), periods: { today: { sessions } } },
+      { showSessionNames: true }, now);
+    assert.deepEqual(state.agents, {
+      running: 1, clients: ['claude'], rows: [{ client: 'claude', waiting: false, title: 'New', project: 'Project' }]
+    });
+  });
+
+  test(`${runtime} session rows fit the byte budget without losing counts or splitting Unicode`, () => {
+    const updatedAt = new Date(now).toISOString();
+    const sessions = Object.fromEntries(Array.from({ length: 8 }, (_, index) => [index, {
+      client: '字'.repeat(64), lastUsedAt: updatedAt, title: 'x' + '🍎'.repeat(60), projectLabel: '測'.repeat(90)
+    }]));
+    const state = api.buildLiveActivityContentState({ updatedAt, periods: { today: { sessions } } },
+      { showSessionNames: true }, now);
+    assert.equal(state.agents.running, 8);
+    assert.equal(state.agents.rows.length, 5);
+    assert.deepEqual(state.agents.rows[0], {
+      client: '字'.repeat(21), waiting: false, title: 'x' + '🍎'.repeat(23), project: '測'.repeat(16)
+    });
+    assert.deepEqual(state.agents.clients, ['字'.repeat(21)]);
+    assert.ok(Buffer.byteLength(JSON.stringify(state)) <= api.MAX_CONTENT_STATE_BYTES);
+    assert.ok(Buffer.byteLength(api.liveActivityPushBody(state, now / 1000)) <= 4096);
+  });
+
+  test(`${runtime} only a fresh, complete, empty sessions-only reading dismisses the activity`, () => {
+    const updatedAt = new Date(now).toISOString();
+    const push = (stats, options = {}) => {
+      const state = api.buildLiveActivityContentState(stats, options, now);
+      return JSON.parse(api.liveActivityPushBody(state, now / 1000)).aps;
+    };
+    const final = push({ updatedAt });
+    assert.equal(final.event, 'end');
+    assert.ok(final['dismissal-date'] < final.timestamp);
+    assert.deepEqual(final['content-state'].agents, { running: 0, clients: [] });
+    for (const stats of [
+      {}, { devices: [{ stale: true, updatedAt }] },
+      { updatedAt, sessionDetailsOmitted: { month: 1 } },
+      { updatedAt, periods: { today: { sessions: {
+        one: { client: 'codex', lastUsedAt: updatedAt, waitingForInput: true }
+      } } } }
+    ]) {
+      const pending = push(stats);
+      assert.equal(pending.event, 'update');
+      assert.equal(pending['dismissal-date'], undefined);
+    }
   });
 
   test(`${runtime} uses the newest valid device source, never the transport timestamp`, () => {
@@ -122,7 +129,7 @@ for (const [runtime, api] of [
       ]
     };
     const before = structuredClone(stats);
-    const state = api.buildLiveActivityContentState(stats, registration(), now);
+    const state = api.buildLiveActivityContentState(stats, {}, now);
     assert.equal(state.updatedAt, appleSeconds('2026-10-03T00:00:00Z'));
     assert.equal(state.sourceStale, true);
     assert.deepEqual(stats, before);
@@ -131,7 +138,7 @@ for (const [runtime, api] of [
 
   test(`${runtime} only falls back to stats time when devices are absent or empty`, () => {
     for (const devices of [undefined, []]) {
-      const state = api.buildLiveActivityContentState({ updatedAt: new Date(now).toISOString(), devices }, registration(), now);
+      const state = api.buildLiveActivityContentState({ updatedAt: new Date(now).toISOString(), devices }, {}, now);
       assert.equal(state.updatedAt, now / 1000 - 978307200);
       assert.equal(state.sourceStale, false);
     }
@@ -140,7 +147,7 @@ for (const [runtime, api] of [
       { updatedAt: new Date(now).toISOString(), devices: [{ updatedAt: 'invalid' }] },
       { updatedAt: new Date(now).toISOString(), devices: [{ updatedAt: '2099-01-01T00:00:00Z' }] }
     ]) {
-      const state = api.buildLiveActivityContentState(stats, registration(), now);
+      const state = api.buildLiveActivityContentState(stats, {}, now);
       assert.equal(state.sourceStale, true);
       assert.ok(api.liveActivityStaleDate(state, now / 1000) <= now / 1000);
     }
@@ -148,10 +155,10 @@ for (const [runtime, api] of [
 
   test(`${runtime} fifteen-minute age marks the source stale and sets stale-date`, () => {
     const stats = { updatedAt: '2026-10-04T23:40:00Z' }; // 20 minutes before now
-    const state = api.buildLiveActivityContentState(stats, registration(), now);
+    const state = api.buildLiveActivityContentState(stats, {}, now);
     assert.equal(state.sourceStale, true);
     const fresh = api.buildLiveActivityContentState(
-      { updatedAt: '2026-10-04T23:55:00Z' }, registration(), now
+      { updatedAt: '2026-10-04T23:55:00Z' }, {}, now
     );
     assert.equal(fresh.sourceStale, false);
     assert.equal(
@@ -160,251 +167,27 @@ for (const [runtime, api] of [
     );
   });
 
-  test(`${runtime} preserves missing prices for the period and most recent tool`, () => {
-    const today = { totalTokens: 150, costUsd: 1, unpricedTokens: 100,
-      clients: { codex: 100 }, clientCosts: { codex: 0 }, clientUnpricedTokens: { codex: 100 },
-      sessions: { session: { client: 'codex', lastUsedAt: new Date(now).toISOString() } } };
-    const state = api.buildLiveActivityContentState({ periods: { today } }, registration(), now);
-    assert.equal(state.usage.today.unpricedTokens, 100);
-    assert.deepEqual(state.recent.today, { tokens: 100, costUSD: 0, unpricedTokens: 100 });
-  });
-
-  test(`${runtime} keeps reported zero separate from unknown tokens and cost`, () => {
-    for (const value of [undefined, null, '', ' ', NaN, Infinity, 'invalid']) {
-      const stats = { periods: { today: { totalTokens: value, costUsd: value } } };
-      const state = api.buildLiveActivityContentState(stats, registration(), now);
-      assert.equal(state.usage.today.tokens, undefined);
-      assert.equal(state.usage.today.costUSD, undefined);
-    }
-    for (const value of [0, '0']) {
-      const state = api.buildLiveActivityContentState({ periods: { today: { totalTokens: value, costUsd: value } } }, registration(), now);
-      assert.equal(state.usage.today.tokens, 0);
-      assert.equal(state.usage.today.costUSD, 0);
-    }
-  });
-
-  test(`${runtime} quota carries its own freshness, never borrowing the usage source`, () => {
-    const stats = {
-      updatedAt: new Date(now).toISOString(),
-      devices: [{ updatedAt: new Date(now).toISOString(), stale: false }],
-      limits: { providers: [{
-        provider: 'codex',
-        status: 'ok',
-        updatedAt: '2026-10-03T00:00:00Z',
-        windows: [{ remainingPercent: 75 }]
-      }] }
-    };
-    const state = api.buildLiveActivityContentState(stats, registration(), now);
-    assert.equal(state.quotas[0].providerID, 'codex');
-    assert.equal(state.quotas[0].updatedAt, appleSeconds('2026-10-03T00:00:00Z'));
-    assert.equal(state.updatedAt, now / 1000 - 978307200);
-    stats.limits.providers[0].stale = true;
-    assert.equal(api.buildLiveActivityContentState(stats, registration(), now).quotas[0].stale, true);
-    for (const updatedAt of [undefined, 'invalid', '2099-01-01T00:00:00Z']) {
-      stats.limits.providers[0].updatedAt = updatedAt;
-      assert.equal(api.buildLiveActivityContentState(stats, registration(), now).quotas[0].updatedAt, undefined);
-    }
-  });
-
-  test(`${runtime} auto selection picks the lowest remaining among ok, non-stale providers`, () => {
-    const stats = {
-      limits: { providers: [
-        { provider: 'cursor', status: 'notConfigured', windows: [{ remainingPercent: 5 }] },
-        { provider: 'claude', status: 'ok', updatedAt: new Date(now).toISOString(), windows: [{ remainingPercent: 40 }] },
-        { provider: 'codex', status: 'ok', updatedAt: new Date(now).toISOString(), windows: [{ remainingPercent: 10 }] },
-        { provider: 'opencode', status: 'ok', stale: true, windows: [{ remainingPercent: 2 }] }
-      ] }
-    };
-    const state = api.buildLiveActivityContentState(stats, registration(), now);
-    // Cursor (notConfigured) and OpenCode (stale) are skipped despite lower usage.
-    assert.equal(state.quotas[0].providerID, 'codex');
-  });
-
-  test(`${runtime} auto selection ties and empty quota fall back to catalog order`, () => {
-    const stats = {
-      limits: { providers: [
-        { provider: 'cursor', status: 'ok', windows: [] },
-        { provider: 'codex', status: 'ok', windows: [{ remainingPercent: 50 }] },
-        { provider: 'claude', status: 'ok', windows: [{ remainingPercent: 50 }] }
-      ] }
-    };
-    const state = api.buildLiveActivityContentState(stats, registration(), now);
-    assert.equal(state.quotas[0].providerID, 'claude');
-    const none = api.buildLiveActivityContentState(
-      { limits: { providers: [{ provider: 'cursor', status: 'notConfigured' }] } },
-      registration(), now
-    );
-    assert.equal(none.quotas[0].providerID, 'cursor');
-  });
-
-  test(`${runtime} named providers and accounts ride along with the ranked records`, () => {
-    const stats = {
-      limits: { providers: [
-        { provider: 'codex', accountKey: 'a', windows: [{ remainingPercent: 90 }] },
-        { provider: 'codex', accountKey: 'b', windows: [{ remainingPercent: 30 }] },
-        { provider: 'claude', windows: [{ remainingPercent: 10 }] },
-        { provider: 'kiro', windows: [{ remainingPercent: 20 }] },
-        { provider: 'cursor', windows: [{ remainingPercent: 95 }] },
-        { provider: 'zai', accountKey: 'z', windows: [{ remainingPercent: 99 }] }
-      ] }
-    };
-    const ranked = api.buildLiveActivityContentState(stats, registration(), now);
-    assert.deepEqual(ranked.quotas.map((quota) => quota.providerID), ['claude', 'kiro', 'codex']);
-    assert.equal(ranked.quotas[2].accountKey, 'b');
-    const named = api.buildLiveActivityContentState(
-      stats, registration({ providerIDs: ['cursor', 'codex'], accountKeys: ['z'] }), now
-    );
-    assert.deepEqual(
-      named.quotas.map((quota) => `${quota.providerID}:${quota.accountKey || ''}`),
-      ['claude:', 'kiro:', 'codex:b', 'codex:a', 'cursor:', 'zai:z']
-    );
-  });
-
-  test(`${runtime} quota windows are canonical, capped at three and carry structured fields`, () => {
-    const stats = {
-      limits: { providers: [{
-        provider: 'commandcode',
-        planLabel: '',
-        accountLabel: 'GOAT',
-        windows: [
-          { kind: 'session', remainingPercent: 70, resetsAt: '2026-10-05T05:00:00Z' },
-          { kind: 'weekly', usedPercent: 50 },
-          { kind: 'weekly', label: 'Promo', remainingPercent: 99, additional: true },
-          { kind: 'daily', remainingPercent: 10 }
-        ]
-      }] }
-    };
-    const state = api.buildLiveActivityContentState(stats, registration(), now);
-    assert.equal(state.quotas[0].planLabel, 'GOAT');
-    assert.deepEqual(state.quotas[0].windows, [
-      { label: '5-hour', kind: 'session', remainingPercent: 70, resetsAt: appleSeconds('2026-10-05T05:00:00Z') },
-      { label: 'Weekly', kind: 'weekly', remainingPercent: 50 },
-      { label: 'Daily', kind: 'daily', remainingPercent: 10 }
-    ]);
-  });
-
-  test(`${runtime} credits windows expose amount and currency without display-only meters`, () => {
-    const stats = {
-      limits: { providers: [{
-        provider: 'deepseek',
-        balance: { amount: 30, currency: 'USD', monthSpend: 10 },
-        windows: [{ metric: 'credits' }]
-      }] }
-    };
-    const before = structuredClone(stats);
-    const state = api.buildLiveActivityContentState(
-      stats, registration(), now
-    );
-    assert.equal(state.quotas[0].windows[0].creditsAmount, 30);
-    assert.equal(state.quotas[0].windows[0].creditsCurrency, 'USD');
-    assert.equal(state.quotas[0].windows[0].remainingPercent, 75);
-    assert.deepEqual(stats, before);
-    stats.limits.providers[0].windows[0] = { metric: 'credits', remaining: 0, currency: 'CNY' };
-    const zero = api.buildLiveActivityContentState(
-      stats, registration(), now
-    );
-    assert.equal(zero.quotas[0].windows[0].creditsAmount, 0);
-    assert.equal(zero.quotas[0].windows[0].creditsCurrency, 'CNY');
-  });
-
-  test(`${runtime} Ollama wallets retain money without inventing a quota denominator`, () => {
-    const stats = { limits: { providers: [{
-      provider: 'ollama', balance: { amount: 20, monthSpend: 80, currency: 'USD' },
-      windows: [
-        { kind: 'billing', metric: 'credits', label: 'Included credits', remaining: 5, remainingPercent: 25, showMeter: true },
-        { kind: 'billing', metric: 'credits', label: 'Credit balance', remaining: 20, showMeter: false }
-      ]
-    }] } };
-    const before = structuredClone(stats);
-    const windows = api.buildLiveActivityContentState(stats, registration(), now).quotas[0].windows;
-    assert.equal(windows[0].remainingPercent, 25);
-    assert.equal(windows[1].remainingPercent, undefined);
-    assert.equal(windows[1].creditsAmount, 20);
-    assert.deepEqual(stats, before);
-    stats.limits.providers[0].provider = 'mistral';
-    assert.equal(api.buildLiveActivityContentState(stats, registration(), now).quotas[0].windows[1].remainingPercent, undefined);
-    stats.limits.providers[0].provider = 'thirdparty';
-    assert.equal(api.buildLiveActivityContentState(stats, registration(), now).quotas[0].windows[1].remainingPercent, 20);
-  });
-
   test(`${runtime} automatic activity keeps waiting distinct and prioritizes its client`, () => {
     const timestamp = new Date(now).toISOString();
     const stats = { periods: { today: { sessions: {
       running: { client: 'claude', lastUsedAt: timestamp, turnEnded: false },
       waiting: { client: 'codex', lastUsedAt: timestamp, waitingForInput: true }
     } } } };
-    const state = api.buildLiveActivityContentState(stats, registration(), now);
+    const state = api.buildLiveActivityContentState(stats, {}, now);
     assert.equal(state.agents.running, 1);
     assert.equal(state.agents.waiting, 1);
     assert.deepEqual(state.agents.clients, ['codex', 'claude']);
-    assert.equal(api.buildLiveActivityContentState(stats, registration(), now + 601000).agents.waiting, undefined);
+    assert.equal(api.buildLiveActivityContentState(stats, {}, now + 601000).agents.waiting, undefined);
   });
 
   test(`${runtime} all stale devices override a recent source without rewriting its date`, () => {
     const stats = { devices: [{ updatedAt: new Date(now).toISOString(), stale: true }] };
-    const state = api.buildLiveActivityContentState(stats, registration(), now);
+    const state = api.buildLiveActivityContentState(stats, {}, now);
     assert.equal(state.updatedAt, now / 1000 - 978307200);
     assert.equal(state.sourceStale, true);
     assert.equal(api.liveActivityStaleDate(state, now / 1000), now / 1000);
     stats.devices.push({ updatedAt: new Date(now).toISOString(), stale: false });
-    assert.equal(api.buildLiveActivityContentState(stats, registration(), now).sourceStale, false);
-  });
-
-  test(`${runtime} ranks three quotas with hidden providers out`, () => {
-    const stats = {
-      limits: { providers: [
-        { provider: 'cursor', status: 'ok', windows: [{ remainingPercent: 1 }] },
-        { provider: 'claude', status: 'ok', windows: [{ remainingPercent: 40 }] },
-        { provider: 'codex', status: 'ok', windows: [{ remainingPercent: 10 }] },
-        { provider: 'opencode', status: 'ok', stale: true, windows: [{ remainingPercent: 2 }] },
-        { provider: 'kiro', status: 'ok', windows: [{ remainingPercent: 60 }] }
-      ] }
-    };
-    const auto = api.buildLiveActivityContentState(
-      stats, registration({ hiddenLimitProviders: ['cursor'] }), now
-    );
-    assert.deepEqual(auto.quotas.map((quota) => quota.providerID), ['codex', 'claude', 'kiro']);
-  });
-
-  test(`${runtime} the most recent client carries its own share of usage and its quota`, () => {
-    const at = (minutesAgo) => new Date(now - minutesAgo * 60_000).toISOString();
-    const stats = {
-      periods: {
-        today: {
-          clients: { cursor: 400, claude: 900 },
-          clientCosts: { cursor: 1.25 },
-          sessions: {
-            'claude:a': { client: 'claude', lastUsedAt: at(30) },
-            'cursor:b': { client: 'cursor', lastUsedAt: at(2), turnEnded: true }
-          }
-        },
-        month: { clients: { cursor: 4000 } }
-      },
-      limits: { providers: [
-        { provider: 'claude', windows: [{ remainingPercent: 10 }] },
-        { provider: 'codex', windows: [{ remainingPercent: 20 }] },
-        { provider: 'kiro', windows: [{ remainingPercent: 30 }] },
-        { provider: 'cursor', windows: [{ remainingPercent: 90 }] }
-      ] }
-    };
-    const state = api.buildLiveActivityContentState(stats, registration(), now);
-    assert.deepEqual(state.recent, {
-      client: 'cursor',
-      today: { tokens: 400, costUSD: 1.25 },
-      month: { tokens: 4000 }
-    });
-    assert.deepEqual(state.quotas.map((quota) => quota.providerID), ['claude', 'codex', 'kiro', 'cursor']);
-    assert.equal(api.buildLiveActivityContentState({}, registration(), now).recent, undefined);
-  });
-
-  test(`${runtime} output speed only counts timed output, capped at the period output`, () => {
-    const period = { timedOutputTokens: 1000, timedDurationMs: 20_000, outputTokens: 500 };
-    let state = api.buildLiveActivityContentState({ periods: { today: period } }, registration(), now);
-    assert.equal(state.usage.today.outputTPS, 25);
-    for (const changes of [{ timedDurationMs: 0 }, { timedOutputTokens: 0 }, { capabilities: { throughput: false } }]) {
-      state = api.buildLiveActivityContentState({ periods: { today: { ...period, ...changes } } }, registration(), now);
-      assert.equal(state.usage.today.outputTPS, undefined);
-    }
+    assert.equal(api.buildLiveActivityContentState(stats, {}, now).sourceStale, false);
   });
 
   test(`${runtime} counts running sessions once and schedules the refresh at the earliest expiry`, () => {
@@ -422,49 +205,12 @@ for (const [runtime, api] of [
         month: { sessions: { 'claude:a': { client: 'claude', lastUsedAt: at(1) } } }
       }
     };
-    const state = api.buildLiveActivityContentState(stats, registration(), now);
-    assert.deepEqual(state.agents, { running: 3, clients: ['claude', 'codex'] });
+    const state = api.buildLiveActivityContentState(stats, {}, now);
+    assert.equal(state.agents.running, 3);
+    assert.deepEqual(state.agents.clients, ['claude', 'codex']);
     assert.equal(api.liveActivityRefreshAt(stats, now), now - 4 * 60_000 + 10 * 60_000 + 1);
     assert.equal(api.liveActivityRefreshAt({ periods: {} }, now), null);
   });
-}
-
-
-for (const [runtime, api] of [
-  ['Node', require('../../src/shared/liveActivity')],
-  ['Worker', require('../../worker/src/shared/liveActivity')]
-]) {
-  test(`${runtime} bounded pushes preserve explicitly selected accounts before fillers`, () => {
-    const now = Date.now();
-    const providers = [
-      ...['claude', 'codex', 'cursor'].map((provider, index) => ({ provider, accountKey: `ranked-${index}`, windows: [{ remainingPercent: index }] })),
-      ...['kiro', 'zai'].flatMap((provider) => [0, 1, 2, 3].map((index) => ({ provider, accountKey: `${provider}-${index}`, windows: [{ remainingPercent: 50 + index }] })))
-    ];
-    const state = api.buildLiveActivityContentState({ limits: { providers } },
-      { preferences: { providerIDs: ['kiro', 'zai'], accountKeys: ['kiro-3'] } }, now);
-    assert(state.quotas.some((quota) => quota.accountKey === 'kiro-3'));
-    assert(state.quotas.some((quota) => quota.providerID === 'zai'));
-    assert(state.quotas.length <= 8);
-  });
-
-  test(`${runtime} Unicode multi-account states and the full APNs body stay inside their byte budgets`, () => {
-    const now = Date.now();
-    const ids = ['claude', 'codex', 'cursor', 'kiro', 'zai', 'alibaba', 'commandcode', 'volcengine'];
-    const providers = ids.map((provider, index) => ({
-      provider, status: 'ok', updatedAt: new Date(now).toISOString(),
-      accountKey: 'x'.repeat(63) + index, planLabel: '方案'.repeat(35),
-      windows: ['session', 'weekly', 'billing'].map((kind) => ({ kind,
-        remainingPercent: index + 50, resetsAt: '2026-11-01T00:00:00Z', windowMinutes: 10080 }))
-    }));
-    const state = api.buildLiveActivityContentState({ updatedAt: new Date(now).toISOString(), limits: { providers } },
-      { preferences: { providerIDs: ids, accountKeys: [providers.at(-1).accountKey] } }, now);
-    assert(state.quotas.some((quota) => quota.accountKey === providers.at(-1).accountKey));
-    assert(Buffer.byteLength(JSON.stringify(state)) <= api.MAX_CONTENT_STATE_BYTES);
-    const body = api.liveActivityPushBody(state, Math.floor(now / 1000));
-    assert(Buffer.byteLength(body) <= 4096);
-    assert.deepEqual(JSON.parse(body).aps['content-state'], state);
-  });
-
   test(`${runtime} provider lease expiry schedules both running and non-running fallback transitions`, () => {
     const now = Date.now();
     for (const state of ['running', 'waiting', 'idle']) {
@@ -477,28 +223,6 @@ for (const [runtime, api] of [
       assert.equal(after, state === 'running' ? 0 : 1);
       assert.equal(api.liveActivityRefreshAt(stats, now), now + 30_000);
     }
-  });
-}
-
-
-for (const [runtime, api] of [
-  ['Node', require('../../src/shared/liveActivity')],
-  ['Worker', require('../../worker/src/shared/liveActivity')]
-]) {
-  test(`${runtime} optional plan labels never evict another referenced account`, () => {
-    const quotas = Array.from({ length: 5 }, (_, index) => ({
-      providerID: 'codex', accountKey: 'x'.repeat(63) + index,
-      planLabel: '方案'.repeat(60), updatedAt: 800000000.123, stale: false,
-      windows: ['session', 'weekly', 'billing'].map((kind) => ({
-        label: kind, kind, remainingPercent: 20.123, resetsAt: 800010000.123, windowMinutes: 10080
-      }))
-    }));
-    const state = { updatedAt: 800000000.123, usage: { today: { tokens: 100, costUSD: 1 }, month: {} }, quotas, agents: { running: 0, clients: [] } };
-    assert(Buffer.byteLength(JSON.stringify(state)) > api.MAX_CONTENT_STATE_BYTES);
-    const fitted = api.fitLiveActivityContentState(state, { accountKeys: quotas.map((quota) => quota.accountKey) });
-    assert.deepEqual(fitted.quotas.map((quota) => quota.accountKey), quotas.map((quota) => quota.accountKey));
-    assert(fitted.quotas.every((quota) => quota.planLabel === undefined));
-    assert(Buffer.byteLength(JSON.stringify(fitted)) <= api.MAX_CONTENT_STATE_BYTES);
   });
 }
 
@@ -604,12 +328,10 @@ test('push uses complete daily session detail or marks activity unknown without 
   const state = dev => buildLiveActivityContentState(aggregateDevices([dev], 60000, now), {}, now);
   const incomplete = state(device);
   assert.equal(incomplete.agents.incomplete, true);
-  assert.equal(incomplete.recent, undefined);
   const recovered = await recoverActivityDevice(device, snapshot, i => snapshot.pages[i], now);
   assert.equal(state(recovered).agents.running, 1);
-  assert.equal(state(recovered).recent.client, 'codex');
+  assert.equal(state(recovered).agents.rows[0].client, 'codex');
   assert.equal(state(recovered).agents.incomplete, undefined);
-  assert.deepEqual(state(recovered).usage, incomplete.usage);
   const stale = await recoverActivityDevice(device, {...snapshot, observedAt: 'stale'}, i => snapshot.pages[i], now);
   assert.equal(state(stale).agents.incomplete, true);
   const missing = await recoverActivityDevice(device, snapshot, () => undefined, now);
@@ -625,19 +347,8 @@ test('resumed pending Antigravity replaces archived presentation while preservin
   }}};
   const state = buildLiveActivityContentState(stats, {}, now);
   assert.equal(state.agents.running, 1);
-  assert.equal(state.usage.today.tokens, 155);
+  assert.equal(stats.periods.today.totalTokens, 155);
   assert.equal(buildLiveActivityContentState(stats, {}, now + 30000).agents.running, 0);
-});
-
-test('explicit Alibaba plan survives crowded regional selections; old unscoped keys still resolve', () => {
-  const accounts = Array.from({length:9}, (_, i) => ({provider:'alibaba',
-    accountKey:i < 2 ? 'uid' : 'other-'+i, region:i === 1 ? 'intl' : 'cn',
-    windows:[{kind:'weekly', remainingPercent:i === 1 ? 99 : i}]}));
-  const stats = {limits:{providers:accounts}};
-  const select = key => buildLiveActivityContentState(stats,
-    {preferences:{providerIDs:['alibaba'],accountKeys:[key]}}).quotas;
-  assert(select('uid:intl').some(row => row.accountKey === 'uid' && row.region === 'intl'));
-  assert(select('uid').some(row => row.accountKey === 'uid' && row.region === 'cn'));
 });
 
 test('ActivityKit uses the newest valid observation across periods independently of the accounting row', () => {
@@ -665,4 +376,122 @@ test('ActivityKit uses the newest valid observation across periods independently
     const lease = expected === 'waiting' ? waiting : idle;
     assert.equal(liveActivityRefreshAt(stats, now), Date.parse(lease.observedAt) + 30000);
   }
+});
+
+test('start and update registration IDs occupy separate namespaces', () => {
+  const api = require('../../src/shared/liveActivity');
+  const start = { activityID: 'start-55555555-1111-4444-8888-111111111111', token: 'a'.repeat(64),
+    started: true };
+  const record = api.normalizeLiveActivityRegistration(start, true);
+  assert.equal(record.started, false);
+  for (const bad of [{ activityID: 'current' }, { startID: start.activityID }]) {
+    assert.throws(() => api.normalizeLiveActivityRegistration({ ...start, ...bad }, true), /invalid_live_activity_registration/);
+  }
+  assert.throws(() => api.normalizeLiveActivityRegistration({ ...start, startID: ['invalid'] }), /invalid_live_activity_registration/);
+  assert.throws(() => api.normalizeLiveActivityRegistration(start),
+    /invalid_live_activity_registration/);
+});
+
+test('start claims ignore stale or incomplete frames, retry failures and protect token replacements', async () => {
+  const { deliverLiveActivities, normalizeLiveActivityRegistration } = require('../../src/shared/liveActivity');
+  const input = { activityID: 'start-55555555-1111-4444-8888-111111111111', token: 'a'.repeat(64) };
+  const updatedAt = new Date().toISOString();
+  const active = { updatedAt, periods: { today: { sessions: {
+    one: { client: 'codex', lastUsedAt: updatedAt }
+  } } } };
+  const stale = { ...active, devices: [{ updatedAt, stale: true }] };
+  const incomplete = { ...active, sessionDetailsOmitted: { today: 1 } };
+  let current = normalizeLiveActivityRegistration(input, true);
+  let calls = 0;
+  const replacement = { ...current, token: 'b'.repeat(64) };
+  const apns = { async send() {
+    calls++;
+    assert.equal(current.started, true);
+    if (calls === 1) throw new Error('offline');
+    if (calls === 2) return { sent: false, status: 503 };
+    if (calls === 3) return { sent: true };
+    if (calls === 4) current = replacement;
+    return { invalid: true };
+  } };
+  const dispatch = stats => deliverLiveActivities(stats, [current], apns, (old, next) => {
+    if (old !== current) return false;
+    current = next;
+    return true;
+  }, () => {}, new Map());
+  for (const frame of [stale, incomplete, { updatedAt }]) await dispatch(frame);
+  assert.equal(calls, 0);
+  for (let index = 0; index < 4; index++) await dispatch(active);
+  assert.equal(calls, 3);
+  await dispatch({ updatedAt, sessionDetailsOmitted: { month: 2 } });
+  await dispatch({ devices: [{ updatedAt, stale: true }] });
+  await dispatch(active);
+  assert.equal(calls, 3);
+  await dispatch({ updatedAt });
+  await dispatch(active);
+  assert.equal(current, replacement);
+  await dispatch(active);
+  assert.equal(current, null);
+});
+
+test('only changed activity or a four-minute heartbeat pushes, independently per device', async t => {
+  const api = require('../../src/shared/liveActivity');
+  const sent = [], lastSent = new Map();
+  let now = Date.parse('2026-12-25T09:00:00Z');
+  t.mock.method(Date, 'now', () => now);
+  const regs = [false, true].map((showSessionNames, i) => api.normalizeLiveActivityRegistration({
+    activityID: 'device-' + i, token: String(i).repeat(64), showSessionNames
+  }));
+  let title = 'One', waiting = false;
+  const send = async (token, state, startID, priority) => {
+    sent.push([token[0], state.agents.running, priority]);
+    return { sent: true };
+  };
+  const dispatch = () => {
+    const updatedAt = new Date(now).toISOString();
+    return api.deliverLiveActivities({ updatedAt, periods: { today: { sessions: {
+      one: { client: 'codex', title, lastUsedAt: updatedAt, waitingForInput: waiting }
+    } } } }, regs, {send}, assert.fail, assert.fail, lastSent);
+  };
+  await dispatch();
+  now += 1000;
+  await dispatch();
+  assert.equal(sent.length, 2);
+  title = 'Two';
+  await dispatch();
+  assert.deepEqual(sent.slice(2), [['1', 1, 5]]);
+  now += 1000;
+  waiting = true;
+  const next = await dispatch();
+  assert.deepEqual(sent.slice(3), [['0', 0, 10], ['1', 0, 10]]);
+  assert.equal(next, now + 240_000);
+  now += 239_999;
+  assert.equal(await dispatch(), next);
+  assert.equal(sent.length, 5);
+  now++;
+  await dispatch();
+  assert.deepEqual(sent.slice(5), [['0', 0, 5], ['1', 0, 5]]);
+});
+
+test('failed deliveries retry and an in-flight response cannot restore a removed activity', async () => {
+  const { deliverLiveActivities } = require('../../src/shared/liveActivity');
+  const lastSent = new Map();
+  const registration = { activityID: 'phone', token: 'f'.repeat(64), showSessionNames: true };
+  const updatedAt = new Date().toISOString();
+  const stats = { updatedAt, periods: { today: { sessions: {
+    one: { client: 'codex', title: 'Private', lastUsedAt: updatedAt }
+  } } } };
+  let attempts = 0;
+  const apns = { async send() {
+    attempts++;
+    if (attempts === 1) return { sent: false };
+    if (attempts === 2) lastSent.delete(registration.activityID);
+    return { sent: true };
+  } };
+  const dispatch = () => deliverLiveActivities(stats, [registration], apns, assert.fail, assert.fail, lastSent);
+  await dispatch();
+  await dispatch();
+  assert.equal(lastSent.size, 0);
+  await dispatch();
+  await dispatch();
+  assert.equal(attempts, 3);
 });

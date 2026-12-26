@@ -142,7 +142,6 @@ struct SessionDetailView: View {
                     NavigationLink(value: AppRoute.session(id: key, period: period)) {
                         SessionRow(entry: SessionListEntry(id: key, session: session, reviews: []), maximum: maximum, now: now)
                     }
-                    .navigationLinkIndicatorVisibility(.hidden)
                 }
             }
         }

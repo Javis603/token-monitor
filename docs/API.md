@@ -24,53 +24,48 @@ The Node hub is header-only. The Cloudflare Worker still accepts `?secret=` as a
 
 During Node Hub shutdown, new requests are rejected with `503`, `{ "error": "hub_stopping" }` and `Connection: close`, including requests completed on previously connected sockets. A client still sending a request body may instead observe a closed or reset connection before it receives the response. Already-admitted uploads can finish during the drain period; remaining HTTP connections are force-closed after a five-second timer target. Pending usage is saved before and after draining. This lifecycle response does not apply to the Cloudflare Worker.
 
-## `POST /api/live-activities/register`
+## `POST /api/live-activities/register-start`
 
-Registers an iOS ActivityKit push token with the authenticated Hub. The token
-is stored as private Hub state and is never included in `/api/stats` or device
-records. The Hub uses the registered data preferences to construct the
-ActivityKit `content-state` payload when new usage data arrives. Presentation
-(layout, currency, language) stays on the device: the widget extension reads it
-from the app group, so the Hub never needs to know about a new layout option.
-
-Example payload:
+Registers an ActivityKit push-to-start token at the authenticated Hub. Generate one random `start-<UUID>` per opt-in at a Hub and keep the ID when iOS rotates the token.
 
 ```json
 {
-  "activityID": "7C4D9D4A-0A57-4E7A-AF7B-4A2D5C3A0D8F",
-  "token": "<hex ActivityKit push token>",
-  "preferences": {
-    "hiddenLimitProviders": ["cursor"],
-    "providerIDs": ["codex"],
-    "accountKeys": ["<accountKey>"]
-  }
+  "activityID": "start-7C4D9D4A-0A57-4E7A-AF7B-4A2D5C3A0D8F",
+  "token": "<hex ActivityKit push-to-start token>",
+  "showSessionNames": false
 }
 ```
 
-Like the desktop menu bar, each Live Activity surface pairs an appearance with a data source chosen on the device (an automatic condition or a named AI tool, an account, a quota window, remaining or used, a period and a tool scope). The Hub does not resolve those sources; it sends the records they can resolve against. `providerIDs` and `accountKeys` (at most eight each) name the providers and accounts the device layout references explicitly. Alibaba selections use `<accountKey>:<region>` to distinguish plans for one account; older unscoped account keys continue to match across regions. `hiddenLimitProviders` removes providers entirely.
+The first fresh, complete reading with running or waiting conversations triggers a priority 10 ActivityKit `start` with `input-push-token: 1`, the subscription ID in `attributes.startID` and a generic localized alert. Expiration 0 prevents deferred alerts. A linked activity already on the phone consumes the same start. The Hub remembers this across restarts and token rotation. Only a fresh, complete idle reading re-arms the subscription.
 
-Quota records are ranked "most constrained first": providers whose `status` is `ok` and that are not stale come first, ordered by their lowest canonical window remaining percent; ties and meterless rows fall back to the default catalog order, and unhealthy providers follow in the same order. Selection reserves explicit `accountKeys` first, then up to three ranked records, one record per named provider/recent client, and supplementary accounts (up to three per provider), at most eight records. The emitted records retain the health/ranking order.
+## `POST /api/live-activities/register`
 
-The builder measures serialized UTF-8 bytes and caps `content-state` at 3,500 bytes, reserving space for the fixed Activity attributes and APNs envelope. If necessary, explicit accounts and named providers are admitted before supplementary records; optional plan labels are removed globally before any record is omitted. A record that cannot fit is absent, never substituted for an explicitly named account. Both transports also check the complete APNs body against 4,096 bytes. The device applies the same content-state budget to local updates.
+Registers the ActivityKit update token of a running activity at the authenticated Hub. Include the subscription in `startID` for both local and remote starts when available.
 
-Pushes carry a structured, data-only `content-state`. ActivityKit caps the whole push at 4 KB, so null and empty fields are omitted rather than sent as `null`:
+```json
+{
+  "activityID": "example-activity",
+  "token": "<hex ActivityKit update token>",
+  "startID": "start-7C4D9D4A-0A57-4E7A-AF7B-4A2D5C3A0D8F",
+  "showSessionNames": false
+}
+```
 
-- `updatedAt`, `sourceStale` — the usage feed's freshness.
-- `usage.today` / `usage.month` — `tokens`, `costUSD` and `outputTPS` (timed output tokens per second, the same rule as the app's average speed).
-- `recent` — the most recently used client (latest session `lastUsedAt`) as `client`, with its own `today` / `month` `tokens` and `costUSD` from the period's `clients` / `clientCosts`. Absent when no session has a timestamp.
-- `quotas` — the records above, each with `providerID`, `accountKey`, an Alibaba `region` (default `cn`), `planLabel`, `updatedAt`, `stale` and at most three canonical `windows` (`label`, `kind`, `remainingPercent`, `resetsAt`, `windowMinutes`, `creditsAmount`, `creditsCurrency`). `kind` lets a source ask for a specific window; `windowMinutes` gives the window length.
-- `agents` — `running` counts active conversation groups using the macOS Notch grouping rules, rather than individual accounting records. Verified T3/Codex continuations and linked subagents share one group; a group is running when any member runs, and optional `waiting` counts groups with waiting members and no running member. Background-review records are excluded; Grok Bot activity retains its own aggregate group. Missing relationship metadata leaves records independent. `clients` contains at most three distinct active client ids, waiting clients first and then running clients, newest groups first. Older Hubs may omit `waiting`; treat it as zero. When session details are omitted from the inline stats, current daily pages can supply the missing sessions. If details remain missing, `agents.incomplete` is true, counts are lower bounds, and `recent` is omitted.
+Both registration endpoints return `{ "ok": true, "activityID": "…", "pushEnabled": true }`. The flag reports APNs configuration. Delivery is best-effort. Re-registering replaces the token and name preference. IDs allow 1–128 ASCII letters, digits, underscores or hyphens. The `start-<UUID>` format is reserved for subscriptions. Tokens are even-length hexadecimal strings of 32–4096 characters. Invalid registrations return `400`. Node applies the ingest body limit and returns `413` when exceeded.
 
-All dates are seconds since the 2001-01-01 Cocoa reference date (`aps` epoch minus 978307200), including `quotas[].updatedAt` and `windows[].resetsAt`. `aps.stale-date` is `content-state.updatedAt` + 15 minutes, or earlier when the source is already flagged stale. Because a session that goes quiet writes nothing, both backends schedule the next push at the earliest transcript inactivity deadline or canonical provider activity-lease expiry (including waiting/idle observations that can fall back to running) (the Worker uses a Durable Object alarm).
+The ActivityKit `content-state` contains only session information.
 
-A successful registration returns `{ "ok": true, "activityID": "…", "pushEnabled": true }`. `pushEnabled` reports whether the Hub has APNs configuration; it does not confirm delivery. Registering the same activity ID replaces its token and data preferences. Activity IDs must contain 1–128 ASCII letters, digits, underscores or hyphens; tokens must be even-length hexadecimal strings of 32–4096 characters. Malformed registrations return `400`. Node applies the same request-body limit as ingest and returns `413` when exceeded.
+- `updatedAt` is the source timestamp in seconds since 2001-01-01 UTC. `sourceStale` flags outdated observations. APNs uses Unix seconds for `timestamp` and `stale-date`. The stale deadline is 15 minutes after the source timestamp or earlier for an already stale source.
+- `agents.running` and optional `agents.waiting` count conversation groups using macOS grouping rules. A running member takes precedence over waiting. `clients` lists up to three distinct active tools. Up to five `rows` show waiting conversations first, then running ones, newest first within each status. Each row has `client` and `waiting`. Only explicit `showSessionNames: true` permits `title` and `project`.
+- When inline session details are missing, the Hub checks daily pages from the same observation. With details still missing, `agents.incomplete` marks counts as lower bounds. Neither incomplete nor stale data can start or end an activity. A confirmed idle reading ends it with immediate dismissal.
 
-Both backends coalesce remote updates independently of SSE connections, send the latest snapshot at dispatch and serialize batches. A push that changes `agents` uses APNs priority 10; other updates use priority 5, which does not count against ActivityKit’s high-priority budget. APNs holds an undelivered update for 15 minutes. Invalid APNs tokens are removed only if that registration has not been replaced. Network failures leave registrations available for the next data update.
+Both backends serialize batches and send the latest state. First updates, changes to counts, tools or completeness, and end events use priority 10. Name-only changes and four-minute heartbeats use priority 5. Unchanged observations otherwise skip delivery. The Hub schedules lease and inactivity deadlines even without ingest. Heartbeats preserve the source timestamp. Deduplication of updates is in memory, so a restart can resend the current state.
+
+The content-state budget is 3,500 UTF-8 bytes. Drop names before rows to preserve counts. Both transports enforce APNs’ 4,096-byte body limit. Updates expire after 15 minutes. Invalid tokens are removed only if the registration is still current. Network failures leave the registration available for the next data update.
 
 ## `DELETE /api/live-activities/{activityID}`
 
-Removes a previously registered ActivityKit push token. The iOS app calls this
-when the Live Activity is disabled or ended.
+Removes the specified update token or push-to-start subscription. The app retires only the update token when an activity ends. Disabling Live Activity or switching Hubs retires both at the original destination.
 
 ## `GET /api/health`
 

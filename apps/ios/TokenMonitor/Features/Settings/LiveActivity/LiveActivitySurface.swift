@@ -24,18 +24,4 @@ nonisolated enum LiveActivitySurface: Int, CaseIterable, Identifiable {
         case .lockScreen: "Lock Screen"
         }
     }
-
-    var systemImage: String {
-        switch self {
-        case .compact: "capsule"
-        case .minimal: "circle.circle"
-        case .expanded: "rectangle.topthird.inset.filled"
-        case .lockScreen: "lock.rectangle"
-        }
-    }
-}
-
-/// Either side of the compact island.
-nonisolated enum LiveActivitySlot {
-    case leading, trailing
 }

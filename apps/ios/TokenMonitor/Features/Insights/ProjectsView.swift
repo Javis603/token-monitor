@@ -23,7 +23,6 @@ struct ProjectsView: View {
                             EmptyView()
                         }
                     }
-                    .navigationLinkIndicatorVisibility(.hidden)
                 }
             } header: {
                 PeriodSectionHeader(store: store)

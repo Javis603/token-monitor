@@ -19,7 +19,7 @@ The source is available here under the repository's [MIT license](../../LICENSE)
 3. For a physical device, select your own signing team for both the app and Widget extension. If the checked-in bundle IDs/App Group are unavailable to that team, use matching identifiers and update both entitlements plus `SharedSnapshotStore.appGroupIdentifier` (in `Shared/SharedSnapshotStore.swift`). Enable the matching App Group on both targets and Push Notifications on the app. Keep signing material outside Git.
 4. In Settings → Hub, enter your Hub URL and shared secret. Start a Hub using the root [setup guide](../../README.md#multi-device-sync); a device must be able to reach it over HTTPS or the local network. `localhost` on an iPhone refers to that iPhone, not the Mac. iCloud Drive sync is not an iOS Hub endpoint.
 
-The app does not collect usage by itself: run Token Monitor Desktop or the headless agent on the machines running your tools. Remote Live Activity updates additionally require Hub APNs configuration; ordinary foreground usage/limits and cached widgets do not.
+The app does not collect usage by itself: run Token Monitor Desktop or the headless agent on the machines running your tools. Automatic Live Activity starts and remote updates additionally require Hub APNs configuration; ordinary foreground usage/limits and cached widgets do not.
 
 ## Screenshots
 
@@ -59,9 +59,9 @@ The app reads:
 - `GET /api/sync/settings/limitAccountPresentation` for shared account names and order
 - `GET /api/sync/settings/modelAliases` for shared model names and grouping
 - `GET /api/subscriptions` (read-only shared billing records)
-- `POST /api/live-activities/register` and `DELETE /api/live-activities/{activityID}` for ActivityKit push-token registration
+- `POST /api/live-activities/register-start`, `POST /api/live-activities/register` and `DELETE /api/live-activities/{activityID}` for ActivityKit start and update tokens
 
-Settings → Hub saves multiple Hub URLs. Tap a saved Hub to switch the app, widgets and Live Activity to that destination. Each URL has its own Keychain entry for the bearer secret. Existing single-Hub connections carry over on the first save.
+Settings → Hub saves multiple Hub URLs. Tap a saved Hub to switch the app, widgets and Live Activity to that destination. Each URL has its own Keychain entry for the bearer secret.
 
 The display language can follow the system or be set to English, Traditional Chinese, Simplified Chinese, Japanese, or Korean. The display currency and subscription conversion use the desktop currency catalogue and its built-in rates; USD uses the compact `$` symbol.
 
@@ -106,11 +106,13 @@ Transparent and Liquid Glass use a private WidgetKit bridge, because the public 
 
 ### Live Activity
 
-Settings → Live Activity offers Automatic and Custom. Automatic shows running or waiting sessions first, then a critical quota, then today's usage. Custom pairs an appearance with a data source for each part of the Dynamic Island and the Lock Screen.
+Enable Settings → Live Activity and allow Live Activities in iOS Settings. When the app is open, it starts an activity locally for a running or waiting session. With [APNs configured](../../docs/configuration.md#ios-live-activity-remote-updates), the Hub can also [start it remotely](../../docs/API.md#post-apilive-activitiesregister-start) while the app is closed. The start alert contains no session or project name. The Dynamic Island and Lock Screen follow the macOS session-only mode. Waiting conversations appear first. Tap the activity to open today's sessions. A fresh, complete reading with no active conversations ends the activity. Stale or incomplete data cannot start or end it. The next session can then start a new activity. Dismissing it early suppresses automatic restarts until all sessions stop.
+
+The activity shows tool names and statuses by default. Turn on Show session titles and projects to include available names on the Lock Screen and expanded Dynamic Island. Remote updates then send those names through APNs. The widget cache never stores the conversation rows.
 
 While a session runs, the five-bar waveform moves without extra updates: a bundled font draws its frames from a system stopwatch. This is a workaround, and iOS may slow it down.
 
-The app updates the activity while it is open. For updates while it is suspended, the Hub needs [APNs credentials](../../docs/configuration.md#ios-live-activity-remote-updates) and a build that supports [`/api/live-activities/register`](../../docs/API.md#post-apilive-activitiesregister). A Simulator run does not verify remote delivery.
+Opening the app recovers a missed start automatically. Use Update now in Live Activity settings to resume a dismissed activity. The Hub [updates active cards](../../docs/API.md#post-apilive-activitiesregister) on session changes and sends a low-priority heartbeat every four minutes while observations remain fresh and complete. APNs delivery is best-effort. Verify it on a signed device.
 
 ## Local validation and CI
 

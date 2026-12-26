@@ -19,7 +19,7 @@ struct AppPreferencesTests {
         #expect(preferences.homeLimitCount == 3)
         #expect(preferences.showsLiveTokenRate)
         #expect(!preferences.workbuddyQuotaTotalEnabled)
-        #expect(preferences.liveLayout.mode == .automatic)
+        #expect(!preferences.showSessionNames)
 
         preferences.homeLimitCount = 0
         #expect(preferences.homeLimitCount == 1)
@@ -80,14 +80,7 @@ struct AppPreferencesTests {
         preferences.widgetShowsResetTime = false
         preferences.widgetActivityLayout = "summary"
         preferences.liveActivityEnabled = true
-        var layout = LiveActivityLayout(mode: .custom)
-        layout.compactLeading = .init(style: .percentReset, source: .init(providerID: "codex", accountKey: "work", window: .weekly, value: .used))
-        layout.compactTrailing = .init(style: .tokens, source: .init(period: .month, scope: .recent))
-        layout.expanded = .providers
-        layout.lockScreen = .quota
-        layout.minimal = .percent
-        layout.lockScreenSource = .init(automatic: .recent)
-        preferences.liveLayout = layout
+        preferences.showSessionNames = true
         preferences.currency = .hkd
         preferences.language = .traditionalChinese
 
@@ -105,9 +98,8 @@ struct AppPreferencesTests {
         #expect(!reloaded.widgetShowsResetTime)
         #expect(reloaded.widgetActivityLayout == "summary")
         #expect(persisted.liveActivityEnabled)
-        #expect(persisted.liveLayout.referencedProviderIDs == ["codex"])
-        #expect(persisted.liveLayout.referencedAccountKeys == ["work"])
-        #expect(persisted.liveLayout == layout)
+        #expect(persisted.showSessionNames == true)
+        #expect(reloaded.showSessionNames)
         #expect(persisted.currencyCode == "HKD")
         #expect(persisted.languageCode == "zh-TW")
     }
@@ -155,26 +147,8 @@ struct AppPreferencesTests {
     }
 
     @Test
-    func currentSurfacePreferencesRoundTripInBothModes() throws {
-        for mode in LiveActivityLayout.Mode.allCases {
-            var preferences = TokenMonitorSharedPayload.Preferences.default
-            preferences.liveLayout.mode = mode
-            preferences.liveLayout.compactLeading = .init(style: .agents,
-                source: .init(providerID: "claude", accountKey: "work", value: .used))
-            preferences.widgetLimitLayout = "rows"
-            let data = try JSONEncoder().encode(preferences)
-            #expect(try JSONDecoder().decode(TokenMonitorSharedPayload.Preferences.self, from: data) == preferences)
-        }
-    }
-
-    @Test
-    func incompleteLocalLayoutsAreNotMigratedToCustom() {
-        #expect(throws: DecodingError.self) {
-            try JSONDecoder().decode(LiveActivityLayout.self, from: Data("{}".utf8))
-        }
-        #expect(throws: DecodingError.self) {
-            try JSONDecoder().decode(TokenMonitorSharedPayload.Preferences.self, from: Data("{}".utf8))
-        }
+    func sessionNamesRequireExplicitConsent() {
+        #expect(!TokenMonitorSharedPayload.Preferences.default.showSessionNames)
     }
 
     @Test

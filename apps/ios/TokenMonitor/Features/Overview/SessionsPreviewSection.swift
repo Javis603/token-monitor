@@ -37,6 +37,7 @@ struct SessionsPreviewSection: View {
                             SessionRow(entry: entry, maximum: maximum, now: timeline.date, compact: true)
                         }
                         .buttonStyle(.plain)
+                        .navigationLinkIndicatorVisibility(.visible)
                     }
                 }
             }

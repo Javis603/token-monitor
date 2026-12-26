@@ -3,10 +3,9 @@
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const http2 = require('node:http2');
-const { STALE_AGE_SECONDS, liveActivityPushBody } = require('../shared/liveActivity');
+const { createLiveActivitySender } = require('../shared/liveActivity');
 
 const DEFAULT_BUNDLE_ID = 'com.javis.tokenmonitor.ios';
-const DEFAULT_MIN_INTERVAL_MS = 15_000;
 
 const base64url = (value) => Buffer.from(value).toString('base64url');
 
@@ -47,52 +46,75 @@ function createProviderToken({ keyID, teamID, privateKey, now = () => Date.now()
   };
 }
 
-function sendHttp2(urlText, options) {
-  return new Promise((resolve, reject) => {
-    const url = new URL(urlText);
-    const client = http2.connect(`${url.protocol}//${url.host}`);
-    let settled = false;
-    const abort = () => finish(() => reject(options.signal.reason || new Error('APNs request aborted')));
-    const finish = (callback) => {
-      if (settled) return;
-      settled = true;
-      options.signal?.removeEventListener('abort', abort);
-      // Destroy also closes stalled streams; graceful close alone can hang forever.
-      try { client.destroy(); } catch (_) {}
-      callback();
-    };
-    client.once('error', (error) => finish(() => reject(error)));
-    if (options.signal?.aborted) return abort();
-    options.signal?.addEventListener('abort', abort, { once: true });
-    let request;
-    try {
-      request = client.request({
-        ':method': options.method || 'GET',
-        ':path': `${url.pathname}${url.search}`,
-        ...options.headers
-      });
-    } catch (error) {
-      return finish(() => reject(error));
-    }
-    const chunks = [];
-    let status = 500;
-    request.setEncoding('utf8');
-    request.on('response', (headers) => {
-      status = Number(headers[':status'] || 500);
-    });
-    request.on('data', (chunk) => chunks.push(chunk));
-    request.once('error', (error) => finish(() => reject(error)));
-    request.once('end', () => finish(() => resolve({
-      ok: status >= 200 && status < 300,
-      status,
-      async json() {
-        const body = chunks.join('');
-        if (!body) return {};
-        return JSON.parse(body);
+// A provider client has one APNs origin and signing identity. Multiplex its
+// streams until APNs drains the session or the Hub shuts down.
+function createHttp2Transport() {
+  let current;
+  function connect(origin) {
+    const client = http2.connect(origin);
+    const session = { client, active: 0 };
+    const detach = () => { if (current === session) current = null; };
+    client.once('goaway', detach);
+    client.once('close', detach);
+    // A connection error closes its streams, each of which settles below.
+    client.on('error', detach);
+    current = session;
+    return session;
+  }
+
+  function close() {
+    const session = current;
+    current = null;
+    session?.client.destroy();
+  }
+
+  function send(urlText, options) {
+    return new Promise((resolve, reject) => {
+      const url = new URL(urlText);
+      const session = current && !current.client.closed && !current.client.destroyed
+        ? current : connect(url.origin);
+      let request;
+      let settled = false;
+      session.active++;
+      const finish = (error, response) => {
+        if (settled) return;
+        settled = true;
+        options.signal?.removeEventListener('abort', abort);
+        session.active--;
+        if (error) {
+          if (!session.active && current === session) close();
+          else request?.destroy();
+          reject(error);
+        } else resolve(response);
+      };
+      const abort = () => finish(options.signal.reason || new Error('APNs request aborted'));
+      if (options.signal?.aborted) return abort();
+      options.signal?.addEventListener('abort', abort, { once: true });
+      try {
+        request = session.client.request({
+          ':method': options.method || 'GET',
+          ':path': url.pathname,
+          ...options.headers
+        });
+        const chunks = [];
+        let status = 500;
+        request.setEncoding('utf8');
+        request.on('response', headers => { status = Number(headers[':status'] || 500); });
+        request.on('data', chunk => chunks.push(chunk));
+        request.once('error', finish);
+        request.once('close', () => finish(new Error('APNs stream closed before completion')));
+        request.once('end', () => finish(null, {
+          ok: status >= 200 && status < 300,
+          status,
+          async json() { return JSON.parse(chunks.join('') || '{}'); }
+        }));
+        request.end(options.body);
+      } catch (error) {
+        finish(error);
       }
-    })));
-    request.end(options.body || undefined);
-  });
+    });
+  }
+  return { send, close };
 }
 
 function createLiveActivityPushClient({
@@ -102,12 +124,13 @@ function createLiveActivityPushClient({
   privateKeyFile,
   bundleID = DEFAULT_BUNDLE_ID,
   environment = 'production',
-  minIntervalMs = DEFAULT_MIN_INTERVAL_MS,
   requestTimeoutMs = 10_000,
-  requestImpl = sendHttp2,
+  requestImpl,
   now = () => Date.now(),
   logger = console
 } = {}) {
+  const transport = createHttp2Transport();
+  const request = requestImpl ?? transport.send;
   const normalizedKeyID = String(keyID || '').trim();
   const normalizedTeamID = String(teamID || '').trim();
   const normalizedPrivateKey = readPrivateKey({ privateKey, privateKeyFile });
@@ -115,9 +138,6 @@ function createLiveActivityPushClient({
     ? 'sandbox'
     : 'production';
   const normalizedBundleID = String(bundleID || '').trim() || DEFAULT_BUNDLE_ID;
-  const normalizedMinIntervalMs = Number.isFinite(Number(minIntervalMs))
-    ? Math.max(0, Number(minIntervalMs))
-    : DEFAULT_MIN_INTERVAL_MS;
   const enabled = Boolean(normalizedKeyID && normalizedTeamID && normalizedPrivateKey);
   const token = enabled
     ? createProviderToken({
@@ -128,58 +148,11 @@ function createLiveActivityPushClient({
       })
     : null;
 
-  function endpoint(activityToken) {
-    const host = normalizedEnvironment === 'sandbox'
-      ? 'api.sandbox.push.apple.com'
-      : 'api.push.apple.com';
-    return `https://${host}/3/device/${encodeURIComponent(activityToken)}`;
-  }
-
-  // ActivityKit budgets priority 10 and throttles an app that overspends it.
-  // Keep it for a change in running work; new totals can wait for priority 5.
-  const sentAgents = new Map();
-
-  async function send(activityToken, contentState) {
-    if (!enabled) return { sent: false, skipped: true };
-    const agents = JSON.stringify(contentState.agents);
-    const timestamp = Math.floor(now() / 1000);
-    const response = await requestImpl(endpoint(activityToken), {
-      method: 'POST',
-      signal: AbortSignal.timeout(requestTimeoutMs),
-      headers: {
-        authorization: `bearer ${token()}`,
-        'content-type': 'application/json',
-        'apns-topic': `${normalizedBundleID}.push-type.liveactivity`,
-        'apns-push-type': 'liveactivity',
-        'apns-priority': sentAgents.has(activityToken) && sentAgents.get(activityToken) === agents ? '5' : '10',
-        // APNs holds a reading for a sleeping device until it would be stale.
-        'apns-expiration': String(timestamp + STALE_AGE_SECONDS)
-      },
-      body: liveActivityPushBody(contentState, timestamp)
-    });
-    let body = null;
-    try { body = await response.json(); } catch (_) { /* APNs may return an empty body. */ }
-    if (response.ok) {
-      sentAgents.set(activityToken, agents);
-      return { sent: true };
-    }
-    const reason = String(body?.reason || '').trim();
-    const invalid = response.status === 410
-      || reason === 'BadDeviceToken'
-      || reason === 'Unregistered';
-    if (invalid) {
-      sentAgents.delete(activityToken);
-    } else {
-      logger.warn?.(`ActivityKit push failed with HTTP ${response.status}${reason ? ` (${reason})` : ''}.`);
-    }
-    return { sent: false, invalid, status: response.status, reason };
-  }
-
-  return {
-    enabled,
-    minIntervalMs: normalizedMinIntervalMs,
-    send
-  };
+  const send = createLiveActivitySender({
+    enabled, environment: normalizedEnvironment, bundleID: normalizedBundleID,
+    providerToken: token, fetchImpl: request, requestTimeoutMs, now, logger
+  });
+  return { enabled, send, close: transport.close };
 }
 
 function createLiveActivityPushClientFromEnv({ env = process.env, logger } = {}) {
@@ -190,7 +163,6 @@ function createLiveActivityPushClientFromEnv({ env = process.env, logger } = {})
     privateKeyFile: env.TOKEN_MONITOR_APNS_PRIVATE_KEY_FILE,
     bundleID: env.TOKEN_MONITOR_APNS_BUNDLE_ID || DEFAULT_BUNDLE_ID,
     environment: env.TOKEN_MONITOR_APNS_ENVIRONMENT || 'production',
-    minIntervalMs: env.TOKEN_MONITOR_APNS_MIN_INTERVAL_MS || DEFAULT_MIN_INTERVAL_MS,
     logger
   });
 }

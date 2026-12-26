@@ -1,60 +1,43 @@
+// @ts-check
 'use strict';
 
-// Live Activity content state v4: the Hub push builder emits data only — usage,
-// quota and running agents — and the iOS widget extension owns every
-// presentation choice (layout, currency, language), reading it from the app
-// group. Nothing presentational crosses the wire, so a new layout option never
-// needs a Hub change. Keep the field names identical to the Swift
-// TokenMonitorActivityAttributes.ContentState.
-
+// Keep this wire format aligned with TokenMonitorActivityAttributes.ContentState.
 const { dailyRangeKeys, decodeFixedRangePeriod, rangesMatchDeviceDay } = require('./fixedRangeSync');
 const { hasCurrentFixedRangeObservation } = require('./fixedRangeUploads');
 const { mergePeriods, isPeriodExpired } = require('./usage');
-const { creditsMeterPercent } = require('./limits/balanceDisplay');
-const { LIMIT_PROVIDER_IDS } = require('./limits/providers');
-const { limitWindowLabel } = require('./limits/windowLabels');
 const { RUNNING_WINDOW_MS, sessionActivityState, liveActivityExpiryAt, isArchivedSession, isGrokBotSession,
-  canReplaceLiveActivity, normalizeLiveActivity, sessionWithActivity, sessionGroupingPlan } = require('./sessionLive');
+  canReplaceLiveActivity, normalizeLiveActivity, sessionWithActivity, sessionConversationIdentity,
+  sessionGroupingPlan } = require('./sessionLive');
+
+/**
+ * @typedef {Record<string, any>} JsonRecord
+ * @typedef {import('./fixedRangeSync').DetailRow[] | undefined} Page
+ * @typedef {{activityID: string, token: string, showSessionNames: boolean, startID?: string, pushToStart?: boolean, started?: boolean}} Registration
+ * @typedef {{client: string, waiting: boolean, title?: string, project?: string}} SessionRow
+ * @typedef {{running: number, clients: string[], waiting?: number, incomplete?: boolean, rows?: SessionRow[]}} Agents
+ * @typedef {{updatedAt: number, sourceStale: boolean, agents: Agents}} ContentState
+ * @typedef {{token: string, display: string, status: string, at: number}} LastDelivery
+ * @typedef {(token: string, state: ContentState, startID?: string, priority?: number) => Promise<{sent: boolean, invalid?: boolean}>} Send
+ */
 
 // Leave room for the APNs envelope and the fixed Activity attributes.
 const MAX_CONTENT_STATE_BYTES = 3500;
 
 const DATE_REFERENCE_SECONDS = 978307200;
 const STALE_AGE_SECONDS = 15 * 60;
-// Record limits bound work; fitting the serialized UTF-8 state below enforces
-// the separate ActivityKit/APNs byte limits. Explicit sources take priority.
-const RANKED_QUOTAS = 3;
-const MAX_QUOTAS = 8;
-const MAX_WINDOWS = 3;
-const MAX_ACCOUNTS_PER_PROVIDER = 3;
+const HEARTBEAT_MS = 4 * 60_000;
 const MAX_AGENT_CLIENTS = 3;
-const MAX_HIDDEN_PROVIDERS = 64;
-const MAX_REFERENCES = 8;
+const MAX_SESSION_ROWS = 5;
 
-function asNumber(value) {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string' && value.trim() !== '') {
-    const parsed = Number(value.replace(/[%,$]/g, ''));
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return null;
+/** @param {unknown} value */
+function normalizedClient(value) {
+  return typeof value === 'string' ? value.trim().slice(0, 64).toLowerCase() || null : null;
 }
 
-function clamp(value, min, max) {
-  return Math.max(min, Math.min(max, value));
-}
+const START_ID = /^start-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-function normalizedString(value, maxLength = 128) {
-  const text = String(value || '').trim();
-  return text ? text.slice(0, maxLength) : '';
-}
-
-function normalizedProvider(value) {
-  const provider = normalizedString(value, 64).toLowerCase();
-  return provider || null;
-}
-
-function normalizeLiveActivityRegistration(input) {
+/** @param {JsonRecord} input @returns {Registration} */
+function normalizeLiveActivityRegistration(input, pushToStart = false) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new Error('invalid_live_activity_registration');
   }
@@ -64,128 +47,25 @@ function normalizeLiveActivityRegistration(input) {
     throw new Error('invalid_live_activity_registration');
   }
 
-  const raw = input.preferences && typeof input.preferences === 'object'
-    ? input.preferences
-    : {};
-  const ids = (value, max, normalize) => [...new Set((Array.isArray(value) ? value : [])
-    .filter((id) => typeof id === 'string').map(normalize).filter(Boolean))].slice(0, max);
-
+  if (pushToStart !== START_ID.test(activityID)
+      || (input.startID != null && (pushToStart || typeof input.startID !== 'string' || !START_ID.test(input.startID)))) {
+    throw new Error('invalid_live_activity_registration');
+  }
   return {
-    activityID,
-    token,
-    registeredAt: new Date().toISOString(),
-    preferences: {
-      hiddenLimitProviders: ids(raw.hiddenLimitProviders, MAX_HIDDEN_PROVIDERS, normalizedProvider),
-      // Providers and accounts the device layout names explicitly; the Hub
-      // includes them beside the ranked records so every slot can resolve.
-      providerIDs: ids(raw.providerIDs, MAX_REFERENCES, normalizedProvider),
-      accountKeys: ids(raw.accountKeys, MAX_REFERENCES, (key) => normalizedString(key, 128))
-    }
+    activityID, token, showSessionNames: input.showSessionNames === true,
+    ...(pushToStart ? { pushToStart: true, started: false } : input.startID ? { startID: input.startID } : {})
   };
-}
-
-function providerWindowRemaining(provider, window) {
-  if (window?.metric === 'credits') return creditsMeterPercent(provider, window, {
-    inferBalance: !['ollama', 'mistral'].includes(provider?.provider) || window.showMeter !== false
-  });
-  const explicit = asNumber(window?.remainingPercent);
-  if (explicit !== null) return clamp(explicit, 0, 100);
-  const usedPercent = asNumber(window?.usedPercent);
-  return usedPercent === null ? null : clamp(100 - usedPercent, 0, 100);
-}
-
-function displayWindows(provider) {
-  return (Array.isArray(provider?.windows) ? provider.windows : []).filter((window) => (
-    window?.metric === 'credits'
-      || providerWindowRemaining(provider, window) !== null
-      || asNumber(window?.remaining) !== null
-      || asNumber(window?.used) !== null
-      || String(window?.detail || '').trim() !== ''
-  ));
-}
-
-// The shared views show the canonical lanes only; promo/additional windows
-// never reach the island or lock screen.
-function canonicalWindows(provider) {
-  return displayWindows(provider).filter((window) => window?.additional !== true);
-}
-
-function lowestRemaining(provider) {
-  const values = canonicalWindows(provider)
-    .map((window) => providerWindowRemaining(provider, window))
-    .filter((value) => value !== null);
-  return values.length ? Math.min(...values) : null;
-}
-
-function providerStatus(provider) {
-  return normalizedProvider(provider?.status) || 'ok';
-}
-
-function catalogIndex(provider) {
-  const index = LIMIT_PROVIDER_IDS.indexOf(normalizedProvider(provider?.provider));
-  return index === -1 ? LIMIT_PROVIDER_IDS.length : index;
-}
-
-function compareRemaining(left, right) {
-  const leftRemaining = lowestRemaining(left);
-  const rightRemaining = lowestRemaining(right);
-  if (leftRemaining !== null && rightRemaining !== null && leftRemaining !== rightRemaining) {
-    return leftRemaining - rightRemaining;
-  }
-  if (leftRemaining !== null && rightRemaining === null) return -1;
-  if (leftRemaining === null && rightRemaining !== null) return 1;
-  return catalogIndex(left) - catalogIndex(right);
-}
-
-// Identical to the Swift ranking: healthy (status ok / absent) non-stale
-// providers first, lowest canonical remaining % wins, ties and meterless rows
-// fall back to the default catalog order.
-function rankedProviders(stats, preferences) {
-  const hidden = new Set(preferences?.hiddenLimitProviders || []);
-  const providers = (Array.isArray(stats?.limits?.providers) ? stats.limits.providers : [])
-    .filter((provider) => {
-      const id = normalizedProvider(provider?.provider);
-      return id && !hidden.has(id);
-    });
-  const healthy = (provider) => providerStatus(provider) === 'ok' && provider?.stale !== true;
-  return [
-    ...providers.filter(healthy).sort(compareRemaining),
-    ...providers.filter((provider) => !healthy(provider)).sort(compareRemaining)
-  ];
-}
-
-// The records a push carries: the three most constrained, then each named
-// provider's lowest accounts, named accounts and the recent client's records.
-function matchesAccount(provider, key) {
-  const account = normalizedString(provider.accountKey, 128);
-  return account === key || (provider.provider === 'alibaba' && account
-    && key === account + ':' + (provider.region || 'cn'));
-}
-
-function liveActivityProviders(stats, preferences, recentClient) {
-  const ranked = rankedProviders(stats, preferences);
-  // Explicit accounts cannot be displaced by automatic/provider fillers.
-  const selected = [];
-  const add = (provider) => {
-    if (provider && !selected.includes(provider) && selected.length < MAX_QUOTAS) selected.push(provider);
-  };
-  for (const key of preferences?.accountKeys || []) {
-    add(ranked.find((provider) => matchesAccount(provider, key)));
-  }
-  ranked.slice(0, RANKED_QUOTAS).forEach(add);
-  const named = [...(preferences?.providerIDs || []), recentClient].filter(Boolean);
-  // Reserve one record per named provider before filling extra accounts.
-  for (const id of named) add(ranked.find((provider) => normalizedProvider(provider.provider) === id));
-  for (const id of named) {
-    ranked.filter((provider) => normalizedProvider(provider.provider) === id)
-      .slice(0, MAX_ACCOUNTS_PER_PROVIDER).forEach(add);
-  }
-  return ranked.filter((provider) => selected.includes(provider));
 }
 
 // Each activity snapshot uses only rows matching the same device observation.
 // Fetch one daily slice at a time from the persisted revision. Inline rows
 // remain authoritative, including their more recent live observations.
+/**
+ * @param {JsonRecord} device
+ * @param {JsonRecord | undefined} index
+ * @param {(page: number) => Promise<Page> | Page} readPage
+ * @param {number} nowMs
+ */
 async function recoverActivityDevice(device, index, readPage, nowMs) {
   const day = device.periodWindows?.today?.key;
   if (!index?.revision || !hasCurrentFixedRangeObservation(device)
@@ -225,20 +105,22 @@ async function recoverActivityDevice(device, index, readPage, nowMs) {
   return { ...device, periods, sessionDetailsOmitted: omitted };
 }
 
+/** @param {unknown} value @param {number} nowMs */
 function sourceTimestamp(value, nowMs) {
-  if (typeof value !== 'string' || !value.trim()) return null;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) && parsed <= nowMs ? parsed : null;
+  const parsed = timestampMs(value);
+  return parsed !== null && parsed <= nowMs ? parsed : null;
 }
 
+/** @param {number | null} timestampMs */
 function appleSeconds(timestampMs) {
   return timestampMs === null ? null
     : Math.floor(timestampMs / 1000) - DATE_REFERENCE_SECONDS;
 }
 
-// The top-level timestamp describes the usage feed (devices first, then the
-// stats envelope) — the quota carries its own updatedAt/stale.
+// Prefer actual device observations over the time the Hub assembled the feed.
+/** @param {JsonRecord} stats @param {number} nowMs */
 function activitySource(stats, nowMs) {
+  /** @type {JsonRecord[]} */
   const devices = Array.isArray(stats?.devices) ? stats.devices : [];
   let milliseconds;
   let stale;
@@ -258,6 +140,7 @@ function activitySource(stats, nowMs) {
   };
 }
 
+/** @param {ContentState} contentState @param {number} timestamp */
 function liveActivityStaleDate(contentState, timestamp) {
   const updatedAt = contentState?.updatedAt;
   const sourceSeconds = typeof updatedAt === 'number' && Number.isFinite(updatedAt)
@@ -269,113 +152,14 @@ function liveActivityStaleDate(contentState, timestamp) {
   return contentState?.sourceStale === true ? Math.min(deadline, timestamp) : deadline;
 }
 
+/** @param {unknown} value */
 function timestampMs(value) {
   const parsed = Date.parse(typeof value === 'string' ? value : '');
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-// Drops null and empty fields so the push stays well inside 4 KB; the Swift
-// decoder treats a missing optional as nil.
-function compact(object) {
-  return Object.fromEntries(Object.entries(object).filter(([, value]) => value !== null && value !== undefined && value !== ''));
-}
-
-function quotaWindow(provider, providerID, window) {
-  const isCredits = window?.metric === 'credits';
-  const credits = isCredits
-    ? asNumber(window?.remaining) ?? asNumber(provider?.balance?.amount)
-    : null;
-  const currency = isCredits
-    ? normalizedString(window?.currency, 8).toUpperCase()
-      || normalizedString(provider?.balance?.currency, 8).toUpperCase() || null
-    : null;
-  const windowMinutes = asNumber(window?.windowMinutes);
-  return compact({
-    label: limitWindowLabel(providerID, window, 'Quota'),
-    // The kind lets a slot ask for "the weekly window" rather than a position.
-    kind: normalizedString(window?.kind, 24).toLowerCase() || null,
-    remainingPercent: providerWindowRemaining(provider, window),
-    resetsAt: appleSeconds(sourceTimestamp(window?.resetsAt, Number.MAX_SAFE_INTEGER)),
-    windowMinutes: windowMinutes !== null && windowMinutes > 0 ? windowMinutes : null,
-    creditsAmount: credits,
-    creditsCurrency: currency
-  });
-}
-
-function liveActivityQuota(provider, nowMs) {
-  const providerID = normalizedProvider(provider.provider);
-  return compact({
-    providerID,
-    region: providerID === 'alibaba' ? provider.region || 'cn' : null,
-    accountKey: normalizedString(provider.accountKey, 128) || null,
-    planLabel: normalizedString(provider.planLabel) || normalizedString(provider.accountLabel) || null,
-    updatedAt: appleSeconds(sourceTimestamp(provider.updatedAt, nowMs)),
-    stale: provider.stale === true || providerStatus(provider) !== 'ok' || null,
-    windows: canonicalWindows(provider).slice(0, MAX_WINDOWS)
-      .map((window) => quotaWindow(provider, providerID, window))
-  });
-}
-
-// Mirrors UsagePeriod.averageOutputTokensPerSecond: only output that carries
-// its own duration counts, capped at the period's output.
-function outputTokensPerSecond(period) {
-  if (period?.capabilities?.throughput === false) return null;
-  const timedOutput = asNumber(period?.timedOutputTokens);
-  const durationMs = asNumber(period?.timedDurationMs);
-  if (timedOutput === null || timedOutput <= 0 || durationMs === null || durationMs <= 0) return null;
-  const output = asNumber(period?.outputTokens);
-  const speed = Math.min(timedOutput, output !== null && output >= 0 ? output : timedOutput) / (durationMs / 1000);
-  return Number.isFinite(speed) && speed > 0 ? Math.round(speed * 10) / 10 : null;
-}
-
-function periodUsage(period) {
-  return compact({
-    tokens: asNumber(period?.totalTokens),
-    costUSD: asNumber(period?.costUsd),
-    unpricedTokens: asNumber(period?.unpricedTokens) || null,
-    outputTPS: outputTokensPerSecond(period)
-  });
-}
-
-function sessionEntries(stats) {
-  const seen = new Set();
-  const entries = [];
-  for (const period of ['today', 'month']) {
-    const sessions = stats?.periods?.[period]?.sessions;
-    if (!sessions || typeof sessions !== 'object') continue;
-    for (const [key, session] of Object.entries(sessions)) {
-      if (seen.has(key)) continue;
-      seen.add(key);
-      entries.push(session);
-    }
-  }
-  return entries;
-}
-
-// The most recently used client — the desktop's "most recently active tool" —
-// with its own share of each period, for slots scoped to that tool.
-function liveRecent(stats) {
-  let client = null;
-  let latest = -Infinity;
-  for (const session of sessionEntries(stats)) {
-    const id = normalizedProvider(session?.client);
-    const at = timestampMs(session?.lastUsedAt);
-    if (id && at !== null && at > latest) {
-      latest = at;
-      client = id;
-    }
-  }
-  if (!client) return null;
-  const share = (period) => compact({
-    tokens: asNumber(stats?.periods?.[period]?.clients?.[client]),
-    costUSD: asNumber(stats?.periods?.[period]?.clientCosts?.[client]),
-    unpricedTokens: asNumber(stats?.periods?.[period]?.clientUnpricedTokens?.[client]) || null
-  });
-  return { client, today: share('today'), month: share('month') };
-}
-
-// Match the desktop's complete accounting source set before conversation grouping.
 // Local-only nativeSessions cannot be supplied by a remote Hub.
+/** @param {JsonRecord} stats @param {number} nowMs */
 function pendingActivityRows(stats, nowMs) {
   const rows = new Map();
   for (const device of stats?.devices || []) {
@@ -389,6 +173,7 @@ function pendingActivityRows(stats, nowMs) {
   return rows;
 }
 
+/** @param {JsonRecord} stats @param {number} nowMs */
 function activitySessionRows(stats, nowMs) {
   const records = new Map();
   for (const periodKey of ['month', 'today']) {
@@ -427,12 +212,12 @@ function activitySessionRows(stats, nowMs) {
   }
   const botIDs = new Set(stats?.grokBotSessionIds || []);
   return [...records].map(([key, value]) => {
-    const client = normalizedProvider(value.client);
+    const client = normalizedClient(value.client);
     const grokBot = isGrokBotSession({ ...value, client }, key)
       || (client === 'cursor' && botIDs.has(String(value.sessionId || '').trim() || key.replace(/^cursor:/, '')));
     const session = { ...value, client, ...(grokBot ? { grokBotSession: true } : {}) };
     const parent = String(value.parentSessionId || '').trim();
-    const parentClient = normalizedProvider(value.parentClient || client);
+    const parentClient = normalizedClient(value.parentClient || client);
     return { key: `session:${key}`, kind: 'session', client, grokBot, session,
       nativeSessionId: String(value.nativeSessionId || '').trim().toLowerCase(),
       t3ThreadId: String(value.t3ThreadId || ''),
@@ -441,31 +226,78 @@ function activitySessionRows(stats, nowMs) {
   });
 }
 
+// Only canonical labels admitted by the Hub may reach the Lock Screen. Never
+// fall back to a prompt, path or identifier. Bound UTF-8 without splitting a scalar.
+/** @param {unknown} value @param {number} bytes */
+function activityLabel(value, bytes) {
+  if (typeof value !== 'string' || /[\\/]/.test(value)) return null;
+  const text = value.replace(/[\s\p{Cc}\p{Cs}]+/gu, ' ').trim();
+  const { read } = new TextEncoder().encodeInto(text, new Uint8Array(bytes));
+  return text.slice(0, read) || null;
+}
+
 // Count a conversation once when any member runs; waiting wins only if none
 // runs. The desktop and push path resolve the same canonical grouping graph.
-function liveAgents(stats, nowMs) {
-  const rows = activitySessionRows(stats, nowMs);
+/** @param {ReturnType<typeof activitySessionRows>} rows @param {number} nowMs @param {boolean} showSessionNames */
+function liveAgents(rows, nowMs, showSessionNames) {
   const { children, grouped } = sessionGroupingPlan(rows);
   const bots = rows.filter(row => row.grokBot);
   const groups = rows.filter(row => !row.grokBot && !grouped.has(row.key))
     .map(row => [row, ...(children.get(row.key) || [])]);
   if (bots.length) groups.push(bots);
-  const state = group => group.some(row => sessionActivityState(row.session, nowMs) === 'running') ? 'running'
-    : group.some(row => sessionActivityState(row.session, nowMs) === 'waiting') ? 'waiting' : 'idle';
-  const last = group => Math.max(...group.map(row => timestampMs(row.session.lastUsedAt || row.session.startedAt) || 0));
-  groups.sort((a, b) => last(b) - last(a));
-  const running = groups.filter(group => state(group) === 'running');
-  const waiting = groups.filter(group => state(group) === 'waiting');
-  const clients = [...new Set([...waiting.flatMap(group => group.filter(row => sessionActivityState(row.session, nowMs) === 'waiting')),
-    ...running.flatMap(group => group.filter(row => sessionActivityState(row.session, nowMs) === 'running'))]
-    .map(row => row.client).filter(Boolean))].slice(0, MAX_AGENT_CLIENTS);
-  return { running: running.length, clients, ...(waiting.length ? { waiting: waiting.length } : {}) };
+  /** @param {JsonRecord} row */
+  const activityAt = row => timestampMs(row.session.lastUsedAt || row.session.startedAt) || 0;
+  /** @param {JsonRecord[]} group */
+  const last = group => Math.max(...group.map(activityAt));
+  groups.sort((a, b) => last(b) - last(a) || a[0].key.localeCompare(b[0].key));
+  const running = [], waiting = [];
+  for (const group of groups) {
+    // SessionListEntry displays the newest continuation, followed by subagents.
+    if (group.length > 1) {
+      const identity = sessionConversationIdentity(group[0]);
+      /** @param {JsonRecord} row */
+      const main = row => !row.grokBot && sessionConversationIdentity(row) === identity;
+      group.sort((a, b) => Number(main(b)) - Number(main(a)) || activityAt(b) - activityAt(a));
+    }
+    const work = [], input = [];
+    for (const row of group) {
+      const state = sessionActivityState(row.session, nowMs);
+      if (state === 'running') work.push(row);
+      else if (state === 'waiting') input.push(row);
+    }
+    if (work.length) running.push({ head: group[0].session, active: work });
+    else if (input.length) waiting.push({ head: group[0].session, active: input });
+  }
+  /** @type {Agents} */
+  const agents = { running: running.length, clients: [], ...(waiting.length ? { waiting: waiting.length } : {}) };
+  const ordered = [...waiting, ...running];
+  for (const [index, { head, active }] of ordered.entries()) {
+    const clients = active.map(row => activityLabel(row.client, 64)).filter(client => client !== null);
+    for (const client of clients) {
+      if (agents.clients.length < MAX_AGENT_CLIENTS && !agents.clients.includes(client)) agents.clients.push(client);
+    }
+    if (index < MAX_SESSION_ROWS) {
+      /** @type {SessionRow} */
+      const row = { client: clients[0] || 'unknown', waiting: index < waiting.length };
+      if (showSessionNames) {
+        const display = active[0].grokBot ? active[0].session : head;
+        const title = activityLabel(display.title || active[0].session.title, 96);
+        const project = activityLabel(display.projectLabel || active[0].session.projectLabel, 48);
+        if (title) row.title = title;
+        if (project) row.project = project;
+      }
+      (agents.rows ??= []).push(row);
+    }
+    if (agents.clients.length === MAX_AGENT_CLIENTS && index + 1 >= MAX_SESSION_ROWS) break;
+  }
+  return agents;
 }
 
 // When the running count next changes on its own. A session that goes quiet
 // writes nothing, so no ingest would trigger the push that clears it.
-function liveActivityRefreshAt(stats, nowMs = Date.now()) {
-  const expiries = activitySessionRows(stats, nowMs).flatMap(({session}) => {
+/** @param {JsonRecord} stats */
+function liveActivityRefreshAt(stats, nowMs = Date.now(), rows = activitySessionRows(stats, nowMs)) {
+  const expiries = rows.flatMap(({ session }) => {
     // Shared with the desktop: a provider observation can override a recent
     // transcript as running, waiting or idle, then fall back when its lease ends.
     const lease = liveActivityExpiryAt(session, nowMs);
@@ -476,42 +308,123 @@ function liveActivityRefreshAt(stats, nowMs = Date.now()) {
   return expiries.length ? Math.min(...expiries) : null;
 }
 
-function fitLiveActivityContentState(state, preferences = {}) {
-  const size = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
-  if (size(state) <= MAX_CONTENT_STATE_BYTES) return state;
-  // Remove optional metadata globally before considering record omission.
-  // Earlier plan labels must never displace a later explicit account.
-  const quotas = (state.quotas || []).map((quota) => {
-    const value = { ...quota };
-    delete value.planLabel;
-    return value;
-  });
-  if (size({ ...state, quotas }) <= MAX_CONTENT_STATE_BYTES) return { ...state, quotas };
-  const result = { ...state, quotas: [] };
-  const accounts = new Set(preferences.accountKeys || []);
-  const providers = new Set(preferences.providerIDs || []);
-  const priority = (quota) => (accounts.has(quota.accountKey) || (quota.providerID === 'alibaba'
-    && accounts.has(quota.accountKey + ':' + (quota.region || 'cn')))) ? 0 : providers.has(quota.providerID) ? 1 : 2;
-  const ordered = quotas.map((quota, index) => ({ quota, index }))
-    .sort((left, right) => priority(left.quota) - priority(right.quota) || left.index - right.index);
-  const admitted = new Map();
-  for (const { quota, index } of ordered) {
-    const next = [...admitted.entries(), [index, quota]]
-      .sort((left, right) => left[0] - right[0]).map((entry) => entry[1]);
-    if (size({ ...result, quotas: next }) <= MAX_CONTENT_STATE_BYTES) admitted.set(index, quota);
+/** @param {JsonRecord} stats @param {Registration} registration @returns {ContentState} */
+function buildLiveActivityContentState(stats, registration, nowMs = Date.now(), rows = activitySessionRows(stats, nowMs)) {
+  const agents = liveAgents(rows, nowMs, registration.showSessionNames === true);
+  if (['today', 'month'].some(name => stats?.sessionDetailsOmitted?.[name] > 0)) agents.incomplete = true;
+  const state = { ...activitySource(stats, nowMs), agents };
+  // JSON escaping can expand even bounded UTF-8 strings. Keep counts first.
+  const fits = () => new TextEncoder().encode(JSON.stringify(state)).length <= MAX_CONTENT_STATE_BYTES;
+  if (!fits()) {
+    agents.rows = agents.rows?.map(({ client, waiting }) => ({ client, waiting }));
+    if (!fits()) {
+      delete agents.rows;
+      agents.clients = [];
+    }
   }
-  result.quotas = [...admitted.entries()].sort((left, right) => left[0] - right[0]).map((entry) => entry[1]);
-  if (size(result) > MAX_CONTENT_STATE_BYTES) {
-    throw new RangeError('Live Activity base state exceeds its byte budget');
-  }
-  return result;
+  return state;
 }
 
-function liveActivityPushBody(contentState, timestamp) {
-  const state = fitLiveActivityContentState(contentState);
+/** @param {ContentState} state */
+function liveActivityShouldEnd(state) {
+  return state.sourceStale === false && state.agents?.running === 0
+    && !state.agents.waiting && !state.agents.incomplete;
+}
+
+// The OS can rotate the start token immediately after starting an activity.
+// Keep the current session edge across rotation, re-registration and restart.
+/** @param {Registration} next @param {Registration | undefined} previous */
+function replaceLiveActivityRegistration(next, previous) {
+  if (next.pushToStart) next.started = previous?.started === true;
+  return next;
+}
+
+// Only a complete, fresh idle frame re-arms a start. An already-attached
+// activity (including one started in the foreground) consumes the same edge.
+// Persist the claim before sending: a crash or a late response must not start
+// another copy. Writes compare the exact registration, including its revision.
+/**
+ * @param {JsonRecord} stats
+ * @param {Registration[]} registrations
+ * @param {{send: Send}} apns
+ * @param {(current: Registration, next: Registration | null) => boolean | Promise<boolean>} replace
+ * @param {(message: string) => void} warn
+ * @param {Map<string, LastDelivery | null>} lastSent
+ */
+async function deliverLiveActivities(stats, registrations, apns, replace, warn, lastSent) {
+  const attached = new Set(registrations.map(row => row.startID).filter(Boolean));
+  const now = Date.now();
+  const rows = activitySessionRows(stats, now);
+  let nextRefresh = liveActivityRefreshAt(stats, now, rows) ?? Infinity;
+  // Only these two projections can be displayed, regardless of device count.
+  /** @type {Map<boolean, ContentState>} */
+  const sessions = new Map();
+  const results = await Promise.allSettled(registrations.map(async registration => {
+    const { activityID, token, showSessionNames } = registration;
+    let state = sessions.get(showSessionNames);
+    if (!state) {
+      state = buildLiveActivityContentState(stats, registration, now, rows);
+      sessions.set(showSessionNames, state);
+    }
+    if (!registration.pushToStart) {
+      const end = liveActivityShouldEnd(state);
+      const last = lastSent.get(activityID);
+      const previous = last?.token === token ? last : null;
+      // Advancing the observation clock alone must not spend the push budget.
+      // A heartbeat never extends the lifetime of the underlying observation.
+      const display = JSON.stringify([state.sourceStale, state.agents]);
+      const fresh = !end && !state.sourceStale && !state.agents.incomplete;
+      if (!end && previous?.display === display && now < previous.at + HEARTBEAT_MS) {
+        if (fresh) nextRefresh = Math.min(nextRefresh, previous.at + HEARTBEAT_MS);
+        return;
+      }
+      if (fresh) nextRefresh = Math.min(nextRefresh, now + HEARTBEAT_MS);
+      const status = JSON.stringify(state.agents, ['running', 'waiting', 'clients', 'incomplete']);
+      const priority = end || previous?.status !== status ? 10 : 5;
+      // Unregistering while APNs is in flight must also forget any private labels.
+      lastSent.set(activityID, null);
+      const result = await apns.send(token, state, undefined, priority);
+      if (result.invalid || (result.sent && end)) {
+        if (await replace(registration, null)) lastSent.delete(activityID);
+      } else if (result.sent && lastSent.has(activityID)) {
+        lastSent.set(activityID, { token, display, status, at: now });
+      }
+      return;
+    }
+    if (state.sourceStale || state.agents.incomplete) return;
+    const active = !liveActivityShouldEnd(state);
+    if (registration.started === active) return;
+    const next = { ...registration, started: active };
+    if (!await replace(registration, next) || !active || attached.has(registration.activityID)) return;
+    try {
+      const result = await apns.send(registration.token, state, registration.activityID);
+      if (result.invalid) await replace(next, null);
+      else if (!result.sent) await replace(next, registration);
+    } catch (error) {
+      await replace(next, registration);
+      throw error;
+    }
+  }));
+  for (const result of results) {
+    if (result.status === 'rejected') warn(`ActivityKit push update failed: ${result.reason?.message || 'transport error'}`);
+  }
+  return Number.isFinite(nextRefresh) ? nextRefresh : null;
+}
+
+/** @param {ContentState} state @param {number} timestamp @param {string} [startID] */
+function liveActivityPushBody(state, timestamp, startID) {
   const body = JSON.stringify({ aps: {
-    timestamp, event: 'update',
-    'stale-date': liveActivityStaleDate(state, timestamp),
+    timestamp,
+    ...(startID ? {
+      event: 'start',
+      'attributes-type': 'TokenMonitorActivityAttributes',
+      attributes: { startID },
+      'input-push-token': 1,
+      'stale-date': liveActivityStaleDate(state, timestamp),
+      alert: { title: 'Token Monitor', 'loc-key': 'A session is active.' }
+    } : liveActivityShouldEnd(state)
+      ? { event: 'end', 'dismissal-date': timestamp - 1 }
+      : { event: 'update', 'stale-date': liveActivityStaleDate(state, timestamp) }),
     'content-state': state
   } });
   if (new TextEncoder().encode(body).length > 4096) {
@@ -520,31 +433,63 @@ function liveActivityPushBody(contentState, timestamp) {
   return body;
 }
 
-function buildLiveActivityContentState(stats, registration, nowMs = Date.now()) {
-  const preferences = registration?.preferences || {};
-  const incomplete = ['today', 'month'].some(name => stats?.sessionDetailsOmitted?.[name] > 0);
-  const recent = incomplete ? null : liveRecent(stats);
-  return fitLiveActivityContentState(compact({
-    ...activitySource(stats, nowMs),
-    usage: {
-      today: periodUsage(stats?.periods?.today),
-      month: periodUsage(stats?.periods?.month)
-    },
-    recent,
-    quotas: liveActivityProviders(stats, preferences, recent?.client)
-      .map((provider) => liveActivityQuota(provider, nowMs)),
-    agents: { ...liveAgents(stats, nowMs), ...(incomplete ? { incomplete: true } : {}) }
-  }), preferences);
+// Node provides an HTTP/2 transport, the Worker provides fetch. Keep the
+// ActivityKit request and invalid-token handling identical on both backends.
+/**
+ * @param {{enabled: boolean, environment: string, bundleID: string, providerToken: () => string | Promise<string>,
+ *   fetchImpl: typeof fetch, requestTimeoutMs: number, now: () => number, logger: Pick<Console, 'warn'>}} options
+ * @returns {Send}
+ */
+function createLiveActivitySender({ enabled, environment, bundleID, providerToken, fetchImpl, requestTimeoutMs, now, logger }) {
+  /** @param {string} activityToken */
+  function endpoint(activityToken) {
+    const host = environment === 'sandbox'
+      ? 'api.sandbox.push.apple.com'
+      : 'api.push.apple.com';
+    return `https://${host}/3/device/${encodeURIComponent(activityToken)}`;
+  }
+
+  return async function send(activityToken, contentState, startID, priority = 10) {
+    if (!enabled) return { sent: false, skipped: true };
+    const authorization = `bearer ${await providerToken()}`;
+    const timestamp = Math.floor(now() / 1000);
+    const response = await fetchImpl(endpoint(activityToken), {
+      method: 'POST',
+      signal: AbortSignal.timeout(requestTimeoutMs),
+      headers: {
+        authorization,
+        'content-type': 'application/json',
+        'apns-topic': `${bundleID}.push-type.liveactivity`,
+        'apns-push-type': 'liveactivity',
+        'apns-priority': String(priority),
+        // Never queue a start alert for a conversation that may already be over.
+        'apns-expiration': startID ? '0' : String(timestamp + STALE_AGE_SECONDS)
+      },
+      body: liveActivityPushBody(contentState, timestamp, startID)
+    });
+    let body = null;
+    try { body = await response.json(); } catch (_) { /* APNs may return an empty body. */ }
+    if (response.ok) return { sent: true };
+    const reason = String(body?.reason || '').trim();
+    const invalid = response.status === 410
+      || reason === 'BadDeviceToken'
+      || reason === 'Unregistered';
+    if (!invalid) {
+      logger.warn?.(`ActivityKit push failed with HTTP ${response.status}${reason ? ` (${reason})` : ''}.`);
+    }
+    return { sent: false, invalid, status: response.status, reason };
+  };
 }
 
 module.exports = {
+  createLiveActivitySender,
   MAX_CONTENT_STATE_BYTES,
-  STALE_AGE_SECONDS,
-  fitLiveActivityContentState,
   recoverActivityDevice,
   liveActivityPushBody,
   liveActivityRefreshAt,
   liveActivityStaleDate,
   buildLiveActivityContentState,
-  normalizeLiveActivityRegistration
+  normalizeLiveActivityRegistration,
+  replaceLiveActivityRegistration,
+  deliverLiveActivities
 };

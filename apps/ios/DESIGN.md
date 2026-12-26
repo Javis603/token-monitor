@@ -29,7 +29,7 @@ Use one regular Liquid Glass surface per `SurfaceCard`; `CardPage` groups them i
 
 - Keep `DesignTokens.canvas` flat. With Reduce Transparency enabled, cards use `DesignTokens.surface` with a hairline. `PageList` and `PageForm` retain their opaque inset grouped rows.
 - Overview groups the date menu, total, cost, live rate and supporting metrics in one card. Keep the period picker in the toolbar. The session detail heading sits directly on the canvas.
-- The Live Activity customizer’s phone preview imitates the system host's glass because that is what it depicts.
+- The Live Activity settings preview imitates the system host's glass because that is what it depicts.
 - The Lock Screen Live Activity exposes ActivityKit's own host material. Do not paint over it.
 
 ## Colors
@@ -51,7 +51,7 @@ At accessibility sizes, paired values stack instead of shrinking.
 
 Two kinds of page, and no third:
 
-- **`CardPage`** for pages composed of different blocks (Overview, Limits, Insights, the Live Activity customizer). Sections are a `PageSection`: a title above one or more cards. For previews, the entire heading opens the collection. Place a secondary chevron beside the title and reserve the trailing edge for status. Keep the tap target at least 44 pt tall.
+- **`CardPage`** for pages composed of different blocks (Overview, Limits, Insights, Live Activity settings). Sections are a `PageSection`: a title above one or more cards. For previews, the entire heading opens the collection. Place a secondary chevron beside the title and reserve the trailing edge for status. Keep the tap target at least 44 pt tall.
 - **`List` / `Form`** with the system's inset grouped style for uniform rows and settings (Sessions, breakdowns, Projects, Devices, Subscriptions, Settings).
 
 Content is capped at `readableWidth`. Root tabs use `rootHeader`: one row with a compact title, or desktop's `Σ.` on Overview, and the page's controls beside it. The tab bar shows icons only; each keeps its title for VoiceOver. Do not give a root tab a large title or a second row of chrome. Pushed pages use inline titles.
@@ -62,13 +62,14 @@ Seven periods do not fit one control, so `PeriodPicker` shows four scopes — da
 
 ## Loading
 
-Show a static `LoadingSkeleton` only while waiting for the first Hub snapshot or subscription document. Overview follows the saved section order and visibility. Keep existing readings during refresh and show connection actions or errors when appropriate. Local settings are available immediately.
+Show a static `LoadingSkeleton` only while waiting for the first Hub snapshot or subscription document. Overview follows the saved section order and visibility. Keep existing readings during refresh. Returning to the foreground should not insert a card or move content. For a persistent connection failure, show a compact inline status with details and a retry action. Local settings are available immediately.
 
 ## Components
 
 - **`UsageRow`** is the row for every usage list: mark, title, quiet detail, value and a meter ranked against the largest row. Tools, models, sessions, devices, projects and months all use it. Extend it rather than writing a new row.
 - **`UsageMeter`** draws every bar. An unknown value draws a track without a fill; a nonzero value is always visible.
 - **`CompositionBar`** splits a Live Flow project by tool.
+- **Live Flow** switches to grouped rows for VoiceOver and text sizes above XL. Preserve the destinations and describe the relationships between devices, projects or tools, and sessions.
 - **`LiveFlowView`** links devices, projects and sessions, with desktop's timing and pulse shape in `FlowPulse`. Only links with a running or waiting session carry light. It holds the most active few, falls back to tools when no session names a project, and stands still under Reduce Motion. One `Canvas` draws all of the light, and it stops when the block leaves the screen; keep per-frame work out of the cards.
 - **`ActivitySkyline`** is the activity grid in three dimensions, using desktop's height curve. The card switches between it and the flat grid.
 - **`UsageBarChart`** draws every calendar chart, stacked by tool with a dashed average of the finished days. `UsageComposition` decides which tools it names and `UsageLegend` reads their values; four fit, so a longer list folds into Other. Bars outside the selected period recede, a missing day stays empty, and scrubbing replaces the caption and legend readings until the finger lifts.
@@ -94,7 +95,7 @@ Order-and-visibility editors are a list of toggles that reorders by touch and ho
 Views live in `Shared/` and compile into both targets, so every preview in Settings is the real thing.
 
 - **Widgets:** the gallery offers Liquid Glass, Transparent and Solid with the same options; only Solid supports the Lock Screen. A SwiftUI material on the glass kind would hide the host surface. Small shows one dominant reading, medium a pair, large the fullest list that fits. Quota headers put identity first, plan last and freshness beneath. Explicit per-widget choices override the shared defaults.
-- **Live Activity:** each surface pairs an appearance with a data source resolved on the device. Compact readings are 14pt semibold so the island never outweighs the clock, and slots hug their content. Do not repeat the app name on the Lock Screen. Reduce Motion, Always On and stale content hold the waveform still.
+- **Live Activity** follows the macOS session-only default. Compact shows tool icons and a waveform or count with a waiting badge. Expanded and Lock Screen show up to three and five conversations respectively, waiting first. Keep the total even when fewer rows fit at larger text sizes. Keep titles and project names private unless explicitly enabled. Reduce Motion, Always On and stale content hold the waveform still.
 
 ## Accessibility
 

@@ -25,24 +25,17 @@ final class ConnectionSettings {
     ) {
         self.defaults = defaults
         self.keychain = keychain
-        let stored = defaults.string(forKey: "hubURL") ?? ""
-        let legacy = defaults.array(forKey: "savedHubURLs") == nil
-        let previous = legacy ? (HubConfiguration.make(urlText: stored, secret: "")?.baseURL.absoluteString ?? stored) : stored
-        activeURL = previous
-        hubURL = previous
-        savedURLs = defaults.stringArray(forKey: "savedHubURLs") ?? (previous.isEmpty ? [] : [previous])
-        let scoped = keychain.scoped(to: previous)
-        if defaults.array(forKey: "savedHubURLs") == nil {
-            secret = (try? keychain.load()) ?? ""
-        } else {
-            secret = (try? scoped.load()) ?? ""
-        }
+        let saved = defaults.stringArray(forKey: "savedHubURLs") ?? []
+        let active = defaults.string(forKey: "hubURL").flatMap { saved.contains($0) ? $0 : nil } ?? ""
+        savedURLs = saved
+        activeURL = active
+        hubURL = active
+        secret = active.isEmpty ? "" : (try? keychain.scoped(to: active).load()) ?? ""
     }
 
     var configuration: HubConfiguration? {
         guard !activeURL.isEmpty else { return nil }
-        let legacy = defaults.array(forKey: "savedHubURLs") == nil
-        let entry = legacy ? keychain : keychain.scoped(to: activeURL)
+        let entry = keychain.scoped(to: activeURL)
         guard let value = try? (entry.load() ?? "") else { return nil }
         return HubConfiguration.make(urlText: activeURL, secret: value)
     }
@@ -63,7 +56,7 @@ final class ConnectionSettings {
     func select(_ url: String) -> HubConfiguration? {
         guard savedURLs.contains(url) else { return nil }
         do {
-            let entry = defaults.array(forKey: "savedHubURLs") == nil ? keychain : keychain.scoped(to: url)
+            let entry = keychain.scoped(to: url)
             let value = try entry.load() ?? ""
             guard let next = HubConfiguration.make(urlText: url, secret: value) else { return nil }
             hubURL = url
@@ -85,16 +78,11 @@ final class ConnectionSettings {
         }
         do {
             let url = next.baseURL.absoluteString
-            if defaults.array(forKey: "savedHubURLs") == nil, !activeURL.isEmpty, activeURL != url,
-               let previous = try keychain.load() {
-                try keychain.scoped(to: activeURL).save(previous)
-            }
             let entry = keychain.scoped(to: url)
             if next.secret.isEmpty { try entry.delete() } else { try entry.save(next.secret) }
             if !savedURLs.contains(url) { savedURLs.append(url) }
             defaults.set(savedURLs, forKey: "savedHubURLs")
             defaults.set(url, forKey: "hubURL")
-            try? keychain.delete()
             activeURL = url
             hubURL = url
             validationMessage = nil

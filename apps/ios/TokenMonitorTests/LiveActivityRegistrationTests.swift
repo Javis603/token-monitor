@@ -21,9 +21,9 @@ private actor ControlledActivityClient: LiveActivityClient {
     func setAutomaticallyAcknowledge(_ value: Bool) { automaticallyAcknowledge = value }
     var deleteFails = false
     func setDeleteFailure(_ fails: Bool) { deleteFails = fails }
-    func registerLiveActivity(activityID: String, pushToken: Data,
-        preferences: TokenMonitorSharedPayload.Preferences,
-        configuration: HubConfiguration) async throws -> Bool {
+    private(set) var payloads: [LiveActivityRegistrationPayload] = []
+    func registerLiveActivity(_ payload: LiveActivityRegistrationPayload, configuration: HubConfiguration) async throws -> Bool {
+        payloads.append(payload)
         posts.append(configuration)
         if automaticallyAcknowledge { return true }
         return try await withCheckedThrowingContinuation { pending.append($0) }
@@ -39,8 +39,72 @@ private actor ControlledActivityClient: LiveActivityClient {
 
 @MainActor
 struct LiveActivityRegistrationTests {
+    @Test func registrationOnlySendsTheExplicitDisclosureChoice() throws {
+        for consent in [false, true] {
+            let payload = LiveActivityRegistrationPayload(activityID: "activity", token: "abcd",
+                                                          showSessionNames: consent, startID: nil)
+            let data = try JSONEncoder().encode(payload)
+            let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(Set(fields.keys) == ["activityID", "token", "showSessionNames"])
+            #expect(fields["showSessionNames"] as? Bool == consent)
+        }
+    }
+
     private func destination(_ host: String) -> HubConfiguration {
         HubConfiguration(baseURL: URL(string: "https://\(host).example")!, secret: host)
+    }
+
+    @Test func startSubscriptionSurvivesEndAndRotationButNeverFollowsAHubSwitch() async throws {
+        let home = destination("home"), work = destination("work")
+        let client = ControlledActivityClient(), journal = MemoryBindingStore()
+        await client.setAutomaticallyAcknowledge(true)
+        let registration = LiveActivityRegistrationCoordinator(client: client, bindingStore: journal)
+        registration.configure(home)
+        let id = "start-" + UUID().uuidString
+        for token: UInt8 in [1, 1, 2] {
+            _ = try await registration.register(activityID: id, pushToken: Data(repeating: token, count: 32),
+                                                preferences: .default)
+        }
+        _ = try await registration.register(activityID: "live", pushToken: Data(repeating: 3, count: 32),
+                                            startID: id, preferences: .default)
+        let payloads = await client.payloads
+        #expect(payloads.map(\.activityID) == [id, id, "live"])
+        #expect(payloads.map(\.startID) == [nil, nil, id])
+        #expect(payloads.first?.path == "api/live-activities/register-start")
+        #expect(payloads.last?.path == "api/live-activities/register")
+        registration.retire(activityID: "live")
+        let subscription = LiveActivityBinding(id: id, configuration: home)
+        try #require(await coreEventually { journal.entries == [subscription] })
+        let restart = LiveActivityRegistrationCoordinator(client: client, bindingStore: journal)
+        #expect(restart.savedStartID(at: work) == nil)
+        #expect(restart.savedStartID(at: home) == id)
+        let restored = restart.restore([id], at: home)
+        let data = Data(#"{"title":"Token Monitor","startID":"\#(id)"}"#.utf8)
+        let attributes = try JSONDecoder().decode(TokenMonitorActivityAttributes.self, from: data)
+        #expect(LiveActivityController.belongsToCurrentHub(activityID: "new", remoteStartID: attributes.startID,
+                                                          startID: id, restored: restored))
+        #expect(!LiveActivityController.belongsToCurrentHub(activityID: "new", remoteStartID: attributes.startID,
+                                                           startID: "another", restored: restored))
+        #expect(!LiveActivityController.belongsToCurrentHub(activityID: "new", remoteStartID: attributes.startID,
+                                                           startID: id, restored: []))
+        restart.configure(home)
+        restart.configure(work)
+        try #require(await coreEventually { journal.entries.isEmpty })
+        #expect(await client.deletes == [home, home])
+    }
+
+    @Test func disableRemovesBothStartAndUpdateRegistrations() async throws {
+        let home = destination("home")
+        let client = ControlledActivityClient(), journal = MemoryBindingStore()
+        await client.setAutomaticallyAcknowledge(true)
+        let registration = LiveActivityRegistrationCoordinator(client: client, bindingStore: journal)
+        registration.configure(home)
+        let id = "start-" + UUID().uuidString
+        _ = try await registration.register(activityID: id, pushToken: Data([1]), preferences: .default)
+        _ = try await registration.register(activityID: "live", pushToken: Data([2]), startID: id, preferences: .default)
+        registration.retireAll()
+        try #require(await coreEventually { journal.entries.isEmpty })
+        #expect(await client.deletes == [home, home])
     }
 
     @Test func coldLaunchRestoresOnlyLiveBindingsAtTheSavedDestination() async throws {
@@ -126,7 +190,7 @@ struct LiveActivityRegistrationTests {
         #expect(try await submit(preferences).value == true)
         #expect(await client.posts.count == 1)
         await client.setAutomaticallyAcknowledge(false)
-        preferences.hiddenLimitProviders = ["codex"]
+        preferences.showSessionNames = true
         let changed = submit(preferences)
         try #require(await coreEventually { await client.posts.count == 2 })
         await client.complete(1, result: .failure(HubClientError.invalidResponse))

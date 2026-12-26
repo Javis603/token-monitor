@@ -4,7 +4,7 @@ struct OverviewView: View {
     @Environment(AppPreferences.self) private var preferences
     @Environment(TokenMonitorStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
-    @Binding var selectedTab: AppTab
+    @Binding var navigation: AppNavigation
     @State private var showsSectionEditor = false
     @State private var surfaces = SystemSurfaceStatus()
 
@@ -14,6 +14,12 @@ struct OverviewView: View {
             if store.stats != nil {
                 CardPage {
                     ConnectionStatusNotice(phase: store.connectionNoticePhase, retry: refresh)
+                    if !sections.isEmpty, !sections.contains(.summary) {
+                        PeriodVariantMenu(selection: $store.selectedPeriod)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 4)
+                    }
                     ForEach(sections) { section in
                         view(for: section).id(section.id)
                     }
@@ -64,9 +70,9 @@ struct OverviewView: View {
         case .summary:
             OverviewSummary()
         case .limits:
-            LimitPreviewSection { selectedTab = .limits }
+            LimitPreviewSection { navigation.open(.limits) }
         case .sessions:
-            SessionsPreviewSection { selectedTab = .sessions }
+            SessionsPreviewSection { navigation.open(.sessions) }
         case .tools:
             BreakdownPreviewSection(kind: .tool, limit: preferences.homeCount("tool"))
         case .models:
@@ -74,7 +80,7 @@ struct OverviewView: View {
         case .devices:
             DevicePreviewSection()
         case .trend:
-            TrendPreviewSection { selectedTab = .insights }
+            TrendPreviewSection()
         }
     }
 
@@ -96,8 +102,8 @@ struct OverviewView: View {
 }
 
 #Preview {
-    @Previewable @State var selectedTab: AppTab = .overview
-    NavigationStack { OverviewView(selectedTab: $selectedTab) }
+    @Previewable @State var navigation = AppNavigation()
+    NavigationStack { OverviewView(navigation: $navigation) }
         .environment(TokenMonitorStore.preview)
         .environment(AppPreferences.preview)
         .environment(LiveActivityController())

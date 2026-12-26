@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Compact discovery rows; each customizer owns its full preview and controls.
+/// Compact discovery rows; each destination owns its full preview and controls.
 struct SystemSurfacesSection: View {
     @Environment(AppPreferences.self) private var preferences
     @Environment(LiveActivityController.self) private var liveActivity

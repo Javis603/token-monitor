@@ -1,18 +1,13 @@
 import SwiftUI
 
 /// The swipeable preview: every surface on an iPhone drawn at true geometry.
-/// Tapping a side of the compact island selects that slot.
 struct LiveActivityStage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let context: ActivityContext
-    @Binding var layout: LiveActivityLayout
     @Binding var surface: LiveActivitySurface
-    @Binding var slot: LiveActivitySlot
-    let onEdit: () -> Void
 
     private var stageAnimation: Animation? { reduceMotion ? nil : .snappy }
-    private var canEdit: Bool { layout.sourceNeeds(for: surface, slot: slot).any }
 
     /// iPhone 17 Pro portrait geometry in points. The screen renders at this
     /// width and scales to fit inside the bezel, so the island keeps its true
@@ -28,7 +23,7 @@ struct LiveActivityStage: View {
     }
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 0) {
             TabView(selection: $surface.animation(stageAnimation)) {
                 phone { compactPage(context) }.tag(LiveActivitySurface.compact)
                 phone { minimalPage(context) }.tag(LiveActivitySurface.minimal)
@@ -37,21 +32,24 @@ struct LiveActivityStage: View {
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
             .frame(height: Self.stageHeight)
-            HStack(spacing: 6) {
-                ForEach(LiveActivitySurface.allCases) { item in
-                    Capsule()
-                        .fill(item == surface ? Color.primary : Color.secondary.opacity(0.3))
-                        .frame(width: item == surface ? 18 : 6, height: 6)
-                        .onTapGesture { withAnimation(stageAnimation) { surface = item } }
-                }
+            HStack(spacing: 0) {
+                Button { move(-1) } label: {
+                    Image(systemName: "chevron.left").frame(width: 44, height: 44)
+                }.disabled(surface == .compact)
+                Text(surface.title).font(.subheadline).frame(minWidth: 100)
+                Button { move(1) } label: {
+                    Image(systemName: "chevron.right").frame(width: 44, height: 44)
+                }.disabled(surface == .lockScreen)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(surface.title))
-            .accessibilityAdjustableAction { direction in
-                let next = surface.rawValue + (direction == .increment ? 1 : -1)
-                if let value = LiveActivitySurface(rawValue: next) { withAnimation(stageAnimation) { surface = value } }
-            }
+            .accessibilityAdjustableAction { move($0 == .increment ? 1 : -1) }
         }
+    }
+
+    private func move(_ offset: Int) {
+        guard let next = LiveActivitySurface(rawValue: surface.rawValue + offset) else { return }
+        withAnimation(stageAnimation) { surface = next }
     }
 
     /// The top of an iPhone: a light outer frame, the black bezel and the
@@ -91,71 +89,26 @@ struct LiveActivityStage: View {
         .frame(height: Self.stageHeight, alignment: .top)
         .clipped()
         .mask {
-            LinearGradient(stops: [.init(color: .black, location: 0.62), .init(color: .clear, location: 1)],
+            LinearGradient(stops: [.init(color: .black, location: 0.81), .init(color: .clear, location: 1)],
                            startPoint: .top, endPoint: .bottom)
         }
     }
 
     /// Show only the phone's top: the surface and a short fade beneath it.
-    private static let stageHeight: CGFloat = 190
+    private static let stageHeight: CGFloat = 202
 
     private func compactPage(_ context: ActivityContext) -> some View {
-        VStack(spacing: 18) {
-            compactIsland(context)
-                .padding(.top, Device.islandTop)
-            if layout.mode == .custom && layout[slot].style != .none {
-                editPill(deletes: true)
-            }
+        HStack(spacing: 12) {
+            ActivityAgentIcons(agents: context.agents)
+            Color.clear.frame(width: Device.sensorWidth)
+            ActivityWorkStatus(agents: context.agents, updatedAt: context.state.updatedAt, isStale: context.isStale)
         }
-        .frame(maxHeight: .infinity, alignment: .top)
-    }
-
-    private func compactIsland(_ context: ActivityContext) -> some View {
-        HStack(spacing: 0) {
-            if layout.mode == .automatic {
-                ActivityCompactItemView(context: context, slot: context.layout.compactLeading).padding(.horizontal, 12)
-                Color.clear.frame(width: Device.sensorWidth)
-                ActivityCompactItemView(context: context, slot: context.layout.compactTrailing).padding(.horizontal, 12)
-            } else {
-                slotButton(.leading, context: context)
-                Color.clear.frame(width: Device.sensorWidth)
-                slotButton(.trailing, context: context)
-            }
-        }
+        .padding(.horizontal, 12)
         .frame(height: Device.islandHeight)
         .foregroundStyle(.white)
         .background(.black, in: Capsule())
-        .overlay(alignment: slot == .leading ? .leading : .trailing) {
-            if layout.mode == .custom {
-                SlotArc(trailing: slot == .trailing, islandHeight: Device.islandHeight)
-            }
-        }
-        .animation(stageAnimation, value: slot)
-    }
-
-    /// One side of the island: its reading, or a plus while empty.
-    private func slotButton(_ target: LiveActivitySlot, context: ActivityContext) -> some View {
-        let item = context.layout[target]
-        return Button {
-            withAnimation(stageAnimation) { slot = target }
-        } label: {
-            Group {
-                if item.style == .none {
-                    Image(systemName: "plus")
-                        .font(.system(size: 17, weight: .light))
-                        .foregroundStyle(.white.opacity(0.85))
-                } else {
-                    ActivityCompactItemView(context: context, slot: item)
-                }
-            }
-            .padding(.leading, target == .leading ? 11 : 4)
-            .padding(.trailing, target == .leading ? 4 : 13)
-            .frame(minWidth: 40, maxHeight: .infinity)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(target == .leading ? "Left" : "Right"))
-        .accessibilityAddTraits(slot == target ? .isSelected : [])
+        .padding(.top, Device.islandTop)
+        .frame(maxHeight: .infinity, alignment: .top)
     }
 
     private func minimalPage(_ context: ActivityContext) -> some View {
@@ -199,45 +152,5 @@ struct LiveActivityStage: View {
             .padding(.horizontal, 14)
             .padding(.top, 26)
             .frame(maxHeight: .infinity, alignment: .top)
-    }
-
-    /// The glass "Edit | Delete" capsule floating under the island.
-    private func editPill(deletes: Bool) -> some View {
-        HStack(spacing: 0) {
-            Button("Edit") { onEdit() }
-                .disabled(!canEdit)
-                .opacity(canEdit ? 1 : 0.45)
-            if deletes {
-                Rectangle().fill(.white.opacity(0.35)).frame(width: 1, height: 16)
-                    .padding(.horizontal, 14)
-                Button("Delete") {
-                    withAnimation(stageAnimation) { layout[slot].style = .none }
-                }
-            }
-        }
-        .font(.system(size: 17, weight: .semibold))
-        .foregroundStyle(.white)
-        .padding(.horizontal, 26)
-        .frame(height: 46)
-        .background(Color(white: 0.32).opacity(0.62), in: Capsule())
-        .background(.ultraThinMaterial, in: Capsule())
-        .buttonStyle(.plain)
-    }
-}
-
-/// A thin arc hugging the selected end of the island, as in the reference.
-private struct SlotArc: View {
-    let trailing: Bool
-    let islandHeight: CGFloat
-
-    var body: some View {
-        let radius = islandHeight / 2 + 6
-        Circle()
-            // Bottom quadrant toward the selected end: 3 o'clock is 0, 6 o'clock 0.25.
-            .trim(from: trailing ? 0.07 : 0.28, to: trailing ? 0.22 : 0.43)
-            .stroke(Color.black, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-            .frame(width: radius * 2, height: radius * 2)
-            .offset(x: trailing ? 6 : -6)
-            .accessibilityHidden(true)
     }
 }

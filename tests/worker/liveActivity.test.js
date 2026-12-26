@@ -5,6 +5,12 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const test = require('node:test');
 
+function activeDevice(client = 'codex') {
+  return { deviceId: 'device', periods: { today: { totalTokens: 100, sessions: {
+    [client + ':one']: { client, sessionId: 'one', totalTokens: 100, lastUsedAt: new Date().toISOString(), turnEnded: false }
+  } } } };
+}
+
 test('Worker stores and removes authenticated ActivityKit registrations', async () => {
   const worker = await import(pathToFileURL(path.resolve(__dirname, '../../worker/src/index.js')).href);
   const entries = new Map();
@@ -19,9 +25,7 @@ test('Worker stores and removes authenticated ActivityKit registrations', async 
   const hub = new worker.HubDO({ storage }, { TOKEN_MONITOR_SECRET: 'secret' });
   const payload = {
     activityID: 'activity-1',
-    token: 'c'.repeat(64),
-    locale: 'en-US',
-    preferences: {}
+    token: 'c'.repeat(64)
   };
   const headers = {
     authorization: 'Bearer secret',
@@ -62,13 +66,13 @@ async function makeHub() {
     async blockConcurrencyWhile(fn) { return fn(); },
     waitUntil(promise) { kept.push(promise); }
   };
-  const hub = new HubDO(state, { TOKEN_MONITOR_SECRET: 'secret', TOKEN_MONITOR_APNS_MIN_INTERVAL_MS: '0', PUBLIC_STATS_ENABLED: 'true' });
+  const hub = new HubDO(state, { TOKEN_MONITOR_SECRET: 'secret', PUBLIC_STATS_ENABLED: 'true' });
   await hub.ready;
   return { hub, entries, kept };
 }
 
 function registerInput(token = 'a'.repeat(64)) {
-  return { activityID: 'activity', token, preferences: { livePeriod: 'today' } };
+  return { activityID: 'activity', token };
 }
 
 async function waitFor(predicate) {
@@ -101,21 +105,21 @@ test('Worker holds coalesced push lifetime, serializes batches and preserves rep
     let settled = false;
     kept[0].then(() => { settled = true; });
     await hub.registerLiveActivity(registerInput('b'.repeat(64)));
-    const response = await hub.fetch(request('/api/ingest', 'POST', { deviceId: 'device', periods: { today: { totalTokens: 123 } } }));
+    const response = await hub.fetch(request('/api/ingest', 'POST', activeDevice()));
     assert.equal(response.status, 200);
-    await hub.fetch(request('/api/ingest', 'POST', { deviceId: 'device', periods: { today: { totalTokens: 456 } } }));
+    await hub.fetch(request('/api/ingest', 'POST', activeDevice('claude')));
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(pushes.length, 1);
     assert.equal(settled, false, 'waitUntil includes the actual send, not only its timer');
     release({ invalid: true });
     await waitFor(() => pushes.length === 2);
     await Promise.all(kept);
-    assert.equal(pushes[1].state.usage.today.tokens, 456);
+    assert.equal(pushes[1].state.agents.clients[0], 'claude');
     assert.equal(pushes[1].token, 'b'.repeat(64));
     assert.equal(entries.get('activity:activity').token, 'b'.repeat(64));
     await hub.fetch(request('/api/devices/device', 'DELETE'));
     await waitFor(() => pushes.length === 3);
-    assert.equal(pushes[2].state.usage.today.tokens, 0);
+    assert.equal(pushes[2].state.agents.running, 0);
   } finally {
     release({ sent: true });
     await Promise.all(kept);
@@ -134,6 +138,43 @@ test('Worker isolates transport failures from invalid token cleanup', async (t) 
   await hub.pushLiveActivityStats(await hub.getStats());
   assert.ok(entries.has('activity:activity'));
   assert.ok(!entries.has('activity:invalid'));
+});
+
+test('Worker retires only the exact registration of an accepted session end', async () => {
+  const { hub, entries } = await makeHub();
+  for (const [activityID, letter] of [['ended', 'a'], ['replacement', 'b'], ['offline', 'c']]) {
+    await hub.registerLiveActivity({ activityID, token: letter.repeat(64) });
+  }
+  const saved = await hub.listLiveActivities();
+  const replacement = await hub.registerLiveActivity({ ...registerInput('b'.repeat(64)), activityID: 'replacement' });
+  hub.apns = { enabled: true, async send(token) { return { sent: !token.startsWith('c') }; } };
+  await hub.pushLiveActivityStats({ updatedAt: new Date().toISOString() }, saved);
+  assert.equal(entries.has('activity:ended'), false);
+  assert.ok(entries.has('activity:offline'));
+  assert.deepEqual(entries.get('activity:replacement'), replacement);
+});
+
+test('Worker title revocation refreshes the activity even when no new data arrives', async () => {
+  const { hub, kept } = await makeHub();
+  hub.env.TOKEN_MONITOR_SYNC_SESSION_TITLES = '1';
+  await hub.ensureTitlePrivacy();
+  const { generation } = await hub.setSyncTitlePolicy('desk', true);
+  const response = await hub.fetch(request('/api/ingest', 'POST', {
+    deviceId: 'desk', sessionTitleSyncGeneration: generation, periods: { today: {
+      totalTokens: 10, sessions: {
+        'codex:one': { client: 'codex', sessionId: 'one', totalTokens: 10, lastUsedAt: new Date().toISOString(), title: 'Active work' }
+      }
+    } }
+  }));
+  assert.equal(response.status, 200);
+  const pushes = [];
+  hub.apns = { enabled: true, async send(_token, state) { pushes.push(state); return { sent: true }; } };
+  await hub.registerLiveActivity({ ...registerInput(), showSessionNames: true });
+  await Promise.all(kept);
+  assert.equal(pushes[0].agents.rows[0].title, 'Active work');
+  await hub.setSyncTitlePolicy('desk', false);
+  await Promise.all(kept);
+  assert.deepEqual(pushes[1].agents.rows, [{ client: 'codex', waiting: false }]);
 });
 
 test('Worker registration stays private and requires the configured secret', async () => {
@@ -179,14 +220,14 @@ test('Worker late invalid result preserves a same-token registration made in the
   try {
     await waitFor(() => calls === 1);
     const replacement = await hub.registerLiveActivity({
-      ...registerInput(), preferences: { providerIDs: ['claude'] }
+      ...registerInput(), showSessionNames: true
     });
-    assert.equal(original.registeredAt, replacement.registeredAt);
+    assert.notEqual(original.registrationID, replacement.registrationID);
     hub.apns.enabled = false;
     release({ invalid: true });
     await dispatch;
     await Promise.all(kept);
-    assert.equal(entries.get('activity:activity')?.preferences.providerIDs[0], 'claude');
+    assert.equal(entries.get('activity:activity')?.showSessionNames, true);
   } finally {
     hub.apns.enabled = false;
     release({ sent: true });
@@ -195,63 +236,61 @@ test('Worker late invalid result preserves a same-token registration made in the
   }
 });
 
-test('Worker cooldown retains delayed delivery, coalesces ingests and skips unregistered targets', async (t) => {
+test('Worker schedules a heartbeat alarm, pushes changes immediately and skips retired targets', async t => {
   const { hub, kept } = await makeHub();
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_700_000_000_000 });
-  hub.apnsMinIntervalMs = 200;
-  const pushes = [];
+  const pushes = [], alarms = [];
+  hub.state.storage.setAlarm = async at => { alarms.push(at); };
   hub.apns = { enabled: true, async send(token, state) {
-    pushes.push({ token, state }); return { sent: true };
+    pushes.push(state); return { sent: true };
   } };
-  const flush = () => new Promise((resolve) => setImmediate(resolve));
-  try {
-    await hub.registerLiveActivity(registerInput());
-    t.mock.timers.tick(0);
-    await flush();
-    assert.equal(pushes.length, 1);
-    await hub.fetch(request('/api/ingest', 'POST', { deviceId: 'device', periods: { today: { totalTokens: 100 } } }));
-    let settled = false;
-    kept[1].then(() => { settled = true; });
-    t.mock.timers.tick(100);
-    await hub.fetch(request('/api/ingest', 'POST', { deviceId: 'device', periods: { today: { totalTokens: 700 } } }));
-    t.mock.timers.tick(99);
-    await flush();
-    assert.equal(pushes.length, 1);
-    assert.equal(settled, false, 'retained promise includes cooldown delay');
-    t.mock.timers.tick(1);
-    await flush();
-    assert.equal(pushes.length, 2);
-    assert.equal(pushes[1].state.usage.today.tokens, 700);
-    assert.equal(settled, true);
-    await hub.fetch(request('/api/ingest', 'POST', { deviceId: 'device' }));
-    await hub.fetch(request('/api/live-activities/activity', 'DELETE'));
-    t.mock.timers.tick(200);
-    await flush();
-    assert.equal(pushes.length, 2);
-  } finally {
-    hub.apns.enabled = false;
-    t.mock.timers.tick(1000);
+  const ingest = client => hub.fetch(request('/api/ingest', 'POST', activeDevice(client)));
+  const flush = async (ms = 0) => {
+    t.mock.timers.tick(ms);
     await Promise.all(kept);
-  }
+  };
+  await hub.registerLiveActivity(registerInput());
+  await ingest('codex');
+  await flush();
+  assert.equal(pushes.length, 1);
+  assert.equal(alarms.at(-1), Date.now() + 240_000);
+  t.mock.timers.tick(1000);
+  await ingest('codex');
+  await flush();
+  assert.equal(pushes.length, 1);
+  assert.equal(alarms.at(-1), Date.now() + 239_000);
+  t.mock.timers.tick(239_000);
+  const alarm = hub.alarm();
+  await flush();
+  await alarm;
+  assert.equal(pushes.length, 2);
+  await ingest('codex');
+  await ingest('claude');
+  await flush();
+  assert.equal(pushes.length, 3);
+  assert.equal(pushes[2].agents.clients[0], 'claude');
+  await ingest('codex');
+  await hub.fetch(request('/api/live-activities/activity', 'DELETE'));
+  await flush();
+  assert.equal(pushes.length, 3);
 });
 
-
-test('Worker delta ingest advances upload revision and pushes reconstructed usage', async () => {
+test('Worker delta ingest advances upload revision and pushes the reconstructed session end', async () => {
   const { hub, kept } = await makeHub();
   const pushes = [];
   hub.apns = { enabled: true, async send(_token, state) { pushes.push(state); return { sent: true }; } };
   try {
-    await hub.registerLiveActivity(registerInput());
-    const fullRequest = request('/api/ingest', 'POST', { deviceId: 'device', periods: { today: { totalTokens: 100 } } });
+    const fullRequest = request('/api/ingest', 'POST', activeDevice());
     fullRequest.headers.set('x-token-monitor-upload', '1');
     const full = await (await hub.fetch(fullRequest)).json();
     assert.ok(full.upload.revision);
-    await waitFor(() => pushes.some(state => state.usage.today.tokens === 100));
+    await hub.registerLiveActivity(registerInput());
+    await waitFor(() => pushes.some(state => state.agents.running === 1));
     const delta = await hub.fetch(request('/api/ingest/delta', 'POST', { deviceId: 'device', baseRevision: full.upload.revision,
-      patch: [{ op: 'replace', path: '/periods/today/totalTokens', value: 250 }] }));
+      patch: [{ op: 'replace', path: '/periods/today/sessions/codex:one/turnEnded', value: true }] }));
     assert.equal(delta.status, 200);
     assert.notEqual((await delta.json()).upload.revision, full.upload.revision);
-    await waitFor(() => pushes.some(state => state.usage.today.tokens === 250));
+    await waitFor(() => pushes.some(state => state.agents.running === 0));
   } finally {
     hub.apns.enabled = false;
     await hub.fetch(request('/api/live-activities/activity', 'DELETE'));
@@ -271,4 +310,39 @@ test('Worker skips device reads and expiry alarms when no activity can receive a
   await Promise.all(kept);
   assert.equal(deviceReads, 0);
   assert.equal(alarms, 0);
+});
+
+test('Worker arms only authenticated start registrations, even when an update arrives first', async () => {
+  const { hub, entries } = await makeHub();
+  const startID = 'start-55555555-1111-4444-8888-111111111111';
+  const start = { ...registerInput(), activityID: startID };
+  const path = '/api/live-activities/register-start';
+  assert.equal((await hub.fetch(new Request('https://hub.example' + path, { method: 'POST', body: JSON.stringify(start) }))).status, 401);
+  assert.equal((await hub.fetch(request(path, 'POST', registerInput()))).status, 400);
+  assert.equal((await hub.fetch(request(path, 'POST', start))).status, 200);
+  const update = { ...start, activityID: 'current', token: 'b'.repeat(64), startID };
+  await hub.registerLiveActivity(update);
+  const updatedAt = new Date().toISOString();
+  const active = { updatedAt, periods: { today: { sessions: {
+    'codex:one': { client: 'codex', waitingForInput: true, lastUsedAt: updatedAt }
+  } } } };
+  const sends = [];
+  hub.apns = { enabled: true, async send(token, state, id) {
+    sends.push({ token, state, id });
+    return { sent: true };
+  } };
+  await hub.pushLiveActivityStats(active);
+  assert.deepEqual(sends.map(push => push.token), [update.token]);
+  assert.equal(entries.get('activity:' + startID).started, true);
+  await hub.unregisterLiveActivity('current');
+  await hub.pushLiveActivityStats(active);
+  assert.equal(sends.length, 1, 'dismissal does not reopen in the same session');
+  await hub.pushLiveActivityStats({ updatedAt });
+  await hub.pushLiveActivityStats(active);
+  await hub.pushLiveActivityStats(active);
+  assert.equal(sends.length, 2);
+  assert.equal(sends.at(-1).id, startID);
+  assert.equal(sends.at(-1).state.agents.waiting, 1);
+  assert.equal((await hub.fetch(request('/api/live-activities/' + startID, 'DELETE'))).status, 200);
+  assert.equal(entries.has('activity:' + startID), false);
 });

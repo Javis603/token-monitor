@@ -6,6 +6,7 @@ struct LoadingSkeleton: View {
     let page: Page
     @Environment(AppPreferences.self) private var preferences
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.liveFlowUsesRows) private var liveFlowUsesRows
     @ScaledMetric(relativeTo: .body) private var unit = 14.0
 
     var body: some View {
@@ -31,7 +32,9 @@ struct LoadingSkeleton: View {
                 }
             case .sessions: rows(9)
             case .insights:
-                if !dynamicTypeSize.isAccessibilitySize { block("Live Flow") { chart } }
+                block("Live Flow") {
+                    if liveFlowUsesRows { rows(3) } else { chart }
+                }
                 block("Lifetime") { rows(2) }
                 block("Activity") { chart }
             case .subscriptions:
@@ -49,9 +52,15 @@ struct LoadingSkeleton: View {
             VStack(alignment: .leading, spacing: 10) {
                 bar(0.32)
                 bar(0.76, height: 2.9)
-                HStack { bar(0.68); Spacer(); bar(0.48, trailing: true) }
+                let stacked = dynamicTypeSize > .xLarge
+                let layout = stacked ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout())
+                layout {
+                    bar(0.68)
+                    if !stacked { Spacer() }
+                    bar(0.48, trailing: !stacked)
+                }
                 Divider()
-                HStack {
+                layout {
                     ForEach(0..<3, id: \.self) { _ in
                         VStack(spacing: 6) { bar(0.68); bar(0.46) }
                     }

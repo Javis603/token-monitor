@@ -130,35 +130,25 @@ enum SampleEnvironment {
     /// Feeds the widgets, and a Live Activity when `--sample-live-activity` asks.
     static func publish(to snapshotStore: SharedSnapshotStore, preferences: AppPreferences,
                         liveActivity: LiveActivityController) async {
-        var snapshot = TokenMonitorSharedPayload.Snapshot.make(stats: stats, history: .sample)
+        let snapshot = TokenMonitorSharedPayload.Snapshot.make(stats: stats, history: .sample)
         try? snapshotStore.updateSnapshot(snapshot)
         try? snapshotStore.updatePreferences(preferences.sharedPreferences)
         WidgetCenter.shared.reloadAllTimelines()
 
         guard LaunchOptions.has("sample-live-activity") else { return }
-        if LaunchOptions.has("sample-live-single") {
-            snapshot.agents = .init(running: 1, clients: ["codex"])
+        var example = stats
+        if !LaunchOptions.has("sample-empty-sessions") {
+            showWorkInProgress(in: &example, now: .now)
         }
-        preferences.liveLayout = overriddenLayout(preferences.liveLayout)
         var shared = preferences.sharedPreferences
         shared.liveActivityEnabled = true
-        try? snapshotStore.updatePreferences(shared)
-        await liveActivity.setEnabled(true, snapshot: snapshot, preferences: shared)
-    }
-
-    private static func overriddenLayout(_ layout: LiveActivityLayout) -> LiveActivityLayout {
-        func option<Style: RawRepresentable>(_ name: String, _: Style.Type = Style.self) -> Style?
-        where Style.RawValue == String {
-            LaunchOptions.value("sample-live-\(name)").flatMap { Style(rawValue: $0) }
+        var activity = TokenMonitorSharedPayload.Snapshot.make(
+            stats: example, history: .sample, showSessionNames: preferences.showSessionNames
+        )
+        if LaunchOptions.has("sample-live-single") {
+            activity.agents = .init(running: 1, clients: ["codex"], rows: [.init(client: "codex", waiting: false)])
         }
-        var layout = layout
-        if LaunchOptions.has("sample-live-single") { layout.mode = .automatic }
-        layout.compactLeading.style = option("leading") ?? layout.compactLeading.style
-        layout.compactTrailing.style = option("trailing") ?? layout.compactTrailing.style
-        layout.minimal = option("minimal") ?? layout.minimal
-        layout.expanded = option("expanded") ?? layout.expanded
-        layout.lockScreen = option("lock") ?? layout.lockScreen
-        return layout
+        await liveActivity.setEnabled(true, snapshot: activity, preferences: shared)
     }
 }
 #endif

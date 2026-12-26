@@ -42,6 +42,8 @@ nonisolated struct SharedSnapshotStore: Sendable {
         var payload = try load()
         payload.snapshotOwner = owner
         payload.snapshot = snapshot
+        // Session titles and projects are for the live activity only, never the widget cache.
+        payload.snapshot?.agents?.rows = nil
         try save(payload)
     }
 

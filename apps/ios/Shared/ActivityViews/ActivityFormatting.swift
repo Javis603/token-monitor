@@ -1,52 +1,7 @@
 import SwiftUI
 
-/// "1h 52m", "2d 21h", "42m" — the Limits screen's countdown, in its English
-/// units so every surface reads the same.
-enum ResetCountdown {
-    static func text(to date: Date, now: Date = .now, locale: Locale = Locale(identifier: "en")) -> String {
-        let seconds = date.timeIntervalSince(now)
-        let language = Self.language(for: locale)
-        guard seconds > 0 else {
-            return switch language {
-            case "zh-Hant": "現在"
-            case "zh-Hans": "现在"
-            case "ja": "今"
-            case "ko": "지금"
-            default: "Now"
-            }
-        }
-        let totalMinutes = Int((seconds / 60).rounded())
-        let days = totalMinutes / 1440
-        let hours = (totalMinutes % 1440) / 60
-        let minutes = totalMinutes % 60
-        let units: (String, String, String) = switch language {
-        case "zh-Hant": ("日", "小時", "分鐘")
-        case "zh-Hans": ("天", "小时", "分钟")
-        case "ja": ("日", "時間", "分")
-        case "ko": ("일", "시간", "분")
-        default: ("d", "h", "m")
-        }
-        if days > 0 { return "\(days)\(units.0) \(hours)\(units.1)" }
-        if hours > 0 { return "\(hours)\(units.1) \(minutes)\(units.2)" }
-        return minutes > 0 ? "\(minutes)\(units.2)" : "<1\(units.2)"
-    }
-
-    static func language(for locale: Locale) -> String {
-        let identifier = locale.identifier.lowercased()
-        if identifier.hasPrefix("zh") {
-            return identifier.contains("hans") || identifier.contains("cn") || identifier.contains("sg")
-                ? "zh-Hans" : "zh-Hant"
-        }
-        if identifier.hasPrefix("ja") { return "ja" }
-        if identifier.hasPrefix("ko") { return "ko" }
-        return "en"
-    }
-}
-
-/// Vendor colour for rings and meters only — never marks, names or readings.
+/// Fixed tints for the widget meters and the Dynamic Island waveform.
 enum ActivityPalette {
-    // Widget extensions cannot import the app's ProviderPresentation; the tint
-    // table lives here so the extension, in-app previews and widget share it.
     static func quotaTint(_ provider: String?) -> Color {
         switch provider?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "claude": rgb(0xcc7c5e)

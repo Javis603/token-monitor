@@ -372,16 +372,19 @@ nonisolated private final class RangeFixtureProtocol: URLProtocol, @unchecked Se
 }
 
 extension MainAlignmentTests {
-    @Test func savedHubsMigrateAndSwitchCredentialsByURL() throws {
+    @Test func savedHubsKeepCredentialsScopedByURL() throws {
         let suite = "HubProfiles-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
         let keychain = MemoryHubSecret()
         let first = "https://home.example"
         let second = "https://work.example"
         defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(first, forKey: "hubURL")
-        keychain.save("home-fixture")
         let settings = ConnectionSettings(defaults: defaults, keychain: keychain)
+        #expect(settings.configuration == nil)
+        settings.editURL(first)
+        settings.secret = "home-fixture"
+        #expect(settings.save()?.secret == "home-fixture")
+        #expect(keychain.load() == nil)
         #expect(settings.configuration?.secret == "home-fixture")
         settings.addHub()
         #expect(settings.secret.isEmpty)

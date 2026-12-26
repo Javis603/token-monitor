@@ -65,21 +65,27 @@ struct SessionsView: View {
                 ConnectionStatusNotice(phase: store.connectionNoticePhase) { Task { await store.refresh() } }
                     .listRowInsets(EdgeInsets())
             }
-            if !entries.isEmpty {
-                let days = groupsByDay ? SessionDay.grouped(entries) : []
+            let days = groupsByDay ? SessionDay.grouped(entries) : []
+            Section {
+                if entries.isEmpty {
+                    emptyState
+                        .buttonStyle(.bordered)
+                        .listRowBackground(Color.clear)
+                } else if days.isEmpty {
+                    rows(entries, maximum: maximum, now: now)
+                }
+            } header: {
+                PeriodSectionHeader(period: sessionsPeriod, reading: reading)
+            }
+            .listSectionSpacing(days.isEmpty ? .default : .compact)
+            ForEach(days) { day in
                 Section {
-                    if days.isEmpty { rows(entries, maximum: maximum, now: now) }
+                    rows(day.entries, maximum: maximum, now: now)
                 } header: {
-                    PeriodSectionHeader(period: sessionsPeriod, reading: reading)
+                    dayTitle(day.start, now: now)
                 }
-                .listSectionSpacing(days.isEmpty ? .default : .compact)
-                ForEach(days) { day in
-                    Section {
-                        rows(day.entries, maximum: maximum, now: now)
-                    } header: {
-                        dayTitle(day.start, now: now)
-                    }
-                }
+            }
+            if !entries.isEmpty {
                 Section {} footer: {
                     if (usage.sessionDetailsOmitted ?? 0) > 0 {
                         Text("Some session details were omitted by the sending device. Usage totals still include them.")
@@ -88,9 +94,6 @@ struct SessionsView: View {
                     }
                 }
             }
-        }
-        .overlay {
-            if entries.isEmpty { emptyState }
         }
     }
 
@@ -102,7 +105,6 @@ struct SessionsView: View {
             NavigationLink(value: AppRoute.session(id: entry.id)) {
                 SessionRow(entry: entry, maximum: maximum, now: now)
             }
-            .navigationLinkIndicatorVisibility(.hidden)
         }
     }
 

@@ -39,8 +39,7 @@ final class LiveActivityRegistrationCoordinator {
     private var pendingCleanup: [LiveActivityBinding] = []
     private var operation: Task<Void, Never>?
     private struct Acknowledgement {
-        let pushToken: Data
-        let preferences: LiveActivityRegistrationPayload.Preferences
+        let payload: LiveActivityRegistrationPayload
         let pushEnabled: Bool
         let receivedAt: Date
     }
@@ -53,6 +52,13 @@ final class LiveActivityRegistrationCoordinator {
         self.client = client
         self.bindingStore = bindingStore
         do { pendingCleanup = try bindingStore.load() } catch { journalError = error }
+    }
+
+    // The subscription outlives individual activities. Its random ID is scoped
+    // to one opt-in at one Hub and survives token rotation and cold launches.
+    func savedStartID(at destination: HubConfiguration) -> String? {
+        guard !configured else { return nil }
+        return pendingCleanup.first { $0.configuration == destination && $0.id.hasPrefix("start-") }?.id
     }
 
     /// On cold launch, keep registrations still owned by an on-device activity
@@ -97,7 +103,7 @@ final class LiveActivityRegistrationCoordinator {
         scheduleCleanup()
     }
 
-    func register(activityID: String, pushToken: Data,
+    func register(activityID: String, pushToken: Data, startID: String? = nil,
                   preferences: TokenMonitorSharedPayload.Preferences) async throws -> Bool? {
         guard let configuration else { return nil }
         let generation = generation
@@ -114,9 +120,11 @@ final class LiveActivityRegistrationCoordinator {
             guard !self.pendingCleanup.contains(where: { $0.id == activityID && $0.configuration == configuration }) else {
                 throw HubClientError.invalidResponse
             }
-            let submitted = LiveActivityRegistrationPayload.Preferences(preferences)
-            if let last = self.acknowledged[activityID],
-               last.pushToken == pushToken, last.preferences == submitted,
+            let payload = LiveActivityRegistrationPayload(
+                activityID: activityID, token: pushToken.map { String(format: "%02x", $0) }.joined(),
+                showSessionNames: preferences.showSessionNames, startID: startID
+            )
+            if let last = self.acknowledged[activityID], last.payload == payload,
                Date.now.timeIntervalSince(last.receivedAt) < 900 {
                 return last.pushEnabled
             }
@@ -127,17 +135,15 @@ final class LiveActivityRegistrationCoordinator {
             self.bindings[activityID] = configuration
             try self.persistBindings()
             do {
-                let enabled = try await self.client.registerLiveActivity(
-                    activityID: activityID, pushToken: pushToken,
-                    preferences: preferences, configuration: configuration)
+                let enabled = try await self.client.registerLiveActivity(payload, configuration: configuration)
                 guard self.generation == generation,
                       self.bindings[activityID] == configuration else {
                     self.queueCleanup(activityID, configuration)
                     await self.cleanup()
                     return nil
                 }
-                self.acknowledged[activityID] = Acknowledgement(pushToken: pushToken,
-                    preferences: submitted, pushEnabled: enabled, receivedAt: .now)
+                self.acknowledged[activityID] = Acknowledgement(
+                    payload: payload, pushEnabled: enabled, receivedAt: .now)
                 return enabled
             } catch {
                 if self.generation != generation || self.bindings[activityID] != configuration {

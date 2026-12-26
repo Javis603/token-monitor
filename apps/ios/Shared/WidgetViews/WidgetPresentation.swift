@@ -12,21 +12,17 @@ nonisolated enum WidgetPresentation {
         return value.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)).locale(locale))
     }
 
-    static func usageCost(_ value: Double, unpricedTokens: Double?, displayCode: String, locale: Locale,
-                          compact: Bool = false) -> String {
-        let amount = currencyFromUSD(value, displayCode: displayCode, locale: locale, compact: compact)
+    static func usageCost(_ value: Double, unpricedTokens: Double?, displayCode: String, locale: Locale) -> String {
+        let amount = currencyFromUSD(value, displayCode: displayCode, locale: locale)
         guard (unpricedTokens ?? 0) > 0 else { return amount }
         return value > 0 ? amount + " + ?" : "—"
     }
 
-    static func currencyFromUSD(_ value: Double, displayCode: String, locale: Locale = .autoupdatingCurrent,
-                                compact: Bool = false) -> String {
-        currency(value, sourceCode: "USD", displayCode: displayCode, locale: locale, compact: compact)
+    static func currencyFromUSD(_ value: Double, displayCode: String, locale: Locale = .autoupdatingCurrent) -> String {
+        currency(value, sourceCode: "USD", displayCode: displayCode, locale: locale)
     }
 
-    /// `compact` drops the cents from amounts of 100 or more, for the Dynamic Island.
-    static func currency(_ value: Double, sourceCode: String, displayCode: String, locale: Locale = .autoupdatingCurrent,
-                         compact: Bool = false) -> String {
+    static func currency(_ value: Double, sourceCode: String, displayCode: String, locale: Locale = .autoupdatingCurrent) -> String {
         guard value.isFinite else { return "—" }
         let source = sourceCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         if source == "CREDITS" {
@@ -36,7 +32,7 @@ nonisolated enum WidgetPresentation {
         if let from = AppCurrency(rawValue: source), let to = AppCurrency(rawValue: display) {
             let converted = value / from.rateFromUSD * to.rateFromUSD
             let symbol = to.symbol
-            let digits = to == .jpy || to == .krw || (compact && abs(converted) >= 100) ? 0 : 2
+            let digits = to == .jpy || to == .krw ? 0 : 2
             return symbol + converted.formatted(
                 .number.grouping(.automatic).precision(.fractionLength(digits)).locale(locale)
             )

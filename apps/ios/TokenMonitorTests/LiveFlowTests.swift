@@ -68,6 +68,20 @@ struct LiveFlowTests {
         #expect(result.sessionLinks.count == 1)
     }
 
+    @Test func rowLabelsPreserveGraphLinksWithoutInventingSessionDevices() throws {
+        let result = graph([session("a"), session("b", device: "pc"), session("c", project: nil)],
+                           devices: [device("mac", tokens: 200), device("pc", tokens: 100), device("other", tokens: 10)])
+        let web = try #require(result.hubs.first)
+        #expect(result.linkedDeviceNames(for: web) == ["mac", "pc"])
+        let named = try #require(result.sessions.first { $0.id == "a" })
+        let unassigned = try #require(result.sessions.first { $0.id == "c" })
+        #expect(result.sessionContext(for: named) == "Web · Codex")
+        #expect(result.sessionContext(for: unassigned) == "Codex")
+        let byTool = graph([session("a", project: nil)], devices: [])
+        let toolSession = try #require(byTool.sessions.first)
+        #expect(byTool.sessionContext(for: toolSession) == "Codex")
+    }
+
     @Test func activeProjectsKeepTheirPlaceAndTotalsCountWhatIsLeftOut() {
         let entries = (0..<6).map { session("s\($0)", project: "p\($0)", tokens: Double($0 + 1) * 100, minutesAgo: 60) }
             + [session("live", project: "small", tokens: 1)]

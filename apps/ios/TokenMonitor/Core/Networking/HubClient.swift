@@ -23,9 +23,7 @@ extension HubDataClient {
 }
 
 nonisolated protocol LiveActivityClient: Sendable {
-    func registerLiveActivity(activityID: String, pushToken: Data,
-        preferences: TokenMonitorSharedPayload.Preferences,
-        configuration: HubConfiguration) async throws -> Bool
+    func registerLiveActivity(_ payload: LiveActivityRegistrationPayload, configuration: HubConfiguration) async throws -> Bool
     func unregisterLiveActivity(activityID: String, configuration: HubConfiguration) async throws
 }
 
@@ -90,20 +88,9 @@ actor HubClient: HubDataClient, LiveActivityClient {
     }
 
     func registerLiveActivity(
-        activityID: String,
-        pushToken: Data,
-        preferences: TokenMonitorSharedPayload.Preferences,
-        configuration: HubConfiguration
+        _ payload: LiveActivityRegistrationPayload, configuration: HubConfiguration
     ) async throws -> Bool {
-        let payload = LiveActivityRegistrationPayload(
-            activityID: activityID,
-            token: pushToken.map { String(format: "%02x", $0) }.joined(),
-            preferences: .init(preferences)
-        )
-        var request = request(
-            path: "api/live-activities/register",
-            configuration: configuration
-        )
+        var request = request(path: payload.path, configuration: configuration)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(payload)
@@ -319,33 +306,18 @@ actor HubClient: HubDataClient, LiveActivityClient {
 }
 
 /// Only data choices cross to the Hub; presentation stays in the app group.
-nonisolated struct LiveActivityRegistrationPayload: Encodable, Sendable {
-    struct Preferences: Encodable, Equatable, Sendable {
-        let hiddenLimitProviders: [String]
-        let providerIDs: [String]
-        let accountKeys: [String]
-
-        init(_ preferences: TokenMonitorSharedPayload.Preferences) {
-            hiddenLimitProviders = preferences.hiddenLimitProviders ?? []
-            providerIDs = preferences.liveLayout.referencedProviderIDs
-            accountKeys = preferences.liveLayout.referencedAccountKeys
-        }
-    }
-
+nonisolated struct LiveActivityRegistrationPayload: Encodable, Equatable, Sendable {
     let activityID: String
     let token: String
-    let preferences: Preferences
+    let showSessionNames: Bool
+    /// Update tokens link to the subscription so foreground starts suppress a duplicate push.
+    let startID: String?
+
+    var path: String {
+        activityID.hasPrefix("start-") ? "api/live-activities/register-start" : "api/live-activities/register"
+    }
 }
 
 nonisolated struct LiveActivityRegistrationResponse: Decodable, Sendable {
     let pushEnabled: Bool
-
-    private enum CodingKeys: String, CodingKey {
-        case pushEnabled
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        pushEnabled = try container.decodeIfPresent(Bool.self, forKey: .pushEnabled) ?? false
-    }
 }

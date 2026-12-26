@@ -73,6 +73,7 @@ struct PeriodVariantMenu: View {
                     dates
                     Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold))
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(.rect.inset(by: -12))
             }
             .buttonStyle(.plain)

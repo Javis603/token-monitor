@@ -229,7 +229,7 @@ struct WidgetShareMeter: View {
 
 // MARK: - Stat
 
-/// ActivityCaption-style label over a semibold reading; "—" for unknown.
+/// A caption over a semibold reading. Show "—" when the reading is unknown.
 struct WidgetStat: View {
     @Environment(\.widgetInk) private var ink
     let title: LocalizedStringKey
@@ -295,8 +295,7 @@ struct WidgetBreakdownRow: View {
 
 // MARK: - Limit window column
 
-/// ActivityWindowColumn's twin for snapshot windows: label leading secondary,
-/// value trailing semibold on one baseline, quota-tinted meter, reset caption.
+/// A quota window with its label and value on one baseline above the meter.
 struct WidgetWindowColumn: View {
     @Environment(\.widgetInk) private var ink
     let window: TokenMonitorSharedPayload.LimitWindow

@@ -48,14 +48,18 @@ nonisolated enum MetricFormatter {
         return known > 0 ? "\(usageCostFromUSD(known, currency: currency)) + ?" : "—"
     }
 
-    /// History uses the same explicit missing-price rule as live breakdowns.
+    /// Overview and history use the same missing-price rule as live breakdowns.
     /// A zero known subtotal with unpriced usage cannot be presented as free.
-    static func historyCostFromUSD(_ value: Double, unpricedTokens: Double?, currency: AppCurrency) -> String {
-        guard value.isFinite else { return "—" }
-        guard let unpricedTokens, unpricedTokens.isFinite, unpricedTokens > 0 else {
-            return currencyFromUSD(value, currency: currency)
+    static func historyCostFromUSD(_ value: Double?, unpricedTokens: Double?, currency: AppCurrency,
+                                   spokenIn locale: Locale? = nil) -> String {
+        let partial = (unpricedTokens ?? 0) > 0
+        guard let value, value.isFinite, !partial || value > 0 else {
+            return locale.map { String(localized: "No data", locale: $0) } ?? "—"
         }
-        return value > 0 ? "\(currencyFromUSD(value, currency: currency)) + ?" : "—"
+        let amount = currencyFromUSD(value, currency: currency)
+        guard partial else { return amount }
+        guard let locale else { return "\(amount) + ?" }
+        return String(localized: "\(amount), excluding unpriced usage", locale: locale)
     }
 
     static func currency(

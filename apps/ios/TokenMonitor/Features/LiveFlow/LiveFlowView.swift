@@ -15,8 +15,16 @@ struct LiveFlowView: View {
     let speeds: [String: Double]
 
     var body: some View {
+        if environment.liveFlowUsesRows {
+            rows
+        } else {
+            diagram
+        }
+    }
+
+    private var diagram: some View {
         let metrics = FlowMetrics(width: width, cardHeight: cardHeight, rows: [graph.devices.count, graph.hubs.count, graph.sessions.count])
-        VStack(spacing: 8) {
+        return VStack(spacing: 8) {
             captions(metrics)
             ZStack(alignment: .topLeading) {
                 if width > 0 {
@@ -89,10 +97,7 @@ struct LiveFlowView: View {
         let hubs = metrics.frames(graph.hubs.map(\.id), column: 1)
         ForEach(graph.hubs) { hub in
             FlowCard(route: route(hub), value: hub.tokens, title: hub.title, frame: hubs[hub.id], isActive: hub.active > 0) {
-                switch hub.kind {
-                case .project: Image(systemName: "folder").resizable().scaledToFit()
-                case let .tool(client): BrandMark(asset: ClientPresentation.assetName(for: client))
-                }
+                mark(hub)
             } footer: {
                 CompositionBar(values: hub.clients, height: 3)
             }
@@ -108,10 +113,97 @@ struct LiveFlowView: View {
         }
     }
 
+    @ViewBuilder private func mark(_ hub: LiveFlowGraph.Hub) -> some View {
+        switch hub.kind {
+        case .project: Image(systemName: "folder").resizable().scaledToFit()
+        case let .tool(client): BrandMark(asset: ClientPresentation.assetName(for: client))
+        }
+    }
+
     private func route(_ hub: LiveFlowGraph.Hub) -> AppRoute {
         switch hub.kind {
         case let .project(key): key.map { .project($0, period: .today) } ?? .projects
         case .tool: .tools
+        }
+    }
+
+    // MARK: - Large text and VoiceOver
+
+    /// Keep the same ranked items and destinations. A session names its project
+    /// or tool, and each project or tool lists the devices linked to it.
+    private var rows: some View {
+        SurfaceCard {
+            VStack(spacing: 12) {
+                FlowGroup(title: "Devices", total: graph.totals.devices, items: graph.devices, route: { _ in .devices }) { device in
+                    UsageRow(title: device.name, value: tokens(device.tokens)) {
+                        DeviceMark(platform: device.platform)
+                    } detail: {
+                        if let speed = speeds[device.id], speed > 0 {
+                            Text(verbatim: "\(MetricFormatter.tokens(speed.rounded())) tok/s")
+                        }
+                    } status: {
+                        if device.isStale { Text("Offline") }
+                        else if device.active > 0 { Text("Active") }
+                    }
+                }
+                FlowGroup(title: graph.groupsByTool ? "Tools" : "Projects", total: graph.totals.hubs,
+                          items: graph.hubs, route: route) { hub in
+                    UsageRow(title: hub.title, value: tokens(hub.tokens)) {
+                        mark(hub)
+                    } detail: {
+                        let names = graph.linkedDeviceNames(for: hub)
+                        if !names.isEmpty { Text(verbatim: names.joined(separator: " · ")) }
+                    } status: {
+                        if hub.active > 0 { Text("Active") }
+                    }
+                }
+                FlowGroup(title: "Sessions", total: graph.totals.sessions, items: graph.sessions,
+                          route: { .session(id: $0.id, period: .today) }, expanded: true) { session in
+                    UsageRow(title: session.title, value: tokens(session.tokens)) {
+                        BrandMark(asset: ClientPresentation.assetName(for: session.client))
+                    } detail: {
+                        Text(verbatim: graph.sessionContext(for: session))
+                    } status: {
+                        SessionStatusLabel(state: session.state, session: nil, now: .now)
+                    }
+                }
+            }
+        }
+    }
+
+    private func tokens(_ amount: Double?) -> String {
+        guard let amount else { return String(localized: "No data", locale: environment.locale) }
+        return String(localized: "\(MetricFormatter.tokens(amount)) tokens", locale: environment.locale)
+    }
+}
+
+private struct FlowGroup<Item: Identifiable, Row: View>: View {
+    let title: LocalizedStringKey
+    let total: Int
+    let items: [Item]
+    let route: (Item) -> AppRoute
+    @State var expanded = false
+    @ViewBuilder let row: (Item) -> Row
+
+    var body: some View {
+        if !items.isEmpty {
+            DisclosureGroup(isExpanded: $expanded) {
+                VStack(spacing: 12) {
+                    ForEach(items) { item in
+                        NavigationLink(value: route(item)) {
+                            row(item)
+                                .frame(minHeight: DesignTokens.controlHeight)
+                                .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .navigationLinkIndicatorVisibility(.visible)
+                    }
+                }
+            } label: {
+                LabeledContent(title, value: total, format: .number)
+                    .frame(minHeight: DesignTokens.controlHeight)
+                    .contentShape(.rect)
+            }
         }
     }
 }

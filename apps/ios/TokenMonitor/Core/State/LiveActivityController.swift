@@ -1,6 +1,7 @@
 import ActivityKit
 import Foundation
 import Observation
+import UIKit
 
 // ActivityKit exposes these async calls as concurrent while Activity remains a
 // framework-owned reference type without a Sendable annotation. Keep the
@@ -30,34 +31,157 @@ final class LiveActivityController {
     private(set) var remoteUpdatesEnabled = false
     private(set) var remoteUpdateMessage: String?
 
+    private(set) var activitiesAllowed = ActivityAuthorizationInfo().areActivitiesEnabled
+    private(set) var automaticStartEnabled = false
+    private var startID: String?
+    private var startToken: Data?
+    @ObservationIgnored private var startUpdates: Task<Void, Never>?
+    @ObservationIgnored private var activityUpdates: Task<Void, Never>?
+    @ObservationIgnored private var authorizationUpdates: Task<Void, Never>?
     private let registrations: LiveActivityRegistrationCoordinator
     private var configuration: HubConfiguration?
     private var configured = false
     private var generation = UUID()
     private var endingTask: Task<Void, Never>?
     private var latestPreferences = TokenMonitorSharedPayload.Preferences.default
-    private var pushTokens: [String: Data] = [:]
-    private var tokenTasks: [String: Task<Void, Never>] = [:]
+    private var dismissed = false
+    private var activityToken: Data?
+    private var observedID: String?
+    @ObservationIgnored private var tokenUpdates: Task<Void, Never>?
+    @ObservationIgnored private var stateUpdates: Task<Void, Never>?
+
+    private static var activities: [Activity<TokenMonitorActivityAttributes>] {
+        Activity<TokenMonitorActivityAttributes>.activities.filter {
+            $0.activityState != .ended && $0.activityState != .dismissed
+        }
+    }
 
     init(client: any LiveActivityClient = HubClient(),
          bindingStore: any LiveActivityBindingStore = KeychainLiveActivityBindingStore()) {
         registrations = LiveActivityRegistrationCoordinator(client: client, bindingStore: bindingStore)
-        isActive = !Activity<TokenMonitorActivityAttributes>.activities.isEmpty
+        refreshStatus()
     }
 
-    func refreshStatus() { isActive = !Activity<TokenMonitorActivityAttributes>.activities.isEmpty }
+    deinit {
+        startUpdates?.cancel()
+        activityUpdates?.cancel()
+        authorizationUpdates?.cancel()
+        tokenUpdates?.cancel()
+        stateUpdates?.cancel()
+    }
+
+    func refreshStatus() {
+        isActive = !Self.activities.isEmpty
+        if !isActive {
+            remoteUpdatesEnabled = false
+            remoteUpdateMessage = nil
+        }
+    }
 
     func configure(_ configuration: HubConfiguration?) {
         guard !configured || self.configuration != configuration else { return }
         latestPreferences = (try? SharedSnapshotStore().load().preferences) ?? .default
-        let active = Activity<TokenMonitorActivityAttributes>.activities
-        let restored = registrations.restore(Set(active.map(\.id)), at: configuration)
+        resetSubscription()
+        let authorization = ActivityAuthorizationInfo()
+        activitiesAllowed = authorization.areActivitiesEnabled
+        let active = Self.activities
+        var ids = Set<String>()
+        if let configuration, latestPreferences.liveActivityEnabled, activitiesAllowed {
+            startID = registrations.savedStartID(at: configuration) ?? Self.newStartID()
+            ids = Set(active.map(\.id))
+            if let startID { ids.insert(startID) }
+        }
+        let restored = registrations.restore(ids, at: configuration)
         configured = true
         generation = UUID()
         self.configuration = configuration
         registrations.configure(configuration)
-        retireActivities(keeping: restored)
-        for activity in active where restored.contains(activity.id) { observePushToken(for: activity) }
+        // A cold remote start has no update-token journal entry yet. Its
+        // attributes must match the subscription restored for this exact Hub.
+        let owner = active.first {
+            Self.belongsToCurrentHub(activityID: $0.id, remoteStartID: $0.attributes.startID,
+                                     startID: startID, restored: restored)
+        }
+        retireActivities(keeping: owner?.id)
+        if let owner { observe(owner) }
+        observeSystem(authorization)
+        subscribeIfNeeded()
+    }
+
+    nonisolated static func belongsToCurrentHub(
+        activityID: String, remoteStartID: String?, startID: String?, restored: Set<String>
+    ) -> Bool {
+        if let remoteStartID { return remoteStartID == startID && restored.contains(remoteStartID) }
+        return restored.contains(activityID)
+    }
+
+    private static func newStartID() -> String { "start-" + UUID().uuidString }
+
+    private func observeSystem(_ authorization: ActivityAuthorizationInfo) {
+        guard activityUpdates == nil else { return }
+        activityUpdates = Task { [weak self] in
+            for await activity in Activity<TokenMonitorActivityAttributes>.activityUpdates {
+                guard let self, !Task.isCancelled else { return }
+                guard let owner = activity.attributes.startID, self.observedID != activity.id,
+                      activity.activityState != .ended, activity.activityState != .dismissed else { continue }
+                // A delayed start from the previous Hub or a race with a local
+                // start must never attach a second activity to this Hub.
+                guard owner == self.startID, self.latestPreferences.liveActivityEnabled,
+                      !Self.activities.contains(where: { $0.id == self.observedID }) else {
+                    await ActivityReference(activity: activity).end(nil, dismissalPolicy: .immediate)
+                    continue
+                }
+                // The Hub can see an idle interval while the app is suspended.
+                // A new start from this subscription begins a new session.
+                self.dismissed = false
+                self.observe(activity)
+                self.refreshStatus()
+            }
+        }
+        authorizationUpdates = Task { [weak self] in
+            for await enabled in authorization.activityEnablementUpdates {
+                guard let self, !Task.isCancelled else { return }
+                self.activitiesAllowed = enabled
+                if enabled {
+                    self.subscribeIfNeeded()
+                } else {
+                    self.resetSubscription()
+                    self.registrations.retireAll()
+                    await self.endAll()
+                }
+            }
+        }
+    }
+
+    private func resetSubscription() {
+        dismissed = false
+        startUpdates?.cancel()
+        startUpdates = nil
+        startID = nil
+        startToken = nil
+        automaticStartEnabled = false
+    }
+
+    private func subscribeIfNeeded() {
+        guard configuration != nil, latestPreferences.liveActivityEnabled, startUpdates == nil, activitiesAllowed else { return }
+        let id = startID ?? Self.newStartID()
+        startID = id
+        startToken = Activity<TokenMonitorActivityAttributes>.pushToStartToken
+        startUpdates = Task { [weak self] in
+            await self?.registerStartToken()
+            for await token in Activity<TokenMonitorActivityAttributes>.pushToStartTokenUpdates {
+                guard let self, !Task.isCancelled, self.startID == id else { return }
+                self.startToken = token
+                await self.registerStartToken()
+            }
+        }
+    }
+
+    private func registerStartToken() async {
+        guard let id = startID, let token = startToken, latestPreferences.liveActivityEnabled else { return }
+        let enabled = try? await registrations.register(activityID: id, pushToken: token, preferences: latestPreferences)
+        guard startID == id, startToken == token else { return }
+        automaticStartEnabled = enabled == true
     }
 
     func setEnabled(
@@ -67,88 +191,73 @@ final class LiveActivityController {
     ) async {
         latestPreferences = preferences
         if enabled {
-            guard canPublish, let snapshot else {
+            guard canPublish else {
                 errorMessage = String(localized: "Connect to a Hub before starting Live Activity.")
                 return
             }
             await update(snapshot: snapshot, preferences: preferences)
         } else {
+            resetSubscription()
+            registrations.retireAll()
             await endAll()
         }
     }
 
     func update(
-        snapshot: TokenMonitorSharedPayload.Snapshot,
-        preferences: TokenMonitorSharedPayload.Preferences
+        snapshot: TokenMonitorSharedPayload.Snapshot?,
+        preferences: TokenMonitorSharedPayload.Preferences,
+        userInitiated: Bool = false
     ) async {
-        guard preferences.liveActivityEnabled, canPublish else {
+        guard preferences.liveActivityEnabled, canPublish, activitiesAllowed else {
             return
         }
         let generation = generation
-        await endingTask?.value
-        guard self.generation == generation, !Task.isCancelled else { return }
         latestPreferences = preferences
-        let state = Self.contentState(snapshot: snapshot, preferences: preferences)
-        let content = ActivityContent(
-            state: state,
-            staleDate: state.sourceStale == true ? .distantPast : state.updatedAt.addingTimeInterval(900)
-        )
-        do {
-            let activities = Activity<TokenMonitorActivityAttributes>.activities
-            if activities.isEmpty {
-                // Unsigned/debug builds lack `aps-environment`, which makes a
-                // `pushType: .token` request throw outright. Fall back to a
-                // local-only activity so the surfaces still run.
-                let attributes = TokenMonitorActivityAttributes(title: "Token Monitor")
-                let activity: Activity<TokenMonitorActivityAttributes>
-                do {
-                    activity = try Activity.request(
-                        attributes: attributes,
-                        content: content,
-                        pushType: .token
-                    )
-                } catch {
-                    activity = try Activity.request(
-                        attributes: attributes,
-                        content: content
-                    )
-                }
-                observePushToken(for: activity)
-                if let pushToken = activity.pushToken {
-                    pushTokens[activity.id] = pushToken
-                    await registerPushToken(
-                        pushToken,
-                        activityID: activity.id,
-                        preferences: preferences
-                    )
-                } else {
-                    remoteUpdateMessage = String(localized: "Waiting for an APNs push token.")
-                }
-            } else {
-                for activity in activities {
-                    await ActivityReference(activity: activity).update(content)
-                    guard self.generation == generation, !Task.isCancelled else { return }
-                    observePushToken(for: activity)
-                    if let pushToken = pushTokens[activity.id] ?? activity.pushToken {
-                        pushTokens[activity.id] = pushToken
-                        await registerPushToken(
-                            pushToken,
-                            activityID: activity.id,
-                            preferences: preferences
-                        )
-                    } else {
-                        remoteUpdateMessage = String(localized: "Waiting for an APNs push token.")
-                    }
-                }
+        subscribeIfNeeded()
+        await endingTask?.value
+        guard self.generation == generation, !Task.isCancelled, latestPreferences == preferences else { return }
+        let state = snapshot.map { Self.contentState(snapshot: $0, preferences: preferences) }
+        // Acknowledging a start token is not evidence that iOS received a
+        // push. Foreground reconciliation must never wait on the network.
+        if userInitiated || state?.isConfirmedIdle == true { dismissed = false }
+        let existing = Self.activities.first { $0.id == observedID }
+        let action = Self.action(for: state, hasActivity: existing != nil,
+                                 foreground: UIApplication.shared.applicationState == .active,
+                                 dismissed: dismissed)
+        errorMessage = nil
+        switch action {
+        case .wait:
+            refreshStatus()
+        case .end:
+            await endAll()
+        case .start:
+            guard let state, Self.activities.isEmpty else { return }
+            let attributes = TokenMonitorActivityAttributes()
+            let content = Self.content(for: state)
+            do {
+                // Unsigned builds without aps-environment support local updates only.
+                let remote = try? Activity.request(attributes: attributes, content: content, pushType: .token)
+                let activity = try remote ?? Activity.request(attributes: attributes, content: content)
+                observe(activity)
+                isActive = true
+            } catch {
+                errorMessage = error.localizedDescription
+                isActive = false
             }
-            guard self.generation == generation, !Task.isCancelled else { return }
-            errorMessage = nil
-            isActive = true
-        } catch {
-            guard self.generation == generation, !Task.isCancelled else { return }
-            errorMessage = error.localizedDescription
-            isActive = false
+        case .update:
+            guard let activity = existing else { return }
+            let current = activity.content
+            // Privacy changes must reach a restored card even while offline.
+            if let next = state.map(Self.content) ?? Self.redaction(of: current, preferences: preferences),
+               Self.needsUpdate(from: current.state, to: next.state) {
+                await ActivityReference(activity: activity).update(next)
+            }
+            guard self.generation == generation, !Task.isCancelled, observedID == activity.id else { return }
+            if let token = activityToken ?? activity.pushToken {
+                await registerPushToken(token, activityID: activity.id, preferences: latestPreferences)
+            }
         }
+        await registerStartToken()
     }
 
     private var canPublish: Bool {
@@ -162,12 +271,17 @@ final class LiveActivityController {
         await endingTask?.value
     }
 
-    private func retireActivities(keeping restored: Set<String> = []) {
-        if restored.isEmpty { registrations.retireAll() }
-        tokenTasks.values.forEach { $0.cancel() }
-        tokenTasks.removeAll()
-        pushTokens.removeAll()
-        let activities = Activity<TokenMonitorActivityAttributes>.activities.filter { !restored.contains($0.id) }.map { ActivityReference(activity: $0) }
+    private func stopObserving() {
+        tokenUpdates?.cancel()
+        stateUpdates?.cancel()
+        observedID = nil
+        activityToken = nil
+    }
+
+    private func retireActivities(keeping owner: String? = nil) {
+        stopObserving()
+        let activities = Activity<TokenMonitorActivityAttributes>.activities
+            .filter { $0.id != owner }.map { ActivityReference(activity: $0) }
         for reference in activities { registrations.retire(activityID: reference.activity.id) }
         let previous = endingTask
         endingTask = Task {
@@ -177,29 +291,46 @@ final class LiveActivityController {
             }
         }
         errorMessage = nil
-        isActive = !restored.isEmpty
+        isActive = owner != nil
         remoteUpdatesEnabled = false
         remoteUpdateMessage = nil
     }
 
-    private func observePushToken(
-        for activity: Activity<TokenMonitorActivityAttributes>
-    ) {
-        guard tokenTasks[activity.id] == nil else {
-            return
-        }
+    private func observe(_ activity: Activity<TokenMonitorActivityAttributes>) {
         let activityID = activity.id
+        guard observedID != activityID else { return }
+        if let observedID { registrations.retire(activityID: observedID) }
+        stopObserving()
+        observedID = activityID
+        if activity.pushToken == nil {
+            remoteUpdateMessage = String(localized: "Waiting for an APNs push token.")
+        }
         let generation = generation
-        tokenTasks[activityID] = Task { [weak self] in
+        tokenUpdates = Task { [weak self] in
+            if let token = activity.pushToken, let self, self.generation == generation, !Task.isCancelled {
+                self.activityToken = token
+                await self.registerPushToken(token, activityID: activityID, preferences: self.latestPreferences)
+            }
             for await pushToken in activity.pushTokenUpdates {
                 guard let self, self.generation == generation, !Task.isCancelled else { return }
-                self.pushTokens[activityID] = pushToken
+                self.activityToken = pushToken
                 self.remoteUpdateMessage = nil
                 await self.registerPushToken(
                     pushToken,
                     activityID: activityID,
                     preferences: self.latestPreferences
                 )
+            }
+        }
+        stateUpdates = Task { [weak self] in
+            // APNs can end an Activity without a local empty Hub frame.
+            for await status in activity.activityStateUpdates where status == .ended || status == .dismissed {
+                guard let self, self.generation == generation, !Task.isCancelled else { return }
+                self.dismissed = status == .dismissed
+                self.stopObserving()
+                self.registrations.retire(activityID: activityID)
+                self.refreshStatus()
+                return
             }
         }
     }
@@ -217,140 +348,63 @@ final class LiveActivityController {
             let result = try await registrations.register(
                 activityID: activityID,
                 pushToken: pushToken,
+                startID: startID,
                 preferences: preferences
             )
-            guard self.generation == generation, !Task.isCancelled, let pushEnabled = result else { return }
+            guard self.generation == generation, observedID == activityID, !Task.isCancelled, let pushEnabled = result else { return }
             remoteUpdatesEnabled = pushEnabled
             remoteUpdateMessage = pushEnabled
                 ? nil
                 : String(localized: "Hub accepted the Activity, but APNs remote updates are not configured.")
         } catch {
-            guard self.generation == generation, !Task.isCancelled else { return }
+            guard self.generation == generation, observedID == activityID, !Task.isCancelled else { return }
             remoteUpdatesEnabled = false
-            // A Hub without the live-activities route answers 404 — the fix is
-            // deploying a current Worker, not reconnecting.
-            if case .httpStatus(404) = error as? HubClientError {
-                remoteUpdateMessage = String(
-                    localized: "This Hub doesn't support Live Activity push yet. Deploy the latest Worker with APNs configured to get background updates."
-                )
-            } else {
-                remoteUpdateMessage = String(
-                    localized: "Hub registration failed; remote updates are unavailable."
-                )
-            }
+            remoteUpdateMessage = String(localized: "Hub registration failed; remote updates are unavailable.")
         }
     }
 
-    /// Structured ContentState v4 — the same record selection as
-    /// `buildLiveActivityContentState` in `src/shared/liveActivity.js`, so the
-    /// locally driven and APNs-driven updates draw the same thing. The snapshot
-    /// limits arrive already ordered and filtered by the user's hidden list.
+    nonisolated enum Action { case wait, start, update, end }
+
+    /// Only a complete, fresh observation can establish either edge of a session.
+    nonisolated static func action(for state: ActivityState?, hasActivity: Bool, foreground: Bool,
+                                  dismissed: Bool = false) -> Action {
+        guard let state, state.isReliable else {
+            return hasActivity ? .update : .wait
+        }
+        guard state.agents.count > 0 else { return hasActivity ? .end : .wait }
+        if hasActivity { return .update }
+        return foreground && !dismissed ? .start : .wait
+    }
+
+    nonisolated static func needsUpdate(from old: ActivityState, to new: ActivityState) -> Bool {
+        old.agents != new.agents || old.sourceStale != new.sourceStale
+            || new.updatedAt.timeIntervalSince(old.updatedAt) >= 4 * 60
+    }
+
     nonisolated static func contentState(
         snapshot: TokenMonitorSharedPayload.Snapshot,
         preferences: TokenMonitorSharedPayload.Preferences,
         now: Date = .now
-    ) -> TokenMonitorActivityAttributes.ContentState {
-        typealias State = TokenMonitorActivityAttributes.ContentState
-        func periodUsage(_ usage: TokenMonitorSharedPayload.Usage) -> State.PeriodUsage {
-            State.PeriodUsage(
-                tokens: usage.tokens.isFinite ? usage.tokens : nil,
-                costUSD: usage.cost.isFinite ? usage.cost : nil,
-                unpricedTokens: usage.unpricedTokens,
-                outputTPS: usage.outputTokensPerSecond.map { ($0 * 10).rounded() / 10 }
-            )
-        }
-        let sourceDate = snapshot.updatedAt <= now ? snapshot.updatedAt : .distantPast
-        let sourceStale = snapshot.sourceStale == true
-            || sourceDate == .distantPast
-            || now.timeIntervalSince(sourceDate) >= 900
-        let limits = selectedLimits(
-            snapshot.visibleLimits(for: preferences),
-            providerIDs: preferences.liveLayout.referencedProviderIDs,
-            accountKeys: preferences.liveLayout.referencedAccountKeys,
-            recentClient: snapshot.recent?.client
+    ) -> ActivityState {
+        let source = snapshot.updatedAt <= now ? snapshot.updatedAt : .distantPast
+        let state = ActivityState(
+            updatedAt: source,
+            sourceStale: snapshot.sourceStale == true || now.timeIntervalSince(source) >= 900,
+            agents: snapshot.agents ?? .init(running: 0, clients: [], incomplete: true)
         )
-        return State(
-            updatedAt: sourceDate,
-            sourceStale: sourceStale,
-            usage: State.Usage(today: periodUsage(snapshot.today), month: periodUsage(snapshot.month)),
-            recent: snapshot.recent,
-            quotas: limits.map { limit in
-                State.Quota(
-                    providerID: limit.providerID,
-                    accountKey: limit.accountKey,
-                    region: limit.region,
-                    planLabel: limit.planLabel,
-                    updatedAt: limit.updatedAt,
-                    stale: limit.sourceStale == true || (limit.status ?? "ok") != "ok",
-                    windows: limit.windows.prefix(3).map { window in
-                        .init(
-                            label: window.label,
-                            kind: window.kind,
-                            remainingPercent: window.remainingPercent,
-                            resetsAt: window.resetAt,
-                            windowMinutes: window.windowMinutes,
-                            creditsAmount: window.amount,
-                            creditsCurrency: window.currency
-                        )
-                    }
-                )
-            },
-            agents: snapshot.agents ?? .none
-        ).fittingBudget(providerIDs: preferences.liveLayout.referencedProviderIDs,
-                        accountKeys: preferences.liveLayout.referencedAccountKeys)
+        return (preferences.showSessionNames ? state : state.hidingNames()).fittingBudget()
     }
 
-    /// Ranking shared with the Hub: healthy (`ok`, non-stale) providers first,
-    /// lowest canonical remaining wins, ties and meterless rows fall back to the
-    /// default catalog order.
-    nonisolated static func rankedLimits(
-        _ limits: [TokenMonitorSharedPayload.Limit]
-    ) -> [TokenMonitorSharedPayload.Limit] {
-        func remaining(_ limit: TokenMonitorSharedPayload.Limit) -> Double? {
-            limit.windows.compactMap(\.remainingPercent).min()
-        }
-        func catalogRank(_ limit: TokenMonitorSharedPayload.Limit) -> Int {
-            LimitProviderOrder.defaultOrder.firstIndex(of: limit.providerID)
-                ?? LimitProviderOrder.defaultOrder.count
-        }
-        func ordered(_ left: TokenMonitorSharedPayload.Limit, _ right: TokenMonitorSharedPayload.Limit) -> Bool {
-            switch (remaining(left), remaining(right)) {
-            case let (left?, right?) where left != right: left < right
-            case (_?, nil): true
-            case (nil, _?): false
-            default: catalogRank(left) < catalogRank(right)
-            }
-        }
-        let healthy = { (limit: TokenMonitorSharedPayload.Limit) in
-            (limit.status ?? "ok") == "ok" && limit.sourceStale != true
-        }
-        return limits.filter(healthy).sorted(by: ordered)
-            + limits.filter { !healthy($0) }.sorted(by: ordered)
+    nonisolated static func content(for state: ActivityState) -> ActivityContent<ActivityState> {
+        ActivityContent(state: state, staleDate: state.isReliable ? state.updatedAt.addingTimeInterval(900) : .distantPast)
     }
 
-    /// The records a push carries: the three most constrained, then each named
-    /// provider's lowest accounts, named accounts and the recent client's records.
-    nonisolated static func selectedLimits(
-        _ limits: [TokenMonitorSharedPayload.Limit],
-        providerIDs: [String],
-        accountKeys: [String],
-        recentClient: String?
-    ) -> [TokenMonitorSharedPayload.Limit] {
-        let ranked = rankedLimits(limits)
-        var selected: [TokenMonitorSharedPayload.Limit] = []
-        func add(_ limit: TokenMonitorSharedPayload.Limit?) {
-            guard let limit, selected.count < 8, !selected.contains(where: { $0.id == limit.id }) else { return }
-            selected.append(limit)
-        }
-        for key in accountKeys {
-            add(ranked.first {
-                $0.accountKey == key || ActivitySource.selectionKey(provider: $0.providerID, accountKey: $0.accountKey, region: $0.region) == key
-            })
-        }
-        ranked.prefix(3).forEach(add)
-        let named = providerIDs + [recentClient].compactMap(\.self)
-        for id in named { add(ranked.first { $0.providerID == id }) }
-        for id in named { ranked.filter { $0.providerID == id }.prefix(3).forEach(add) }
-        return ranked.filter { limit in selected.contains { $0.id == limit.id } }
+    nonisolated static func redaction(
+        of current: ActivityContent<ActivityState>, preferences: TokenMonitorSharedPayload.Preferences
+    ) -> ActivityContent<ActivityState>? {
+        guard !preferences.showSessionNames else { return nil }
+        let hidden = current.state.hidingNames()
+        guard hidden != current.state else { return nil }
+        return ActivityContent(state: hidden, staleDate: current.staleDate)
     }
 }

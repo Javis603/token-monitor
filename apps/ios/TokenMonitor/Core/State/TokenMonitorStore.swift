@@ -11,6 +11,10 @@ final class TokenMonitorStore {
         didSet { updateConnectionNotice() }
     }
     private(set) var connectionNoticePhase: ConnectionPhase = .live
+    @ObservationIgnored var isInBackground = false {
+        didSet { updateConnectionNotice() }
+    }
+    @ObservationIgnored private var pendingFailure: ConnectionPhase?
     @ObservationIgnored private var connectionNoticeTask: Task<Void, Never>?
     @ObservationIgnored private let connectionNoticeDelay: Duration
     @ObservationIgnored private var accountTask: Task<Void, Never>?
@@ -36,7 +40,7 @@ final class TokenMonitorStore {
             let projects: Int
         }
         let omissions: [String: Omissions]
-        let refresh: Int
+        var refresh: Int
     }
     private var fixedReadings: [UsagePeriodKey: RangeReading] = [:]
     private var rangeRefresh = 0
@@ -65,6 +69,14 @@ final class TokenMonitorStore {
                             }), refresh: rangeRefresh)
     }
 
+    /// A refresh requests another fetch. Only a change of source, date or
+    /// revision should invalidate the readings already on screen.
+    private func cachedRange(_ period: UsagePeriodKey) -> RangeReading? {
+        guard let reading = fixedReadings[period], var request = rangeRequest(period) else { return nil }
+        request.refresh = reading.key.refresh
+        return request == reading.key ? reading : nil
+    }
+
     func loadRange(_ period: UsagePeriodKey) async {
         guard let request = rangeRequest(period), fixedReadings[period]?.key != request,
               let configuration, let devices = stats?.devices else { return }
@@ -76,6 +88,9 @@ final class TokenMonitorStore {
             guard let revision = request.revisions[device.id] else { continue }
             readings[device.id] = try? await client.fetchFixedRange(period, device: device, revision: revision,
                                                                     now: now, configuration: configuration)
+        }
+        if let previous = cachedRange(period) {
+            readings.merge(previous.devices) { fresh, _ in fresh }
         }
         if period.isFixed, readings.count < devices.count, !Task.isCancelled {
             let records = (try? await client.fetchDevices(configuration: configuration)) ?? []
@@ -96,12 +111,11 @@ final class TokenMonitorStore {
 
     func usageDevices(for period: UsagePeriodKey) -> [DeviceSnapshot] {
         guard period.isFixed else { return stats?.usageDevices(for: period) ?? [] }
-        let reading = fixedReadings[period]
-        let current = reading?.key == rangeRequest(period)
+        let reading = cachedRange(period)
         return (stats?.devices ?? []).map { original in
             var device = original
             var periods = device.periods ?? [:]
-            periods[period.rawValue] = current ? reading?.devices[device.id] : nil
+            periods[period.rawValue] = reading?.devices[device.id]
             device.periods = periods
             return device
         }.sorted { ($0.period(period).totalTokens ?? -1) > ($1.period(period).totalTokens ?? -1) }
@@ -156,30 +170,31 @@ final class TokenMonitorStore {
         aliasTask?.cancel()
     }
 
-    /// Keep transport retries truthful without flashing or resizing reading pages.
+    /// Time suspended doesn't count toward the offline warning. Give the
+    /// foreground refresh a chance to recover a dropped stream first.
     private func updateConnectionNotice() {
         switch phase {
         case .idle, .live:
-            connectionNoticeTask?.cancel()
-            connectionNoticeTask = nil
+            pendingFailure = nil
             connectionNoticePhase = .live
         case .connecting:
-            // Retain an already-visible offline notice throughout retry attempts.
-            // Initial loading has its own full-page state when there is no snapshot.
             break
         case .failed:
-            guard stats != nil, connectionNoticeTask == nil,
-                  connectionNoticePhase == .live else { return }
-            let delay = connectionNoticeDelay
-            let generation = generation
-            let failure = phase
-            connectionNoticeTask = Task { [weak self] in
-                do { try await Task.sleep(for: delay) } catch { return }
-                guard let self, self.isCurrent(generation), self.stats != nil,
-                      self.phase != .live && self.phase != .idle else { return }
-                self.connectionNoticePhase = failure
-                self.connectionNoticeTask = nil
-            }
+            if stats != nil { pendingFailure = phase }
+        }
+        guard !isInBackground, let failure = pendingFailure else {
+            connectionNoticeTask?.cancel()
+            connectionNoticeTask = nil
+            return
+        }
+        guard connectionNoticeTask == nil, connectionNoticePhase == .live else { return }
+        let delay = connectionNoticeDelay
+        let generation = generation
+        connectionNoticeTask = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, self.isCurrent(generation) else { return }
+            self.connectionNoticePhase = failure
+            self.connectionNoticeTask = nil
         }
     }
 
@@ -232,7 +247,7 @@ final class TokenMonitorStore {
     }
 
     func displayPeriod(_ period: UsagePeriodKey) -> UsagePeriod {
-        if period.isFixed, fixedReadings[period]?.key != rangeRequest(period) { return .unknown }
+        if period.isFixed, cachedRange(period) == nil { return .unknown }
         return displayPeriods[period.rawValue] ?? stats?.period(period) ?? .unknown
     }
 
@@ -270,10 +285,10 @@ final class TokenMonitorStore {
         return snapshot
     }
 
-    func systemSurfaceSnapshot(limitProviderOrder: [String], hiddenLimitProviders: Set<String>) -> TokenMonitorSharedPayload.Snapshot? {
+    func systemSurfaceSnapshot(limitProviderOrder: [String], hiddenLimitProviders: Set<String>, showSessionNames: Bool = false) -> TokenMonitorSharedPayload.Snapshot? {
         guard configuration != nil, let stats else { return nil }
         return .make(stats: surfaceStats(stats), history: currentHistory, limitProviderOrder: limitProviderOrder,
-                     hiddenLimitProviders: hiddenLimitProviders)
+                     hiddenLimitProviders: hiddenLimitProviders, showSessionNames: showSessionNames)
     }
 
     func liveOutputRate(at date: Date = .now) -> LiveTokenRateTracker.Reading? {
@@ -288,7 +303,8 @@ final class TokenMonitorStore {
         for (name, omitted) in stats.sessionDetailsOmitted ?? [:] {
             periods[name]?.sessionDetailsOmitted = omitted
         }
-        for (key, reading) in fixedReadings where reading.key == rangeRequest(key) {
+        for key in fixedReadings.keys {
+            guard let reading = cachedRange(key) else { continue }
             if key.isFixed {
                 periods[key.rawValue] = reading.aggregate
             } else {
@@ -425,6 +441,7 @@ final class TokenMonitorStore {
         requestedHistoryRevision = nil
         connectionNoticeTask?.cancel()
         connectionNoticeTask = nil
+        pendingFailure = nil
         connectionNoticePhase = .live
         generation = UUID()
         pagedProjects = [:]

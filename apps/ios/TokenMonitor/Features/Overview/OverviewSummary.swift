@@ -11,6 +11,7 @@ struct OverviewSummary: View {
     @State private var showsCacheNote = false
 
     private var period: UsagePeriod { store.currentPeriod }
+    private var stacked: Bool { dynamicTypeSize > .xLarge }
 
     var body: some View {
         @Bindable var store = store
@@ -21,10 +22,13 @@ struct OverviewSummary: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                     total
-                    HStack(spacing: 8) {
+                    let layout = stacked
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+                        : AnyLayout(HStackLayout(spacing: 8))
+                    layout {
                         cost
                         if preferences.showsLiveTokenRate {
-                            Spacer(minLength: 0)
+                            if !stacked { Spacer(minLength: 0) }
                             LiveSpeedLabel()
                         }
                         if store.stats?.allSourcesStale == true {
@@ -56,18 +60,16 @@ struct OverviewSummary: View {
     }
 
     private var cost: some View {
-        Text(period.costUsd.map {
-            MetricFormatter.currencyFromUSD($0, currency: preferences.currency) + ((period.unpricedTokens ?? 0) > 0 ? " + ?" : "")
-        } ?? "—")
+        Text(MetricFormatter.historyCostFromUSD(period.costUsd, unpricedTokens: period.unpricedTokens,
+                                                currency: preferences.currency))
             .font(.title3)
             .foregroundStyle(.secondary)
             .monospacedDigit()
             .lineLimit(1)
             .minimumScaleFactor(0.6)
             .accessibilityLabel("Total cost")
-            .accessibilityValue(period.costUsd.map {
-                MetricFormatter.currencyFromUSD($0, currency: preferences.currency)
-            } ?? String(localized: "No data", locale: locale))
+            .accessibilityValue(MetricFormatter.historyCostFromUSD(period.costUsd, unpricedTokens: period.unpricedTokens,
+                                                                   currency: preferences.currency, spokenIn: locale))
     }
 
     /// How much was done, then how efficiently, on one row. Readings the period
@@ -77,7 +79,7 @@ struct OverviewSummary: View {
             for: store.selectedPeriod, usedToday: (store.displayPeriod(.today).totalTokens ?? 0) > 0
         )
         if activity != .init() || period.cacheHitPercent != nil {
-            let layout = dynamicTypeSize.isAccessibilitySize
+            let layout = stacked
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
                 : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
             Divider()
@@ -98,9 +100,12 @@ struct OverviewSummary: View {
         let cell = MetricCell(title: "Cache hit rate", value: period.cacheHitPercent.map(MetricFormatter.percent))
         if period.cacheHitUsesPartialData {
             Button { showsCacheNote = true } label: {
-                cell.overlay(alignment: .topTrailing) {
-                    Image(systemName: "info.circle").font(.caption2).foregroundStyle(.secondary)
+                HStack(alignment: .top, spacing: 3) {
+                    cell
+                    Image(systemName: "info.circle").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
                 }
+                .frame(minHeight: DesignTokens.controlHeight)
+                .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityHint("Cache hit rate uses classified data only.")

@@ -1,6 +1,6 @@
 import {
-  buildLiveActivityContentState,
-  liveActivityRefreshAt, recoverActivityDevice,
+  deliverLiveActivities, replaceLiveActivityRegistration,
+  recoverActivityDevice,
   normalizeLiveActivityRegistration
 } from './shared/liveActivity.js';
 import { createLiveActivityPushClient } from './liveActivityPush.js';
@@ -196,13 +196,8 @@ export class HubDO {
     this.broadcasting = false;
     this.encoder = new TextEncoder();
     this.apns = createLiveActivityPushClient({ env });
-    const configuredMinInterval = Number(env?.TOKEN_MONITOR_APNS_MIN_INTERVAL_MS);
-    this.apnsMinIntervalMs = Number.isFinite(configuredMinInterval)
-      ? Math.max(0, configuredMinInterval)
-      : 15000;
+    this.lastActivityPush = new Map();
     this.liveActivityPushPromise = null;
-    this.liveActivityPushTimer = null;
-    this.lastLiveActivityPushAt = 0;
     this.liveActivityPushPending = false;
     this.mutationTail = Promise.resolve();
     this.titlePrivacyServerEnabled = null;
@@ -578,7 +573,10 @@ export class HubDO {
     }));
     // Agents revalidate an enabled policy every minute; that stores nothing, so
     // only a stored change broadcasts, matching the Node Hub.
-    if (changed) this.broadcast('sync-titles').catch(() => {});
+    if (changed) {
+      this.broadcast('sync-titles').catch(() => {});
+      if (!enabled || claim) this.scheduleLiveActivityPush();
+    }
     return policy;
   }
 
@@ -672,12 +670,16 @@ export class HubDO {
     return Array.from(entries.values());
   }
 
-  async registerLiveActivity(input) {
-    const registration = normalizeLiveActivityRegistration(input);
+  async registerLiveActivity(input, pushToStart = false) {
+    const registration = normalizeLiveActivityRegistration(input, pushToStart);
     // Re-registering the same token can change preferences within one millisecond.
     // A late APNs result belongs to this exact stored registration, not its token.
     registration.registrationID = crypto.randomUUID();
-    await this.mutate(() => this.state.storage.put(`activity:${registration.activityID}`, registration));
+    await this.mutate(async () => {
+      const key = `activity:${registration.activityID}`;
+      const previous = await this.state.storage.get(key);
+      await this.state.storage.put(key, replaceLiveActivityRegistration(registration, previous));
+    });
     this.scheduleLiveActivityPush();
     return registration;
   }
@@ -685,6 +687,7 @@ export class HubDO {
   async unregisterLiveActivity(activityID) {
     const key = `activity:${String(activityID || '').trim()}`;
     await this.mutate(() => this.state.storage.delete(key));
+    this.lastActivityPush.delete(activityID);
   }
 
   keepAlive(promise) {
@@ -694,17 +697,10 @@ export class HubDO {
   scheduleLiveActivityPush() {
     if (!this.apns.enabled) return;
     this.liveActivityPushPending = true;
-    if (this.liveActivityPushPromise || this.liveActivityPushTimer) return;
-    const waitMs = Math.max(0, this.lastLiveActivityPushAt + this.apnsMinIntervalMs - Date.now());
-    // Hold the entire delay + dispatch + cleanup chain in the DO lifetime.
-    this.liveActivityPushPromise = new Promise((resolve) => {
-      this.liveActivityPushTimer = setTimeout(() => {
-        this.liveActivityPushTimer = null;
-        resolve();
-      }, waitMs);
-    }).then(async () => {
+    if (this.liveActivityPushPromise) return;
+    // Coalesce a burst while keeping the full delivery and cleanup alive.
+    this.liveActivityPushPromise = new Promise(resolve => setTimeout(resolve, 0)).then(async () => {
       this.liveActivityPushPending = false;
-      this.lastLiveActivityPushAt = Date.now();
       const registrations = await this.listLiveActivities();
       if (!registrations.length) return;
       const now = Date.now();
@@ -716,8 +712,8 @@ export class HubDO {
           page => this.state.storage.get(fixedRangePageKey(device.deviceId, index.revision, page)), now);
       }
       const stats = aggregateDevices(devices, this.staleAfterMs, now);
-      await this.scheduleLiveActivityRefresh(stats);
-      await this.pushLiveActivityStats(stats, registrations);
+      const refreshAt = await this.pushLiveActivityStats(stats, registrations);
+      await this.scheduleLiveActivityRefresh(refreshAt);
     }).catch((error) => {
       console.warn(`ActivityKit push update failed: ${error.message}`);
     }).finally(() => {
@@ -729,10 +725,9 @@ export class HubDO {
 
   // A running session that goes quiet changes the island's agent count without
   // any ingest to trigger a push; a Durable Object alarm survives eviction.
-  async scheduleLiveActivityRefresh(stats) {
+  async scheduleLiveActivityRefresh(refreshAt) {
     const storage = this.state.storage;
     if (typeof storage?.setAlarm !== 'function') return;
-    const refreshAt = liveActivityRefreshAt(stats);
     if (refreshAt === null) await storage.deleteAlarm?.();
     else await storage.setAlarm(refreshAt);
   }
@@ -744,25 +739,15 @@ export class HubDO {
 
   async pushLiveActivityStats(stats, registrations) {
     registrations ??= await this.listLiveActivities();
-    if (!registrations.length || !this.apns.enabled) return;
-    const results = await Promise.allSettled(registrations.map(async (registration) => {
-      const state = buildLiveActivityContentState(stats, registration);
-      const result = await this.apns.send(registration.token, state);
-      return { registration, result };
-    }));
-    for (const outcome of results) {
-      if (outcome.status === 'rejected') {
-        console.warn(`ActivityKit push update failed: ${outcome.reason?.message || 'transport error'}`);
-        continue;
-      }
-      const { registration, result } = outcome.value;
-      if (!result.invalid) continue;
-      await this.mutate(async () => {
-        const key = `activity:${registration.activityID}`;
-        const current = await this.state.storage.get(key);
-        if (current?.registrationID === registration.registrationID) await this.state.storage.delete(key);
-      });
-    }
+    if (!registrations.length || !this.apns.enabled) return null;
+    return deliverLiveActivities(stats, registrations, this.apns, (previous, next) => this.mutate(async () => {
+      const key = `activity:${previous.activityID}`;
+      const current = await this.state.storage.get(key);
+      if (!current || current.registrationID !== previous.registrationID || current.started !== previous.started) return false;
+      if (next) await this.state.storage.put(key, next);
+      else await this.state.storage.delete(key);
+      return true;
+    }), message => console.warn(message), this.lastActivityPush);
   }
 
   ensureHeartbeat() {
@@ -1008,12 +993,12 @@ export class HubDO {
       return jsonResponse(200, aggregateHistory(devices), {}, request);
     }
 
-    if (request.method === 'POST' && url.pathname === '/api/live-activities/register') {
+    if (request.method === 'POST' && (url.pathname === '/api/live-activities/register' || url.pathname === '/api/live-activities/register-start')) {
       let payload;
       try { payload = await request.json(); }
       catch (error) { return jsonResponse(400, { error: 'bad_request', message: error.message }); }
       try {
-        const registration = await this.registerLiveActivity(payload);
+        const registration = await this.registerLiveActivity(payload, url.pathname.endsWith('/register-start'));
         return jsonResponse(200, {
           ok: true,
           activityID: registration.activityID,

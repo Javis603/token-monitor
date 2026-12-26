@@ -6,7 +6,8 @@ extension TokenMonitorSharedPayload.Snapshot {
         history: UsageHistory,
         now: Date = .now,
         limitProviderOrder: [String] = [],
-        hiddenLimitProviders: Set<String> = []
+        hiddenLimitProviders: Set<String> = [],
+        showSessionNames: Bool = false
     ) -> TokenMonitorSharedPayload.Snapshot {
         let orderedLimits = LimitProviderOrder.ordered(
             stats.limits?.providers ?? [],
@@ -18,7 +19,7 @@ extension TokenMonitorSharedPayload.Snapshot {
         // observation. The Hub can expire today to zero without another ingest.
         let reportDate = Date.hubTimestamp(from: stats.updatedAt).flatMap { $0 <= now ? $0 : nil }
         let incomplete = ["today", "month"].contains { (stats.sessionDetailsOmitted?[$0] ?? 0) > 0 }
-        var activity = agents(from: stats, now: now)
+        var activity = agents(from: stats, now: now, showSessionNames: showSessionNames)
         activity.incomplete = incomplete ? true : nil
         return TokenMonitorSharedPayload.Snapshot(
             updatedAt: sourceDate ?? .distantPast,
@@ -38,37 +39,17 @@ extension TokenMonitorSharedPayload.Snapshot {
             },
             todayDate: reportDate.map { WidgetActivityModel.dayKey(for: $0) } ?? "",
             sourceStale: stats.allSourcesStale == true || sourceDate.map { now.timeIntervalSince($0) >= 900 } != false,
-            agents: activity,
-            recent: incomplete ? nil : recent(from: stats)
+            agents: activity
         )
-    }
-
-    /// The most recently used client — the desktop's "most recently active
-    /// tool" — with its own share of each period, as the Hub pushes it.
-    private static func recent(from stats: HubStats) -> TokenMonitorActivityAttributes.ContentState.Recent? {
-        var seen = Set<String>()
-        var latest: (client: String, at: Date)?
-        for key in [UsagePeriodKey.today, .month] {
-            for (id, session) in stats.period(key).sessions ?? [:] where seen.insert(id).inserted {
-                guard let client = session.client?.lowercased(), !client.isEmpty,
-                      let at = Date.hubTimestamp(from: session.lastUsedAt) else { continue }
-                if latest.map({ at > $0.at }) ?? true { latest = (client, at) }
-            }
-        }
-        guard let client = latest?.client else { return nil }
-        func share(_ key: UsagePeriodKey) -> TokenMonitorActivityAttributes.ContentState.PeriodUsage {
-            let period = stats.period(key)
-            return .init(tokens: period.clients?[client], costUSD: period.clientCosts?[client], unpricedTokens: period.clientUnpricedTokens?[client])
-        }
-        return .init(client: client, today: share(.today), month: share(.month))
     }
 
     /// Match the macOS Notch: merge accounting periods, apply live overlays,
     /// then count conversation groups rather than their individual records.
     private static func agents(
         from stats: HubStats,
-        now: Date
-    ) -> TokenMonitorActivityAttributes.ContentState.Agents {
+        now: Date,
+        showSessionNames: Bool
+    ) -> ActivityState.Agents {
         var sessions: [String: SessionUsage] = [:]
         for key in [UsagePeriodKey.month, .today] {
             let period = stats.period(key)
@@ -94,28 +75,64 @@ extension TokenMonitorSharedPayload.Snapshot {
         }
         let botIDs = SessionListEntry.grokBotIDs(stats.periods ?? [:], authoritative: stats.grokBotSessionIds)
         let entries = SessionListEntry.rows(sessions, grokBotIDs: botIDs, includeZeroUsage: true, now: now)
-        let groups = entries.map { entry -> [SessionUsage] in
-            if !entry.members.isEmpty { return entry.members.map(\.session) }
-            if let session = entry.session { return [session] }
-            return entry.reviews.map { pair in
-                var session = pair.value
-                if entry.group == .grokBot { session.grokBotSession = true }
-                return session
+        // One row per conversation. A running member wins within a group,
+        // but conversations that need attention come first in the list.
+        var running = 0, waiting = 0
+        var runningRows: [ActivityState.Row] = [], waitingRows: [ActivityState.Row] = []
+        var runningClients: [String] = [], waitingClients: [String] = []
+        for entry in entries.sorted(by: { $0.lastActivity == $1.lastActivity ? $0.id < $1.id : $0.lastActivity > $1.lastActivity }) {
+            let members: [SessionUsage]
+            if !entry.members.isEmpty {
+                members = entry.members.map(\.session)
+            } else if let session = entry.session {
+                members = [session]
+            } else {
+                members = entry.reviews.map { pair in
+                    var session = pair.value
+                    if entry.group == .grokBot { session.grokBotSession = true }
+                    return session
+                }
             }
-        }.sorted { lhs, rhs in
-            (lhs.compactMap(\.lastActivity).max() ?? .distantPast)
-                > (rhs.compactMap(\.lastActivity).max() ?? .distantPast)
+            let working = members.filter { $0.isRunning(at: now) }
+            let needsInput = working.isEmpty
+            let active = needsInput ? members.filter { $0.isWaiting(at: now) } : working
+            guard let first = active.first else { continue }
+            let clients = active.compactMap { activityLabel($0.client?.lowercased(), bytes: 64) }
+            let row = ActivityState.Row(
+                client: clients.first ?? "unknown", waiting: needsInput,
+                title: showSessionNames ? activityLabel(entry.session?.displayTitle ?? first.displayTitle, bytes: 96) : nil,
+                project: showSessionNames ? activityLabel(entry.session?.projectLabel ?? first.projectLabel, bytes: 48) : nil
+            )
+            if needsInput {
+                waiting += 1
+                waitingClients += clients
+                if waitingRows.count < 5 { waitingRows.append(row) }
+            } else {
+                running += 1
+                runningClients += clients
+                if runningRows.count < 5 { runningRows.append(row) }
+            }
         }
-        let running = groups.filter { $0.contains { $0.isRunning(at: now) } }
-        let waiting = groups.filter { !$0.contains { $0.isRunning(at: now) } && $0.contains { $0.isWaiting(at: now) } }
-        let active = waiting.flatMap { $0.filter { $0.isWaiting(at: now) } }
-            + running.flatMap { $0.filter { $0.isRunning(at: now) } }
         var clients: [String] = []
-        for client in active.compactMap({ $0.client?.lowercased() }) where !clients.contains(client) {
+        for client in waitingClients + runningClients where !clients.contains(client) {
             clients.append(client)
+            if clients.count == 3 { break }
         }
-        return .init(running: running.count, clients: Array(clients.prefix(3)),
-                     waiting: waiting.isEmpty ? nil : waiting.count)
+        let rows = Array((waitingRows + runningRows).prefix(5))
+        return .init(running: running, clients: clients, waiting: waiting == 0 ? nil : waiting,
+                     rows: rows.isEmpty ? nil : rows)
+    }
+
+    private static func activityLabel(_ value: String?, bytes: Int) -> String? {
+        guard let value, !value.contains("/"), !value.contains("\\") else { return nil }
+        let text = value.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            .components(separatedBy: .controlCharacters).joined()
+        var label = ""
+        for character in text {
+            guard label.utf8.count + character.utf8.count <= bytes else { break }
+            label.append(character)
+        }
+        return label.isEmpty ? nil : label
     }
 
     private static func usage(
@@ -151,8 +168,8 @@ extension TokenMonitorSharedPayload.Snapshot {
                   !providerID.isEmpty else {
                 return nil
             }
-            // Live Activity quota + widgets share canonical lanes only; promo
-            // windows marked `additional` never leave the Hub payload.
+            // Widgets use canonical quota lanes only. Promotional windows
+            // marked `additional` stay in the Hub payload.
             let windows = provider.displayWindows
                 .filter { $0.additional != true }
                 .prefix(4)

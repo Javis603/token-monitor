@@ -49,14 +49,12 @@ struct InsightsView: View {
                         .frame(width: UsageRowMetrics.markSize)
                     Text(link.title)
                     Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.tertiary)
                 }
-                .padding(.vertical, 2)
+                .frame(minHeight: DesignTokens.controlHeight)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .navigationLinkIndicatorVisibility(.visible)
         }
     }
 

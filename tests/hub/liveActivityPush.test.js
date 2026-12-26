@@ -23,7 +23,7 @@ test('ActivityKit push client sends an authenticated update payload', async () =
   });
 
   assert.equal(client.enabled, true);
-  assert.deepEqual(await client.send('a'.repeat(64), { tokens: 1200 }), { sent: true });
+  assert.deepEqual(await client.send('a'.repeat(64), { agents: { running: 1, clients: ['codex'] } }), { sent: true });
   assert.equal(requests.length, 1);
   assert.match(requests[0].url, /^https:\/\/api\.sandbox\.push\.apple\.com\/3\/device\//);
   assert.equal(requests[0].options.headers['apns-push-type'], 'liveactivity');
@@ -32,13 +32,86 @@ test('ActivityKit push client sends an authenticated update payload', async () =
   assert.match(requests[0].options.headers.authorization, /^bearer [^.]+\.[^.]+\.[^.]+$/);
   const payload = JSON.parse(requests[0].options.body);
   assert.equal(payload.aps.event, 'update');
-  assert.deepEqual(payload.aps['content-state'], { tokens: 1200 });
-  const priorities = [];
-  for (const agents of [{ running: 1 }, { running: 1 }, { running: 2 }]) {
-    await client.send('b'.repeat(64), { agents });
-    priorities.push(requests.at(-1).options.headers['apns-priority']);
-  }
-  assert.deepEqual(priorities, ['10', '5', '10'], 'only a change in running work spends the priority 10 budget');
+  assert.deepEqual(payload.aps['content-state'], { agents: { running: 1, clients: ['codex'] } });
+  const sessions = { sourceStale: false,
+    agents: { running: 1, clients: ['claude'], rows: [{ client: 'claude', waiting: false, title: 'One' }] } };
+  const startID = 'start-55555555-1111-4444-8888-111111111111';
+  await client.send('d'.repeat(64), sessions, startID);
+  const startRequest = requests.at(-1).options;
+  const start = JSON.parse(startRequest.body).aps;
+  assert.equal(startRequest.headers['apns-expiration'], '0');
+  assert.equal(startRequest.headers['apns-priority'], '10');
+  assert.equal(start.event, 'start');
+  assert.equal(start['attributes-type'], 'TokenMonitorActivityAttributes');
+  assert.deepEqual(start.attributes, { startID });
+  assert.equal(start['input-push-token'], 1);
+  assert.deepEqual(start.alert, { title: 'Token Monitor', 'loc-key': 'A session is active.' });
+  assert.equal(start['content-state'].agents.running, 1);
+  assert.ok(Buffer.byteLength(startRequest.body) <= 4096);
+  const token = 'c'.repeat(64);
+  await client.send(token, sessions);
+  sessions.agents.rows[0].title = 'Other';
+  await client.send(token, sessions, undefined, 5);
+  assert.equal(requests.at(-1).options.headers['apns-priority'], '5');
+  assert.equal(JSON.parse(requests.at(-1).options.body).aps['content-state'].agents.rows[0].title, 'Other');
+  sessions.agents = { running: 0, clients: [] };
+  await client.send(token, { ...sessions, sourceStale: true });
+  assert.equal(JSON.parse(requests.at(-1).options.body).aps.event, 'update');
+  await client.send(token, sessions);
+  assert.equal(JSON.parse(requests.at(-1).options.body).aps.event, 'end');
+  assert.equal(requests.at(-1).options.headers['apns-priority'], '10');
+});
+
+test('APNs multiplexes HTTP/2 streams, isolates timeouts and reconnects after GOAWAY', async (t) => {
+  const http2 = require('node:http2');
+  const { once } = require('node:events');
+  const server = http2.createServer();
+  const sessions = new Set();
+  server.on('session', session => sessions.add(session));
+  server.on('stream', stream => {
+    stream.respond({ ':status': 200 });
+    stream.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const connect = http2.connect;
+  const connections = [];
+  t.mock.method(http2, 'connect', () => {
+    const connection = connect(`http://127.0.0.1:${server.address().port}`);
+    connections.push(connection);
+    return connection;
+  });
+  const signals = [];
+  t.mock.method(AbortSignal, 'timeout', () => {
+    const controller = new AbortController();
+    signals.push(controller);
+    return controller.signal;
+  });
+  const { privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const client = createLiveActivityPushClient({
+    keyID: 'KEY', teamID: 'TEAM', privateKey: privateKey.export({ format: 'pem', type: 'pkcs8' })
+  });
+  t.after(() => {
+    client.close();
+    for (const session of sessions) session.destroy();
+    server.close();
+  });
+  const first = client.send('a'.repeat(64), {});
+  const second = client.send('b'.repeat(64), {});
+  // Wait until asynchronous provider authentication has opened both streams.
+  await once(server, 'stream');
+  signals[0].abort(new Error('timed out'));
+  await assert.rejects(first, /timed out/);
+  assert.deepEqual(await second, { sent: true });
+  assert.deepEqual(await client.send('c'.repeat(64), {}), { sent: true });
+  assert.equal(connections.length, 1);
+  const drained = once(connections[0], 'goaway');
+  [...sessions][0].goaway();
+  await drained;
+  assert.deepEqual(await client.send('d'.repeat(64), {}), { sent: true });
+  assert.equal(connections.length, 2);
+  client.close();
+  assert.equal(connections[1].destroyed, true);
 });
 
 test('APNs HTTP/2 timeout destroys a stalled connection instead of hanging the push lane', async (t) => {
@@ -116,7 +189,7 @@ test('Node APNs stale-date follows source age and status while timestamp stays c
     keyID: 'KEY', teamID: 'TEAM', privateKey: pem, now: () => now,
     requestImpl
   });
-  const registration = { preferences: { livePeriod: 'today' } };
+  const registration = {};
   const staleSource = buildLiveActivityContentState({
     updatedAt: new Date(now).toISOString(),
     devices: [{ updatedAt: '2026-10-03T00:00:00Z', stale: true }]

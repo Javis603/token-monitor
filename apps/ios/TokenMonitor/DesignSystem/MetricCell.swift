@@ -3,6 +3,7 @@ import SwiftUI
 /// A caption over a value, for summary grids.
 struct MetricCell: View {
     @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let title: LocalizedStringKey
     let value: String?
     var accessibleValue: String?
@@ -12,7 +13,7 @@ struct MetricCell: View {
             Text(title)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                 .minimumScaleFactor(0.8)
             Text(value ?? "—")
                 .font(.subheadline.weight(.semibold))

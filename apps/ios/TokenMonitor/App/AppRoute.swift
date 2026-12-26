@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Pages pushed onto a tab's navigation stack.
 enum AppRoute: Hashable {
+    case trend
     case tools
     case models
     case devices
@@ -17,6 +18,7 @@ enum AppRoute: Hashable {
 
     init?(sampleName: String) {
         switch sampleName {
+        case "trend": self = .trend
         case "tools": self = .tools
         case "models": self = .models
         case "devices": self = .devices
@@ -31,6 +33,7 @@ enum AppRoute: Hashable {
 
     @ViewBuilder var destination: some View {
         switch self {
+        case .trend: TrendDetailView()
         case .tools: BreakdownDetailView(kind: .tool)
         case .models: BreakdownDetailView(kind: .model)
         case .devices: DevicesView()
@@ -40,7 +43,7 @@ enum AppRoute: Hashable {
         case .subscriptions: SubscriptionsView()
         case let .subscription(id): SubscriptionDetailView(recordID: id)
         case .hub: HubConnectionView()
-        case .liveActivity: LiveActivityCustomizerView()
+        case .liveActivity: LiveActivitySettingsView()
         case .widgets: WidgetSettingsView()
         }
     }

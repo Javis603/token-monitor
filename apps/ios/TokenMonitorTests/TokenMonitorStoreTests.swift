@@ -17,7 +17,7 @@ private actor ControlledHubClient: HubDataClient {
     private var streams: [String: AsyncThrowingStream<HubStats, any Error>.Continuation] = [:]
     private var historyRequests: [CheckedContinuation<UsageHistory, any Error>] = []
     var recoveredRange: UsagePeriod?
-    func supplyRange(_ value: UsagePeriod) { recoveredRange = value }
+    func supplyRange(_ value: UsagePeriod?) { recoveredRange = value }
     func fetchFixedRange(_ period: UsagePeriodKey, device: DeviceSnapshot, revision: String, now: Date, configuration: HubConfiguration) async throws -> UsagePeriod {
         guard let recoveredRange else { throw HubClientError.invalidResponse }
         return recoveredRange
@@ -114,7 +114,6 @@ struct TokenMonitorStoreTests {
         try #require(await coreEventually { store.phase == .live })
         let initial = TokenMonitorSharedPayload.Snapshot.make(stats: stats, history: .empty, now: now)
         #expect(initial.agents?.incomplete == true)
-        #expect(initial.recent == nil)
         #expect(store.projectDetailsIncomplete)
         await store.loadRange(.today)
         #expect(store.currentPeriod.projects?["app"]?.tokens == 70)
@@ -123,7 +122,7 @@ struct TokenMonitorStoreTests {
         let recovered = TokenMonitorSharedPayload.Snapshot.make(stats: published, history: .empty, now: now)
         #expect(recovered.agents?.incomplete == nil)
         #expect(recovered.agents?.running == 1)
-        #expect(recovered.recent?.client == "codex")
+        #expect(recovered.agents?.rows?.first?.client == "codex")
         await stats.recoverSystemSurfaceDetails(client: client, configuration: configuration("test"), now: now)
         #expect(stats.period(.today).projects?["app"]?.tokens == 70)
         #expect(stats.sessionDetailsOmitted?["today"] == 0)
@@ -211,6 +210,76 @@ struct TokenMonitorStoreTests {
         #expect(store.currentPeriod.totalTokens == 10)
         store.phase = .live
         #expect(store.connectionNoticePhase == .live)
+    }
+
+    @Test func onlyForegroundTimeCountsTowardAnOfflineNotice() async throws {
+        let store = TokenMonitorStore(systemSurfaces: RecordingSurfaces(), connectionNoticeDelay: .milliseconds(30))
+        store.stats = try stats(10)
+        store.phase = .live
+        store.phase = .failed("stream lost")
+        store.isInBackground = true
+        store.phase = .failed("background retry")
+        store.phase = .connecting
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(store.connectionNoticePhase == .live)
+        store.isInBackground = false
+        #expect(store.connectionNoticePhase == .live)
+        #expect(store.currentPeriod.totalTokens == 10)
+        store.phase = .live
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(store.connectionNoticePhase == .live)
+
+        store.isInBackground = true
+        store.phase = .failed("still offline")
+        store.phase = .connecting
+        store.isInBackground = false
+        try #require(await coreEventually { store.connectionNoticePhase == .failed("still offline") })
+        store.isInBackground = true
+        store.isInBackground = false
+        #expect(store.connectionNoticePhase == .failed("still offline"))
+        store.phase = .live
+        #expect(store.connectionNoticePhase == .live)
+    }
+
+    @Test func refreshRetainsFixedReadingsOnlyForTheSameRevisionAndDeviceDay() async throws {
+        let client = ControlledHubClient()
+        let store = TokenMonitorStore(client: client, systemSurfaces: RecordingSurfaces())
+        let hub = configuration("a")
+        func snapshot(_ day: String, _ revision: String) throws -> HubStats {
+            try JSONDecoder().decode(HubStats.self, from: Data("""
+            {"fixedRangeRevisions":{"a":"\(revision)"},"devices":[{"deviceId":"a",
+             "periodWindows":{"today":{"key":"\(day)","endsAt":"2099-01-01T00:00:00Z"}}}]}
+            """.utf8))
+        }
+        let initial = try snapshot("2026-12-01", "r1")
+        let page = try stats(42).period(.today)
+        await client.supplyRange(page)
+        store.configure(hub)
+        defer { store.configure(nil) }
+        store.selectedPeriod = .yesterday
+        try #require(await coreEventually { await client.requestCount == 1 })
+        await client.complete(0, initial)
+        try #require(await coreEventually { await client.streamCount == 1 })
+        await store.loadRange(.yesterday)
+        #expect(store.currentPeriod.totalTokens == 42)
+
+        let refresh = Task { await store.refresh() }
+        try #require(await coreEventually { await client.requestCount == 2 })
+        #expect(store.currentPeriod.totalTokens == 42)
+        #expect(store.usageDevices(for: .yesterday).first?.period(.yesterday).totalTokens == 42)
+        await client.complete(1, initial)
+        await refresh.value
+        await client.supplyRange(nil)
+        await store.loadRange(.yesterday)
+        #expect(store.currentPeriod.totalTokens == 42)
+
+        await client.send(try snapshot("2026-12-01", "r2"), to: hub)
+        try #require(await coreEventually { store.currentPeriod.totalTokens == nil })
+        await client.supplyRange(page)
+        await store.loadRange(.yesterday)
+        #expect(store.currentPeriod.totalTokens == 42)
+        await client.send(try snapshot("2026-12-02", "r2"), to: hub)
+        #expect(await coreEventually { store.currentPeriod.totalTokens == nil })
     }
 
     @Test func connectionNoticeResetsWhenDestinationChangesAndDoesNotDelayInitialFailure() async throws {

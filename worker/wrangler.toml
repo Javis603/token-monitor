@@ -23,7 +23,6 @@ STALE_AFTER_MS = "600000"
 
 TOKEN_MONITOR_APNS_BUNDLE_ID = "com.javis.tokenmonitor.ios"
 TOKEN_MONITOR_APNS_ENVIRONMENT = "production"
-TOKEN_MONITOR_APNS_MIN_INTERVAL_MS = "15000"
 
 # ActivityKit remote updates are optional. Configure the APNs key with:
 #   wrangler secret put TOKEN_MONITOR_APNS_KEY_ID
