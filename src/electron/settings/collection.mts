@@ -1,5 +1,5 @@
 type Preferences = {
-  collectionMode: 'live' | 'smart' | 'interval';
+  collectionMode: 'live' | 'visible' | 'smart' | 'interval';
   collectionIntervalMs: number;
 };
 type Input = { [K in keyof Preferences]?: unknown };
@@ -17,18 +17,20 @@ export function normalizeCollectionPreferences(input: Input, fallback = defaultC
   const mode = String(input.collectionMode ?? '').trim();
   const interval = Number(input.collectionIntervalMs);
   return {
-    collectionMode: mode === 'smart' || mode === 'interval' || mode === 'live' ? mode : fallback.collectionMode,
+    collectionMode: mode === 'visible' || mode === 'smart' || mode === 'interval' || mode === 'live' ? mode : fallback.collectionMode,
     collectionIntervalMs: intervals.includes(interval) ? interval : fallback.collectionIntervalMs
   };
 }
 
 export function collectionSchedule(settings: Preferences) {
   const { collectionMode, collectionIntervalMs } = settings;
-  const smart = collectionMode === 'smart';
+  const visibleOnly = collectionMode === 'visible';
+  const smart = collectionMode === 'smart' || visibleOnly;
   return {
     intervalMs: smart ? 10 * minute : collectionIntervalMs,
     watchEnabled: collectionMode !== 'interval',
     watchTriggersCollection: collectionMode === 'live',
-    intervalRequiresActivity: smart
+    intervalRequiresActivity: smart,
+    ...(visibleOnly ? { visibilityAdaptive: true } : {})
   };
 }

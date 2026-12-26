@@ -11640,11 +11640,9 @@ function syncSettingsForm() {
   if (els.collectionCadenceInput) {
     const value = Number(state.settings.collectionIntervalMs);
     const allowed = [300000, 900000, 1800000];
-    els.collectionCadenceInput.value = state.settings.collectionMode === 'smart'
-      ? 'smart'
-      : state.settings.collectionMode === 'interval'
-        ? String(allowed.includes(value) ? value : 300000)
-        : 'live';
+    els.collectionCadenceInput.value = state.settings.collectionMode === 'interval'
+      ? String(allowed.includes(value) ? value : 300000)
+      : state.settings.collectionMode || 'live';
   }
   if (els.trendCollectionInput) {
     const enabled = state.settings.historyEnabled !== false;
@@ -16570,7 +16568,7 @@ els.deviceIconInput?.addEventListener('change', async event => {
 });
 els.collectionCadenceInput?.addEventListener('change', async () => {
   const value = els.collectionCadenceInput.value;
-  await saveSettings(value === 'live' || value === 'smart'
+  await saveSettings(value === 'live' || value === 'visible' || value === 'smart'
     ? { collectionMode: value }
     : { collectionMode: 'interval', collectionIntervalMs: Number(value) });
 });

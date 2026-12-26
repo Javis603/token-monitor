@@ -16,9 +16,10 @@ installInProcessWatchHost(test);
 
 /**
  * @param {import('node:test').TestContext} t
- * @param {{watchEnabled: boolean, watchTriggersCollection?: boolean, intervalRequiresActivity?: boolean, clients?: string}} [watch]
+ * @param {{watchEnabled: boolean, watchTriggersCollection?: boolean, intervalRequiresActivity?: boolean, visibilityAdaptive?: boolean, clients?: string}} [watch]
+ * @param {(h: ReturnType<typeof startCollector>, write: () => void) => void} [duringFirstMonth]
  */
-async function smart(t, watch = { watchEnabled: true, watchTriggersCollection: false }) {
+async function smart(t, watch = { watchEnabled: true, watchTriggersCollection: false }, duringFirstMonth) {
   const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'tm-smart-'));
   const projects = path.join(dir, '.claude', 'projects');
   fs.mkdirSync(projects, { recursive: true });
@@ -57,6 +58,9 @@ async function smart(t, watch = { watchEnabled: true, watchTriggersCollection: f
     /** @param {{clients: string}} input */
     runTokscale: async ({ clients }) => {
       scans.push(clients);
+      if (scans.length === 2 && duringFirstMonth) {
+        duringFirstMonth(handle, () => { tokens++; watcher.emit('all', 'change', path.join(projects, 'one.jsonl')); });
+      }
       if (fail) throw new Error('test scan failed');
       if (timeoutClient && clients.includes(timeoutClient)) throw Object.assign(new Error('deadline'), { code: 'ETIMEDOUT' });
       return { entries: clients.includes('claude') ? [{ client: 'claude', model: 'm', input: tokens }] : [] };
@@ -75,7 +79,7 @@ async function smart(t, watch = { watchEnabled: true, watchTriggersCollection: f
   });
   await handle.whenIdle();
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(seen, 1);
+  assert.equal(seen, duringFirstMonth ? 2 : 1);
   return {
     handle, scans, updates, get seen() { return seen; },
     /** @param {boolean} value */
@@ -98,6 +102,51 @@ async function smart(t, watch = { watchEnabled: true, watchTriggersCollection: f
     interval() { t.mock.timers.tick(600000); }
   };
 }
+
+test('visible collection scans on reveal, then retains hidden writes for Smart checks', async t => {
+  const f = await smart(t, { watchEnabled: true, watchTriggersCollection: false, visibilityAdaptive: true });
+  f.change();
+  t.mock.timers.tick(2000);
+  await f.handle.whenIdle();
+  assert.equal(f.seen, 1);
+
+  assert.equal(f.handle.setLiveWhileVisible(true), true);
+  await f.handle.whenIdle();
+  assert.equal(f.seen, 2);
+  assert.equal(f.updates.at(-1), 'window-visible');
+  assert.equal(f.handle.setLiveWhileVisible(true), true);
+  assert.equal(f.seen, 2);
+
+  f.change();
+  t.mock.timers.tick(2000);
+  await f.handle.whenIdle();
+  assert.equal(f.seen, 3);
+  assert.match(f.updates.at(-1) ?? '', /^watch:/);
+
+  f.change();
+  assert.equal(f.handle.setLiveWhileVisible(false), true);
+  t.mock.timers.tick(2000);
+  await f.handle.whenIdle();
+  assert.equal(f.seen, 3, 'hiding cancels a pending watch scan');
+  f.change();
+  t.mock.timers.tick(2000);
+  await f.handle.whenIdle();
+  assert.equal(f.seen, 3);
+
+  f.interval();
+  await f.handle.whenIdle();
+  assert.equal(f.seen, 5);
+  assert.equal(f.scans.at(-1), 'claude');
+});
+
+test('revealing during the initial scan picks up a write after Today', async t => {
+  const f = await smart(t, { watchEnabled: true, watchTriggersCollection: false, visibilityAdaptive: true }, (handle, write) => {
+    write();
+    assert.equal(handle.setLiveWhileVisible(true), true);
+  });
+  assert.equal(f.updates.at(-1), 'coalesced');
+  assert.equal(f.seen, 2);
+});
 
 test('a write discovered during watcher startup waits for the next Smart check and targets its client', async t => {
   const f = await smart(t);

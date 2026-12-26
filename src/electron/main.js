@@ -1453,6 +1453,37 @@ function windowShowsRendererContent(win) {
   return true;
 }
 
+let visibilityCollectionTimer = null;
+let lastVisibleCollection = null;
+
+function syncVisibleCollection() {
+  if (settings.collectionMode !== 'visible' || quitRequested) {
+    clearInterval(visibilityCollectionTimer);
+    visibilityCollectionTimer = null;
+    lastVisibleCollection = null;
+    return;
+  }
+  // Dock and Notch surfaces can fade without emitting a native hide event.
+  // Read window visibility only while this collection preference is enabled.
+  if (!visibilityCollectionTimer) {
+    visibilityCollectionTimer = setInterval(syncVisibleCollection, 1000);
+    visibilityCollectionTimer.unref();
+  }
+  const runtime = deviceRuntimeHandle;
+  if (!runtime) return;
+  const live = !screenUiSuspended && Boolean(windowShowsRendererContent(mainWindow)
+    || windowShowsRendererContent(dashboardWindow) || edgeDockController?.limitsVisible() || notchController?.collectionVisible());
+  if (lastVisibleCollection?.runtime === runtime && lastVisibleCollection.live === live) return;
+  const update = { runtime, live };
+  lastVisibleCollection = update;
+  Promise.resolve(runtime.setLiveWhileVisible(live)).then((applied) => {
+    if (!applied && lastVisibleCollection === update) lastVisibleCollection = null;
+  }).catch((error) => {
+    if (lastVisibleCollection === update) lastVisibleCollection = null;
+    console.log(`[collector] Could not apply window visibility: ${error.message}`);
+  });
+}
+
 function collectIdleRendererHeaps() {
   // The renderer pass is for hidden surfaces. A full collection can pause a
   // window showing content for tens of milliseconds, so leave those windows
@@ -6035,6 +6066,7 @@ function stopAll() {
   sourceLifecycle.close();
   hubModeGeneration += 1;
   cancelMainWindowHibernate();
+  clearInterval(visibilityCollectionTimer);
   stopPersistBoundsTimer();
   persistDashboardWindowBounds(dashboardWindow);
   stopLocalCollector({ skipCloseWatchers: true });
@@ -7636,6 +7668,7 @@ app.whenReady().then(() => {
   regenerateTokscalePricing();
   if (widgetRuntimeSupported) ensureMacWidgetDemand();
   startMode();
+  syncVisibleCollection();
   void widgetRecovery.then((result) => {
     if (result.status !== 'completed' || widgetRecoveryAbort?.signal.aborted) return;
     const config = macWidgetConfiguration();
@@ -8131,6 +8164,7 @@ app.whenReady().then(() => {
       void startStatsStream();
     }
     applySavedTraySettings(windowChange);
+    syncVisibleCollection();
     publishSettingsChange(publication);
   }
   ipcMain.handle('appearance:preview', (event, patch) => {
