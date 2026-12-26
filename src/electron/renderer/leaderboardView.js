@@ -120,6 +120,16 @@
   }
 
   /**
+   * A cached board may already be a minute old. If even an uncached read
+   * is overdue, give the job five seconds before another focus can retry.
+   * @param {number | null | undefined} builtAt @param {number} receivedAt @param {boolean} refreshed
+   */
+  function boardFreshFrom(builtAt, receivedAt, refreshed) {
+    if (!builtAt || !Number.isSafeInteger(builtAt) || builtAt < 0 || builtAt > receivedAt) return receivedAt;
+    return refreshed && receivedAt - builtAt >= STALE_MS ? receivedAt - STALE_MS + 5_000 : builtAt;
+  }
+
+  /**
    * The site and App both page by rank. A cached page can predate the one
    * already on screen. Deduplicating across versions would silently skip ids.
    * @param {{ version: number, rows: any[], end: number }} held
@@ -481,7 +491,8 @@
           return;
         }
         const replaced = !more || next.version !== held.version;
-        boards.set(key, { ...next, loading: false, refreshAfterPage: false, at: replaced ? now() : held.at,
+        boards.set(key, { ...next, loading: false, refreshAfterPage: false,
+          at: replaced ? boardFreshFrom(next.builtAt, now(), Boolean(held?.rows)) : held.at,
           end: more ? next.end : PAGE_SIZE, done: more ? next.done : !paged || PAGE_SIZE >= next.people });
         if (replaced) {
           // The ranks moved, so the other lists for this period and sort are out of date too.
@@ -1367,5 +1378,5 @@
     };
   }
 
-  return { costFormatter, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, hasRankTrend, latestDay, mixOf, noticeKey, onLeaderboardReturn, rankLine };
+  return { boardFreshFrom, costFormatter, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, hasRankTrend, latestDay, mixOf, noticeKey, onLeaderboardReturn, rankLine };
 });

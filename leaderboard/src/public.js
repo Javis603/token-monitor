@@ -20,14 +20,14 @@ const PERSON = 'id, login, name, status, utc_offset, by_month, recent, show_live
 async function readRankings(db, statements) {
   const [{ results: [publication] }, ...answers] = await db.batch([
     db.prepare(`SELECT (SELECT value FROM meta WHERE key = 'board_format') AS format,
-      (SELECT value FROM meta WHERE key = 'board_version') AS version
-      WHERE EXISTS (SELECT 1 FROM boards WHERE sort IN ('tokens', 'cost'))`),
+      (SELECT value FROM meta WHERE key = 'board_version') AS version, built_at
+      FROM boards WHERE sort IN ('tokens', 'cost') LIMIT 1`),
     ...statements
   ]);
   if (publication && publication.format !== BOARD_FORMAT) {
     throw new HttpError(503, 'rebuilding', { retryAfter: 60 });
   }
-  return { version: Number(publication?.version ?? 0), boards: answers.map(answer => answer.results) };
+  return { builtAt: publication?.built_at ?? null, version: Number(publication?.version ?? 0), boards: answers.map(answer => answer.results) };
 }
 
 // A removal shortens just its own part. Count the places actually left in earlier
@@ -172,9 +172,9 @@ export async function getPeople(url, db, now) {
   const period = checkPeriod(url.searchParams.get('period') || 'month');
   const sort = checkSort(url.searchParams.get('sort') || 'tokens');
   const wanted = new Set((url.searchParams.get('ids') || '').split(',').slice(0, MOST_FOLLOWED).map(Number));
-  const { boards: [results] } = await readRankings(db, [boardQuery(db, period, sort, { ids: [...wanted] })]);
+  const { builtAt, boards: [results] } = await readRankings(db, [boardQuery(db, period, sort, { ids: [...wanted] })]);
   const rows = selectRows(results, { ids: wanted });
-  return { period, sort, rows: await hydrate(db, rows, { period, sort }, now) };
+  return { period, sort, builtAt, rows: await hydrate(db, rows, { period, sort }, now) };
 }
 
 export async function search(url, db) {

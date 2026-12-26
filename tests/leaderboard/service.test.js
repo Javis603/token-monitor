@@ -517,6 +517,7 @@ test('boards sort three ways, page by 50, and find neighbours, names and followe
     ['user33', 'user32', 'user31', 'user30', 'user29', 'user28', 'user27']);
   const get = async (path) => (await service.call('GET', path)).body.rows;
   assert.deepEqual((await get('/v1/search?q=gra')).map(row => row.login), ['user7']);
+  assert.equal((await service.call('GET', '/v1/people?ids=999')).body.builtAt, first.builtAt);
   assert.deepEqual((await get('/v1/people?ids=3,50,999,nobody')).map(row => [row.login, row.rank]), [['user50', 12], ['user3', 59]]);
   assert.deepEqual((await get('/v1/tools')).map(row => [row.name, row.people]), [['codex', 60], ['claude', 1]]);
   assert.equal((await service.call('GET', '/v1/board?period=forever')).status, 400);
