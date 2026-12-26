@@ -16,7 +16,13 @@ test('desktop sharing consent applies only to the Hub and device shown by the co
   let persist = false;
   let saves = 0;
   let publications = 0;
-  registerSystemMonitor({
+  const pushes = [];
+  const dock = {
+    isDestroyed: () => false,
+    getURL: () => pathToFileURL(path.resolve(__dirname, '../../src/electron/renderer/edgeDock/index.html')).href,
+    send: (channel, payload) => pushes.push({ channel, payload })
+  };
+  const syncBinding = registerSystemMonitor({
     settings: () => settings,
     save: () => { saves++; return persist; },
     hub: () => hub,
@@ -25,7 +31,7 @@ test('desktop sharing consent applies only to the Hub and device shown by the co
   }, {
     app,
     ipcMain: { handle: (name, callback) => handlers.set(name, callback) },
-    webContents: { getAllWebContents: () => [] }
+    webContents: { getAllWebContents: () => [dock] }
   });
   t.after(() => app.emit('will-quit'));
   const frame = {};
@@ -38,7 +44,11 @@ test('desktop sharing consent applies only to the Hub and device shown by the co
   assert.equal(typeof original.shareTarget, 'string');
   assert.equal((await prefs()).generation, original.generation);
   hub.url = 'https://second.invalid';
+  syncBinding();
   const hubGeneration = (await prefs()).generation;
+  assert.deepEqual(pushes, [{ channel: 'system:prefs', payload: await prefs() }]);
+  syncBinding();
+  assert.equal(pushes.length, 1, 'ordinary settings publications do not refresh the Dock');
   assert.ok(hubGeneration > original.generation);
   const switchedHub = setShare(true, original.shareTarget);
   assert.equal(switchedHub.share, false);
@@ -46,6 +56,8 @@ test('desktop sharing consent applies only to the Hub and device shown by the co
   deviceId = 'second-device';
   const deviceGeneration = (await prefs()).generation;
   assert.ok(deviceGeneration > hubGeneration);
+  syncBinding();
+  assert.equal(pushes.at(-1).payload.generation, deviceGeneration, 'an intervening read does not consume the change');
   const switchedDevice = setShare(true, switchedHub.shareTarget);
   assert.equal(switchedDevice.share, false);
   assert.notEqual(switchedDevice.shareTarget, switchedHub.shareTarget);
@@ -58,9 +70,11 @@ test('desktop sharing consent applies only to the Hub and device shown by the co
   const oldSnapshot = handlers.get('system:read')(event, { needIo: false });
   hub.secret = 'replacement-secret';
   await assert.rejects(oldSnapshot, /system binding changed/);
+  syncBinding();
 
   const secretGeneration = (await prefs()).generation;
   assert.ok(secretGeneration > deviceGeneration);
+  assert.equal(pushes.at(-1).payload.generation, secretGeneration);
   persist = true;
   assert.equal(setShare(true, switchedDevice.shareTarget).share, true);
   assert.equal(settings.systemShareTarget, switchedDevice.shareTarget);

@@ -10,14 +10,14 @@
    * @typedef {import('./charts').SystemEl} SystemEl
    * @typedef {Parameters<typeof import('../liveRateCard').describe>[0]} LiveRateOptions
    * @typedef {NonNullable<LiveRateOptions['sample']>} LiveRateSample
-   * @typedef {{share?:boolean, connected?:boolean, shareTarget?:string|null, hasSavedApproval?:boolean}} Prefs
+   * @typedef {{generation:number, share?:boolean, connected?:boolean, shareTarget?:string|null, hasSavedApproval?:boolean}} Prefs
    * A device from the Dashboard's device list, with its live AI activity.
    * @typedef {{deviceId:string, name?:string, deviceKind?:string, platformLabel?:string, isLocal?:boolean,
    *   stale?:boolean, activeSessionCount?:number, liveTokPerSec?:number}} Machine
    */
   /** @type {any} */
   const host = window;
-  /** @type {{systemRead(request:object): Promise<any>, systemSetShare(value:boolean, expectedTarget:string|null): Promise<Prefs|null>, onSettingsPush?(listener:() => void): void, onSystemPrefs(listener:(prefs:Prefs) => void): void}} */
+  /** @type {{systemRead(request:object): Promise<any>, systemSetShare(value:boolean, expectedTarget:string|null): Promise<Prefs|null>, onSystemPrefs(listener:(prefs:Prefs) => void): void}} */
   const api = host.tokenMonitorEdgeDock || host.tokenMonitor;
   // The Notch shares the Edge Dock page but has no system bridge.
   if (!api?.systemRead) return;
@@ -49,7 +49,7 @@
   let snapshot;
   let generation = 0;
   /** @type {Prefs} */
-  let prefs = {};
+  let prefs = {generation};
   /** @type {ReturnType<typeof setTimeout>|undefined} */
   let timer;
   let surfaceHidden = false, busy = false, enabled = false, paused = false;
@@ -652,7 +652,7 @@
       return;
     }
     if (mode==='bubble') {
-      if (key==='sysFleet') {
+      if (key==='sysFleet' && snapshot) {
         const scroll = node.querySelector('.sm-fleet')?.scrollTop ?? 0;
         const list = fleet(true);
         node.replaceChildren(title(key),list);
@@ -664,7 +664,7 @@
     }
     const value = /** @type {ChildNode} */ (node.lastChild);
     if (key==='sysFleet') {
-      const count = String(devices().length);
+      const count = snapshot ? String(devices().length) : '—';
       setText(value,count);
       node.ariaLabel = label(key)+' · '+count;
       return;
@@ -688,8 +688,7 @@
     if (enabled) dashboardView();
     for (const node of meters) if (shown(node)) paintMeter(node);
   }
-  // A paused Dashboard receives no replacement reading. Discard the previous
-  // binding on a settings push too, and reject late replies from older bindings.
+  // Invalidate already painted readings on a binding push, even during a read.
   /** @param {number} next */
   function acceptGeneration(next) {
     if (next < generation) return false;
@@ -698,6 +697,7 @@
     if (snapshot) {
       snapshot = undefined;
       histories.clear();
+      for (const node of meters) paintMeter(node);
       panel?.reset();
       selected = '';
       if (pane) {
@@ -742,7 +742,7 @@
       if (next && acceptGeneration(next.generation)) {
         if (enabled && rank && next.local) panel.update(next);
         snapshot=next;
-        prefs={share:next.share,connected:next.connected,shareTarget:next.shareTarget,hasSavedApproval:next.hasSavedApproval};
+        prefs={generation,share:next.share,connected:next.connected,shareTarget:next.shareTarget,hasSavedApproval:next.hasSavedApproval};
         for (const row of next.history) record(row);
         if (next.local) record(next.local);
         for (const row of next.remote) record(row);
@@ -777,7 +777,7 @@
     if (revokeShare) revokeShare.disabled=true;
     try {
       const saved = await api.systemSetShare(value,displayedShareTarget);
-      if (saved) prefs=saved;
+      if (saved && acceptGeneration(saved.generation)) prefs=saved;
     } catch { /* Restore the last persisted state below. */ }
     finally {
       savingShare=false;
@@ -788,7 +788,8 @@
   revokeShare?.addEventListener('click',()=>void saveShare(false));
   /** @param {Prefs|null} p */
   function preferences(p) {
-    prefs=p||{};
+    if (!p || !acceptGeneration(p.generation)) return;
+    prefs=p;
     syncControls(prefs);
     refresh();
   }
@@ -816,7 +817,7 @@
       if (enabled) { paint(); refresh(); }
     },
     syncControls() {
-      if (shareControl) api.systemRead({prefs:true}).then(p=>{ if (p) { prefs=p; syncControls(p); } }).catch(()=>{});
+      if (shareControl) api.systemRead({prefs:true}).then(p=>{ if (p && acceptGeneration(p.generation)) { prefs=p; syncControls(p); } }).catch(()=>{});
     },
     /** @param {boolean} hidden */
     visibility(hidden) { surfaceHidden=hidden; syncVisibility(); },
@@ -859,12 +860,6 @@
     refresh();
   }
   document.addEventListener('visibilitychange',syncVisibility);
-  if (pane) api.onSettingsPush?.(() => {
-    if (!snapshot && !busy) return;
-    api.systemRead({prefs:true}).then(p => {
-      if (p) acceptGeneration(p.generation);
-    }).catch(() => {});
-  });
   api.onSystemPrefs(preferences);
   api.systemRead({prefs:true}).then(preferences).catch(()=>{});
 })();

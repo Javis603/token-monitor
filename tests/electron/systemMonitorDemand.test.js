@@ -16,6 +16,7 @@ const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer
 function renderer(tokenMonitor, pane = null) {
   class Meter extends FixtureElement {
     constructor() { super('system-meter', null); }
+    get lastChild() { return this.children.at(-1); }
     visible = true;
     checkVisibility() { return this.visible; }
   }
@@ -104,6 +105,49 @@ test('the Fleet bubble requests full readings while the count-only rail skips lo
   assert.deepEqual(fleetDemand('rail'), [{ fleet: true, needIo: false }]);
 });
 
+test('a blocked Dock read cannot keep or restore the former Fleet after a Hub change', async () => {
+  const events = new EventEmitter();
+  let generation = 1;
+  let reads = 0;
+  const monitor = renderer({
+    onSystemPrefs: events.on.bind(events, 'prefs'),
+    async systemRead(/** @type {{prefs?: boolean}} */ request) {
+      if (request.prefs) return { generation };
+      const snapshot = {
+        generation, localDeviceId: 'local', local: null, history: [],
+        remote: [{ deviceId: 'peer-' + generation, at: Date.now(), ram: 10, total: 50 }]
+      };
+      if (++reads === 2) await once(events, 'release');
+      return snapshot;
+    }
+  });
+  await settle();
+  const bubble = monitor.meter('bubble', 'sysFleet');
+  const rail = monitor.meter('rail', 'sysFleet');
+  bubble.connectedCallback();
+  rail.connectedCallback();
+  monitor.visibility(false);
+  await settle();
+  assert.match(bubble.textContent, /peer-1/);
+  assert.equal(rail.lastChild.textContent, '1');
+
+  monitor.visibility(false);
+  events.emit('prefs', { generation: ++generation });
+  assert.equal(reads, 2);
+  assert.doesNotMatch(bubble.textContent, /peer-1/);
+  assert.equal(rail.lastChild.textContent, '—');
+  assert.doesNotMatch(rail.ariaLabel, /1/);
+  events.emit('release');
+  await settle();
+  assert.doesNotMatch(bubble.textContent, /peer-1/);
+  assert.equal(rail.lastChild.textContent, '—');
+
+  monitor.visibility(false);
+  await settle();
+  assert.match(bubble.textContent, /peer-2/);
+  assert.equal(rail.lastChild.textContent, '1');
+});
+
 test('a paused Dashboard clears the former Hub and rejects a late reading before Resume', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const pane = new FixtureElement('section', null);
@@ -115,8 +159,7 @@ test('a paused Dashboard clears the former Hub and rejects a late reading before
   });
   let reads = 0;
   const monitor = renderer({
-    onSystemPrefs() {},
-    onSettingsPush: events.on.bind(events, 'settings'),
+    onSystemPrefs: events.on.bind(events, 'prefs'),
     async systemRead(/** @type {{prefs?: boolean}} */ request) {
       if (request.prefs) return { generation };
       const snapshot = reading();
@@ -132,12 +175,12 @@ test('a paused Dashboard clears the former Hub and rejects a late reading before
 
   t.mock.timers.tick(1000); // Start another read before pausing.
   pause().onclick();
-  events.emit('settings');
+  events.emit('prefs', { generation });
   await settle();
-  assert.match(pane.textContent, /peer-1/, 'unrelated settings keep the paused view');
+  assert.match(pane.textContent, /peer-1/, 'a consent update keeps the paused view');
 
   generation++;
-  events.emit('settings');
+  events.emit('prefs', { generation });
   await settle();
   assert.match(pane.textContent, /system\.waiting/);
   assert.doesNotMatch(pane.textContent, /peer-1/);

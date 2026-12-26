@@ -42,11 +42,21 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
     const savedTarget = deps.settings().systemShareTarget;
     return {url,secret,deviceId,shareTarget,hasSavedApproval:Boolean(savedTarget),share:shareTarget!==null && savedTarget===shareTarget};
   }
-  function prefs({share,shareTarget,hasSavedApproval} = config()) {
-    return {share,shareTarget,hasSavedApproval,connected:shareTarget!==null};
-  }
   const service = monitor.createMonitor(config,deps.transport,() => sampler);
   service.configure();
+  let publishedGeneration = service.currentGeneration();
+  function prefs({share,shareTarget,hasSavedApproval} = config(), generation = service.currentGeneration()) {
+    return {share,shareTarget,hasSavedApproval,connected:shareTarget!==null,generation};
+  }
+  function publishPrefs(generation: number) {
+    const saved = prefs(config(),generation);
+    publishedGeneration = generation;
+    for (const wc of webContents.getAllWebContents()) {
+      if (wc.isDestroyed() || !allowed.has(page(wc.getURL()))) continue;
+      try { wc.send('system:prefs',saved); } catch { /* window closing */ }
+    }
+    return saved;
+  }
   let rankTimeout: NodeJS.Timeout | undefined;
   const setShare = (event: Electron.IpcMainInvokeEvent, value: unknown, expectedTarget: unknown) => {
     const source = page(event.sender.getURL());
@@ -63,11 +73,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
       return prefs(current);
     }
     service.configure();
-    const saved = prefs();
-    for (const wc of webContents.getAllWebContents()) {
-      if (!wc.isDestroyed() && allowed.has(page(wc.getURL()))) wc.send('system:prefs',saved);
-    }
-    return saved;
+    return publishPrefs(service.currentGeneration());
   };
   ipcMain.handle('system:set-share',(event,value,expectedTarget) => {
     if (event.senderFrame !== event.sender.mainFrame) return null;
@@ -77,14 +83,14 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
     const source = page(event.sender.getURL());
     if (!allowed.has(source) || event.senderFrame !== event.sender.mainFrame) return null;
     if (request?.deviceInfo) return source === dashboard ? readDevice() : null;
-    if (request?.prefs) return {...prefs(), generation:service.currentGeneration()};
+    if (request?.prefs) return prefs();
     const requested = config();
     function currentPrefs() {
       const current = config();
       if (current.url!==requested.url || current.deviceId!==requested.deviceId || current.secret!==requested.secret) {
         throw Error('system binding changed');
       }
-      return prefs(current);
+      return prefs(current,snapshot.generation);
     }
     const rank = request?.rank === true;
     if (rank) {
@@ -116,4 +122,9 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
     return {...snapshot,top,...currentPrefs()};
   });
   app.once('will-quit',()=>{clearTimeout(rankTimeout);service.close();});
+  // A paused Dashboard or a blocked Dock read may never get a replacement snapshot.
+  return function syncSystemBinding() {
+    const generation = service.currentGeneration();
+    if (generation !== publishedGeneration) publishPrefs(generation);
+  };
 }

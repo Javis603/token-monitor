@@ -4709,7 +4709,10 @@ async function pushSystemUiThemeAfterChange() {
   });
 }
 
+let syncSystemBinding = null;
+
 function pushSettingsToRenderer() {
+  syncSystemBinding?.();
   const payload = settingsForRenderer();
   limitsHistoryController?.refresh();
   syncDockSurfaces(payload);
@@ -7671,7 +7674,7 @@ app.whenReady().then(() => {
   refreshExchangeRates();                // non-blocking: only fetches when stale
   rateRefreshTimer = setInterval(() => { refreshExchangeRates(); }, 6 * 60 * 60 * 1000);
   syncDockSurfaces();
-  require('./systemMonitor/register.mts').registerSystemMonitor({
+  syncSystemBinding = require('./systemMonitor/register.mts').registerSystemMonitor({
     settings: () => settings, save: () => saveSettings(), hub: () => effectiveHubConfig(),
     device: () => settings.deviceId || defaultDeviceId(), transport: fetchFromHub
   }, require('electron'));
