@@ -30,7 +30,7 @@ async function createApp(t, { devices, browser, prices = {}, key = '' } = {}) {
     store.callback = done.headers.get('location');
     return get(store.callback);
   }
-  const app = createLeaderboardService({
+  const service = createLeaderboardService({
     url: ORIGIN,
     fetch: async (url, init) => {
       if (store.offline) throw new TypeError('fetch failed');
@@ -59,9 +59,17 @@ async function createApp(t, { devices, browser, prices = {}, key = '' } = {}) {
     setTimer: (run, ms) => { timers.set(nextTimer, { run, ms }); return nextTimer++; },
     clearTimer: (id) => timers.delete(id)
   });
-  t.after(() => app.stop());
+  t.after(() => service.stop());
   return {
-    app, server, store,
+    app: {
+      ...service,
+      // Unless the test supplies an earlier preview, the page shows the current devices.
+      join: (choice) => service.join({
+        offered: store.devices.filter(row => row.historyAvailable).map(({ deviceId }) => ({ source: deviceSource(deviceId), local: deviceId === store.deviceId })),
+        ...choice
+      })
+    },
+    server, store,
     waits: () => [...timers.values()].map(timer => timer.ms),
     // Runs the pending timer, as if its time had come, and waits for the upload.
     async runTimer() {
@@ -107,6 +115,51 @@ test('joining signs in through the browser and uploads exactly what the preview 
     const sent = sources.find(source => source.id === row.source).days;
     assert.deepEqual(sent, [...row.daily].reverse(), 'every day is previewed, uploads send newest first');
   }
+});
+
+test('joining checks the devices shown in this window even after another window previews', async (t) => {
+  const laptop = deviceHistory('laptop', historyDay('2026-12-23', 200));
+  const desktop = deviceHistory('desktop', historyDay('2026-12-23', 300));
+  const { app, store, waits, runTimer } = await createApp(t, { devices: [laptop] });
+  const widget = await app.preview();
+  store.devices.push(desktop);
+  const dashboard = await app.preview();
+  await assert.rejects(app.join({ offered: widget }), { code: 'devices_changed' });
+  assert.equal(store.page, undefined, 'the browser stays closed');
+  assert.deepEqual([app.status().phase, store.key, store.requests, waits()], ['out', '', [], []]);
+
+  store.devices = [laptop, deviceHistory('replacement')];
+  await assert.rejects(app.join({ offered: dashboard }), { code: 'devices_changed' }, 'same count, different devices');
+  store.devices = [laptop];
+  await assert.rejects(app.join({ offered: dashboard }), { code: 'devices_changed' }, 'one device disappeared');
+  store.devices = [desktop, laptop];
+  store.deviceId = 'desktop';
+  await assert.rejects(app.join({ offered: dashboard }), { code: 'devices_changed' }, 'this computer changed its ID');
+  store.deviceId = 'laptop';
+  const result = await app.join({ offered: dashboard, excluded: [deviceSource('desktop')] });
+  assert.equal(result.phase, 'joined', 'order does not matter');
+  await runTimer();
+  assert.deepEqual(store.requests.at(-1).body.sources.map(row => row.id), [deviceSource('laptop')]);
+});
+
+test('cancelling while the join list is being checked does not open the browser', async (t) => {
+  const { app, store } = await createApp(t, { devices: [deviceHistory('laptop')] });
+  store.reading = () => app.cancelJoin();
+  const result = await app.join();
+  assert.deepEqual([result.phase, result.error, store.page], ['out', '', undefined]);
+});
+
+test('a device arriving during GitHub sign-in stops the exchange before an upload key is issued', async (t) => {
+  const { app, store, waits } = await createApp(t, {
+    devices: [deviceHistory('laptop', historyDay('2026-12-23', 200))],
+    browser: (url, state) => {
+      state.devices.push(deviceHistory('desktop', historyDay('2026-12-23', 300)));
+      state.page = state.finish(url);
+    }
+  });
+  await assert.rejects(app.join({ offered: await app.preview() }), { code: 'devices_changed' });
+  assert.equal((await store.page).location, `${ORIGIN}/login?lang=ja`);
+  assert.deepEqual([app.status().phase, store.key, store.requests, waits()], ['out', '', [], []]);
 });
 
 test('a ranking says when it was built, so the App can tell whether it holds the last upload', async (t) => {

@@ -1147,8 +1147,8 @@
       devices = null;
     }
 
-    /** Only the newest answer counts: the switches on the page may have been used since an older one was asked for. */
-    async function loadDevices() {
+    /** Only the newest answer counts. @param {Device[]} [previous] Choices to retain when reviewing a changed list. */
+    async function loadDevices(previous = []) {
       const asked = ++previews;
       // Another computer can change which devices are included.
       if (page === 'manage') {
@@ -1158,6 +1158,16 @@
       }
       const next = await api.leaderboard('preview').catch(() => null);
       if (asked !== previews) return;
+      if (previous.length && !next) {
+        // Keep the switches for the next attempt, which checks the list again.
+        failure = 'leaderboard.errorUnavailable';
+        return;
+      }
+      if (previous.length && next.length) {
+        const choices = new Map(previous.filter(row => !row.local).map(row => [row.source, row.included]));
+        for (const row of next) if (!row.local) row.included = choices.get(row.source) ?? row.included;
+        failure = 'leaderboard.devicesChanged';
+      }
       devices = next;
       if (!devices?.length) failure = devices ? 'leaderboard.noHistory' : 'leaderboard.errorUnavailable';
       if (!busy) paint();
@@ -1277,8 +1287,18 @@
     }
 
     function joinWithPreview() {
-      const excluded = (devices || []).filter(device => !device.included).map(device => device.source);
-      void run(() => api.leaderboard('join', { excluded }));
+      const rows = devices;
+      if (!rows?.length) return;
+      const offered = rows.map(({ source, local }) => ({ source, local }));
+      const excluded = rows.filter(row => !row.included).map(row => row.source);
+      void run(async () => {
+        try {
+          return await api.leaderboard('join', { offered, excluded });
+        } catch (error) {
+          if (/** @type {{code?: string}} */ (error).code !== 'devices_changed') throw error;
+          if (devices === rows) await loadDevices(rows);
+        }
+      });
     }
 
     function paintJoin() {

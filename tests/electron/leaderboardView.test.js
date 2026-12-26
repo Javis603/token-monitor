@@ -185,7 +185,7 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
     async scrollOn() { page.scrollTo(500); watched[0].seen([{ isIntersecting: true }]); await settle(); } };
   const calls = {
     status: async () => ({ available: true, phase: me ? 'joined' : 'out', id: me, login: `dev-${me}`, error: '', status: 'ok', excluded: [] }), opened: async () => {}, avatar: async () => 'data:,', preview: async () => { page.previews += 1; return page.preview ? page.preview() : devices; },
-    join: async (choice) => { page.joined = choice; return calls.status(); },
+    join: async (choice) => { page.joined = choice; return page.join ? page.join(choice) : calls.status(); },
     setPace: async seconds => { page.pace = seconds; return calls.status(); },
     refresh: () => page.refresh ? page.refresh() : calls.status(),
     person: async () => page.person,
@@ -480,7 +480,7 @@ test('the upload preview lets the person inspect any shared date without changin
   assert.deepEqual(sources(), [{ id: 'laptop', days: [laptop.daily[1]] }]);
   click('.back-home-button');
   click('.leaderboard-primary');
-  assert.deepEqual(page.joined, { excluded: ['desktop'] });
+  assert.deepEqual(page.joined, { offered: [{ source: 'laptop', local: true }, { source: 'desktop', local: false }], excluded: ['desktop'] });
 });
 
 test('the management date picker and upload frequency keep separate change handlers in both directions', async (t) => {
@@ -606,7 +606,62 @@ test('joining waits for the devices the page shows, and a failed list is only re
   page.panel.querySelector('.back-home-button').fire('click');
   join().fire('click');
   await page.settle();
-  assert.deepEqual(page.joined, { excluded: ['desktop'] }, 'neither a late answer nor a look at what is sent undoes a choice');
+  assert.deepEqual(page.joined, { offered: [{ source: 'desktop', local: false }], excluded: ['desktop'] }, 'neither a late answer nor a look at what is sent undoes a choice');
+});
+
+test('a changed device list refreshes the join preview and keeps switches until another explicit click', async (t) => {
+  const device = (source, tokens, included = true) => ({
+    source, name: source, local: source === 'laptop', included, tokens, cost: 0, modelNames: {},
+    daily: [{ date: '2026-12-23', tools: { codex: [tokens, 0, 0, 0, 0, 0] }, models: {} }]
+  });
+  const page = await openBoard(t, { devices: [device('laptop', 10), device('desktop', 20), device('studio', 30, false)] });
+  page.view.openAccount();
+  await page.settle();
+  for (const toggle of page.panel.querySelectorAll('.settings-switch')) {
+    toggle.checked = !toggle.checked;
+    toggle.fire('change');
+  }
+  const attempts = [];
+  page.join = async choice => {
+    attempts.push(choice);
+    if (attempts.length === 1) throw Object.assign(new Error(), { code: 'devices_changed' });
+  };
+  page.preview = () => [device('studio', 30, false), device('desktop', 20), device('new', 50), device('laptop', 10)];
+  const join = () => page.panel.querySelector('.leaderboard-primary').fire('click');
+  join();
+  await page.settle();
+  assert.equal(attempts.length, 1);
+  assert.equal(page.previews, 2);
+  assert.match(page.panel.querySelector('.leaderboard-notice').textContent, /devicesChanged/);
+  assert.match(page.panel.querySelector('.leaderboard-join-preview').textContent, /90 short/);
+  assert.deepEqual(page.panel.querySelectorAll('.settings-switch').map(toggle => toggle.checked), [true, false, true]);
+  const added = page.panel.querySelectorAll('.settings-switch')[2];
+  added.checked = false;
+  added.fire('change');
+  join();
+  await page.settle();
+  assert.deepEqual(attempts[1].excluded, ['desktop', 'new']);
+  assert.deepEqual(attempts[1].offered.map(row => row.source), ['studio', 'desktop', 'new', 'laptop']);
+});
+
+test('a failed join preview refresh keeps exclusions for the next device check', async (t) => {
+  const desktop = { source: 'desktop', name: 'Desktop', local: false, included: true, tokens: 0, cost: 0, daily: [], modelNames: {} };
+  const page = await openBoard(t, { devices: [desktop] });
+  page.view.openAccount();
+  await page.settle();
+  const toggle = page.panel.querySelector('.settings-switch');
+  toggle.checked = false;
+  toggle.fire('change');
+  page.join = () => Promise.reject({ code: 'devices_changed' });
+  page.preview = () => Promise.reject(new Error('offline'));
+  page.panel.querySelector('.leaderboard-primary').fire('click');
+  await page.settle();
+  assert.match(page.panel.textContent, /leaderboard.errorUnavailable/);
+  assert.equal(page.panel.querySelector('.settings-switch').checked, false);
+  page.preview = () => [{ ...desktop, included: true }, { ...desktop, source: 'new', included: true }];
+  page.panel.querySelector('.leaderboard-primary').fire('click');
+  await page.settle();
+  assert.deepEqual(page.panel.querySelectorAll('.settings-switch').map(node => node.checked), [false, true]);
 });
 
 test('a device left out on another computer switches off while its page is open', async (t) => {

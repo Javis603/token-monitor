@@ -70,7 +70,7 @@ export type ServiceOptions = {
 };
 
 export type BoardQuery = { period: string; sort: string; scope?: string; offset?: number; refresh?: boolean; following?: number[] };
-export type JoinChoice = { excluded?: string[] };
+export type JoinChoice = { offered: { source: string; local: boolean }[]; excluded?: string[] };
 
 type Account = { status: string; reasons: string[]; showLive: boolean };
 /** A request that failed: `status` is missing when the service gave no answer. */
@@ -103,8 +103,6 @@ export function createLeaderboardService(options: ServiceOptions) {
   let stopped = false;
   // The other devices that upload for themselves. The service ignores what this one sends for them.
   let signedIn: string[] = [];
-  // The devices the person could choose from before joining.
-  let offered: string[] = [];
   // Changes with every join and leave, so an answer meant for an earlier one is dropped.
   let session = 0;
   let models: { at: number; names: Map<string, string>; keys: Map<string, string> } = { at: 0, names: new Map(), keys: new Map() };
@@ -415,7 +413,6 @@ export function createLeaderboardService(options: ServiceOptions) {
     /** Exactly what joining would send for each device, for the person to check first. */
     async preview() {
       const rows = await devices();
-      offered = rows.map(row => row.source);
       const publicModel = await publicModels(rows);
       const { names } = models;
       return rows.map(({ source, local, name, days, period }) => {
@@ -438,17 +435,32 @@ export function createLeaderboardService(options: ServiceOptions) {
       });
     },
 
-    async join({ excluded = [] }: JoinChoice = {}) {
+    async join({ offered, excluded = [] }: JoinChoice) {
       if (joining || (key && member)) return status();
-      joining = new AbortController();
-      error = '';
-      onChange();
+      // The widget and Dashboard can be showing different previews. Check the one submitted.
+      const shown = new Map(offered.map(row => [row.source, row.local]));
       // Not the one of an earlier membership: another computer can use that Device ID by now.
       const source = deviceSource(options.localDeviceId());
       // A device left out before stays out when it was not there to choose.
-      const include = (member?.excluded || []).filter(id => offered.includes(id) && !excluded.includes(id));
+      const include = (member?.excluded || []).filter(id => shown.has(id) && !excluded.includes(id));
+      joining = new AbortController();
+      const { signal } = joining;
+      error = '';
+      const checkDevices = async () => {
+        const current = await devices();
+        signal.throwIfAborted();
+        if (source !== deviceSource(options.localDeviceId()) || current.length !== shown.size
+          || current.some(row => shown.get(row.source) !== row.local) || excluded.some(id => shown.get(id) !== false)) {
+          throw Object.assign(new Error('Leaderboard devices changed'), { code: 'devices_changed' });
+        }
+      };
       try {
-        const { key: next, account: joined } = await signIn({ url, source, leaveOut: excluded, include, fetch: options.fetch, openExternal: options.openExternal, language: options.language(), signal: joining.signal });
+        await checkDevices();
+        onChange();
+        const { key: next, account: joined } = await signIn({
+          url, source, leaveOut: excluded, include, fetch: options.fetch, openExternal: options.openExternal,
+          language: options.language(), signal, beforeExchange: checkDevices
+        });
         // Another GitHub account, or one joined anew, holds nothing from this App.
         const known = member?.account === joined ? member : null;
         const stillOut = new Set([...(known?.excluded || []), ...excluded].filter(id => !include.includes(id)));
@@ -466,12 +478,13 @@ export function createLeaderboardService(options: ServiceOptions) {
         dirty = true;
       } catch (cause) {
         const { code = '' } = cause as Failure;
-        if (code !== 'cancelled') error = ['timeout', 'rejected'].includes(code) ? code : 'unavailable';
+        if (code === 'devices_changed') throw cause;
+        if (!signal.aborted) error = ['timeout', 'rejected'].includes(code) ? code : 'unavailable';
       } finally {
         joining = null;
+        if (!key || !member) onChange();
       }
       if (key) await refreshAccount();
-      onChange();
       schedule();
       return status();
     },
