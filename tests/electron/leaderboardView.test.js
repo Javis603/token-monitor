@@ -281,6 +281,35 @@ test('a refresh waits while someone is further down a long list', async (t) => {
   assert.equal(page.rows().length, 50);
 });
 
+test('scrolling down during a return request keeps the expanded list until the next scroll to the top', async (t) => {
+  const page = await openBoard(t);
+  await page.scrollOn();
+  page.scrollTo(0);
+  page.time += 60_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  page.scrollTo(500);
+  await page.settle();
+  assert.equal(page.rows().length, 100);
+  page.scrollTo(0);
+  page.document.dispatchEvent(new Event('scroll'));
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50, 0, 0]);
+  assert.equal(page.rows().length, 50);
+});
+
+test('a return to the top during pagination refreshes once after the page arrives', async (t) => {
+  const page = await openBoard(t);
+  await page.scrollOn();
+  page.time += 60_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  page.watched[0].seen([{ isIntersecting: true }]);
+  page.scrollTo(0);
+  page.document.dispatchEvent(new Event('scroll'));
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50, 100, 0]);
+  assert.equal(page.rows().length, 50);
+});
+
 test('a pressed switch stays in place while the page around it changes', async (t) => {
   const page = await openBoard(t);
   page.view.openAccount();

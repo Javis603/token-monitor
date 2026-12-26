@@ -70,7 +70,7 @@ export type ServiceOptions = {
   clearTimer?: (timer: any) => void;
 };
 
-export type BoardQuery = { period: string; sort: string; scope?: string; offset?: number; following?: number[] };
+export type BoardQuery = { period: string; sort: string; scope?: string; offset?: number; refresh?: boolean; following?: number[] };
 export type JoinChoice = { includePast?: boolean; excluded?: string[] };
 
 type Account = { status: string; reasons: string[]; showLive: boolean };
@@ -397,8 +397,10 @@ export function createLeaderboardService(options: ServiceOptions) {
      * One page of the public board. The first page also carries this person's own
      * row with its neighbours, once they are ranked.
      */
-    async board({ period, sort, scope = 'all', offset = 0, following = [] }: BoardQuery) {
-      const base = { period: String(period), sort: String(sort) };
+    async board({ period, sort, scope = 'all', offset = 0, refresh = false, following = [] }: BoardQuery) {
+      // Returning readers share one new address per minute, separate from the
+      // previous ranking that may still be revalidating in the public cache.
+      const base = { period: String(period), sort: String(sort), ...(refresh ? { refresh: String(Math.floor(Date.now() / 60_000)) } : {}) };
       const read = (path: string, query: Record<string, string>) =>
         call(`${path}?${new URLSearchParams({ ...base, ...query })}`, { authorized: false });
       const login = key && member?.login;

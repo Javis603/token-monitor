@@ -221,6 +221,7 @@
     document.addEventListener('visibilitychange', resume);
     document.defaultView?.addEventListener('focus', resume);
     document.defaultView?.addEventListener('pageshow', event => { if (event.persisted) resume(); });
+    return resume;
   }
 
   /**
@@ -427,18 +428,28 @@
       const key = boardKey();
       const paged = scope === 'all';
       const held = boards.get(key);
-      if (held?.loading || (!more && !force && held && now() - held.at < STALE_MS)) return;
+      if (!more && !force && held && now() - held.at < STALE_MS) return;
+      if (held?.loading) {
+        if (!more && held.loading === 'more') held.refreshAfterPage = true;
+        return;
+      }
       const place = `${period}|${sort}`;
-      if (held) held.loading = true;
+      if (held) held.loading = more ? 'more' : true;
       else boards.set(key, { loading: true, rows: null });
       try {
         const offset = more ? held.end : 0;
-        const next = await api.leaderboard('board', { period, sort, scope, offset, following: following() });
+        const next = await api.leaderboard('board', { period, sort, scope, offset, following: following(), refresh: !more && Boolean(held?.rows) });
+        // The reader may have moved into a later page while the first was in flight.
+        if (!more && key === boardKey() && page === 'board' && readingOn()) {
+          held.loading = false;
+          resumeBoard();
+          return;
+        }
         // Counted in places, because someone who just left the ranking is missing from the rows.
         const end = offset + PAGE_SIZE;
         const done = !paged || end >= next.people;
         const rows = more ? [...held.rows, ...next.rows.filter((/** @type {any} */ row) => !held.rows.some((/** @type {any} */ old) => old.id === row.id))] : next.rows;
-        boards.set(key, more ? { ...held, rows, end, loading: false, done } : { ...next, end, at: now(), loading: false, done });
+        boards.set(key, more ? { ...held, rows, end, loading: false, refreshAfterPage: false, done } : { ...next, end, at: now(), loading: false, done });
         if (!more) {
           // The ranks moved, so the other lists for this period and sort are out of date too.
           if (JSON.stringify(near.get(place)) !== JSON.stringify(next.near)) {
@@ -452,7 +463,13 @@
         else boards.delete(key);
         boardError = true;
       }
-      if (key === boardKey() && page === 'board') paint();
+      if (key === boardKey() && page === 'board') {
+        paint();
+        if (more && held.refreshAfterPage) {
+          held.refreshAfterPage = false;
+          resumeBoard();
+        }
+      }
       lookAgainSoon();
     }
 
@@ -1281,7 +1298,7 @@
       const tab = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (event.target).closest('[data-scope]'));
       if (tab && tab.dataset.scope !== period) choose(() => { period = tab.dataset.scope || 'month'; });
     });
-    onLeaderboardReturn(document, readingOn, () => {
+    const resumeBoard = onLeaderboardReturn(document, readingOn, () => {
       if (shown && page === 'board') void loadBoard();
     });
     api.onLeaderboardPush(accept);

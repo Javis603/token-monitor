@@ -174,9 +174,13 @@ const everyTool = () => ({ ...state, view: "tools" });
 const hasTrend = () => state.view === "people" && view.hasRankTrend(state.period);
 const placeKey = () => `${state.period}|${state.sort}|${me()}`;
 
-async function fetchList({ view, period, sort, scope }, offset) {
+// A return refresh shares one new address per minute across readers, even if
+// the public cache is still revalidating the initial ranking.
+const refreshKey = () => `&refresh=${Math.floor(Date.now() / FRESH_MS)}`;
+
+async function fetchList({ view, period, sort, scope }, offset, refresh) {
   if (view !== "people") return { ...await get(`/v1/${view}?period=${period}`), done: true };
-  const place = `period=${period}&sort=${sort}`;
+  const place = `period=${period}&sort=${sort}${refresh ? refreshKey() : ""}`;
   if (scope === "following") {
     const ids = following();
     return { rows: ids.length ? (await get(`/v1/people?${place}&ids=${ids.join(",")}`)).rows : [], done: true };
@@ -194,7 +198,7 @@ async function fetchNearby() {
   const held = nearby.get(key);
   if (held && Date.now() - held.at < FRESH_MS) return held;
   if (pendingNearby.has(key)) return pendingNearby.get(key);
-  const request = get(`/v1/board?period=${state.period}&sort=${state.sort}&near=${encodeURIComponent(me())}`)
+  const request = get(`/v1/board?period=${state.period}&sort=${state.sort}&near=${encodeURIComponent(me())}${held ? refreshKey() : ""}`)
     .catch((error) => { if (error.status === 404) return { rows: [] }; throw error; })
     .then(board => ({ ...board, at: Date.now() }));
   pendingNearby.set(key, request);
@@ -210,11 +214,20 @@ async function fetchNearby() {
 async function loadList({ more = false, of = state } = {}) {
   const key = listKey(of);
   const held = lists.get(key);
-  if (held?.loading || (more ? held?.done : held?.rows && Date.now() - held.at < FRESH_MS)) return;
+  if (more ? held?.done : held?.rows && Date.now() - held.at < FRESH_MS) return;
+  if (held?.loading) {
+    if (!more && held.loading === "more") held.refreshAfterPage = true;
+    return;
+  }
   const entry = held || { rows: null };
-  lists.set(key, Object.assign(entry, { loading: true, failed: false }));
+  lists.set(key, Object.assign(entry, { loading: more ? "more" : true, failed: false }));
   try {
-    const next = await fetchList(of, more ? entry.end : 0);
+    const next = await fetchList(of, more ? entry.end : 0, !more && Boolean(entry.rows));
+    if (!more && key === listKey() && readingOn()) {
+      entry.loading = false;
+      if (!state.user) resumeBoard();
+      return;
+    }
     const rows = more ? [...entry.rows, ...next.rows.filter(row => !entry.rows.some(old => old.id === row.id))] : next.rows;
     Object.assign(entry, more ? { rows, end: next.end, done: next.done } : { ...next, at: Date.now() });
   } catch {
@@ -223,6 +236,10 @@ async function loadList({ more = false, of = state } = {}) {
   entry.loading = false;
   if (key === listKey()) paintRows();
   else if (key === listKey(everyone()) || key === listKey(everyTool())) paintTotals();
+  if (more && entry.refreshAfterPage) {
+    entry.refreshAfterPage = false;
+    if (key === listKey() && !state.user) resumeBoard();
+  }
 }
 
 const asked = new Map();
@@ -966,7 +983,7 @@ for (const dialog of [byId("lbPerson"), byId("lbShare")]) {
 }
 byId("lbPerson").addEventListener("close", () => { hideTip(); if (state.user) leavePerson(); });
 addEventListener("popstate", () => { state = readAddress(); show(); });
-view.onLeaderboardReturn(document, () => !state.user && readingOn(), () => {
+const resumeBoard = view.onLeaderboardReturn(document, () => !state.user && readingOn(), () => {
   if (state.user) refreshPerson();
   else refreshBoard();
 });

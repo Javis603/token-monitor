@@ -110,6 +110,22 @@ test('a ranking says when it was built, so the App can tell whether it holds the
   assert.ok(board.builtAt > app.status().lastUploadAt);
 });
 
+test('a return refresh shares a new cache key for the current minute', async (t) => {
+  const { app, server, store } = await createApp(t);
+  const request = { period: 'month', sort: 'tokens', refresh: true };
+  const read = async () => {
+    await app.board(request);
+    return store.reads.at(-1);
+  };
+  await app.board({ period: 'month', sort: 'tokens' });
+  const first = store.reads.at(-1);
+  const next = await read();
+  assert.notEqual(next, first);
+  assert.equal(await read(), next);
+  server.advance(60);
+  assert.notEqual(await read(), next);
+});
+
 test('a list older than the own place is read again from the same ranking', async (t) => {
   const { app, server, store, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 1000))] });
   await server.rebuild();
