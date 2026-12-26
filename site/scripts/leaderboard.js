@@ -21,7 +21,6 @@ const SHORT_BOARD = 7;
 // The service rebuilds its boards every minute.
 const FRESH_MS = 60_000;
 const YEAR_DAYS = 369;
-const DAILY_DAYS = 30;
 /** Rows in each list of a person. */
 const SHARES = 6;
 const ME_KEY = "token-monitor-leaderboard-me";
@@ -558,11 +557,9 @@ const NO_DAY = { login: "", date: "" };
 let picked = NO_DAY;
 /** Which figure below the calendar keeps its days bright. */
 let lit = -1;
-/** This many names have a colour of their own in the chart, the rest share one. */
-const CHART_NAMES = 4;
 const KINDS = {
-  tools: { at: 4, label: "leaderboard.tools", mark: icon, name: toolName, color: toolColor },
-  models: { at: 5, label: "leaderboard.models", mark: modelIcon, name: modelName, color: modelColor }
+  tools: { label: "leaderboard.tools", mark: icon, name: toolName, color: toolColor },
+  models: { label: "leaderboard.models", mark: modelIcon, name: modelName, color: modelColor }
 };
 
 function heatmap(detail, cell, gap) {
@@ -575,19 +572,6 @@ function heatmap(detail, cell, gap) {
 function dayLabel(date) {
   return new Date(`${date}T00:00:00Z`).toLocaleDateString(locale(), { month: "short", day: "numeric", timeZone: "UTC" });
 }
-/** A day as [date, tokens, cost, messages, tools, models, types], also one without usage. */
-const dayOf = (detail, date) => detail.days.find(day => day[0] === date) || [date, 0, 0, 0, [], [], []];
-
-/** Brands share colours, such as every Claude model, so the smaller ones with the same get a darker or lighter one. */
-function shades(rows, color) {
-  const used = new Map();
-  return new Map(rows.map(({ name }) => {
-    const base = color(name);
-    const place = used.get(base) || 0;
-    used.set(base, place + 1);
-    return [name, name === "other" ? "var(--ink-mute)" : [base, `color-mix(in oklab, ${base} 58%, #11151b)`, `color-mix(in oklab, ${base} 55%, #fff)`, `color-mix(in oklab, ${base} 34%, #11151b)`][place % 4]];
-  }));
-}
 
 const joinedMonth = (month) => new Date(`${month}-01T00:00:00Z`).toLocaleDateString(locale(), { year: "numeric", month: "long", timeZone: "UTC" });
 function monthLabel({ label }) {
@@ -595,35 +579,14 @@ function monthLabel({ label }) {
 }
 
 function dailyBars(detail) {
-  const { at, name: nameFor, color } = KINDS[dailyKind];
-  const days = Array.from({ length: DAILY_DAYS }, (_, index) => {
-    const date = new Date(`${detail.today}T00:00:00Z`);
-    date.setUTCDate(date.getUTCDate() - (DAILY_DAYS - 1 - index));
-    return dayOf(detail, date.toISOString().slice(0, 10));
-  });
-  const column = state.sort === "cost" ? 2 : 1;
-  const sums = new Map();
-  for (const day of days) for (const row of day[at]) sums.set(row[0], (sums.get(row[0]) || 0) + row[column]);
-  const ranked = [...sums].filter(([name]) => name !== "other").sort((a, b) => b[1] - a[1]).map(([name]) => name);
-  const own = ranked.slice(0, CHART_NAMES);
-  // One name left over takes no more room than "other" does.
-  if (ranked.length === CHART_NAMES + 1 && !sums.has("other")) own.push(ranked[CHART_NAMES]);
-  const colors = shades(detail[dailyKind], color);
-  const parts = days.map(day => {
-    const values = new Map(own.map(name => [name, 0]));
-    for (const row of day[at]) {
-      const name = own.includes(row[0]) ? row[0] : "other";
-      values.set(name, (values.get(name) || 0) + row[column]);
-    }
-    return [...values].filter(([, value]) => value > 0);
-  });
-  const most = Math.max(...days.map(day => day[column])) || 1;
-  const bar = (day, index) => h("span", { "data-tip": [`${dayLabel(day[0])}\t${short(day[column])}`, ...parts[index].map(([name, value]) => `${nameFor(name)}\t${short(value)}`)].join("\n") },
-    h("i", { style: { height: `${day[column] / most * 100}%` } }, parts[index].map(([name, value]) => h("u", { style: { "flex-grow": value / day[column] * 100, "--c": colors.get(name) || "var(--ink-mute)" } }))));
-  const names = [...own, ...(parts.some(list => list.some(([name]) => name === "other")) ? ["other"] : [])];
+  const { name: nameFor, color } = KINDS[dailyKind];
+  const { days, names, colors, most } = view.dailyMix(detail, dailyKind, state.sort, color);
+  const paint = (name) => colors.get(name) || "var(--ink-mute)";
+  const bar = ({ date, total, parts }) => h("span", { "data-tip": [`${dayLabel(date)}\t${short(total)}`, ...parts.map(([name, value]) => `${nameFor(name)}\t${short(value)}`)].join("\n") },
+    h("i", { style: { height: `${total / most * 100}%` } }, parts.map(([name, value]) => h("u", { style: { "flex-grow": value / total * 100, "--c": paint(name) } }))));
   return h("div", { class: "lb-daily" }, h("div", { "data-focus": "daily", ...stepped(say("daily")) }, days.map(bar)),
-    h("p", {}, h("span", {}, dayLabel(days[0][0])), h("span", {}, dayLabel(days.at(-1)[0]))),
-    h("ul", {}, names.map(name => h("li", { style: { "--c": colors.get(name) || "var(--ink-mute)" } }, nameFor(name)))));
+    h("p", {}, h("span", {}, dayLabel(days[0].date)), h("span", {}, dayLabel(days.at(-1).date))),
+    h("ul", {}, names.map(name => h("li", { style: { "--c": paint(name) } }, nameFor(name)))));
 }
 
 function shareRow(mark, name, value, note, width, color) {
@@ -640,28 +603,31 @@ function shareRows(rows, kind) {
     .map(row => shareRow(mark(row.name), name(row.name), tokens(row.tokens), cost(row.cost), row.tokens / most * 100, color(row.name)));
 }
 
-const TYPES = [["cacheRead", "dashboard.anatomy.cacheRead"], ["cacheWrite", "dashboard.anatomy.cacheWrite"], ["input", "dashboard.anatomy.input"], ["output", "leaderboard.output"], ["unclassified", "dashboard.tooltip.unclassified"]];
-/** One day in the shape of a period. */
-function mixOfDay([, tokens, cost, messages, tools, models, [input, output, cacheRead, cacheWrite, unclassified]]) {
-  const named = (rows) => rows.map(([name, tokens, cost]) => ({ name, tokens, cost }));
-  return { totals: { tokens, cost, messages, input, output, cacheRead, cacheWrite, unclassified }, tools: named(tools), models: named(models) };
+/** Token types in the order and colours of the App's Dashboard. */
+const TYPES = [["input", "dashboard.anatomy.input", "var(--sky)"], ["cacheRead", "dashboard.anatomy.cacheRead", "var(--mint)"], ["cacheWrite", "dashboard.anatomy.cacheWrite", "#b394f4"], ["output", "leaderboard.output", "#f4a073"], ["unclassified", "dashboard.tooltip.unclassified", "var(--ink-mute)"]];
+/** One bar for all types, with the amounts below it. */
+function typeBar(totals) {
+  const share = (value, total) => new Intl.NumberFormat(locale(), { style: "percent", maximumFractionDigits: 1 }).format(value / total);
+  const prompt = totals.cacheRead + totals.cacheWrite + totals.input;
+  const types = TYPES.filter(([key]) => totals[key] > 0);
+  return [h("div", { class: "lb-mix", "data-focus": "types", ...stepped(app("dashboard.anatomy.title")) }, types.map(([key, label, color]) => h("i", { style: { "flex-grow": totals[key] / totals.tokens * 100, "--c": color }, "data-tip": `${app(label)}\n${tokens(totals[key])}\t${share(totals[key], totals.tokens)}` }))),
+    h("ul", {}, types.map(([key, label, color]) => h("li", { style: { "--c": color } }, app(label), h("b", {}, tokens(totals[key])))),
+      prompt ? h("li", { class: "is-rate" }, app("dashboard.hero.cacheHit"), h("b", {}, share(totals.cacheRead, prompt))) : null)];
 }
 
 /** What the period was made of, or the day picked in the calendar. */
 function usageLists(detail) {
-  const day = picked.login === detail.login && picked.date ? dayOf(detail, picked.date) : null;
+  const date = picked.login === detail.login ? picked.date : "";
+  const day = date && view.dayOf(detail, date);
   // Without usage in this period there is nothing to split up.
-  const mix = day ? mixOfDay(day) : state.period === "all" ? detail : detail.mixes[state.period];
+  const mix = view.mixOf(detail, state.period, date);
   const { totals = {} } = mix || {};
-  const share = (value, total) => new Intl.NumberFormat(locale(), { style: "percent", maximumFractionDigits: 1 }).format(value / (total || 1));
-  const prompt = totals.cacheRead + totals.cacheWrite + totals.input;
+  const during = day ? "" : app(PERIOD_LABELS[state.period]);
   return h("div", { class: "lb-use" },
     day ? h("header", {}, h("h3", {}, dayLabel(day[0])), h("b", {}, `${count(day[1])} ${app("leaderboard.sort.tokens")}`), h("span", {}, cost(day[2])), h("span", {}, `${app("dashboard.stat.messages")} ${count(day[3])}`),
       button("lb-button", app(PERIOD_LABELS[state.period]), () => pickDay(document.querySelector(".lb-heat .is-picked")))) : null,
-    totals.tokens ? h("div", { class: "lb-shares" },
-      Object.keys(KINDS).map(kind => section(app(KINDS[kind].label), day ? "" : app(PERIOD_LABELS[state.period]), shareRows(mix[kind], kind))),
-      section(app("dashboard.anatomy.title"), prompt ? `${say("hitRate")} ${share(totals.cacheRead, prompt)}` : "", TYPES.filter(([key]) => totals[key] > 0).map(([key, label]) =>
-        shareRow(null, app(label), tokens(totals[key]), share(totals[key], totals.tokens), totals[key] / totals.tokens * 100, "var(--sky)")))) : null);
+    totals.tokens ? [h("div", { class: "lb-types" }, section(app("dashboard.anatomy.title"), during, typeBar(totals))),
+      h("div", { class: "lb-shares" }, Object.keys(KINDS).map(kind => section(app(KINDS[kind].label), during, shareRows(mix[kind], kind))))] : null);
 }
 
 /** All time, beside the name. */
@@ -673,16 +639,11 @@ const githubLink = (login) => h("a", { href: `https://github.com/${login}`, rel:
 
 const totalList = (values) => h("dl", { class: "lb-total" }, TOTALS.map((label, index) => h("div", {}, h("dd", {}, values[index]), h("dt", {}, app(label)))));
 
-/** Each figure about the days, with the days it is about. Of the current run that is the part in the calendar. What lies outside has none to show. */
-function dayFigures({ days, activeDays, streak, peak }) {
-  const runs = [];
-  for (const [date] of days) {
-    if (Date.parse(date) - Date.parse(runs.at(-1)?.at(-1)) === 864e5) runs.at(-1).push(date);
-    else runs.push([date]);
-  }
-  const current = streak.current ? runs.at(-1) || [] : [];
-  const longest = streak.longest === streak.current ? current : runs.findLast(dates => dates.length === streak.longest) || [];
-  return [[count(activeDays), days.map(([date]) => date)], [count(streak.current), current], [count(streak.longest), longest], [tokens(peak.tokens), days.map(([date]) => date).filter(date => date === peak.date)]];
+/** Each figure about the days, with the days it is about. */
+function dayFigures(detail) {
+  const { activeDays, streak, peak } = detail;
+  const dates = view.figureDays(detail);
+  return [count(activeDays), count(streak.current), count(streak.longest), tokens(peak.tokens)].map((value, index) => [value, dates[index]]);
 }
 
 /** Leaves only the days of one figure bright in the calendar, and names them above it. -1 brings all of them back. */
@@ -715,7 +676,8 @@ function pendingPerson() {
     h("div", { class: "lb-now" }, h("div", { class: "lb-standing" }, h("div", {}, h("span", {}, title()), h("strong", {}, ghost("is-figure"))), SORTS.map(id => h("div", {}, h("span", {}, app(`leaderboard.sort.${id}`)), h("b", {}, ghost("is-figure")))), h("div", { class: "lb-periods", "data-group": "person-period" })),
     h("div", { class: "lb-pair" }, section(sortedTitle(say("daily")), "", ghost("is-chart")), section(app("leaderboard.rankTrend"), "", ghost("is-chart")))),
     h("section", { class: "lb-activity" }, h("h3", {}, app("dashboard.heatmap.title")), canvas, h("div", { class: "lb-stats" }, DAY_FIGURES.map(label => h("button", { type: "button", disabled: "" }, h("b", {}, ghost("is-figure")), h("span", {}, app(label)))))),
-    h("div", { class: "lb-shares" }, ["leaderboard.tools", "leaderboard.models", "dashboard.anatomy.title"].map(label => section(app(label), "", shares())))];
+    h("div", { class: "lb-use" }, h("div", { class: "lb-types" }, section(app("dashboard.anatomy.title"), "", h("div", { class: "lb-mix" }, ghost()), h("ul", {}, h("li", {}, ghost("", "120px"))))),
+      h("div", { class: "lb-shares" }, ["leaderboard.tools", "leaderboard.models"].map(label => section(app(label), "", shares()))))];
 }
 
 function paintPerson() {
@@ -773,7 +735,7 @@ function paintPerson() {
   const difference = own && standing && !mine ? standing[state.sort] - own[state.sort] : 0;
   const focused = holder.contains(document.activeElement) ? document.activeElement.dataset.focus || document.activeElement.dataset.id : "";
   put(holder, close,
-    h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, nameOf(detail), liveNote(detail)), h("p", {}, githubLink(login), h("span", {}, say("joined", { month: joinedMonth(detail.joined) })))), totalList([tokens(totals.tokens), cost(totals.cost), tokens(totals.messages)]), actions),
+    h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, nameOf(detail), liveNote(detail)), h("p", {}, githubLink(login), h("span", {}, app("leaderboard.joined", { month: joinedMonth(detail.joined) })))), totalList([tokens(totals.tokens), cost(totals.cost), tokens(totals.messages)]), actions),
     h("div", { class: "lb-now" }, h("div", { class: "lb-standing" },
       h("div", {}, h("span", {}, title()), h("strong", {}, standing ? count(standing.rank) : "—", standing ? h("small", {}, `/ ${count(standing.people)}`) : null, standing?.move ? move(standing.move) : null)),
       SORTS.map(id => h("div", {}, h("span", {}, app(`leaderboard.sort.${id}`)), h("b", {}, standing ? amount(standing, id) : "—"))),
