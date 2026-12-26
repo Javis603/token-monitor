@@ -163,11 +163,27 @@ async function check() {
     const oldWidth = scroller.scrollWidth;
     day = '2026-11-15'; renderHome();
     assert.ok(scroller.scrollWidth > oldWidth, 'new week grows the heatmap');
-    assert.ok(Math.abs(scroller.scrollLeft - (scroller.scrollWidth - scroller.clientWidth)) < 1, 'following newest week stays at the right edge');
+    // Compare rendered edges to avoid rounding each scroll metric at fractional display scales.
+    const grid = scroller.querySelector('.heat-base-layer');
+    assert.ok(Math.abs(grid.getBoundingClientRect().right - scroller.getBoundingClientRect().right) < 1, 'following newest week stays at the right edge');
     state.homeActivityFollowEnd = false;
     state.homeActivityScrollLeft = 100; scroller.scrollLeft = 100;
     day = '2026-11-22'; renderHome();
     assert.equal(scroller.scrollLeft, 100, 'manual scrollback stays put across new weeks');
+
+    // Widen beyond a full year when the newest month has only one column.
+    day = '2026-12-01'; renderHome();
+    const narrowWidth = grid.getBoundingClientRect().width;
+    const lastMonth = scroller.querySelector('.heat-month:last-child');
+    const labelHeight = lastMonth.getBoundingClientRect().height;
+    els.homePanel.style.width = '1000px';
+    const wide = scroller.getBoundingClientRect();
+    const wideLabel = lastMonth.getBoundingClientRect();
+    assert.ok(Math.abs(grid.getBoundingClientRect().width - wide.width) < 1, 'the grid fills a wide Activity panel');
+    assert.ok(wideLabel.right <= wide.right + 1, 'the newest month fits inside the panel');
+    assert.ok(Math.abs(wideLabel.height - labelHeight) < 2, 'month labels keep their text size');
+    els.homePanel.style.removeProperty('width');
+    assert.equal(grid.getBoundingClientRect().width, narrowWidth, 'narrowing restores the scrollable grid');
     window.TokenMonitorUsageCharts = rendererCharts; renderHome();
 
 
