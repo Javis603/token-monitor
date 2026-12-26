@@ -3991,3 +3991,38 @@ test('Limits and the dock card title a sole third-party account by name, includi
   assert.deepEqual(card([]), ['Third-party APIs', 'Kimi', 'DeepSeek']);
   assert.deepEqual(card(['key-Kimi']), ['DeepSeek']);
 });
+
+test('Limits marks reset pace and the quota gap without changing the reading direction', () => {
+  const { limitWindowPaceRemainingPercent } = require('../../src/electron/renderer/homeOverview');
+  const now = Date.parse('2026-11-24T12:00:00Z');
+  const window = { remainingPercent: 35, resetsAt: '2026-11-24T15:00:00Z', windowMinutes: 300 };
+  const overrides = { quotaPaceRemainingPercent: (lane) => limitWindowPaceRemainingPercent(lane, now) };
+  for (const [showLimitUsed, marker] of [[false, '60%'], [true, '40%']]) {
+    const { limitWindowNode } = dockView({ showLimitUsed }, overrides);
+    const row = limitWindowNode('Session', window, '#aabbcc');
+    assert.equal(row.find('limit-meter').style['--limit-window-pace'], marker);
+    assert.equal(row.find('limit-meter').getAttribute('role'), 'img');
+    assert.equal(row.find('limit-meter').getAttribute('aria-label'), '60% of the window left');
+    assert.deepEqual(row.textOf('limit-detail-tooltip-full'), ['60% of the window left']);
+    assert.deepEqual(row.textOf('limit-window-pace'), ['Est. quota ahead by 25 pp']);
+    assert.deepEqual(limitWindowNode('Session', { ...window, remainingPercent: 80 }, '#aabbcc')
+      .textOf('limit-window-pace'), ['Est. reset ahead by 20 pp']);
+    assert.deepEqual(limitWindowNode('Session', { ...window, remainingPercent: 60 }, '#aabbcc')
+      .textOf('limit-window-pace'), ['Even pace']);
+    assert.deepEqual(limitWindowNode('Session', { ...window, remainingPercent: 0 }, '#aabbcc')
+      .textOf('limit-window-pace'), ['Exhausted']);
+    assert.deepEqual(limitWindowNode('Session', { ...window, remainingPercent: 100 }, '#aabbcc')
+      .textOf('limit-window-pace'), ['Accumulating…']);
+    const newWindow = { ...window, remainingPercent: 99, resetsAt: '2026-11-24T16:59:59Z' };
+    assert.deepEqual(limitWindowNode('Session', newWindow, '#aabbcc')
+      .textOf('limit-window-pace'), ['Accumulating…']);
+    for (const lane of [
+      { ...window, metric: 'credits' }, { ...window, showMeter: false }, { ...window, boundaryKind: 'expiry' },
+      { ...window, windowMinutes: undefined }, { ...window, remainingPercent: undefined }
+    ]) {
+      assert.equal(limitWindowNode('Session', lane, '#aabbcc').find('limit-window-pace'), null);
+    }
+    assert.equal(limitWindowNode('Session', window, '#aabbcc', 1, 'Fixed amount').find('limit-window-pace'), null);
+  }
+  assert.equal(dockView().limitWindowNode('Session', window, '#aabbcc').find('limit-window-pace'), null);
+});
