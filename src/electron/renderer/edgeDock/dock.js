@@ -30,7 +30,7 @@ const limitWindowsViewApi = window.TokenMonitorLimitWindowsView;
 const subscriptionDisplayApi = window.TokenMonitorSubscriptionDisplay;
 const subscriptionTextApi = window.TokenMonitorSubscriptionText;
 const { limitFillPercent, limitModeSuffix } = window.TokenMonitorLimitDisplayMode;
-const codexAccountControlApi = window.TokenMonitorCodexAccountControl;
+const accountControlApi = window.TokenMonitorAccountControl;
 const { activateOnPress } = window.TokenMonitorPressActivation;
 const { clientColors, limitProviderBrandColor, modelColor, modelVendorFor } = window.TokenMonitorUsageCharts;
 const { UNATTRIBUTED_KEY } = window.TokenMonitorUsageAttributionRows;
@@ -179,7 +179,8 @@ function pluginCard(cell) {
   return card;
 }
 
-const codexAccountControl = codexAccountControlApi.createCodexAccountControl({
+const codexAccountControl = accountControlApi.createAccountControl({
+  providerLabel: 'Codex',
   document,
   requestAnimationFrame,
   translate: t,

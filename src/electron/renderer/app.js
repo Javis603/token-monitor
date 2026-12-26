@@ -140,7 +140,7 @@ const TRAY_ICON_PROVIDERS = [
 const DEFAULT_LIMIT_PROVIDER_ORDER = LIMIT_PROVIDERS.map((provider) => provider.id).join(',');
 const limitProviderOrderApi = window.TokenMonitorLimitProviderOrder;
 const limitProviderPresentationApi = window.TokenMonitorLimitProviderPresentation;
-const codexAccountControlApi = window.TokenMonitorCodexAccountControl;
+const accountControlApi = window.TokenMonitorAccountControl;
 
 function limitProviderColor(providerId) {
   const module = state.pluginCatalog?.limits?.modules?.find(module => module.id === providerId);
@@ -853,7 +853,14 @@ function t(key, params) {
   return i18n.translate(currentLocale(), key, params, state.appInfo?.platform);
 }
 
-const codexAccountControl = codexAccountControlApi.createCodexAccountControl({
+const antigravityAccountControl = accountControlApi.createAccountControl({
+  document, requestAnimationFrame, translate: t, providerLabel: 'Antigravity CLI',
+  switchAccount: id => legacyAccountOwners.antigravity.switchCli(id),
+  requestRender: () => renderLimits()
+});
+
+const codexAccountControl = accountControlApi.createAccountControl({
+  providerLabel: 'Codex',
   document,
   requestAnimationFrame,
   translate: t,
@@ -4885,6 +4892,10 @@ const limitWindowsView = window.TokenMonitorLimitWindowsView.createLimitWindowsV
   mimoProductLabel,
   accountIdentity: accountIdentityApi,
   accountControl: codexAccountControl,
+  antigravityAccounts: {
+    control: antigravityAccountControl,
+    state: () => legacyAccountOwners.antigravity.cli
+  },
   codexAccounts: {
     matchesActive: (provider) => codexActiveAccountMatchesProvider(provider),
     switchTarget: (provider) => codexSwitchAccountForProvider(provider),
@@ -5234,6 +5245,7 @@ function animateLimitResets(snapshot) {
 function renderLimits() {
   if (!els.limitsPanel) return;
   if (codexAccountControl.deferRender(els.limitsPanel)) return;
+  if (antigravityAccountControl.deferRender(els.limitsPanel)) return;
   const limitsEnabled = state.settings?.limitsEnabled !== false;
   const enabled = enabledLimitProviderSet();
   syncPluginLimitsDemand();
@@ -5275,6 +5287,9 @@ function renderLimits() {
       state.settings?.codexManagedAccounts || [],
       state.codexActiveAccount || null,
       ...codexAccountControl.stateSignature(),
+      ...antigravityAccountControl.stateSignature(),
+      legacyAccountOwners.antigravity.cli?.activeId,
+      legacyAccountOwners.antigravity.cli?.accounts.map(account => account.id),
       state.codexResetForecastBusy,
       state.codexResetForecast || null
     ],
@@ -8886,6 +8901,9 @@ function renderAppContent({ fromSearch = false } = {}) {
     els.serviceStatusPanel?.classList.add('hidden');
     els.trendsPanel.classList.add('hidden');
     els.subscriptionsPanel?.classList.add('hidden');
+    if (els.limitsPanel.classList.contains('hidden') && enabledLimitProviderSet().has('antigravity')) {
+      void legacyAccountOwners.antigravity.refreshCliAccounts(true);
+    }
     els.limitsPanel.classList.remove('hidden');
     maybeFetchCodexResetForecast();
     renderLimits();
@@ -19862,7 +19880,7 @@ function createLegacyAccountOwners() {
  owners.cursor = window.TokenMonitorCursorAccountOwner.create({ document, window, providerLabel: LIMIT_PROVIDERS.find(entry => entry.id === 'cursor').label, initial: {cursorAccount: state.cursorAccount, cursorAccountExpanded: state.cursorAccountExpanded}, getSettings: () => state.settings, getAccountContext: () => limitAccountContext('cursor'), preserveScroll: preserveSettingsPanelScroll, localProviderStatuses, applySettings: settings => applyPersistedSettings(settings, state.settingsPushRevision), setAccountGroupExpanded: (...args) => setAccountGroupExpanded(...args), isSettingsSurfaceVisible: (...args) => isSettingsSurfaceVisible(...args), accountShellApi, t: (...args) => t(...args), accountShellErrors, setCursorStatusText: (...args) => setCursorStatusText(...args), setSettingsSectionExpanded: (...args) => setSettingsSectionExpanded(...args), renderSettingsSummaries: (...args) => renderSettingsSummaries(...args), limitProviderPresentationApi, refreshStats: (...args) => refreshStats(...args), setAccountShellError: (...args) => setAccountShellError(...args), accountProfileSaves });
  Object.defineProperty(state, 'cursorAccount', { configurable: true, get: () => owners.cursor.state.cursorAccount, set: value => { owners.cursor.state.cursorAccount = value; } });
  Object.defineProperty(state, 'cursorAccountExpanded', { configurable: true, get: () => owners.cursor.state.cursorAccountExpanded, set: value => { owners.cursor.state.cursorAccountExpanded = value; } });
- owners.antigravity = window.TokenMonitorAntigravityAccountOwner.create({ document, window, providerLabel: LIMIT_PROVIDERS.find(entry => entry.id === 'antigravity').label, initial: {antigravityAccountError: state.antigravityAccountError, antigravitySignInBusy: state.antigravitySignInBusy, antigravityAccountExpanded: state.antigravityAccountExpanded}, getSettings: () => state.settings, getAccountContext: () => limitAccountContext('antigravity'), preserveScroll: preserveSettingsPanelScroll, localProviderStatuses, strictLocalProviderStatuses, applySettings: settings => applyPersistedSettings(settings, state.settingsPushRevision), setAccountGroupExpanded: (...args) => setAccountGroupExpanded(...args), isSettingsSurfaceVisible: (...args) => isSettingsSurfaceVisible(...args), accountShellApi, t: (...args) => t(...args), renderSettingsSummaries: (...args) => renderSettingsSummaries(...args), limitProviderPresentationApi, translatedLimitProviderTag: (...args) => translatedLimitProviderTag(...args), refreshStats: (...args) => refreshStats(...args) });
+ owners.antigravity = window.TokenMonitorAntigravityAccountOwner.create({ document, window, renderLimits, limitsVisible: () => state.breakdown === 'limits' && enabledLimitProviderSet().has('antigravity'), providerLabel: LIMIT_PROVIDERS.find(entry => entry.id === 'antigravity').label, initial: {antigravityAccountError: state.antigravityAccountError, antigravitySignInBusy: state.antigravitySignInBusy, antigravityAccountExpanded: state.antigravityAccountExpanded}, getSettings: () => state.settings, getAccountContext: () => limitAccountContext('antigravity'), setDetailTooltip: (...args) => limitWindowsView.setDetailTooltip(...args), preserveScroll: preserveSettingsPanelScroll, localProviderStatuses, strictLocalProviderStatuses, applySettings: settings => applyPersistedSettings(settings, state.settingsPushRevision), setAccountGroupExpanded: (...args) => setAccountGroupExpanded(...args), isSettingsSurfaceVisible: (...args) => isSettingsSurfaceVisible(...args), accountShellApi, t: (...args) => t(...args), renderSettingsSummaries: (...args) => renderSettingsSummaries(...args), limitProviderPresentationApi, translatedLimitProviderTag: (...args) => translatedLimitProviderTag(...args), refreshStats: (...args) => refreshStats(...args) });
  Object.defineProperty(state, 'antigravityAccountError', { configurable: true, get: () => owners.antigravity.state.antigravityAccountError, set: value => { owners.antigravity.state.antigravityAccountError = value; } });
  Object.defineProperty(state, 'antigravitySignInBusy', { configurable: true, get: () => owners.antigravity.state.antigravitySignInBusy, set: value => { owners.antigravity.state.antigravitySignInBusy = value; } });
  Object.defineProperty(state, 'antigravityAccountExpanded', { configurable: true, get: () => owners.antigravity.state.antigravityAccountExpanded, set: value => { owners.antigravity.state.antigravityAccountExpanded = value; } });

@@ -6,6 +6,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const {
+  createLimitInvalidationQueue,
   drainPendingUsageClientRefreshes,
   runLimitInvalidation,
   runManualDeviceRefresh,
@@ -341,17 +342,39 @@ test('Claude credential changes still clear readings when fallback also changes'
 });
 
 test('a pending Claude fallback refresh cannot discard an earlier credential clear', () => {
-  const vm = require('node:vm');
-  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
-  const source = main.slice(main.indexOf('function limitInvalidationKey('), main.indexOf('function queueLimitInvalidation('));
   for (const priorScope of [{ provider: 'claude' }, { provider: 'claude', accountKey: 'old-account' }]) {
-    const pending = new Map();
-    const context = { pendingLimitInvalidations: pending };
-    vm.runInNewContext(source, context);
-    context.rememberPendingLimitInvalidation(priorScope, 'credential-change', { clear: true });
-    context.rememberPendingLimitInvalidation({ provider: 'claude' }, 'settings-change', { clear: false });
-    assert.equal(pending.size, 1);
-    assert.equal(pending.get('claude:*').clear, true);
+    const queue = createLimitInvalidationQueue(() => null);
+    queue.rememberPendingLimitInvalidation(priorScope, 'credential-change', { clear: true });
+    queue.rememberPendingLimitInvalidation({ provider: 'claude' }, 'settings-change', { clear: false });
+    const events = [];
+    queue.drainPendingLimitInvalidations({
+      clearLimits: scope => events.push(['clear', scope]),
+      refreshLimits: scope => events.push(['refresh', scope])
+    });
+    assert.deepEqual(events, [['clear', { provider: 'claude' }], ['refresh', { provider: 'claude' }]]);
+  }
+});
+
+test('a queued clear stays scoped to each source for accounts with the same key', async () => {
+  for (const order of [['cli', 'oauth'], ['oauth', 'cli']]) {
+    const cleared = [];
+    const refreshed = [];
+    const runtime = {
+      clearLimits: scope => cleared.push(scope),
+      refreshLimits: scope => refreshed.push(scope)
+    };
+    const queue = createLimitInvalidationQueue(() => runtime);
+    const account = { provider: 'example', accountKey: 'shared' };
+    for (const source of order) {
+      queue.rememberPendingLimitInvalidation({ ...account, source }, 'account-removed', {
+        clear: true, refresh: false
+      });
+      queue.rememberPendingLimitInvalidation({ ...account, source }, 'account-added');
+    }
+    queue.rememberPendingLimitInvalidation({ provider: 'example' }, 'credential-change');
+    await queue.drainPendingLimitInvalidations(runtime);
+    assert.deepEqual(cleared, order.map(source => ({ ...account, source })));
+    assert.deepEqual(refreshed, [{ provider: 'example' }]);
   }
 });
 

@@ -16,7 +16,7 @@ function readAccountOwnersAndMain() {
 const root = path.join(__dirname, '..', '..');
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 
-test('Antigravity settings manage quota accounts without exposing a local account switch', () => {
+test('Antigravity settings manage linked quota accounts and expose CLI account switching separately', () => {
   const html = read('src/electron/renderer/index.html');
   const app = read('src/electron/renderer/limits/providerOwners/antigravity.js') + '\n' + read('src/electron/renderer/app.js');
   const preload = read('src/electron/preload.js');
@@ -33,6 +33,9 @@ test('Antigravity settings manage quota accounts without exposing a local accoun
   assert.match(html, /id="antigravityAccountList" class="managed-account-list"/);
   assert.doesNotMatch(html, /id="antigravityAccountEmpty"/);
   assert.match(html, /id="antigravityAddAccountButton"/);
+  assert.doesNotMatch(html, /antigravitySaveCliAccount|cliAccountHelp/);
+  assert.match(preload, /antigravity:addCliAccount/);
+  assert.match(preload, /antigravity:cancelCliLogin/);
   assert.match(html, /id="antigravityCancelLoginButton"/);
   assert.doesNotMatch(html, /settings\.antigravity\.(?:description|localAccountNote)/);
   assert.match(app, /function renderAntigravityStatus\(\)/);
@@ -48,14 +51,15 @@ test('Antigravity settings manage quota accounts without exposing a local accoun
   assert.equal(require('../../src/electron/renderer/providers/volcengine/windows')({}).groupCountKey, 'settings.volcengine.nPlans');
   assert.match(antigravityRenderer, /TokenMonitorLegacyAccountList\.create/);
   assert.match(antigravityRenderer, /accountList\.update\(accounts, host\.localProviderStatuses\('antigravity'\)\)/);
-  assert.match(antigravityRenderer, /remove: account => window\.tokenMonitor\.antigravity\.removeAccount\(account\.id\)/);
+  assert.match(antigravityRenderer, /window\.tokenMonitor\.antigravity\.removeAccount\(account\.id\)/);
   const panel = read('src/electron/renderer/limits/accountSlotsPanel.js');
   assert.match(panel, /let confirmingRemove = false/);
   assert.match(panel, /if \(!confirmingRemove\)/);
   assert.match(antigravitySetup, /refreshStats\(\{ force: true \}\)\.catch\(\(\) => \{\}\)/);
   assert.doesNotMatch(antigravitySetup, /await refreshStats\(\{ force: true \}\);/);
   assert.doesNotMatch(antigravityRenderer, /managed-account-remove-label/);
-  assert.doesNotMatch(app, /antigravitySystemSwitch|switchAntigravityAccount/);
+  assert.match(app, /window\.tokenMonitor\.antigravity\.switchCliAccount\(id\)/);
+  assert.match(preload, /switchCliAccount: \(id\) => ipcRenderer\.invoke\('antigravity:switchCliAccount', id\)/);
   assert.match(preload, /addAccount: \(\) => ipcRenderer\.invoke\('antigravity:addAccount'\)/);
   assert.match(preload, /cancelLogin: \(\) => ipcRenderer\.invoke\('antigravity:cancelLogin'\)/);
 });

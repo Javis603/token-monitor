@@ -1497,3 +1497,30 @@ test('only accepted local RPC readings replace the remembered Antigravity email'
   assert.equal((await inFlight).superseded, true);
   assert.deepEqual(observed, ['first@example.com', 'second@example.com']);
 });
+
+test('CLI profile batches retain failed readings separately, reconcile removals and leave Auto single-login', async t => {
+  const snapshot = (accountEmail, fraction) => ({ accountEmail, sourceDetail: 'cli', windows: fraction == null ? [] : [
+    { kind: 'weekly', name: 'Gemini', remainingFraction: fraction, showMeter: true }
+  ] });
+  const a = snapshot('a@example.test', 0.2);
+  const b = snapshot('b@example.test', 0.7);
+  let batch = [a, b];
+  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'], antigravityQuotaSource: 'cli' }, {
+    autoStart: false, autoRetry: false, antigravityCliQuota: async (_deps, includeSaved) => includeSaved ? batch : a
+  });
+  t.after(() => runtime.stop());
+  const read = async () => {
+    await runtime.refresh({ provider: 'antigravity' }, 'credential-change');
+    return runtime.getSnapshot().providers.map(row => [row.accountEmail, row.status, row.windows[0]?.usedPercent]).sort();
+  };
+  const first = await read();
+  assert.deepEqual(first.map(row => row.slice(0, 2)), [['a@example.test', 'ok'], ['b@example.test', 'ok']]);
+  batch = [snapshot(a.accountEmail, 0.5), snapshot(b.accountEmail)];
+  assert.deepEqual(await read(), [[a.accountEmail, 'ok', 50], [b.accountEmail, 'unavailable', first[1][2]]]);
+  batch = [a];
+  assert.deepEqual(await read(), [first[0]]);
+  const auto = await fetchAntigravityLimits({ antigravityQuotaSource: 'auto' }, {
+    antigravityCliQuota: async (_deps, includeSaved) => includeSaved ? [a, b] : a
+  });
+  assert.equal(auto.accountEmail, a.accountEmail);
+});

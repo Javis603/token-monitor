@@ -321,7 +321,7 @@ const {
 } = require('./macWidget/historyStore');
 const { createMacWidgetLaunchServicesRecovery } = require('./macWidget/launchServicesRecovery');
 const { projectLimitStatsForDisplay } = require('./limits/statsPresentation');
-const { normalizeAntigravityQuotaSource } = require('../shared/providers/antigravity/quotaSource');
+const { antigravityReadsCli, normalizeAntigravityQuotaSource } = require('../shared/providers/antigravity/quotaSource');
 const { DEFAULT_WIDGET_KIND, requestMacWidgetReload, resetMacWidgetReloadThrottle } = require('./macWidget/reloader');
 const { WIDGET_DEMAND_MARKER, WIDGET_DEMAND_PROVISIONAL_MARKER, createMacWidgetDemandState } = require('./macWidget/demand');
 const linuxAutostart = require('./linuxAutostart');
@@ -403,6 +403,7 @@ const {
   normalizeCustomScanPaths
 } = require('../shared/customScanPaths');
 const {
+  createLimitInvalidationQueue,
   drainPendingUsageClientRefreshes: drainPendingUsageClientRefreshQueue,
   limitRefreshOutcome,
   runLimitInvalidation,
@@ -656,7 +657,33 @@ function defaultLimitProviders() {
 }
 
 const { createAntigravityAccountService } = require('./providers/antigravity/accountService');
+const { createAntigravityCliAccountService } = require('./providers/antigravity/cliAccountService');
+const { loginWithAgy, prepareCliHomes } = require('./providers/antigravity/cliLogin');
+const cliHomePrefix = gotLock ? prepareCliHomes(app.getPath('userData')) : undefined;
 let antigravityAccountsOwner;
+let antigravityCliAccountsOwner;
+function antigravityCliAccountService() {
+  // Switching must not interrupt linked-account refreshes that never read the CLI.
+  const readsCli = () => antigravityReadsCli(normalizeAntigravityQuotaSource(settings?.antigravityQuotaSource), antigravityAccountsForRenderer());
+  return antigravityCliAccountsOwner ||= createAntigravityCliAccountService({
+    cliHomePrefix,
+    getCredentialStore: ensureCredentialStore,
+    storage: require('electron').safeStorage,
+    login: async signal => loginWithAgy(signal, {
+      cliHomePrefix,
+      env: await resolveLimitsCliEnv(process.env, signal)
+    }),
+    readEmail: signal => require('../shared/providers/antigravity/cliQuota').readAntigravityCliEmail({ resolveLimitsCliEnv, signal }),
+    onSwitching: () => {
+      if (!readsCli()) return;
+      deviceRuntimeHandle?.clearLimits({ provider: 'antigravity', source: 'cli' }, 'system-account-switch');
+    },
+    onSwitched: () => {
+      if (!readsCli()) return;
+      void queueLimitInvalidation({ provider: 'antigravity' }, 'system-account-switch').catch(() => {});
+    }
+  });
+}
 function antigravityAccountService() {
   return antigravityAccountsOwner ||= createAntigravityAccountService({
     slotPersistence: ordinarySlotPersistence('antigravity'),
@@ -870,6 +897,8 @@ function electronLimitsDeps() {
   return {
     fetch: electronLimitsFetch(),
     resolveLimitsCliEnv,
+    antigravityCliBatchCount: () => antigravityCliAccountService().quotaBatchCount(),
+    antigravityCliQuota: (deps, includeSaved) => antigravityCliAccountService().readQuota(deps, includeSaved),
     mimoExchangeFetch: ensureMimoExchangeFetch(),
     museWebFetch: ensureMimoExchangeFetch(),
     claudeWebFetch: electronClaudeWebFetch,
@@ -2715,7 +2744,7 @@ function getDefaultTrayIcon() {
 let embeddedHub = null;
 let embeddedHubError = null;
 let embeddedHubUnsub = null;
-const pendingLimitInvalidations = new Map();
+const { queueLimitInvalidation, rememberPendingLimitInvalidation, drainPendingLimitInvalidations } = createLimitInvalidationQueue(() => deviceRuntimeHandle);
 const pendingUsageClientRefreshes = new Map();
 
 function hubModeRequestIsCurrent(generation, expectedMode, expectedIdentity = null) {
@@ -2831,62 +2860,6 @@ const diagnosticReportGenerator = createDiagnosticReportGenerator({
     }
   }
 });
-
-function limitInvalidationKey(scope) {
-  const provider = String(scope?.provider || '').trim().toLowerCase();
-  const account = String(
-    scope?.accountKey
-    || scope?.accountId
-    || scope?.id
-    || scope?.accountName
-    || scope?.accountEmail
-    || scope?.accountLabel
-    || ''
-  ).trim();
-  if (account) return `${provider}:${account}`;
-  return provider === 'minimax' && scope?.source === 'api' ? `${provider}:source:api` : `${provider}:*`;
-}
-
-function rememberPendingLimitInvalidation(scope, reason, options = {}) {
-  const refresh = options.refresh !== false;
-  const normalized = { ...scope, provider: String(scope?.provider || '').trim().toLowerCase() };
-  const key = limitInvalidationKey(normalized);
-  const broad = pendingLimitInvalidations.get(`${normalized.provider}:*`);
-  if (normalized.provider === 'minimax' && normalized.source === 'api' && broad?.clear) {
-    broad.refresh ||= refresh;
-    return;
-  }
-  let clear = options.clear === true || pendingLimitInvalidations.get(key)?.clear === true;
-  if (key.endsWith(':*')) {
-    for (const pendingKey of pendingLimitInvalidations.keys()) {
-      if (pendingKey.startsWith(`${normalized.provider}:`)) {
-        clear = clear || pendingLimitInvalidations.get(pendingKey).clear;
-        pendingLimitInvalidations.delete(pendingKey);
-      }
-    }
-  }
-  pendingLimitInvalidations.set(key, { scope: normalized, reason, clear, refresh });
-}
-
-function queueLimitInvalidation(scope, reason = 'credential-change', options = {}) {
-  const clear = options.clear === true;
-  const refresh = options.refresh !== false;
-  if (!deviceRuntimeHandle) {
-    rememberPendingLimitInvalidation(scope, reason, { clear, refresh });
-    return Promise.resolve({ queued: true });
-  }
-  return runLimitInvalidation(deviceRuntimeHandle, scope, reason, { clear, refresh });
-}
-
-function drainPendingLimitInvalidations(runtime) {
-  const pending = [...pendingLimitInvalidations.values()];
-  pendingLimitInvalidations.clear();
-  for (const entry of pending) {
-    void runLimitInvalidation(runtime, entry.scope, entry.reason, entry).catch((error) => {
-      console.log(`[limits-runtime] pending refresh failed: ${error.message}`);
-    });
-  }
-}
 
 function refreshUsageClient(clientId, options = {}) {
   const client = String(clientId || '').trim().toLowerCase();
@@ -6034,6 +6007,7 @@ function stopAll() {
   disposePluginRuntime();
   sourceLifecycle.close();
   hubModeGeneration += 1;
+  antigravityCliAccountsOwner?.cancelLogin();
   cancelMainWindowHibernate();
   stopPersistBoundsTimer();
   persistDashboardWindowBounds(dashboardWindow);
@@ -8542,6 +8516,12 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('app:openUserData', () => shell.openPath(app.getPath('userData')));
   ipcMain.handle('antigravity:accounts', () => antigravityAccountsForRenderer());
+  require('./providers/antigravity/cliIpc').registerCliAccounts({
+    ipcMain, getWindow: () => mainWindow, getService: antigravityCliAccountService,
+    getQuotaSource: () => settings?.antigravityQuotaSource,
+    queueLimitInvalidation,
+    clearLimits: (scope, reason) => deviceRuntimeHandle?.clearLimits(scope, reason)
+  });
   ipcMain.handle('workbuddy:accounts', () => workbuddyAccountsForRenderer());
   ipcMain.handle('workbuddy:addAccount', (_event, realm) => workbuddyAccountOperation((service) => service.addAccount(realm)));
   ipcMain.handle('workbuddy:cancelLogin', () => workbuddyManagedAccountService?.cancelLogin() || false);
@@ -9061,6 +9041,7 @@ app.on('before-quit', () => {
   limitsHistoryStore?.closeSync();
   // An updater can abort this quit; subsequent reads need an open store.
   limitsHistoryStore = null;
+  antigravityCliAccountsOwner?.cancelLogin();
   cancelAntigravityManagedAccountLogin();
   workbuddyManagedAccountService?.cancelLogin();
   void cursorAccountsOwner?.cancelBrowserLogin();

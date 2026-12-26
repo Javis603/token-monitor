@@ -65,7 +65,78 @@ function drainPendingUsageClientRefreshes(pendingRefreshes, runtime, onError) {
   }
 }
 
+function limitInvalidationKey(scope) {
+  const provider = String(scope?.provider || '').trim().toLowerCase();
+  const account = String(
+    scope?.accountKey
+    || scope?.accountId
+    || scope?.id
+    || scope?.accountName
+    || scope?.accountEmail
+    || scope?.accountLabel
+    || ''
+  ).trim();
+  // Different sources may own independent credentials for the same account.
+  if (account) return JSON.stringify([provider, scope.source || '', account]);
+  return provider === 'minimax' && scope?.source === 'api' ? `${provider}:source:api` : `${provider}:*`;
+}
+
+function createLimitInvalidationQueue(getRuntime) {
+  const pendingLimitInvalidations = new Map();
+
+  function rememberPendingLimitInvalidation(scope, reason, options = {}) {
+    const refresh = options.refresh !== false;
+    const normalized = { ...scope, provider: String(scope?.provider || '').trim().toLowerCase() };
+    let key = limitInvalidationKey(normalized);
+    const broadKey = `${normalized.provider}:*`;
+    const broad = pendingLimitInvalidations.get(broadKey);
+    if (normalized.provider === 'minimax' && normalized.source === 'api' && broad?.clear) {
+      broad.refresh ||= refresh;
+      return;
+    }
+    if (key !== broadKey && options.clear === true && !refresh) {
+      // Removing or disabling an account cancels its pending refresh. Keep
+      // the clear independent so re-enabling cannot widen it or change its source.
+      pendingLimitInvalidations.delete(key);
+      key = `clear:${key}`;
+    }
+    let clear = options.clear === true || pendingLimitInvalidations.get(key)?.clear === true;
+    if (key === broadKey) {
+      for (const [pendingKey, pending] of pendingLimitInvalidations) {
+        if (pending.scope.provider !== normalized.provider) continue;
+        // A broad refresh replaces narrower refreshes, not standalone clears.
+        if (pendingKey !== broadKey && pending.clear && !pending.refresh) continue;
+        clear ||= pending.clear;
+        pendingLimitInvalidations.delete(pendingKey);
+      }
+    }
+    pendingLimitInvalidations.set(key, { scope: normalized, reason, clear, refresh });
+  }
+
+  function queueLimitInvalidation(scope, reason = 'credential-change', options = {}) {
+    const deviceRuntimeHandle = getRuntime();
+    if (!deviceRuntimeHandle) {
+      rememberPendingLimitInvalidation(scope, reason, options);
+      return Promise.resolve({ queued: true });
+    }
+    return runLimitInvalidation(deviceRuntimeHandle, scope, reason, options);
+  }
+
+  function drainPendingLimitInvalidations(runtime) {
+    const pending = [...pendingLimitInvalidations.values()];
+    pendingLimitInvalidations.clear();
+    return Promise.all(pending.map(entry =>
+      runLimitInvalidation(runtime, entry.scope, entry.reason, entry).catch(error => {
+        console.log(`[limits-runtime] pending refresh failed: ${error.message}`);
+      })
+    ));
+  }
+
+  return { queueLimitInvalidation, rememberPendingLimitInvalidation, drainPendingLimitInvalidations };
+}
+
 module.exports = {
+  createLimitInvalidationQueue,
   drainPendingUsageClientRefreshes,
   limitRefreshOutcome,
   runLimitInvalidation,

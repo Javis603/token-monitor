@@ -7,7 +7,7 @@ const { createDocument } = require('./accountOwnerDom.fixture.cjs');
 const legacyList = require('../../src/electron/renderer/limits/legacyAccountList');
 const accountShellApi = require('../../src/electron/renderer/limits/accountShell');
 const accountIdentityApi = require('../../src/electron/renderer/accountIdentity');
-const { createCodexAccountControl } = require('../../src/electron/providers/codex/accountControl');
+const { createAccountControl } = require('../../src/electron/renderer/limits/accountControl');
 const renderer = path.resolve(__dirname, '../../src/electron/renderer');
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function harness(provider, overrides = {}, context = {}, localReadings = []) {
@@ -49,7 +49,8 @@ function harness(provider, overrides = {}, context = {}, localReadings = []) {
     strictLocalProviderStatuses: () => localReadings, limitProviderEnabled: () => true,
     accountShellApi, setCursorStatusText(element, text) { element.textContent = text; }, setCursorCheckboxesEnabled() {}, setSettingsSectionExpanded() {}, accountShellErrors: {},
     accountIdentityApi, getActiveAccount: () => activeAccount,
-    accountControl: createCodexAccountControl({
+    accountControl: createAccountControl({
+      providerLabel: 'Codex',
       switchAccount: id => api.switchSystemAccount(id),
       requestRender: () => owner.renderCodexAccounts(),
       onSwitchSuccess: result => { activeAccount = result.activeAccount; }
@@ -353,6 +354,9 @@ test('Antigravity shows the live CLI once and keeps controls on the matching sav
   readings[0] = { ...readings[0], accountKey: saved.accountKey, accountEmail: saved.accountEmail };
   h.owner.refreshReadings();
   assert.equal(headerStatus.antigravity(h), '1/1');
+  assert.equal(action('remove').classList.contains('hidden'), true);
+  h.settings.antigravityQuotaSource = 'auto';
+  await h.render();
   await action('remove').click();
   await action('remove').click();
   assert.deepEqual(calls.at(-1), ['saved-a']);
@@ -360,37 +364,117 @@ test('Antigravity shows the live CLI once and keeps controls on the matching sav
   assert.equal(headerStatus.antigravity(h), '1/1');
 });
 
-test('Antigravity hides and guards the add-account action in CLI-only mode', async () => {
-  const h = harness('antigravity');
-  await h.render();
-  assert.equal(h.add().classList.contains('hidden'), true);
-  assert.equal(h.add().disabled, true);
-  await h.add().click();
-  await h.owner.startAntigravityLogin();
-  assert.equal(h.calls.length, 0);
-
-  h.settings.antigravityQuotaSource = 'cli';
-  await h.render();
-  assert.equal(h.add().classList.contains('hidden'), true);
-  assert.equal(h.add().disabled, true);
-  await h.add().click();
-  await h.owner.startAntigravityLogin();
-  assert.equal(h.calls.length, 0);
-
-  for (const mode of ['auto', 'oauth']) {
+test('Antigravity uses the shared Add button for isolated CLI login and keeps linked login separate', async () => {
+  let added = 0;
+  const h = harness('antigravity', {
+    addCliAccount: async () => {
+      added++;
+      return { ok: true, accounts: [{ id: 'bob', accountKey: 'b', source: 'saved-cli',
+        accountEmail: 'bob@example.test', canPause: false, enabled: true }], activeId: null };
+    }
+  });
+  h.owner.setup();
+  await flush();
+  for (const mode of [undefined, 'cli', 'auto', 'oauth']) {
     h.settings.antigravityQuotaSource = mode;
     await h.render();
     assert.equal(h.add().classList.contains('hidden'), false);
-    assert.equal(h.add().disabled, false);
+    await h.add().click();
+    await flush();
+    if (!mode) {
+      assert.equal(h.document.root.querySelectorAll('.slot-row').length, 1);
+      assert.deepEqual(h.settings.antigravityManagedAccounts, []);
+    }
   }
-  await h.add().click();
-  assert.equal(h.calls.length, 1);
+  assert.equal(added, 2);
+  assert.equal(h.calls.length, 2);
+});
 
+test('Antigravity cancels the running CLI login even after the quota mode changed', async () => {
+  let finish;
+  let cancelled = 0;
+  const h = harness('antigravity', {
+    addCliAccount: () => new Promise(resolve => { finish = resolve; }),
+    cancelCliLogin: async () => { cancelled++; }
+  });
+  h.owner.setup();
+  await flush();
+  const pending = h.add().click();
+  await flush();
+  h.settings.antigravityQuotaSource = 'auto';
+  await h.nodes.antigravityCancelLoginButton.click();
+  assert.equal(cancelled, 1);
+  assert.equal(h.owner.state.antigravitySignInBusy, true);
+  finish({ ok: false, errorCode: 'cancelled' });
+  await pending;
+  await flush();
+  assert.equal(h.owner.state.antigravitySignInBusy, false);
+  assert.equal(h.owner.state.antigravityAccountError, '');
+});
+
+test('Antigravity switches saved CLI accounts while linked-account sign-in is hidden', async () => {
+  const accounts = ['alice', 'bob'].map(id => ({ id, accountKey: id, accountEmail: `${id}@example.test`,
+    source: 'saved-cli', canPause: false, enabled: true }));
+  const switched = [];
+  const h = harness('antigravity', {
+    cliAccounts: async () => ({ ok: true, accounts, activeId: 'alice' }),
+    switchCliAccount: async id => { switched.push(id); return { ok: true, accounts, activeId: id }; }
+  }, {}, [{ provider: 'antigravity', accountKey: 'anonymous-device', source: 'cli', status: 'ok' }]);
+  h.owner.setup();
+  h.owner.setAntigravityAccountExpanded(true);
+  await flush();
+  const rows = h.document.root.querySelectorAll('.slot-row');
+  assert.equal(rows.length, 2);
+  assert.equal(h.add().classList.contains('hidden'), false);
+  assert.equal(rows[0].classList.contains('is-current'), true);
+  assert.equal(rows[1].querySelector('.slot-status').hidden, true);
+  await rows[1].querySelector('.slot-inline-action').click();
+  assert.deepEqual(switched, ['bob']);
+  assert.equal(rows[0].classList.contains('is-current'), false);
+  assert.equal(rows[1].classList.contains('is-current'), true);
+});
+
+test('Antigravity switches a shared row by CLI id and removes only the selected sign-in type', async () => {
+  const shared = { accountKey: 'a', accountEmail: 'a@example.test', enabled: true };
+  const accounts = [{ ...shared, id: 'cli-a', source: 'saved-cli', canPause: false }];
+  const calls = [];
+  const h = harness('antigravity', {
+    cliAccounts: async () => ({ ok: true, accounts, activeId: null }),
+    switchCliAccount: async id => {
+      calls.push(['switch', id]);
+      return { ok: true, accounts, activeId: id, activeEmail: shared.accountEmail, activeAccountKey: 'a' };
+    },
+    removeCliAccount: async (id, email) => { calls.push(['cli', id, email]); return { ok: true, accounts: [] }; },
+    removeAccount: async id => { calls.push(['oauth', id]); return { ok: true, accounts: [] }; }
+  });
+  h.owner.setup();
+  await flush();
+  h.settings.antigravityManagedAccounts = [{ ...shared, id: 'oauth-a' }];
+  h.settings.antigravityQuotaSource = 'auto';
+  h.owner.setAntigravityAccountExpanded(true);
+  await flush();
+  const row = () => {
+    const rows = h.document.root.querySelectorAll('.slot-row');
+    assert.equal(rows.length, 1);
+    return rows[0];
+  };
+  const remove = () => [...row().walk()].find(node => node.dataset.slotAction === 'remove').click();
+  assert.equal(row().dataset.slotId, 'oauth-a');
+  await row().querySelector('.slot-inline-action').click();
+  assert.equal(row().classList.contains('is-current'), true);
   h.settings.antigravityQuotaSource = 'cli';
   await h.render();
-  assert.equal(h.add().classList.contains('hidden'), true);
-  assert.equal(h.add().disabled, true);
+  assert.equal(row().dataset.slotId, 'cli-a');
+  await remove();
+  await remove();
+  assert.equal(row().dataset.slotId, 'oauth-a');
+  h.settings.antigravityQuotaSource = 'auto';
+  await h.render();
+  await remove();
+  await remove();
+  assert.deepEqual(calls, [['switch', 'cli-a'], ['cli', 'cli-a', shared.accountEmail], ['oauth', 'oauth-a']]);
 });
+
 test('MiMo preserves a newer draft entered while refreshing saved accounts', async () => {
   let refresh;
   const h = harness('mimo', { addAccount: async () => ({ ok: true }) });
@@ -561,7 +645,7 @@ test('Codex settings switch the chosen workspace and preserve the active account
   assert.equal(action('paused').hidden, true);
   assert.equal(action('remote:other:remote').hidden, true);
   assert.equal(action('team').hidden, false);
-  assert.match(action('team').getAttribute('aria-label'), /^limits\.codex\.switchAccount · s\*\*\*e@example\.com/);
+  assert.match(action('team').getAttribute('aria-label'), /^limits\.account\.switchAccount · s\*\*\*e@example\.com/);
 
   const failed = action('team').click();
   assert.equal(action('team').classList.contains('is-pending'), true);
@@ -718,6 +802,43 @@ test('Cursor refreshes the switch after a worker-triggered denial without redisc
   assert.deepEqual(requests.at(-1), { force: true, discover: false });
   assert.equal(input.checked, false);
   assert.equal(input.disabled, false);
+});
+
+test('Antigravity marks an unsaved CLI login before quota arrives and updates after external login', async () => {
+  let activeId = 'first';
+  const h = harness('antigravity', {
+    cliAccounts: async () => ({ ok: true, accounts: [], activeId, activeAccountKey: activeId && 'key-' + activeId, activeEmail: activeId && activeId + '@example.test' })
+  });
+  h.owner.setup();
+  for (activeId of ['first', 'second', null]) {
+    h.owner.setAntigravityAccountExpanded(true);
+    await flush();
+    const rows = h.document.root.querySelectorAll('.slot-row');
+    assert.equal(rows.length, activeId ? 1 : 0);
+    if (activeId) {
+      assert.equal(rows[0].classList.contains('is-current'), true);
+      assert.equal(rows[0].querySelector('.slot-inline-action').hidden, true);
+    }
+  }
+});
+
+test('Antigravity recovers the current account after a storage error and matches anonymous CLI status', async () => {
+  const h = harness('antigravity', {
+    cliAccounts: async () => ({ ok: false, errorCode: 'credentialStorageUnavailable' })
+  }, {}, [{ provider: 'antigravity', source: 'cli', accountKey: 'device', status: 'ok' }]);
+  h.owner.setup();
+  h.owner.setAntigravityAccountExpanded(true);
+  await flush();
+  assert.match(h.nodes.antigravityCliAccountError.textContent, /credentialStorageUnavailable/);
+  h.api.cliAccounts = async () => ({ ok: true, accounts: [], activeId: 'login-id',
+    activeEmail: 'alice@example.test', activeAccountKey: 'email-key' });
+  h.owner.setAntigravityAccountExpanded(true);
+  await flush();
+  assert.equal(h.nodes.antigravityCliAccountError.textContent, '');
+  const rows = h.document.root.querySelectorAll('.slot-row');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].classList.contains('is-current'), true);
+  assert.equal(h.nodes.antigravityAccountStatus.textContent, '1/1');
 });
 
 test('Cursor browser sign-in shows progress, cancels from the shared shell, and keeps the cookie path', async () => {

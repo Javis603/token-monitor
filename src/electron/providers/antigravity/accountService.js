@@ -130,6 +130,7 @@ function createAntigravityAccountService(deps) {
         accountId: account.id,
         accountKey: account.accountKey,
         accountEmail: account.accountEmail,
+        source: 'oauth',
         sourceDetail: 'oauth'
       }, 'account-added');
       return { ok: true, accounts: antigravityAccountsForRenderer() };
@@ -171,7 +172,7 @@ function createAntigravityAccountService(deps) {
     }
     pushSettingsToRenderer();
     sendAntigravityAccountsPush();
-    void queueLimitInvalidation({ provider: 'antigravity', accountId, accountKey: account.accountKey }, 'account-removed', {
+    void queueLimitInvalidation({ provider: 'antigravity', source: 'oauth', accountId, accountKey: account.accountKey }, 'account-removed', {
       clear: true,
       refresh: false
     });
@@ -197,7 +198,7 @@ function createAntigravityAccountService(deps) {
     }
     pushSettingsToRenderer();
     sendAntigravityAccountsPush();
-    void queueLimitInvalidation({ provider: 'antigravity', accountId, accountKey: account.accountKey }, 'account-state', {
+    void queueLimitInvalidation({ provider: 'antigravity', source: 'oauth', accountId, accountKey: account.accountKey }, 'account-state', {
       clear: !account.enabled,
       refresh: account.enabled
     });

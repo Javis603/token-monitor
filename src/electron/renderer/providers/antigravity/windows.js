@@ -78,5 +78,14 @@
     options: grouped ? { showIcon: false } : {}
   });
 
-  return { renderWindows, antigravityQuotaGroups, rowPolicy };
+  /** @param {any} provider @param {any} options */
+  function accountControlOptions(provider, options) {
+    if (!options.accountRow || !deps.antigravityAccounts || !provider.accountKey) return null;
+    const cli = deps.antigravityAccounts.state();
+    const active = provider.accountKey === cli.activeAccountKey;
+    const target = cli.accounts.find(/** @param {any} account */ account => account.accountKey === provider.accountKey);
+    return { control: deps.antigravityAccounts.control, active, switchAccount: active ? null : target };
+  }
+
+  return { renderWindows, antigravityQuotaGroups, rowPolicy, accountControlOptions };
 });
