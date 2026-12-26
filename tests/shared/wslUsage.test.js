@@ -591,3 +591,35 @@ test('detectWslClientsAsync probes requested clients asynchronously in a single 
   assert.equal(checkedPaths.filter((p) => p.endsWith('\\.hermes')).length, 1);
   assert.equal(checkedPaths.some((p) => p.includes('\\.claude\\')), false);
 });
+
+test('the WSL grace timer expires during asynchronous home discovery', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const gate = Promise.withResolvers();
+  const sync = t.mock.method(childProcess, 'execFileSync', () => Buffer.from('Ubuntu'));
+  t.mock.method(childProcess, 'execFile', (cmd, args, options, callback) => {
+    queueMicrotask(() => callback(null, Buffer.from('Ubuntu')));
+    return {};
+  });
+  let reading = false;
+  const refresh = require('../../src/shared/wslUsage').createWslRefresh(
+    request => collectWslUsage(request, {
+      platform: 'win32',
+      readdirSync: () => [], existsSync: () => false,
+      readdir: async () => { reading = true; await gate.promise; return []; },
+      exists: async () => false
+    }), () => {}, assert.fail
+  );
+  const read = refresh.read('day', { clients: 'claude' }, false);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(1000);
+  try {
+    assert.equal(sync.mock.callCount(), 0);
+    assert.ok(reading);
+    assert.equal(await read, null);
+    assert.equal(refresh.ready, false);
+  } finally {
+    gate.resolve();
+    await refresh.whenIdle();
+  }
+  assert.ok(refresh.fullDue);
+});

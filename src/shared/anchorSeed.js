@@ -92,7 +92,7 @@ function deviceRecordFromAnchor(saved, options = {}) {
   // An empty WSL bundle captured with scanning disabled does not establish
   // coverage after the setting is enabled. The regular seed still stands.
   const wslCoverageKnown = !wslSupported || !wslScanEnabled
-    || Boolean(wsl?.allTime && wslStatus?.state && wslStatus.state !== 'disabled');
+    || Boolean(saved.wslCoverageIncomplete !== true && wsl?.allTime && wslStatus?.state && wslStatus.state !== 'disabled');
   const pastRanges = nativeRangesEnabled && wslCoverageKnown
     ? matchingNativePastRanges(saved.nativePastRanges, currentWindows.today.key, weekStartsOn)
     : null;

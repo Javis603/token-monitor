@@ -478,3 +478,87 @@ test('Smart interval retries a ready WSL result after a failed publication tick'
   assert.equal(latest.today.clients.gemini, 9);
   assert.equal(scans, 1);
 });
+
+test('discarding a ready WSL tick preserves its result and full reconciliation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const started = Promise.withResolvers(), gate = Promise.withResolvers();
+  let scans = 0, replacement, latest;
+  const runtime = residentWsl(t, {
+    runTokscale: windowsTokscale,
+    collectWslUsage: async () => {
+      scans++;
+      started.resolve();
+      await gate.promise;
+      return { bundle: bundleWith(9), detected: ['gemini'] };
+    },
+    probeWslState: () => {
+      replacement ||= runtime.setCodexDotsVisible(false);
+      return 'ok';
+    },
+    onUpdate: summary => { latest = summary; }
+  });
+  await started.promise;
+  t.mock.timers.tick(1000);
+  await runtime.whenIdle();
+  gate.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  await runtime.whenIdle();
+  assert.ok(replacement);
+  await replacement;
+  assert.equal(latest.today.clients.gemini, 9);
+  assert.equal(latest.sessionUsageArchiveFullScan, true);
+  assert.equal(scans, 1);
+});
+
+test('restart reconciles a pending WSL checkpoint once before resuming Today scans', async t => {
+  const fs = require('node:fs'), path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'tm-wsl-restart-'));
+  const original = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = dir;
+  t.after(() => {
+    if (original === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = original;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const started = Promise.withResolvers();
+  const options = { anchorPersistenceEnabled: true, runTokscale: windowsTokscale };
+  const first = residentWsl(t, {
+    ...options,
+    collectWslUsage: ({ signal }) => new Promise((resolve, reject) => {
+      started.resolve();
+      signal.addEventListener('abort', () => reject(signal.reason));
+    })
+  });
+  await started.promise;
+  t.mock.timers.tick(1000);
+  await first.whenIdle();
+  first.stop();
+  await first.whenIdle();
+  const checkpoint = () => JSON.parse(fs.readFileSync(path.join(dir, 'collector-anchor.json'), 'utf8'));
+  const pending = checkpoint();
+  const failed = residentWsl(t, {
+    ...options,
+    collectWslUsage: async () => ({ bundle: bundleWith(9), detected: ['gemini'] }),
+    onUpdate: () => { throw new Error('publication failed'); }
+  });
+  await failed.whenIdle();
+  failed.stop();
+  await failed.whenIdle();
+  assert.equal(checkpoint().wslCoverageIncomplete, true);
+  for (const full of [true, false]) {
+    let latest;
+    const runtime = residentWsl(t, {
+      ...options,
+      collectWslUsage: async () => ({ bundle: bundleWith(9), detected: ['gemini'] }),
+      onUpdate: summary => { latest = summary; }
+    });
+    await runtime.whenIdle();
+    runtime.stop();
+    await runtime.whenIdle();
+    assert.equal(latest.sessionUsageArchiveFullScan, full);
+    assert.equal(latest.today.clients.gemini, 9);
+    assert.ok(!checkpoint().wslCoverageIncomplete);
+  }
+  assert.equal(pending.wslCoverageIncomplete, true);
+});
