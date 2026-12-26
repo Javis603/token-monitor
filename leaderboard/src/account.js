@@ -31,12 +31,31 @@ export async function deleteAccount(db, ctx, id) {
 
 // Statements that remove everything stored for some devices of one account, whichever device sent
 // it. `which` selects their account_id and source, with numbered parameters as it is used twice.
-export const dropDevices = (db, which, ...values) => [
+const dropDevices = (db, which, ...values) => [
   db.prepare(`DELETE FROM usage WHERE (account_id, source) IN (${which})`).bind(...values),
   db.prepare(`UPDATE accounts SET rev = rev + 1, price_rev = '', live_at = 0, all_time = (SELECT json_group_object(kept.key, json(kept.value))
     FROM json_each(accounts.all_time) AS kept WHERE (accounts.id, kept.key) NOT IN (${which}))
     WHERE id IN (SELECT account_id FROM (${which}))`).bind(...values)
 ];
+
+// The device may no longer have every day it shared. Keep the eligible days
+// in place, including any that another device sent on its behalf.
+export function trimHistory(db, hash, since) {
+  const mine = '(account_id, source) = (SELECT account_id, source FROM keys WHERE hash = ?1)';
+  const month = since.slice(0, 7);
+  return [
+    db.prepare(`UPDATE usage SET data = (SELECT json_group_object(key, json(value))
+        FROM json_each(usage.data) WHERE key >= ?3)
+      WHERE ${mine} AND month = ?2 AND EXISTS (SELECT 1 FROM json_each(usage.data) WHERE key < ?3)`)
+      .bind(hash, month, since.slice(8)),
+    db.prepare(`DELETE FROM usage WHERE ${mine} AND (month < ?2 OR (month = ?2 AND data = '{}'))`).bind(hash, month),
+    // All-time types can include days before the cutoff. Recount the summaries
+    // even if the App has nothing new to upload.
+    db.prepare(`UPDATE accounts SET price_rev = '', live_at = 0,
+        all_time = json_remove(all_time, '$."' || mine.source || '"')
+      FROM keys AS mine WHERE mine.hash = ? AND accounts.id = mine.account_id`).bind(hash)
+  ];
+}
 
 /** The devices a request leaves out of the account, and those it includes again. */
 export function deviceChoice({ leaveOut = [], include = [] }) {
@@ -95,12 +114,12 @@ export async function recount(db, id, now) {
   }
 }
 
-export async function handleMe(request, env, ctx, { account_id: id, hash, source: own }) {
+export async function handleMe(request, env, ctx, { account_id: id, hash }) {
   const db = env.LEADERBOARD;
   if (request.method === 'GET') {
     const account = await db.prepare(`SELECT login, name, status, reasons, show_live, starts, ${DEVICES}`).bind(hash).first();
     if (!account) throw new HttpError(401, 'signed_out');
-    return { login: account.login, name: account.name, status: account.status, reasons: JSON.parse(account.reasons), showLive: Boolean(account.show_live), since: JSON.parse(account.starts)[own] || '', ...devicesIn(account) };
+    return { login: account.login, name: account.name, status: account.status, reasons: JSON.parse(account.reasons), showLive: Boolean(account.show_live), starts: JSON.parse(account.starts), ...devicesIn(account) };
   }
   if (request.method === 'PATCH') {
     const { showLive, source, ...devices } = await readJson(request, 8192);

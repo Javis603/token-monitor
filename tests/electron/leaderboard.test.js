@@ -390,7 +390,11 @@ test('a choice made while an upload is prepared or sent counts for it', async (t
 
   app.setPace(86_400);
   await app.setDeviceIncluded(deviceSource('desktop'), true);
-  store.answer = async () => { store.answer = null; await app.setDeviceIncluded(deviceSource('desktop'), false); };
+  store.answer = async (url) => {
+    if (!url.endsWith('/v1/usage')) return null;
+    store.answer = null;
+    await app.setDeviceIncluded(deviceSource('desktop'), false);
+  };
   await runTimer();
   assert.equal((await board())[0].tokens, 200, 'left out while it was sent');
 
@@ -713,10 +717,10 @@ test('a synced device sends for itself while it is signed in, and through this A
   await runTimer();
   const own = await server.join(1, 'ann', deviceSource('desktop'));
   await changed(desktop, historyDay('2026-12-23', 350));
-  assert.equal((await board())[0].tokens, 540, 'the App has not heard of it yet');
+  assert.equal((await board())[0].tokens, 540, 'the App checks before sending for another device');
   await changed(desktop, historyDay('2026-12-23', 400));
   await changed(laptop, historyDay('2026-12-23', 210));
-  assert.deepEqual([uploads().length, sent()], [3, [[deviceSource('laptop'), ['2026-12-23']]]], 'nothing is sent for it');
+  assert.deepEqual([uploads().length, sent()], [2, [[deviceSource('laptop'), ['2026-12-23']]]], 'nothing is sent for it');
 
   await server.call('DELETE', '/v1/token', { key: own });
   await changed(desktop, historyDay('2026-12-23', 400));
@@ -767,13 +771,113 @@ test('an answer to an upload says nothing about a device that signed in meanwhil
   assert.equal(store.state.sent[source], undefined);
 });
 
-test('an App that lost its record goes on from the start date the service remembers', async (t) => {
-  const { app, server, store, runTimer, board } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-21', 1000), historyDay('2026-12-22', 40), historyDay('2026-12-23', 200))] });
+test('an App that lost its record shares only the days shown in the preview', async (t) => {
+  const { app, server, store, runTimer, board } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-22', 1000), historyDay('2026-12-23', 200))] });
   await server.join(1, 'ann', deviceSource('laptop'), '', { since: '2026-12-22' });
-  assert.equal((await app.join({ includePast: false })).since, '2026-12-22');
-  assert.equal(store.state.since, '2026-12-22');
+  const [preview] = await app.preview();
+  assert.equal(preview.withoutPast.tokens, 200);
+  assert.equal((await app.join({ includePast: false })).since, '2026-12-23');
+  const accountReads = () => store.reads.filter(path => path === '/v1/me').length;
+  const before = accountReads();
   await runTimer();
-  assert.equal((await board())[0].tokens, 240);
+  assert.equal(accountReads(), before, 'a local upload needs no further account read');
+  assert.deepEqual(store.requests.at(-1).body.sources[0].days.map(day => day.date), ['2026-12-23']);
+  assert.equal((await board())[0].tokens, preview.withoutPast.tokens);
+});
+
+test('signing in with the same start keeps eligible days missing locally even when the next upload fails', async (t) => {
+  const { app, server, store, runTimer, board } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200))] });
+  await app.join({ includePast: false });
+  await runTimer();
+  await app.signOut();
+  server.advance(86_400);
+  store.devices = [deviceHistory('laptop', historyDay('2026-12-24', 300))];
+  assert.equal((await app.join({ includePast: false })).since, '2026-12-23');
+  store.offline = true;
+  await runTimer();
+  assert.equal((await board())[0].tokens, 200);
+  store.offline = false;
+  await runTimer();
+  assert.equal((await board())[0].tokens, 500);
+});
+
+test('a relay checks the device start before sending days or all-time types, even after a sign-in it never saw', async (t) => {
+  const desktop = deviceHistory('desktop', historyDay('2026-12-22', 1800), historyDay('2026-12-23', 300));
+  desktop.history.daily[1].perModel['gpt-6.1-sol'].unclassifiedTokens = 150;
+  desktop.periods = { allTime: { totalTokens: 2100, outputTokens: 100 } };
+  const { app, server, store, runTimer, board } = await createApp(t, { devices: [desktop] });
+  await app.join();
+  const id = deviceSource('desktop');
+  const key = await server.join(1, 'ann', id, '', { since: '2026-12-23' });
+  await server.call('DELETE', '/v1/token', { key });
+  const sent = () => store.requests.filter(request => request.path === '/v1/usage');
+  store.answer = url => url.endsWith('/v1/me') ? Response.json({}, { status: 503 }) : null;
+  await runTimer();
+  assert.equal(sent().length, 0);
+  store.answer = null;
+  await runTimer();
+  const [source] = sent()[0].body.sources;
+  assert.deepEqual(source.days.map(day => day.date), ['2026-12-23']);
+  assert.equal(Object.hasOwn(source, 'allTime'), false);
+  assert.equal((await board())[0].tokens, 300);
+  const [preview] = await app.preview();
+  assert.deepEqual([preview.tokens, preview.allTime], [300, undefined]);
+
+  const all = await server.join(1, 'ann', id);
+  await server.call('DELETE', '/v1/token', { key: all });
+  app.usageChanged();
+  await runTimer();
+  assert.equal((await board())[0].tokens, 2100, 'the device opted back into past usage');
+  assert.equal(sent().at(-1).body.sources[0].allTime[0], 2100);
+});
+
+test('a relay waits for valid start dates and respects a pause during the check', async (t) => {
+  const { app, store, runTimer, waits } = await createApp(t, { devices: [deviceHistory('desktop', historyDay('2026-12-22', 1800))] });
+  await app.join();
+  const sent = () => store.requests.some(request => request.path === '/v1/usage');
+  for (const starts of [undefined, [], { [deviceSource('desktop')]: '2026-02-30' }]) {
+    store.answer = url => url.endsWith('/v1/me') ? Response.json({ starts, leftOut: [], signedIn: [] }) : null;
+    await runTimer();
+    assert.equal(sent(), false);
+    assert.equal(app.status().error, 'unavailable');
+  }
+  store.answer = url => { if (url.endsWith('/v1/me')) app.setPaused(true); };
+  await runTimer();
+  assert.equal(sent(), false);
+  assert.deepEqual(waits(), []);
+  store.answer = null;
+  app.setPaused(false);
+  await runTimer();
+  assert.equal(sent(), true);
+});
+
+test('a different device or a changed account start cannot resume an earlier date', async (t) => {
+  const { app, store, server, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200))] });
+  await app.join({ includePast: false });
+  await app.signOut();
+  server.advance(2 * 86_400);
+  store.deviceId = 'studio';
+  assert.equal(app.status().since, '');
+  assert.equal((await app.preview())[0].withoutPast.tokens, 0);
+  store.deviceId = 'laptop';
+  await server.join(1, 'ann', deviceSource('laptop'), '', { since: '2026-12-24' });
+  assert.equal((await app.join({ includePast: false })).since, '2026-12-25');
+  await runTimer();
+  assert.equal(store.requests.some(request => request.path === '/v1/usage'), false);
+});
+
+test('signing out during the relay check cancels the prepared upload', async (t) => {
+  const { app, store, server, runTimer } = await createApp(t, { devices: [deviceHistory('desktop', historyDay('2026-12-23', 300))] });
+  await app.join();
+  store.answer = async (url, init) => {
+    if (!url.endsWith('/v1/me')) return null;
+    const me = await server.appFetch(url, init);
+    await app.signOut();
+    return me;
+  };
+  await runTimer();
+  assert.equal(app.status().phase, 'signed_out');
+  assert.equal(store.requests.some(request => request.path === '/v1/usage'), false);
 });
 
 test('leaving deletes the account, and a failed request keeps the App signed in', async (t) => {

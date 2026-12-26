@@ -73,7 +73,7 @@ export type ServiceOptions = {
 export type BoardQuery = { period: string; sort: string; scope?: string; offset?: number; refresh?: boolean; following?: number[] };
 export type JoinChoice = { includePast?: boolean; excluded?: string[] };
 
-type Account = { status: string; reasons: string[]; showLive: boolean };
+type Account = { status: string; reasons: string[]; showLive: boolean; starts: Record<string, string> };
 /** A request that failed: `status` is missing when the service gave no answer. */
 type Failure = { code?: string; status?: number; retryAfter?: number };
 
@@ -132,6 +132,19 @@ export function createLeaderboardService(options: ServiceOptions) {
     throw Object.assign(new Error(`Leaderboard ${response.status}`), {
       code: payload.error || 'unavailable', status: response.status, retryAfter: Number(response.headers.get('retry-after')) || 0
     });
+  }
+
+  async function readAccount() {
+    const me = await call('/v1/me');
+    // Only an explicit map can tell us there are no start dates to enforce.
+    const starts = me.starts;
+    if (!starts || typeof starts !== 'object' || Array.isArray(starts)
+        || Object.entries(starts).some(([id, date]) => !/^[a-f0-9]{32}$/.test(id)
+          || typeof date !== 'string' || !/^20\d{2}-\d{2}-\d{2}$/.test(date)
+          || Number.isNaN(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date)) {
+      throw new Error('Invalid leaderboard start dates');
+    }
+    return me;
   }
 
   async function modelNames() {
@@ -228,16 +241,31 @@ export function createLeaderboardService(options: ServiceOptions) {
       await followDeviceId();
       const rows = await devices();
       const publicModel = await publicModels(rows);
-      const plan = planUpload({
+      const planWith = (starts: Record<string, string>) => planUpload({
         devices: rows.filter(row => !signedIn.includes(row.source)).map(row => ({ ...row, included: row.local || !current.excluded.includes(row.source) })),
-        sent: current.sent, since: current.since, publicModel
+        sent: current.sent, since: current.since, starts, publicModel
       });
+      const initial = planWith({ [current.source]: current.since });
+      // A device can sign in, limit its history and sign out between two
+      // uploads. Check just before relaying, even when we know its old limit.
+      const relays = initial.sources.filter(({ id }) => id !== current.source);
+      // With nothing to send, check whether a device now needs a relay again.
+      const check = relays.length || (!initial.sources.length && signedIn.length);
+      const previous = signedIn;
+      const me = check && member === current ? await readAccount() : null;
+      if (session !== startedIn || !key || stopped) return;
+      if (me && member === current) {
+        followDevices(me);
+        if (account) account.starts = me.starts;
+      }
       if (member !== current) {
         // The person paused, left out a device, renamed this one or signed in again since: start over.
         dirty = true;
         pressing ||= wasPressing;
         return;
       }
+      const restricted = me && (previous !== signedIn || relays.some(({ id }) => me.starts[id]));
+      const plan = restricted && relays.length ? planWith(me.starts) : initial;
       let waitMs = DEFAULT_INTERVAL_S * 1000;
       if (plan.sources.length) {
         // The answer can get lost after the service stored the days. They can still be withdrawn then.
@@ -264,11 +292,6 @@ export function createLeaderboardService(options: ServiceOptions) {
           pressing = true;
           waitMs = MIN_SPACING_MS;
         }
-      } else if (signedIn.length) {
-        // The change can be from a device that has signed out since and needs this one again.
-        const me = await call('/v1/me');
-        if (session !== startedIn) return;
-        if (member?.excluded === current.excluded) followDevices(me);
       }
       failures = 0;
       error = '';
@@ -301,10 +324,16 @@ export function createLeaderboardService(options: ServiceOptions) {
     await running;
   }
 
+  function rememberedStart() {
+    if (member?.account && member.since && member.source === deviceSource(options.localDeviceId())) {
+      return { account: member.account, since: member.since };
+    }
+  }
+
   function status() {
     return {
       phase: joining ? 'joining' : !member ? 'out' : key ? 'joined' : 'signed_out',
-      error, id: Number.parseInt(member?.account || '', 10) || 0, login: member?.login || '', name: member?.name || '', since: member?.since || '', every: member?.every || 0,
+      error, id: Number.parseInt(member?.account || '', 10) || 0, login: member?.login || '', name: member?.name || '', since: (key ? member : rememberedStart())?.since || '', every: member?.every || 0,
       lastUploadAt: member?.lastUploadAt || 0, status: account?.status || 'ok', reasons: account?.reasons || [],
       showLive: Boolean(account?.showLive), paused: Boolean(member?.paused), excluded: member?.excluded || []
     };
@@ -337,17 +366,15 @@ export function createLeaderboardService(options: ServiceOptions) {
     try {
       await followDeviceId();
       const excluded = member?.excluded;
-      const me = await call('/v1/me');
+      const me = await readAccount();
       if (session !== startedIn) return status();
       // An upload that failed keeps its message until one works.
       if (!failures) error = '';
-      account = { status: me.status, reasons: me.reasons, showLive: me.showLive };
+      account = { status: me.status, reasons: me.reasons, showLive: me.showLive, starts: me.starts };
       // Another device may have left one out. An answer from before a choice made here is too old.
       if (member?.excluded === excluded) followDevices(me);
-      // The service remembers the first start, also when this App lost its own record of it.
-      const since = me.since || member?.since;
-      if (member && (me.login !== member.login || me.name !== member.name || since !== member.since)) {
-        member = { ...member, login: me.login, name: me.name, since };
+      if (member && (me.login !== member.login || me.name !== member.name)) {
+        member = { ...member, login: me.login, name: me.name };
         options.writeState(member);
       }
     } catch (cause) {
@@ -422,22 +449,26 @@ export function createLeaderboardService(options: ServiceOptions) {
 
     person: (login: string) => call(`/v1/people/${encodeURIComponent(login)}`, { authorized: false }),
 
-    /** Exactly what joining would send for each device, for the person to check first. */
+    /** Before sign-in, account restrictions can only narrow the range shown here. */
     async preview() {
       const rows = await devices();
       offered = rows.map(row => row.source);
       const publicModel = await publicModels(rows);
       const { names } = models;
       // What counts when past usage is left out. Signing in again keeps the first start date.
-      const from = member?.since || localDate(now());
-      return rows.map(({ source, local, name, days, period }) => {
+      const from = rememberedStart()?.since || localDate(now());
+      return rows.map(({ source, local, name, days: history, period }) => {
+        const own = key ? member?.since || '' : '';
+        const device = account?.starts[source] || '';
+        const start = own > device ? own : device;
+        const days = start ? history.filter(day => day.date >= start) : history;
         const built = days.map(day => buildDay(day, publicModel)).filter(day => Object.keys(day.tools).length);
         const latest = built.at(-1);
         // The App's own figures. The board prices the same tokens from the public list.
         const cost = (day: HistoryDay) => Object.values(day.perClient || {}).reduce((sum, row) => sum + (Number(row.cost) || 0), 0);
         const sum = <Row,>(list: Row[], value: (row: Row) => number) => list.reduce((total, row) => total + value(row), 0);
         return {
-          source, local, name, ...allTimeTypes(period, built), included: local || !member?.excluded.includes(source),
+          source, local, name, ...(!start && allTimeTypes(period, built)), included: local || !member?.excluded.includes(source),
           days: built.length, firstDate: built[0]?.date || '',
           tokens: sum(built, dayTokens), cost: sum(days, cost),
           withoutPast: { tokens: sum(built.filter(day => day.date >= from), dayTokens), cost: sum(days.filter(day => day.date >= from), cost) },
@@ -459,11 +490,12 @@ export function createLeaderboardService(options: ServiceOptions) {
       const include = (member?.excluded || []).filter(id => offered.includes(id) && !excluded.includes(id));
       const today = localDate(now());
       try {
-        const { key: next, account: joined } = await signIn({ url, source, since: includePast ? '' : today, leaveOut: excluded, include, fetch: options.fetch, openExternal: options.openExternal, language: options.language(), signal: joining.signal });
+        const resume = includePast ? undefined : rememberedStart();
+        const { key: next, account: joined, since } = await signIn({ url, source, since: includePast ? '' : today, resume, leaveOut: excluded, include, fetch: options.fetch, openExternal: options.openExternal, language: options.language(), signal: joining.signal });
         // Another GitHub account, or one joined anew, holds nothing from this App.
         const known = member?.account === joined ? member : null;
         const stillOut = new Set([...(known?.excluded || []), ...excluded].filter(id => !include.includes(id)));
-        const joinedAs: Membership = { source, account: joined, login: '', name: '', since: includePast ? '' : known?.since || today, excluded: [...stillOut], paused: false, sent: markUnsure(known?.sent || {}), lastUploadAt: 0, every: member?.every || 0 };
+        const joinedAs: Membership = { source, account: joined, login: '', name: '', since, excluded: [...stillOut], paused: false, sent: markUnsure(known?.sent || {}), lastUploadAt: 0, every: member?.every || 0 };
         // First, so a key can never be found next to someone else's choices. One is still there
         // when only the state file was lost.
         if (key) credentials.remove();

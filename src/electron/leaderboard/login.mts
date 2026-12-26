@@ -7,8 +7,10 @@ const TIMEOUT_MS = 5 * 60_000;
 type SignInOptions = {
   url: string;
   source: string;
-  /** The first day to count, or '' with past usage. With a day, the service drops what other devices sent for this one. */
+  /** Today, or '' to include past usage. */
   since: string;
+  /** The earlier date shown in the preview for a returning member. */
+  resume?: { account: string; since: string };
   /** Devices the account leaves out from now on, and those it includes again. */
   leaveOut: string[];
   include: string[];
@@ -27,7 +29,7 @@ const loginError = (code: string) => Object.assign(new Error(`Leaderboard sign-i
  * The browser ends on the service's own page, once it is known whether joining worked.
  * Gives the upload key and the membership it is for. The service follows the choices from the first use of that key.
  */
-export async function signIn({ url, source, since, leaveOut, include, fetch: request, openExternal, language, signal, timeoutMs = TIMEOUT_MS }: SignInOptions): Promise<{ key: string; account: string }> {
+export async function signIn({ url, source, since, resume, leaveOut, include, fetch: request, openExternal, language, signal, timeoutMs = TIMEOUT_MS }: SignInOptions): Promise<{ key: string; account: string; since: string }> {
   const state = crypto.randomBytes(24).toString('base64url');
   const verifier = crypto.randomBytes(32).toString('base64url');
   const stop = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
@@ -59,12 +61,13 @@ export async function signIn({ url, source, since, leaveOut, include, fetch: req
     try {
       const response = await request(`${url}/v1/token`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, redirect: 'error',
-        body: JSON.stringify({ code, verifier, since, leaveOut, include }), signal: stop
+        body: JSON.stringify({ code, verifier, since, resume, leaveOut, include }), signal: stop
       });
-      const { key = '', account = '' } = response.ok ? await response.json() : {};
-      joined = /^[a-f0-9]{64}$/.test(key);
+      const { key, account, since: start } = response.ok ? await response.json() : {};
+      joined = /^[a-f0-9]{64}$/.test(key) && typeof account === 'string'
+        && (start === since || (resume?.account === account && start === resume.since));
       if (!joined) throw loginError('rejected');
-      return { key, account: String(account) };
+      return { key, account, since: start };
     } finally {
       // Without its parameters /login says to start again from the App.
       const location = `${url}/${joined ? 'joined' : 'login'}?${new URLSearchParams({ lang: language })}`;

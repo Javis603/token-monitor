@@ -4,7 +4,7 @@
 // together with the PKCE verifier the App kept, and buys an upload-only key. The App
 // never sees a GitHub token.
 import { HttpError, bearer, hmac, limitAccount, randomToken, readJson, sameSecret, sha256 } from './http.js';
-import { chooseDevices, deleteAccount, deviceChoice, dropDevices, recount } from './account.js';
+import { chooseDevices, deleteAccount, deviceChoice, recount, trimHistory } from './account.js';
 import { TEXT, page } from './pages.js';
 import { isDate, isSource } from './usage.js';
 
@@ -53,26 +53,36 @@ function parseLogin(url) {
 }
 
 export async function exchangeCode(request, env, now) {
-  const { code, verifier, since, ...devices } = await readJson(request, 8192);
+  const { code, verifier, since, resume, ...devices } = await readJson(request, 8192);
   if (typeof code !== 'string' || typeof verifier !== 'string') throw new HttpError(400, 'invalid_code');
   if (since !== '' && !isDate(since)) throw new HttpError(400, 'invalid_setting');
+  if (resume !== undefined && (!since || typeof resume?.account !== 'string' || !isDate(resume.since))) {
+    throw new HttpError(400, 'invalid_setting');
+  }
   const choice = JSON.stringify({ since, ...deviceChoice(devices) });
   const db = env.LEADERBOARD;
   const key = randomToken();
   const [codeHash, hash] = [await sha256(code), await sha256(key)];
-  const fitting = 'FROM logins WHERE code_hash = ?1 AND challenge = ?2 AND expires_at >= ?3';
   const fits = [codeHash, await challengeFor(verifier), now];
   // One batch, so signing out everywhere cannot fall between the code and its key. The code
   // goes whether or not the verifier fits.
   const done = await db.batch([
-    db.prepare(`INSERT INTO keys (hash, account_id, source, created_at, choice) SELECT ?4, account_id, source, ?3, ?5 ${fitting}`).bind(...fits, hash, choice),
+    // Resume only the date shown by this App for this membership and device.
+    // An unknown account or a lost local record starts from today.
+    db.prepare(`INSERT INTO keys (hash, account_id, source, created_at, choice)
+      SELECT ?4, account_id, source, ?3, CASE WHEN id || '-' || created_at = ?6
+        AND json_extract(starts, '$."' || source || '"') = ?7 THEN json_set(?5, '$.since', ?7) ELSE ?5 END
+      FROM logins JOIN accounts ON id = account_id
+      WHERE code_hash = ?1 AND challenge = ?2 AND expires_at >= ?3`)
+      .bind(...fits, hash, choice, resume?.account ?? null, resume?.since ?? null),
     db.prepare('DELETE FROM logins WHERE code_hash = ?').bind(codeHash),
-    db.prepare('SELECT id, created_at FROM accounts WHERE id = (SELECT account_id FROM keys WHERE hash = ?)').bind(hash)
+    db.prepare(`SELECT id, accounts.created_at, json_extract(choice, '$.since') AS since
+      FROM accounts JOIN keys ON id = account_id WHERE hash = ?`).bind(hash)
   ]);
   const [account] = done.at(-1).results;
   if (!account) throw new HttpError(400, 'invalid_code');
   // Tells the App whether this is the membership it knew: joining again after leaving is a new one.
-  return { key, account: `${account.id}-${account.created_at}` };
+  return { key, account: `${account.id}-${account.created_at}`, since: account.since };
 }
 
 /**
@@ -108,12 +118,10 @@ async function startUsing(db, { hash, account_id: id, choice }, now) {
       // The devices that signed in longest ago make room.
       db.prepare(`DELETE FROM keys WHERE hash IN (SELECT hash FROM keys WHERE hash <> ?1 AND choice = ''
         AND account_id = (SELECT account_id FROM keys WHERE hash = ?1) ORDER BY created_at DESC LIMIT -1 OFFSET ?2)`).bind(hash, MAX_KEYS - 1),
-      // Without past usage, what another device relayed for this one goes as well.
-      ...(since ? dropDevices(db, 'SELECT account_id, source FROM keys WHERE hash = ?1', hash) : []),
-      // Signing in again keeps the first start. With past usage, a null takes it away.
-      db.prepare(`UPDATE accounts SET starts = json_patch(starts, (SELECT json_object(source,
-          CASE WHEN ?2 <> '' THEN coalesce(json_extract(accounts.starts, '$."' || source || '"'), ?2) END) FROM keys WHERE hash = ?1))
-        WHERE id = (SELECT account_id FROM keys WHERE hash = ?1)`).bind(hash, since),
+      ...(since ? trimHistory(db, hash, since) : []),
+      // A null in the patch lifts the restriction when past usage is included.
+      db.prepare(`UPDATE accounts SET starts = json_patch(starts, json_object(mine.source, nullif(?2, '')))
+        FROM keys AS mine WHERE mine.hash = ?1 AND accounts.id = mine.account_id`).bind(hash, since),
       // This also raises rev, so a relayed copy already on its way notices that this device now
       // speaks for itself.
       ...chooseDevices(db, hash, devices)

@@ -96,7 +96,7 @@ test('a device that left out past usage keeps its start when another one sends f
   const again = await service.join(1, 'ann', B, '', { since: '2026-12-24' });
   const C = device('c');
   await service.call('PATCH', '/v1/me', { key: again, body: { source: C } });
-  assert.deepEqual(JSON.parse(service.db.sqlite.prepare('SELECT starts FROM accounts').get().starts), { [C]: TODAY }, 'the first start, under its new name');
+  assert.deepEqual((await service.call('GET', '/v1/me', { key: relay })).body.starts, { [C]: '2026-12-24' }, 'the newly chosen start, under its new name');
 
   await signOut(await service.join(1, 'ann', C));
   service.advance(900);
@@ -105,6 +105,31 @@ test('a device that left out past usage keeps its start when another one sends f
   for (const since of ['today', '2026-02-30', [TODAY], undefined]) {
     assert.equal((await service.call('POST', '/v1/token', { body: { code: 'x', verifier: 'y', since } })).body.error, 'invalid_setting');
   }
+  for (const resume of [null, { since: TODAY }, { account: '1-123', since: '2026-02-30' }]) {
+    assert.equal((await service.call('POST', '/v1/token', { body: { code: 'x', verifier: 'y', since: TODAY, resume } })).body.error, 'invalid_setting');
+  }
+});
+
+test('narrowing the start trims earlier months and just the older days of the boundary month', async (t) => {
+  const service = await createService(t);
+  const relay = await service.join(1, 'ann', A);
+  const old = dayWithoutParts(usage(1000, '2026-11-30'), 100);
+  await service.upload(relay, [
+    source(A, usage(100, '2026-11-29')),
+    { ...source(B, old, usage(500, '2026-12-01'), usage(200, '2026-12-09'), usage(300)), allTime: [2000, 200, 1000, 50, 0] }
+  ]);
+  const key = await service.token(1, 'ann', B, '', { since: '2026-12-09' });
+  const total = async () => (await board(service, 'period=all')).rows[0].tokens;
+  assert.equal(await total(), 2100, 'an unused key cannot remove anything');
+  await service.call('GET', '/v1/me', { key });
+  assert.equal(await total(), 600);
+  const held = service.db.sqlite.prepare('SELECT month, data FROM usage WHERE source = ?').all(B);
+  assert.deepEqual(held.map(row => [row.month, Object.keys(JSON.parse(row.data)).sort()]), [['2026-12', ['09', '23']]]);
+  assert.equal(service.db.sqlite.prepare('SELECT all_time FROM accounts').get().all_time, '{}');
+  await service.call('PATCH', '/v1/me', { key: relay, body: { leaveOut: [B] } });
+  assert.equal(await total(), 100, 'excluding the device still removes every day');
+  await service.join(1, 'ann', A, '', { since: '2026-11-30' });
+  assert.equal(service.db.sqlite.prepare('SELECT count(*) AS n FROM usage').get().n, 0, 'the empty boundary month is removed');
 });
 
 test('a device that signs in is not overwritten by a relayed copy already on its way', async (t) => {
@@ -1306,10 +1331,10 @@ test('a sign-in whose key never reached the App changes nothing', async (t) => {
   assert.equal((await board(service)).rows[0].tokens, 1560, 'the others still speak for it');
 
   assert.deepEqual((await service.call('GET', '/v1/me', { key })).body.leftOut, [C]);
-  assert.equal((await board(service)).rows[0].tokens, 100);
+  assert.equal((await board(service)).rows[0].tokens, 500, 'today stays, but the past and excluded device go');
   service.advance(300);
   await service.upload(relay, [source(B, past), source(C, usage(70))]);
-  assert.equal((await board(service)).rows[0].tokens, 100);
+  assert.equal((await board(service)).rows[0].tokens, 500);
 });
 
 test('signing in again on a device replaces its key once the App has the new one', async (t) => {

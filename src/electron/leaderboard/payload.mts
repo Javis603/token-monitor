@@ -37,6 +37,8 @@ type PlanInput = {
   sent: Sent;
   publicModel: PublicModel;
   since?: string;
+  /** Earliest day each device lets another computer send for it. */
+  starts?: Record<string, string>;
 };
 
 const OTHER = 'other';
@@ -130,30 +132,33 @@ const withdrawal = (source: string, date: string): Change => ({ source, day: { d
  * A day is only withdrawn when the person chose to leave past usage out; one that merely
  * went missing locally stays as it was. The service itself drops a device left out.
  */
-export function planUpload({ devices, sent, publicModel, since = '' }: PlanInput) {
+export function planUpload({ devices, sent, publicModel, since = '', starts = {} }: PlanInput) {
   const changes: Change[] = [];
   const totals = new Map<string, { allTime?: number[] }>();
   for (const { source, included, days, period } of devices) {
     const known = sent[source] || {};
+    const start = starts[source] || '';
     const built: Day[] = [];
     for (const raw of included ? days : []) {
       const date = String(raw?.date || '');
-      if (date < since) continue;
+      if (date < since || date < start) continue;
       const day = buildDay(raw, publicModel);
       built.push(day);
       const hash = dayHash(day);
       if (known[date] ? known[date] !== hash : Object.keys(day.tools).length) changes.push({ source, day, hash });
     }
-    for (const date of Object.keys(known)) {
-      if (date < since) changes.push(withdrawal(source, date));
-    }
     // Someone who left out past usage would send it with the total.
-    if (!since) totals.set(source, allTimeTypes(period, built));
+    if (!since && !start) totals.set(source, allTimeTypes(period, built));
   }
-  // A device that went missing keeps its days, but not those from before the start.
-  for (const [source, known] of Object.entries(sent)) {
-    if (devices.some(device => device.source === source)) continue;
-    for (const date of Object.keys(known)) if (date < since) changes.push(withdrawal(source, date));
+  // Also withdraw days from devices that went missing. The service already
+  // trimmed anything before a device's own start, so omit those dates entirely.
+  if (since) {
+    for (const [source, known] of Object.entries(sent)) {
+      const start = starts[source] || '';
+      for (const date of Object.keys(known)) {
+        if (date < since && date >= start) changes.push(withdrawal(source, date));
+      }
+    }
   }
   changes.sort((a, b) => (a.day.date < b.day.date ? 1 : a.day.date > b.day.date ? -1 : 0));
   // A device's month goes out whole. Old days that join a month the service already has look like
