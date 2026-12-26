@@ -754,11 +754,13 @@
 
     function paintPerson() {
       const { row, detail, failed } = person;
-      const mine = isMe(row);
-      const followed = following().includes(row.id);
+      // Whoever is on screen: a login can have changed hands since the ranking was read.
+      const { id } = detail || row;
+      const mine = isMe({ id });
+      const followed = following().includes(id);
       const action = mine ? button('leaderboard-link', t('leaderboard.manage'), () => { float?.close(); open('manage'); })
         : button(`leaderboard-link leaderboard-follow${followed ? ' is-followed' : ''}`, t(followed ? 'leaderboard.unfollow' : 'leaderboard.follow'), () => {
-          storage.setItem(FOLLOWING_KEY, JSON.stringify(followed ? following().filter(id => id !== row.id) : [...following(), row.id]));
+          storage.setItem(FOLLOWING_KEY, JSON.stringify(followed ? following().filter(other => other !== id) : [...following(), id]));
           for (const key of boards.keys()) if (key.endsWith('|following')) boards.delete(key);
           paint();
         });

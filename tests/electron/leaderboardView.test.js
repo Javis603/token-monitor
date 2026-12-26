@@ -88,6 +88,8 @@ test('costs keep cents only while they are small in the currency shown', () => {
 
 /** @type {(date: string, tokens: number, tools?: [string, number, number][]) => any[]} */
 const personDay = (date, tokens, tools = [['codex', tokens, tokens / 100]]) => [date, tokens, tokens / 100, 3, tools, [['gpt', tokens, tokens / 100]], [1, 2, 3, 4, 5]];
+const personPage = (values) => ({ id: 1, login: 'dev-1', name: '', joined: '2026-07', today: '2026-07-30', streak: { current: 0, longest: 0 }, peak: { date: '' }, days: [],
+  periods: { tokens: {}, cost: {} }, trend: { tokens: { month: [], all: [] }, cost: { month: [], all: [] } }, mixes: {}, tools: [], models: [], totals: { tokens: 0 }, ...values });
 
 test('a period and a picked day are made of the same parts', () => {
   const month = { totals: { tokens: 9 }, tools: [], models: [] };
@@ -224,6 +226,15 @@ test('following keeps the GitHub id, which stays the same when a login changes',
     await page.settle();
     assert.deepEqual(page.following, JSON.parse(saved));
   }
+});
+
+test('Follow is about the person on screen, also when someone else took the name since the ranking was read', async (t) => {
+  const page = await openBoard(t);
+  page.person = personPage({ id: 900, login: 'dev-3' });
+  page.rows()[2].fire('click');
+  await page.settle();
+  page.panel.querySelector('.leaderboard-follow').fire('click');
+  assert.equal(page.saved, '[900]');
 });
 
 test('a refresh waits while someone is further down a long list', async (t) => {
@@ -364,8 +375,7 @@ test('a person sees their own row below the list while the list does not show it
 test('the keyboard walks the calendar and picks a day like a click does', async (t) => {
   const page = await openBoard(t);
   const dates = Array.from({ length: 21 }, (_, index) => `2026-07-${index + 10}`);
-  page.person = { id: 1, login: 'dev-1', name: '', joined: '2026-07', today: '2026-07-30', streak: { current: 0, longest: 0 }, peak: { date: '' }, days: dates.map((date, index) => personDay(date, index + 1)),
-    periods: { tokens: {}, cost: {} }, trend: { tokens: { month: [], all: [] }, cost: { month: [], all: [] } }, mixes: {}, tools: [], models: [], totals: { tokens: 0 } };
+  page.person = personPage({ days: dates.map((date, index) => personDay(date, index + 1)) });
   page.rows()[0].fire('click');
   await page.settle();
   const canvas = () => page.panel.querySelector('.leaderboard-heatmap');
