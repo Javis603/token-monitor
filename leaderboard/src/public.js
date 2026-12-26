@@ -125,9 +125,9 @@ export async function getPeople(url, db, now) {
   const sort = checkSort(url.searchParams.get('sort') || 'tokens');
   const wanted = new Set((url.searchParams.get('ids') || '').split(',').slice(0, MOST_FOLLOWED).map(Number));
   const board = await readBoard(db, period, sort);
-  if (!board) return { period, sort, rows: [] };
+  if (!board) return { period, sort, builtAt: null, rows: [] };
   const pick = board.ids.flatMap((id, index) => wanted.has(id) ? [index] : []);
-  return { period, sort, rows: await hydrate(db, board, pick, { period, sort }, now) };
+  return { period, sort, builtAt: board.builtAt, rows: await hydrate(db, board, pick, { period, sort }, now) };
 }
 
 export async function search(url, db) {
