@@ -97,7 +97,9 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
   }
   /** @param {SystemSnapshot} next */
   function update(next) {
-    if (!selected && !whole && next.sensors?.gpuPower!==sensors?.gpuPower) dirty=true;
+    // Power and clocks update in place. Rebuild only if the core labels change.
+    if (next.sensors?.gpuCores!==sensors?.gpuCores || next.sensors?.fast!==sensors?.fast ||
+        next.sensors?.efficient!==sensors?.efficient) dirty=true;
     sensors=next.sensors;
     if (next.processes && next.local) {
       revision=next.revision;
@@ -157,10 +159,11 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
   // with the same role, process or field.
   /** @template {HTMLElement} T @param {T} node @param {string} key */
   const keyed=(node,key)=>{ node.dataset.focus=key; return node; };
-  function render() {
+  function render(detailOnly=false) {
     if (!row) return;
     const focused=root.contains(document.activeElement) ? /** @type {HTMLElement|null} */ (document.activeElement)?.dataset?.focus : undefined;
-    paint(row);
+    if (detailOnly) showDetail(row);
+    else paint(row);
     if (focused && !root.contains(document.activeElement)) {
       /** @type {HTMLElement|null} */ (root.querySelector('[data-focus="'+CSS.escape(focused)+'"]'))?.focus({preventScroll:true});
     }
@@ -215,6 +218,10 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
     const offset=list.scrollTop;
     list.replaceChildren(...items);
     list.scrollTop=offset;
+    showDetail(reading,active);
+  }
+  /** @param {SystemReading} reading @param {Row} [active] */
+  function showDetail(reading,active) {
     updateMeters=null;
     const next=whole?focus(reading):active?inspect(active,reading):devicePanel(reading);
     if (whole) {
@@ -453,7 +460,8 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
     view(reading,range){
       if (minutes!==range || row?.deviceId!==reading.deviceId) dirty=true;
       row=reading;minutes=range;
-      if (dirty || whole || root.lang!==document.documentElement.lang) {root.lang=document.documentElement.lang; render();}
+      if (dirty || root.lang!==document.documentElement.lang) {root.lang=document.documentElement.lang; render();}
+      else if (whole) render(true);
       else updateMeters?.();
       return root;
     }

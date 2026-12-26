@@ -30,42 +30,30 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
   // at the cursor while the numeric readout already shows the latest sample.
   // A running compositor animation produces a frame on every display refresh,
   // even with a steps() easing, yet a plot only moves a few pixels a second.
-  // Hold the animations paused and advance them from one timer, about one
-  // device pixel per step (2–30 Hz), so the compositor idles between steps.
-  /** @type {Set<{animation:Animation, travel:number, axis:'x'|'y', start:number, hz:number}>} */
+  // Keep each trace and its markers on the same clock. A fast marker in
+  // one tile must not advance every other plot at the same rate.
+  /** @type {Set<{layer:HTMLElement, animations:Animation[], start:number, frame:number, interval:number, duration:number, rate:()=>number}>} */
   const driven = new Set();
   /** @type {ReturnType<typeof setTimeout>|undefined} */
   let ticking;
-  /** @param {Animation} animation @param {number} travel @param {'x'|'y'} axis */
-  function drive(animation,travel,axis) {
-    animation.pause();
-    driven.add({animation,travel,axis,start:performance.now(),hz:0});
-    if (!ticking) ticking = setTimeout(advance);
-    return animation;
-  }
   function advance() {
     ticking = undefined;
+    if (!moving()) { driven.clear(); return; }
     const now = performance.now();
-    let hz = 0;
-    for (const item of driven) {
-      const {animation} = item, target = /** @type {KeyframeEffect|null} */ (animation.effect)?.target;
-      const duration = Number(animation.effect?.getTiming().duration);
-      // A hidden or paused surface keeps its frame; the next reading redraws it.
-      if (animation.playState==='idle' || !target?.isConnected || !moving()) { driven.delete(item); continue; }
-      if (!item.hz) {
-        const pixels = item.travel*(item.axis==='x'?target.clientWidth:target.clientHeight)*devicePixelRatio;
-        item.hz = Math.min(30,Math.max(2,Math.ceil(pixels*1000/duration)));
-      }
-      if (now-item.start>=duration) {
-        // Settle on the last frame; a paused animation would stay live.
-        animation.finish();
-        driven.delete(item);
-        continue;
-      }
-      animation.currentTime = now-item.start;
-      hz = Math.max(hz,item.hz);
+    let interval = Infinity;
+    for (const plot of driven) {
+      if (!plot.layer.isConnected) { driven.delete(plot); continue; }
+      if (!plot.interval) plot.interval=1000/plot.rate();
+      const elapsed = now-plot.start;
+      interval = Math.min(interval,plot.interval);
+      // Skip missed frames when the renderer was busy, without drifting off the time axis.
+      const frame = Math.floor(elapsed/plot.interval);
+      if (frame===plot.frame && elapsed<plot.duration) continue;
+      plot.frame = frame;
+      for (const animation of plot.animations) animation.currentTime=Math.min(elapsed,plot.duration);
+      if (elapsed>=plot.duration) driven.delete(plot);
     }
-    if (driven.size) ticking = setTimeout(advance,1000/hz);
+    if (driven.size) ticking = setTimeout(advance,Math.ceil(interval));
   }
   // The plot is replaced with each reading. Keep the cursor's horizontal
   // position so a stationary pointer still sees a readable tooltip.
@@ -133,6 +121,9 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
     }
     /** @type {Animation|null} */
     let scroll=null;
+    /** @type {Animation[]} */
+    const animations=[];
+    let verticalSpeed=0;
     if (duration>0) {
       layer.style.transformOrigin=(width-5)/width*100+'% 50%';
       const times=[0,duration];
@@ -142,7 +133,8 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
         }
         times.sort((a,b)=>a-b);
       }
-      scroll=drive(layer.animate(times.map(motion),{duration,fill:'forwards'}),(width-10)/width*duration/span,'x');
+      scroll=layer.animate(times.map(motion),{duration,fill:'forwards'});
+      animations.push(scroll);
     }
     if (!mini) {
       for (let i=0;i<=4;i++) chart.append(svg('path',{d:'M0 '+y(max*i/4)+'H'+width,
@@ -209,12 +201,30 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
       }
       if (frames.length) {
         const travel = (Math.max(...shifts)-Math.min(...shifts))/height;
-        drive(lane.animate(frames,{duration:row.at-end,fill:'forwards'}),travel,'y');
+        if (travel>0) {
+          verticalSpeed=Math.max(verticalSpeed,travel*1000/(row.at-end));
+          animations.push(lane.animate(frames,{duration:row.at-end,fill:'forwards'}));
+        }
       }
     }
     const stage = el('div','sm-stage');
     stage.append(chart,viewport,...lanes);
     wrap.append(stage);
+    if (scroll) {
+      for (const animation of animations) animation.pause();
+      const speed=(width-10)/width*1000/span;
+      // Measure after insertion. Miniatures are only 34 CSS pixels high;
+      // reserve the higher device-pixel cadence for the expanded chart.
+      const rate=()=>{
+        const pixels=Math.max(speed*layer.clientWidth,verticalSpeed*layer.clientHeight);
+        return mini ? Math.min(10,Math.max(2,Math.ceil(pixels))) :
+          Math.min(30,Math.max(2,Math.ceil(pixels*devicePixelRatio)));
+      };
+      const plot={layer,animations,start:performance.now(),frame:-1,interval:0,duration,rate};
+      driven.add(plot);
+      clearTimeout(ticking);
+      ticking=setTimeout(advance);
+    }
     if (!mini) {
       if (!owner) chartTip(wrap,key,pos=>{
         const at = end+Number(scroll?.currentTime || 0)-(width-5-pos*width)*span/(width-10);
