@@ -3214,7 +3214,7 @@ function startCollector(options) {
         anchor.todayT3Titles = captured.t3Titles;
         if (captured.nativeSessions) anchor.nativeSessions = captured.nativeSessions;
         if (captured.nativeProjects) anchor.nativeProjects = captured.nativeProjects;
-        if (refreshWsl && wslRefresh && !wslRefresh.pending) {
+        if (refreshWsl && options.wslScanEnabled === true && !wslRefresh?.pending) {
           anchorChanged = true;
           wslAnchor = captured.wslBundle;
           wslStatusAnchor = captured.wslStatus || null;
@@ -3896,6 +3896,7 @@ function startCollector(options) {
       activityGated &&
       initialCollectionComplete &&
       !fullScanDue &&
+      !wslRefresh?.ready &&
       !antigravitySourceScanDue &&
       antigravityStartupSync !== 'synced' &&
       !qoderHistoryChanged &&

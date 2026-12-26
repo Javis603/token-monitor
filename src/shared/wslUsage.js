@@ -206,7 +206,7 @@ function createWslRefresh(collect, onReady, log) {
     const previous = current;
     previous?.controller.abort();
     const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, request.signal]);
+    const signal = request.signal ? AbortSignal.any([controller.signal, request.signal]) : controller.signal;
     const job = { context, controller, todayOnly };
     current = job;
     job.promise = Promise.resolve(previous?.promise).then(() => {
@@ -220,7 +220,7 @@ function createWslRefresh(collect, onReady, log) {
         new Promise(resolve => { timer = setTimeout(() => resolve(null), 1000); })
       ]);
       if (result) {
-        current = null;
+        if (current === job) current = null;
         return result;
       }
       job.promise = job.promise.then(value => {
@@ -235,7 +235,7 @@ function createWslRefresh(collect, onReady, log) {
       });
       return null;
     } catch (error) {
-      current = null;
+      if (current === job) current = null;
       throw error;
     } finally {
       clearTimeout(timer);

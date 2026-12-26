@@ -422,3 +422,59 @@ test('shutdown aborts and drains deferred WSL work without a late publication', 
     assert.equal(summaries.length, 1);
   } finally { release.resolve(); }
 });
+
+test('awaited anchored WSL refresh survives the next watch tick', async t => {
+  let scans = 0, latest;
+  const runtime = residentWsl(t, {
+    awaitWslScan: true,
+    runTokscale: windowsTokscale,
+    collectWslUsage: async () => ({
+      bundle: bundleWith(++scans * 9), detected: scans === 1 ? [] : ['gemini']
+    }),
+    onUpdate: summary => { latest = summary; }
+  });
+  await runtime.whenIdle();
+  assert.equal(latest.today.clients.gemini, 9);
+  await runtime.tick('manual', { todayOnly: true, refreshWsl: true });
+  assert.equal(latest.today.clients.gemini, 18);
+  await runtime.tick('watch', { todayOnly: true });
+  assert.equal(scans, 2);
+  assert.equal(latest.today.clients.gemini, 18);
+  assert.deepEqual(latest.wslStatus.detected, ['gemini']);
+});
+
+test('Smart interval retries a ready WSL result after a failed publication tick', { timeout: 6000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const started = Promise.withResolvers(), gate = Promise.withResolvers(), failed = Promise.withResolvers();
+  let failNext = false, scans = 0, latest;
+  const runtime = residentWsl(t, {
+    intervalMs: 5000, intervalRequiresActivity: true, watchTriggersCollection: false,
+    runTokscale: async () => {
+      if (failNext) {
+        failNext = false;
+        failed.resolve();
+        throw new Error('transient native scan failure');
+      }
+      return windowsTokscale();
+    },
+    collectWslUsage: async () => {
+      scans++;
+      started.resolve();
+      await gate.promise;
+      return { bundle: bundleWith(9), detected: ['gemini'] };
+    },
+    onUpdate: summary => { latest = summary; }
+  });
+  await started.promise;
+  t.mock.timers.tick(1000);
+  await runtime.whenIdle();
+  failNext = true;
+  gate.resolve();
+  await failed.promise;
+  await runtime.whenIdle();
+  assert.equal(latest.today.clients.gemini, undefined);
+  t.mock.timers.tick(5000);
+  await runtime.whenIdle();
+  assert.equal(latest.today.clients.gemini, 9);
+  assert.equal(scans, 1);
+});
