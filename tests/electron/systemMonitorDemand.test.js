@@ -37,15 +37,29 @@ function renderer(tokenMonitor, pane = null) {
       addEventListener() {}
     },
     window: {
-      createSystemCharts: () => ({}),
-      createProcessPanel: () => ({ request: () => ({}), reset() {} }),
+      createSystemCharts: () => ({ graph: () => new FixtureElement('svg', null) }),
+      createProcessPanel() {
+        const panel = new FixtureElement('section', null);
+        panel.className = 'process-panel';
+        let revision = 0;
+        return {
+          request: () => ({ revision }),
+          reset() { revision = 0; },
+          whole: () => false,
+          update(/** @type {{revision:number}} */ next) { revision = next.revision; },
+          view() {
+            panel.textContent = String(revision);
+            return panel;
+          }
+        };
+      },
       TokenMonitorI18n: { translate: (/** @type {string} */ _lang, /** @type {string} */ key) => key },
       tokenMonitor
     },
     matchMedia: () => ({ addEventListener() {} }),
     queueMicrotask() {},
-    setTimeout() {},
-    clearTimeout() {}
+    setTimeout: pane ? setTimeout : () => {},
+    clearTimeout
   });
   vm.runInContext(source, context);
   return context.window.SystemMonitor;
@@ -90,7 +104,8 @@ test('the Fleet bubble requests full readings while the count-only rail skips lo
   assert.deepEqual(fleetDemand('rail'), [{ fleet: true, needIo: false }]);
 });
 
-test('a paused Dashboard clears the former Hub and rejects a late reading before Resume', async () => {
+test('a paused Dashboard clears the former Hub and rejects a late reading before Resume', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const pane = new FixtureElement('section', null);
   const events = new EventEmitter();
   let generation = 1;
@@ -115,7 +130,7 @@ test('a paused Dashboard clears the former Hub and rejects a late reading before
   await settle();
   assert.match(pane.textContent, /peer-1/);
 
-  monitor.visibility(false); // Start another read before pausing.
+  t.mock.timers.tick(1000); // Start another read before pausing.
   pause().onclick();
   events.emit('settings');
   await settle();
@@ -138,4 +153,39 @@ test('a paused Dashboard clears the former Hub and rejects a late reading before
   await settle();
   assert.match(pane.textContent, /peer-2/);
   assert.equal(pause().getAttribute('aria-label'), 'system.pause');
+});
+
+test('a scheduled local reply stays off the paused Dashboard until Resume', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pane = new FixtureElement('section', null);
+  const events = new EventEmitter();
+  let reads = 0;
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead(/** @type {{prefs?: boolean}} */ request) {
+      if (request.prefs) return { generation: 1 };
+      const revision = ++reads;
+      if (revision === 2) await once(events, 'release');
+      const local = { deviceId: 'local', at: Date.now(), cpu: revision * 10, ram: 1, total: 4 };
+      return { generation: 1, revision, localDeviceId: 'local', local, history: [local], remote: [] };
+    }
+  }, pane);
+  monitor.dashboard(true, 'all', []);
+  await settle();
+  assert.equal(pane.querySelector('.process-panel').textContent, '1');
+
+  t.mock.timers.tick(1000);
+  assert.equal(reads, 2);
+  pane.querySelector('.sm-pause').onclick();
+  const frozen = pane.textContent;
+  events.emit('release');
+  await settle();
+  t.mock.timers.tick(1000);
+  assert.equal(reads, 2, 'a paused Dashboard alone makes no further requests');
+  assert.equal(pane.textContent, frozen);
+
+  pane.querySelector('.sm-pause').onclick();
+  assert.equal(pane.querySelector('.process-panel').textContent, '2');
+  assert.match(pane.querySelector('.sm-value').textContent, /20%/);
+  await settle();
 });

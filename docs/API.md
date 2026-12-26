@@ -28,7 +28,7 @@ During Node Hub shutdown, new requests are rejected with `503`, `{ "error": "hub
 
 Both routes require a configured Hub secret. A Node Hub without a secret returns 403. A Worker without a secret returns 503. The desktop System tab lets each device opt in separately for its current Hub URL and device ID. Headless agents can set `TOKEN_MONITOR_SYSTEM=1` with an authenticated Hub. One-shot and dry-run agents never publish readings.
 
-The shared Hub secret grants access to read and publish live readings for any device ID. The Hub accepts the ID supplied by the publisher without verifying device ownership. Use HTTPS or an encrypted tunnel on untrusted networks. Plain HTTP carries the Hub secret and readings without encryption.
+The shared Hub secret grants access to read and publish live readings for any device ID. The Hub accepts the ID supplied by the publisher without verifying device ownership. A viewer can fetch the entire live list even when it has local sharing turned off. Use HTTPS or an encrypted tunnel for both GET and PUT on untrusted networks. Plain HTTP exposes the Hub secret and readings in either direction. A plain HTTP GET can expose readings that other devices published over HTTPS.
 
 PUT accepts a JSON object up to 4096 bytes with a nonblank `deviceId` (up to 200 characters), positive `total` memory bytes and `ram` bytes in use. Optional `cpu` and `gpu` are percentages from 0 to 100. Optional `rx`, `tx`, `read` and `write` are nonnegative bytes per second. Missing measurements are null. Successful writes return `{"ok":true,"watched":<boolean>}`, where `watched` reports whether any client has read the list in the last 15 seconds. Invalid readings return 400 and oversized bodies return 413.
 
