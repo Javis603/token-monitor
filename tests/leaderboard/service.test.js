@@ -636,6 +636,7 @@ test('a personal page tells what each day and each period was made of', async (t
   await service.upload(ann, [source(A,
     day('2026-11-30', { codex: 4000 }, { 'gpt-5': 4000 }),
     day('2026-12-02', { claude: 1000 }, { 'claude-opus-4-5': 1000 }),
+    day('2026-12-22', { codex: 0 }, {}),
     day(TODAY, { claude: 300, codex: 500 }, { 'claude-opus-4-5': 300, 'my-secret-model': 500 }))]);
   await service.rebuild();
   const { body } = await service.call('GET', '/v1/people/ann');
@@ -651,6 +652,7 @@ test('a personal page tells what each day and each period was made of', async (t
   assert.deepEqual(names(body.mixes.day.tools), [['codex', 500], ['claude', 300]]);
   assert.deepEqual(names(body.mixes.month.tools), [['claude', 1300], ['codex', 500]]);
   assert.deepEqual(names(body.tools), [['codex', 4500], ['claude', 1300]]);
+  assert.deepEqual(['day', 'week', 'month'].map(period => body.mixes[period].totals.messages), [6, 9, 12], 'a day with messages and no tokens counts for its week and month');
   for (const { totals, models } of [...Object.values(body.mixes), body]) {
     assert.equal(totals.input + totals.output + totals.cacheRead + totals.cacheWrite + totals.unclassified, totals.tokens);
     assert.equal(models.reduce((sum, row) => sum + row.tokens, 0), totals.tokens);

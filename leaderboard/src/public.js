@@ -160,7 +160,9 @@ export async function getPerson(login, db, now) {
   const today = localDay(now, account.utc_offset);
   const rows = parseRows(usage.results);
   const merged = mergeRows(rows);
-  const days = [...merged].map(([date, day]) => [date, summarize([day])]).filter(([, { t }]) => t[0] > 0);
+  // Some days hold messages and no tokens. They count for a period, but are not days of use.
+  const recorded = [...merged].map(([date, day]) => [date, summarize([day])]);
+  const days = recorded.filter(([, { t }]) => t[0] > 0);
   const all = summaryFor(account, 'all', now);
   const peak = days.reduce((best, [date, { t: [value] }]) => value > best.tokens ? { date, tokens: value } : best, { date: null, tokens: 0 });
   const bySort = (list) => Object.fromEntries(SORTS.map(sort => [sort, Object.fromEntries(list(sort))]));
@@ -179,8 +181,8 @@ export async function getPerson(login, db, now) {
     ...usageOf(all, allTimeTypes(all, rows, JSON.parse(account.all_time))),
     // From the days themselves, so they agree with the calendar also when midnight passes or a device is taken out.
     mixes: Object.fromEntries(Object.entries(inPeriod).flatMap(([period, holds]) => {
-      const held = days.filter(([date]) => holds(date)).map(([, day]) => day);
-      return held.length ? [[period, usageOf(addSummaries(held))]] : [];
+      const held = recorded.filter(([date]) => holds(date)).map(([, day]) => day);
+      return held.some(({ t }) => t[0] > 0) ? [[period, usageOf(addSummaries(held))]] : [];
     })),
     activeDays: days.length, streak: streaks(days.map(([date]) => date), today), peak,
     // [date, tokens, cost, messages, tools, models, types], with tools and models as [name, tokens, cost]

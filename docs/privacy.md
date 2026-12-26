@@ -48,7 +48,7 @@ The community leaderboard is a public ranking run by the Token Monitor maintaine
 
 **What GitHub shares.** Sign-in asks for no GitHub permissions. The service keeps your numeric account ID, username and display name, and discards the GitHub token after reading them. It does not ask for your email address.
 
-**What is public.** Your GitHub username, display name, account number and picture; the month you joined; your rank and its history; and your daily tokens, cost, messages, tools and models. Whether you are using a tool right now is shown only if you turn that on. Your UTC offset, devices and upload times are not published, but the moment your day changes on your page can show your time zone. Public cost is the cost the App shows, limited by public prices. Anyone can read or copy public data.
+**What is public.** Your GitHub username, display name, account number and picture; the month you joined; your rank and its history; and your daily tokens by type, cost, messages, tools and models. Whether you are using a tool right now is shown only if you turn that on. Your UTC offset, devices and upload times are not published, but the moment your day changes on your page can show your time zone. Public cost is the cost the App shows, limited by public prices. Anyone can read or copy public data.
 
 **What else is stored.** A hash of each device's upload key, the time and size of recent uploads, and the result of the checks for unusual usage. An account those checks flag is hidden from the ranking until the maintainer has looked at it. The maintainer can see its stored usage to do so, and is told in a private Discord channel with the GitHub username, the total tokens and the reason. That message stays in the channel if the account is deleted.
 
