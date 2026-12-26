@@ -7,7 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { connectLeaderboard, leaderboardUrl } = require('../../src/electron/leaderboard/index.mts');
 const domApi = require('../../src/electron/renderer/domReconcile');
-const { boardFreshFrom, costFormatter, createLeaderboardView, dailyMix, extendBoard, figureDays, mixOf, noticeKey, previewDay, rankLine, sharingTotals } = require('../../src/electron/renderer/leaderboardView');
+const { boardFreshFrom, costFormatter, createLeaderboardView, dailyMix, extendBoard, figureDays, mixOf, noticeKey, previewDay, rankLine, rankTrend, sharingTotals } = require('../../src/electron/renderer/leaderboardView');
 const { translate } = require('../../src/electron/renderer/i18n');
 const { Element } = require('../helpers/notchPanel');
 
@@ -23,15 +23,16 @@ function connect(t, url) {
   t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
   let handler;
   const requests = [];
+  const opened = [];
   const connection = connectLeaderboard({
-    url, userData, push() {}, openExternal: async () => {},
+    url, userData, push() {}, openExternal: async target => { opened.push(target); },
     fetch: async (target) => { requests.push(target); throw new TypeError('fetch failed'); },
     ipcMain: { handle: (_channel, run) => { handler = run; } },
     getCredentialStore: () => ({ readLeaderboardKey: () => '', writeLeaderboardKey() {} }),
     language: () => 'en', localDeviceId: () => 'laptop', loadDevices: async () => [], isOwnPage: event => event.own
   });
   t.after(() => connection.stop());
-  return { call: (...args) => handler({ own: true }, ...args), fromElsewhere: (...args) => handler({}, ...args), connection, requests };
+  return { call: (...args) => handler({ own: true }, ...args), fromElsewhere: (...args) => handler({}, ...args), connection, requests, opened };
 }
 
 test('without a service address the App makes no request and reports nothing to show', async (t) => {
@@ -48,6 +49,28 @@ test('the renderer channel runs only listed actions and passes on a code, not th
   assert.deepEqual(await fromElsewhere('status'), { ok: false, code: 'unknown' }, 'only for the pages that show the leaderboard');
   assert.deepEqual(await call('constructor'), { ok: false, code: 'unknown' });
   assert.deepEqual(await call('preview'), { ok: false, code: 'unavailable' });
+});
+
+test('desktop profile actions only accept a positive GitHub id', async (t) => {
+  const { call, requests, opened } = connect(t, 'https://board.example');
+  for (const id of [0, -1, 'ann', '3', 2 ** 53]) {
+    await call('person', id);
+    await call('openProfile', id);
+  }
+  await call('person', 3);
+  await call('openProfile', 3);
+  assert.deepEqual(requests, ['https://board.example/v1/profiles/3']);
+  assert.deepEqual(opened, ['https://board.example/github/3']);
+});
+
+test('personal rankings only show a trend recorded for the selected period', () => {
+  const month = [['2026-12-22', 1], ['2026-12-23', 2]];
+  const all = [['2026-12-22', 2], ['2026-12-23', 3]];
+  const detail = { trend: { tokens: { month, all } } };
+  assert.deepEqual(rankTrend(detail, 'tokens', 'day'), []);
+  assert.deepEqual(rankTrend(detail, 'tokens', 'week'), []);
+  assert.deepEqual(rankTrend(detail, 'tokens', 'month'), month);
+  assert.deepEqual(rankTrend(detail, 'tokens', 'all'), all);
 });
 
 test('shared days count once across all selected devices', () => {
@@ -188,7 +211,7 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
     join: async (choice) => { page.joined = choice; return page.join ? page.join(choice) : calls.status(); },
     setPace: async seconds => { page.pace = seconds; return calls.status(); },
     refresh: () => page.refresh ? page.refresh() : calls.status(),
-    person: async () => page.person,
+    person: async id => { page.requested = id; return page.person; },
     signOut: async () => { page.signedOut = true; return { ...await calls.status(), phase: 'signed_out' }; },
     async board({ offset, following, refresh }) {
       page.offsets.push(offset);
@@ -281,13 +304,48 @@ test('following keeps the GitHub id, which stays the same when a login changes',
   }
 });
 
-test('Follow is about the person on screen, also when someone else took the name since the ranking was read', async (t) => {
+test('the profile request and follow button stay with the id on the selected row', async (t) => {
   const page = await openBoard(t);
-  page.person = personPage({ id: 900, login: 'dev-3' });
+  page.person = personPage({ id: 3, login: 'renamed' });
   page.rows()[2].fire('click');
   await page.settle();
+  assert.equal(page.requested, 3);
+  assert.match(page.panel.textContent, /@renamed/);
   page.panel.querySelector('.leaderboard-follow').fire('click');
-  assert.equal(page.saved, '[900]');
+  assert.equal(page.saved, '[3]');
+});
+
+test('a mismatched profile response never replaces the selected account', async (t) => {
+  const page = await openBoard(t);
+  page.person = personPage({ id: 900, login: 'someone-else' });
+  page.rows()[2].fire('click');
+  await page.settle();
+  assert.match(page.panel.textContent, /errorUnavailable/);
+  assert.doesNotMatch(page.panel.textContent, /someone-else/);
+  page.panel.querySelector('.leaderboard-follow').fire('click');
+  assert.equal(page.saved, '[3]');
+});
+
+test('the follow limit still permits unfollowing and adding a replacement', async (t) => {
+  const page = await openBoard(t);
+  page.saved = JSON.stringify(Array.from({ length: 200 }, (_, i) => i + 2));
+  const open = async id => {
+    page.person = personPage({ id });
+    page.rows()[id - 1].fire('click');
+    await page.settle();
+    return page.panel.querySelector('.leaderboard-follow');
+  };
+  const full = await open(1);
+  assert.equal(full.disabled, true);
+  assert.match(full.textContent, /followLimit/);
+  page.panel.querySelector('.back-home-button').fire('click');
+  const current = await open(2);
+  assert.equal(current.disabled, false);
+  current.fire('click');
+  page.panel.querySelector('.back-home-button').fire('click');
+  (await open(1)).fire('click');
+  assert.equal(JSON.parse(page.saved).length, 200);
+  assert.equal(JSON.parse(page.saved).at(-1), 1);
 });
 
 test('returning to a visible leaderboard refreshes once after a minute, without opening it again', async (t) => {

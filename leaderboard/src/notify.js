@@ -23,7 +23,7 @@ export async function reportHeld(env) {
 
   const desk = `${env.SERVICE_URL}/review`;
   const lines = held.slice(0, LISTED).map(row =>
-    `**[${row.login}](${desk}/${row.login})** · ${compact(row.all_t)} tokens\n${describe(row.reasons)}`);
+    `**[${row.login}](${desk}/${row.id})** · ${compact(row.all_t)} tokens\n${describe(row.reasons)}`);
   if (held.length > LISTED) lines.push(`另外還有 ${held.length - LISTED} 個`);
   // The address is a secret, so a failure is logged without it.
   const response = await fetch(env.DISCORD_WEBHOOK_URL, {

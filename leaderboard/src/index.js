@@ -5,7 +5,7 @@ import { deskPage } from './desk.js';
 import { HttpError, errorResponse, json, networkOf } from './http.js';
 import { reportHeld } from './notify.js';
 import { loadPrices, modelNames, updatePrices } from './prices.js';
-import { getBoard, getMix, getPeople, getPerson, search } from './public.js';
+import { getBoard, getMix, getPeople, getPerson, githubProfile, search } from './public.js';
 import { handleUpload } from './upload.js';
 
 // A read started before a deletion can finish after the purge. Count the read
@@ -33,16 +33,23 @@ const publicRead = (handler) => async ({ url, env, now, part }) => {
   return json(200, result, headers);
 };
 
+function accountId(part) {
+  const id = Number(part);
+  if (!Number.isSafeInteger(id)) throw new HttpError(404, 'not_found');
+  return id;
+}
+
 // Each address, the methods it takes and what answers it. `part` is what its pattern picks out.
 const ROUTES = [
+  [/^\/github\/([1-9]\d*)$/, 'GET', ({ part }) => githubProfile(accountId(part))],
   [/^\/login$/, 'GET POST', ({ request, env, now }) => loginPage(request, env, now)],
   [/^\/signin$/, 'GET', ({ request, env, now }) => webSignIn(request, env, now)],
   [/^\/auth\/callback$/, 'GET', ({ request, env, now }) => gitHubCallback(request, env, now)],
   [/^\/joined$/, 'GET', ({ request, env, now }) => joinedPage(request, env, now)],
   [/^\/account$/, 'GET', ({ request, env, ctx, now }) => accountPage(request, env, ctx, '', now)],
   [/^\/account\/(delete|sign-out)$/, 'POST', ({ request, env, ctx, now, part }) => accountPage(request, env, ctx, part, now)],
-  [/^\/review$/, 'GET', ({ request, env, ctx, now }) => deskPage(request, env, ctx, '', now)],
-  [/^\/review\/([\w-]{1,50})$/, 'GET POST', ({ request, env, ctx, now, part }) => deskPage(request, env, ctx, part, now)],
+  [/^\/review$/, 'GET', ({ request, env, ctx, now }) => deskPage(request, env, ctx, null, now)],
+  [/^\/review\/([1-9]\d*)$/, 'GET POST', ({ request, env, ctx, now, part }) => deskPage(request, env, ctx, accountId(part), now)],
   [/^\/v1\/usage$/, 'POST', signedIn(({ request, env, now }, key) => handleUpload(request, env, key, now))],
   [/^\/v1\/token$/, 'POST DELETE', async ({ request, env, now }) => json(200, request.method === 'POST'
     ? await exchangeCode(request, env, now)
@@ -50,7 +57,7 @@ const ROUTES = [
   [/^\/v1\/me$/, 'GET PATCH DELETE', signedIn(({ request, env, ctx }, key) => handleMe(request, env, ctx, key))],
   [/^\/v1\/board$/, 'GET', publicRead(getBoard)],
   [/^\/v1\/people$/, 'GET', publicRead(getPeople)],
-  [/^\/v1\/people\/([a-z\d][a-z\d_-]{0,49})$/i, 'GET', publicRead((_url, db, now, login) => getPerson(login, db, now))],
+  [/^\/v1\/profiles\/([1-9]\d*)$/, 'GET', publicRead((_url, db, now, part) => getPerson(accountId(part), db, now))],
   [/^\/v1\/search$/, 'GET', publicRead(search)],
   [/^\/v1\/(tools|models)$/, 'GET', publicRead((url, db, _now, kind) => getMix(url, db, kind))],
   // Names the App may send as they are; it replaces every other model name first.

@@ -13129,7 +13129,8 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-panel .leaderboard-head .back-home-button { font-size: 0.75rem; }
 .leaderboard-updated { color: var(--muted); font-size: 0.6875rem; }
 .leaderboard-panel .leaderboard-link { padding: 4px 0; color: var(--readable-muted); font-size: 0.75rem; }
-.leaderboard-panel .leaderboard-link:hover { color: var(--text); }
+.leaderboard-panel .leaderboard-link:disabled { cursor: default; }
+.leaderboard-panel .leaderboard-link:enabled:hover { color: var(--text); }
 .leaderboard-identity { display: flex; align-items: center; gap: 11px; padding: 14px 0 13px; border-bottom: 1px solid var(--row-divider); }
 .leaderboard-who { display: grid; min-width: 0; gap: 1px; color: var(--muted); font-size: 0.75rem; }
 .leaderboard-who b { overflow: hidden; color: var(--text); font-size: 0.875rem; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }

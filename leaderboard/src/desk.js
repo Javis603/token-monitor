@@ -86,7 +86,7 @@ async function queuePage(db, now) {
     if (!rows.length) return `<p class="none">${empty}</p>`;
     return `<ul class="queue">${rows.map((row) => {
       const kinds = [...new Set(JSON.parse(row.reasons).map(reason => SHORT_REASONS[reason.split(':')[0]]))].join('、');
-      return `<li><a href="/review/${escape(row.login)}">${face(row.id)}<div><b>${escape(row.name || row.login)}</b><span class="${status === 'review' ? 'warn' : 'dim'}">${kinds || '由你隱藏'}</span></div>
+      return `<li><a href="/review/${row.id}">${face(row.id)}<div><b>${escape(row.name || row.login)}</b><span class="${status === 'review' ? 'warn' : 'dim'}">${kinds || '由你隱藏'}</span></div>
 <div class="end"><b>${compact(row.all_t)}</b><span class="dim">${row.updated_at ? ago(row.updated_at, now) : '未上傳'}</span></div></a></li>`;
     }).join('')}</ul>`;
   };
@@ -111,10 +111,10 @@ function chart(days, today) {
   }).join('')}</div><div class="scale"><span>${shortDate(dates[0])}</span><span>最高 ${compact(highest)}</span><span>${shortDate(today)}</span></div>`;
 }
 
-async function accountReview(db, login, now, notice) {
+async function accountReview(db, id, now, notice) {
   const account = await db.prepare(`SELECT id, login, name, status, reasons, all_t, all_c, utc_offset, created_at, updated_at, upload_log
-    FROM accounts WHERE login_key = ? ORDER BY signed_in_at DESC`).bind(login.toLowerCase()).first();
-  if (!account) return shell('找不到', `<header><a href="/review">‹ 審核</a></header><h1>找不到 ${escape(login)}</h1><p class="none">這個人沒有加入排行榜，或者已經離開。</p>`, { status: 404 });
+    FROM accounts WHERE id = ?`).bind(id).first();
+  if (!account) return shell('找不到', `<header><a href="/review">‹ 審核</a></header><h1>找不到 #${id}</h1><p class="none">這個人沒有加入排行榜，或者已經離開。</p>`, { status: 404 });
   const [usage, above] = await db.batch([
     db.prepare('SELECT source, month, data FROM usage WHERE account_id = ?').bind(account.id),
     db.prepare("SELECT count(*) AS n FROM accounts WHERE status = 'ok' AND all_t > ?").bind(account.all_t)
@@ -135,7 +135,7 @@ async function accountReview(db, login, now, notice) {
   const fact = (label, value) => `<div><dt>${label}</dt><dd>${value}</dd></div>`;
   const button = (action, label, kind) => `<button class="${kind}" name="action" value="${action}">${label}</button>`;
 
-  return shell(account.login, `<header><a href="/review">‹ 審核</a><a href="https://github.com/${escape(account.login)}" target="_blank" rel="noopener">GitHub ↗</a></header>
+  return shell(account.login, `<header><a href="/review">‹ 審核</a><a href="/github/${account.id}" target="_blank" rel="noopener">GitHub ↗</a></header>
 ${notice ? `<p class="notice" role="alert">${notice}</p>` : ''}
 <div class="who">${face(account.id)}<div><h1>${escape(account.name || account.login)}</h1><p class="dim">@${escape(account.login)}</p></div><span class="${{ ok: 'good', review: 'warn', hidden: 'bad' }[account.status]}">${STATUS[account.status]}</span></div>
 <dl class="facts">${fact('累計', compact(account.all_t))}${fact('成本', money(account.all_c))}${fact(held ? '上榜後總榜' : '總榜', `第 ${above.results[0].n + 1}`)}${fact('使用天數', days.length)}${fact('裝置', devices)}${fact('加入', ago(account.created_at, now))}</dl>
@@ -178,19 +178,27 @@ async function decide(db, ctx, form) {
 
 const redirect = (path) => new Response(null, { status: 303, headers: { location: path, 'cache-control': 'no-store' } });
 
-export async function deskPage(request, env, ctx, login, now) {
+export async function deskPage(request, env, ctx, id, now) {
   const db = env.LEADERBOARD;
-  const path = login ? `/review/${login}` : '/review';
+  const path = id ? `/review/${id}` : '/review';
   const user = await signedInUser(request, env, now);
   if (!user) return toGitHub(request, env, path, now);
   // By number: a GitHub name can be given up and taken by someone else.
   if (user.id !== Number(env.MAINTAINER_ID)) throw new HttpError(404, 'not_found');
   if (request.method === 'POST') {
     requireSameOrigin(request);
-    if (await decide(db, ctx, await request.formData())) return redirect(path);
-    return accountReview(db, login, now, '這個帳號剛剛有新的紀錄。請再看一次才決定。');
+    const form = await request.formData();
+    if (form.get('id') !== String(id)) throw new HttpError(400, 'invalid_action');
+    if (await decide(db, ctx, form)) return redirect(path);
+    return accountReview(db, id, now, '這個帳號剛剛有新的紀錄。請再看一次才決定。');
   }
-  if (login) return accountReview(db, login, now);
+  if (id) return accountReview(db, id, now);
   const wanted = (new URL(request.url).searchParams.get('login') || '').trim().replace(/^@/, '');
-  return /^[\w-]{1,50}$/.test(wanted) ? redirect(`/review/${wanted}`) : queuePage(db, now);
+  if (!/^[\w-]{1,50}$/.test(wanted)) return queuePage(db, now);
+  const { results } = await db.prepare('SELECT id, name, login FROM accounts WHERE login_key = ? ORDER BY signed_in_at DESC')
+    .bind(wanted.toLowerCase()).all();
+  if (results.length === 1) return redirect(`/review/${results[0].id}`);
+  const matches = results.map(row => `<li><a href="/review/${row.id}">${face(row.id)}<div><b>${escape(row.name || row.login)}</b><span class="dim">GitHub ID ${row.id}</span></div></a></li>`).join('');
+  return shell('搜尋帳號', `<header><a href="/review">‹ 審核</a></header><h1>@${escape(wanted)}</h1>` +
+    (matches ? `<ul class="queue">${matches}</ul>` : '<p class="none">找不到這個帳號。</p>'));
 }

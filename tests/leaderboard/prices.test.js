@@ -86,8 +86,8 @@ test('everything that prices usage first looks for a newer list', async (t) => {
     boards: () => service.tick(),
     upload: () => upload(2000),
     names: () => service.call('GET', '/v1/model-names'),
-    person: () => service.call('GET', '/v1/people/ann'),
-    review: () => service.review('ann')
+    person: () => service.call('GET', '/v1/profiles/1'),
+    review: () => service.review(1)
   })) {
     factor = 3 - factor;
     service.prices.catalog['gpt-6.1-sol'] = times(factor);
