@@ -277,6 +277,10 @@ for (const root of ['.workbuddy', '.workbuddy-ai']) {
       };
       applySessionMetadata({ [period]: { sessions } }, home, deps);
       assert.deepEqual(child, { client: 'workbuddy', sessionId: 'child', totalTokens: 7, parentSessionId: SESSION });
+      // Parent file times drive local display labels, which are unrelated to grouping.
+      const parent = sessions[`workbuddy:${SESSION}`];
+      delete parent.startedAt;
+      delete parent.lastUsedAt;
       const groups = groupSessionRows(sessionRowsForPeriod({ sessions }));
       assert.deepEqual(groups.map(group => [group.sessionGroup, group.value]), [[`subagents:workbuddy:${SESSION}`, 17]]);
     }
