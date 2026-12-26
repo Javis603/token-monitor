@@ -6,24 +6,18 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const { EventEmitter, once } = require('node:events');
+const { setImmediate: settle } = require('node:timers/promises');
+const { Element: FixtureElement } = require('../helpers/notchPanel');
 
 const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/systemMonitor/index.js'), 'utf8');
 
-/** @param {{mode: string, key?: string, visible?: boolean}[]} surfaces */
-function requestsFor(surfaces) {
-  /** @type {{needIo: boolean, fleet: boolean}[]} */
-  const requests = [];
-  class Meter {
-    dataset = {};
-    attributes = new Map();
+/** @param {object} tokenMonitor @param {InstanceType<typeof FixtureElement>|null} [pane] */
+function renderer(tokenMonitor, pane = null) {
+  class Meter extends FixtureElement {
+    constructor() { super('system-meter', null); }
     visible = true;
-    append() {}
     checkVisibility() { return this.visible; }
-    closest() { return null; }
-    /** @param {string} name @param {string} value */
-    setAttribute(name, value) { this.attributes.set(name, value); }
-    /** @param {string} name */
-    getAttribute(name) { return this.attributes.get(name); }
   }
   /** @type {typeof Meter} */
   let SystemMeter;
@@ -35,22 +29,18 @@ function requestsFor(surfaces) {
     },
     document: {
       hidden: false,
-      getElementById: () => null,
+      documentElement: { lang: 'en' },
+      getElementById: (/** @type {string} */ id) => id === 'systemPane' ? pane : null,
       querySelectorAll: () => [],
-      createElement: () => new SystemMeter(),
-      createElementNS: () => new Meter(),
+      createElement: (/** @type {string} */ tag) => tag === 'system-meter' ? new SystemMeter() : new FixtureElement(tag, null),
+      createElementNS: (/** @type {string} */ _ns, /** @type {string} */ tag) => new FixtureElement(tag, null),
       addEventListener() {}
     },
     window: {
       createSystemCharts: () => ({}),
-      tokenMonitor: {
-        /** @param {{prefs?: boolean, needIo: boolean, fleet: boolean}} request */
-        systemRead(request) {
-          if (!request.prefs) requests.push(request);
-          return Promise.resolve(null);
-        },
-        onSystemPrefs() {}
-      }
+      createProcessPanel: () => ({ request: () => ({}), reset() {} }),
+      TokenMonitorI18n: { translate: (/** @type {string} */ _lang, /** @type {string} */ key) => key },
+      tokenMonitor
     },
     matchMedia: () => ({ addEventListener() {} }),
     queueMicrotask() {},
@@ -58,7 +48,21 @@ function requestsFor(surfaces) {
     clearTimeout() {}
   });
   vm.runInContext(source, context);
-  const monitor = context.window.SystemMonitor;
+  return context.window.SystemMonitor;
+}
+
+/** @param {{mode: string, key?: string, visible?: boolean}[]} surfaces */
+function requestsFor(surfaces) {
+  /** @type {{needIo: boolean, fleet: boolean}[]} */
+  const requests = [];
+  const monitor = renderer({
+    /** @param {{prefs?: boolean, needIo: boolean, fleet: boolean}} request */
+    async systemRead(request) {
+      if (!request.prefs) requests.push(request);
+      return null;
+    },
+    onSystemPrefs() {}
+  });
   for (const { mode, key, visible = true } of surfaces) {
     const meter = monitor.meter(mode, key);
     meter.visible = visible;
@@ -84,4 +88,54 @@ test('the Fleet bubble requests full readings while the count-only rail skips lo
     .map(({ fleet, needIo }) => ({ fleet, needIo }));
   assert.deepEqual(fleetDemand('bubble'), [{ fleet: true, needIo: true }]);
   assert.deepEqual(fleetDemand('rail'), [{ fleet: true, needIo: false }]);
+});
+
+test('a paused Dashboard clears the former Hub and rejects a late reading before Resume', async () => {
+  const pane = new FixtureElement('section', null);
+  const events = new EventEmitter();
+  let generation = 1;
+  const reading = () => ({
+    generation, localDeviceId: 'local', local: null, history: [],
+    remote: [{ deviceId: 'peer-' + generation, at: Date.now(), ram: 10, total: 50 }]
+  });
+  let reads = 0;
+  const monitor = renderer({
+    onSystemPrefs() {},
+    onSettingsPush: events.on.bind(events, 'settings'),
+    async systemRead(/** @type {{prefs?: boolean}} */ request) {
+      if (request.prefs) return { generation };
+      const snapshot = reading();
+      reads++;
+      if (reads === 2) await once(events, 'release');
+      return snapshot;
+    }
+  }, pane);
+  const pause = () => pane.querySelector('.sm-pause');
+  monitor.dashboard(true, 'all', []);
+  await settle();
+  assert.match(pane.textContent, /peer-1/);
+
+  monitor.visibility(false); // Start another read before pausing.
+  pause().onclick();
+  events.emit('settings');
+  await settle();
+  assert.match(pane.textContent, /peer-1/, 'unrelated settings keep the paused view');
+
+  generation++;
+  events.emit('settings');
+  await settle();
+  assert.match(pane.textContent, /system\.waiting/);
+  assert.doesNotMatch(pane.textContent, /peer-1/);
+  assert.equal(pause().getAttribute('aria-label'), 'system.resume');
+
+  events.emit('release');
+  await settle();
+  assert.match(pane.textContent, /system\.waiting/);
+  assert.equal(reads, 2, 'the binding change does not resume sampling');
+  pause().onclick();
+  // Resume paints any cached reading synchronously, before the new reply.
+  assert.doesNotMatch(pane.textContent, /peer-1/);
+  await settle();
+  assert.match(pane.textContent, /peer-2/);
+  assert.equal(pause().getAttribute('aria-label'), 'system.pause');
 });
