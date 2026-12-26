@@ -624,7 +624,9 @@ function usageLists(detail) {
   const { totals = {} } = mix || {};
   const during = day ? "" : app(PERIOD_LABELS[state.period]);
   return h("div", { class: "lb-use" },
-    day ? h("header", {}, h("h3", {}, dayLabel(day[0])), h("b", {}, `${count(day[1])} ${app("leaderboard.sort.tokens")}`), h("span", {}, cost(day[2])), h("span", {}, `${app("dashboard.stat.messages")} ${count(day[3])}`),
+    day ? h("header", {}, h("h3", {}, dayLabel(day[0])), h("b", {}, `${count(day[1])} ${app("leaderboard.sort.tokens")}`), h("span", {}, cost(day[2])),
+      // A day without tokens is not in the list, and may have had messages.
+      day[1] ? h("span", {}, `${app("dashboard.stat.messages")} ${count(day[3])}`) : null,
       button("lb-button", app(PERIOD_LABELS[state.period]), () => pickDay(document.querySelector(".lb-heat .is-picked")))) : null,
     totals.tokens ? [h("div", { class: "lb-types" }, section(app("dashboard.anatomy.title"), during, typeBar(totals))),
       h("div", { class: "lb-shares" }, Object.keys(KINDS).map(kind => section(app(KINDS[kind].label), during, shareRows(mix[kind], kind))))] : null);

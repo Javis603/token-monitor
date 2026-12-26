@@ -866,7 +866,8 @@
     function pickedLine(detail, period) {
       const [date, tokens, cost, messages] = dayOf(detail, pickedDay);
       return h('div', 'leaderboard-picked', h('b', '', shortDate(date)), h('span', '', formatFullTokens(tokens)), h('span', '', formatCost(cost)),
-        wide ? h('span', '', `${t('dashboard.stat.messages')} ${messages.toLocaleString('en-US')}`) : null,
+        // A day without tokens is not in the list, and may have had messages.
+        wide && tokens ? h('span', '', `${t('dashboard.stat.messages')} ${messages.toLocaleString('en-US')}`) : null,
         button('leaderboard-link', periodName(period), () => { pickedDay = ''; paintPerson(); }));
     }
 
