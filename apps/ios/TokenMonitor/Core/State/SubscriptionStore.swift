@@ -20,11 +20,6 @@ final class SubscriptionStore {
     init(client: any HubDataClient) { self.client = client }
     deinit { task?.cancel() }
 
-    #if DEBUG
-    /// Fixture entry point; see `SampleEnvironment`.
-    func show(_ sample: SubscriptionDocument) { document = sample }
-    #endif
-
     func configure(_ configuration: HubConfiguration?) {
         task?.cancel(); task = nil
         generation = UUID(); self.configuration = configuration

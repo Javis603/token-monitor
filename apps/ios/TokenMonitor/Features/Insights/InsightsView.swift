@@ -15,9 +15,9 @@ struct InsightsView: View {
                     LiveFlowSection()
                     PageSection("Lifetime") { LifetimeCard(summary: history.summary) }
                     PageSection("Activity") { activity(history) }
-                    PageSection("Trend") { TrendCard(history: history) }.id("trend")
+                    PageSection("Trend") { TrendCard(history: history) }
                     PageSection("Explore") { links }
-                    PageSection("Monthly history") { MonthlyHistoryCard(months: history.monthly ?? []) }.id("monthly-history")
+                    PageSection("Monthly history") { MonthlyHistoryCard(months: history.monthly ?? []) }
                 }
                 .refreshable { await store.refresh() }
             } else {
@@ -78,8 +78,10 @@ private struct InsightLink: Identifiable {
     ]
 }
 
+#if DEBUG
 #Preview {
     NavigationStack { InsightsView() }
         .environment(TokenMonitorStore.preview)
         .environment(AppPreferences.preview)
 }
+#endif

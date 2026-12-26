@@ -248,6 +248,7 @@ final class AppPreferences {
     }
 }
 
+#if DEBUG
 extension AppPreferences {
     static var preview: AppPreferences {
         let defaults = UserDefaults(suiteName: "TokenMonitorPreferencesPreview") ?? .standard
@@ -257,6 +258,7 @@ extension AppPreferences {
         )
     }
 }
+#endif
 
 private extension String {
     var nilIfEmpty: String? {

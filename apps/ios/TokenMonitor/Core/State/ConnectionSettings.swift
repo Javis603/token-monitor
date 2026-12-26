@@ -94,6 +94,7 @@ final class ConnectionSettings {
     }
 }
 
+#if DEBUG
 extension ConnectionSettings {
     static var preview: ConnectionSettings {
         let defaults = UserDefaults(suiteName: "TokenMonitorPreview") ?? .standard
@@ -111,3 +112,4 @@ extension ConnectionSettings {
         return settings
     }
 }
+#endif

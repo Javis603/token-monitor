@@ -15,21 +15,11 @@ The source is available here under the repository's [MIT license](../../LICENSE)
 ## Run locally
 
 1. Clone the repository and open `apps/ios/TokenMonitor.xcodeproj` in Xcode. Use the shared **TokenMonitor** scheme. The iOS project has no third-party package dependencies and does not need `npm install` to build.
-2. Choose an installed iPhone Simulator with iOS 26 or later and run. For reproducible preview data, add `--sample-data` to the Debug scheme's launch arguments; remove it to use your Hub.
+2. Choose an iPhone Simulator running iOS 26 or later and run the app. For a preview without a Hub, open a SwiftUI preview in Xcode.
 3. For a physical device, select your own signing team for both the app and Widget extension. If the checked-in bundle IDs/App Group are unavailable to that team, use matching identifiers and update both entitlements plus `SharedSnapshotStore.appGroupIdentifier` (in `Shared/SharedSnapshotStore.swift`). Enable the matching App Group on both targets. Keep signing material outside Git.
 4. In Settings → Hub, enter your Hub URL and shared secret. Start a Hub using the root [setup guide](../../README.md#multi-device-sync); a device must be able to reach it over HTTPS or the local network. `localhost` on an iPhone refers to that iPhone, not the Mac. iCloud Drive sync is not an iOS Hub endpoint.
 
 Run Token Monitor Desktop or the headless agent on the machines running your tools. The app reads an existing Hub over HTTP and Server-Sent Events. It requires no changes to the desktop app, agent, Hub or Worker.
-
-## Screenshots
-
-Debug sample data on an iPhone Simulator; the readings are illustrative. These are repository previews, not App Store screenshots or physical-device acceptance evidence.
-
-<p>
-  <img src="docs/screenshots/overview.png" width="280" alt="Overview with the sample token total, cost and AI Limits">
-  <img src="docs/screenshots/limits.png" width="280" alt="AI Limits showing sample provider quota windows and plan labels">
-  <img src="docs/screenshots/insights.png" width="280" alt="Insights with Live Flow linking sample devices, projects and sessions">
-</p>
 
 ## Architecture
 
@@ -37,7 +27,7 @@ The Xcode project uses synchronized folders: a file added to a folder below join
 
 | Folder | Contents |
 | --- | --- |
-| `TokenMonitor/App` | Entry point, tabs, `AppRoute` navigation, Debug launch options and sample data |
+| `TokenMonitor/App` | Entry point, tabs and `AppRoute` navigation |
 | `TokenMonitor/Core` | `Models` (defensive decoders for the Hub wire contract), `Networking` (REST and Server-Sent Events), `Security` (Keychain), `State`, `Formatting`, and `Presentation` (view-independent rules such as session grouping and chart bars) |
 | `TokenMonitor/DesignSystem` | Shared components described in [DESIGN.md](DESIGN.md) |
 | `TokenMonitor/Features` | One folder per tab |
@@ -126,5 +116,3 @@ xcodebuild -project apps/ios/TokenMonitor.xcodeproj -scheme TokenMonitor \
 ```
 
 See [Local archive checks](RELEASING.md#local-archive-checks) for device builds and distribution checks.
-
-Debug builds accept launch arguments for reproducible UI checks without a Hub, starting with `--sample-data`. [`LaunchOptions.swift`](TokenMonitor/App/LaunchOptions.swift) lists them all. They are compiled out of Release builds.

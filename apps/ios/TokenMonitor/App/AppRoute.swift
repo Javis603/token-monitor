@@ -16,21 +16,6 @@ enum AppRoute: Hashable {
     case liveActivity
     case widgets
 
-    init?(sampleName: String) {
-        switch sampleName {
-        case "trend": self = .trend
-        case "tools": self = .tools
-        case "models": self = .models
-        case "devices": self = .devices
-        case "projects": self = .projects
-        case "subscriptions": self = .subscriptions
-        case "hub": self = .hub
-        case "live-activity": self = .liveActivity
-        case "widgets": self = .widgets
-        default: return nil
-        }
-    }
-
     @ViewBuilder var destination: some View {
         switch self {
         case .trend: TrendDetailView()

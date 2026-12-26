@@ -3,7 +3,7 @@ import SwiftUI
 struct LimitsView: View {
     @Environment(AppPreferences.self) private var preferences
     @Environment(TokenMonitorStore.self) private var store
-    @State private var showsEditor = LaunchOptions.has("sample-limits-editor")
+    @State private var showsEditor = false
 
     var body: some View {
         Group {
@@ -18,7 +18,7 @@ struct LimitsView: View {
                     } else {
                         VStack(spacing: 12) {
                             ForEach(groups) { group in
-                                SurfaceCard { ProviderLimitCard(providers: group.accounts) }.id(group.id)
+                                SurfaceCard { ProviderLimitCard(providers: group.accounts) }
                             }
                         }
                     }
@@ -66,8 +66,10 @@ struct LimitsView: View {
     }
 }
 
+#if DEBUG
 #Preview {
     NavigationStack { LimitsView() }
         .environment(TokenMonitorStore.preview)
         .environment(AppPreferences.preview)
 }
+#endif

@@ -21,7 +21,7 @@ struct OverviewView: View {
                             .padding(.horizontal, 4)
                     }
                     ForEach(sections) { section in
-                        view(for: section).id(section.id)
+                        view(for: section)
                     }
                     if sections.isEmpty { emptyPage }
                     SystemSurfacesHint(widgetCount: surfaces.widgetCount)
@@ -101,6 +101,7 @@ struct OverviewView: View {
     }
 }
 
+#if DEBUG
 #Preview {
     @Previewable @State var navigation = AppNavigation()
     NavigationStack { OverviewView(navigation: $navigation) }
@@ -108,3 +109,4 @@ struct OverviewView: View {
         .environment(AppPreferences.preview)
         .environment(LiveActivityController())
 }
+#endif

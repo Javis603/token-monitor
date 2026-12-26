@@ -104,7 +104,7 @@ Use the signed Release build on a physical iPhone. Check first launch/local-netw
 
 Start a running or waiting session with the app open and check the Lock Screen and Dynamic Island. Check title privacy, dismissal, Update now, stale expiry and ending on a fresh idle reading. Verify that disabling Live Activity or switching Hubs removes the existing card. Background refresh timing is controlled by iOS. Start another session while the app is closed and verify that reopening it picks up the session if still active. Keep the review Hub available throughout review and document the supported Hub build.
 
-The Release build omits the `--sample-data` launch mode; Debug screenshots do not give App Review access. Prepare an isolated, public HTTPS review Hub with synthetic data and a dedicated read-only review credential, or explicitly implement and disclose a full review demo mode before submission. Never supply personal/provider credentials or production-user data.
+For App Review, prepare an isolated, public HTTPS review Hub with synthetic data and a dedicated read-only review credential. Never supply personal/provider credentials or production-user data.
 
 Suggested beta test focus:
 

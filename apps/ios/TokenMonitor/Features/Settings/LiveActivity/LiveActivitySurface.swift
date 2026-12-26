@@ -6,16 +6,6 @@ nonisolated enum LiveActivitySurface: Int, CaseIterable, Identifiable {
 
     var id: Int { rawValue }
 
-    init?(sampleName: String) {
-        switch sampleName {
-        case "compact": self = .compact
-        case "minimal": self = .minimal
-        case "expanded": self = .expanded
-        case "lock": self = .lockScreen
-        default: return nil
-        }
-    }
-
     var title: LocalizedStringKey {
         switch self {
         case .compact: "Compact"

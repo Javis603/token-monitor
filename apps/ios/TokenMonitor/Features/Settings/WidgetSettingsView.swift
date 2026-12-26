@@ -12,14 +12,13 @@ struct WidgetSettingsView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var previewFamily = LaunchOptions.value("sample-widget-preview")
-        .flatMap(PreviewFamily.init(rawValue:)) ?? .small
+    @State private var previewFamily = PreviewFamily.small
     @State private var rowWidth: CGFloat = 0
 
     /// Loaded once rather than on every body evaluation.
     @State private var storedSnapshot = Self.loadStoredSnapshot()
 
-    enum PreviewFamily: String, CaseIterable, Identifiable {
+    enum PreviewFamily: CaseIterable, Identifiable {
         case small, medium, large
 
         var id: Self { self }
@@ -93,10 +92,6 @@ struct WidgetSettingsView: View {
         )
     }
 
-    private var hasHubData: Bool {
-        !LaunchOptions.usesSampleData && storedSnapshot != nil
-    }
-
     private var previewSection: some View {
         Section {
             Picker("Preview size", selection: $previewFamily) {
@@ -108,7 +103,7 @@ struct WidgetSettingsView: View {
 
             VStack(spacing: 10) {
                 previewCard
-                Text(hasHubData ? "Latest data from your Hub" : "Sample data")
+                Text(storedSnapshot == nil ? "Sample data" : "Latest data from your Hub")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)

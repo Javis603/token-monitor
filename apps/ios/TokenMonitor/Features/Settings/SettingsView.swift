@@ -63,11 +63,12 @@ struct SettingsView: View {
 
     private var hubHost: Text {
         let url = settings.activeURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !url.isEmpty else { return Text(LaunchOptions.usesSampleData ? "Sample data" : "Not configured") }
+        guard !url.isEmpty else { return Text("Not configured") }
         return Text(verbatim: URL(string: url)?.host() ?? url)
     }
 }
 
+#if DEBUG
 #Preview {
     NavigationStack { SettingsView() }
         .environment(TokenMonitorStore.preview)
@@ -75,3 +76,4 @@ struct SettingsView: View {
         .environment(AppPreferences.preview)
         .environment(LiveActivityController())
 }
+#endif

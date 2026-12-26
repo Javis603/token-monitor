@@ -1,5 +1,4 @@
 import SwiftUI
-import WidgetKit
 
 @main
 struct TokenMonitorApp: App {
@@ -8,7 +7,6 @@ struct TokenMonitorApp: App {
     @State private var preferences: AppPreferences
     @State private var liveActivityController: LiveActivityController
 
-    private let snapshotStore: SharedSnapshotStore
     private let systemSurfaces: SystemSurfaceCoordinator
 
     init() {
@@ -20,18 +18,10 @@ struct TokenMonitorApp: App {
             snapshotStore: snapshotStore,
             liveActivityController: liveActivityController
         )
-        self.snapshotStore = snapshotStore
         self.systemSurfaces = systemSurfaces
-        _store = State(initialValue: Self.makeStore(systemSurfaces: systemSurfaces))
+        _store = State(initialValue: TokenMonitorStore(systemSurfaces: systemSurfaces))
         _preferences = State(initialValue: AppPreferences(snapshotStore: snapshotStore))
         _liveActivityController = State(initialValue: liveActivityController)
-    }
-
-    private static func makeStore(systemSurfaces: SystemSurfaceCoordinator) -> TokenMonitorStore {
-        #if DEBUG
-        if LaunchOptions.usesSampleData { return SampleEnvironment.makeStore() }
-        #endif
-        return TokenMonitorStore(systemSurfaces: systemSurfaces)
     }
 
     var body: some Scene {
@@ -44,26 +34,11 @@ struct TokenMonitorApp: App {
                 .environment(\.locale, preferences.language.locale)
                 .preferredColorScheme(preferences.appearance.colorScheme)
                 .task {
-                    await start()
+                    store.configure(settings.configuration)
                 }
         }
         .backgroundTask(.appRefresh(SystemSurfaceCoordinator.backgroundTaskIdentifier)) {
             await systemSurfaces.performBackgroundRefresh()
         }
-    }
-
-    private func start() async {
-        #if DEBUG
-        if LaunchOptions.has("reload-widgets-only") {
-            WidgetCenter.shared.reloadAllTimelines()
-            return
-        }
-        if LaunchOptions.usesSampleData {
-            await SampleEnvironment.publish(to: snapshotStore, preferences: preferences,
-                                            liveActivity: liveActivityController)
-            return
-        }
-        #endif
-        store.configure(settings.configuration)
     }
 }

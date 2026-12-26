@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 
 extension UsageHistory {
@@ -66,3 +67,4 @@ extension UsageHistory {
         return weights.mapValues { .init(tokens: tokens * $0 / total, cost: cost * $0 / total) }
     }
 }
+#endif

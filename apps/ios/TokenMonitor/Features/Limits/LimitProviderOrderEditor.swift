@@ -93,6 +93,7 @@ struct LimitProviderOrderEditor: View {
     }
 }
 
+#if DEBUG
 #Preview {
     NavigationStack {
         LimitProviderOrderEditor()
@@ -100,3 +101,4 @@ struct LimitProviderOrderEditor: View {
             .environment(AppPreferences.preview)
     }
 }
+#endif

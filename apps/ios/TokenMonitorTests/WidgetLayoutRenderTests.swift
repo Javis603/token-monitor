@@ -4,11 +4,6 @@ import Testing
 import WidgetKit
 @testable import TokenMonitor
 
-/// Renders every widget content × family in light and dark with
-/// `ImageRenderer`; when `WIDGET_SNAPSHOT_DIR` is in the environment (pass it
-/// via `TEST_RUNNER_WIDGET_SNAPSHOT_DIR=/tmp/widget-redesign` to xcodebuild)
-/// each render is also written as a @3x PNG named
-/// `<content>-<family>-<light|dark>[-state].png`.
 @MainActor
 struct WidgetLayoutRenderTests {
     private typealias Snapshot = TokenMonitorSharedPayload.Snapshot
@@ -59,13 +54,13 @@ struct WidgetLayoutRenderTests {
         return entry(content: content, snapshot: snapshot)
     }
 
-    private let families: [(name: String, family: WidgetFamily, size: CGSize)] = [
-        ("small", .systemSmall, CGSize(width: 170, height: 170)),
-        ("medium", .systemMedium, CGSize(width: 364, height: 170)),
-        ("large", .systemLarge, CGSize(width: 364, height: 382)),
-        ("rectangular", .accessoryRectangular, CGSize(width: 184, height: 84)),
-        ("circular", .accessoryCircular, CGSize(width: 80, height: 80)),
-        ("inline", .accessoryInline, CGSize(width: 340, height: 40))
+    private let families: [(family: WidgetFamily, size: CGSize)] = [
+        (.systemSmall, CGSize(width: 170, height: 170)),
+        (.systemMedium, CGSize(width: 364, height: 170)),
+        (.systemLarge, CGSize(width: 364, height: 382)),
+        (.accessoryRectangular, CGSize(width: 184, height: 84)),
+        (.accessoryCircular, CGSize(width: 80, height: 80)),
+        (.accessoryInline, CGSize(width: 340, height: 40))
     ]
 
     private func render(
@@ -89,63 +84,23 @@ struct WidgetLayoutRenderTests {
         return renderer.uiImage
     }
 
-    private func snapshotDir() -> String? {
-        let environment = ProcessInfo.processInfo.environment
-        return environment["WIDGET_SNAPSHOT_DIR"]
-            ?? environment["TEST_RUNNER_WIDGET_SNAPSHOT_DIR"]
-    }
-
-    private func write(_ image: UIImage, name: String) {
-        guard let directory = snapshotDir(), let data = image.pngData() else { return }
-        let url = URL(fileURLWithPath: directory)
-        try? FileManager.default.createDirectory(
-            at: url, withIntermediateDirectories: true
-        )
-        let file = url.appending(path: "\(name).png")
-        do {
-            try data.write(to: file)
-        } catch {
-            // The simulator may not reach the host path; fall back to the
-            // container's tmp and say where the files landed.
-            let fallback = FileManager.default.temporaryDirectory
-                .appending(path: "widget-redesign/\(name).png")
-            try? FileManager.default.createDirectory(
-                at: fallback.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try? data.write(to: fallback)
-            print("WidgetLayoutRenderTests: wrote \(fallback.path) instead of \(file.path)")
-        }
-    }
-
-    private func check(
-        _ entry: TokenMonitorWidgetEntry,
-        content: String,
-        name: String,
-        family: WidgetFamily,
-        size: CGSize,
-        state: String? = nil
-    ) {
+    private func check(_ entry: TokenMonitorWidgetEntry, family: WidgetFamily, size: CGSize) {
         for dark in [false, true] {
             let image = render(entry: entry, family: family, size: size, dark: dark)
-            #expect(image != nil, "\(content) \(name) \(dark ? "dark" : "light") rendered nil")
-            guard let image else { continue }
-            var file = "\(content)-\(name)-\(dark ? "dark" : "light")"
-            if let state { file += "-\(state)" }
-            write(image, name: file)
+            #expect(image?.size == size, "\(entry.content) \(family) \(dark ? "dark" : "light")")
         }
     }
 
     @Test func everyContentAndFamilyRenders() {
         for content in ["overview", "limits", "activity"] {
             let entry = entry(content: content)
-            for (name, family, size) in families {
-                check(entry, content: content, name: name, family: family, size: size)
+            for (family, size) in families {
+                check(entry, family: family, size: size)
             }
         }
     }
 
-    @Test func newSessionMetadataRendersAtPhoneAndAccessibilitySizes() throws {
+    @Test func sessionMetadataRendersAtPhoneAndAccessibilitySizes() throws {
         let sessions = try JSONDecoder().decode([String: SessionUsage].self, from: Data(#"{"codex:main":{"client":"codex","sessionId":"main","title":"Inspect the latest Hub stream","models":{"gpt-6.1":400},"totalTokens":400,"costUsd":0.01,"reasoningEffort":"xhigh","lastUsedAt":"2026-10-28T00:00:00Z"},"codex:child":{"client":"codex","sessionId":"child","parentSessionId":"main","models":{"gpt-6.1":100},"totalTokens":100,"costUsd":0.01,"reasoningEffort":"low","lastUsedAt":"2026-10-27T23:59:00Z"},"claude:solo":{"client":"claude","sessionId":"solo","models":{"claude-opus":300},"totalTokens":300,"costUsd":0.01,"reasoningEffort":"high","lastUsedAt":"2026-10-27T23:00:00Z"},"senpi:a":{"client":"senpi","sessionId":"a","models":{"gpt-6.1":200},"totalTokens":200,"costUsd":0.01}}"#.utf8))
         let now = try #require(Date.hubTimestamp(from: "2026-10-28T00:20:00Z"))
         let entries = SessionListEntry.rows(sessions, now: now)
@@ -168,7 +123,7 @@ struct WidgetLayoutRenderTests {
                 let renderer = ImageRenderer(content: content)
                 renderer.scale = 3
                 let image = try #require(renderer.uiImage)
-                write(image, name: "main-sync-sessions-\(dark ? "dark" : "light")-\(accessibility ? "accessibility" : "phone")")
+                #expect(image.size.width == 350)
             }
         }
     }
@@ -196,7 +151,6 @@ struct WidgetLayoutRenderTests {
             renderer.scale = 3
             let image = try #require(renderer.uiImage)
             heights.append(image.size.height)
-            write(image, name: "main-sync-untitled-accessibility-\(Int(width))")
         }
         // The identity needs more lines on a phone; all other content fits at
         // either width. A one-line truncated header incorrectly has equal heights.
@@ -204,19 +158,13 @@ struct WidgetLayoutRenderTests {
     }
 
     @Test func emptySnapshotAndStaleVariantsRender() {
+        let size = CGSize(width: 170, height: 170)
         for content in ["overview", "limits", "activity"] {
-            check(
-                entry(content: content, snapshot: nil),
-                content: content, name: "small", family: .systemSmall,
-                size: CGSize(width: 170, height: 170), state: "empty"
-            )
-            check(
-                staleEntry(content: content),
-                content: content, name: "small", family: .systemSmall,
-                size: CGSize(width: 170, height: 170), state: "stale"
-            )
+            check(entry(content: content, snapshot: nil), family: .systemSmall, size: size)
+            check(staleEntry(content: content), family: .systemSmall, size: size)
         }
     }
+
     @Test func alternateLayoutsAndBoundaryQuotasRender() {
         for layout in ["columns", "rows"] {
             var preferences = TokenMonitorSharedPayload.Preferences.default
@@ -234,16 +182,16 @@ struct WidgetLayoutRenderTests {
             )
             let snapshot = Snapshot(updatedAt: .now, today: base.today, month: base.month,
                                     allTime: base.allTime, limits: [limit], activity: base.activity)
-            for (name, family, size) in families.prefix(3) {
+            for (family, size) in families.prefix(3) {
                 check(entry(content: "limits", snapshot: snapshot, preferences: preferences),
-                      content: "limits", name: name, family: family, size: size, state: "boundary-\(layout)")
+                      family: family, size: size)
             }
         }
         var preferences = TokenMonitorSharedPayload.Preferences.default
         preferences.widgetActivityLayout = "summary"
         preferences.languageCode = "zh-TW"
-        check(entry(content: "activity", preferences: preferences), content: "activity",
-              name: "medium", family: .systemMedium, size: CGSize(width: 364, height: 170), state: "summary")
+        check(entry(content: "activity", preferences: preferences),
+              family: .systemMedium, size: CGSize(width: 364, height: 170))
     }
 
     @Test func desktopAccountsAndSingleWindowFillEachFamily() {
@@ -276,23 +224,21 @@ struct WidgetLayoutRenderTests {
         }
         var preferences = TokenMonitorSharedPayload.Preferences.default
         preferences.languageCode = "zh-TW"
-        for (name, family, size) in families.prefix(3) {
+        for (family, size) in families.prefix(3) {
             check(entry(content: "limits", snapshot: snapshot(limits), preferences: preferences),
-                  content: "limits", name: name, family: family, size: size, state: "desktop")
+                  family: family, size: size)
             check(entry(content: "limits", snapshot: snapshot(limits), preferences: preferences, providerID: "codex"),
-                  content: "limits", name: name, family: family, size: size, state: "codex-accounts")
+                  family: family, size: size)
             check(entry(content: "limits", snapshot: snapshot([limits[1]]), preferences: preferences),
-                  content: "limits", name: name, family: family, size: size, state: "single-window")
+                  family: family, size: size)
         }
         for width in [158.0, 164, 180] {
             check(entry(content: "limits", snapshot: snapshot([limits[0]]), preferences: preferences),
-                  content: "limits", name: "small", family: .systemSmall,
-                  size: CGSize(width: width, height: width), state: "compact-\(Int(width))")
+                  family: .systemSmall,
+                  size: CGSize(width: width, height: width))
         }
     }
-
 }
-
 
 extension WidgetLayoutRenderTests {
     @Test func compactActivityIncludesEveryToolInsideItsBounds() throws {
@@ -309,7 +255,6 @@ extension WidgetLayoutRenderTests {
             let edge = try #require(raster.cropping(to: CGRect(x: 0, y: 28, width: 3, height: 6)))
             let pixel = try #require(edge.dataProvider?.data) as Data
             #expect(pixel.contains { $0 != 0 })
-            write(image, name: "sessions-icons-\(count)")
         }
     }
 
@@ -347,7 +292,7 @@ extension WidgetLayoutRenderTests {
             }.padding(16).frame(width: 360).environment(\.colorScheme, .dark).background(.black)
             let renderer = ImageRenderer(content: view)
             renderer.scale = 3
-            write(try #require(renderer.uiImage), name: "sessions-\(scenario)")
+            #expect(renderer.uiImage?.size.width == 360, "Session activity: \(scenario)")
         }
     }
 
@@ -376,16 +321,12 @@ extension WidgetLayoutRenderTests {
         #expect(symbol.isSymbolImage)
         let font = try #require(UIFont(name: "TokenMonitorActivityWaveSmooth", size: 20))
         #expect(font.fontName == "TokenMonitorActivityWaveSmooth")
-        for (name, stale) in [
-            ("running", false),
-            ("stale", true)
-        ] {
+        for stale in [false, true] {
             let view = ActivityWaveform(updatedAt: .now.addingTimeInterval(-5), isStale: stale, tint: ActivityPalette.quotaTint("codex"))
                 .padding(20).background(.black)
             let renderer = ImageRenderer(content: view)
             renderer.scale = 3
             let image = try #require(renderer.uiImage)
-            write(image, name: "notch-wave-\(name)")
             let bytes = try #require(image.cgImage?.dataProvider?.data) as Data
             #expect(bytes.contains { $0 > 0 && $0 < 255 })
         }

@@ -588,6 +588,7 @@ final class TokenMonitorStore {
 
 }
 
+#if DEBUG
 extension TokenMonitorStore {
     static var preview: TokenMonitorStore {
         let store = TokenMonitorStore()
@@ -596,32 +597,5 @@ extension TokenMonitorStore {
         store.phase = .live
         return store
     }
-
-    #if DEBUG
-    func showSample(_ sample: HubStats) {
-        stats = sample
-        projectModelNames()
-    }
-
-    /// Two readings a moment apart, as devices generating output would send.
-    func showSampleSpeed() {
-        guard var stats else { return }
-        // Devices that time their output also give the day an average.
-        stats.periods?["today"]?.timedOutputTokens = 842_000
-        stats.periods?["today"]?.timedDurationMs = 10_000_000
-        showSample(stats)
-        for (elapsed, output) in [(-1.0, 0.0), (0, 1_440)] {
-            stats.devices = stats.devices?.enumerated().map { index, device in
-                let speed = [0.123, 0.066, 0.062][index % 3]
-                var today = UsagePeriod.unknown, device = device
-                (today.timedTokens, today.timedOutputTokens, today.timedDurationMs) = (output, output, output / speed)
-                today.modelThroughput = [index == 0 ? "claude-opus-4-8" : "gpt-5.5":
-                    ModelThroughput(timedTokens: output, timedOutputTokens: output, timedDurationMs: output / speed)]
-                device.periods = ["today": today]
-                return device
-            }
-            liveRateTracker.observe(stats, at: .now.addingTimeInterval(elapsed))
-        }
-    }
-    #endif
 }
+#endif

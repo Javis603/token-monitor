@@ -14,9 +14,7 @@ struct AppNavigation {
 struct AppShellView: View {
     @Environment(TokenMonitorStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
-    @State private var navigation = AppNavigation(
-        selectedTab: LaunchOptions.value("sample-tab").flatMap(AppTab.init(rawValue:)) ?? .overview
-    )
+    @State private var navigation = AppNavigation()
 
     var body: some View {
         TabView(selection: $navigation.selectedTab) {
@@ -37,11 +35,6 @@ struct AppShellView: View {
         .task(id: store.rangeRequest(.month)) { await store.loadRange(.month) }
         .task(id: store.selectedPeriod.isFixed ? store.rangeRequest(store.selectedPeriod) : nil) {
             if store.selectedPeriod.isFixed { await store.loadRange(store.selectedPeriod) }
-        }
-        .task {
-            if let route = LaunchOptions.value("sample-route").flatMap(AppRoute.init(sampleName:)) {
-                navigation.paths[navigation.selectedTab] = [route]
-            }
         }
         .onOpenURL { url in
             guard let tab = AppTab(url: url) else { return }

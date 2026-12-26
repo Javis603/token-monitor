@@ -4,8 +4,7 @@ struct LiveActivitySettingsView: View {
     @Environment(AppPreferences.self) private var preferences
     @Environment(TokenMonitorStore.self) private var store
     @Environment(LiveActivityController.self) private var liveActivity
-    @State private var surface = LaunchOptions.value("sample-activity-surface")
-        .flatMap(LiveActivitySurface.init(sampleName:)) ?? .expanded
+    @State private var surface = LiveActivitySurface.expanded
 
     var body: some View {
         let state = realPreview
