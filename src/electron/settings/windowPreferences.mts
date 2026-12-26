@@ -8,7 +8,7 @@ type Input = Partial<Record<
   | 'windowBehavior' | 'alwaysOnTop' | 'keepAboveTaskbar' | 'windowMaximized' | 'zoomFactor'
   | 'showTrayIcon' | 'trayMode' | 'hideAppIcon' | 'trayContent' | 'trayCustomLayout' | 'showTrayProviderBadge'
   | 'floatingBubbleEnabled' | 'floatingBubbleTrigger' | 'floatingBubbleContent' | 'floatingBubbleCustomLayout'
-  | 'windowToggleShortcut', unknown>>;
+  | 'windowToggleShortcut' | 'windowsTrayHibernate', unknown>>;
 
 const { parseBoolean } = helpers;
 const trayContentValues = new Set([
@@ -36,6 +36,7 @@ function sharedPreferences(current: Input, patch: Input) {
       trayMode: patch.trayMode ?? current.trayMode,
       hideAppIcon: patch.hideAppIcon ?? current.hideAppIcon
     }),
+    windowsTrayHibernate: parseBoolean(patch.windowsTrayHibernate ?? current.windowsTrayHibernate, false),
     // Maximization belongs to the native window, never to a renderer edit.
     windowMaximized: parseBoolean(current.windowMaximized, false),
     keepAboveTaskbar: parseBoolean(patch.keepAboveTaskbar ?? current.keepAboveTaskbar, false),

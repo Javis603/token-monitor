@@ -96,3 +96,12 @@ test('zoom edits and direct window zoom use the same bounds and precision', () =
     assert.equal(normalizeWindowPatch(desktopSettings(), { zoomFactor: input }).zoomFactor, expected);
   }
 });
+
+test('Windows tray hibernation is opt-in and persists as a window preference', () => {
+  const defaults = desktopSettings();
+  assert.equal(readWindowPreferences(defaults, {}).windowsTrayHibernate, false);
+  const saved = { ...defaults, ...normalizeWindowPatch(defaults, { windowsTrayHibernate: true }) };
+  assert.equal(readWindowPreferences(saved, saved).windowsTrayHibernate, true);
+  assert.equal(normalizeWindowPatch(saved, {}).windowsTrayHibernate, true);
+  assert.equal(normalizeWindowPatch(saved, { windowsTrayHibernate: false }).windowsTrayHibernate, false);
+});

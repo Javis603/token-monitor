@@ -57,6 +57,7 @@ function fixture({ stale = false, stats = true, initial = {}, collapsed = false,
     applyDashboardWindowBehavior: effect('dashboard'), syncTaskbarZOrder: effect('keeper'),
     ensureTray: effect('create'), destroyTray: effect('destroy'), applyMacActivationPolicy: effect('policy'),
     enterTrayMode: effect('enter'), exitTrayMode: effect('exit'),
+    scheduleHiddenWindowsTrayHibernate: noop,
     syncFloatingBubbleAvailability: effect('bubble'),
     mainWindow: { ...window('main'), setSkipTaskbar: effect('taskbar') }, dashboardWindow: window('dashboard'),
     rateCache: { rates: {} }, isCacheStale: () => stale,
@@ -90,6 +91,14 @@ function save(patch, options) {
   run.commit(patch);
   return run;
 }
+
+test('a committed Windows idle-release setting checks the already hidden tray', () => {
+  const run = fixture({ platform: 'win32', initial: { trayMode: true, trayContent: 'icon' } });
+  let enabled;
+  run.context.scheduleHiddenWindowsTrayHibernate = () => { enabled = run.context.settings.windowsTrayHibernate; };
+  run.commit({ windowsTrayHibernate: true });
+  assert.equal(enabled, true);
+});
 
 const push = ['project', 'history', 'sync', 'dockHistory', 'main.settings:push', 'dashboard.settings:push'];
 

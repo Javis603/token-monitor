@@ -42,6 +42,8 @@ function fixture(platform = 'linux', configure = null) {
       this.webContents = Object.assign(events, {
         loadQueries,
         getProcessId: () => this.rendererId,
+        getOSProcessId: () => this.rendererId,
+        executeJavaScript: async () => true,
         getURL: () => this.url,
         isLoadingMainFrame: () => this.loading,
         isDestroyed: () => pageDestroyed,
@@ -100,13 +102,14 @@ function fixture(platform = 'linux', configure = null) {
     app, powerMonitor, path, console, performance, __dirname: electronDir, process: { platform },
     mainWindow: null, quitRequested: false, lastRendererStatsFingerprint: 'old',
     previewZoomFactor: null,
-    idleHeapCollector: null,
+    idleHeapCollector: null, pluginRuntime: null,
     rendererSnapshots: require('../../src/electron/statsPublisher').createRendererSnapshots({ source: () => 1 }),
     settings: { trayMode: true, showTrayIcon: true, notchEnabled: true, zoomFactor: 1.25 },
     BrowserWindow: class extends Window {
       constructor(options) { super(options); mainWindowsCreated += 1; }
     },
     BaseWindow: { getAllWindows: () => [...windows] },
+    webContents: { getAllWebContents: () => [...windows].map(win => win.webContents) },
     edgeDockController, notchController,
     limitsHistoryController: {
       isIdleWindow: win => win.kind === 'parked-history',
@@ -207,7 +210,7 @@ function fixture(platform = 'linux', configure = null) {
       const timer = this.timer(ms);
       assert.ok(timer, `expected a ${ms} ms timer`);
       timers.delete(timer);
-      timer.callback();
+      return timer.callback();
     }
   };
 }
@@ -523,6 +526,140 @@ test('hibernate rechecks eligibility and retains the renderer for live tray artw
   assert.equal(win.timer(HIBERNATE_MS), undefined);
 });
 
+function windowsIdleFixture() {
+  return fixture('win32', context => {
+    context.settings.trayContent = 'icon';
+    context.settings.windowsTrayHibernate = true;
+  });
+}
+
+test('Windows tray idle closes the owner and wakes with a fresh view on second launch', async () => {
+  const run = windowsIdleFixture();
+  const { context, original } = run;
+  assert.ok(run.timer(HIBERNATE_MS)?.unrefed);
+  await run.fire(HIBERNATE_MS);
+  assert.equal(original.webContents.isDestroyed(), true);
+  assert.equal(context.mainWindow, null);
+  assert.equal(run.quits(), 0);
+  run.app.emit('second-instance');
+  while (run.timer(0)) run.fire(0);
+  const reopened = context.mainWindow;
+  assert.ok(reopened);
+  assert.notEqual(reopened.webContents, original.webContents);
+  context.ipcMain.emit('window:appearanceReady', { sender: reopened.webContents });
+  assert.equal(reopened.isVisible(), true);
+});
+
+test('Windows tray idle rechecks the opted-in static tray and permits the next retry after a shared renderer is free', async () => {
+  for (const change of [
+    context => { context.settings.windowsTrayHibernate = false; },
+    context => { context.settings.trayContent = 'bars'; },
+    context => { context.floatingBubbleState.collapsed = true; },
+    context => { context.tray = null; }
+  ]) {
+    const run = windowsIdleFixture();
+    change(run.context);
+    await run.fire(HIBERNATE_MS);
+    assert.equal(run.context.mainWindow, run.original);
+  }
+  const run = windowsIdleFixture();
+  const dock = run.addWindow('dock');
+  await run.fire(HIBERNATE_MS);
+  assert.equal(run.context.mainWindow, run.original);
+  assert.ok(run.timer(RETRY_MS)?.unrefed);
+  dock.destroy();
+  const shared = { getOSProcessId: () => run.original.rendererId };
+  const getPages = run.context.webContents.getAllWebContents;
+  run.context.webContents.getAllWebContents = () => [...getPages(), shared];
+  await run.fire(RETRY_MS);
+  assert.equal(run.context.mainWindow, run.original);
+  run.context.webContents.getAllWebContents = getPages;
+  await run.fire(RETRY_MS);
+  assert.equal(run.context.mainWindow, null);
+});
+
+test('switching a hidden Windows tray to Icon only arms idle release with an inactive saved bubble', async () => {
+  const run = fixture('win32', context => {
+    Object.assign(context.settings, { trayContent: 'bars', windowsTrayHibernate: true, floatingBubbleEnabled: true });
+    Object.assign(context, {
+      normalizeTrayContent: value => value,
+      saveSettings() {}, pushSettingsToRenderer() {}
+    });
+  });
+  assert.equal(run.timer(HIBERNATE_MS), undefined);
+  run.context.setTrayContentFromMenu('icon');
+  assert.ok(run.timer(HIBERNATE_MS)?.unrefed);
+  await run.fire(HIBERNATE_MS);
+  assert.equal(run.context.mainWindow, null);
+});
+
+test('Windows tray idle waits for the widget to release its settings draft', async () => {
+  const run = windowsIdleFixture();
+  run.original.webContents.executeJavaScript = async () => false;
+  await run.fire(HIBERNATE_MS);
+  assert.equal(run.context.mainWindow, run.original);
+  assert.ok(run.timer(RETRY_MS));
+  run.original.webContents.executeJavaScript = async () => true;
+  await run.fire(RETRY_MS);
+  assert.equal(run.context.mainWindow, null);
+});
+
+test('Windows tray idle does not interrupt pending plugin lifecycle work', async () => {
+  const run = windowsIdleFixture();
+  run.context.pluginRuntime = { hasPendingRendererLifecycle: page => page === run.original.webContents };
+  await run.fire(HIBERNATE_MS);
+  assert.equal(run.context.mainWindow, run.original);
+  run.context.pluginRuntime.hasPendingRendererLifecycle = () => false;
+  await run.fire(RETRY_MS);
+  assert.equal(run.context.mainWindow, null);
+});
+
+test('showing and hiding while Windows awaits the widget cancels the old hibernation attempt', async () => {
+  const run = windowsIdleFixture();
+  let respond;
+  run.original.webContents.executeJavaScript = () => new Promise(resolve => { respond = resolve; });
+  const attempt = run.fire(HIBERNATE_MS);
+  run.original.show();
+  run.original.hide();
+  const next = run.timer(HIBERNATE_MS);
+  assert.ok(next);
+  respond(true);
+  await attempt;
+  assert.equal(run.context.mainWindow, run.original);
+  assert.equal(run.timer(HIBERNATE_MS), next);
+});
+
+test('Windows tray renderer retains editors and drafts after Settings closes', () => {
+  const renderer = fs.readFileSync(path.join(electronDir, 'renderer/app.js'), 'utf8');
+  const start = renderer.indexOf('function canHibernateWidget() {');
+  const end = renderer.indexOf('\n}', start);
+  assert.ok(start > 0 && end > start);
+  const predicate = renderer.slice(start, end + 2);
+  const context = vm.createContext({
+    isSettingsPanelOpen: () => false, subscriptionEditorOpen: () => false,
+    hubProfileAdding: false, hubProfileNameDraft: null, hubSaveBusy: false,
+    hubDraftDirty: { deviceId: false }, networkProxyDrafts: { proxyUrl: { dirty: false } },
+    pluginViewHost: { hasPendingWork: () => false, hasUnsavedChanges: () => false }, pluginSettingsPanel: null,
+    document: { querySelector: () => null }
+  });
+  const check = vm.runInContext(`(${predicate})`, context);
+  assert.equal(check(), true);
+  context.networkProxyDrafts.proxyUrl.dirty = true;
+  assert.equal(check(), false);
+  context.networkProxyDrafts.proxyUrl.dirty = false;
+  context.pluginViewHost.hasUnsavedChanges = () => true;
+  assert.equal(check(), false);
+  context.pluginViewHost.hasUnsavedChanges = () => false;
+  context.document.querySelector = () => ({});
+  assert.equal(check(), false);
+  context.document.querySelector = () => null;
+  context.subscriptionEditorOpen = () => true;
+  assert.equal(check(), false);
+  context.subscriptionEditorOpen = () => false;
+  context.pluginViewHost.hasPendingWork = () => true;
+  assert.equal(check(), false);
+});
+
 function iconTray(platform = 'darwin') {
   const run = fixture(platform);
   const { context } = run;
@@ -577,16 +714,22 @@ function startWithMarks(marks, change = () => {}) {
   });
 }
 
-test('switching from the sleeping app icon to a usage title requests provider artwork', () => {
-  const run = fixture('darwin', ctx => { ctx.settings.trayContent = 'icon'; });
-  Object.assign(run.context, {
-    normalizeTrayContent: value => value,
-    trayUsagePeriod: require('../helpers/trayWithElectronStub').trayUsagePeriod,
-    saveSettings() {}, pushSettingsToRenderer() {}
-  });
-  run.context.setTrayContentFromMenu('tokens');
-  assert.equal(run.mainWindowsCreated(), 1);
-  assert.equal(run.context.mainWindow.isVisible(), false);
+test('switching from the sleeping app icon to a usage mode requests provider artwork without showing the widget', async () => {
+  for (const platform of ['darwin', 'win32']) {
+    const run = platform === 'win32' ? windowsIdleFixture()
+      : fixture('darwin', ctx => { ctx.settings.trayContent = 'icon'; });
+    if (platform === 'win32') await run.fire(HIBERNATE_MS);
+    Object.assign(run.context, {
+      normalizeTrayContent: value => value,
+      trayUsagePeriod: require('../helpers/trayWithElectronStub').trayUsagePeriod,
+      saveSettings() {}, pushSettingsToRenderer() {}
+    });
+    assert.equal(run.context.mainWindow, null, platform);
+    run.context.setTrayContentFromMenu('tokens');
+    assert.ok(run.context.mainWindow, platform);
+    assert.equal(run.context.mainWindow.isVisible(), false, platform);
+    if (platform === 'win32') assert.equal(run.timer(HIBERNATE_MS), undefined);
+  }
 });
 
 test('a tray launch resolves each mark against live activity and wakes on an uncached provider', () => {

@@ -415,12 +415,20 @@ test('package failure resumes released UI and unsaved cancellation never release
 
 test('package cleanup failure cancels mutation and a later attempt offers only affected-host recovery', async t => {
   const f=await runtimeFixture(t); await f.install(); await f.invoke('plugins:setEnabled',{id:'trusted-fixture',enabled:true});
-  let loaded=true;
-  f.lifecycle(f.main, request=>{
-    if(request.action==='release'){loaded=false;throw Error('cleanup failed');}
-    return {loaded};
+  let loaded = true;
+  const pending = [];
+  f.lifecycle(f.main, request => {
+    if (request.action === 'release') {
+      pending.push([f.runtime.hasPendingRendererLifecycle(f.main.webContents),
+        f.runtime.hasPendingRendererLifecycle(f.notch.webContents)]);
+      loaded = false;
+      throw Error('cleanup failed');
+    }
+    return { loaded };
   });
   f.cancel(); await assert.rejects(f.invoke('plugins:uninstall','trusted-fixture'), /cancelled/);
+  assert.deepEqual(pending, [[true, false]]);
+  assert.equal(f.runtime.hasPendingRendererLifecycle(f.main.webContents),false);
   assert.ok(fs.existsSync(path.join(f.dir,'plugins/trusted-fixture')));
   assert.equal(f.main.webContents.reloads,0);
   f.accept(); await f.invoke('plugins:uninstall','trusted-fixture');

@@ -546,6 +546,8 @@ Object.assign(els, {
   edgeDockComposer: document.getElementById('edgeDockComposer'),
   trayIconOptions: document.getElementById('trayIconOptions'),
   trayOptions: document.getElementById('trayOptions'),
+  windowsTrayHibernateRow: document.getElementById('windowsTrayHibernateRow'),
+  windowsTrayHibernateInput: document.getElementById('windowsTrayHibernateInput'),
   hubModeOptions: document.getElementById('hubModeOptions'),
   icloudModeOption: document.querySelector('#hubModeOptions option[value="icloud"]'),
   icloudFields: document.getElementById('icloudFields'),
@@ -6376,6 +6378,18 @@ function isSettingsPanelOpen() {
   return Boolean(els.settingsPanel && !els.settingsPanel.classList.contains('hidden'));
 }
 
+function canHibernateWidget() {
+  const hubDraftOpen = hubProfileAdding || hubProfileNameDraft !== null || hubSaveBusy
+    || Object.values(hubDraftDirty).some(Boolean);
+  const proxyDraftOpen = Object.values(networkProxyDrafts).some(draft => draft.dirty);
+  const accountDraftOpen = document.querySelector(
+    '.slot-editor-reveal .slot-editor > *, .has-account-draft, .slot-list .is-editing'
+  );
+  return !isSettingsPanelOpen() && !subscriptionEditorOpen() && !hubDraftOpen && !proxyDraftOpen && !accountDraftOpen
+    && pluginViewHost?.hasPendingWork() !== true && pluginViewHost?.hasUnsavedChanges() !== true
+    && pluginSettingsPanel?.blocksUpdate((state.pluginCatalog?.plugins || []).map(plugin => plugin.id)) !== true;
+}
+
 function isNativeWindowTransfer() {
   return globalThis[Symbol.for('token-monitor.window-view-state')]?.transferring === true;
 }
@@ -11725,6 +11739,8 @@ function syncSettingsForm() {
   els.showTrayProviderBadgeInput.disabled = false;
   els.trayIconOptions?.classList.toggle('hidden', !showTrayIcon);
   els.trayOptions?.classList.toggle('hidden', !showTrayIcon || !state.settings.trayMode);
+  els.windowsTrayHibernateRow.classList.toggle('hidden', state.appInfo?.platform !== 'win32');
+  els.windowsTrayHibernateInput.checked = state.settings.windowsTrayHibernate === true;
   refreshTrayComposers();
   syncWindowShortcutStatus();
   if (els.startAtLoginInput) {
@@ -17184,6 +17200,9 @@ els.trayModeInput.addEventListener('change', () => {
   syncHideAppIconControl(els.showTrayIconInput?.checked !== false, els.trayModeInput.checked);
   saveSettings({ trayMode: els.trayModeInput.checked });
 });
+els.windowsTrayHibernateInput.addEventListener('change', () => {
+  saveSettings({ windowsTrayHibernate: els.windowsTrayHibernateInput.checked });
+});
 els.hideAppIconInput?.addEventListener('change', () => {
   state.settings.hideAppIcon = els.hideAppIconInput.checked;
   els.hideAppIconOptions?.classList.toggle('hidden', !els.hideAppIconInput.checked);
@@ -19907,4 +19926,5 @@ const appSelects = window.TokenMonitorAppSelects.mount({
   }
 });
 window.addEventListener('unload', () => appSelects.destroy(), { once: true });
+window.TokenMonitorCanHibernateWidget = canHibernateWidget;
 init();
