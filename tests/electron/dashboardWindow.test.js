@@ -6055,3 +6055,28 @@ test('leaving a rebuilt Trends legend restores the pinned series on an unchanged
     assert.deepEqual(dimmed(), [false, key !== null]);
   }
 });
+
+test('Dashboard repaints unknown model colors when only the fallback palette changes', () => {
+  const charts = require('../../src/electron/renderer/usageCharts');
+  const themePresetsApi = require('../../src/electron/renderer/themePresets');
+  const brand = { ...charts.modelColors };
+  const apply = dashboardFunction('applyVendorColorOverrides', '\nfunction formatCompact(', {
+    charts, themePresetsApi, BRAND_VENDOR_COLORS: brand
+  });
+  // Pin every named color so switching themes cannot trigger a vendor change.
+  const overrides = { ...brand, claude: '#ffffff' };
+  const dark = { bg: '#121212', text: '#ecebe8' };
+  const light = { bg: '#ffffff', text: '#1f1e1c' };
+  try {
+    apply(overrides, dark);
+    assert.equal(charts.modelColor('unknown-3'), '#f0d66a');
+    assert.equal(apply(overrides, light), true);
+    assert.equal(charts.modelColor('unknown-3'), light.text);
+    assert.equal(charts.modelColor('claude-sonnet-4'), '#ffffff');
+    assert.equal(apply(overrides, light), false);
+    assert.equal(apply(overrides, dark), true);
+    assert.equal(charts.modelColor('unknown-3'), '#f0d66a');
+  } finally {
+    charts.applyVendorColors(brand);
+  }
+});

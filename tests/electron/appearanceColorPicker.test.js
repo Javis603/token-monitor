@@ -21,7 +21,7 @@ test('the color plane round-trips the palette across hue sectors and achromatic 
   assert.equal(hsvToHex({ hue: 359, saturation: 0, value: 1 }), '#ffffff');
 });
 
-test('a deliberate vendor edit pins the original hex, but dismissing the picker does not', async () => {
+function vendorPicker(save) {
   const { create } = require('../../src/electron/renderer/appearanceColorPicker');
   const controls = {};
   const element = () => ({
@@ -40,26 +40,65 @@ test('a deliberate vendor edit pins the original hex, but dismissing the picker 
     document: { createElement: () => popover, body: { append() {} }, addEventListener() {} },
     window: { innerWidth: 400, innerHeight: 600, addEventListener() {} }, t: key => key
   });
-  const saved = [];
-  let attempts = 0;
-  const target = { button: element(), name: 'Cursor', saveFirstEdit: true, preview() {}, save: async color => {
-    if (++attempts === 1) throw new Error('first write failed');
-    saved.push(color);
-  } };
+  const target = { button: element(), name: 'Cursor', saveFirstEdit: true, preview() {}, save };
   picker.setSwatch(target.button, '#000000');
   picker.open(target);
+  const hex = controls['[maxlength]'];
+  return {
+    picker, target, hex,
+    pick(value) { hex.value = value; hex.input(); },
+    flush: () => picker.enqueue(async () => {})
+  };
+}
+
+test('a deliberate vendor edit pins the original hex, but dismissing the picker does not', async () => {
+  const saved = [];
+  let attempts = 0;
+  const { picker, target, pick, flush } = vendorPicker(async color => {
+    if (++attempts === 1) throw new Error('first write failed');
+    saved.push(color);
+  });
   picker.close();
-  await picker.enqueue(async () => {});
+  await flush();
   assert.deepEqual(saved, []);
   picker.open(target);
-  controls['[maxlength]'].value = '#000000';
-  controls['[maxlength]'].input();
-  await picker.enqueue(async () => {});
+  pick('#000000');
+  await flush();
   assert.equal(attempts, 1);
   assert.deepEqual(saved, []);
   // Retry the same hex in the still-open picker.
-  controls['[maxlength]'].input();
+  pick('#000000');
   picker.close();
-  await picker.enqueue(async () => {});
+  await flush();
   assert.deepEqual(saved, ['#000000']);
+});
+
+test('two queued failures still allow pinning the persisted vendor default', async () => {
+  const attempts = [];
+  const { pick, flush, hex } = vendorPicker(async color => {
+    attempts.push(color);
+    if (attempts.length < 3) throw new Error('save failed');
+  });
+  pick('#111111');
+  pick('#222222');
+  await flush();
+  assert.equal(hex.value, '#000000');
+  pick('#000000');
+  await flush();
+  assert.deepEqual(attempts, ['#111111', '#222222', '#000000']);
+});
+
+test('a superseded failure leaves a later successful edit committed', async () => {
+  const attempts = [];
+  const { pick, flush, hex } = vendorPicker(async color => {
+    attempts.push(color);
+    if (attempts.length === 1) throw new Error('save failed');
+  });
+  pick('#111111');
+  pick('#222222');
+  await flush();
+  assert.equal(hex.value, '#222222');
+  pick('#222222');
+  await flush();
+  assert.deepEqual(attempts, ['#111111', '#222222']);
 });

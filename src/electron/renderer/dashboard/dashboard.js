@@ -595,9 +595,7 @@ function applyThemeColors(overrides) {
 
 function applyVendorColorOverrides(overrides, theme) {
   const colors = themePresetsApi.displayVendorColors(BRAND_VENDOR_COLORS, overrides, theme);
-  const changed = Object.keys(colors).some(id => colors[id] !== charts.clientColors[id]);
-  if (changed) charts.applyVendorColors(colors);
-  return changed;
+  return charts.applyVendorColors(colors, themePresetsApi.vendorInk(theme));
 }
 
 function formatCompact(value) {

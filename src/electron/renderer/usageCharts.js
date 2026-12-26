@@ -432,23 +432,28 @@
   const modelColors = vendorPresentation.vendorColors();
   const clientColors = { ...modelColors };
 
-  let fallbackInk;
+  // Keep defaults distinct from named vendors so unknown models don't imply a brand.
+  // Always resolve from the original palette so switching themes is reversible.
+  // Session rows also hold a reference to the displayed fallback colors.
+  const defaultFallbackColors = ['#6ab4f0', '#5fbf8a', '#a57df0', '#d97bc4', '#f0d66a', '#f06a7b'];
+  const fallbackModelColors = [...defaultFallbackColors];
+
   function applyVendorColors(colors, resolveFallback) {
-    fallbackInk = resolveFallback;
+    let changed = Object.keys(colors).some(id => colors[id] !== clientColors[id]);
+    for (const [index, color] of defaultFallbackColors.entries()) {
+      const next = resolveFallback ? resolveFallback(color) : color;
+      if (fallbackModelColors[index] !== next) changed = true;
+      fallbackModelColors[index] = next;
+    }
     Object.assign(modelColors, colors);
     Object.assign(clientColors, colors);
+    return changed;
   }
-  applyVendorColors(modelColors);
 
   // A limits provider is the vendor's product, so it takes the vendor colour.
   function limitProviderBrandColor(id) {
     return modelColors[id] || clientColors[id] || clientColors.default;
   }
-  // Kept distinct from every named vendor colour in the table — sharing a hex with a real
-  // vendor (as '#cc7c5e'/'#49a3b0' used to, colliding with claude/codex) makes an
-  // unrelated unrecognized model look like it belongs to that vendor.
-  const fallbackModelColors = ['#6ab4f0', '#5fbf8a', '#a57df0', '#d97bc4', '#f0d66a', '#f06a7b'];
-
   const { modelVendorFor } = vendorPresentation;
 
   function modelColor(model) {
@@ -457,8 +462,7 @@
     const name = String(model || '').toLowerCase();
     let hash = 0;
     for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) | 0;
-    const color = fallbackModelColors[Math.abs(hash) % fallbackModelColors.length];
-    return fallbackInk ? fallbackInk(color) : color;
+    return fallbackModelColors[Math.abs(hash) % fallbackModelColors.length];
   }
 
   function clampDaily(daily, range) {

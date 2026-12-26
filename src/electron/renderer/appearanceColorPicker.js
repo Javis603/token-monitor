@@ -122,16 +122,18 @@
     function commit() {
       const current = target;
       if (!current || draft === committed) return;
-      const write = { value: draft, firstEdit: committed === '' };
+      const write = { value: draft };
       committed = draft;
       queued.set(current.button, write);
       void enqueue(async () => {
         try {
           await current.save(write.value);
+          // Only a successful write pins the vendor color. A superseded
+          // failure must not consume the first edit or roll back a newer one.
+          current.saveFirstEdit = false;
         } catch (_) {
           // saveSettings restores the persisted form before rejecting.
           if (target?.button === current.button && draft === write.value && queued.get(current.button) === write) {
-            if (write.firstEdit) target.saveFirstEdit = true;
             committed = draft = current.button.dataset.color || '#000000';
             hsv = hexToHsv(draft);
             paint();
@@ -197,10 +199,7 @@
     function previewDraft() {
       // A deliberate edit can pin the default vendor hex. Merely opening
       // and dismissing its picker must leave automatic contrast enabled.
-      if (target?.saveFirstEdit) {
-        target.saveFirstEdit = false;
-        committed = '';
-      }
+      if (target?.saveFirstEdit && !queued.has(target.button)) committed = '';
       target?.preview(draft);
     }
 
