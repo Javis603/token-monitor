@@ -4151,7 +4151,9 @@ function syncedSessionPagesKeyFor(stats, periodKey) {
 function isSyncedSessionPagesLoaded(stats = state.stats, periodKey = state.periodKey) {
   const key = syncedSessionPagesKeyFor(stats, periodKey);
   const entry = syncedSessionPagesByPeriod.get(periodKey);
-  return Boolean(key && entry?.key === key && (!entry.derived || entry.detailsAvailable));
+  if (!key || entry?.key !== key) return false;
+  return !entry.derived || entry.detailsAvailable
+    || (state.selectedDeviceId !== 'all' && entry.detailDeviceIds?.includes(state.selectedDeviceId) === true);
 }
 
 let renderedFixedCalendar = null;
@@ -4219,7 +4221,8 @@ function attachSyncedSessionPages(stats) {
     if (entry?.derived === true) {
       // Keep the last available projection during a refresh of the same calendar range.
       // The exact revision check still blocks transcript reads while ownership is pending.
-      if (!revisionsKey || entry.calendarKey !== syncedPeriodCalendarKey(stats, periodKey)) {
+      if (!revisionsKey || (entry.devicesOnly && entry.revisionsKey !== revisionsKey)
+        || entry.calendarKey !== syncedPeriodCalendarKey(stats, periodKey)) {
         syncedSessionPagesByPeriod.delete(periodKey);
         continue;
       }
@@ -4246,14 +4249,21 @@ function attachSyncedSessionPages(stats) {
       nextStats = {
         ...nextStats,
         ...(nextDevices !== nextStats.devices ? { devices: nextDevices } : {}),
-        periods: {
-          ...(nextStats.periods || {}),
-          [periodKey]: attachedPeriod
-        },
+        ...(entry.devicesOnly ? {
+          syncedFixedPeriodDeviceSessions: {
+            ...nextStats.syncedFixedPeriodDeviceSessions, [periodKey]: attachedSessions
+          }
+        } : {
+          periods: { ...nextStats.periods, [periodKey]: attachedPeriod }
+        }),
         syncedFixedPeriodDeviceWindows: {
           ...(nextStats.syncedFixedPeriodDeviceWindows || {}),
           [periodKey]: Object.fromEntries(entry.devices.filter(device => device.range)
             .map(device => [device.deviceId, device.range]))
+        },
+        syncedFixedPeriodDetailDeviceIds: {
+          ...nextStats.syncedFixedPeriodDetailDeviceIds,
+          [periodKey]: entry.revisionsKey === revisionsKey ? entry.detailDeviceIds : []
         },
         syncedFixedPeriodDetailsAvailable: {
           ...(nextStats.syncedFixedPeriodDetailsAvailable || {}),
@@ -4402,7 +4412,7 @@ function ensureSyncedSessionPages(targetPeriodKey = state.periodKey) {
   const request = { key, calendarKey };
   syncedSessionPagesRequests.set(periodKey, request);
   void Promise.resolve()
-    .then(() => window.tokenMonitor.getSyncedFixedPeriod(snapshot.id, snapshot.source, periodKey))
+    .then(() => window.tokenMonitor.getSyncedFixedPeriod(snapshot.id, snapshot.source, periodKey, { includeDevicePeriods: derived }))
     .catch(() => null)
     .then((result) => {
       if (syncedSessionPagesRequests.get(periodKey) !== request) return;
@@ -4411,7 +4421,8 @@ function ensureSyncedSessionPages(targetPeriodKey = state.periodKey) {
         if (state.periodKey === periodKey) ensureSyncedSessionPages();
         return;
       }
-      if (derived && result?.period && result.status === 'ready') {
+      const devicesOnly = result?.status === 'devicesOnly';
+      if (derived && result?.period && (result.status === 'ready' || devicesOnly)) {
         // Preserve a complete projection through a temporary failure. Partial totals
         // are still useful on a cold load, and the next refresh can retry this revision.
         if (result.detailsAvailable !== true && existing?.detailsAvailable && existing.calendarKey === calendarKey) return;
@@ -4419,6 +4430,8 @@ function ensureSyncedSessionPages(targetPeriodKey = state.periodKey) {
           key,
           revisionsKey,
           derived: true,
+          devicesOnly,
+          detailDeviceIds: result.detailDeviceIds,
           calendarKey,
           snapshot: { id: snapshot.id, source: snapshot.source },
           period: result.period,
@@ -4432,7 +4445,7 @@ function ensureSyncedSessionPages(targetPeriodKey = state.periodKey) {
         state.stats = applyLocalSessionActivity(attached);
         state.motion = 'update';
         render();
-        if (result.detailsAvailable) syncOpenSessionDrawer(periodKey, result.period.sessions || null, snapshot);
+        if (isSyncedSessionPagesLoaded(state.stats, periodKey)) syncOpenSessionDrawer(periodKey, result.period.sessions || null, snapshot);
       } else if (!derived && result?.detailsAvailable && result?.period?.sessions) {
         syncedSessionPagesByPeriod.set(periodKey, {
           key,
@@ -4588,7 +4601,7 @@ function applyIncomingStats(nextStats, { expectedPushSeq = null, fromPush = fals
       }
     } else {
       const stillOmitted = state.stats?.sessionDetailsOmitted?.[drawerPeriodKey] > 0;
-      const authoritativeSessions = stillOmitted
+      const authoritativeSessions = stillOmitted || syncedSessionPagesByPeriod.get(drawerPeriodKey)?.devicesOnly
         ? (syncedSessionPagesByPeriod.get(drawerPeriodKey)?.sessions || null)
         : (state.stats?.periods?.[drawerPeriodKey]?.sessions || null);
       syncOpenSessionDrawer(drawerPeriodKey, authoritativeSessions, state.stats?.snapshot || null);
