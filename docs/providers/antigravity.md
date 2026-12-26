@@ -31,6 +31,8 @@ When Antigravity tracking is enabled and at least one native root exists, `maybe
 
 The widget publishes its first local usage scan from the existing cache before a due startup sync. The normal source catch-up queue then syncs Antigravity and runs a complete collection to pick up newly imported historical usage. Source changes after startup still use targeted Today scans. Explicit refreshes and one-shot collection still await the sync before scanning.
 
+The default `--budget-ms 25000` leaves five seconds before the 30-second subprocess timeout for Tokscale to checkpoint the manifest and exit. A clean budget stop can leave sessions for a later pass. Concurrent refreshes share the active sync. Source changes during a sync stay queued, with the source interval or failure backoff measured from completion. A failed startup import alone does not schedule recurring retries. The next successful import still reconciles all periods.
+
 The normalized client id is `antigravity`. The tokscale aliases `antigravity-cli` and `antigravity-extension` must continue to normalize and filter back to that parent id so targeted scans do not clear one partition and write another.
 
 The parse-local CLI source lives under `${GEMINI_CLI_HOME || ~/.gemini}/antigravity-cli/conversations`. Tokscale reads stable, IDE, and Insiders extension databases from `antigravity/conversations`, `antigravity-ide/conversations`, and `antigravity-insiders/conversations` under `~/.gemini` and any distinct `GEMINI_CLI_HOME`. Explicit `--home` scans ignore the host override. The extra directories trigger local scans independently of desktop sync.
