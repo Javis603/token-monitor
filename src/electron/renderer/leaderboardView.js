@@ -761,6 +761,7 @@
           for (const key of boards.keys()) if (key.endsWith('|following')) boards.delete(key);
           paint();
         });
+      if (!mine) action.setAttribute('aria-pressed', String(followed));
       if (wide) return paintWidePerson(action);
       const place = detail?.periods[sort][period] || row;
       const ranks = ranksOf(detail, period);
@@ -934,10 +935,11 @@
       const title = (/** @type {string} */ text, /** @type {Node[]} */ ...rest) => h('div', 'dash-section-head', h('h2', 'dash-section-title', text), ...rest);
       const figures = (/** @type {string} */ className, /** @type {[string, string | Node][]} */ entries) => h('div', className, ...entries.map(([label, value]) => h('span', '', h('b', '', value), t(label))));
       const who = identity({ ...row, ...detail }, row.login);
+      who.append(action);
       const { totals } = detail || {};
       const ranks = ranksOf(detail, floatPeriod);
       const content = [h('div', 'leaderboard-close-row', close),
-        h('div', 'leaderboard-float-head', who, figures('leaderboard-totals', [['dashboard.stat.totalTokens', totals ? formatTokens(totals.tokens) : ghost('num')], ['dashboard.stat.totalCost', totals ? formatCost(totals.cost) : ghost('num')], ['dashboard.stat.messages', totals ? formatTokens(totals.messages) : ghost('num')]]), action),
+        h('div', 'leaderboard-float-head', who, figures('leaderboard-totals', [['dashboard.stat.totalTokens', totals ? formatTokens(totals.tokens) : ghost('num')], ['dashboard.stat.totalCost', totals ? formatCost(totals.cost) : ghost('num')], ['dashboard.stat.messages', totals ? formatTokens(totals.messages) : ghost('num')]])),
         h('div', 'leaderboard-profile',
           card('leaderboard-standing', tabs, placeRow(place, ranks), h('p', 'dash-surface-sub', bestOf(ranks)), facts(place)),
           card('', title(`${t('periodRange.last30')} · ${t(`leaderboard.sort.${sort}`)}`, h('span', 'dash-surface-sub leaderboard-daily-read'), kinds), detail ? dailyChart(detail) : h('div', 'home-ghost-plot leaderboard-daily')))];

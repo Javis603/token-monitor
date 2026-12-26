@@ -3832,6 +3832,12 @@ body.flat .dash-drawer {
 .leaderboard-float-head > .leaderboard-identity { flex: 1; min-width: 0; padding: 0; border: 0; }
 .leaderboard-float-head .leaderboard-who { flex: 0 1 auto; }
 .leaderboard-float-head > .seg { flex: none; }
+/* Beside the name it belongs to. Following turns the plus into a check. */
+.leaderboard-float .leaderboard-float-head .leaderboard-link { display: inline-flex; flex: none; align-items: center; gap: 5px; margin-left: 5px; padding: 4px 12px; border: 1px solid rgba(var(--line-rgb), 0.22); border-radius: 999px; color: var(--text); }
+.leaderboard-float .leaderboard-float-head .leaderboard-link:hover { background: rgba(var(--overlay-rgb), 0.07); }
+.leaderboard-float .leaderboard-float-head .leaderboard-link[aria-pressed]::before { content: ""; width: 11px; height: 11px; background: currentColor; mask: url("../icons/actions/plus.svg") center / contain no-repeat; }
+.leaderboard-float .leaderboard-float-head .leaderboard-link[aria-pressed="true"] { border-color: transparent; background: rgba(var(--accent-rgb), 0.13); color: var(--accent); }
+.leaderboard-float .leaderboard-float-head .leaderboard-link[aria-pressed="true"]::before { mask-image: url("../icons/actions/check.svg"); }
 .dash-leaderboard .leaderboard-panel:is([data-page="join"], [data-page="manage"], [data-page="sent"]) { gap: 0; width: 100%; max-width: 440px; margin-inline: auto; }
 @media (max-width: 960px) {
   .dash-leaderboard .leaderboard-row.is-wide { grid-template-columns: 30px 32px 32px minmax(130px, 1.3fr) 90px repeat(2, minmax(126px, 0.5fr)); }
