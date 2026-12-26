@@ -156,17 +156,20 @@
     return { ok: true, colors, code: encodeThemeCode(colors) };
   }
 
-  function hexToRgbTriplet(hex) {
+  function rgbChannels(hex) {
     const v = String(hex).replace('#', '');
-    return `${parseInt(v.slice(0, 2), 16)}, ${parseInt(v.slice(2, 4), 16)}, ${parseInt(v.slice(4, 6), 16)}`;
+    return [parseInt(v.slice(0, 2), 16), parseInt(v.slice(2, 4), 16), parseInt(v.slice(4, 6), 16)];
+  }
+
+  function hexToRgbTriplet(hex) {
+    return rgbChannels(hex).join(', ');
   }
 
   // Perceived brightness (0–1). Used to decide whether a background needs the
   // light-mode overlay flip — true for white/pale backgrounds.
   function isLightHex(hex) {
     if (!isValidHex(hex)) return false;
-    const v = hex.replace('#', '');
-    const r = parseInt(v.slice(0, 2), 16), g = parseInt(v.slice(2, 4), 16), b = parseInt(v.slice(4, 6), 16);
+    const [r, g, b] = rgbChannels(hex);
     return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.6;
   }
 
@@ -186,7 +189,7 @@
         entries.push({ name: '--chart-color', value: custom });
         entries.push({ name: '--chart-rgb', value: custom ? hexToRgbTriplet(custom) : null });
         entries.push({ name: '--chart-bar', value: custom });
-        const rgb = custom ? hexToRgbTriplet(custom).split(', ').map(Number) : null;
+        const rgb = custom ? rgbChannels(custom) : null;
         for (let level = 1; level <= 4; level += 1) {
           const tint = (level - 1) * 0.18;
           const value = rgb ? rgb.map((channel) => Math.round(channel + (255 - channel) * tint)).join(', ') : null;
@@ -226,11 +229,44 @@
     return entries;
   }
 
-  // Resolve the effective vendor colours: brand defaults with valid overrides
-  // applied. `brand` is the canonical clientColors map (incl. "default").
-  function mergeVendorColors(brand, overrides) {
-    const clean = normalizeOverrides(overrides, Object.keys(brand || {}));
-    return { ...(brand || {}), ...clean };
+  function relativeLuminance(rgb) {
+    const [r, g, b] = rgb.map(channel => {
+      const c = channel / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  // Target 3:1 for default chart marks against the surface tint (WCAG 1.4.11).
+  // Keep named vendors and unknown models on the same contrast rule.
+  function vendorPalette(brand, overrides, theme) {
+    const { bg, text } = mergeThemeColors(theme);
+    const surface = relativeLuminance(rgbChannels(bg));
+    const readable = rgb => {
+      const lum = relativeLuminance(rgb);
+      return (Math.max(lum, surface) + 0.05) / (Math.min(lum, surface) + 0.05) >= 3;
+    };
+    const target = surface > 0.179 ? 0 : 255;
+    const ink = readable(rgbChannels(text)) ? text : (target === 0 ? '#000000' : '#ffffff');
+    function resolveFallback(color) {
+      const rgb = rgbChannels(color);
+      if (readable(rgb)) return color;
+      if (rgb[0] === rgb[1] && rgb[1] === rgb[2]) return ink;
+      // Preserve the hue of coloured marks. Test the rounded result at each
+      // 5% step toward black or white so close colours stay distinct.
+      for (let step = 1; step < 20; step++) {
+        const mixed = rgb.map(c => Math.round(c + (target - c) * step / 20));
+        if (readable(mixed)) return '#' + mixed.map(c => c.toString(16).padStart(2, '0')).join('');
+      }
+      return ink;
+    }
+
+    // Only defaults adapt. An explicit choice can equal the original brand
+    // hex, so resolve by vendor id before passing colours to the renderers.
+    const custom = normalizeOverrides(overrides, Object.keys(brand));
+    const colors = { ...brand };
+    for (const id of Object.keys(brand)) colors[id] = custom[id] ?? resolveFallback(brand[id]);
+    return { colors, providerColors: { ...brand, ...custom }, resolveFallback };
   }
 
   // Ordered list of vendor ids to render in the picker, given the live brand
@@ -274,7 +310,7 @@
     hexToRgbTriplet,
     isLightHex,
     themeCssVarEntries,
-    mergeVendorColors,
+    vendorPalette,
     orderedVendorIds,
     vendorLabel
   };

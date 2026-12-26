@@ -427,26 +427,35 @@
     return result;
   }
 
-  // Brand colours come from the vendor presentation table. One shared, mutable
-  // object: the renderers apply the user's vendor-colour overrides onto it.
-  const modelColors = vendorPresentation.vendorColors();
+  // Plugins choose their own contrast treatment, so keep their configured
+  // colours separate from the host's theme-adjusted chart colours.
+  const providerColors = vendorPresentation.vendorColors();
+  const modelColors = { ...providerColors };
   const clientColors = { ...modelColors };
 
-  function applyVendorColors(colors) {
+  // Keep defaults distinct from named vendors so unknown models don't imply a brand.
+  // Always resolve from the original palette so switching themes is reversible.
+  // Session rows also hold a reference to the displayed fallback colors.
+  const defaultFallbackColors = ['#6ab4f0', '#5fbf8a', '#a57df0', '#d97bc4', '#f0d66a', '#f06a7b'];
+  const fallbackModelColors = [...defaultFallbackColors];
+
+  function applyVendorPalette({ colors, providerColors: configured = colors, resolveFallback }) {
+    let changed = Object.keys(colors).some(id => colors[id] !== clientColors[id] || configured[id] !== providerColors[id]);
+    for (const [index, color] of defaultFallbackColors.entries()) {
+      const next = resolveFallback ? resolveFallback(color) : color;
+      if (fallbackModelColors[index] !== next) changed = true;
+      fallbackModelColors[index] = next;
+    }
+    Object.assign(providerColors, configured);
     Object.assign(modelColors, colors);
     Object.assign(clientColors, colors);
+    return changed;
   }
-  applyVendorColors(modelColors);
 
   // A limits provider is the vendor's product, so it takes the vendor colour.
   function limitProviderBrandColor(id) {
     return modelColors[id] || clientColors[id] || clientColors.default;
   }
-  // Kept distinct from every named vendor colour in the table — sharing a hex with a real
-  // vendor (as '#cc7c5e'/'#49a3b0' used to, colliding with claude/codex) makes an
-  // unrelated unrecognized model look like it belongs to that vendor.
-  const fallbackModelColors = ['#6ab4f0', '#5fbf8a', '#a57df0', '#d97bc4', '#f0d66a', '#f06a7b'];
-
   const { modelVendorFor } = vendorPresentation;
 
   function modelColor(model) {
@@ -502,7 +511,7 @@
   }
 
   function escapeXml(value) {
-    return String(value).replace(/[<>&]/g, (c) => (c === '<' ? '&lt;' : c === '>' ? '&gt;' : '&amp;'));
+    return String(value).replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[c]);
   }
 
   function sparklineSvg(model, options) {
@@ -570,13 +579,20 @@
     const parts = bars.map((bar, index) => {
       const segs = bar.segments || [];
       const top = segs.length - 1;
+      let previousFill;
       const drawn = segs.map((s, i) => {
         const h = Math.max(0, s.height);
         const segmentClass = o.highlightKey != null && s.key !== o.highlightKey ? 'bar-seg is-dimmed' : 'bar-seg';
+        const fill = o.colorFor(s.key);
+        const dividerFill = o.separateMatching && h > 1 ? fill.toLowerCase() : null;
+        const boundary = dividerFill && previousFill === dividerFill
+          ? `<line class="bar-divider" x1="${svgRound(s.x)}" x2="${svgRound(s.x + s.width)}" y1="${svgRound(s.y + h)}" y2="${svgRound(s.y + h)}"></line>` : '';
+        if (h > 0) previousFill = dividerFill;
+        const series = `data-series="${escapeXml(s.key)}"`;
         if (i === top && h > 0) {
-          return `<path d="${topRoundedPath(s.x, s.y, s.width, h, o.radius)}" fill="${o.colorFor(s.key)}" class="${segmentClass}"></path>`;
+          return `<path ${series} d="${topRoundedPath(s.x, s.y, s.width, h, o.radius)}" fill="${fill}" class="${segmentClass}"></path>${boundary}`;
         }
-        return `<rect x="${svgRound(s.x)}" y="${svgRound(s.y)}" width="${svgRound(s.width)}" height="${svgRound(h)}" fill="${o.colorFor(s.key)}" class="${segmentClass}"></rect>`;
+        return `<rect ${series} x="${svgRound(s.x)}" y="${svgRound(s.y)}" width="${svgRound(s.width)}" height="${svgRound(h)}" fill="${fill}" class="${segmentClass}"></rect>${boundary}`;
       }).join('');
       const tip = o.titleOf(bar);
       const title = tip ? `<desc>${escapeXml(tip)}</desc>` : '';
@@ -711,7 +727,7 @@
     localDayKey, weekStartKey, dailyBarsChart, candleChart, computeHeatmapIntensities, contribHeatmap, rollingYearHeatmap, statsCards, sparklinePreview,
     areaLineChart, areaLineSvg,
     selectPreviewSeries, patchTodayBar, sparklineSvg,
-    applyVendorColors, modelColors, clientColors, limitProviderBrandColor, fallbackModelColors, modelVendorFor, modelColor, clampDaily, dailyWindow, foldClientMap,
+    applyVendorPalette, providerColors, modelColors, clientColors, limitProviderBrandColor, fallbackModelColors, modelVendorFor, modelColor, clampDaily, dailyWindow, foldClientMap,
     barsChartSvg, candleChartSvg, heatmapSvg, statsCardsHtml, statCardColumnWidths
   };
 });

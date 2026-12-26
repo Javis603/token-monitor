@@ -6060,3 +6060,73 @@ test('opening a reconciled drawer after session detail removes the previous summ
     assert.deepEqual(drawerBody.children.map(child => child.textContent), [kind]);
   }
 });
+
+test('entering a gap or leaving a rebuilt Trends legend restores the pinned series on an unchanged chart', () => {
+  const state = { soloKey: null };
+  const segments = ['cursor', 'opencode'].map(series => ({
+    dataset: { series }, classList: { toggle(name, value) { this[name] = value; } }
+  }));
+  let row;
+  const legend = { querySelectorAll: () => [row], closest: () => null };
+  const render = dashboardFunction('renderLegend', '\nfunction renderDailyLedger', {
+    state, els: { legend, chart: { querySelectorAll: () => segments } },
+    withPreservedFocus: (_root, _selector, _key, update) => update(),
+    escapeHtml: String, formatCompact: String, colorFor: () => '#000000', applySwatchColors() {}
+  });
+  const refresh = (keys = ['opencode', 'cursor']) => {
+    row = { dataset: { legendKey: 'opencode' }, contains: node => node === row, addEventListener() {} };
+    render({ keys, bars: [{ segments: keys.map(key => ({ key, value: 1 })) }] });
+  };
+  const dimmed = () => segments.map(seg => seg.classList['is-dimmed']);
+  state.soloKey = 'opencode';
+  refresh();
+  assert.match(legend.innerHTML, /aria-pressed="true"/);
+  for (const key of [null, 'cursor']) {
+    state.soloKey = key;
+    refresh();
+    legend.onmouseover({ target: { closest: () => row }, relatedTarget: legend });
+    assert.match(legend.innerHTML, /aria-pressed="false"/);
+    assert.deepEqual(dimmed(), [true, false]);
+    const previousRow = row;
+    refresh();
+    legend.onmouseover({ target: legend, relatedTarget: previousRow });
+    assert.deepEqual(dimmed(), [false, key !== null]);
+    legend.onmouseover({ target: { closest: () => row }, relatedTarget: legend });
+    assert.deepEqual(dimmed(), [true, false]);
+    refresh();
+    legend.onmouseleave();
+    assert.deepEqual(dimmed(), [false, key !== null]);
+  }
+  // A shorter range removes the pinned series from the legend.
+  state.soloKey = 'cursor';
+  refresh(['opencode']);
+  assert.equal(state.soloKey, null);
+  assert.doesNotMatch(legend.innerHTML, /is-dimmed/);
+  legend.onmouseleave();
+  assert.deepEqual(dimmed(), [false, false]);
+});
+
+test('Dashboard repaints unknown model colors when only the fallback palette changes', () => {
+  const charts = require('../../src/electron/renderer/usageCharts');
+  const themePresetsApi = require('../../src/electron/renderer/themePresets');
+  const brand = { ...charts.modelColors };
+  const apply = dashboardFunction('applyVendorColorOverrides', '\nfunction formatCompact(', {
+    charts, themePresetsApi, BRAND_VENDOR_COLORS: brand
+  });
+  // Pin every named color so switching themes cannot trigger a vendor change.
+  const overrides = { ...brand, claude: '#ffffff' };
+  const dark = { bg: '#121212', text: '#ecebe8' };
+  const light = { bg: '#ffffff', text: '#1f1e1c' };
+  try {
+    apply(overrides, dark);
+    assert.equal(charts.modelColor('unknown-3'), '#f0d66a');
+    assert.equal(apply(overrides, light), true);
+    assert.equal(charts.modelColor('unknown-3'), '#9c8b45');
+    assert.equal(charts.modelColor('claude-sonnet-4'), '#ffffff');
+    assert.equal(apply(overrides, light), false);
+    assert.equal(apply(overrides, dark), true);
+    assert.equal(charts.modelColor('unknown-3'), '#f0d66a');
+  } finally {
+    charts.applyVendorPalette({ colors: brand });
+  }
+});

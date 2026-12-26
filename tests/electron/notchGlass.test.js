@@ -144,3 +144,37 @@ test('native shade ownership changes before any deferred panel render', () => {
   renderer.applyAppearance({ ...payload, nativeHardwareShade: false, glass: false, liquidGlass: false });
   assert.equal(classes.get('has-native-hardware-shade'), false, 'SVG fallback is restored even while panel content is held');
 });
+
+test('Dock and Notch use the active surface for default vendors and fallback models only', () => {
+  const themePresetsApi = require('../../src/electron/renderer/themePresets');
+  const charts = require('../../src/electron/renderer/usageCharts');
+  const source = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/edgeDock/dock.js'), 'utf8');
+  const noop = () => {};
+  const doc = { style: { setProperty: noop, removeProperty: noop }, classList: { toggle: noop }, dataset: {} };
+  const context = { state: {}, surface: 'notch', document: { documentElement: doc },
+    window: { TokenMonitorUsageCharts: charts }, themePresetsApi, BRAND_VENDOR_COLORS: { ...charts.clientColors },
+    glassRenderingApi: { renderedGlassOpacity: () => 1 }, fontSettingsApi: { resolveEffectiveFontSettings: () => ({}) },
+    motionPreferenceApi: { normalize: noop, shouldReduceMotion: noop }, reducedMotionMedia: null, pluginHost: null,
+    i18n: { resolveLocale: noop }, navigator: {}, isMacLegacy: () => false,
+    getComputedStyle: () => ({ getPropertyValue: key => key === '--glass-rgb' ? bg : ink }) };
+  vm.runInNewContext(source.slice(source.indexOf('function applyAppearance('), source.indexOf('// The provider\'s own colour')), context);
+  const appearance = { themeColors: { bg: '#ffffff', text: '#1f1e1c' }, vendorColors: { copilot: '#000000', claude: '#ffffff' } };
+  let bg = '0,0,0', ink = '#fff';
+  try {
+    context.applyAppearance({ appearance, style: 'black' });
+    assert.equal(charts.clientColors.cursor, '#ffffff');
+    assert.equal(charts.clientColors.copilot, '#000000');
+    bg = '48,52,56'; ink = '#eef5fb';
+    context.applyAppearance({ appearance, style: 'glass', geometry: { notched: true } });
+    assert.equal(charts.clientColors.cursor, ink);
+    bg = '255,255,255'; ink = '#1f1e1c';
+    context.applyAppearance({ appearance, style: 'glass', geometry: { notched: false } });
+    assert.equal(charts.clientColors.cursor, '#000000');
+    context.surface = 'bubble';
+    context.applyAppearance({ appearance });
+    assert.equal(charts.modelColor('unknown-3'), '#9c8b45');
+    assert.equal(charts.modelColor('claude-sonnet-4'), '#ffffff');
+  } finally {
+    charts.applyVendorPalette({ colors: context.BRAND_VENDOR_COLORS });
+  }
+});

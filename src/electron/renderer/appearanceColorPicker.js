@@ -48,7 +48,7 @@
   }
 
   /**
-   * @typedef {{button: HTMLButtonElement, name: string, preview: (value: string) => void,
+   * @typedef {{button: HTMLButtonElement, name: string, saveFirstEdit?: boolean, preview: (value: string) => void,
    *   save: (value: string) => Promise<void>}} Target
    */
 
@@ -128,6 +128,9 @@
       void enqueue(async () => {
         try {
           await current.save(write.value);
+          // Only a successful write pins the vendor color. A superseded
+          // failure must not consume the first edit or roll back a newer one.
+          current.saveFirstEdit = false;
         } catch (_) {
           // saveSettings restores the persisted form before rejecting.
           if (target?.button === current.button && draft === write.value && queued.get(current.button) === write) {
@@ -170,7 +173,7 @@
     function open(next, keyboard = false) {
       if (target?.button === next.button) { close(); return; }
       close();
-      target = next;
+      target = { ...next };
       committed = draft = swatchValue(next.button);
       hsv = hexToHsv(draft);
       title.textContent = next.name;
@@ -193,10 +196,17 @@
       pointer = -1;
     });
 
+    function previewDraft() {
+      // A deliberate edit can pin the default vendor hex. Merely opening
+      // and dismissing its picker must leave automatic contrast enabled.
+      if (target?.saveFirstEdit && !queued.has(target.button)) committed = '';
+      target?.preview(draft);
+    }
+
     function preview() {
       draft = hsvToHex(hsv);
       paint();
-      target?.preview(draft);
+      previewDraft();
     }
 
     /** @param {PointerEvent} event */
@@ -251,7 +261,7 @@
       draft = value;
       hsv = hexToHsv(draft);
       paint(false);
-      target?.preview(draft);
+      previewDraft();
       commit();
       position();
     });
