@@ -369,6 +369,24 @@ test('leaving Host mode while the QR module loads prevents opening the dialog', 
   }
 });
 
+test('an unchanged Host status refresh keeps the pending pairing request', async () => {
+  const { promise, resolve } = Promise.withResolvers();
+  const { url, dialog, context } = hubPairingFixture(() => promise);
+  const { hubAddressList, hubPairingQr } = context.els;
+  context.renderHubStatus();
+  const button = hubAddressList.querySelector('.hub-pairing-button');
+  assert.ok(button);
+  const trigger = { get isConnected() { return hubAddressList.querySelector('.hub-pairing-button') === button; } };
+
+  const opening = context.showHubPairingQr(url, trigger);
+  context.renderHubStatus();
+  assert.equal(trigger.isConnected, false);
+  resolve({ drawHubPairingQr(canvas) { canvas.width = 100; } });
+  await opening;
+  assert.equal(dialog.open, true);
+  assert.equal(hubPairingQr.width, 100);
+});
+
 test('client Pair phone encodes only the saved public HTTPS address and secret', async () => {
   const rendered = [];
   const { url, dialog, context, button } = hubPairingFixture(async () => ({

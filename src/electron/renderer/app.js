@@ -10998,7 +10998,8 @@ async function showHubPairingQr(url, trigger) {
     ({ drawHubPairingQr: draw } = await import('./hubPairingQr.mjs'));
   } catch (_) {}
   if (hubPairingSelection !== selection) return;
-  if (!trigger.isConnected || !isHubPairingCurrent(selection)) {
+  // A status refresh can replace the row even when the selection is unchanged.
+  if (!isHubPairingCurrent(selection)) {
     closeHubPairingQr();
     return;
   }
