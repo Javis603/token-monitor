@@ -2318,7 +2318,9 @@ function applyWindowSettings() {
     applyCollapsedFloatingBubbleLimits(mainWindow.getBounds());
     return;
   }
-  applyWidgetProfile(mainWindow, settings, process.platform, Boolean(tray && !tray.isDestroyed()));
+  const trayAvailable = settings.desktopClickThrough === true && !desktopClickThroughSuspended
+    && Boolean(tray && !tray.isDestroyed());
+  applyWidgetProfile(mainWindow, settings, process.platform, trayAvailable);
   syncTaskbarZOrder();
 }
 
@@ -5591,6 +5593,7 @@ function setNotchFromMenu(patch = {}) {
 // A second write (e.g. the login item) or a native call can fail after
 // committing settings. Carry only unfinished effects, never an old settings
 // object. A retry always applies the latest committed values.
+let desktopClickThroughSuspended = false;
 let pendingWindowChange = null;
 
 function queueWindowChange(previous) {
@@ -5659,9 +5662,13 @@ function setWindowPresentationFromMenu(value) {
 }
 
 function toggleDesktopClickThroughFromMenu() {
-  if (!canUseDesktopClickThrough(settings) || !tray || tray.isDestroyed()) return;
-  settings = { ...settings, desktopClickThrough: !settings.desktopClickThrough };
-  if (saveSettings()) applyWindowSettings();
+  const enable = !settings.desktopClickThrough || desktopClickThroughSuspended;
+  if (enable && (!canUseDesktopClickThrough(settings) || !tray || tray.isDestroyed())) return;
+  settings = { ...settings, desktopClickThrough: enable };
+  // Keep input enabled for this run when saving fails. Later saves may still
+  // restore the on-disk preference, so keep this override outside settings.
+  desktopClickThroughSuspended = !saveSettings();
+  applyWindowSettings();
 }
 
 function openSettingsFromTray(section) {
@@ -5799,7 +5806,7 @@ function ensureTray() {
         trayContent: settings?.trayContent || 'tokens',
         trayMode: Boolean(settings?.trayMode),
         windowBehavior: settings?.windowBehavior || 'floating',
-        desktopClickThrough: settings.desktopClickThrough,
+        desktopClickThrough: settings.desktopClickThrough && !desktopClickThroughSuspended,
         codexAccounts: codex.accounts,
         activeCodexAccountId: codex.activeAccountId,
         codexSwitching: codex.switching,
@@ -8048,6 +8055,11 @@ app.whenReady().then(() => {
       settings = { ...previousSettingsState,
         syncContentState: normalizeSyncContentState(persistedSettingsSnapshot?.syncContentState || settings.syncContentState) };
       throw error;
+    }
+    // Recover input before applying other settings that can fail (such as the login item).
+    if (previousSettingsState.desktopClickThrough && canUseDesktopClickThrough(previousSettingsState)
+      && (!settings.desktopClickThrough || !canUseDesktopClickThrough(settings))) {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setIgnoreMouseEvents(false);
     }
     const windowChange = queueWindowChange(previousRuntimeSettings);
     contentRuntime.invalidate();

@@ -7,7 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const { planSettingsPublication } = require('../../src/electron/settings/publication.mts');
-const { planWindowTransition } = require('../../src/electron/windowPresentation.mts');
+const { canUseDesktopClickThrough, planWindowTransition } = require('../../src/electron/windowPresentation.mts');
 const { desktopSettings } = require('../fixtures/desktopSettings');
 
 const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
@@ -43,6 +43,7 @@ function fixture({ stale = false, stats = true, initial = {}, collapsed = false,
     send(channel) { calls.push(name + '.' + channel); }
   } });
   const context = vm.createContext({
+    desktopClickThroughSuspended: false,
     pendingWindowChange: null, settings: previous, persistedSettingsSnapshot: structuredClone(previous),
     contentRuntime: { beforeDestinationChange: noop, invalidate: noop, receiverPermissionChanged: noop },
     syncContentContext: noop, normalizeSyncContentState: noop, latestUsageHost: null,
@@ -51,6 +52,7 @@ function fixture({ stale = false, stats = true, initial = {}, collapsed = false,
     applyLoginItem: (/** @type {boolean} */ value) => value, sessionProxy: { apply: async () => false },
     planSettingsPublication, planWindowTransition: (/** @type {typeof previous} */ before, /** @type {typeof previous} */ after) =>
       planWindowTransition(before, after, platform),
+    canUseDesktopClickThrough: (/** @type {typeof previous} */ preferences) => canUseDesktopClickThrough(preferences, platform),
     ...require('../../src/electron/trayModeSettings.mts'), floatingBubbleState: { collapsed },
     previousAutomaticAppUpdates: true, limitContext: {}, classifySettingsChange: () => ({}),
     settingsLimitInvalidationPlan: () => [], applyWindowSettings: effect('main'), applyNativeMaterial: effect('material'),
@@ -245,6 +247,39 @@ test('a failed login-item write leaves committed window, dashboard and bubble ef
   assert.deepEqual(windows.splice(0), ['main', 'dashboard', 'bubble', 'material']);
   commit(patch);
   assert.deepEqual(windows, ['material']);
+});
+
+test('the tray can restore mouse input when click-through cannot be saved', () => {
+  const { context, windows } = save({}, { platform: 'win32', initial: {
+    windowBehavior: 'desktop', desktopClickThrough: true
+  } });
+  windows.length = 0;
+  context.tray = { isDestroyed: () => false };
+  context.persistSettingsAndCredentials = () => { throw Error('disk full'); };
+  const toggle = main.match(/function toggleDesktopClickThroughFromMenu\([^]*?\n\}/)?.[0];
+  assert.ok(toggle);
+  vm.runInContext(toggle + '\ntoggleDesktopClickThroughFromMenu()', context);
+  assert.equal(context.desktopClickThroughSuspended, true);
+  assert.equal(context.persistedSettingsSnapshot.desktopClickThrough, true);
+  assert.deepEqual(windows, ['main']);
+  assert.throws(() => vm.runInContext('settings = { ...settings, trayContent: "cost" }; saveSettings({ throwOnError: true });', context), /disk full/);
+  assert.equal(context.desktopClickThroughSuspended, true, 'a later failed save must preserve mouse recovery');
+  context.persistSettingsAndCredentials = () => {};
+  vm.runInContext('toggleDesktopClickThroughFromMenu()', context);
+  assert.equal(context.desktopClickThroughSuspended, false, 'the user can turn click-through back on');
+  assert.equal(context.persistedSettingsSnapshot.desktopClickThrough, true);
+});
+
+test('removing the tray restores mouse input before a later settings write can fail', () => {
+  const { commit, context, windows } = fixture({ platform: 'win32', initial: {
+    startAtLogin: false, windowBehavior: 'desktop', desktopClickThrough: true
+  } });
+  context.mainWindow.setIgnoreMouseEvents = (/** @type {boolean} */ active) => windows.push(active ? 'ignore' : 'listen');
+  let writes = 0;
+  context.persistSettingsAndCredentials = () => { if (++writes === 2) throw Error('disk full'); };
+  assert.throws(() => commit({ showTrayIcon: false, startAtLogin: true }), /disk full/);
+  assert.equal(context.settings.showTrayIcon, false);
+  assert.deepEqual(windows, ['listen']);
 });
 
 test('a failed first write leaves no native work and a later edit applies the latest committed values', () => {
