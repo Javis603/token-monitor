@@ -597,6 +597,26 @@ test('a real worker that crashes hands its pending call to this thread', async (
   await runtime.whenIdle();
 });
 
+test('visible mode changes watch behavior in place and survives worker fallback', async () => {
+  FakeWorker.reset();
+  const inProcess = fakeInProcessCollector();
+  const coordinator = createUsageHostCoordinator({ Worker: FakeWorker, startCollector: inProcess.startCollector });
+  const runtime = coordinator.create({ clients: 'codex', visibilityAdaptive: true, watchTriggersCollection: false });
+  await flush();
+  const worker = FakeWorker.last();
+  const shown = runtime.setLiveWhileVisible(true);
+  const call = worker.calls().at(-1);
+  assert.equal(call.method, 'setLiveWhileVisible');
+  assert.deepEqual(call.args, [true]);
+  worker.reply({ type: 'result', id: call.id, value: true });
+  assert.equal(await shown, true);
+  assert.equal(FakeWorker.instances.length, 1);
+  worker.emit('error', new Error('fixture crash'));
+  worker.emit('exit', 1);
+  assert.equal(inProcess.started[0].options.watchTriggersCollection, true);
+  runtime.stop();
+});
+
 test('Dots visibility reaches a running worker without replacing it and survives worker fallback', async () => {
   FakeWorker.reset();
   const inProcess = fakeInProcessCollector();

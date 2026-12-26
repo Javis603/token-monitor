@@ -337,6 +337,18 @@ test('buildOnboardingCompletionPatch keeps live default, supports smart opt-in, 
   );
   assert.equal(smartResult.patch.collectionMode, 'smart');
 
+  const visibleReplay = buildOnboardingCompletionPatch(
+    {
+      language: 'en',
+      presence: { mainWidget: true, notch: false, edgeDock: false, tray: true },
+      collectionMode: 'visible',
+      collectionTouched: true
+    },
+    { collectionMode: 'smart' },
+    { mode: 'replay', platform: 'darwin', liquidGlassSupported: false, loginItemSupported: false, systemDark: true }
+  );
+  assert.equal(visibleReplay.patch.collectionMode, 'visible');
+
   const intervalReplay = buildOnboardingCompletionPatch(
     {
       language: 'en',

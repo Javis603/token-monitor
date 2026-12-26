@@ -13,7 +13,7 @@ export type OnboardingMode = 'first-launch' | 'replay';
 export type OnboardingScanPhase = 'scanning' | 'partial' | 'complete';
 export type OnboardingMaterial = 'liquid-glass' | 'liquid-glass-clear' | 'frosted' | 'accent' | 'acrylic' | 'mica' | 'solid';
 export type OnboardingAppearance = 'system' | 'dark' | 'light';
-export type OnboardingCollectionMode = 'live' | 'smart' | 'interval';
+export type OnboardingCollectionMode = typeof defaultCollectionPreferences.collectionMode;
 
 export interface OnboardingAccentSwatch {
   readonly id: string;
@@ -765,7 +765,7 @@ export function buildOnboardingCompletionPatch(
 
   // Replay windows are non-modal, so an untouched cadence must not overwrite a newer Settings choice.
   const shouldApplyCollection = mode !== 'replay' || selection.collectionTouched === true;
-  if (shouldApplyCollection && (selection.collectionMode === 'live' || selection.collectionMode === 'smart')) {
+  if (shouldApplyCollection && (selection.collectionMode === 'live' || selection.collectionMode === 'visible' || selection.collectionMode === 'smart')) {
     patch.collectionMode = selection.collectionMode;
   } else if (shouldApplyCollection && selection.collectionMode === 'interval' && selection.collectionIntervalMs !== undefined) {
     // Only the fixed Settings intervals are accepted; anything else keeps the saved cadence.
