@@ -80,12 +80,14 @@ test('signing out with a key that was never used drops the choices that came wit
   assert.equal((await service.call('GET', '/v1/me', { key: own })).status, 200, 'the key from before still works');
 });
 
-test('full history requires new consent from accounts with an active or pending date limit', (t) => {
+test('the full-history migration drops date limits and unfinished sign-ins without deleting usage', (t) => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   const migrate = file => db.exec(readFileSync(path.join(__dirname, '../../leaderboard/migrations', file), 'utf8'));
   migrate('0001_init.sql');
   migrate('0002_starts.sql');
+  migrate('0003_board_parts.sql');
+  migrate('0004_rank_index.sql');
   db.exec(`INSERT INTO accounts (id, login, login_key, created_at, signed_in_at, starts) VALUES
     (1, 'ann', 'ann', 1, 1, '{"a":"2026-12-23"}'), (2, 'bob', 'bob', 1, 1, '{}'), (3, 'cat', 'cat', 1, 1, '{}');
     INSERT INTO keys (account_id, hash, source, created_at, choice) VALUES
@@ -94,11 +96,18 @@ test('full history requires new consent from accounts with an active or pending 
     (3, 'active', 'e', 1, ''), (3, 'full', 'f', 1, '{"since":""}');
     INSERT INTO usage VALUES (1, 'a', '2026-12', '{}')`);
   migrate('0005_full_history.sql');
-  // The old Worker can still exchange a login code until the new one is live.
-  db.exec(`INSERT INTO keys (account_id, hash, source, created_at, choice) VALUES
-    (3, 'late', 'g', 2, '{"since":"2026-12-24"}'), (3, 'new', 'h', 2, '{"include":[],"leaveOut":[]}')`);
-  assert.deepEqual(db.prepare('SELECT hash FROM keys ORDER BY hash').all().map(row => row.hash), ['active', 'full', 'new']);
+  assert.equal(db.prepare("SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'starts'").get(), undefined);
+  assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = 'keys'").get(), undefined);
+  assert.deepEqual(db.prepare('SELECT hash FROM keys ORDER BY hash').all().map(row => row.hash), ['active']);
   assert.equal(db.prepare('SELECT count(*) AS n FROM usage').get().n, 1);
+});
+
+test('an upload key with unsupported settings cannot activate a device', async (t) => {
+  const service = await createService(t);
+  const key = await service.token(1, 'ann', A);
+  service.db.sqlite.exec(`UPDATE keys SET choice = json_set(choice, '$.since', '2026-12-23')`);
+  assert.equal((await service.upload(key, [source(A, usage(100))])).status, 401);
+  assert.equal(service.db.sqlite.prepare('SELECT count(*) AS n FROM usage').get().n, 0);
 });
 
 test('signing in on a previously synced device keeps its relayed history', async (t) => {
@@ -1139,8 +1148,10 @@ test('sign-in returns to the App on this computer, and the code is useless to an
   assert.equal((await exchange(first.searchParams.get('code'), 'stolen')).status, 400);
   assert.equal((await exchange(first.searchParams.get('code'), verifier)).status, 400, 'one attempt per code');
   const second = await redirect();
-  const restricted = await service.call('POST', '/v1/token', { body: { code: second.searchParams.get('code'), verifier, since: TODAY } });
-  assert.equal(restricted.body.error, 'invalid_setting', 'a request to limit history must not enable full sharing');
+  for (const since of ['', TODAY]) {
+    const restricted = await service.call('POST', '/v1/token', { body: { code: second.searchParams.get('code'), verifier, since } });
+    assert.equal(restricted.body.error, 'invalid_setting', 'only device choices are accepted');
+  }
   assert.match((await exchange(second.searchParams.get('code'), verifier)).body.key, /^[a-f0-9]{64}$/);
   const late = await redirect();
   service.advance(61);

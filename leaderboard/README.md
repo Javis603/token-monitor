@@ -32,9 +32,9 @@ Once, from a computer signed in with `npx wrangler login`:
 4. `npx wrangler secret put` for each of `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `SESSION_SECRET`. Use `openssl rand -hex 32` for the last one. Set your GitHub account number as `MAINTAINER_ID` in `wrangler.toml`.
 5. In the repository settings, add an environment named `leaderboard` limited to `main`, with the secrets `CLOUDFLARE_API_TOKEN` (permissions: Workers Scripts edit, D1 edit and, for the domain, Workers Routes edit) and `CLOUDFLARE_ACCOUNT_ID` and the variable `TOKEN_MONITOR_LEADERBOARD_URL`.
 
-After that, the **Deploy leaderboard** workflow runs on every merge to `main` that changes the service, including the shared files it imports. It can also be run from the Actions tab. It tests, migrates, deploys and checks the published ranking format against `BOARD_FORMAT`. Migrations run before the new code, so they must keep the running version working.
+After that, the **Deploy leaderboard** workflow runs on every merge to `main` that changes the service, including the shared files it imports. It can also be run from the Actions tab. It tests, migrates, deploys and checks the published ranking format against `BOARD_FORMAT`. Migrations run before the new code. After launch, keep the running version working until the new Worker takes over.
 
-Migration `0005_full_history.sql` signs out preview accounts with a saved or pending start date, including devices that can upload for them. They must confirm full sharing before uploading again. It keeps uploaded usage. During deployment the previous Worker can still read `accounts.starts`, but a trigger prevents it from issuing more date-restricted keys. Drop the column and trigger in a subsequent migration once the new Worker is live.
+The pre-launch migration `0005_full_history.sql` drops `accounts.starts`, discards unused upload keys and signs out every device on accounts with a saved or pending history limit. Uploaded usage stays. Deploy the full-history Worker immediately after migration. Until it is live, account reads and uploads that require the removed column can fail. Do not roll back to a Worker that reads that column.
 
 ### Ranking format changes and rollback
 

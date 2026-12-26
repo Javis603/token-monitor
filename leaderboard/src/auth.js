@@ -52,11 +52,13 @@ function parseLogin(url) {
   return { ...login, path: `/login?${new URLSearchParams(login)}` };
 }
 
+// Only device choices can be honored, both when issuing a key and on its first use.
+const onlyDeviceChoices = settings => Object.keys(settings).every(key => key === 'leaveOut' || key === 'include');
+
 export async function exchangeCode(request, env, now) {
   const { code, verifier, ...devices } = await readJson(request, 8192);
   if (typeof code !== 'string' || typeof verifier !== 'string') throw new HttpError(400, 'invalid_code');
-  // Never accept a sharing restriction the service cannot enforce.
-  if (Object.keys(devices).some(key => key !== 'leaveOut' && key !== 'include')) throw new HttpError(400, 'invalid_setting');
+  if (!onlyDeviceChoices(devices)) throw new HttpError(400, 'invalid_setting');
   const choice = JSON.stringify(deviceChoice(devices));
   const db = env.LEADERBOARD;
   const key = randomToken();
@@ -99,6 +101,7 @@ export async function signOut(request, db) {
 
 async function startUsing(db, { hash, account_id: id, choice }, now) {
   const devices = JSON.parse(choice);
+  if (!onlyDeviceChoices(devices)) throw new HttpError(401, 'signed_out');
   try {
     await db.batch([
       // Turns NULL when another request with this key got here first. The NOT NULL column then
