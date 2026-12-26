@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { failHubReplacement } = require('../helpers/hubReplacement');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -225,34 +226,25 @@ test('a failed pre-drain save is retried at final flush', async (t) => {
   const errors = [];
   const { hub, dataFile, read } = fixture(t, { logger: { error: (...args) => errors.push(args) } });
   hub.ingest({ deviceId: 'accepted', today: { totalTokens: 42 } });
-  const write = fs.writeFileSync;
-  let attempts = 0;
-  const mocked = t.mock.method(fs, 'writeFileSync', (file, ...args) => {
-    if (file === `${dataFile}.tmp` && ++attempts === 1) throw new Error('synthetic transient write failure');
-    return write(file, ...args);
-  });
+  const failure = failHubReplacement(t, dataFile, 1);
   try {
     await hub.stop();
-    assert.equal(attempts, 2);
+    assert.equal(failure.attempts, 2);
     assert.equal(errors.length, 1);
     assert.equal(read().devices.accepted.periods.today.totalTokens, 42);
   } finally {
-    mocked.mock.restore();
+    failure.restore();
   }
 });
 
 test('a final save failure rejects stop and a later stop can retry without losing pending data', async (t) => {
   const { hub, dataFile, read } = fixture(t, { logger: { error() {} } });
   hub.ingest({ deviceId: 'accepted', today: { totalTokens: 42 } });
-  const write = fs.writeFileSync;
-  const mocked = t.mock.method(fs, 'writeFileSync', (file, ...args) => {
-    if (file === `${dataFile}.tmp`) throw new Error('synthetic persistent write failure');
-    return write(file, ...args);
-  });
+  const failure = failHubReplacement(t, dataFile);
   try {
-    await assert.rejects(hub.stop(), /synthetic persistent write failure/);
+    await assert.rejects(hub.stop(), /synthetic replacement failure/);
   } finally {
-    mocked.mock.restore();
+    failure.restore();
   }
   await hub.stop();
   assert.equal(read().devices.accepted.periods.today.totalTokens, 42);
@@ -261,15 +253,11 @@ test('a final save failure rejects stop and a later stop can retry without losin
 test('restarting after a failed stop schedules retained pending data without another ingest', async (t) => {
   const { hub, dataFile, read } = fixture(t, { logger: { error() {} } });
   hub.ingest({ deviceId: 'accepted', today: { totalTokens: 42 } });
-  const write = fs.writeFileSync;
-  const mocked = t.mock.method(fs, 'writeFileSync', (file, ...args) => {
-    if (file === `${dataFile}.tmp`) throw new Error('synthetic persistent write failure');
-    return write(file, ...args);
-  });
+  const failure = failHubReplacement(t, dataFile);
   try {
-    await assert.rejects(hub.stop(), /synthetic persistent write failure/);
+    await assert.rejects(hub.stop(), /synthetic replacement failure/);
   } finally {
-    mocked.mock.restore();
+    failure.restore();
   }
   t.mock.timers.enable({ apis: ['setTimeout'] });
   await hub.start();

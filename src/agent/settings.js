@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { defaultDeviceId, sharedDataDir } = require('../shared/config');
+const { replaceFileSync } = require('../shared/replaceFile');
 const { validPreferences, switches } = require('./preferences');
 
 const DEFAULT_HUB = 'http://127.0.0.1:17321';
@@ -38,16 +39,20 @@ function readSettings(file) {
   return saved;
 }
 
-function saveSettings(file, settings) {
+function saveSettings(file, settings, rename = fs.renameSync) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   // Commit the destination and its credential together, including on reconfiguration.
   const temp = file + '.' + randomUUID();
   try {
     fs.writeFileSync(temp, JSON.stringify({ version: 1, ...settings }, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-    fs.renameSync(temp, file);
+    rename(temp, file);
   } finally {
     fs.rmSync(temp, { force: true });
   }
+}
+
+function saveAgentSettings(file, settings) {
+  saveSettings(file, settings, replaceFileSync);
 }
 
 function resolveSettings(args, env, saved = readSettings(settingsPath(env))) {
@@ -65,4 +70,4 @@ function resolveSettings(args, env, saved = readSettings(settingsPath(env))) {
     selectedClients: clients === undefined ? saved?.clients : undefined };
 }
 
-module.exports = { DEFAULT_HUB, normalizeHubUrl, settingsPath, readSettings, saveSettings, resolveSettings };
+module.exports = { DEFAULT_HUB, normalizeHubUrl, settingsPath, readSettings, saveSettings, saveAgentSettings, resolveSettings };

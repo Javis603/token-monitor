@@ -23,7 +23,7 @@ const { createRetainedWindow, restoreRetainedWindowHost, captureRetainedWindowSt
 const { createIdleHeapCollector } = require('./idleHeap');
 const { autoUpdater } = require('electron-updater');
 const { defaultDeviceId, generateHubSecret, lanIpv4Addresses, loadDotEnv, readJson, sharedDataDir } = require('../shared/config');
-const { CredentialStore, hasCredentialSettings, persistSettingsAndCredentials, stripCredentialSettings, writePrivateJsonAtomic } = require('../shared/credentialStore');
+const { CredentialStore, hasCredentialSettings, persistSettingsAndCredentials, stripCredentialSettings, writeSettingsJsonAtomic } = require('../shared/credentialStore');
 const { installSafeStdout } = require('../shared/safeStdio');
 const { appVersion } = require('../shared/appVersion');
 const { macWidgetRuntimeSupport } = require('../shared/macSystemRequirements');
@@ -1850,7 +1850,7 @@ function loadCredentialSettings(saved) {
     // every startup until no credential keys remain in settings.json.
     if (hasCredentialSettings(saved)) {
       try {
-        writePrivateJsonAtomic(settingsPath, stripCredentialSettings(saved));
+        writeSettingsJsonAtomic(settingsPath, stripCredentialSettings(saved));
       } catch (error) {
         reportCredentialStorageError('could not remove migrated credentials from settings.json', error);
       }
@@ -3233,7 +3233,7 @@ function getSyncContentRuntime() {
       try {
         // Sync policy changes never alter credentials. Persist OFF independently
         // so a failed private journal write cannot block the preference journal.
-        writePrivateJsonAtomic(settingsPath, stripCredentialSettings(settings));
+        writeSettingsJsonAtomic(settingsPath, stripCredentialSettings(settings));
         persistedSettingsSnapshot = cloneSettingsSnapshot(settings);
       } catch (error) { settings = previous; throw error; }
     },

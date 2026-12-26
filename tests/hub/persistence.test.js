@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { failHubReplacement } = require('../helpers/hubReplacement');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -78,7 +79,7 @@ test('default persistence stays synchronous and uses compact JSON', (t) => {
   assert.equal(readStore(dataFile).devices.a.periods.today.totalTokens, 3);
   const text = fs.readFileSync(dataFile, 'utf8');
   assert.equal(text, `${JSON.stringify(JSON.parse(text))}\n`);
-  assert.equal(fs.existsSync(`${dataFile}.tmp`), false);
+  assert.deepEqual(fs.readdirSync(path.dirname(dataFile)), [path.basename(dataFile)]);
 });
 
 for (const recovery of ['next upload', 'shutdown']) {
@@ -89,8 +90,7 @@ for (const recovery of ['next upload', 'shutdown']) {
       logger: { error: (_message, error) => errors.push(error) }
     });
     hub.ingest({ deviceId: 'a', today: { totalTokens: 7 } });
-    const blockedTempFile = `${dataFile}.tmp`;
-    fs.mkdirSync(blockedTempFile);
+    const failure = failHubReplacement(t, dataFile);
     t.mock.timers.tick(300000);
     assert.equal(errors.length, 1);
     assert.ok(errors[0] instanceof Error);
@@ -98,7 +98,7 @@ for (const recovery of ['next upload', 'shutdown']) {
     assert.equal(hub.getStats().periods.today.totalTokens, 7);
     t.mock.timers.tick(600000);
     assert.equal(errors.length, 1);
-    fs.rmdirSync(blockedTempFile);
+    failure.restore();
 
     if (recovery === 'next upload') {
       hub.ingest({ deviceId: 'b', today: { totalTokens: 3 } });
@@ -125,8 +125,7 @@ for (const mutation of ['subscription', 'deletion']) {
       const previousSubscriptions = hub.getSubscriptions();
       hub.ingest({ deviceId: 'existing', today: { totalTokens: 9 } });
       hub.ingest({ deviceId: 'pending', today: { totalTokens: 4 } });
-      const blockedTempFile = `${dataFile}.tmp`;
-      fs.mkdirSync(blockedTempFile);
+      const failure = failHubReplacement(t, dataFile);
       try {
         assert.throws(() => {
           if (mutation === 'subscription') {
@@ -140,7 +139,7 @@ for (const mutation of ['subscription', 'deletion']) {
         assert.equal(hub.getStats().periods.today.totalTokens, 13);
         assert.deepEqual(readStore(dataFile), before);
       } finally {
-        fs.rmdirSync(blockedTempFile);
+        failure.restore();
       }
       if (recovery === 'timer') t.mock.timers.tick(300000);
       else await hub.stop();

@@ -4,7 +4,7 @@ const { tmCommand } = require('./command');
 const { stripVTControlCharacters } = require('node:util');
 const { agentTitle } = require('./brand');
 const { inferRole, readRole, rolePath, hubConnection, configureRole } = require('./roles');
-const { settingsPath, readSettings, saveSettings } = require('./settings');
+const { settingsPath, readSettings, saveSettings, saveAgentSettings } = require('./settings');
 const { chooseTools, promptConnection } = require('./setup');
 const { switches, titlesPrompt, databasePrompt } = require('./preferences');
 
@@ -92,7 +92,7 @@ async function editSettings(env = process.env, ui = require('@clack/prompts')) {
     dirty = true;
     focus = key;
   }
-  if (role === 'agent') saveSettings(settingsPath(env), remote);
+  if (role === 'agent') saveAgentSettings(settingsPath(env), remote);
   else saveSettings(rolePath(env), config);
   ui.outro(`Saved. Restart ${tmCommand} to apply changes.`);
   return true;

@@ -63,7 +63,7 @@ test('startup makes a conflicting legacy owner reachable even when saved slots a
     LIMIT_PROVIDER_REGISTRY: require('../../src/shared/limits/registry').LIMIT_PROVIDER_REGISTRY,
     hasCredentialSettings: () => true, settingsPath: 'settings.json',
     stripCredentialSettings: require('../../src/shared/credentialStore').stripCredentialSettings,
-    writePrivateJsonAtomic: (_path, settings) => { written = JSON.parse(JSON.stringify(settings)); }
+    writeSettingsJsonAtomic: (_path, settings) => { written = JSON.parse(JSON.stringify(settings)); }
   });
   const stored = run(saved);
   assert.deepEqual(errors, []);

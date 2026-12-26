@@ -59,11 +59,22 @@ function readJson(filePath, fallback = null) {
   }
 }
 
-function writeJsonAtomic(filePath, value, space = 2) {
+function writeJsonAtomic(filePath, value, space = 2, rename = fs.renameSync) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tempPath = `${filePath}.tmp`;
-  fs.writeFileSync(tempPath, `${JSON.stringify(value, null, space)}\n`, 'utf8');
-  fs.renameSync(tempPath, filePath);
+  // Each writer must own its staged bytes across all replacement attempts.
+  const tempPath = `${filePath}.${crypto.randomUUID()}.tmp`;
+  const fd = fs.openSync(tempPath, 'wx');
+  try {
+    try {
+      fs.writeFileSync(fd, `${JSON.stringify(value, null, space)}\n`, 'utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+    rename(tempPath, filePath);
+  } catch (error) {
+    try { fs.unlinkSync(tempPath); } catch (_) {}
+    throw error;
+  }
 }
 
 function loadDotEnv() {
