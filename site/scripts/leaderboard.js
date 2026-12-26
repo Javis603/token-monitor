@@ -22,6 +22,8 @@ const SHORT_BOARD = 7;
 const FRESH_MS = 60_000;
 const YEAR_DAYS = 369;
 const DAILY_DAYS = 30;
+/** Rows in each list of a person. */
+const SHARES = 6;
 const ME_KEY = "token-monitor-leaderboard-me";
 const TRIP_KEY = "token-monitor-leaderboard-sign-in";
 const FOLLOWING_KEY = "token-monitor-leaderboard-following";
@@ -294,7 +296,7 @@ function choices(group, entries, current, pick) {
   }
   if (focused) holder.querySelector(`[data-id="${focused}"]`)?.focus({ preventScroll: true });
 }
-const periodChoices = (group) => choices(group, PERIODS.map(id => [id, app(PERIOD_LABELS[id])]), state.period, period => go({ period }));
+const periodChoices = (group) => choices(group, PERIODS.map(id => [id, app(PERIOD_LABELS[id])]), state.period, period => { picked = NO_DAY; go({ period }); });
 
 function title() {
   const month = new Date().toLocaleDateString(locale(), { month: "long" });
@@ -549,6 +551,19 @@ function setupSearch() {
 // ---- One person --------------------------------------------------------------
 
 let heatMetric = "tokens";
+/** Whether the days are split by tools or by models. */
+let dailyKind = "tools";
+/** The day picked in the calendar, and whose it is. */
+const NO_DAY = { login: "", date: "" };
+let picked = NO_DAY;
+/** Which figure below the calendar keeps its days bright. */
+let lit = -1;
+/** This many names have a colour of their own in the chart, the rest share one. */
+const CHART_NAMES = 4;
+const KINDS = {
+  tools: { at: 4, label: "leaderboard.tools", mark: icon, name: toolName, color: toolColor },
+  models: { at: 5, label: "leaderboard.models", mark: modelIcon, name: modelName, color: modelColor }
+};
 
 function heatmap(detail, cell, gap) {
   const rows = charts.computeHeatmapIntensities(detail.days.map(([date, tokens_, cost_]) => ({ date, tokens: tokens_, cost: cost_ })));
@@ -560,22 +575,55 @@ function heatmap(detail, cell, gap) {
 function dayLabel(date) {
   return new Date(`${date}T00:00:00Z`).toLocaleDateString(locale(), { month: "short", day: "numeric", timeZone: "UTC" });
 }
+/** A day as [date, tokens, cost, messages, tools, models, types], also one without usage. */
+const dayOf = (detail, date) => detail.days.find(day => day[0] === date) || [date, 0, 0, 0, [], [], []];
+
+/** Brands share colours, such as every Claude model, so the smaller ones with the same get a darker or lighter one. */
+function shades(rows, color) {
+  const used = new Map();
+  return new Map(rows.map(({ name }) => {
+    const base = color(name);
+    const place = used.get(base) || 0;
+    used.set(base, place + 1);
+    return [name, name === "other" ? "var(--ink-mute)" : [base, `color-mix(in oklab, ${base} 58%, #11151b)`, `color-mix(in oklab, ${base} 55%, #fff)`, `color-mix(in oklab, ${base} 34%, #11151b)`][place % 4]];
+  }));
+}
+
+const joinedMonth = (month) => new Date(`${month}-01T00:00:00Z`).toLocaleDateString(locale(), { year: "numeric", month: "long", timeZone: "UTC" });
 function monthLabel({ label }) {
   return new Date(`${label.slice(0, 7)}-01T00:00:00Z`).toLocaleDateString(locale(), { month: "short", timeZone: "UTC" });
 }
 
 function dailyBars(detail) {
-  const byDate = new Map(detail.days.map(([date, ...rest]) => [date, rest]));
+  const { at, name: nameFor, color } = KINDS[dailyKind];
   const days = Array.from({ length: DAILY_DAYS }, (_, index) => {
-    const at = new Date(`${detail.today}T00:00:00Z`);
-    at.setUTCDate(at.getUTCDate() - (DAILY_DAYS - 1 - index));
-    const date = at.toISOString().slice(0, 10);
-    return [date, ...(byDate.get(date) || [0, 0])];
+    const date = new Date(`${detail.today}T00:00:00Z`);
+    date.setUTCDate(date.getUTCDate() - (DAILY_DAYS - 1 - index));
+    return dayOf(detail, date.toISOString().slice(0, 10));
   });
   const column = state.sort === "cost" ? 2 : 1;
+  const sums = new Map();
+  for (const day of days) for (const row of day[at]) sums.set(row[0], (sums.get(row[0]) || 0) + row[column]);
+  const ranked = [...sums].filter(([name]) => name !== "other").sort((a, b) => b[1] - a[1]).map(([name]) => name);
+  const own = ranked.slice(0, CHART_NAMES);
+  // One name left over takes no more room than "other" does.
+  if (ranked.length === CHART_NAMES + 1 && !sums.has("other")) own.push(ranked[CHART_NAMES]);
+  const colors = shades(detail[dailyKind], color);
+  const parts = days.map(day => {
+    const values = new Map(own.map(name => [name, 0]));
+    for (const row of day[at]) {
+      const name = own.includes(row[0]) ? row[0] : "other";
+      values.set(name, (values.get(name) || 0) + row[column]);
+    }
+    return [...values].filter(([, value]) => value > 0);
+  });
   const most = Math.max(...days.map(day => day[column])) || 1;
-  return h("div", { class: "lb-daily" }, h("div", { "data-focus": "daily", ...stepped(say("daily")) }, days.map((day) => h("span", { "data-tip": `${dayLabel(day[0])}\n${app("leaderboard.sort.tokens")}\t${tokens(day[1])}\n${app("leaderboard.sort.cost")}\t${cost(day[2])}` }, h("i", { style: { height: `${day[column] / most * 100}%` } })))),
-    h("p", {}, h("span", {}, dayLabel(days[0][0])), h("span", {}, dayLabel(days.at(-1)[0]))));
+  const bar = (day, index) => h("span", { "data-tip": [`${dayLabel(day[0])}\t${short(day[column])}`, ...parts[index].map(([name, value]) => `${nameFor(name)}\t${short(value)}`)].join("\n") },
+    h("i", { style: { height: `${day[column] / most * 100}%` } }, parts[index].map(([name, value]) => h("u", { style: { "flex-grow": value / day[column] * 100, "--c": colors.get(name) || "var(--ink-mute)" } }))));
+  const names = [...own, ...(parts.some(list => list.some(([name]) => name === "other")) ? ["other"] : [])];
+  return h("div", { class: "lb-daily" }, h("div", { "data-focus": "daily", ...stepped(say("daily")) }, days.map(bar)),
+    h("p", {}, h("span", {}, dayLabel(days[0][0])), h("span", {}, dayLabel(days.at(-1)[0]))),
+    h("ul", {}, names.map(name => h("li", { style: { "--c": colors.get(name) || "var(--ink-mute)" } }, nameFor(name)))));
 }
 
 function shareRow(mark, name, value, note, width, color) {
@@ -584,8 +632,76 @@ function shareRow(mark, name, value, note, width, color) {
 
 const section = (heading, note, ...content) => h("section", {}, h("h3", {}, heading, h("small", {}, note)), ...content);
 
-const STATS = ["dashboard.stat.totalTokens", "dashboard.stat.totalCost", "trends.activeDays", "trends.currentStreak", "trends.longestStreak", "trends.peakDay", "dashboard.stat.favoriteModel", "dashboard.stat.messages"];
-const statList = (values) => h("dl", { class: "lb-stats" }, STATS.map((label, index) => h("div", {}, h("dd", {}, values[index]), h("dt", {}, app(label)))));
+/** Tools or models with their bars. What has no public name is many things at once, so it comes last at any size. */
+function shareRows(rows, kind) {
+  const { mark, name, color } = KINDS[kind];
+  const most = Math.max(...rows.map(row => row.tokens), 1);
+  return rows.slice(0, SHARES).sort((a, b) => (a.name === "other") - (b.name === "other"))
+    .map(row => shareRow(mark(row.name), name(row.name), tokens(row.tokens), cost(row.cost), row.tokens / most * 100, color(row.name)));
+}
+
+const TYPES = [["cacheRead", "dashboard.anatomy.cacheRead"], ["cacheWrite", "dashboard.anatomy.cacheWrite"], ["input", "dashboard.anatomy.input"], ["output", "leaderboard.output"], ["unclassified", "dashboard.tooltip.unclassified"]];
+/** One day in the shape of a period. */
+function mixOfDay([, tokens, cost, messages, tools, models, [input, output, cacheRead, cacheWrite, unclassified]]) {
+  const named = (rows) => rows.map(([name, tokens, cost]) => ({ name, tokens, cost }));
+  return { totals: { tokens, cost, messages, input, output, cacheRead, cacheWrite, unclassified }, tools: named(tools), models: named(models) };
+}
+
+/** What the period was made of, or the day picked in the calendar. */
+function usageLists(detail) {
+  const day = picked.login === detail.login && picked.date ? dayOf(detail, picked.date) : null;
+  // Without usage in this period there is nothing to split up.
+  const mix = day ? mixOfDay(day) : state.period === "all" ? detail : detail.mixes[state.period];
+  const { totals = {} } = mix || {};
+  const share = (value, total) => new Intl.NumberFormat(locale(), { style: "percent", maximumFractionDigits: 1 }).format(value / (total || 1));
+  const prompt = totals.cacheRead + totals.cacheWrite + totals.input;
+  return h("div", { class: "lb-use" },
+    day ? h("header", {}, h("h3", {}, dayLabel(day[0])), h("b", {}, `${count(day[1])} ${app("leaderboard.sort.tokens")}`), h("span", {}, cost(day[2])), h("span", {}, `${app("dashboard.stat.messages")} ${count(day[3])}`),
+      button("lb-button", app(PERIOD_LABELS[state.period]), () => pickDay(document.querySelector(".lb-heat .is-picked")))) : null,
+    totals.tokens ? h("div", { class: "lb-shares" },
+      Object.keys(KINDS).map(kind => section(app(KINDS[kind].label), day ? "" : app(PERIOD_LABELS[state.period]), shareRows(mix[kind], kind))),
+      section(app("dashboard.anatomy.title"), prompt ? `${say("hitRate")} ${share(totals.cacheRead, prompt)}` : "", TYPES.filter(([key]) => totals[key] > 0).map(([key, label]) =>
+        shareRow(null, app(label), tokens(totals[key]), share(totals[key], totals.tokens), totals[key] / totals.tokens * 100, "var(--sky)")))) : null);
+}
+
+/** All time, beside the name. */
+const TOTALS = ["dashboard.stat.totalTokens", "dashboard.stat.totalCost", "dashboard.stat.messages"];
+/** What the calendar adds up to, below it. */
+const DAY_FIGURES = ["trends.activeDays", "trends.currentStreak", "trends.longestStreak", "trends.peakDay"];
+/** The name on GitHub, with the mark from the page's header. */
+const githubLink = (login) => h("a", { href: `https://github.com/${login}`, rel: "noopener", "aria-label": `GitHub @${login}` }, document.querySelector(".nav-github-link svg").cloneNode(true), `@${login}`);
+
+const totalList = (values) => h("dl", { class: "lb-total" }, TOTALS.map((label, index) => h("div", {}, h("dd", {}, values[index]), h("dt", {}, app(label)))));
+
+/** Each figure about the days, with the days it is about. Of the current run that is the part in the calendar. What lies outside has none to show. */
+function dayFigures({ days, activeDays, streak, peak }) {
+  const runs = [];
+  for (const [date] of days) {
+    if (Date.parse(date) - Date.parse(runs.at(-1)?.at(-1)) === 864e5) runs.at(-1).push(date);
+    else runs.push([date]);
+  }
+  const current = streak.current ? runs.at(-1) || [] : [];
+  const longest = streak.longest === streak.current ? current : runs.findLast(dates => dates.length === streak.longest) || [];
+  return [[count(activeDays), days.map(([date]) => date)], [count(streak.current), current], [count(streak.longest), longest], [tokens(peak.tokens), days.map(([date]) => date).filter(date => date === peak.date)]];
+}
+
+/** Leaves only the days of one figure bright in the calendar, and names them above it. -1 brings all of them back. */
+function lightDays(at) {
+  const holder = byId("lbPerson");
+  const { detail } = people.get(state.user.toLowerCase()) || {};
+  if (!detail || !holder.querySelector(".lb-stats button")) return;
+  const dates = dayFigures(detail)[at]?.[1] || [];
+  const bright = new Set(dates);
+  const heat = holder.querySelector(".lb-heat");
+  heat.classList.toggle("is-lit", bright.size > 0);
+  for (const cell of heat.querySelectorAll(".heat")) cell.classList.toggle("is-on", bright.has(cell.dataset.d));
+  holder.querySelector(".lb-range").textContent = at > 0 && dates.length ? [...new Set([dates[0], dates.at(-1)])].map(dayLabel).join(" – ") : "";
+  holder.querySelectorAll(".lb-stats button").forEach((figure, index) => figure.setAttribute("aria-pressed", String(index === lit)));
+  // A narrow screen shows only a part of the year: the middle of these days, the day picked, or else the newest weeks.
+  const shown = at > 0 && dates.length ? dates : [heat.querySelector(".is-picked")?.dataset.d];
+  const [first, last] = [shown[0], shown.at(-1)].map(date => heat.querySelector(`[data-d="${date}"]`)?.getBoundingClientRect());
+  heat.scrollLeft = first && last ? heat.scrollLeft + (first.left + last.right) / 2 - heat.getBoundingClientRect().left - heat.clientWidth / 2 : heat.scrollWidth;
+}
 
 /** The panel while its numbers are on the way: the same parts in the same places. */
 function pendingPerson() {
@@ -595,11 +711,10 @@ function pendingPerson() {
   const canvas = h("div", { class: "lb-heat" });
   canvas.innerHTML = charts.heatmapSvg(heatmap({ days: [], today: new Date().toISOString().slice(0, 10) }, 16, 4), { radius: 3.5, monthLabel });
   const shares = () => Array.from({ length: 4 }, () => h("div", { class: "lb-share-row" }, null, ghost("", "60%"), h("b", {}, ghost("", "38px")), h("small", {}, ghost("is-end")), h("u")));
-  return [h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, row ? nameOf(row) : state.user), h("a", { href: `https://github.com/${state.user}`, rel: "noopener" }, `github.com/${state.user}`)), h("div", { class: "lb-actions" }, ghost("is-action"))),
-    h("div", { class: "lb-standing" }, h("div", {}, h("span", {}, title()), h("strong", {}, ghost("is-figure"))), SORTS.map(id => h("div", {}, h("span", {}, app(`leaderboard.sort.${id}`)), h("b", {}, ghost("is-figure")))), h("div", { class: "lb-periods", "data-group": "person-period" })),
-    h("div", { class: "lb-pair" }, section(sortedTitle(app("leaderboard.rankTrend")), "", ghost("is-chart")), section(sortedTitle(say("daily")), "", ghost("is-chart"))),
-    statList(STATS.map(() => ghost("is-figure"))),
-    h("section", { class: "lb-card" }, h("h3", {}, app("dashboard.heatmap.title")), canvas),
+  return [h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, row ? nameOf(row) : state.user), h("p", {}, githubLink(state.user))), totalList(TOTALS.map(() => ghost("is-figure"))), h("div", { class: "lb-actions" }, ghost("is-action"))),
+    h("div", { class: "lb-now" }, h("div", { class: "lb-standing" }, h("div", {}, h("span", {}, title()), h("strong", {}, ghost("is-figure"))), SORTS.map(id => h("div", {}, h("span", {}, app(`leaderboard.sort.${id}`)), h("b", {}, ghost("is-figure")))), h("div", { class: "lb-periods", "data-group": "person-period" })),
+    h("div", { class: "lb-pair" }, section(sortedTitle(say("daily")), "", ghost("is-chart")), section(app("leaderboard.rankTrend"), "", ghost("is-chart")))),
+    h("section", { class: "lb-activity" }, h("h3", {}, app("dashboard.heatmap.title")), canvas, h("div", { class: "lb-stats" }, DAY_FIGURES.map(label => h("button", { type: "button", disabled: "" }, h("b", {}, ghost("is-figure")), h("span", {}, app(label)))))),
     h("div", { class: "lb-shares" }, ["leaderboard.tools", "leaderboard.models", "dashboard.anatomy.title"].map(label => section(app(label), "", shares())))];
 }
 
@@ -620,11 +735,15 @@ function paintPerson() {
     holder.replaceChildren(close, h("div", { class: "lb-empty" }, h("p", {}, text), missing ? null : button("lb-button", app("leaderboard.retry"), () => void loadPerson(state.user))));
     return;
   }
-  const { totals, periods, streak, peak, activeDays, login } = detail;
+  const { periods, totals, login } = detail;
   const standing = periods[state.sort][state.period];
   const mine = isMe(detail);
   const followed = following().some(other => sameLogin(other, login));
-  const ranks = detail.trend[state.sort][state.period === "all" ? "all" : "month"].map(entry => entry[1]);
+  const history_ = detail.trend[state.sort];
+  const past = history_[state.period === "all" ? "all" : "month"];
+  const ranks = past.map(entry => entry[1]);
+  // A rank that never changed says nothing. Asked of both, so another period does not move the chart beside it.
+  const moved = past.length > 0 && Object.values(history_).some(entries => new Set(entries.map(entry => entry[1])).size > 1);
   document.title = `${nameOf(detail)} · Token Monitor`;
 
   // Kept across repaints, so the picture does not blink.
@@ -639,14 +758,6 @@ function paintPerson() {
     }, { "aria-pressed": String(followed), "data-focus": "follow" }),
     button("lb-button is-primary", say("share"), () => void openShare(detail), { "data-focus": "share" }));
 
-  const stats = [tokens(totals.tokens), cost(totals.cost), count(activeDays), count(streak.current), count(streak.longest), tokens(peak.tokens), modelName(detail.models[0]?.name || "—"), tokens(totals.messages)];
-  const share = (value, total) => new Intl.NumberFormat(locale(), { style: "percent", maximumFractionDigits: 1 }).format(value / (total || 1));
-  const parts = [["cacheRead", "dashboard.anatomy.cacheRead"], ["cacheWrite", "dashboard.anatomy.cacheWrite"], ["input", "dashboard.anatomy.input"], ["output", "leaderboard.output"], ["unclassified", "dashboard.tooltip.unclassified"]].filter(([key]) => totals[key] > 0);
-  const largest = (rows) => rows[0]?.tokens || 1;
-  // What has no public name is many things at once, so it comes last at any size.
-  const topRows = (rows) => rows.slice(0, 8).sort((a, b) => (a.name === "other") - (b.name === "other"));
-  const prompt = totals.cacheRead + totals.cacheWrite + totals.input;
-
   const rise = view.rankLine(ranks, 560, 120);
   const [x, y] = rise.match(/([\d.]+),([\d.]+)$/)?.slice(1) || [];
   const trend = h("div", { class: "lb-rise" });
@@ -654,6 +765,7 @@ function paintPerson() {
 
   const canvas = h("div", { class: "lb-heat", "data-focus": "heat", ...stepped(app("dashboard.heatmap.title"), 7) });
   canvas.innerHTML = charts.heatmapSvg(heatmap(detail, 16, 4), { radius: 3.5, monthLabel });
+  if (picked.login === login) canvas.querySelector(`[data-d="${picked.date}"]`)?.classList.add("is-picked");
   const metric = h("div", { class: "lb-tabs", "data-group": "heat" });
   const legend = h("div", { class: "lb-legend" }, app("home.less"), [0, 1, 2, 3, 4].map(level => h("i", { class: `lvl-${level}` })), app("home.more"));
 
@@ -661,24 +773,38 @@ function paintPerson() {
   const difference = own && standing && !mine ? standing[state.sort] - own[state.sort] : 0;
   const focused = holder.contains(document.activeElement) ? document.activeElement.dataset.focus || document.activeElement.dataset.id : "";
   put(holder, close,
-    h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, nameOf(detail), liveNote(detail)), h("a", { href: `https://github.com/${login}`, rel: "noopener" }, `github.com/${login}`)), actions),
-    h("div", { class: "lb-standing" },
+    h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, nameOf(detail), liveNote(detail)), h("p", {}, githubLink(login), h("span", {}, say("joined", { month: joinedMonth(detail.joined) })))), totalList([tokens(totals.tokens), cost(totals.cost), tokens(totals.messages)]), actions),
+    h("div", { class: "lb-now" }, h("div", { class: "lb-standing" },
       h("div", {}, h("span", {}, title()), h("strong", {}, standing ? count(standing.rank) : "—", standing ? h("small", {}, `/ ${count(standing.people)}`) : null, standing?.move ? move(standing.move) : null)),
       SORTS.map(id => h("div", {}, h("span", {}, app(`leaderboard.sort.${id}`)), h("b", {}, standing ? amount(standing, id) : "—"))),
       h("div", { class: "lb-periods", "data-group": "person-period" })),
     difference ? h("p", { class: "lb-gap" }, app(difference > 0 ? "leaderboard.more" : "leaderboard.less", { value: short(Math.abs(difference)) })) : null,
-    h("div", { class: "lb-pair" }, section(sortedTitle(app("leaderboard.rankTrend")), ranks.length > 1 ? app("leaderboard.best", { rank: Math.min(...ranks) }) : "", trend), section(sortedTitle(say("daily")), "", dailyBars(detail))),
-    statList(stats),
-    h("section", { class: "lb-card" }, h("h3", {}, app("dashboard.heatmap.title"), metric), canvas, legend),
-    h("div", { class: "lb-shares" },
-      section(app("leaderboard.tools"), app("leaderboard.allTime"), topRows(detail.tools).map(row => shareRow(icon(row.name), toolName(row.name), tokens(row.tokens), cost(row.cost), row.tokens / largest(detail.tools) * 100, toolColor(row.name)))),
-      section(app("leaderboard.models"), app("leaderboard.allTime"), topRows(detail.models).map(row => shareRow(modelIcon(row.name), modelName(row.name), tokens(row.tokens), cost(row.cost), row.tokens / largest(detail.models) * 100, modelColor(row.name)))),
-      section(app("dashboard.anatomy.title"), prompt ? `${say("hitRate")} ${share(totals.cacheRead, prompt)}` : "", parts.map(([key, label]) => shareRow(null, app(label), tokens(totals[key]), share(totals[key], totals.tokens), totals[key] / totals.tokens * 100, "var(--sky)")))));
+    h("div", { class: `lb-pair${moved ? "" : " is-single"}` },
+      h("section", {}, h("h3", {}, sortedTitle(say("daily")), h("div", { class: "lb-tabs", "data-group": "daily" })), dailyBars(detail)),
+      moved ? section(app("leaderboard.rankTrend"), app("leaderboard.best", { rank: Math.min(...ranks) }), trend, h("p", { class: "lb-ends" }, h("span", {}, dayLabel(past[0][0])), h("span", {}, dayLabel(past.at(-1)[0])))) : null)),
+    h("section", { class: "lb-activity" }, h("h3", {}, h("span", {}, app("dashboard.heatmap.title")), h("small", { class: "lb-range", role: "status" }), legend, metric), canvas,
+      h("div", { class: "lb-stats" }, dayFigures(detail).map(([value, dates], index) => h("button", { type: "button", "data-focus": `days-${index}`, ...(dates.length ? {} : { disabled: "" }) }, h("b", {}, value), h("span", {}, app(DAY_FIGURES[index])))))),
+    usageLists(detail));
   periodChoices("person-period");
+  choices("daily", Object.keys(KINDS).map(kind => [kind, app(KINDS[kind].label)]), dailyKind, kind => { dailyKind = kind; paintPerson(); });
   choices("heat", SORTS.map(id => [id, app(`leaderboard.sort.${id}`)]), heatMetric, id => { heatMetric = id; paintPerson(); });
   if (focused) holder.querySelector(`[data-focus="${focused}"], [data-id="${focused}"]`)?.focus({ preventScroll: true });
-  // The newest weeks matter most on a narrow screen.
-  canvas.scrollLeft = canvas.scrollWidth;
+  lightDays(lit);
+}
+
+/** The lists below the calendar show this day, or the period again when it already was the one. The rest is not drawn again. */
+function pickDay(cell) {
+  const { detail } = people.get(state.user.toLowerCase()) || {};
+  if (!detail || !cell) return;
+  const isOpen = cell.matches(".is-picked");
+  picked = { login: detail.login, date: isOpen ? "" : cell.dataset.d };
+  cell.closest("svg").querySelector(".is-picked")?.classList.remove("is-picked");
+  cell.classList.toggle("is-picked", !isOpen);
+  const lists_ = usageLists(detail);
+  document.querySelector(".lb-use").replaceWith(lists_);
+  // The button that brings the period back is gone now.
+  if (isOpen) document.querySelector(".lb-heat").focus({ preventScroll: true });
+  else lists_.scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
 }
 
 // ---- Sharing -----------------------------------------------------------------
@@ -758,6 +884,7 @@ function show() {
 
 function showPerson() {
   const dialog = byId("lbPerson");
+  if (!dialog.open) { picked = NO_DAY; lit = -1; }
   hideTip();
   if (me() && !nearby.has(placeKey())) void fetchNearby().then(() => { if (state.user) paintPerson(); }, () => {});
   paintPerson();
@@ -802,6 +929,8 @@ function stepTo(chart, index) {
   requestAnimationFrame(() => { if (chart.contains(document.activeElement)) showTip(days[at]); });
 }
 
+const figureAt = ({ target }) => [...document.querySelectorAll("#lbPerson .lb-stats button")].indexOf(target.closest(".lb-stats button"));
+
 function setupTips() {
   document.addEventListener("pointerover", event => showTip(event.target.closest?.(TIPPED)));
   document.addEventListener("focusin", event => {
@@ -814,11 +943,24 @@ function setupTips() {
   });
   document.addEventListener("keydown", event => {
     const chart = event.target;
+    if (event.key === "Enter" && chart.matches?.(".lb-heat")) return pickDay(chart.querySelector(".is-at"));
     if (!chart.dataset?.across || event.metaKey || event.ctrlKey || event.altKey) return;
     const move = { ArrowLeft: -chart.dataset.across, ArrowRight: +chart.dataset.across, ArrowUp: -1, ArrowDown: 1, Home: -Infinity, End: Infinity }[event.key];
     if (!move) return;
     event.preventDefault();
     stepTo(chart, Number(chart.getAttribute("aria-valuenow")) + move);
+  });
+  byId("lbPerson").addEventListener("click", event => {
+    pickDay(event.target.closest("rect.heat"));
+    const at = figureAt(event);
+    if (at < 0) return;
+    lit = lit === at ? -1 : at;
+    lightDays(lit);
+  });
+  // A mouse only has to point at a figure. A finger taps it, and taps again to let go.
+  for (const type of ["pointerover", "pointerout"]) byId("lbPerson").addEventListener(type, event => {
+    const at = figureAt(event);
+    if (at >= 0 && event.pointerType === "mouse") lightDays(type === "pointerover" ? at : lit);
   });
   addEventListener("scroll", hideTip, { passive: true, capture: true });
 }

@@ -155,10 +155,11 @@ span.lb-mix { display: flex; gap: 2px; padding: 0 6px; }
 .lb-ghost.is-face { flex: none; width: 36px; height: 36px; border-radius: 50%; }
 .lb-ghost.is-end { width: 48px; margin-left: auto; }
 .lb-ghost.is-figure { width: 72px; height: 0.7em; margin-block: 0.3em; }
-.lb-ghost.is-chart { max-width: none; height: 124px; border-radius: 12px; }
+/* The space below is for the dates and names that come with the chart. */
+.lb-stats .lb-ghost { margin-inline: auto; }
+.lb-ghost.is-chart { max-width: none; height: 150px; margin-bottom: 57px; border-radius: 12px; }
 .lb-ghost.is-action { width: 180px; height: 36px; border-radius: 10px; }
 .lb-profile .lb-ghost.is-face { width: 76px; height: 76px; }
-.lb-stats .lb-ghost { margin-inline: auto; }
 .lb-standing strong .lb-ghost { margin-block: 0.21em; }
 .lb-empty { display: grid; justify-items: center; gap: 16px; padding: 72px 0; color: var(--ink-mute); text-align: center; }
 #lbPin { position: sticky; z-index: 4; bottom: 14px; margin: 14px -14px 0; padding: 0 13px; border-radius: 16px; transition: opacity 0.18s, visibility 0.18s; }
@@ -183,10 +184,10 @@ html:has(#lbPerson[open]) { overflow: hidden; scrollbar-gutter: stable; }
   overscroll-behavior: contain;
   scrollbar-width: none;
   border-radius: 22px;
-  /* As see-through as the App's menus, so the ranking stays recognisable behind it. */
-  background: linear-gradient(rgba(226, 233, 244, 0.075), rgba(226, 233, 244, 0.025)), rgba(12, 15, 19, 0.46);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
+  /* The ranking stays recognisable behind it, but not enough to be read together with the charts. */
+  background: linear-gradient(rgba(226, 233, 244, 0.075), rgba(226, 233, 244, 0.025)), rgba(12, 15, 19, 0.78);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
   box-shadow: 0 24px 80px rgba(0, 0, 0, 0.5);
   color: var(--ink);
 }
@@ -206,11 +207,12 @@ html:has(#lbPerson[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .ranking .lb-close button { flex: none; width: 34px; height: 34px; border-radius: 50%; background: rgba(38, 43, 51, 0.92); color: var(--ink-soft); transition: background 0.15s, color 0.15s; }
 .ranking .lb-close button:hover { background: #3a414c; color: var(--ink); }
 .lb-close button::before { content: ""; display: block; height: 100%; background: linear-gradient(currentColor 0 0) center / 13px 1.6px no-repeat, linear-gradient(currentColor 0 0) center / 1.6px 13px no-repeat; transform: rotate(45deg); }
-.lb-profile { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 20px; padding: 20px 34px 24px 0; }
-.lb-profile > div:nth-child(2) { min-width: 0; }
+.lb-profile { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 16px 20px; padding: 20px 34px 24px 0; }
 .lb-profile h2 { margin: 0; font-size: clamp(26px, 3vw, 32px); line-height: 1.2; overflow-wrap: anywhere; }
-.lb-profile h2 + a { color: var(--ink-mute); font-size: 14.5px; }
-.lb-profile h2 + a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.lb-profile h2 + p { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; margin: 5px 0 0; color: var(--ink-mute); font-size: 14.5px; }
+.lb-profile p a { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-soft); transition: color 0.15s; }
+.lb-profile p a:hover { color: var(--ink); }
+.lb-profile p svg { flex: none; width: 16px; height: 16px; }
 .lb-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 .lb-standing { display: grid; grid-template-columns: repeat(3, auto) 1fr; align-items: end; gap: 18px 52px; padding: 24px 0; border-top: 1px solid var(--hair); font-variant-numeric: tabular-nums; }
 :is(.lb-standing, .lb-totals) > div > span { display: block; color: var(--ink-mute); font-size: 13.5px; }
@@ -222,26 +224,39 @@ html:has(#lbPerson[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .lb-gap { margin: -6px 0 22px; color: var(--ink-soft); font-size: 15.5px; }
 #lbPerson h3 { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 14px; font-size: 16.5px; letter-spacing: -0.01em; }
 #lbPerson h3 small { color: var(--ink-mute); font-size: 13px; font-weight: 400; letter-spacing: 0; }
-.lb-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 36px 56px; margin: 12px 0 40px; }
-.lb-rise { position: relative; height: 124px; margin-right: 6px; }
+.lb-pair { display: grid; grid-template-columns: minmax(0, 2.1fr) minmax(0, 1fr); gap: 36px 44px; margin: 6px 0 24px; }
+.lb-pair.is-single { grid-template-columns: minmax(0, 1fr); }
+#lbPerson .lb-pair h3 { align-items: center; min-height: 32px; }
+.lb-rise { position: relative; height: 150px; margin-right: 6px; }
 .lb-rise svg { display: block; overflow: visible; }
 .lb-rise .area-line-stroke { fill: none; stroke: var(--sky); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .lb-rise .area-line-fill { fill: url(#area-line-grad); }
 .lb-rise .area-line-grad-top { stop-color: var(--sky); stop-opacity: 0.2; }
 .lb-rise .area-line-grad-bottom { stop-color: var(--sky); stop-opacity: 0; }
 .lb-rise i { position: absolute; width: 8px; height: 8px; border-radius: 50%; background: var(--sky); box-shadow: 0 0 0 4px rgba(115, 189, 245, 0.2); transform: translate(-50%, -50%); }
-.lb-daily > div { display: flex; height: 100px; border-bottom: 1px solid var(--hair-strong); }
+.lb-daily > div { display: flex; height: 150px; border-bottom: 1px solid var(--hair-strong); }
 .lb-daily > div > span { display: flex; flex: 1; align-items: flex-end; padding: 0 2px; }
-.lb-daily i { width: 100%; border-radius: 3px 3px 0 0; background: #6fb4ea; opacity: 0.85; }
-.lb-daily > div > span:is(:hover, .is-at) i { opacity: 1; background: #b4e6ff; }
-.lb-daily p { display: flex; justify-content: space-between; margin-top: 6px; color: var(--ink-mute); font-size: 12px; }
-.lb-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); row-gap: 18px; margin: 0 0 18px; padding: 20px 8px; border-radius: 18px; background: var(--row); text-align: center; }
-.lb-stats div { min-width: 0; padding: 0 8px; }
-.lb-stats div:not(:nth-child(4n + 1)) { border-left: 1px solid var(--hair-strong); }
-.lb-stats dd { margin: 0; overflow: hidden; font-size: 19px; font-weight: 600; line-height: 1.4; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
-.lb-stats dt { color: var(--ink-mute); font-size: 13px; }
-.lb-card { margin-bottom: 36px; padding: 20px 22px 16px; border-radius: 18px; background: var(--row); }
-#lbPerson .lb-card h3 { align-items: center; }
+.lb-daily i { display: flex; flex-direction: column-reverse; gap: 1px; width: 100%; overflow: hidden; border-radius: 3px 3px 0 0; }
+.lb-daily u { min-height: 0; background: color-mix(in srgb, var(--c) 78%, var(--ink)); }
+.lb-daily > div > span:is(:hover, .is-at) { background: var(--row); }
+:is(.lb-daily p, .lb-ends) { display: flex; justify-content: space-between; margin: 6px 0 0; color: var(--ink-mute); font-size: 12px; }
+.lb-daily ul { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 12px 0 0; padding: 0; color: var(--ink-soft); font-size: 13px; list-style: none; }
+.lb-daily li::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 7px; border-radius: 2.5px; background: color-mix(in srgb, var(--c) 78%, var(--ink)); }
+/* One frame: the days, and below them what they add up to. */
+.lb-activity { overflow: hidden; margin: 0 0 30px; border: 1px solid var(--hair-strong); border-radius: 18px; }
+#lbPerson .lb-activity h3 { align-items: center; min-height: 57px; margin: 0; padding: 14px 22px 12px; }
+#lbPerson .lb-range { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lb-activity .lb-heat { margin: 0 22px 14px; }
+.lb-total, .lb-stats { display: grid; grid-auto-flow: column; margin: 0; font-variant-numeric: tabular-nums; }
+.lb-total div { padding: 0 18px; }
+.lb-stats { grid-auto-columns: minmax(0, 1fr); border-top: 1px solid var(--hair-strong); }
+.lb-stats button { padding: 13px 6px; border: 0; background: none; color: inherit; font: inherit; text-align: center; transition: background-color 0.15s; }
+.lb-stats button:enabled { cursor: pointer; }
+.lb-stats button:enabled:is(:hover, [aria-pressed="true"]) { background: var(--row); }
+.lb-stats button:focus-visible { outline-offset: -3px; border-radius: 17px; }
+.lb-total div + div, .lb-stats button + button { border-left: 1px solid var(--hair-strong); }
+.lb-total dd, .lb-stats b { display: flow-root; min-height: 1.4em; margin: 0; font-size: 19px; font-weight: 600; line-height: 1.4; letter-spacing: -0.01em; }
+.lb-total dt, .lb-stats span { color: var(--ink-mute); font-size: 13px; }
 .lb-heat { overflow-x: auto; scrollbar-width: none; }
 .lb-heat::-webkit-scrollbar { display: none; }
 .lb-heat svg { display: block; width: 100%; min-width: 720px; height: auto; }
@@ -250,15 +265,19 @@ html:has(#lbPerson[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .heat.lvl-2 { fill: var(--lvl-2); }
 .heat.lvl-3 { fill: var(--lvl-3); }
 .heat.lvl-4 { fill: var(--lvl-4); }
-.heat:is(:hover, .is-at) { stroke: rgba(255, 255, 255, 0.9); stroke-width: 1.2; }
+#lbPerson .heat { cursor: pointer; }
+.heat:is(:hover, .is-at, .is-picked) { stroke: rgba(255, 255, 255, 0.9); stroke-width: 1.2; }
+.heat { transition: opacity 0.2s; }
+.is-lit .heat:not(.is-on) { opacity: 0.22; }
 .heat-month { fill: var(--ink-mute); font-size: 11.5px; }
-.lb-legend { display: flex; align-items: center; justify-content: flex-end; gap: 5px; margin-top: 8px; color: var(--ink-mute); font-size: 12px; }
+.lb-legend { display: flex; align-items: center; gap: 5px; margin-left: auto; color: var(--ink-mute); font-size: 12px; font-weight: 400; letter-spacing: 0; }
 .lb-legend i { width: 10px; height: 10px; border-radius: 2.5px; background: var(--lvl-0); }
 .lb-legend i.lvl-1 { background: var(--lvl-1); }
 .lb-legend i.lvl-2 { background: var(--lvl-2); }
 .lb-legend i.lvl-3 { background: var(--lvl-3); }
 .lb-legend i.lvl-4 { background: var(--lvl-4); }
 .lb-shares { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 36px 40px; }
+#lbPerson .lb-shares h3 { margin-bottom: 8px; }
 .lb-share-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto 58px; align-items: center; gap: 7px 10px; padding: 9px 0; font-size: 14px; font-variant-numeric: tabular-nums; }
 .lb-share-row > span:nth-last-child(4) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lb-share-row > span:first-child:nth-last-child(4) { grid-column: span 2; }
@@ -266,6 +285,12 @@ html:has(#lbPerson[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .lb-share-row small { color: var(--ink-mute); font-size: 13px; text-align: right; }
 .lb-share-row u { grid-column: 1 / -1; height: 4px; overflow: hidden; border-radius: 2px; background: var(--row); }
 .lb-share-row u i { display: block; height: 100%; border-radius: 2px; background: color-mix(in srgb, var(--c) 78%, var(--ink)); }
+.lb-use { padding-top: 24px; }
+/* The day picked in the calendar. */
+.lb-use header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 18px; margin-bottom: 18px; color: var(--ink-mute); font-size: 14px; font-variant-numeric: tabular-nums; }
+#lbPerson .lb-use header h3 { margin: 0; color: var(--ink); }
+.lb-use header b { color: var(--ink); font-weight: 550; }
+.ranking .lb-use header button { align-self: center; min-height: 30px; margin-left: auto; padding: 0 12px; font-size: 13px; }
 
 /* ---------- Sharing and hints ---------- */
 #lbShare { width: min(720px, calc(100vw - 28px)); padding: 18px; border-radius: 20px; color: var(--ink); }
@@ -284,6 +309,9 @@ html:has(#lbPerson[open]) { overflow: hidden; scrollbar-gutter: stable; }
   .lb-standing { grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 20px 24px; }
   .lb-standing .lb-periods { grid-row: 1; grid-column: 1 / -1; justify-self: start; }
   .lb-shares { grid-template-columns: 1fr 1fr; }
+  .lb-profile { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .lb-total { grid-row: 2; grid-column: 1 / -1; grid-auto-columns: minmax(0, 1fr); margin: 0; }
+  .lb-total div:first-child { padding-left: 0; }
 }
 @media (max-width: 680px) {
   #lbSignIn { margin-left: 2px; padding: 0 12px; }
@@ -334,22 +362,33 @@ html:has(#lbPerson[open]) { overflow: hidden; scrollbar-gutter: stable; }
   #lbPerson > div { padding: 6px 16px max(28px, env(safe-area-inset-bottom)); }
   .lb-close { top: 14px; margin-right: 0; }
   .lb-profile { padding: 14px 0 22px; }
-  .lb-profile > div:nth-child(2) { max-width: calc(100% - 140px); }
-  .lb-actions { width: 100%; margin: 0; }
+  .lb-actions { grid-column: 1 / -1; margin: 0; }
+  .lb-total div { padding: 0 0 0 14px; }
+  .lb-activity .lb-heat { margin-inline: 14px; }
+  #lbPerson .lb-activity h3 { padding-inline: 14px; }
   .ranking .lb-actions .lb-button { flex: 1; min-height: 40px; }
-  .lb-standing { grid-template-columns: repeat(2, auto); padding: 20px 0; }
-  .lb-standing .lb-periods { justify-self: stretch; }
-  .lb-standing > div:nth-child(1) { grid-column: 1 / -1; }
+  /* The rank and how it moved share a row, and the days follow the figures. */
+  .lb-now { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 18px 28px; margin-bottom: 26px; padding-top: 20px; border-top: 1px solid var(--hair); font-variant-numeric: tabular-nums; }
+  .lb-standing, .lb-pair { display: contents; }
+  :is(.lb-now .lb-periods, .lb-gap, .lb-pair section:first-child) { grid-column: 1 / -1; }
+  .lb-now .lb-periods { grid-row: 1; justify-self: stretch; }
+  .lb-standing > div { grid-row: 3; }
+  .lb-standing > div:first-child { grid-row: 2; }
+  .lb-pair section + section { grid-row: 2; grid-column: 2; }
+  #lbPerson .lb-pair section + section h3 { min-height: 0; margin-bottom: 8px; color: var(--ink-mute); font-size: 13.5px; font-weight: 400; letter-spacing: 0; }
+  .lb-rise, .lb-pair section + section .is-chart { height: 44px; }
+  .lb-pair section + section .is-chart { margin-bottom: 24px; }
   .lb-standing b { font-size: 21px; }
-  .lb-pair, .lb-shares { grid-template-columns: minmax(0, 1fr); }
-  .lb-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 20px; padding: 18px 20px; text-align: left; }
-  .lb-stats div { padding: 0; }
-  .lb-stats .lb-ghost { margin-inline: 0; }
+  .lb-gap { margin: -6px 0 0; }
+  .lb-shares { grid-template-columns: minmax(0, 1fr); }
+  /* The calendar stays in sight when a day is picked. */
+  .lb-use { scroll-margin-top: 235px; }
   .lb-row > .lb-figure .lb-ghost { height: 8px; margin-block: 4px; }
   .lb-profile .lb-ghost.is-action { flex: 1; max-width: none; height: 40px; }
-  .lb-stats div:not(:nth-child(4n + 1)) { border-left: 0; }
-  .lb-card { padding: 16px 14px 14px; }
   .lb-daily > div > span { padding: 0 1px; }
+  .lb-legend { display: none; }
+  /* No room for both: the dates take the place of the heading. */
+  .lb-activity h3 > span:has(+ .lb-range:not(:empty)) { display: none; }
   .lb-heat svg { min-width: 860px; }
   .heat-month { font-size: 13px; }
 }

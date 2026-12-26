@@ -630,6 +630,49 @@ test('a personal page has streaks, a daily series and rank history', async (t) =
   assert.equal(body.periods.tokens.all.rank, 2);
 });
 
+test('a personal page tells what each day and each period was made of', async (t) => {
+  const service = await createService(t);
+  const ann = await service.join(1, 'ann', A);
+  await service.upload(ann, [source(A,
+    day('2026-11-30', { codex: 4000 }, { 'gpt-5': 4000 }),
+    day('2026-12-02', { claude: 1000 }, { 'claude-opus-4-5': 1000 }),
+    day('2026-12-22', { codex: 0 }, {}),
+    day(TODAY, { claude: 300, codex: 500 }, { 'claude-opus-4-5': 300, 'my-secret-model': 500 }))]);
+  await service.rebuild();
+  const { body } = await service.call('GET', '/v1/people/ann');
+  const names = (rows) => rows.map(({ name, tokens }) => [name, tokens]);
+  assert.equal(body.joined, '2026-12');
+  assert.deepEqual(body.days.map(([date, tokens, , , tools, models]) => [date, tokens, tools.map(row => row.slice(0, 2)), models.map(row => row.slice(0, 2))]), [
+    ['2026-11-30', 4000, [['codex', 4000]], [['gpt-5', 4000]]],
+    ['2026-12-02', 1000, [['claude', 1000]], [['claude-opus-4-5', 1000]]],
+    [TODAY, 800, [['codex', 500], ['claude', 300]], [['other', 500], ['claude-opus-4-5', 300]]]
+  ]);
+  const today = body.days.at(-1);
+  assert.deepEqual(today[6], ['input', 'output', 'cacheRead', 'cacheWrite', 'unclassified'].map(type => body.mixes.day.totals[type]));
+  assert.deepEqual(names(body.mixes.day.tools), [['codex', 500], ['claude', 300]]);
+  assert.deepEqual(names(body.mixes.month.tools), [['claude', 1300], ['codex', 500]]);
+  assert.deepEqual(names(body.tools), [['codex', 4500], ['claude', 1300]]);
+  assert.deepEqual(['day', 'week', 'month'].map(period => body.mixes[period].totals.messages), [6, 9, 12], 'a day with messages and no tokens counts for its week and month');
+  for (const { totals, models } of [...Object.values(body.mixes), body]) {
+    assert.equal(totals.input + totals.output + totals.cacheRead + totals.cacheWrite + totals.unclassified, totals.tokens);
+    assert.equal(models.reduce((sum, row) => sum + row.tokens, 0), totals.tokens);
+  }
+  assert.doesNotMatch(JSON.stringify(body), /secret/);
+
+  service.advance(86_400);
+  assert.deepEqual(Object.keys((await service.call('GET', '/v1/people/ann')).body.mixes), ['week', 'month'], 'nothing used today yet, also before the ranking is built again');
+});
+
+test('a tool that cost less than a cent in a day still has a cost', async (t) => {
+  const service = await createService(t);
+  const ann = await service.join(1, 'ann', A);
+  await service.upload(ann, [source(A, day(TODAY, { claude: 1200, codex: 1200 }, { 'gpt-5': 2400 }))]);
+  await service.rebuild();
+  const [[, , cost, , tools]] = (await service.call('GET', '/v1/people/ann')).body.days;
+  assert.ok(tools.every(([, , part]) => part > 0 && part < 0.005), JSON.stringify(tools));
+  assert.ok(Math.abs(tools.reduce((sum, [, , part]) => sum + part, 0) - cost) < 0.0002);
+});
+
 test('the history of someone new starts with today and makes a line after one night', async (t) => {
   const service = await createService(t);
   await service.rebuild();
