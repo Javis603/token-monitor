@@ -589,11 +589,15 @@ test('the rank index follows new scores and removes the last page when nobody re
     .map(row => [row.id, row.rank, row.tokens]);
   await service.rebuild();
   assert.deepEqual(await lookup(), [[424242, 1, 2000], [7, 2, 1000]]);
-  // The migration precedes the first rebuild. Both reads still use the published board.
-  sqlite.exec('DELETE FROM rank_index');
+  // A parts-only publisher can replace the rankings without touching this index.
+  sqlite.exec(`UPDATE meta SET value='parts-v1' WHERE key='board_format';
+    UPDATE rank_index SET ranks = X'FFFF'`);
+  for (const path of ['board', 'board?near=ann', 'people?ids=7', 'people/ann']) {
+    assert.equal((await service.call('GET', '/v1/' + path)).status, 503, path);
+  }
+  await service.tick();
   assert.deepEqual(await lookup(), [[424242, 1, 2000], [7, 2, 1000]]);
   assert.equal((await service.call('GET', '/v1/people/ann')).body.periods.tokens.day.rank, 2);
-  await service.rebuild();
   service.advance(600);
   await service.upload(ann, [source(A, usage(3000))]);
   await service.rebuild();
@@ -605,12 +609,61 @@ test('the rank index follows new scores and removes the last page when nobody re
   assert.deepEqual(await lookup(), []);
 });
 
-test('the last ranking remains readable between the migration and the first rebuild', async (t) => {
+test('deleting an account without updating the index cannot leave its id in a page', async (t) => {
   const service = await createService(t);
-  service.db.sqlite.prepare("INSERT INTO boards (key, sort, built_at, data) VALUES ('month','tokens',1,?)")
+  const { sqlite } = service.db;
+  for (const id of [1, 2]) {
+    const key = await service.join(id, 'user' + id, A);
+    await service.upload(key, [source(A, usage(100 * id))]);
+  }
+  await service.rebuild();
+  sqlite.exec('DELETE FROM accounts WHERE id = 1');
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM rank_index').get().n, 0);
+  assert.equal((await service.call('GET', '/v1/people?ids=1,2')).status, 503);
+  await service.tick();
+  const { rows } = (await service.call('GET', '/v1/people?ids=1,2')).body;
+  assert.deepEqual(rows.map(row => [row.id, row.rank]), [[2, 1]]);
+});
+
+test('only a complete scheduled publication makes rankings readable after a format change', async (t) => {
+  const service = await createService(t);
+  const { sqlite } = service.db;
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  const publishOldBoard = () => sqlite.prepare("INSERT INTO boards (key, sort, built_at, data) VALUES ('month','tokens',1,?)")
     .run(JSON.stringify({ ids: [1, 2], t: [100, 200], c: [10000, 20000], u: [0, 0], prev: [0, 0] }));
-  const { people, tokens, cost } = (await service.call('GET', '/v1/board')).body;
-  assert.deepEqual([people, tokens, cost], [2, 300, 0.03]);
+  const unavailable = async () => {
+    for (const path of ['board', 'board?near=ann', 'people?ids=1', 'people/ann']) {
+      const result = await service.call('GET', '/v1/' + path);
+      assert.equal(result.status, 503, path);
+      assert.equal(result.headers.get('cache-control'), 'no-store');
+      assert.equal(result.headers.get('retry-after'), '60');
+    }
+  };
+  assert.equal((await service.call('GET', '/v1/board')).status, 503);
+  publishOldBoard();
+  await unavailable();
+  await service.tick();
+  const { BOARD_FORMAT } = await load('boards.js');
+  assert.equal((await service.call('GET', '/v1/board')).headers.get('x-board-format'), BOARD_FORMAT);
+  const page = async () => (await service.call('GET', '/v1/board')).body;
+  assert.equal((await page()).people, 1);
+  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM boards WHERE key='month' AND sort='tokens'").get().n, 0);
+
+  // A writer with no format marker can publish again or remove an id without fixing totals.
+  publishOldBoard();
+  await unavailable();
+  await service.tick();
+  sqlite.exec(`UPDATE boards SET data = json_remove(data, '$.ids[0]') WHERE key='month:0' AND sort='tokens'`);
+  await unavailable();
+  await service.tick();
+  assert.equal((await page()).tokens, 100);
+  sqlite.exec("UPDATE meta SET value='other' WHERE key='board_format'");
+  service.interrupt('before', () => { throw new Error('stopped'); });
+  await assert.rejects(service.rebuild(), /stopped/);
+  await unavailable();
+  await service.tick();
+  assert.deepEqual((await page()).rows.map(row => [row.id, row.rank]), [[1, 1]]);
 });
 
 test('the scheduled job ranks people without anyone asking', async (t) => {
@@ -985,7 +1038,7 @@ test('someone who leaves while the ranking is built is not put back', async (t) 
     return key;
   };
   const [ann, bob, cy] = [await join(1, 'ann'), await join(2, 'bob'), await join(3, 'cy')];
-  const ranked = () => JSON.parse(service.db.sqlite.prepare("SELECT data FROM boards WHERE key = 'month' AND sort = 'tokens'").get().data).ids;
+  const ranked = () => JSON.parse(service.db.sqlite.prepare("SELECT data FROM boards WHERE key = 'month:0' AND sort = 'tokens'").get().data).ids;
   service.interrupt('before', () => service.call('DELETE', '/v1/me', { key: ann }));
   await service.rebuild();
   assert.deepEqual(ranked(), [3, 2]);
@@ -1008,7 +1061,7 @@ test('a ranking built from before someone left is never stored, even when the jo
     service.interrupt('before', () => { throw new Error('stopped'); });
   });
   await assert.rejects(service.rebuild(), /stopped/);
-  assert.deepEqual(JSON.parse(service.db.sqlite.prepare("SELECT data FROM boards WHERE key = 'month' AND sort = 'tokens'").get().data).ids, [2]);
+  assert.deepEqual(JSON.parse(service.db.sqlite.prepare("SELECT data FROM boards WHERE key = 'month:0' AND sort = 'tokens'").get().data).ids, [2]);
 });
 
 test('hiding an account survives deleting and joining again', async (t) => {

@@ -1,6 +1,6 @@
 import { handleMe } from './account.js';
 import { accountPage, exchangeCode, gitHubCallback, joinedPage, loginPage, requireKey, signOut, webSignIn } from './auth.js';
-import { PUBLIC_TAG, rebuildBoards } from './boards.js';
+import { BOARD_FORMAT, PUBLIC_TAG, rebuildBoards } from './boards.js';
 import { deskPage } from './desk.js';
 import { HttpError, errorResponse, json, networkOf } from './http.js';
 import { reportHeld } from './notify.js';
@@ -15,7 +15,7 @@ const PUBLIC_CACHE = { 'cache-control': 'public, max-age=30, stale-while-revalid
 const PRICE_CRON = '40 19 * * *';
 
 const signedIn = (handler) => async (call) => json(200, await handler(call, await requireKey(call.request, call.env.LEADERBOARD, call.now)));
-const publicRead = (handler) => async ({ url, env, now, part }) => json(200, await handler(url, env.LEADERBOARD, now, part), PUBLIC_CACHE);
+const publicRead = (handler, headers = PUBLIC_CACHE) => async ({ url, env, now, part }) => json(200, await handler(url, env.LEADERBOARD, now, part), headers);
 
 // Each address, the methods it takes and what answers it. `part` is what its pattern picks out.
 const ROUTES = [
@@ -32,7 +32,7 @@ const ROUTES = [
     ? await exchangeCode(request, env, now)
     : await signOut(request, env.LEADERBOARD))],
   [/^\/v1\/me$/, 'GET PATCH DELETE', signedIn(({ request, env, ctx }, key) => handleMe(request, env, ctx, key))],
-  [/^\/v1\/board$/, 'GET', publicRead(getBoard)],
+  [/^\/v1\/board$/, 'GET', publicRead(getBoard, { ...PUBLIC_CACHE, 'x-board-format': BOARD_FORMAT })],
   [/^\/v1\/people$/, 'GET', publicRead(getPeople)],
   [/^\/v1\/people\/([a-z\d][a-z\d_-]{0,49})$/i, 'GET', publicRead((_url, db, now, login) => getPerson(login, db, now))],
   [/^\/v1\/search$/, 'GET', publicRead(search)],
