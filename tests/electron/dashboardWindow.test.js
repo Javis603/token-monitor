@@ -6028,20 +6028,20 @@ test('opening a reconciled drawer after session detail removes the previous summ
   }
 });
 
-test('leaving a rebuilt Trends legend restores the pinned series on an unchanged chart', () => {
+test('entering a gap or leaving a rebuilt Trends legend restores the pinned series on an unchanged chart', () => {
   const state = { soloKey: null };
   const segments = ['cursor', 'opencode'].map(series => ({
     dataset: { series }, classList: { toggle(name, value) { this[name] = value; } }
   }));
   let row;
-  const legend = { querySelectorAll: () => [row] };
+  const legend = { querySelectorAll: () => [row], closest: () => null };
   const render = dashboardFunction('renderLegend', '\nfunction renderDailyLedger', {
     state, els: { legend, chart: { querySelectorAll: () => segments } },
     withPreservedFocus: (_root, _selector, _key, update) => update(),
     escapeHtml: String, formatCompact: String, colorFor: () => '#000000', applySwatchColors() {}
   });
   const refresh = (keys = ['opencode', 'cursor']) => {
-    row = { dataset: { legendKey: 'opencode' }, addEventListener(name, handler) { this[name] = handler; } };
+    row = { dataset: { legendKey: 'opencode' }, contains: node => node === row, addEventListener() {} };
     render({ keys, bars: [{ segments: keys.map(key => ({ key, value: 1 })) }] });
   };
   const dimmed = () => segments.map(seg => seg.classList['is-dimmed']);
@@ -6051,8 +6051,14 @@ test('leaving a rebuilt Trends legend restores the pinned series on an unchanged
   for (const key of [null, 'cursor']) {
     state.soloKey = key;
     refresh();
-    row.mouseenter();
+    legend.onmouseover({ target: { closest: () => row }, relatedTarget: legend });
     assert.match(legend.innerHTML, /aria-pressed="false"/);
+    assert.deepEqual(dimmed(), [true, false]);
+    const previousRow = row;
+    refresh();
+    legend.onmouseover({ target: legend, relatedTarget: previousRow });
+    assert.deepEqual(dimmed(), [false, key !== null]);
+    legend.onmouseover({ target: { closest: () => row }, relatedTarget: legend });
     assert.deepEqual(dimmed(), [true, false]);
     refresh();
     legend.onmouseleave();

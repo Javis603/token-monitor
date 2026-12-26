@@ -911,12 +911,14 @@ function renderLegend(model, daily) {
         seg.classList.toggle('is-dimmed', key != null && seg.dataset.series !== key);
       });
     };
-    // A refresh replaces rows without firing mouseleave on the old one.
-    // The legend itself survives even when the SVG markup is cached.
+    // A refresh can remove the hovered row without firing mouseleave.
+    // Handle gaps on the persistent legend even when the SVG is reused.
+    els.legend.onmouseover = event => {
+      const row = event.target.closest('.dash-legend-row');
+      if (!row || !row.contains(event.relatedTarget)) highlight(row?.dataset.legendKey ?? state.soloKey);
+    };
     els.legend.onmouseleave = () => highlight(state.soloKey);
     els.legend.querySelectorAll('.dash-legend-row').forEach((row) => {
-      row.addEventListener('mouseenter', () => highlight(row.dataset.legendKey));
-      row.addEventListener('mouseleave', () => highlight(state.soloKey));
       row.addEventListener('click', () => {
         const key = row.dataset.legendKey;
         state.soloKey = state.soloKey === key ? null : key;
