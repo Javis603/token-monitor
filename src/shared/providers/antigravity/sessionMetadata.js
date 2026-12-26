@@ -204,21 +204,25 @@ function catalogTime(value) {
   return typeof value === 'string' ? Date.parse(value.replace(' ', 'T')) : NaN;
 }
 
+const subagentColumns = ['parent_conversation_id', 'agent_name'];
+
 function readTurn(row) {
-  const inputAt = catalogTime(row.last_user_input_time);
+  const inputAt = Math.max(0, catalogTime(row.last_user_input_time) || 0);
+  const isSubagent = subagentColumns.some((column) => typeof row[column] === 'string' && row[column].trim());
+  // A subagent can finish without a user prompt. Use the catalog timestamp to
+  // order those status readings without exposing it as prompt activity.
+  const observedAt = inputAt || (isSubagent ? Math.max(0, catalogTime(row.last_modified_time) || 0) : 0);
   if (row.status === 'CASCADE_RUN_STATUS_RUNNING') {
-    return { turnEnded: false, inputAt: inputAt > 0 ? inputAt : 0 };
+    return { turnEnded: false, inputAt, observedAt };
   }
-  // The catalog also contains idle conversations that have never had a local
-  // turn. Antigravity stores a year-1 timestamp when it has no user input.
-  if (row.status === 'CASCADE_RUN_STATUS_IDLE' && row.not_fully_idle === 0 && inputAt > 0) {
-    return { turnEnded: true, inputAt };
+  if (row.status === 'CASCADE_RUN_STATUS_IDLE' && row.not_fully_idle === 0 && observedAt > 0) {
+    return { turnEnded: true, inputAt, observedAt };
   }
   return null;
 }
 
 function rememberTurn(turns, id, turn) {
-  if (turn && turn.inputAt > (turns.get(id)?.inputAt ?? -1)) turns.set(id, turn);
+  if (turn && turn.observedAt > (turns.get(id)?.observedAt ?? -1)) turns.set(id, turn);
 }
 
 function canReadTurns(dbPath) {
@@ -242,8 +246,11 @@ function readRecentTurns(home, deps, now) {
       let db;
       try {
         db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+        const columns = new Set(db.prepare('PRAGMA table_info(conversation_summaries)').all().map((column) => column.name));
+        const fields = ['conversation_id', 'status', 'not_fully_idle', 'last_user_input_time', 'last_modified_time',
+          ...subagentColumns.filter((column) => columns.has(column))];
         const rows = db.prepare(`
-          SELECT conversation_id, status, not_fully_idle, last_user_input_time, last_modified_time
+          SELECT ${fields.join(', ')}
           FROM conversation_summaries
           WHERE status = 'CASCADE_RUN_STATUS_RUNNING'
             OR julianday(last_user_input_time) >= julianday(?1)
@@ -312,7 +319,7 @@ function readSummaries(dbPath, sqlite, wantedIds) {
     }
 
     const optional = [
-      'parent_conversation_id', 'agent_name', 'status', 'not_fully_idle', 'last_user_input_time'
+      ...subagentColumns, 'status', 'not_fully_idle', 'last_user_input_time', 'last_modified_time'
     ].filter((name) => columns.has(name));
     let stmt = null;
     let parentLinkStmt = null;

@@ -18,6 +18,7 @@ const { watchIgnoreMatcher } = require('../../src/shared/watchPolicy');
 const {
   cleanTitle,
   antigravityConversationSummaryCandidates,
+  readRecentTurns,
   resolveSessionMetadata
 } = require('../../src/shared/providers/antigravity/sessionMetadata');
 
@@ -526,6 +527,41 @@ test('Antigravity scopedHome ignores both host overrides and decodes WSL workspa
   assert.equal(session.title, 'WSL title');
   assert.equal(session.projectId, projectIdentity('/home/wsl/project name').projectId);
   assert.equal(session.projectLabel, 'project name');
+});
+
+test('Antigravity ends a fully idle subagent with no user input without advancing activity', { skip: !sqlite }, (t) => {
+  const store = summaryStore(t);
+  const now = Date.parse('2026-10-09T09:00:30Z');
+  const modified = '2026-10-09T09:00:20Z';
+  for (const id of ['child', 'empty', 'pending', 'running']) store.put.run(id, id, '', null, modified);
+  store.db.exec(`
+    ALTER TABLE conversation_summaries ADD COLUMN parent_conversation_id TEXT;
+    ALTER TABLE conversation_summaries ADD COLUMN agent_name TEXT;
+    ALTER TABLE conversation_summaries ADD COLUMN status TEXT;
+    ALTER TABLE conversation_summaries ADD COLUMN not_fully_idle INTEGER;
+    ALTER TABLE conversation_summaries ADD COLUMN last_user_input_time TEXT;
+  `);
+  const update = store.db.prepare(`UPDATE conversation_summaries SET parent_conversation_id = ?, agent_name = ?,
+    status = ?, not_fully_idle = ?, last_user_input_time = '0001-01-01 00:00:00+00:00' WHERE conversation_id = ?`);
+  update.run('parent', 'browser', 'CASCADE_RUN_STATUS_IDLE', 0, 'child');
+  update.run(null, null, 'CASCADE_RUN_STATUS_IDLE', 0, 'empty');
+  update.run('parent', 'browser', 'CASCADE_RUN_STATUS_IDLE', 1, 'pending');
+  update.run('parent', 'browser', 'CASCADE_RUN_STATUS_RUNNING', 1, 'running');
+
+  const metadata = resolveSessionMetadata(new Set(['child', 'empty', 'pending', 'running']), {
+    home: store.home, deps: store.deps, now
+  });
+  const recent = readRecentTurns(store.home, store.deps, now);
+  assert.equal(metadata.get('child')?.turnEnded, true);
+  assert.equal(metadata.get('child')?.lastUsedAt, undefined);
+  assert.equal(recent.get('child')?.turnEnded, true);
+  assert.equal(recent.get('child')?.inputAt, 0);
+  for (const id of ['empty', 'pending']) {
+    assert.equal(metadata.get(id)?.turnEnded, undefined);
+    assert.equal(recent.has(id), false);
+  }
+  assert.equal(metadata.get('running')?.turnEnded, false);
+  assert.equal(recent.get('running')?.turnEnded, false);
 });
 
 test('Antigravity catalog renames preserve transcript activity, turn state and project attribution', { skip: !sqlite }, (t) => {
