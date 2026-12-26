@@ -7,7 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { connectLeaderboard, leaderboardUrl } = require('../../src/electron/leaderboard/index.mts');
 const domApi = require('../../src/electron/renderer/domReconcile');
-const { costFormatter, createLeaderboardView, latestDay, noticeKey, rankLine } = require('../../src/electron/renderer/leaderboardView');
+const { costFormatter, createLeaderboardView, dailyMix, figureDays, latestDay, mixOf, noticeKey, rankLine } = require('../../src/electron/renderer/leaderboardView');
 const { translate } = require('../../src/electron/renderer/i18n');
 const { Element } = require('../helpers/notchPanel');
 
@@ -84,6 +84,48 @@ test('costs keep cents only while they are small in the currency shown', () => {
   assert.deepEqual([3171.54, 100, 64.877, 0].map(format), ['$3,172', '$100', '$64.88', '$0.00']);
   currency = 'HKD';
   assert.match(format(64.877), /^HK\$\d{3}$/);
+});
+
+/** @type {(date: string, tokens: number, tools?: [string, number, number][]) => any[]} */
+const personDay = (date, tokens, tools = [['codex', tokens, tokens / 100]]) => [date, tokens, tokens / 100, 3, tools, [['gpt', tokens, tokens / 100]], [1, 2, 3, 4, 5]];
+
+test('a period and a picked day are made of the same parts', () => {
+  const month = { totals: { tokens: 9 }, tools: [], models: [] };
+  const detail = { totals: { tokens: 12 }, tools: [], models: [], mixes: { month }, days: [personDay('2026-07-30', 100)] };
+  assert.equal(mixOf(detail, 'all'), detail);
+  assert.equal(mixOf(detail, 'month'), month);
+  assert.equal(mixOf(detail, 'day'), undefined, 'nothing used in this period');
+  assert.deepEqual(mixOf(detail, 'month', '2026-07-30'), {
+    totals: { tokens: 100, cost: 1, messages: 3, input: 1, output: 2, cacheRead: 3, cacheWrite: 4, unclassified: 5 },
+    tools: [{ name: 'codex', tokens: 100, cost: 1 }], models: [{ name: 'gpt', tokens: 100, cost: 1 }]
+  });
+  assert.equal(mixOf(detail, 'month', '2026-07-29').totals.tokens, 0, 'a day without usage');
+});
+
+test('the daily chart covers thirty days and groups all but the largest names', () => {
+  const names = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const rows = names.map((name, index) => [name, 60 - index * 10, index]);
+  const chart = (used, metric = 'tokens') => dailyMix({
+    today: '2026-07-30', tools: names.map(name => ({ name })),
+    days: [personDay('2026-06-30', 999, [['old', 999, 1]]), personDay('2026-07-30', 210, used)]
+  }, 'tools', metric, () => '#abc');
+  const { days, names: shown, colors, most } = chart(rows);
+  assert.deepEqual([days.length, days[0].date, days[0].total, days.at(-1).date, most], [30, '2026-07-01', 0, '2026-07-30', 210]);
+  assert.deepEqual(shown, ['a', 'b', 'c', 'd', 'other']);
+  assert.deepEqual(days.at(-1).parts, [['a', 60], ['b', 50], ['c', 40], ['d', 30], ['other', 30]]);
+  assert.equal(new Set(['a', 'b', 'c', 'd'].map(name => colors.get(name))).size, 4, 'one brand, four shades');
+  assert.deepEqual(chart(rows.slice(0, 5)).names, ['a', 'b', 'c', 'd', 'e'], 'a single name left over keeps its own');
+  assert.deepEqual(chart(rows, 'cost').names, ['f', 'e', 'd', 'c', 'other']);
+});
+
+test('each figure below the calendar points at its own days', () => {
+  const days = ['2026-07-20', '2026-07-21', '2026-07-22', '2026-07-29', '2026-07-30'].map((date, index) => personDay(date, index));
+  const [all, current, longest, peak] = figureDays({ days, streak: { current: 2, longest: 3 }, peak: { date: '2026-07-30' } });
+  assert.equal(all.length, 5);
+  assert.deepEqual([current, longest, peak], [['2026-07-29', '2026-07-30'], ['2026-07-20', '2026-07-21', '2026-07-22'], ['2026-07-30']]);
+  // The current run began before the calendar does, and the best day is older than it.
+  assert.deepEqual(figureDays({ days, streak: { current: 400, longest: 400 }, peak: { date: '2025-01-01' } }).slice(1), [current, current, []]);
+  assert.deepEqual(figureDays({ days, streak: { current: 0, longest: 90 }, peak: { date: '' } }).slice(1), [[], [], []]);
 });
 
 test('the rank line puts the best rank on top and needs two points', () => {
