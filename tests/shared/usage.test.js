@@ -2233,3 +2233,51 @@ test('disabled retained History stays incomplete after re-enabling until a fresh
     assert.equal(api.aggregateHistory([refreshed]).summary.activeDaysComplete, true);
   }
 });
+
+test('normalizeSessionEntry matches single-session normalizePeriod across edge cases', () => {
+  const now = Date.parse('2026-07-09T08:00:00.000Z');
+  const samples = [
+    ['codex:s1', { client: 'codex', sessionId: 's1', totalTokens: 50, contextTokens: 123, contextWindow: 0 }],
+    ['codex:s2', { client: 'codex', sessionId: 's2', totalTokens: 50, turnEnded: false, waitingForInput: true }],
+    ['codex:s3', { client: 'codex', sessionId: 's3', totalTokens: 50, turnEnded: true }],
+    ['codex:s4', { client: 'codex', sessionId: 's4', totalTokens: 50, lastUsedAt: '2026-07-09T07:59:00.000Z', turnEnded: false, archived: true }],
+    ['claude:s5', { client: 'claude', sessionId: 's5', totalTokens: 50, liveActivity: { state: 'waiting', observedAt: '2026-07-09T08:05:00.000Z' } }],
+    ['claude:s6', { client: 'claude', sessionId: 's6', totalTokens: 50, liveActivity: { state: 'waiting', observedAt: '2026-07-09T07:59:55.000Z' } }],
+    ['reasonix:bad', { client: ' ReAsOnIx ', sessionId: 'bad', totalTokens: 50 }],
+    ['other:bad', { client: 'claude', sessionId: 'REASONIX-STATS:foo', totalTokens: 50 }]
+  ];
+  for (const api of [require('../../src/shared/usage'), require('../../worker/src/shared/usage')]) {
+    for (const [key, raw] of samples) {
+      const viaPeriod = Object.values(api.normalizePeriod({ sessions: { [key]: raw } }, { nowMs: now }).sessions)[0] || null;
+      const direct = api.normalizeSessionEntry(raw, key, now);
+      assert.deepEqual(direct, viaPeriod, key);
+    }
+    // Colliding aliases in one period must still merge accurately.
+    const merged = api.normalizePeriod({
+      sessions: {
+        'micode:same': { client: 'micode', sessionId: 'same', totalTokens: 10, archived: true, models: { a: 10 } },
+        'mimo:same': { client: 'mimo', sessionId: 'same', totalTokens: 20, models: { b: 20 } }
+      }
+    });
+    assert.equal(merged.sessions['mimo:same'].totalTokens, 30);
+    assert.equal(merged.sessions['mimo:same'].archived, undefined);
+    assert.deepEqual(merged.sessions['mimo:same'].models, { a: 10, b: 20 });
+
+    // Truncating on a space boundary must stay idempotent without a second merge pass.
+    const boundaryTitle = `${'a'.repeat(159)} b`;
+    const once = api.normalizePeriod({ sessions: { 'codex:t': { client: 'codex', sessionId: 't', totalTokens: 1, title: boundaryTitle } } });
+    const twice = api.normalizePeriod(once);
+    assert.equal(once.sessions['codex:t'].title, 'a'.repeat(159));
+    assert.deepEqual(twice, once);
+  }
+});
+
+test('projectKey fast ASCII path preserves Unicode NFC normalization parity', () => {
+  const { canonicalProjectKey, deterministicProjectLabel } = require('../../src/shared/projectKey');
+  const nfd = 'Cafe\u0301';
+  const nfc = 'Caf\u00e9';
+  assert.equal(canonicalProjectKey(nfd), canonicalProjectKey(nfc));
+  assert.equal(deterministicProjectLabel(nfd, nfc), nfc);
+  assert.equal(canonicalProjectKey('  My-Repo  '), 'my-repo');
+  assert.equal(deterministicProjectLabel('Repo', 'Repo'), 'Repo');
+});

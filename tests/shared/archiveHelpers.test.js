@@ -72,12 +72,36 @@ test('numberValue coerces unusable input to zero', () => {
 });
 
 test('cloneJson detaches nested values from the source', () => {
-  const source = { periods: { today: { clients: { codex: 1 } } } };
+  const source = {
+    periods: { today: { clients: { codex: 1 } } },
+    omitted: undefined,
+    fn: () => {},
+    nan: NaN,
+    inf: Infinity,
+    when: new Date('2026-06-07T00:00:00.000Z'),
+    arr: [1, undefined, NaN, { keep: true, drop: undefined }],
+    nullProto: Object.assign(Object.create(null), { a: 2 })
+  };
   const copy = cloneJson(source);
 
+  assert.deepEqual(copy, JSON.parse(JSON.stringify(source)));
+  assert.equal(Object.getPrototypeOf(copy.nullProto), Object.prototype);
   copy.periods.today.clients.codex = 99;
   assert.equal(source.periods.today.clients.codex, 1);
   assert.deepEqual(cloneJson(null), {});
+
+  // toJSON() runs at most once per position (matching JSON.stringify) and own
+  // `__proto__` keys remain enumerable data properties on Object.prototype.
+  const selfReturning = { n: 1, toJSON() { return this; } };
+  const chainedToJson = { toJSON() { return { n: 2, toJSON() { return { n: 99 }; } }; } };
+  const protoHolder = Object.create(null);
+  protoHolder.__proto__ = { totalTokens: 42 };
+  const edgeSource = { a: selfReturning, b: chainedToJson, projects: protoHolder };
+  const edgeCopy = cloneJson(edgeSource);
+  assert.deepEqual(edgeCopy, JSON.parse(JSON.stringify(edgeSource)));
+  assert.equal(Object.getPrototypeOf(edgeCopy.projects), Object.prototype);
+  assert.equal(Object.prototype.hasOwnProperty.call(edgeCopy.projects, '__proto__'), true);
+  assert.deepEqual(edgeCopy.projects['__proto__'], { totalTokens: 42 });
 });
 
 test('canonical projection shares read-only rows while isolating mutable maps and partial periods', () => {

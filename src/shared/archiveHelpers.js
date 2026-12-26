@@ -54,10 +54,49 @@ function localMonth(dateValue) {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}`;
 }
 
-// A JSON round-trip, so callers get a detached copy with the archive's own wire
-// shape: undefined keys and non-plain values are dropped rather than aliased.
+// Structural clone with JSON round-trip semantics: drops undefined/function/symbol
+// properties, converts non-finite numbers and omitted array slots to null, invokes
+// toJSON() at most once per serialization position, preserves own `__proto__` data
+// properties, and returns detached Object.prototype containers without serializing
+// and re-parsing large objects through JSON strings.
+function cloneJsonPlain(value) {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'object') return undefined;
+  if (Array.isArray(value)) {
+    const copy = new Array(value.length);
+    for (let i = 0; i < value.length; i += 1) {
+      const item = cloneJsonValue(value[i], String(i));
+      copy[i] = item === undefined ? null : item;
+    }
+    return copy;
+  }
+  const copy = {};
+  for (const key in value) {
+    if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+    const cloned = cloneJsonValue(value[key], key);
+    if (cloned !== undefined) {
+      if (key === '__proto__') {
+        Object.defineProperty(copy, key, { value: cloned, writable: true, enumerable: true, configurable: true });
+      } else {
+        copy[key] = cloned;
+      }
+    }
+  }
+  return copy;
+}
+
+function cloneJsonValue(value, key = '') {
+  const resolved = value !== null && typeof value === 'object' && typeof value.toJSON === 'function'
+    ? value.toJSON(key)
+    : value;
+  return cloneJsonPlain(resolved);
+}
+
+// A JSON-equivalent detached copy: undefined keys and non-plain values are
+// dropped rather than aliased.
 function cloneJson(value) {
-  return JSON.parse(JSON.stringify(value || {}));
+  return cloneJsonValue(value || {});
 }
 
 // Collector summaries contain canonical JSON session rows. Archive replay only

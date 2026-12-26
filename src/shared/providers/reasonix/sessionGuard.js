@@ -12,21 +12,33 @@
   const REASONIX_STATS_CLIENT = 'reasonix-stats';
   const REASONIX_NAMESPACE = 'reasonix:';
   const REASONIX_STATS_NAMESPACE = 'reasonix-stats:';
+  const REASONIX_RE = /reasonix/i;
 
   function normalized(value) {
     return String(value || '').trim().toLowerCase();
   }
 
+  function maybeReasonix(value, minLength) {
+    if (typeof value === 'string') return value.length >= minLength && REASONIX_RE.test(value);
+    return value != null && value !== '' && REASONIX_RE.test(String(value));
+  }
+
   function isReasonixSyntheticSession(session, key = '') {
-    const client = normalized(session?.client);
-    const sessionId = normalized(session?.sessionId || session?.session_id);
-    const sessionKey = normalized(key);
-    return client === REASONIX_CLIENT
-      || client === REASONIX_STATS_CLIENT
-      || sessionId.startsWith(REASONIX_STATS_NAMESPACE)
-      || sessionId.startsWith(REASONIX_NAMESPACE)
-      || sessionKey.startsWith(REASONIX_NAMESPACE)
-      || sessionKey.includes(REASONIX_STATS_NAMESPACE);
+    const rawClient = session?.client;
+    if (maybeReasonix(rawClient, REASONIX_CLIENT.length)) {
+      const client = normalized(rawClient);
+      if (client === REASONIX_CLIENT || client === REASONIX_STATS_CLIENT) return true;
+    }
+    const rawId = session?.sessionId || session?.session_id;
+    if (maybeReasonix(rawId, REASONIX_NAMESPACE.length)) {
+      const sessionId = normalized(rawId);
+      if (sessionId.startsWith(REASONIX_STATS_NAMESPACE) || sessionId.startsWith(REASONIX_NAMESPACE)) return true;
+    }
+    if (key && maybeReasonix(key, REASONIX_NAMESPACE.length)) {
+      const sessionKey = normalized(key);
+      if (sessionKey.startsWith(REASONIX_NAMESPACE) || sessionKey.includes(REASONIX_STATS_NAMESPACE)) return true;
+    }
+    return false;
   }
 
   function filterReasonixSyntheticSessions(sessions) {
