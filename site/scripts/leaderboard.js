@@ -619,7 +619,7 @@ function dailyBars(detail) {
   });
   const most = Math.max(...days.map(day => day[column])) || 1;
   const bar = (day, index) => h("span", { "data-tip": [`${dayLabel(day[0])}\t${short(day[column])}`, ...parts[index].map(([name, value]) => `${nameFor(name)}\t${short(value)}`)].join("\n") },
-    h("i", { style: { height: `${day[column] / most * 100}%` } }, parts[index].map(([name, value]) => h("u", { style: { "flex-grow": value, "--c": colors.get(name) || "var(--ink-mute)" } }))));
+    h("i", { style: { height: `${day[column] / most * 100}%` } }, parts[index].map(([name, value]) => h("u", { style: { "flex-grow": value / day[column] * 100, "--c": colors.get(name) || "var(--ink-mute)" } }))));
   const names = [...own, ...(parts.some(list => list.some(([name]) => name === "other")) ? ["other"] : [])];
   return h("div", { class: "lb-daily" }, h("div", { "data-focus": "daily", ...stepped(say("daily")) }, days.map(bar)),
     h("p", {}, h("span", {}, dayLabel(days[0][0])), h("span", {}, dayLabel(days.at(-1)[0]))),
