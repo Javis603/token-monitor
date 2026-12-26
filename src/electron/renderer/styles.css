@@ -13105,7 +13105,6 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-figures b { color: var(--text); font-size: 0.78125rem; font-weight: 500; }
 .leaderboard-figures > .ghost-bar { justify-self: end; margin-block: 4px; }
 .leaderboard-ghost-total { display: block; width: 72px; height: 0.72em; margin-block: 0.14em; border-radius: 8px; }
-.leaderboard-ghost-plot { height: auto; aspect-ratio: 310 / 46; }
 .leaderboard-ghost-share { display: flex; align-items: center; justify-content: space-between; height: 24px; }
 .leaderboard-ghost-lines { display: grid; gap: 7px; padding: 4px 0; }
 .leaderboard-row.is-ghost .leaderboard-rank { opacity: 0.55; }
@@ -13140,7 +13139,20 @@ button[data-icon=""]::before { content: none; }
 :is(.leaderboard-bar, .leaderboard-sent-row) > .dot { justify-self: center; }
 .leaderboard-bar u { height: 5px; overflow: hidden; border-radius: 3px; background: rgba(var(--overlay-rgb), 0.08); }
 .leaderboard-bar u i { display: block; height: 100%; border-radius: 3px; background: color-mix(in srgb, var(--leaderboard-tool) 58%, light-dark(#a0a0a0, var(--text))); }
-.leaderboard-panel .leaderboard-github { display: inline-flex; align-self: flex-start; align-items: center; gap: 7px; margin: 14px 0 6px; }
+.leaderboard-who > span { display: flex; flex-wrap: wrap; gap: 0 10px; }
+.leaderboard-panel .leaderboard-github { display: inline-flex; align-items: center; gap: 5px; padding: 0; color: inherit; font: inherit; }
+.leaderboard-panel .leaderboard-github:hover { color: var(--text); }
+.leaderboard-github .about-settings-github-mark { width: 12px; height: 12px; }
+.leaderboard-heatmap .heat { cursor: pointer; transition: opacity 0.2s; }
+.leaderboard-heatmap .heat.is-picked { stroke: var(--text); stroke-width: 1.2; }
+.leaderboard-heatmap .heat:focus-visible { outline: none; stroke: var(--accent); stroke-width: 2; }
+.leaderboard-heatmap.is-lit .heat:not(.is-on) { opacity: 0.22; }
+.leaderboard-picked { display: flex; align-items: baseline; gap: 14px; margin-top: 14px; color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+.leaderboard-picked b { color: var(--text); font-weight: 600; }
+.leaderboard-picked .leaderboard-link { margin-left: auto; }
+.leaderboard-section > .leaderboard-mine { min-height: 48px; }
+.leaderboard-people + .leaderboard-move { align-self: flex-end; padding-bottom: 8px; }
+.leaderboard-section:has(> .leaderboard-mine) + .leaderboard-facts { margin-top: 10px; padding-top: 0; }
 /* As in Settings: the control sits on the title's line, the note runs below both,
    and only the switch itself can be clicked. */
 .leaderboard-option { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: center; gap: 2px 14px; padding: 10px 0; border-top: 1px solid var(--row-divider); color: var(--text); font-size: 0.75rem; overflow-wrap: anywhere; }

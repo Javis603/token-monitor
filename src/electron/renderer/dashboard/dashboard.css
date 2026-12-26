@@ -3757,11 +3757,42 @@ body.flat .dash-drawer {
 .leaderboard-mix-icons .row-icon { width: 13px; height: 13px; }
 .leaderboard-mix-bar { display: flex; flex: 1; gap: 2px; height: 5px; text-decoration: none; }
 .leaderboard-mix-bar i { flex: 1 1 0; min-width: 2px; border-radius: 3px; background: color-mix(in srgb, var(--leaderboard-tool) 58%, light-dark(#a0a0a0, var(--text))); }
-.leaderboard-panel > .dash-cards { grid-template-columns: repeat(8, minmax(max-content, 1fr)); }
-.leaderboard-profile { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: var(--dash-card-gap); }
-.leaderboard-profile .leaderboard-facts { align-content: center; height: 100%; padding: 0; border: 0; }
-.leaderboard-shares { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--dash-card-gap); }
-.leaderboard-shares .leaderboard-section { margin: 0; }
+.leaderboard-profile { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.7fr); gap: var(--dash-card-gap); }
+.leaderboard-standing { display: flex; flex-direction: column; }
+.leaderboard-standing > .seg { align-self: flex-start; }
+.leaderboard-standing > .leaderboard-mine { margin-top: 12px; }
+.leaderboard-standing > .dash-surface-sub { min-height: 1.4em; margin: 2px 0 0; text-align: right; }
+.dash-leaderboard .leaderboard-standing .leaderboard-rise { height: 62px; margin: 0 6px 0 22px; }
+.leaderboard-standing > .leaderboard-facts { grid-template-columns: auto 1fr; column-gap: 24px; margin-top: auto; padding: 0; border: 0; }
+.leaderboard-totals { display: grid; grid-auto-flow: column; }
+.leaderboard-totals > span { display: grid; padding: 0 16px; color: var(--muted); font-size: 0.6875rem; }
+.leaderboard-totals > span + span, .leaderboard-panel .leaderboard-day-figures > button + button { border-left: 1px solid rgba(var(--line-rgb), 0.14); }
+:is(.leaderboard-totals, .leaderboard-day-figures) b { color: var(--number); font-family: var(--display-font, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif); font-size: 1rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+/* The newest days, one bar each. */
+.leaderboard-daily.home-ghost-plot { height: 140px; }
+.leaderboard-daily > div { display: flex; height: 118px; }
+.leaderboard-daily > div > span { display: flex; flex: 1; align-items: flex-end; padding: 0 1.5px; border-radius: 4px 4px 0 0; }
+.leaderboard-daily > div > span:hover { background: rgba(var(--overlay-rgb), 0.07); }
+.leaderboard-daily i { display: flex; flex-direction: column-reverse; gap: 1px; width: 100%; overflow: hidden; border-radius: 3px 3px 0 0; }
+.leaderboard-daily u { flex: 1 1 0; background: color-mix(in srgb, var(--leaderboard-tool) 58%, light-dark(#a0a0a0, var(--text))); text-decoration: none; }
+.leaderboard-daily p { display: flex; align-items: center; justify-content: center; gap: 14px; margin: 8px 0 0; color: var(--readable-muted, var(--muted)); font-size: calc(10px * var(--ui-text-scale, 1)); white-space: nowrap; }
+.leaderboard-daily p > span:first-child { margin-right: auto; }
+.leaderboard-daily p > span:last-child { margin-left: auto; }
+.leaderboard-daily p b { overflow: hidden; font-weight: 400; text-overflow: ellipsis; }
+.leaderboard-daily p b::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 2px; background: color-mix(in srgb, var(--leaderboard-tool) 58%, light-dark(#a0a0a0, var(--text))); }
+:is(.leaderboard-daily-read, .leaderboard-range) { flex: 1; }
+.leaderboard-daily-read { text-align: right; }
+/* What the calendar adds up to. Each one lights up its own days. */
+.leaderboard-calendar { overflow: hidden; padding-bottom: 0; }
+.leaderboard-day-figures { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 12px -18px 0; border-top: 1px solid rgba(var(--line-rgb), 0.14); }
+.leaderboard-panel .leaderboard-day-figures > button { display: grid; justify-items: center; padding: 9px 6px 10px; border-radius: 0; color: var(--muted); font-size: 0.6875rem; }
+.leaderboard-panel .leaderboard-day-figures > button:enabled:is(:hover, [aria-pressed="true"]) { background: rgba(var(--overlay-rgb), 0.07); }
+.leaderboard-float .leaderboard-picked { margin: 4px 4px 0; }
+.leaderboard-shares { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--dash-card-gap); }
+.leaderboard-float .dash-glass-card > .leaderboard-section { margin: 0; }
+.leaderboard-types { display: grid; grid-template-rows: auto minmax(17px, auto); align-items: center; gap: 9px; }
+.leaderboard-types .dash-hero-legend { align-items: center; }
+.leaderboard-shares .leaderboard-bars { grid-template-columns: max-content fit-content(62%) minmax(20px, 1fr) max-content max-content; column-gap: 6px; }
 /* One person floats over the ranking, on the menus' surface. */
 .leaderboard-float {
   width: min(960px, calc(100vw - 72px));
@@ -3801,13 +3832,16 @@ body.flat .dash-drawer {
 .leaderboard-float-head > .leaderboard-identity { flex: 1; min-width: 0; padding: 0; border: 0; }
 .leaderboard-float-head .leaderboard-who { flex: 0 1 auto; }
 .leaderboard-float-head > .seg { flex: none; }
+/* Beside the name it belongs to. Following turns the plus into a check. */
+.leaderboard-float .leaderboard-float-head .leaderboard-link { display: inline-flex; flex: none; align-items: center; gap: 5px; margin-left: 5px; padding: 4px 12px; border: 1px solid rgba(var(--line-rgb), 0.22); border-radius: 999px; color: var(--text); }
+.leaderboard-float .leaderboard-float-head .leaderboard-link:hover { background: rgba(var(--overlay-rgb), 0.07); }
+.leaderboard-float .leaderboard-float-head .leaderboard-follow::before { content: ""; width: 11px; height: 11px; background: currentColor; mask: url("../icons/actions/plus.svg") center / contain no-repeat; }
+.leaderboard-float .leaderboard-float-head .leaderboard-follow.is-followed { border-color: transparent; background: rgba(var(--accent-rgb), 0.13); color: var(--accent); }
+.leaderboard-float .leaderboard-float-head .leaderboard-follow.is-followed::before { mask-image: url("../icons/actions/check.svg"); }
 .dash-leaderboard .leaderboard-panel:is([data-page="join"], [data-page="manage"], [data-page="sent"]) { gap: 0; width: 100%; max-width: 440px; margin-inline: auto; }
 @media (max-width: 960px) {
   .dash-leaderboard .leaderboard-row.is-wide { grid-template-columns: 30px 32px 32px minmax(130px, 1.3fr) 90px repeat(2, minmax(126px, 0.5fr)); }
   .dash-leaderboard .leaderboard-row.is-wide:not(.is-plain) > :nth-child(6) { display: none; }
   .dash-leaderboard .leaderboard-row.is-wide.is-plain > :nth-child(3) { grid-column: 3 / span 2; }
   .dash-leaderboard .is-plain .leaderboard-mix-bar { display: none; }
-  .leaderboard-panel > .dash-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); row-gap: 14px; }
-  .leaderboard-panel > .dash-cards > :nth-child(4n)::after { display: none; }
-  .leaderboard-shares { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

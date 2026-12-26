@@ -21,7 +21,17 @@
   const WIDE_HEATMAP_DAYS = 369;
   const RISE = { width: 200, height: 48 };
   const FOLLOWING_KEY = 'token-monitor:leaderboard-following';
-  const STATS = ['dashboard.stat.totalTokens', 'dashboard.stat.totalCost', 'trends.activeDays', 'trends.currentStreak', 'trends.longestStreak', 'trends.peakDay', 'dashboard.stat.favoriteModel', 'dashboard.stat.messages'];
+  const DAY_FIGURES = ['trends.activeDays', 'trends.currentStreak', 'trends.longestStreak', 'trends.peakDay'];
+  /** What a period is called: in the App, and in the Dashboard with its tabs beside it. @type {Record<string, [string, string]>} */
+  const PERIOD_NAMES = {
+    day: ['trayComposer.period.today', 'dashboard.period.today'], week: ['periodRange.week', 'dashboard.period.week'],
+    month: ['periodRange.month', 'dashboard.period.month'], all: ['leaderboard.allTime', 'dashboard.period.allTime']
+  };
+  const DAILY_DAYS = 30;
+  /** This many names have a colour of their own in the daily chart, the rest share one. */
+  const DAILY_NAMES = 4;
+  /** Each type with its colour in the Dashboard's overview. */
+  const TOKEN_TYPES = [['input', 'cacheMiss', 'dashboard.anatomy.input'], ['cacheRead', 'cacheRead', 'dashboard.anatomy.cacheRead'], ['cacheWrite', 'cacheWrite', 'dashboard.anatomy.cacheWrite'], ['output', 'output', 'leaderboard.output'], ['unclassified', 'unclassified', 'dashboard.tooltip.unclassified']];
 
   /**
    * @typedef {{ name: string, tokens: number, cost: number }} Share
@@ -109,6 +119,89 @@
   }
 
   /**
+   * A day of a person, as the service lists it.
+   * @typedef {[date: string, tokens: number, cost: number, messages: number, tools: [string, number, number][], models: [string, number, number][], types: number[]]} PersonDay
+   * @typedef {{ totals: Record<string, number>, tools: Share[], models: Share[] }} Mix
+   */
+
+  /** Also a day without usage. @param {{ days: PersonDay[] }} detail @param {string} date @returns {PersonDay} */
+  const dayOf = (detail, date) => detail.days.find(day => day[0] === date) || [date, 0, 0, 0, [], [], []];
+
+  /**
+   * What a period was made of, or one day of it. Undefined without usage in the period.
+   * @param {any} detail @param {string} period @param {string} [date]
+   * @returns {Mix | undefined}
+   */
+  function mixOf(detail, period, date = '') {
+    if (!date) return period === 'all' ? detail : detail.mixes[period];
+    const [, tokens, cost, messages, tools, models, [input, output, cacheRead, cacheWrite, unclassified]] = dayOf(detail, date);
+    const named = (/** @type {[string, number, number][]} */ rows) => rows.map(([name, tokens, cost]) => ({ name, tokens, cost }));
+    return { totals: { tokens, cost, messages, input, output, cacheRead, cacheWrite, unclassified }, tools: named(tools), models: named(models) };
+  }
+
+  /**
+   * The newest days in parts, by tools or by models. The names used most have a colour of their own;
+   * brands share colours, such as every Claude model, so the smaller ones of a brand are darker or lighter.
+   * @param {any} detail @param {'tools' | 'models'} kind @param {string} metric @param {(name: string) => string} colorOf
+   */
+  function dailyMix(detail, kind, metric, colorOf) {
+    const days = Array.from({ length: DAILY_DAYS }, (_, index) => {
+      const date = new Date(`${detail.today}T00:00:00Z`);
+      date.setUTCDate(date.getUTCDate() - (DAILY_DAYS - 1 - index));
+      return dayOf(detail, date.toISOString().slice(0, 10));
+    });
+    const column = metric === 'cost' ? 2 : 1;
+    /** @type {(day: PersonDay) => [string, number, number][]} */
+    const rowsOf = day => day[kind === 'tools' ? 4 : 5];
+    /** @type {Map<string, number>} */
+    const sums = new Map();
+    for (const day of days) for (const row of rowsOf(day)) sums.set(row[0], (sums.get(row[0]) || 0) + row[column]);
+    const ranked = [...sums].filter(([name]) => name !== 'other').sort((a, b) => b[1] - a[1]).map(([name]) => name);
+    const own = ranked.slice(0, DAILY_NAMES);
+    // One name left over takes no more room than "other" does.
+    if (ranked.length === DAILY_NAMES + 1 && !sums.has('other')) own.push(ranked[DAILY_NAMES]);
+    /** @type {Map<string, number>} */
+    const used = new Map();
+    // Over all time, so a colour stays with its name.
+    const colors = new Map(detail[kind].map((/** @type {Share} */ { name }) => {
+      const base = colorOf(name);
+      const place = used.get(base) || 0;
+      used.set(base, place + 1);
+      return [name, [base, `color-mix(in oklab, ${base} 58%, #11151b)`, `color-mix(in oklab, ${base} 55%, #fff)`, `color-mix(in oklab, ${base} 34%, #11151b)`][place % 4]];
+    }));
+    colors.delete('other');
+    const list = days.map(day => {
+      /** @type {Map<string, number>} */
+      const parts = new Map(own.map(name => [name, 0]));
+      for (const row of rowsOf(day)) {
+        const name = own.includes(row[0]) ? row[0] : 'other';
+        parts.set(name, (parts.get(name) || 0) + row[column]);
+      }
+      return { date: day[0], total: Number(day[column]), parts: [...parts].filter(([, value]) => value > 0) };
+    });
+    return { days: list, colors, most: Math.max(...list.map(day => day.total)) || 1, names: [...own, ...(list.some(day => day.parts.some(([name]) => name === 'other')) ? ['other'] : [])] };
+  }
+
+  /**
+   * The days each figure below the calendar is about, in the order of DAY_FIGURES. Of the current run
+   * that is the part in the calendar. What lies outside has none to show.
+   * @param {any} detail @returns {string[][]}
+   */
+  function figureDays({ days, streak, peak }) {
+    /** @type {string[][]} */
+    const runs = [];
+    const dates = days.map((/** @type {PersonDay} */ [date]) => date);
+    for (const date of dates) {
+      const run = runs.at(-1);
+      if (run && Date.parse(date) - Date.parse(run[run.length - 1]) === 864e5) run.push(date);
+      else runs.push([date]);
+    }
+    const current = streak.current ? runs.at(-1) || [] : [];
+    const longest = streak.longest === streak.current ? current : runs.filter(run => run.length === streak.longest).at(-1) || [];
+    return [dates, current, longest, dates.filter((/** @type {string} */ date) => date === peak.date)];
+  }
+
+  /**
    * The leaderboard page: the ranking, one person, joining and managing. `wide` is the
    * Dashboard's version: a table instead of rows, and the period tabs inside the page.
    * @param {{
@@ -151,6 +244,14 @@
     /** @type {HTMLDialogElement | null} In the Dashboard a person floats over the ranking instead of replacing it. */
     let float = null;
     let floatPeriod = period;
+    /** The day picked in the calendar of the open person, or ''. */
+    let pickedDay = '';
+    /** Where the keyboard is in the calendar. The newest day until it moves. */
+    let calendarDay = '';
+    /** Which figure below the calendar keeps its days bright, or -1. */
+    let lit = -1;
+    /** @type {'tools' | 'models'} */
+    let dailyKind = 'tools';
     /** @type {Device[] | null} */
     let devices = null;
     let previews = 0;
@@ -287,7 +388,6 @@
     const figures = row => (sort === 'cost' ? [formatCost(row.cost), formatFullTokens(row.tokens)] : [formatFullTokens(row.tokens), formatCost(row.cost)]);
     /** @param {number} value A distance, short, in the unit people are ranked by. */
     const ranked = value => (sort === 'cost' ? formatCost : formatTokens)(value);
-    const trendTitle = () => `${t('leaderboard.rankTrend')} · ${t(`leaderboard.sort.${sort}`)}`;
 
     function message() {
       const key = failure || noticeKey(status);
@@ -577,6 +677,8 @@
     /** @param {any} row */
     function openPerson(row) {
       person = { row, detail: null, failed: false };
+      pickedDay = calendarDay = '';
+      lit = -1;
       const asked = person;
       if (wide) openFloat();
       else open('person');
@@ -597,6 +699,7 @@
         dialog.addEventListener('pointerdown', event => { outside = event.target === dialog; });
         dialog.addEventListener('click', event => { if (outside && event.target === dialog) dialog.close(); });
         dialog.addEventListener('close', () => { if (shown) focusRow(person.row.login); });
+        for (const type of ['pointerover', 'focusin']) dialog.addEventListener(type, readUnderPointer);
         els.shell.append(dialog);
         float = dialog;
       }
@@ -608,8 +711,10 @@
 
     /** @param {any} row @param {string} login */
     function identity(row, login) {
+      const joined = row.joined ? new Date(`${row.joined}-01T00:00:00Z`).toLocaleDateString(getLocale(), { year: 'numeric', month: 'long', timeZone: 'UTC' }) : '';
       return h('div', 'leaderboard-identity', avatar(row, 'is-large'), h('span', 'leaderboard-who', h('b', '', nameOf(row)),
-        h('span', '', row.rank ? t('leaderboard.rankLine', { login, rank: row.rank }) : `@${login}`)));
+        h('span', '', button('leaderboard-github', `GitHub @${login}`, () => void api.leaderboard('openProfile', login), h('span', 'about-settings-github-mark'), `@${login}`),
+          joined ? h('span', '', t('leaderboard.joined', { month: joined })) : null)));
     }
 
     /** @param {string} title @param {string} detail @param {...Node} content */
@@ -629,21 +734,38 @@
       }));
     }
 
+    /** The rank of a period, with how it moved beside it. @param {any} place @param {number[]} ranks */
+    function placeRow(place, ranks) {
+      // A rank that never changed says nothing.
+      const line = new Set(ranks).size > 1 ? rankLine(ranks, RISE.width, RISE.height) : '';
+      return h('div', 'leaderboard-mine', h('strong', 'total-number', place.rank ? Number(place.rank).toLocaleString('en-US') : '—'),
+        h('span', 'leaderboard-people', place.people ? `/ ${Number(place.people).toLocaleString('en-US')}` : ''), move(place.move), h('span', 'leaderboard-rise', ...(line ? riseChart(line) : [])));
+    }
+    /** @param {any} detail @param {string} period */
+    const ranksOf = (detail, period) => (detail?.trend[sort][period === 'all' ? 'all' : 'month'] || []).map((/** @type {any} */ entry) => entry[1]);
+    /** @param {number[]} ranks */
+    const bestOf = ranks => (new Set(ranks).size > 1 ? t('leaderboard.best', { rank: Math.min(...ranks) }) : '');
+    /** @param {any} place */
+    const facts = place => h('div', 'leaderboard-facts', ...SORTS.map(id => h('span', '',
+      h('b', '', place.tokens === undefined ? '—' : id === 'cost' ? formatCost(place.cost) : formatFullTokens(place.tokens)), t(`leaderboard.sort.${id}`))));
+    /** @param {string} period */
+    const periodName = period => t(PERIOD_NAMES[period][wide ? 1 : 0]);
+
     function paintPerson() {
       const { row, detail, failed } = person;
       const mine = isMe(row);
       const followed = following().includes(row.login);
       const action = mine ? button('leaderboard-link', t('leaderboard.manage'), () => { float?.close(); open('manage'); })
-        : button('leaderboard-link', t(followed ? 'leaderboard.unfollow' : 'leaderboard.follow'), () => {
+        : button(`leaderboard-link leaderboard-follow${followed ? ' is-followed' : ''}`, t(followed ? 'leaderboard.unfollow' : 'leaderboard.follow'), () => {
           storage.setItem(FOLLOWING_KEY, JSON.stringify(followed ? following().filter(login => login !== row.login) : [...following(), row.login]));
           for (const key of boards.keys()) if (key.endsWith('|following')) boards.delete(key);
           paint();
         });
       if (wide) return paintWidePerson(action);
-      const now_ = detail?.periods[sort][period] || row;
-      const content = [head(t('views.leaderboard'), action), identity({ ...row, ...detail, rank: now_.rank }, row.login),
-        h('div', 'leaderboard-facts', ...[[formatFullTokens(now_.tokens), 'tokens'], [formatCost(now_.cost), 'cost']]
-          .map(([value, id]) => h('span', '', h('b', '', value), t(`leaderboard.sort.${id}`))))];
+      const place = detail?.periods[sort][period] || row;
+      const ranks = ranksOf(detail, period);
+      const content = [head(t('views.leaderboard'), action), identity({ ...row, ...detail }, row.login),
+        section(periodName(period), bestOf(ranks), placeRow(place, ranks)), facts(place)];
       const me = ownRow();
       if (me && !mine) {
         const value = /** @type {'tokens' | 'cost'} */ (sort);
@@ -651,17 +773,11 @@
         content.push(h('p', 'leaderboard-line', t(gap >= 0 ? 'leaderboard.more' : 'leaderboard.less', { value: ranked(Math.abs(gap)) })));
       }
       if (failed) content.push(h('p', 'leaderboard-empty', t('leaderboard.errorUnavailable')));
-      else if (!detail) {
-        content.push(section(trendTitle(), '', h('div', 'home-ghost-plot leaderboard-ghost-plot')), section(t('leaderboard.halfYear'), '', heatmap(unread(), HEATMAP_DAYS)),
-          section(t('leaderboard.tools'), t('leaderboard.allTime'), ghostBars()), section(t('leaderboard.models'), t('leaderboard.allTime'), ghostBars()));
-      } else {
-        const ranks = detail.trend[sort][period === 'all' ? 'all' : 'month'].map((/** @type {any} */ entry) => entry[1]);
-        if (ranks.length > 1) content.push(section(trendTitle(), t('leaderboard.best', { rank: Math.min(...ranks) }), rankChart(310, 46, ranks)));
-        content.push(section(t('leaderboard.halfYear'), t('leaderboard.streak', { days: detail.streak.current }), heatmap(detail, HEATMAP_DAYS)));
-        content.push(section(t('leaderboard.tools'), t('leaderboard.allTime'), bars(detail.tools, ({ name }) => [toolIcon(name), options.toolLabel(name), options.toolColor(name)])));
-        content.push(section(t('leaderboard.models'), t('leaderboard.allTime'), bars(detail.models, ({ name }) => [modelIcon(name), modelName(name), 'var(--muted)'])));
+      else {
+        const lists = detail ? shares(detail, period, 5).slice(0, 2) : ['leaderboard.tools', 'leaderboard.models'].map(label => /** @type {[string, Node]} */ ([t(label), ghostBars()]));
+        content.push(section(t('leaderboard.halfYear'), detail ? t('leaderboard.streak', { days: detail.streak.current }) : '', heatmap(detail || unread(), HEATMAP_DAYS)),
+          ...(pickedDay ? [pickedLine(detail, period)] : []), ...lists.map(([title, rows]) => section(title, pickedDay ? '' : periodName(period), rows)));
       }
-      content.push(button('leaderboard-link leaderboard-github', 'GitHub', () => void api.leaderboard('openProfile', row.login), h('span', 'about-settings-github-mark'), `github.com/${row.login}`));
       fill(els.panel, ...content);
     }
 
@@ -677,7 +793,125 @@
       const canvas = h('div', 'home-activity-canvas leaderboard-heatmap');
       canvas.innerHTML = charts.heatmapSvg(map, { radius: cell / 5, monthLabel: (/** @type {any} */ month) => options.monthLabel(month.label),
         titleOf: (/** @type {any} */ cell) => `${shortDate(cell.date)} · ${formatTokens(cell.tokens)}` });
+      if (person.detail) {
+        const cells = [...canvas.querySelectorAll('.heat')];
+        const stop = cells.find(cell => cell.dataset.d === calendarDay) || cells[cells.length - 1];
+        for (const cell of cells) {
+          const { d: date, t: tokens } = cell.dataset;
+          cell.classList.toggle('is-picked', date === pickedDay);
+          for (const [name, value] of [['role', 'button'], ['tabindex', cell === stop ? '0' : '-1'], ['aria-pressed', String(date === pickedDay)], ['aria-label', `${shortDate(date)} · ${formatTokens(Number(tokens))}`]]) cell.setAttribute(name, value);
+        }
+        light(canvas, detail, lit);
+      }
+      // The first canvas stays in the page, also when it was drawn before the days arrived.
+      canvas.addEventListener('click', (/** @type {any} */ event) => pickDay(event.target.closest('.heat')));
+      canvas.addEventListener('keydown', walkDays);
       return canvas;
+    }
+
+    /** A second time brings the period back. @param {any} cell */
+    function pickDay(cell) {
+      if (!cell || !person.detail) return;
+      const date = calendarDay = cell.dataset.d;
+      pickedDay = date === pickedDay ? '' : date;
+      paintPerson();
+    }
+
+    /** One stop for the Tab key. The arrows go through the days, a week to each side. @param {any} event */
+    function walkDays(event) {
+      const from = event.target.closest('.heat');
+      if (!from || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const picks = event.key === 'Enter' || event.key === ' ';
+      /** @type {Record<string, number>} */
+      const steps = { ArrowLeft: -7, ArrowRight: 7, ArrowUp: -1, ArrowDown: 1, Home: -Infinity, End: Infinity };
+      if (!picks && !steps[event.key]) return;
+      event.preventDefault();
+      if (picks) return event.repeat ? undefined : pickDay(from);
+      const cells = [...event.currentTarget.querySelectorAll('.heat')];
+      const to = cells[Math.max(0, Math.min(cells.length - 1, cells.indexOf(from) + steps[event.key]))];
+      calendarDay = to.dataset.d;
+      from.setAttribute('tabindex', '-1');
+      to.setAttribute('tabindex', '0');
+      to.focus();
+    }
+
+    /** Leaves only the days of one figure bright. -1 brings all of them back. @param {any} canvas @param {any} detail @param {number} at */
+    function light(canvas, detail, at) {
+      const bright = new Set(figureDays(detail)[at]);
+      canvas.classList.toggle('is-lit', bright.size > 0);
+      for (const cell of canvas.querySelectorAll('.heat')) cell.classList.toggle('is-on', bright.has(cell.dataset.d));
+    }
+
+    /** The dates of the figure that is lit. @param {any} detail @param {number} at */
+    function rangeText(detail, at) {
+      const dates = at > 0 ? figureDays(detail)[at] : [];
+      return [...new Set([dates[0], dates.at(-1)])].flatMap(date => (date ? [shortDate(date)] : [])).join(' – ');
+    }
+
+    /** A day or a figure under the pointer, or with the focus, is read out in the heading of its card. @param {any} event */
+    function readUnderPointer(event) {
+      const { detail } = person;
+      const root = float?.firstElementChild;
+      if (!detail || !root) return;
+      const figure = event.target.closest('.leaderboard-day-figures button:enabled');
+      const at = figure ? [...figure.parentElement.children].indexOf(figure) : lit;
+      light(root.querySelector('.leaderboard-heatmap'), detail, at);
+      const cell = event.target.closest('.heat');
+      /** @type {HTMLElement} */ (root.querySelector('.leaderboard-range')).textContent = cell ? `${shortDate(cell.dataset.d)} · ${formatTokens(Number(cell.dataset.t))}` : rangeText(detail, at);
+      const bar = event.target.closest('.leaderboard-daily > div > span');
+      /** @type {HTMLElement} */ (root.querySelector('.leaderboard-daily-read')).textContent = bar?.dataset.read || '';
+    }
+
+    /** The day picked in the calendar, and the way back to the period. @param {any} detail @param {string} period */
+    function pickedLine(detail, period) {
+      const [date, tokens, cost, messages] = dayOf(detail, pickedDay);
+      return h('div', 'leaderboard-picked', h('b', '', shortDate(date)), h('span', '', formatFullTokens(tokens)), h('span', '', formatCost(cost)),
+        // A day without tokens is not in the list, and may have had messages.
+        wide && tokens ? h('span', '', `${t('dashboard.stat.messages')} ${messages.toLocaleString('en-US')}`) : null,
+        button('leaderboard-link', periodName(period), () => { pickedDay = ''; paintPerson(); }));
+    }
+
+    /** Tools and models of a period, or of the day picked. @param {any} detail @param {string} period @param {number} limit @returns {[string, Node][]} */
+    function shares(detail, period, limit) {
+      const mix = mixOf(detail, period, pickedDay);
+      if (!mix?.totals.tokens) return [];
+      return [
+        [t('leaderboard.tools'), bars(mix.tools, ({ name }) => [toolIcon(name), options.toolLabel(name), options.toolColor(name)], limit)],
+        [t('leaderboard.models'), bars(mix.models, ({ name }) => [modelIcon(name), modelName(name), name === 'other' ? 'var(--muted)' : charts.modelColor(name)], limit)]
+      ];
+    }
+
+    /** The same tokens by type, drawn like the Dashboard's overview. @param {any} totals */
+    function typeBar(totals) {
+      const types = TOKEN_TYPES.filter(([key]) => totals[key] > 0);
+      const prompt = totals.input + totals.cacheRead + totals.cacheWrite;
+      const rate = new Intl.NumberFormat(getLocale(), { style: 'percent', maximumFractionDigits: 1 }).format(totals.cacheRead / (prompt || 1));
+      const swatch = (/** @type {string} */ className, /** @type {string} */ kind) => h('span', `${className} dash-token-swatch kind-${kind}`);
+      return h('div', 'leaderboard-types', h('div', 'dash-ribbon', ...types.map(([key, kind]) => {
+        const part = swatch('dash-ribbon-seg', kind);
+        part.style.setProperty('--seg-weight', String(totals[key] / totals.tokens * 1000));
+        return part;
+      })), h('div', 'dash-hero-legend', h('div', 'dash-anatomy', ...types.map(([key, kind, label]) => h('span', 'dash-anatomy-item', swatch('dash-anatomy-dot', kind), t(label), h('strong', '', formatTokens(totals[key]))))),
+        prompt ? h('span', 'dash-hero-meta-item', h('span', 'dash-hero-metric-label dash-hero-metric-cache', t('dashboard.hero.cacheHit')), h('strong', 'dash-hero-meta-v', rate)) : null));
+    }
+
+    /** @param {any} detail */
+    function dailyChart(detail) {
+      const nameFor = dailyKind === 'tools' ? options.toolLabel : modelName;
+      const { days, names, colors, most } = dailyMix(detail, dailyKind, sort, dailyKind === 'tools' ? options.toolColor : charts.modelColor);
+      const paintIn = (/** @type {any} */ node, /** @type {string} */ name) => { node.style.setProperty('--leaderboard-tool', colors.get(name) || 'var(--muted)'); return node; };
+      return h('div', 'leaderboard-daily', h('div', '', ...days.map(day => {
+        const column = h('i', '', ...day.parts.map(([name, value]) => {
+          const part = paintIn(h('u'), name);
+          // Below 1 in all, flex-grow would leave a part of the bar empty.
+          part.style.flexGrow = String(value / day.total * 100);
+          return part;
+        }));
+        column.style.height = `${day.total / most * 100}%`;
+        const slot = h('span', '', column);
+        slot.dataset.read = [`${shortDate(day.date)} · ${ranked(day.total)}`, ...day.parts.slice(0, 2).map(([name, value]) => `${nameFor(name)} ${ranked(value)}`)].join('   ');
+        return slot;
+      })), h('p', '', h('span', '', shortDate(days[0].date)), ...names.map(name => paintIn(h('b', '', nameFor(name)), name)), h('span', '', shortDate(days[days.length - 1].date))));
     }
 
     /** The Dashboard has room for the whole year and every figure at once. @param {HTMLElement} action */
@@ -686,46 +920,49 @@
       const dialog = /** @type {HTMLDialogElement} */ (float);
       const body = /** @type {HTMLElement} */ (dialog.firstElementChild);
       /** @type {any} The row is from the period the ranking shows. */
-      const standing_ = detail?.periods[sort][floatPeriod] || (floatPeriod === period ? row : {});
+      const place = detail?.periods[sort][floatPeriod] || (floatPeriod === period ? row : {});
       const close = button('leaderboard-close', t('settings.appUpdate.close'), () => dialog.close(), h('span'));
-      const tabs = h('div', 'seg', ...[...els.tabs.querySelectorAll('[data-scope]')].map(source => {
-        const id = /** @type {HTMLElement} */ (source).dataset.scope || '';
-        const tab = button(`seg-btn${id === floatPeriod ? ' active' : ''}`, source.textContent || '', () => { floatPeriod = id; paintPerson(); });
-        tab.setAttribute('aria-pressed', String(id === floatPeriod));
+      const segments = (/** @type {string} */ className, /** @type {[string, string][]} */ entries, /** @type {string} */ active, /** @type {(id: any) => void} */ choose) => h('div', className, ...entries.map(([id, label]) => {
+        const tab = button(`seg-btn${id === active ? ' active' : ''}`, label, () => { choose(id); paintPerson(); });
+        tab.setAttribute('aria-pressed', String(id === active));
         tab.dataset.key = id;
         return tab;
       }));
-      const amount = (/** @type {string} */ id) => (standing_.tokens === undefined ? '—' : id === 'cost' ? formatCost(standing_.cost) : formatFullTokens(standing_.tokens));
+      const tabs = segments('seg', [...els.tabs.querySelectorAll('[data-scope]')].map(source => [/** @type {HTMLElement} */ (source).dataset.scope || '', source.textContent || '']), floatPeriod, id => { floatPeriod = id; pickedDay = ''; });
+      const kinds = segments('seg seg--xs', [['tools', t('leaderboard.tools')], ['models', t('leaderboard.models')]], dailyKind, id => { dailyKind = id; });
       const card = (/** @type {string} */ className, /** @type {Node[]} */ ...content) => h('section', `dash-glass-card ${className}`, ...content);
-      const who = identity({ ...row, ...detail, rank: 0 }, row.login);
+      const title = (/** @type {string} */ text, /** @type {Node[]} */ ...rest) => h('div', 'dash-section-head', h('h2', 'dash-section-title', text), ...rest);
+      const figures = (/** @type {string} */ className, /** @type {[string, string | Node][]} */ entries) => h('div', className, ...entries.map(([label, value]) => h('span', '', h('b', '', value), t(label))));
+      const who = identity({ ...row, ...detail }, row.login);
       who.append(action);
-      const ranks = (detail?.trend[sort][floatPeriod === 'all' ? 'all' : 'month'] || []).map((/** @type {any} */ entry) => entry[1]);
-      const line = rankLine(ranks, RISE.width, RISE.height);
-      const place = h('div', 'leaderboard-mine', h('strong', 'total-number', standing_.rank ? Number(standing_.rank).toLocaleString('en-US') : '—'),
-        h('span', 'leaderboard-people', standing_.people ? `/ ${Number(standing_.people).toLocaleString('en-US')}` : ''), h('span', 'leaderboard-rise', ...(line ? riseChart(line) : [])));
-      const facts = h('div', 'leaderboard-facts', ...SORTS.map(id => h('span', '', h('b', '', amount(id)), t(`leaderboard.sort.${id}`))));
-      const content = [h('div', 'leaderboard-close-row', close), h('div', 'leaderboard-float-head', who, tabs), h('div', 'leaderboard-profile', card('', facts),
-        card('', h('div', 'dash-section-head', h('h2', 'dash-section-title', trendTitle()), h('span', 'dash-surface-sub', ranks.length ? t('leaderboard.best', { rank: Math.min(...ranks) }) : '')), place))];
-      const finish = (/** @type {Node[]} */ ...rest) => { fill(body, ...content, ...rest); wide?.onPaint(dom.resolve(tabs)); };
+      const { totals } = detail || {};
+      const ranks = ranksOf(detail, floatPeriod);
+      const content = [h('div', 'leaderboard-close-row', close),
+        h('div', 'leaderboard-float-head', who, figures('leaderboard-totals', [['dashboard.stat.totalTokens', totals ? formatTokens(totals.tokens) : ghost('num')], ['dashboard.stat.totalCost', totals ? formatCost(totals.cost) : ghost('num')], ['dashboard.stat.messages', totals ? formatTokens(totals.messages) : ghost('num')]])),
+        h('div', 'leaderboard-profile',
+          card('leaderboard-standing', tabs, placeRow(place, ranks), h('p', 'dash-surface-sub', bestOf(ranks)), facts(place)),
+          card('', title(`${t('periodRange.last30')} · ${t(`leaderboard.sort.${sort}`)}`, h('span', 'dash-surface-sub leaderboard-daily-read'), kinds), detail ? dailyChart(detail) : h('div', 'home-ghost-plot leaderboard-daily')))];
+      const finish = (/** @type {Node[]} */ ...rest) => { fill(body, ...content, ...rest); wide?.onPaint(dom.resolve(tabs)); wide?.onPaint(dom.resolve(kinds)); };
       if (failed) return finish(h('p', 'leaderboard-empty', t('leaderboard.errorUnavailable')));
       const legend = h('span', 'dash-heat-legend', h('span', 'dash-heat-legend-label', t('home.less')), ...[0, 1, 2, 3, 4].map(level => h('span', `dash-heat-legend-swatch lvl-${level}`)), h('span', 'dash-heat-legend-label', t('home.more')));
-      const statCards = (/** @type {[string, string | Node][]} */ entries) => h('div', 'dash-cards', ...entries.map(([label, value]) => h('div', 'dash-card', h('span', 'dash-card-v', value), h('span', 'dash-card-k', t(label)))));
-      const calendar = (/** @type {any} */ days) => card('', h('div', 'dash-section-head', h('h2', 'dash-section-title', t('dashboard.heatmap.title')), legend), heatmap(days, WIDE_HEATMAP_DAYS, Math.max(8, (body.clientWidth - 92) / 54 - 4), 4));
-      if (!detail) {
-        return finish(statCards(STATS.map(label => [label, ghost('num')])), calendar(unread()),
-          h('div', 'leaderboard-shares', ...['leaderboard.tools', 'leaderboard.models', 'dashboard.anatomy.title'].map(label => card('', section(t(label), t('leaderboard.allTime'), ghostBars())))));
-      }
-
-      const { totals, streak, peak, activeDays } = detail;
-      const stats = [formatTokens(totals.tokens), formatCost(totals.cost), activeDays, streak.current, streak.longest, formatTokens(peak.tokens), modelName(detail.models[0]?.name || '—'), formatTokens(totals.messages)];
-      const parts = [['input', 'dashboard.anatomy.input'], ['cacheRead', 'dashboard.anatomy.cacheRead'], ['cacheWrite', 'dashboard.anatomy.cacheWrite'], ['output', 'leaderboard.output'], ['unclassified', 'dashboard.tooltip.unclassified']]
-        .map(([key, label]) => ({ name: t(label), tokens: totals[key], cost: 0 })).filter(part => part.tokens > 0).sort((a, b) => b.tokens - a.tokens);
-      const share = (/** @type {number} */ tokens) => new Intl.NumberFormat(getLocale(), { style: 'percent', maximumFractionDigits: 1 }).format(tokens / (totals.tokens || 1));
-      finish(statCards(STATS.map((label, index) => [label, String(stats[index])])), calendar(detail),
-        h('div', 'leaderboard-shares',
-          card('', section(t('leaderboard.tools'), t('leaderboard.allTime'), bars(detail.tools, ({ name }) => [toolIcon(name), options.toolLabel(name), options.toolColor(name)], 8))),
-          card('', section(t('leaderboard.models'), t('leaderboard.allTime'), bars(detail.models, ({ name }) => [modelIcon(name), modelName(name), 'var(--muted)'], 8))),
-          card('', section(t('dashboard.anatomy.title'), t('leaderboard.allTime'), bars(parts, ({ name, tokens }) => [null, name, 'var(--chart-color)', share(tokens)])))));
+      const days = detail ? figureDays(detail) : [];
+      const values = detail ? [detail.activeDays, detail.streak.current, detail.streak.longest, formatTokens(detail.peak.tokens)] : [];
+      const calendar = card('leaderboard-calendar', title(t('dashboard.heatmap.title'), h('span', 'dash-surface-sub leaderboard-range', detail ? rangeText(detail, lit) : ''), legend),
+        heatmap(detail || unread(), WIDE_HEATMAP_DAYS, Math.max(8, (body.clientWidth - 92) / 54 - 4), 4),
+        h('div', 'leaderboard-day-figures', ...DAY_FIGURES.map((label, index) => {
+          const figure = button('', t(label), () => { lit = lit === index ? -1 : index; paintPerson(); }, h('b', '', detail ? String(values[index]) : ghost('num')), h('span', '', t(label)));
+          figure.removeAttribute('aria-label');
+          figure.setAttribute('aria-pressed', String(lit === index));
+          figure.disabled = !days[index]?.length;
+          return figure;
+        })));
+      const mix = detail && mixOf(detail, floatPeriod, pickedDay);
+      const during = pickedDay ? '' : periodName(floatPeriod);
+      const types = detail ? mix?.totals.tokens && typeBar(mix.totals) : h('div', 'leaderboard-types ghost-list is-pending', h('div', 'dash-ribbon'), ghost('name'));
+      const lists = detail ? shares(detail, floatPeriod, 6) : ['leaderboard.tools', 'leaderboard.models'].map(label => /** @type {[string, Node]} */ ([t(label), ghostBars()]));
+      finish(calendar, ...(pickedDay ? [pickedLine(detail, floatPeriod)] : []),
+        ...(types ? [card('', section(t('dashboard.anatomy.title'), during, types))] : []),
+        h('div', 'leaderboard-shares', ...lists.map(([label, rows]) => card('', section(label, during, rows)))));
     }
 
     /** @param {string} name */
@@ -1052,5 +1289,5 @@
     };
   }
 
-  return { costFormatter, createLeaderboardView, hasRankTrend, latestDay, noticeKey, rankLine };
+  return { costFormatter, createLeaderboardView, dailyMix, dayOf, figureDays, hasRankTrend, latestDay, mixOf, noticeKey, rankLine };
 });

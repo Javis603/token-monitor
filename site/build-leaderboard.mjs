@@ -6,7 +6,7 @@ import { build as bundle, transform } from "esbuild";
 import appText from "../src/electron/renderer/i18n.js";
 import { TEXT } from "./scripts/leaderboardText.js";
 
-const APP_KEYS = /^(leaderboard\.|views\.leaderboard$|home\.(less|more)$|dashboard\.(period|stat|anatomy|heatmap)\.|dashboard\.tooltip\.unclassified$|trends\.(activeDays|currentStreak|longestStreak|peakDay)$)/;
+const APP_KEYS = /^(leaderboard\.|views\.leaderboard$|home\.(less|more)$|dashboard\.(period|stat|anatomy|heatmap)\.|dashboard\.(hero\.cacheHit|tooltip\.unclassified)$|trends\.(activeDays|currentStreak|longestStreak|peakDay)$)/;
 
 /** Puts the link before the documentation link, at whichever depth the page sits. */
 export function addLeaderboardLink(page) {
