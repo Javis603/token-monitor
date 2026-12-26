@@ -129,6 +129,11 @@ export async function refresh(db, ids, now) {
   return missed;
 }
 
+// One version for the whole publication. Leaving changes positions without
+// changing built_at, and two scheduled builds can share a timestamp.
+const advanceVersion = db => db.prepare(`INSERT INTO meta (key, value) VALUES ('board_version', 1)
+  ON CONFLICT (key) DO UPDATE SET value = value + 1`);
+
 export async function rebuildBoards(env, now) {
   const db = env.LEADERBOARD;
   await loadPrices(db);
@@ -178,6 +183,7 @@ export async function rebuildBoards(env, now) {
     // Keys no App has ever used, from sign-ins that broke off.
     db.prepare("DELETE FROM keys WHERE choice <> '' AND created_at < ?").bind(now - UNUSED_KEY_MS));
   }
+  writes.push(advanceVersion(db));
   // Turns NULL when someone was removed since the scan. The NOT NULL column then fails the whole
   // batch, so nobody who is gone gets published again.
   writes.push(db.prepare(`INSERT INTO meta (key, value)
@@ -198,6 +204,7 @@ export async function rebuildBoards(env, now) {
 export function removeFromBoards(db, id) {
   const columns = ['ids', 't', 'c', 'u', 'prev'].map(name => `'$.${name}[' || found.place || ']'`).join(', ');
   return [
+    advanceVersion(db),
     db.prepare("INSERT INTO meta (key, value) VALUES ('removals', 1) ON CONFLICT (key) DO UPDATE SET value = value + 1"),
     db.prepare(`UPDATE boards SET data = json_remove(data, ${columns})
       FROM (SELECT boards.key AS period, boards.sort AS kind, ids.key AS place FROM boards, json_each(boards.data, '$.ids') AS ids

@@ -157,6 +157,7 @@ const lists = new Map();
 const people = new Map();
 /** The reader's own row and neighbours, by period, sort and name. */
 const nearby = new Map();
+const pendingNearby = new Map();
 
 async function get(path) {
   const response = await fetch(LEADERBOARD_API + path);
@@ -173,12 +174,13 @@ const everyTool = () => ({ ...state, view: "tools" });
 const hasTrend = () => state.view === "people" && view.hasRankTrend(state.period);
 const placeKey = () => `${state.period}|${state.sort}|${me()}`;
 
-async function fetchList({ view, period, sort, scope }, offset) {
+async function fetchList({ view, period, sort, scope }, offset, refresh) {
   if (view !== "people") return { ...await get(`/v1/${view}?period=${period}`), done: true };
-  const place = `period=${period}&sort=${sort}`;
+  const place = `period=${period}&sort=${sort}${refresh ? "&refresh=1" : ""}`;
   if (scope === "following") {
     const ids = following();
-    return { rows: ids.length ? (await get(`/v1/people?${place}&ids=${ids.join(",")}`)).rows : [], done: true };
+    const board = ids.length ? await get(`/v1/people?${place}&ids=${ids.join(",")}`) : { rows: [] };
+    return { ...board, done: true };
   }
   if (scope === "near") return { ...await fetchNearby(), done: true };
   const board = await get(`/v1/board?${place}&offset=${offset}`);
@@ -192,28 +194,55 @@ async function fetchNearby() {
   const key = placeKey();
   const held = nearby.get(key);
   if (held && Date.now() - held.at < FRESH_MS) return held;
-  const board = await get(`/v1/board?period=${state.period}&sort=${state.sort}&near=${encodeURIComponent(me())}`)
-    .catch((error) => { if (error.status === 404) return { rows: [] }; throw error; });
-  nearby.set(key, { ...board, at: Date.now() });
-  return nearby.get(key);
+  if (pendingNearby.has(key)) return pendingNearby.get(key);
+  const request = get(`/v1/board?period=${state.period}&sort=${state.sort}&near=${encodeURIComponent(me())}${held ? "&refresh=1" : ""}`)
+    .catch((error) => { if (error.status === 404) return { rows: [] }; throw error; })
+    .then(board => ({ ...board, at: view.boardFreshFrom(board.builtAt, Date.now(), Boolean(held)) }));
+  pendingNearby.set(key, request);
+  try {
+    const board = await request;
+    nearby.set(key, board);
+    return board;
+  } finally {
+    pendingNearby.delete(key);
+  }
 }
 
 async function loadList({ more = false, of = state } = {}) {
   const key = listKey(of);
   const held = lists.get(key);
-  if (held?.loading || (more ? held?.done : held?.rows && Date.now() - held.at < FRESH_MS)) return;
+  if (more ? held?.done : held?.rows && Date.now() - held.at < FRESH_MS) return;
+  if (held?.loading) {
+    if (!more && held.loading === "more") held.refreshAfterPage = true;
+    return;
+  }
   const entry = held || { rows: null };
-  lists.set(key, Object.assign(entry, { loading: true, failed: false }));
+  lists.set(key, Object.assign(entry, { loading: more ? "more" : true, failed: false }));
   try {
-    const next = await fetchList(of, more ? entry.end : 0);
-    const rows = more ? [...entry.rows, ...next.rows.filter(row => !entry.rows.some(old => old.id === row.id))] : next.rows;
-    Object.assign(entry, more ? { rows, end: next.end, done: next.done } : { ...next, at: Date.now() });
+    const read = (offset, refresh) => fetchList(of, offset, refresh);
+    const next = more ? await view.extendBoard(entry, read) : await read(0, Boolean(entry.rows));
+    if (!more && key === listKey() && readingOn()) {
+      entry.loading = false;
+      // The last row may have entered view while the refresh blocked pagination.
+      paintRows();
+      if (!state.user) resumeBoard();
+      return;
+    }
+    if (!more || entry.version !== next.version) {
+      // Tool and model totals are rebuilt hourly, independently of rankings.
+      entry.at = of.view === "people" ? view.boardFreshFrom(next.builtAt, Date.now(), Boolean(entry.rows)) : Date.now();
+    }
+    Object.assign(entry, next);
   } catch {
     entry.failed = true;
   }
   entry.loading = false;
   if (key === listKey()) paintRows();
   else if (key === listKey(everyone()) || key === listKey(everyTool())) paintTotals();
+  if (more && entry.refreshAfterPage) {
+    entry.refreshAfterPage = false;
+    if (key === listKey() && !state.user) resumeBoard();
+  }
 }
 
 const asked = new Map();
@@ -228,7 +257,7 @@ async function fetchPerson(login, key) {
   const held = people.get(key);
   if (held?.detail && Date.now() - held.at < FRESH_MS) return;
   try {
-    people.set(key, { detail: await get(`/v1/people/${login}`), at: Date.now() });
+    people.set(key, { detail: await get(`/v1/people/${login}${held?.detail ? "?refresh=1" : ""}`), at: Date.now() });
   } catch (error) {
     // Someone who left is gone from an open page too; any other failure keeps what it shows.
     const missing = error.status === 404;
@@ -334,12 +363,17 @@ function paintBoard() {
   const input = byId("lbSearch").querySelector("input");
   input.placeholder = say("search");
   input.setAttribute("aria-label", say("search"));
-  // A new reading starts with the first page again, so it waits while someone is further down.
-  const readingOn = painted.key.startsWith(`${listKey()}|`) && painted.rows > PAGE_SIZE && scrollY > 0;
   paintRows();
-  if (!readingOn) void loadList();
-  for (const of of [everyone(), everyTool()]) if (listKey(of) !== listKey()) void loadList({ of });
   paintAccount();
+  refreshBoard();
+}
+
+const readingOn = () => state.view === "people" && state.scope === "all" && lists.get(listKey())?.end > PAGE_SIZE && scrollY > 0;
+
+function refreshBoard() {
+  if (!readingOn()) void loadList();
+  else if (!state.user) resumeBoard();
+  for (const of of [everyone(), everyTool()]) if (listKey(of) !== listKey()) void loadList({ of });
   if (me() && state.view === "people") void findMe();
 }
 
@@ -452,7 +486,7 @@ function paintRows() {
   moreObserver?.disconnect();
   ownObserver?.disconnect();
   paintTotals();
-  const signature = `${listKey()}|${locale()}|${me()}`;
+  const signature = `${listKey()}|${locale()}|${me()}|${list?.version}`;
   holder.classList.toggle("is-loading", !list?.rows && !list?.failed);
   if (!list?.rows) {
     if (list?.failed) holder.replaceChildren(unavailable(() => void loadList()));
@@ -462,9 +496,11 @@ function paintRows() {
     const appending = painted.key === signature && painted.at === list.at;
     const most = Math.max(1, ...list.rows.map(row => row.people || 0));
     const fresh = list.rows.slice(appending ? painted.rows : 0).map((row, index) => (state.view === "people" ? personRow(row) : mixRow(row, index, most)));
+    const focused = !appending && holder.contains(document.activeElement) && document.activeElement.dataset.person;
     if (!appending) holder.replaceChildren();
     holder.querySelector(".lb-empty")?.remove();
     holder.append(...fresh);
+    if (focused) fresh.find(row => row.dataset.person === focused)?.focus({ preventScroll: true });
     const isWholeBoard = state.view === "people" && state.scope === "all";
     if (!list.rows.length && isWholeBoard) holder.replaceChildren(...ghostRows());
     else if (!list.rows.length) holder.replaceChildren(h("p", { class: "lb-empty" }, app(state.scope === "following" ? "leaderboard.followingEmpty" : "leaderboard.empty")));
@@ -850,12 +886,20 @@ function showPerson() {
   const dialog = byId("lbPerson");
   if (!dialog.open) { picked = NO_DAY; lit = -1; }
   hideTip();
-  if (me() && !nearby.has(placeKey())) void fetchNearby().then(() => { if (state.user) paintPerson(); }, () => {});
   paintPerson();
   dialog.setAttribute("aria-label", `@${state.user}`);
   if (!dialog.open) {
     dialog.showModal();
     dialog.scrollTop = 0;
+  }
+  refreshPerson();
+}
+
+function refreshPerson() {
+  // The gap compares this profile with the reader's rank for the same period.
+  const key = placeKey();
+  if (me() && Date.now() - (nearby.get(key)?.at ?? 0) >= FRESH_MS) {
+    void fetchNearby().then(() => { if (state.user && placeKey() === key) paintPerson(); }, () => {});
   }
   void loadPerson(state.user);
 }
@@ -943,6 +987,10 @@ for (const dialog of [byId("lbPerson"), byId("lbShare")]) {
 }
 byId("lbPerson").addEventListener("close", () => { hideTip(); if (state.user) leavePerson(); });
 addEventListener("popstate", () => { state = readAddress(); show(); });
+const resumeBoard = view.onLeaderboardReturn(document, () => !state.user && readingOn(), () => {
+  if (state.user) refreshPerson();
+  else refreshBoard();
+});
 history.scrollRestoration = "manual";
 // The shared site script sets the language, then announces it; it also names the page.
 addEventListener("token-monitor-languagechange", show);

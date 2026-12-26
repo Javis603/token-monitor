@@ -110,6 +110,14 @@ test('a ranking says when it was built, so the App can tell whether it holds the
   assert.ok(board.builtAt > app.status().lastUploadAt);
 });
 
+test('only a return refresh asks for an uncached ranking', async (t) => {
+  const { app, store } = await createApp(t);
+  const request = { period: 'month', sort: 'tokens' };
+  await app.board(request);
+  await app.board({ ...request, refresh: true });
+  assert.deepEqual(store.reads.map(path => new URL(path, ORIGIN).searchParams.get('refresh')), [null, '1']);
+});
+
 test('a list older than the own place is read again from the same ranking', async (t) => {
   const { app, server, store, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 1000))] });
   await server.rebuild();
@@ -119,11 +127,13 @@ test('a list older than the own place is read again from the same ranking', asyn
   server.advance(60);
   await server.rebuild();
   // The cache in front of the service still holds the list from before this person joined.
-  store.answer = (url) => (url.endsWith('&offset=0') ? Response.json(old) : null);
+  store.answer = (url) => (url.endsWith('&offset=0') && !url.includes('refresh=1') ? Response.json(old) : null);
   store.reads = [];
   const board = await app.board({ period: 'month', sort: 'tokens' });
   assert.deepEqual([board.people, board.rows.map(row => row.login), board.near.map(row => row.login)], [1, ['ann'], ['ann']]);
   assert.equal(store.reads.length, 3);
+  assert.ok(board.version > old.version);
+  assert.match(store.reads.at(-1), /refresh=1/);
   store.answer = null;
   store.reads = [];
   await app.board({ period: 'month', sort: 'tokens' });
