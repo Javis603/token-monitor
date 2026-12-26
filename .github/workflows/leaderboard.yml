@@ -43,7 +43,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Test
         run: node --test "../tests/leaderboard/*.test.js"
-      # New columns first: the running version ignores what it does not know.
+      # Apply the schema the incoming Worker requires before deploying it.
       - name: Migrate and deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

@@ -1,7 +1,7 @@
 import leaderboardModel from '../../shared/leaderboardModel.js';
 import { signIn } from './login.mts';
 import { UNSURE, allTimeTypes, buildDay, deviceSource, markSent, markUnsure, modelUsage, planUpload } from './payload.mts';
-import type { AllTime, Day, HistoryDay, PublicModel, Sent } from './payload.mts';
+import type { AllTime, HistoryDay, PublicModel, Sent } from './payload.mts';
 
 const { resolveModelKey } = leaderboardModel;
 
@@ -24,7 +24,6 @@ export type Membership = {
   account?: string;
   login: string;
   name: string;
-  since: string;
   /** As the service has it, for all devices of the account. */
   excluded: string[];
   paused: boolean;
@@ -71,18 +70,11 @@ export type ServiceOptions = {
 };
 
 export type BoardQuery = { period: string; sort: string; scope?: string; offset?: number; refresh?: boolean; following?: number[] };
-export type JoinChoice = { includePast?: boolean; excluded?: string[] };
+export type JoinChoice = { offered: { source: string; local: boolean }[]; excluded?: string[] };
 
 type Account = { status: string; reasons: string[]; showLive: boolean };
 /** A request that failed: `status` is missing when the service gave no answer. */
 type Failure = { code?: string; status?: number; retryAfter?: number };
-
-function localDate(time: number): string {
-  const date = new Date(time);
-  return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(part => String(part).padStart(2, '0')).join('-');
-}
-
-const dayTokens = (day: Pick<Day, 'tools'>) => Object.values(day.tools).reduce((sum, row) => sum + row[0], 0);
 
 /**
  * Owns this computer's place on the community leaderboard: signing in, deciding when
@@ -111,8 +103,8 @@ export function createLeaderboardService(options: ServiceOptions) {
   let stopped = false;
   // The other devices that upload for themselves. The service ignores what this one sends for them.
   let signedIn: string[] = [];
-  // The devices the person could choose from before joining.
-  let offered: string[] = [];
+  // An explicitly excluded device can drop out of sync before the next join attempt.
+  const previewedRemotes = new Set<string>();
   // Changes with every join and leave, so an answer meant for an earlier one is dropped.
   let session = 0;
   let models: { at: number; names: Map<string, string>; keys: Map<string, string> } = { at: 0, names: new Map(), keys: new Map() };
@@ -229,8 +221,8 @@ export function createLeaderboardService(options: ServiceOptions) {
       const rows = await devices();
       const publicModel = await publicModels(rows);
       const plan = planUpload({
-        devices: rows.filter(row => !signedIn.includes(row.source)).map(row => ({ ...row, included: row.local || !current.excluded.includes(row.source) })),
-        sent: current.sent, since: current.since, publicModel
+        devices: rows.filter(({ source, local }) => !signedIn.includes(source) && (local || !current.excluded.includes(source))),
+        sent: current.sent, publicModel
       });
       if (member !== current) {
         // The person paused, left out a device, renamed this one or signed in again since: start over.
@@ -240,7 +232,7 @@ export function createLeaderboardService(options: ServiceOptions) {
       }
       let waitMs = DEFAULT_INTERVAL_S * 1000;
       if (plan.sources.length) {
-        // The answer can get lost after the service stored the days. They can still be withdrawn then.
+        // If the response is lost, retry even when a day reverts to its previous figures.
         member = { ...current, sent: markSent(current.sent, plan.batch.map(change => ({ ...change, hash: UNSURE }))) };
         options.writeState(member);
         const others = signedIn;
@@ -304,7 +296,7 @@ export function createLeaderboardService(options: ServiceOptions) {
   function status() {
     return {
       phase: joining ? 'joining' : !member ? 'out' : key ? 'joined' : 'signed_out',
-      error, id: Number.parseInt(member?.account || '', 10) || 0, login: member?.login || '', name: member?.name || '', since: member?.since || '', every: member?.every || 0,
+      error, id: Number.parseInt(member?.account || '', 10) || 0, login: member?.login || '', name: member?.name || '', every: member?.every || 0,
       lastUploadAt: member?.lastUploadAt || 0, status: account?.status || 'ok', reasons: account?.reasons || [],
       showLive: Boolean(account?.showLive), paused: Boolean(member?.paused), excluded: member?.excluded || []
     };
@@ -344,10 +336,8 @@ export function createLeaderboardService(options: ServiceOptions) {
       account = { status: me.status, reasons: me.reasons, showLive: me.showLive };
       // Another device may have left one out. An answer from before a choice made here is too old.
       if (member?.excluded === excluded) followDevices(me);
-      // The service remembers the first start, also when this App lost its own record of it.
-      const since = me.since || member?.since;
-      if (member && (me.login !== member.login || me.name !== member.name || since !== member.since)) {
-        member = { ...member, login: me.login, name: me.name, since };
+      if (member && (me.login !== member.login || me.name !== member.name)) {
+        member = { ...member, login: me.login, name: me.name };
         options.writeState(member);
       }
     } catch (cause) {
@@ -425,45 +415,58 @@ export function createLeaderboardService(options: ServiceOptions) {
     /** Exactly what joining would send for each device, for the person to check first. */
     async preview() {
       const rows = await devices();
-      offered = rows.map(row => row.source);
       const publicModel = await publicModels(rows);
       const { names } = models;
-      // What counts when past usage is left out. Signing in again keeps the first start date.
-      const from = member?.since || localDate(now());
       return rows.map(({ source, local, name, days, period }) => {
+        if (!local && !(key && member)) previewedRemotes.add(source);
         const built = days.map(day => buildDay(day, publicModel)).filter(day => Object.keys(day.tools).length);
-        const latest = built.at(-1);
-        // The App's own figures. The board prices the same tokens from the public list.
-        const cost = (day: HistoryDay) => Object.values(day.perClient || {}).reduce((sum, row) => sum + (Number(row.cost) || 0), 0);
-        const sum = <Row,>(list: Row[], value: (row: Row) => number) => list.reduce((total, row) => total + value(row), 0);
+        // Reuse the redacted upload rows for every selectable day. Only public
+        // model labels belong in the preview, once per key rather than per day.
+        const keys = new Set(built.flatMap(day => Object.keys(day.models)));
+        // Sum the same redacted rows used by the daily breakdown and upload.
+        let tokens = 0;
+        let micros = 0;
+        for (const day of built) for (const row of Object.values(day.tools)) {
+          tokens += row[0];
+          micros += row[5];
+        }
         return {
           source, local, name, ...allTimeTypes(period, built), included: local || !member?.excluded.includes(source),
-          days: built.length, firstDate: built[0]?.date || '',
-          tokens: sum(built, dayTokens), cost: sum(days, cost),
-          withoutPast: { tokens: sum(built.filter(day => day.date >= from), dayTokens), cost: sum(days.filter(day => day.date >= from), cost) },
-          latest: latest ? { date: latest.date, exact: latest,
-            tools: Object.entries(latest.tools).map(([tool, row]) => ({ name: tool, tokens: row[0], cost: row[5] / 1e6 })),
-            models: Object.entries(latest.models).map(([model, row]) => ({ name: names.get(model) || model, tokens: row[0], cost: row[5] / 1e6 })) } : null
+          tokens, cost: micros / 1e6,
+          daily: built, modelNames: Object.fromEntries([...keys].map(key => [key, names.get(key) || key]))
         };
       });
     },
 
-    async join({ includePast = true, excluded = [] }: JoinChoice = {}) {
+    async join({ offered, excluded = [] }: JoinChoice) {
       if (joining || (key && member)) return status();
-      joining = new AbortController();
-      error = '';
-      onChange();
+      // The widget and Dashboard can be showing different previews. Check the one submitted.
+      const shown = new Map(offered.map(row => [row.source, row.local]));
       // Not the one of an earlier membership: another computer can use that Device ID by now.
       const source = deviceSource(options.localDeviceId());
       // A device left out before stays out when it was not there to choose.
-      const include = (member?.excluded || []).filter(id => offered.includes(id) && !excluded.includes(id));
-      const today = localDate(now());
+      const include = (member?.excluded || []).filter(id => shown.has(id) && !excluded.includes(id));
+      joining = new AbortController();
+      const { signal } = joining;
+      error = '';
+      onChange();
+      const checkDevices = async () => {
+        const current = await devices();
+        if (source !== deviceSource(options.localDeviceId()) || current.length !== shown.size
+          || current.some(row => shown.get(row.source) !== row.local)
+          || excluded.some(id => id === source || (!shown.has(id) && !previewedRemotes.has(id)))) {
+          throw Object.assign(new Error('Leaderboard devices changed'), { code: 'devices_changed' });
+        }
+      };
       try {
-        const { key: next, account: joined } = await signIn({ url, source, since: includePast ? '' : today, leaveOut: excluded, include, fetch: options.fetch, openExternal: options.openExternal, language: options.language(), signal: joining.signal });
+        const { key: next, account: joined } = await signIn({
+          url, source, leaveOut: excluded, include, fetch: options.fetch, openExternal: options.openExternal,
+          language: options.language(), signal, checkDevices
+        });
         // Another GitHub account, or one joined anew, holds nothing from this App.
         const known = member?.account === joined ? member : null;
         const stillOut = new Set([...(known?.excluded || []), ...excluded].filter(id => !include.includes(id)));
-        const joinedAs: Membership = { source, account: joined, login: '', name: '', since: includePast ? '' : known?.since || today, excluded: [...stillOut], paused: false, sent: markUnsure(known?.sent || {}), lastUploadAt: 0, every: member?.every || 0 };
+        const joinedAs: Membership = { source, account: joined, login: '', name: '', excluded: [...stillOut], paused: false, sent: markUnsure(known?.sent || {}), lastUploadAt: 0, every: member?.every || 0 };
         // First, so a key can never be found next to someone else's choices. One is still there
         // when only the state file was lost.
         if (key) credentials.remove();
@@ -472,17 +475,19 @@ export function createLeaderboardService(options: ServiceOptions) {
         session += 1;
         key = next;
         member = joinedAs;
+        previewedRemotes.clear();
         failures = 0;
         nextAt = 0;
         dirty = true;
       } catch (cause) {
         const { code = '' } = cause as Failure;
-        if (code !== 'cancelled') error = ['timeout', 'rejected'].includes(code) ? code : 'unavailable';
+        if (code === 'devices_changed') throw cause;
+        if (!signal.aborted) error = ['timeout', 'rejected'].includes(code) ? code : 'unavailable';
       } finally {
         joining = null;
+        if (!key || !member) onChange();
       }
       if (key) await refreshAccount();
-      onChange();
       schedule();
       return status();
     },

@@ -32,7 +32,9 @@ Once, from a computer signed in with `npx wrangler login`:
 4. `npx wrangler secret put` for each of `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `SESSION_SECRET`. Use `openssl rand -hex 32` for the last one. Set your GitHub account number as `MAINTAINER_ID` in `wrangler.toml`.
 5. In the repository settings, add an environment named `leaderboard` limited to `main`, with the secrets `CLOUDFLARE_API_TOKEN` (permissions: Workers Scripts edit, D1 edit and, for the domain, Workers Routes edit) and `CLOUDFLARE_ACCOUNT_ID` and the variable `TOKEN_MONITOR_LEADERBOARD_URL`.
 
-After that, the **Deploy leaderboard** workflow runs on every merge to `main` that changes the service, including the shared files it imports. It can also be run from the Actions tab. It tests, migrates, deploys and checks the published ranking format against `BOARD_FORMAT`. Migrations run before the new code, so they must keep the running version working.
+After that, the **Deploy leaderboard** workflow runs on every merge to `main` that changes the service, including the shared files it imports. It can also be run from the Actions tab. It tests, migrates, deploys and checks the published ranking format against `BOARD_FORMAT`. Migrations run before the new code. After launch, keep the running version working until the new Worker takes over.
+
+The pre-launch migration `0005_full_history.sql` drops `accounts.starts`, discards unused upload keys and signs out every device on accounts with a saved or pending history limit. Uploaded usage stays. Deploy the full-history Worker immediately after migration. Until it is live, account reads and uploads that require the removed column can fail. Do not roll back to a Worker that reads that column.
 
 ### Ranking format changes and rollback
 
@@ -69,7 +71,7 @@ To take a new price at once, run `npm run update:prices`, read the change and de
 | `GET, POST /login`, `GET /auth/callback` | Browser | GitHub sign-in, then a redirect to the App on `127.0.0.1` with a one-time code |
 | `GET /joined` | Browser | Where the App sends the browser once it holds its key |
 | `GET /signin` | Website | GitHub sign-in, then back to `SITE_URL` with the account number, username and display name. No key, nothing stored |
-| `POST /v1/token` | App | Swap that code and the PKCE verifier for an upload key. `since` is today for someone who leaves out past usage: it drops the days stored for this device and sets its first day. `leaveOut` and `include` list the devices to leave out and to count again. All three wait for the first request with that key |
+| `POST /v1/token` | App | Swap that code and the PKCE verifier for an upload key. `leaveOut` and `include` list the devices to leave out and to count again. These choices take effect on first use of the key |
 | `DELETE /v1/token` | App, upload key | Sign out this device. Its days stay |
 | `POST /v1/usage` | App, upload key | Send changed days |
 | `GET, PATCH, DELETE /v1/me` | App, upload key | Status, live setting, devices to leave out or include, a new `source` for this device, leave |
@@ -86,7 +88,11 @@ An upload is `{ offset, sources: [{ id, allTime?, days: [{ date, tools, models }
 
 ## App side
 
-`src/electron/renderer/leaderboardView.js` draws the page in both the widget and the Dashboard, which uses its `wide` layout. `src/electron/leaderboard/` signs in, decides when to upload, signs out and leaves. The upload key is in the App's credential store. `userData/leaderboard.json` remembers what was sent, so only changed days go out. Usage changes trigger an upload, never a timer alone, and never sooner than the interval the service last returned or the slower pace the person chose. A device included again and the rest of a long history do not wait for that pace. Opening the page may send as early as a minute after the last upload, unless the service has stretched its interval. Days are marked before they are sent, so one whose answer got lost can still be withdrawn.
+The widget and Dashboard each keep their own device choices while the join page is open. Before opening GitHub and again before exchanging the sign-in code, the App checks the device list in the window where the person clicked Join. A change refreshes the preview and requires another click. If an excluded device stops syncing, it stays excluded when it returns, even after sign-in. New devices are included by default. Cancelling or timing out ends either check without waiting for the Hub to respond.
+
+Joining shares all available history for the selected devices. Both the join page and **What is uploaded** show the date range, number of distinct days with usage, total tokens and cost. The daily breakdown opens on today when available, otherwise the newest included day. Picking another date changes the breakdown and sample JSON locally. It leaves the sharing choices and upload schedule alone. The App uses the same redacted daily rows for the example and the upload, which can batch multiple days and omit unchanged ones.
+
+`src/electron/renderer/leaderboardView.js` draws the page in both the widget and the Dashboard, which uses its `wide` layout. `src/electron/leaderboard/` signs in, decides when to upload, signs out and leaves. The upload key is in the App's credential store. `userData/leaderboard.json` remembers what was sent, so only changed days go out. Usage changes trigger an upload, never a timer alone, and never sooner than the interval the service last returned or the slower pace the person chose. A device included again and the rest of a long history do not wait for that pace. Opening the page may send as early as a minute after the last upload, unless the service has stretched its interval. The App marks days as pending before sending them so it can retry if the reply is lost.
 
 ## Rules worth keeping
 
@@ -94,8 +100,6 @@ An upload is `{ offset, sources: [{ id, allTime?, days: [{ date, tools, models }
 - **A signed-in device speaks for itself.** Copies of its usage relayed by another device are ignored. `/v1/me` and `/v1/usage` list the devices this goes for as `signedIn`, so the Apps do not send for them. Once one signs out, another device sends all its days again, as the service may hold other ones by then.
 - **A key counts from its first use.** The answer that carries it can get lost. Until the App has used it, `keys.choice` holds what was chosen while signing in, no usage is deleted and the key this device had before still works. If it had none, other devices can still send for it.
 - **A device left out is left out of the account.** `accounts.left_out` lists them. Its days go, it is signed out and copies relayed by any other device are ignored, until one of them includes it again or it signs in itself. Each App keeps a copy of the list and follows the one that `/v1/me` and `/v1/usage` answer with.
-- **A start date outlives the sign-in.** `accounts.starts` has the first day of each device that signed in without past usage. Earlier days another device sends for it do not count, whatever that one chose for itself. Signing in there with past usage lifts it. `/v1/me` answers with the one of the asking device, for an App that lost its record.
-- **Signing in again keeps the start date.** Someone who left out past usage goes on from the day they first joined, and the App shows that date. Another account starts from today.
 - **A device follows its Device ID.** Its source is a hash of that ID, by which the other devices know it too. After a change the App gives its key the new source. The stored days move along, and the old one is left out, so that a late copy does not count twice.
 - **Account-wide tools take the largest copy.** Every device reports the same Cursor account. Two Cursor accounts on two devices are therefore under-counted.
 - **Cost is what the App reported.** Only the App sees each request, and long requests, faster service and longer caches are dearer. Priced from a day's totals instead, the same usage would change its cost when its token types arrive by sync. The model's dearest public prices are the limit, see `modelCost()`, because the App allows custom prices. Without a reported cost the plain public price applies.

@@ -3,7 +3,7 @@
 export const TEXT = {
   en: {
     privacy: 'Privacy', confirmTitle: 'Join the leaderboard?',
-    sent: 'Public: your GitHub name, daily usage, cost, tools and models',
+    sent: 'Your GitHub name, daily usage history, costs, tools and models will be public.',
     kept: 'Never uploaded: conversations, code and project names',
     confirm: 'Continue', switchAccount: 'Use another GitHub account',
     manageTitle: 'Your leaderboard data', manageBody: 'Deleting removes your public page and all uploaded data now. Records on your computers are not affected.',
@@ -13,7 +13,7 @@ export const TEXT = {
   },
   'zh-TW': {
     privacy: '隱私權說明', confirmTitle: '加入排行榜？',
-    sent: '公開 GitHub 名稱、每日用量、成本、工具和模型',
+    sent: '公開 GitHub 名稱、每日用量與成本（含過往）、工具和模型',
     kept: '不會上傳對話、程式碼和專案名稱',
     confirm: '繼續', switchAccount: '使用另一個 GitHub 帳號',
     manageTitle: '你的排行榜資料', manageBody: '刪除會立即移除你的公開頁面和所有已上傳的資料。電腦裡的紀錄不受影響。',
@@ -23,7 +23,7 @@ export const TEXT = {
   },
   'zh-CN': {
     privacy: '隐私说明', confirmTitle: '加入排行榜？',
-    sent: '公开 GitHub 名称、每日用量、成本、工具和模型',
+    sent: '公开 GitHub 名称、每日用量和成本（含历史）、工具和模型',
     kept: '不会上传对话、代码和项目名称',
     confirm: '继续', switchAccount: '使用另一个 GitHub 账号',
     manageTitle: '你的排行榜数据', manageBody: '删除会立即移除你的公开页面和所有已上传的数据。电脑里的记录不受影响。',
@@ -33,7 +33,7 @@ export const TEXT = {
   },
   ja: {
     privacy: 'プライバシー', confirmTitle: 'ランキングに参加しますか？',
-    sent: '公開: GitHub の名前、日ごとの使用量、コスト、ツール、モデル',
+    sent: 'GitHub 名、日別の使用量と費用（過去分を含む）、ツール、モデルを公開します。',
     kept: '送信しない: 会話、コード、プロジェクト名',
     confirm: '続ける', switchAccount: '別の GitHub アカウントを使う',
     manageTitle: 'ランキングのデータ', manageBody: '削除すると、公開ページと送信済みデータがすぐに消えます。パソコン内の記録には影響しません。',
@@ -43,7 +43,7 @@ export const TEXT = {
   },
   ko: {
     privacy: '개인정보', confirmTitle: '순위표에 참여할까요?',
-    sent: '공개: GitHub 이름, 일별 사용량, 비용, 도구, 모델',
+    sent: 'GitHub 이름, 일별 사용량과 비용(과거 포함), 도구, 모델을 공개합니다.',
     kept: '업로드 안 함: 대화, 코드, 프로젝트 이름',
     confirm: '계속', switchAccount: '다른 GitHub 계정 사용',
     manageTitle: '내 순위표 데이터', manageBody: '삭제하면 공개 페이지와 업로드된 모든 데이터가 즉시 사라집니다. 컴퓨터의 기록은 그대로입니다.',
@@ -53,7 +53,7 @@ export const TEXT = {
   },
   'pt-BR': {
     privacy: 'Privacidade', confirmTitle: 'Entrar no ranking?',
-    sent: 'Público: seu nome no GitHub, uso diário, custo, ferramentas e modelos',
+    sent: 'Seu nome no GitHub, histórico de uso diário, custos, ferramentas e modelos serão públicos.',
     kept: 'Nunca enviado: conversas, código e nomes de projetos',
     confirm: 'Continuar', switchAccount: 'Usar outra conta do GitHub',
     manageTitle: 'Seus dados do ranking', manageBody: 'Excluir remove agora sua página pública e todos os dados enviados. Os registros nos seus computadores não são afetados.',
@@ -63,7 +63,7 @@ export const TEXT = {
   },
   es: {
     privacy: 'Privacidad', confirmTitle: '¿Unirte a la clasificación?',
-    sent: 'Público: tu nombre de GitHub, uso diario, coste, herramientas y modelos',
+    sent: 'Se publicarán tu nombre de GitHub, tu historial de uso diario, costes, herramientas y modelos.',
     kept: 'Nunca se sube: conversaciones, código y nombres de proyectos',
     confirm: 'Continuar', switchAccount: 'Usar otra cuenta de GitHub',
     manageTitle: 'Tus datos de la clasificación', manageBody: 'Al eliminar se borran ahora tu página pública y todos los datos subidos. Los registros de tus ordenadores no cambian.',
