@@ -688,16 +688,19 @@
     if (enabled) dashboardView();
     for (const node of meters) if (shown(node)) paintMeter(node);
   }
+  function clearSnapshot() {
+    snapshot = undefined;
+    for (const node of meters) paintMeter(node);
+  }
   // Invalidate already painted readings on a binding push, even during a read.
   /** @param {number} next */
   function acceptGeneration(next) {
     if (next < generation) return false;
     if (next === generation) return true;
     generation = next;
+    histories.clear();
     if (snapshot) {
-      snapshot = undefined;
-      histories.clear();
-      for (const node of meters) paintMeter(node);
+      clearSnapshot();
       panel?.reset();
       selected = '';
       if (pane) {
@@ -749,9 +752,11 @@
         for (const [id,list] of histories) if (list[list.length-1].at<Date.now()-900000) histories.delete(id);
         if (!paused) paint();
       }
-    // A paused view keeps its toolbar, so Resume stays available.
-    } catch { if (enabled && !paused) pane?.replaceChildren(el('p','sm-dim',t('unavailable'))); }
-    finally { busy=false; timer=setTimeout(refresh,1000); }
+    } catch {
+      if (snapshot && meters.size) clearSnapshot();
+      // A paused view keeps its toolbar, so Resume stays available.
+      if (enabled && !paused) pane?.replaceChildren(el('p','sm-dim',t('unavailable')));
+    } finally { busy=false; timer=setTimeout(refresh,1000); }
   }
   const shareControl = /** @type {HTMLInputElement|null} */ (document.getElementById('monitor-share'));
   const revokeShare = /** @type {HTMLButtonElement|null} */ (document.getElementById('monitor-share-revoke'));

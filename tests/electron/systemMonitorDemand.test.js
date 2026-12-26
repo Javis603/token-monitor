@@ -105,6 +105,31 @@ test('the Fleet bubble requests full readings while the count-only rail skips lo
   assert.deepEqual(fleetDemand('rail'), [{ fleet: true, needIo: false }]);
 });
 
+test('a failed local read clears Home and Dock values until the next sample', async () => {
+  let calls = 0;
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead(/** @type {{prefs?: boolean}} */ request) {
+      if (request.prefs) return { generation: 1 };
+      if (++calls === 2) throw Error('system reading unavailable');
+      const local = { deviceId: 'local', at: Date.now(), cpu: calls * 10, ram: 1, total: 4 };
+      return { generation: 1, localDeviceId: 'local', local, history: [], remote: [] };
+    }
+  });
+  await settle();
+  const home = monitor.meter('home');
+  const rail = monitor.meter('rail', 'sysCpu', () => new FixtureElement('svg', null));
+  home.connectedCallback();
+  rail.connectedCallback();
+  for (const value of ['10%', '—', '30%']) {
+    monitor.visibility(false);
+    await settle();
+    assert.equal(rail.lastChild.textContent, value);
+    assert.equal(home.querySelector('.sm-home-value')?.textContent ?? home.textContent,
+      value === '—' ? 'system.unavailable' : value);
+  }
+});
+
 test('a blocked Dock read cannot keep or restore the former Fleet after a Hub change', async () => {
   const events = new EventEmitter();
   let generation = 1;

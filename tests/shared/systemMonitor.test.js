@@ -385,18 +385,27 @@ test('fleet can refresh and return remote readings during a local sampler failur
   await assert.rejects(monitor.snapshot(),/unavailable/);
 });
 
-test('a response from the previous Hub cannot populate the new device scope',async()=>{
-  let url='https://first.invalid';
-  let finish;
+test('requests to the previous Hub cannot block or overwrite the new Hub',async t=>{
+  let url='https://first.invalid', finish;
   const request=new Promise(resolve=>{finish=resolve;});
-  const monitor=createMonitor(()=>({deviceId:'local',url,secret:'test',share:false}),
-    async()=>request,()=>({sample:()=>data,close(){}}));
+  const methods=[];
+  const monitor=createMonitor(()=>({deviceId:'local',url,secret:'test',share:true}),
+    async(endpoint,{method})=>{
+      if (endpoint.startsWith('https://first.invalid/')) await request;
+      else methods.push(method);
+      return Response.json({devices:[{...data,deviceId:new URL(endpoint).hostname,ageMs:0}]});
+    },()=>({sample:()=>data,close(){}}));
+  t.after(()=>monitor.close());
+  monitor.configure();
   const first=await monitor.snapshot(false,true);
+  await new Promise(resolve=>setImmediate(resolve));
   url='https://second.invalid';
+  monitor.configure();
   const second=await monitor.snapshot(false,true);
   assert.notEqual(first.generation,second.generation);
-  finish(Response.json({devices:[{...data,ageMs:0}]}));
   await new Promise(resolve=>setImmediate(resolve));
-  assert.deepEqual((await monitor.snapshot(false,true)).remote,[]);
-  monitor.close();
+  assert.deepEqual(methods.sort(),['GET','PUT']);
+  finish();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual((await monitor.snapshot(false,true)).remote.map(row=>row.deviceId),['second.invalid']);
 });

@@ -33,14 +33,13 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
   const failures = new Set();
   /** @type {NodeJS.Timeout|undefined} */
   let timer;
-  /** @type {Config|undefined} */
+  /** @type {(Config & {pending:Set<string>})|undefined} */
   let active;
-  const pending = new Set();
   function context() {
     const c = config();
     if (!active || c.url !== active.url || c.secret !== active.secret || c.deviceId !== active.deviceId) {
       // A private copy: consent changes below update it in place.
-      active = {...c};
+      active = {...c, pending:new Set()};
       generation++;
       remote = []; history = []; failures.clear();
       lastGet = lastPut = lastSample = lastIoDemand = -Infinity;
@@ -55,10 +54,10 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
     }
     return active;
   }
-  /** @param {Config} c @param {'GET'|'PUT'} method @param {object} [body] */
+  /** @param {ReturnType<typeof context>} c @param {'GET'|'PUT'} method @param {object} [body] */
   async function exchange(c, method, body) {
-    if (!c.url || !c.secret || pending.has(method)) return;
-    pending.add(method);
+    if (!c.url || !c.secret || c.pending.has(method)) return;
+    c.pending.add(method);
     try {
       const response = await transport(c.url.replace(/\/$/,'')+'/api/system', {
         method, redirect:'error', signal:AbortSignal.timeout(4500),
@@ -83,7 +82,7 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
       failures.delete(method);
     // A publication that fails after opting out is no longer an error.
     } catch { if (active === c && (method !== 'PUT' || c.share)) failures.add(method); }
-    finally { pending.delete(method); }
+    finally { c.pending.delete(method); }
   }
   /** @param {Config} c */
   async function take(c, needIo = true) {
