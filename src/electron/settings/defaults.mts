@@ -197,6 +197,8 @@ export function createDefaultSettings({ env, platform, getDefaultDeviceId }: Def
     showHomeLimitProviderNames: false,
     projectsEnabled: parseBoolean(env.TOKEN_MONITOR_PROJECTS_ENABLED, true),
     projectBreakdownMode: 'tool',
+    pinnedProjects: [] as string[],
+    pinnedSessions: [] as string[],
     historyEnabled: true,
     historyIntervalMs: collector.normalizeHistoryIntervalMs(env.TOKEN_MONITOR_HISTORY_INTERVAL_MS),
     sessionUsageArchiveEnabled: parseBoolean(env.TOKEN_MONITOR_SESSION_USAGE_ARCHIVE_ENABLED, true),

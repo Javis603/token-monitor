@@ -230,6 +230,7 @@ const { copilotLoginErrorMessage, isAllowedVerificationUrl, runCopilotDeviceFlow
 
 const { isAllowedCodexLoginUrl } = require('../shared/providers/codex/login');
 
+const { normalizePinnedRowKeys } = require('./renderer/rowPinPreferences');
 const { LANGUAGE_OPTIONS, resolveLocale, resolveRegionalLocale, translate } = require('./renderer/i18n');
 const {
   APP_UPDATE_POLL_INTERVAL_MS,
@@ -1965,6 +1966,8 @@ function readSettings() {
     if (saved.projectsEnabled !== undefined) {
       merged.projectsEnabled = parseBoolean(saved.projectsEnabled, true);
     }
+    merged.pinnedProjects = normalizePinnedRowKeys(merged.pinnedProjects);
+    merged.pinnedSessions = normalizePinnedRowKeys(merged.pinnedSessions);
     if (saved.sessionUsageArchiveEnabled !== undefined) {
       merged.sessionUsageArchiveEnabled = parseBoolean(saved.sessionUsageArchiveEnabled, true);
     }
@@ -7980,6 +7983,8 @@ app.whenReady().then(() => {
       ...normalizeViewPatch(patch, settings),
       historyEnabled: parseBoolean(patch.historyEnabled ?? settings.historyEnabled, false),
       projectsEnabled: parseBoolean(patch.projectsEnabled ?? settings.projectsEnabled, true),
+      pinnedProjects: normalizePinnedRowKeys('pinnedProjects' in normalizedPatch ? normalizedPatch.pinnedProjects : settings.pinnedProjects),
+      pinnedSessions: normalizePinnedRowKeys('pinnedSessions' in normalizedPatch ? normalizedPatch.pinnedSessions : settings.pinnedSessions),
       historyIntervalMs: normalizeHistoryIntervalMs(patch.historyIntervalMs ?? settings.historyIntervalMs),
       sessionUsageArchiveEnabled,
       wslScanEnabled: parseBoolean(patch.wslScanEnabled ?? settings.wslScanEnabled, false),
