@@ -662,7 +662,7 @@
   // Mirrors Settings: Live and Smart are modes; fixed intervals carry their period.
   function collectionSelectValue(selection) {
     if (selection.collectionMode === 'interval') return String(selection.collectionIntervalMs || 300000);
-    return selection.collectionMode === 'smart' ? 'smart' : 'live';
+    return selection.collectionMode || 'live';
   }
 
   async function previewCurrentAppearance() {
@@ -816,7 +816,7 @@
 
   els.collectionSelect?.addEventListener('change', () => {
     const value = els.collectionSelect.value;
-    if (value === 'live' || value === 'smart') {
+    if (value === 'live' || value === 'visible' || value === 'smart') {
       state.selection.collectionMode = value;
     } else {
       state.selection.collectionMode = 'interval';
