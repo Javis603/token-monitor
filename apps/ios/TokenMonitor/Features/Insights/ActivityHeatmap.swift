@@ -56,10 +56,11 @@ struct ActivityHeatmap: View {
     private var readout: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             if let cell = selectedCell {
-                Text(selectedReadout(for: cell))
+                Text(cell.readout(currency: currency, locale: locale))
                     .font(.subheadline.monospacedDigit())
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
+                    .accessibilityLabel(Text(verbatim: accessibilityReadout))
                 Spacer(minLength: 4)
                 Button {
                     selectedDay = nil
@@ -94,24 +95,6 @@ struct ActivityHeatmap: View {
 
     private var selectedCell: HeatmapModel.Cell? {
         selectedDay.flatMap { model.cell(on: $0) }
-    }
-
-    private func selectedReadout(for cell: HeatmapModel.Cell) -> String {
-        var parts = [
-            cell.date.formatted(
-                .dateTime.weekday(.abbreviated).month(.abbreviated).day()
-                    .locale(locale)
-            )
-        ]
-        if cell.tokens.isFinite {
-            parts.append(String(localized: "\(MetricFormatter.tokens(cell.tokens)) tokens", locale: locale))
-        }
-        if cell.cost.isFinite {
-            parts.append(
-                MetricFormatter.currencyFromUSD(cell.cost, currency: currency)
-            )
-        }
-        return parts.joined(separator: " · ")
     }
 
     // MARK: - Grid
@@ -213,7 +196,7 @@ struct ActivityHeatmap: View {
 
     private var accessibilityReadout: String {
         if let cell = selectedCell {
-            return selectedReadout(for: cell)
+            return cell.readout(currency: currency, locale: locale, spoken: true)
         }
         return String(localized: "\(model.activeDays) active days", locale: locale)
     }

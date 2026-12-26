@@ -26,6 +26,32 @@ struct HeatmapModelTests {
         #expect(model.activeDays == 1)
     }
 
+    @Test func selectedDayDistinguishesUnpricedUsageFromFreeUsage() throws {
+        let date = try #require(Date.hubDay(from: "2026-07-31", timeZone: .current))
+        let locale = Locale(identifier: "en_US")
+        func cell(cost: Double, unpriced: Double?) throws -> HeatmapModel.Cell {
+            let day = HistoryDay(date: "2026-07-31", tokens: 200, cost: cost, messages: nil,
+                                 activeTimeMs: nil, unpricedTokens: unpriced)
+            let model = HeatmapModel.make(days: [day], metric: .tokens, weekCount: 1, referenceDate: date)
+            return try #require(model.cell(on: date))
+        }
+
+        let unknown = try cell(cost: 0, unpriced: 100)
+        let unavailable = String(localized: "No data", locale: locale)
+        #expect(unknown.readout(currency: .usd, locale: locale).hasSuffix(" · —"))
+        #expect(unknown.readout(currency: .usd, locale: locale, spoken: true).hasSuffix(" · \(unavailable)"))
+
+        let partial = try cell(cost: 2, unpriced: 100)
+        let amount = MetricFormatter.currencyFromUSD(2, currency: .usd)
+        let spoken = String(localized: "\(amount), excluding unpriced usage", locale: locale)
+        #expect(partial.readout(currency: .usd, locale: locale).hasSuffix(" · \(amount) + ?"))
+        #expect(partial.readout(currency: .usd, locale: locale, spoken: true).hasSuffix(" · \(spoken)"))
+
+        let free = try cell(cost: 0, unpriced: nil)
+        let zero = MetricFormatter.currencyFromUSD(0, currency: .usd)
+        #expect(free.readout(currency: .usd, locale: locale).hasSuffix(" · \(zero)"))
+    }
+
     @Test
     func usesDesktopHeatmapIntensityThresholds() throws {
         let referenceDate = try #require(

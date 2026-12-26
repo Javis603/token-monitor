@@ -5,12 +5,28 @@ struct HeatmapModel: Equatable {
         let date: Date
         let tokens: Double
         let cost: Double
+        let unpricedTokens: Double?
         let intensity: Int
         let isFuture: Bool
         /// True when the Hub reported the day (even as zero); false = unknown.
         let hasData: Bool
 
         var id: Date { date }
+
+        func readout(currency: AppCurrency, locale: Locale, spoken: Bool = false) -> String {
+            var parts = [
+                date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().locale(locale))
+            ]
+            if tokens.isFinite {
+                parts.append(String(localized: "\(MetricFormatter.tokens(tokens)) tokens", locale: locale))
+            }
+            if cost.isFinite {
+                parts.append(MetricFormatter.historyCostFromUSD(
+                    cost, unpricedTokens: unpricedTokens, currency: currency, spokenIn: spoken ? locale : nil
+                ))
+            }
+            return parts.joined(separator: " · ")
+        }
     }
 
     struct Week: Equatable, Identifiable {
@@ -110,6 +126,7 @@ struct HeatmapModel: Equatable {
                     date: date,
                     tokens: tokens,
                     cost: cost,
+                    unpricedTokens: day?.unpricedTokens,
                     intensity: WidgetActivityModel.desktopIntensity(for: value, peak: peak),
                     isFuture: date > endDate,
                     hasData: day != nil
