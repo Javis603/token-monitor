@@ -19,23 +19,22 @@ struct InsightsLiveSection: View {
                 devices: source.stats?.usageDevices(for: .today, now: now) ?? [],
                 period: .today, now: now, locale: locale
             )
-        } content: { graph, now in
+        } content: { graph, _ in
             VStack(alignment: .leading, spacing: DesignTokens.sectionSpacing) {
                 TodayUsageCard(running: graph.totals.running)
                 if !graph.isEmpty {
                     PageSection {
                         SectionHeader(title: "Live Flow") { Text(UsagePeriodKey.today.title) }
                     } content: {
-                        LiveFlowView(graph: graph, speeds: speeds(at: now))
+                        LiveFlowView(graph: graph, speeds: speeds())
                     }
                 }
             }
         }
     }
 
-    private func speeds(at date: Date) -> [String: Double] {
-        guard store.phase == .live, store.stats?.allSourcesStale != true else { return [:] }
-        let reading = store.liveOutputRate(at: date)
+    private func speeds() -> [String: Double] {
+        let reading = store.liveOutputRate()
         return Dictionary((reading?.devices ?? []).map { device in
             let duration = device.models.reduce(0) { $0 + $1.timedDuration }
             return (device.id, duration > 0 ? device.models.reduce(0) { $0 + $1.timedOutput } / duration * 1_000 : 0)

@@ -44,6 +44,7 @@ nonisolated struct LiveTokenRateTracker {
 
     static let activeInterval: TimeInterval = 8
     static let historyInterval: TimeInterval = 300
+    static let maxPoints = 60
     private(set) var history: [Point] = []
 
     private struct Sample {
@@ -146,19 +147,20 @@ nonisolated struct LiveTokenRateTracker {
             if device.observe(period, resolver: resolver, at: now) { lastDisplay = nil }
             devices[id] = device
         }
-        // Keep five minutes at most, with one point per second. Replayed
-        // snapshots and UI clock ticks must not fabricate throughput samples.
-        history.removeAll { !(0..<Self.historyInterval).contains(now.timeIntervalSince($0.at)) }
+        // The Dashboard keeps the latest 60 observations over five minutes.
+        // Replayed counters and UI clock ticks must not fabricate samples.
+        history.removeAll { !(0...Self.historyInterval).contains(now.timeIntervalSince($0.at)) }
         guard let live = liveReading(at: now) else {
             if lastDisplay == nil { history.removeAll() }
             return
         }
         lastDisplay = live
         guard live.at == now else { return }
-        if let last = history.last, last.at.timeIntervalSince1970.rounded(.down) == now.timeIntervalSince1970.rounded(.down) {
+        if history.last?.at == now {
             history.removeLast()
         }
         history.append(Point(at: now, rate: live.reading.tokensPerSecond))
+        if history.count > Self.maxPoints { history.removeFirst() }
     }
 
     mutating func reading(at now: Date) -> Reading? {

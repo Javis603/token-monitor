@@ -68,7 +68,8 @@ Show a static `LoadingSkeleton` only while waiting for the first Hub snapshot or
 
 - **`UsageRow`** is the row for every usage list: mark, title, quiet detail, value and a meter ranked against the largest row. Tools, models, sessions, devices, projects and months all use it. Use its full-width footer for session activity and context so the gauge can move below the activity at narrow widths. Overview uses compact session rows with the tool, live state and token count.
 - **`UsageMeter`** draws every bar. An unknown value draws a track without a fill; a nonzero value is always visible.
-- **`CompositionBar`** splits today’s usage by token component and a Live Flow project by tool. Keep the speed line monochrome and reserve the green status dot for running sessions.
+- **`CompositionBar`** splits today’s usage by token component and a Live Flow project by tool.
+- **`LiveSpeedLabel`** keeps its place while waiting for samples. Keep the speed line monochrome and reserve the green status dot for running sessions. Only the plot needs a frame clock during a transition. Respect Reduce Motion.
 - **Live Flow** switches to grouped rows for VoiceOver and text sizes above XL. Preserve the destinations and describe the relationships between devices, projects or tools, and sessions.
 - **`LiveFlowView`** links devices, projects and sessions, with desktop's timing and pulse shape in `FlowPulse`. Only links with a running or waiting session carry light. It holds the most active few, falls back to tools when no session names a project, and stands still under Reduce Motion. One `Canvas` draws all of the light, and it stops when the block leaves the screen; keep per-frame work out of the cards.
 - **`ActivityHeatmap`** shows calendar days in a flat grid. Tokens and cost use the same intensity scale as desktop. Keep the visible window's active days separate from lifetime counts, which require complete history.

@@ -133,10 +133,10 @@ struct MainAlignmentTests {
         try observe(1, 1)
         try observe(2, 1.5)
         try observe(2, 2)
-        #expect(tracker.history.map(\.rate) == [3])
+        #expect(tracker.history.map(\.rate) == [1, 3])
         try observe(3, 4)
         #expect(tracker.reading(at: start.addingTimeInterval(15))?.isIdle == true)
-        #expect(tracker.history.map(\.rate) == [3, 5])
+        #expect(tracker.history.map(\.rate) == [1, 3, 5])
         try observe(4, 302)
         #expect(tracker.history.map(\.rate) == [5, 7])
         try observe(0, 303)
@@ -146,6 +146,56 @@ struct MainAlignmentTests {
         tracker.reset()
         #expect(tracker.history.isEmpty)
         #expect(tracker.reading(at: start.addingTimeInterval(305)) == nil)
+    }
+
+    @Test func measuredZeroAndExpiredRateHaveDifferentPresentations() throws {
+        var tracker = LiveTokenRateTracker()
+        let start = Date(timeIntervalSince1970: 1_000)
+        tracker.observe(try snapshot((100, 1_000), (0, 0)), at: start)
+        tracker.observe(try snapshot((100, 2_000), (0, 0)), at: start.addingTimeInterval(1))
+        let sample = tracker.reading(at: start.addingTimeInterval(1))
+        let zero = try #require(sample)
+        #expect(!zero.isIdle)
+        #expect(LiveSpeedLabel.text(for: zero.tokensPerSecond) == "0")
+        #expect(LiveSpeedLabel.text(for: 0.01) == "<0.1")
+        #expect(tracker.reading(at: start.addingTimeInterval(9))?.isIdle == true)
+        let expired = start.addingTimeInterval(181)
+        #expect(tracker.reading(at: expired) == nil)
+        let plot = RatePlot(history: tracker.history, now: expired)
+        #expect(plot.vertices.map(\.position) == [CGPoint(x: 1, y: 1)])
+        #expect(RatePlot(history: tracker.history, now: start.addingTimeInterval(302)).vertices.isEmpty)
+    }
+
+    @Test func ratePlotKeepsTheLatestSixtySamplesAndAnchorsAtTheLastReading() throws {
+        var tracker = LiveTokenRateTracker()
+        let start = Date(timeIntervalSince1970: 1_000)
+        for i in 0...61 {
+            tracker.observe(try snapshot((100 * i, i * 1000), (0, 0)), at: start.addingTimeInterval(Double(i)))
+        }
+        #expect(tracker.history.count == 60)
+        #expect(tracker.history.first?.at == start.addingTimeInterval(2))
+        let plot = RatePlot(history: tracker.history, now: start.addingTimeInterval(61))
+        #expect(plot == RatePlot(history: tracker.history, now: start.addingTimeInterval(100)))
+        #expect(plot.vertices.last?.position == CGPoint(x: 1, y: 0))
+        let x = try #require(plot.vertices.first?.position.x)
+        #expect(abs(x - 1.0 / 60) < 0.0001)
+    }
+
+    @Test func rateTransitionFollowsTimestampsAcrossExpiryAndInterruptions() throws {
+        let start = Date(timeIntervalSince1970: 1_000)
+        func plot(_ indices: ClosedRange<Int>) -> RatePlot {
+            RatePlot(history: indices.map { .init(at: start.addingTimeInterval(Double($0)), rate: Double($0)) },
+                     now: start.addingTimeInterval(10))
+        }
+        let first = plot(1...3), second = plot(2...4)
+        let motion = try #require(RatePlot.Transition(from: first.vertices, to: second.vertices, start: start))
+        #expect(motion.advances)
+        #expect(motion.frame(0).last?.position == first.vertices.last?.position)
+        #expect(motion.frame(1).first?.position == second.vertices.first?.position)
+        let middle = motion.frame(motion.progress(at: start.addingTimeInterval(0.25)))
+        let resumed = try #require(RatePlot.Transition(from: middle, to: plot(3...5).vertices, start: start))
+        #expect(Array(resumed.frame(0).prefix(middle.count)) == middle)
+        #expect(RatePlot.Transition(from: first.vertices, to: plot(6...7).vertices, start: start) == nil)
     }
 
     @Test func concurrentModelRatesRetainSamplesAndWeightDeviceHeadline() throws {

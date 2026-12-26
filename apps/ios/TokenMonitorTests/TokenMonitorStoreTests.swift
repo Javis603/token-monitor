@@ -487,6 +487,31 @@ extension TokenMonitorStoreTests {
 }
 
 extension TokenMonitorStoreTests {
+    @Test func reconnectDimsTheRateAndChangingHubClearsItsHistory() async throws {
+        let client = ControlledHubClient()
+        let store = TokenMonitorStore(client: client, systemSurfaces: RecordingSurfaces())
+        let destination = configuration("rate-reconnect")
+        defer { store.configure(nil) }
+        func snapshot(_ n: Int) throws -> HubStats {
+            try JSONDecoder().decode(HubStats.self, from: Data("""
+            {"periods":{"today":{"timedOutputTokens":\(n * 15),"timedDurationMs":\(n * 1000)}}}
+            """.utf8))
+        }
+        store.configure(destination)
+        try #require(await coreEventually { await client.requestCount == 1 })
+        await client.complete(0, try snapshot(1))
+        try #require(await coreEventually { await client.streamCount == 1 })
+        await client.send(try snapshot(2), to: destination)
+        try #require(await coreEventually { store.liveOutputRate()?.isIdle == false })
+        store.phase = .connecting
+        #expect(store.liveOutputRate()?.tokensPerSecond == 15)
+        #expect(store.liveOutputRate()?.isIdle == true)
+        #expect(store.liveRateHistory.map(\.rate) == [15])
+        store.configure(nil)
+        #expect(store.liveRateHistory.isEmpty)
+        #expect(store.liveOutputRate() == nil)
+    }
+
     @Test func liveModelAliasesFoldMatchedCountersWithoutMutatingWireData() async throws {
         let client = ControlledHubClient(holdAliases: true)
         let store = TokenMonitorStore(client: client, systemSurfaces: RecordingSurfaces())

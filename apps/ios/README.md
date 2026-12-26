@@ -67,7 +67,7 @@ Overview follows desktop Home: the total, AI Limits, sessions, tools, models, de
 Overview, Sessions and the breakdown pages share one period: day, week, month or total. Tap the date beside a period to switch between its two variants, such as This week and Last 7 days. Sessions covers every period except total.
 
 - Messages and active time add up the period's days in History. A reading the Hub cannot supply is left out.
-- The live speed beside the total compares each device's timed output between Hub frames. It is not the period's average speed, which is on Models, and it stays hidden without consecutive timed samples. Tap it for speeds by device and model.
+- The live speed beside the total compares each device's timed output between Hub frames. A measured zero displays as `0 tok/s`. After eight seconds without a new sample the last figure dims, and after three minutes it becomes a dash. Models shows the selected period's average separately. Tap it for speeds by device and model.
 - Costs the Hub cannot price are marked as incomplete rather than shown as free.
 
 ### AI Limits
@@ -83,7 +83,7 @@ Sessions groups continuations and subagents into conversations as desktop does. 
 
 ### Insights
 
-Insights opens with today's tokens, cost, component split and activity. When live speed is enabled, the sparkline shows up to five minutes of timed output samples. Tap the rate for the model breakdown. Live Flow links today's devices, projects and sessions. It groups by tool when no session names a project and switches to rows for VoiceOver and larger type.
+Insights opens with today's tokens, cost, component split and activity. When live speed is enabled, the sparkline shows the latest 60 observations from the past five minutes. Its time axis ends at the latest measurement and stays in place during pauses. Tap the rate for the model breakdown. Live Flow links today's devices, projects and sessions. It groups by tool when no session names a project and switches to rows for VoiceOver and larger type.
 
 Attribution ranks up to four tools, models, projects or devices by tokens or cost. The period menu shares the Overview selection. Tap the heading for the complete list.
 

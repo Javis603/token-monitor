@@ -4,8 +4,8 @@ struct ModelLiveRatesView: View {
     @Environment(TokenMonitorStore.self) private var store
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let reading = store.liveOutputRate(at: context.date)
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let reading = store.liveOutputRate()
             VStack(alignment: .leading, spacing: 12) {
                 Text("Live speed").font(.headline)
                 if let reading, !reading.devices.isEmpty {

@@ -32,24 +32,18 @@ struct TodayUsageCard: View {
                     }
                     .font(.subheadline)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    if store.stats?.allSourcesStale == true {
-                        Label("Usage data is stale", systemImage: "clock.badge.exclamationmark")
-                            .font(.caption)
-                            .foregroundStyle(DesignTokens.warning)
-                    } else if store.phase == .live {
-                        VStack(alignment: stacked ? .leading : .trailing, spacing: 5) {
-                            if running > 0 {
-                                HStack(spacing: 5) {
-                                    Circle().fill(DesignTokens.running).frame(width: 6, height: 6)
-                                    Text("\(running) running").foregroundStyle(.secondary).font(.caption)
-                                }
-                            }
-                            if preferences.showsLiveTokenRate {
-                                LiveSpeedLabel(showsTrend: true)
-                            }
-                        }
-                        .fixedSize(horizontal: !stacked, vertical: true)
+                    let active = store.phase == .live && store.stats?.allSourcesStale != true ? running : 0
+                    if preferences.showsLiveTokenRate {
+                        LiveSpeedLabel(running: active)
+                            .fixedSize(horizontal: !stacked, vertical: true)
+                    } else if active > 0 {
+                        RunningLabel(count: active)
                     }
+                }
+                if store.stats?.allSourcesStale == true {
+                    Label("Usage data is stale", systemImage: "clock.badge.exclamationmark")
+                        .font(.caption)
+                        .foregroundStyle(DesignTokens.warning)
                 }
                 if let components = period.components {
                     TokenComposition(components: components)

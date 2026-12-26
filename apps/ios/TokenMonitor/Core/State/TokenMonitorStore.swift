@@ -280,8 +280,12 @@ final class TokenMonitorStore {
     var liveRateHistory: [LiveTokenRateTracker.Point] { liveRateTracker.history }
 
     func liveOutputRate(at date: Date = .now) -> LiveTokenRateTracker.Reading? {
-        guard stats != nil else { return nil }
-        return liveRateTracker.reading(at: date)
+        guard let stats, let reading = liveRateTracker.reading(at: date) else { return nil }
+        // Keep the last figure during a reconnect, but never advertise it as live.
+        guard phase == .live, stats.allSourcesStale != true else {
+            return .init(tokensPerSecond: reading.tokensPerSecond, isIdle: true)
+        }
+        return reading
     }
 
     private func projectModelNames() {
