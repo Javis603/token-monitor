@@ -110,20 +110,12 @@ test('a ranking says when it was built, so the App can tell whether it holds the
   assert.ok(board.builtAt > app.status().lastUploadAt);
 });
 
-test('a return refresh shares a new cache key for the current minute', async (t) => {
-  const { app, server, store } = await createApp(t);
-  const request = { period: 'month', sort: 'tokens', refresh: true };
-  const read = async () => {
-    await app.board(request);
-    return store.reads.at(-1);
-  };
-  await app.board({ period: 'month', sort: 'tokens' });
-  const first = store.reads.at(-1);
-  const next = await read();
-  assert.notEqual(next, first);
-  assert.equal(await read(), next);
-  server.advance(60);
-  assert.notEqual(await read(), next);
+test('only a return refresh asks for an uncached ranking', async (t) => {
+  const { app, store } = await createApp(t);
+  const request = { period: 'month', sort: 'tokens' };
+  await app.board(request);
+  await app.board({ ...request, refresh: true });
+  assert.deepEqual(store.reads.map(path => new URL(path, ORIGIN).searchParams.get('refresh')), [null, '1']);
 });
 
 test('a list older than the own place is read again from the same ranking', async (t) => {

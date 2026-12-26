@@ -640,7 +640,10 @@ test('only a complete scheduled publication makes rankings readable after a form
       assert.equal(result.headers.get('retry-after'), '60');
     }
   };
-  assert.equal((await service.call('GET', '/v1/board')).status, 503);
+  const empty = await service.call('GET', '/v1/board');
+  assert.equal(empty.status, 200);
+  assert.equal(empty.body.builtAt, null);
+  assert.equal(empty.headers.has('x-board-format'), false);
   publishOldBoard();
   await unavailable();
   await service.tick();
@@ -1201,6 +1204,31 @@ test('public answers are kept no longer than a ranking and cleared when someone 
   assert.equal((await service.call('GET', '/v1/people/nobody')).headers.get('cache-control'), 'no-store');
   await service.call('DELETE', '/v1/me', { key });
   assert.deepEqual(service.cacheCalls, [{ tags: [answer.headers.get('cache-tag')] }]);
+});
+
+test('explicit return refreshes cannot cache a ranking from just before a rebuild', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  for (const path of ['/v1/board?refresh=1', '/v1/people?ids=1&refresh=1', '/v1/people/ann?refresh=1']) {
+    assert.equal((await service.call('GET', path)).headers.get('cache-control'), 'no-store', path);
+  }
+  await service.rebuild();
+  const answer = await service.call('GET', '/v1/board?near=ann&refresh=1');
+  assert.equal(answer.body.rows[0].login, 'ann');
+  assert.equal(answer.headers.get('cache-control'), 'no-store');
+});
+
+test('time spent reading a profile counts towards the one-minute cache budget', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  for (const [seconds, expected] of [[4, 'public, max-age=30, stale-while-revalidate=26'], [61, 'no-store']]) {
+    service.interrupt('after', () => service.advance(seconds));
+    const response = await service.call('GET', '/v1/people/ann');
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), expected);
+  }
 });
 
 test('leaving is confirmed even when the cache cannot be cleared', async (t) => {
