@@ -36,6 +36,25 @@ test('escaped config values do not admit wrappers or a subcommand inside config'
   )], ['actual']);
 });
 
+test('executor discovery accepts global feature flags before the subcommand', () => {
+  for (const command of [
+    String.raw`"C:\Program Files\Codex\codex.exe" -c features.prefer_mxc=true -c features.statsig_gates=true --enable respect_system_proxy -c "forced_login_method=\"chatgpt\"" exec-server --concurrent-requests 32 --remote https://registry.test/api --environment-id actual`,
+    'codex --enable feature_a --disable feature.b -c example=true exec-server --environment-id actual',
+    'codex --disable feature-a exec-server --environment-id actual'
+  ]) assert.deepEqual([...executorIdsFromProcesses(command)], ['actual']);
+});
+
+test('feature flags do not admit arbitrary arguments or unrelated executors', () => {
+  for (const command of [
+    'codex --enable "exec-server --environment-id fake"',
+    'codex --disable --unknown exec-server --environment-id fake',
+    'codex --enable example --unknown value exec-server --environment-id fake',
+    'wrapper.exe codex.exe --enable example exec-server --environment-id fake',
+    'codex --enable example app-server --command exec-server --environment-id fake',
+    'codex --enable example exec-server --remote https://registry.test/api'
+  ]) assert.deepEqual([...executorIdsFromProcesses(command)], []);
+});
+
 test('Windows discovery permits a measured five-second PowerShell cold start', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const child = fakeProcess();
