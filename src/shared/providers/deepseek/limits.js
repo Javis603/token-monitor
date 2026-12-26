@@ -5,7 +5,7 @@
 // src/shared/limits/collector.js.
 
 const path = require('node:path');
-const { recordConsumption } = require('./balanceHistory');
+const { loadBalanceHistory } = require('./balanceHistory');
 const { sharedDataDir } = require('../../config');
 const {
   normalizeLimitProvider
@@ -31,7 +31,7 @@ function deepseekToken(env = process.env, explicitKey = '') {
 }
 
 // rows: balance_infos from /user/balance. Returns { currency, amount(total), paid(topped_up) }.
-function selectFundedRow(rows) {
+function selectFundedRow(rows, trackedCurrency) {
   const parsed = [];
   for (const row of rows || []) {
     const amount = Number(row && row.total_balance);
@@ -45,7 +45,10 @@ function selectFundedRow(rows) {
     .filter((r) => r.amount > 0)
     .sort((a, b) => (b.amount - a.amount) || (a.currency === 'USD' ? -1 : b.currency === 'USD' ? 1 : 0));
   if (funded.length) return funded[0];
-  return parsed.find((r) => r.currency === 'USD') || parsed[0];
+  // Depleting the balance is a final spend in the tracked currency.
+  return parsed.find((r) => r.currency === trackedCurrency)
+    || parsed.find((r) => r.currency === 'USD')
+    || parsed[0];
 }
 
 const DEEPSEEK_BALANCE_URL = 'https://api.deepseek.com/user/balance';
@@ -116,17 +119,15 @@ async function fetchDeepSeekLimits(options = {}, deps = {}) {
     if (!data || !Array.isArray(data.balance_infos)) {
       throw errorWithStatus('unavailable', 'unexpected balance response shape');
     }
-    const row = selectFundedRow(data.balance_infos);
     const dataDir = sharedDataDir({ env });
     const storePath = deps.deepseekStorePath || path.join(dataDir, 'deepseek-balance-v2.json');
     const legacyStorePath = deps.deepseekLegacyStorePath
       || (deps.deepseekStorePath ? null : path.join(dataDir, 'deepseek-balance.json'));
     // A save-time probe checks a credential that is not stored yet, so it must
     // not add a sample to the spend history the collector derives from.
-    const spend = deps.probe ? {} : recordConsumption(
-      { accountKey, currency: row.currency, paid: row.paid, now, storePath, legacyStorePath },
-      deps
-    );
+    const history = deps.probe ? null : loadBalanceHistory({ accountKey, now, storePath, legacyStorePath }, deps);
+    const row = selectFundedRow(data.balance_infos, history?.currency);
+    const spend = history?.record(row) || {};
     const webToken = normalizeDeepseekWebToken(options.deepseekWebToken);
     const toolSpends = await fetchToolSpends(webToken, { accountKey, currency: row.currency, now }, deps);
     return normalizeLimitProvider({

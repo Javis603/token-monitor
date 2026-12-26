@@ -21,6 +21,8 @@ The API key can also come from `DEEPSEEK_API_KEY` or `DEEPSEEK_KEY`; the console
 
 ## Invariants and known gaps
 
+When no balance is positive, keep the account's tracked currency if the response still includes it. This records the final drop to zero without resetting spend history. A funded currency takes precedence.
+
 The private endpoint, its response shape and non-hour UTC offsets are not live-verified; the tests use fixtures.
 
 ## Verification
