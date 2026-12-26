@@ -190,6 +190,7 @@
     /** @param {boolean} value */
     const setOpen = value => {
       ownerOpen = value;
+      reveal.classList.toggle('has-account-draft', value);
       if (!value) collapsed = false;
       toggle.setExpanded(value && !collapsed);
     };

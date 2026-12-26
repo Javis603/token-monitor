@@ -1179,6 +1179,22 @@ function windowsTrayHibernateBlocked(win) {
   return pid <= 0 || webContents.getAllWebContents().some(other => other !== contents && other.getOSProcessId() === pid);
 }
 
+async function windowsTrayRendererCanClose(contents) {
+  let deadline;
+  try {
+    const timeout = new Promise(resolve => {
+      deadline = setTimeout(() => resolve(false), 1000);
+      deadline.unref();
+    });
+    const ready = contents.executeJavaScript('window.TokenMonitorCanHibernateWidget?.()');
+    return await Promise.race([ready, timeout]) === true;
+  } catch (_) {
+    return false;
+  } finally {
+    clearTimeout(deadline);
+  }
+}
+
 function canOutliveMainWindow(win) {
   return edgeDockController?.owns(win) || notchController?.owns(win)
     || notchController?.isBlurWindow(win) || limitsHistoryController?.isIdleWindow(win);
@@ -1312,30 +1328,48 @@ function startMainWindow() {
   else createWindow();
 }
 
+function scheduleHiddenWindowsTrayHibernate() {
+  if (windowsTrayHibernateEnabled() && mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+    scheduleMainWindowHibernate(mainWindow);
+  }
+}
+
 function scheduleMainWindowHibernate(win) {
   if (win !== mainWindow || mainWindowHibernateTimer || !settings?.trayMode || quitRequested
     || screenUiSuspended || (!supportsMainWindowHibernate() && !windowsTrayHibernateEnabled())) return;
+  const stillHidden = () => win === mainWindow && !win.isDestroyed() && !win.isVisible()
+    && !quitRequested && settings?.trayMode;
+  const retry = () => {
+    mainWindowHibernateTimer = setTimeout(attempt, MAIN_WINDOW_HIBERNATE_RETRY_MS);
+    mainWindowHibernateTimer.unref();
+  };
   const attempt = () => {
+    const timer = mainWindowHibernateTimer;
     mainWindowHibernateTimer = null;
-    if (win !== mainWindow || win.isDestroyed() || win.isVisible() || quitRequested || !settings?.trayMode) return;
-    const windows = process.platform === 'win32';
-    if (windows && !windowsTrayHibernateEnabled()) return;
-    const needsRenderer = !windows && rendererHiddenStatsNeeded();
-    const cached = needsRenderer && cachedTrayLayoutIcon();
-    const blocked = windows ? windowsTrayHibernateBlocked(win) : hasDependentAppWindow();
-    if ((needsRenderer && !cached) || blocked) {
-      // A generated tray icon or dependent window can clear later; keep retrying
-      // instead of dropping the only hibernation attempt.
-      mainWindowHibernateTimer = setTimeout(attempt, MAIN_WINDOW_HIBERNATE_RETRY_MS);
-      mainWindowHibernateTimer.unref();
-      return;
+    if (!stillHidden()) return;
+    if (process.platform === 'win32') {
+      if (!windowsTrayHibernateEnabled()) return;
+      if (windowsTrayHibernateBlocked(win)) return retry();
+      // Keep the timer identity until the renderer replies. A reveal or host
+      // replacement cancels this attempt even if the window hides again.
+      mainWindowHibernateTimer = timer;
+      return windowsTrayRendererCanClose(win.webContents).then(ready => {
+        if (mainWindowHibernateTimer !== timer) return;
+        mainWindowHibernateTimer = null;
+        if (!stillHidden() || !windowsTrayHibernateEnabled()) return;
+        if (!ready || windowsTrayHibernateBlocked(win)) return retry();
+        hibernateMainWindow();
+      });
     }
+    const needsRenderer = rendererHiddenStatsNeeded();
+    const cached = needsRenderer && cachedTrayLayoutIcon();
+    if ((needsRenderer && !cached) || hasDependentAppWindow()) return retry();
     // The renderer may still be composing the last stats update.
     if (cached) {
       providerTrayIcons.custom = cached;
       updateTrayDisplay();
     }
-    const processId = windows ? 0 : win.webContents.getProcessId();
+    const processId = win.webContents.getProcessId();
     hibernateMainWindow();
     if (processId > 0) trimHibernatedRenderer(processId);
   };
@@ -5589,9 +5623,7 @@ function setTrayContentFromMenu(value) {
   // window is hidden, deliver the current snapshot before the settings push so
   // the first icon is not rendered from a stale reading.
   if (hidden && rendererHiddenStatsNeeded()) sendStatsPresentationToRenderer({ force: true });
-  if (windowsTrayHibernateEnabled() && mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
-    scheduleMainWindowHibernate(mainWindow);
-  }
+  scheduleHiddenWindowsTrayHibernate();
   pushSettingsToRenderer();
 }
 
@@ -8151,6 +8183,7 @@ app.whenReady().then(() => {
       void startStatsStream();
     }
     applySavedTraySettings(windowChange);
+    scheduleHiddenWindowsTrayHibernate();
     publishSettingsChange(publication);
   }
   ipcMain.handle('appearance:preview', (event, patch) => {
