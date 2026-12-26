@@ -42,6 +42,7 @@ function fixture(platform = 'linux', configure = null) {
       this.webContents = Object.assign(events, {
         loadQueries,
         getProcessId: () => this.rendererId,
+        getOSProcessId: () => this.rendererId,
         getURL: () => this.url,
         isLoadingMainFrame: () => this.loading,
         isDestroyed: () => pageDestroyed,
@@ -107,6 +108,7 @@ function fixture(platform = 'linux', configure = null) {
       constructor(options) { super(options); mainWindowsCreated += 1; }
     },
     BaseWindow: { getAllWindows: () => [...windows] },
+    webContents: { getAllWebContents: () => [...windows].map(win => win.webContents) },
     edgeDockController, notchController,
     limitsHistoryController: {
       isIdleWindow: win => win.kind === 'parked-history',
@@ -523,6 +525,73 @@ test('hibernate rechecks eligibility and retains the renderer for live tray artw
   assert.equal(win.timer(HIBERNATE_MS), undefined);
 });
 
+function windowsIdleFixture() {
+  return fixture('win32', context => {
+    context.settings.trayContent = 'icon';
+    context.settings.windowsTrayHibernate = true;
+  });
+}
+
+test('Windows tray idle closes the owner and wakes with a fresh view on second launch', () => {
+  const run = windowsIdleFixture();
+  const { context, original } = run;
+  assert.ok(run.timer(HIBERNATE_MS)?.unrefed);
+  run.fire(HIBERNATE_MS);
+  assert.equal(original.webContents.isDestroyed(), true);
+  assert.equal(context.mainWindow, null);
+  assert.equal(run.quits(), 0);
+  run.app.emit('second-instance');
+  while (run.timer(0)) run.fire(0);
+  const reopened = context.mainWindow;
+  assert.ok(reopened);
+  assert.notEqual(reopened.webContents, original.webContents);
+  context.ipcMain.emit('window:appearanceReady', { sender: reopened.webContents });
+  assert.equal(reopened.isVisible(), true);
+});
+
+test('Windows tray idle rechecks the opted-in static tray and permits the next retry after a shared renderer is free', () => {
+  for (const change of [
+    context => { context.settings.windowsTrayHibernate = false; },
+    context => { context.settings.trayContent = 'bars'; },
+    context => { context.floatingBubbleState.collapsed = true; },
+    context => { context.tray = null; }
+  ]) {
+    const run = windowsIdleFixture();
+    change(run.context);
+    run.fire(HIBERNATE_MS);
+    assert.equal(run.context.mainWindow, run.original);
+  }
+  const run = windowsIdleFixture();
+  const dock = run.addWindow('dock');
+  run.fire(HIBERNATE_MS);
+  assert.equal(run.context.mainWindow, run.original);
+  assert.ok(run.timer(RETRY_MS)?.unrefed);
+  dock.destroy();
+  const shared = { getOSProcessId: () => run.original.rendererId };
+  const getPages = run.context.webContents.getAllWebContents;
+  run.context.webContents.getAllWebContents = () => [...getPages(), shared];
+  run.fire(RETRY_MS);
+  assert.equal(run.context.mainWindow, run.original);
+  run.context.webContents.getAllWebContents = getPages;
+  run.fire(RETRY_MS);
+  assert.equal(run.context.mainWindow, null);
+});
+
+test('switching a hidden Windows tray to Icon only arms idle release with an inactive saved bubble', () => {
+  const run = fixture('win32', context => {
+    Object.assign(context.settings, { trayContent: 'bars', windowsTrayHibernate: true, floatingBubbleEnabled: true });
+    Object.assign(context, {
+      normalizeTrayContent: value => value,
+      saveSettings() {}, pushSettingsToRenderer() {}
+    });
+  });
+  assert.equal(run.timer(HIBERNATE_MS), undefined);
+  run.context.setTrayContentFromMenu('icon');
+  assert.ok(run.timer(HIBERNATE_MS)?.unrefed);
+  run.fire(HIBERNATE_MS);
+  assert.equal(run.context.mainWindow, null);
+});
+
 function iconTray(platform = 'darwin') {
   const run = fixture(platform);
   const { context } = run;
@@ -577,16 +646,22 @@ function startWithMarks(marks, change = () => {}) {
   });
 }
 
-test('switching from the sleeping app icon to a usage title requests provider artwork', () => {
-  const run = fixture('darwin', ctx => { ctx.settings.trayContent = 'icon'; });
-  Object.assign(run.context, {
-    normalizeTrayContent: value => value,
-    trayUsagePeriod: require('../helpers/trayWithElectronStub').trayUsagePeriod,
-    saveSettings() {}, pushSettingsToRenderer() {}
-  });
-  run.context.setTrayContentFromMenu('tokens');
-  assert.equal(run.mainWindowsCreated(), 1);
-  assert.equal(run.context.mainWindow.isVisible(), false);
+test('switching from the sleeping app icon to a usage mode requests provider artwork without showing the widget', () => {
+  for (const platform of ['darwin', 'win32']) {
+    const run = platform === 'win32' ? windowsIdleFixture()
+      : fixture('darwin', ctx => { ctx.settings.trayContent = 'icon'; });
+    if (platform === 'win32') run.fire(HIBERNATE_MS);
+    Object.assign(run.context, {
+      normalizeTrayContent: value => value,
+      trayUsagePeriod: require('../helpers/trayWithElectronStub').trayUsagePeriod,
+      saveSettings() {}, pushSettingsToRenderer() {}
+    });
+    assert.equal(run.context.mainWindow, null, platform);
+    run.context.setTrayContentFromMenu('tokens');
+    assert.ok(run.context.mainWindow, platform);
+    assert.equal(run.context.mainWindow.isVisible(), false, platform);
+    if (platform === 'win32') assert.equal(run.timer(HIBERNATE_MS), undefined);
+  }
 });
 
 test('a tray launch resolves each mark against live activity and wakes on an uncached provider', () => {

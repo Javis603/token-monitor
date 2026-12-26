@@ -10,6 +10,8 @@ Desktop windows share a renderer through process-per-site. Keep collection and a
 
 On hibernation, one surviving Dock, Notch or history page asks Chromium to release unused resources. A Dock card first loaded afterward can request another release once Dock and Notch interaction ends and dependent windows close. Revisiting a loaded card does not repeat it.
 
+On Windows, the optional tray-only idle setting releases the main widget's retained view after ten minutes with Icon only selected. Skip release while another app window is open, a WebContents shares the renderer, or a reveal is pending. The tray, shortcut and second-instance paths recreate the view while the main process and usage worker stay alive.
+
 Renderers use `--max-semi-space-size=8 --expose-gc`. Main keeps Electron's default heap sizing. Defer idle heap collection during quit or while a window has focus. Skip the renderer pass if any window shows content. Never queue collection on a loading or unrequested page, since it could pause the first reveal. `idleHeap.js` limits inspector waits to 10 seconds. Three consecutive failures disable only main collection. See [measurement guidance](../testing.md#desktop-idle-and-live-rate-measurements).
 
 Linux Wayland sessions default to XWayland when `DISPLAY` is available so window positions can be restored; explicit `--ozone-platform` arguments take precedence. Native Wayland saves window dimensions while preserving existing saved x/y because global window positioning is unavailable.

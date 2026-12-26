@@ -1161,9 +1161,22 @@ let screenUiSuspended = false;
 const pendingDockTrims = new Set();
 
 function supportsMainWindowHibernate() {
-  // Windows keeps a WebContentsView across BaseWindow replacements. Its
-  // ownership and teardown differ from BrowserWindow.
+  // Windows uses a separate opt-in for its retained WebContentsView.
   return process.platform === 'darwin' || process.platform === 'linux';
+}
+
+function windowsTrayHibernateEnabled() {
+  return process.platform === 'win32' && settings?.windowsTrayHibernate === true
+    && settings.trayMode && Boolean(tray) && settings.trayContent === 'icon'
+    && !floatingBubbleState.collapsed && !rendererHiddenStatsNeeded();
+}
+
+function windowsTrayHibernateBlocked(win) {
+  if (mainWindowPopoverReveal?.requested || BaseWindow.getAllWindows().some(window => window !== win)) return true;
+  const contents = win.webContents;
+  const pid = contents.getOSProcessId();
+  // Closing this owner should actually release the renderer.
+  return pid <= 0 || webContents.getAllWebContents().some(other => other !== contents && other.getOSProcessId() === pid);
 }
 
 function canOutliveMainWindow(win) {
@@ -1301,13 +1314,16 @@ function startMainWindow() {
 
 function scheduleMainWindowHibernate(win) {
   if (win !== mainWindow || mainWindowHibernateTimer || !settings?.trayMode || quitRequested
-    || screenUiSuspended || !supportsMainWindowHibernate()) return;
+    || screenUiSuspended || (!supportsMainWindowHibernate() && !windowsTrayHibernateEnabled())) return;
   const attempt = () => {
     mainWindowHibernateTimer = null;
     if (win !== mainWindow || win.isDestroyed() || win.isVisible() || quitRequested || !settings?.trayMode) return;
-    const needsRenderer = rendererHiddenStatsNeeded();
+    const windows = process.platform === 'win32';
+    if (windows && !windowsTrayHibernateEnabled()) return;
+    const needsRenderer = !windows && rendererHiddenStatsNeeded();
     const cached = needsRenderer && cachedTrayLayoutIcon();
-    if ((needsRenderer && !cached) || hasDependentAppWindow()) {
+    const blocked = windows ? windowsTrayHibernateBlocked(win) : hasDependentAppWindow();
+    if ((needsRenderer && !cached) || blocked) {
       // A generated tray icon or dependent window can clear later; keep retrying
       // instead of dropping the only hibernation attempt.
       mainWindowHibernateTimer = setTimeout(attempt, MAIN_WINDOW_HIBERNATE_RETRY_MS);
@@ -1319,7 +1335,7 @@ function scheduleMainWindowHibernate(win) {
       providerTrayIcons.custom = cached;
       updateTrayDisplay();
     }
-    const processId = win.webContents.getProcessId();
+    const processId = windows ? 0 : win.webContents.getProcessId();
     hibernateMainWindow();
     if (processId > 0) trimHibernatedRenderer(processId);
   };
@@ -5563,7 +5579,8 @@ function setTrayContentFromMenu(value) {
   saveSettings();
   // Switching to a usage title also needs fresh provider marks, even though
   // main can format the text itself.
-  if (process.platform === 'darwin' && mainWindowHibernated && !screenUiSuspended && trayUsagePeriod(next)) {
+  if ((process.platform === 'darwin' || process.platform === 'win32')
+    && mainWindowHibernated && !screenUiSuspended && trayUsagePeriod(next)) {
     createWindow(undefined, { popoverReveal: { requested: false } });
   }
   updateTrayDisplay();
@@ -5572,6 +5589,9 @@ function setTrayContentFromMenu(value) {
   // window is hidden, deliver the current snapshot before the settings push so
   // the first icon is not rendered from a stale reading.
   if (hidden && rendererHiddenStatsNeeded()) sendStatsPresentationToRenderer({ force: true });
+  if (windowsTrayHibernateEnabled() && mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+    scheduleMainWindowHibernate(mainWindow);
+  }
   pushSettingsToRenderer();
 }
 

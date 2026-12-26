@@ -265,6 +265,7 @@ export function createDefaultSettings({ env, platform, getDefaultDeviceId }: Def
     onboardingVersion: 0,
     showTrayIcon: true,
     trayMode: false,
+    windowsTrayHibernate: false,
     hideAppIcon: false,
     // Only macOS draws text beside the tray icon. Elsewhere a usage preset would
     // just swap the app icon for the top tool's.
