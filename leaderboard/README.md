@@ -34,7 +34,11 @@ Once, from a computer signed in with `npx wrangler login`:
 
 After that, the **Deploy leaderboard** workflow runs on every merge to `main` that changes the service, including the shared files it imports. It can also be run from the Actions tab. It tests, migrates, deploys and checks the published ranking format against `BOARD_FORMAT`. Migrations run before the new code, so they must keep the running version working.
 
-### Ranking format changes and rollback
+### Sharing dates, ranking format and rollback
+
+Deploy the Worker before distributing the App. With a test account, check that `POST /v1/token` returns the confirmed `since` and that the first `GET /v1/me` returns `starts` with the expected date for the device. The public board check does not exercise sign-in.
+
+Once the Worker issues keys with a confirmed start date, keep that behavior in any rollback target. Even an account read can activate a pending `keys.choice`. An older Worker can delete all of that device's history, including days still in range that exist only on the service. If no compatible build is available, deploy a fix that keeps the current sign-in and history trimming code.
 
 Change `BOARD_FORMAT` whenever a reader would misinterpret a previous publication. The minute job rebuilds all rankings and the personal rank index from account figures and stamps `meta.board_format` in the same D1 batch. While the stored format differs, ranking requests return an uncached 503 with a 60-second retry delay. The deploy check waits for the new format. If it fails, check the scheduled job and D1 errors before retrying.
 

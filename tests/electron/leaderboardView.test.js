@@ -191,7 +191,9 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
   const charts = { localDayKey: () => page.today || '2026-12-23', computeHeatmapIntensities: days => days, contribHeatmap: days => days, heatmapSvg: days => days, modelColor: () => '', modelVendorFor: () => '' };
   page.view = createLeaderboardView({
     document, api: { leaderboard: (action, query) => calls[action](query), onLeaderboardPush(run) { page.push = run; } }, storage: { getItem: () => page.saved, setItem: (_key, value) => { page.saved = value; } }, charts, counters: { animate() {}, cancel() {} }, domApi,
-    els: { panel, headline, tabs, shell }, translate: (key, { value, rank } = {}) => `${page.language}:${key}${rank ? ` ${value} ${rank}` : ''}`, getLocale: () => page.language,
+    els: { panel, headline, tabs, shell }, getLocale: () => page.language,
+    translate: (key, { value, rank, range } = {}) => key === 'leaderboard.estimatedRange'
+      ? translate(page.language, key, { range }) : `${page.language}:${key}${rank ? ` ${value} ${rank}` : ''}`,
     formatTokens: value => `${value} short`, formatFullTokens: value => `${value} tokens`, formatCost: value => `$${value}`, toolColor: () => '', toolLabel: id => id, hasToolIcon: () => false, now: () => page.time
   });
   page.view.show();
@@ -572,12 +574,13 @@ test('a remembered sharing range is provisional until sign-in confirms it', asyn
   page.push({ phase: 'signed_out', since: '2026-12-21', error: '', status: 'ok', excluded: [] });
   page.view.openAccount();
   await page.settle();
-  assert.match(page.panel.querySelector('.is-sample').textContent, /leaderboard\.estimatedRange.*600 short/);
-  assert.match(page.panel.querySelector('.leaderboard-section').textContent, /leaderboard\.estimatedRange.*600 short/);
+  const estimate = /Estimated Dec 21 – Dec 23.*600 short/;
+  assert.match(page.panel.querySelector('.is-sample').textContent, estimate);
+  assert.match(page.panel.querySelector('.leaderboard-section').textContent, estimate);
   const past = page.panel.querySelector('.settings-switch');
   past.checked = true;
   past.fire('change');
-  assert.doesNotMatch(page.panel.textContent, /leaderboard\.estimatedRange/);
+  assert.doesNotMatch(page.panel.textContent, /Estimated/);
   assert.match(page.panel.querySelector('.is-sample').textContent, /900 short/);
 });
 
