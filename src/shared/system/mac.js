@@ -9,8 +9,9 @@ function mac() {
   const io = ffi.load('/System/Library/Frameworks/IOKit.framework/IOKit');
   const cf = ffi.load('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation');
   const sysctl = lib.func('int sysctl(int*, uint, void*, size_t*, void*, size_t)');
-  const vm = lib.func('int host_statistics64(uint, int, void*, uint*)');
-  const host = lib.func('uint mach_host_self()')();
+  const stats = lib.func('int host_statistics64(uint, int, void*, uint*)');
+  const task = ffi.decode(lib.symbol('mach_task_self_', 'uint'), 'uint');
+  const deallocate = lib.func('int mach_port_deallocate(uint, uint)');
   const page = lib.func('int getpagesize()')();
   const list = lib.func('int proc_listallpids(void*, int)');
   const usage = lib.func('int proc_pid_rusage(int, int, void*)');
@@ -70,12 +71,17 @@ function mac() {
   function counters() {
     const info = new Uint32Array(104);
     const count = new Uint32Array([info.length]);
-    const ram = vm(host, 4, info, count) || count[0] < 36 ? undefined
+    const ram = stats(host, 4, info, count) || count[0] < 36 ? undefined
       : (info[3] + info[32] + info[35] - info[22]) * page;
+    // Reuse our host right. os.cpus() retains one per call on macOS with Node 24.24.
+    count[0] = 4; // HOST_CPU_LOAD_INFO: user, system, idle, nice
+    const ticks = stats(host, 3, info, count) || count[0] !== 4
+      ? { busy: NaN, idle: NaN }
+      : { busy: info[0] + info[1] + info[3], idle: info[2] };
     const size = new BigUint64Array([BigInt(buf.length)]);
     if (sysctl(mib, 6, buf, size, null, 0)) {
       if (buf.length < 1048576) buf = Buffer.alloc(buf.length * 2);
-      return { ram };
+      return { ram, ticks };
     }
     let rx = 0, tx = 0;
     for (let i = 0; i + 4 <= Number(size[0]);) {
@@ -88,7 +94,7 @@ function mac() {
       }
       i += len;
     }
-    return { ram, rx, tx };
+    return { ram, ticks, rx, tx };
   }
   // GPU time per process, as Activity Monitor and Stats read it: each Metal
   // client of an accelerator names its creating PID and accumulates GPU time.
@@ -147,7 +153,13 @@ function mac() {
     }
     return rows;
   }
+  // The host send right belongs to the process and outlives the sampler thread.
+  let host = lib.func('uint mach_host_self()')();
   return { counters, processes,
+    close() {
+      if (host) deallocate(task, host);
+      host = 0;
+    },
     /** @param {number} pid */
     label(pid) {
       const out = Buffer.alloc(256);

@@ -29,6 +29,30 @@ test('monitor deltas, unavailable hardware and reused PIDs', () => {
   assert.equal(rate(3,8,1000),null);
   assert.equal(rate(20,10,0),null);
 });
+test('macOS sampling and shutdown balance host port references', { skip: process.platform !== 'darwin' }, () => {
+  const ffi = require('koffi');
+  const lib = ffi.load('/usr/lib/libSystem.B.dylib');
+  const task = ffi.decode(lib.symbol('mach_task_self_', 'uint'), 'uint');
+  const host = lib.func('uint mach_host_self()')();
+  const getRefs = lib.func('int mach_port_get_refs(uint, uint, int, void*)');
+  function count() {
+    const refs = new Uint32Array(1);
+    assert.equal(getRefs(task, host, 0, refs), 0); // MACH_PORT_RIGHT_SEND
+    return refs[0];
+  }
+  try {
+    const before = count();
+    const sampler = createSampler(require('../../src/shared/system/mac').mac());
+    sampler.sample(1000, false);
+    sampler.sample(2000, false);
+    sampler.close();
+    sampler.close();
+    assert.equal(count(), before);
+  } finally {
+    lib.func('int mach_port_deallocate(uint, uint)')(task, host);
+  }
+});
+
 test('sampler skips disk and GPU reads when the surface does not need them', () => {
   let ioReads = 0;
   const sampler = createSampler({

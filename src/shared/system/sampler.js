@@ -3,7 +3,7 @@
 const os = require('node:os');
 /** @typedef {{rx?:number,tx?:number,read?:number,write?:number,cpu?:number,gpu?:number}} Counts */
 /** @typedef {{id:string,busy?:number,dedicated?:number,shared?:number,total?:number}} Gpu */
-/** @typedef {Counts & {ram?:number,gpu?:number,gpus?:Gpu[],rates?:Counts}} Raw */
+/** @typedef {Counts & {ram?:number,gpus?:Gpu[],rates?:Counts,ticks?:{busy:number,idle:number}}} Raw */
 /** @typedef {Raw & {pid:number,start?:number,ppid?:number,name?:string,gpuTime?:number}} Task */
 /** @typedef {{counters:()=>Raw, io?:()=>Raw, processes?:()=>Task[],label?:(pid:number)=>string,close?:()=>void,stopRanking?:()=>void}} Source */
 /** @param {number|undefined} n @param {number|undefined} before @param {number} ms */
@@ -33,7 +33,8 @@ function createSampler(source = platform()) {
   /** @type {{gpu?:number,gpus?:Gpu[],read?:number|null,write?:number|null}} */
   let io = {};
   function sample(now = performance.now(), needIo = true) {
-    const times = os.cpus().reduce((a,{times:t}) => {
+    const c = source.counters();
+    const times = c.ticks ?? os.cpus().reduce((a,{times:t}) => {
       a.busy += t.user+t.sys+t.nice+t.irq;
       a.idle += t.idle;
       return a;
@@ -41,7 +42,6 @@ function createSampler(source = platform()) {
     const b = times.busy-busy, i = times.idle-idle;
     busy = times.busy; idle = times.idle;
     const cpu = b>=0 && i>=0 && b+i>0 ? 100*b/(b+i) : null;
-    const c = source.counters();
     const ms = now-last;
     if (needIo && source.io && now-lastIO >= 1900) {
       const d = source.io();
