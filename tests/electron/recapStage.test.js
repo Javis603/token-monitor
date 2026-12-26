@@ -12,7 +12,7 @@ const { cameraMatrix, createFlatEngine, outline, project, runOn } = require(`${r
 const { RUSH_SPEED, SWING_SECONDS, createStage, drawStill, drift, facing, mixCamera, rushSpeed, swing, turn, turnOut } = require(`${recap}/stage`);
 const { CHAPTER_NAMES, createFormat, tell, yearSoFar } = require(`${recap}/story`);
 const { SIZES, cardLayout, drawBrand, placeArt, shareColumns } = require(`${recap}/card`);
-const { legible, outgrown, weigh } = require(`${recap}/view`);
+const { legible, outgrown, sameField, weigh } = require(`${recap}/view`);
 
 const TODAY = '2026-12-06';
 const MIXES = { codex: 0.71, claude: 0.24, cursor: 0.0499, amp: 0.0001 };
@@ -1159,4 +1159,331 @@ test('brand colours stay visible on either surface', () => {
   const teal = [0.29, 0.64, 0.69];
   assert.deepEqual(legible(teal, false, ink), teal);
   assert.ok(legible([0.1, 0.1, 0.4], false, ink)[2] > 0.4);
+});
+
+test('holding a formation uses its settled positions and colours on both engines', () => {
+  const { engine, writes } = gpuFixture();
+  const pos = new Float32Array([1, 2, 3, 0.01]);
+  const col = new Float32Array([0.8, 0.9, 1, 0.5]);
+  const origin = new Float32Array([9, 8, 7, 0.006]);
+  const originCol = new Float32Array([0.8, 0.9, 1, 0]);
+  const opening = { pos, col, delay: new Float32Array([0]), origin, originCol };
+  engine.deal({ n: 1, seed: new Float32Array(4) });
+  writes.length = 0;
+  engine.aim(opening, null);
+  assert.equal(writes[0], origin, 'starting a flight uses origin positions');
+  assert.equal(writes[1], originCol, 'starting a flight uses origin colours');
+  writes.length = 0;
+  engine.aim(opening, undefined);
+  assert.equal(writes[0], pos, 'holding uses settled positions');
+  assert.equal(writes[1], col, 'holding uses settled colours');
+
+  const flat = createFlatEngine(plainCanvas());
+  const seen = /** @type {number[]} */ ([]);
+  const flatPen = new Proxy(pen, {
+    get: (target, name) => (name === 'putImageData' ? (/** @type {{ data: Uint8ClampedArray }} */ img) => {
+      seen.push(img.data.reduce((sum, v, idx) => sum + (idx % 4 === 3 ? v : 0), 0));
+    } : target[name])
+  });
+  const flatCanvas = plainCanvas();
+  flatCanvas.getContext = (/** @type {string} */ kind) => (kind === '2d' ? flatPen : null);
+  const flatHeld = createFlatEngine(flatCanvas);
+  const frame = {
+    t: 0, flowT: 0, swirl: 0, width: 80, height: 80, light: false, ink: [1, 1, 1], quiet: [0, 0, -9, -9],
+    camera: { eye: [0, 0, 3], look: [0, 0, 0], roll: 0, fov: 0.7, focus: 3, aperture: 0, shift: [0, 0], fog: 0 }
+  };
+  const visible = { pos: new Float32Array([0, 0, 0, 0.08]), col: new Float32Array([1, 1, 1, 1]), delay: new Float32Array([0]), origin: new Float32Array([5, 0, 0, 0.08]), originCol: new Float32Array([1, 1, 1, 0]) };
+  flatHeld.deal({ n: 1, seed: new Float32Array(4) });
+  flatHeld.aim(visible, null);
+  flatHeld.render(frame);
+  flatHeld.aim(visible, undefined);
+  flatHeld.render(frame);
+  assert.equal(seen[0], 0, 'flat flight starts from originCol alpha 0');
+  assert.ok(seen[1] > 0, 'flat hold renders settled pos and col immediately');
+  assert.ok(flat);
+});
+
+test('sameField recognizes session-only snapshot updates and rejects history changes', () => {
+  const daily = Array.from({ length: 14 }, (_, i) => ({
+    date: addDays('2026-06-01', i), tokens: 20_000_000, cost: 20, activeTimeMs: 3_600_000,
+    perClient: { codex: { tokens: 20_000_000, cost: 20 } },
+    perModel: { 'gpt-5': { tokens: 20_000_000, cost: 20 } },
+    cacheReadTokens: 16_000_000, cacheWriteTokens: 1_000_000, outputTokens: 1_000_000
+  }));
+  const sessions = Array.from({ length: 30 }, (_, i) => ({
+    title: `S${i}`, totalTokens: 500_000, costUsd: 0.5, client: 'codex', projectLabel: i % 2 ? 'app' : 'api',
+    startedAt: `${addDays('2026-06-01', i % 14)}T10:00:00Z`
+  }));
+  const before = buildRecapSnapshot({ daily }, { todayKey: TODAY, sessions: [] });
+  const withSessions = buildRecapSnapshot({ daily }, { todayKey: TODAY, sessions });
+  assert.equal(sameField(before, withSessions), true);
+  assert.ok(withSessions.chapterIds.length > before.chapterIds.length);
+  const grown = buildRecapSnapshot({ daily: daily.map((d, i) => (i === 0 ? { ...d, tokens: d.tokens + 1 } : d)) }, { todayKey: TODAY, sessions });
+  assert.equal(sameField(withSessions, grown), false);
+});
+
+test('opening particle assembly survives late session loads and replays when returning to the cover', () => {
+  const vm = require('node:vm');
+  const fs = require('node:fs');
+  /** @param {string} tag */
+  function makeNode(tag) {
+    /** @type {Set<string>} */
+    const classes = new Set();
+    /** @type {any[]} */
+    const children = [];
+    /** @type {Record<string, any>} */
+    const attrs = {};
+    /** @type {Record<string, Array<(e?: any) => void>>} */
+    const listeners = {};
+    const node = {
+      tagName: tag.toUpperCase(),
+      dataset: /** @type {Record<string, string>} */ ({}),
+      style: { setProperty() {} },
+      classList: {
+        add(/** @type {string[]} */ ...names) { for (const name of names) classes.add(name); },
+        remove(/** @type {string[]} */ ...names) { for (const name of names) classes.delete(name); },
+        toggle(/** @type {string} */ name, /** @type {boolean} */ force) {
+          const on = force === undefined ? !classes.has(name) : Boolean(force);
+          if (on) classes.add(name); else classes.delete(name);
+          return on;
+        },
+        contains: (/** @type {string} */ name) => classes.has(name)
+      },
+      offsetWidth: 80,
+      offsetHeight: 20,
+      get className() { return [...classes].join(' '); },
+      set className(/** @type {string} */ value) {
+        classes.clear();
+        for (const token of String(value).split(/\s+/).filter(Boolean)) classes.add(token);
+      },
+      children,
+      append(/** @type {any[]} */ ...items) { children.push(...items); },
+      replaceChildren(/** @type {any[]} */ ...items) { children.length = 0; children.push(...items); },
+      setAttribute(/** @type {string} */ key, /** @type {string} */ value) { attrs[key] = value; },
+      getAttribute(/** @type {string} */ key) { return attrs[key] ?? null; },
+      addEventListener(/** @type {string} */ name, /** @type {(e?: any) => void} */ fn) { (listeners[name] ||= []).push(fn); },
+      contains: () => false,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
+      getContext: () => ({
+        font: '', textAlign: '', textBaseline: '',
+        measureText: () => ({ width: 200, actualBoundingBoxAscent: 100 }),
+        setTransform() {}, fillText() {},
+        getImageData: () => ({ data: new Uint8ClampedArray(900 * 400 * 4).fill(255) })
+      }),
+      click() { for (const fn of listeners.click || []) fn({}); }
+    };
+    return node;
+  }
+  /** @param {any} root @param {(n: any) => boolean} pred @returns {any[]} */
+  function findAll(root, pred) {
+    /** @type {any[]} */
+    const out = [];
+    for (const child of root.children || []) {
+      if (pred(child)) out.push(child);
+      out.push(...findAll(child, pred));
+    }
+    return out;
+  }
+
+  /** @param {boolean} withWorker */
+  function harness(withWorker) {
+    /** @type {any[]} */
+    const workers = [];
+    /** @type {Array<() => void>} */
+    const idles = [];
+    /** @type {any[][]} */
+    const calls = [];
+    let stageTime = 0;
+    const stage = {
+      size: { width: 1200, height: 780 },
+      get time() { return stageTime; },
+      warm() { calls.push(['warm']); },
+      preload(/** @type {any} */ layout) { calls.push(['preload', layout]); },
+      setField(/** @type {any} */ f) { calls.push(['setField', f]); },
+      clear() { calls.push(['clear']); },
+      wake() { calls.push(['wake']); },
+      setLook() {},
+      setQuiet() {},
+      show(/** @type {any} */ shape, /** @type {boolean} */ hold, /** @type {boolean} */ onward) {
+        calls.push(['show', Boolean(hold), Boolean(onward), shape]);
+        if (!hold) stageTime = 0;
+        return 0;
+      },
+      resize(/** @type {number} */ w, /** @type {number} */ h) {
+        const changed = stage.size.width !== w || stage.size.height !== h;
+        stage.size = { width: w, height: h };
+        return changed;
+      },
+      setActive(/** @type {boolean} */ on) { calls.push(['setActive', on]); }
+    };
+    let dealCount = 0;
+    const formationsApi = require(`${recap}/formations`);
+    const formations = {
+      ...formationsApi,
+      dealParticles(/** @type {any} */ of) {
+        dealCount += 1;
+        return formationsApi.dealParticles(of, 1000);
+      }
+    };
+    const container = makeNode('section');
+    const window = /** @type {any} */ ({
+      innerWidth: 1200, innerHeight: 780,
+      TokenMonitorRecapModel: require(`${recap}/model`),
+      TokenMonitorRecapFormations: formations,
+      TokenMonitorRecapStage: { createStage: () => stage },
+      TokenMonitorRecapStory: require(`${recap}/story`),
+      TokenMonitorRecapCard: require(`${recap}/card`)
+    });
+    const document = {
+      hidden: false, activeElement: null,
+      createElement: makeNode,
+      createElementNS: (/** @type {string} */ _ns, /** @type {string} */ tag) => makeNode(tag),
+      createRange: () => ({ selectNodeContents() {}, getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }) }),
+      addEventListener() {}
+    };
+    const WorkerClass = withWorker ? class {
+      constructor() {
+        this.messages = /** @type {any[]} */ ([]);
+        this.terminated = false;
+        workers.push(this);
+      }
+      postMessage(/** @type {any} */ msg) { this.messages.push(msg); }
+      terminate() { this.terminated = true; }
+    } : undefined;
+    const context = vm.createContext({
+      window, document,
+      Worker: WorkerClass,
+      getComputedStyle: () => ({ color: 'rgb(230, 235, 245)', backgroundColor: 'rgb(80, 140, 255)', fontFamily: 'sans-serif', getPropertyValue: () => '1' }),
+      requestIdleCallback: (/** @type {() => void} */ fn) => { idles.push(fn); return idles.length; },
+      cancelIdleCallback() {},
+      setTimeout() { return 1; }, clearTimeout() {}, setInterval() { return 1; }, clearInterval() {}
+    });
+    vm.runInContext(fs.readFileSync(require.resolve(`${recap}/view`), 'utf8'), context);
+    const controller = window.TokenMonitorRecapView.createRecapController({
+      container,
+      t: (/** @type {string} */ key, /** @type {any} */ vars) => translate('en', key, vars || {}),
+      getTodayKey: () => TODAY,
+      formatTokens: String, formatDuration: String, formatCost: String, formatCostInFull: String,
+      clientLabel: (/** @type {string} */ id) => id, clientIcon: () => '', vendorColor: () => '#4ea1ff',
+      reduceMotion: () => false
+    });
+    const root = container.children[0];
+    const bar = root.children[5];
+    const dots = () => findAll(bar, (n) => n.classList.contains('recap-stop'));
+    const daily = Array.from({ length: 14 }, (_, i) => ({
+      date: addDays('2026-06-01', i), tokens: 20_000_000, cost: 20, activeTimeMs: 3_600_000,
+      perClient: { codex: { tokens: 20_000_000, cost: 20 } },
+      perModel: { 'gpt-5': { tokens: 20_000_000, cost: 20 } },
+      cacheReadTokens: 16_000_000, cacheWriteTokens: 1_000_000, outputTokens: 1_000_000
+    }));
+    const sessions = Array.from({ length: 30 }, (_, i) => ({
+      title: `S${i}`, totalTokens: 500_000, costUsd: 0.5, client: 'codex', projectLabel: i % 2 ? 'app' : 'api',
+      startedAt: `${addDays('2026-06-01', i % 14)}T10:00:00Z`
+    }));
+    /** @param {{ sessions?: any[], daily?: any[], lookKey?: string }} [o] */
+    const props = (o = {}) => {
+      const list = o.sessions ?? [];
+      return {
+        history: { daily: o.daily ?? daily },
+        sessions: () => list,
+        sessionWeight: [list.length, list.reduce((s, r) => s + r.totalTokens, 0)],
+        titlesKey: 'true', deviceNames: {}, namesKey: '{}', sourceKey: 1, deviceId: 'all',
+        values: {}, yearNotes: null, locale: 'en', formatKey: 'USD:compact', lookKey: o.lookKey ?? 'dark'
+      };
+    };
+    return { controller, root, dots, workers, idles, calls, props, sessions, daily, formationsApi, get dealCount() { return dealCount; }, setTime: (/** @type {number} */ t) => { stageTime = t; } };
+  }
+
+  // 1. Sessions arrive AFTER opening worker finishes: keep the gathering flight running.
+  {
+    const h = harness(true);
+    h.controller.update(h.props({ sessions: [] }));
+    h.controller.setActive(true);
+    const w = h.workers[0];
+    const openMsg = w.messages.find((/** @type {any} */ m) => m.id === 'open');
+    const dealt = h.formationsApi.dealParticles(w.messages[0].snap, 1000);
+    const layout = BEATS.open[0].layout(dealt, { ...openMsg.options, snap: w.messages[0].snap });
+    w.onmessage({ data: { ticket: openMsg.ticket, field: dealt, layout } });
+    const initialDots = h.dots().length;
+    assert.deepEqual(h.calls.filter((c) => c[0] === 'show').map((c) => c[1]), [false]);
+    assert.equal(h.root.classList.contains('is-held'), false);
+
+    h.setTime(0.2);
+    h.calls.length = 0;
+    h.controller.update(h.props({ sessions: h.sessions }));
+    assert.equal(h.calls.length, 0, 'late sessions must not reset the field or call show({ hold: true })');
+    assert.equal(h.dealCount, 0, 'existing particle field is reused without re-dealing');
+    assert.equal(h.root.classList.contains('is-held'), false);
+    assert.ok(h.dots().length > initialDots, 'chapter bar adds newly available session chapters');
+    assert.equal(w.terminated, true, 'worker carrying stale sessionless snap is retired');
+    h.idles.at(-1)?.();
+    assert.equal(h.workers.length, 2, 'next beat prepares with updated snap');
+    assert.equal(h.workers[1].messages[0].field, dealt, 'fresh worker reuses the dealt field');
+
+    // Leaving Recap while still on open and returning replays the opening gather without re-dealing.
+    h.setTime(5);
+    h.controller.setActive(false);
+    h.calls.length = 0;
+    h.controller.update(h.props({ sessions: h.sessions }));
+    h.controller.setActive(true);
+    assert.deepEqual(h.calls.filter((c) => c[0] === 'setField'), [], 'returning with unchanged data keeps GPU field');
+    assert.deepEqual(h.calls.filter((c) => c[0] === 'clear' || c[0] === 'show').map((c) => c.slice(0, 2)), [['clear'], ['show', false]]);
+    assert.equal(h.dealCount, 0);
+
+    // Moving to a later chapter, leaving Recap, and returning still holds that chapter.
+    h.dots()[1].click();
+    h.setTime(4);
+    h.controller.setActive(false);
+    h.calls.length = 0;
+    h.controller.update(h.props({ sessions: h.sessions }));
+    h.controller.setActive(true);
+    assert.deepEqual(h.calls.filter((c) => c[0] === 'show').map((c) => c[1]), [true]);
+  }
+
+  // 2. Sessions arrive BEFORE opening worker finishes: keep the in-flight worker and still animate.
+  {
+    const h = harness(true);
+    h.controller.playFromStart();
+    h.controller.update(h.props({ sessions: [] }));
+    h.controller.setActive(true);
+    const w = h.workers[0];
+    const openMsg = w.messages.find((/** @type {any} */ m) => m.id === 'open');
+    h.controller.update(h.props({ sessions: h.sessions }));
+    assert.equal(w.terminated, false, 'do not cancel the opening worker when only sessions arrive');
+    assert.equal(h.workers.length, 1);
+
+    const dealt = h.formationsApi.dealParticles(w.messages[0].snap, 1000);
+    const layout = BEATS.open[0].layout(dealt, { ...openMsg.options, snap: w.messages[0].snap });
+    w.onmessage({ data: { ticket: openMsg.ticket, field: dealt, layout } });
+    assert.deepEqual(h.calls.filter((c) => c[0] === 'show').map((c) => c[1]), [false]);
+    assert.equal(h.root.classList.contains('is-held'), false);
+    assert.equal(w.terminated, true, 'retire the worker once opening lands so next beat gets the new snap');
+    const expectedChapters = buildRecapSnapshot({ daily: h.daily }, { todayKey: TODAY, sessions: h.sessions }).chapterIds;
+    assert.ok(expectedChapters.includes('clock') && expectedChapters.includes('projects'), 'fixture unlocks clock and projects chapters');
+    assert.deepEqual(
+      h.dots().map((/** @type {any} */ node) => node.children[0]?.textContent),
+      expectedChapters.map((/** @type {string} */ id) => translate('en', /** @type {any} */ (CHAPTER_NAMES)[id], {})),
+      'opening bar already includes session chapters'
+    );
+  }
+
+  // 3. Genuine history growth during mid-flight open does not snap to digits; after settling it holds.
+  {
+    const h = harness(false);
+    h.controller.update(h.props({ sessions: h.sessions }));
+    h.controller.setActive(true);
+    assert.deepEqual(h.calls.filter((c) => c[0] === 'show').map((c) => c[1]), [false]);
+    h.setTime(0.4);
+    h.calls.length = 0;
+    const grown = h.daily.map((d, i) => (i === 0 ? { ...d, tokens: d.tokens * 2 } : d));
+    h.controller.update(h.props({ sessions: h.sessions, daily: grown }));
+    assert.deepEqual(h.calls.filter((c) => c[0] === 'show').map((c) => c[1]), [false], 'mid-flight growth keeps the assembly animation');
+    h.setTime(4);
+    h.calls.length = 0;
+    const grownMore = grown.map((d, i) => (i === 0 ? { ...d, tokens: d.tokens * 2 } : d));
+    h.controller.update(h.props({ sessions: h.sessions, daily: grownMore }));
+    assert.deepEqual(h.calls.filter((c) => c[0] === 'show').map((c) => c[1]), [true], 'settled open updates in place');
+  }
 });

@@ -28,6 +28,8 @@
   // The disc's figures are laid out for this radius and scaled to the real one.
   // A font size that followed the camera would build new fonts on every frame.
   const CORE_PX = 200;
+  // Longest particle flight during the opening assembly (delay + flight).
+  const OPEN_SETTLE_SECONDS = 3.1;
   const SVG = 'http://www.w3.org/2000/svg';
   const ICONS = {
     prev: ['M10 3.5 5.5 8l4.5 4.5'], next: ['M6 3.5 10.5 8 6 12.5'], play: ['M5.5 3.8v8.4L12 8z'], pause: ['M6 4v8', 'M10 4v8'], replay: ['M12.5 8a4.5 4.5 0 1 1-1.6-3.4', 'M11.2 2.2v2.6H8.6'], check: ['M3.4 8.4l3 3 6.2-6.6']
@@ -99,6 +101,25 @@
    */
   function outgrown(next, last) {
     return next.some((v, i) => Math.abs(v - last[i]) > 0.05 * Math.max(v, last[i]));
+  }
+
+  /** @param {Map<string, number>} a @param {Map<string, number>} b */
+  function sameMap(a, b) {
+    if (a.size !== b.size) return false;
+    for (const [key, value] of a) if (b.get(key) !== value) return false;
+    return true;
+  }
+
+  /** True when two snapshots deal the exact same particle field. @param {any} a @param {any} b */
+  function sameField(a, b) {
+    if (!a?.hasData || !b?.hasData) return false;
+    if (a.rangeId !== b.rangeId || a.isYear !== b.isYear || a.startDate !== b.startDate || a.endDate !== b.endDate || a.totalTokens !== b.totalTokens || a.days.length !== b.days.length) return false;
+    for (let i = 0; i < a.days.length; i += 1) {
+      const x = a.days[i];
+      const y = b.days[i];
+      if (x.date !== y.date || x.tokens !== y.tokens || x.read !== y.read || x.write !== y.write || x.output !== y.output || x.unclassified !== y.unclassified || !sameMap(x.clients, y.clients) || !sameMap(x.models, y.models)) return false;
+    }
+    return true;
   }
 
   /** Points inside big type, denser along its outline. @param {string} text @param {string} font */
@@ -963,14 +984,39 @@
     }
 
     // ---- data
-    function rebuild() {
+    /** @param {any} [was] */
+    function rebuild(was = st.props) {
       const props = st.props;
+      const prev = st.snap;
       st.fmt = story.createFormat({ locale: props.locale, formatTokens: deps.formatTokens, formatDuration: deps.formatDuration, formatMoney: deps.formatCost, formatMoneyInFull: deps.formatCostInFull, clientLabel: deps.clientLabel });
       const snap = model.buildRecapSnapshot(props.history, {
         todayKey: deps.getTodayKey(), rangeId: st.rangeId, sessions: props.sessions(), deviceNames: props.deviceNames, values: props.values, yearNotes: props.yearNotes, clientLabel: deps.clientLabel
       });
-      const at = st.snap?.hasData && snap.hasData && st.snap.rangeId === snap.rangeId ? snap.chapterIds.indexOf(chapter()) : -1;
+      const at = prev?.hasData && snap.hasData && prev.rangeId === snap.rangeId ? snap.chapterIds.indexOf(chapter()) : -1;
       const same = Boolean(st.field) && at >= 0 && !st.fromStart;
+      const sourceChanged = !was || was.sourceKey !== props.sourceKey || was.deviceId !== props.deviceId;
+      const lookChanged = Boolean(was) && was.lookKey !== props.lookKey;
+      const copyChanged = Boolean(was) && (was.locale !== props.locale || was.formatKey !== props.formatKey);
+      const keepField = !sourceChanged && sameField(prev, snap);
+      // Opening only depends on daily history, not sessions. When sessions arrive
+      // mid-opening, keep the in-flight worker or particle assembly untouched.
+      if (keepField && !st.fromStart && !lookChanged && at === 0) {
+        if (!st.field && ahead.opening) {
+          st.snap = snap;
+          st.weight = weigh(props);
+          return;
+        }
+        if (st.active && st.field && st.shape) {
+          ahead.clear();
+          st.snap = snap;
+          st.weight = weigh(props);
+          st.index = 0;
+          if (copyChanged) tell();
+          drawBar();
+          prepareNext();
+          return;
+        }
+      }
       ahead.clear();
       st.snap = snap;
       st.weight = weigh(props);
@@ -990,7 +1036,11 @@
       }
       if (!same) { st.seen.clear(); st.guess = null; }
       st.index = same ? at : 0;
-      const firstVisit = !st.field && chapter() === 'open';
+      const onOpen = chapter() === 'open';
+      // Returning to the opening cover, or rebuilding it while still gathering,
+      // replays the particle assembly instead of snapping straight to the digits.
+      const hold = same && (!onOpen || (st.active && stage.time >= OPEN_SETTLE_SECONDS));
+      const firstVisit = !st.field && onOpen;
       if (firstVisit) ahead.deal(snap);
       const { fontFamily } = getComputedStyle(ui.root);
       st.glyph = glyphPoints(snap.isYear ? snap.rangeId : '365', fontFamily);
@@ -998,9 +1048,14 @@
       if (st.fromStart) { st.fromStart = false; st.playing = true; }
       /** @param {any} [field] @param {any} [opening] */
       function start(field, opening) {
-        st.field = field || formations.dealParticles(snap);
-        stage.setField(st.field);
-        show({ hold: same, opening });
+        if (opening && st.snap !== snap) ahead.clear();
+        if (!keepField || !st.field) {
+          st.field = field || formations.dealParticles(st.snap);
+          stage.setField(st.field);
+        } else if (!hold) {
+          stage.clear();
+        }
+        show({ hold, opening });
         keepTime();
       }
       if (firstVisit) {
@@ -1074,7 +1129,7 @@
         stage.resize(window.innerWidth, window.innerHeight);
         const scope = !was || ['sourceKey', 'deviceId', 'locale', 'formatKey', 'namesKey', 'titlesKey'].some((k) => was[k] !== props[k]);
         // Every visit starts from the latest, names included.
-        if (scope || st.fromStart || !st.snap.hasData || !st.active || outgrown(weigh(props), st.weight) || (!st.field && props.lookKey !== was.lookKey)) rebuild();
+        if (scope || st.fromStart || !st.snap.hasData || !st.active || outgrown(weigh(props), st.weight) || (!st.field && props.lookKey !== was.lookKey)) rebuild(was);
         else if (props.lookKey !== was.lookKey) { readPalette(); show({ hold: true }); }
         if (st.still === reduceMotion()) return;
         // Motion can be turned off, or back on, while the story plays.
@@ -1106,5 +1161,5 @@
     };
   }
 
-  return { createRecapController, prime, legible, weigh, outgrown, nextBeat, createLookahead };
+  return { createRecapController, prime, legible, weigh, outgrown, sameField, nextBeat, createLookahead };
 });

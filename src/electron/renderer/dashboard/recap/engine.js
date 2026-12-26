@@ -464,11 +464,11 @@
         g.bindVertexArray(null);
         field.side = 1 - field.side;
       } else {
-        const origin = frame === null && formation.origin ? formation.origin : formation.pos;
+        const fromOrigin = frame === null && formation.origin;
         g.bindBuffer(g.ARRAY_BUFFER, field.from[field.side][0]);
-        g.bufferSubData(g.ARRAY_BUFFER, 0, origin);
+        g.bufferSubData(g.ARRAY_BUFFER, 0, fromOrigin ? formation.origin : formation.pos);
         g.bindBuffer(g.ARRAY_BUFFER, field.from[field.side][1]);
-        g.bufferSubData(g.ARRAY_BUFFER, 0, formation.originCol || formation.col);
+        g.bufferSubData(g.ARRAY_BUFFER, 0, fromOrigin && formation.originCol ? formation.originCol : formation.col);
       }
       // Capture the outgoing flight with the old VAO before switching.
       if (field.prepared === formation.pos) {
@@ -692,7 +692,13 @@
           col.set(out.subarray(4, 8), i * 4);
         }
         from = { pos, col };
-      } else from = { pos: formation.origin || formation.pos, col: formation.originCol || formation.col };
+      } else {
+        const fromOrigin = frame === null && formation.origin;
+        from = {
+          pos: fromOrigin ? formation.origin : formation.pos,
+          col: fromOrigin && formation.originCol ? formation.originCol : formation.col
+        };
+      }
       to = formation;
       choose();
     }
