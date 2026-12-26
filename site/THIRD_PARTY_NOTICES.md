@@ -2,7 +2,7 @@
 
 ## React Bits Side Rays
 
-The homepage lighting images `assets/hero-rays.webp` and
+The website lighting images `assets/hero-rays.webp` and
 `assets/hero-rays-mobile.webp` are rendered from a shader adapted from the
 React Bits Side Rays component:
 

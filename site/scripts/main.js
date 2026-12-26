@@ -1,6 +1,5 @@
 /* Shared behaviour for the landing page and the guides. The landing page's
    interactive product replicas are React islands (scripts/islands.jsx). */
-function reducedMotion() { return window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches; }
 
 function setupGitHubStars() {
   var el = document.querySelector("[data-github-stars]");
@@ -271,44 +270,167 @@ function setupCopyButtons() {
   })(buttons[i]);
 }
 
-/* Reveal section headings once and pause decorative motion offscreen. */
+/* Observe the header threshold and pause decorative motion offscreen. */
 function setupLandingScroll() {
   var header = document.querySelector("[data-site-header]");
-  if (header) {
+  if (!window.IntersectionObserver) {
+    if (!header) return;
     var onScroll = function () { header.classList.toggle("is-scrolled", window.scrollY > 12); };
     onScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
+    return;
   }
-  if (!("IntersectionObserver" in window)) return;
-  if (!reducedMotion()) {
-    var reveals = document.querySelectorAll("[data-reveal]");
-    var revealObserver = new IntersectionObserver(function (entries) {
-      for (var i = 0; i < entries.length; i++) {
-        if (!entries[i].isIntersecting) continue;
-        entries[i].target.classList.add("is-revealed");
-        revealObserver.unobserve(entries[i].target);
-      }
-    }, { rootMargin: "0px 0px -12% 0px" });
-    for (var r = 0; r < reveals.length; r++) {
-      reveals[r].classList.add("will-reveal");
-      revealObserver.observe(reveals[r]);
+  // Reading scrollY on every scroll can force layout while a section mounts.
+  var threshold;
+  var motionObserver = new IntersectionObserver(function (entries) {
+    for (var entry of entries) {
+      if (entry.target === threshold) header.classList.toggle("is-scrolled", !entry.isIntersecting);
+      else entry.target.classList.toggle("is-offscreen", !entry.isIntersecting);
+    }
+  });
+  if (header) {
+    threshold = document.createElement("span");
+    threshold.className = "header-threshold";
+    threshold.setAttribute("aria-hidden", "true");
+    header.before(threshold);
+    motionObserver.observe(threshold);
+  }
+  document.querySelectorAll("[data-ambient-motion]").forEach(node => motionObserver.observe(node));
+}
+
+// Observe the whole gesture, including movement before the first intersection
+// or the lazy demo host loads. One timer serves all waiting previews.
+function createPreviewScroll() {
+  var nativeEnd = "onscrollend" in document;
+  var quietAt = 0;
+  var pending = new Set();
+  var timer;
+
+  function flush() {
+    var remaining = quietAt - performance.now();
+    if (pending.size && remaining > 0) {
+      timer = window.setTimeout(flush, Math.ceil(remaining));
+      return;
+    }
+    timer = undefined;
+    for (var callback of pending) {
+      pending.delete(callback);
+      callback();
     }
   }
-  var motionObserver = new IntersectionObserver(function (entries) {
-    for (var entry of entries) entry.target.classList.toggle("is-offscreen", !entry.isIntersecting);
+
+  document.addEventListener("scroll", function () {
+    // Native scrollend waits for finger release and momentum. Give it room
+    // through slow drags, but recover if the end event never arrives.
+    quietAt = performance.now() + (nativeEnd ? 2000 : 120);
+  }, { passive: true });
+  if (nativeEnd) document.addEventListener("scrollend", function () {
+    quietAt = 0;
+    window.clearTimeout(timer);
+    flush();
   });
-  document.querySelectorAll("[data-ambient-motion]").forEach(node => motionObserver.observe(node));
+
+  return function after(callback) {
+    if (performance.now() >= quietAt) {
+      callback();
+      return;
+    }
+    pending.add(callback);
+    if (timer === undefined) flush();
+    return function () {
+      pending.delete(callback);
+      if (!pending.size) {
+        window.clearTimeout(timer);
+        timer = undefined;
+      }
+    };
+  };
+}
+
+// A populated poster remains usable during a fling. Only start the heavier
+// renderer once the visitor has stopped with the preview still in view.
+// Exclude the scrolled header and fractional intersections at section edges.
+function whenPreviewSettles(element, start, { threshold = 0.05, rootMargin = "-60px 0px 0px", prepare } = {}) {
+  if (typeof IntersectionObserver !== "function") {
+    start();
+    return;
+  }
+  var cancelWait;
+  var paint;
+  var preparation;
+  function pause() {
+    window.removeEventListener("scroll", schedule);
+    cancelWait?.();
+    window.cancelAnimationFrame(paint);
+    preparation?.abort();
+  }
+  function stop() {
+    pause();
+    observer?.disconnect();
+    observer = undefined;
+  }
+  function schedule() {
+    pause();
+    cancelWait = window.afterPreviewScroll(onIdle);
+  }
+  function onIdle() {
+    // Only listen for a new swipe once the shared scroll wait has finished.
+    window.addEventListener("scroll", schedule, { passive: true, once: true });
+    var first, previous;
+    paint = window.requestAnimationFrame(async function confirm(now) {
+      // Avoid mounting on the first frame after a stall. Bound the wait
+      // so a persistently slow display can still open the preview.
+      first ??= now;
+      if (previous === undefined || (now - previous >= 50 && now - first < 2000)) {
+        previous = now;
+        paint = window.requestAnimationFrame(confirm);
+        return;
+      }
+      if (prepare) {
+        preparation = new AbortController();
+        var signal = preparation.signal;
+        await prepare(signal);
+        if (signal.aborted) return;
+      }
+      stop();
+      start();
+    });
+  }
+  var observer = new IntersectionObserver(function (entries) {
+    var entry = entries[entries.length - 1];
+    if (!observer) return;
+    if (!entry.isIntersecting || entry.intersectionRatio < threshold) return pause();
+    schedule();
+  }, { threshold, rootMargin });
+  observer.observe(element);
+  return stop;
 }
 
 function setupHeroPreview() {
   var stage = document.querySelector("[data-hero-preview]");
   if (!stage) return;
+  window.afterPreviewScroll = createPreviewScroll();
   var shell = stage.querySelector(".hero-stage-window-shell");
   var poster = shell.querySelector(".hero-poster");
   var compact = window.matchMedia("(max-width: 759px)");
   var frame;
   var frameLanguage;
   var pendingPoster;
+  var activate = shell.querySelector(".hero-activate");
+  var action = activate.querySelector("[data-i18n]");
+  var focusFrame = false;
+  var directStart = false;
+  var timeout;
+  var cancelStart;
+
+  function setAction(loading, retry = false) {
+    activate.hidden = !compact.matches && !retry;
+    activate.disabled = loading;
+    action.dataset.i18n = retry ? "hero.retry" : loading ? "hero.loading" : "hero.try";
+    translateElement(action, translations[document.documentElement.lang]);
+  }
+
+  activate.addEventListener("click", function () { open(true); });
 
   function syncPosterLanguage() {
     var lang = document.documentElement.lang;
@@ -343,19 +465,33 @@ function setupHeroPreview() {
     if (frame) frame.style.setProperty("--app-scale", Math.min(1, shell.getBoundingClientRect().width / frame.width));
   }
 
-  function open() {
+  function reset() {
+    window.removeEventListener("scroll", onScroll);
+    cancelStart?.();
+    cancelStart = undefined;
     syncPosterLanguage();
     stage.removeAttribute("data-live");
     poster.removeAttribute("aria-hidden");
+    window.clearTimeout(timeout);
     frame?.remove();
+    frame = undefined;
+  }
+
+  function open(direct = false) {
+    reset();
+    directStart = direct;
+    focusFrame = activate.matches(":focus-visible");
     var widget = compact.matches;
-    var page = widget ? "index.html" : "dashboard/dashboard.html";
+    setAction(true);
+    timeout = window.setTimeout(function () { setAction(false, true); }, 15000);
+    window.dispatchEvent(new Event("tm-demo-start"));
+    var page = widget ? "index" : "dashboard/dashboard";
     frameLanguage = document.documentElement.lang;
     frame = document.createElement("iframe");
     frame.width = widget ? 340 : 1180;
     frame.height = widget ? 650 : 760;
     frame.inert = true;
-    frame.src = "app/src/electron/renderer/" + page + "?lang=" + encodeURIComponent(frameLanguage) + "&embed=" + (widget ? "hero-widget" : "hero");
+    frame.src = "app/src/electron/renderer/" + page + "." + frameLanguage + ".html?lang=" + encodeURIComponent(frameLanguage) + "&embed=" + (widget ? "hero-widget" : "hero");
     shell.querySelector(widget ? ".hero-view-widget" : ".hero-view-dash").append(frame);
     syncLanguage();
     fit();
@@ -364,39 +500,71 @@ function setupHeroPreview() {
   window.addEventListener("message", function (event) {
     if (event.origin !== window.location.origin || event.source !== frame?.contentWindow) return;
     if (event.data?.type !== "tm-demo-event" || event.data.event !== "heroReady") return;
-    frame.dataset.loaded = "";
-    syncLanguage();
-    frame.inert = false;
-    poster.setAttribute("aria-hidden", "true");
-    stage.dataset.live = "";
-    frame.contentWindow.postMessage({ type: "tm-demo-hero-visible" }, window.location.origin);
+    window.clearTimeout(timeout);
+    // A new swipe can begin before the first paint, even before the lazy
+    // demo host has loaded. A direct activation always takes priority.
+    function reveal() {
+      if (event.source !== frame?.contentWindow) return;
+      // A slow frame can finish while the keyboard is on Retry.
+      var transferFocus = activate.matches(":focus-visible") || (focusFrame && document.activeElement === document.body);
+      activate.hidden = true;
+      frame.dataset.loaded = "";
+      syncLanguage();
+      frame.inert = false;
+      if (transferFocus) frame.focus({ preventScroll: true });
+      focusFrame = false;
+      poster.setAttribute("aria-hidden", "true");
+      stage.dataset.live = "";
+      frame.contentWindow.postMessage({ type: "tm-demo-hero-visible" }, window.location.origin);
+      window.dispatchEvent(new Event("tm-demo-visible"));
+    }
+    if (directStart) reveal();
+    else cancelStart = window.afterPreviewScroll(reveal);
   });
   window.addEventListener("token-monitor-languagechange", function () {
     if (!frame) syncPosterLanguage();
     else if (stage.hasAttribute("data-live")) syncLanguage();
-    else if (frameLanguage !== document.documentElement.lang) open();
+    else if (frameLanguage !== document.documentElement.lang) open(directStart);
   });
   window.addEventListener("token-monitor-site-demo-ready", function () {
     frame?.contentWindow?.postMessage({ type: "tm-demo-host-ready" }, window.location.origin);
   });
 
-  function start() {
-    if (compact.addEventListener) compact.addEventListener("change", open);
-    else compact.addListener(open);
-    open();
-    if (typeof ResizeObserver === "function") new ResizeObserver(fit).observe(shell);
-    else window.addEventListener("resize", fit);
+  function observeStage() {
+    var cancelled = false;
+    function watch() {
+      if (cancelled) return;
+      cancelStart = whenPreviewSettles(stage, open, {
+        threshold: compact.matches ? 0.25 : 0.05,
+        prepare: signal => window.prepareSiteDemo?.(signal)
+      });
+    }
+    if (compact.matches) return watch();
+    // Give the poster priority. The viewport or breakpoint may change during
+    // decode, so check visibility afterwards, even if the image failed.
+    cancelStart = function () { cancelled = true; };
+    poster.querySelector("img").decode().then(watch, watch);
   }
-  if (typeof IntersectionObserver !== "function") {
-    start();
-    return;
+
+  function onScroll() {
+    if (window.scrollY <= 0) return;
+    window.removeEventListener("scroll", onScroll);
+    observeStage();
   }
-  var observer = new IntersectionObserver(function (entries) {
-    if (!entries.some(entry => entry.isIntersecting)) return;
-    observer.disconnect();
-    start();
-  }, { rootMargin: "240px 0px" });
-  observer.observe(stage);
+
+  function prepare() {
+    reset();
+    setAction(false);
+    // The widget is partly visible on tall phones at first paint. Wait for
+    // scroll before observing it, so a jump past the preview also stays cheap.
+    if (compact.matches && window.scrollY <= 0) window.addEventListener("scroll", onScroll, { passive: true });
+    else observeStage();
+  }
+  if (compact.addEventListener) compact.addEventListener("change", prepare);
+  else compact.addListener(prepare);
+  if (typeof ResizeObserver === "function") new ResizeObserver(fit).observe(shell);
+  else window.addEventListener("resize", fit);
+  prepare();
 }
 
 function setupSite() {

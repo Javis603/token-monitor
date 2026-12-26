@@ -8,7 +8,6 @@
 // owns geometry and pointer focus, and this bridge fills in what only the page
 // can build — the cells, from the renderer's own edgeDock/presentation.js.
 import { DEMO_UPDATE_MS, demoStatsWithThroughputAt, demoStats, homepageDemoStats } from "./demoFleet.js";
-import macWidget from "../../src/shared/macWidgetSnapshot.js";
 import vendors from "../../src/shared/vendorPresentation.js";
 import tokenRate from "../../src/electron/renderer/tokenRatePresentation.js";
 import { demoUsageHistory } from "./demoHistoryData.js";
@@ -19,6 +18,7 @@ var embed = params.get("embed");
 var heroPreview = embed === "hero" || embed === "hero-widget";
 var hostedHero = heroPreview && window.frameElement?.closest("[data-hero-preview]");
 var trayPreview = params.get("presentation") === "tray";
+var composerPreview = params.get("presentation") === "composer";
 var listeners = Object.create(null);
 function getDemoHost() {
   try {
@@ -27,7 +27,9 @@ function getDemoHost() {
     // The standalone preview can also be framed by a different origin.
   }
 }
-var current = heroPreview ? homepageDemoStats(new Date()) : (getDemoHost()?.read() ?? demoStats(new Date()));
+var current = heroPreview
+  ? (getDemoHost()?.opening?.() ?? homepageDemoStats(new Date()))
+  : (getDemoHost()?.read() ?? demoStats(new Date()));
 var widgetRateHistory = tokenRate.createLiveTokenRateHistory();
 var DEMO_DOCK_LIMIT_PROVIDERS = ["claude", "codex", "antigravity"];
 var DEMO_LIMIT_PROVIDERS = [...DEMO_DOCK_LIMIT_PROVIDERS, "opencode", "devin"];
@@ -141,6 +143,7 @@ function dockAppearance() {
   return appearance;
 }
 
+var notchPoster = surface === "notch" && window.frameElement?.closest('[data-demo-surface="notch"]');
 function renderNotch() {
   var notch = window.__TM_NOTCH__;
   var presentation = window.TokenMonitorEdgeDockPresentation;
@@ -178,6 +181,28 @@ function renderNotch() {
     summary: data.summary,
     panel: data.panel
   }, hostLayout));
+  // The compact poster already shows the complete week. Replaying the
+  // entrance here would collapse the seven bars just as the frame appears.
+  if (notchPoster && hostLayout.expanded) {
+    document.querySelector(".notch-panel")?.classList.remove("is-entering");
+    notchPoster = null;
+  }
+}
+
+// The renderer measures the summary and body separately in one render.
+// Publish a single layout before the host replaces the poster. Later
+// measurements can still update just the summary or just the body.
+var notchSize;
+function reportNotchSize(height, slots) {
+  if (!notchSize) {
+    notchSize = { event: "notchSize", height: 0 };
+    queueMicrotask(function () {
+      toHost(notchSize);
+      notchSize = undefined;
+    });
+  }
+  if (height > 0) notchSize.height = height;
+  if (slots) notchSize.slots = slots;
 }
 
 function renderDock() {
@@ -357,9 +382,14 @@ window.limitsHistory = {
   pointer: function () {}
 };
 
-if (window.location.pathname.indexOf("/limits/history.html") !== -1) {
-  window.addEventListener("message", function (event) {
+// This deferred bridge runs before the App's deferred dictionaries and UI.
+// The parent may already be sending messages while those are downloading.
+const rendererReady = new Promise(resolve => window.addEventListener("DOMContentLoaded", resolve, { once: true }));
+if (window.location.pathname.includes("/limits/history.")) {
+  window.addEventListener("message", async function (event) {
     if (event.source !== window.parent || !event.data || event.data.type !== "tm-demo-history-render") return;
+    await changeLanguage(event.data.language);
+    if (requestedLanguage !== event.data.language) return;
     var payload = demoHistoryPayload(
       String(event.data.key || ""),
       Number(event.data.layoutWidth) || 310,
@@ -371,9 +401,9 @@ if (window.location.pathname.indexOf("/limits/history.html") !== -1) {
     lastHistoryPayload = payload;
     emitHistory("render", payload);
   });
-  window.setTimeout(function () {
+  rendererReady.then(function () {
     if (window.parent !== window) window.parent.postMessage({ type: "tm-demo-history-ready" }, window.location.origin);
-  }, 0);
+  });
 }
 
 // ---- Bridge -----------------------------------------------------------------
@@ -437,6 +467,28 @@ function publishWidgetLiveRate() {
   emit("onLiveTokenRatePush", { sample: sample, history: widgetRateHistory.getSamples() });
 }
 
+// A frame can outlive a change to the site's language. Reuse the same
+// cacheable dictionary as a fresh localized frame, preserving frame state.
+var requestedLanguage;
+async function changeLanguage(language) {
+  await rendererReady;
+  const api = window.TokenMonitorI18n;
+  if (!api) return;
+  const lang = api.resolveLocale(language);
+  requestedLanguage = lang;
+  if (!api.MESSAGES[lang]) {
+    const script = document.querySelector('script[src*="/i18n-base.js?"]');
+    if (!script) return;
+    try {
+      await import(script.src.replace("i18n-base.js", "i18n-" + lang + ".js"));
+    } catch {
+      // Keep the current translation on a failed download.
+      return;
+    }
+  }
+  if (lang === requestedLanguage && lang !== settings.language) handlers.updateSettings({ language: lang });
+}
+
 function updateDemoSettings(patch) {
   var rateWasEnabled = settings.showLiveTokenRate;
   var previousRateScope = widgetRateScope();
@@ -473,7 +525,13 @@ var handlers = {
     url.searchParams.set("lang", settings.language);
     window.open(url.href, "_blank", "noopener");
   },
-  "getDashboardHistory": function () { return current.history; },
+  "getDashboardHistory": function (options) {
+    // As in the App, Home only needs the aggregate. Omit the individual
+    // device histories before the bridge clones the response for the widget.
+    if (options?.includeDevices === true) return current.history;
+    var { deviceHistories, ...history } = current.history;
+    return history;
+  },
   "getStreamStatus": function () { return { connected: true, mode: "client" }; },
   "getAppInfo": function () { return { version: "0.102.0", platform: "darwin", systemDarkUi: true }; },
   "getNativeMaterialState": function () { return nativeMaterialState(); },
@@ -508,7 +566,15 @@ var handlers = {
   // The demo has no community ranking.
   "leaderboard": function () { return { available: false }; },
   // Edge Dock window events, forwarded to the host page.
-  "ready": function () { toHost({ event: "ready" }); },
+  "ready": function () {
+    // Size the already-open preview before sending its first layout. The App
+    // owns the fixed body height, including its current padding and page rows.
+    if (!notchPoster) return toHost({ event: "ready" });
+    var height = window.TokenMonitorNotchPanel.panelContentHeight({ attached: true });
+    // Let the browser paint between loading the App scripts and laying out
+    // the populated panel. The parent replies in a separate message task.
+    requestAnimationFrame(() => toHost({ event: "ready", height }));
+  },
   "click": function (cellIndex) { toHost({ event: "click", cellIndex: cellIndex }); },
   "dragStart": function (grabOffsetY, grabOffsetX) { toHost({ event: "dragStart", grabOffsetX, grabOffsetY }); },
   "dragEnd": function () { toHost({ event: "dragEnd", ...releaseDelta }); railPress = null; },
@@ -518,12 +584,19 @@ var handlers = {
   },
   "reportBubbleSize": function (cellId, height) { toHost({ event: "bubbleSize", cellId: cellId, height: height }); },
   "dismiss": function () { toHost({ event: "dismiss" }); },
-  "reportNotchSize": function (height, slots) { toHost({ event: "notchSize", height: height, slots: slots }); },
+  "reportNotchSize": reportNotchSize,
   "press": function () { toHost({ event: "press" }); },
   "toggleRateMode": function () {
     handlers.updateSettings({ tokenRateMode: settings.tokenRateMode === "burn" ? "speed" : "burn" });
   }
 };
+
+// The App normally awaits IPC between startup phases. Resolving all those
+// reads in microtasks blocks the page until the entire first render is done.
+// Yield once per phase, without delaying later interactions or live updates.
+var startupReads = heroPreview || trayPreview || composerPreview
+  ? new Set(["getSettings", "getAppUpdateState", "getStats", "getDashboardHistory"])
+  : null;
 
 function api(path) {
   return new Proxy(function () {}, {
@@ -534,18 +607,20 @@ function api(path) {
       if (/^on[A-Z]/.test(key)) return subscribe(key);
       return api(path ? path + "." + key : key);
     },
-    apply: function (_target, _self, args) {
-      var handler = handlers[path];
-      try {
-        return Promise.resolve(handler ? clone(handler.apply(null, args)) : undefined);
-      } catch (error) {
-        return Promise.reject(error);
+    apply: async function (_target, _self, args) {
+      if (startupReads?.delete(path)) {
+        if (window.scheduler?.yield) await window.scheduler.yield();
+        else await new Promise(resolve => window.setTimeout(resolve, 0));
+        // The poster still covers this renderer. Leave room for a second
+        // swipe between startup phases without delaying a live control.
+        if (window.frameElement?.inert) await getDemoHost()?.waitForScroll?.();
       }
+      var handler = handlers[path];
+      return handler ? clone(handler.apply(null, args)) : undefined;
     }
   });
 }
 
-window.demoWidgetSnapshot = () => macWidget.buildMacWidgetSnapshot(current.stats, { history: current.history });
 window.tokenMonitor = api("");
 window.tokenMonitorEdgeDock = api("");
 window.tokenMonitorTrustedPlugins = api("trusted");
@@ -558,7 +633,7 @@ window.setTimeout(function () {
 function refreshDemo(snapshot) {
   if (snapshot === current) return;
   current = snapshot;
-  emit("onStatsPush", { event: "stats", data: { stats: clone(current.stats) } });
+  if (listeners.onStatsPush?.length) emit("onStatsPush", { event: "stats", data: { stats: clone(current.stats) } });
   publishWidgetLiveRate();
   if (surface) renderDock();
 }
@@ -584,12 +659,14 @@ function tickLocalDemo() {
     : demoStats(now, current));
 }
 function startDemoUpdates() {
+  // The menu card passes its own live sample directly to the tray composer.
+  if (composerPreview) return;
   if (unsubscribeDemo || (heroPreview && (heroVisibleAt === undefined || heroFirstTick !== undefined))) return;
   var host = getDemoHost();
   if (host) {
     window.clearInterval(localDemoTimer);
     localDemoTimer = undefined;
-    var section = window.frameElement?.closest("[data-react-island], [data-hero-preview]");
+    var section = window.frameElement?.closest("[data-demo-surface], [data-react-island], [data-hero-preview]");
     unsubscribeDemo = host.subscribe(refreshDemo, section);
   } else if (localDemoTimer === undefined) {
     if (heroPreview) tickLocalDemo();
@@ -614,7 +691,7 @@ window.addEventListener("message", function (event) {
   } else if (event.data.type === "tm-demo-hero-visible" && event.source === window.parent) {
     startHeroUpdates();
   } else if (event.data.type === "token-monitor-demo-language") {
-    handlers.updateSettings({ language: String(event.data.language || "auto") });
+    changeLanguage(event.data.language);
   } else if (event.data.type === "tm-demo-history-close") {
     closeDemoHistory();
   } else if (event.data.type === "token-monitor-demo-history-closed") {
@@ -622,6 +699,12 @@ window.addEventListener("message", function (event) {
   } else if (event.data.type === "tm-demo-layout" && surface) {
     hostLayout = event.data.layout;
     renderDock();
+  } else if (event.data.type === "tm-demo-notch-motion" && surface === "notch" && hostLayout && event.data.motion?.shape) {
+    // A live sample or language change during a spring must render at the
+    // current position, even though only the first frame carried a layout.
+    hostLayout.motion = event.data.motion;
+    hostLayout.shape = hostLayout.motion.shape;
+    emit("onMotion", hostLayout.motion);
   } else if (event.data.type === "tm-demo-shape-frame" && surface === "bubble" && hostLayout?.shape) {
     hostLayout.shape = event.data.shape;
     emit("onShapeFrame", { shape: event.data.shape, side: event.data.side });

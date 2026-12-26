@@ -77,13 +77,13 @@ export default function SyncPrivacySection() {
   return (
     <div className="sync-privacy-stack">
       {/* Architecture & Sync Modes */}
-      <div className="sync-arch-card">
+      <div className="sync-arch-card" data-reveal-item="card">
         <div className="sync-arch-head">
           <div className="sync-arch-title">
             <h3>{t("sync.title", "How your devices stay in sync")}</h3>
             <p>{t("sync.lede", "Pick a mode to see where usage travels.")}</p>
           </div>
-          <div className="sync-mode-tabs" role="group" aria-label="Sync architecture mode">
+          <div className="sync-mode-tabs" role="group" aria-label={t("sync.title")}>
             {SYNC_MODES.map(function (m) {
               var active = syncMode === m.id;
               return (
@@ -150,6 +150,7 @@ export default function SyncPrivacySection() {
                 </div>
                 <div className="sync-beam"><span className="sync-beam-pulse" /></div>
                 <div className="sync-node is-accent is-hub">
+                  <IconMask src="assets/icons/devices/server.svg" size={18} />
                   <div>
                     <strong>{t("how.node.hub", "Self-Hosted Hub")}</strong>
                     <small>
@@ -170,7 +171,7 @@ export default function SyncPrivacySection() {
 
               <div className="sync-backends-bar">
                 <span>{t("how.backends", "Same ingest protocol across all 3 backends:")}</span>
-                <div className="sync-backend-pills">
+                <div className="sync-backend-pills" role="group" aria-label={t("how.backends")}>
                   {[
                     { id: "widget", labelKey: "how.backend.widget", fallback: "In-widget hub" },
                     { id: "node", labelKey: "how.backend.node", fallback: "Node CLI hub" },
@@ -197,7 +198,7 @@ export default function SyncPrivacySection() {
 
       {/* Privacy & Exact Wire Record Inspector */}
       <div className="privacy-split-grid">
-        <div className="privacy-copy-card">
+        <div className="privacy-copy-card" data-reveal-item="card">
           <div className="privacy-shield-badge">
             <IconMask src="assets/icons/actions/shield-check.svg" size={16} />
             <span>{t("privacy.badge", "Verifiable wire contract")}</span>
@@ -215,7 +216,7 @@ export default function SyncPrivacySection() {
           </div>
 
           <div className="privacy-field-inspector">
-            <div className="privacy-field-pills" role="group" aria-label="Inspect wire payload sections">
+            <div className="privacy-field-pills" role="group" aria-label={t("privacy.badge")}>
               {PAYLOAD_FIELDS.map(function (f) {
                 return (
                   <button
@@ -230,16 +231,16 @@ export default function SyncPrivacySection() {
                 );
               })}
             </div>
-            <p className="privacy-field-explain">{t(currentFieldInfo.explainKey, currentFieldInfo.explainFallback)}</p>
+            <p className="privacy-field-explain" aria-live="polite">{t(currentFieldInfo.explainKey, currentFieldInfo.explainFallback)}</p>
           </div>
         </div>
 
-        <div className="window term payload-window">
+        <div className="window term payload-window" data-reveal-item="card">
           <div className="window-bar">
             <div className="window-dots" aria-hidden="true"><i className="r" /><i className="a" /><i className="g" /></div>
             <span className="window-title">POST /api/ingest</span>
           </div>
-          <pre className="term-body payload-body"><code>
+          <pre className="term-body payload-body" role="region" aria-label="POST /api/ingest" tabIndex={0}><code>
             {WIRE_EXAMPLE.map(({ id, lines }) => (
               <span key={id} className={`payload-group ${activeField === id ? "is-highlighted" : ""}`}
                 onClick={() => setActiveField(id)}>

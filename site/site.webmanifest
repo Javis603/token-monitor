@@ -1,7 +1,7 @@
 {
   "name": "Token Monitor",
   "short_name": "Token Monitor",
-  "description": "Local-first token, cost, limit, and session tracking for 56+ AI coding tools and providers.",
+  "description": "Local-first token, cost, limit, and session tracking for 59+ AI coding tools and providers.",
   "start_url": "./",
   "display": "browser",
   "background_color": "#06070a",
