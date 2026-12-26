@@ -710,8 +710,8 @@ function pendingPerson() {
   canvas.innerHTML = charts.heatmapSvg(heatmap({ days: [], today: new Date().toISOString().slice(0, 10) }, 16, 4), { radius: 3.5, monthLabel });
   const shares = () => Array.from({ length: 4 }, () => h("div", { class: "lb-share-row" }, null, ghost("", "60%"), h("b", {}, ghost("", "38px")), h("small", {}, ghost("is-end")), h("u")));
   return [h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, row ? nameOf(row) : state.user), h("p", {}, githubLink(state.user))), totalList(TOTALS.map(() => ghost("is-figure"))), h("div", { class: "lb-actions" }, ghost("is-action"))),
-    h("div", { class: "lb-standing" }, h("div", {}, h("span", {}, title()), h("strong", {}, ghost("is-figure"))), SORTS.map(id => h("div", {}, h("span", {}, app(`leaderboard.sort.${id}`)), h("b", {}, ghost("is-figure")))), h("div", { class: "lb-periods", "data-group": "person-period" })),
-    h("div", { class: "lb-pair" }, section(sortedTitle(say("daily")), "", ghost("is-chart")), section(app("leaderboard.rankTrend"), "", ghost("is-chart"))),
+    h("div", { class: "lb-now" }, h("div", { class: "lb-standing" }, h("div", {}, h("span", {}, title()), h("strong", {}, ghost("is-figure"))), SORTS.map(id => h("div", {}, h("span", {}, app(`leaderboard.sort.${id}`)), h("b", {}, ghost("is-figure")))), h("div", { class: "lb-periods", "data-group": "person-period" })),
+    h("div", { class: "lb-pair" }, section(sortedTitle(say("daily")), "", ghost("is-chart")), section(app("leaderboard.rankTrend"), "", ghost("is-chart")))),
     h("section", { class: "lb-activity" }, h("h3", {}, app("dashboard.heatmap.title")), canvas, h("div", { class: "lb-stats" }, DAY_FIGURES.map(label => h("button", { type: "button", disabled: "" }, h("b", {}, ghost("is-figure")), h("span", {}, app(label)))))),
     h("div", { class: "lb-shares" }, ["leaderboard.tools", "leaderboard.models", "dashboard.anatomy.title"].map(label => section(app(label), "", shares())))];
 }
@@ -772,14 +772,14 @@ function paintPerson() {
   const focused = holder.contains(document.activeElement) ? document.activeElement.dataset.focus || document.activeElement.dataset.id : "";
   put(holder, close,
     h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, nameOf(detail), liveNote(detail)), h("p", {}, githubLink(login), h("span", {}, say("joined", { month: joinedMonth(detail.joined) })))), totalList([tokens(totals.tokens), cost(totals.cost), tokens(totals.messages)]), actions),
-    h("div", { class: "lb-standing" },
+    h("div", { class: "lb-now" }, h("div", { class: "lb-standing" },
       h("div", {}, h("span", {}, title()), h("strong", {}, standing ? count(standing.rank) : "—", standing ? h("small", {}, `/ ${count(standing.people)}`) : null, standing?.move ? move(standing.move) : null)),
       SORTS.map(id => h("div", {}, h("span", {}, app(`leaderboard.sort.${id}`)), h("b", {}, standing ? amount(standing, id) : "—"))),
       h("div", { class: "lb-periods", "data-group": "person-period" })),
     difference ? h("p", { class: "lb-gap" }, app(difference > 0 ? "leaderboard.more" : "leaderboard.less", { value: short(Math.abs(difference)) })) : null,
     h("div", { class: `lb-pair${moved ? "" : " is-single"}` },
       h("section", {}, h("h3", {}, sortedTitle(say("daily")), h("div", { class: "lb-tabs", "data-group": "daily" })), dailyBars(detail)),
-      moved ? section(app("leaderboard.rankTrend"), app("leaderboard.best", { rank: Math.min(...ranks) }), trend, h("p", { class: "lb-ends" }, h("span", {}, dayLabel(past[0][0])), h("span", {}, dayLabel(past.at(-1)[0])))) : null),
+      moved ? section(app("leaderboard.rankTrend"), app("leaderboard.best", { rank: Math.min(...ranks) }), trend, h("p", { class: "lb-ends" }, h("span", {}, dayLabel(past[0][0])), h("span", {}, dayLabel(past.at(-1)[0])))) : null)),
     h("section", { class: "lb-activity" }, h("h3", {}, h("span", {}, app("dashboard.heatmap.title")), h("small", { class: "lb-range", role: "status" }), legend, metric), canvas,
       h("div", { class: "lb-stats" }, dayFigures(detail).map(([value, dates], index) => h("button", { type: "button", "data-focus": `days-${index}`, ...(dates.length ? {} : { disabled: "" }) }, h("b", {}, value), h("span", {}, app(DAY_FIGURES[index])))))),
     usageLists(detail));

@@ -367,12 +367,20 @@ html:has(#lbPerson[open]) { overflow: hidden; scrollbar-gutter: stable; }
   .lb-activity .lb-heat { margin-inline: 14px; }
   #lbPerson .lb-activity h3 { padding-inline: 14px; }
   .ranking .lb-actions .lb-button { flex: 1; min-height: 40px; }
-  .lb-standing { grid-template-columns: repeat(2, auto); padding: 20px 0; }
-  .lb-standing .lb-periods { justify-self: stretch; }
-  .lb-standing > div:nth-child(1) { grid-column: 1 / -1; }
+  /* The rank and how it moved share a row, and the days follow the figures. */
+  .lb-now { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 18px 28px; margin-bottom: 26px; padding-top: 20px; border-top: 1px solid var(--hair); font-variant-numeric: tabular-nums; }
+  .lb-standing, .lb-pair { display: contents; }
+  :is(.lb-now .lb-periods, .lb-gap, .lb-pair section:first-child) { grid-column: 1 / -1; }
+  .lb-now .lb-periods { grid-row: 1; justify-self: stretch; }
+  .lb-standing > div { grid-row: 3; }
+  .lb-standing > div:first-child { grid-row: 2; }
+  .lb-pair section + section { grid-row: 2; grid-column: 2; }
+  #lbPerson .lb-pair section + section h3 { min-height: 0; margin-bottom: 8px; color: var(--ink-mute); font-size: 13.5px; font-weight: 400; letter-spacing: 0; }
+  .lb-rise, .lb-pair section + section .is-chart { height: 44px; }
+  .lb-pair section + section .is-chart { margin-bottom: 24px; }
   .lb-standing b { font-size: 21px; }
-  .lb-pair section + section .is-chart { margin-bottom: 26px; }
-  .lb-pair, .lb-pair.is-single, .lb-shares { grid-template-columns: minmax(0, 1fr); }
+  .lb-gap { margin: -6px 0 0; }
+  .lb-shares { grid-template-columns: minmax(0, 1fr); }
   /* The calendar stays in sight when a day is picked. */
   .lb-use { scroll-margin-top: 235px; }
   .lb-row > .lb-figure .lb-ghost { height: 8px; margin-block: 4px; }
