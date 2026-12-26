@@ -295,6 +295,8 @@ function createDisplayDock(deps, fixedDisplay) {
   const placed = { rail: null, bubble: null };
   const backdrops = new Map();
   const backdropShapes = new WeakMap();
+  // Removing the region can expose a white work-area-height HWND on Windows 10.
+  const clipMovingCard = platform === 'win32' && osRelease.startsWith('10.') && Number(osRelease.split('.')[2]) < 22000;
   const intent = createEdgeDockIntent();
   let running = false;
   let pollTimer = null;
@@ -930,7 +932,7 @@ function createDisplayDock(deps, fixedDisplay) {
     }
     win.webContents.on('did-finish-load', () => {
       // A shared renderer can retain an opaque background after navigation.
-      // Windows exposes the full canvas while the card's native clip is lifted.
+      // Windows 11 exposes the full canvas while the card's native clip is lifted.
       win.setBackgroundColor('#00000000');
       ready[surface] = true;
       lastSent[surface] = '';
@@ -1167,17 +1169,20 @@ function createDisplayDock(deps, fixedDisplay) {
       let shaped = false;
       try {
         if (win.setShape && !(surface === 'bubble' && bubbleShapeFailed)) {
-          // While moving over the rail, let Chromium clip the fill and reading in
-          // one frame. The stage itself must never intercept background clicks.
-          if (staged) {
-            if (!wasStaged) {
-              win.setIgnoreMouseEvents(true);
-              win.setShape([]);
-            }
-          } else {
+          if (staged && !wasStaged) win.setIgnoreMouseEvents(true);
+          if (!staged) {
             win.setShape(shapeRectsFromPolygons(toPolygons(closed), width, height));
-            if (wasStaged) win.setIgnoreMouseEvents(!visibleTargets.bubble);
+          } else if (clipMovingCard) {
+            // Rasterize only the card, not the entire display on every frame.
+            const local = offsetY(closed, -bounds.cardY);
+            const region = shapeRectsFromPolygons(toPolygons(local), width, bounds.cardHeight);
+            for (const rect of region) rect.y += bounds.cardY;
+            win.setShape(region);
+          } else if (!wasStaged) {
+            // Windows 11 lets Chromium clip the fill and reading in one frame.
+            win.setShape([]);
           }
+          if (!staged && wasStaged) win.setIgnoreMouseEvents(!visibleTargets.bubble);
           shaped = true;
         }
       } catch (error) {
