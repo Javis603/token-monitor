@@ -13,17 +13,19 @@ struct LiveFlowSection: View {
     @Environment(\.locale) private var locale
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { timeline in
-            let period = UsagePeriodKey.today
-            let graph = LiveFlowGraph.make(
-                entries: store.sessionEntries(in: period, now: timeline.date), usage: store.displayPeriod(period),
-                devices: store.usageDevices(for: period), period: period, now: timeline.date, locale: locale
+        let locale = locale
+        SessionTimeline(period: .today, selection: locale) { source, now in
+            LiveFlowGraph.make(
+                entries: source.entries(now: now), usage: source.usage,
+                devices: source.stats?.usageDevices(for: .today, now: now) ?? [],
+                period: .today, now: now, locale: locale
             )
+        } content: { graph, now in
             if !graph.isEmpty {
                 PageSection {
-                    SectionHeader(title: "Live Flow") { Text(period.title) }
+                    SectionHeader(title: "Live Flow") { Text(UsagePeriodKey.today.title) }
                 } content: {
-                    LiveFlowView(graph: graph, speeds: speeds(at: timeline.date))
+                    LiveFlowView(graph: graph, speeds: speeds(at: now))
                 }
             }
         }

@@ -1,6 +1,6 @@
 import Foundation
 
-extension TokenMonitorSharedPayload.Snapshot {
+nonisolated extension TokenMonitorSharedPayload.Snapshot {
     static func make(
         stats: HubStats,
         history: UsageHistory,

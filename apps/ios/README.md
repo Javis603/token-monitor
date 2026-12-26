@@ -35,6 +35,8 @@ The Xcode project uses synchronized folders: a file added to a folder below join
 | `Shared/Vendors`, `Shared/VendorMarks.xcassets` | Tool and provider names, order, colors, model rules and marks |
 | `Widgets` | Home Screen and Lock Screen widgets, Live Activity and Dynamic Island |
 
+`SessionTimeline` prepares session lists, details, Overview previews and Live Flow from an immutable Hub reading off the main actor. Its selection key must include every input that changes the result, such as the search text or locale. The 30-second clock rechecks activity even when the Hub is quiet. `SystemSurfaceCoordinator` also builds snapshots off the main actor and checks the publication number before saving, so a superseded frame or a previous Hub cannot overwrite the current snapshot.
+
 The project includes the vendor catalog and artwork. To refresh them from the desktop sources, run `node apps/ios/scripts/sync-vendors.js` from the repository root. Add `--check` to compare without writing. Xcode builds use the checked-in resources directly.
 
 All text is in `Shared/Localizable.xcstrings`. Give titles the type `LocalizedStringKey` rather than `String` so that the compiler can extract them and Xcode can flag a missing translation.

@@ -28,7 +28,7 @@ final class SystemSurfaceCoordinator: SystemSurfacePublishing {
     private var configured = false
     private var widgetTask: Task<Void, Never>?
     private var liveTask: Task<Void, Never>?
-    private var latestSnapshot: TokenMonitorSharedPayload.Snapshot?
+    private var latestSnapshot: (id: Int, value: TokenMonitorSharedPayload.Snapshot)?
     private let widgetInterval: TimeInterval
     private let liveInterval: TimeInterval
     private let reloadWidgets: @MainActor () -> Void
@@ -135,19 +135,26 @@ final class SystemSurfaceCoordinator: SystemSurfacePublishing {
         }
     }
 
+    @concurrent
+    private static func prepareSnapshot(stats: HubStats, history: UsageHistory,
+                                        store: SharedSnapshotStore) async -> TokenMonitorSharedPayload.Snapshot {
+        let names = (try? store.load().preferences.showSessionNames) ?? false
+        return .make(stats: stats, history: history, showSessionNames: names)
+    }
+
     func publish(stats: HubStats, history: UsageHistory, configuration: HubConfiguration) async {
         guard !Task.isCancelled, configured, self.configuration == configuration else { return }
         publication += 1
+        let request = publication
+        let snapshot = await Self.prepareSnapshot(stats: stats, history: history, store: snapshotStore)
+        // Another frame or a change of Hub invalidates in-flight work. Commit
+        // on the same actor as preference writes and disconnects.
+        guard !Task.isCancelled, publication == request else { return }
         let preferences = (try? snapshotStore.load().preferences) ?? .default
-        let snapshot = TokenMonitorSharedPayload.Snapshot.make(
-            stats: stats,
-            history: history,
-            showSessionNames: preferences.showSessionNames
-        )
         do {
             try snapshotStore.updateSnapshot(snapshot, owner: snapshotOwner)
         } catch { return }
-        latestSnapshot = snapshot
+        latestSnapshot = (request, snapshot)
         if shouldUpdate(lastWidgetReloadAt, minimumInterval: widgetInterval) {
             widgetTask?.cancel()
             widgetTask = nil
@@ -177,11 +184,10 @@ final class SystemSurfaceCoordinator: SystemSurfacePublishing {
                     guard self.generation == generation, let snapshot = self.latestSnapshot else { return }
                     let preferences = (try? self.snapshotStore.load().preferences) ?? .default
                     guard preferences.liveActivityEnabled else { self.liveTask = nil; return }
-                    let publication = self.publication
                     self.lastLiveActivityUpdateAt = .now
-                    await self.updateLiveActivity(snapshot, preferences)
+                    await self.updateLiveActivity(snapshot.value, preferences)
                     guard self.generation == generation, !Task.isCancelled else { return }
-                    if self.publication == publication { self.liveTask = nil; return }
+                    if self.latestSnapshot?.id == snapshot.id { self.liveTask = nil; return }
                 }
             }
         }

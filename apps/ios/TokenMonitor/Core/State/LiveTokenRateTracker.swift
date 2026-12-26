@@ -126,11 +126,10 @@ nonisolated struct LiveTokenRateTracker {
         } else { entries = [("aggregate", "", stats.period(.today))] }
         let periods = Array((stats.periods ?? [:]).values)
             + (stats.devices ?? []).flatMap { Array(($0.periods ?? [:]).values) }
-        let ids = periods.flatMap { period in
+        let resolver = aliases.resolver(modelIDs: periods.flatMap { period in
             Array((period.models ?? [:]).keys) + Array((period.modelThroughput ?? [:]).keys)
                 + (period.sessions ?? [:]).values.flatMap { Array(($0.models ?? [:]).keys) }
-        }
-        let resolver = aliases.resolver(modelIDs: ids)
+        })
         devices = devices.filter { key, _ in entries.contains { $0.0 == key } }
         for (id, name, period) in entries {
             var device = devices[id] ?? Device(name: name)

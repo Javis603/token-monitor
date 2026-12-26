@@ -110,7 +110,14 @@ nonisolated struct SessionListEntry: Identifiable, Sendable {
                 primary.append(SessionListEntry(id: key, session: session, reviews: []))
             }
         }
-        primary = foldSubagents(primary)
+        if primary.contains(where: { entry in
+            guard let session = entry.session else { return false }
+            return session.parentSessionId != nil || session.scopedParentKey != nil ||
+                session.t3ThreadId != nil || session.nativeSessionId != nil
+        }) {
+            primary = foldSubagents(primary)
+        }
+        let needsRanking = primary.count != ordered.count
         if !reviews.isEmpty {
             primary.append(SessionListEntry(id: "session-group:codex-auto-review", session: nil,
                                             reviews: reviews, group: .codexAutoReview))
@@ -136,6 +143,7 @@ nonisolated struct SessionListEntry: Identifiable, Sendable {
                 }
             }
         }
+        guard needsRanking else { return primary }
         return primary
             .map { Ranked(id: $0.id, lastActivity: $0.lastActivity, tokens: $0.tokens ?? 0, cost: $0.cost ?? 0, element: $0) }
             .sorted(by: Ranked.precedes).map(\.element)
@@ -284,5 +292,28 @@ nonisolated struct SessionListEntry: Identifiable, Sendable {
             members: (mains + subs).map { Member(key: $0.key, session: $0.session, isMain: $0.identity == parentIdentity) },
             subagentCount: Set(subs.map(\.identity)).count
         )
+    }
+}
+
+nonisolated struct SessionSource: Sendable {
+    let usage: UsagePeriod
+    let stats: HubStats?
+
+    @concurrent
+    func prepared<Value: Sendable>(at now: Date, using build: @Sendable (Self, Date) -> Value) async -> Value {
+        build(self, now)
+    }
+
+    func entries(now: Date, filter: SessionFilter = .init()) -> [SessionListEntry] {
+        let entries = SessionListEntry.rows(
+            usage.sessions ?? [:], activity: usage.sessionActivity, query: filter.query, client: filter.client,
+            grokBotIDs: SessionListEntry.grokBotIDs(stats?.periods ?? [:], authoritative: stats?.grokBotSessionIds), now: now
+        )
+        return filter.sortsByTokens ? entries.sorted { ($0.tokens ?? -1) > ($1.tokens ?? -1) } : entries
+    }
+
+    func entry(id: String, now: Date) -> SessionListEntry? {
+        if let entry = entries(now: now).first(where: { $0.id == id }) { return entry }
+        return usage.sessions?[id].map { SessionListEntry(id: id, session: usage.sessionWithActivity(id, $0, now: now), reviews: []) }
     }
 }

@@ -1,6 +1,7 @@
 import SwiftUI
 
 nonisolated struct SessionFilter: Hashable, Sendable {
+    var query = ""
     var client: String?
     var sortsByTokens = false
 }

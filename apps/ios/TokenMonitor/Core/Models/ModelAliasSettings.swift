@@ -12,7 +12,11 @@ nonisolated struct ModelAliasSettings: Decodable, Sendable {
             .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
     }
 
-    func resolver(modelIDs: [String]) -> [String: String] {
+    /// Most frames have no alias rules. Avoid even collecting model IDs from
+    /// every device, period and session in that case.
+    func resolver(modelIDs collect: @autoclosure () -> [String]) -> [String: String] {
+        guard !modelAliases.isEmpty || modelAliasGrouping == "duplicates" || modelAliasGrouping == "prefix" else { return [:] }
+        let modelIDs = collect()
         let explicit = Dictionary(modelAliases.map { (Self.key($0.key), $0.value) },
                                   uniquingKeysWith: { first, _ in first })
         var automatic: [String: String] = [:]
@@ -54,7 +58,7 @@ nonisolated struct ModelAliasSettings: Decodable, Sendable {
     }
 
     static func fold(_ map: [String: Double]?, using resolver: [String: String]) -> [String: Double]? {
-        guard let map else { return nil }
+        guard let map, !resolver.isEmpty else { return map }
         return map.reduce(into: [:]) { result, item in
             result[resolver[item.key] ?? item.key, default: 0] += item.value
         }

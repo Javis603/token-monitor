@@ -8,14 +8,12 @@ struct SessionsPreviewSection: View {
     let showAll: () -> Void
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { timeline in
-            let period = store.sessionsPeriod
+        let period = store.sessionsPeriod
+        let limit = preferences.homeCount("session")
+        SessionTimeline(period: period, selection: limit) { source, now in
+            SessionPreviewPresentation.make(source.entries(now: now), now: now, limit: limit)
+        } content: { preview, now in
             let usage = store.displayPeriod(period)
-            let preview = SessionPreviewPresentation.make(
-                store.sessionEntries(in: period, now: timeline.date),
-                now: timeline.date,
-                limit: preferences.homeCount("session")
-            )
             PageSection {
                 SectionHeader(title: "Sessions", action: showAll) {
                     if preview.running > 0 {
@@ -33,7 +31,7 @@ struct SessionsPreviewSection: View {
                 } else {
                     CardRows(items: preview.rows) { entry in
                         NavigationLink(value: AppRoute.session(id: entry.id)) {
-                            SessionRow(entry: entry, now: timeline.date, style: .overview)
+                            SessionRow(entry: entry, now: now, style: .overview)
                         }
                         .buttonStyle(.plain)
                         .navigationLinkIndicatorVisibility(.visible)

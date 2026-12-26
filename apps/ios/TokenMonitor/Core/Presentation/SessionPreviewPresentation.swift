@@ -9,29 +9,33 @@ nonisolated struct SessionPreviewPresentation {
     let running: Int
 
     static func make(_ entries: [SessionListEntry], now: Date, limit: Int = 3) -> Self {
-        let sorted = ranked(entries, now: now)
-        let rows = sorted.enumerated().compactMap { index, entry -> SessionListEntry? in
-            if index < max(1, min(50, limit)) { return entry }
-            return switch entry.activityState(at: now) {
-            case .running, .waiting: entry
-            case .ended, .idle: nil
+        let cap = max(1, min(50, limit))
+        var running: [SessionListEntry] = []
+        var others: [(entry: SessionListEntry, waiting: Bool)] = []
+        // Input is already newest first with token, cost and ID tie breakers.
+        // Partition once, retaining every waiting session beyond the cap.
+        for entry in entries where entry.group == nil {
+            let state = entry.activityState(at: now)
+            if state == .running {
+                running.append(entry)
+            } else if others.count < cap || state == .waiting {
+                others.append((entry, state == .waiting))
             }
         }
-        return Self(rows: rows, running: sorted.count { $0.isRunning(at: now) })
+        var rows = running
+        for item in others where rows.count < cap || item.waiting {
+            rows.append(item.entry)
+        }
+        return Self(rows: rows, running: running.count)
     }
 
     static func ranked(_ entries: [SessionListEntry], now: Date) -> [SessionListEntry] {
-        entries.filter { $0.group == nil }.sorted { precedes($0, $1, now: now) }
-    }
-
-    private static func precedes(_ lhs: SessionListEntry, _ rhs: SessionListEntry, now: Date) -> Bool {
-        if lhs.isRunning(at: now) != rhs.isRunning(at: now) {
-            return lhs.isRunning(at: now)
+        var running: [SessionListEntry] = []
+        var remaining: [SessionListEntry] = []
+        for entry in entries where entry.group == nil {
+            if entry.isRunning(at: now) { running.append(entry) }
+            else { remaining.append(entry) }
         }
-        if lhs.lastActivity != rhs.lastActivity { return lhs.lastActivity > rhs.lastActivity }
-        let a = lhs.tokens ?? 0, b = rhs.tokens ?? 0
-        if a != b { return a > b }
-        let c = lhs.cost ?? 0, d = rhs.cost ?? 0
-        return c == d ? lhs.id < rhs.id : c > d
+        return running + remaining
     }
 }

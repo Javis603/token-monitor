@@ -4,21 +4,23 @@ struct SessionsView: View {
     @Environment(TokenMonitorStore.self) private var store
     @Environment(AppPreferences.self) private var preferences
     @State private var filter = SessionFilter()
-    @State private var query = ""
 
     var body: some View {
         Group {
             if store.stats != nil {
-                TimelineView(.periodic(from: .now, by: 30)) { timeline in
-                    list(now: timeline.date)
+                let period = store.sessionsPeriod
+                SessionTimeline(period: period, selection: filter) { [filter] source, now in
+                    SessionList(source: source, period: period, filter: filter, now: now)
+                } content: { data, now in
+                    list(data, now: now)
+                        .onChange(of: data.clients, initial: true) { _, tools in
+                            if let client = filter.client, !tools.contains(client) || tools.count < 2 {
+                                filter.client = nil
+                            }
+                        }
                 }
                 .refreshable { await store.refresh() }
-                .onChange(of: clients) { _, tools in
-                    if let client = filter.client, !tools.contains(client) || tools.count < 2 {
-                        filter.client = nil
-                    }
-                }
-                .searchable(text: $query, prompt: "Search sessions")
+                .searchable(text: $filter.query, prompt: "Search sessions")
             } else {
                 HubUnavailableView(page: .sessions, phase: store.phase, isRefreshing: store.isRefreshing) { Task { await store.refresh() } }
             }
@@ -42,12 +44,8 @@ struct SessionsView: View {
         Binding { store.sessionsPeriod } set: { store.selectedPeriod = $0 }
     }
 
-    private var clients: [String] {
-        Set((usage.sessions ?? [:]).values.compactMap(\.client)).sorted()
-    }
-
     /// What the listed tool, or every tool, used in the period.
-    private var summary: some View {
+    private func summary(tools: [String]) -> some View {
         let tokens: Double?, cost: Double?, unpriced: Double?
         if let client = filter.client {
             (tokens, cost, unpriced) = (usage.clients?[client], usage.clientCosts?[client], usage.clientUnpricedTokens?[client])
@@ -85,7 +83,6 @@ struct SessionsView: View {
                     total
                 }
             }
-            let tools = clients
             if tools.count > 1 {
                 SessionToolPicker(selection: $filter.client, clients: tools)
             }
@@ -94,15 +91,13 @@ struct SessionsView: View {
         .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 8, trailing: 4))
     }
 
-    private func list(now: Date) -> some View {
-        let entries = store.sessionEntries(in: store.sessionsPeriod, filter: filter, query: query, now: now)
-        let maximum = UsageRowPresentation.maximum(entries.map(\.tokens))
+    private func list(_ data: SessionList, now: Date) -> some View {
+        let entries = data.entries, days = data.days, maximum = data.maximum
         return PageList {
             if store.connectionNoticePhase != .live {
                 ConnectionStatusNotice(phase: store.connectionNoticePhase) { Task { await store.refresh() } }
                     .listRowInsets(EdgeInsets())
             }
-            let days = groupsByDay ? SessionDay.grouped(entries) : []
             Section {
                 if entries.isEmpty {
                     emptyState
@@ -112,7 +107,7 @@ struct SessionsView: View {
                     rows(entries, maximum: maximum, now: now)
                 }
             } header: {
-                summary
+                summary(tools: data.clients)
             }
             .listSectionSpacing(days.isEmpty ? .default : .compact)
             ForEach(days) { day in
@@ -134,9 +129,6 @@ struct SessionsView: View {
         }
     }
 
-    /// Longer periods read as a log. A ranking by tokens has no days to follow.
-    private var groupsByDay: Bool { store.sessionsPeriod.scope != .day && !filter.sortsByTokens }
-
     private func rows(_ entries: [SessionListEntry], maximum: Double, now: Date) -> some View {
         ForEach(entries) { entry in
             NavigationLink(value: AppRoute.session(id: entry.id)) {
@@ -155,7 +147,7 @@ struct SessionsView: View {
 
     private var emptyState: some View {
         ContentUnavailableView {
-            if !query.isEmpty || filter.client != nil {
+            if !filter.query.isEmpty || filter.client != nil {
                 Label("No matching sessions", systemImage: "magnifyingglass")
             } else if usage.lacksSessionDetails(for: store.sessionsPeriod) {
                 Label("Session details unavailable", systemImage: "clock")
@@ -163,7 +155,7 @@ struct SessionsView: View {
                 Label("No sessions in this period", systemImage: "bubble.left.and.bubble.right")
             }
         } description: {
-            if !query.isEmpty || filter.client != nil {
+            if !filter.query.isEmpty || filter.client != nil {
                 Text("Try another tool, model, project, or session title.")
             } else {
                 Text(store.sessionsPeriod.title)
@@ -171,9 +163,23 @@ struct SessionsView: View {
         } actions: {
             if filter.client != nil {
                 Button("All tools") { filter.client = nil }
-            } else if query.isEmpty, store.sessionsPeriod != .month {
+            } else if filter.query.isEmpty, store.sessionsPeriod != .month {
                 Button("This month") { store.selectedPeriod = .month }
             }
         }
+    }
+}
+
+private nonisolated struct SessionList: Sendable {
+    let entries: [SessionListEntry]
+    let days: [SessionDay]
+    let maximum: Double
+    let clients: [String]
+
+    init(source: SessionSource, period: UsagePeriodKey, filter: SessionFilter, now: Date) {
+        clients = Set((source.usage.sessions ?? [:]).values.compactMap(\.client)).sorted()
+        entries = source.entries(now: now, filter: filter)
+        maximum = UsageRowPresentation.maximum(entries.map(\.tokens))
+        days = period.scope != .day && !filter.sortsByTokens ? SessionDay.grouped(entries) : []
     }
 }

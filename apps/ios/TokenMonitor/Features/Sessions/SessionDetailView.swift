@@ -10,9 +10,11 @@ struct SessionDetailView: View {
     var period: UsagePeriodKey?
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { timeline in
-            if let entry = store.sessionEntry(id: entryID, in: period ?? store.sessionsPeriod, now: timeline.date) {
-                page(entry, now: timeline.date)
+        SessionTimeline(period: period ?? store.sessionsPeriod, selection: entryID) { [entryID] source, now in
+            source.entry(id: entryID, now: now)
+        } content: { entry, now in
+            if let entry {
+                page(entry, now: now)
             } else {
                 ContentUnavailableView("Session details unavailable", systemImage: "bubble.left.and.bubble.right",
                                        description: Text("This session is not in the selected period."))

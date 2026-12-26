@@ -260,6 +260,30 @@ struct SessionUsageTests {
         #expect(SessionPreviewPresentation.make(SessionListEntry.rows(sessions, now: now), now: now).running == 2)
     }
 
+    @Test func previewKeepsWaitingSessionsPastLimitAndRechecksExpiry() async throws {
+        let now = try #require(Date.hubTimestamp(from: "2026-10-09T00:00:00Z"))
+        var usage = UsagePeriod.unknown
+        usage.sessions = [
+            "recent": try decode(#"{"client":"codex","totalTokens":100,"lastUsedAt":"2026-10-08T23:59:55Z","turnEnded":true}"#),
+            "paused": try decode(#"{"client":"codex","totalTokens":50,"lastUsedAt":"2026-10-08T18:00:00Z"}"#),
+            "busy": try decode(#"{"client":"claude","totalTokens":30,"lastUsedAt":"2026-10-08T15:00:00Z"}"#)
+        ]
+        usage.sessionActivity = [
+            "paused": LiveSessionActivity(state: "waiting", observedAt: "2026-10-08T23:59:50Z"),
+            "busy": LiveSessionActivity(state: "running", observedAt: "2026-10-08T23:59:50Z")
+        ]
+        let source = SessionSource(usage: usage, stats: nil)
+        let preview: @Sendable (SessionSource, Date) -> SessionPreviewPresentation = { source, date in
+            SessionPreviewPresentation.make(source.entries(now: date), now: date, limit: 1)
+        }
+        let fresh = await source.prepared(at: now, using: preview)
+        #expect(fresh.rows.map(\.id) == ["busy", "paused"])
+        #expect(fresh.running == 1)
+        let expired = await source.prepared(at: now.addingTimeInterval(30), using: preview)
+        #expect(expired.rows.map(\.id) == ["recent"])
+        #expect(expired.running == 0)
+    }
+
     @Test func previewCapsRowsAndTieBreaksByTokensCostThenKey() throws {
         let now = try #require(Date.hubTimestamp(from: "2026-10-09T00:00:00Z"))
         let sessions = [
