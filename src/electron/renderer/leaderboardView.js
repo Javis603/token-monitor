@@ -684,12 +684,14 @@
 
     const ghostBars = () => h('div', 'ghost-list is-pending', ...Array.from({ length: 4 }, () => h('div', 'leaderboard-ghost-share is-ghost', ghost('name'), ghost('num'))));
 
+    const githubAvatar = () => h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark'));
+
     /** The places of a list that is loading or has nobody yet. @param {boolean} pending @param {boolean} [offered] whether first place is offered to a visitor */
     function places(pending, offered = false) {
       const lead = (/** @type {number} */ rank) => [h('span', `leaderboard-rank${rank <= 3 ? ` is-top-${rank}` : ''}`, String(rank)), ...(wide && !plain() ? [h('span')] : [])];
       const shape = `leaderboard-row${wide ? ' is-wide' : ''}${plain()}`;
       const first = offered ? [button(`${shape} is-open`, t('leaderboard.joinTitle'), () => open('join'), ...lead(1),
-        h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark')), h('span', 'leaderboard-name', t('leaderboard.yourName')), h('span', 'cursor-disclosure-icon'))] : [];
+        githubAvatar(), h('span', 'leaderboard-name', t('leaderboard.yourName')), h('span', 'cursor-disclosure-icon'))] : [];
       const rows = Array.from({ length: 9 - first.length }, (_, index) => h('div', `${shape} is-ghost`, ...lead(index + 1 + first.length), h('span', 'leaderboard-avatar ghost-fill'), h('span', '', ghost('name')),
         ...(plain() ? [] : [h('span', '', wide ? ghost('name') : '')]), ...(wide ? [h('span', '', ghost('title')), ...SORTS.map(() => h('span', 'leaderboard-figure', ghost('num')))] : [h('span', 'leaderboard-figures', ghost('num'))])));
       const list = h('div', `ghost-list${pending ? ' is-pending' : ''}`, ...rows);
@@ -1221,12 +1223,24 @@
       const showYear = [first, last].some(key => key.slice(0, 4) !== today.slice(0, 4));
       const format = new Intl.DateTimeFormat(getLocale(), { month: 'short', day: 'numeric', year: showYear ? 'numeric' : undefined });
       const dateLabel = (/** @type {string} */ key) => format.format(new Date(key + 'T12:00:00'));
-      const range = first === last ? dateLabel(first) : `${dateLabel(first)} – ${dateLabel(last)}`;
+      const dateElement = (/** @type {string} */ key) => {
+        const node = h('time', '', dateLabel(key));
+        node.setAttribute('datetime', key);
+        return node;
+      };
+      const range = first === last ? [dateElement(first)] : [dateElement(first), ' – ', dateElement(last)];
       const count = new Intl.NumberFormat(getLocale(), { style: 'unit', unit: 'day', unitDisplay: 'long' }).format(dates.length);
-      const summary = h('div', 'leaderboard-share-summary',
-        h('div', '', h('small', '', t('leaderboard.shareRange'), ' · ', count), h('b', '', range)),
-        h('div', 'leaderboard-figures', h('b', '', formatTokens(tokens), ' ', t('leaderboard.sort.tokens')), h('span', '', formatCost(cost))));
-      return { dates, today, dateLabel, summary };
+      return { dates, today, dateLabel, range, count, tokens: formatTokens(tokens), cost: formatCost(cost) };
+    }
+
+    function joinPreview() {
+      if (!devices) return ghost('name');
+      const preview = sharingPreview(devices);
+      if (!preview) return h('p', 'leaderboard-line', t('leaderboard.noSharedDays'));
+      const { range, count, tokens, cost } = preview;
+      return h('div', 'leaderboard-row is-me leaderboard-join-preview', githubAvatar(),
+        h('span', '', t('leaderboard.yourName'), h('small', '', ...range, ' ', h('span', '', '· ', count))),
+        h('span', 'leaderboard-figures', h('b', '', tokens, h('span', 'token-number-reading', ' ', t('leaderboard.sort.tokens'))), h('span', '', cost)));
     }
 
     function paintSent() {
@@ -1236,7 +1250,10 @@
       const privacy = h('div', 'leaderboard-scope-lists', section(t('leaderboard.sentTitle'), '', marked('sent', 'Usage', 'Names', 'Profile')), section(t('leaderboard.keptTitle'), '', marked('kept', 'Text', 'Places', 'Names')));
       if (!preview) return fill(els.panel, ...content, devices || failure ? h('p', 'leaderboard-line', t(failure || 'leaderboard.noSharedDays')) : ghost('name'), privacy);
 
-      const { dates, today, dateLabel, summary } = preview;
+      const { dates, today, dateLabel, range, count, tokens, cost } = preview;
+      const summary = h('div', 'leaderboard-share-summary',
+        h('div', '', h('small', '', t('leaderboard.shareRange'), ' · ', count), h('b', '', ...range)),
+        h('div', 'leaderboard-figures', h('b', '', tokens, ' ', t('leaderboard.sort.tokens')), h('span', '', cost)));
       const date = dates.includes(sentDate) ? sentDate : dates.includes(today) ? today : dates[0];
       content.push(summary, privacy, previewPicker(dates, date, dateLabel));
       const day = previewDay(rows, date);
@@ -1277,9 +1294,8 @@
         ? button('leaderboard-primary', t('leaderboard.retry'), () => void run(loadDevices))
         : button('leaderboard-primary', label, joinWithPreview, h('span', 'about-settings-github-mark'), label);
       join.disabled = busy || (!devices?.length && !retry);
-      const summary = devices ? sharingPreview(devices)?.summary || h('p', 'leaderboard-line', t('leaderboard.noSharedDays')) : ghost('name');
       fill(els.panel, head(t('views.leaderboard')), h('h2', '', t('leaderboard.joinTitle')),
-        ...(retry ? [] : [summary]),
+        ...(retry ? [] : [joinPreview()]),
         ...[message()].filter(node => node !== null), marked('sent', 'Short'), marked('kept', 'Short'), sentLink(),
         ...(retry ? [] : [section(t('leaderboard.devices'), '', ...deviceRows(true))]),
         join);
