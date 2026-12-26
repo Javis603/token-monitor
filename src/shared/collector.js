@@ -1348,12 +1348,21 @@ async function collectUsageOnce(options) {
       if (cachedAntigravityToday) {
         freshPartitions.antigravity = copyAntigravityUsage(cachedAntigravityToday);
       } else if (scanClients) {
+        // Each isolated --today invocation resolves its own date. Check both
+        // sides of the scan in case the child starts after midnight.
+        const assertRetryDate = () => {
+          if (localTodayKey(collectionDate(options.retryClock ?? options.now)) !== periodWindows.today.key) {
+            throw new Error('Local date changed during Today retry; retry the full scan');
+          }
+        };
         const scanToday = async (clients) => {
+          if (clients !== scanClients) assertRetryDate();
           const json = await runTokscaleFn({
             clients, flags: ['--today'], commandTimeoutMs, signal: options.signal,
             liveScan: targetRequested && options.watchEvent === true
           });
           throwIfAborted(options.signal);
+          if (clients !== scanClients) assertRetryDate();
           return { byClient: extractScanBundle(json).byClient, report: cursorReports.get(json) || json };
         };
         const result = await scanTodayPartitions(scanClients, anchor, scanToday, options.signal);
@@ -2959,6 +2968,7 @@ function startCollector(options) {
         agentRuntime,
         osInfo: deviceOsInfo,
         now: collectedAt,
+        retryClock: options.now ?? Date.now,
         expectedCalendarKey: tickCalendarKey,
         includeHistory,
         qoderHistoryChanged,
@@ -3297,7 +3307,10 @@ function startCollector(options) {
       // missed work pending without starting a new debounce or idle poll.
       if (captured?.timedOutClients.length) {
         if (retryIntervalActivity) intervalActivity.record(captured.timedOutClients);
-        if (watchTriggersCollection) liveBatch.record(captured.timedOutClients);
+        if (watchTriggersCollection) {
+          scheduledUsageWatch = true;
+          liveBatch.record(captured.timedOutClients);
+        }
       }
       if (scansAntigravity && !captured?.timedOutClients.includes('antigravity')) {
         antigravitySourceScanDue = false;

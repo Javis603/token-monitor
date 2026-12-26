@@ -153,6 +153,24 @@ test('a failed refresh widens the next Live event without waking idle intervals'
   assert.equal(f.seen, 2);
 });
 
+test('a catalog event retries Antigravity usage after a partial Live timeout', async t => {
+  const f = await smart(t, { watchEnabled: true, clients: 'claude,antigravity' });
+  const startup = f.scans.length;
+  f.setTimeoutClient('antigravity');
+  f.change();
+  f.catalogWrite();
+  t.mock.timers.tick(2000);
+  await f.handle.whenIdle();
+  assert.deepEqual(f.scans.slice(startup), ['claude,antigravity', 'claude', 'antigravity']);
+
+  f.setTimeoutClient('');
+  await new Promise(resolve => setImmediate(resolve));
+  f.catalogWrite();
+  t.mock.timers.tick(2000);
+  await f.handle.whenIdle();
+  assert.deepEqual(f.scans.slice(startup + 3), ['antigravity']);
+});
+
 test('an unchanged Antigravity catalog handled by Live leaves the next gated interval idle', async t => {
   const f = await smart(t, { watchEnabled: true, clients: 'claude,antigravity' });
   const startup = f.scans.length;

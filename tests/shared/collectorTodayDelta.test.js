@@ -786,6 +786,26 @@ test('targeted Today timeout uses rolling partitions and recovers against the fr
   assert.deepEqual(calls, ['claude', 'claude,codex', 'claude', 'codex', 'claude']);
 });
 
+test('Today timeout isolation rejects retries across local midnight', async () => {
+  const { collectUsageOnce, localTodayKey } = freshCollector();
+  const options = timeoutFixture();
+  let now = new Date(2026, 0, 15, 23, 59, 59);
+  options.todayOnlyAnchor.dateKey = localTodayKey(now);
+  const calls = [];
+  await assert.rejects(collectUsageOnce({
+    ...options, now: () => now, targetClients: ['claude', 'codex'],
+    runTokscale: async ({ clients }) => {
+      calls.push(clients);
+      if (clients === 'claude,codex') {
+        now = new Date(2026, 0, 16);
+        throw scanTimeout();
+      }
+      return tokscaleRows({ [clients]: 40 });
+    }
+  }), /local date changed/i);
+  assert.deepEqual(calls, ['claude,codex']);
+});
+
 test('Today timeout isolation rejects unsafe retries and never consumes an aborted scan', async t => {
   const { collectUsageOnce } = freshCollector();
   for (const [name, retry] of [
