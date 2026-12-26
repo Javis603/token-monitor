@@ -296,6 +296,26 @@ test('pending activation is cleaned on disable without ever mounting; cleanup fa
   const bad=createHost({document,window:{},bridge:{},importModule:async()=>({mount(){return {dispose:async()=>{throw Error('async disposal failure');}};}})});
   await bad.mount(node,descriptor);await assert.rejects(bad.release(['fixture']),/async disposal failure/);await bad.dispose();
 });
+test('direct plugin loads are pending until activation succeeds or fails', async () => {
+  for (const fails of [false, true]) {
+    let resolve, reject;
+    const host = createHost({ document: dom(), window: {}, bridge: {},
+      importModule: () => new Promise((yes, no) => { resolve = yes; reject = no; }) });
+    const loading = host.load(descriptor);
+    assert.equal(host.load(descriptor), loading);
+    assert.equal(host.hasPendingWork(), true);
+    if (fails) {
+      reject(new Error('import failed'));
+      await assert.rejects(loading, /import failed/);
+    } else {
+      resolve({ renderTray() {} });
+      await loading;
+    }
+    assert.equal(host.hasPendingWork(), false);
+    await host.dispose();
+  }
+});
+
 test('unsaved checks are per plugin, before cleanup, including retained hidden drafts', async () => {
   const document=dom(),node=document.createElement('div');document.body.append(node);let lifecycle;
   const host=createHost({document,window:{},bridge:{onLifecycle(fn){lifecycle=fn;}},importModule:async()=>({mount(){return {hasUnsavedChanges:()=>true};}})});

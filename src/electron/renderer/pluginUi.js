@@ -12,6 +12,7 @@
     const owners = new WeakMap(), drains = new WeakMap(), requests = new WeakMap();
     const modules = new Map(), mounts = new Map(), blocked = new Set(), jobs = new Map(), failures = new Map();
     let disposed = false;
+    let pendingModuleLoads = 0;
     function report(error, record) {
       if (record && (disposed || mounts.get(record.container) !== record || record.failed)) return;
       if (record) { record.failed = true; record.observer?.disconnect(); }
@@ -40,7 +41,9 @@
     function load(descriptor) {
       if (disposed || blocked.has(descriptor.pluginId)) return Promise.reject(new Error('Plugin UI is disabled'));
       const key = `${descriptor.pluginId}:${descriptor.revision}:${descriptor.nativeCredentials ? descriptor.ref : 'author'}`;
-      if (!modules.has(key)) modules.set(key, (async () => {
+      if (modules.has(key)) return modules.get(key);
+      pendingModuleLoads++;
+      modules.set(key, (async () => {
         // Register ownership before importing author code, including pending activation.
         bridge.uiLoading?.(descriptor.pluginId);
         const cleanup = [], listeners = new Set();
@@ -103,7 +106,7 @@
           if (!disposed && !blocked.has(descriptor.pluginId)) onLoaded(descriptor);
           return loaded;
         } catch (error) { for (const fn of cleanup.splice(0).reverse()) { try { await fn(); } catch (cause) { failures.set(descriptor.pluginId, String(cause)); onError(cause); } } throw error; }
-      })());
+      })().finally(() => { pendingModuleLoads--; }));
       return modules.get(key);
     }
     function context(record) {
@@ -288,7 +291,7 @@
         } catch (error) { loaded.trayFailed = true; onError(error, descriptor); return false; }
       },
       hasUnsavedChanges,
-      hasPendingWork: () => jobs.size > 0,
+      hasPendingWork: () => jobs.size > 0 || pendingModuleLoads > 0,
       sweep() { for (const container of mounts.keys()) if (!container.isConnected) unmount(container); },
       async dispose() {
         disposed = true; offLifecycle?.();
