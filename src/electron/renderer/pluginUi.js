@@ -288,6 +288,7 @@
         } catch (error) { loaded.trayFailed = true; onError(error, descriptor); return false; }
       },
       hasUnsavedChanges,
+      hasPendingWork: () => jobs.size > 0,
       sweep() { for (const container of mounts.keys()) if (!container.isConnected) unmount(container); },
       async dispose() {
         disposed = true; offLifecycle?.();

@@ -6385,8 +6385,8 @@ function canHibernateWidget() {
   const accountDraftOpen = document.querySelector(
     '.slot-editor-reveal .slot-editor > *, .has-account-draft, .slot-list .is-editing'
   );
-  return !isSettingsPanelOpen() && !hubDraftOpen && !proxyDraftOpen && !accountDraftOpen
-    && pluginViewHost?.hasUnsavedChanges() !== true
+  return !isSettingsPanelOpen() && !subscriptionEditorOpen() && !hubDraftOpen && !proxyDraftOpen && !accountDraftOpen
+    && pluginViewHost?.hasPendingWork() !== true && pluginViewHost?.hasUnsavedChanges() !== true
     && pluginSettingsPanel?.blocksUpdate((state.pluginCatalog?.plugins || []).map(plugin => plugin.id)) !== true;
 }
 

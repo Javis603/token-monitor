@@ -417,10 +417,15 @@ test('package cleanup failure cancels mutation and a later attempt offers only a
   const f=await runtimeFixture(t); await f.install(); await f.invoke('plugins:setEnabled',{id:'trusted-fixture',enabled:true});
   let loaded=true;
   f.lifecycle(f.main, request=>{
-    if(request.action==='release'){loaded=false;throw Error('cleanup failed');}
+    if(request.action==='release'){
+      assert.equal(f.runtime.hasPendingRendererLifecycle(f.main.webContents),true);
+      assert.equal(f.runtime.hasPendingRendererLifecycle(f.notch.webContents),false);
+      loaded=false;throw Error('cleanup failed');
+    }
     return {loaded};
   });
   f.cancel(); await assert.rejects(f.invoke('plugins:uninstall','trusted-fixture'), /cancelled/);
+  assert.equal(f.runtime.hasPendingRendererLifecycle(f.main.webContents),false);
   assert.ok(fs.existsSync(path.join(f.dir,'plugins/trusted-fixture')));
   assert.equal(f.main.webContents.reloads,0);
   f.accept(); await f.invoke('plugins:uninstall','trusted-fixture');

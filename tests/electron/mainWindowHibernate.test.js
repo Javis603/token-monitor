@@ -102,7 +102,7 @@ function fixture(platform = 'linux', configure = null) {
     app, powerMonitor, path, console, performance, __dirname: electronDir, process: { platform },
     mainWindow: null, quitRequested: false, lastRendererStatsFingerprint: 'old',
     previewZoomFactor: null,
-    idleHeapCollector: null,
+    idleHeapCollector: null, pluginRuntime: null,
     rendererSnapshots: require('../../src/electron/statsPublisher').createRendererSnapshots({ source: () => 1 }),
     settings: { trayMode: true, showTrayIcon: true, notchEnabled: true, zoomFactor: 1.25 },
     BrowserWindow: class extends Window {
@@ -604,6 +604,16 @@ test('Windows tray idle waits for the widget to release its settings draft', asy
   assert.equal(run.context.mainWindow, null);
 });
 
+test('Windows tray idle does not interrupt pending plugin lifecycle work', async () => {
+  const run = windowsIdleFixture();
+  run.context.pluginRuntime = { hasPendingRendererLifecycle: page => page === run.original.webContents };
+  await run.fire(HIBERNATE_MS);
+  assert.equal(run.context.mainWindow, run.original);
+  run.context.pluginRuntime.hasPendingRendererLifecycle = () => false;
+  await run.fire(RETRY_MS);
+  assert.equal(run.context.mainWindow, null);
+});
+
 test('showing and hiding while Windows awaits the widget cancels the old hibernation attempt', async () => {
   const run = windowsIdleFixture();
   let respond;
@@ -619,16 +629,17 @@ test('showing and hiding while Windows awaits the widget cancels the old hiberna
   assert.equal(run.timer(HIBERNATE_MS), next);
 });
 
-test('Windows tray renderer retains account, plugin and proxy drafts after Settings closes', () => {
+test('Windows tray renderer retains editors and drafts after Settings closes', () => {
   const renderer = fs.readFileSync(path.join(electronDir, 'renderer/app.js'), 'utf8');
   const start = renderer.indexOf('function canHibernateWidget() {');
   const end = renderer.indexOf('\n}', start);
   assert.ok(start > 0 && end > start);
   const predicate = renderer.slice(start, end + 2);
   const context = vm.createContext({
-    isSettingsPanelOpen: () => false, hubProfileAdding: false, hubProfileNameDraft: null, hubSaveBusy: false,
+    isSettingsPanelOpen: () => false, subscriptionEditorOpen: () => false,
+    hubProfileAdding: false, hubProfileNameDraft: null, hubSaveBusy: false,
     hubDraftDirty: { deviceId: false }, networkProxyDrafts: { proxyUrl: { dirty: false } },
-    pluginViewHost: { hasUnsavedChanges: () => false }, pluginSettingsPanel: null,
+    pluginViewHost: { hasPendingWork: () => false, hasUnsavedChanges: () => false }, pluginSettingsPanel: null,
     document: { querySelector: () => null }
   });
   const check = vm.runInContext(`(${predicate})`, context);
@@ -640,6 +651,12 @@ test('Windows tray renderer retains account, plugin and proxy drafts after Setti
   assert.equal(check(), false);
   context.pluginViewHost.hasUnsavedChanges = () => false;
   context.document.querySelector = () => ({});
+  assert.equal(check(), false);
+  context.document.querySelector = () => null;
+  context.subscriptionEditorOpen = () => true;
+  assert.equal(check(), false);
+  context.subscriptionEditorOpen = () => false;
+  context.pluginViewHost.hasPendingWork = () => true;
   assert.equal(check(), false);
 });
 

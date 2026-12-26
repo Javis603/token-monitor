@@ -178,6 +178,7 @@
       },
       refreshDemand, refreshMotion: refreshDemand,
       hasUnsavedChanges: ui.hasUnsavedChanges,
+      hasPendingWork: ui.hasPendingWork,
       dispose() { disposed = true; observer?.disconnect(); if (frame !== null) window.cancelAnimationFrame(frame); document.removeEventListener('visibilitychange', refreshDemand); return ui.dispose(); }
     };
   }

@@ -1176,7 +1176,8 @@ function windowsTrayHibernateBlocked(win) {
   const contents = win.webContents;
   const pid = contents.getOSProcessId();
   // Closing this owner should actually release the renderer.
-  return pid <= 0 || webContents.getAllWebContents().some(other => other !== contents && other.getOSProcessId() === pid);
+  return pid <= 0 || pluginRuntime?.hasPendingRendererLifecycle(contents)
+    || webContents.getAllWebContents().some(other => other !== contents && other.getOSProcessId() === pid);
 }
 
 async function windowsTrayRendererCanClose(contents) {
