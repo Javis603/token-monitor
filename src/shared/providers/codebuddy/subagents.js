@@ -125,6 +125,8 @@ function findSubagentSessionFile(root, sessionId, options = {}) {
 // root -> transcript path -> { identity, sessionId }. A transcript never changes
 // the session it belongs to, so an entry holds until the file is replaced.
 const recentFileCache = new Map();
+// Grouping can read idle duplicates that never qualified for live lookup.
+const groupingFileCache = new Map();
 
 function fileStat(filePath, fsApi) {
   try {
@@ -144,9 +146,9 @@ function cachedSessionId(file, stat, known, fsApi) {
   return sessionId;
 }
 
-// Reuse the ordinary filename walk and activity header cache. Only inspect
+// Reuse the ordinary filename walk. Only inspect
 // families represented in the scan, even when the child is long since idle.
-function subagentParents(root, candidates, parents, { fs: fsApi = fs, cache = recentFileCache } = {}) {
+function subagentParents(root, candidates, parents, { fs: fsApi = fs, groupingCache: cache = groupingFileCache } = {}) {
   const known = cache.get(root) || new Map();
   cache.set(root, known);
   for (const [file, parent] of candidates) {

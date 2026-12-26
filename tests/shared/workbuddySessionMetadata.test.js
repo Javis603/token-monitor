@@ -268,7 +268,7 @@ for (const root of ['.workbuddy', '.workbuddy-ai']) {
     const home = makeHome(root);
     const file = writeChild(home, root);
     fs.utimesSync(file, 1, 1);
-    const deps = { codebuddySubagentDeps: { cache: new Map() } };
+    const deps = { codebuddySubagentDeps: { groupingCache: new Map() } };
     for (const period of ['today', 'month', 'allTime']) {
       const child = { client: 'workbuddy', sessionId: 'child', totalTokens: 7 };
       const sessions = {
@@ -276,7 +276,9 @@ for (const root of ['.workbuddy', '.workbuddy-ai']) {
         'workbuddy:child': child
       };
       applySessionMetadata({ [period]: { sessions } }, home, deps);
-      assert.deepEqual(child, { client: 'workbuddy', sessionId: 'child', totalTokens: 7, parentSessionId: SESSION });
+      const publicRow = { client: 'workbuddy', sessionId: 'child', totalTokens: 7, parentSessionId: SESSION };
+      assert.deepEqual(JSON.parse(JSON.stringify(child)), publicRow);
+      assert.deepEqual(structuredClone(child), publicRow);
       // Parent file times drive local display labels, which are unrelated to grouping.
       const parent = sessions[`workbuddy:${SESSION}`];
       delete parent.startedAt;
