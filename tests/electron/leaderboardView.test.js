@@ -188,7 +188,7 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
     }
   };
   // The calendar arrives as markup, which these elements cannot read.
-  const charts = { computeHeatmapIntensities: days => days, contribHeatmap: days => days, heatmapSvg: days => days, modelColor: () => '', modelVendorFor: () => '' };
+  const charts = { localDayKey: () => page.today || '2026-12-23', computeHeatmapIntensities: days => days, contribHeatmap: days => days, heatmapSvg: days => days, modelColor: () => '', modelVendorFor: () => '' };
   page.view = createLeaderboardView({
     document, api: { leaderboard: (action, query) => calls[action](query), onLeaderboardPush(run) { page.push = run; } }, storage: { getItem: () => page.saved, setItem: (_key, value) => { page.saved = value; } }, charts, counters: { animate() {}, cancel() {} }, domApi,
     els: { panel, headline, tabs, shell }, translate: (key, { value, rank } = {}) => `${page.language}:${key}${rank ? ` ${value} ${rank}` : ''}`, getLocale: () => page.language,
@@ -564,6 +564,21 @@ test('the keyboard walks the calendar and picks a day like a click does', async 
   assert.deepEqual([stops(), days()[1].getAttribute('aria-pressed')], [['2026-07-11'], 'true'], 'the page around it was drawn again');
   press(' ');
   assert.equal(picked(), undefined);
+});
+
+test('a remembered sharing range is provisional until sign-in confirms it', async (t) => {
+  const device = { local: true, included: true, name: 'Laptop', tokens: 900, cost: 3, withoutPast: { tokens: 600, cost: 2 } };
+  const page = await openBoard(t, { devices: [device] });
+  page.push({ phase: 'signed_out', since: '2026-12-21', error: '', status: 'ok', excluded: [] });
+  page.view.openAccount();
+  await page.settle();
+  assert.match(page.panel.querySelector('.is-sample').textContent, /leaderboard\.estimatedRange.*600 short/);
+  assert.match(page.panel.querySelector('.leaderboard-section').textContent, /leaderboard\.estimatedRange.*600 short/);
+  const past = page.panel.querySelector('.settings-switch');
+  past.checked = true;
+  past.fire('change');
+  assert.doesNotMatch(page.panel.textContent, /leaderboard\.estimatedRange/);
+  assert.match(page.panel.querySelector('.is-sample').textContent, /900 short/);
 });
 
 test('another language or currency repaints an open page', async (t) => {

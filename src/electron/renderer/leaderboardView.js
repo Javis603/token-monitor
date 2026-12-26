@@ -1127,10 +1127,11 @@
       if (!devices?.length) failure = 'leaderboard.noHistory';
     }
 
-    /** The days that count without past usage: today, or since the first start date when signing in again. */
+    /** Only sign-in can confirm that a remembered start still belongs to this account and device. */
     function laterDays() {
-      const today = status.since && charts.localDayKey(new Date(now()));
-      return status.since === today ? t('trayComposer.period.today') : `${shortDate(status.since)} – ${shortDate(today)}`;
+      const today = charts.localDayKey(new Date(now()));
+      if (!status.since || status.since === today) return t('trayComposer.period.today');
+      return t('leaderboard.estimatedRange', { range: `${shortDate(status.since)} – ${shortDate(today)}` });
     }
 
     /** The devices, with a switch for each one this computer only relays. @param {boolean} plain */
