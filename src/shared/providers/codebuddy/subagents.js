@@ -23,7 +23,7 @@ const path = require('node:path');
 // Sub-agent usage is the scan's own per-session accounting; nothing here
 // merges it into the parent, which would double-count against tokscale.
 //
-// Two lookups share the walk and the bounded read of each candidate's first
+// Detail and activity share the walk and the bounded read of each candidate's first
 // records. Session Detail opens on demand, considers every transcript and caches
 // nothing. The collector asks per tick, so its lookup opens only transcripts
 // written since a cutoff and remembers what each one states. The client nests
@@ -135,6 +135,29 @@ function fileStat(filePath, fsApi) {
   }
 }
 
+function cachedSessionId(file, stat, known, fsApi) {
+  const entry = known.get(file);
+  if (entry?.identity === stat.identity) return entry.sessionId;
+  const sessionId = sessionIdOfFile(file, fsApi);
+  // Nothing stated yet: the writer may still be on the first record.
+  if (sessionId) known.set(file, { identity: stat.identity, sessionId });
+  return sessionId;
+}
+
+// Reuse the ordinary filename walk and activity header cache. Only inspect
+// families represented in the scan, even when the child is long since idle.
+function subagentParents(root, candidates, parents, { fs: fsApi = fs, cache = recentFileCache } = {}) {
+  const known = cache.get(root) || new Map();
+  cache.set(root, known);
+  for (const [file, parent] of candidates) {
+    const stat = fileStat(file, fsApi);
+    if (!stat) continue;
+    const id = cachedSessionId(file, stat, known, fsApi);
+    if (!id || id === parent) continue;
+    parents.set(id, parents.has(id) && parents.get(id) !== parent ? '' : parent);
+  }
+}
+
 // The transcripts of `sessionIds` in any of `roots`, as sessionId -> path. Ids
 // already located cost one stat each. Only when one is still missing are the
 // roots walked, in order, and a walk opens only transcripts written at or after
@@ -165,19 +188,12 @@ function findRecentSubagentSessionFiles(roots, sessionIds, { since, fs: fsApi = 
     visitSubagentFiles(root, fsApi, (file) => {
       const stat = fileStat(file, fsApi);
       if (!stat || stat.mtimeMs < since) return false;
-      let entry = known.get(file);
-      if (entry?.identity !== stat.identity) {
-        const sessionId = sessionIdOfFile(file, fsApi);
-        // Nothing stated yet: the writer may still be on the first record.
-        if (!sessionId) return false;
-        entry = { identity: stat.identity, sessionId };
-        known.set(file, entry);
-      }
-      if (wanted.delete(entry.sessionId)) found.set(entry.sessionId, file);
+      const sessionId = cachedSessionId(file, stat, known, fsApi);
+      if (sessionId && wanted.delete(sessionId)) found.set(sessionId, file);
       return wanted.size === 0;
     });
   }
   return found;
 }
 
-module.exports = { findRecentSubagentSessionFiles, findSubagentSessionFile };
+module.exports = { findRecentSubagentSessionFiles, findSubagentSessionFile, subagentParents };

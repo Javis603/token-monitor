@@ -1,10 +1,11 @@
 'use strict';
 
 const fs = require('node:fs');
+const path = require('node:path');
 const { findExtensionSessions } = require('./extension');
 const { findSessionFiles } = require('../../sessionFiles');
 const { codebuddyProjectsRoot } = require('./paths');
-const { findRecentSubagentSessionFiles } = require('./subagents');
+const { findRecentSubagentSessionFiles, subagentParents } = require('./subagents');
 const { RUNNING_WINDOW_MS } = require('../../sessionLive');
 const {
   assistantStatus,
@@ -219,8 +220,23 @@ function createProjectsResolver(projectsRoots, { extension = false } = {}) {
     const result = new Map();
     const files = new Map();
     const roots = projectsRoots(context);
+    const candidates = new Map();
+    const periods = Object.values(context.periods || {});
     for (const root of roots) {
-      for (const [sessionId, filePath] of findSessionFiles(root, sessionIds)) {
+      const children = new Map();
+      const onFile = client === 'workbuddy' ? (dir, name) => {
+        if (!/^agent-.+\.jsonl$/.test(name)) return;
+        const parts = path.relative(root, dir).split(path.sep);
+        const index = parts.indexOf('subagents', 2);
+        if (index < 0) return;
+        const parent = parts[index - 1];
+        // A previous metadata pass may have resolved the parent already.
+        if (periods.some(period => period?.sessions?.[`workbuddy:${parent}`])) {
+          children.set(path.join(dir, name), parent);
+        }
+      } : undefined;
+      if (onFile) candidates.set(root, children);
+      for (const [sessionId, filePath] of findSessionFiles(root, sessionIds, { onFile })) {
         if (!files.has(sessionId)) files.set(sessionId, filePath);
       }
     }
@@ -242,6 +258,14 @@ function createProjectsResolver(projectsRoots, { extension = false } = {}) {
       });
     }
     applySubagentTurns(roots, sessionIds, context, result);
+    if (files.size < sessionIds.size && candidates.size) {
+      const parents = new Map();
+      for (const [root, children] of candidates) subagentParents(root, children, parents, deps.codebuddySubagentDeps);
+      for (const [id, parentSessionId] of parents) {
+        if (!parentSessionId || !sessionIds.has(id) || files.has(id)) continue;
+        result.set(id, { ...result.get(id), parentSessionId });
+      }
+    }
     if (extension) applyExtensionMetadata(sessionIds, context, result);
     return result;
   };

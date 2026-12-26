@@ -243,3 +243,78 @@ for (const client of ['codebuddy', 'workbuddy']) {
     }
   });
 }
+
+function writeChild(home, root, parent = SESSION) {
+  const directory = path.join(home, root, 'projects', 'c-Users-me-WorkBuddy', parent, 'subagents');
+  fs.mkdirSync(directory, { recursive: true });
+  const file = path.join(directory, 'agent-a.jsonl');
+  fs.writeFileSync(file, '{"type":"session-meta","sessionId":"agent-a"}\n'
+    + transcript().replaceAll(SESSION, 'child').replace('你好', 'child prompt'));
+  return file;
+}
+
+for (const root of ['.workbuddy', '.workbuddy-ai']) {
+  test(`WorkBuddy detail finds the child by record id in ${root} and keeps parent detail separate`, () => {
+    const home = makeHome(root);
+    writeChild(home, root);
+    const detail = sessionId => readSessionDetail({ client: 'workbuddy', sessionId, period: 'total', home });
+    assert.equal(detail('child').exchanges[0]?.promptPreview, 'child prompt');
+    assert.equal(detail(SESSION).exchanges[0].promptPreview, '你好');
+    assert.equal(detail('unknown').found, false);
+  });
+
+  test(`WorkBuddy groups idle ${root} children once without changing usage or reading old turn state`, () => {
+    const { groupSessionRows, sessionRowsForPeriod } = require('../../src/electron/renderer/sessionRows');
+    const home = makeHome(root);
+    const file = writeChild(home, root);
+    fs.utimesSync(file, 1, 1);
+    const deps = { codebuddySubagentDeps: { cache: new Map() } };
+    for (const period of ['today', 'month', 'allTime']) {
+      const child = { client: 'workbuddy', sessionId: 'child', totalTokens: 7 };
+      const sessions = {
+        [`workbuddy:${SESSION}`]: { client: 'workbuddy', sessionId: SESSION, totalTokens: 10 },
+        'workbuddy:child': child
+      };
+      applySessionMetadata({ [period]: { sessions } }, home, deps);
+      assert.deepEqual(child, { client: 'workbuddy', sessionId: 'child', totalTokens: 7, parentSessionId: SESSION });
+      const groups = groupSessionRows(sessionRowsForPeriod({ sessions }));
+      assert.deepEqual(groups.map(group => [group.sessionGroup, group.value]), [[`subagents:workbuddy:${SESSION}`, 17]]);
+    }
+  });
+}
+
+test('a named WorkBuddy session across roots takes priority over a matching sub-agent header', () => {
+  const home = makeHome('.workbuddy');
+  writeChild(home, '.workbuddy');
+  const directory = path.join(home, '.workbuddy-ai', 'projects', 'other');
+  fs.mkdirSync(directory, { recursive: true });
+  const file = path.join(directory, 'child.jsonl');
+  fs.writeFileSync(file, transcript().replaceAll(SESSION, 'child'));
+  assert.equal(resolveSessionFile('workbuddy', 'child', home), file);
+  const sessions = {
+    [`workbuddy:${SESSION}`]: { client: 'workbuddy', sessionId: SESSION },
+    'workbuddy:child': { client: 'workbuddy', sessionId: 'child' }
+  };
+  applySessionMetadata({ today: { sessions } }, home, {});
+  assert.equal(sessions['workbuddy:child'].parentSessionId, undefined);
+});
+
+test('WorkBuddy accepts a previously resolved parent and rejects conflicting parent directories', () => {
+  const home = makeHome('.workbuddy');
+  writeChild(home, '.workbuddy');
+  const sessions = {
+    [`workbuddy:${SESSION}`]: { client: 'workbuddy', sessionId: SESSION },
+    'workbuddy:other': { client: 'workbuddy', sessionId: 'other' },
+    'workbuddy:child': { client: 'workbuddy', sessionId: 'child', lastUsedAt: new Date().toISOString() }
+  };
+  const collect = () => {
+    const period = { sessions: structuredClone(sessions) };
+    applySessionMetadata({ today: period }, home, { resolvedSessionKeys: new Set([`workbuddy:${SESSION}`]) });
+    return period.sessions['workbuddy:child'];
+  };
+  const child = collect();
+  assert.equal(child.parentSessionId, SESSION);
+  assert.equal(child.turnEnded, true);
+  writeChild(home, '.workbuddy-ai', 'other');
+  assert.equal(collect().parentSessionId, undefined);
+});
