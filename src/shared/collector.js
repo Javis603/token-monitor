@@ -72,7 +72,7 @@ const { localDayKey, parseGraphResult, normalizeHistory, mergeHistories, mergeDa
 const {
   graphFromDailyHistoryArchive, readDailyHistoryArchive, retainDailyHistory, retainLiveDailyHistory
 } = require('./dailyHistoryArchive');
-const { liveScanEnvironment, spawnTokscaleJson, spawnTokscaleHelp, TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS } = require('./tokscaleProcess');
+const { TokscaleJsonOutputError, liveScanEnvironment, spawnTokscaleJson, spawnTokscaleHelp, TOKSCALE_CAPABILITY_PROBE_TIMEOUT_MS } = require('./tokscaleProcess');
 const { ampCliAvailable, syncAmp } = require('./providers/amp/selfSync');
 const { antigravityDataPresent, createAntigravitySelfSync } = require('./providers/antigravity/selfSync');
 const { readRecentTurns: readRecentAntigravityTurns } = require('./providers/antigravity/sessionMetadata');
@@ -585,6 +585,9 @@ async function runTokscaleWindows({ windows, flags = [], ...input }) {
   try {
     json = await runTokscale({ ...input, flags, leadingFlags, emptyResult });
   } catch (error) {
+    if (error instanceof TokscaleJsonOutputError) {
+      throw new TokscaleWindowReportError(error.message, { cause: error });
+    }
     if (!isUnknownTokscaleWindowError(error)) throw error;
     tokscaleWindowSupport.set(identity, false);
     return null;

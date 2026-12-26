@@ -158,13 +158,15 @@ test('each running WSL home publishes three calendar windows from one scoped sca
 
 test('malformed WSL windows fall back to three serial scans for that home', async () => {
   const { deps, wsl } = wslFixture();
-  for (const invalid of [
-    { schemaVersion: 0, windows: wsl },
-    { schemaVersion: 1, windows: { today: wsl.today, month: wsl.month } }
+  for (const stdout of [
+    '{"schemaVersion":1,"windows":',
+    '',
+    JSON.stringify({ schemaVersion: 0, windows: wsl }),
+    JSON.stringify({ schemaVersion: 1, windows: { today: wsl.today, month: wsl.month } })
   ]) {
     await withSpawn((args) => {
       if (!args.includes('--home')) return { stdout: JSON.stringify(WINDOWED) };
-      if (args.includes('--window')) return { stdout: JSON.stringify(invalid) };
+      if (args.includes('--window')) return { stdout };
       const period = args.includes('--today') ? 'today' : args.includes('--month') ? 'month' : 'allTime';
       return { stdout: JSON.stringify(wsl[period]) };
     }, async (calls, { collectUsageOnce }) => {
