@@ -41,7 +41,7 @@ struct TrendPreviewSection: View {
                         composition: composition,
                         shares: selectedBar.map { composition.shares(of: $0, metric: .tokens) }
                             ?? periodShares(composition, bars: series.bars),
-                        format: MetricFormatter.tokens
+                        format: { share, _ in MetricFormatter.tokens(share.value) }
                     )
                 }
                     }

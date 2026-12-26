@@ -93,6 +93,33 @@ struct UsagePeriodPresentationTests {
         #expect(UsageComposition.make(bars: [bar(0, [:], total: 7)], metric: .tokens).isEmpty)
     }
 
+    @Test func costLegendKeepsUnpricedUsageForEachToolAndOther() throws {
+        let json = """
+        {"daily":[
+          {"date":"2026-12-21","cost":15,"unpricedTokens":110,"perClient":{
+            "a":{"cost":5,"unpricedTokens":100},"b":{"cost":4},"c":{"cost":3},
+            "d":{"cost":2,"unpricedTokens":10},"e":{"cost":1}}},
+          {"date":"2026-12-22","cost":1,"unpricedTokens":45,"perClient":{
+            "a":{"cost":1},"b":{"cost":0,"unpricedTokens":25},"e":{"unpricedTokens":20}}}
+        ]}
+        """
+        let history = try JSONDecoder().decode(UsageHistory.self, from: Data(json.utf8))
+        let days = TrendRange.days30.bars(in: history, now: now)
+        let composition = UsageComposition.make(bars: days, metric: .cost)
+        let selected = try #require(days.first)
+        #expect(composition.shares(of: selected, metric: .cost) == [
+            .init(client: "a", value: 5, unpricedTokens: 100), .init(client: "b", value: 4),
+            .init(client: "c", value: 3), .init(client: nil, value: 3, unpricedTokens: 10)
+        ])
+        let totals = composition.shares(of: days, metric: .cost)
+        #expect(totals == [
+            .init(client: "a", value: 6, unpricedTokens: 100), .init(client: "b", value: 4, unpricedTokens: 25),
+            .init(client: "c", value: 3), .init(client: nil, value: 3, unpricedTokens: 30)
+        ])
+        let week = try #require(TrendRange.days90.bars(in: history, now: now).first)
+        #expect(composition.shares(of: week, metric: .cost) == totals)
+    }
+
     @Test func averageSkipsTheOpenAndTheMissing() throws {
         let history = try history(days: [("2026-12-21", 10), ("2026-12-22", 20), ("2026-12-24", 900)])
         let bars = UsageBars.make(history: history, period: .today, live: .unknown, now: now, timeZone: zone).bars

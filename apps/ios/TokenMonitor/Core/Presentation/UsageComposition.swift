@@ -7,6 +7,7 @@ nonisolated struct UsageComposition: Equatable, Sendable {
         /// Nil is everything the leaders leave over.
         let client: String?
         let value: Double
+        var unpricedTokens = 0.0
 
         var id: String { client ?? "" }
     }
@@ -34,14 +35,35 @@ nonisolated struct UsageComposition: Equatable, Sendable {
     }
 
     func shares(of bar: UsageBar, metric: UsageMetric) -> [Share] {
-        shares(of: bar.values(metric), total: bar.value(metric))
+        if metric == .cost { return shares(of: [bar], metric: metric) }
+        return shares(of: bar.values(metric), total: bar.value(metric))
     }
 
     func shares(of bars: [UsageBar], metric: UsageMetric) -> [Share] {
         let values = bars.reduce(into: [String: Double]()) { totals, bar in
             for (client, value) in bar.values(metric) { totals[client, default: 0] += value }
         }
-        return shares(of: values, total: bars.compactMap { $0.value(metric) }.reduce(0, +))
+        var result = shares(of: values, total: bars.compactMap { $0.value(metric) }.reduce(0, +))
+        guard metric == .cost else { return result }
+
+        // A day with no priced cost still contributes to the range's uncertainty.
+        // Group by the same legend keys, including nil for Other.
+        var unpriced: [String?: Double] = [:]
+        for bar in bars {
+            var attributed = 0.0
+            for (client, usage) in bar.clients {
+                guard let count = usage.unpricedTokens, count > 0 else { continue }
+                unpriced[leaders.contains(client) ? client : nil, default: 0] += count
+                attributed += count
+            }
+            if let total = bar.unpricedTokens, total > attributed {
+                unpriced[nil, default: 0] += total - attributed
+            }
+        }
+        for index in result.indices {
+            result[index].unpricedTokens = unpriced[result[index].client] ?? 0
+        }
+        return result
     }
 
     /// Leaders in order, then whatever the total holds beyond them.

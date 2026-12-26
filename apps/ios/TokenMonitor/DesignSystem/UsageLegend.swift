@@ -3,9 +3,10 @@ import SwiftUI
 /// Names the colors of a stacked chart and reads each one's value.
 struct UsageLegend: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.locale) private var locale
     let composition: UsageComposition
     let shares: [UsageComposition.Share]
-    let format: (Double) -> String
+    let format: (UsageComposition.Share, Locale?) -> String
 
     var body: some View {
         let layout = dynamicTypeSize.isAccessibilitySize
@@ -23,15 +24,16 @@ struct UsageLegend: View {
     }
 
     private func cell(_ client: String?) -> some View {
-        let value = shares.first { $0.client == client }?.value
+        let share = shares.first { $0.client == client }
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 5) {
                 Circle().fill(composition.color(for: client)).frame(width: 7, height: 7)
                 name(of: client).font(.caption).foregroundStyle(.secondary)
             }
-            Text(verbatim: value.map(format) ?? "—")
+            Text(verbatim: share.map { format($0, nil) } ?? "—")
+                .accessibilityLabel(Text(verbatim: share.map { format($0, locale) } ?? String(localized: "No data", locale: locale)))
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(value == nil ? .secondary : .primary)
+                .foregroundStyle(share == nil ? .secondary : .primary)
                 .monospacedDigit()
                 .contentTransition(.numericText())
         }

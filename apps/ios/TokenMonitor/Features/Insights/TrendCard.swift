@@ -120,7 +120,9 @@ private struct TrendPlot: View {
                 .onChange(of: metric) { selection = nil }
             if !composition.isEmpty {
                 UsageLegend(composition: composition, shares: selection.map { composition.shares(of: $0, metric: metric) }
-                                ?? composition.shares(of: bars, metric: metric)) { reading($0, unpriced: nil) }
+                                ?? composition.shares(of: bars, metric: metric)) { share, locale in
+                    reading(share.value, unpriced: share.unpricedTokens, spokenIn: locale)
+                }
             }
         }
     }
@@ -153,10 +155,10 @@ private struct TrendPlot: View {
 
     private func unpriced(_ bars: [UsageBar]) -> Double { bars.compactMap(\.unpricedTokens).reduce(0, +) }
 
-    private func reading(_ value: Double?, unpriced: Double?) -> String {
+    private func reading(_ value: Double?, unpriced: Double?, spokenIn locale: Locale? = nil) -> String {
         guard let value else { return "—" }
         return metric == .tokens
             ? MetricFormatter.tokens(value)
-            : MetricFormatter.historyCostFromUSD(value, unpricedTokens: unpriced, currency: preferences.currency)
+            : MetricFormatter.historyCostFromUSD(value, unpricedTokens: unpriced, currency: preferences.currency, spokenIn: locale)
     }
 }
