@@ -66,16 +66,17 @@ test('the sampler worker exits once nothing has read for the idle period', async
 });
 
 test('a stalled sampler releases all readers even when another surface asks for data', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
   const client = samplerClient();
   const replacement = samplerClient();
   try {
-    // Advance time before the worker can deliver any messages.
+    // Keep startup and replacement on real timers. Only stall the two reads.
     const started = once(process, 'worker');
-    const first = client.sample();
+    await client.sample();
     const [worker] = await started;
     worker.ref();
     const exited = once(worker, 'exit');
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const first = client.sample();
     t.mock.timers.tick(9000);
     const second = client.rank();
     t.mock.timers.tick(1000);
@@ -83,6 +84,7 @@ test('a stalled sampler releases all readers even when another surface asks for 
     client.close();
     await assert.rejects(replacement.sample(), /still stopping/);
     await exited;
+    t.mock.timers.reset();
     assert.ok((await replacement.sample()).total > 0);
   } finally { client.close(); replacement.close(); }
 });
@@ -95,7 +97,6 @@ test('the sampler worker forwards the optional IO-read flag', async () => {
 });
 
 test('a replacement waits for sampler cleanup that outlives the termination deadline', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
   const client = samplerClient();
   const started = once(process, 'worker');
   try {
@@ -103,12 +104,14 @@ test('a replacement waits for sampler cleanup that outlives the termination dead
     const [worker] = await started;
     worker.ref();
     const exited = once(worker, 'exit');
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     client.close();
     const reopening = client.sample();
     t.mock.timers.tick(2000);
     await assert.rejects(reopening, /still stopping/);
     await assert.rejects(client.sample(), /still stopping/);
     await exited;
+    t.mock.timers.reset();
     assert.ok((await client.sample()).total > 0);
   } finally { client.close(); }
 });

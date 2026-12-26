@@ -8,7 +8,7 @@ import type { HostSensors } from './hostSensors.mts';
 type Sampler = ReturnType<typeof createSampler>;
 type Call = { resolve(value: never): void; reject(error: Error): void; deadline: NodeJS.Timeout };
 
-const stopping = new Map<Worker, Promise<void>>();
+const stopping = new Map<Worker, () => Promise<void>>();
 
 // The sampler, process table and host sensors run in samplerWorker.js. The
 // worker starts on first use and ends on close or once no surface has read for
@@ -64,7 +64,7 @@ export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: num
   async function call<T>(method: string, needIo?: boolean) {
     if (!worker && stopping.size) {
       const requested = generation;
-      await Promise.all(stopping.values());
+      await Promise.all(Array.from(stopping.values(), wait => wait()));
       if (requested !== generation) throw Error('sampler closed');
       if (stopping.size) throw Error('previous sampler still stopping');
     }
