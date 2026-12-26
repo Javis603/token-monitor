@@ -65,7 +65,12 @@ async function benchmark(people) {
     seed(db.sqlite, people, priceRev());
     const rebuild = () => rebuildBoards(env, now);
     const dailyMs = await measure(1, rebuild);
+    const index = db.sqlite.prepare('SELECT count(*) AS pages, max(length(ranks)) AS largestBytes, sum(length(ranks)) AS bytes FROM rank_index').get();
+    assert.equal(index.pages, Math.ceil(people / PART_SIZE));
+    assert.ok(Number(index.largestBytes) < D1_ROW_BYTES);
+    const before = db.written.rows;
     const minuteMs = await measure(5, rebuild);
+    const minuteWrites = (db.written.rows - before) / 5;
     db.sqlite.exec("DELETE FROM meta WHERE key='hourly_at'");
     const hourlyMs = await measure(1, rebuild);
     const sizes = db.sqlite.prepare(`SELECT key, sort, length(CAST(data AS BLOB)) AS bytes FROM boards
@@ -90,13 +95,22 @@ async function benchmark(people) {
     // Distinct pages bypass request coalescing. This is one process with synchronous SQLite.
     const burst20Ms = await measure(1, () => Promise.all(Array.from({ length: 20 }, (_, i) =>
       board(i * 50 % (Math.floor(people / 50) * 50)))));
+    const nearMs = await measure(10, async () => {
+      const page = await read('/v1/board?period=all&near=dev-0');
+      assert.ok(page.rows.some((/** @type {{ id: number }} */ row) => row.id === 100_000_000));
+    });
+    const ids = Array.from({ length: 20 }, (_, i) => 100_000_000 + Math.floor(i * people / 20));
+    const followsMs = await measure(10, async () => {
+      const list = await read('/v1/people?ids=' + ids.join(','));
+      assert.equal(list.rows.length, ids.length);
+    });
     // No usage history: isolate the cost of finding one person's ranks on all eight boards.
     const profileMs = await measure(10, async () => {
       const person = await read('/v1/people/dev-0');
       assert.equal(person.periods.tokens.all.people, people);
     });
     console.log(JSON.stringify({ people, parts: sizes.length, largest: sizes[0], overLimit: sizes.filter(row => Number(row.bytes) > D1_ROW_BYTES).length,
-      dailyMs, minuteMs, hourlyMs, pageMs, burst20Ms, profileMs }));
+      index, dailyMs, minuteMs, minuteWrites, hourlyMs, pageMs, burst20Ms, profileMs, nearMs, followsMs }));
   } finally {
     db.sqlite.close();
   }

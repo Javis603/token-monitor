@@ -1,7 +1,7 @@
 // Everything a visitor can read without signing in. Rows are built field by field:
 // never spread an account row into a response.
 import { HttpError } from './http.js';
-import { PERIODS, SORTS, trendColumn } from './boards.js';
+import { PART_SIZE, PERIODS, SORTS, rankSlot, trendColumn } from './boards.js';
 import { loadPrices } from './prices.js';
 import { parseRows } from './upload.js';
 import { OTHER, addDays, addSummaries, allTimeTypes, byTokens, localDay, mergeRows, streaks, summarize, typesOf, weekStart } from './usage.js';
@@ -15,51 +15,79 @@ const USD = 1e6;
 const dollars = (micro) => Math.round(micro / USD * 100) / 100;
 const PERSON = 'id, login, name, status, utc_offset, by_month, recent, show_live, live_at, live_tool, day_key, week_key';
 
-// A removal shortens just its own part. Count the places actually left in earlier
-// parts, including for pages and neighbourhoods that now straddle a boundary.
-// Read the totals and matching parts in one snapshot, even across a rebuild.
-function boardQuery(db, period, sort, { offset = 0, near, ids }) {
-  // Until the first rebuild after migration, the existing board has no stored totals.
-  const parts = `SELECT key, built_at, coalesce(people, json_array_length(data, '$.ids')) AS n,
+// People leaving can shorten any part. Count actual places before it, even
+// when a page or a neighbourhood straddles a boundary.
+const POSITIONS = `SELECT *, coalesce(sum(n) OVER (ORDER BY length(key), key
+  ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS start FROM (
+    SELECT key, built_at, coalesce(people, json_array_length(data, '$.ids')) AS n,
       coalesce(tokens, (SELECT total(value) FROM json_each(boards.data, '$.t'))) AS tokens,
       coalesce(cost, (SELECT total(value) FROM json_each(boards.data, '$.c'))) AS cost
-    FROM boards WHERE sort = ?2 AND (key = ?1 OR key GLOB ?3)`;
-  const starts = `SELECT *, coalesce(sum(n) OVER (ORDER BY length(key), key
-    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS start FROM (${parts})`;
-  const match = ids
-    ? "EXISTS (SELECT 1 FROM json_each(b.data, '$.ids') WHERE value IN (SELECT value FROM json_each(?4)))"
-    : 'p.start < target + ?5 AND p.start + p.n > target - ?6';
-  const target = near
-    ? `(SELECT start + j.key FROM positions JOIN boards AS r USING (key), json_each(r.data, '$.ids') AS j
-        WHERE r.sort = ?2 AND j.value = ?4 LIMIT 1)`
-    : '?4';
-  const bounds = ids ? '' : `CROSS JOIN (SELECT ${target} AS target)`;
-  const query = db.prepare(`SELECT * FROM (
-    WITH positions AS (${starts})
-    SELECT p.*, ${ids ? '' : 'target,'} CASE WHEN ${match} THEN b.data END AS data
-    FROM positions AS p JOIN boards AS b ON b.key = p.key AND b.sort = ?2 ${bounds}
-    ORDER BY p.start)`);
-  const args = [period, sort, `${period}:*`];
-  return ids ? query.bind(...args, JSON.stringify(ids))
-    : query.bind(...args, near ?? offset, near ? NEAR + 1 : PAGE, near ? NEAR : 0);
+    FROM boards WHERE sort = ?2 AND (key = ?1 OR key GLOB ?3))`;
+
+// Seek the page by GitHub id. The original rank still identifies the right
+// part after a removal. Only search that part if the person's slot shifted.
+const LOCATIONS = `wanted AS MATERIALIZED (
+    SELECT value AS id, (SELECT json_extract(ranks, '$."' || value || '"[' || CAST(?5 AS INTEGER) || ']')
+      FROM rank_index WHERE first_id <= value ORDER BY first_id DESC LIMIT 1) AS rank
+    FROM json_each(?4)
+  ), slots AS (
+    SELECT id, (rank - 1) % ${PART_SIZE} AS slot,
+      CASE WHEN rank <= ${PART_SIZE} THEN ?1 ELSE ?1 || ':' || (((rank - 1) / ${PART_SIZE}) * ${PART_SIZE}) END AS key
+    FROM wanted WHERE rank > 0
+  ), locations AS MATERIALIZED (
+    SELECT id, key, CASE WHEN people = ${PART_SIZE} THEN slot
+      WHEN json_extract(data, '$.ids[' || slot || ']') = id THEN slot
+      ELSE (SELECT j.key FROM json_each(data, '$.ids') j WHERE j.value = slots.id) END AS place
+    FROM slots JOIN boards USING (key) WHERE sort = ?2
+    UNION ALL
+    -- Between migration and the first rebuild the existing boards have no index.
+    SELECT j.value, b.key, j.key FROM boards b, json_each(b.data, '$.ids') j
+    WHERE NOT EXISTS (SELECT 1 FROM rank_index) AND b.sort = ?2 AND (b.key = ?1 OR b.key GLOB ?3)
+      AND j.value IN (SELECT id FROM wanted)
+  )`;
+
+function indexedQuery(db, period, sort, ids, select) {
+  return db.prepare(`SELECT * FROM (WITH positions AS (${POSITIONS}), ${LOCATIONS} ${select})`)
+    .bind(period, sort, `${period}:*`, JSON.stringify(ids), rankSlot(sort, period));
 }
 
-function selectRows(parts, { near, ids } = {}) {
-  const target = parts[0]?.target;
+function boardQuery(db, period, sort, offset, near) {
+  const before = near ? NEAR : 0;
+  const after = near ? NEAR + 1 : PAGE;
+  const target = near ? '(SELECT start + place FROM locations JOIN positions USING (key))' : '?4';
+  const select = `SELECT p.*, target, CASE WHEN p.start + p.n > target - ${before} AND p.start < target + ${after} THEN b.data END AS data
+    FROM positions AS p JOIN boards AS b ON b.key = p.key AND b.sort = ?2
+    CROSS JOIN (SELECT ${target} AS target) ORDER BY p.start`;
+  if (near) return indexedQuery(db, period, sort, [near], select);
+  return db.prepare(`SELECT * FROM (WITH positions AS (${POSITIONS}) ${select})`)
+    .bind(period, sort, `${period}:*`, offset);
+}
+
+// Return just the matched figures to the Worker, even for a long following list.
+function peopleQuery(db, period, sort, ids) {
+  return indexedQuery(db, period, sort, ids, `SELECT id, start + place + 1 AS rank,
+      (SELECT sum(n) FROM positions) AS people,
+      json_extract(data, '$.t[' || place || ']', '$.c[' || place || ']', '$.u[' || place || ']', '$.prev[' || place || ']') AS stats
+    FROM locations JOIN positions USING (key) JOIN boards USING (key)
+    WHERE sort = ?2 AND place IS NOT NULL ORDER BY rank`);
+}
+
+const figures = (rank, [t, c, u, prev]) => ({
+  rank, tokens: t, cost: dollars(c), unpricedTokens: u, ...(prev ? { move: prev - rank } : {})
+});
+
+function selectRows(parts, near) {
+  const target = parts[0].target;
   const first = near ? target - NEAR : target;
   const end = near ? target + NEAR + 1 : target + PAGE;
   const rows = [];
   for (const { start, data } of parts) {
     if (!data) continue;
     const part = JSON.parse(data);
-    const from = ids ? 0 : Math.max(0, first - start);
-    const to = ids ? part.ids.length : Math.min(part.ids.length, end - start);
+    const from = Math.max(0, first - start);
+    const to = Math.min(part.ids.length, end - start);
     for (let i = from; i < to; i++) {
-      const id = part.ids[i];
-      if (ids && !ids.has(id)) continue;
-      const rank = start + i + 1;
-      rows.push({ id, rank, tokens: part.t[i], cost: dollars(part.c[i]), unpricedTokens: part.u[i],
-        ...(part.prev[i] ? { move: part.prev[i] - rank } : {}) });
+      rows.push({ id: part.ids[i], ...figures(start + i + 1, [part.t[i], part.c[i], part.u[i], part.prev[i]]) });
     }
   }
   return rows;
@@ -143,10 +171,10 @@ export async function getBoard(url, db, now) {
   const login = url.searchParams.get('near');
   const account = login && await db.prepare(`SELECT id ${BY_LOGIN}`).bind(login.toLowerCase()).first();
   const near = account?.id;
-  const { results: parts } = await boardQuery(db, period, sort, { offset, near }).all();
+  const { results: parts } = await boardQuery(db, period, sort, offset, near).all();
   if (!parts.length) return { period, sort, builtAt: null, people: 0, rows: [] };
   if (login && (!near || parts[0].target === null)) throw new HttpError(404, 'not_ranked');
-  const rows = selectRows(parts, { near });
+  const rows = selectRows(parts, near);
   return {
     period, sort, builtAt: parts[0].built_at, people: sum(parts, 'n'),
     tokens: sum(parts, 'tokens'), cost: dollars(sum(parts, 'cost')),
@@ -160,8 +188,9 @@ export async function getPeople(url, db, now) {
   const period = checkPeriod(url.searchParams.get('period') || 'month');
   const sort = checkSort(url.searchParams.get('sort') || 'tokens');
   const wanted = new Set((url.searchParams.get('ids') || '').split(',').slice(0, MOST_FOLLOWED).map(Number));
-  const { results } = await boardQuery(db, period, sort, { ids: [...wanted] }).all();
-  const rows = selectRows(results, { ids: wanted });
+  const ids = [...wanted].filter(id => Number.isSafeInteger(id) && id > 0);
+  const { results } = await peopleQuery(db, period, sort, ids).all();
+  const rows = results.map(row => ({ id: row.id, ...figures(row.rank, JSON.parse(row.stats)) }));
   return { period, sort, rows: await hydrate(db, rows, { period, sort }, now) };
 }
 
@@ -189,7 +218,7 @@ export async function getPerson(login, db, now) {
     .map(query => db.prepare(`SELECT ${query}`).bind(login.toLowerCase())));
   if (!account || account.by_month === '{}') throw new HttpError(404, 'not_found');
   const boards = await db.batch(SORTS.flatMap(sort => PERIODS.map(period =>
-    boardQuery(db, period, sort, { near: account.id }))));
+    peopleQuery(db, period, sort, [account.id]))));
   await loadPrices(db);
   const today = localDay(now, account.utc_offset);
   const rows = parseRows(usage.results);
@@ -200,12 +229,9 @@ export async function getPerson(login, db, now) {
   const all = summaryFor(account, 'all', now);
   const peak = days.reduce((best, [date, { t: [value] }]) => value > best.tokens ? { date, tokens: value } : best, { date: null, tokens: 0 });
   const bySort = (list) => Object.fromEntries(SORTS.map(sort => [sort, Object.fromEntries(list(sort))]));
-  const periods = bySort(sort => PERIODS.flatMap((period, index) => {
-    const parts = boards[SORTS.indexOf(sort) * PERIODS.length + index].results;
-    const row = selectRows(parts, { near: account.id }).find(entry => entry.id === account.id);
-    if (!row) return [];
-    const { id, ...place } = row;
-    return [[period, { ...place, people: sum(parts, 'n') }]];
+  const periods = bySort(sort => PERIODS.flatMap(period => {
+    const [row] = boards[rankSlot(sort, period)].results;
+    return row ? [[period, { ...figures(row.rank, JSON.parse(row.stats)), people: row.people }]] : [];
   }));
   const since = addDays(today, -HEATMAP_DAYS);
   const short = (rows) => byTokens(rows).map(([name, [tokens, cost]]) => [name, tokens, fine(cost)]);

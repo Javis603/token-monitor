@@ -543,7 +543,9 @@ test('pages, neighbours, follows and daily ranks stay global across ranking part
   const page = query => get('board?' + query);
   const parts = () => sqlite.prepare("SELECT count(*) AS n FROM boards WHERE sort='tokens' AND key GLOB 'month*'").get().n;
   await service.rebuild();
+  const boundaries = () => sqlite.prepare('SELECT first_id FROM rank_index ORDER BY first_id').all().map(row => row.first_id);
   assert.equal(parts(), 3);
+  assert.deepEqual(boundaries(), [1, size + 1, 2 * size + 1]);
   assert.deepEqual((await page('offset=' + (size - 2))).rows.map(row => row.id),
     Array.from({ length: 50 }, (_, i) => size - 1 + i));
   assert.deepEqual((await page('near=user' + size)).rows.map(row => row.rank),
@@ -556,6 +558,9 @@ test('pages, neighbours, follows and daily ranks stay global across ranking part
   const { month_c: cost } = sqlite.prepare('SELECT month_c FROM accounts WHERE id = 1').get();
   assert.equal((await service.call('DELETE', '/v1/me', { key })).body.deleted, true);
   await service.review('user' + (size + 1), 'hide');
+  assert.deepEqual(boundaries(), [2, size + 2, 2 * size + 1]);
+  const remaining = await get(`people?ids=1,${size + 1},${size + 2},${count}`);
+  assert.deepEqual(remaining.rows.map(row => [row.id, row.rank]), [[size + 2, size], [count, count - 2]]);
   const shifted = await page('sort=cost&offset=' + (size - 2));
   assert.deepEqual(shifted.rows.slice(0, 2).map(row => [row.id, row.rank]), [[size, size - 1], [size + 2, size]]);
   assert.equal(shifted.people, count - 2);
@@ -567,9 +572,37 @@ test('pages, neighbours, follows and daily ranks stay global across ranking part
   sqlite.prepare("UPDATE accounts SET status='review' WHERE id > ?").run(size + 2);
   await service.rebuild();
   assert.equal(parts(), 1);
+  assert.deepEqual(boundaries(), [2]);
   assert.equal((await page('')).people, size);
   assert.deepEqual((await page('offset=' + size)).rows, []);
   assert.equal((await service.call('GET', '/v1/board?near=user' + count)).status, 404);
+});
+
+test('the rank index follows new scores and removes the last page when nobody remains', async (t) => {
+  const service = await createService(t);
+  const { sqlite } = service.db;
+  const ann = await service.join(7, 'ann', A);
+  const bob = await service.join(424242, 'bob', B);
+  await service.upload(ann, [source(A, usage(1000))]);
+  await service.upload(bob, [source(B, usage(2000))]);
+  const lookup = async () => (await service.call('GET', '/v1/people?ids=7,99,424242')).body.rows
+    .map(row => [row.id, row.rank, row.tokens]);
+  await service.rebuild();
+  assert.deepEqual(await lookup(), [[424242, 1, 2000], [7, 2, 1000]]);
+  // The migration precedes the first rebuild. Both reads still use the published board.
+  sqlite.exec('DELETE FROM rank_index');
+  assert.deepEqual(await lookup(), [[424242, 1, 2000], [7, 2, 1000]]);
+  assert.equal((await service.call('GET', '/v1/people/ann')).body.periods.tokens.day.rank, 2);
+  await service.rebuild();
+  service.advance(600);
+  await service.upload(ann, [source(A, usage(3000))]);
+  await service.rebuild();
+  assert.deepEqual(await lookup(), [[7, 1, 3000], [424242, 2, 2000]]);
+  await service.call('DELETE', '/v1/me', { key: bob });
+  assert.equal(sqlite.prepare(`SELECT json_extract(ranks, '$."424242"') AS ranks FROM rank_index`).get().ranks, null);
+  await service.call('DELETE', '/v1/me', { key: ann });
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM rank_index').get().n, 0);
+  assert.deepEqual(await lookup(), []);
 });
 
 test('the last ranking remains readable between the migration and the first rebuild', async (t) => {
@@ -956,6 +989,9 @@ test('someone who leaves while the ranking is built is not put back', async (t) 
   service.interrupt('before', () => service.call('DELETE', '/v1/me', { key: ann }));
   await service.rebuild();
   assert.deepEqual(ranked(), [3, 2]);
+  const indexed = service.db.sqlite.prepare('SELECT first_id, json(ranks) AS data FROM rank_index').get();
+  assert.equal(indexed.first_id, 2);
+  assert.deepEqual(Object.keys(JSON.parse(indexed.data)), ['2', '3']);
   await service.rebuild();
   await Promise.all([bob, cy].map(key => service.call('DELETE', '/v1/me', { key })));
   assert.deepEqual(ranked(), [], 'two people leaving at once');
