@@ -748,6 +748,71 @@ for (const [source, dir] of [
   });
 }
 
+test('a retained Antigravity subagent stays open through a missed catalog read', { skip: !sqlite }, async (t) => {
+  const store = summaryStore(t);
+  const { putSummary } = addParentSummaryColumns(store.db);
+  const key = 'antigravity:child';
+  const now = new Date(2026, 10, 24, 0, 1);
+  const used = new Date(now.getTime() - 120_000).toISOString();
+  const reopenedAt = new Date(now.getTime() - 1_000).toISOString();
+  putSummary.run('child', 'Subagent', '', null, used, 'parent', 'Worker', 'CASCADE_RUN_STATUS_IDLE', 0, null, null);
+  const update = store.db.prepare('UPDATE conversation_summaries SET not_fully_idle = ?, last_modified_time = ?');
+  let captured;
+  const options = {
+    clients: 'antigravity', homeDir: store.home, now, projectsEnabled: false,
+    historyEnabled: false, dailyHistoryArchiveEnabled: false, codexLocalUsageEnabled: false,
+    wslScanEnabled: false, osInfo: {}, allTimeSince: '2024-01-01',
+    deviceId: 'fixture-device', agentVersion: 'fixture', commandTimeoutMs: 1000,
+    sessionMetadataDeps: store.deps, runAntigravitySync: async () => {},
+    runTokscale: async ({ flags }) => ({ entries: flags.includes('--today') ? [] : [
+      { client: 'antigravity', sessionId: 'child', input: 10, output: 2, lastUsedAt: used }
+    ] }),
+    onAnchorComputed: (value) => { captured = value; }
+  };
+  const initial = await collectUsageOnce(options);
+  const anchor = { dateKey: localTodayKey(now), today: initial.today, month: initial.month,
+    allTime: initial.allTime, todayPartitions: captured.todayPartitions };
+  const watch = (deps = store.deps, time = now) => collectUsageOnce({
+    ...options, now: time, sessionMetadataDeps: deps, todayOnlyAnchor: anchor, targetClients: ['antigravity']
+  });
+  const assertState = (summary, turnEnded, state, time = now) => {
+    assert.equal(summary.today.sessions[key], undefined);
+    for (const name of ['month', 'allTime']) {
+      const row = summary[name].sessions[key];
+      assert.equal(row.turnEnded, turnEnded, name);
+      assert.equal(sessionActivityState(row, time), state, name);
+      assert.equal(row.lastUsedAt, used, name);
+      assert.equal(summary[name].totalTokens, 12, name);
+    }
+  };
+  assertState(initial, true, 'ended');
+  update.run(1, reopenedAt);
+  assertState(await watch(), false, 'running');
+
+  // Change the catalog stamp, then make this refresh unable to open the database.
+  update.run(1, now.toISOString());
+  const unreadable = { ...store.deps, sqlite: { DatabaseSync: class {
+    constructor() { throw new Error('SQLITE_BUSY'); }
+  } } };
+  assertState(await watch(unreadable), false, 'running');
+  assert.equal(anchor.month.sessions[key].turnEnded, true);
+  assert.equal(anchor.allTime.sessions[key].turnEnded, true);
+  store.close();
+  const unavailablePath = store.dbPath + '.unavailable';
+  fs.renameSync(store.dbPath, unavailablePath);
+  assertState(await watch(), false, 'running');
+  const later = new Date(now.getTime() + 11 * 60_000);
+  assertState(await watch(store.deps, later), true, 'idle', later);
+
+  fs.renameSync(unavailablePath, store.dbPath);
+  const restored = new sqlite.DatabaseSync(store.dbPath);
+  store.handles.push(restored);
+  const completedAt = new Date(now.getTime() + 1_000);
+  restored.prepare('UPDATE conversation_summaries SET not_fully_idle = 0, last_modified_time = ?')
+    .run(completedAt.toISOString());
+  assertState(await watch(store.deps, completedAt), true, 'ended', completedAt);
+});
+
 test('Antigravity retries failed rows without losing successful cached titles', (t) => {
   const temp = fs.realpathSync.native(os.tmpdir());
   const home = fs.mkdtempSync(path.join(temp, 'antigravity-retry-'));

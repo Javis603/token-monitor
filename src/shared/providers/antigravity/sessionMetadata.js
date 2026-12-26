@@ -206,9 +206,13 @@ function catalogTime(value) {
 
 const subagentColumns = ['parent_conversation_id', 'agent_name'];
 
+function isCatalogSubagent(row) {
+  return subagentColumns.some((column) => typeof row[column] === 'string' && row[column].trim());
+}
+
 function readTurn(row) {
   const inputAt = Math.max(0, catalogTime(row.last_user_input_time) || 0);
-  const isSubagent = subagentColumns.some((column) => typeof row[column] === 'string' && row[column].trim());
+  const isSubagent = isCatalogSubagent(row);
   // Copies of a subagent can disagree on whether there was a user prompt.
   // Compare their status by catalog modification time and keep inputAt separate.
   const modifiedAt = isSubagent ? catalogTime(row.last_modified_time) : NaN;
@@ -247,12 +251,13 @@ function readRecentTurns(home, deps, now) {
   const sqlite = resolveSqlite(deps);
   if (typeof sqlite?.DatabaseSync !== 'function') return turns;
   const since = now - RUNNING_WINDOW_MS;
+  const unreadableTurns = new Map();
   for (const dbPath of antigravityConversationSummaryCandidates({ home, env: deps.env, antigravityAcpPaths: deps.antigravityAcpPaths })) {
     if (!canReadTurns(dbPath)) continue;
     const stamp = databaseStamp(dbPath);
-    if (!stamp) continue;
     let cached = recentTurnCache.get(dbPath);
-    if (cached?.stamp !== stamp || cached.since > since) {
+    let readable = Boolean(stamp);
+    if (readable && (cached?.stamp !== stamp || cached.since > since)) {
       let db;
       try {
         db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
@@ -270,14 +275,21 @@ function readRecentTurns(home, deps, now) {
         cached = { stamp, since, rows };
         recentTurnCache.set(dbPath, cached);
       } catch (_) {
-        // Older schemas and temporarily unreadable catalogs have no reading.
-        continue;
+        readable = false;
       } finally {
         try { db?.close(); } catch (_) { /* A failed read must not fail collection. */ }
       }
     }
-    for (const row of cached.rows) {
+    for (const row of cached?.rows || []) {
       const turn = readTurn(row);
+      if (!readable) {
+        // A missed read should not reapply the anchor's old completion.
+        // Keep only recent open subagent status without supplying activity.
+        if (turn?.turnEnded === false && turn.observedAt >= since && isCatalogSubagent(row)) {
+          rememberTurn(unreadableTurns, row.conversation_id, { ...turn, inputAt: 0 });
+        }
+        continue;
+      }
       // RUNNING can reach the catalog before either timestamp updates. The
       // displayed state still expires based on the session's activity time.
       if (turn && (!turn.turnEnded || turn.inputAt >= since || catalogTime(row.last_modified_time) >= since)) {
@@ -285,6 +297,8 @@ function readRecentTurns(home, deps, now) {
       }
     }
   }
+  // On equal timestamps, prefer a catalog that was readable this tick.
+  for (const [id, turn] of unreadableTurns) rememberTurn(turns, id, turn);
   return turns;
 }
 
