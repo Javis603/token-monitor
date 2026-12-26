@@ -18,8 +18,6 @@
   const host = window;
   /** @type {{systemRead(request:object): Promise<any>, systemSetShare(value:boolean, expectedTarget:string|null): Promise<Prefs|null>, onSystemPrefs(listener:(prefs:Prefs) => void): void}} */
   const api = host.tokenMonitorEdgeDock || host.tokenMonitor;
-  // The Notch shares the Edge Dock page but has no system bridge.
-  if (!api?.systemRead) return;
   const pane = document.getElementById('systemPane');
   /** @type {LiveRateOptions['t']} */
   const translate = (key, values) => host.TokenMonitorI18n.translate(document.documentElement.lang,key,values);
@@ -197,15 +195,16 @@
     rail.append(bar);
     return rail;
   }
-  /** @param {string} key @param {SystemReading} row */
-  function compactRanking(key,row) {
+  const rankingFields = ['cpu','ram','read'];
+  /** @param {string} key */
+  function compactRanking(key) {
     const field=metrics[key][1];
-    const box=el('div','sm-rank sm-rank-compact');
-    if (!snapshot || row.deviceId!==snapshot.localDeviceId || !['cpu','ram','read','write'].includes(field)) return box;
+    if (!snapshot || !rankingFields.includes(field)) return;
+    const box=el('div','sm-rank');
     const entries=snapshot.top[field] || [];
     // Windows ranks processes by all I/O, including cached reads.
-    if (/^Win/.test(navigator.platform) && (field==='read' || field==='write')) {
-      const note=el('small','sm-dim',t(field==='read'?'ioRead':'ioWrite'));
+    if (/^Win/.test(navigator.platform) && field==='read') {
+      const note=el('small','sm-dim',t('ioRead'));
       note.setAttribute('aria-description',t('ioNote'));
       box.append(note);
     }
@@ -237,7 +236,6 @@
     const trigger=el('button','sm-session-trigger');
     trigger.type='button';
     const panel=el('div','settings-help-popover sm-session-list');
-    panel.id='systemSessionPopover';
     panel.setAttribute('popover','auto');
     panel.setAttribute('role','dialog');
     panel.setAttribute('aria-label',translate('dashboard.hero.liveRate'));
@@ -404,8 +402,8 @@
     box.append(graph(key,row,false,owner),stats(key,row));
     section.append(box);
     if (compact) {
-      const rank = compactRanking(key,row);
-      if (rank.childElementCount) section.append(rank);
+      const rank = compactRanking(key);
+      if (rank) section.append(rank);
     }
     return section;
   }
@@ -717,7 +715,7 @@
       const field = enabled ? 'cpu' : metric && metrics[metric]?.[1];
       const fleetView = enabled && scope==='all' && !selected &&
         (machines.some(m=>m.deviceId!==localId) || snapshot?.remote.length);
-      const rank = !fleetView && local && ['cpu','read','write','ram'].includes(String(field));
+      const rank = !fleetView && local && rankingFields.includes(String(field));
       const needIo = enabled || visible.some(n=>{
         const mode = n.getAttribute('mode');
         const key = n.dataset.key;

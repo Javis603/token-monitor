@@ -45,7 +45,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
   service.configure();
   let publishedGeneration = service.currentGeneration();
   function prefs({share,shareTarget,hasSavedApproval} = config(), generation = service.currentGeneration()) {
-    return {share,shareTarget,hasSavedApproval,connected:shareTarget!==null,generation};
+    return {share,shareTarget,hasSavedApproval,generation};
   }
   function publishPrefs(generation: number) {
     const saved = prefs(config(),generation);
@@ -111,8 +111,8 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
         processes:!table || request.revision===table.revision ? undefined : table.rows};
     } else {
       const field = request?.field;
-      const top = rank && ['cpu','ram','read','write'].includes(field)
-        ? {[field]:icons.decorate((snapshot.top[field] || []).slice(0,2))} : {};
+      const top = rank && ['cpu','ram','read'].includes(field)
+        ? {[field]:icons.decorate(snapshot.top[field] || [])} : {};
       details = {top};
     }
     // Sampling, table and sensor reads can outlive a change of Hub or device.

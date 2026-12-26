@@ -22,25 +22,15 @@ test('the one-time Home layout reset survives a save, a user choice and a second
   assert.equal(readViewPreferences({}, defaults).homeLimitDisplayModePending, false);
 });
 
-test('the System Home module starts hidden in saved layouts once, then keeps the user choice', () => {
-  const first = readViewPreferences({ homeModuleOrder: 'limits,trends', hiddenHomeModules: 'tool' }, defaults);
-  assert.equal(first.preferences.hiddenHomeModules, 'tool,system');
-  assert.ok(first.preferences.homeModuleOrder.endsWith(',system'));
-  const shown = JSON.parse(JSON.stringify({ ...first.preferences, ...normalizeViewPatch({ hiddenHomeModules: 'tool' }, first.preferences) }));
-  const next = readViewPreferences(shown, defaults);
-  assert.equal(next.preferences.hiddenHomeModules, 'tool');
-  assert.ok(readViewPreferences({}, defaults).preferences.hiddenHomeModules.split(',').includes('system'));
-});
-
-test('saving Home in an older version hides System again on upgrade despite a stale marker', () => {
-  const saved = {
-    homeModuleOrder: 'limits,tool,model,session,device,trends,subscriptions',
-    hiddenHomeModules: 'tool,device',
-    homeSystemModuleOffered: true
-  };
-  const { preferences } = readViewPreferences(saved, defaults);
-  assert.equal(preferences.hiddenHomeModules, 'tool,device,system');
-  assert.equal(readViewPreferences(preferences, defaults).preferences.hiddenHomeModules, 'tool,device,system');
+test('Home defaults to hiding System and respects saved visibility independently of module order', () => {
+  const first = readViewPreferences({}, defaults).preferences;
+  assert.ok(first.hiddenHomeModules.split(',').includes('system'));
+  for (const hiddenHomeModules of ['tool', 'tool,system']) {
+    const saved = { homeModuleOrder: 'limits,trends', hiddenHomeModules };
+    const { preferences } = readViewPreferences(saved, defaults);
+    assert.equal(preferences.hiddenHomeModules, hiddenHomeModules);
+    assert.equal(readViewPreferences(preferences, defaults).preferences.hiddenHomeModules, hiddenHomeModules);
+  }
 });
 
 test('client aliases migrate across ordering, hiding and pinning without changing tracking', () => {
@@ -59,7 +49,7 @@ test('client aliases migrate across ordering, hiding and pinning without changin
 
 test('missing plugin views and quota modules keep their placements and hidden items across edits', () => {
   const raw = {
-    homeModuleOrder: 'plugin:demo/panel,session,system', hiddenHomeModules: 'plugin:demo/panel',
+    homeModuleOrder: 'plugin:demo/panel,session', hiddenHomeModules: 'plugin:demo/panel',
     homeLimitProviderOrder: 'plugin:demo:limits,claude', hiddenHomeLimitProviders: 'unknown,plugin:demo:limits,plugin:demo:limits',
     limitProviderHiddenItems: { 'plugin:demo:limits': ['credits', 'credits'] }
   };

@@ -84,8 +84,8 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
     } catch { if (active === c && (method !== 'PUT' || c.share)) failures.add(method); }
     finally { c.pending.delete(method); }
   }
-  /** @param {Config} c */
-  async function take(c, needIo = true) {
+  /** @param {Config} c @param {boolean} needIo */
+  async function take(c, needIo) {
     lastSample = performance.now();
     try {
       sampler ??= factory();
@@ -104,7 +104,8 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
     }
   }
   // Concurrent surfaces share one reading in flight.
-  async function sample(c = context(), needIo = true) {
+  /** @param {Config} c @param {boolean} needIo */
+  async function sample(c, needIo) {
     if (needIo) lastIoDemand = performance.now();
     // Wait for the in-flight reading before deciding if it serves this request.
     const inFlight = sampling;
@@ -176,7 +177,7 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
       if (active !== c) throw Error('system reading unavailable');
       return {local:local ?? null, localDeviceId:c.deviceId, history:history.filter(r=>r.at>since && r.at>Date.now()-900000),
         remote:fleet ? remote.filter(r=>Date.now()-r.at<45000) : [], top:rank && local ? top : {},
-        generation, failed:failures.size > 0, connected:Boolean(c.url && c.secret),share:c.share};
+        generation, failed:failures.size > 0};
     },
     close(){ clearInterval(timer); active = undefined; sampler?.close(); sampler = undefined; }
   };

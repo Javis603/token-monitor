@@ -16,9 +16,9 @@ class Node extends Element {
   clientHeight = 34;
   /** @type {number[]} */
   times = [];
-  animate(/** @type {unknown} */ _frames, /** @type {object} */ timing) {
+  animate() {
     const times = this.times;
-    return {effect:{target:this,getTiming:()=>timing},pause(){},set currentTime(/** @type {number} */ t){times.push(t);}};
+    return {pause(){},set currentTime(/** @type {number} */ t){times.push(t);}};
   }
   replaceWith(/** @type {Node} */ next) {
     this.parentNode.insertBefore(next,this);

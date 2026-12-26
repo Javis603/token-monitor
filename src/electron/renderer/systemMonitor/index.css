@@ -47,19 +47,14 @@ system-meter[hidden], #systemPane.hidden { display:none!important; }
 }
 .sm-side .sm-value strong { font-size:clamp(15px,1.8vw,26px); white-space:nowrap; }
 .sm-side .sm-mini { margin:4px 0 0; }
-#systemPane .sm-focus { display:grid; grid-template-columns:minmax(0,1.55fr) minmax(340px,1fr); }
-#systemPane .sm-detail:only-child { grid-column:1/-1; }
 .sm-mini svg { height:34px; }
 .sm-focus { display:flex; flex-direction:column; gap:14px; min-width:0; flex:1; }
 .sm-detail { flex:1; display:flex; flex-direction:column; gap:14px; }
-.sm-detail strong { font-size:clamp(27px,3.3vw,48px); }
-.sm-detail .sm-plot svg { height:clamp(140px,23vh,260px); }
 .sm-stats { border-top:1px solid var(--sm-line); padding-top:14px; gap:12px; display:flex; }
 .sm-stats div { flex:1; }
 .sm-stats div+div { border-left:1px solid var(--sm-line); padding-left:14px; }
 .sm-stats b { display:block; color:var(--text); margin-top:6px; font-size:1.25em; font-weight:550; }
 .sm-rank,.sm-peer { display:grid; gap:12px; }
-.sm-task { display:grid; grid-template-columns:minmax(0,1fr) 30% minmax(76px,17%); align-items:center; gap:10px; }
 .sm-task > span:last-child { text-align:right; }
 .sm-track { background:var(--sm-line); height:4px; border-radius:8px; overflow:hidden; }
 .sm-track div { height:100%; border-radius:8px; }
@@ -69,7 +64,7 @@ system-meter[hidden], #systemPane.hidden { display:none!important; }
 .sm-process-client { background:var(--text); mask-position:center; mask-size:contain; mask-repeat:no-repeat; }
 system-meter .sm-process { gap:5px; }
 system-meter .sm-process img,system-meter .sm-process-fallback { width:15px; height:15px; font-size:9px; border-radius:4px; }
-.sm-rank-compact { min-height:42px; align-content:center; }
+.sm-rank { min-height:42px; align-content:center; }
 .sm-fleet { display:grid; gap:12px; flex:1; min-width:0; grid-template-columns:minmax(0,1fr); }
 .sm-online { color:#67cba8; }
 #systemPane .sm-peer:disabled { cursor:default; color:var(--muted); background:transparent; opacity:1; padding-block:13px; }
@@ -92,18 +87,15 @@ system-meter .sm-value span { font-size:11px; }
 system-meter .sm-stats,system-meter .sm-value small,system-meter .sm-task { font-size:10px; }
 system-meter .sm-stats { padding-top:9px; }
 system-meter .sm-detail .sm-plot svg { height:74px; }
-system-meter .sm-task { gap:6px; grid-template-columns:minmax(0,1fr) 20% 60px; }
+system-meter .sm-task { display:grid; align-items:center; gap:6px; grid-template-columns:minmax(0,1fr) 20% 60px; }
 system-meter .sm-fleet { margin-top:12px; max-height:300px; overflow:auto; }
 system-meter .sm-peer { gap:6px; }
-system-meter .sm-tip { visibility:hidden; }
 @media(max-width:850px) {
   .sm-toolbar { flex-wrap:wrap; }
   .sm-grid { gap:5px; }
   .sm-tile { padding:9px 6px; }
   .sm-side .sm-title { font-size:12px; gap:4px; }
   .sm-side .sm-value strong { font-size:13px; }
-  #systemPane .sm-focus { grid-template-columns:minmax(0,1fr); }
-
 }
 /* Home: three usage readings with a last-minute trace, then the two rate rows. */
 .home-module-system system-meter { display:grid; gap:10px; }
@@ -120,7 +112,6 @@ system-meter .sm-tip { visibility:hidden; }
 .sm-rate-name { color:var(--readable-muted); font-size:0.625rem; white-space:nowrap; }
 .edge-dock-card:has(system-meter) { overflow-y:auto; scrollbar-width:none; }
 .sm-peer .sm-between { gap:10px; min-width:0; }
-.sm-peer .sm-between b { text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
 .sm-peer .sm-between b { font-size:15px; }
 .sm-fleet .sm-peer { align-content:start; }
 @media (prefers-color-scheme:light) {
@@ -219,6 +210,5 @@ system-meter .sm-tip { visibility:hidden; }
   .sm-peer-metrics {grid-template-columns:repeat(3,minmax(0,1fr))}
   .sm-peer-head {flex-wrap:wrap}
   .sm-peer-head b {max-width:52%}
-  .sm-toolbar:has(.sm-fleet-sort) {flex-wrap:wrap}
   .sm-fleet-sort {order:3;overflow:auto;max-width:100%}
 }

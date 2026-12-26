@@ -6,11 +6,17 @@ const {createSampler} = require('../../src/shared/system/sampler');
 const {processTable} = require('../../src/electron/systemMonitor/processTable.mts');
 
 test('Dashboard can search beyond the Dock ranking and groups helpers without exporting paths',()=>{
-  const processes = Array.from({length:8},(_,i)=>({pid:i+10,name:'Tool '+i,start:100-i,ram:i+1}));
-  const sampler=createSampler({counters:()=>({}),processes:()=>processes});
-  assert.equal(sampler.rank(1000).ram.length,5);
+  let now=1000;
+  const processes = () => Array.from({length:8},(_,i)=>({pid:i+10,name:'Tool '+i,start:100-i,ram:i+1,write:i*now}));
+  const sampler=createSampler({counters:()=>({}),processes});
+  sampler.rank(now);
+  now+=1000;
+  const top=sampler.rank(now);
+  assert.deepEqual(Object.keys(top).sort(),['cpu','ram','read']);
+  assert.deepEqual(top.ram.map(row=>row.pid),[17,16]);
   const rows=sampler.processList();
   assert.equal(rows.length,8);
+  assert.equal(rows[1].write,1000);
   const bundle=()=>'/Users/private/Example.app';
   const table=processTable(rows,bundle);
   assert.equal(table.rows[0].app,'Example');

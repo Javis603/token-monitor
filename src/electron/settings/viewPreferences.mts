@@ -112,16 +112,9 @@ function normalize(input: Input, current: Preferences) {
 export function readViewPreferences(saved: Input & { homeLimitDisplayModeDefaulted?: unknown }, defaults: Preferences) {
   // Merging defaults first would mask a missing marker on older installations.
   const display = home.migrateHomeLimitDisplayMode(saved.homeLimitDisplayMode, saved.homeLimitDisplayModeDefaulted);
-  const preferences = normalize(saved, defaults);
-  // Older versions drop System from both lists on save. Check the stored
-  // order before normalization adds it back, so a downgrade can't enable sampling.
-  const savedOrder = String(saved.homeModuleOrder ?? '').split(',');
-  if (!savedOrder.some(id => id.trim().toLowerCase() === 'system')) {
-    preferences.hiddenHomeModules = home.normalizeHiddenHomeModules(`${preferences.hiddenHomeModules},system`, homeModules);
-  }
   return {
     preferences: {
-      ...preferences,
+      ...normalize(saved, defaults),
       homeLimitDisplayMode: display.mode,
       homeLimitDisplayModeDefaulted: true,
       homeLimitAccountCount: homeLimitAccountCount(saved.homeLimitAccountCount)

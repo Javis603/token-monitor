@@ -107,7 +107,7 @@ test('desktop sharing consent applies only to the Hub and device shown by the co
   const previousUrl = hub.url;
   hub.url = null;
   const disconnected = await prefs();
-  assert.equal(disconnected.connected, false);
+  assert.equal(disconnected.shareTarget, null);
   assert.equal(disconnected.share, false);
   assert.equal(disconnected.hasSavedApproval, true);
   const revoked = setShare(false, disconnected.shareTarget);

@@ -122,7 +122,7 @@ test('only Settings reads initial consent and a late read cannot replace a pushe
     async systemRead() {
       reads++;
       await once(events, 'release');
-      return { generation: 1, connected: true, shareTarget: 'old' };
+      return { generation: 1, shareTarget: 'old' };
     },
     async systemSetShare(/** @type {boolean} */ _value, /** @type {string} */ displayed) {
       target = displayed;
@@ -131,7 +131,7 @@ test('only Settings reads initial consent and a late read cannot replace a pushe
   renderer(api, new FixtureElement('section', null));
   renderer(api);
   renderer(api, null, share);
-  events.emit('prefs', { generation: 2, connected: true, shareTarget: 'current' });
+  events.emit('prefs', { generation: 2, shareTarget: 'current' });
   events.emit('release');
   await settle();
   share.fire('change');

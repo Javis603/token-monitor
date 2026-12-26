@@ -77,8 +77,9 @@ function createSampler(source = platform()) {
   }
   function rank(now = performance.now()) {
     const rows = current = measureTasks(now);
-    return Object.fromEntries((/** @type {const} */ (['cpu','ram','read','write'])).map(key =>
-      [key,rows.filter(r=>Number(r[key])>0).sort((a,b)=>Number(b[key])-Number(a[key])).slice(0,5)
+    // Dock bubbles show two rows. The Dashboard sorts the full process list locally.
+    return Object.fromEntries((/** @type {const} */ (['cpu','ram','read'])).map(key =>
+      [key,rows.filter(r=>Number(r[key])>0).sort((a,b)=>Number(b[key])-Number(a[key])).slice(0,2)
         .map(r=>({name:r.name || source.label?.(r.pid) || String(r.pid),pid:r.pid,value:r[key]}))]));
   }
   function processList() {

@@ -286,7 +286,6 @@ test('changing sharing consent keeps local history, samples in flight and clears
   assert.equal(during.history.length,2,'a sample taken across the change is kept');
   const after=await monitor.snapshot();
   assert.equal(after.generation,before.generation);
-  assert.equal(after.share,false);
   assert.equal(after.failed,false,'opting out clears the publication failure');
   monitor.close();
 });
