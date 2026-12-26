@@ -99,7 +99,9 @@ for (const [client, relative] of sources) {
       ...(overlap ? { env: { ANTIGRAVITY_HOME: home } } : {}),
       ...(qoder ? { ...qoderDiscovery, now: new Date(`${historyToday}T12:00:00`) } : {}),
       deviceId: 'sqlite-sidecar-test', agentVersion: 'test', commandTimeoutMs: 1000,
-      intervalMs: 3600000, watchEnabled: true, watchDebounceMs: 10,
+      // Keeps the longest rest between watch ticks (20 debounces) inside the
+      // fixed waits below, however slowly the runner scans.
+      intervalMs: 3600000, watchEnabled: true, watchDebounceMs: 1,
       historyEnabled: qoder, dailyHistoryArchiveEnabled: qoder,
       dailyHistoryArchiveOptions: { path: archivePath },
       anchorPersistenceEnabled: false, projectsEnabled: false,

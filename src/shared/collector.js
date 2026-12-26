@@ -2318,6 +2318,18 @@ const SESSION_IDENTITY_VERSION = 3;
 // was already broken.
 const WATCH_MAX_WAIT_MS = 5000;
 
+// Rest after a watch tick, as a multiple of how long that tick ran, so that
+// continuous writes cannot keep the scanner running back to back. A fixed rest
+// would either break the 3-5s refresh for small histories or do little for
+// large ones. At 10x and the default debounce, a tick of up to 150ms rests no
+// longer than the debounce, one of up to about 450ms still allows an update
+// every 5s, and a slower one keeps scanning below about a tenth of the time.
+// The cap keeps the numbers moving when a tick takes several seconds. It is
+// counted in debounces (30s at the default) so that one setting still governs
+// how eager the watcher is.
+const WATCH_REST_RATIO = 10;
+const WATCH_MAX_REST_DEBOUNCES = 20;
+
 function startCollector(options) {
   const {
     clients, allTimeSince, commandTimeoutMs, deviceId, agentVersion, agentRuntime,
@@ -2335,6 +2347,7 @@ function startCollector(options) {
   // Floored at the debounce: a ceiling shorter than one debounce window would
   // pull every lone event forward and make the debounce itself unobservable.
   const watchMaxWaitMs = Math.max(watchDebounceMs, clampTimerDelayMs(options.watchMaxWaitMs, WATCH_MAX_WAIT_MS));
+  const watchMaxRestMs = clampTimerDelayMs(watchDebounceMs * WATCH_MAX_REST_DEBOUNCES, watchDebounceMs);
   const intervalMs = clampTimerDelayMs(options.intervalMs, 5 * 60 * 1000);
   const historyRetryMs = clampTimerDelayMs(options.historyRetryMs, 60 * 1000);
   const watchUsePolling = resolveWatchUsePolling(options.watchUsePolling);
@@ -2439,6 +2452,9 @@ function startCollector(options) {
   // step backwards mid-storm would push the deadline out by the same amount. Set by the first scheduleTick of a run, cleared when
   // a tick actually starts so the next quiet period begins its own run.
   let watchDeadlineAt = 0;
+  // Monotonic ms before which no further watch tick starts. Only watch ticks set
+  // or respect it. Startup, interval, manual and source-sync ticks do neither.
+  let watchRestUntil = 0;
   let intervalTimer = null;
   let stopped = false;
   let activityScheduler = null;
@@ -2817,6 +2833,7 @@ function startCollector(options) {
       && antigravityDataPresent(options.homeDir || os.homedir());
     const visibilityRevision = codexVisibilityRevision;
     const tickStartedAt = Date.now();
+    const tickStartedMs = performance.now();
     const collectedAt = collectionDate(options.now);
     const todayKey = localTodayKey(collectedAt);
     const tickCalendarKey = collectionCalendarKey(collectedAt);
@@ -3349,6 +3366,11 @@ function startCollector(options) {
       // A thrown scan, rejected publication or discarded input snapshot
       // cannot acknowledge the clients claimed by this pass.
       if (retryIntervalActivity) intervalActivity.record([]);
+      // A failed watch tick rests too: a scan that timed out was the costliest.
+      if (String(reason || '').startsWith('watch:')) {
+        const endedMs = performance.now();
+        watchRestUntil = endedMs + Math.min(watchMaxRestMs, (endedMs - tickStartedMs) * WATCH_REST_RATIO);
+      }
     }
   }
 
@@ -3558,17 +3580,21 @@ function startCollector(options) {
     const nowMs = performance.now();
     if (tickInFlight) watchDeadlineAt = 0;
     else if (watchDeadlineAt === 0) watchDeadlineAt = nowMs + watchMaxWaitMs;
-    const delayMs = watchDeadlineAt === 0
+    const debounceMs = watchDeadlineAt === 0
       ? watchDebounceMs
       : Math.max(1, Math.min(watchDebounceMs, watchDeadlineAt - nowMs));
+    // The rest only ever postpones: the pending clients and this timer both
+    // survive it, so the last write of a run is always scanned.
+    const armedRestUntil = watchRestUntil;
+    const delayMs = Math.max(debounceMs, armedRestUntil - nowMs);
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
       // Re-arm instead of queueing onto the in-flight tick: the coalesce path
       // would re-run immediately on completion, stacking scans back-to-back.
-      // There is deliberately no cooldown on top of the debounce: the product
-      // promises 3–5 s updates, and a cooldown would break that promise.
-      if (tickInFlight) { scheduleTick(reason); return; }
+      // A watch tick that finished while this timer was pending has started a
+      // rest the timer was not armed for.
+      if (tickInFlight || watchRestUntil !== armedRestUntil) { scheduleTick(reason); return; }
       watchDeadlineAt = 0;
       // A raw source event means that client's synced cache may now be stale, so
       // its sync drops to the short floor instead of waiting out the idle
