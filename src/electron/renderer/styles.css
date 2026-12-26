@@ -7375,6 +7375,23 @@ html.is-windows .limit-live-badge {
   border-radius: 3px;
   background: rgba(var(--sunken-rgb), 0.44);
 }
+.limit-meter.has-window-pace {
+  position: relative;
+}
+.limit-meter.has-window-pace::after {
+  position: absolute;
+  inset-block: 0;
+  left: clamp(0px, calc(var(--limit-window-pace) - 1px), calc(100% - 2px));
+  width: 2px;
+  background: var(--text);
+  content: '';
+  pointer-events: none;
+}
+.limit-window-pace {
+  color: var(--readable-muted);
+  font-size: 0.5625rem;
+  line-height: 1.25;
+}
 .limit-meter-fill {
   position: relative;
   width: 100%;

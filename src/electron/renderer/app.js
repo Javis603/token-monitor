@@ -4851,6 +4851,7 @@ const limitWindowsView = window.TokenMonitorLimitWindowsView.createLimitWindowsV
     devices: state.stats?.devices || []
   }),
   motion: limitResetMotionApi,
+  quotaPaceRemainingPercent: homeOverviewApi.limitWindowPaceRemainingPercent,
   tooltip: {
     hasOpened: () => state.limitDetailTooltipHasOpened,
     markOpened() {

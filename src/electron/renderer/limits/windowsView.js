@@ -97,6 +97,7 @@
       // and the dock card had exactly that gap while this had a default.
       provenanceContext,
       motion,
+      quotaPaceRemainingPercent = () => null,
       tooltip: tooltipHost,
       formatCompact,
       compactTokenThreshold,
@@ -663,6 +664,23 @@
     }
     if (showMeter) {
       item.append(text, meter, reset);
+      const pace = valueOverride == null && motionRemaining !== null
+        ? quotaPaceRemainingPercent(window) : null;
+      if (pace != null) {
+        const gap = Math.round(Math.abs(motionRemaining - pace));
+        const verdict = motionRemaining <= 0 ? 'exhausted'
+          : motionRemaining === 100 || Math.round(pace) === 100 ? 'accumulating'
+            : gap === 0 ? 'even'
+              : motionRemaining < pace ? 'quotaAhead' : 'resetAhead';
+        meter.classList.add('has-window-pace');
+        meter.style.setProperty('--limit-window-pace', `${showUsed ? 100 - pace : pace}%`);
+        meter.title = t('limits.windowPace.timeLeft', { percent: formatPercent(pace) });
+
+        const status = document.createElement('div');
+        status.className = 'limit-window-pace';
+        status.textContent = t(`limits.windowPace.${verdict}`, { gap });
+        item.append(status);
+      }
     } else {
       item.classList.add('limit-window-note');
       item.append(text, reset);
