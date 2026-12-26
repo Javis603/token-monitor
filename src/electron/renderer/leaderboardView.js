@@ -246,6 +246,8 @@
     let floatPeriod = period;
     /** The day picked in the calendar of the open person, or ''. */
     let pickedDay = '';
+    /** Where the keyboard is in the calendar. The newest day until it moves. */
+    let calendarDay = '';
     /** Which figure below the calendar keeps its days bright, or -1. */
     let lit = -1;
     /** @type {'tools' | 'models'} */
@@ -675,7 +677,7 @@
     /** @param {any} row */
     function openPerson(row) {
       person = { row, detail: null, failed: false };
-      pickedDay = '';
+      pickedDay = calendarDay = '';
       lit = -1;
       const asked = person;
       if (wide) openFloat();
@@ -697,7 +699,7 @@
         dialog.addEventListener('pointerdown', event => { outside = event.target === dialog; });
         dialog.addEventListener('click', event => { if (outside && event.target === dialog) dialog.close(); });
         dialog.addEventListener('close', () => { if (shown) focusRow(person.row.login); });
-        dialog.addEventListener('pointerover', readUnderPointer);
+        for (const type of ['pointerover', 'focusin']) dialog.addEventListener(type, readUnderPointer);
         els.shell.append(dialog);
         float = dialog;
       }
@@ -791,16 +793,46 @@
       const canvas = h('div', 'home-activity-canvas leaderboard-heatmap');
       canvas.innerHTML = charts.heatmapSvg(map, { radius: cell / 5, monthLabel: (/** @type {any} */ month) => options.monthLabel(month.label),
         titleOf: (/** @type {any} */ cell) => `${shortDate(cell.date)} · ${formatTokens(cell.tokens)}` });
-      canvas.querySelector(`[data-d="${pickedDay}"]`)?.classList.add('is-picked');
-      if (person.detail) light(canvas, detail, lit);
-      data(canvas, (/** @type {any} */ event) => {
-        const date = event.target.closest('.heat')?.dataset.d;
-        if (!date || !person.detail) return;
-        pickedDay = date === pickedDay ? '' : date;
-        paintPerson();
-      });
-      canvas.addEventListener('click', (/** @type {any} */ event) => data(canvas)(event));
+      if (person.detail) {
+        const cells = [...canvas.querySelectorAll('.heat')];
+        const stop = cells.find(cell => cell.dataset.d === calendarDay) || cells[cells.length - 1];
+        for (const cell of cells) {
+          const { d: date, t: tokens } = cell.dataset;
+          cell.classList.toggle('is-picked', date === pickedDay);
+          for (const [name, value] of [['role', 'button'], ['tabindex', cell === stop ? '0' : '-1'], ['aria-pressed', String(date === pickedDay)], ['aria-label', `${shortDate(date)} · ${formatTokens(Number(tokens))}`]]) cell.setAttribute(name, value);
+        }
+        light(canvas, detail, lit);
+      }
+      // The first canvas stays in the page, also when it was drawn before the days arrived.
+      canvas.addEventListener('click', (/** @type {any} */ event) => pickDay(event.target.closest('.heat')));
+      canvas.addEventListener('keydown', walkDays);
       return canvas;
+    }
+
+    /** A second time brings the period back. @param {any} cell */
+    function pickDay(cell) {
+      if (!cell || !person.detail) return;
+      const date = calendarDay = cell.dataset.d;
+      pickedDay = date === pickedDay ? '' : date;
+      paintPerson();
+    }
+
+    /** One stop for the Tab key. The arrows go through the days, a week to each side. @param {any} event */
+    function walkDays(event) {
+      const from = event.target.closest('.heat');
+      if (!from || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const picks = event.key === 'Enter' || event.key === ' ';
+      /** @type {Record<string, number>} */
+      const steps = { ArrowLeft: -7, ArrowRight: 7, ArrowUp: -1, ArrowDown: 1, Home: -Infinity, End: Infinity };
+      if (!picks && !steps[event.key]) return;
+      event.preventDefault();
+      if (picks) return event.repeat ? undefined : pickDay(from);
+      const cells = [...event.currentTarget.querySelectorAll('.heat')];
+      const to = cells[Math.max(0, Math.min(cells.length - 1, cells.indexOf(from) + steps[event.key]))];
+      calendarDay = to.dataset.d;
+      from.setAttribute('tabindex', '-1');
+      to.setAttribute('tabindex', '0');
+      to.focus();
     }
 
     /** Leaves only the days of one figure bright. -1 brings all of them back. @param {any} canvas @param {any} detail @param {number} at */
@@ -816,7 +848,7 @@
       return [...new Set([dates[0], dates.at(-1)])].flatMap(date => (date ? [shortDate(date)] : [])).join(' – ');
     }
 
-    /** A day or a figure under the pointer is read out in the heading of its card. @param {any} event */
+    /** A day or a figure under the pointer, or with the focus, is read out in the heading of its card. @param {any} event */
     function readUnderPointer(event) {
       const { detail } = person;
       const root = float?.firstElementChild;

@@ -142,6 +142,12 @@ async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devic
     const node = new Element(tag, document);
     // An attribute, as in a real page.
     Object.defineProperty(node, 'disabled', { get: () => node.getAttribute('disabled') !== undefined, set: on => { if (on) node.setAttribute('disabled', ''); else node.removeAttribute('disabled'); } });
+    Object.defineProperty(node, 'innerHTML', { set: days => node.append(...days.map(({ date, tokens }) => {
+      const cell = document.createElement('rect');
+      cell.setAttribute('class', 'heat');
+      Object.assign(cell.dataset, { d: date, t: tokens });
+      return cell;
+    })) });
     const append = node.append.bind(node);
     node.append = (...children) => append(...children.map(child => {
       if (typeof child !== 'string') return child;
@@ -161,7 +167,7 @@ async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devic
   t.after(() => { delete global.IntersectionObserver; });
   const settle = () => new Promise(resolve => { setImmediate(resolve); });
   const place = index => ({ id: index + 1, login: `dev-${index + 1}`, name: '', rank: index + 1, tokens: 1000 - index, cost: 1, trend, tools: [] });
-  const page = { watched, offsets: [], previews: 0, time: 1e6, language: 'en', panel, headline, tabs, settle,
+  const page = { watched, offsets: [], previews: 0, time: 1e6, language: 'en', document, panel, headline, tabs, settle,
     rows: () => panel.querySelector('.leaderboard-list').children.filter(node => node.classList.contains('leaderboard-row')),
     scrollTo(top) { panel.querySelector('.leaderboard-list').scrollTop = top; },
     async scrollOn() { page.scrollTo(500); watched[0].seen([{ isIntersecting: true }]); await settle(); } };
@@ -169,6 +175,7 @@ async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devic
     status: async () => ({ available: true, phase: me ? 'joined' : 'out', id: me, login: `dev-${me}`, error: '', status: 'ok', excluded: [] }), opened: async () => {}, avatar: async () => 'data:,', preview: async () => { page.previews += 1; return page.preview ? page.preview() : devices; },
     join: async (choice) => { page.joined = choice; return calls.status(); },
     refresh: () => calls.status(),
+    person: async () => page.person,
     signOut: async () => { page.signedOut = true; return { ...await calls.status(), phase: 'signed_out' }; },
     async board({ offset }) {
       page.offsets.push(offset);
@@ -176,10 +183,12 @@ async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devic
       return { builtAt: 1, rows, people, tokens: 1, cost: 1, near: rows.filter(row => me && Math.abs(row.rank - me) < 3) };
     }
   };
+  // The calendar arrives as markup, which these elements cannot read.
+  const charts = { computeHeatmapIntensities: days => days, contribHeatmap: days => days, heatmapSvg: days => days, modelColor: () => '', modelVendorFor: () => '' };
   page.view = createLeaderboardView({
-    document, api: { leaderboard: (action, query) => calls[action](query), onLeaderboardPush(run) { page.push = run; } }, storage: { getItem: () => null }, charts: {}, counters: { animate() {}, cancel() {} }, domApi,
+    document, api: { leaderboard: (action, query) => calls[action](query), onLeaderboardPush(run) { page.push = run; } }, storage: { getItem: () => null }, charts, counters: { animate() {}, cancel() {} }, domApi,
     els: { panel, headline, tabs, shell }, translate: (key, { value, rank } = {}) => `${page.language}:${key}${rank ? ` ${value} ${rank}` : ''}`, getLocale: () => page.language,
-    formatTokens: value => `${value} short`, formatFullTokens: value => `${value} tokens`, formatCost: value => `$${value}`, toolColor: () => '', now: () => page.time
+    formatTokens: value => `${value} short`, formatFullTokens: value => `${value} tokens`, formatCost: value => `$${value}`, toolColor: () => '', toolLabel: id => id, hasToolIcon: () => false, now: () => page.time
   });
   page.view.show();
   await settle();
@@ -333,6 +342,33 @@ test('a person sees their own row below the list while the list does not show it
   assert.equal((await openBoard(t)).panel.querySelector('.leaderboard-pin'), null, 'nobody signed in');
   page.push({ available: true, phase: 'joined', id: 2, login: 'dev-3', error: '', status: 'ok', excluded: [] });
   assert.match(page.panel.querySelector('.is-me').textContent, /dev-2/, 'known by number, as someone else can take the old name');
+});
+
+test('the keyboard walks the calendar and picks a day like a click does', async (t) => {
+  const page = await openBoard(t);
+  const dates = Array.from({ length: 21 }, (_, index) => `2026-07-${index + 10}`);
+  page.person = { id: 1, login: 'dev-1', name: '', joined: '2026-07', today: '2026-07-30', streak: { current: 0, longest: 0 }, peak: { date: '' }, days: dates.map((date, index) => personDay(date, index + 1)),
+    periods: { tokens: {}, cost: {} }, trend: { tokens: { month: [], all: [] }, cost: { month: [], all: [] } }, mixes: {}, tools: [], models: [], totals: { tokens: 0 } };
+  page.rows()[0].fire('click');
+  await page.settle();
+  const canvas = () => page.panel.querySelector('.leaderboard-heatmap');
+  const days = () => canvas().querySelectorAll('.heat');
+  const stops = () => days().filter(day => day.getAttribute('tabindex') === '0').map(day => day.dataset.d);
+  const press = (key, options = {}) => canvas().fire('keydown', { key, target: page.document.activeElement, preventDefault() {}, ...options });
+  const picked = () => page.panel.querySelector('.leaderboard-picked')?.textContent;
+  assert.deepEqual(stops(), ['2026-07-30'], 'one stop, on the newest day');
+  days().at(-1).focus();
+  for (const [key, date] of [['ArrowRight', '30'], ['ArrowLeft', '23'], ['ArrowUp', '22'], ['Home', '10'], ['ArrowDown', '11']]) {
+    press(key);
+    assert.deepEqual([page.document.activeElement.dataset.d, stops()], [`2026-07-${date}`, [`2026-07-${date}`]], key);
+  }
+  press('Enter', { ctrlKey: true });
+  assert.equal(picked(), undefined);
+  press('Enter');
+  assert.match(picked(), /2 tokens/);
+  assert.deepEqual([stops(), days()[1].getAttribute('aria-pressed')], [['2026-07-11'], 'true'], 'the page around it was drawn again');
+  press(' ');
+  assert.equal(picked(), undefined);
 });
 
 test('another language or currency repaints an open page', async (t) => {

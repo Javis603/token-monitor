@@ -13145,6 +13145,7 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-github .about-settings-github-mark { width: 12px; height: 12px; }
 .leaderboard-heatmap .heat { cursor: pointer; transition: opacity 0.2s; }
 .leaderboard-heatmap .heat.is-picked { stroke: var(--text); stroke-width: 1.2; }
+.leaderboard-heatmap .heat:focus-visible { outline: none; stroke: var(--accent); stroke-width: 2; }
 .leaderboard-heatmap.is-lit .heat:not(.is-on) { opacity: 0.22; }
 .leaderboard-picked { display: flex; align-items: baseline; gap: 14px; margin-top: 14px; color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
 .leaderboard-picked b { color: var(--text); font-weight: 600; }
