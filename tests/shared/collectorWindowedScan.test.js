@@ -263,3 +263,47 @@ test('the offline Cursor scan keeps native ranges when only the extra sync day i
     }
   });
 });
+
+function wslHomes(options) {
+  return require('../../src/shared/wslUsage').collectWslUsage(options, {
+    platform: 'win32',
+    exec: cmd => cmd === 'reg' ? 'Lxss' : 'Ubuntu\n',
+    readdirSync: dir => dir.endsWith('\\home') ? ['alice', 'bob'] : [],
+    existsSync: file => file.includes('\\home\\') && file.endsWith('\\.claude\\projects')
+  });
+}
+
+test('WSL parses each home once with only the three accounting windows and the captured calendar', async () => {
+  await withSpawn(args => ({ stdout: JSON.stringify(args.includes('--home') ? WINDOWED : {
+    schemaVersion: 1, windows: { today: report(0), month: report(0), allTime: report(0) }
+  }) }), async (calls, { collectUsageOnce }) => {
+    const result = await collectUsageOnce(baseOptions({
+      wslScanEnabled: true, collectWslUsage: wslHomes, nativeRangesEnabled: true, projectsEnabled: false
+    }));
+    const homes = scanCalls(calls).filter(args => args.includes('--home'));
+    assert.equal(homes.length, 2);
+    assert.deepEqual(homes.map(args => args[args.indexOf('--home') + 1]),
+      ['\\\\wsl$\\Ubuntu\\home\\alice', '\\\\wsl$\\Ubuntu\\home\\bob']);
+    for (const args of homes) {
+      assert.deepEqual(args.slice(args.indexOf('--window'), args.indexOf('--client')), WINDOW_FLAGS);
+      assert.equal(args[args.indexOf('--bucket-timezone') + 1], result.periodWindows.timeZone);
+      assert.equal(args[args.indexOf('--group-by') + 1], 'client,session,model');
+    }
+    assert.deepEqual([result.today.totalTokens, result.month.totalTokens, result.allTime.totalTokens], [2, 40, 600]);
+  });
+});
+
+test('only unsupported WSL windows fall back to serial ranges, malformed homes are skipped atomically', async () => {
+  const serial = [], logged = [];
+  const result = await freshCollector().collectUsageOnce(baseOptions({
+    wslScanEnabled: true, collectWslUsage: wslHomes, logger: line => logged.push(line),
+    runTokscaleWindows: async ({ flags = [] }) => !flags.length ? WINDOWED.windows
+      : flags.at(-1).endsWith('alice') ? null : { today: report(100), month: report(200) },
+    runTokscale: async ({ flags }) => { serial.push(flags); return serialReport(flags); }
+  }));
+  assert.equal(serial.length, 3);
+  assert.ok(serial.every(flags => flags.at(-1).endsWith('alice')));
+  assert.deepEqual(serial.map(flags => flags[0]), ['--today', '--month', '--since']);
+  assert.ok(logged.some(line => line.includes('missing the allTime window')));
+  assert.deepEqual([result.today.totalTokens, result.month.totalTokens, result.allTime.totalTokens], [2, 40, 600]);
+});

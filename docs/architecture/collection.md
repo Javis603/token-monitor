@@ -50,7 +50,9 @@ Continuous Cursor and Amp imports run independently of local collection. Cursor 
 
 Windows and WSL have separate user homes and should track disjoint sources. WSL scanning is opt-in. The widget preserves saved choices and the agent accepts `TOKEN_MONITOR_WSL_SCAN=1` or `--wslScan=true`. `src/shared/wslUsage.js` scans only running distros, serially, after checking the Windows WSL registry key. Never start a stopped distro or invoke the install-prompt stub on a machine without WSL.
 
-Full scans and scheduled or manual Today refreshes rescan enabled WSL sources. Anchored watch ticks reuse `wslAnchor` so native deltas stay exact. Host watches do not extend into WSL. Merge WSL usage before deriving client status.
+Full scans and scheduled or manual Today refreshes rescan enabled WSL sources. Each explicit `--home` uses one three-period windowed scan with the host calendar, falling back to serial ranges on older binaries. Host watches do not extend into WSL. Anchored watch ticks reuse `wslAnchor` outside the native delta calculation. Merge WSL usage before deriving client status.
+
+Resident collectors wait up to one second for an asynchronous WSL scan, then publish native usage with the last matching same-day WSL snapshot, if available. Coalesce refreshes while that scan runs. Its completion requests a normal tick so newer native usage wins. A deferred full scan requires a full reconciliation before marking the archive complete. Withhold native fixed ranges while coverage is pending. Changing day, zone, offset, pricing or sources invalidates pending results. Shutdown drains the subprocess. One-shot agents wait for WSL before their only usage publication.
 
 ## Subprocess lifecycle
 

@@ -163,18 +163,19 @@ async function collectWslUsage(options = {}, deps = {}) {
     // Keep the empty guard because an empty --client expands to all clients.
     if (clientsCsv.length === 0 || typeof runTokscale !== 'function') continue;
     try {
-      // Serial on purpose (issue #15): never run these concurrently.
-      const todayJson = await runTokscale({ clients: clientsCsv, flags: ['--today', '--home', home], commandTimeoutMs, signal: options.signal });
+      // Only a binary without window support (or a legacy date) needs
+      // separate scans. Never retry a failed window by reading the home again.
+      const reports = await options.runWindows?.(clientsCsv, home, options.signal);
       throwIfAborted(options.signal, 'WSL usage scan aborted');
-      const monthJson = await runTokscale({ clients: clientsCsv, flags: ['--month', '--home', home], commandTimeoutMs, signal: options.signal });
-      throwIfAborted(options.signal, 'WSL usage scan aborted');
-      const allTimeJson = await runTokscale({ clients: clientsCsv, flags: ['--since', allTimeSince, '--home', home], commandTimeoutMs: allTimeTimeoutMs, signal: options.signal });
-      throwIfAborted(options.signal, 'WSL usage scan aborted');
-      const periods = {
-        today: extractUsageFromTokscale(todayJson),
-        month: extractUsageFromTokscale(monthJson),
-        allTime: extractUsageFromTokscale(allTimeJson)
-      };
+      const periods = {};
+      for (const [name, flags] of [['today', ['--today']], ['month', ['--month']], ['allTime', ['--since', allTimeSince]]]) {
+        const report = reports ? reports[name] : await runTokscale({
+          clients: clientsCsv, flags: [...flags, '--home', home],
+          commandTimeoutMs: name === 'allTime' ? allTimeTimeoutMs : commandTimeoutMs, signal: options.signal
+        });
+        throwIfAborted(options.signal, 'WSL usage scan aborted');
+        periods[name] = extractUsageFromTokscale(report);
+      }
       if (typeof decoratePeriods === 'function') decoratePeriods(periods, home);
       bundle.today = mergePeriods(bundle.today, periods.today);
       bundle.month = mergePeriods(bundle.month, periods.month);
@@ -185,6 +186,69 @@ async function collectWslUsage(options = {}, deps = {}) {
     }
   }
   return { bundle, detected: [...detected] };
+}
+
+// Give fast homes one second to join the initiating publication. A slow
+// scan keeps running independently; only a collector tick may publish it.
+function createWslRefresh(collect, onReady, log) {
+  let current = null;
+
+  async function read(context, request, todayOnly) {
+    if (current?.context === context) {
+      current.todayOnly &&= todayOnly;
+      if (!current.result || (todayOnly && !current.todayOnly)) return null;
+      const { result } = current;
+      current = null;
+      return result;
+    }
+    // Calendar, source or pricing change. Wait for the old subprocess to
+    // close before starting its replacement, even when it was aborted.
+    const previous = current;
+    previous?.controller.abort();
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, request.signal]);
+    const job = { context, controller, todayOnly };
+    current = job;
+    job.promise = Promise.resolve(previous?.promise).then(() => {
+      throwIfAborted(signal);
+      return collect({ ...request, signal });
+    });
+    let timer;
+    try {
+      const result = await Promise.race([
+        job.promise,
+        new Promise(resolve => { timer = setTimeout(() => resolve(null), 1000); })
+      ]);
+      if (result) {
+        current = null;
+        return result;
+      }
+      job.promise = job.promise.then(value => {
+        if (signal.aborted) return;
+        job.result = value;
+        // The next tick may itself replace this job. Never make its
+        // subprocess barrier depend on that tick finishing.
+        onReady();
+      }).catch(error => {
+        if (current === job) current = null;
+        if (!signal.aborted) log(`wsl usage refresh failed: ${error.message}`);
+      });
+      return null;
+    } catch (error) {
+      current = null;
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return {
+    read,
+    get ready() { return Boolean(current?.result); },
+    get fullDue() { return Boolean(current?.result && !current.todayOnly); },
+    get pending() { return Boolean(current); },
+    whenIdle: () => current?.promise
+  };
 }
 
 function defaultExecAsync(cmd, args) {
@@ -278,6 +342,7 @@ module.exports = {
   WSL_DATA_MARKERS,
   MARKER_CLIENTS,
   collectWslUsage,
+  createWslRefresh,
   detectWslClientsAsync,
   emptyWslBundle,
   homeHasData,
