@@ -319,7 +319,7 @@
       if (id === 'edgeDock') {
         const mode = prefs.edgeDockMode || 'autoHide';
         const modeKey = `settings.edgeDock.mode.${mode}`;
-        const side = prefs.edgeDockSide === 'left' ? 'left' : 'right';
+        const side = prefs.edgeDockSide || 'right';
         const parts = [t(modeKey)];
         if (prefs.edgeDockAllDisplays === true || !Number.isFinite(prefs.edgeDockFloatingX)) parts.push(t(`settings.edgeDockSide.${side}`));
         return parts.join(' · ');
@@ -366,7 +366,7 @@
 
     function sync() {
       container.dataset.platform = platform() || 'unknown';
-      container.dataset.edgeSide = settings()?.edgeDockSide === 'left' ? 'left' : 'right';
+      container.dataset.edgeSide = settings()?.edgeDockSide || 'right';
       if (!available(active)) open('main');
       for (const node of container.querySelectorAll('[data-i18n]')) {
         node.textContent = t(node.dataset.i18n);

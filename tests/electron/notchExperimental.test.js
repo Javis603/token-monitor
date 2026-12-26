@@ -123,6 +123,19 @@ test('sessions is the default in settings loading, patching and the collapsed-co
   assert.equal(f.els.notchSummaryModeInput.value, 'sessions');
 });
 
+test('the bottom Edge Dock radio is offered and checked on macOS only', () => {
+  for (const [platform, hidden] of [['darwin', false], ['win32', true]]) {
+    const f = controls(platform, false);
+    const toggles = [];
+    f.els.edgeDockSideBottomOption = { classList: { toggle: (...args) => toggles.push(args) } };
+    f.els.edgeDockSideInputs = ['left', 'right', 'bottom'].map(value => ({ value, checked: false }));
+    f.state.settings.edgeDockSide = 'bottom';
+    f.syncDockControls();
+    assert.deepEqual(toggles.at(-1), ['hidden', hidden]);
+    assert.deepEqual(f.els.edgeDockSideInputs.map(input => input.checked), [false, false, true]);
+  }
+});
+
 test('floating Edge Dock leaves both edge radios available for an explicit docking choice', () => {
   for (const side of ['left', 'right']) {
     const f = controls('darwin', false);

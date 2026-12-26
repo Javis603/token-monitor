@@ -524,6 +524,7 @@ Object.assign(els, {
   edgeDockMoreOptionsGroup: document.getElementById('edgeDockMoreOptionsGroup'),
   edgeDockMoreOptionsToggle: document.getElementById('edgeDockMoreOptionsToggle'),
   edgeDockMoreOptionsDetails: document.getElementById('edgeDockMoreOptionsDetails'),
+  edgeDockSideBottomOption: document.getElementById('edgeDockSideBottomOption'),
   edgeDockSideInputs: Array.from(document.querySelectorAll('input[name="edgeDockSide"]')),
   edgeDockModeInputs: Array.from(document.querySelectorAll('input[name="edgeDockMode"]')),
   edgeDockTriggerRangeRow: document.getElementById('edgeDockTriggerRangeRow'),
@@ -16923,7 +16924,8 @@ function syncDockControls() {
   const enabled = available && state.settings?.edgeDockEnabled === true;
   els.edgeDockInput.checked = enabled;
   els.edgeDockOptions?.classList.toggle('hidden', !enabled);
-  const side = state.settings?.edgeDockSide === 'left' ? 'left' : 'right';
+  const side = state.settings?.edgeDockSide || 'right';
+  els.edgeDockSideBottomOption?.classList.toggle('hidden', state.appInfo?.platform !== 'darwin');
   const allDisplays = state.settings?.edgeDockAllDisplays === true;
   if (els.edgeDockAllDisplaysInput) els.edgeDockAllDisplaysInput.checked = allDisplays;
   const floating = !allDisplays && Number.isFinite(state.settings?.edgeDockFloatingX);

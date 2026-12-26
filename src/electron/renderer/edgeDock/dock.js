@@ -1514,7 +1514,8 @@ const RING_FIGURE_MS = 280;
 // that shows the reveal.
 function sweepRingsIn() {
   if (prefersReducedMotion() || !railNode) return () => {};
-  const half = root.clientHeight / 2 || 1;
+  const bottom = root.dataset.side === 'bottom';
+  const half = (bottom ? root.clientWidth : root.clientHeight) / 2 || 1;
   const runs = [];
   const hold = (animation, delay) => {
     animation.pause();
@@ -1523,7 +1524,7 @@ function sweepRingsIn() {
   for (const cell of railNode.querySelectorAll('.edge-dock-cell[data-ring-motion-key]')) {
     const circle = cell.querySelector('.edge-dock-ring-fill');
     const remaining = Number(cell.dataset.ringRemaining);
-    const distance = Math.abs(cell.offsetTop + cell.offsetHeight / 2 - half);
+    const distance = Math.abs((bottom ? cell.offsetLeft + cell.offsetWidth / 2 : cell.offsetTop + cell.offsetHeight / 2) - half);
     const delay = RING_SWEEP_DELAY_MS + Math.min(1, distance / half) * RING_SWEEP_SPREAD_MS;
     // An empty ring has no arc to draw, but its figure still arrives with the wave.
     if (circle?.animate && remaining > 0) hold(circle.animate([
@@ -1590,8 +1591,12 @@ function renderRail(payload) {
     // Cells are placed on the main process's layout so hover hit-testing and
     // what is painted can never drift apart.
     if (layout) {
-      node.style.top = `${layout.tops[index]}px`;
-      node.style.height = `${layout.heights[index]}px`;
+      const start = `${layout.tops[index]}px`;
+      const length = `${layout.heights[index]}px`;
+      const bottom = payload.side === 'bottom';
+      // Both axes, because a retained plugin cell carries the other edge's.
+      Object.assign(node.style, bottom ? { left: start, width: length, top: '', height: '' }
+        : { left: '', width: '', top: start, height: length });
     }
     node.classList.toggle('is-focused', payload.focusCellId === cell.id);
     if (cell.kind !== 'plugin' && pluginContent?.hasTarget(`edgeDock.rail.${cell.kind}.content`)) {

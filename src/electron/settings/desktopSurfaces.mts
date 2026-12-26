@@ -51,9 +51,12 @@ export function normalizeNotchPreferences(current: NotchInput, patch: NotchInput
 
 // Choosing an edge re-docks a floating single display. In all-displays mode
 // it only changes the fallback for screens without a saved placement.
-function sideChange(allDisplays: boolean, value: unknown) {
+function sideChange(current: DockInput, allDisplays: boolean, value: unknown) {
   const side = geometry.normalizeEdgeDockSide(value);
-  return allDisplays ? { edgeDockAllDisplaysSide: side } : { edgeDockSide: side, edgeDockFloatingX: null };
+  if (allDisplays) return { edgeDockAllDisplaysSide: side };
+  // An offset along a side means nothing along the bottom, and the reverse.
+  const turned = (side === 'bottom') !== (current.edgeDockSide === 'bottom');
+  return { edgeDockSide: side, edgeDockFloatingX: null, ...(turned && { edgeDockOffset: geometry.edgeDockDefaultOffset(side) }) };
 }
 
 export function normalizeEdgeDockPreferences(current: DockInput, edits?: DockInput) {
@@ -74,8 +77,8 @@ export function normalizeEdgeDockPreferences(current: DockInput, edits?: DockInp
     edgeDockAllDisplaysSide: edits ? savedSide : (savedSide == null ? null : geometry.normalizeEdgeDockSide(savedSide)),
     edgeDockSide: geometry.normalizeEdgeDockSide(current.edgeDockSide),
     edgeDockFloatingX: geometry.normalizeEdgeDockFloatingX(current.edgeDockFloatingX),
-    ...(chooseSide && sideChange(allDisplays, patch.edgeDockSide ?? current.edgeDockSide)),
     edgeDockOffset: geometry.normalizeEdgeDockOffset(patch.edgeDockOffset ?? current.edgeDockOffset),
+    ...(chooseSide && sideChange(current, allDisplays, patch.edgeDockSide ?? current.edgeDockSide)),
     edgeDockDisplayId: geometry.normalizeEdgeDockDisplayId(patch.edgeDockDisplayId ?? current.edgeDockDisplayId),
     edgeDockMode: geometry.normalizeEdgeDockMode(patch.edgeDockMode ?? current.edgeDockMode),
     edgeDockTriggerRange: geometry.normalizeEdgeDockTriggerRange(patch.edgeDockTriggerRange ?? current.edgeDockTriggerRange),
@@ -97,7 +100,7 @@ export function edgeDockMenuPatch(current: DockInput, patch: DockInput) {
   return {
     ...(patch.edgeDockEnabled !== undefined && { edgeDockEnabled: parseBoolean(patch.edgeDockEnabled, false) }),
     ...(patch.edgeDockMode !== undefined && { edgeDockMode: geometry.normalizeEdgeDockMode(patch.edgeDockMode) }),
-    ...(patch.edgeDockSide !== undefined && sideChange(current.edgeDockAllDisplays === true, patch.edgeDockSide))
+    ...(patch.edgeDockSide !== undefined && sideChange(current, current.edgeDockAllDisplays === true, patch.edgeDockSide))
   };
 }
 

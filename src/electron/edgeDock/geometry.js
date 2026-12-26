@@ -4,8 +4,11 @@
 // touches Electron, so the whole interaction contract is testable under
 // node:test; edgeDock.js owns the windows and feeds this module cursor reads.
 
-const EDGE_DOCK_SIDES = Object.freeze(['right', 'left']);
+const EDGE_DOCK_SIDES = Object.freeze(['right', 'left', 'bottom']);
 const EDGE_DOCK_DEFAULT_OFFSET = 0.3;
+// Between a bottom rail and the display edge when no system Dock strip is deep
+// enough to centre it in.
+const BOTTOM_EDGE_GAP = 4;
 
 // Rail metrics in DIPs. The rail renderer lays cells out on the same numbers,
 // which is what lets the main process resolve the hovered cell from a cursor
@@ -108,6 +111,12 @@ function normalizeEdgeDockOffset(value) {
   return Math.max(0, Math.min(1, number));
 }
 
+// An offset measures travel along its own edge. The bottom one starts at the
+// right end, clear of the centred system Dock.
+function edgeDockDefaultOffset(side) {
+  return side === 'bottom' ? 1 : EDGE_DOCK_DEFAULT_OFFSET;
+}
+
 // Null keeps the legacy edge placement. A fraction of the available horizontal
 // travel survives resolution, scale and display changes without going offscreen.
 function normalizeEdgeDockFloatingX(value) {
@@ -205,6 +214,34 @@ function unionRect(a, b) {
   };
 }
 
+// The bottom edge is the right edge with the axes swapped, so every placement
+// rule below is written once, for the sides, and flipped here for the bottom.
+function flipRect(rect) {
+  return rect ? { ...rect, x: rect.y, y: rect.x, width: rect.height, height: rect.width } : rect;
+}
+
+function flipPoint(point) {
+  return { x: point.y, y: point.x };
+}
+
+// The bottom rail shares the system Dock's strip, so its edge is the display's.
+function bottomArea(workArea, displayBounds) {
+  const display = displayBounds || workArea;
+  return { ...workArea, height: display.y + display.height - workArea.y };
+}
+
+function asRightEdge({ workArea, displayBounds, railBounds, peekBounds, triggerBounds, ...rest }) {
+  const area = workArea ? flipRect(bottomArea(workArea, displayBounds)) : workArea;
+  return { ...rest, side: 'right', workArea: area, displayBounds: area,
+    railBounds: flipRect(railBounds), peekBounds: flipRect(peekBounds), triggerBounds: flipRect(triggerBounds) };
+}
+
+// Cells lie side by side in a rail too shallow for the full-size ring and its
+// figure, so they use the dense drawing and need only its length.
+function bottomMetrics(metrics) {
+  return { ...metrics, cellHeight: metrics.minCellHeight };
+}
+
 function cellKindsFrom(cellKinds, cellCount) {
   // An explicit list is authoritative, including an empty one: an empty dock is
   // a valid choice, and synthesizing a provider here would reserve a cell the
@@ -248,11 +285,13 @@ function edgeDockCellLayout(workArea, cellKinds, metrics = EDGE_DOCK_METRICS) {
 // would otherwise shrink its rings and type straight back, and only its width
 // would grow. A dock that does not fit even at 100% keeps that density, as it
 // always has.
-function edgeDockFittingScale({ workArea, cellKinds, cellCount, scale }) {
+function edgeDockFittingScale({ workArea, side, cellKinds, cellCount, scale }) {
   const requested = Number(scale) || 1;
   if (!workArea || requested <= 1) return requested;
   const kinds = cellKindsFrom(cellKinds, cellCount);
-  const fits = (value) => !edgeDockCellLayout(workArea, kinds, scaledEdgeDockMetrics(value)).compact;
+  const fits = (value) => !(side === 'bottom'
+    ? edgeDockCellLayout(flipRect(workArea), kinds, bottomMetrics(scaledEdgeDockMetrics(value)))
+    : edgeDockCellLayout(workArea, kinds, scaledEdgeDockMetrics(value))).compact;
   if (fits(requested)) return requested;
   if (!fits(1)) return 1;
   let low = 100;
@@ -265,8 +304,9 @@ function edgeDockFittingScale({ workArea, cellKinds, cellCount, scale }) {
   return low / 100;
 }
 
-function edgeDockCorridorBounds(railBounds, bubbleBounds, slack = 6) {
+function edgeDockCorridorBounds(railBounds, bubbleBounds, slack = 6, side = 'right') {
   if (!railBounds || !bubbleBounds) return null;
+  if (side === 'bottom') return flipRect(edgeDockCorridorBounds(flipRect(railBounds), flipRect(bubbleBounds), slack));
   const bubbleRight = bubbleBounds.x + bubbleBounds.width;
   const railRight = railBounds.x + railBounds.width;
   // Card left of the rail (right-edge dock) or right of it (left-edge dock).
@@ -285,8 +325,14 @@ function railTop(workArea, length, offset, metrics = EDGE_DOCK_METRICS) {
   return Math.round(minY + travel * normalizeEdgeDockOffset(offset));
 }
 
-function edgeDockRailBounds({ workArea, side, offset, floatingX = null, cellCount, cellKinds, metrics = EDGE_DOCK_METRICS }) {
+function edgeDockRailBounds({ workArea, displayBounds = workArea, side, offset, floatingX = null, cellCount, cellKinds, metrics = EDGE_DOCK_METRICS }) {
   if (!workArea) return null;
+  if (side === 'bottom' && floatingX === null) {
+    const rail = flipRect(edgeDockRailBounds(asRightEdge({ workArea, displayBounds, offset, cellCount, cellKinds, metrics: bottomMetrics(metrics) })));
+    const displayBottom = displayBounds.y + displayBounds.height;
+    const centred = (workArea.y + workArea.height + displayBottom - rail.height) / 2;
+    return { ...rail, y: Math.round(Math.min(centred, displayBottom - rail.height - BOTTOM_EDGE_GAP)), cells: { ...rail.cells, compact: true } };
+  }
   const cells = edgeDockCellLayout(workArea, cellKindsFrom(cellKinds, cellCount), metrics);
   const length = Math.min(cells.length, Math.max(0, workArea.height - metrics.screenMargin * 2));
   const x = floatingX !== null
@@ -297,8 +343,9 @@ function edgeDockRailBounds({ workArea, side, offset, floatingX = null, cellCoun
   return { x: Math.round(x), y: railTop(workArea, length, offset, metrics), width: metrics.railWidth, height: length, cells };
 }
 
-function edgeDockPeekBounds({ workArea, side, railBounds, metrics = EDGE_DOCK_METRICS }) {
+function edgeDockPeekBounds({ workArea, displayBounds, side, railBounds, metrics = EDGE_DOCK_METRICS }) {
   if (!workArea || !railBounds) return null;
+  if (side === 'bottom') return flipRect(edgeDockPeekBounds(asRightEdge({ workArea, displayBounds, railBounds, metrics })));
   const x = normalizeEdgeDockSide(side) === 'left'
     ? workArea.x
     : workArea.x + workArea.width - metrics.peekWidth;
@@ -311,6 +358,7 @@ function edgeDockPeekBounds({ workArea, side, railBounds, metrics = EDGE_DOCK_ME
 // `handle` is its current size, fractional mid-growth.
 function edgeDockHandleBounds({ side, peekBounds, handle = null, metrics = EDGE_DOCK_METRICS }) {
   if (!peekBounds) return null;
+  if (side === 'bottom') return flipRect(edgeDockHandleBounds(asRightEdge({ peekBounds, handle, metrics })));
   const width = handle?.width ?? metrics.handleWidth;
   const height = handle?.length ?? metrics.handleLength;
   const x = normalizeEdgeDockSide(side) === 'left' ? peekBounds.x : peekBounds.x + peekBounds.width - width;
@@ -319,6 +367,10 @@ function edgeDockHandleBounds({ side, peekBounds, handle = null, metrics = EDGE_
 
 function edgeDockHandleZones({ side, peekBounds, metrics = EDGE_DOCK_METRICS }) {
   if (!peekBounds) return null;
+  if (side === 'bottom') {
+    const { wake, approach } = edgeDockHandleZones(asRightEdge({ peekBounds, metrics }));
+    return { wake: flipRect(wake), approach: flipRect(approach) };
+  }
   const left = normalizeEdgeDockSide(side) === 'left';
   const zone = (depth, slack) => ({
     x: left ? peekBounds.x : peekBounds.x + peekBounds.width - depth,
@@ -329,9 +381,15 @@ function edgeDockHandleZones({ side, peekBounds, metrics = EDGE_DOCK_METRICS }) 
   return { wake: zone(metrics.wakeDepth, 0), approach: zone(metrics.approachDepth, metrics.approachSlack) };
 }
 
-function edgeDockRefreshBounds({ workArea, displayBounds = workArea, railBounds, metrics = EDGE_DOCK_METRICS }) {
+function edgeDockRefreshBounds({ workArea, displayBounds = workArea, side, railBounds, metrics = EDGE_DOCK_METRICS }) {
   if (!workArea || !railBounds) return null;
   const size = metrics.refreshSize;
+  if (side === 'bottom') {
+    const button = flipRect(edgeDockRefreshBounds(asRightEdge({ workArea, displayBounds, railBounds, metrics })));
+    const reach = Math.round(metrics.shoulder * 0.7) - metrics.refreshGap;
+    // The rail rests at the right end by default, which leaves no room past it.
+    return button.x < railBounds.x + railBounds.width - reach ? { ...button, x: railBounds.x + reach - size } : button;
+  }
   const minY = displayBounds.y + metrics.screenMargin;
   const maxY = displayBounds.y + displayBounds.height - metrics.screenMargin - size;
   // The shoulder reaches the screen edge beyond the visible body. Nest the
@@ -359,6 +417,7 @@ function edgeDockRefreshCorridor(rail, button) {
 // the whole region the rail will occupy, not only the small peek handle.
 function edgeDockTriggerBounds({ workArea, displayBounds, side, railBounds, metrics = EDGE_DOCK_METRICS }) {
   if (!workArea || !railBounds) return null;
+  if (side === 'bottom') return flipRect(edgeDockTriggerBounds(asRightEdge({ workArea, displayBounds, railBounds, metrics })));
   const display = displayBounds || workArea;
   if (normalizeEdgeDockSide(side) === 'left') {
     const x = display.x;
@@ -372,14 +431,20 @@ function edgeDockTriggerBounds({ workArea, displayBounds, side, railBounds, metr
 
 // The trigger strip extended outward past the display edge. It only keeps an
 // open rail; reaching it from the neighbouring display never reveals the rail.
-function edgeDockOvershootBounds({ side, triggerBounds, metrics = EDGE_DOCK_METRICS }) {
+function edgeDockOvershootBounds({ side, triggerBounds, railBounds, metrics = EDGE_DOCK_METRICS }) {
   if (!triggerBounds) return null;
   const depth = metrics.overshootDepth;
+  if (side === 'bottom') {
+    // The capsule floats off the edge; the gap under it must not count as leaving.
+    const y = railBounds.y + railBounds.height;
+    return { ...triggerBounds, y, height: triggerBounds.y + triggerBounds.height + depth - y };
+  }
   const x = normalizeEdgeDockSide(side) === 'left' ? triggerBounds.x - depth : triggerBounds.x;
   return { x, y: triggerBounds.y, width: triggerBounds.width + depth, height: triggerBounds.height };
 }
 
-function edgeDockCellAt(point, railBounds, cellCount, metrics = EDGE_DOCK_METRICS) {
+function edgeDockCellAt(point, railBounds, cellCount, metrics = EDGE_DOCK_METRICS, side = 'right') {
+  if (side === 'bottom') return edgeDockCellAt(flipPoint(point), flipRect(railBounds), cellCount, metrics);
   if (!rectContains(railBounds, point)) return null;
   // Only the column around the marks counts. The rail runs flush to the screen
   // edge, and a pointer parked against that edge is not pointing at a ring.
@@ -401,7 +466,17 @@ function edgeDockBubbleBounds({ railBounds, cellIndex, height, anchorHeight = he
   const bubbleHeight = Math.max(40, Math.round(Number(height) || 0));
   const layout = railBounds.cells || edgeDockCellLayout(null, cellKindsFrom(null, cellIndex + 1), metrics);
   const top = layout.tops[cellIndex] ?? layout.tops[layout.tops.length - 1];
-  const cellCenter = railBounds.y + top + (layout.heights[cellIndex] ?? metrics.cellHeight) / 2;
+  const cellMiddle = top + (layout.heights[cellIndex] ?? metrics.cellHeight) / 2;
+  if (side === 'bottom') {
+    // The tail hangs below the card, so the height carries it and `tailY` runs
+    // along the rail, as it does for the sides.
+    const { bubbleWidth: width, screenMargin: margin } = metrics;
+    const height = bubbleHeight + metrics.bubbleTail;
+    const center = railBounds.x + cellMiddle;
+    const x = Math.round(Math.max(workArea.x + margin, Math.min(workArea.x + workArea.width - width - margin, center - width / 2)));
+    return { x, y: railBounds.y - metrics.bubbleGap - height, width, height, tailY: Math.round(center - x) };
+  }
+  const cellCenter = railBounds.y + cellMiddle;
   const minY = workArea.y + metrics.screenMargin;
   const maxY = workArea.y + workArea.height - bubbleHeight - metrics.screenMargin;
   const centeredHeight = Math.max(40, Math.round(Number(anchorHeight) || 0));
@@ -418,8 +493,21 @@ function edgeDockBubbleBounds({ railBounds, cellIndex, height, anchorHeight = he
 
 // Snap only near an edge; elsewhere keep both axes free. The horizontal grab
 // point is in DIPs, like grabOffsetY, so dragging never recentres the rail.
-function edgeDockPlacementForDrop({ workArea, pointer, metrics = EDGE_DOCK_METRICS, grabOffsetX = metrics.railWidth / 2, grabOffsetY, cellCount, cellKinds }) {
+// `grabOffsetY` runs along the rail and `grabOffsetX` across it, whichever way
+// it lies. `side` is the edge the rail is leaving: in a bottom corner, where
+// both edges are in reach, the rail stays on the one it is on.
+function edgeDockPlacementForDrop({ workArea, displayBounds = workArea, side: from, bottomEdge = false, pointer, metrics = EDGE_DOCK_METRICS, grabOffsetX = metrics.railWidth / 2, grabOffsetY, cellCount, cellKinds }) {
   if (!workArea || !pointer) return null;
+  if (bottomEdge) {
+    const rail = edgeDockRailBounds({ workArea, displayBounds, side: 'bottom', offset: 0, cellCount, cellKinds, metrics });
+    const sideReach = metrics.railWidth + 24;
+    const nearSide = pointer.x < workArea.x + sideReach || pointer.x >= workArea.x + workArea.width - sideReach;
+    if (pointer.y >= rail.y && (from === 'bottom' || !nearSide)) {
+      const travel = workArea.width - rail.width - metrics.screenMargin * 2;
+      const start = pointer.x - Math.min(Number(grabOffsetY) || 0, rail.width);
+      return { side: 'bottom', offset: travel > 0 ? normalizeEdgeDockOffset((start - rail.x) / travel) : edgeDockDefaultOffset('bottom'), floatingX: null };
+    }
+  }
   const side = pointer.x < workArea.x + workArea.width / 2 ? 'left' : 'right';
   const length = Math.min(
     edgeDockCellLayout(workArea, cellKindsFrom(cellKinds, cellCount), metrics).length,
@@ -427,7 +515,7 @@ function edgeDockPlacementForDrop({ workArea, pointer, metrics = EDGE_DOCK_METRI
   );
   const minY = workArea.y + metrics.screenMargin;
   const travel = Math.max(0, workArea.height - length - metrics.screenMargin * 2);
-  const top = pointer.y - (Number(grabOffsetY) || 0);
+  const top = pointer.y - Math.min(Number(grabOffsetY) || 0, length);
   const offset = travel > 0 ? (top - minY) / travel : EDGE_DOCK_DEFAULT_OFFSET;
   const left = pointer.x - grabOffsetX;
   const right = workArea.x + workArea.width - metrics.railWidth;
@@ -627,6 +715,7 @@ module.exports = {
   edgeDockCellAt,
   edgeDockCellLayout,
   edgeDockCorridorBounds,
+  edgeDockDefaultOffset,
   edgeDockFittingScale,
   edgeDockHandleBounds,
   edgeDockHandleZones,

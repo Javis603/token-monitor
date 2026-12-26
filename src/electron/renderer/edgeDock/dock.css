@@ -104,6 +104,9 @@ html.edge-dock-liquid-glass .edge-dock-shape-line { stroke: transparent; }
   transform: translateX(var(--edge-dock-handle-retreat)) scaleY(0.2);
   transition: opacity 110ms ease-out, transform 110ms ease-out;
 }
+.edge-dock-root[data-side="bottom"][data-surface="peek"][data-peek-mode="handle"].is-handle-hidden .edge-dock-shape {
+  transform: translateY(100%) scaleX(0.2);
+}
 
 /* ---- Rail --------------------------------------------------------------- */
 
@@ -170,6 +173,9 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
   border-radius: 12px;
   transition: background-color 140ms ease;
 }
+/* Along the bottom the layout supplies left and width instead. */
+.edge-dock-root[data-side="bottom"] .edge-dock-cell { top: 4px; bottom: 4px; right: auto; height: auto; }
+.edge-dock-root[data-side="bottom"] :is(.edge-dock-stat-label, .edge-dock-stat-value, .edge-dock-stat-cost, .edge-dock-plugin-cell) { max-width: 100%; }
 /* The focused ring's hover glow is shared with the limit meters (styles.css). */
 
 .edge-dock-ring {
@@ -1061,6 +1067,8 @@ html.edge-dock-reduced-motion .edge-dock-session-context-fill { transition: none
   to { transform: none; }
 }
 .edge-dock-root[data-side="left"] { --edge-dock-rail-shift: -14px; }
+/* The bottom capsule touches no edge to slide out from; its window only fades. */
+.edge-dock-root[data-side="bottom"] { --edge-dock-rail-shift: 0px; --edge-dock-unfurl-direction: to right; }
 .edge-dock-root.is-revealing { animation: edge-dock-rail-in 150ms cubic-bezier(0.33, 1, 0.68, 1) both; }
 
 /* An always-visible rail unfurls instead: the main process grows its silhouette
@@ -1069,7 +1077,7 @@ html.edge-dock-reduced-motion .edge-dock-session-context-fill { transition: none
   /* The fade sits in the shoulders, outside the body, so the mask is fully
      opaque over every cell by the last frame and dropping it changes nothing. */
   --edge-dock-unfurl-feather: 24px;
-  mask-image: linear-gradient(to bottom,
+  mask-image: linear-gradient(var(--edge-dock-unfurl-direction, to bottom),
     transparent calc(var(--edge-dock-unfurl-top) - var(--edge-dock-unfurl-feather)),
     #000 var(--edge-dock-unfurl-top),
     #000 var(--edge-dock-unfurl-bottom),

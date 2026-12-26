@@ -13,6 +13,7 @@ const {
   edgeDockBubbleBounds,
   edgeDockCellAt,
   edgeDockCorridorBounds,
+  edgeDockDefaultOffset,
   edgeDockFittingScale,
   edgeDockHandleBounds,
   edgeDockHandleZones,
@@ -64,6 +65,10 @@ const RAIL_UNFURL_PAINT_WAIT_MS = 500;
 
 function offsetY(commands, dy) {
   return dy ? commands.map(command => command.map((value, index) => index > 0 && index % 2 === 0 ? value + dy : value)) : commands;
+}
+
+function offsetX(commands, dx) {
+  return dx ? commands.map(command => command.map((value, index) => index % 2 === 1 ? value + dx : value)) : commands;
 }
 
 function sameRect(a, b) {
@@ -418,6 +423,17 @@ function createDisplayDock(deps, fixedDisplay) {
     try { performHaptic(pattern, performanceTime); } catch (error) { logger(`[edge-dock] haptic feedback failed: ${error.message}`); }
   }
 
+  function onBottom() {
+    const { side, floatingX } = placement();
+    return side === 'bottom' && floatingX === null;
+  }
+
+  // Off the screen edge the rail is a capsule: floating, or in the system
+  // Dock's strip along the bottom.
+  function isCapsule() {
+    return placement().floatingX !== null || onBottom();
+  }
+
   function cellKinds() {
     // Plugin cells take a stat-sized slot: a label over one compact reading.
     return cells.map((cell) => (cell.kind === 'stat' || cell.kind === 'plugin' ? 'stat' : 'provider'));
@@ -428,8 +444,9 @@ function createDisplayDock(deps, fixedDisplay) {
     const current = settings();
     if (fixedDisplay) {
       const displayId = String(fixedDisplay.id);
+      const side = edgeDockSideForMode(current, true);
       return {
-        side: edgeDockSideForMode(current, true), offset: null, floatingX: null,
+        side, offset: edgeDockDefaultOffset(side), floatingX: null,
         ...current.edgeDockDisplayPlacements?.[displayId],
         displayId
       };
@@ -471,9 +488,10 @@ function createDisplayDock(deps, fixedDisplay) {
     const requested = requestedScale();
     const workArea = display()?.workArea || null;
     const kinds = cellKinds();
-    const key = `${requested}:${workArea?.height ?? ''}:${kinds.join(',')}`;
+    const side = onBottom() ? 'bottom' : 'right';
+    const key = `${requested}:${side}:${workArea?.width ?? ''}x${workArea?.height ?? ''}:${kinds.join(',')}`;
     if (key !== scaled.key) {
-      const scale = edgeDockFittingScale({ workArea, cellKinds: kinds, scale: requested });
+      const scale = edgeDockFittingScale({ workArea, side, cellKinds: kinds, scale: requested });
       scaled = { key, scale, metrics: scale === scaled.scale ? scaled.metrics : scaledEdgeDockMetrics(scale) };
     }
     return scaled.scale;
@@ -503,29 +521,40 @@ function createDisplayDock(deps, fixedDisplay) {
   }
 
   function maxCardHeight() {
-    const workArea = display()?.workArea;
-    return workArea ? Math.floor((workArea.height - EDGE_DOCK_METRICS.screenMargin * 2) / bubbleScale()) : null;
+    const current = display();
+    if (!current) return null;
+    const { workArea } = current;
+    const margin = EDGE_DOCK_METRICS.screenMargin;
+    if (!onBottom()) return Math.floor((workArea.height - margin * 2) / bubbleScale());
+    const { bubbleGap, bubbleTail } = bubbleMetrics();
+    return Math.floor((railBounds(current).y - bubbleGap - bubbleTail - workArea.y - margin) / bubbleScale());
+  }
+
+  function railBounds({ workArea, bounds: displayBounds }) {
+    const { side, offset, floatingX } = placement();
+    return edgeDockRailBounds({ workArea, displayBounds, side, offset, floatingX, cellKinds: cellKinds(), metrics: metrics() });
   }
 
   function layout() {
     const current = display();
     if (!current) return null;
-    const { side: dockSide, offset, floatingX } = placement();
-    const workArea = current.workArea;
+    const { side: dockSide, floatingX } = placement();
+    const { workArea, bounds: displayBounds } = current;
     const m = metrics();
-    const rail = edgeDockRailBounds({ workArea, side: dockSide, offset, floatingX, cellKinds: cellKinds(), metrics: m });
+    const rail = railBounds(current);
     const side = floatingX === null ? dockSide : rail.x + rail.width / 2 < workArea.x + workArea.width / 2 ? 'left' : 'right';
     const cardSpace = side === 'left' ? workArea.x + workArea.width - rail.x - rail.width : rail.x - workArea.x;
     const bm = bubbleMetrics();
-    const bubbleWidth = Math.min(bm.bubbleWidth, cardSpace - bm.bubbleGap - bm.bubbleTail - bm.screenMargin);
-    const peek = edgeDockPeekBounds({ workArea, side, railBounds: rail, metrics: m });
+    const bubbleWidth = Math.min(bm.bubbleWidth, side === 'bottom' ? workArea.width - bm.screenMargin * 2
+      : cardSpace - bm.bubbleGap - bm.bubbleTail - bm.screenMargin);
+    const peek = edgeDockPeekBounds({ workArea, displayBounds, side, railBounds: rail, metrics: m });
     // The handle as drawn takes the pointer; the resting handle alone decides the
     // fast reveal, so how soon the rail opens never depends on how far the
     // handle has grown under the pointer.
     const handle = edgeDockHandleBounds({ side, peekBounds: peek, handle: handleSize(), metrics: m });
     const restingHandle = edgeDockHandleBounds({ side, peekBounds: peek, metrics: m });
-    const trigger = edgeDockTriggerBounds({ workArea, displayBounds: current.bounds, side, railBounds: rail, metrics: m });
-    const overshoot = edgeDockOvershootBounds({ side, triggerBounds: trigger, metrics: m });
+    const trigger = edgeDockTriggerBounds({ workArea, displayBounds, side, railBounds: rail, metrics: m });
+    const overshoot = edgeDockOvershootBounds({ side, triggerBounds: trigger, railBounds: rail, metrics: m });
     const zones = edgeDockHandleZones({ side, peekBounds: peek, metrics: m });
     const height = Math.round(Math.min(bubbleHeight, maxCardHeight() ?? Infinity) * bubbleScale());
     const historyAnchor = bubblePlaced?.cellId === cells[bubbleCell]?.id ? bubblePlaced?.historyAnchor : undefined;
@@ -534,7 +563,7 @@ function createDisplayDock(deps, fixedDisplay) {
         anchorHeight: historyAnchor === undefined ? height : Math.round(historyAnchor * bubbleScale()),
         workArea, side, metrics: { ...bm, bubbleWidth } })
       : null;
-    const refresh = edgeDockRefreshBounds({ workArea, displayBounds: current.bounds, railBounds: rail, metrics: m });
+    const refresh = edgeDockRefreshBounds({ workArea, displayBounds, side, railBounds: rail, metrics: m });
     return { displayId: current.id, side, workArea, rail, peek, handle, restingHandle, trigger: floatingX === null ? trigger : null, overshoot: floatingX === null ? overshoot : null, wake: floatingX === null ? zones?.wake || null : null, approach: floatingX === null ? zones?.approach || null : null, bubble, bubbleWidth, refresh };
   }
 
@@ -669,7 +698,7 @@ function createDisplayDock(deps, fixedDisplay) {
     const win = windows.rail;
     if (platform !== 'darwin' || !alive(win)) return;
     let takesPointer = visibleTargets.rail;
-    if (takesPointer && !drag && (placement().floatingX !== null || railMotion)
+    if (takesPointer && !drag && (isCapsule() || railMotion)
       && !(railPointerMode === 'capture' && primaryButtonDown() === true)) {
       const bounds = win.getBounds();
       const point = screen.getCursorScreenPoint();
@@ -1091,10 +1120,13 @@ function createDisplayDock(deps, fixedDisplay) {
       };
       return { closed: peekCommands(options), outline: peekCommands({ ...options, open: true }) };
     }
-    const length = railBodyLength(bounds.height);
-    const dy = (bounds.height - length) / 2;
-    const options = { width: bounds.width, height: length, side, floatingProgress: railMorphProgress(), shoulder: m.shoulder, radius: m.railRadius };
-    return { closed: offsetY(railCommands(options), dy), outline: offsetY(railCommands({ ...options, open: true }), dy) };
+    const extent = railExtent(bounds);
+    const length = railBodyLength(extent);
+    const shift = side === 'bottom' ? offsetX : offsetY;
+    const options = { ...(side === 'bottom' ? { width: length, height: bounds.height } : { width: bounds.width, height: length }),
+      side, floatingProgress: railMorphProgress(), shoulder: m.shoulder, radius: m.railRadius };
+    const inset = (extent - length) / 2;
+    return { closed: shift(railCommands(options), inset), outline: shift(railCommands({ ...options, open: true }), inset) };
   }
 
   // Moves a surface and, when its silhouette changed, re-derives the shape: the
@@ -1125,7 +1157,7 @@ function createDisplayDock(deps, fixedDisplay) {
       if (fixedHost) fixedHostRequests.set(win, { displayKey, request, readback: win.getBounds() });
     }
     const side = layout()?.side || placement().side;
-    const key = `${displayKey}:${side}:${surface === 'rail' ? `${railMorphProgress()}${railUnfurl ? `:u${railBodyLength(height)}` : ''}` : ''}:${width}x${height}:${bounds.tailY ?? ''}:${bounds.cardY ?? ''}:${bounds.cardHeight ?? ''}:${bounds.contentY ?? ''}:${bounds.contentHeight ?? ''}:${surface === 'peek' ? `${peekMode}${peekMode === 'handle' ? `:${handleSize().width}x${handleSize().length}` : ''}` : ''}`;
+    const key = `${displayKey}:${side}:${surface === 'rail' ? `${railMorphProgress()}${railUnfurl ? `:u${railBodyLength(railExtent(bounds))}` : ''}` : ''}:${width}x${height}:${bounds.tailY ?? ''}:${bounds.cardY ?? ''}:${bounds.cardHeight ?? ''}:${bounds.contentY ?? ''}:${bounds.contentHeight ?? ''}:${surface === 'peek' ? `${peekMode}${peekMode === 'handle' ? `:${handleSize().width}x${handleSize().length}` : ''}` : ''}`;
     const staged = bounds.staged === true;
     const wasStaged = shapes[surface]?.staged === true;
     const shapeKey = staged ? key + 'moving' : key;
@@ -1140,8 +1172,8 @@ function createDisplayDock(deps, fixedDisplay) {
     if (surface === 'rail' && platform === 'darwin') railHitPolygons = toPolygons(closed);
     shapes[surface] = { key: shapeKey, width, height, d: toSvgPath(closed), outline: toSvgPath(outline),
       ...(staged ? { staged } : {}),
-      ...(surface === 'rail' && railUnfurl ? { body: railBody(height) } : {}),
-      ...(surface === 'bubble' ? { contentBounds: { y: bounds.cardY, height: bounds.cardHeight },
+      ...(surface === 'rail' && railUnfurl ? { body: railBody(railExtent(bounds)) } : {}),
+      ...(surface === 'bubble' ? { contentBounds: { y: bounds.cardY, height: bounds.cardHeight - (side === 'bottom' ? bubbleMetrics().bubbleTail : 0) },
         contentTarget: { y: bounds.contentY, height: bounds.contentHeight } } : {}) };
     // Chromium presents the sent shape after the native underlay. While
     // moving, give the helper the preceding frame. Flush on entry or rest.
@@ -1224,7 +1256,7 @@ function createDisplayDock(deps, fixedDisplay) {
   }
 
   function railMorphProgress() {
-    const target = placement().floatingX === null ? 0 : 1;
+    const target = isCapsule() ? 1 : 0;
     return railMotion ? railMotion.from + (target - railMotion.from) * railMotionEase() : target;
   }
 
@@ -1232,6 +1264,10 @@ function createDisplayDock(deps, fixedDisplay) {
     clearInterval(railMotionTimer);
     railMotionTimer = null;
     railMotion = null;
+  }
+
+  function railExtent(bounds) {
+    return onBottom() ? bounds.width : bounds.height;
   }
 
   // The silhouette's length while unfurling, in quarter pixels like the handle's
@@ -1664,8 +1700,8 @@ function createDisplayDock(deps, fixedDisplay) {
           inWake: !revealed && rectContains(current.wake, point) && primaryButtonDown() === false,
           inRail: revealed && (rectContains(current.rail, point) || inRefresh || inRefreshCorridor),
           inBubble: inSpendTooltip || Boolean(bubbleRect && rectContains(bubbleRect, point)),
-          inCorridor: Boolean(bubbleRect && rectContains(edgeDockCorridorBounds(current.rail, bubbleRect), point)),
-          cellIndex: revealed ? edgeDockCellAt(point, current.rail, cells.length, metrics()) : null
+          inCorridor: Boolean(bubbleRect && rectContains(edgeDockCorridorBounds(current.rail, bubbleRect, undefined, current.side), point)),
+          cellIndex: revealed ? edgeDockCellAt(point, current.rail, cells.length, metrics(), current.side) : null
         };
         const enteredRail = input.inRail && !pointerOnRail;
         pointerOnRail = input.inRail;
@@ -1725,30 +1761,43 @@ function createDisplayDock(deps, fixedDisplay) {
     // size than the one it is leaving; the grab point is kept in page units so
     // it stays under the pointer at either size.
     const workArea = targetDisplay?.workArea || current.workArea;
-    const scale = edgeDockFittingScale({ workArea, cellKinds: cellKinds(), scale: requestedScale() });
-    const next = edgeDockPlacementForDrop({
-      workArea,
-      pointer: point,
-      grabOffsetX: drag.grabOffsetX * scale,
-      grabOffsetY: drag.grabOffsetY * scale,
-      cellKinds: cellKinds(),
-      metrics: scaledEdgeDockMetrics(scale)
-    });
-    if (!next) return;
-    next.displayId = normalizeEdgeDockDisplayId(targetDisplay?.id);
     const previous = placement();
+    const place = (side) => {
+      const scale = edgeDockFittingScale({ workArea, side, cellKinds: cellKinds(), scale: requestedScale() });
+      return edgeDockPlacementForDrop({
+        workArea,
+        displayBounds: targetDisplay?.bounds,
+        side: previous.side,
+        // The Windows taskbar fills this strip.
+        bottomEdge: platform === 'darwin',
+        pointer: point,
+        grabOffsetX: drag.grabOffsetX * scale,
+        grabOffsetY: drag.grabOffsetY * scale,
+        cellKinds: cellKinds(),
+        metrics: scaledEdgeDockMetrics(scale)
+      });
+    };
+    let next = place(previous.side);
+    if (!next) return;
+    const turned = (next.side === 'bottom') !== (previous.side === 'bottom');
+    if (turned) next = place(next.side);
+    next.displayId = normalizeEdgeDockDisplayId(targetDisplay?.id);
     const from = railMorphProgress();
     const changedMode = (next.floatingX === null) !== (previous.floatingX === null);
     const changedSide = next.side !== previous.side || next.displayId !== previous.displayId || changedMode;
     placementOverride = next;
-    if (changedMode) animateRailPlacement(from, windows.rail.getBounds().x);
+    // Turning the rail resizes its window, so there is no shape to morph between.
+    if (turned) cancelRailMotion();
+    else if (changedMode) animateRailPlacement(from, windows.rail.getBounds().x);
     positionRail();
     if (changedSide) render('rail');
   }
 
   function handleDragStart(grabOffsetY, grabOffsetX, gestureId) {
     if (!railVisible) return;
-    drag = { gestureId, grabOffsetX: Number.isFinite(grabOffsetX) ? Math.max(0, grabOffsetX) : EDGE_DOCK_METRICS.railWidth / 2, grabOffsetY: Math.max(0, Number(grabOffsetY) || 0), startedAt: Date.now() };
+    // Kept as across (X) and along (Y) the rail, so they survive it turning.
+    const [across, along] = onBottom() ? [grabOffsetY, grabOffsetX] : [grabOffsetX, grabOffsetY];
+    drag = { gestureId, grabOffsetX: Number.isFinite(across) ? Math.max(0, across) : EDGE_DOCK_METRICS.railWidth / 2, grabOffsetY: Math.max(0, Number(along) || 0), startedAt: Date.now() };
     placementOverride = placement();
     hideBubble();
     syncRefresh();

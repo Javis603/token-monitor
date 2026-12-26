@@ -23,12 +23,18 @@
     });
   }
 
+  // The bottom edge is the right edge with the axes swapped.
+  function flipAxes(commands) {
+    return commands.map(([op, ...points]) => [op, ...points.map((_, index) => points[index ^ 1])]);
+  }
+
   // A rail flush with the screen edge whose body flows into that edge through
   // two concave shoulders, so it reads as growing out of the display rather
   // than floating next to it. Drawn for the right edge and mirrored for the left.
   // The first and last points sit on the screen edge; `open: true` drops the
   // closing segment so an outline is never stroked along the display edge.
   function railCommands({ width, height, side = 'right', shoulder, radius, open = false, floating = false, floatingProgress = floating ? 1 : 0 }) {
+    if (side === 'bottom') return flipAxes(railCommands({ width: height, height: width, shoulder, radius, open, floatingProgress }));
     const w = width;
     const h = height;
     const s = Math.max(0, Math.min(shoulder, h / 2));
@@ -73,6 +79,7 @@
   // grow. Drawn for the right edge and mirrored for the left; `open: true` drops
   // the segment along the display edge, as the rail's outline does.
   function peekCommands({ width, height, side = 'right', open = false, handleWidth = width, handleLength = height }) {
+    if (side === 'bottom') return flipAxes(peekCommands({ width: height, height: width, open, handleWidth, handleLength }));
     const w = width;
     const x = w - Math.min(handleWidth, w);
     const top = Math.max(0, (height - handleLength) / 2);
@@ -92,8 +99,10 @@
 
   // A rounded card with a broad-necked tail pointing at the rail. `tailY` is the
   // tip's offset from the top; it is clamped so the neck never runs into a
-  // corner. Drawn with the tail on the right and mirrored for a left rail.
+  // corner. Drawn with the tail on the right and mirrored for a left rail; above
+  // a bottom rail it points down and `tailY` is its offset from the left.
   function bubbleCommands({ width, height, side = 'right', tail, tailY, neck, radius }) {
+    if (side === 'bottom') return flipAxes(bubbleCommands({ width: height, height: width, tail, tailY, neck, radius }));
     const bw = width - tail;
     // Leave the point inside the BrowserWindow. A tip exactly on its outer edge
     // clips half of the antialiased outline and leaves a notch on both Chromium

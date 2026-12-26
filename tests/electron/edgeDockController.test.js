@@ -4205,3 +4205,78 @@ test('always-visible refresh peek hides Liquid Glass after fade-out and restores
   assert.equal(glassVisibleAtFirstOpacity, true);
   assert.equal(peek.opacity, 1);
 });
+
+const DOCK_DISPLAY = { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 1200, height: 900 }, workArea: { x: 0, y: 25, width: 1200, height: 795 } };
+
+test('a bottom rail lies in the system Dock strip and opens its card upward', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ platform: 'darwin', displays: [DOCK_DISPLAY], settings: { edgeDockSide: 'bottom', edgeDockOffset: 1 } });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail'), bubble = fixture.windowFor('bubble');
+  assert.deepEqual([rail.bounds.height, rail.bounds.y, rail.bounds.x + rail.bounds.width], [64, 828, 1192]);
+  const payload = sentPayload(rail, 'rail');
+  assert.deepEqual([payload.side, payload.cellLayout.compact], ['bottom', true]);
+  fixture.screen.point = { x: rail.bounds.x + payload.cellLayout.tops[1] + 20, y: 860 };
+  advance(400);
+  const report = (height) => fixture.ipcMain.emit('edgeDock:bubbleSize', { sender: bubble.webContents }, { cellId: 'codex', height });
+  report(200);
+  assert.equal(sentPayload(bubble, 'bubble').cell.id, 'codex');
+  assert.equal(bubble.bounds.y + bubble.bounds.height + 4, rail.bounds.y);
+  assert.equal(bubble.bounds.height, 212, 'the window carries the tail below the card');
+  assert.equal(sentPayload(bubble, 'bubble').shape.contentBounds.height, 200);
+  report(5000);
+  advance(1000);
+  assert.equal(bubble.bounds.y, DOCK_DISPLAY.workArea.y + 8, 'a tall card stops at the top of the work area');
+});
+
+test('an auto-hiding bottom rail opens from the display edge and survives the gap under it', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ platform: 'darwin', displays: [DOCK_DISPLAY], settings: { edgeDockMode: 'autoHide', edgeDockSide: 'bottom', edgeDockOffset: 1 } });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail'), peek = fixture.windowFor('peek');
+  assert.deepEqual([peek.bounds.width, peek.bounds.height, peek.bounds.y], [88, 10, 890]);
+  fixture.screen.point = { x: 1000, y: 840 };
+  advance(1000);
+  assert.equal(rail.opacity, 0, 'the rest of the Dock strip does not open it');
+  fixture.screen.point = { x: 1050, y: 899 };
+  advance(600);
+  assert.equal(rail.opacity, 1);
+  fixture.screen.point = { x: 1050, y: 894 };
+  advance(1000);
+  assert.equal(rail.opacity, 1);
+  fixture.screen.point = { x: 300, y: 300 };
+  advance(1000);
+  assert.equal(rail.opacity, 0);
+});
+
+test('a drag turns the rail into the bottom strip and back on macOS only', () => {
+  for (const platform of ['darwin', 'win32']) {
+    const fixture = createFixture({ platform, displays: [DOCK_DISPLAY], primaryButtonDown: () => true });
+    const rail = fixture.windowFor('rail');
+    const drag = (point, grab) => {
+      fixture.ipcMain.emit('edgeDock:dragStart', { sender: rail.webContents }, { ...grab, gestureId: 1 });
+      fixture.screen.point = point;
+      fixture.ipcMain.emit('edgeDock:dragEnd', { sender: rail.webContents }, { gestureId: 1, releasePoint: point });
+    };
+    drag({ x: 500, y: 870 }, { grabOffsetX: 32, grabOffsetY: 60 });
+    if (platform === 'win32') {
+      assert.notEqual(fixture.settings.edgeDockSide, 'bottom');
+      fixture.controller.stop();
+      continue;
+    }
+    assert.deepEqual([fixture.settings.edgeDockSide, fixture.settings.edgeDockFloatingX], ['bottom', null]);
+    assert.deepEqual([rail.bounds.x, rail.bounds.y, rail.bounds.height], [440, 828, 64]);
+    assert.equal(sentPayload(rail, 'rail').side, 'bottom');
+    drag({ x: 1190, y: 400 }, { grabOffsetX: 60, grabOffsetY: 32 });
+    assert.equal(fixture.settings.edgeDockSide, 'right');
+    assert.deepEqual([rail.bounds.x, rail.bounds.y, rail.bounds.width], [1136, 340, 64]);
+    fixture.controller.stop();
+  }
+});
+
+test('all-displays mode starts an unplaced bottom rail at the right end', (t) => {
+  const fixture = createFixture({ platform: 'darwin', displays: [DOCK_DISPLAY], settings: { edgeDockAllDisplays: true, edgeDockAllDisplaysSide: 'bottom' } });
+  t.after(() => fixture.controller.stop());
+  const { bounds } = fixture.windowFor('rail');
+  assert.equal(bounds.x + bounds.width, 1192);
+});

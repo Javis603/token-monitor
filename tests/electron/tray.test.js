@@ -600,6 +600,21 @@ test('tray context menu offers edge dock controls only where the dock is support
   ]);
 });
 
+test('the tray offers the bottom edge only on macOS', () => {
+  const sides = (platform) => {
+    const patches = [];
+    const dock = buildTrayMenuTemplate({ platform,
+      state: { trayContent: 'tokens', windowBehavior: 'floating', edgeDockSupported: true, edgeDockSide: 'bottom' },
+      onSetEdgeDock: (patch) => patches.push(patch)
+    }).find((item) => item.label === 'Edge Dock');
+    const items = dock.submenu.slice(6);
+    items.at(-1).click();
+    return { labels: items.map((item) => item.label), checked: items.at(-1).checked, patches };
+  };
+  assert.deepEqual(sides('darwin'), { labels: ['Left', 'Right', 'Bottom'], checked: true, patches: [{ edgeDockSide: 'bottom' }] });
+  assert.deepEqual(sides('win32').labels, ['Left', 'Right']);
+});
+
 test('tray context menu exposes refresh progress and current window mode', () => {
   const template = buildTrayMenuTemplate({
     state: { refreshing: true, trayContent: 'tokens', trayMode: false, windowBehavior: 'desktop' }

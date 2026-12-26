@@ -10,7 +10,7 @@ const {
   trayShowsTitle
 } = require('../shared/trayText');
 const { codexAccountDisplayLabel } = require('./renderer/accountIdentity');
-const { EDGE_DOCK_MODES, normalizeEdgeDockMode } = require('./edgeDock/geometry');
+const { EDGE_DOCK_MODES, normalizeEdgeDockMode, normalizeEdgeDockSide } = require('./edgeDock/geometry');
 const { normalizeNotchHoverAction } = require('./notch/preferences.mts');
 const { translate: translateMessage } = require('./renderer/i18n');
 
@@ -331,7 +331,8 @@ function buildTrayMenuTemplate(options = {}) {
   const edgeDockItem = state.edgeDockSupported ? (() => {
     const setDock = callback('onSetEdgeDock');
     const mode = normalizeEdgeDockMode(state.edgeDockMode);
-    const side = state.edgeDockSide === 'left' ? 'left' : 'right';
+    const side = normalizeEdgeDockSide(state.edgeDockSide);
+    const sides = platform === 'darwin' ? ['left', 'right', 'bottom'] : ['left', 'right'];
     return {
       label: t('trayMenu.edgeDock'),
       submenu: [
@@ -349,8 +350,8 @@ function buildTrayMenuTemplate(options = {}) {
           click: () => setDock({ edgeDockMode: value })
         })),
         { type: 'separator' },
-        ...[['left', 'settings.edgeDockSide.left'], ['right', 'settings.edgeDockSide.right']].map(([value, labelKey]) => ({
-          label: t(labelKey),
+        ...sides.map((value) => ({
+          label: t(`settings.edgeDockSide.${value}`),
           type: 'radio',
           checked: side === value,
           click: () => setDock({ edgeDockSide: value })
