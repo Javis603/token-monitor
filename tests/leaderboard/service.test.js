@@ -1209,6 +1209,48 @@ test('a sudden jump at the start of a month is compared with the month before', 
   assert.equal((await service.upload(key, [source(A, usage(6e9, '2026-06-01'))])).body.status, 'review');
 });
 
+test('a growing account gets the same surge decision on a first import and a daily upload', async (t) => {
+  const service = await createService(t);
+  const past = Array.from({ length: 90 }, (_, i) => usage(i < 60 ? 1e8 : 1e9,
+    new Date(Date.UTC(2026, 11, 23 - 90 + i)).toISOString().slice(0, 10)));
+  const first = await service.join(1, 'ann', A);
+  const daily = await service.join(2, 'bob', B);
+  await service.upload(daily, [source(B, ...past)]);
+  service.advance(300);
+  assert.equal((await service.upload(first, [source(A, ...past, usage(6e9))])).body.status, 'ok');
+  assert.equal((await service.upload(daily, [source(B, usage(6e9))])).body.status, 'ok');
+
+  service.advance(300);
+  for (const [id, key, device] of [[1, first, A], [2, daily, B]]) {
+    assert.equal((await service.upload(key, [source(device, usage(21e9))])).body.status, 'review');
+    assert.match((await service.review(id)).opened.text, /用了 21B，約為平日 1B 的 21 倍/);
+  }
+});
+
+test('surge history crosses idle months and skips message-only days', async (t) => {
+  const service = await createService(t);
+  const old = Array.from({ length: 7 }, (_, i) => usage(1e8, `2026-03-0${i + 1}`));
+  const empty = Array.from({ length: 12 }, (_, i) => usage(0, `2026-12-${i + 10}`));
+  for (const [id, device, count] of [[1, A, 6], [2, B, 7]]) {
+    const key = await service.join(id, 'person' + id, device);
+    await service.upload(key, [source(device, ...old.slice(0, count), ...empty)]);
+    service.advance(300);
+    const result = await service.upload(key, [source(device, usage(6e9))]);
+    assert.equal(result.body.status, count === 7 ? 'review' : 'ok');
+  }
+  assert.match((await service.review(2)).opened.text, /用了 6B，約為平日 100M 的 60 倍/);
+});
+
+test('a surge must exceed both 5B and 20 times the median of preceding active days', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const past = Array.from({ length: 7 }, (_, i) => usage(i < 4 ? 2e8 : 4e8, `2026-12-0${i + 1}`));
+  const send = async (...days) => (await service.upload(key, [source(A, ...days)])).body.status;
+  assert.equal(await send(...past, usage(5e9, '2026-12-08'), usage(6e9)), 'ok');
+  service.advance(300);
+  assert.equal(await send(usage(6e9 + 10)), 'review');
+});
+
 test('a sudden jump and rewritten old days are both held for review', async (t) => {
   const service = await createService(t);
   const normal = Array.from({ length: 10 }, (_, index) => usage(1e8, `2026-12-${String(index + 1).padStart(2, '0')}`));
