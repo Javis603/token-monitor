@@ -1383,6 +1383,25 @@ test('Home prioritizes and highlights exhausted plugin balances without a meter'
   }
 });
 
+test('Home keeps negative plugin balances exhausted and ahead of healthy limits', () => {
+  const { normalizeReading } = require('../../src/electron/plugins/limits');
+  const { homeLimitAccountsForProviders } = require('../../src/electron/renderer/homeOverview');
+  const provider = 'plugin:acme:credits';
+  const providerOptions = [{ id: 'claude', label: 'Claude' }, { id: provider, label: 'Acme' }];
+  const claude = { provider: 'claude', status: 'ok', windows: [{ kind: 'weekly', remainingPercent: 72 }] };
+
+  for (const creditsDisplay of ['percent', 'balance']) {
+    const credit = normalizeReading({ status: 'ok', windows: [{
+      kind: 'billing', metric: 'credits', label: 'Credits', currency: 'USD', remaining: -1, limit: 200, creditsDisplay
+    }] }, provider);
+    const rows = homeLimitAccountsForProviders({ providers: [claude, credit], providerOptions });
+    assert.equal(rows[0].providerId, provider, creditsDisplay);
+    assert.equal(rows[0].lowestRemaining, 0);
+    const home = renderHomeLimitFixture(rows, { homeLimitDisplayMode: 'rows', showHomeLimitBars: true });
+    assert.equal(home.find('home-list-value').classList.contains('home-limit-value-critical'), true);
+  }
+});
+
 test('Home renders Ollama included quota before balance on separate rows with the shared tooltip', () => {
   const { parseOllamaBalance } = require('../../src/shared/providers/ollama/limits');
   const { homeLimitAccounts } = require('../../src/electron/renderer/homeOverview');

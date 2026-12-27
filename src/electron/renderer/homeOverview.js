@@ -131,8 +131,9 @@
   }
 
   function limitStatusPercent(window) {
-    // A known empty plugin balance is exhausted even when its meter is hidden.
-    return window.remainingPercent ?? (window.creditsDisplay && window.remaining === 0 ? 0 : null);
+    // A non-positive plugin balance is exhausted even when its meter is hidden.
+    const exhausted = window.creditsDisplay && Number.isFinite(window.remaining) && window.remaining <= 0;
+    return window.remainingPercent ?? (exhausted ? 0 : null);
   }
 
   function limitWarning(remainingPercent) {
