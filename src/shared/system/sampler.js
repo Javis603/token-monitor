@@ -32,7 +32,7 @@ function createSampler(source = platform()) {
   let tasks = new Map();
   let busy = NaN, idle = NaN;
   /** @type {{gpu?:number,gpus?:Gpu[],read?:number|null,write?:number|null}} */
-  let io = {};
+  let cachedIo = {};
   function sample(now = performance.now(), needIo = true) {
     const c = source.counters();
     const times = c.ticks ?? os.cpus().reduce((a,{times:t}) => {
@@ -46,9 +46,11 @@ function createSampler(source = platform()) {
     const ms = now-last;
     if (needIo && source.io && now-lastIO >= 1900) {
       const d = source.io();
-      io = { gpu:d.gpu,gpus:d.gpus,read:rate(d.read,disk.read,now-lastIO),write:rate(d.write,disk.write,now-lastIO) };
+      cachedIo = { gpu:d.gpu,gpus:d.gpus,read:rate(d.read,disk.read,now-lastIO),write:rate(d.write,disk.write,now-lastIO) };
       disk = d; lastIO = now;
     }
+    // Compact polls leave gaps in history without discarding the disk baseline.
+    const io = needIo ? cachedIo : {};
     const ram = c.ram ?? total-os.freemem();
     const row = { cpu, total, ram:Math.min(total,Math.max(0,ram)),
       rx:c.rates?.rx ?? rate(c.rx,previous.rx,ms), tx:c.rates?.tx ?? rate(c.tx,previous.tx,ms),

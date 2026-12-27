@@ -76,6 +76,35 @@ test('sampler skips disk and GPU reads when the surface does not need them', () 
   sampler.sample(5000,true);
   assert.equal(ioReads,1);
 });
+test('CPU-only history leaves a gap between full readings without losing disk baselines',async t=>{
+  let now=0, reads=0;
+  t.mock.method(performance,'now',()=>now);
+  t.mock.method(Date,'now',()=>100000+now);
+  const sampler=createSampler({counters:()=>({}),io:()=>{
+    reads++;
+    return {gpu:90,gpus:[{id:'a',busy:90}],read:now*2,write:now};
+  }});
+  const monitor=createMonitor(()=>({deviceId:'local',share:false}),fetch,()=>sampler);
+  t.after(()=>monitor.close());
+  await monitor.snapshot();
+  now=2000;
+  await monitor.snapshot();
+  now=3000;
+  assert.equal((await monitor.snapshot(false,false,0,false)).local.read,2000);
+  now=4000;
+  await monitor.snapshot(false,false,0,false);
+  now=5000;
+  await monitor.snapshot(false,false,0,false);
+  assert.equal(reads,2);
+  now=6000;
+  const {history,local}=await monitor.snapshot();
+  assert.equal(history.length,6);
+  for (const row of history.slice(3,5)) {
+    assert.deepEqual([row.gpu,row.gpus,row.read,row.write],[null,undefined,null,null]);
+  }
+  assert.equal(reads,3);
+  assert.deepEqual([local.gpu,local.read,local.write],[90,2000,1000]);
+});
 test('per-process GPU comes from OS rates or cumulative GPU time', () => {
   let n=0;
   const sampler = createSampler({
