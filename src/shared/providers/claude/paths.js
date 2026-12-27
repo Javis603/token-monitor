@@ -48,8 +48,8 @@ function claudeExtraSessionRoots(options = {}) {
 // written, because a second profile can link `projects/` to the primary one
 // while keeping its own registry.
 function claudeConfigDirs(options = {}) {
-  const extra = claudeExtraSessionRoots(options).map((dir) => (
-    ['projects', 'transcripts'].includes(path.basename(dir)) ? path.dirname(dir) : dir));
+  const lane = (options.platform || process.platform) === 'win32' ? /^(projects|transcripts)$/i : /^(projects|transcripts)$/;
+  const extra = claudeExtraSessionRoots(options).map((dir) => (lane.test(path.basename(dir)) ? path.dirname(dir) : dir));
   return [...new Set([path.resolve(resolveClaudeConfigDir(options)), ...extra])];
 }
 

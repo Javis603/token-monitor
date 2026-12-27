@@ -334,6 +334,15 @@ for (const [label, extraRoot] of [['config dir', ''], ['projects dir', 'projects
   });
 }
 
+test('a Windows projects path finds its profile whatever its case', () => {
+  const profile = path.resolve('/profiles/work');
+  const targets = (platform, name) => activity.activityWatchTargets({
+    homeDir: path.resolve('/home'), env: {}, platform, customScanPaths: { claude: [path.join(profile, name)] }
+  }).slice(1).map((row) => row.target);
+  assert.deepEqual(targets('win32', 'PROJECTS'), [path.join(profile, 'sessions')]);
+  assert.deepEqual(targets('linux', 'PROJECTS'), [path.join(profile, 'PROJECTS', 'sessions')]);
+});
+
 test('a missing extra profile leaves the primary registry readable', async (t) => {
   const f = fixture(t);
   f.write();
