@@ -450,7 +450,7 @@ function paintTotals() {
   if (ranking?.rows && !ranking.people) return put(holder, h("p", {}, app("leaderboard.empty")));
   if (!ranking?.rows && !ranking?.failed && holder.childElementCount) return;
   const total = (label, value) => h("div", {}, h("span", {}, label), h("b", {}, ranking?.rows ? value() : ranking?.failed ? "—" : ghost("is-figure")));
-  put(holder, total(app("leaderboard.sort.tokens"), () => tokens(ranking.tokens)), total(say("estimated"), () => cost(ranking.cost)), total(say("members"), () => count(ranking.people)));
+  put(holder, total(app("leaderboard.sort.tokens"), () => tokens(ranking.tokens)), total(say("estimated"), () => view.costSummary(document, cost, ranking.cost)), total(say("members"), () => count(ranking.people)));
 }
 
 const LEGEND_TOOLS = 6;
@@ -783,7 +783,7 @@ function paintPerson() {
   const difference = own && standing && !mine ? standing[state.sort] - own[state.sort] : 0;
   const focused = holder.contains(document.activeElement) ? document.activeElement.dataset.focus || document.activeElement.dataset.id : "";
   put(holder, close,
-    h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, nameOf(detail), liveNote(detail)), h("p", {}, githubLink(detail))), totalList([tokens(totals.tokens), cost(totals.cost), tokens(totals.messages)]), actions),
+    h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, nameOf(detail), liveNote(detail)), h("p", {}, githubLink(detail))), totalList([tokens(totals.tokens), view.costSummary(document, cost, totals.cost), tokens(totals.messages)]), actions),
     h("div", { class: "lb-now" }, h("div", { class: "lb-standing" },
       h("div", {}, h("span", {}, title()), h("strong", {}, standing ? count(standing.rank) : "—", standing ? h("small", {}, `/ ${count(standing.people)}`) : null, standing?.move ? move(standing.move) : null)),
       SORTS.map(id => h("div", {}, h("span", {}, app(`leaderboard.sort.${id}`)), h("b", {}, standing ? amount(standing, id) : "—"))),
@@ -929,9 +929,10 @@ function showTip(target) {
   tip.showPopover();
   const box = target.getBoundingClientRect();
   const left = Math.min(Math.max(8, box.left + box.width / 2 - tip.offsetWidth / 2), document.documentElement.clientWidth - tip.offsetWidth - 8);
-  const above = box.top - tip.offsetHeight - 8;
+  const group = target.closest(".lb-totals, .lb-total")?.getBoundingClientRect() ?? box;
+  const above = group.top - tip.offsetHeight - 8;
   tip.style.left = `${left}px`;
-  tip.style.top = `${above > 70 ? above : box.bottom + 8}px`;
+  tip.style.top = `${above > 70 && !target.closest(".lb-totals") ? above : group.bottom + 8}px`;
 }
 
 /** Makes a chart one stop for the keyboard. Its days are read with the arrow keys, `across` of them to the side. */
@@ -953,9 +954,11 @@ const figureAt = ({ target }) => [...document.querySelectorAll("#lbPerson .lb-st
 function setupTips() {
   document.addEventListener("pointerover", event => showTip(event.target.closest?.(TIPPED)));
   document.addEventListener("focusin", event => {
+    if (event.target.matches(".leaderboard-cost")) return showTip(event.target);
     if (event.target.dataset.across && event.target.matches(":focus-visible")) stepTo(event.target, Number(event.target.getAttribute("aria-valuenow") ?? Infinity));
   });
   document.addEventListener("focusout", event => {
+    if (event.target.matches(".leaderboard-cost")) return hideTip();
     if (!event.target.dataset.across) return;
     event.target.querySelector(".is-at")?.classList.remove("is-at");
     hideTip();

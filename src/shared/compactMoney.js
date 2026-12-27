@@ -34,7 +34,7 @@
     const symbol = currencyApi.CURRENCY_RATES[code].symbol;
     return `${symbol}${compactTokenApi.formatCompactValue(amount, unitSystem, locale, {
       fractionDigits,
-      keepTrailingZeros: fractionDigits !== null || options.keepTrailingZeros === true
+      keepTrailingZeros: options.keepTrailingZeros ?? (fractionDigits !== null)
     })}`;
   }
 
