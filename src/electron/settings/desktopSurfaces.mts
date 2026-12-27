@@ -59,7 +59,24 @@ function sideChange(current: DockInput, allDisplays: boolean, value: unknown) {
   return { edgeDockSide: side, edgeDockFloatingX: null, ...(turned && { edgeDockOffset: geometry.edgeDockDefaultOffset(side) }) };
 }
 
-export function normalizeEdgeDockPreferences(current: DockInput, edits?: DockInput) {
+function sideEdge<T extends { side: unknown; offset: unknown }>(placement: T) {
+  return placement.side === 'bottom' ? { ...placement, side: 'right', offset: geometry.edgeDockDefaultOffset('right') } : placement;
+}
+
+// Only macOS leaves room beside its Dock. Elsewhere a bottom edge that arrives
+// with settings saved on a Mac would sit in the taskbar with no edge selected.
+function withoutBottomEdge(saved: DockInput): DockInput {
+  const { side, offset } = sideEdge({ side: saved.edgeDockSide, offset: saved.edgeDockOffset });
+  const displays = geometry.normalizeEdgeDockDisplayPlacements(saved.edgeDockDisplayPlacements);
+  return {
+    ...saved, edgeDockSide: side, edgeDockOffset: offset,
+    edgeDockAllDisplaysSide: saved.edgeDockAllDisplaysSide === 'bottom' ? 'right' : saved.edgeDockAllDisplaysSide,
+    edgeDockDisplayPlacements: Object.fromEntries(Object.entries(displays).map(([id, placement]) => [id, sideEdge(placement)]))
+  };
+}
+
+export function normalizeEdgeDockPreferences(saved: DockInput, edits?: DockInput, platform: string = process.platform) {
+  const current = edits || platform === 'darwin' ? saved : withoutBottomEdge(saved);
   const patch = edits ?? {};
   const allDisplays = parseBoolean(patch.edgeDockAllDisplays ?? current.edgeDockAllDisplays, false);
   const savedSide = current.edgeDockAllDisplaysSide;

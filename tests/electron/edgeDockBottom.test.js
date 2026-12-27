@@ -116,6 +116,37 @@ test('the refresh button sits beside the bottom rail and moves inward at the rig
   for (const button of [free, clamped]) assert.equal(button.y + button.height / 2, rail.y + rail.height / 2);
 });
 
+test('the refresh button stays on the display when a crowded rail leaves no room at either end', () => {
+  const crowded = railAt(1, workArea, Array.from({ length: 40 }, () => 'provider'));
+  for (const x of [0, -1440]) {
+    const shift = (rect) => ({ ...rect, x: rect.x + x });
+    const button = edgeDockRefreshBounds({ workArea: shift(workArea), displayBounds: shift(displayBounds), side, railBounds: shift(crowded) });
+    assert.ok(within(shift(displayBounds), button));
+    assert.ok(button.x + button.width <= x + crowded.x + crowded.cells.tops[0], 'it covers no cell');
+  }
+});
+
+test('a bottom edge saved on a Mac loads as the right edge elsewhere', () => {
+  const saved = {
+    edgeDockSide: 'bottom', edgeDockOffset: 1, edgeDockAllDisplaysSide: 'bottom',
+    edgeDockDisplayPlacements: {
+      1: { side: 'bottom', offset: 0.9, floatingX: null },
+      2: { side: 'left', offset: 0.7, floatingX: null }
+    }
+  };
+  const load = (platform) => {
+    const { edgeDockSide, edgeDockOffset, edgeDockAllDisplaysSide, edgeDockDisplayPlacements } = normalizeEdgeDockPreferences(saved, undefined, platform);
+    return { edgeDockSide, edgeDockOffset, edgeDockAllDisplaysSide, edgeDockDisplayPlacements };
+  };
+  assert.deepEqual(load('darwin'), saved);
+  for (const platform of ['win32', 'linux']) {
+    assert.deepEqual(load(platform), {
+      edgeDockSide: 'right', edgeDockOffset: 0.3, edgeDockAllDisplaysSide: 'right',
+      edgeDockDisplayPlacements: { 1: { side: 'right', offset: 0.3, floatingX: null }, 2: saved.edgeDockDisplayPlacements[2] }
+    });
+  }
+});
+
 test('dragging into the bottom strip docks there, and only where it is offered', () => {
   const drop = (pointer, options = {}) => edgeDockPlacementForDrop({ workArea, displayBounds, pointer, grabOffsetX: 32, grabOffsetY: 60, cellKinds: kinds, bottomEdge: true, ...options });
   const placed = drop({ x: 700, y: 870 });

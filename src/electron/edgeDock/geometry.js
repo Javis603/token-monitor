@@ -388,7 +388,9 @@ function edgeDockRefreshBounds({ workArea, displayBounds = workArea, side, railB
     const button = flipRect(edgeDockRefreshBounds(asRightEdge({ workArea, displayBounds, railBounds, metrics })));
     const reach = Math.round(metrics.shoulder * 0.7) - metrics.refreshGap;
     // The rail rests at the right end by default, which leaves no room past it.
-    return button.x < railBounds.x + railBounds.width - reach ? { ...button, x: railBounds.x + reach - size } : button;
+    // A crowded rail leaves none at the left end either.
+    return button.x < railBounds.x + railBounds.width - reach
+      ? { ...button, x: Math.max(displayBounds.x + metrics.screenMargin, railBounds.x + reach - size) } : button;
   }
   const minY = displayBounds.y + metrics.screenMargin;
   const maxY = displayBounds.y + displayBounds.height - metrics.screenMargin - size;
