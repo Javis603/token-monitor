@@ -611,7 +611,9 @@ test('profile pages resolve only unique public names on the website origin', asy
   await service.upload(key, [source(A, usage(12000))]);
   assert.equal((await visit('User3/more')).status, 404);
   assert.equal((await visit('missing')).status, 404);
-  assert.equal((await visit('User3', { method: 'POST' })).status, 405);
+  const rejected = await visit('User3', { method: 'POST' });
+  assert.equal(rejected.status, 405);
+  assert.equal(rejected.headers.get('allow'), 'GET, HEAD');
   assert.equal((await service.call('GET', '/u/User3')).status, 404);
   const other = await service.join(4, 'user3', B);
   await service.upload(other, [source(B, usage(100))]);

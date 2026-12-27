@@ -8,7 +8,7 @@ import catalog from "../../src/shared/clientCatalog.js";
 import compactTokens from "../../src/shared/compactTokens.js";
 import currency from "../../src/shared/currency.js";
 import vendors from "../../src/shared/vendorPresentation.js";
-import { addressOf, profileLogin } from "./leaderboardAddress.js";
+import { addressOf, pinProfile, profileLogin, validId } from "./leaderboardAddress.js";
 import { TEXT } from "./leaderboardText.js";
 
 /* global LEADERBOARD_API, APP_MESSAGES */
@@ -58,7 +58,6 @@ function save(key, value) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* the page works without storage */ }
 }
 /** Who signed in here, as { id, login, name }. */
-const validId = id => Number.isSafeInteger(id) && id > 0;
 const account = () => {
   const saved = readSaved(ME_KEY, null);
   return validId(saved?.id) && typeof saved.login === "string" ? saved : null;
@@ -148,9 +147,7 @@ function signOut() {
   else show();
 }
 
-// Pin direct visits too, so a round trip through GitHub can restore the profile.
-const profileId = Number(document.documentElement.dataset.profileId);
-if (validId(profileId)) history.replaceState({ ...history.state, id: profileId }, "");
+pinProfile(history, Number(document.documentElement.dataset.profileId));
 finishSignIn();
 let state = readAddress();
 /** Lists by address, so going back shows them at once. */

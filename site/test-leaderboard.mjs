@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { access, readFile } from "node:fs/promises";
-import { addressOf, profileLogin } from "./scripts/leaderboardAddress.js";
+import { addressOf, pinProfile, profileLogin } from "./scripts/leaderboardAddress.js";
 import appText from "../src/electron/renderer/i18n.js";
 import { addLeaderboardLink } from "./build-leaderboard.mjs";
 import { TEXT } from "./scripts/leaderboardText.js";
@@ -47,4 +47,15 @@ test("the leaderboard shell loads its assets from both board and profile paths",
   for (const file of ["leaderboard.css", "leaderboard.js"]) {
     assert.ok(html.includes(`"../leaderboard/${file}?v=`));
   }
+});
+
+test("a reassigned login keeps the selected account on reload but resolves its new owner on a fresh visit", () => {
+  const tab = { state: { opened: true, id: 42 }, replaceState(entry) { this.state = entry; } };
+  pinProfile(tab, 73);
+  assert.deepEqual(tab.state, { opened: true, id: 42 });
+  tab.state = null;
+  pinProfile(tab, NaN);
+  assert.equal(tab.state, null);
+  pinProfile(tab, 73);
+  assert.deepEqual(tab.state, { id: 73 });
 });

@@ -24,7 +24,11 @@ From the repository root, run `node scripts/benchmark-leaderboard.js` to rebuild
 
 ## Deploy
 
-Before deploying or merging changes that enable profile links, proxy the website hostname through Cloudflare and verify that GitHub Pages serves the website and other projects over HTTPS with Full (strict) TLS. Keep the website route in `wrangler.toml` aligned with `SITE_URL`. A DNS-only record bypasses the Worker and Pages returns 404 for profile links. Enable the leaderboard in the Pages build. After both deployments, check a shared profile with `curl -i https://javis-ai.com/token-monitor/u/<login>` (substitute a public login). Expect HTTP 200, the account's Open Graph title and a canonical URL without query parameters. An unknown login should return 404.
+Before deploying or merging changes that enable profile links, proxy the website hostname through Cloudflare and verify that GitHub Pages serves the website and other projects over HTTPS with Full (strict) TLS. Keep the website route in `wrangler.toml` aligned with `SITE_URL`. A DNS-only record bypasses the Worker and Pages returns 404 for profile links. Enable the leaderboard in the Pages build.
+
+Deploy Pages and the Worker from the same revision before announcing profile links. During the cutover, mixed versions can return a 404 or serve HTML with missing scripts. If either deployment fails, finish both deployments or roll back both to the same working revision. Check a direct visit in a fresh browser after cached HTML expires. Verify that the stylesheet and script load from `/token-monitor/leaderboard/` and the profile opens with its numeric ID.
+
+Also check a shared profile with `curl -i https://javis-ai.com/token-monitor/u/<login>` (substitute a public login). Expect HTTP 200, the account's Open Graph title and a canonical URL without query parameters. An unknown login should return 404.
 
 Once, from a computer signed in with `npx wrangler login`:
 

@@ -72,7 +72,7 @@ async function route(request, env, ctx, now) {
   if (request.method === 'OPTIONS') return json(200, {});
   const url = new URL(request.url);
   if (env.SITE_URL && url.origin === new URL(env.SITE_URL).origin) {
-    if (request.method !== 'GET') throw new HttpError(405, 'method_not_allowed', { allow: 'GET HEAD' });
+    if (request.method !== 'GET') throw new HttpError(405, 'method_not_allowed', { allow: 'GET, HEAD' });
     return profilePage(url, env, () => publicCache(now));
   }
   const [address, methods, handle] = ROUTES.find(([pattern]) => pattern.test(url.pathname)) || [];
