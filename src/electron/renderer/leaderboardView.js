@@ -136,10 +136,7 @@
     const span = document.createElement('span');
     span.className = 'leaderboard-cost';
     span.textContent = label(short);
-    span.setAttribute('data-tip', full);
-    span.setAttribute('data-focus', 'summary-cost');
     span.setAttribute('role', 'group');
-    span.setAttribute('tabindex', '0');
     span.setAttribute('aria-label', label(full));
     return span;
   }

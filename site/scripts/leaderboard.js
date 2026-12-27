@@ -450,9 +450,7 @@ function paintTotals() {
   if (ranking?.rows && !ranking.people) return put(holder, h("p", {}, app("leaderboard.empty")));
   if (!ranking?.rows && !ranking?.failed && holder.childElementCount) return;
   const total = (label, value) => h("div", {}, h("span", {}, label), h("b", {}, ranking?.rows ? value() : ranking?.failed ? "—" : ghost("is-figure")));
-  const focused = holder.contains(document.activeElement) && document.activeElement.dataset.focus;
   put(holder, total(app("leaderboard.sort.tokens"), () => tokens(ranking.tokens)), total(say("estimated"), () => view.costSummary(document, cost, ranking.cost)), total(say("members"), () => count(ranking.people)));
-  if (focused) holder.querySelector(`[data-focus="${focused}"]`)?.focus({ preventScroll: true });
 }
 
 const LEGEND_TOOLS = 6;
@@ -931,10 +929,9 @@ function showTip(target) {
   tip.showPopover();
   const box = target.getBoundingClientRect();
   const left = Math.min(Math.max(8, box.left + box.width / 2 - tip.offsetWidth / 2), document.documentElement.clientWidth - tip.offsetWidth - 8);
-  const group = target.closest(".lb-totals, .lb-total")?.getBoundingClientRect() ?? box;
-  const above = group.top - tip.offsetHeight - 8;
+  const above = box.top - tip.offsetHeight - 8;
   tip.style.left = `${left}px`;
-  tip.style.top = `${above > 70 && !target.closest(".lb-totals") ? above : group.bottom + 8}px`;
+  tip.style.top = `${above > 70 ? above : box.bottom + 8}px`;
 }
 
 /** Makes a chart one stop for the keyboard. Its days are read with the arrow keys, `across` of them to the side. */
@@ -954,17 +951,11 @@ function stepTo(chart, index) {
 const figureAt = ({ target }) => [...document.querySelectorAll("#lbPerson .lb-stats button")].indexOf(target.closest(".lb-stats button"));
 
 function setupTips() {
-  document.addEventListener("pointerover", event => {
-    // Replacing rows under a stationary pointer can fire pointerover again.
-    const focused = document.activeElement;
-    showTip(event.target.closest?.(TIPPED) ?? (focused?.matches(".leaderboard-cost:focus-visible") ? focused : null));
-  });
+  document.addEventListener("pointerover", event => showTip(event.target.closest?.(TIPPED)));
   document.addEventListener("focusin", event => {
-    if (event.target.matches(".leaderboard-cost")) return showTip(event.target);
     if (event.target.dataset.across && event.target.matches(":focus-visible")) stepTo(event.target, Number(event.target.getAttribute("aria-valuenow") ?? Infinity));
   });
   document.addEventListener("focusout", event => {
-    if (event.target.matches(".leaderboard-cost")) return hideTip();
     if (!event.target.dataset.across) return;
     event.target.querySelector(".is-at")?.classList.remove("is-at");
     hideTip();
