@@ -119,9 +119,11 @@ var translations = {
 function reflectLanguageInUrl(language) {
   try {
     var url = new URL(window.location.href);
-    url.searchParams.set("lang", language);
+    // Public profile URLs stay shareable in the recipient's language.
+    if (/\/u\/[^/]+$/.test(url.pathname)) url.searchParams.delete("lang");
+    else url.searchParams.set("lang", language);
     if (normalizeLanguage(url.hash.slice(1))) url.hash = "";
-    window.history.replaceState(null, "", url.pathname + "?" + url.searchParams.toString() + url.hash);
+    window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
   } catch (e) {}
 }
 

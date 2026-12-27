@@ -12,6 +12,7 @@
   const PACES = [[0, 'auto'], [3600, 'hour'], [6 * 3600, 'sixHours'], [24 * 3600, 'day']];
   const SCOPES = ['all', 'near', 'following'];
   const PAGE_SIZE = 50;
+  const FOLLOW_LIMIT = 200;
   const MAX_REPLAY_PAGES = 4;
   // The service rebuilds its boards every minute.
   const STALE_MS = 60_000;
@@ -117,6 +118,24 @@
 
   /** Ranks are kept once a day, too few to draw today or this week. @param {string} period */
   const hasRankTrend = (period) => period === 'month' || period === 'all';
+
+  /** @param {any} detail @param {string} sort @param {string} period */
+  function rankTrend(detail, sort, period) {
+    return hasRankTrend(period) && detail ? detail.trend[sort][period] : [];
+  }
+
+  /** @param {unknown} saved */
+  function followedIds(saved) {
+    return Array.isArray(saved) ? [...new Set(saved.filter(id => Number.isSafeInteger(id) && id > 0))] : [];
+  }
+
+  /** A full list still allows unfollowing. @param {number[]} ids @param {number} id */
+  function followChoice(ids, id) {
+    const followed = ids.includes(id);
+    const full = !followed && ids.length >= FOLLOW_LIMIT;
+    const label = full ? 'leaderboard.followLimit' : followed ? 'leaderboard.unfollow' : 'leaderboard.follow';
+    return { followed, full, label, next: full ? null : followed ? ids.filter(other => other !== id) : [...ids, id] };
+  }
 
   /**
    * A smooth line through ranks, best rank on top. '' when there is nothing to connect.
@@ -373,7 +392,7 @@
     const following = () => {
       try {
         const saved = JSON.parse(storage.getItem(FOLLOWING_KEY) || '[]');
-        return Array.isArray(saved) ? saved.filter(Number.isSafeInteger) : [];
+        return followedIds(saved);
       } catch {
         return [];
       }
@@ -631,7 +650,7 @@
         h('span', 'leaderboard-name', nameOf(row)), ...(plain() ? [] : [rankChart(44, 16, row.trend || [])]),
         h('span', 'leaderboard-figures', h('b', '', main), h('span', '', second)));
       node.style.setProperty('--leaderboard-tool', options.toolColor(row.tools[0]?.name));
-      node.dataset.key = row.login;
+      node.dataset.key = String(row.id);
       return node;
     }
 
@@ -642,7 +661,7 @@
         h('span', 'leaderboard-who', h('b', '', nameOf(row)), h('span', '', `@${row.login}`)), ...(plain() ? [] : [rankChart(120, 22, row.trend || [])]), toolMix(row.tools),
         ...SORTS.map(id => h('span', `leaderboard-figure${id === sort ? ' is-sorted' : ''}`, id === 'cost' ? formatCost(row.cost) : formatFullTokens(row.tokens))));
       node.style.setProperty('--leaderboard-tool', options.toolColor(row.tools[0]?.name));
-      node.dataset.key = row.login;
+      node.dataset.key = String(row.id);
       return node;
     }
 
@@ -791,7 +810,10 @@
       const asked = person;
       if (wide) openFloat();
       else open('person');
-      api.leaderboard('person', row.login).then((/** @type {any} */ detail) => { asked.detail = detail; }, () => { asked.failed = true; })
+      api.leaderboard('person', row.id).then((/** @type {any} */ detail) => {
+        if (detail?.id === row.id) asked.detail = detail;
+        else asked.failed = true;
+      }, () => { asked.failed = true; })
         .then(() => {
           if (person !== asked) return;
           if (float?.open) paintPerson();
@@ -807,7 +829,7 @@
         let outside = false;
         dialog.addEventListener('pointerdown', event => { outside = event.target === dialog; });
         dialog.addEventListener('click', event => { if (outside && event.target === dialog) dialog.close(); });
-        dialog.addEventListener('close', () => { if (shown) focusRow(person.row.login); });
+        dialog.addEventListener('close', () => { if (shown) focusRow(person.row.id); });
         for (const type of ['pointerover', 'focusin']) dialog.addEventListener(type, readUnderPointer);
         els.shell.append(dialog);
         float = dialog;
@@ -818,11 +840,12 @@
       float.scrollTop = 0;
     }
 
-    /** @param {any} row @param {string} login */
-    function identity(row, login) {
+    /** @param {any} row */
+    function identity(row) {
+      const { login } = row;
       const joined = row.joined ? new Date(`${row.joined}-01T00:00:00Z`).toLocaleDateString(getLocale(), { year: 'numeric', month: 'long', timeZone: 'UTC' }) : '';
       return h('div', 'leaderboard-identity', avatar(row, 'is-large'), h('span', 'leaderboard-who', h('b', '', nameOf(row)),
-        h('span', '', button('leaderboard-github', `GitHub @${login}`, () => void api.leaderboard('openProfile', login), h('span', 'about-settings-github-mark'), `@${login}`),
+        h('span', '', button('leaderboard-github', `GitHub @${login}`, () => void api.leaderboard('openProfile', row.id), h('span', 'about-settings-github-mark'), `@${login}`),
           joined ? h('span', '', t('leaderboard.joined', { month: joined })) : null)));
     }
 
@@ -851,7 +874,7 @@
         h('span', 'leaderboard-people', place.people ? `/ ${Number(place.people).toLocaleString('en-US')}` : ''), move(place.move), h('span', 'leaderboard-rise', ...(line ? riseChart(line) : [])));
     }
     /** @param {any} detail @param {string} period */
-    const ranksOf = (detail, period) => (detail?.trend[sort][period === 'all' ? 'all' : 'month'] || []).map((/** @type {any} */ entry) => entry[1]);
+    const ranksOf = (detail, period) => rankTrend(detail, sort, period).map((/** @type {any} */ entry) => entry[1]);
     /** @param {number[]} ranks */
     const bestOf = ranks => (new Set(ranks).size > 1 ? t('leaderboard.best', { rank: Math.min(...ranks) }) : '');
     /** @param {any} place */
@@ -862,20 +885,20 @@
 
     function paintPerson() {
       const { row, detail, failed } = person;
-      // Whoever is on screen: a login can have changed hands since the ranking was read.
-      const { id } = detail || row;
-      const mine = isMe({ id });
-      const followed = following().includes(id);
+      const mine = isMe(row);
+      const { followed, full, label } = followChoice(following(), row.id);
       const action = mine ? button('leaderboard-link', t('leaderboard.manage'), () => { float?.close(); open('manage'); })
-        : button(`leaderboard-link leaderboard-follow${followed ? ' is-followed' : ''}`, t(followed ? 'leaderboard.unfollow' : 'leaderboard.follow'), () => {
-          storage.setItem(FOLLOWING_KEY, JSON.stringify(followed ? following().filter(other => other !== id) : [...following(), id]));
+        : button(`leaderboard-link leaderboard-follow${followed ? ' is-followed' : ''}`, t(label, { count: FOLLOW_LIMIT }), () => {
+          const { next } = followChoice(following(), row.id);
+          if (next) storage.setItem(FOLLOWING_KEY, JSON.stringify(next));
           for (const key of boards.keys()) if (key.endsWith('|following')) boards.delete(key);
           paint();
         });
+      action.disabled = !mine && full;
       if (wide) return paintWidePerson(action);
       const place = detail?.periods[sort][period] || row;
       const ranks = ranksOf(detail, period);
-      const content = [head(t('views.leaderboard'), action), identity({ ...row, ...detail }, row.login),
+      const content = [head(t('views.leaderboard'), action), identity(detail || row),
         section(periodName(period), bestOf(ranks), placeRow(place, ranks)), facts(place)];
       const me = ownRow();
       if (me && !mine) {
@@ -1044,7 +1067,7 @@
       const card = (/** @type {string} */ className, /** @type {Node[]} */ ...content) => h('section', `dash-glass-card ${className}`, ...content);
       const title = (/** @type {string} */ text, /** @type {Node[]} */ ...rest) => h('div', 'dash-section-head', h('h2', 'dash-section-title', text), ...rest);
       const figures = (/** @type {string} */ className, /** @type {[string, string | Node][]} */ entries) => h('div', className, ...entries.map(([label, value]) => h('span', '', h('b', '', value), t(label))));
-      const who = identity({ ...row, ...detail }, row.login);
+      const who = identity(detail || row);
       who.append(action);
       const { totals } = detail || {};
       const ranks = ranksOf(detail, floatPeriod);
@@ -1332,7 +1355,7 @@
     }
 
     function paintManage() {
-      const mine = (near.get(`${period}|tokens`) || []).find(isMe) || { id: 0, login: status.login, name: status.name };
+      const mine = (near.get(`${period}|tokens`) || []).find(isMe) || { id: status.id, login: status.login, name: status.name };
       const updated = status.paused ? t('leaderboard.paused') : status.lastUploadAt ? t('leaderboard.lastUpload', { time: when(status.lastUploadAt) }) : t('leaderboard.notUploaded');
       const trigger = h('button', 'settings-help-trigger', h('span', '', 'i'));
       trigger.setAttribute('aria-label', t('leaderboard.devicesHelp'));
@@ -1340,7 +1363,7 @@
       const popover = h('div', 'settings-help-popover', t('leaderboard.devicesNote'));
       popover.id = 'leaderboard-devices-help';
       popover.setAttribute('popover', 'auto');
-      fill(els.panel, head(t('views.leaderboard'), h('span', 'leaderboard-updated', updated)), identity(mine, status.login),
+      fill(els.panel, head(t('views.leaderboard'), h('span', 'leaderboard-updated', updated)), identity(mine),
         ...[message()].filter(node => node !== null),
         toggle('keepUploading', !status.paused, checked => void run(() => api.leaderboard('setPaused', !checked))),
         ...(status.paused ? [] : [pace()]),
@@ -1413,8 +1436,8 @@
 
     /** @param {string} selector */
     const focus = selector => /** @type {HTMLElement | null} */ (els.panel.querySelector(selector))?.focus({ preventScroll: true });
-    /** @param {string} login */
-    const focusRow = login => focus(`.leaderboard-list > [data-key="${login}"]`);
+    /** @param {number} id */
+    const focusRow = id => focus(`.leaderboard-list > [data-key="${id}"]`);
 
     /** @param {'board' | 'person' | 'join' | 'manage' | 'sent'} next */
     function open(next) {
@@ -1428,7 +1451,7 @@
         sentDate = '';
       }
       if (page === 'board') boardScroll = scroller().scrollTop;
-      const from = page === 'person' ? person?.row.login : '';
+      const from = page === 'person' ? person?.row.id : null;
       page = next;
       confirming = '';
       if (!back) {
@@ -1512,5 +1535,5 @@
     };
   }
 
-  return { boardFreshFrom, costFormatter, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, hasRankTrend, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, sharingTotals };
+  return { FOLLOW_LIMIT, boardFreshFrom, costFormatter, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, followChoice, followedIds, hasRankTrend, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
 });

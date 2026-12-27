@@ -3834,8 +3834,9 @@ body.flat .dash-drawer {
 .leaderboard-float-head > .seg { flex: none; }
 /* Beside the name it belongs to. Following turns the plus into a check. */
 .leaderboard-float .leaderboard-float-head .leaderboard-link { display: inline-flex; flex: none; align-items: center; gap: 5px; margin-left: 5px; padding: 4px 12px; border: 1px solid rgba(var(--line-rgb), 0.22); border-radius: 999px; color: var(--text); }
-.leaderboard-float .leaderboard-float-head .leaderboard-link:hover { background: rgba(var(--overlay-rgb), 0.07); }
-.leaderboard-float .leaderboard-float-head .leaderboard-follow::before { content: ""; width: 11px; height: 11px; background: currentColor; mask: url("../icons/actions/plus.svg") center / contain no-repeat; }
+.leaderboard-float .leaderboard-float-head .leaderboard-link:disabled { cursor: default; color: var(--readable-muted); }
+.leaderboard-float .leaderboard-float-head .leaderboard-link:enabled:hover { background: rgba(var(--overlay-rgb), 0.07); }
+.leaderboard-float .leaderboard-float-head .leaderboard-follow:enabled::before { content: ""; width: 11px; height: 11px; background: currentColor; mask: url("../icons/actions/plus.svg") center / contain no-repeat; }
 .leaderboard-float .leaderboard-float-head .leaderboard-follow.is-followed { border-color: transparent; background: rgba(var(--accent-rgb), 0.13); color: var(--accent); }
 .leaderboard-float .leaderboard-float-head .leaderboard-follow.is-followed::before { mask-image: url("../icons/actions/check.svg"); }
 .dash-leaderboard .leaderboard-panel:is([data-page="join"], [data-page="manage"], [data-page="sent"]) { gap: 0; width: 100%; max-width: 440px; margin-inline: auto; }

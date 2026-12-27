@@ -134,11 +134,11 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
   }
 
   // The maintainer opens an account's review page and presses a button on it.
-  async function review(login, button) {
+  async function review(id, button) {
     const { cookie } = await signIn('/review', { id: 99, login: 'maintainer' });
-    const opened = await call('GET', `/review/${login}`, { headers: { cookie } });
+    const opened = await call('GET', `/review/${id}`, { headers: { cookie } });
     const field = (name) => new RegExp(`name="${name}" value="([^"]*)"`).exec(opened.text)[1].replace(/&#(\d+);/g, (_, code) => String.fromCharCode(code));
-    const press = (action) => call('POST', `/review/${login}`, { headers: { cookie, origin: ORIGIN, 'content-type': 'application/x-www-form-urlencoded' },
+    const press = (action) => call('POST', `/review/${id}`, { headers: { cookie, origin: ORIGIN, 'content-type': 'application/x-www-form-urlencoded' },
       body: String(new URLSearchParams({ id: field('id'), reasons: field('reasons'), action })) });
     return { cookie, opened, press, ...(button ? { answer: await press(button) } : {}) };
   }
