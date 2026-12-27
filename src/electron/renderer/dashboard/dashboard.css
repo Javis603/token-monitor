@@ -3299,7 +3299,8 @@ body.flat .dash-drawer {
   .dash-legend-row,
   .topo-node[data-topo-kind],
   .dash-drawer-back,
-  .dash-drawer-member-row
+  .dash-drawer-member-row,
+  .day-preview-open
 ):focus-visible {
   outline: 1.5px solid rgba(var(--accent-rgb), 0.78);
   outline-offset: 2px;

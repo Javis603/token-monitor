@@ -6266,3 +6266,8 @@ test('closing a keyboard day preview focuses the last previewed day and moves th
   assert.equal(state.drawer.returnHeatmapDate, null);
 });
 
+
+test('the daily usage button in the day drawer shows the keyboard focus ring', () => {
+  const css = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.css');
+  assert.match(css, /:is\([^)]*\.day-preview-open[^)]*\):focus-visible \{\s*outline: 1\.5px solid/);
+});
