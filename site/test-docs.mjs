@@ -977,6 +977,28 @@ test("initial preview reads allow input between renders without delaying later r
   }
 });
 
+test("the demo opens the Dashboard on a date chosen from the activity charts", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const opened = [];
+  const window = {
+    location: new URL("https://example.test/app/src/electron/renderer/index.html"),
+    open: url => opened.push(new URL(url)),
+    setTimeout() {},
+    setInterval() {},
+    clearInterval() {},
+    addEventListener() {}
+  };
+  runInNewContext(await readFile(new URL("_site/app/bridge.js", root), "utf8"), {
+    window, document: { hidden: false }, URL, URLSearchParams, console
+  });
+  await window.tokenMonitor.openDashboardDay("2026-12-01");
+  await window.tokenMonitor.openDashboardDay("not-a-day");
+  assert.deepEqual(opened.map(url => url.pathname), Array(2).fill("/app/src/electron/renderer/dashboard/dashboard.html"));
+  assert.equal(opened[0].searchParams.get("day"), "2026-12-01");
+  assert.equal(opened[0].searchParams.get("lang"), (await window.tokenMonitor.getSettings()).language);
+  assert.equal(opened[1].searchParams.has("day"), false);
+});
+
 test("the homepage Dashboard finishes its first paint before restoring normal motion", async () => {
   const { runInNewContext } = await import("node:vm");
   const frames = [];

@@ -551,6 +551,12 @@ var handlers = {
     url.searchParams.set("lang", settings.language);
     window.open(url.href, "_blank", "noopener");
   },
+  "openDashboardDay": function (day) {
+    var url = new URL("dashboard/dashboard.html", window.location.href);
+    url.searchParams.set("lang", settings.language);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(day))) url.searchParams.set("day", day);
+    window.open(url.href, "_blank", "noopener");
+  },
   "getDashboardHistory": function (options) {
     // As in the App, Home only needs the aggregate. Omit the individual
     // device histories before the bridge clones the response for the widget.
