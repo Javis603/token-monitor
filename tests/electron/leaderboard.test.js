@@ -54,7 +54,7 @@ async function createApp(t, { devices, browser, prices = {}, key = '' } = {}) {
     },
     readState: () => store.state,
     writeState: (state) => {
-      if (store.failRollback && state?.source === deviceSource('laptop')) throw new Error('disk full');
+      if (store.failLaptopSave && state?.source === deviceSource('laptop')) throw new Error('disk full');
       store.keyAtFirstWrite ??= store.key;
       store.state = state && JSON.parse(JSON.stringify(state));
     },
@@ -1210,10 +1210,10 @@ test('a failed key save preserves the former Device ID across restart until remo
   store.devices = [deviceHistory('studio', historyDay('2026-12-23', 1200))];
   const removePrevious = deviceSource('laptop');
   store.failKey = 'before';
-  store.failRollback = true;
+  store.failLaptopSave = true;
   assert.equal((await app.join({ offered: await app.preview(), removePrevious })).error, 'unavailable');
   assert.equal((await board())[0].tokens, 1000);
-  store.failRollback = false;
+  store.failLaptopSave = false;
   const restored = restart();
   const offered = await restored.preview();
   assert.equal(offered[0].previousSource, removePrevious);
@@ -1224,6 +1224,61 @@ test('a failed key save preserves the former Device ID across restart until remo
   assert.equal('beforeKey' in store.state, false);
   await runTimer();
   assert.equal((await board())[0].tokens, 1200);
+});
+
+for (const reason of ['sign-out', '401']) {
+  test(`${reason} keeps the new membership when the first account refresh failed`, async (t) => {
+    const { app, store, restart } = await createApp(t, { devices: [deviceHistory('laptop')] });
+    store.answer = url => url.endsWith('/v1/me') ? new Response(null, { status: 503 }) : null;
+    const joined = await app.join();
+    assert.equal(joined.phase, 'joined');
+    assert.equal(store.state.beforeKey, null);
+    if (reason === 'sign-out') await app.signOut();
+    else {
+      store.answer = url => url.endsWith('/v1/me') ? new Response(null, { status: 401 }) : null;
+      await app.refreshAccount();
+    }
+    assert.equal(store.key, '');
+    const restored = restart().status();
+    assert.deepEqual([restored.phase, restored.id], ['signed_out', joined.id]);
+  });
+}
+
+test('a failed membership save keeps the revoked key until cleanup can retry', async (t) => {
+  const { app, store, restart } = await createApp(t, { devices: [deviceHistory('laptop')] });
+  store.answer = url => url.endsWith('/v1/me') ? new Response(null, { status: 503 }) : null;
+  const joined = await app.join();
+  t.mock.method(console, 'error', () => {});
+  store.failLaptopSave = true;
+  assert.equal((await app.signOut()).phase, 'signed_out');
+  assert.ok(store.key);
+  store.failLaptopSave = false;
+  store.answer = null;
+  assert.equal((await restart().refreshAccount()).phase, 'signed_out');
+  assert.equal(store.key, '');
+  assert.equal(restart().status().id, joined.id);
+});
+
+test('a revoked key left on disk cannot commit a failed replacement after restart', async (t) => {
+  const { app, store, server, restart } = await createApp(t, { devices: [deviceHistory('laptop')] });
+  await app.join();
+  t.mock.method(console, 'error', () => {});
+  store.locked = true;
+  await app.signOut();
+  assert.ok(store.key);
+  server.advance(900);
+  store.deviceId = 'studio';
+  store.devices = [deviceHistory('studio')];
+  const offered = await app.preview();
+  const removePrevious = deviceSource('laptop');
+  assert.equal((await app.join({ offered, removePrevious })).error, 'unavailable');
+  assert.equal(store.state.source, removePrevious, 'no replacement while the old key is locked');
+  store.locked = false;
+  store.failKey = 'before';
+  server.advance(900);
+  assert.equal((await app.join({ offered, removePrevious })).error, 'unavailable');
+  assert.equal(store.key, '');
+  assert.equal((await restart().preview())[0].previousSource, removePrevious);
 });
 
 test('a saved key selects the new source on restart even before the first account refresh', async (t) => {

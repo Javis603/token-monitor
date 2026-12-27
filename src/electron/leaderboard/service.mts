@@ -189,14 +189,21 @@ export function createLeaderboardService(options: ServiceOptions) {
     });
   }
 
+  function removeStoredKey() {
+    // A failed first refresh can leave beforeKey on disk. Commit the current
+    // membership before removing the only evidence that its key was saved.
+    if (member && (key || credentials.read())) options.writeState(member);
+    credentials.remove();
+  }
+
   function forget() {
     previewedPrevious = undefined;
     previewedLocal = undefined;
+    // A revoked key left on disk gets a 401 on restart. Retry cleanup then.
+    try { removeStoredKey(); } catch (error) { console.error('Removing the leaderboard key failed:', error); }
     key = '';
     account = null;
     signedIn = [];
-    // The key is dead by now. One that cannot be removed gets a 401 next time and comes back here.
-    try { credentials.remove(); } catch (error) { console.error('Removing the leaderboard key failed:', error); }
   }
 
   /** When the pace this person chose allows the next upload. */
@@ -505,12 +512,9 @@ export function createLeaderboardService(options: ServiceOptions) {
         if (known && retire) stillOut.add(retire.source);
         const joinedAs: Membership = { source, account: joined, login: '', name: '', excluded: [...stillOut], paused: recovering,
           ...(recovering ? { needsPreview: true } : {}), sent: markUnsure(known?.sent || {}), lastUploadAt: 0, every: member?.every || 0 };
-        // First, so a key can never be found next to someone else's choices. One is still there
-        // when only the state file was lost.
-        if (key) {
-          credentials.remove();
-          key = '';
-        }
+        // Sign-out can clear the in-memory key even when disk cleanup failed.
+        removeStoredKey();
+        key = '';
         options.writeState({ ...joinedAs, beforeKey: member });
         try {
           credentials.write(next);
@@ -616,8 +620,8 @@ export function createLeaderboardService(options: ServiceOptions) {
       // The person has joined again since, and that membership still exists.
       if (session !== startedIn) return status();
       session += 1;
-      forget();
       member = null;
+      forget();
       error = '';
       options.writeState(null);
       schedule();
