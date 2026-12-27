@@ -1502,6 +1502,10 @@ test('the board version changes even for a same-time rebuild, a departure or a h
   await service.call('DELETE', '/v1/me', { key: ann });
   const left = await read();
   assert.ok(left.version > again.version);
+  const absent = await service.call('GET', '/v1/board?near=1');
+  assert.equal(absent.status, 404);
+  assert.equal(absent.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(absent.body, { error: 'not_ranked', version: left.version, builtAt: left.builtAt, people: left.people });
   assert.equal((await following()).version, left.version);
   assert.equal(left.people, 1);
   await service.review(2, 'hide');

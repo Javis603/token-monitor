@@ -192,10 +192,11 @@ export async function getBoard(url, db, now) {
   const selected = target === null ? [] : selectRows(parts, near ? { first: target - NEAR, end: target + NEAR + 1 }
     : { first: target, end: target + PAGE });
   const rows = await hydrate(db, selected, { period, sort }, now);
+  const publication = { builtAt: parts[0].built_at, version, people: sum(parts, 'n') };
   // An upload can put the target in review while its rank is still published.
-  if (near && !rows.some(row => row.id === near)) throw new HttpError(404, 'not_ranked');
+  if (near && !rows.some(row => row.id === near)) throw new HttpError(404, 'not_ranked', publication);
   return {
-    period, sort, builtAt: parts[0].built_at, version, people: sum(parts, 'n'),
+    period, sort, ...publication,
     tokens: sum(parts, 'tokens'), cost: dollars(sum(parts, 'cost')), rows
   };
 }

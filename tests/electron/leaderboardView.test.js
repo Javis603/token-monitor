@@ -472,9 +472,10 @@ test('a refresh older than the public page cannot bring a removed row back', asy
 });
 
 test('an unresolved rank can retry without requesting page two or claiming the reader is unranked', async (t) => {
-  for (const fail of [false, true]) {
+  for (const mode of ['older', 'offline', 'unversioned']) {
     const page = await openBoard(t, { me: 80, respond: ({ rows, scope }) => {
-      if (scope === 'near' && fail) throw new Error('offline');
+      if (scope === 'near' && mode === 'offline') throw new Error('offline');
+      if (scope === 'near' && mode === 'unversioned') return { rows: [] };
       return { version: scope === 'near' ? 1 : 2, builtAt: 1e6, rows, people: 120 };
     } });
     assert.doesNotMatch(page.headline.textContent, /notRanked/);
@@ -584,6 +585,42 @@ test('refresh during a first-page read queues one uncached request even after a 
   }
 });
 
+test('a queued Following refresh failure leaves All pagination usable after reopening', async (t) => {
+  const page = await openBoard(t, { me: 10 });
+  const pending = Promise.withResolvers();
+  page.respond = async ({ scope, refresh, rows }) => {
+    if (scope === 'following') {
+      if (refresh) throw new Error('offline');
+      await pending.promise;
+    }
+    return { version: 2, builtAt: 1e6, people: 120, rows: scope === 'following' ? [] : rows };
+  };
+  const select = index => page.panel.querySelector('.leaderboard-scopes').children[index].fire('click');
+  select(2);
+  void page.view.refresh();
+  select(0);
+  await page.scrollOn();
+  pending.resolve();
+  await page.settle();
+  assert.deepEqual(page.reads.at(-1), ['following', true]);
+  page.view.hide();
+  page.view.show();
+  await page.settle();
+  assert.equal(page.rows().length, 100);
+  assert.doesNotMatch(page.panel.textContent, /errorUnavailable/);
+  assert.ok(page.panel.querySelector('.leaderboard-more'));
+  await page.scrollOn();
+  assert.equal(page.rows().length, 120);
+  select(2);
+  assert.match(page.panel.textContent, /errorUnavailable/);
+  page.respond = null;
+  const beforeRetry = page.reads.length;
+  page.panel.querySelector('.leaderboard-retry').fire('click');
+  await page.settle();
+  assert.deepEqual(page.reads[beforeRetry], ['following', true]);
+  assert.doesNotMatch(page.panel.textContent, /errorUnavailable/);
+});
+
 test('a late Nearby success repaints the failed rank after switching back to All', async (t) => {
   const pending = Promise.withResolvers();
   const page = await openBoard(t, { me: 80, respond: ({ scope, rows }) => {
@@ -646,9 +683,14 @@ test('finding the reader on page two cannot preserve removed accounts from an ol
     } });
     await page.scrollOn();
     assert.equal(page.rows().length, 100);
+    const logins = () => page.rows().map(row => row.querySelector('.leaderboard-name').textContent);
+    assert.ok(logins().includes(`dev-${removed}`));
     corrected.resolve();
     await page.settle();
     assert.equal(page.rows().length, removed === 1 ? 49 : 50);
+    if (removed === 64) await page.scrollOn();
+    assert.ok(!logins().includes(`dev-${removed}`));
+    assert.ok(logins().includes(`dev-${removed + 1}`));
     assert.ok(page.panel.querySelector('.leaderboard-pin'));
   }
 });

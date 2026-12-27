@@ -312,6 +312,32 @@ test('a list older than the own place is read again from the same ranking', asyn
   assert.equal(store.reads.length, 1, 'the first page already contains this person');
 });
 
+test('a Nearby 404 after removal refreshes the older list before confirming absence', async (t) => {
+  const { app, server, store, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 1000))] });
+  await app.join();
+  await runTimer();
+  await server.rebuild();
+  const query = { period: 'month', sort: 'tokens' };
+  const old = await app.board(query);
+  const id = app.status().id;
+  await server.review(id, 'hide');
+  const { withNearby } = require('../../src/electron/renderer/leaderboardView');
+  const read = () => withNearby({ ...old, rows: [] }, id,
+    () => app.board({ ...query, refresh: true }), refresh => app.board({ ...query, scope: 'near', refresh }));
+  store.reads = [];
+  const result = await read();
+  assert.ok(result.version > old.version);
+  assert.equal(result.people, 0);
+  assert.deepEqual(result.near, []);
+  assert.equal(result.nearComplete, true);
+  assert.equal(store.reads.length, 2);
+  assert.match(store.reads.at(-1), /refresh=1/);
+  for (const payload of [{ error: 'not_ranked' }, { error: 'missing', version: old.version }]) {
+    store.answer = () => Response.json(payload, { status: 404 });
+    assert.equal((await read()).nearFailed, true);
+  }
+});
+
 test('a day synced without token types says so, with the cost the App shows', async (t) => {
   const cost = { tokens: 1000, cost: 2.5 };
   const synced = { date: '2026-11-02', tokens: 1000, perClient: { codex: { ...cost, messages: 4 } }, perModel: { 'gpt-6.1-sol': cost } };

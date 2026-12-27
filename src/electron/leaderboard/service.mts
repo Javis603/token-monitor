@@ -123,6 +123,7 @@ export function createLeaderboardService(options: ServiceOptions) {
     const payload = await response.json().catch(() => ({}));
     if (response.ok) return payload;
     throw Object.assign(new Error(`Leaderboard ${response.status}`), {
+      publication: payload.error === 'not_ranked' ? { version: payload.version, builtAt: payload.builtAt, people: payload.people } : undefined,
       code: payload.error || 'unavailable', status: response.status, retryAfter: Number(response.headers.get('retry-after')) || 0
     });
   }
@@ -410,7 +411,10 @@ export function createLeaderboardService(options: ServiceOptions) {
         const id = key && status().id;
         if (!id) return { rows: [] };
         return read('/v1/board', { near: String(id) }).catch(error => {
-          if (error.status === 404) return { rows: [] };
+          const { publication } = error;
+          if (error.status === 404 && Number.isSafeInteger(publication?.version) && publication.version >= 0) {
+            return { ...publication, rows: [] };
+          }
           throw error;
         });
       }

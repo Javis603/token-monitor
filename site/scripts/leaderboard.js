@@ -162,7 +162,7 @@ const pendingNearby = new Map();
 
 async function get(path, options) {
   const response = await fetch(LEADERBOARD_API + path, options);
-  if (!response.ok) throw Object.assign(new Error(`Leaderboard returned ${response.status}`), { status: response.status });
+  if (!response.ok) throw Object.assign(new Error(`Leaderboard returned ${response.status}`), { status: response.status, response });
   return response.json();
 }
 
@@ -202,7 +202,12 @@ async function fetchNearby(of, id, { refresh = false, full = false, version } = 
   const path = `/v1/board?period=${of.period}&sort=${of.sort}${refresh ? "&refresh=1" : ""}&near=${id}`;
   if (pendingNearby.has(path)) return pendingNearby.get(path);
   const request = get(path, { signal: AbortSignal.timeout(15_000) })
-    .catch((error) => { if (error.status === 404) return { rows: [] }; throw error; })
+    .catch(async error => {
+      if (error.status !== 404) throw error;
+      const { error: code, version, builtAt, people } = await error.response.json();
+      if (code !== "not_ranked" || !Number.isSafeInteger(version) || version < 0) throw error;
+      return { version, builtAt, people, rows: [] };
+    })
     .then(board => ({ ...board, complete: true, at: view.boardFreshFrom(board.builtAt, Date.now(), refresh) }));
   pendingNearby.set(path, request);
   try {
@@ -430,9 +435,8 @@ async function findMe(board, force = false) {
       } else void loadList({ of, force: true });
       return;
     }
-    if (version !== undefined && mine.version !== undefined && mine.version !== version) return;
-    // A 404 has no publication metadata. Reuse it only for the list we checked.
-    rememberNearby(of, id, { version, ...mine });
+    if (version !== undefined && mine.version !== version) return;
+    rememberNearby(of, id, mine);
   } catch { /* An unavailable rank leaves the public list usable. */ }
   paintPin();
 }
@@ -575,9 +579,10 @@ function paintPin() {
   const pin = byId("lbPin");
   const held = nearby.get(placeKey());
   const list = lists.get(listKey());
-  const rows = list?.version !== undefined && list.version !== held?.version ? [] : held?.rows || [];
+  const mismatch = list?.version !== undefined && list.version !== held?.version;
+  const rows = held?.rows || [];
   const mine = rows.find(isMe);
-  pin.hidden = state.view !== "people" || state.scope === "near" || (Boolean(me()) && !mine && !people.get(me())?.missing);
+  pin.hidden = state.view !== "people" || state.scope === "near" || (Boolean(me()) && (mismatch || (!mine && !people.get(me())?.missing)));
   if (pin.hidden) return;
   if (!mine) {
     pin.className = "lb-glass is-invite";

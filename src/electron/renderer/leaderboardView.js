@@ -247,7 +247,7 @@
       // population even when the publication time stays the same.
       const legacy = board.version === undefined && board.builtAt != null
         && board.builtAt === mine.builtAt && board.people === mine.people;
-      if (mine.version === undefined || mine.version === board.version || legacy) {
+      if (mine.version !== undefined && (mine.version === board.version || legacy)) {
         return { ...board, near: mine.rows, nearComplete: true };
       }
     } catch {
@@ -431,7 +431,6 @@
     const boards = new Map();
     /** @type {Map<string, any[]>} This person and their neighbours, by period and sort. */
     const near = new Map();
-    let boardError = false;
     /** @type {any} */
     let person = null;
     /** @type {HTMLDialogElement | null} In the Dashboard a person floats over the ranking instead of replacing it. */
@@ -624,7 +623,7 @@
         const read = (offset, refresh) => offset ? get(refresh, query.scope, offset) : readPublished(get, held, refresh);
         const next = more ? await extendBoard(held, read) : await read(0, force);
         if (boards.get(key) !== entry) return;
-        boardError = false;
+        entry.failed = false;
         if (more && next.version === held.version) {
           // Keep the rank lookup attached to this publication while adding rows.
           Object.assign(held, { rows: next.rows, end: next.end, done: next.done, loading: false });
@@ -714,9 +713,8 @@
         }
       } catch {
         if (boards.get(key) !== entry) return;
-        if (entry.rows) entry.loading = false;
-        else boards.delete(key);
-        boardError = true;
+        entry.loading = false;
+        entry.failed = more ? 'more' : 'refresh';
       }
       if (key === boardKey() && page === 'board') paint();
       if (entry.forceAfterLoad) {
@@ -758,7 +756,7 @@
       if (status.phase === 'joined') return ownHeadline(board);
       closeHeadline();
       dom.reconcileChildren(els.headline, [label('USERS'),
-        h('div', 'leaderboard-mine', h('strong', 'total-number', board?.rows ? Number(board.people).toLocaleString('en-US') : boardError ? '—' : h('span', 'leaderboard-ghost-total ghost-fill')),
+        h('div', 'leaderboard-mine', h('strong', 'total-number', board?.rows ? Number(board.people).toLocaleString('en-US') : board?.failed ? '—' : h('span', 'leaderboard-ghost-total ghost-fill')),
           status.phase === 'joining' ? button('leaderboard-join', t('leaderboard.waiting'), () => open('join'))
             : button('leaderboard-join', t(status.phase === 'signed_out' ? 'leaderboard.signInAgain' : 'leaderboard.joinShort'), () => open('join'))),
         message() || h('p', 'leaderboard-line', !board?.rows ? '\u00a0' : board.people
@@ -797,7 +795,7 @@
         dom.reconcileChildren(parts.foot, [message() || retry]);
         return;
       }
-      const distance = !mine ? (board?.rows && !board.loading && !board.nearPending && !boardError ? t('leaderboard.notRanked') : '\u00a0')
+      const distance = !mine ? (board?.rows && !board.loading && !board.nearPending && !board.failed ? t('leaderboard.notRanked') : '\u00a0')
         : rival && t(mine.rank === 1 ? 'leaderboard.lead' : 'leaderboard.gap', { value: ranked(Math.abs(rival[value] - mine[value])), rank: rival.rank });
       dom.reconcileChildren(parts.foot, [message() || (distance ? h('p', 'leaderboard-line', distance) : null)].filter(node => node !== null));
     }
@@ -923,18 +921,17 @@
         () => choose(() => { sort = SORTS[(SORTS.indexOf(sort) + 1) % SORTS.length]; }), t(`leaderboard.sort.${sort}`));
       /** @type {HTMLElement[]} */
       const rows = [];
-      if (wide && (board?.rows ? board.rows.length || scope === 'all' : !boardError)) rows.push(columnHeads());
+      if (wide && (board?.rows ? board.rows.length || scope === 'all' : !board?.failed)) rows.push(columnHeads());
       if (board?.rows?.length) for (const row of board.rows) rows.push(rowNode(row));
-      else if (board?.rows && scope === 'all') rows.push(...places(false, status.phase !== 'joined'));
-      else if (board?.rows) rows.push(h('p', 'leaderboard-empty', t(scope === 'following' ? 'leaderboard.followingEmpty' : 'leaderboard.notRanked')));
-      else if (boardError) rows.push(h('p', 'leaderboard-empty', t('leaderboard.errorUnavailable')), button('leaderboard-retry', t('leaderboard.retry'), () => void loadBoard({ force: true })));
-      else rows.push(...places(true));
-      if (board?.rows?.length && !board.done && boardError) {
+      if (board?.failed) {
         // Watching again right after a failure would ask the service without pause.
-        rows.push(h('p', 'leaderboard-empty', t('leaderboard.errorUnavailable')), button('leaderboard-retry', t('leaderboard.retry'), () => void loadBoard({ more: true })));
-      }
+        const retry = board.failed === 'more' ? { more: true } : { force: true };
+        rows.push(h('p', 'leaderboard-empty', t('leaderboard.errorUnavailable')), button('leaderboard-retry', t('leaderboard.retry'), () => void loadBoard(retry)));
+      } else if (!board?.rows) rows.push(...places(true));
+      else if (!board.rows.length && scope === 'all') rows.push(...places(false, status.phase !== 'joined'));
+      else if (!board.rows.length) rows.push(h('p', 'leaderboard-empty', t(scope === 'following' ? 'leaderboard.followingEmpty' : 'leaderboard.notRanked')));
       const end = h('div', 'leaderboard-more');
-      const more = board?.rows?.length && !board.done && !boardError;
+      const more = board?.rows?.length && !board.done && !board.failed;
       if (more) rows.push(end);
       // This person's own row waits at the bottom edge while the list does not show it: in the
       // Dashboard it sticks there, in the App the list ends above it.
@@ -982,7 +979,6 @@
     function choose(change) {
       change();
       boardScroll = 0;
-      boardError = false;
       paint();
       if (!wide) scroller().scrollTop = 0;
       void loadBoard();
