@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Token Monitor</title>
+  <!-- Export at full bleed for Windows and the web. On macOS and Linux,
+       center the artwork at 768 px inside the 1024 px transparent canvas. -->
+  <defs>
+    <path id="tile" d="M360 0H664C782 0 846 6 905 45C935 65 959 89 979 119C1018 178 1024 242 1024 360V664C1024 782 1018 846 979 905C959 935 935 959 905 979C846 1018 782 1024 664 1024H360C242 1024 178 1018 119 979C89 959 65 935 45 905C6 846 0 782 0 664V360C0 242 6 178 45 119C65 89 89 65 119 45C178 6 242 0 360 0Z"/>
+    <clipPath id="bounds"><use xlink:href="#tile"/></clipPath>
+    <linearGradient id="blue" x2=".38" y2="1">
+      <stop stop-color="#1dc2ff"/>
+      <stop offset=".54" stop-color="#0c86ff"/>
+      <stop offset="1" stop-color="#1638dd"/>
+    </linearGradient>
+    <radialGradient id="sky" cx=".24" cy="0" r=".88">
+      <stop stop-color="#8efaff" stop-opacity=".69"/>
+      <stop offset=".6" stop-color="#1fd5ff" stop-opacity=".14"/>
+      <stop offset="1" stop-color="#005bff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow" cx=".95" cy="1.15" r=".7">
+      <stop stop-color="#58eaff"/>
+      <stop offset=".45" stop-color="#128cff" stop-opacity=".8"/>
+      <stop offset="1" stop-color="#1b5cfa" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1=".2" x2=".6" y2="1">
+      <stop stop-color="white" stop-opacity=".76"/>
+      <stop offset=".45" stop-color="#aeecff" stop-opacity=".12"/>
+      <stop offset=".8" stop-color="#4557ff" stop-opacity=".19"/>
+      <stop offset="1" stop-color="#91eeff" stop-opacity=".48"/>
+    </linearGradient>
+    <linearGradient id="light" x1=".25" y1=".45" x2=".63" y2=".89">
+      <stop stop-color="#0036ee" stop-opacity="0"/>
+      <stop offset="1" stop-color="#003cc9" stop-opacity=".13"/>
+    </linearGradient>
+    <linearGradient id="shine" x1=".74" y1=".06" x2=".9" y2=".6">
+      <stop stop-color="#59eaff" stop-opacity=".3"/>
+      <stop offset="1" stop-color="#5ecaff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="soft"><feGaussianBlur stdDeviation="15"/></filter>
+    <filter id="shadow" x="-60%" y="-50%" width="220%" height="220%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="32" stdDeviation="32" flood-color="#001392" flood-opacity=".4"/>
+      <feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#001660" flood-opacity=".25"/>
+    </filter>
+    <linearGradient id="upper" gradientUnits="userSpaceOnUse" x1="334" y1="315" x2="426" y2="547">
+      <stop stop-color="#6796ed"/>
+      <stop offset=".2" stop-color="#addaff"/>
+      <stop offset=".58" stop-color="#edfaff"/>
+      <stop offset=".85" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#d3ebff"/>
+    </linearGradient>
+    <linearGradient id="lower" gradientUnits="userSpaceOnUse" x1="477" y1="519" x2="377" y2="747">
+      <stop stop-color="#608ce1"/>
+      <stop offset=".23" stop-color="#8fc0fd"/>
+      <stop offset=".6" stop-color="#d4edff"/>
+      <stop offset="1" stop-color="#ffffff"/>
+    </linearGradient>
+    <linearGradient id="top" x2=".14" y2="1">
+      <stop stop-color="white"/>
+      <stop offset=".62" stop-color="#fbfeff"/>
+      <stop offset="1" stop-color="#def1ff"/>
+    </linearGradient>
+    <linearGradient id="bottom" gradientUnits="userSpaceOnUse" x1="320" y1="693" x2="387" y2="833">
+      <stop stop-color="#cee6ff"/>
+      <stop offset=".32" stop-color="#f6fdff"/>
+      <stop offset="1" stop-color="#fff"/>
+    </linearGradient>
+    <path id="sigma" d="M310 202H735C773 202 788 219 788 255V272C788 308 773 325 735 325H438L590 475Q628 512 590 549L438 699H735C773 699 788 716 788 752V769C788 805 773 822 735 822H310C232 822 196 736 253 680L423 512 253 344C196 288 232 202 310 202Z"/>
+    <clipPath id="folds"><use xlink:href="#sigma"/></clipPath>
+  </defs>
+  <g id="background" clip-path="url(#bounds)">
+    <rect width="1024" height="1024" fill="url(#blue)"/>
+    <rect width="1024" height="1024" fill="url(#sky)"/>
+    <rect width="1024" height="1024" fill="url(#glow)"/>
+    <path fill="url(#light)" d="M0 872C310 537 678 752 1024 160V0H0Z"/>
+    <path fill="url(#shine)" d="M0 872C310 537 678 752 1024 160V1024H0Z"/>
+    <use xlink:href="#tile" fill="none" stroke="url(#rim)" stroke-width="34" filter="url(#soft)"/>
+    <use xlink:href="#tile" fill="none" stroke="url(#rim)" stroke-width="12"/>
+  </g>
+  <g id="ribbon" filter="url(#shadow)">
+    <use xlink:href="#sigma" fill="#94c9ff" y="7"/>
+    <g clip-path="url(#folds)">
+      <rect width="1024" height="1024" fill="url(#lower)"/>
+      <path fill="url(#upper)" d="M170 180H650V517H609C593 567 506 581 423 512H170Z"/>
+      <path fill="url(#top)" d="M185 164H818V325H313C269 325 240 314 227 288H185Z"/>
+      <path fill="url(#bottom)" d="M182 737H227C240 710 269 699 313 699H826V852H182Z"/>
+      <use xlink:href="#sigma" fill="none" stroke="#fff" stroke-opacity=".56" stroke-width="6"/>
+    </g>
+  </g>
+</svg>
