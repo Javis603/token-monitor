@@ -7,7 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { connectLeaderboard, leaderboardUrl } = require('../../src/electron/leaderboard/index.mts');
 const domApi = require('../../src/electron/renderer/domReconcile');
-const { boardFreshFrom, costFormatter, costSummary, createLeaderboardView, dailyMix, extendBoard, figureDays, mixOf, noticeKey, previewDay, rankLine, rankTrend, readPublished, sharingTotals, withNearby } = require('../../src/electron/renderer/leaderboardView');
+const { boardFreshFrom, costFormatter, costSummary, createLeaderboardView, dailyMix, extendBoard, figureDays, mixOf, noticeKey, previewDay, rankLine, rankTrend, readPublished, replayBoard, sharingTotals, withNearby } = require('../../src/electron/renderer/leaderboardView');
 const { translate } = require('../../src/electron/renderer/i18n');
 const { Element } = require('../helpers/notchPanel');
 
@@ -323,6 +323,20 @@ test('a departure during pagination replaces the old prefix even with the same b
   assert.match(page.rows()[0].textContent, /dev-2/);
   assert.match(page.rows().at(-1).textContent, /dev-52/);
   assert.equal(page.panel.querySelector('.leaderboard-more'), null);
+});
+
+test('a corrected first page survives a failed replay and never fetches beyond the new population', async () => {
+  const first = { version: 4, people: 95, rows: [1] };
+  const requests = [];
+  const read = async (offset, refresh) => {
+    requests.push([offset, refresh]);
+    return { version: 4, rows: [offset + 1] };
+  };
+  const shortened = await replayBoard(first, 150, read);
+  assert.deepEqual(requests, [[50, true]]);
+  assert.deepEqual([shortened.rows, shortened.end, shortened.done], [[1, 51], 100, true]);
+  const partial = await replayBoard(first, 100, async () => { throw new Error('offline'); });
+  assert.deepEqual([partial.rows, partial.end, partial.done], [[1], 50, false]);
 });
 
 test('a second change during page recovery discards the partial replay and bounds deep reads', async () => {
@@ -863,6 +877,45 @@ test('a cached replacement on return gets one visible check at expiry if purging
   page.view.hide();
   await tick(60_000);
   assert.equal(page.reads.length, 4);
+});
+
+test('expiry rechecks the expanded ranking after pagination or visibility returns without scrolling up', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const hidden of [false, true]) {
+    const page = await openBoard(t, { me: 10 });
+    const pending = Promise.withResolvers();
+    const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
+    await tick(90_000);
+    const builtAt = page.time - 30_000;
+    let version = 3;
+    page.respond = async ({ rows, offset }) => {
+      const snapshot = version;
+      if (offset && !hidden && snapshot === 3) await pending.promise;
+      return { version: snapshot, builtAt, people: 120, rows: snapshot === 3 ? rows : rows.filter(row => ![1, 64].includes(row.id)) };
+    };
+    page.document.defaultView.dispatchEvent(new Event('focus'));
+    await page.settle();
+    await page.scrollOn();
+    page.document.hidden = hidden;
+    version++;
+    await tick(30_000);
+    assert.deepEqual(page.offsets, [0, 0, 50]);
+    if (hidden) {
+      page.document.hidden = false;
+      page.document.dispatchEvent(new Event('visibilitychange'));
+    } else pending.resolve();
+    await page.settle();
+    assert.deepEqual(page.offsets, [0, 0, 50, 0, 50]);
+    const names = page.rows().map(row => row.querySelector('.leaderboard-name').textContent);
+    assert.equal(names.length, 98);
+    assert.equal(names[0], 'dev-2');
+    assert.ok(!names.includes('dev-64'));
+    assert.equal(names.at(-1), 'dev-100');
+    assert.equal(page.panel.querySelector('.leaderboard-list').scrollTop, 500);
+    await tick(120_000);
+    assert.equal(page.reads.length, 5);
+    page.view.hide();
+  }
 });
 
 test('an overdue removal appears without a second request and allows a retry after five seconds', async (t) => {

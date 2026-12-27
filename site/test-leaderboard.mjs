@@ -1,4 +1,6 @@
 import test from "node:test";
+import { runInNewContext } from "node:vm";
+import view from "../src/electron/renderer/leaderboardView.js";
 import assert from "node:assert/strict";
 import { access, readFile } from "node:fs/promises";
 import { addressOf, pinProfile, profileLogin } from "./scripts/leaderboardAddress.js";
@@ -72,4 +74,41 @@ test("share fonts ship together on demand with their license", { skip: !process.
     assert.ok(fonts.includes(bytes.toString("base64")));
   }
   assert.match(await readFile(new URL("Inter-OFL.txt", root), "utf8"), /SIL Open Font License/);
+});
+
+test("a newer Nearby shared by two pages refreshes the loaded depth once without scrolling up", async () => {
+  const rank = Promise.withResolvers();
+  const requests = [];
+  const state = { view: "people", scope: "all", period: "month", sort: "tokens" };
+  const api = runInNewContext([
+    script.slice(script.indexOf("const lists ="), script.indexOf("const asked = new Map()")),
+    script.slice(script.indexOf("const readingOn ="), script.indexOf("function paintHead")),
+    "({ loadList, current: () => lists.get(listKey()) })"
+  ].join("\n"), {
+    view, state, document: { hidden: false }, scrollY: 500, me: () => 120,
+    FRESH_MS: 60000, PAGE_SIZE: 50, SCOPES: ["all", "near", "following"],
+    AbortSignal, LEADERBOARD_API: "https://example.org", clearTimeout, paintRows() {},
+    async fetch(url) {
+      const query = new URL(url).searchParams;
+      if (query.has("near")) {
+        requests.push("near");
+        await rank.promise;
+        return Response.json({ version: 3, rows: [{ id: 120 }] });
+      }
+      const offset = Number(query.get("offset"));
+      const version = query.has("refresh") ? 3 : 2;
+      requests.push([offset, version]);
+      return Response.json({ version, people: 120, builtAt: Date.now() - 90000,
+        rows: Array.from({ length: 50 }, (_, i) => ({ id: offset + i + version })) });
+    }
+  });
+  await api.loadList();
+  await api.loadList({ more: true });
+  assert.equal(api.current().rows[0].id, 2);
+  rank.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests, [[0, 2], "near", [50, 2], [0, 3], [50, 3]]);
+  assert.equal(api.current().rows.length, 100);
+  assert.equal(api.current().rows[0].id, 3);
+  assert.equal(api.current().rows.at(-1).id, 102);
 });

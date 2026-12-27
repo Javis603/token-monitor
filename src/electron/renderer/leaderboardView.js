@@ -297,18 +297,28 @@
       return { ...held, rows: held.rows.concat(next.rows), end, done: end >= next.people };
     }
 
-    // A new publication overtook the reader. Keep their depth for short
-    // lists, but never replay an unbounded number of requests on one scroll.
-    const first = await read(0, true);
+    return replayBoard(await read(0, true), end, read, next);
+  }
+
+  /**
+   * Rebuild the loaded depth using one publication. Pagination already
+   * fetched the last page. An expiry or rank correction only has page one.
+   * @param {any} first @param {number} end
+   * @param {(offset: number, refresh: boolean) => Promise<any>} read
+   * @param {any} [last]
+   */
+  async function replayBoard(first, end, read, last) {
     const restart = { ...first, end: PAGE_SIZE, done: PAGE_SIZE >= first.people };
-    if (first.version !== next.version || restart.done || offset > MAX_REPLAY_PAGES * PAGE_SIZE) return restart;
+    if (restart.done || end > (MAX_REPLAY_PAGES + 1) * PAGE_SIZE || (last && last.version !== first.version)) return restart;
     const rows = first.rows.slice();
-    for (let at = PAGE_SIZE; at < offset && at < first.people; at += PAGE_SIZE) {
-      const part = await read(at, true);
-      if (part.version !== first.version) return restart;
+    let at = PAGE_SIZE;
+    for (; at < end && at < first.people; at += PAGE_SIZE) {
+      const part = last && at === end - PAGE_SIZE ? last : await read(at, true).catch(() => null);
+      // Never keep a removed account just because a later page is unavailable.
+      if (part?.version !== first.version) return restart;
       rows.push(...part.rows);
     }
-    return { ...first, rows: rows.concat(next.rows), end, done: end >= first.people };
+    return { ...first, rows, end: at, done: at >= first.people };
   }
 
   /**
@@ -400,10 +410,11 @@
    * @param {Document} document
    * @param {() => boolean} readingOn
    * @param {() => void} refresh
+   * @param {() => boolean} recheck Run a missed check before deferring ordinary returns.
    */
-  function onLeaderboardReturn(document, readingOn, refresh) {
+  function onLeaderboardReturn(document, readingOn, refresh, recheck) {
     function resume() {
-      if (document.hidden) return;
+      if (document.hidden || recheck()) return;
       if (readingOn()) {
         document.addEventListener('scroll', resume, true);
         return;
@@ -629,6 +640,17 @@
       near.clear();
     }
 
+    function recheckBoard() {
+      const board = boards.get(boardKey());
+      if (!board?.expiryDue || !shown || document.hidden || page !== 'board') return false;
+      if (!board.loading) {
+        board.expiryDue = false;
+        board.refreshAfterPage = false;
+        void loadBoard({ scheduled: true });
+      }
+      return true;
+    }
+
     /** @param {{ more?: boolean, force?: boolean, scheduled?: boolean }} [request] */
     async function loadBoard({ more = false, force = false, scheduled = false } = {}, selection = { period, sort, scope }) {
       const place = `${selection.period}|${selection.sort}`;
@@ -656,10 +678,14 @@
           api.leaderboard('board', { ...query, scope: target, offset, refresh });
         /** @param {number} offset @param {boolean} refresh */
         const read = (offset, refresh) => offset ? get(refresh, query.scope, offset) : readPublished(get, held, refresh);
-        const next = more ? await extendBoard(held, read) : await read(0, force);
+        let next = more ? await extendBoard(held, read) : await read(0, force);
         if (boards.get(key) !== entry) return;
+        if (!more && scheduled && paged && held?.end > PAGE_SIZE && next.version > held.version) {
+          next = await replayBoard(next, held.end, read);
+          if (boards.get(key) !== entry) return;
+        }
         entry.failed = false;
-        if (next === entry) entry.loading = false;
+        if (next === entry || next.version < entry.version) entry.loading = false;
         else if (more && next.version === held.version) {
           // Keep the rank lookup attached to this publication while adding rows.
           Object.assign(held, { rows: next.rows, end: next.end, done: next.done, loading: false });
@@ -709,8 +735,9 @@
             const returned = board;
             const version = board.version;
             expiryCheck = checkAtExpiry(board.builtAt, now(), () => {
-              if (shown && !document.hidden && visible() && boards.get(key) === returned && returned.version === version) {
-                void loadBoard({ scheduled: true });
+              if (boards.get(key) === returned && returned.version === version) {
+                returned.expiryDue = true;
+                if (visible()) recheckBoard();
               }
             });
           }
@@ -776,6 +803,7 @@
         await loadBoard({ force: true }, selection);
         return;
       }
+      if (key === boardKey() && recheckBoard()) return;
       if (more && held.refreshAfterPage && key === boardKey() && page === 'board') {
         held.refreshAfterPage = false;
         resumeBoard();
@@ -1739,7 +1767,7 @@
     });
     const resumeBoard = onLeaderboardReturn(document, readingOn, () => {
       if (shown && page === 'board') void loadBoard();
-    });
+    }, recheckBoard);
     api.onLeaderboardPush(accept);
     void api.leaderboard('status').then(accept, () => {});
 
@@ -1778,5 +1806,5 @@
     };
   }
 
-  return { FOLLOW_LIMIT, boardFreshFrom, checkAtExpiry, nearbyFromPage, readPublished, withNearby, costFormatter, costSummary, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, followChoice, followedIds, hasRankTrend, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
+  return { FOLLOW_LIMIT, boardFreshFrom, checkAtExpiry, nearbyFromPage, readPublished, replayBoard, withNearby, costFormatter, costSummary, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, followChoice, followedIds, hasRankTrend, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
 });

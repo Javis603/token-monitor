@@ -218,12 +218,26 @@ async function fetchNearby(of, id, { refresh = false, full = false, version } = 
   }
 }
 
+// A missed expiry or newer rank must not wait for a scroll back to the top.
+// Keep it on the specific list until the tab is visible and pagination settles.
+function recheckList() {
+  const entry = lists.get(listKey());
+  if (!entry?.recheck || document.hidden || state.user) return false;
+  if (!entry.loading) {
+    const force = entry.recheck === "force";
+    entry.recheck = null;
+    entry.refreshAfterPage = false;
+    void loadList({ scheduled: true, force });
+  }
+  return true;
+}
+
 async function loadList({ more = false, of = state, force = false, scheduled = false } = {}) {
   const key = listKey(of);
   const held = lists.get(key);
   const freshMs = of.view === "people" ? FRESH_MS : MIX_FRESH_MS;
   const needsRank = () => key === listKey() && me() && of.view === "people" && of.scope !== "near";
-  if (more ? held?.done : !force && held?.rows && Date.now() - held.at < freshMs) {
+  if (more ? held?.done : !force && !scheduled && held?.rows && Date.now() - held.at < freshMs) {
     if (!more && needsRank() && !held.loading) void findMe(held);
     return;
   }
@@ -237,7 +251,10 @@ async function loadList({ more = false, of = state, force = false, scheduled = f
     const id = me();
     const read = (offset, refresh) => offset ? fetchList(of, offset, refresh)
       : view.readPublished(bypass => fetchList(of, 0, bypass), entry, refresh);
-    const next = more ? await view.extendBoard(entry, read) : await read(0, force);
+    let next = more ? await view.extendBoard(entry, read) : await read(0, force);
+    if (!more && scheduled && entry.end > PAGE_SIZE && next.version > entry.version) {
+      next = await view.replayBoard(next, entry.end, read);
+    }
     if (!more && key === listKey() && readingOn() && (!scheduled || next.version === entry.version)) {
       entry.loading = false;
       // The last row may have entered view while the refresh blocked pagination.
@@ -252,8 +269,9 @@ async function loadList({ more = false, of = state, force = false, scheduled = f
           clearTimeout(expiryCheck);
           const version = next.version;
           expiryCheck = view.checkAtExpiry(next.builtAt, Date.now(), () => {
-            if (!document.hidden && !state.user && key === listKey() && lists.get(key) === entry && entry.version === version) {
-              void loadList({ scheduled: true });
+            if (lists.get(key) === entry && entry.version === version) {
+              entry.recheck ||= "expiry";
+              if (key === listKey()) recheckList();
             }
           });
         }
@@ -262,6 +280,7 @@ async function loadList({ more = false, of = state, force = false, scheduled = f
           if (other && other !== entry && (other.version ?? 0) < next.version) other.at = 0;
         }
         const mine = nearby.get(placeKey(of, id));
+        if (next.version > entry.version && (entry.recheck === "expiry" || next.version >= mine?.version)) entry.recheck = null;
         if (mine && (mine.version ?? 0) < next.version) nearby.delete(placeKey(of, id));
         if (of.scope === "near") rememberNearby(of, id, { ...next, at: entry.at });
       }
@@ -274,6 +293,7 @@ async function loadList({ more = false, of = state, force = false, scheduled = f
   if (key === listKey()) {
     // A personal lookup must never delay publishing a removal or observing the next page.
     paintRows();
+    if (recheckList()) return;
     if (!entry.failed && needsRank()) void findMe(entry, force);
   } else if (key === listKey(everyone()) || key === listKey(everyTool())) paintTotals();
   if (more && entry.refreshAfterPage) {
@@ -435,17 +455,17 @@ async function findMe(board, force = false) {
     const local = of.scope === "all" && board && view.nearbyFromPage(board, id);
     let mine = local ? { ...board, ...local } : await fetchNearby(of, id, { version, refresh: force });
     if (!force && mine.version < version) mine = await fetchNearby(of, id, { refresh: true });
-    if (id !== me() || board?.version !== version) return;
-    if (mine.version > version && !force && listKey(of) === listKey()) {
-      // Reconcile at most once. Preserve the reader's place on deeper pages.
+    if (id !== me() || (board && lists.get(listKey(of)) !== board)) return;
+    if (mine.version > board?.version && !force && listKey(of) === listKey()) {
+      // Two pages can await the same Nearby promise. Only its first
+      // consumer needs to request the corrected publication.
+      if (nearby.get(placeKey(of, id)) === mine) return;
       rememberNearby(of, id, mine);
-      if (readingOn()) {
-        board.at = 0;
-        resumeBoard();
-      } else void loadList({ of, force: true });
+      board.recheck = "force";
+      recheckList();
       return;
     }
-    if (version !== undefined && mine.version !== version) return;
+    if (board?.version !== undefined && mine.version !== board.version) return;
     rememberNearby(of, id, mine);
   } catch { /* An unavailable rank leaves the public list usable. */ }
   paintPin();
@@ -1073,7 +1093,7 @@ addEventListener("popstate", () => { state = readAddress(); show(); });
 const resumeBoard = view.onLeaderboardReturn(document, () => !state.user && readingOn(), () => {
   if (state.user) refreshPerson();
   else refreshBoard();
-});
+}, recheckList);
 history.scrollRestoration = "manual";
 // The shared site script sets the language, then announces it; it also names the page.
 addEventListener("token-monitor-languagechange", show);
