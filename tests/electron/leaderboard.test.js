@@ -249,7 +249,7 @@ test('signed-out following includes the global headline and loads the selected a
   assert.equal(store.reads.length, 2);
 });
 
-test('only an explicit refresh asks for an uncached ranking', async (t) => {
+test('sequential reads use the cache unless explicitly refreshed', async (t) => {
   const { app, store } = await createApp(t);
   const request = { period: 'month', sort: 'tokens' };
   await app.board(request);
@@ -270,20 +270,29 @@ test('windows batch identical ordinary public reads before dispatch, including f
   store.answer = null;
   await app.board(query);
   assert.equal(store.reads.length, 6);
+  assert.doesNotMatch(store.reads.at(-1), /refresh=1/);
 });
 
-test('a returning window cannot join a snapshot already taken before a removal', async (t) => {
+test('a returning window avoids an outstanding cache fill from before a removal', async (t) => {
   const { app, store } = await createApp(t);
   const sent = Promise.withResolvers();
   const old = Promise.withResolvers();
-  store.answer = () => { sent.resolve(); return old.promise; };
   const query = { period: 'month', sort: 'tokens' };
+  // Identical cacheable URLs collapse onto the first snapshot at the edge.
+  store.answer = async url => {
+    if (url.includes('refresh=1')) return Response.json({ version: 3, rows: [] });
+    sent.resolve();
+    await old.promise;
+    return Response.json({ version: 2, rows: [{ id: 1 }] });
+  };
   const first = app.board(query);
   await sent.promise;
-  store.answer = () => Response.json({ version: 3, rows: [] });
   const returning = app.board(query);
-  old.resolve(Response.json({ version: 2, rows: [{ id: 1 }] }));
+  await new Promise(resolve => setImmediate(resolve));
+  old.resolve();
   assert.deepEqual((await Promise.all([first, returning])).map(board => board.version), [2, 3]);
+  await app.board(query);
+  assert.deepEqual(store.reads.map(path => path.includes('refresh=1')), [false, true, false]);
 });
 
 test('a list older than the own place is read again from the same ranking', async (t) => {

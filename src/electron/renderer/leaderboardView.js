@@ -227,6 +227,17 @@
   }
 
   /**
+   * Older /people lists have no version. Between builds only removals
+   * change the population, so a smaller count is newer at the same time.
+   * @param {any} next @param {any} held
+   */
+  function publicationOrder(next, held) {
+    if (next.version !== undefined && held.version !== undefined) return next.version - held.version;
+    if (next.builtAt == null || held.builtAt == null) return NaN;
+    return next.builtAt - held.builtAt || held.people - next.people;
+  }
+
+  /**
    * Match the App's headline to the displayed list. A failed or mismatched
    * lookup leaves the public rows usable and the rank available for retry.
    * @param {any} board
@@ -239,15 +250,12 @@
     if (local) return { ...board, near: local.rows, nearComplete: local.complete };
     try {
       let mine = await readNear(false);
-      if (mine.version > board.version) {
+      const order = publicationOrder(mine, board);
+      if (order > 0) {
         const refreshed = await refreshList();
-        if (refreshed.version >= board.version) board = refreshed;
-      } else if (mine.version < board.version) mine = await readNear(true);
-      // Older /people responses omit version. A removal changes the
-      // population even when the publication time stays the same.
-      const legacy = board.version === undefined && board.builtAt != null
-        && board.builtAt === mine.builtAt && board.people === mine.people;
-      if (mine.version !== undefined && (mine.version === board.version || legacy)) {
+        if (publicationOrder(refreshed, board) >= 0) board = refreshed;
+      } else if (order < 0) mine = await readNear(true);
+      if (mine.version !== undefined && publicationOrder(mine, board) === 0) {
         return { ...board, near: mine.rows, nearComplete: true };
       }
     } catch {
@@ -429,6 +437,7 @@
     let scope = 'all';
     /** @type {Map<string, any>} Boards by period, sort and scope; the last one stays while the next loads. */
     const boards = new Map();
+    let boardSession = 0;
     /** @type {Map<string, any[]>} This person and their neighbours, by period and sort. */
     const near = new Map();
     /** @type {any} */
@@ -595,6 +604,13 @@
 
     // ---- Ranking ---------------------------------------------------------------
 
+    function clearBoards() {
+      // A late correction must not cross a sign-out, even for the same id.
+      boardSession++;
+      boards.clear();
+      near.clear();
+    }
+
     /** @param {{ more?: boolean, force?: boolean, afterUpload?: boolean }} [request] */
     async function loadBoard({ more = false, force = false, afterUpload = false } = {}, selection = { period, sort, scope }) {
       const place = `${selection.period}|${selection.sort}`;
@@ -682,16 +698,23 @@
                 && cached.version === board.version) return Promise.resolve(cached);
               return get(force || bypass, 'near');
             };
+            const session = boardSession;
             const result = await withNearby(next, paged ? status.id : null, () => get(true), neighbours);
-            if (boards.get(key) !== board) return;
-            const newer = result.version > board.version;
+            const current = boards.get(key);
+            if (current !== board) {
+              // A replay can replace All while this lookup is in flight.
+              // Only a strictly newer first page can supersede that replay.
+              if (!paged || session !== boardSession || !(result.version > current?.version)) return;
+              board = current;
+            }
+            const newer = publicationOrder(result, board) > 0;
             if (!board.nearPending && !newer) return;
             board.nearPending = false;
             if (newer) {
               // The first page and population cannot validate later pages.
               // Invalidate old pagination, but let a pending first page compare
               // its version against this correction when it arrives.
-              const first = { ...result, end: PAGE_SIZE, done: !paged || PAGE_SIZE >= result.people };
+              const first = { ...result, nearFailed: result.nearFailed, end: PAGE_SIZE, done: !paged || PAGE_SIZE >= result.people };
               if (board.loading === true) Object.assign(board, first);
               else {
                 if (board.forceAfterLoad) entry.forceAfterLoad = true;
@@ -1573,8 +1596,7 @@
           if (event.detail > 1) return;
           void run(async () => {
             const next = await api.leaderboard(action);
-            boards.clear();
-            near.clear();
+            clearBoards();
             clearPreview();
             return next;
           });
@@ -1661,8 +1683,7 @@
       const changed = next.phase !== status.phase || next.id !== status.id;
       const noticeChanged = noticeKey(next) !== noticeKey(status);
       if (changed && (status.available || boards.get(boardKey())?.rows)) {
-        boards.clear();
-        near.clear();
+        clearBoards();
       }
       if (changed) failure = '';
       const uploaded = next.lastUploadAt !== status.lastUploadAt;

@@ -520,13 +520,36 @@ test('Following and Nearby track removals even when the publication time stays f
   assert.deepEqual(page.reads.slice(count), [['following', false]]);
 });
 
-test('Following from an older Worker can match a rank by build time and population', async () => {
+test('Following from an older Worker can match a rank by build time and population', async (t) => {
   const board = { builtAt: 10, people: 80, rows: [] };
   for (const people of [80, 79]) {
     const mine = { ...board, version: 3, people, rows: [{ id: 70, rank: 70 }] };
-    const result = await withNearby(board, null, assert.fail, async () => mine);
+    const retry = t.mock.fn(async () => board);
+    const result = await withNearby(board, null, retry, async () => mine);
+    assert.equal(retry.mock.callCount(), people === 80 ? 0 : 1);
     assert.deepEqual(result.near, people === 80 ? mine.rows : []);
   }
+  const rank = { version: 4, builtAt: 10, people: 80, rows: [{ id: 70, rank: 70 }] };
+  const older = { ...rank, version: 3, builtAt: 9 };
+  const reads = [];
+  const result = await withNearby(board, null, assert.fail, async force => {
+    reads.push(force);
+    return force ? rank : older;
+  });
+  assert.deepEqual(reads, [false, true]);
+  assert.deepEqual(result.near, rank.rows);
+});
+
+test('Following reconciles a legacy Worker removal once before showing the gap', async (t) => {
+  const page = await openBoard(t, { me: 10 });
+  page.respond = ({ scope, refresh, rows }) => scope === 'following'
+    ? { builtAt: 1e6, people: refresh ? 119 : 120, rows: refresh ? [] : rows.slice(0, 1) }
+    : { version: 3, builtAt: 1e6, people: 119, rows };
+  page.panel.querySelector('.leaderboard-scopes').children[2].fire('click');
+  await page.settle();
+  assert.deepEqual(page.reads.slice(1), [['following', false], ['near', false], ['following', true]]);
+  assert.equal(page.rows().length, 0);
+  assert.match(page.headline.textContent, /gap/);
 });
 
 test('the first page supplies the headline and Nearby only fetches missing neighbours', async (t) => {
@@ -693,6 +716,49 @@ test('finding the reader on page two cannot preserve removed accounts from an ol
     assert.ok(logins().includes(`dev-${removed + 1}`));
     assert.ok(page.panel.querySelector('.leaderboard-pin'));
   }
+});
+
+test('a delayed removal supersedes an intermediate pagination replay but never a newer list', async (t) => {
+  for (const replay of [3, 5]) {
+    const rank = Promise.withResolvers();
+    let corrected = false;
+    const page = await openBoard(t, { me: 80, respond: async ({ scope, offset, refresh, rows }) => {
+      const board = { builtAt: 1e6, people: 120, rows };
+      if (scope === 'near') {
+        await rank.promise;
+        return { ...board, version: 4 };
+      }
+      if (refresh && corrected) return { ...board, version: 4, rows: rows.slice(1) };
+      return { ...board, version: offset || refresh ? replay : 2 };
+    } });
+    await page.scrollOn();
+    assert.equal(page.rows().length, 100);
+    const first = () => page.rows()[0].querySelector('.leaderboard-name').textContent;
+    assert.equal(first(), 'dev-1');
+    corrected = true;
+    rank.resolve();
+    await page.settle();
+    assert.equal(first(), replay === 3 ? 'dev-2' : 'dev-1');
+    assert.equal(page.rows().length, replay === 3 ? 49 : 100);
+    assert.ok(page.panel.querySelector('.leaderboard-pin'));
+  }
+});
+
+test('an outstanding removal correction cannot restore a previous account’s rank', async (t) => {
+  const correction = Promise.withResolvers();
+  const page = await openBoard(t, { me: 80, respond: async ({ scope, refresh, rows }) => {
+    if (refresh) await correction.promise;
+    return { version: refresh || scope === 'near' ? 4 : 2, builtAt: 1e6, people: 120, rows };
+  } });
+  assert.deepEqual(page.reads.at(-1), ['all', true]);
+  page.respond = null;
+  page.push({ phase: 'signed_out', available: true, id: 0, status: 'ok', excluded: [] });
+  await page.settle();
+  page.push({ phase: 'joined', available: true, id: 10, status: 'ok', excluded: [] });
+  await page.settle();
+  correction.resolve();
+  await page.settle();
+  assert.equal(page.panel.querySelector('.leaderboard-pin')?.querySelector('.leaderboard-name').textContent, 'dev-10');
 });
 
 test('Nearby can refresh after its rank arrived during an All page request', async (t) => {

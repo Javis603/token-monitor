@@ -128,17 +128,23 @@ export function createLeaderboardService(options: ServiceOptions) {
     });
   }
 
-  // Batch simultaneous requests only until dispatch. A later window must
-  // not join a snapshot taken before an account was removed.
+  // Batch until dispatch. A second window arriving later must also avoid
+  // collapsing onto the first window's outstanding cache fill at the edge.
   const queuedReads = new Map<string, Promise<any>>();
-  function readPublic(path: string, refresh = false) {
-    // A manual refresh after a removal must start a new read.
-    if (refresh) return call(path, { authorized: false });
+  const activeRankings = new Set<string>();
+  function readPublic(path: string, ranking = false) {
+    if (activeRankings.has(path)) return call(`${path}&refresh=1`, { authorized: false });
     const held = queuedReads.get(path);
     if (held) return held;
-    const pending = nextTurn().then(() => {
+    const pending = nextTurn().then(async () => {
       queuedReads.delete(path);
-      return call(path, { authorized: false });
+      if (!ranking) return call(path, { authorized: false });
+      activeRankings.add(path);
+      try {
+        return await call(path, { authorized: false });
+      } finally {
+        activeRankings.delete(path);
+      }
     });
     queuedReads.set(path, pending);
     return pending;
@@ -404,8 +410,10 @@ export function createLeaderboardService(options: ServiceOptions) {
     /** One public list. The view requests neighbours only if it needs them. */
     async board({ period, sort, scope = 'all', offset = 0, refresh = false, following = [] }: BoardQuery) {
       const base = { period: String(period), sort: String(sort), ...(refresh ? { refresh: '1' } : {}) };
-      const read = (path: string, query: Record<string, string>) =>
-        readPublic(`${path}?${new URLSearchParams({ ...base, ...query })}`, refresh);
+      const read = (path: string, query: Record<string, string>) => {
+        const address = `${path}?${new URLSearchParams({ ...base, ...query })}`;
+        return refresh ? call(address, { authorized: false }) : readPublic(address, true);
+      };
       if (scope === 'following') return read('/v1/people', { ids: following.join(',') });
       if (scope === 'near') {
         const id = key && status().id;
