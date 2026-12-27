@@ -8,7 +8,10 @@
     transition-behavior: allow-discrete;
   }
   /* Preserve the 8px flex gap the native 0px hidden settings panel leaves below the header. */
-  .shell:has(> #settingsPanel.hidden) > header { margin-bottom: 8px; }
+  .shell:has(> #settingsPanel.hidden) > header {
+    margin-bottom: 8px;
+    transition: margin-bottom 140ms step-end;
+  }
   @starting-style {
     #settingsPanel:not(.hidden) {
       max-height: 0;
