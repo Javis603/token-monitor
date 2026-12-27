@@ -25,6 +25,9 @@ const TOKSCALE_CLIENT_ALIASES = new Map([
 function normalizeTokscaleClientName(value) {
   const raw = String(value || '').trim().toLowerCase();
   if (!raw) return null;
+  // The Claude scanner emits cc-mirror/<variant>. Older live snapshots
+  // replaced the slash with a dash. The variant can itself name another tool.
+  if (/^cc-mirror[/-][a-z0-9][a-z0-9._-]*$/.test(raw)) return 'claude';
   return TOKSCALE_CLIENT_ALIASES.get(raw) || raw;
 }
 

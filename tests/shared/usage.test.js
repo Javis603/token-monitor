@@ -15,6 +15,31 @@ const {
   UNATTRIBUTED_USAGE_CLIENT
 } = require('../../src/shared/usage');
 
+test('CC Mirror variants belong to Claude even when their names mention another tool', () => {
+  const clients = ['claude', 'cc-mirror/demo', 'cc-mirror/kimi-code', 'cc-mirror/codex.test'];
+  const { period, byClient } = extractUsageBundleFromTokscale({ entries: clients.map((client, index) => ({
+    client, model: 'opus', sessionId: String(index), totalTokens: 100
+  })) });
+  assert.deepEqual(period.clients, { claude: 400 });
+  assert.deepEqual(Object.keys(byClient), ['claude']);
+  assert.deepEqual(Object.keys(period.sessions).sort(), ['claude:0', 'claude:1', 'claude:2', 'claude:3']);
+});
+
+test('older CC Mirror slugs keep their token breakdown when merged with Claude', () => {
+  const input = {
+    totalTokens: 30, clients: { claude: 10, 'cc-mirror-demo': 20 },
+    cacheReadTokens: 12, clientCacheReads: { claude: 5, 'cc-mirror-demo': 7 },
+    unclassifiedTokens: 7, clientUnclassifiedTokens: { claude: 3, 'cc-mirror-demo': 4 }
+  };
+  const merged = normalizePeriod(input);
+  assert.deepEqual(merged.clients, { claude: 30 });
+  assert.deepEqual(merged.clientCacheReads, { claude: 12 });
+  assert.deepEqual(merged.clientUnclassifiedTokens, { claude: 7 });
+  delete input.clientUnclassifiedTokens;
+  input.capabilities = { tokenComponents: false };
+  assert.deepEqual(normalizePeriod(input).clientUnclassifiedTokens, { claude: 18 });
+});
+
 test('session normalization preserves bounded titles and recognized background-review metadata', () => {
   const period = normalizePeriod({ sessions: {
     'codex:review': {

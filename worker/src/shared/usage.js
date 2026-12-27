@@ -1168,13 +1168,13 @@ function normalizePeriod(input, options = {}) {
             + asNumber(period.clientCacheWrites[key])
             + asNumber(period.clientOutputs[key])
         );
-        const hasExplicitUnclassified = hasOwn(input, 'clientUnclassifiedTokens');
-        const unclassified = Math.min(
-          period.clients[key] - known,
-          Math.max(0, Math.round(asNumber(hasExplicitUnclassified
-            ? input.clientUnclassifiedTokens?.[client]
-            : (period.capabilities.tokenComponents ? 0 : period.clients[key] - known))))
-        );
+        // Explicit counts belong to each alias. The inferred remainder
+        // already includes every alias folded into this client so far.
+        const remaining = period.clients[key] - known;
+        const unclassified = hasOwn(input, 'clientUnclassifiedTokens')
+          ? Math.min(remaining, (period.clientUnclassifiedTokens[key] || 0)
+            + Math.max(0, Math.round(asNumber(input.clientUnclassifiedTokens?.[client]))))
+          : (period.capabilities.tokenComponents ? 0 : remaining);
         if (unclassified > 0) period.clientUnclassifiedTokens[key] = unclassified;
       }
     }
