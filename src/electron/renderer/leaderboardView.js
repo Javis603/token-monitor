@@ -17,6 +17,7 @@
   const MAX_REPLAY_PAGES = 4;
   // The service rebuilds the people rankings every minute.
   const STALE_MS = 60_000;
+  const RETRY_MS = 5_000;
   // Right after an upload the ranking on screen is older than it; the next one follows within a minute.
   const RANKING_WAIT_MS = 5 * 60_000;
   const RANKING_SOON_MS = 15_000;
@@ -193,7 +194,64 @@
    */
   function boardFreshFrom(builtAt, receivedAt, refreshed, freshMs = STALE_MS) {
     if (!builtAt || !Number.isSafeInteger(builtAt) || builtAt < 0 || builtAt > receivedAt) return receivedAt;
-    return refreshed && receivedAt - builtAt >= freshMs ? receivedAt - freshMs + 5_000 : builtAt;
+    return refreshed && receivedAt - builtAt >= freshMs ? receivedAt - freshMs + RETRY_MS : builtAt;
+  }
+
+  /**
+   * Ordinary returns share the public URL. Bypass it at most once if an old
+   * cache entry outlived the publication or would roll back a removal.
+   * @param {(refresh: boolean) => Promise<any>} read
+   * @param {any} held
+   * @param {boolean} force
+   * @param {() => number} now
+   * @param {number} [freshMs]
+   */
+  async function readPublished(read, held, force, now, freshMs = STALE_MS) {
+    let next = await read(force);
+    const overdue = next.builtAt && now() - next.builtAt >= freshMs;
+    const alreadyChecked = next.builtAt === held?.builtAt && held?.at > next.builtAt;
+    if (!force && (next.version < held?.version || (overdue && !alreadyChecked))) next = await read(true);
+    if (next.version < held?.version) throw new Error('Older leaderboard version');
+    return next;
+  }
+
+  /**
+   * The public page includes the rows used for the reader's rank and gap.
+   * Only a complete +/-3 range can also serve the separate Nearby tab.
+   * @param {any} board
+   * @param {number} id
+   */
+  function nearbyFromPage(board, id) {
+    const mine = board.rows.find((/** @type {any} */ row) => row.id === id);
+    if (!mine) return null;
+    const first = Math.max(1, mine.rank - 3);
+    const last = Math.min(board.people, mine.rank + 3);
+    const rows = board.rows.filter((/** @type {any} */ row) => row.rank >= first && row.rank <= last);
+    return { rows, complete: rows.length === last - first + 1 };
+  }
+
+  /**
+   * Share the same version rule between the site and the App. Deletions
+   * can change the version even when the publication time is unchanged.
+   * @param {any} board
+   * @param {number} id
+   * @param {() => Promise<any>} refreshList
+   * @param {(force: boolean) => Promise<any>} readNear
+   * @param {() => void} showList
+   */
+  async function withNearby(board, id, refreshList, readNear, showList) {
+    const local = nearbyFromPage(board, id);
+    if (local) return { ...board, near: local.rows, nearComplete: local.complete };
+    showList();
+    let mine = await readNear(false);
+    if (mine.version === undefined) return { ...board, near: [], nearComplete: true };
+    if (mine.version > board.version) board = await refreshList();
+    else if (mine.version < board.version) mine = await readNear(true);
+    if (mine.version !== board.version) {
+      const updated = nearbyFromPage(board, id);
+      return { ...board, near: updated?.rows || [], nearComplete: updated?.complete || false };
+    }
+    return { ...board, near: mine.rows, nearComplete: true };
   }
 
   /**
@@ -415,7 +473,7 @@
     /** The App's ranking scrolls under its tabs; every other page scrolls whole. @returns {HTMLElement} */
     const scroller = () => els.scroller || els.panel.querySelector('.leaderboard-list') || els.panel;
     const boardKey = () => `${period}|${sort}|${scope}`;
-    const nearRows = () => near.get(`${period}|${sort}`) || [];
+    const nearRows = () => boards.get(boardKey())?.near || near.get(`${period}|${sort}`) || [];
     const ownRow = () => nearRows().find(isMe);
     /** GitHub ids, because a login can be given up and taken by someone else. */
     const following = () => {
@@ -534,25 +592,51 @@
 
     // ---- Ranking ---------------------------------------------------------------
 
-    /** @param {{ more?: boolean, force?: boolean }} [request] */
-    async function loadBoard({ more = false, force = false } = {}) {
+    /** @param {{ more?: boolean, force?: boolean, afterUpload?: boolean }} [request] */
+    async function loadBoard({ more = false, force = false, afterUpload = false } = {}) {
       const key = boardKey();
       const paged = scope === 'all';
       const held = boards.get(key);
-      if (!more && !force && held && now() - held.at < STALE_MS) return;
+      if (!more && !force && !afterUpload && held && now() - held.at < STALE_MS) {
+        if (rankingSoon === undefined && status.lastUploadAt > held.builtAt) lookAgainSoon();
+        return;
+      }
       if (held?.loading) {
         if (!more && held.loading === 'more') held.refreshAfterPage = true;
         return;
       }
       const place = `${period}|${sort}`;
-      if (held) held.loading = more ? 'more' : true;
-      else boards.set(key, { loading: true, rows: null });
+      const entry = held || { rows: null };
+      entry.loading = more ? 'more' : true;
+      boards.set(key, entry);
       try {
         // Keep retries on the original selection if the reader changes tabs.
         const query = { period, sort, scope, following: following() };
         /** @param {number} offset @param {boolean} refresh */
-        const read = (offset, refresh) => api.leaderboard('board', { ...query, offset, refresh });
-        const next = more ? await extendBoard(held, read) : await read(0, Boolean(held?.rows));
+        const read = async (offset, refresh) => {
+          const get = (/** @type {boolean} */ bypass, target = query.scope) =>
+            api.leaderboard('board', { ...query, scope: target, offset, refresh: bypass });
+          if (offset) return get(refresh);
+          const list = await readPublished(get, held, refresh, now);
+          if (status.phase !== 'joined' || boards.get(key) !== entry) return list;
+          if (query.scope === 'near') return { ...list, near: list.rows };
+          const cached = boards.get(`${place}|near`);
+          const neighbours = (/** @type {boolean} */ bypass) => {
+            if (!refresh && !bypass && cached?.rows && now() - cached.at < STALE_MS
+              && (!paged || cached.version === list.version)) return Promise.resolve(cached);
+            return get(refresh || bypass, 'near');
+          };
+          if (!paged) return { ...list, near: (await neighbours(false)).rows };
+          return withNearby(list, status.id, () => get(true), neighbours, () => {
+            // The public rows can be read while the off-page rank is on its way.
+            if (!held && key === boardKey() && shown && page === 'board') {
+              Object.assign(entry, list, { done: true, near: [] });
+              paint();
+            }
+          });
+        };
+        const next = more ? await extendBoard(held, read) : await read(0, force);
+        if (boards.get(key) !== entry) return;
         // The reader may have moved into a later page while the first was in flight.
         if (!more && key === boardKey() && page === 'board' && readingOn()) {
           held.loading = false;
@@ -561,21 +645,42 @@
           resumeBoard();
           return;
         }
+        // Preserve row identity for the DOM cache when a publication only
+        // changed other ranks. Rows also carry live data outside the version.
+        if (!more && held?.rows) {
+          next.rows = next.rows.map((/** @type {any} */ row, /** @type {number} */ i) => {
+            const previous = held.rows[i];
+            return previous?.id === row.id && JSON.stringify(previous) === JSON.stringify(row) ? previous : row;
+          });
+        }
         const replaced = !more || next.version !== held.version;
-        boards.set(key, { ...next, loading: false, refreshAfterPage: false,
-          at: replaced ? boardFreshFrom(next.builtAt, now(), Boolean(held?.rows)) : held.at,
+        const at = replaced ? boardFreshFrom(next.builtAt, now(), true) : held.at;
+        boards.set(key, { ...next, loading: false, refreshAfterPage: false, at,
           end: more ? next.end : PAGE_SIZE, done: more ? next.done : !paged || PAGE_SIZE >= next.people });
         if (replaced) {
-          // The ranks moved, so the other lists for this period and sort are out of date too.
-          if (JSON.stringify(near.get(place)) !== JSON.stringify(next.near)) {
-            for (const [other, board] of boards) if (other !== key && other.startsWith(`${place}|`)) board.at = 0;
+          for (const [other, board] of boards) {
+            if (other !== key && other.startsWith(`${place}|`)
+              && (board.version < next.version || board.builtAt < next.builtAt)) board.at = 0;
           }
-          near.set(place, next.near);
+          near.set(place, next.near || []);
+          const nearKey = `${place}|near`;
+          const existing = boards.get(nearKey);
+          if (paged && next.nearComplete && !existing?.loading && (existing?.version ?? 0) <= next.version) {
+            boards.set(nearKey, { ...next, rows: next.near, at, done: true });
+          }
         }
         boardError = false;
       } catch {
-        if (held?.rows) held.loading = false;
-        else boards.delete(key);
+        if (boards.get(key) !== entry) return;
+        if (entry.rows) {
+          entry.loading = false;
+          if (!held) {
+            // An off-page rank failed after the public rows were painted.
+            entry.done = entry.people <= PAGE_SIZE;
+            entry.end = PAGE_SIZE;
+            entry.at = now() - STALE_MS + RETRY_MS;
+          }
+        } else boards.delete(key);
         boardError = true;
       }
       if (key === boardKey() && page === 'board') {
@@ -591,13 +696,21 @@
     /** A new reading starts with the first page again, so it waits while someone is further down. */
     const readingOn = () => scope === 'all' && boards.get(boardKey())?.end > PAGE_SIZE && scroller().scrollTop > 0;
 
-    /** Waits for the first ranking that includes this person, so joining ends with a rank on screen. */
+    // An upload changes the account immediately but not the published ranks.
+    // Wait for the next build, including when this account is already ranked.
     function lookAgainSoon() {
       clearTimeout(rankingSoon);
-      const builtAt = boards.get(boardKey())?.builtAt || 0;
-      if (!shown || page !== 'board' || status.phase !== 'joined' || status.status !== 'ok' || ownRow()
-        || builtAt >= status.lastUploadAt || now() - status.lastUploadAt > RANKING_WAIT_MS) return;
-      rankingSoon = setTimeout(() => { if (shown && page === 'board' && !readingOn()) void loadBoard({ force: true }); }, RANKING_SOON_MS);
+      rankingSoon = undefined;
+      const board = boards.get(boardKey());
+      const builtAt = board?.builtAt || 0;
+      if (!shown || document.hidden || page !== 'board' || readingOn() || board?.loading
+        || status.phase !== 'joined' || status.status !== 'ok' || !status.lastUploadAt
+        || builtAt >= status.lastUploadAt || now() - status.lastUploadAt >= RANKING_WAIT_MS) return;
+      const untilBuild = Math.min(builtAt, now()) + STALE_MS - now();
+      rankingSoon = setTimeout(() => {
+        rankingSoon = undefined;
+        if (shown && !document.hidden && page === 'board' && !readingOn()) void loadBoard({ afterUpload: true });
+      }, untilBuild > 0 ? untilBuild + 1000 : RANKING_SOON_MS);
     }
 
     function headline() {
@@ -640,7 +753,7 @@
       // The place above, or for first place the one below.
       const rival = mine && nearRows().find((/** @type {any} */ row) => row.rank === (mine.rank - 1 || 2));
       const value = /** @type {'tokens' | 'cost'} */ (sort);
-      const distance = !mine ? (board?.rows ? t('leaderboard.notRanked') : '\u00a0')
+      const distance = !mine ? (board?.rows && !board.loading && !boardError ? t('leaderboard.notRanked') : '\u00a0')
         : rival && t(mine.rank === 1 ? 'leaderboard.lead' : 'leaderboard.gap', { value: ranked(Math.abs(rival[value] - mine[value])), rank: rival.rank });
       dom.reconcileChildren(parts.foot, [message() || (distance ? h('p', 'leaderboard-line', distance) : null)].filter(node => node !== null));
     }
@@ -1505,7 +1618,12 @@
     /** @param {any} next */
     function accept(next) {
       const joined = next.phase === 'joined';
-      const changed = next.phase !== status.phase;
+      const changed = next.phase !== status.phase || next.id !== status.id;
+      const noticeChanged = noticeKey(next) !== noticeKey(status);
+      if (changed && (status.available || boards.get(boardKey())?.rows)) {
+        boards.clear();
+        near.clear();
+      }
       if (changed) failure = '';
       const uploaded = next.lastUploadAt !== status.lastUploadAt;
       status = next;
@@ -1517,8 +1635,11 @@
         if (!joined && scope === 'near') scope = 'all';
         open('board');
       }
-      if (shown && (changed || uploaded) && page === 'board' && !readingOn()) void loadBoard({ force: true });
-      paint();
+      if (shown && changed && !document.hidden && page === 'board' && !readingOn()) void loadBoard();
+      if (uploaded || changed || noticeChanged) lookAgainSoon();
+      // The board displays a publication and the status notice. Upload
+      // timestamps and device choices only appear on the account pages.
+      if (changed || noticeChanged || page !== 'board') paint();
     }
 
     els.tabs.addEventListener('click', event => {
@@ -1547,6 +1668,7 @@
         deviceHelp = null;
         clearPreview();
         clearTimeout(rankingSoon);
+        rankingSoon = undefined;
         float?.close();
         page = 'board';
         boardScroll = 0;
@@ -1564,5 +1686,5 @@
     };
   }
 
-  return { FOLLOW_LIMIT, boardFreshFrom, costFormatter, costSummary, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, followChoice, followedIds, hasRankTrend, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
+  return { FOLLOW_LIMIT, boardFreshFrom, nearbyFromPage, readPublished, withNearby, costFormatter, costSummary, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, followChoice, followedIds, hasRankTrend, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
 });

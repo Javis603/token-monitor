@@ -249,12 +249,26 @@ test('signed-out following includes the global headline and loads the selected a
   assert.equal(store.reads.length, 2);
 });
 
-test('only a return refresh asks for an uncached ranking', async (t) => {
+test('only an explicit refresh asks for an uncached ranking', async (t) => {
   const { app, store } = await createApp(t);
   const request = { period: 'month', sort: 'tokens' };
   await app.board(request);
   await app.board({ ...request, refresh: true });
   assert.deepEqual(store.reads.map(path => new URL(path, ORIGIN).searchParams.get('refresh')), [null, '1']);
+});
+
+test('windows share only pending public reads with the same URL, including failures', async (t) => {
+  const { app, store } = await createApp(t);
+  const query = { period: 'month', sort: 'tokens' };
+  await Promise.all([app.board(query), app.board(query), app.board({ ...query, refresh: true }), app.board({ ...query, offset: 50 })]);
+  assert.equal(store.reads.length, 3);
+  store.answer = () => new Response('', { status: 503 });
+  const failed = await Promise.allSettled([app.board(query), app.board(query)]);
+  assert.deepEqual(failed.map(result => result.status), ['rejected', 'rejected']);
+  assert.equal(store.reads.length, 4);
+  store.answer = null;
+  await app.board(query);
+  assert.equal(store.reads.length, 5);
 });
 
 test('a list older than the own place is read again from the same ranking', async (t) => {
@@ -268,15 +282,19 @@ test('a list older than the own place is read again from the same ranking', asyn
   // The cache in front of the service still holds the list from before this person joined.
   store.answer = (url) => (url.endsWith('&offset=0') && !url.includes('refresh=1') ? Response.json(old) : null);
   store.reads = [];
-  const board = await app.board({ period: 'month', sort: 'tokens' });
+  const { withNearby } = require('../../src/electron/renderer/leaderboardView');
+  const query = { period: 'month', sort: 'tokens' };
+  const read = async () => withNearby(await app.board(query), app.status().id,
+    () => app.board({ ...query, refresh: true }), refresh => app.board({ ...query, scope: 'near', refresh }), () => {});
+  const board = await read();
   assert.deepEqual([board.people, board.rows.map(row => row.login), board.near.map(row => row.login)], [1, ['ann'], ['ann']]);
   assert.equal(store.reads.length, 3);
   assert.ok(board.version > old.version);
   assert.match(store.reads.at(-1), /refresh=1/);
   store.answer = null;
   store.reads = [];
-  await app.board({ period: 'month', sort: 'tokens' });
-  assert.equal(store.reads.length, 2, 'nothing is read twice when both agree');
+  assert.deepEqual((await read()).near, board.near);
+  assert.equal(store.reads.length, 1, 'the first page already contains this person');
 });
 
 test('a day synced without token types says so, with the cost the App shows', async (t) => {

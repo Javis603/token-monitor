@@ -7,7 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { connectLeaderboard, leaderboardUrl } = require('../../src/electron/leaderboard/index.mts');
 const domApi = require('../../src/electron/renderer/domReconcile');
-const { boardFreshFrom, costFormatter, costSummary, createLeaderboardView, dailyMix, extendBoard, figureDays, mixOf, noticeKey, previewDay, rankLine, rankTrend, sharingTotals } = require('../../src/electron/renderer/leaderboardView');
+const { boardFreshFrom, costFormatter, costSummary, createLeaderboardView, dailyMix, extendBoard, figureDays, mixOf, noticeKey, previewDay, rankLine, rankTrend, readPublished, sharingTotals, withNearby } = require('../../src/electron/renderer/leaderboardView');
 const { translate } = require('../../src/electron/renderer/i18n');
 const { Element } = require('../helpers/notchPanel');
 
@@ -216,7 +216,7 @@ test('the rank line puts the best rank on top and needs two points', () => {
 });
 
 /** The page over a ranking of `people` places; those in `gone` left since it was built. `me` is this person's place. */
-async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = [], devices = [] } = {}) {
+async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = [], devices = [], respond } = {}) {
   const document = Object.assign(new EventTarget(), { activeElement: null, hidden: false, defaultView: new EventTarget() });
   document.createElementNS = (_space, tag) => document.createElement(tag);
   document.createElement = tag => {
@@ -251,7 +251,7 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
   t.after(() => { delete global.IntersectionObserver; });
   const settle = () => new Promise(resolve => { setImmediate(resolve); });
   const place = index => ({ id: index + 1, login: `dev-${index + 1}`, name: '', rank: index + 1, tokens: 1000 - index, cost: 1, trend, tools: [] });
-  const page = { watched, offsets: [], saved: null, previews: 0, time: 1e6, language: 'en', document, panel, headline, tabs, settle,
+  const page = { watched, respond, offsets: [], reads: [], saved: null, previews: 0, time: 1e6, language: 'en', document, panel, headline, tabs, settle,
     rows: () => panel.querySelector('.leaderboard-list').children.filter(node => node.classList.contains('leaderboard-row')),
     scrollTo(top) { panel.querySelector('.leaderboard-list').scrollTop = top; },
     async scrollOn() { page.scrollTo(500); watched[0].seen([{ isIntersecting: true }]); await settle(); } };
@@ -263,12 +263,15 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
     openProfile: async login => { page.githubLogin = login; },
     person: async id => { page.requested = id; return page.person; },
     signOut: async () => { page.signedOut = true; return { ...await calls.status(), phase: 'signed_out' }; },
-    async board({ offset, following, refresh }) {
+    async board({ offset, following, refresh, scope }) {
+      page.reads.push([scope, refresh]);
       page.offsets.push(offset);
       page.following = following;
-      const rows = Array.from({ length: Math.min(50, people - offset) }, (_, index) => place(offset + index)).filter(row => !gone.includes(row.rank));
-      if (page.respond) return page.respond({ offset, refresh, rows, place });
-      return { version: 2, builtAt: page.time - age, rows, people, tokens: 1, cost: 1, near: rows.filter(row => me && Math.abs(row.rank - me) < 3) };
+      const start = scope === 'near' ? Math.max(0, me - 4) : offset;
+      const end = Math.min(people, scope === 'near' ? me + 3 : offset + 50);
+      const rows = Array.from({ length: end - start }, (_, index) => place(start + index)).filter(row => !gone.includes(row.rank));
+      if (page.respond) return page.respond({ offset, refresh, rows, place, scope });
+      return { version: 2, builtAt: page.time - age, rows, people, tokens: 1, cost: 1 };
     }
   };
   // The calendar arrives as markup, which these elements cannot read.
@@ -444,6 +447,77 @@ test('a refreshed tool or model list keeps its five-minute lifetime and retries 
   assert.equal(boardFreshFrom(builtAt, now, true, lifetime) + lifetime, now + 5_000);
 });
 
+test('a removal with unchanged build time cannot roll back a list or mix in an older rank', async () => {
+  const board = { version: 3, builtAt: 10, rows: [], people: 80 };
+  const older = { ...board, version: 2, rows: [{ id: 70, rank: 70 }] };
+  const reads = [];
+  const read = async force => { reads.push(force); return older; };
+  await assert.rejects(readPublished(read, board, false, () => 20), /Older leaderboard version/);
+  assert.deepEqual(reads, [false, true]);
+  reads.length = 0;
+  const result = await withNearby(board, 70, assert.fail, read, () => {});
+  assert.deepEqual(reads, [false, true]);
+  assert.deepEqual(result.near, []);
+  assert.equal(result.nearComplete, false);
+});
+
+test('the first page supplies the headline and a complete nearby tab without another read', async (t) => {
+  for (const me of [1, 47, 48, 50, 51]) {
+    const page = await openBoard(t, { me });
+    assert.deepEqual(page.reads, me > 50 ? [['all', false], ['near', false]] : [['all', false]]);
+    assert.ok(page.panel.querySelector('.leaderboard-pin'));
+    page.panel.querySelector('.leaderboard-scopes').children[1].fire('click');
+    await page.settle();
+    assert.equal(page.rows().length, me === 1 ? 4 : 7);
+    assert.equal(page.reads.length, me > 47 ? 2 : 1);
+  }
+});
+
+test('a return shares the public URL, a manual refresh bypasses it', async (t) => {
+  const page = await openBoard(t, { me: 52 });
+  page.time += 60_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  await page.settle();
+  await page.view.refresh();
+  assert.deepEqual(page.reads, [['all', false], ['near', false], ['all', false], ['near', false], ['all', true], ['near', true]]);
+});
+
+test('the public rows appear before a slow off-page rank and stay usable on failure', async (t) => {
+  const pending = Promise.withResolvers();
+  const page = await openBoard(t, { me: 80, respond: ({ rows, scope }) =>
+    scope === 'near' ? pending.promise : { version: 2, builtAt: 1e6, rows, people: 120 } });
+  assert.equal(page.rows().length, 50);
+  assert.doesNotMatch(page.headline.textContent, /notRanked/);
+  pending.reject(new Error('offline'));
+  await page.settle();
+  page.view.show();
+  assert.equal(page.reads.length, 2);
+  assert.equal(page.rows().length, 50);
+  page.time += 5000;
+  page.respond = null;
+  page.view.show();
+  await page.settle();
+  assert.ok(page.panel.querySelector('.leaderboard-pin'));
+});
+
+test('an upload waits for the next publication even for an existing rank and stops when hidden', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 2, age: 50_000 });
+  const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
+  const uploaded = () => page.push({ available: true, phase: 'joined', id: 2, status: 'ok', lastUploadAt: page.time, excluded: [] });
+  uploaded();
+  await tick(10_999);
+  assert.equal(page.reads.length, 1);
+  page.respond = ({ rows }) => ({ version: 3, builtAt: page.time, rows, people: 120 });
+  await tick(1);
+  assert.deepEqual(page.reads, [['all', false], ['all', false]]);
+  await tick(70_000);
+  uploaded();
+  page.document.hidden = true;
+  await tick(15_000);
+  assert.equal(page.reads.length, 2);
+});
+
 test('a cached ranking only has the remainder of its minute on return', async (t) => {
   const page = await openBoard(t, { age: 59_000 });
   const focus = () => page.document.defaultView.dispatchEvent(new Event('focus'));
@@ -458,6 +532,8 @@ test('a cached ranking only has the remainder of its minute on return', async (t
 
 test('an overdue build refreshes on return without repeating the same uncached request on focus', async (t) => {
   const page = await openBoard(t, { age: 90_000 });
+  const builtAt = page.time - 90_000;
+  page.respond = ({ rows }) => ({ version: 2, builtAt, rows, people: 120 });
   const focus = () => page.document.defaultView.dispatchEvent(new Event('focus'));
   focus();
   await page.settle();
@@ -881,6 +957,7 @@ test('a person sees their own row below the list while the list does not show it
   assert.equal(pin().hidden, true);
   assert.equal((await openBoard(t)).panel.querySelector('.leaderboard-pin'), null, 'nobody signed in');
   page.push({ available: true, phase: 'joined', id: 2, login: 'dev-3', error: '', status: 'ok', excluded: [] });
+  await page.settle();
   assert.match(page.panel.querySelector('.is-me').textContent, /dev-2/, 'known by number, as someone else can take the old name');
 });
 

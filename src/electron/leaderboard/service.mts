@@ -126,9 +126,20 @@ export function createLeaderboardService(options: ServiceOptions) {
     });
   }
 
+  // The widget and Dashboard can ask at the same time. Share only the
+  // in-flight, parsed public response. Never retain a settled result here.
+  const publicReads = new Map<string, Promise<any>>();
+  function readPublic(path: string) {
+    const held = publicReads.get(path);
+    if (held) return held;
+    const pending = call(path, { authorized: false }).finally(() => publicReads.delete(path));
+    publicReads.set(path, pending);
+    return pending;
+  }
+
   async function modelNames() {
     if (now() - models.at > MODEL_NAMES_MS || !models.names.size) {
-      const names = new Map<string, string>(Object.entries((await call('/v1/model-names', { authorized: false })).names || {}));
+      const names = new Map<string, string>(Object.entries((await readPublic('/v1/model-names')).names || {}));
       if (!names.size) throw Object.assign(new Error('Leaderboard model list'), { code: 'unavailable' });
       models = { at: now(), names, keys: new Map() };
     }
@@ -383,34 +394,24 @@ export function createLeaderboardService(options: ServiceOptions) {
       clearTimer(timer);
     },
 
-    /**
-     * One page of the public board. The first page also carries this person's own
-     * row with its neighbours, once they are ranked.
-     */
+    /** One public list. The view requests neighbours only if it needs them. */
     async board({ period, sort, scope = 'all', offset = 0, refresh = false, following = [] }: BoardQuery) {
       const base = { period: String(period), sort: String(sort), ...(refresh ? { refresh: '1' } : {}) };
       const read = (path: string, query: Record<string, string>) =>
-        call(`${path}?${new URLSearchParams({ ...base, ...query })}`, { authorized: false });
-      const id = key && status().id;
-      const list = (query: Record<string, string> = {}) => read('/v1/board', { offset: String(offset), ...query });
-      const place = (query: Record<string, string> = {}) => read('/v1/board', { near: String(id), ...query })
-        .catch(error => { if (error.status === 404) return null; throw error; });
-      const near = id && !offset ? place() : null;
-      let [page, mine] = await Promise.all([
-        scope === 'near' ? near : scope === 'following' ? read('/v1/people', { ids: following.join(',') }) : list(),
-        near
-      ]);
-      // Pages and neighbourhoods have separate cache entries. A removal
-      // can change their version even when the build time is identical.
-      if (scope === 'all' && page && mine && page.version !== mine.version) {
-        if (page.version < mine.version) page = await list({ refresh: '1' });
-        else mine = await place({ refresh: '1' });
-        if (mine && page.version !== mine.version) mine = null;
+        readPublic(`${path}?${new URLSearchParams({ ...base, ...query })}`);
+      if (scope === 'following') return read('/v1/people', { ids: following.join(',') });
+      if (scope === 'near') {
+        const id = key && status().id;
+        if (!id) return { rows: [] };
+        return read('/v1/board', { near: String(id) }).catch(error => {
+          if (error.status === 404) return { rows: [] };
+          throw error;
+        });
       }
-      return { version: page?.version, builtAt: page?.builtAt || mine?.builtAt || 0, rows: page?.rows || [], people: page?.people || mine?.people || 0, tokens: page?.tokens || 0, cost: page?.cost || 0, near: mine?.rows || [] };
+      return read('/v1/board', { offset: String(offset) });
     },
 
-    person: (id: number) => call(`/v1/profiles/${id}`, { authorized: false }),
+    person: (id: number) => readPublic(`/v1/profiles/${id}`),
 
     /** Exactly what joining would send for each device, for the person to check first. */
     async preview() {
