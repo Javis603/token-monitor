@@ -328,6 +328,26 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
     return unreadable.length ? { partialReadings: readings } : readings;
   }
 
+  /** @param {LiveLogin} live @param {CliCredential} target */
+  async function replaceLiveLogin(live, target) {
+    let written = false;
+    try {
+      await loginStore.replace(live, target.contents);
+      written = true;
+      const verified = await loginStore.read();
+      const actual = parseCliCredential(verified.contents);
+      if (verified.backend !== live.backend || verified.collection !== live.collection
+        || actual?.email !== target.email || actual.tokenFingerprint !== target.tokenFingerprint) {
+        throw credentialError('cliLoginChanged');
+      }
+    } catch (error) {
+      // A refused write leaves quota intact. A failed directory sync after
+      // rename or a failed readback can leave a different login active.
+      if (written || (error instanceof Error && 'atomicWriteCommitted' in error && error.atomicWriteCommitted === true)) onSwitched();
+      throw error;
+    }
+  }
+
   /** @param {string} id */
   async function switchLogin(id) {
     const inventory = await readAccounts();
@@ -352,18 +372,9 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
       }
     }
 
-    // A refused write must not evict the current quota.
-    await loginStore.replace(live, selected.contents);
-    try {
-      const verified = await loginStore.read();
-      if (verified.backend !== live.backend || verified.collection !== live.collection) throw credentialError('cliLoginChanged');
-      const actual = parseCliCredential(verified.contents);
-      if (!actual || actual.email !== selected.email) throw credentialError('cliLoginChanged');
-      return stateFor(inventory, actual);
-    } finally {
-      // A backend can publish the login before its verification fails.
-      onSwitched();
-    }
+    await replaceLiveLogin(live, selected);
+    onSwitched();
+    return stateFor(inventory, selected);
   }
 
   return {
@@ -434,7 +445,7 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
           const inventory = await Promise.race([readAccounts(), cancelled]).finally(checkCancelled);
           // Signing in again renews the active login too. Otherwise the next
           // switch would save the old login over the new one.
-          if (current?.email === credential.email && live.contents !== credential.contents) await loginStore.replace(live, credential.contents);
+          if (current?.email === credential.email && live.contents !== credential.contents) await replaceLiveLogin(live, credential);
           save(inventory, encrypted);
           return stateFor(inventory, current);
         });

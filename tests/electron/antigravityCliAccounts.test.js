@@ -75,6 +75,24 @@ test('saves CLI accounts, restores a selected login, and preserves the departing
   assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile, 'utf8')), renewedSecond);
 });
 
+test('switch refreshes quota if the login was installed before directory sync failed', { skip: process.platform === 'win32' }, async t => {
+  const { service, tokenFile, refreshes } = fixture(t);
+  const target = login('b@example.test');
+  writePrivateJsonAtomic(tokenFile, target);
+  const saved = await service.addAccount();
+  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
+  assert.ok((await service.addAccount()).ok);
+
+  const sync = fs.fsyncSync;
+  t.mock.method(fs, 'fsyncSync', fd => {
+    if (fs.fstatSync(fd).isDirectory()) throw new Error('directory sync failed');
+    sync(fd);
+  });
+  assert.deepEqual(await service.switchTo(saved.activeId), { ok: false, errorCode: 'cliStoreUnavailable' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), target);
+  assert.equal(refreshes(), 1);
+});
+
 test('refuses to overwrite a changed keyring login and confirms where the next launch will read', async (t) => {
   const initial = JSON.stringify(login('alice@example.test'));
   const next = JSON.stringify(login('bob@example.test'));
@@ -260,6 +278,27 @@ test('signing in again renews the active login so leaving it cannot restore the 
   assert.equal((await service.switchTo(alice.activeId)).ok, true);
   assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile, 'utf8')), renewed);
 });
+
+for (const change of ['a different collection', 'stale tokens']) {
+  test(`re-login rejects ${change} even when the email still matches`, async t => {
+    const email = 'alice@example.test';
+    const original = JSON.stringify(login(email, 'old'));
+    let selected = { collection: '/original', contents: original };
+    const { service, credentialStore, refreshes } = fixture(t, {
+      env: {}, platform: 'darwin',
+      keyring: {
+        read: () => selected,
+        write(contents) {
+          if (change === 'a different collection') selected = { collection: '/other', contents };
+        }
+      },
+      login: async () => parseCliCredential(JSON.stringify(login(email, 'new')))
+    });
+    assert.deepEqual(await service.addAccount(), { ok: false, errorCode: 'cliLoginChanged' });
+    assert.equal(fs.existsSync(credentialStore.filePath), false);
+    assert.equal(refreshes(), 1);
+  });
+}
 
 test('does not save a sign-in while the active login cannot be read', async t => {
   const keyring = { read: () => { throw credentialError('cliStoreUnavailable'); }, write: () => assert.fail('unexpected write') };
