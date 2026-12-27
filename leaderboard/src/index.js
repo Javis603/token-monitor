@@ -42,7 +42,7 @@ function accountId(part) {
 
 // Each address, the methods it takes and what answers it. `part` is what its pattern picks out.
 const ROUTES = [
-  [/^\/github\/([1-9]\d*)$/, 'GET', ({ part }) => githubProfile(accountId(part))],
+  [/^\/github\/([1-9]\d*)$/, 'GET', ({ part, env }) => githubProfile(accountId(part), env.LEADERBOARD)],
   [/^\/login$/, 'GET POST', ({ request, env, now }) => loginPage(request, env, now)],
   [/^\/signin$/, 'GET', ({ request, env, now }) => webSignIn(request, env, now)],
   [/^\/auth\/callback$/, 'GET', ({ request, env, now }) => gitHubCallback(request, env, now)],

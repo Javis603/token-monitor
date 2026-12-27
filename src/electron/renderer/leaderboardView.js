@@ -845,7 +845,7 @@
       const { login } = row;
       const joined = row.joined ? new Date(`${row.joined}-01T00:00:00Z`).toLocaleDateString(getLocale(), { year: 'numeric', month: 'long', timeZone: 'UTC' }) : '';
       return h('div', 'leaderboard-identity', avatar(row, 'is-large'), h('span', 'leaderboard-who', h('b', '', nameOf(row)),
-        h('span', '', button('leaderboard-github', `GitHub @${login}`, () => void api.leaderboard('openProfile', row.id), h('span', 'about-settings-github-mark'), `@${login}`),
+        h('span', '', button('leaderboard-github', `GitHub @${login}`, () => void api.leaderboard('openProfile', login), h('span', 'about-settings-github-mark'), `@${login}`),
           joined ? h('span', '', t('leaderboard.joined', { month: joined })) : null)));
     }
 
