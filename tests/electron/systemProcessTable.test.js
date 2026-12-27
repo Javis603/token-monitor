@@ -36,6 +36,19 @@ test('process groups respect launchers and reject a reused parent PID',()=>{
   assert.deepEqual(processTable(sampler.processList(),()=>undefined).rows.map(r=>r.group),[20,21,21,23]);
 });
 
+for (const shell of ['bash','fish','dash']) {
+  test(`programs launched by ${shell} keep separate groups with their own helpers`,()=>{
+    const sampler=createSampler({counters:()=>({}),processes:()=>[
+      {pid:10,name:'Terminal'},{pid:11,name:shell,ppid:10},
+      {pid:12,name:'node',ppid:11},{pid:13,name:'python',ppid:11},
+      {pid:14,name:'helper',ppid:12}
+    ]});
+    sampler.rank();
+    const {rows}=processTable(sampler.processList(),()=>undefined);
+    assert.deepEqual(rows.slice(2).map(r=>[r.group,r.app]),[[12,'node'],[13,'python'],[12,'node']]);
+  });
+}
+
 test('groups without a macOS bundle take the platform application name for their root',()=>{
   const sampler=createSampler({counters:()=>({}),processes:()=>[
     {pid:30,name:'chrome',start:1},{pid:31,name:'chrome',ppid:30,start:2},{pid:40,name:'tool',start:3}

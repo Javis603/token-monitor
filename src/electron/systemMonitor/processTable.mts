@@ -31,7 +31,7 @@ export function processTable(rows: Row[], bundleFor: (pid: number) => string | u
         const parent = byPid.get(root.ppid);
         if (!parent || (parent.start && root.start && parent.start>root.start)) break;
         // An OS launcher or interactive shell is not the application.
-        if (/^(explorer|services|svchost|systemd|bash|sh|zsh|cmd|powershell|pwsh|gnome-shell|plasmashell)$/i.test(parent.name)) break;
+        if (/^(explorer|services|svchost|systemd|bash|dash|fish|sh|zsh|cmd|powershell|pwsh|gnome-shell|plasmashell)$/i.test(parent.name)) break;
         root = parent;
       }
     }
