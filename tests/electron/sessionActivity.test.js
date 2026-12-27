@@ -148,8 +148,8 @@ test('renderer activity survives late detail loads on the same accounting snapsh
 });
 
 
-/** @param {string} hubMode */
-function mainActivityHarness(hubMode) {
+/** @param {string} hubMode @param {Map<string, string>} [parents] */
+function mainActivityHarness(hubMode, parents) {
   const source = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   /** @param {string} start @param {string} end */
   const body = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start) + start.length));
@@ -171,11 +171,14 @@ function mainActivityHarness(hubMode) {
     console, Date, AbortSignal, settings: { hubMode }, mode: 'sync', hubModeGeneration: 1,
     lastCollectedDevice: local, localDevice: null, localStats: null, latestStats: /** @type {Stats|null} */ (null), statsPushSource: null,
     statsPushRevision: 0, manualStatsRevision: 0, lastExportAt: 0, edgeDockManualStats: null, deviceRuntimeHandle: {},
-    ...projection, ...syncDisplay, ...codexSideChats,
+    ...projection, ...syncDisplay, ...codexSideChats, ...require('../../src/electron/sessionDeviceSources'),
     ...require('../../src/electron/statsDelivery.mts'),
     fingerprintStats: require('../../src/shared/statsDelta').fingerprintStats,
     lastRendererStatsFingerprint: null,
-    rendererSnapshots: publisher.createRendererSnapshots({ source: () => globals.currentHubStatsIdentity() }),
+    rendererSnapshots: publisher.createRendererSnapshots({
+      source: () => globals.currentHubStatsIdentity(),
+      detailsFor: () => parents && { parents, options: { deviceId: 'local' } }
+    }),
     snapshotLocalDevices: new WeakMap(), presentationCache: publisher.createStatsPresentationCache(),
     embeddedHub: { hub: { getStats: aggregate } }, icloudRuntimeHandle: { getStats: aggregate },
     currentHubStatsCache: () => null, currentHubStatsIdentity: () => hubMode,
@@ -222,6 +225,22 @@ function mainActivityHarness(hubMode) {
   }
   return { context, get, aggregate, pushes, patch, state, local, latest, pushedStats };
 }
+
+test('a native side chat uses the published catalog on the activity IPC lane', () => {
+  const parent = '12345678-0000-4000-8000-000000000001';
+  const child = '12345678-0000-4000-8000-000000000002';
+  const f = mainActivityHarness('host', new Map([[child, parent]]));
+  f.context.sendPush({ event: 'stats', data: { stats: f.aggregate() } });
+  const first = f.pushedStats().snapshot;
+  f.context.publishLocalSessionActivity({ observations: [], nativeSessions: { today: {
+    'codex:child': { client: 'codex', sessionId: 'child', nativeSessionId: child, totalTokens: 0, tokenDataUnavailable: true }
+  }, month: {}, allTime: {} } });
+  const event = f.pushes.at(-1)?.data;
+  assert.equal(event?.snapshot?.id, first.id);
+  const patch = /** @type {{ nativeSessions: { today: Record<string, {sideChatParentId: string, totalTokens: number}> } }} */ (event?.patch);
+  assert.equal(patch.nativeSessions.today['codex:child'].sideChatParentId, parent);
+  assert.equal(patch.nativeSessions.today['codex:child'].totalTokens, 0);
+});
 
 test('stats reads adopt the published snapshot used by subsequent activity patches', async () => {
   for (const mode of ['host', 'icloud', 'client']) {

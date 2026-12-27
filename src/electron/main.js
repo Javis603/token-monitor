@@ -2623,7 +2623,8 @@ function codexSideChatOptions() {
   return { local: mode === 'local', deviceId: settings?.deviceId };
 }
 
-// All projections of the same accounting snapshot use the same catalog evidence.
+// Reuse the lookup while building a projection. Issued renderer IDs retain
+// their own evidence separately from this cache of accounting objects.
 const codexSideChatCatalogs = new WeakMap();
 function desktopCodexSideChatParents(stats) {
   if (!stats) return new Map();
@@ -2664,7 +2665,11 @@ function electronPresentationStats(stats) {
 
 const allTimeSessionsCache = createStatsPresentationCache();
 const fixedRangeReads = createFixedRangeReadCache();
-const rendererSnapshots = createRendererSnapshots({ source: () => hubModeGeneration, replayFor: localSnapshotReplay });
+const rendererSnapshots = createRendererSnapshots({
+  source: () => hubModeGeneration,
+  replayFor: localSnapshotReplay,
+  detailsFor: stats => ({ parents: desktopCodexSideChatParents(stats), options: codexSideChatOptions() })
+});
 // The local record each Hub snapshot was shown with, captured where the
 // snapshot was built. The collector replaces the live one between publishes.
 const snapshotLocalDevices = new WeakMap();
@@ -2674,13 +2679,13 @@ const snapshotLocalDevices = new WeakMap();
 // all-time session detail (syncPayload drops it from uploads, #118), so a Hub
 // snapshot rebuilds the list: the Hub's cross-device month sessions, then this
 // machine's own full all-time list as it stood when the snapshot was built.
-function rendererAllTimeSessions(stats) {
+function rendererAllTimeSessions(stats, snapshotId, sideChats) {
   if (!stats) return null;
   const aliases = settings?.modelAliases;
   const grouping = settings?.modelAliasGrouping;
-  const sideChatOptions = codexSideChatOptions();
+  const sideChatOptions = sideChats?.options ?? codexSideChatOptions();
   const key = JSON.stringify([aliases ?? null, grouping ?? null, settings?.sessionTitlesEnabled !== false,
-    sideChatOptions, settings?.customScanPaths?.codex]);
+    snapshotId, sideChatOptions, sideChats ? null : settings?.customScanPaths?.codex]);
   return allTimeSessionsCache.get(stats, key, () => {
     const complete = completeLocalSyncStats(stats);
     const hubSnapshot = snapshotLocalDevices.get(stats);
@@ -2692,7 +2697,7 @@ function rendererAllTimeSessions(stats) {
       : complete.devices;
     const sourced = projectSessionDeviceSessions(sessions, devices, ['month', 'allTime'], { resetSource: true });
     const inline = projectModelAliasSessions(stats, settings?.sessionTitlesEnabled === false ? withoutSessionTitles(sourced) : sourced, aliases, { grouping });
-    const parents = desktopCodexSideChatParents(stats);
+    const parents = sideChats?.parents ?? desktopCodexSideChatParents(stats);
     const groupSideChats = rows => projectCodexSideChatSessions(rows, parents, sideChatOptions);
     if (!stats.sessionDetailsOmitted?.month) return groupSideChats(inline);
 
@@ -2700,7 +2705,9 @@ function rendererAllTimeSessions(stats) {
       id, { ...session, sourceDevice: { ambiguous: true } }
     ]));
     if (!Object.keys(stats.fixedRangeRevisions || {}).length) return withoutConfirmedOwners(inline);
-    return resolveSyncedPeriodForStats(stats, hubModeGeneration, 'month').then(paged => {
+    return resolveSyncedPeriodForStats(stats, hubModeGeneration, 'month', {
+      sideChats: { parents, options: sideChatOptions }
+    }).then(paged => {
       const pagedSessions = paged?.period?.sessions || {};
       const local = hubSnapshot?.localDevice?.allTime?.sessions || {};
       const merged = { ...inline };
@@ -3914,18 +3921,21 @@ function publishLocalSessionActivity(patch) {
     ...localSnapshot, localDevice: applyActivityPatch(localSnapshot.localDevice, patch)
   });
   if (localStats === previous) localStats = latestStats;
+  const cachedSideChats = codexSideChatCatalogs.get(previous);
+  if (cachedSideChats) codexSideChatCatalogs.set(latestStats, cachedSideChats);
   const snapshot = rendererSnapshots.updateActivity(previous, latestStats);
   edgeDockManualStats = null;
   // Only activity metadata crosses IPC. Accounting freshness, sync uploads,
   // exports, History and rate samples remain on the usage publication lane.
   const displayPatch = localActivityPatch(latestStats);
-  const sideChatParents = desktopCodexSideChatParents(previous);
-  codexSideChatCatalogs.set(latestStats, codexSideChatCatalogs.get(previous));
+  const sideChats = rendererSnapshots.getDetails(snapshot.id, snapshot.source);
+  const sideChatParents = sideChats?.parents ?? desktopCodexSideChatParents(latestStats);
   if (sideChatParents.size) {
+    const sideChatOptions = sideChats?.options ?? codexSideChatOptions();
     const { nativeSessions } = projectSessionDeviceStats({
       devices: latestStats.devices, nativeSessions: displayPatch.nativeSessions
-    }, settings.deviceId);
-    displayPatch.nativeSessions = projectCodexSideChatStats({ nativeSessions }, sideChatParents, codexSideChatOptions()).nativeSessions;
+    }, sideChatOptions.deviceId);
+    displayPatch.nativeSessions = projectCodexSideChatStats({ nativeSessions }, sideChatParents, sideChatOptions).nativeSessions;
   }
   const visiblePatch = settings.sessionTitlesEnabled === false
     ? { ...displayPatch, nativeSessions: Object.fromEntries(Object.entries(displayPatch.nativeSessions)
@@ -7417,7 +7427,10 @@ function createDashboardWindow({ playRecap = false } = {}) {
 async function getSyncedFixedPeriod(snapshotId, source, selection, request) {
   const stats = rendererSnapshots.get(snapshotId, source);
   if (selection === 'allTimeProjects') return resolveAllTimeProjects(stats, source, request);
-  return resolveSyncedPeriodForStats(stats, source, selection, { includeDevicePeriods: request?.includeDevicePeriods === true });
+  return resolveSyncedPeriodForStats(stats, source, selection, {
+    includeDevicePeriods: request?.includeDevicePeriods === true,
+    sideChats: rendererSnapshots.getDetails(snapshotId, source)
+  });
 }
 
 async function resolveAllTimeProjects(stats, source, id) {
@@ -7449,7 +7462,7 @@ async function resolveAllTimeProjects(stats, source, id) {
   }
 }
 
-async function resolveSyncedPeriodForStats(stats, source, selection, { loadHistory, onRangeReadMiss, accountingOnly = false, deviceId = null, includeDevicePeriods = false } = {}) {
+async function resolveSyncedPeriodForStats(stats, source, selection, { loadHistory, onRangeReadMiss, accountingOnly = false, deviceId = null, includeDevicePeriods = false, sideChats } = {}) {
   const revisions = stats?.fixedRangeRevisions || {};
   const legacyPeriod = selection === 'today' || selection === 'month';
   if (mode !== 'sync' || source !== hubModeGeneration || (!legacyPeriod && !fixedPeriodRangesApi.isDerived(selection))
@@ -7458,6 +7471,8 @@ async function resolveSyncedPeriodForStats(stats, source, selection, { loadHisto
   const localDevice = stats.localFixedRangeRevision ? snapshotLocalDevices.get(stats)?.localDevice : null;
   const options = { weekStartsOn: SYNC_WEEK_STARTS_ON, now: Date.now() };
   const { sessionTitlesEnabled, modelAliases, modelAliasGrouping } = settings || {};
+  const displaySideChats = accountingOnly ? null
+    : sideChats ?? { parents: desktopCodexSideChatParents(stats), options: codexSideChatOptions() };
   const headers = config.secret ? { authorization: `Bearer ${config.secret}` } : {};
   const read = (deviceId, name, window, revision) => {
     if (config.hubMode === 'icloud') return config.icloudSync?.readFixedRange(deviceId, name, window, revision);
@@ -7499,7 +7514,7 @@ async function resolveSyncedPeriodForStats(stats, source, selection, { loadHisto
   };
   const visible = sessionTitlesEnabled === false || settings?.sessionTitlesEnabled === false
     ? withoutSessionTitleStats(input) : input;
-  const grouped = projectCodexSideChatStats(visible, desktopCodexSideChatParents(stats), codexSideChatOptions());
+  const grouped = projectCodexSideChatStats(visible, displaySideChats.parents, displaySideChats.options);
   const projected = projectModelAliasStats(grouped, modelAliases, { grouping: modelAliasGrouping });
   return {
     ...fixed,
@@ -8405,7 +8420,8 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('stats:allTimeSessions', async (_event, snapshotId) => {
     const source = hubModeGeneration;
-    const sessions = await rendererAllTimeSessions(rendererSnapshots.get(snapshotId, source));
+    const sessions = await rendererAllTimeSessions(
+      rendererSnapshots.get(snapshotId, source), snapshotId, rendererSnapshots.getDetails(snapshotId, source));
     return source === hubModeGeneration ? sessions : null;
   });
   ipcMain.handle('stats:archivedSessionCount', () => localArchivedSessionCount());

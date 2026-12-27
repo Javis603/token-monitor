@@ -125,6 +125,49 @@ test('lazy views reuse catalog evidence from their accounting snapshot', () => {
 });
 
 
+test('a replayed All Time pull keeps the side-chat evidence of its published ID', async () => {
+  const main = fs.readFileSync(require.resolve('../../src/electron/main'), 'utf8');
+  const publisher = fs.readFileSync(require.resolve('../../src/electron/statsPublisher'), 'utf8');
+  const entry = (source, start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+  let collected = false;
+  class TestWeakRef {
+    constructor(value) { this.value = value; }
+    deref() { return collected ? undefined : this.value; }
+  }
+  const createSnapshots = vm.runInNewContext(entry(publisher, 'function createRendererSnapshots', 'module.exports')
+    + '\ncreateRendererSnapshots', { WeakRef: TestWeakRef });
+  const sessions = { 'codex:child': { client: 'codex', sessionId: 'child', nativeSessionId: child, totalTokens: 40, costUsd: 0.125 } };
+  const stats = { periods: { allTime: { sessions } } };
+  let evidence = { parents: new Map([[child, parent]]), options: { local: true } };
+  const snapshots = createSnapshots({
+    source: () => 1, replayFor: () => () => ({ ...stats }),
+    detailsFor: () => evidence
+  });
+  const initial = snapshots.stamp(stats, {}, {}).snapshot;
+  evidence = { parents: new Map([[child, fork]]), options: { local: true } };
+  const updated = snapshots.stamp(stats, {}, {}).snapshot;
+  assert.notEqual(initial.id, updated.id);
+  const pull = vm.runInNewContext(entry(main, 'function rendererAllTimeSessions(', 'let codexPresentationPendingSince')
+    + '\nrendererAllTimeSessions', {
+    settings: { customScanPaths: { codex: ['/new-home'] } },
+    allTimeSessionsCache: require('../../src/electron/statsPublisher').createStatsPresentationCache(),
+    completeLocalSyncStats: value => value,
+    snapshotLocalDevices: new WeakMap(),
+    projectSessionDeviceSessions: rows => rows,
+    projectModelAliasSessions: (_stats, rows) => rows,
+    projectCodexSideChatSessions
+  });
+  collected = true;
+  for (const [id, expected] of [[initial.id, parent], [updated.id, fork]]) {
+    const record = snapshots.get(id, 1);
+    assert.notEqual(record, stats);
+    const rows = await pull(record, id, snapshots.getDetails(id, 1));
+    assert.equal(rows['codex:child'].sideChatParentId, expected);
+    assert.equal(rows['codex:child'].totalTokens, 40);
+    assert.equal(rows['codex:child'].costUsd, 0.125);
+  }
+});
+
 test('Edge Dock keeps resumed activity without moving usage owned by a different device', () => {
   const lastUsedAt = new Date().toISOString();
   const sourceDevice = { deviceId: 'local' };
