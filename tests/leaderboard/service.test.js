@@ -641,6 +641,8 @@ test('profile pages resolve only unique public names on the website origin', asy
 
   const origin = t.mock.method(globalThis, 'fetch', async () => Response.json({}));
   assert.equal((await visit('User3')).status, 502);
+  origin.mock.mockImplementation(async () => Response.redirect('https://other.example/'));
+  assert.equal((await visit('User3')).status, 502);
   origin.mock.mockImplementation(async () => new Response('<html></html>', {
     headers: { 'content-type': 'text/html', 'cache-control': 'max-age=600' }
   }));
@@ -662,7 +664,7 @@ test('profile pages resolve only unique public names on the website origin', asy
   const [url, init] = origin.mock.calls.at(-1).arguments;
   assert.equal(url, service.env.SITE_URL);
   assert.equal(init.headers, undefined);
-  assert.equal(init.redirect, 'error');
+  assert.equal(init.redirect, 'manual');
   assert.match(page.headers.get('cache-control'), /public, max-age=30,/);
   assert.equal(values.get('html/data-profile-id'), '3');
   assert.equal(values.get('title'), '@User3 · Token Monitor');
@@ -711,7 +713,7 @@ test('external GitHub links resolve the current login for the selected id withou
   const service = await createService(t);
   const replies = [Response.json({ id: 1, login: 'new-name', html_url: 'https://wrong.example' }),
     Response.json({ id: 2, login: 'old-name' }), Response.json({ id: 1, login: ['other'] }),
-    new Response('not JSON'), new Response(null, { status: 404 })];
+    new Response('not JSON'), Response.redirect('https://other.example/'), new Response(null, { status: 404 })];
   const lookup = t.mock.method(globalThis, 'fetch', async () => replies.shift());
   const open = () => service.call('GET', '/github/1');
   const result = await open();
@@ -720,10 +722,11 @@ test('external GitHub links resolve the current login for the selected id withou
   const [url, init] = lookup.mock.calls[0].arguments;
   assert.equal(url, 'https://api.github.com/user/1');
   assert.equal(new Headers(init.headers).has('authorization'), false);
-  for (let i = 0; i < 3; i++) assert.equal((await open()).status, 502);
+  assert.equal(init.redirect, 'manual');
+  for (let i = 0; i < 4; i++) assert.equal((await open()).status, 502);
   assert.equal((await open()).status, 404);
   assert.equal((await service.call('GET', '/github/old-name')).status, 404);
-  assert.equal(lookup.mock.callCount(), 5);
+  assert.equal(lookup.mock.callCount(), 6);
 });
 
 test('following keeps the board totals and rejects oversized lists instead of truncating them', async (t) => {

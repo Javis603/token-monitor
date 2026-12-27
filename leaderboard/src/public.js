@@ -241,7 +241,7 @@ export async function getMix(url, db, kind) {
 export async function githubProfile(id) {
   const response = await fetch(`https://api.github.com/user/${id}`, {
     headers: { accept: 'application/vnd.github+json', 'user-agent': 'token-monitor-leaderboard' },
-    redirect: 'error', signal: AbortSignal.timeout(10_000)
+    redirect: 'manual', signal: AbortSignal.timeout(10_000)
   }).catch(() => null);
   if (response?.status === 404) throw new HttpError(404, 'not_found');
   if (!response?.ok) throw new HttpError(502, 'github_unavailable');
