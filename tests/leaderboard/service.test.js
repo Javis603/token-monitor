@@ -1652,13 +1652,27 @@ test('an upload that arrives while a device left out is taken off does not bring
   assert.equal((await service.call('GET', '/v1/profiles/1')).body.totals.tokens, 700);
 });
 
-test('the next minute includes new people in tool and model totals without changing the upload pace', async (t) => {
+test('rankings update each minute, tool and model totals every five, and upload pacing hourly', async (t) => {
   const service = await createService(t);
   await service.upload(await service.join(1, 'ann', A), [source(A, usage(100))]);
+  service.advance(3); // The first tick arrives a few seconds later in its minute than the fifth.
   await service.tick();
+  const first = Date.now();
   service.env.DAILY_WRITE_BUDGET = '1';
   const interval = () => Number(service.db.sqlite.prepare("SELECT value FROM meta WHERE key = 'interval'").get().value);
   await service.upload(await service.join(2, 'bob', B), [source(B, usage(200))]);
+  for (let minute = 1; minute < 5; minute++) {
+    service.advance(minute === 1 ? 57 : 60);
+    await service.tick();
+    const ranking = (await service.call('GET', '/v1/board')).body;
+    assert.equal(ranking.builtAt, Date.now());
+    assert.equal(ranking.people, 2);
+    for (const kind of ['tools', 'models']) {
+      const totals = (await service.call('GET', `/v1/${kind}?refresh=1`)).body;
+      assert.equal(totals.builtAt, first);
+      assert.equal(totals.rows[0].people, 1);
+    }
+  }
   service.advance(60);
   await service.tick();
   for (const period of ['day', 'week', 'month', 'all']) {
@@ -1674,7 +1688,7 @@ test('the next minute includes new people in tool and model totals without chang
     }
   }
   assert.equal(interval(), 300);
-  service.advance(59 * 60);
+  service.advance(55 * 60 + 3);
   await service.tick();
   assert.equal(interval(), 600);
 });

@@ -16,6 +16,7 @@ const SCAN_PAGE = 5000;
 export const PART_SIZE = 5000;
 // Small enough for a page of the longest summaries: D1 answers at most 50 MB at once.
 const MIX_PAGE = 100;
+const MIX_INTERVAL_MINUTES = 5;
 const REFRESH_PER_RUN = 100;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
@@ -215,11 +216,16 @@ export async function rebuildBoards(env, now) {
     delete entries[period];
   }
 
-  // Keep the previous totals if the summary scan fails. Retry on the next minute.
-  try {
-    writes.push(...await buildMixes(db, now));
-  } catch (error) {
-    console.error('Totals by tool and model failed:', error);
+  // Count cron minutes so a few seconds of scheduling jitter cannot skip the fifth tick.
+  const minute = Math.floor(now / 60_000);
+  if (!meta.mix_minute || minute - Number(meta.mix_minute) >= MIX_INTERVAL_MINUTES) {
+    try {
+      const mixes = await buildMixes(db, now);
+      writes.push(...mixes, putMeta(db, 'mix_minute', minute));
+    } catch (error) {
+      // Keep the last successful minute so the next tick retries the totals.
+      console.error('Totals by tool and model failed:', error);
+    }
   }
 
   // Step at most hourly so one busy moment does not jump to the longest interval.

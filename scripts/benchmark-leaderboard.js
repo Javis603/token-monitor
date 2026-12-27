@@ -71,7 +71,9 @@ async function benchmark(people) {
     const before = db.written.rows;
     const minuteMs = await measure(5, rebuild);
     const minuteWrites = (db.written.rows - before) / 5;
-    db.sqlite.exec("DELETE FROM meta WHERE key='hourly_at'");
+    db.sqlite.exec("DELETE FROM meta WHERE key='mix_minute'");
+    const fiveMinuteMs = await measure(1, rebuild);
+    db.sqlite.exec("DELETE FROM meta WHERE key IN ('mix_minute', 'hourly_at')");
     const hourlyMs = await measure(1, rebuild);
     const sizes = db.sqlite.prepare(`SELECT key, sort, length(CAST(data AS BLOB)) AS bytes FROM boards
       WHERE sort IN ('tokens','cost') ORDER BY bytes DESC`).all();
@@ -114,7 +116,7 @@ async function benchmark(people) {
       assert.equal(person.periods.tokens.all.people, people);
     });
     console.log(JSON.stringify({ people, parts: sizes.length, largest: sizes[0], overLimit: sizes.filter(row => Number(row.bytes) > D1_ROW_BYTES).length,
-      index, dailyMs, minuteMs, minuteWrites, hourlyMs, pageMs, burst20Ms, profileMs, nearMs, followsMs, follows200Ms }));
+      index, dailyMs, minuteMs, minuteWrites, fiveMinuteMs, hourlyMs, pageMs, burst20Ms, profileMs, nearMs, followsMs, follows200Ms }));
   } finally {
     db.sqlite.close();
   }
