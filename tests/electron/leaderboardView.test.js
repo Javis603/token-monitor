@@ -281,6 +281,7 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
     els: { panel, headline, tabs, shell }, translate: (key, { value, rank } = {}) => `${page.language}:${key}${rank ? ` ${value} ${rank}` : ''}`, getLocale: () => page.language,
     formatTokens: value => `${value} short`, formatFullTokens: value => `${value} tokens`, formatCost: value => `$${value}`, toolColor: () => '', toolLabel: id => id, hasToolIcon: () => false, now: () => page.time
   });
+  t.after(() => page.view.hide());
   page.view.show();
   await settle();
   return page;
@@ -718,6 +719,34 @@ test('finding the reader on page two cannot preserve removed accounts from an ol
   }
 });
 
+test('a forced read overtaken by a removal leaves the corrected ranking usable', async (t) => {
+  const rank = Promise.withResolvers();
+  const delayed = Promise.withResolvers();
+  let refreshes = 0;
+  const page = await openBoard(t, { me: 80, respond: async ({ scope, refresh, rows }) => {
+    if (scope === 'near') {
+      await rank.promise;
+      return { version: 4, builtAt: 1e6, people: 119, rows };
+    }
+    if (!refresh) return { version: 2, builtAt: 1e6, people: 120, rows };
+    if (++refreshes === 1) {
+      await delayed.promise;
+      return { version: 3, builtAt: 1e6, people: 120, rows };
+    }
+    return { version: 4, builtAt: 1e6, people: 119, rows: rows.slice(1) };
+  } });
+  const refreshing = page.view.refresh();
+  rank.resolve();
+  await page.settle();
+  assert.equal(page.rows()[0].querySelector('.leaderboard-name').textContent, 'dev-2');
+  delayed.resolve();
+  await refreshing;
+  assert.doesNotMatch(page.panel.textContent, /errorUnavailable/);
+  assert.ok(page.panel.querySelector('.leaderboard-more'));
+  assert.equal(page.rows()[0].querySelector('.leaderboard-name').textContent, 'dev-2');
+  assert.equal(refreshes, 2);
+});
+
 test('a delayed removal supersedes an intermediate pagination replay but never a newer list', async (t) => {
   for (const replay of [3, 5]) {
     const rank = Promise.withResolvers();
@@ -809,6 +838,31 @@ test('a cached ranking only has the remainder of its minute on return', async (t
   focus();
   await page.settle();
   assert.deepEqual(page.offsets, [0, 0]);
+});
+
+test('a cached replacement on return gets one visible check at expiry if purging failed', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 10 });
+  const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
+  await tick(90_000);
+  const builtAt = page.time - 30_000;
+  page.respond = ({ rows }) => ({ version: 3, builtAt, rows, people: 120 });
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  await page.settle();
+  const first = () => page.rows()[0].querySelector('.leaderboard-name').textContent;
+  assert.equal(first(), 'dev-1');
+  page.respond = ({ rows }) => ({ version: 4, builtAt: page.time, rows: rows.slice(1), people: 119 });
+  await tick(29_999);
+  assert.equal(page.reads.length, 2);
+  await tick(1);
+  assert.equal(first(), 'dev-2');
+  await tick(120_000);
+  assert.deepEqual(page.reads, [['all', false], ['all', false], ['all', false]]);
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  await page.settle();
+  page.view.hide();
+  await tick(60_000);
+  assert.equal(page.reads.length, 4);
 });
 
 test('an overdue removal appears without a second request and allows a retry after five seconds', async (t) => {

@@ -198,6 +198,17 @@
   }
 
   /**
+   * If a purge failed, a cached replacement can still predate a removal.
+   * Check once when that answer expires, without polling the next one.
+   * @param {number | null} builtAt @param {number} now @param {() => void} check
+   */
+  function checkAtExpiry(builtAt, now, check) {
+    if (!builtAt || builtAt > now) return;
+    const remaining = builtAt + STALE_MS - now;
+    if (remaining > 0) return setTimeout(check, remaining);
+  }
+
+  /**
    * Only retry a rollback. The Worker already stops caching overdue builds,
    * and a removal can advance the version without changing the build time.
    * @param {(refresh: boolean) => Promise<any>} read
@@ -205,9 +216,14 @@
    * @param {boolean} force
    */
   async function readPublished(read, held, force) {
+    const version = held?.version;
     let next = await read(force);
-    if (!force && next.version < held?.version) next = await read(true);
-    if (next.version < held?.version) throw new Error('Older leaderboard version');
+    if (!force && next.version < version && held.version === version) next = await read(true);
+    if (next.version < held?.version) {
+      // Nearby can correct the visible page while this request is in flight.
+      if (held.version > version) return held;
+      throw new Error('Older leaderboard version');
+    }
     return next;
   }
 
@@ -474,6 +490,8 @@
     let boardScroll = 0;
     /** @type {ReturnType<typeof setTimeout> | undefined} */
     let rankingSoon;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let expiryCheck;
     /** @type {{ parts: any, line: string, rank: number } | null} The open headline; it stays in place so its number can roll. */
     let standing = null;
     let lastRank = 0;
@@ -611,13 +629,13 @@
       near.clear();
     }
 
-    /** @param {{ more?: boolean, force?: boolean, afterUpload?: boolean }} [request] */
-    async function loadBoard({ more = false, force = false, afterUpload = false } = {}, selection = { period, sort, scope }) {
+    /** @param {{ more?: boolean, force?: boolean, scheduled?: boolean }} [request] */
+    async function loadBoard({ more = false, force = false, scheduled = false } = {}, selection = { period, sort, scope }) {
       const place = `${selection.period}|${selection.sort}`;
       const key = `${place}|${selection.scope}`;
       const paged = selection.scope === 'all';
       const held = boards.get(key);
-      if (!more && !force && !afterUpload && held && now() - held.at < STALE_MS
+      if (!more && !force && !scheduled && held && now() - held.at < STALE_MS
         && !(held.nearFailed && now() >= held.retryAt)) {
         if (rankingSoon === undefined && status.lastUploadAt > (held.builtAt || 0)) lookAgainSoon();
         return;
@@ -627,6 +645,7 @@
         else if (!more && held.loading === 'more') held.refreshAfterPage = true;
         return;
       }
+      const returning = !more && !force && !scheduled && held?.rows && now() - held.at >= STALE_MS;
       const entry = held || { rows: null };
       entry.loading = more ? 'more' : true;
       boards.set(key, entry);
@@ -640,7 +659,8 @@
         const next = more ? await extendBoard(held, read) : await read(0, force);
         if (boards.get(key) !== entry) return;
         entry.failed = false;
-        if (more && next.version === held.version) {
+        if (next === entry) entry.loading = false;
+        else if (more && next.version === held.version) {
           // Keep the rank lookup attached to this publication while adding rows.
           Object.assign(held, { rows: next.rows, end: next.end, done: next.done, loading: false });
           if (held.nearFailed || held.nearPending) {
@@ -684,6 +704,16 @@
             }
           };
           publish();
+          if (returning && shown && visible()) {
+            clearTimeout(expiryCheck);
+            const returned = board;
+            const version = board.version;
+            expiryCheck = checkAtExpiry(board.builtAt, now(), () => {
+              if (shown && !document.hidden && visible() && boards.get(key) === returned && returned.version === version) {
+                void loadBoard({ scheduled: true });
+              }
+            });
+          }
           if (board.nearPending) {
             // A separate rank must not hold up removals or a queued refresh.
             if (visible() && shown) paint();
@@ -769,7 +799,7 @@
       const untilBuild = Math.min(builtAt, now()) + STALE_MS - now();
       rankingSoon = setTimeout(() => {
         rankingSoon = undefined;
-        if (shown && !document.hidden && page === 'board' && !readingOn()) void loadBoard({ afterUpload: true });
+        if (shown && !document.hidden && page === 'board' && !readingOn()) void loadBoard({ scheduled: true });
       }, untilBuild > 0 ? untilBuild + 1000 : RANKING_SOON_MS);
     }
 
@@ -1729,6 +1759,7 @@
         deviceHelp = null;
         clearPreview();
         clearTimeout(rankingSoon);
+        clearTimeout(expiryCheck);
         rankingSoon = undefined;
         float?.close();
         page = 'board';
@@ -1747,5 +1778,5 @@
     };
   }
 
-  return { FOLLOW_LIMIT, boardFreshFrom, nearbyFromPage, readPublished, withNearby, costFormatter, costSummary, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, followChoice, followedIds, hasRankTrend, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
+  return { FOLLOW_LIMIT, boardFreshFrom, checkAtExpiry, nearbyFromPage, readPublished, withNearby, costFormatter, costSummary, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, followChoice, followedIds, hasRankTrend, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
 });

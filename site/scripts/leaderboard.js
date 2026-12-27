@@ -155,6 +155,7 @@ finishSignIn();
 let state = readAddress();
 /** Lists by address, so going back shows them at once. */
 const lists = new Map();
+let expiryCheck;
 const people = new Map();
 /** The reader's own row and neighbours, by period, sort and account ID. */
 const nearby = new Map();
@@ -217,7 +218,7 @@ async function fetchNearby(of, id, { refresh = false, full = false, version } = 
   }
 }
 
-async function loadList({ more = false, of = state, force = false } = {}) {
+async function loadList({ more = false, of = state, force = false, scheduled = false } = {}) {
   const key = listKey(of);
   const held = lists.get(key);
   const freshMs = of.view === "people" ? FRESH_MS : MIX_FRESH_MS;
@@ -237,7 +238,7 @@ async function loadList({ more = false, of = state, force = false } = {}) {
     const read = (offset, refresh) => offset ? fetchList(of, offset, refresh)
       : view.readPublished(bypass => fetchList(of, 0, bypass), entry, refresh);
     const next = more ? await view.extendBoard(entry, read) : await read(0, force);
-    if (!more && key === listKey() && readingOn()) {
+    if (!more && key === listKey() && readingOn() && (!scheduled || next.version === entry.version)) {
       entry.loading = false;
       // The last row may have entered view while the refresh blocked pagination.
       paintRows();
@@ -247,6 +248,15 @@ async function loadList({ more = false, of = state, force = false } = {}) {
     if (!more || entry.version !== next.version) {
       entry.at = view.boardFreshFrom(next.builtAt, Date.now(), true, freshMs);
       if (of.view === "people") {
+        if (held?.rows && !more && !force && !scheduled && key === listKey()) {
+          clearTimeout(expiryCheck);
+          const version = next.version;
+          expiryCheck = view.checkAtExpiry(next.builtAt, Date.now(), () => {
+            if (!document.hidden && !state.user && key === listKey() && lists.get(key) === entry && entry.version === version) {
+              void loadList({ scheduled: true });
+            }
+          });
+        }
         for (const scope of SCOPES) {
           const other = lists.get(listKey({ ...of, scope }));
           if (other && other !== entry && (other.version ?? 0) < next.version) other.at = 0;
