@@ -56,9 +56,11 @@ function parseLogin(url) {
 const onlyDeviceChoices = settings => Object.keys(settings).every(key => key === 'leaveOut' || key === 'include');
 
 export async function exchangeCode(request, env, now) {
-  const { code, verifier, ...devices } = await readJson(request, 8192);
+  const { code, verifier, retire, ...devices } = await readJson(request, 8192);
   if (typeof code !== 'string' || typeof verifier !== 'string') throw new HttpError(400, 'invalid_code');
   if (!onlyDeviceChoices(devices)) throw new HttpError(400, 'invalid_setting');
+  if (retire !== undefined && (!isSource(retire?.source) || typeof retire.account !== 'string'
+    || !/^\d+-\d+$/.test(retire.account))) throw new HttpError(400, 'invalid_setting');
   const choice = JSON.stringify(deviceChoice(devices));
   const db = env.LEADERBOARD;
   const key = randomToken();
@@ -69,6 +71,12 @@ export async function exchangeCode(request, env, now) {
   // goes whether or not the verifier fits.
   const done = await db.batch([
     db.prepare(`INSERT INTO keys (hash, account_id, source, created_at, choice) SELECT ?4, account_id, source, ?3, ?5 ${fitting}`).bind(...fits, hash, choice),
+    // Only the same membership can retire this computer's previous ID. Queue
+    // an ordinary exclusion so a lost response never deletes anyone's days.
+    ...(retire ? [db.prepare(`UPDATE keys SET choice = json_insert(choice, '$.leaveOut[#]', ?2)
+      WHERE hash = ?1 AND source <> ?2 AND EXISTS (
+        SELECT 1 FROM accounts WHERE id = keys.account_id AND id || '-' || created_at = ?3
+      )`).bind(hash, retire.source, retire.account)] : []),
     db.prepare('DELETE FROM logins WHERE code_hash = ?').bind(codeHash),
     db.prepare('SELECT id, created_at FROM accounts WHERE id = (SELECT account_id FROM keys WHERE hash = ?)').bind(hash)
   ]);

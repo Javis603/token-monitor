@@ -40,7 +40,7 @@
    * @typedef {{ name: string, tokens: number, cost: number }} Share
    * @typedef {{date: string, tools: Record<string, number[]>, models: Record<string, number[]>}} UploadDay
    * @typedef {{
-   *   source: string, local: boolean, name: string, included: boolean, tokens: number, cost: number, allTime?: number[],
+   *   source: string, local: boolean, previousSource?: string, name: string, included: boolean, tokens: number, cost: number, allTime?: number[],
    *   daily: UploadDay[], modelNames: Record<string, string>
    * }} Device
    */
@@ -358,6 +358,8 @@
     let devices = null;
     /** Explicit switch choices outlive individual sync snapshots. @type {Map<string, boolean>} */
     const joinChoices = new Map();
+    /** @type {string | undefined} */
+    let removePrevious;
     /** @type {{dispose: () => void} | null} */
     let deviceHelp = null;
     let previews = 0;
@@ -1171,6 +1173,7 @@
       previews += 1;
       devices = null;
       joinChoices.clear();
+      removePrevious = undefined;
     }
 
     /** Only the newest answer counts, including when reviewing a changed list. */
@@ -1192,11 +1195,16 @@
       }
       if (next?.length) {
         for (const row of next) {
-          if (row.local) joinChoices.delete(row.source);
-          else row.included = joinChoices.get(row.source) ?? row.included;
+          if (row.local) {
+            joinChoices.delete(row.source);
+            // This former peer now has its own account-specific removal switch.
+            if (row.previousSource) joinChoices.delete(row.previousSource);
+          } else row.included = joinChoices.get(row.source) ?? row.included;
         }
         if (refreshing) failure = 'leaderboard.devicesChanged';
       }
+      // A refreshed preview needs a fresh opt-in to deleting old usage.
+      removePrevious = undefined;
       devices = next;
       if (!devices?.length) failure = devices ? 'leaderboard.noHistory' : 'leaderboard.errorUnavailable';
       if (!busy) paint();
@@ -1326,7 +1334,7 @@
       const excluded = [...choices].filter(([, included]) => !included).map(([source]) => source);
       void run(async () => {
         try {
-          return await api.leaderboard('join', { offered, excluded });
+          return await api.leaderboard('join', { offered, excluded, ...(removePrevious ? { removePrevious } : {}) });
         } catch (error) {
           if (/** @type {{code?: string}} */ (error).code !== 'devices_changed') throw error;
           if (devices === rows) await loadDevices();
@@ -1343,6 +1351,7 @@
       const label = t(status.phase === 'signed_out' ? 'leaderboard.signInAgain' : 'leaderboard.join');
       // Nobody joins with devices this page did not show first.
       const retry = !devices?.length && failure;
+      const previous = devices?.find(device => device.local)?.previousSource;
       const join = retry
         ? button('leaderboard-primary', t('leaderboard.retry'), () => void run(loadDevices))
         : button('leaderboard-primary', label, joinWithPreview, h('span', 'about-settings-github-mark'), label);
@@ -1351,6 +1360,9 @@
         ...(retry ? [] : [joinPreview()]),
         ...[message()].filter(node => node !== null), marked('sent', 'Short'), marked('kept', 'Short'), sentLink(),
         ...(retry ? [] : [section(t('leaderboard.devices'), '', ...deviceRows(true))]),
+        ...(previous ? [toggle('removePrevious', removePrevious === previous, checked => {
+          removePrevious = checked ? previous : undefined;
+        })] : []),
         join);
     }
 

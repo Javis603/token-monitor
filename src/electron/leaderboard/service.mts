@@ -70,7 +70,7 @@ export type ServiceOptions = {
 };
 
 export type BoardQuery = { period: string; sort: string; scope?: string; offset?: number; refresh?: boolean; following?: number[] };
-export type JoinChoice = { offered: { source: string; local: boolean }[]; excluded?: string[] };
+export type JoinChoice = { offered: { source: string; local: boolean }[]; excluded?: string[]; removePrevious?: string };
 
 type Account = { status: string; reasons: string[]; showLive: boolean };
 /** A request that failed: `status` is missing when the service gave no answer. */
@@ -105,6 +105,7 @@ export function createLeaderboardService(options: ServiceOptions) {
   let signedIn: string[] = [];
   // An explicitly excluded device can drop out of sync before the next join attempt.
   const previewedRemotes = new Set<string>();
+  let previewedPrevious: string | undefined;
   // Changes with every join and leave, so an answer meant for an earlier one is dropped.
   let session = 0;
   let models: { at: number; names: Map<string, string>; keys: Map<string, string> } = { at: 0, names: new Map(), keys: new Map() };
@@ -177,6 +178,7 @@ export function createLeaderboardService(options: ServiceOptions) {
   }
 
   function forget() {
+    previewedPrevious = undefined;
     key = '';
     account = null;
     signedIn = [];
@@ -420,6 +422,11 @@ export function createLeaderboardService(options: ServiceOptions) {
       if (!(key && member) && !rows.some(row => row.local)) return [];
       const publicModel = await publicModels(rows);
       const { names } = models;
+      // The old ID can disappear from iCloud before sign-in. It has no days
+      // to preview here, but the previous membership can still have its copy.
+      const previousSource = !key && member?.account && !rows.some(row => row.source === member?.source)
+        ? member.source : undefined;
+      previewedPrevious = previousSource;
       return rows.map(({ source, local, name, days, period }) => {
         if (!local && !(key && member)) previewedRemotes.add(source);
         const built = days.map(day => buildDay(day, publicModel)).filter(day => Object.keys(day.tools).length);
@@ -434,6 +441,7 @@ export function createLeaderboardService(options: ServiceOptions) {
           micros += row[5];
         }
         return {
+          ...(local && previousSource ? { previousSource } : {}),
           source, local, name, ...allTimeTypes(period, built), included: local || !member?.excluded.includes(source),
           tokens, cost: micros / 1e6,
           daily: built, modelNames: Object.fromEntries([...keys].map(key => [key, names.get(key) || key]))
@@ -441,12 +449,14 @@ export function createLeaderboardService(options: ServiceOptions) {
       });
     },
 
-    async join({ offered, excluded = [] }: JoinChoice) {
+    async join({ offered, excluded = [], removePrevious }: JoinChoice) {
       if (joining || (key && member)) return status();
       // The widget and Dashboard can be showing different previews. Check the one submitted.
       const shown = new Map(offered.map(row => [row.source, row.local]));
       // Not the one of an earlier membership: another computer can use that Device ID by now.
       const source = deviceSource(options.localDeviceId());
+      const retire = removePrevious && member?.account && removePrevious === member.source
+        ? { source: member.source, account: member.account } : undefined;
       // A device left out before stays out when it was not there to choose.
       const include = (member?.excluded || []).filter(id => shown.has(id) && !excluded.includes(id));
       joining = new AbortController();
@@ -456,19 +466,21 @@ export function createLeaderboardService(options: ServiceOptions) {
       const checkDevices = async () => {
         const current = await devices();
         if (shown.get(source) !== true || source !== deviceSource(options.localDeviceId()) || current.length !== shown.size
+          || (removePrevious !== undefined && (!retire || removePrevious !== previewedPrevious || shown.has(removePrevious)))
           || current.some(row => shown.get(row.source) !== row.local)
-          || excluded.some(id => id === source || (!shown.has(id) && !previewedRemotes.has(id)))) {
+          || excluded.some(id => id === source || (!shown.has(id) && (id === member?.source || !previewedRemotes.has(id))))) {
           throw Object.assign(new Error('Leaderboard devices changed'), { code: 'devices_changed' });
         }
       };
       try {
         const { key: next, account: joined } = await signIn({
-          url, source, leaveOut: excluded, include, fetch: options.fetch, openExternal: options.openExternal,
+          url, source, leaveOut: excluded, include, retire, fetch: options.fetch, openExternal: options.openExternal,
           language: options.language(), signal, checkDevices
         });
         // Another GitHub account, or one joined anew, holds nothing from this App.
         const known = member?.account === joined ? member : null;
         const stillOut = new Set([...(known?.excluded || []), ...excluded].filter(id => !include.includes(id)));
+        if (known && retire) stillOut.add(retire.source);
         const joinedAs: Membership = { source, account: joined, login: '', name: '', excluded: [...stillOut], paused: false, sent: markUnsure(known?.sent || {}), lastUploadAt: 0, every: member?.every || 0 };
         // First, so a key can never be found next to someone else's choices. One is still there
         // when only the state file was lost.
@@ -479,6 +491,7 @@ export function createLeaderboardService(options: ServiceOptions) {
         key = next;
         member = joinedAs;
         previewedRemotes.clear();
+        previewedPrevious = undefined;
         failures = 0;
         nextAt = 0;
         dirty = true;

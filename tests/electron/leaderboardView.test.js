@@ -656,6 +656,34 @@ test('the management preview drops a selected day when its device is left out', 
   assert.equal(page.panel.querySelector('.leaderboard-share-summary'), null);
 });
 
+test('removing the former Device ID is optional and scoped to the current join preview', async (t) => {
+  const local = { source: 'studio', previousSource: 'old', local: true, name: 'Studio', included: true, tokens: 0, cost: 0, daily: [], modelNames: {} };
+  const current = { ...local, previousSource: undefined };
+  const page = await openBoard(t, { devices: [current, { ...current, local: false, source: 'old' }] });
+  page.view.openAccount();
+  await page.settle();
+  const toggle = () => page.panel.querySelector('.settings-switch');
+  const submit = () => page.panel.querySelector('.leaderboard-primary').fire('click');
+  assert.equal(toggle().checked, true);
+  toggle().checked = false;
+  toggle().fire('change');
+  page.preview = () => [local];
+  page.join = async () => { throw Object.assign(new Error(), { code: 'devices_changed' }); };
+  submit();
+  await page.settle();
+  assert.match(page.panel.textContent, /leaderboard\.removePreviousNote/);
+  assert.equal(toggle().checked, false);
+  toggle().checked = true;
+  toggle().fire('change');
+  submit();
+  await page.settle();
+  assert.deepEqual(page.joined, { offered: [{ source: 'studio', local: true }], excluded: [], removePrevious: 'old' });
+  assert.equal(toggle().checked, false, 'a refreshed list requires a new choice');
+  submit();
+  await page.settle();
+  assert.equal('removePrevious' in page.joined, false);
+});
+
 test('retry after a pending local scan shows the preview before joining', async (t) => {
   const page = await openBoard(t, { devices: [] });
   page.view.openAccount();

@@ -1102,6 +1102,57 @@ test('signing in again includes older days that became available since the first
   assert.deepEqual(store.requests.at(-1).body.sources[0].days.map(day => day.date).sort(), ['2026-12-22', '2026-12-23', '2026-12-25']);
 });
 
+test('rejoining can remove the former Device ID after iCloud finishes the handoff', async (t) => {
+  const old = deviceHistory('laptop', historyDay('2026-12-23', 1000));
+  const { app, store, server, runTimer, board } = await createApp(t, { devices: [old] });
+  await app.join();
+  await runTimer();
+  await app.signOut();
+  server.advance(900);
+  store.deviceId = 'studio';
+  const local = deviceHistory('studio', historyDay('2026-12-23', 1200));
+  local.history.summary = { activeDaysComplete: true };
+  store.devices = await resolveLeaderboardDevices({
+    hubMode: 'icloud', icloudSync: { getDevices: () => [local] }, localDevice: local
+  }, 'studio');
+  const [preview] = await app.preview();
+  assert.equal(preview.tokens, 1200);
+  const removePrevious = deviceSource('laptop');
+  store.lost = true;
+  await app.join({ removePrevious });
+  assert.equal((await board())[0].tokens, 1000, 'a lost token response cannot remove anything');
+  store.lost = false;
+  await app.join({ removePrevious });
+  await runTimer();
+  assert.equal((await board())[0].tokens, 1200, 'the former 1000 must not count again');
+  assert.equal(preview.previousSource, removePrevious);
+  assert.deepEqual(app.status().excluded, [removePrevious]);
+  assert.equal((await app.preview())[0].previousSource, undefined);
+});
+
+test('rejoining keeps former usage by default and rejects a stale or unrelated removal', async (t) => {
+  const old = deviceHistory('laptop', historyDay('2026-12-22', 1000));
+  const { app, store, runTimer, board } = await createApp(t, { devices: [old] });
+  await app.join();
+  await runTimer();
+  await app.signOut();
+  const next = deviceHistory('studio', historyDay('2026-12-23', 200));
+  store.deviceId = 'studio';
+  store.devices = [next];
+  const [{ previousSource }] = await app.preview();
+  assert.equal(previousSource, deviceSource('laptop'));
+  await assert.rejects(app.join({ removePrevious: deviceSource('desktop') }), { code: 'devices_changed' });
+  store.devices = [next, old];
+  assert.equal((await app.preview())[0].previousSource, undefined, 'use the ordinary peer switch while visible');
+  await assert.rejects(app.join({ removePrevious: previousSource }), { code: 'devices_changed' });
+  store.devices = [next];
+  await assert.rejects(app.join({ excluded: [previousSource] }), { code: 'devices_changed' }, 'a missing former ID needs the scoped choice');
+  await app.join();
+  await runTimer();
+  assert.equal((await board())[0].tokens, 1200);
+  assert.deepEqual(app.status().excluded, []);
+});
+
 test('signing in with another account under a new Device ID leaves its other computers alone', async (t) => {
   const { app, server, store, runTimer, board } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 100))],
     browser: (url, state) => { state.page = state.finish(url, state.who); } });
@@ -1115,7 +1166,9 @@ test('signing in with another account under a new Device ID leaves its other com
   store.deviceId = 'studio';
   store.devices = [deviceHistory('studio', historyDay('2026-12-23', 300))];
   store.who = { id: 2, login: 'bob', name: '' };
-  await app.join();
+  const [{ previousSource }] = await app.preview();
+  assert.equal(previousSource, deviceSource('laptop'));
+  await app.join({ removePrevious: previousSource });
   await runTimer();
   assert.deepEqual([(await board())[0].tokens, (await server.call('GET', '/v1/me', { key: other })).status], [900, 200]);
   assert.equal(app.status().id, 2);

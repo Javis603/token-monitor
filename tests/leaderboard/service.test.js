@@ -158,6 +158,17 @@ test('a failed count does not cost a device its new key, and is made up for with
   assert.equal((await board(service)).rows[0].tokens, 1000);
 });
 
+test('a new membership for the same GitHub ID ignores an earlier retirement choice', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const { created_at: created } = service.db.sqlite.prepare('SELECT created_at FROM accounts WHERE id = 1').get();
+  await service.upload(key, [source(A, usage(1000))]);
+  const next = await service.join(1, 'ann', B, '', { retire: { account: `1-${created - 1}`, source: A } });
+  assert.deepEqual((await service.call('GET', '/v1/me', { key: next })).body.leftOut, []);
+  assert.equal((await service.call('GET', '/v1/me', { key })).status, 200);
+  assert.equal((await board(service)).rows[0].tokens, 1000);
+});
+
 test('a renamed device with identical numbers is counted once', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);
@@ -1347,6 +1358,10 @@ test('sign-in returns to the App on this computer, and the code is useless to an
   assert.equal((await exchange(first.searchParams.get('code'), 'stolen')).status, 400);
   assert.equal((await exchange(first.searchParams.get('code'), verifier)).status, 400, 'one attempt per code');
   const second = await redirect();
+  for (const retire of [null, { source: 'desktop', account: '1-2' }, { source: A, account: '1' }]) {
+    const invalid = await service.call('POST', '/v1/token', { body: { code: second.searchParams.get('code'), verifier, retire } });
+    assert.equal(invalid.body.error, 'invalid_setting');
+  }
   for (const since of ['', TODAY]) {
     const restricted = await service.call('POST', '/v1/token', { body: { code: second.searchParams.get('code'), verifier, since } });
     assert.equal(restricted.body.error, 'invalid_setting', 'only device choices are accepted');
