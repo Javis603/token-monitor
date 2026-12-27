@@ -6119,3 +6119,8 @@ test('a refresh that adds sessions past the loaded batch reveals them when the l
   assert.equal(rows(), 49);
   assert.equal(panel.scrollTop, 460);
 });
+test('session focus rings stay inside the scrollable session list', () => {
+  const css = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.css');
+  assert.match(css, /\.dash-work-list > \.dash-session-row:focus-visible \{ outline-offset: -2px; \}/);
+  assert.ok(css.indexOf('.dash-work-list > .dash-session-row:focus-visible') > css.indexOf('.dash-drawer-member-row\n):focus-visible'));
+});

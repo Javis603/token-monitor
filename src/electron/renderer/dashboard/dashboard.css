@@ -3295,6 +3295,8 @@ body.flat .dash-drawer {
 }
 
 .dash-period-seg > .seg-btn:focus-visible { outline-offset: -2px; }
+/* The scrollable session list clips anything drawn outside its rows. */
+.dash-work-list > .dash-session-row:focus-visible { outline-offset: -2px; }
 
 .dash-header .dash-settings-trigger { anchor-name: --dashboard-settings; }
 .dash-shortcut-save-error {
