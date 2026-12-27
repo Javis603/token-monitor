@@ -1,6 +1,6 @@
 'use strict';
 
-const { resolveLeaderboardDevices } = require('../../src/electron/historySource');
+const { leaderboardHistoryState, resolveLeaderboardDevices } = require('../../src/electron/historySource');
 const { rendererSettings: renderSettings } = require('../fixtures/rendererSettings');
 
 const assert = require('node:assert/strict');
@@ -1029,9 +1029,8 @@ test('failed replacement keeps the old cloud record and failed cleanup retries o
     await runtime.start();
     const snapshot = record('mac-b', 50);
     snapshot.history.summary.activeDaysComplete = true;
-    const shared = async () => (await resolveLeaderboardDevices({
-      hubMode: 'icloud', icloudSync: runtime, localDevice: snapshot
-    }, 'mac-b')).map(row => [row.deviceId, row.history.daily[0].tokens]);
+    const source = { hubMode: 'icloud', icloudSync: runtime, localDevice: snapshot };
+    const shared = async () => (await resolveLeaderboardDevices(source, 'mac-b')).map(row => [row.deviceId, row.history.daily[0].tokens]);
     const options = { retiredDeviceIds: ['mac-a'] };
     failure = 'publish';
     assert.equal(await runtime.writeDevice(snapshot, options), false);
@@ -1046,9 +1045,11 @@ test('failed replacement keeps the old cloud record and failed cleanup retries o
     assert.equal(runtime.getStats().periods.today.totalTokens, 42);
     assert.equal(runtime.getStats().periods.allTime.totalTokens, 42);
     assert.deepEqual(await shared(), [], 'both copies on disk still represent one pending device');
+    assert.equal(leaderboardHistoryState(source, 'mac-b'), 'loading');
     failure = '';
     assert.equal(await runtime.writeDevice(snapshot, options), true);
     assert.deepEqual(await shared(), [['mac-b', 50]]);
+    assert.equal(leaderboardHistoryState(source, 'mac-b'), 'ready');
     assert.deepEqual(runtime.getDevices().map((entry) => entry.deviceId), ['mac-b']);
     assert.equal(runtime.getStats().periods.allTime.totalTokens, 50);
   } finally {

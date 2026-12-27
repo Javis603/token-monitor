@@ -361,6 +361,8 @@
     /** @type {{dispose: () => void} | null} */
     let deviceHelp = null;
     let previews = 0;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let historyWait;
     let failure = '';
     let confirming = /** @type {'' | 'signOut' | 'leave'} */ ('');
     let busy = false;
@@ -1168,14 +1170,17 @@
 
     // Release the daily rows when leaving the preview flow, including any still in flight.
     function clearPreview() {
+      clearTimeout(historyWait);
       previews += 1;
       devices = null;
       joinChoices.clear();
     }
 
-    /** Only the newest answer counts, including when reviewing a changed list. */
+    /** Only the newest answer counts, including when reviewing a changed list. @returns {Promise<void>} */
     async function loadDevices() {
+      clearTimeout(historyWait);
       const asked = ++previews;
+      const history = status.history;
       const refreshing = devices?.length;
       // Another computer can change which devices are included.
       if (page === 'manage') {
@@ -1185,6 +1190,9 @@
       }
       const next = await api.leaderboard('preview').catch(() => null);
       if (asked !== previews) return;
+      const joining = page === 'join' || (page === 'sent' && sentFrom === 'join');
+      // A slow Hub read may have captured the local record before the scan finished.
+      if (joining && history !== status.history && (next?.length === 0 || status.history === 'disabled')) return loadDevices();
       if (refreshing && !next) {
         // Keep the switches for the next attempt, which checks the list again.
         failure = 'leaderboard.errorUnavailable';
@@ -1195,10 +1203,20 @@
           if (row.local) joinChoices.delete(row.source);
           else row.included = joinChoices.get(row.source) ?? row.included;
         }
-        if (refreshing) failure = 'leaderboard.devicesChanged';
+        failure = refreshing ? 'leaderboard.devicesChanged' : '';
       }
       devices = next;
-      if (!devices?.length) failure = devices ? 'leaderboard.noHistory' : 'leaderboard.errorUnavailable';
+      if (!devices) failure = 'leaderboard.errorUnavailable';
+      else if (!devices.length && status.history === 'disabled') failure = 'leaderboard.noHistory';
+      else if (!devices.length && joining && status.history === 'loading') {
+        failure = '';
+        // A stalled scan must not leave the person waiting forever. This only
+        // offers a manual retry, and a later readiness push still works.
+        historyWait = setTimeout(() => {
+          failure = 'periodRange.historyUnavailable';
+          paint();
+        }, 60_000);
+      } else if (!devices.length) failure = 'periodRange.historyUnavailable';
       if (!busy) paint();
     }
 
@@ -1342,15 +1360,24 @@
       }
       const label = t(status.phase === 'signed_out' ? 'leaderboard.signInAgain' : 'leaderboard.join');
       // Nobody joins with devices this page did not show first.
-      const retry = !devices?.length && failure;
-      const join = retry
-        ? button('leaderboard-primary', t('leaderboard.retry'), () => void run(loadDevices))
-        : button('leaderboard-primary', label, joinWithPreview, h('span', 'about-settings-github-mark'), label);
-      join.disabled = busy || (!devices?.length && !retry);
+      const empty = !devices?.length;
+      let join;
+      if (empty && !failure) {
+        const loading = t('periodRange.loading');
+        join = button('leaderboard-primary', loading, joinWithPreview, h('span', 'refresh-button-spinner'), loading);
+        join.setAttribute('aria-busy', 'true');
+        join.disabled = true;
+      } else if (empty && failure !== 'leaderboard.noHistory') {
+        join = button('leaderboard-primary', t('leaderboard.retry'), () => void run(loadDevices));
+        join.disabled = busy;
+      } else {
+        join = button('leaderboard-primary', label, joinWithPreview, h('span', 'about-settings-github-mark'), label);
+        join.disabled = busy || empty;
+      }
       fill(els.panel, head(t('views.leaderboard')), h('h2', '', t('leaderboard.joinTitle')),
-        ...(retry ? [] : [joinPreview()]),
+        ...(empty ? [] : [joinPreview()]),
         ...[message()].filter(node => node !== null), marked('sent', 'Short'), marked('kept', 'Short'), sentLink(),
-        ...(retry ? [] : [section(t('leaderboard.devices'), '', ...deviceRows(true))]),
+        ...(empty ? [] : [section(t('leaderboard.devices'), '', ...deviceRows(true))]),
         join);
     }
 
@@ -1479,6 +1506,7 @@
       const changed = next.phase !== status.phase;
       if (changed) failure = '';
       const uploaded = next.lastUploadAt !== status.lastUploadAt;
+      const historyChanged = next.history !== status.history;
       status = next;
       // Another computer can leave a device out while this page is open. Before joining, the switches are choices made here.
       if (joined) for (const device of devices || []) device.included = device.local || !status.excluded.includes(device.source);
@@ -1487,6 +1515,9 @@
       if (changed && ((joined && from === 'join') || (!joined && from === 'manage'))) {
         if (!joined && scope === 'near') scope = 'all';
         open('board');
+      }
+      if (historyChanged && shown && from === 'join' && devices && !busy && (!devices.length || next.history === 'disabled')) {
+        void run(loadDevices);
       }
       if (shown && (changed || uploaded) && page === 'board' && !readingOn()) void loadBoard({ force: true });
       paint();

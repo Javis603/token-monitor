@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
   devicesWithLocalHistory,
+  leaderboardHistoryState,
   parseDeviceHistories,
   resolveCompleteHistory,
   resolveCompleteHistoryWithDevices,
@@ -88,6 +89,10 @@ test('leaderboard waits for complete local history without hiding synced peers o
   const full = record('mac', 500, true);
   const getDevices = () => [stale, peer];
   const local = { mode: 'local', localDevice: preview };
+  assert.equal(leaderboardHistoryState(local, 'mac'), 'loading');
+  assert.equal(leaderboardHistoryState({ ...local, historyEnabled: false }, 'mac'), 'disabled');
+  assert.equal(leaderboardHistoryState({ ...local, localDevice: full }, 'mac'), 'ready');
+  assert.equal(leaderboardHistoryState({ ...local, localDevice: full }, 'other'), 'loading');
   assert.deepEqual(await resolveLeaderboardDevices(local, 'mac'), []);
   assert.equal((await resolveCompleteHistoryWithDevices(local)).deviceHistories[0].history.daily[0].tokens, 120);
   for (const source of [

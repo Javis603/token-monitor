@@ -15,6 +15,7 @@ type Host = Pick<ServiceOptions, 'url' | 'fetch' | 'openExternal' | 'language' |
   /** Whether a call comes from a page of the App that shows the leaderboard. */
   isOwnPage: (event: IpcMainInvokeEvent) => boolean;
   push: (status: object) => void;
+  historyState: () => 'disabled' | 'loading' | 'ready' | 'unavailable';
   onOpened: () => void;
 };
 
@@ -61,7 +62,7 @@ function readState(file: string): Membership | null {
 }
 
 /** Connects the leaderboard service to the desktop App and its renderer channels. */
-export function connectLeaderboard({ url, userData, fetch: request, ipcMain, openExternal, getCredentialStore, language, localDeviceId, loadDevices, lookupPrice, isOwnPage, push, onOpened }: Host) {
+export function connectLeaderboard({ url, userData, fetch: request, ipcMain, openExternal, getCredentialStore, language, localDeviceId, loadDevices, historyState, lookupPrice, isOwnPage, push, onOpened }: Host) {
   const file = path.join(userData, STATE_FILE);
   const service = url ? createLeaderboardService({
     url, fetch: request, openExternal, language, localDeviceId, loadDevices, lookupPrice,
@@ -77,7 +78,15 @@ export function connectLeaderboard({ url, userData, fetch: request, ipcMain, ope
     writeState: (state) => (state ? credentialStore.writePrivateJsonAtomic(file, state) : fs.rmSync(file, { force: true })),
     onChange: () => push(currentStatus())
   }) : null;
-  const currentStatus = () => (service ? { available: true, ...service.status() } : { available: false });
+  const currentStatus = () => (service ? { available: true, ...service.status(), history: historyState() } : { available: false });
+  let lastHistory = service && historyState();
+  function historyChanged() {
+    if (!service) return;
+    const next = historyState();
+    if (lastHistory === next) return;
+    lastHistory = next;
+    push(currentStatus());
+  }
 
   // The renderer's arguments are checked here or where the service takes them.
   const actions: Record<string, (...args: any[]) => unknown> = {
@@ -117,7 +126,11 @@ export function connectLeaderboard({ url, userData, fetch: request, ipcMain, ope
   service?.start();
   return {
     canInvite: () => service?.status().phase === 'out',
-    usageChanged: () => service?.usageChanged(),
+    historyChanged,
+    usageChanged() {
+      historyChanged();
+      service?.usageChanged();
+    },
     stop: () => service?.stop()
   };
 }

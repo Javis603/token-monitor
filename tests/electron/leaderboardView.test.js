@@ -18,7 +18,7 @@ test('the App uses the public service unless it is given another address or none
   for (const value of ['', 'board.example', 'http://board.example', 'file:///tmp/x']) assert.equal(leaderboardUrl(value), '');
 });
 
-function connect(t, url) {
+function connect(t, url, { historyState = () => 'ready', push = () => {} } = {}) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-leaderboard-'));
   t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
   let handler;
@@ -27,7 +27,7 @@ function connect(t, url) {
   let visits = 0;
   const connection = connectLeaderboard({
     onOpened: () => { visits += 1; },
-    url, userData, push() {}, openExternal: async target => { opened.push(target); },
+    url, userData, push, historyState, openExternal: async target => { opened.push(target); },
     fetch: async (target) => { requests.push(target); throw new TypeError('fetch failed'); },
     ipcMain: { handle: (_channel, run) => { handler = run; } },
     getCredentialStore: () => ({ readLeaderboardKey: () => '', writeLeaderboardKey() {} }),
@@ -656,21 +656,71 @@ test('the management preview drops a selected day when its device is left out', 
   assert.equal(page.panel.querySelector('.leaderboard-share-summary'), null);
 });
 
-test('retry after a pending local scan shows the preview before joining', async (t) => {
+test('a completed scan refreshes a waiting join page once without signing in', async (t) => {
   const page = await openBoard(t, { devices: [] });
+  let history = 'loading';
+  const { connection, call, requests } = connect(t, 'https://board.example', {
+    historyState: () => history, push: page.push
+  });
+  page.push((await call('status')).value);
   page.view.openAccount();
   await page.settle();
   const primary = () => page.panel.querySelector('.leaderboard-primary');
-  assert.match(page.panel.textContent, /leaderboard.noHistory/);
-  assert.equal(primary().textContent, 'en:leaderboard.retry');
+  assert.equal(primary().disabled, true);
+  assert.equal(primary().getAttribute('aria-busy'), 'true');
+  assert.match(primary().textContent, /periodRange.loading/);
+  connection.usageChanged();
+  assert.equal(page.previews, 1);
   page.preview = () => [{ source: 'laptop', local: true, name: 'Laptop', included: true, tokens: 0, cost: 0, daily: [], modelNames: {} }];
-  primary().fire('click');
+  history = 'ready';
+  connection.usageChanged();
+  connection.usageChanged();
   await page.settle();
+  assert.equal(page.previews, 2);
+  assert.deepEqual(requests, []);
   assert.equal(page.joined, undefined);
   assert.match(page.panel.textContent, /Laptop/);
+  assert.equal(primary().disabled, false);
+  assert.equal(primary().getAttribute('aria-busy'), undefined);
   primary().fire('click');
   await page.settle();
   assert.deepEqual(page.joined.offered, [{ source: 'laptop', local: true }]);
+});
+
+test('a ready notification during a slow preview is not lost on sign-in', async (t) => {
+  const page = await openBoard(t);
+  const first = Promise.withResolvers();
+  const status = { phase: 'signed_out', excluded: [], error: '' };
+  page.push({ ...status, history: 'loading' });
+  page.preview = () => first.promise;
+  page.view.openAccount();
+  page.push({ ...status, history: 'ready' });
+  page.preview = () => [{ source: 'laptop', local: true, name: 'Laptop', included: true, tokens: 0, cost: 0, daily: [], modelNames: {} }];
+  first.resolve([]);
+  await page.settle();
+  assert.equal(page.previews, 2);
+  assert.match(page.panel.querySelector('.leaderboard-primary').textContent, /signInAgain/);
+  assert.equal(page.joined, undefined);
+});
+
+test('disabled history explains the setting, and a stalled scan offers retry without polling', async (t) => {
+  const page = await openBoard(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const status = { phase: 'out', excluded: [], error: '' };
+  page.push({ ...status, history: 'disabled' });
+  page.view.openAccount();
+  await page.settle();
+  assert.match(page.panel.textContent, /leaderboard.noHistory/);
+  assert.equal(page.panel.querySelector('.leaderboard-primary').disabled, true);
+  page.push({ ...status, history: 'loading' });
+  await page.settle();
+  assert.match(page.panel.textContent, /periodRange.loading/);
+  t.mock.timers.tick(60_000);
+  assert.match(page.panel.textContent, /leaderboard.retry/);
+  assert.equal(page.previews, 2);
+  page.view.hide();
+  page.push({ ...status, history: 'ready' });
+  assert.equal(page.previews, 2);
 });
 
 test('joining waits for the devices the page shows, and a failed list is only read again', async (t) => {

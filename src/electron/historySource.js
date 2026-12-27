@@ -195,6 +195,21 @@ async function resolveCompleteHistoryWithDevices(options = {}) {
   };
 }
 
+function hasLocalHistory(local, localDeviceId) {
+  return local?.deviceId === localDeviceId && local.historyAvailable === true
+    && local.history?.summary?.activeDaysComplete === true;
+}
+
+// A hint for the join screen. Never fetch the Hub or build a preview on a stats push.
+function leaderboardHistoryState(options, localDeviceId) {
+  if (options.historyEnabled === false) return 'disabled';
+  if (!hasLocalHistory(options.localDevice, localDeviceId)) return 'loading';
+  const source = completeHistorySource(options);
+  if (source === 'icloud' && !options.icloudSync.getDevices({ omitPendingHandoff: true })
+    .some(row => row.deviceId === localDeviceId)) return 'loading';
+  return source === 'empty' ? 'unavailable' : 'ready';
+}
+
 async function resolveLeaderboardDevices(options, localDeviceId) {
   const source = completeHistorySource(options);
   if (source === 'empty') return [];
@@ -210,11 +225,12 @@ async function resolveLeaderboardDevices(options, localDeviceId) {
   const local = options.localDevice;
   // Only the local collector can vouch for completeness. A peer can lose its
   // lifetime totals to the sync size limit while its daily rows remain usable.
-  if (local?.deviceId !== localDeviceId || local.history?.summary?.activeDaysComplete !== true) return peers;
+  if (!hasLocalHistory(local, localDeviceId)) return peers;
   return [...parseDeviceHistories([local]), ...peers];
 }
 
 module.exports = {
+  leaderboardHistoryState,
   resolveLeaderboardDevices,
   completeHistorySource,
   devicesWithLocalHistory,

@@ -300,7 +300,7 @@ const { createLocalArchivedSessionCounter } = require('./localArchivedSessionCou
 const { MIMO_PLATFORM_CONSOLE_URL } = require('../shared/providers/mimo/limits');
 
 const { deviceHistoryRevision, historyPreview, historyRevision } = require('../shared/history');
-const { completeHistorySource, resolveCompleteHistory, resolveCompleteHistoryWithDevices, resolveLeaderboardDevices } = require('./historySource');
+const { completeHistorySource, resolveCompleteHistory, resolveCompleteHistoryWithDevices, resolveLeaderboardDevices, leaderboardHistoryState } = require('./historySource');
 const { fixedPeriodHistoryMeta } = require('./fixedPeriodHistory');
 const { readSessionDetailForPlatform, runSessionDetailWorker } = require('../shared/sessionDetailResolver');
 const { startDiscordRpc, stopDiscordRpc, updateDiscordRpc } = require('./discordRpc');
@@ -3501,6 +3501,7 @@ function startSyncCollector() {
         syncUploadIntervalMs: syncUploadIntervalMs()
       };
       lastCollectedDevice = localDisplayRecord(visibleSummary);
+      leaderboard?.historyChanged();
       requestSyncDisplayStats({
         reason: 'local',
         at: new Date().toISOString(),
@@ -3567,6 +3568,7 @@ function startHostCollector() {
     enqueue(summary, revision, deferUpload) {
       seedInitialLimitProviders(summary);
       lastCollectedDevice = localDisplayRecord(summary);
+      leaderboard?.historyChanged();
       if (!embeddedHub) return;
       return uploads.enqueue(summary, revision, deferUpload);
     },
@@ -7694,6 +7696,7 @@ app.whenReady().then(() => {
     openExternal: (url) => shell.openExternal(url), getCredentialStore: ensureCredentialStore,
     language: trayMenuLocale,
     localDeviceId: () => settings.deviceId,
+    historyState: () => leaderboardHistoryState(historyResolverOptions(), settings.deviceId),
     loadDevices: () => resolveLeaderboardDevices(historyResolverOptions(), settings.deviceId),
     lookupPrice: lookupModelPricing,
     isOwnPage: (event) => [mainWindow, dashboardWindow].some(win => win && !win.isDestroyed() && event.senderFrame === win.webContents.mainFrame),
@@ -8097,6 +8100,7 @@ app.whenReady().then(() => {
     if (widgetHistorySourceChanged && !runtimeChange.modeStructural) {
       refreshMacWidgetHistorySource();
     }
+    if (widgetHistorySourceChanged) leaderboard?.historyChanged();
     const limitInvalidations = settingsLimitInvalidationPlan(runtimeChange, limitContext.ensureLimitProvider);
     if (runtimeChange.modeStructural || (receiverPermissionChanged && settings.hubMode === 'host')) {
       for (const { scope, reason, options } of limitInvalidations) {

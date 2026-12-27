@@ -328,6 +328,7 @@ function collectorHarness(hubMode) {
     usageConfigFromSettings: require('../../src/electron/runtimeConfig').usageConfigFromSettings,
     primeLocalStatsFromAnchor(options, owner) { context.seed = { options, owner }; events.push('seed'); },
     lastCollectedDevice: { limits: { providers: [] } },
+    leaderboard: { historyChanged() { context.historyDevice = context.lastCollectedDevice; } },
     electronDeviceEnvelope: () => ({ deviceId: 'fixture' }),
     electronLimitsConfig: () => ({ enabled: true }), electronLimitsDeps: () => ({ fetch: 'transport' }),
     usageTransform: { transform() {} }, publishLocalSessionActivity() {}, recordDiagnosticEvent() {},
@@ -419,6 +420,7 @@ test('the desktop collector delivers its device record to the configured destina
     assert.equal(record.deviceId, 'fixture');
     assert.equal(record.dailySessionPeriods, dailySessionPeriods);
     assert.equal(context.lastCollectedDevice.nativeRanges, nativeRanges);
+    if (mode !== 'icloud') assert.equal(context.historyDevice, context.lastCollectedDevice);
     assert.equal(Object.hasOwn(context.lastCollectedDevice, 'dailySessionPeriods'), false);
     if (mode === 'icloud') assert.equal(context.lastCollectedDevice.syncUploadIntervalMs, 0);
   }
