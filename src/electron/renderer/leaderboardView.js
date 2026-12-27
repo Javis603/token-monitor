@@ -664,7 +664,7 @@
     /** @param {number | undefined} places */
     function move(places) {
       if (!places) return null;
-      return h('span', `leaderboard-move ${places > 0 ? 'is-up' : ''}`, `${places > 0 ? '▲' : '▼'}${Math.abs(places)}`);
+      return h('span', `leaderboard-move ${places > 0 ? 'is-up' : ''}`, h('span', '', places > 0 ? '▲' : '▼'), String(Math.abs(places)));
     }
 
     /** Without the columns that say how ranks moved. */
