@@ -415,8 +415,9 @@ export function createLeaderboardService(options: ServiceOptions) {
     /** Exactly what joining would send for each device, for the person to check first. */
     async preview() {
       const rows = await devices();
-      // First-time members need to see this computer before sharing it.
-      if (!member && !rows.some(row => row.local)) return [];
+      // Every sign-in shares this computer. Only signed-in members can
+      // manage other devices while its local history is still loading.
+      if (!(key && member) && !rows.some(row => row.local)) return [];
       const publicModel = await publicModels(rows);
       const { names } = models;
       return rows.map(({ source, local, name, days, period }) => {
@@ -446,9 +447,6 @@ export function createLeaderboardService(options: ServiceOptions) {
       const shown = new Map(offered.map(row => [row.source, row.local]));
       // Not the one of an earlier membership: another computer can use that Device ID by now.
       const source = deviceSource(options.localDeviceId());
-      // A returning member can still manage synced devices while this one
-      // loads. Leave uploads off until they explicitly turn them back on.
-      const paused = !shown.has(source);
       // A device left out before stays out when it was not there to choose.
       const include = (member?.excluded || []).filter(id => shown.has(id) && !excluded.includes(id));
       joining = new AbortController();
@@ -457,7 +455,7 @@ export function createLeaderboardService(options: ServiceOptions) {
       onChange();
       const checkDevices = async () => {
         const current = await devices();
-        if ((paused && (!member || !shown.size)) || source !== deviceSource(options.localDeviceId()) || current.length !== shown.size
+        if (shown.get(source) !== true || source !== deviceSource(options.localDeviceId()) || current.length !== shown.size
           || current.some(row => shown.get(row.source) !== row.local)
           || excluded.some(id => id === source || (!shown.has(id) && !previewedRemotes.has(id)))) {
           throw Object.assign(new Error('Leaderboard devices changed'), { code: 'devices_changed' });
@@ -471,7 +469,7 @@ export function createLeaderboardService(options: ServiceOptions) {
         // Another GitHub account, or one joined anew, holds nothing from this App.
         const known = member?.account === joined ? member : null;
         const stillOut = new Set([...(known?.excluded || []), ...excluded].filter(id => !include.includes(id)));
-        const joinedAs: Membership = { source, account: joined, login: '', name: '', excluded: [...stillOut], paused, sent: markUnsure(known?.sent || {}), lastUploadAt: 0, every: member?.every || 0 };
+        const joinedAs: Membership = { source, account: joined, login: '', name: '', excluded: [...stillOut], paused: false, sent: markUnsure(known?.sent || {}), lastUploadAt: 0, every: member?.every || 0 };
         // First, so a key can never be found next to someone else's choices. One is still there
         // when only the state file was lost.
         if (key) credentials.remove();

@@ -379,26 +379,22 @@ test('joining requires this computer in the preview even when a peer is ready', 
   assert.equal((await board())[0].tokens, 1300);
 });
 
-test('a returning member can manage peers while the local scan is pending', async (t) => {
-  const local = deviceHistory('laptop', historyDay('2026-12-23', 200));
-  const peer = deviceHistory('desktop', historyDay('2026-12-23', 300));
-  const { app, store, board, waits, runTimer } = await createApp(t, { devices: [local, peer] });
+test('a peer-only management preview cannot be reused to sign in again', async (t) => {
+  const local = deviceHistory('laptop');
+  const peer = deviceHistory('desktop');
+  const { app, store } = await createApp(t, { devices: [local, peer] });
   await app.join();
-  await runTimer();
-  await app.signOut();
   store.devices = [peer];
   const offered = await app.preview();
   assert.deepEqual(offered.map(row => row.source), [deviceSource('desktop')]);
-  const result = await app.join({ offered, excluded: [offered[0].source] });
-  assert.equal(result.phase, 'joined');
-  assert.equal(result.paused, true);
-  assert.equal((await board())[0].tokens, 200);
+  await app.signOut();
+  const previousPage = store.page;
+  await assert.rejects(app.join({ offered }), { code: 'devices_changed' });
+  assert.equal(store.page, previousPage, 'blocked before choosing any GitHub account');
+  assert.deepEqual(await app.preview(), []);
+
   store.devices = [local, peer];
-  app.usageChanged();
-  assert.deepEqual(waits(), []);
-  app.setPaused(false);
-  await runTimer();
-  assert.equal((await board())[0].tokens, 200);
+  assert.equal((await app.join({ offered: await app.preview() })).phase, 'joined');
 });
 
 test('a stale Hub copy at startup cannot shrink local history and trigger review on recovery', async (t) => {
