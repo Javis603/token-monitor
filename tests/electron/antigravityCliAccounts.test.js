@@ -721,15 +721,16 @@ test('a new login wins over an older CLI quota renewal still in flight', async t
     return true;
   });
   const b = await add('b@example.test');
-  const a = await add('a@example.test');
+  await add('a@example.test');
   const pending = service.readQuota(deps, true);
   const finish = await started.promise;
   writePrivateJsonAtomic(tokenFile, login('b@example.test', 'new-login'));
   assert.equal((await service.addAccount()).ok, true);
-  await service.switchTo(a);
+  // An external change can still happen while the isolated check is running.
+  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
   finish();
   await pending;
-  await service.switchTo(b);
+  assert.ok((await service.switchTo(b)).ok);
   assert.equal(JSON.parse(fs.readFileSync(tokenFile)).token.access_token, 'new-login');
 });
 
@@ -1145,6 +1146,37 @@ test('switch preserves an isolated renewal of the departing login when live iden
   assert.ok([...homes].every(home => !fs.existsSync(home)));
   assert.ok((await service.switchTo(a)).ok);
   assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), rotated);
+});
+
+test('switch preserves an unrelated isolated renewal before cancelling the CLI refresh', async t => {
+  const controller = new AbortController();
+  const started = Promise.withResolvers();
+  const rotated = login('c@example.test', 'renewed');
+  rotated.token.refresh_token = 'rotated-grant';
+  const { service, restart, tokenFile, deps, add, homes } = quotaFixture(t, (email, file, answer) => {
+    if (email !== rotated.id_token_email) return false;
+    writePrivateJsonAtomic(file, rotated);
+    started.resolve(answer);
+    return true;
+  }, { onSwitching: () => controller.abort() });
+  const c = await add(rotated.id_token_email);
+  await add('d@example.test');
+  // B is in the next batch, so no target probe can incidentally delay the switch.
+  const b = await add('b@example.test');
+  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
+  const quota = service.readQuota({ ...deps, signal: controller.signal }, true).catch(error => {
+    assert.equal(error.name, 'AbortError');
+  });
+  const finish = await started.promise;
+  const switching = service.switchTo(b);
+  await new Promise(resolve => setImmediate(resolve));
+  finish();
+  assert.equal((await switching).activeId, b);
+  await quota;
+  assert.ok((await restart().switchTo(c)).ok);
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), rotated);
+  assert.equal(homes.size, 2);
+  assert.ok([...homes].every(home => !fs.existsSync(home)));
 });
 
 test('switch prevents a refresh preparing its CLI environment from launching a late target probe', async t => {

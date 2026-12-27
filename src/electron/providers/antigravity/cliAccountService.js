@@ -30,8 +30,8 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
   /** @type {Map<AbortController, Promise<unknown>>} */
   const liveProbes = new Map();
   let switchVersion = 0;
-  /** @type {Map<Promise<unknown>, { id: string, mayBeLive: boolean }>} */
-  const probing = new Map();
+  /** @type {Set<Promise<unknown>>} */
+  const savedProbes = new Set();
   /** @type {AbortController | undefined} */
   let signingIn;
 
@@ -264,11 +264,10 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
 
   /** @param {CliCredential} account @param {QuotaDeps} deps @param {boolean} mayBeLive */
   async function trackProbe(account, deps, mayBeLive) {
-    const id = accountId(account.email);
     const pending = probeSaved(account, deps, mayBeLive);
-    probing.set(pending, { id, mayBeLive });
+    savedProbes.add(pending);
     try { return await pending; }
-    finally { probing.delete(pending); }
+    finally { savedProbes.delete(pending); }
   }
 
   /** @param {QuotaDeps} deps @param {Inventory} inventory @param {number} version @param {boolean} includeSaved */
@@ -420,14 +419,10 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
         removedAccountKey: email && email !== current?.email ? accountKey(email) : null };
     }),
     async switchTo(/** @type {string} */ id) {
-      // Wait outside the lane so renewals can commit. Map iteration also
-      // visits probes registered while waiting. Fence the next batch before
-      // yielding again, then read the latest credential inside the lane.
-      for (const [pending, probe] of probing) {
-        // When live identity was unavailable, an isolated probe may be
-        // renewing the departing login as well as the selected one.
-        if (probe.id === id || probe.mayBeLive) await pending.catch(() => {});
-      }
+      // Clearing CLI quota aborts every isolated home. Drain outside the
+      // mutation lane so any renewal can commit first. Set iteration also
+      // visits probes admitted while waiting, before we fence the next batch.
+      for (const pending of savedProbes) await pending.catch(() => {});
       switchVersion++;
       return run(async () => {
         const inventory = await readAccounts();
