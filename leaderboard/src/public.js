@@ -213,10 +213,10 @@ export async function getPeople(url, db, now) {
   // The headline describes the whole ranking, even when this reader has no nearby rank.
   const totals = db.prepare('SELECT sum(people) AS people, sum(tokens) AS tokens, sum(cost) AS cost FROM boards WHERE key GLOB ? AND sort = ?')
     .bind(period + ':*', sort);
-  const { builtAt, boards: [results, [all]] } = await readRankings(db, [query, totals]);
+  const { builtAt, version, boards: [results, [all]] } = await readRankings(db, [query, totals]);
   const rows = bulk ? selectRows(results, { followed: wanted })
     : results.map(row => ({ id: row.id, ...figures(row.rank, JSON.parse(row.stats)) }));
-  return { period, sort, builtAt, people: all.people ?? 0, tokens: all.tokens ?? 0, cost: dollars(all.cost ?? 0),
+  return { period, sort, builtAt, version, people: all.people ?? 0, tokens: all.tokens ?? 0, cost: dollars(all.cost ?? 0),
     rows: await hydrate(db, rows, { period, sort }, now) };
 }
 

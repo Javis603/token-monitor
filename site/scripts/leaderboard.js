@@ -160,8 +160,8 @@ const people = new Map();
 const nearby = new Map();
 const pendingNearby = new Map();
 
-async function get(path) {
-  const response = await fetch(LEADERBOARD_API + path);
+async function get(path, options) {
+  const response = await fetch(LEADERBOARD_API + path, options);
   if (!response.ok) throw Object.assign(new Error(`Leaderboard returned ${response.status}`), { status: response.status });
   return response.json();
 }
@@ -201,7 +201,7 @@ async function fetchNearby(of, id, { refresh = false, full = false, version } = 
   if (!refresh && held && (!full || held.complete) && (version === undefined || held.version === version) && Date.now() - held.at < FRESH_MS) return held;
   const path = `/v1/board?period=${of.period}&sort=${of.sort}${refresh ? "&refresh=1" : ""}&near=${id}`;
   if (pendingNearby.has(path)) return pendingNearby.get(path);
-  const request = get(path)
+  const request = get(path, { signal: AbortSignal.timeout(15_000) })
     .catch((error) => { if (error.status === 404) return { rows: [] }; throw error; })
     .then(board => ({ ...board, complete: true, at: view.boardFreshFrom(board.builtAt, Date.now(), refresh) }));
   pendingNearby.set(path, request);
@@ -212,12 +212,13 @@ async function fetchNearby(of, id, { refresh = false, full = false, version } = 
   }
 }
 
-async function loadList({ more = false, of = state } = {}) {
+async function loadList({ more = false, of = state, force = false } = {}) {
   const key = listKey(of);
   const held = lists.get(key);
   const freshMs = of.view === "people" ? FRESH_MS : MIX_FRESH_MS;
-  if (more ? held?.done : held?.rows && Date.now() - held.at < freshMs) {
-    if (!more && key === listKey() && me() && of.view === "people" && of.scope === "all" && !held.loading) void findMe(held);
+  const needsRank = () => key === listKey() && me() && of.view === "people" && of.scope !== "near";
+  if (more ? held?.done : !force && held?.rows && Date.now() - held.at < freshMs) {
+    if (!more && needsRank() && !held.loading) void findMe(held);
     return;
   }
   if (held?.loading) {
@@ -228,19 +229,9 @@ async function loadList({ more = false, of = state } = {}) {
   lists.set(key, Object.assign(entry, { loading: more ? "more" : true, failed: false }));
   try {
     const id = me();
-    const read = async (offset, refresh) => {
-      if (offset) return fetchList(of, offset, refresh);
-      const getPage = force => fetchList(of, 0, force);
-      const board = await view.readPublished(getPage, entry, refresh, Date.now, freshMs);
-      if (!id || of.view !== "people" || of.scope !== "all" || key !== listKey()) return board;
-      return view.withNearby(board, id, () => getPage(true), force => fetchNearby(of, id, { refresh: refresh || force, version: board.version }), () => {
-        if (!entry.rows && key === listKey()) {
-          Object.assign(entry, board, { done: true, at: view.boardFreshFrom(board.builtAt, Date.now(), true) });
-          paintRows();
-        }
-      });
-    };
-    const next = more ? await view.extendBoard(entry, read) : await read(0, false);
+    const read = (offset, refresh) => offset ? fetchList(of, offset, refresh)
+      : view.readPublished(bypass => fetchList(of, 0, bypass), entry, refresh, Date.now, freshMs);
+    const next = more ? await view.extendBoard(entry, read) : await read(0, force);
     if (!more && key === listKey() && readingOn()) {
       entry.loading = false;
       // The last row may have entered view while the refresh blocked pagination.
@@ -250,22 +241,24 @@ async function loadList({ more = false, of = state } = {}) {
     }
     if (!more || entry.version !== next.version) {
       entry.at = view.boardFreshFrom(next.builtAt, Date.now(), true, freshMs);
-      if (next.near || (of.view === "people" && of.scope === "near")) {
-        const mine = next.near ? { ...next, rows: next.near, complete: next.nearComplete } : next;
-        rememberNearby(of, id, { ...mine, at: entry.at });
+      if (of.view === "people") {
+        for (const scope of SCOPES) {
+          const other = lists.get(listKey({ ...of, scope }));
+          if (other && other !== entry && other.version < next.version) other.at = 0;
+        }
+        if (of.scope === "near") rememberNearby(of, id, { ...next, at: entry.at });
       }
     }
     Object.assign(entry, next);
   } catch {
-    if (!held && entry.rows) {
-      entry.done = entry.end >= entry.people;
-      entry.at = 0;
-    }
     entry.failed = true;
   }
   entry.loading = false;
-  if (key === listKey()) paintRows();
-  else if (key === listKey(everyone()) || key === listKey(everyTool())) paintTotals();
+  if (key === listKey()) {
+    // A personal lookup must never delay publishing a removal or observing the next page.
+    paintRows();
+    if (!entry.failed && needsRank()) void findMe(entry, force);
+  } else if (key === listKey(everyone()) || key === listKey(everyTool())) paintTotals();
   if (more && entry.refreshAfterPage) {
     entry.refreshAfterPage = false;
     if (key === listKey() && !state.user) resumeBoard();
@@ -403,7 +396,6 @@ function refreshBoard() {
   if (!readingOn()) void loadList();
   else if (!state.user) resumeBoard();
   for (const of of [everyone(), everyTool()]) if (listKey(of) !== listKey()) void loadList({ of });
-  if (me() && state.view === "people" && state.scope === "following") void findMe();
 }
 
 function rememberNearby(of, id, mine) {
@@ -416,21 +408,29 @@ function rememberNearby(of, id, mine) {
 }
 
 // A previously prefetched totals page can become the visible ranking.
-async function findMe(board) {
+async function findMe(board, force = false) {
   const of = state;
   const id = me();
+  const version = board?.version;
   const held = nearby.get(placeKey());
-  if (held && Date.now() - held.at < FRESH_MS && (!board || held.version === board.version)) return;
+  if (held && Date.now() - held.at < FRESH_MS && (version === undefined || held.version === version)) return;
   try {
-    const local = board && view.nearbyFromPage(board, id);
-    const mine = local ? { ...board, ...local } : await fetchNearby(of, id, { version: board?.version });
-    if (board && mine.version !== undefined && mine.version !== board.version) {
-      board.at = 0;
-      await loadList({ of });
+    const local = of.scope === "all" && board && view.nearbyFromPage(board, id);
+    let mine = local ? { ...board, ...local } : await fetchNearby(of, id, { version, refresh: force });
+    if (!force && mine.version < version) mine = await fetchNearby(of, id, { refresh: true });
+    if (id !== me() || board?.version !== version) return;
+    if (mine.version > version && !force && listKey(of) === listKey()) {
+      // Reconcile at most once. Preserve the reader's place on deeper pages.
+      rememberNearby(of, id, mine);
+      if (readingOn()) {
+        board.at = 0;
+        resumeBoard();
+      } else void loadList({ of, force: true });
       return;
     }
+    if (version !== undefined && mine.version !== undefined && mine.version !== version) return;
     rememberNearby(of, id, mine);
-  } catch { /* the list says what is wrong */ }
+  } catch { /* An unavailable rank leaves the public list usable. */ }
   paintPin();
 }
 
@@ -572,7 +572,7 @@ function paintPin() {
   const pin = byId("lbPin");
   const held = nearby.get(placeKey());
   const list = lists.get(listKey());
-  const rows = state.scope === "all" && list?.version !== held?.version ? [] : held?.rows || [];
+  const rows = list?.version !== undefined && list.version !== held?.version ? [] : held?.rows || [];
   const mine = rows.find(isMe);
   pin.hidden = state.view !== "people" || state.scope === "near" || (Boolean(me()) && !mine && !people.get(me())?.missing);
   if (pin.hidden) return;

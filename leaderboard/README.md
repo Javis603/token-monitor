@@ -86,7 +86,7 @@ To take a new price at once, run `npm run update:prices`, read the change and de
 | `GET /account` | Browser | Sign out devices or erase data without the App |
 | `GET /review`, `GET, POST /review/:id` | Browser, maintainer | Accounts held back, one account's days, `approve` or `hide` |
 | `GET /v1/board?period=&sort=&offset=&near=` | Anyone | Ranking, 50 a page. Set `near` to a GitHub ID to center the results on that account. Only combine pages with the same `version`. `period` is `day`, `week`, `month` or `all` |
-| `GET /v1/profiles/:id`, `GET /v1/people?ids=`, `GET /v1/search?q=` | Anyone | Profile by GitHub ID, followed people with board totals (up to 200 distinct IDs, otherwise HTTP 400), name search |
+| `GET /v1/profiles/:id`, `GET /v1/people?ids=`, `GET /v1/search?q=` | Anyone | Profile by GitHub ID, followed people with board totals and ranking `version` (up to 200 distinct IDs, otherwise HTTP 400), name search |
 | `GET /token-monitor/u/:login` | Anyone | Website origin only. HTML and social metadata for a unique public GitHub login, ignoring case |
 | `GET /token-monitor/u/:login/:id.png` | Anyone | Website origin only. Social preview for a unique public login matching the GitHub ID |
 | `GET /github/:id` | Anyone | Redirect older Apps to the saved GitHub login of a public profile, or return 404 |

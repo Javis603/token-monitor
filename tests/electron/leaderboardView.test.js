@@ -461,8 +461,66 @@ test('a removal with unchanged build time cannot roll back a list or mix in an o
   assert.equal(result.nearComplete, false);
 });
 
-test('the first page supplies the headline and a complete nearby tab without another read', async (t) => {
-  for (const me of [1, 47, 48, 50, 51]) {
+test('a shared refresh older than the public page cannot bring a removed row back', async () => {
+  const board = { version: 3, rows: [], people: 80 };
+  const result = await withNearby(board, 70,
+    async () => ({ ...board, version: 2, rows: [{ id: 1, rank: 1 }] }),
+    async () => ({ ...board, version: 4, rows: [{ id: 70, rank: 69 }] }), () => {});
+  assert.equal(result.version, 3);
+  assert.deepEqual(result.rows, []);
+  assert.deepEqual(result.near, []);
+});
+
+test('an unresolved rank can retry without requesting page two or claiming the reader is unranked', async (t) => {
+  for (const fail of [false, true]) {
+    const page = await openBoard(t, { me: 80, respond: ({ rows, scope }) => {
+      if (scope === 'near' && fail) throw new Error('offline');
+      return { version: scope === 'near' ? 1 : 2, builtAt: 1e6, rows, people: 120 };
+    } });
+    assert.doesNotMatch(page.headline.textContent, /notRanked/);
+    page.respond = null;
+    page.headline.querySelector('.leaderboard-retry').fire('click');
+    await page.settle();
+    assert.equal(page.reads.at(-1)[0], 'near');
+    assert.ok(page.offsets.every(offset => offset === 0));
+    assert.ok(page.panel.querySelector('.leaderboard-pin'));
+  }
+});
+
+test('a failed rank lookup still allows pagination to recover the reader’s row', async (t) => {
+  const page = await openBoard(t, { me: 80, respond: ({ rows, scope }) => {
+    if (scope === 'near') throw new Error('offline');
+    return { version: 2, builtAt: 1e6, rows, people: 120 };
+  } });
+  await page.scrollOn();
+  assert.deepEqual(page.offsets, [0, 0, 50]);
+  assert.equal(page.rows().length, 100);
+  assert.ok(page.panel.querySelector('.leaderboard-pin'));
+  assert.equal(page.headline.querySelector('.leaderboard-retry'), null);
+});
+
+test('Following and Nearby track removals even when the publication time stays fixed', async (t) => {
+  const page = await openBoard(t, { me: 10 });
+  const select = async index => {
+    page.panel.querySelector('.leaderboard-scopes').children[index].fire('click');
+    await page.settle();
+  };
+  let version = 3;
+  page.respond = ({ rows, scope }) => ({
+    rows: scope === 'following' ? [] : rows, people: 120, builtAt: 1e6, version
+  });
+  await select(2);
+  assert.deepEqual(page.reads.slice(1), [['following', false], ['near', false]]);
+  version++;
+  await select(0);
+  await page.view.refresh();
+  const count = page.reads.length;
+  await select(2);
+  assert.deepEqual(page.reads.slice(count), [['following', false]]);
+});
+
+test('the first page supplies the headline and Nearby only fetches missing neighbours', async (t) => {
+  for (const me of [1, 47, 48, 49, 50, 51]) {
     const page = await openBoard(t, { me });
     assert.deepEqual(page.reads, me > 50 ? [['all', false], ['near', false]] : [['all', false]]);
     assert.ok(page.panel.querySelector('.leaderboard-pin'));

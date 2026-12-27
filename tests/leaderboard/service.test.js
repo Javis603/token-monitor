@@ -1494,12 +1494,15 @@ test('the board version changes even for a same-time rebuild, a departure or a h
   assert.ok(first.version > 0);
   assert.equal((await read('?offset=50')).version, first.version);
   assert.equal((await read('?near=1')).version, first.version);
+  const following = async () => (await service.call('GET', '/v1/people?ids=2')).body;
+  assert.equal((await following()).version, first.version);
   await service.rebuild();
   const again = await read();
   assert.ok(again.version > first.version);
   await service.call('DELETE', '/v1/me', { key: ann });
   const left = await read();
   assert.ok(left.version > again.version);
+  assert.equal((await following()).version, left.version);
   assert.equal(left.people, 1);
   await service.review(2, 'hide');
   const hidden = await read();

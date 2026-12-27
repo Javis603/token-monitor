@@ -231,27 +231,34 @@
   }
 
   /**
-   * Share the same version rule between the site and the App. Deletions
-   * can change the version even when the publication time is unchanged.
+   * Match the App's headline to the displayed list. A failed or mismatched
+   * lookup leaves the public rows usable and the rank available for retry.
    * @param {any} board
-   * @param {number} id
+   * @param {number | null} id Only a contiguous page can supply neighbours.
    * @param {() => Promise<any>} refreshList
    * @param {(force: boolean) => Promise<any>} readNear
    * @param {() => void} showList
    */
   async function withNearby(board, id, refreshList, readNear, showList) {
-    const local = nearbyFromPage(board, id);
+    const local = id && nearbyFromPage(board, id);
     if (local) return { ...board, near: local.rows, nearComplete: local.complete };
     showList();
-    let mine = await readNear(false);
-    if (mine.version === undefined) return { ...board, near: [], nearComplete: true };
-    if (mine.version > board.version) board = await refreshList();
-    else if (mine.version < board.version) mine = await readNear(true);
-    if (mine.version !== board.version) {
-      const updated = nearbyFromPage(board, id);
-      return { ...board, near: updated?.rows || [], nearComplete: updated?.complete || false };
+    try {
+      let mine = await readNear(false);
+      if (mine.version > board.version) {
+        // A forced read may join an older request from another window.
+        const refreshed = await refreshList();
+        if (refreshed.version >= board.version) board = refreshed;
+      } else if (mine.version < board.version) mine = await readNear(true);
+      if (mine.version === undefined || mine.version === board.version) {
+        return { ...board, near: mine.rows, nearComplete: true };
+      }
+    } catch {
+      // Keep the accepted list even when its separate rank lookup fails.
     }
-    return { ...board, near: mine.rows, nearComplete: true };
+    const updated = id && nearbyFromPage(board, id);
+    if (updated) return { ...board, near: updated.rows, nearComplete: updated.complete };
+    return { ...board, near: [], nearComplete: false, nearFailed: true };
   }
 
   /**
@@ -597,7 +604,8 @@
       const key = boardKey();
       const paged = scope === 'all';
       const held = boards.get(key);
-      if (!more && !force && !afterUpload && held && now() - held.at < STALE_MS) {
+      if (!more && !force && !afterUpload && held && now() - held.at < STALE_MS
+        && !(held.nearFailed && now() >= held.retryAt)) {
         if (rankingSoon === undefined && status.lastUploadAt > held.builtAt) lookAgainSoon();
         return;
       }
@@ -623,11 +631,10 @@
           const cached = boards.get(`${place}|near`);
           const neighbours = (/** @type {boolean} */ bypass) => {
             if (!refresh && !bypass && cached?.rows && now() - cached.at < STALE_MS
-              && (!paged || cached.version === list.version)) return Promise.resolve(cached);
+              && cached.version === list.version) return Promise.resolve(cached);
             return get(refresh || bypass, 'near');
           };
-          if (!paged) return { ...list, near: (await neighbours(false)).rows };
-          return withNearby(list, status.id, () => get(true), neighbours, () => {
+          return withNearby(list, paged ? status.id : null, () => get(true), neighbours, () => {
             // The public rows can be read while the off-page rank is on its way.
             if (!held && key === boardKey() && shown && page === 'board') {
               Object.assign(entry, list, { done: true, near: [] });
@@ -640,6 +647,11 @@
         // The reader may have moved into a later page while the first was in flight.
         if (!more && key === boardKey() && page === 'board' && readingOn()) {
           held.loading = false;
+          if (held.nearFailed && !next.nearFailed && next.version === held.version) {
+            // A rank retry can succeed without replacing the expanded list.
+            held.near = next.near;
+            held.nearFailed = false;
+          }
           // Reobserve the end. It may have entered view while loading blocked pagination.
           paint();
           resumeBoard();
@@ -654,8 +666,13 @@
           });
         }
         const replaced = !more || next.version !== held.version;
+        if (more && next.nearFailed) {
+          const local = nearbyFromPage(next, status.id);
+          if (local) Object.assign(next, { near: local.rows, nearComplete: local.complete, nearFailed: false });
+        }
         const at = replaced ? boardFreshFrom(next.builtAt, now(), true) : held.at;
         boards.set(key, { ...next, loading: false, refreshAfterPage: false, at,
+          retryAt: next.nearFailed && replaced ? now() + RETRY_MS : next.retryAt,
           end: more ? next.end : PAGE_SIZE, done: more ? next.done : !paged || PAGE_SIZE >= next.people });
         if (replaced) {
           for (const [other, board] of boards) {
@@ -672,15 +689,8 @@
         boardError = false;
       } catch {
         if (boards.get(key) !== entry) return;
-        if (entry.rows) {
-          entry.loading = false;
-          if (!held) {
-            // An off-page rank failed after the public rows were painted.
-            entry.done = entry.people <= PAGE_SIZE;
-            entry.end = PAGE_SIZE;
-            entry.at = now() - STALE_MS + RETRY_MS;
-          }
-        } else boards.delete(key);
+        if (entry.rows) entry.loading = false;
+        else boards.delete(key);
         boardError = true;
       }
       if (key === boardKey() && page === 'board') {
@@ -753,6 +763,11 @@
       // The place above, or for first place the one below.
       const rival = mine && nearRows().find((/** @type {any} */ row) => row.rank === (mine.rank - 1 || 2));
       const value = /** @type {'tokens' | 'cost'} */ (sort);
+      if (board?.nearFailed) {
+        const retry = button('leaderboard-retry', t('leaderboard.retry'), () => void loadBoard({ force: true }));
+        dom.reconcileChildren(parts.foot, [message() || retry]);
+        return;
+      }
       const distance = !mine ? (board?.rows && !board.loading && !boardError ? t('leaderboard.notRanked') : '\u00a0')
         : rival && t(mine.rank === 1 ? 'leaderboard.lead' : 'leaderboard.gap', { value: ranked(Math.abs(rival[value] - mine[value])), rank: rival.rank });
       dom.reconcileChildren(parts.foot, [message() || (distance ? h('p', 'leaderboard-line', distance) : null)].filter(node => node !== null));
