@@ -2,7 +2,7 @@
    is configured, and fills in LEADERBOARD_API and APP_MESSAGES. The ranking
    itself, one person and sharing live here; the numbers, colours, icons, heatmap
    and most wording are the App's own modules. */
-import { cardStats, cardSvg } from "../../leaderboard/src/profileCard.js";
+import { cardStats, cardSvg, iconFile } from "../../leaderboard/src/profileCard.js";
 import charts from "../../src/electron/renderer/usageCharts.js";
 import view from "../../src/electron/renderer/leaderboardView.js";
 import catalog from "../../src/shared/clientCatalog.js";
@@ -85,7 +85,6 @@ function put(node, ...children) {
 }
 const button = (className, label, run, attributes = {}) => h("button", { type: "button", class: className, on: { click: run }, ...attributes }, label);
 
-const iconFile = (id) => id === "gemini" ? "gemini" : vendors.ROW_ICON_MASKS[id];
 function icon(id) {
   const file = iconFile(id);
   return file ? h("span", { class: "lb-icon", style: { "--icon": `url("${new URL(`../app/assets/icons/${file}.svg`, location.href)}")` } }) : h("span", { class: "lb-icon is-dot" });
@@ -829,13 +828,11 @@ function asDataUrl(blob) {
 
 // SVGs decoded as images cannot load external resources. Inline the assets
 // before drawing to canvas, keeping the card usable if any asset is missing.
-async function cardImage(url, mask = false) {
+async function cardImage(url) {
   try {
     const response = await fetch(url);
     if (!response.ok) return "";
-    if (!mask) return await asDataUrl(await response.blob());
-    const svg = (await response.text()).replaceAll(/#000000|currentColor/g, "#ffffff");
-    return await asDataUrl(new Blob([svg], { type: "image/svg+xml" }));
+    return await asDataUrl(await response.blob());
   } catch {
     return "";
   }
@@ -852,7 +849,7 @@ async function shareCard(detail) {
     ...stats.tools.map(async ({ id }) => {
       const file = iconFile(id);
       if (!file) return;
-      const icon = await cardImage(`../app/assets/icons/${file}.svg`, true);
+      const icon = await cardImage(`../app/assets/icons/${file}.svg`);
       if (icon) icons[id] = icon;
     })
   ]);

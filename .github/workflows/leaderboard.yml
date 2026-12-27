@@ -1,7 +1,7 @@
 name: Deploy leaderboard
 
 # After a merge that changes the service, or by hand from main. Setup is in
-# leaderboard/README.md. The two shared files are part of the service.
+# leaderboard/README.md. The shared files are part of the service.
 on:
   push:
     branches: ['main']
@@ -9,13 +9,8 @@ on:
       - 'leaderboard/**'
       - '!leaderboard/README.md'
       - 'site/assets/icon-192.png'
-      - 'site/assets/icons/claude.svg'
-      - 'site/assets/icons/codex.svg'
-      - 'site/assets/icons/copilot.svg'
-      - 'site/assets/icons/cursor.svg'
-      - 'site/assets/icons/gemini.svg'
-      - 'site/assets/icons/opencode.svg'
-      - 'site/assets/icons/openclaw.svg'
+      - 'assets/icons/*.svg'
+      - 'src/shared/vendorPresentation.js'
       - 'src/shared/clientCatalog.js'
       - 'src/shared/leaderboardModel.js'
       - '.github/workflows/leaderboard.yml'
