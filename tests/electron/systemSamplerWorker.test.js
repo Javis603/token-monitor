@@ -156,3 +156,30 @@ test('an icon deadline leaves numeric reads and the current ranking intact', asy
     assert.ok((await client.table()).rows.length);
   } finally { client.close(); }
 });
+
+test('native identity work is lazy and independent of the numeric sampler', {
+  skip: process.platform !== 'darwin' && process.platform !== 'win32'
+}, async t => {
+  const client = samplerClient();
+  const started = t.mock.fn();
+  process.on('worker', started);
+  t.after(() => { process.off('worker', started); client.close(); });
+  await client.sample();
+  await client.rank();
+  assert.equal(started.mock.callCount(), 1);
+  await client.table();
+  await client.iconKeys([{pid:process.pid}]);
+  assert.equal(started.mock.callCount(), 2);
+  const metadata = started.mock.calls[1].arguments[0];
+  await metadata.terminate();
+  assert.ok((await client.sample()).total > 0);
+  assert.equal(started.mock.callCount(), 2, 'losing names did not restart counters');
+  assert.ok((await client.table()).rows.length, 'the existing ranking is still usable');
+  const replacement = started.mock.calls[2].arguments[0];
+  replacement.ref();
+  const exited = once(replacement, 'exit');
+  client.stopRanking();
+  await exited;
+  assert.ok((await client.sample()).total > 0);
+  assert.equal(started.mock.callCount(), 3, 'ending ranking releases only the identity worker');
+});

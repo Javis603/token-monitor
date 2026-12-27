@@ -1,7 +1,7 @@
 import type { Worker } from 'node:worker_threads';
 
 // Native reads and cleanup can outlive terminate(). Keep the guard across
-// monitor toggles, separately for the sampler and the Apple sensor worker.
+// monitor toggles, separately for each worker role.
 export function stopWorker(worker: Worker, message: 'dispose' | {method: 'close'}, stopping: Map<Worker, () => Promise<void>>, waitForCleanup = false) {
   // A reader can wait for normal cleanup, but never beyond the grace period.
   // Only exit removes the worker, even if termination was requested.

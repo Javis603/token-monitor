@@ -9,24 +9,30 @@ const { hostSensorReader } = require('./sensors.mts');
 
 // Keep native process and sensor calls off Electron's main thread. Linux
 // metadata reads also yield here so a slow filesystem cannot block samples.
-const sampler = createSampler(platform(workerData.macHost));
+const sampler = workerData.identityOnly ? null : createSampler(platform(workerData.macHost));
 /** @type {ReturnType<typeof appNames> | undefined} */
 let names;
 /** @type {ReturnType<typeof hostSensorReader> | undefined} */
 let sensors;
-// A table describes this worker's own ranking. A replacement worker, or one
-// told to stop ranking, has no process list yet, which is not an empty table.
+/** @typedef {ReturnType<ReturnType<typeof createSampler>['processList']>} ProcessList */
+/** @typedef {{id?: number, method: string, list?: ProcessList, needIo?: boolean, rows?: {pid:number,name?:string}[]}} Request */
+// A replacement sampler, or one told to stop ranking, has no process
+// list yet. That is distinct from a successful but empty table.
 let ranked = false;
+function processList() {
+  if (!sampler || !ranked) throw Error('no ranking');
+  return sampler.processList();
+}
 
-/** @typedef {{id?: number, method: string, needIo?: boolean, rows?: {pid:number,name?:string}[]}} Request */
 /** @param {Request} request */
-async function run({method, needIo, rows}) {
-  if (method === 'sample') return sampler.sample(undefined, needIo);
-  if (method === 'rank') {
+async function run({method, needIo, rows, list}) {
+  if (sampler && method === 'sample') return sampler.sample(undefined, needIo);
+  if (sampler && method === 'rank') {
     const top = sampler.rank();
     ranked = true;
     return top;
   }
+  if (method === 'processList') return processList();
   if (method === 'sensors') return (sensors ??= hostSensorReader())();
   // Reuse the process table's desktop index for both Dashboard and Dock icons.
   if (method === 'iconKeys' && rows) {
@@ -36,9 +42,9 @@ async function run({method, needIo, rows}) {
     }));
   }
   if (method === 'table') {
-    if (!ranked) throw Error('no ranking');
+    const processes = list ?? processList();
     const apps = names ??= appNames();
-    return processTable(sampler.processList(), pid => {
+    return processTable(processes, pid => {
       try { return apps.bundle(pid); } catch { return undefined; }
     }, async (pid, name) => {
       try { return await apps.name(pid, name); } catch { return undefined; }
@@ -47,27 +53,20 @@ async function run({method, needIo, rows}) {
   throw Error('unknown sampler method ' + method);
 }
 
-// The caller can abandon a metadata read before the filesystem responds.
-// Don't queue more batches behind a stalled lookup.
-const pendingMetadata = new Set();
 parentPort?.on('message', async (/** @type {Request} */ request) => {
   const {id, method} = request;
   if (method === 'close') {
-    sampler.close();
+    sampler?.close();
     sensors?.close();
     return void process.exit();
   }
   if (method === 'stopRanking') {
     ranked = false;
-    return void sampler.stopRanking();
+    return void sampler?.stopRanking();
   }
-  if (pendingMetadata.has(method)) return parentPort?.postMessage({id, error: 'metadata busy'});
-  if (method === 'table' || method === 'iconKeys') pendingMetadata.add(method);
   try {
     parentPort?.postMessage({ id, result: await run(request) });
   } catch (error) {
     parentPort?.postMessage({ id, error: String(error) });
-  } finally {
-    pendingMetadata.delete(method);
   }
 });
