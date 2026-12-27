@@ -3,8 +3,8 @@ import type { createSampler } from '../../shared/system/sampler.js';
 
 type Row = ReturnType<ReturnType<typeof createSampler>['processList']>[number];
 
-export function processTable(rows: Row[], bundleFor: (pid: number) => string | undefined,
-  nameFor: (pid: number, name: string) => string | undefined = () => undefined) {
+export async function processTable(rows: Row[], bundleFor: (pid: number) => string | undefined,
+  nameFor: (pid: number, name: string) => string | undefined | Promise<string | undefined> = () => undefined) {
   const byPid = new Map(rows.map(row=>[row.pid,row]));
   // Keep paths in main. Choose the oldest member so newly spawned helpers
   // cannot change which row anchors an open group.
@@ -18,8 +18,8 @@ export function processTable(rows: Row[], bundleFor: (pid: number) => string | u
     if (!old || (row.start ?? row.pid)<(old.start ?? old.pid) ||
         (row.start===old.start && row.pid<old.pid)) bundles.set(bundle,row);
   }
-  const groupNames = new Map<number, string>();
-  const result = rows.map(row=>{
+  const groupNames = new Map<number, Promise<string>>();
+  const result = rows.map(async row=>{
     const bundle = paths.get(row.pid);
     let root = row;
     if (bundle) {
@@ -36,12 +36,13 @@ export function processTable(rows: Row[], bundleFor: (pid: number) => string | u
       }
     }
     const group = root.pid;
-    let app = bundle ? path.basename(bundle).slice(0,-4) : groupNames.get(group);
-    if (app === undefined) {
-      app = nameFor(group,root.name) || root.name;
+    if (bundle) return {...row,group,app:path.basename(bundle).slice(0,-4)};
+    let app = groupNames.get(group);
+    if (!app) {
+      app = Promise.resolve(nameFor(group,root.name)).then(name => name || root.name);
       groupNames.set(group,app);
     }
-    return {...row,group,app};
+    return {...row,group,app:await app};
   });
-  return {rows:result};
+  return {rows:await Promise.all(result)};
 }

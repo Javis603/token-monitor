@@ -138,3 +138,21 @@ test('reopening Apple sensors waits for the previous worker to exit', {
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(restarts.mock.callCount(), 1);
 });
+
+test('an icon deadline leaves numeric reads and the current ranking intact', async t => {
+  const client = samplerClient();
+  try {
+    await client.sample();
+    await client.rank();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const icons = client.iconKeys([{pid:process.pid}]);
+    t.mock.timers.tick(100);
+    const next = client.sample();
+    // Advance past the icon deadline before the worker can reply.
+    t.mock.timers.tick(9900);
+    t.mock.timers.reset();
+    await assert.rejects(icons, /timed out/);
+    assert.ok((await next).total > 0);
+    assert.ok((await client.table()).rows.length);
+  } finally { client.close(); }
+});

@@ -72,7 +72,7 @@ test('desktop index honours data directory precedence and finds hicolor artwork 
     fs.mkdirSync(path.dirname(icon), { recursive: true });
     fs.writeFileSync(icon, png, 'base64');
     const env = { XDG_DATA_HOME: user, XDG_DATA_DIRS: system };
-    const index = desktopIndex({ env, home });
+    const index = await desktopIndex({ env, home });
     assert.equal(index.get('editor')?.name, 'Mine');
     assert.equal(index.get('nautilus')?.name, 'Files');
     const exists = t.mock.method(fs, 'existsSync');

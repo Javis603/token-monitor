@@ -89,9 +89,13 @@ export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: num
       // The OS can refuse a thread; such a call is not left waiting.
       try { (worker ?? start()).postMessage({id, method, ...options}); } catch (error) { return reject(error as Error); }
       // New requests reset the idle timer, but must not extend a pending read.
+      // Missing artwork or a slow desktop index must not reset counter baselines.
+      const metadata = method === 'iconKeys' || method === 'table';
       const deadline = setTimeout(() => {
-        stop(Error('sampler timed out'));
-      }, 10000).unref();
+        if (!metadata) return stop(Error('sampler timed out'));
+        waiting.delete(id);
+        reject(Error(method + ' timed out'));
+      }, method === 'iconKeys' ? 250 : 10000).unref();
       waiting.set(id, {resolve, reject, deadline});
     });
   }
@@ -99,7 +103,7 @@ export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: num
     sample: (_now?: number, needIo = true) => call<ReturnType<Sampler['sample']>>('sample', {needIo}),
     iconKeys: (rows: {pid:number; name?:string}[]) => call<(string|undefined)[]>('iconKeys', {rows:rows.map(({pid,name})=>({pid,name}))}),
     rank: () => call<ReturnType<Sampler['rank']>>('rank'),
-    table: () => call<ReturnType<typeof processTable>>('table').then(table => ({...table, revision: ++revision})),
+    table: () => call<Awaited<ReturnType<typeof processTable>>>('table').then(table => ({...table, revision: ++revision})),
     sensors: () => call<HostSensors | null>('sensors'),
     stopRanking() { worker?.postMessage({method: 'stopRanking'}); },
     close: stop

@@ -4,9 +4,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter, once } = require('node:events');
 const { setImmediate: settle } = require('node:timers/promises');
-const { iconQueue } = require('../../src/electron/systemMonitor/processIcons.mts');
+const { iconQueue, processIcons } = require('../../src/electron/systemMonitor/processIcons.mts');
 
-test('Linux icon keys are batched, stay private and cannot refill a cleared queue', async () => {
+test('icon keys are batched, stay private and cannot refill a cleared queue', async () => {
   const rows = [{ pid: 1, name: 'editor' }, { pid: 2, name: 'unknown' }];
   /** @type {string[]} */
   const calls = [];
@@ -61,4 +61,12 @@ test('clearing process icons drops queued work without starting a second loader'
   assert.deepEqual(calls, ['1', '1', '3']);
   assert.deepEqual(await icons.decorate([{ pid: 1 }, { pid: 3 }]), [{ pid: 1, icon: 'icon-1' }, { pid: 3, icon: 'icon-3' }]);
   icons.clear();
+});
+
+test('all desktop platforms use the sampler for icon identity', async t => {
+  const rows = [{pid:process.pid}];
+  const lookup = t.mock.fn(async () => [undefined]);
+  const icons = processIcons(/** @type {typeof import('electron')} */ ({}),lookup);
+  assert.deepEqual(await icons.decorate(rows), [{...rows[0],icon:''}]);
+  assert.equal(lookup.mock.callCount(),1);
 });

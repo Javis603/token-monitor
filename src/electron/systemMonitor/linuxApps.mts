@@ -48,7 +48,7 @@ function dataDirs(env: NodeJS.ProcessEnv, home: string) {
     '/var/lib/flatpak/exports/share', '/var/lib/snapd/desktop'])];
 }
 
-export function desktopIndex({ env = process.env, home = os.homedir() } = {}) {
+export async function desktopIndex({ env = process.env, home = os.homedir() } = {}) {
   const byKey = new Map<string, DesktopEntry>();
   const add = (key: string | undefined, entry: DesktopEntry) => {
     if (key && !byKey.has(key)) byKey.set(key, entry);
@@ -58,17 +58,17 @@ export function desktopIndex({ env = process.env, home = os.homedir() } = {}) {
   for (const base of dataDirs(env, home)) {
     const root = path.join(base, 'applications');
     let files: string[];
-    try { files = fs.readdirSync(root, { recursive: true }).map(String).filter(file => file.endsWith('.desktop')); } catch { continue; }
+    try { files = (await fs.promises.readdir(root, { recursive: true })).map(String).filter(file => file.endsWith('.desktop')); } catch { continue; }
     for (const file of files) {
       const id = file.replaceAll(path.sep, '-').slice(0, -'.desktop'.length);
       if (seen.has(id)) continue;
       seen.add(id);
       let entry;
-      try { entry = parseDesktopEntry(id, fs.readFileSync(path.join(root, file), 'utf8')); } catch { continue; }
+      try { entry = parseDesktopEntry(id, await fs.promises.readFile(path.join(root, file), 'utf8')); } catch { continue; }
       if (!entry) continue;
       const command = entry.command;
       if (command?.startsWith('/')) {
-        try { add(fs.realpathSync(command), entry); } catch { /* A missing program can still match by name. */ }
+        try { add(await fs.promises.realpath(command), entry); } catch { /* A missing program can still match by name. */ }
       }
       add(command && path.basename(command).toLowerCase(), entry);
       add(entry.wmClass, entry);
@@ -118,19 +118,19 @@ export async function linuxArtwork(icon: string, { env = process.env, home = os.
 }
 
 export function linuxApps() {
-  let index: Map<string, DesktopEntry> | undefined;
+  let index: ReturnType<typeof desktopIndex> | undefined;
   let built = 0;
   function entries() {
-    // Installs and removals are rare; a five-minute refresh keeps lookups cheap.
+    // All groups and icons share one in-flight scan, refreshed every five minutes.
     if (!index || Date.now() - built > 300000) { index = desktopIndex(); built = Date.now(); }
     return index;
   }
-  function entry(pid: number, name?: string) {
-    const known = entries();
+  async function entry(pid: number, name?: string) {
+    const known = await entries();
     let program: string | undefined;
-    try { program = fs.readlinkSync('/proc/' + pid + '/exe').replace(/ \(deleted\)$/, ''); } catch {
+    try { program = (await fs.promises.readlink('/proc/' + pid + '/exe')).replace(/ \(deleted\)$/, ''); } catch {
       // Other users' executables are unreadable; their argv[0] is public.
-      try { program = fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').split('\0')[0]; } catch { /* Exited. */ }
+      try { program = (await fs.promises.readFile('/proc/' + pid + '/cmdline', 'utf8')).split('\0')[0]; } catch { /* Exited. */ }
     }
     return (program && (known.get(program) || known.get(path.basename(program).toLowerCase()))) ||
       (name ? known.get(name.toLowerCase()) : undefined);
