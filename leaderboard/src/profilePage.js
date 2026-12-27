@@ -3,7 +3,7 @@ import { HttpError } from './http.js';
 
 // A login can remain on a previous owner's row until they sign in again.
 // Check for ambiguity before filtering out hidden accounts.
-export async function profilePage(url, env, now, cacheHeaders) {
+export async function profilePage(url, env, now, cacheHeaders, method) {
   const root = new URL('../u/', env.SITE_URL);
   const path = url.pathname;
   const match = /^([a-z0-9][a-z0-9_-]{0,49})(?:\/([1-9]\d*)\.png|\/)?$/i.exec(path.slice(root.pathname.length));
@@ -26,12 +26,15 @@ export async function profilePage(url, env, now, cacheHeaders) {
   if (imageId) {
     if (imageId !== String(account.id)) throw new HttpError(404, 'not_found');
     if (url.href !== image) return Response.redirect(image, 308);
+    // HEAD still checks the public login and ID, but skips usage, avatar and WASM.
+    const imageResponse = body => new Response(body, { headers: {
+      'content-type': 'image/png', 'cache-control': 'no-store', ...cacheHeaders()
+    } });
+    if (method === 'HEAD') return imageResponse(null);
     const detail = await getPerson(account.id, env.LEADERBOARD, now);
     if (detail.login !== account.login) throw new HttpError(404, 'not_found');
     const { profilePng } = await import('./profilePng.js');
-    return new Response(await profilePng(detail), { headers: {
-      'content-type': 'image/png', 'cache-control': 'no-store', ...cacheHeaders()
-    } });
+    return imageResponse(await profilePng(detail));
   }
 
   // Only fetch the configured public shell. Never forward cookies, request

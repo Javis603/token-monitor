@@ -1719,3 +1719,25 @@ test('the upload interval stretches near the write budget and relaxes again', as
   assert.equal(chooseInterval(600, 1000, 0.5, 100_000), 300);
   assert.equal(chooseInterval(4800, 90_000, 0.5, 100_000), 4800);
 });
+
+test('profile image HEAD checks visibility and identity without loading usage or fetching an avatar', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(3, 'User3', A);
+  const head = path => service.appFetch('https://site.example/u/' + path, { method: 'HEAD' });
+  assert.equal((await head('User3/3.png')).status, 404);
+  await service.upload(key, [source(A, usage(12000))]);
+  const batch = t.mock.method(service.db, 'batch');
+  const calls = globalThis.fetch.mock.callCount();
+  const image = await head('User3/3.png');
+  assert.equal(batch.mock.callCount(), 0);
+  assert.equal(globalThis.fetch.mock.callCount(), calls);
+  assert.equal(image.status, 200);
+  assert.equal(image.body, null);
+  assert.equal(image.headers.get('content-type'), 'image/png');
+  assert.equal(image.headers.get('cache-tag'), 'public');
+  assert.match(image.headers.get('cache-control'), /^public, max-age=30,/);
+  assert.equal((await head('user3/3.png')).status, 308);
+  assert.equal((await head('User3/4.png')).status, 404);
+  await service.review(3, 'hide');
+  assert.equal((await head('User3/3.png')).status, 404);
+});

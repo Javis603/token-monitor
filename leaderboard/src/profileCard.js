@@ -24,6 +24,8 @@ export function cardStats(detail) {
     .map(([id, count]) => ({
       id, name: Object.hasOwn(catalog.CLIENT_LABELS, id) ? catalog.CLIENT_LABELS[id] : id, percent: Math.round(100 * count / total)
     }));
+  // Keep rank, tokens and cost on the same published snapshot. The profile's
+  // live totals can be newer and are used only before a rank is available.
   const standing = detail.periods.tokens.all;
   return { standing, usage: standing ?? detail.totals, active: days.size, start, today: detail.today, days, tools };
 }
@@ -93,19 +95,21 @@ export function fontCharacters(buffer) {
   return chars;
 }
 
-function identity({ login, name }, characters) {
-  const handle = '@' + login;
+function displayName(name, characters) {
   const letters = Array.from(name?.normalize('NFC').trim() || '');
-  if (!letters.length || !letters.every(letter => characters.has(letter))) {
-    return text(175, 100, Math.min(42, 640 / handle.length), handle, ink, 700);
-  }
-  const short = letters.length > 23 ? letters.slice(0, 22).join('') + '…' : letters.join('');
-  return text(175, 81, Math.min(42, 640 / short.length), short, ink, 700)
-    + text(175, 121, Math.min(26, 620 / handle.length), handle, muted);
+  if (!letters.length || !letters.every(letter => characters.has(letter))) return '';
+  return letters.length > 23 ? letters.slice(0, 22).join('') + '…' : letters.join('');
 }
 
 export function cardSvg(detail, stats, { avatar, logo, icons, characters }) {
   const { standing, usage, active, tools } = stats;
+  const name = displayName(detail.name, characters);
+  const handle = '@' + detail.login;
+  const brandCenter = name ? 66 : 86;
+  const identity = name
+    ? text(175, 81, Math.min(42, 640 / name.length), name, ink, 700)
+      + text(175, 121, Math.min(26, 620 / handle.length), handle, muted)
+    : text(175, 100, Math.min(42, 640 / handle.length), handle, ink, 700);
   const rank = standing ? '#' + standing.rank.toLocaleString('en-US') : '—';
   const price = '$' + (usage.cost < 10000 ? usage.cost.toFixed(2) : compact.format(usage.cost));
   const toolWidth = tools.some(tool => tool.name.length > 7) ? 274 : 209;
@@ -116,8 +120,8 @@ export function cardSvg(detail, stats, { avatar, logo, icons, characters }) {
     </defs>
     <rect width="1200" height="630" fill="url(#bg)"/>
     ${avatar ? image(64, 41, 90, avatar, 'clip-path="url(#circle)"') : '<circle cx="109" cy="86" r="45" fill="#243548"/>' + text(109, 100, 40, detail.login[0].toUpperCase(), ink, 700, 'middle')}
-    ${identity(detail, characters)}
-    ${image(873, 64, 44, logo)}${text(1136, 96, 28, 'Token Monitor', ink, 700, 'end')}
+    ${identity}
+    ${image(873, brandCenter - 22, 44, logo)}${text(1136, brandCenter + 10, 28, 'Token Monitor', ink, 700, 'end')}
     ${metric(64, 262, 'All-time rank', rank, shades[4])}
     ${metric(344, 386, 'Tokens', compact.format(usage.tokens))}
     ${metric(748, 388, 'Spent', price)}

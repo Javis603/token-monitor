@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { existsSync, readFileSync } = require('node:fs');
 const path = require('node:path');
-const { load } = require('../helpers/leaderboard');
+const { registerHooks } = require('node:module');
+const { createService, day, device, load } = require('../helpers/leaderboard');
 
 // The deploy workflow installs the Worker dependencies separately from root CI.
 const font = path.resolve(__dirname, '../../leaderboard/node_modules/@expo-google-fonts/inter/700Bold/Inter_700Bold.ttf');
@@ -45,6 +46,10 @@ test('the card separates all-time ranking from 12 months of activity across the 
   assert.match(svg, />@example<\/text>/);
   assert.match(svg, /A &amp; B &lt;test&gt;/);
   const single = cardSvg({ ...detail, name: null }, stats, assets);
+  assert.match(svg, /<image x="873" y="44"/);
+  assert.match(svg, /y="76"[^>]*>Token Monitor</);
+  assert.match(single, /<image x="873" y="64"/);
+  assert.match(single, /y="96"[^>]*>Token Monitor</);
   assert.match(single, /y="100"[^>]*>@example</);
   assert.match(svg, /y="121"[^>]*>@example</);
   assert.equal(single, cardSvg({ ...detail, name: '陳小明' }, stats, assets));
@@ -94,4 +99,39 @@ test('long handles keep their full spelling and missing avatars use the initial'
   assert.match(svg, />—<\/text>/);
   assert.match(svg, />0<\/text>/);
   assert.doesNotMatch(svg, /undefined|NaN/);
+});
+
+test('a canonical profile GET renders a cacheable PNG with the bundled renderer and fonts', {
+  skip: !existsSync(font) && 'requires npm ci in leaderboard/'
+}, async (t) => {
+  // Match Wrangler's asset module types while running the real renderer in Node.
+  const hooks = registerHooks({
+    load(url, context, next) {
+      if (!/\.(wasm|ttf|png|svg)$/.test(url)) return next(url, context);
+      const value = url.endsWith('.svg') ? 'bytes.toString()'
+        : url.endsWith('.wasm') ? 'new WebAssembly.Module(bytes)' : 'Uint8Array.from(bytes).buffer';
+      return { format: 'module', shortCircuit: true, source: `
+        import { readFileSync } from 'node:fs';
+        const bytes = readFileSync(new URL(import.meta.url));
+        export default ${value};` };
+    }
+  });
+  t.after(() => hooks.deregister());
+  if (!Uint8Array.prototype.toBase64) {
+    Uint8Array.prototype.toBase64 = function () { return Buffer.from(this).toString('base64'); };
+    t.after(() => { delete Uint8Array.prototype.toBase64; });
+  }
+  const service = await createService(t);
+  const id = device('a');
+  const key = await service.join(3, 'User3', id, 'Javis');
+  await service.upload(key, [{ id, days: [day('2026-12-23', { codex: 1000 }, { 'gpt-6.1-sol': 1000 })] }]);
+  await service.rebuild();
+  const response = await service.appFetch('https://site.example/u/User3/3.png');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'image/png');
+  assert.match(response.headers.get('cache-control'), /^public, max-age=30,/);
+  assert.equal(response.headers.get('cache-tag'), 'public');
+  const png = Buffer.from(await response.arrayBuffer());
+  assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1200, 630]);
 });
