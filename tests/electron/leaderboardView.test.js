@@ -150,6 +150,7 @@ test('abbreviated totals expose the full cost on hover and keyboard focus', () =
   const total = costSummary(document, format, 1_194_332, label);
   assert.equal(total.textContent, '3T Token · $1.19M');
   assert.equal(total.getAttribute('tabindex'), '0');
+  assert.equal(total.getAttribute('data-focus'), 'summary-cost');
   assert.equal(total.getAttribute('aria-label'), '3T Token · $1,194,332');
   assert.equal(total.getAttribute('data-tip'), '$1,194,332');
   assert.equal(costSummary(document, format, 39_270).textContent, '$39.27K');

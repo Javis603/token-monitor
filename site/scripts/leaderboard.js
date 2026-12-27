@@ -450,7 +450,9 @@ function paintTotals() {
   if (ranking?.rows && !ranking.people) return put(holder, h("p", {}, app("leaderboard.empty")));
   if (!ranking?.rows && !ranking?.failed && holder.childElementCount) return;
   const total = (label, value) => h("div", {}, h("span", {}, label), h("b", {}, ranking?.rows ? value() : ranking?.failed ? "—" : ghost("is-figure")));
+  const focused = holder.contains(document.activeElement) && document.activeElement.dataset.focus;
   put(holder, total(app("leaderboard.sort.tokens"), () => tokens(ranking.tokens)), total(say("estimated"), () => view.costSummary(document, cost, ranking.cost)), total(say("members"), () => count(ranking.people)));
+  if (focused) holder.querySelector(`[data-focus="${focused}"]`)?.focus({ preventScroll: true });
 }
 
 const LEGEND_TOOLS = 6;
@@ -952,7 +954,11 @@ function stepTo(chart, index) {
 const figureAt = ({ target }) => [...document.querySelectorAll("#lbPerson .lb-stats button")].indexOf(target.closest(".lb-stats button"));
 
 function setupTips() {
-  document.addEventListener("pointerover", event => showTip(event.target.closest?.(TIPPED)));
+  document.addEventListener("pointerover", event => {
+    // Replacing rows under a stationary pointer can fire pointerover again.
+    const focused = document.activeElement;
+    showTip(event.target.closest?.(TIPPED) ?? (focused?.matches(".leaderboard-cost:focus-visible") ? focused : null));
+  });
   document.addEventListener("focusin", event => {
     if (event.target.matches(".leaderboard-cost")) return showTip(event.target);
     if (event.target.dataset.across && event.target.matches(":focus-visible")) stepTo(event.target, Number(event.target.getAttribute("aria-valuenow") ?? Infinity));
