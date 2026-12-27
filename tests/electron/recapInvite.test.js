@@ -332,7 +332,7 @@ function invitations() {
     getHistorySource: () => 'local',
     getHistory: async () => ({ daily: activeDays('2026-03-01', state.activeDays), summary: { activeDaysComplete: true } }),
     canInviteLeaderboard: () => state.available,
-    saveSettings: () => { state.saves += 1; },
+    saveSettings: () => { state.saves += 1; return true; },
     openRecap: () => true,
     onSettled() {}
   });
@@ -375,6 +375,44 @@ test('closing the App during the leaderboard introduction leaves a card, never a
   assert.equal(await start().due(), null);
   assert.equal(settings.recapSeenYear, '');
   assert.equal(state.saves, 2);
+});
+
+test('failed leaderboard writes survive settings rollback and retry only the latest choice', async () => {
+  let stored = { leaderboardInvite: '', recapSeenYear: '', recapLaterYear: '' };
+  let settings = { ...stored };
+  let writable = false;
+  let saves = 0;
+  let settled = 0;
+  const start = () => createWidgetInvites({
+    getSettings: () => settings,
+    getTodayKey: () => '2026-10-10',
+    getHistorySource: () => 'local',
+    getHistory: async () => null,
+    canInviteLeaderboard: () => true,
+    saveSettings() {
+      saves += 1;
+      if (writable) stored = { ...settings };
+      else settings = { ...stored }; // Main replaces the whole object on failure.
+      return writable;
+    },
+    openRecap: () => true,
+    onSettled: () => { settled += 1; }
+  });
+  const running = start();
+  running.leaderboardShown();
+  assert.deepEqual(await running.due(), { kind: 'leaderboard', as: 'card' });
+  assert.equal(stored.leaderboardInvite, '');
+  running.leaderboardSeen();
+  running.leaderboardShown();
+  assert.equal(await running.due(), null);
+  assert.equal(settled, 1);
+  writable = true;
+  assert.equal(await running.due(), null);
+  assert.equal(stored.leaderboardInvite, 'seen');
+  assert.equal(await start().due(), null);
+  assert.equal(await running.due(), null);
+  assert.equal(saves, 5, 'after recovery, polling no longer writes');
+  assert.equal(settled, 1);
 });
 
 test('late history never stacks dialogs or loses the outstanding leaderboard card', async () => {

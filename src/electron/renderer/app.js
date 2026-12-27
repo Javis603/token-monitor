@@ -17515,7 +17515,9 @@ const recapInvite = window.TokenMonitorRecapInvite.create({
     }
   },
   api: {
-    ...window.tokenMonitor.widgetInvite,
+    due: window.tokenMonitor.widgetInvite.due,
+    leaderboardShown: window.tokenMonitor.widgetInvite.leaderboardShown,
+    onSettled: window.tokenMonitor.widgetInvite.onSettled,
     open(kind) {
       if (kind === 'leaderboard') openViewFromTray('leaderboard');
       else void window.tokenMonitor.recap.open();
