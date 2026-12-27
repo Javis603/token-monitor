@@ -12,6 +12,7 @@ const { credentialError, createCliCredentialStore, parseCliCredential } = requir
 /** @typedef {NonNullable<Parameters<typeof readAntigravityCliQuota>[0]>} QuotaDeps */
 /** @typedef {NonNullable<ReturnType<typeof parseCliCredential>>} CliCredential */
 /** @typedef {ReturnType<typeof createCliCredentialStore>} CliCredentialStore */
+/** @typedef {Awaited<ReturnType<CliCredentialStore['read']>>} LiveLogin */
 /** @typedef {InstanceType<typeof import('../../../shared/credentialStore').CredentialStore>} CredentialStore */
 
 const CLI_BATCH_SIZE = 3;
@@ -146,18 +147,31 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
     });
   }
 
-  /** @param {QuotaDeps} deps */
-  function probeLiveQuota(deps) {
-    return probeLive(signal => readAntigravityCliQuota({
+  /** @param {QuotaDeps} deps @param {{ live: LiveLogin, current: CliCredential, saved: CliCredential }} [backup] */
+  function probeLiveQuota(deps, backup) {
+    const reading = probeLive(signal => readAntigravityCliQuota({
       ...deps, signal: deps.signal ? AbortSignal.any([deps.signal, signal]) : signal
     }));
+    if (!backup) return reading;
+    // A mutation may be waiting for the command to exit. Queue the save
+    // outside liveProbes so it can never wait on itself.
+    return reading.finally(async () => {
+      if (deps.signal?.aborted) return;
+      const { live, current, saved } = backup;
+      const latest = await loginStore.read().catch(() => null);
+      if (!latest || latest.backend !== live.backend || latest.collection !== live.collection || latest.contents === live.contents) return;
+      const renewed = parseCliCredential(latest.contents);
+      if (renewed?.email !== saved.email || renewed.tokenFingerprint === current.tokenFingerprint) return;
+      // A failed backup must not discard a usable live quota reading.
+      await persistRenewal(saved, renewed, deps.signal).catch(() => {});
+    });
   }
 
   // The mutation lane prevents new commands from starting. A running
   // command may renew the same login, but a change of account or slot
   // invalidates the pending write.
   /**
-   * @param {Awaited<ReturnType<CliCredentialStore['read']>>} live
+   * @param {LiveLogin} live
    * @param {Promise<unknown>[]} running
    * @param {AbortSignal} [signal]
    */
@@ -202,6 +216,24 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
     return next;
   }
 
+  // Serialize only the conditional write. Removal, re-login and switching
+  // take precedence over results from a superseded probe.
+  /** @param {CliCredential} account @param {CliCredential} renewed @param {AbortSignal | undefined} signal */
+  function persistRenewal(account, renewed, signal, mayBeLive = false) {
+    const update = lane.then(async () => {
+      if (signal?.aborted) return;
+      const inventory = await readAccounts();
+      const previous = inventory.accounts.get(accountId(account.email));
+      if (previous?.contents !== account.contents) return;
+      // Follow the original copy across isolated rotations while the live store is locked.
+      const seed = mayBeLive ? previous.renewalSeed ?? previous.tokenFingerprint : undefined;
+      const next = await encrypt(renewed, seed);
+      if (!signal?.aborted) save(inventory, next);
+    });
+    lane = update.catch(() => {});
+    return update;
+  }
+
   /** @param {CliCredential} account @param {QuotaDeps} deps @param {boolean} mayBeLive */
   async function probeSaved(account, deps, mayBeLive) {
     const command = findAgy(deps.env || process.env);
@@ -221,21 +253,7 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
       const renewed = parseCliCredential((await store.read()).contents);
       if (!renewed || renewed.email !== account.email) return null;
       if (renewed.contents !== seeded.contents) {
-        // Queue only the compare-and-save, never the network request. A
-        // removal, re-login or switch while probing takes precedence.
-        const update = lane.then(async () => {
-          if (deps.signal?.aborted) return;
-          const inventory = await readAccounts();
-          const previous = inventory.accounts.get(accountId(account.email));
-          if (previous?.contents !== account.contents) return;
-          // A locked live store can hide the exact login we just renewed.
-          // Follow that original copy even across multiple grant rotations.
-          const seed = mayBeLive ? previous.renewalSeed ?? previous.tokenFingerprint : undefined;
-          const next = await encrypt(renewed, seed);
-          if (!deps.signal?.aborted) save(inventory, next);
-        });
-        lane = update.catch(() => {});
-        await update;
+        await persistRenewal(account, renewed, deps.signal, mayBeLive);
       }
       return reading;
     } finally {
@@ -253,11 +271,14 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
     finally { probing.delete(pending); }
   }
 
-  /** @param {QuotaDeps} deps @param {Inventory} inventory @param {number} version */
-  async function readProfiles(deps, { accounts, unreadable }, version) {
+  /** @param {QuotaDeps} deps @param {Inventory} inventory @param {number} version @param {boolean} includeSaved */
+  async function readProfiles(deps, { accounts, unreadable }, version, includeSaved) {
     // The isolated copies do not depend on access to the live keyring.
     const live = await loginStore.read().catch(() => null);
     const current = parseCliCredential(live?.contents);
+    const active = current ? accounts.get(accountId(current.email)) : undefined;
+    const backup = live && current && active ? { live, current, saved: active } : undefined;
+    if (!includeSaved) return probeLiveQuota(deps, backup);
 
     const env = deps.resolveLimitsCliEnv ? await deps.resolveLimitsCliEnv(deps.env || process.env, deps.signal) : deps.env;
     const resolved = { ...deps, env, resolveLimitsCliEnv: undefined, capabilities: { signal: deps.signal } };
@@ -285,7 +306,7 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
       readings.push(...await Promise.all(profiles.slice(i, i + CLI_BATCH_SIZE).map(async account => {
         try {
           const reading = account === current
-            ? await probeLiveQuota(resolved)
+            ? await probeLiveQuota(resolved, backup)
             : await trackProbe(account, resolved, uncertain && !email);
           if (reading && 'accountEmail' in reading && reading.accountEmail === account.email) return reading;
           // Only live usage may fall back to an anonymous device reading.
@@ -311,16 +332,16 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
     readQuota: async (/** @type {QuotaDeps} */ deps, includeSaved = false) => {
       const version = switchVersion;
       await lane;
-      if (includeSaved) {
-        let inventory;
-        try { inventory = await readAccounts(); }
-        catch {
-          const live = await probeLiveQuota(deps);
-          return live ? { partialReadings: [live] } : null;
-        }
-        // Even an empty saved list must retire the last removed row after a
-        // runtime restart. Never open the keyring before the first opt-in.
-        if (inventory.configured) return readProfiles(deps, inventory, version);
+      let inventory;
+      try { inventory = await readAccounts(); }
+      catch {
+        const live = await probeLiveQuota(deps);
+        return includeSaved && live ? { partialReadings: [live] } : live;
+      }
+      // Auto only probes the live login. CLI-only also reconciles an empty
+      // saved list after the last removal. Never open the keyring before opt-in.
+      if (inventory.accounts.size || (includeSaved && inventory.configured)) {
+        return readProfiles(deps, inventory, version, includeSaved);
       }
       return probeLiveQuota(deps);
     },

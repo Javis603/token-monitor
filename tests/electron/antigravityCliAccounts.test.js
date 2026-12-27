@@ -152,7 +152,7 @@ test('detects an unsaved login without opening the keyring or persisting the acc
 });
 
 test('an unavailable encryption backend never replaces the CLI login or stores a plaintext fallback', async t => {
-  const { service, tokenFile, storage, credentialStore } = fixture(t);
+  const { service, tokenFile, storage, credentialStore } = fixture(t, { readEmail: async () => 'bob@example.test' });
   const first = login('alice@example.test');
   writePrivateJsonAtomic(tokenFile, first);
   storage.isAsyncEncryptionAvailable = async () => false;
@@ -163,6 +163,7 @@ test('an unavailable encryption backend never replaces the CLI login or stores a
   const second = login('bob@example.test');
   writePrivateJsonAtomic(tokenFile, second);
   storage.isAsyncEncryptionAvailable = async () => false;
+  assert.deepEqual(await service.state(), { ok: false, errorCode: 'credentialStorageUnavailable' });
   assert.deepEqual(await service.switchTo(saved.activeId), { ok: false, errorCode: 'credentialStorageUnavailable' });
   assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile, 'utf8')), second);
 });
@@ -433,6 +434,82 @@ test('CLI only reads the live account once, isolates saved profiles and retains 
   assert.equal(JSON.parse(fs.readFileSync(tokenFile)).token.access_token, 'renewed');
 });
 
+for (const mode of ['cli', 'auto']) {
+  test(`${mode} preserves a live CLI grant rotation across an external account change`, async t => {
+    const renewed = login('a@example.test', 'renewed');
+    renewed.token.refresh_token = 'rotated-grant';
+    const { service, restart, deps, tokenFile, add } = quotaFixture(t, (_, file) => {
+      writePrivateJsonAtomic(file, renewed);
+    });
+    const a = await add(renewed.id_token_email);
+    await service.readQuota(deps, mode === 'cli');
+    writePrivateJsonAtomic(tokenFile, login('b@example.test'));
+    assert.ok((await restart().switchTo(a)).ok);
+    assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), renewed);
+  });
+}
+
+test('a live renewal cannot recreate a removed saved login', async t => {
+  const started = Promise.withResolvers();
+  const { service, deps, add } = quotaFixture(t, (email, file, answer) => {
+    writePrivateJsonAtomic(file, login(email, 'late'));
+    started.resolve(answer);
+    return true;
+  });
+  const a = await add('a@example.test');
+  const pending = service.readQuota(deps, true);
+  const finish = await started.promise;
+  assert.ok((await service.remove(a)).ok);
+  finish();
+  await pending;
+  assert.deepEqual((await service.state()).accounts, []);
+});
+
+test('an external change of live identity during usage cannot replace the saved account', async t => {
+  const { service, deps, tokenFile, add } = quotaFixture(t, (_, file) => {
+    writePrivateJsonAtomic(file, login('b@example.test'));
+  });
+  const a = await add('a@example.test');
+  await service.readQuota(deps, true);
+  fs.unlinkSync(tokenFile);
+  assert.deepEqual((await service.state()).accounts.map(row => row.id), [a]);
+  assert.ok((await service.switchTo(a)).ok);
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), login('a@example.test'));
+});
+
+test('a failed live credential backup preserves usable quota and the native renewal', async t => {
+  const { service, deps, credentialStore, tokenFile, add } = quotaFixture(t, (email, file) => {
+    writePrivateJsonAtomic(file, login(email, 'renewed'));
+  });
+  await add('a@example.test');
+  const write = t.mock.method(credentialStore, 'writeDocument', () => { throw new Error('read only'); });
+  const [row] = await service.readQuota(deps, true);
+  assert.equal(write.mock.callCount(), 1);
+  assert.equal(row.windows[0].remainingFraction, 0.3);
+  assert.equal(JSON.parse(fs.readFileSync(tokenFile)).token.access_token, 'renewed');
+});
+
+test('a failed live usage command still preserves a saved login renewed by status', async t => {
+  const { service, restart, deps, tokenFile, add } = quotaFixture(t);
+  const a = await add('a@example.test');
+  const renewed = login('a@example.test', 'status-renewal');
+  renewed.token.refresh_token = 'rotated-grant';
+  const execFile = deps.execFile;
+  deps.execFile = (command, args, options, callback) => {
+    if (args[0] === 'login') writePrivateJsonAtomic(tokenFile, renewed);
+    if (args[0] === 'usage') {
+      queueMicrotask(() => callback(new Error('offline')));
+      return { kill() {} };
+    }
+    return execFile(command, args, options, callback);
+  };
+  const rows = await service.readQuota(deps, true);
+  assert.deepEqual(rows[0].windows, []);
+  fs.unlinkSync(tokenFile);
+  assert.ok((await restart().switchTo(a)).ok);
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), renewed);
+});
+
 test('a failed isolated usage command still saves the grant rotated by login status', async t => {
   const { service, restart, deps, add, tokenFile, homes } = quotaFixture(t);
   const b = await add('b@example.test');
@@ -582,7 +659,7 @@ test('cancelling after active login replacement starts still commits the saved c
   let native = JSON.stringify(login(email, 'old'));
   const started = Promise.withResolvers();
   const resume = Promise.withResolvers();
-  const { service, restart } = fixture(t, {
+  const { service, restart, credentialStore, storage } = fixture(t, {
     env: {}, platform: 'darwin',
     keyring: {
       read: () => native,
@@ -597,6 +674,9 @@ test('cancelling after active login replacement starts still commits the saved c
   assert.ok((await adding).ok);
   assert.equal(JSON.parse(native).token.access_token, 'renewed');
   assert.equal((await restart().state()).accounts[0].accountEmail, email);
+  const [saved] = credentialStore.readDocument().credentials.providers.antigravity.cliAccounts;
+  const { result } = await storage.decryptStringAsync(Buffer.from(saved, 'base64'));
+  assert.equal(JSON.parse(result).token.access_token, 'renewed');
 });
 
 test('a failed usage command waits for status to exit and re-sign-in respects an external switch', async t => {
