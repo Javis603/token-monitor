@@ -5402,23 +5402,27 @@ test('Work Panel refreshes renamed device labels and preserves its row for metri
     querySelector: selector => selector === '.dash-row-tokens' ? tokens : null
   };
   const panel = { innerHTML: '' };
+  const workSummary = {};
   let rebuilds = 0;
   const render = dashboardFunction('renderWorkPanel', '\nfunction topologyLineage(', {
-    els: { workPanel: panel }, state: { workMode: 'devices', locale: 'en', selectedDeviceId: 'all' },
+    els: { workPanel: panel, workSummary }, state: { workMode: 'devices', locale: 'en', selectedDeviceId: 'all' },
     lastWorkStructureSig: '', t: String, escapeHtml: String, formatCompact: String,
     formatAccountingValue: dashboardFunction('formatAccountingValue', '\nfunction renderDeviceMenu', { t: String }),
     captureListSnapshot() {}, animateListSnapshot() {}, applySwatchColors() {},
     withPreservedFocus(_root, _selector, _key, update) { rebuilds++; update(); },
     findByDataset: (_root, _selector, match) => match(row) ? row : null
   });
-  const device = { deviceId: 'mac-1', name: 'Old name', deviceKind: 'desktop', isLocal: false, tokens: 10, share: 1 };
-  const update = () => render({ fleet: { machines: [device], fleetTotals: { tokens: device.tokens } } });
+  const device = { deviceId: 'mac-1', name: 'Old name', deviceKind: 'desktop', isLocal: false, online: false, tokens: 10, share: 1 };
+  const update = () => render({ fleet: { machines: [device], fleetTotals: { tokens: device.tokens, onlineCount: Number(device.online) } } });
   update();
   assert.match(panel.innerHTML, /Old name/);
   assert.doesNotMatch(panel.innerHTML, /dashboard.devices.you/);
+  assert.equal(workSummary.textContent, '0/1');
+  device.online = true;
   device.tokens = 20;
   update();
   assert.equal(tokens.textContent, '20');
+  assert.equal(workSummary.textContent, '1/1');
   assert.equal(rebuilds, 1);
   device.name = 'New name';
   update();
@@ -6060,7 +6064,7 @@ test('opening a reconciled drawer after session detail removes the previous summ
     assert.deepEqual(drawerBody.children.map(child => child.textContent), [kind]);
   }
 });
-test('the session card exposes all 33 rows and grows larger lists without losing position on refresh', () => {
+function workPanelContext() {
   const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
   const panel = { scrollTop: 0, clientHeight: 540, scrollHeight: 2112, querySelectorAll: () => [] };
   const state = { periodKey: 'today', selectedDeviceId: 'all', workMode: 'sessions', locale: 'en' };
@@ -6068,10 +6072,60 @@ test('the session card exposes all 33 rows and grows larger lists without losing
     state, els: { workPanel: panel, workSummary: {} }, lastWorkStructureSig: '',
     sessionLiveApi: require('../../src/shared/sessionLive'), sessionRowsApi,
     escapeHtml: String, displayColor: String, formatCompact: String, formatCost: String,
-    t: String, applySwatchColors() {}, captureListSnapshot() {}, animateListSnapshot() {},
+    t: (key, args) => key === 'dashboard.fleet.activeAgents' ? `${key} ${args.count}` : key,
+    clientMarksHtml: () => '', formatAccountingValue: String, applySwatchColors() {}, captureListSnapshot() {}, animateListSnapshot() {},
     withPreservedFocus(_el, _sel, _key, render) { render(); }
   };
   vm.runInNewContext(js.slice(js.indexOf('function sessionGroupBadgeLabel('), js.indexOf('\nfunction renderTopology(')), context);
+  return context;
+}
+
+test('Work Panel summary follows the selected tab across Fleet and single-device activity changes', () => {
+  const { state, els, renderWorkPanel } = workPanelContext();
+  const workspaces = Array.from({ length: 13 }, (_, i) => ({ key: String(i), name: 'Repo ' + i, relWidth: 1 }));
+  for (const count of [4, 1]) {
+    const machines = Array.from({ length: count }, (_, i) => ({ deviceId: String(i), name: 'Device ' + i }));
+    const fleet = { isFleetMode: count > 1, machines, fleetTotals: { onlineCount: count } };
+    for (const active of [false, true]) {
+      const sessions = ['idle', 'running', 'waiting'].map((status, i) => ({
+        key: String(i), title: 'Session ' + i, activityState: active ? status : 'idle'
+      }));
+      const summaries = {};
+      for (const mode of ['sessions', 'running', 'workspaces', 'devices']) {
+        state.workMode = mode;
+        renderWorkPanel({ sessions, workspaces, fleet });
+        summaries[mode] = els.workSummary.textContent;
+      }
+      assert.deepEqual(summaries, {
+        sessions: active ? 'dashboard.fleet.activeAgents 2' : '3',
+        running: active ? 'dashboard.fleet.activeAgents 2' : 'dashboard.work.emptyRunning',
+        workspaces: '12',
+        devices: `${count}/${count}`
+      });
+    }
+  }
+});
+
+test('Work Panel clears previous counts for empty and incomplete lists', () => {
+  const { state, els, renderWorkPanel } = workPanelContext();
+  const emptyKeys = {
+    devices: 'dashboard.empty', sessions: 'dashboard.work.emptySessions',
+    running: 'dashboard.work.emptyRunning', workspaces: 'dashboard.work.emptyWorkspaces'
+  };
+  for (const [mode, key] of Object.entries(emptyKeys)) {
+    state.workMode = mode;
+    renderWorkPanel({});
+    assert.equal(els.workSummary.textContent, key);
+    if (mode === 'devices') continue;
+    renderWorkPanel({ sessionsIncomplete: true, fleet: { isFleetMode: true } });
+    assert.equal(els.workSummary.textContent, '');
+    assert.match(els.workPanel.innerHTML, /sessions.incomplete/);
+  }
+});
+
+test('the session card exposes all 33 rows and grows larger lists without losing position on refresh', () => {
+  const context = workPanelContext();
+  const { state, els: { workPanel: panel } } = context;
   const sessions = Array.from({ length: 120 }, (_, i) => ({
     key: 'session-' + i, title: 'Session ' + i, activityState: 'idle', totalTokens: 100, costUsd: 1
   }));
@@ -6094,17 +6148,9 @@ test('the session card exposes all 33 rows and grows larger lists without losing
   assert.ok(rows() < 120);
 });
 test('a refresh that adds sessions past the loaded batch reveals them when the list is already at its end', async () => {
-  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
-  const panel = { scrollTop: 0, clientHeight: 540, scrollHeight: 1000, querySelectorAll: () => [] };
-  const state = { periodKey: 'today', selectedDeviceId: 'all', workMode: 'sessions', locale: 'en' };
-  const context = {
-    state, els: { workPanel: panel, workSummary: {} }, lastWorkStructureSig: '',
-    sessionLiveApi: require('../../src/shared/sessionLive'), sessionRowsApi,
-    escapeHtml: String, displayColor: String, formatCompact: String, formatCost: String,
-    t: String, applySwatchColors() {}, captureListSnapshot() {}, animateListSnapshot() {},
-    withPreservedFocus(_el, _sel, _key, render) { render(); }
-  };
-  vm.runInNewContext(js.slice(js.indexOf('function sessionGroupBadgeLabel('), js.indexOf('\nfunction renderTopology(')), context);
+  const context = workPanelContext();
+  const { state, els: { workPanel: panel } } = context;
+  panel.scrollHeight = 1000;
   const sessions = Array.from({ length: 49 }, (_, i) => ({
     key: 'session-' + i, title: 'Session ' + i, activityState: 'idle', totalTokens: 100, costUsd: 1
   }));
