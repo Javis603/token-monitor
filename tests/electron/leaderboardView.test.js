@@ -455,17 +455,25 @@ test('a removal with unchanged build time cannot roll back a list or mix in an o
   await assert.rejects(readPublished(read, board, false, () => 20), /Older leaderboard version/);
   assert.deepEqual(reads, [false, true]);
   reads.length = 0;
-  const result = await withNearby(board, 70, assert.fail, read, () => {});
+  const result = await withNearby(board, 70, assert.fail, read);
   assert.deepEqual(reads, [false, true]);
   assert.deepEqual(result.near, []);
   assert.equal(result.nearComplete, false);
 });
 
-test('a shared refresh older than the public page cannot bring a removed row back', async () => {
+test('an overdue build still publishes a removal if the bypass fails or regresses', async () => {
+  const held = { version: 2, builtAt: 1, at: 1 };
+  const newer = { ...held, version: 3 };
+  for (const retry of [async () => held, async () => { throw new Error('offline'); }]) {
+    assert.equal(await readPublished(async force => force ? retry() : newer, held, false, () => 90_000), newer);
+  }
+});
+
+test('a refresh older than the public page cannot bring a removed row back', async () => {
   const board = { version: 3, rows: [], people: 80 };
   const result = await withNearby(board, 70,
     async () => ({ ...board, version: 2, rows: [{ id: 1, rank: 1 }] }),
-    async () => ({ ...board, version: 4, rows: [{ id: 70, rank: 69 }] }), () => {});
+    async () => ({ ...board, version: 4, rows: [{ id: 70, rank: 69 }] }));
   assert.equal(result.version, 3);
   assert.deepEqual(result.rows, []);
   assert.deepEqual(result.near, []);
@@ -531,6 +539,21 @@ test('the first page supplies the headline and Nearby only fetches missing neigh
   }
 });
 
+test('a newly ranked reader at the page edge replaces an unranked Nearby result', async (t) => {
+  const page = await openBoard(t, { me: 50, respond: () => ({ rows: [] }) });
+  const select = async index => {
+    page.panel.querySelector('.leaderboard-scopes').children[index].fire('click');
+    await page.settle();
+  };
+  await select(1);
+  assert.equal(page.rows().length, 0);
+  page.respond = null;
+  await select(0);
+  await page.view.refresh();
+  await select(1);
+  assert.equal(page.rows().length, 7);
+});
+
 test('a return shares the public URL, a manual refresh bypasses it', async (t) => {
   const page = await openBoard(t, { me: 52 });
   page.time += 60_000;
@@ -556,6 +579,21 @@ test('the public rows appear before a slow off-page rank and stay usable on fail
   page.view.show();
   await page.settle();
   assert.ok(page.panel.querySelector('.leaderboard-pin'));
+});
+
+test('a slow rank refresh cannot delay a removal or overwrite newly appended rows', async (t) => {
+  const page = await openBoard(t, { me: 110 });
+  const pending = Promise.withResolvers();
+  page.respond = ({ scope, rows }) => scope === 'near' ? pending.promise
+    : { version: 3, builtAt: 1e6, people: 120, rows: rows.filter(row => row.id !== 1) };
+  const refreshing = page.view.refresh();
+  await page.settle();
+  assert.match(page.rows()[0].textContent, /dev-2/);
+  await page.scrollOn();
+  assert.equal(page.rows().length, 99);
+  pending.resolve({ version: 3, rows: [] });
+  await refreshing;
+  assert.equal(page.rows().length, 99);
 });
 
 test('an upload waits for the next publication even for an existing rank and stops when hidden', async (t) => {

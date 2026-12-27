@@ -244,8 +244,10 @@ async function loadList({ more = false, of = state, force = false } = {}) {
       if (of.view === "people") {
         for (const scope of SCOPES) {
           const other = lists.get(listKey({ ...of, scope }));
-          if (other && other !== entry && other.version < next.version) other.at = 0;
+          if (other && other !== entry && (other.version ?? 0) < next.version) other.at = 0;
         }
+        const mine = nearby.get(placeKey(of, id));
+        if (mine && (mine.version ?? 0) < next.version) nearby.delete(placeKey(of, id));
         if (of.scope === "near") rememberNearby(of, id, { ...next, at: entry.at });
       }
     }
@@ -429,7 +431,8 @@ async function findMe(board, force = false) {
       return;
     }
     if (version !== undefined && mine.version !== undefined && mine.version !== version) return;
-    rememberNearby(of, id, mine);
+    // A 404 has no publication metadata. Reuse it only for the list we checked.
+    rememberNearby(of, id, { version, ...mine });
   } catch { /* An unavailable rank leaves the public list usable. */ }
   paintPin();
 }

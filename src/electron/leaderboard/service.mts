@@ -129,7 +129,9 @@ export function createLeaderboardService(options: ServiceOptions) {
   // The widget and Dashboard can ask at the same time. Share only the
   // in-flight, parsed public response. Never retain a settled result here.
   const publicReads = new Map<string, Promise<any>>();
-  function readPublic(path: string) {
+  function readPublic(path: string, refresh = false) {
+    // A manual refresh after a removal must start a new read.
+    if (refresh) return call(path, { authorized: false });
     const held = publicReads.get(path);
     if (held) return held;
     const pending = call(path, { authorized: false }).finally(() => publicReads.delete(path));
@@ -398,7 +400,7 @@ export function createLeaderboardService(options: ServiceOptions) {
     async board({ period, sort, scope = 'all', offset = 0, refresh = false, following = [] }: BoardQuery) {
       const base = { period: String(period), sort: String(sort), ...(refresh ? { refresh: '1' } : {}) };
       const read = (path: string, query: Record<string, string>) =>
-        readPublic(`${path}?${new URLSearchParams({ ...base, ...query })}`);
+        readPublic(`${path}?${new URLSearchParams({ ...base, ...query })}`, refresh);
       if (scope === 'following') return read('/v1/people', { ids: following.join(',') });
       if (scope === 'near') {
         const id = key && status().id;

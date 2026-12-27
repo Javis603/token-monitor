@@ -257,18 +257,19 @@ test('only an explicit refresh asks for an uncached ranking', async (t) => {
   assert.deepEqual(store.reads.map(path => new URL(path, ORIGIN).searchParams.get('refresh')), [null, '1']);
 });
 
-test('windows share only pending public reads with the same URL, including failures', async (t) => {
+test('windows share only ordinary pending public reads with the same URL, including failures', async (t) => {
   const { app, store } = await createApp(t);
   const query = { period: 'month', sort: 'tokens' };
-  await Promise.all([app.board(query), app.board(query), app.board({ ...query, refresh: true }), app.board({ ...query, offset: 50 })]);
-  assert.equal(store.reads.length, 3);
+  const force = { ...query, refresh: true };
+  await Promise.all([app.board(query), app.board(query), app.board(force), app.board(force), app.board({ ...query, offset: 50 })]);
+  assert.equal(store.reads.length, 4);
   store.answer = () => new Response('', { status: 503 });
   const failed = await Promise.allSettled([app.board(query), app.board(query)]);
   assert.deepEqual(failed.map(result => result.status), ['rejected', 'rejected']);
-  assert.equal(store.reads.length, 4);
+  assert.equal(store.reads.length, 5);
   store.answer = null;
   await app.board(query);
-  assert.equal(store.reads.length, 5);
+  assert.equal(store.reads.length, 6);
 });
 
 test('a list older than the own place is read again from the same ranking', async (t) => {
@@ -285,7 +286,7 @@ test('a list older than the own place is read again from the same ranking', asyn
   const { withNearby } = require('../../src/electron/renderer/leaderboardView');
   const query = { period: 'month', sort: 'tokens' };
   const read = async () => withNearby(await app.board(query), app.status().id,
-    () => app.board({ ...query, refresh: true }), refresh => app.board({ ...query, scope: 'near', refresh }), () => {});
+    () => app.board({ ...query, refresh: true }), refresh => app.board({ ...query, scope: 'near', refresh }));
   const board = await read();
   assert.deepEqual([board.people, board.rows.map(row => row.login), board.near.map(row => row.login)], [1, ['ann'], ['ann']]);
   assert.equal(store.reads.length, 3);
