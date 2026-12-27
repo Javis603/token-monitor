@@ -618,6 +618,9 @@ test('reassigned logins keep distinct profiles, neighbours and review targets by
   assert.deepEqual((await get('board?near=1')).body.rows.map(row => row.id), [4, 3, 2, 1]);
   assert.equal((await get('board?near=same')).status, 400);
   assert.equal((await get('people/same')).status, 404);
+  assert.equal((await get('profiles/by-login/same')).status, 404);
+  assert.equal((await get('profiles/by-login/DeV2')).body.id, 2);
+  assert.equal((await get('profiles/by-login/unknown')).status, 404);
   assert.equal((await get('profiles/9007199254740993')).status, 404);
   assert.deepEqual((await get('search?q=same')).body.rows.map(row => row.id).sort(), [1, 10]);
   const { cookie } = await service.signIn('/review', { id: 99, login: 'maintainer' });
@@ -634,6 +637,10 @@ test('reassigned logins keep distinct profiles, neighbours and review targets by
   await service.review(1, 'hide');
   assert.equal((await get('profiles/1')).status, 404);
   assert.equal((await get('profiles/10')).body.id, 10);
+  assert.equal((await get('profiles/by-login/same')).status, 404);
+  await service.join(1, 'renamed', A);
+  assert.equal((await get('profiles/by-login/renamed')).status, 404);
+  assert.equal((await get('profiles/by-login/same')).body.id, 10);
   assert.equal((await get('board?near=1')).status, 404);
 });
 

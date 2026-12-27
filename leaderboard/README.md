@@ -79,13 +79,14 @@ To take a new price at once, run `npm run update:prices`, read the change and de
 | `GET /review`, `GET, POST /review/:id` | Browser, maintainer | Accounts held back, one account's days, `approve` or `hide` |
 | `GET /v1/board?period=&sort=&offset=&near=` | Anyone | Ranking, 50 a page. Set `near` to a GitHub ID to center the results on that account. Only combine pages with the same `version`. `period` is `day`, `week`, `month` or `all` |
 | `GET /v1/profiles/:id`, `GET /v1/people?ids=`, `GET /v1/search?q=` | Anyone | Profile by GitHub ID, followed people with board totals (up to 200 distinct IDs, otherwise HTTP 400), name search |
+| `GET /v1/profiles/by-login/:login` | Anyone | Public profile for a unique saved GitHub login, ignoring case |
 | `GET /github/:id` | Anyone | Resolve the current GitHub username by ID and redirect to the profile |
 | `GET /v1/tools`, `GET /v1/models` | Anyone | Totals by tool and model, rebuilt hourly |
 | `GET /v1/model-names` | App | Public model names. The App never uploads any other name |
 
 `HEAD` is answered wherever `GET` is, and `OPTIONS` everywhere, for browsers on another site. Any other method gets `405` and an `Allow` header.
 
-Website profile links use `?id=<GitHub ID>`. Names are for display and search. Rank history and best rank are available only for the month and all-time rankings.
+Website links use `/token-monitor/u/<GitHub login>`. A direct visit resolves the login recorded at sign-in, so a renamed account’s old link may stop working or point to a new owner. Ambiguous names return 404. In-app navigation, follows, nearby rankings and moderation use GitHub IDs. Rank history and best rank are available only for the month and all-time rankings.
 
 An upload is `{ offset, sources: [{ id, allTime?, days: [{ date, tools, models }] }] }`. `offset` is minutes east of UTC and `id` is a 32-digit hash, never a device name. Row layouts are at the top of `src/usage.js`.
 

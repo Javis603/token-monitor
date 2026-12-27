@@ -8,6 +8,7 @@ import catalog from "../../src/shared/clientCatalog.js";
 import compactTokens from "../../src/shared/compactTokens.js";
 import currency from "../../src/shared/currency.js";
 import vendors from "../../src/shared/vendorPresentation.js";
+import { addressOf, profileLogin } from "./leaderboardAddress.js";
 import { TEXT } from "./leaderboardText.js";
 
 /* global LEADERBOARD_API, APP_MESSAGES */
@@ -116,24 +117,16 @@ const move = (places) => h("span", { class: `lb-move${places > 0 ? " is-up" : ""
 function readAddress() {
   const query = new URLSearchParams(location.search);
   const pick = (name, allowed, fallback) => (allowed.includes(query.get(name)) ? query.get(name) : fallback);
-  const id = query.get("id");
+  const login = profileLogin(location.pathname);
+  // A history entry opened from a row already knows which account was selected.
+  const user = login ? history.state?.id || login : null;
   const scope = pick("scope", SCOPES, "all");
-  return { user: /^[1-9]\d*$/.test(id) && validId(Number(id)) ? Number(id) : null, view: pick("view", VIEWS, "people"), period: pick("period", PERIODS, "month"), sort: pick("sort", SORTS, "tokens"), scope: scope === "near" && !me() ? "all" : scope };
-}
-function addressOf(state_) {
-  const url = new URL(location.href);
-  const defaults = { user: null, view: "people", period: "month", sort: "tokens", scope: "all" };
-  for (const [name, fallback] of Object.entries(defaults)) {
-    const key = name === "user" ? "id" : name;
-    if (state_[name] === fallback) url.searchParams.delete(key);
-    else url.searchParams.set(key, state_[name]);
-  }
-  return url.pathname + url.search;
+  return { user, login, view: pick("view", VIEWS, "people"), period: pick("period", PERIODS, "month"), sort: pick("sort", SORTS, "tokens"), scope: scope === "near" && !me() ? "all" : scope };
 }
 
 /** Leaves for GitHub. Where the page was waits in this tab, under a name only this tab knows. */
 function signIn() {
-  const trip = { state: crypto.randomUUID(), search: location.search };
+  const trip = { state: crypto.randomUUID(), path: location.pathname + location.search, entry: history.state };
   sessionStorage.setItem(TRIP_KEY, JSON.stringify(trip));
   location.assign(`${LEADERBOARD_API}/signin?state=${trip.state}`);
 }
@@ -143,7 +136,7 @@ function finishSignIn() {
   if (!answer.state) return;
   const trip = readSaved(TRIP_KEY, null, "sessionStorage");
   const asked = trip?.state === answer.state;
-  history.replaceState(null, "", location.pathname + (asked ? trip.search : location.search));
+  history.replaceState(asked ? trip.entry : null, "", asked ? trip.path : location.pathname + location.search);
   if (!asked) return;
   sessionStorage.removeItem(TRIP_KEY);
   if (answer.login && validId(Number(answer.id))) save(ME_KEY, { id: Number(answer.id), login: answer.login, name: answer.name });
@@ -154,12 +147,14 @@ function signOut() {
   else show();
 }
 
-finishSignIn();
+const shared = location.hash.startsWith("#u/") && profileLogin(location.hash.slice(1));
+if (shared) history.replaceState(null, "", `../u/${shared}${location.search}`);
+else finishSignIn();
 let state = readAddress();
 /** Lists by address, so going back shows them at once. */
 const lists = new Map();
 const people = new Map();
-/** The reader's own row and neighbours, by period, sort and name. */
+/** The reader's own row and neighbours, by period, sort and account ID. */
 const nearby = new Map();
 const pendingNearby = new Map();
 
@@ -251,32 +246,51 @@ async function loadList({ more = false, of = state } = {}) {
 
 const asked = new Map();
 /** Asks for a person once at a time, so an old answer cannot arrive after a newer one. */
-function loadPerson(id) {
-  if (!asked.has(id)) asked.set(id, fetchPerson(id).finally(() => asked.delete(id)));
-  return asked.get(id);
+function loadPerson(target) {
+  if (!asked.has(target)) asked.set(target, fetchPerson(target).finally(() => asked.delete(target)));
+  return asked.get(target);
 }
 
-async function fetchPerson(id) {
-  const held = people.get(id);
-  if (held?.detail && Date.now() - held.at < FRESH_MS) return;
+// A shared login is a string, even for an all-digit name. Pin the resolved
+// account ID for later refreshes, period changes and history navigation.
+async function fetchPerson(target) {
+  const held = people.get(target);
+  const byLogin = typeof target === "string";
+  const fresh = held?.detail && Date.now() - held.at < FRESH_MS;
+  if (fresh && held.detail.login === state.login) return;
+  let detail;
   try {
-    const detail = await get(`/v1/profiles/${id}${held?.detail ? "?refresh=1" : ""}`);
-    if (detail.id !== id) throw new Error("Unexpected GitHub account");
-    people.set(id, { detail, at: Date.now() });
+    const key = byLogin ? `by-login/${target}` : target;
+    detail = fresh ? held.detail : await get(`/v1/profiles/${key}${held?.detail ? "?refresh=1" : ""}`);
+    if (!validId(detail.id) || (byLogin ? detail.login.toLowerCase() !== target.toLowerCase() : detail.id !== target)) {
+      throw new Error("Unexpected GitHub account");
+    }
   } catch (error) {
     // Someone who left is gone from an open page too; any other failure keeps what it shows.
     const missing = error.status === 404;
-    if (missing || !held?.detail) people.set(id, { missing, failed: true });
+    if (missing || !held?.detail) {
+      people.set(target, { missing, failed: true });
+      if (state.user === target) paintPerson();
+    }
+    return;
   }
-  if (state.user === id) paintPerson();
+  if (byLogin && state.user !== target) return;
+  if (!fresh) people.set(detail.id, { detail, at: Date.now() });
+  if (state.user !== target) return;
+  if (byLogin || state.login !== detail.login) {
+    state = { ...state, user: detail.id, login: detail.login };
+    history.replaceState({ ...history.state, id: detail.id }, "", addressOf(state));
+  }
+  paintPerson();
 }
 
 /** A person floats over the ranking: opening one is a step in the history, changes inside replace it. */
 function go(change, { replace = false } = {}) {
   const inside = Boolean(state.user);
   const next = { ...state, ...change };
-  if (inside || replace) history.replaceState(history.state, "", addressOf(next));
-  else history.pushState({ opened: Boolean(next.user) }, "", addressOf(next));
+  const entry = { opened: inside ? history.state?.opened : Boolean(next.user), id: validId(next.user) ? next.user : null };
+  if (inside || replace) history.replaceState(entry, "", addressOf(next));
+  else history.pushState(entry, "", addressOf(next));
   state = next;
   if (inside && next.user) showPerson();
   else show();
@@ -354,7 +368,7 @@ function paintAccount() {
   summary.dataset.of = who.id;
   const item = (label, run) => button("", label, run, { role: "menuitem" });
   put(menu.querySelector(".lang-pop"), h("p", {}, h("b", {}, nameOf(who)), h("small", {}, `@${who.login}`)),
-    people.get(who.id)?.missing ? null : item(say("myPage"), () => go({ user: who.id })),
+    people.get(who.id)?.missing ? null : item(say("myPage"), () => go({ user: who.id, login: who.login })),
     item(say("manage"), () => location.assign(`${LEADERBOARD_API}/account`)), item(say("signOut"), signOut));
 }
 
@@ -413,7 +427,7 @@ const figure = (row, id) => h("span", { class: figureClass(id) }, amount(row, id
 function personRow(row, note = `@${row.login}`) {
   const mix = h("span", { class: "lb-mix" }, row.tools.map(tool => h("i", { style: { "flex-grow": tool.tokens, "--c": toolColor(tool.name) } })));
   mix.dataset.tip = row.tools.map(tool => `${toolName(tool.name)}\t${tokens(tool.tokens)}`).join("\n");
-  return h("a", { class: `lb-row${hasTrend() ? "" : " is-plain"}${isMe(row) ? " is-me" : ""}`, href: addressOf({ ...state, user: row.id }), "data-person": row.id, style: { "--c": toolColor(row.tools[0]?.name) } },
+  return h("a", { class: `lb-row${hasTrend() ? "" : " is-plain"}${isMe(row) ? " is-me" : ""}`, href: addressOf({ ...state, user: row.id, login: row.login }), "data-person": row.id, style: { "--c": toolColor(row.tools[0]?.name) } },
     h("span", { class: `lb-rank${row.rank <= 3 ? ` is-top-${row.rank}` : ""}` }, count(row.rank)), hasTrend() ? move(row.move) : null,
     h("span", { class: "lb-who" }, avatar(row, 36), h("span", {}, h("b", {}, nameOf(row), liveNote(row)), h("small", {}, note))),
     hasTrend() ? rankChart(row.trend || [], 130, 24) : null, mix, SORTS.map(id => figure(row, id)));
@@ -564,7 +578,7 @@ function setupSearch() {
     const rows = await get(`/v1/search?q=${encodeURIComponent(query)}`).then(answer => answer.rows, () => null);
     if (own !== asked || query !== input.value.trim()) return;
     shown = query;
-    found.replaceChildren(...(rows?.length ? rows.slice(0, 8).map(row => h("a", { href: addressOf({ ...state, user: row.id }), "data-person": row.id }, avatar(row, 26), h("b", {}, nameOf(row), liveNote(row)), h("small", {}, `@${row.login}`)))
+    found.replaceChildren(...(rows?.length ? rows.slice(0, 8).map(row => h("a", { href: addressOf({ ...state, user: row.id, login: row.login }), "data-person": row.id }, avatar(row, 26), h("b", {}, nameOf(row), liveNote(row)), h("small", {}, `@${row.login}`)))
       : [h("p", {}, rows ? say("noMatch") : app("leaderboard.errorUnavailable"))]));
     found.hidden = false;
   };
@@ -730,7 +744,7 @@ function paintPerson() {
   const { detail, missing, failed } = people.get(state.user) || {};
   const close = h("div", { class: "lb-close" }, button("", "", () => byId("lbPerson").close(), { "aria-label": say("close"), "data-focus": "close" }));
   if (!detail) {
-    document.title = `#${state.user} · Token Monitor`;
+    document.title = `@${state.login} · Token Monitor`;
     byId("lbPerson").setAttribute("aria-label", document.title);
     const text = missing ? say("notFound") : app("leaderboard.errorUnavailable");
     if (!failed) {
@@ -866,8 +880,7 @@ async function asPng(svg) {
 async function openShare(detail) {
   const dialog = byId("lbShare");
   hideTip();
-  const link = new URL(addressOf(state), location.href);
-  link.searchParams.delete("lang");
+  const link = new URL(addressOf({ ...state, login: detail.login }), location.href);
   const png = await asPng(await shareCard(detail));
   const file = new File([png], `${detail.login}-token-monitor.png`, { type: "image/png" });
   const picture = URL.createObjectURL(png);
@@ -984,7 +997,7 @@ document.addEventListener("click", event => {
   const link = event.target.closest?.("a[data-person]");
   if (!link || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
-  go({ user: Number(link.dataset.person) });
+  go({ user: Number(link.dataset.person), login: profileLogin(link.pathname) });
 });
 // Only the area around a dialog's content is the dialog itself. A press that starts inside stays inside.
 for (const dialog of [byId("lbPerson"), byId("lbShare")]) {

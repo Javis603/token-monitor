@@ -57,6 +57,7 @@ const ROUTES = [
   [/^\/v1\/me$/, 'GET PATCH DELETE', signedIn(({ request, env, ctx }, key) => handleMe(request, env, ctx, key))],
   [/^\/v1\/board$/, 'GET', publicRead(getBoard)],
   [/^\/v1\/people$/, 'GET', publicRead(getPeople)],
+  [/^\/v1\/profiles\/by-login\/([a-z\d][a-z\d_-]{0,49})$/i, 'GET', publicRead((_url, db, now, login) => getPerson(login.toLowerCase(), db, now))],
   [/^\/v1\/profiles\/([1-9]\d*)$/, 'GET', publicRead((_url, db, now, part) => getPerson(accountId(part), db, now))],
   [/^\/v1\/search$/, 'GET', publicRead(search)],
   [/^\/v1\/(tools|models)$/, 'GET', publicRead((url, db, _now, kind) => getMix(url, db, kind))],
