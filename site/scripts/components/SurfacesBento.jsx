@@ -1,23 +1,49 @@
 import { MacClock, MacStatusIcons, renderMenuQuotas } from "./MacMenuBar.jsx";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import macWidget from "../../../src/shared/macWidgetSnapshot.js";
+import vendors from "../../../src/shared/vendorPresentation.js";
 import {
   formatCompact,
   formatCurrency,
   useSiteLang
 } from "../telemetryStore.js";
 import WidgetGallery from "./WidgetGallery.jsx";
-import { BrandIcon, useVisibleDemo } from "../sharedUi.jsx";
+import { surfaceActivity } from "../surfaceActivity.js";
+import { BrandIcon, usePreviewStart, useVisibleDemo } from "../sharedUi.jsx";
+
+const openingActivity = JSON.parse(__TM_SURFACE_PREVIEW_JSON__);
 
 function secondsSinceLaunch() {
   return Math.max(0, Math.floor((Date.now() - Date.UTC(2026, 4, 19)) / 1000));
 }
 
 function DiscordElapsed() {
+  var clock = useRef(null);
   var [elapsedSec, setElapsedSec] = useState(secondsSinceLaunch);
 
   useEffect(function runDiscordClock() {
-    var timer = window.setInterval(() => setElapsedSec(secondsSinceLaunch()), 1000);
-    return () => window.clearInterval(timer);
+    var timer;
+    var visible = !window.IntersectionObserver;
+    function tick() { setElapsedSec(secondsSinceLaunch()); }
+    function sync() {
+      window.clearInterval(timer);
+      if (visible && !document.hidden) {
+        tick();
+        timer = window.setInterval(tick, 1000);
+      }
+    }
+    var observer = window.IntersectionObserver && new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      sync();
+    });
+    observer?.observe(clock.current);
+    document.addEventListener("visibilitychange", sync);
+    sync();
+    return () => {
+      observer?.disconnect();
+      document.removeEventListener("visibilitychange", sync);
+      window.clearInterval(timer);
+    };
   }, []);
 
   function fmtElapsed(totalSec) {
@@ -28,13 +54,13 @@ function DiscordElapsed() {
     return `${pad(h)}:${pad(m)}:${pad(s)}`;
   }
 
-  return fmtElapsed(elapsedSec);
+  return <span ref={clock}>{fmtElapsed(elapsedSec)}</span>;
 }
 
 function SessionPreview({ sessions, title }) {
   var [selected, setSelected] = useState("");
   var session = sessions.find(entry => entry.sessionId === selected) || sessions[0];
-  if (!session) return null;
+  if (!session) return <div className="session-preview" aria-busy="true" />;
   return <div className="session-preview">
     <div className="session-preview-tool">
       <BrandIcon src={`assets/icons/${session.client}.svg`} />
@@ -57,58 +83,45 @@ export default function SurfacesBento() {
   // Floating bubble state
   var [bubbleMode, setBubbleMode] = useState("bars");
   var previewHost = useRef(null);
-  var demo = useVisibleDemo(previewHost);
+  var [started, start] = usePreviewStart(previewHost);
+  var demo = useVisibleDemo(previewHost, started);
   var previewRef = useRef(null);
-  var [loadRenderer, setLoadRenderer] = useState(false);
-  useEffect(function loadPreviewOnApproach() {
-    if (!window.IntersectionObserver) { setLoadRenderer(true); return; }
-    var observer = new IntersectionObserver(function (entries) {
-      if (entries.some(entry => entry.isIntersecting)) {
-        setLoadRenderer(true);
-        observer.disconnect();
-      }
-    }, { rootMargin: "600px" });
-    observer.observe(previewHost.current);
-    return () => observer.disconnect();
-  }, []);
+  var [needsComposer, setNeedsComposer] = useState(false);
   var [frameReady, setFrameReady] = useState(0);
-  var [trayImage, setTrayImage] = useState("");
-  var [activity, setActivity] = useState(null);
+  var [trayImage, setTrayImage] = useState("assets/menu-quotas.png");
 
-  // Render the menu bar bitmap with the App’s tray composer and demo stats.
-  useEffect(function refreshSurfacePreviews() {
-    if (!frameReady) return;
-    var app = previewRef.current?.contentWindow;
-    if (!app?.renderCustomTrayLayout) return;
-    var stats = app.statsForTrayComposer();
-    setTrayImage(renderMenuQuotas(app, stats, preset));
-    var today = stats.periods.today;
-    var top = Object.keys(today.clients).sort((a, b) => today.clients[b] - today.clients[a])[0];
-    var quota = stats.limits.providers.find(account => account.provider === "claude");
-    var snapshot = app.demoWidgetSnapshot();
-    var sessions = Object.values(today.sessions || {}).sort((a, b) => b.totalTokens - a.totalTokens)
-      .map(entry => ({ ...entry, toolLabel: snapshot.periods.day.tools.find(tool => tool.id === entry.client)?.displayName || entry.client }));
-    for (var period of Object.values(snapshot.periods)) {
-      for (var model of period.models) model.vendor = app.TokenMonitorUsageCharts.modelVendorFor(model.displayName) || "token-monitor";
-    }
-    setActivity({ top, topName: snapshot.periods.day.tools[0]?.displayName || top, sessions, snapshot, tokens: today.totalTokens, cost: today.costUsd, windows: quota?.windows || [] });
-  }, [frameReady, preset, demo]);
+  // Keep the cards live without booting a full hidden widget on scroll.
+  var activity = useMemo(() => {
+    if (!demo) return openingActivity;
+    var snapshot = macWidget.buildMacWidgetSnapshot(demo.stats, { history: demo.history });
+    return surfaceActivity(demo.stats, snapshot, vendors.modelVendorFor);
+  }, [demo]);
+
+  // The opening percentages are fixed in the demo. For other presets reuse
+  // a loaded widget's native composer, passing the current sample even when
+  // that widget's own live subscription has paused offscreen.
+  useEffect(function refreshTray() {
+    if (!demo || preset === "pct") return;
+    var widget = previewRef.current || document.querySelector(".app-window--widget iframe:not([inert])");
+    var app = widget?.contentWindow;
+    if (app?.renderCustomTrayLayout) setTrayImage(renderMenuQuotas(app, demo.stats, preset));
+    else setNeedsComposer(true); // Direct links can skip both widget previews.
+  }, [preset, demo, frameReady, lang]);
 
   return (
-    <div className="surfaces-bento-stack" ref={previewHost}>
+    <div className="surfaces-bento-stack" ref={previewHost} onClick={start}>
       {/* Row 1: Menu Bar Composer (wide) + Floating Bubble */}
       <div className="surfaces-bento-row-top">
-        <article className="bento-card bento-menubar">
+        <article className="bento-card bento-menubar" data-reveal-item="card">
           <div className="bento-card-head">
             <div>
               <h3>{t("surfaces.menubar.title", "Menu bar & tray composer")}</h3>
               <p>{t("surfaces.menubar.body", "Check the remaining quota and reset times for Antigravity and Claude at a glance.")}</p>
             </div>
-
           </div>
 
-          {loadRenderer && <iframe hidden aria-hidden="true" tabIndex={-1} ref={previewRef}
-            src={"app/src/electron/renderer/index.html?lang=" + encodeURIComponent(lang)}
+          {needsComposer && <iframe hidden aria-hidden="true" tabIndex={-1} ref={previewRef}
+            src={"app/src/electron/renderer/index." + lang + ".html?presentation=composer&lang=" + encodeURIComponent(lang)}
             onLoad={() => setFrameReady(n => n + 1)} title="Menu bar renderer" />}
           <div className="composer-desktop">
             <div className="composer-menubar">
@@ -118,7 +131,7 @@ export default function SurfacesBento() {
                 {["file", "edit", "view"].map(key => <span key={key}>{t("menubar." + key)}</span>)}
               </span>
               <span className="composer-menu-right">
-                {trayImage && <img className="native-tray-image" src={trayImage} alt={t("surfaces.menubar.title")} />}
+                <img className="native-tray-image" src={preset === "pct" ? "assets/menu-quotas.png" : trayImage} width="198" height="44" alt={t("surfaces.menubar.title")} />
                 <MacStatusIcons />
                 <MacClock compact />
               </span>
@@ -135,7 +148,7 @@ export default function SurfacesBento() {
           </div>
         </article>
 
-        <article className="bento-card bento-bubble">
+        <article className="bento-card bento-bubble" data-reveal-item="card">
           <div className="bento-card-head">
             <div>
               <h3>{t("surfaces.bubble.title", "Floating Bubble")}</h3>
@@ -147,8 +160,8 @@ export default function SurfacesBento() {
             <span className="bub-glass">
               <img className="bub-mark" src="assets/icons/tray-claude.svg" alt="" />
               {bubbleMode === "bars" ? <span className="bub-bars">
-                {activity?.windows.slice(0, 2).map(w => <span key={w.kind} className="bub-bar"><i style={{ "--w": (100 - w.usedPercent) + "%" }} /></span>)}
-              </span> : <span>{bubbleMode === "rate" ? (demo?.liveRate ? Math.round(demo.liveRate.speed) + " tok/s" : "—") : activity && (bubbleMode === "tokens" ? formatCompact(activity.tokens) : formatCurrency(activity.cost))}</span>}
+                {activity.windows.slice(0, 2).map(w => <span key={w.kind} className="bub-bar"><i style={{ "--w": (100 - w.usedPercent) + "%" }} /></span>)}
+              </span> : <span>{bubbleMode === "rate" ? Math.round(demo?.liveRate.speed ?? openingActivity.speed) + " tok/s" : (bubbleMode === "tokens" ? formatCompact(activity.tokens) : formatCurrency(activity.cost))}</span>}
             </span>
           </div>
 
@@ -175,22 +188,22 @@ export default function SurfacesBento() {
         </article>
       </div>
 
-      <WidgetGallery snapshot={activity?.snapshot} />
+      <WidgetGallery snapshot={activity.snapshot} />
 
       {/* Row 3: Discord Rich Presence + active sessions */}
       <div className="surfaces-bento-row-bottom">
-        <article className="bento-card bento-discord">
+        <article className="bento-card bento-discord" data-reveal-item="card">
           <div className="surface-mock discord">
             <div className="d-status"><span>{t("surfaces.discord.playing", "Playing")}</span><span className="d-dots">···</span></div>
             <div className="d-body">
               <div className="d-icon">
                 <img className="d-logo" loading="lazy" src="assets/app-small.webp" alt="" width="54" height="54" />
-                <span className="d-badge">{activity && <img src={`assets/icons/tray-${activity.top}.svg`} alt="" />}</span>
+                <span className="d-badge"><img src={`assets/icons/tray-${activity.top}.svg`} alt="" /></span>
               </div>
               <div className="d-text">
                 <span className="d-app">Token Monitor</span>
-                <span className="d-detail">{activity && activity.topName + " · " + formatCompact(activity.tokens) + " tokens"}</span>
-                <small>{activity && t("surfaces.discord.costToday").replace("{cost}", formatCurrency(activity.cost))}</small>
+                <span className="d-detail">{activity.topName + " · " + formatCompact(activity.tokens) + " tokens"}</span>
+                <small>{t("surfaces.discord.costToday").replace("{cost}", formatCurrency(activity.cost))}</small>
                 <span className="d-time"><svg className="d-pad" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><line x1="6" x2="10" y1="11" y2="11"></line><line x1="8" x2="8" y1="9" y2="13"></line><line x1="15" x2="15.01" y1="12" y2="12"></line><line x1="18" x2="18.01" y1="10" y2="10"></line><path d="M17.32 5H6.68a4 4 0 0 0-3.978 3.59c-.006.052-.01.101-.017.152C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.544-.604-6.584-.685-7.258-.007-.05-.011-.1-.017-.151A4 4 0 0 0 17.32 5z"></path></svg><DiscordElapsed /></span>
               </div>
             </div>
@@ -201,8 +214,8 @@ export default function SurfacesBento() {
           </div>
         </article>
 
-        <article className="bento-card bento-sessions">
-          <SessionPreview sessions={activity?.sessions || []} title={t("surfaces.sessions.title", "Active sessions")} />
+        <article className="bento-card bento-sessions" data-reveal-item="card">
+          <SessionPreview sessions={activity.sessions} title={t("surfaces.sessions.title", "Active sessions")} />
           <div>
             <h3>{t("surfaces.sessions.title", "Active sessions")}</h3>
             <p>{t("surfaces.sessions.body", "See which model is working on each task across your devices.")}</p>
