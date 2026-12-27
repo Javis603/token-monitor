@@ -2243,6 +2243,8 @@ function ghostTopologyNodeHtml(withBar) {
 
 function renderWorkPanel(overview) {
   if (!els.workPanel) return;
+  const incompleteKey = overview?.sessionsIncomplete && fixedPeriodRangesApi.isDay(state.periodKey)
+    ? 'dashboard.day.incomplete' : 'sessions.incomplete';
   const allSessions = overview?.sessions || [];
   const runningSessions = allSessions.filter((s) => s.activityState === 'running' || s.activityState === 'waiting');
 
@@ -2346,7 +2348,7 @@ function renderWorkPanel(overview) {
     const workspaces = overview?.workspaces || [];
     if (workspaces.length === 0) {
       lastWorkStructureSig = '';
-      if (overview?.sessionsIncomplete) els.workPanel.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t('sessions.incomplete'))}</div>`;
+      if (overview?.sessionsIncomplete) els.workPanel.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t(incompleteKey))}</div>`;
       else showWorkEmpty('dashboard.work.emptyWorkspaces');
       return;
     }
@@ -2433,12 +2435,12 @@ function renderWorkPanel(overview) {
 
   const list = state.workMode === 'running' ? runningSessions : allSessions;
   const incompleteFooter = state.workMode === 'sessions' && overview?.sessionsIncomplete
-    ? `<div class="dash-quotas-empty">${escapeHtml(t('sessions.incomplete'))}</div>`
+    ? `<div class="dash-quotas-empty">${escapeHtml(t(incompleteKey))}</div>`
     : '';
   if (list.length === 0) {
     lastWorkStructureSig = '';
     const emptyKey = state.workMode === 'running' ? 'dashboard.work.emptyRunning' : 'dashboard.work.emptySessions';
-    if (overview?.sessionsIncomplete) els.workPanel.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t('sessions.incomplete'))}</div>`;
+    if (overview?.sessionsIncomplete) els.workPanel.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t(incompleteKey))}</div>`;
     else showWorkEmpty(emptyKey);
     return;
   }

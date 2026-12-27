@@ -277,7 +277,7 @@ const {
   normalizeArchivedClientUsage,
   pruneArchivedClientUsage
 } = require('../shared/usage/clientUsageArchive');
-const { sessionUsageArchiveDate } = require('../shared/usage/sessionUsageArchive');
+const { applySessionDayArchive, sessionUsageArchiveDate } = require('../shared/usage/sessionUsageArchive');
 const {
   createSessionUsageArchiveStore,
   sessionUsageArchiveDatabasePath
@@ -285,7 +285,7 @@ const {
 const { createUsageTransform, usageTransformSettings } = require('../shared/usage/usageTransform');
 const { createUsageHost, terminateUsageHostSubprocesses, whenUsageHostsIdle } = require('../shared/usage/usageHost');
 const { clearDailyHistoryArchive } = require('../shared/dailyHistoryArchive');
-const { aggregateDevices, aggregateHistory, isPeriodExpired, normalizePeriod } = require('../shared/usage');
+const { aggregateDevices, aggregateHistory, emptyPeriod, isPeriodExpired, normalizePeriod, projectRollupFromSessions } = require('../shared/usage');
 const {
   HUB_RESPONSE_HEADER,
   HUB_RESPONSE_MINIMAL,
@@ -7378,6 +7378,40 @@ function createDashboardWindow({ playRecap = false, day = '' } = {}) {
   return win;
 }
 
+// A warm restart can restore totals before the first full scan. Reuse only
+// archived day slices, never the session's Month or All Time counts.
+const archivedDayByRuntime = new WeakMap();
+
+function archivedLocalDay(day, history) {
+  if (!history || settings.sessionUsageArchiveEnabled === false || settings.historyEnabled === false
+    || day >= fixedPeriodRangesApi.localDayKey()) return null;
+  const row = history.daily?.find(entry => entry.date === day);
+  if (!row?.tokens && !row?.cost) return null;
+  // Publications clone History even on limits-only updates. Keep just the
+  // selected closed day while this runtime and its accounting still match.
+  const key = JSON.stringify([day, row.tokens, row.cost, settings.clients, settings.projectsEnabled, history.timeZone]);
+  const cached = archivedDayByRuntime.get(deviceRuntimeHandle);
+  if (cached?.key === key) return cached.period;
+  let archive;
+  try {
+    archive = sessionUsageArchiveStore.snapshot({ strict: true });
+  } catch (error) {
+    console.log(`[dashboard] archived day read failed: ${error?.message || error}`);
+    return null;
+  }
+  const restored = applySessionDayArchive({
+    nativeRangeWindows: { [day]: { start: day, end: day } },
+    nativeRanges: { [day]: emptyPeriod() }
+  }, archive, { canonical: true, activeClients: settings.clients });
+  let period = restored.nativeRanges[day];
+  // A retained subset must not replace the complete History total.
+  if (period.totalTokens !== row.tokens || Math.abs(period.costUsd - (row.cost ?? 0)) > 0.0000005) period = null;
+  else period.projects = settings.projectsEnabled === false ? {} : projectRollupFromSessions(period.sessions);
+  // Cache a mismatch too, or every new snapshot replays the whole archive again.
+  if (deviceRuntimeHandle) archivedDayByRuntime.set(deviceRuntimeHandle, { key, period });
+  return period;
+}
+
 async function getSyncedFixedPeriod(snapshotId, source, selection, request) {
   const stats = rendererSnapshots.get(snapshotId, source);
   if (mode === 'local' && fixedPeriodRangesApi.isDay(selection)) {
@@ -7391,6 +7425,7 @@ async function getSyncedFixedPeriod(snapshotId, source, selection, request) {
     if (!period && stats.periodWindows?.today?.key === selection && selection === fixedPeriodRangesApi.localDayKey()) {
       period = stats.periods.today;
     }
+    if (!period && localDevice?.history) period = archivedLocalDay(selection, localDevice.history);
     if (!period) return null;
     const input = { periods: { [selection]: period }, devices: [] };
     const visible = settings.sessionTitlesEnabled === false ? withoutSessionTitleStats(input) : input;
