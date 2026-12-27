@@ -7,6 +7,7 @@ import charts from "../../src/electron/renderer/usageCharts.js";
 import view from "../../src/electron/renderer/leaderboardView.js";
 import catalog from "../../src/shared/clientCatalog.js";
 import compactTokens from "../../src/shared/compactTokens.js";
+import githubProfileUrl from "../../src/shared/githubProfileUrl.js";
 import currency from "../../src/shared/currency.js";
 import vendors from "../../src/shared/vendorPresentation.js";
 import { addressOf, pinProfile, profileLogin, validId } from "./leaderboardAddress.js";
@@ -674,7 +675,7 @@ const TOTALS = ["dashboard.stat.totalTokens", "dashboard.stat.totalCost", "dashb
 /** What the calendar adds up to, below it. */
 const DAY_FIGURES = ["trends.activeDays", "trends.currentStreak", "trends.longestStreak", "trends.peakDay"];
 /** The name on GitHub, with the mark from the page's header. */
-const githubLink = ({ id, login }) => h("a", { href: `${LEADERBOARD_API}/github/${id}`, rel: "noopener", "aria-label": `GitHub @${login}` }, document.querySelector(".nav-github-link svg").cloneNode(true), `@${login}`);
+const githubLink = ({ login }) => h("a", { href: githubProfileUrl(login), rel: "noopener", "aria-label": `GitHub @${login}` }, document.querySelector(".nav-github-link svg").cloneNode(true), `@${login}`);
 
 const totalList = (values) => h("dl", { class: "lb-total" }, TOTALS.map((label, index) => h("div", {}, h("dd", {}, values[index]), h("dt", {}, app(label)))));
 

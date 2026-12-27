@@ -1,5 +1,6 @@
 // The maintainer's review desk: who is held back, why, and the two decisions. Plain
 // pages without scripts, behind the same GitHub sign-in as everyone's account page.
+import githubProfileUrl from '../../src/shared/githubProfileUrl.js';
 import catalog from '../../src/shared/clientCatalog.js';
 import { purgePublic } from './account.js';
 import { requireSameOrigin, signedInUser, toGitHub } from './auth.js';
@@ -131,11 +132,12 @@ async function accountReview(db, id, now, notice) {
   const devices = new Set(usage.results.map(row => row.source)).size;
   const uploads = JSON.parse(account.upload_log).slice(-10).reverse();
   const flagged = days.filter(day => day.flagged).reverse();
+  const github = githubProfileUrl(account.login);
   const held = account.status !== 'ok';
   const fact = (label, value) => `<div><dt>${label}</dt><dd>${value}</dd></div>`;
   const button = (action, label, kind) => `<button class="${kind}" name="action" value="${action}">${label}</button>`;
 
-  return shell(account.login, `<header><a href="/review">‹ 審核</a><a href="/github/${account.id}" target="_blank" rel="noopener">GitHub ↗</a></header>
+  return shell(account.login, `<header><a href="/review">‹ 審核</a>${github ? `<a href="${github}" target="_blank" rel="noopener">GitHub ↗</a>` : ''}</header>
 ${notice ? `<p class="notice" role="alert">${notice}</p>` : ''}
 <div class="who">${face(account.id)}<div><h1>${escape(account.name || account.login)}</h1><p class="dim">@${escape(account.login)}</p></div><span class="${{ ok: 'good', review: 'warn', hidden: 'bad' }[account.status]}">${STATUS[account.status]}</span></div>
 <dl class="facts">${fact('累計', compact(account.all_t))}${fact('成本', money(account.all_c))}${fact(held ? '上榜後總榜' : '總榜', `第 ${above.results[0].n + 1}`)}${fact('使用天數', days.length)}${fact('裝置', devices)}${fact('加入', ago(account.created_at, now))}</dl>

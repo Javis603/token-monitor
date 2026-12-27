@@ -1,5 +1,6 @@
 // Everything a visitor can read without signing in. Rows are built field by field:
 // never spread an account row into a response.
+import githubProfileUrl from '../../src/shared/githubProfileUrl.js';
 import { HttpError } from './http.js';
 import { BOARD_FORMAT, PART_SIZE, PERIODS, SORTS, rankSlot, trendColumn } from './boards.js';
 import { loadPrices } from './prices.js';
@@ -236,18 +237,13 @@ export async function getMix(url, db, kind) {
     rows: row ? JSON.parse(row.data).map(item => ({ ...item, cost: dollars(item.cost) })) : [] };
 }
 
-// Resolve only when someone follows the external link. A saved login may now
-// belong to a different GitHub account. Never redirect to a URL supplied by an API.
-export async function githubProfile(id) {
-  const response = await fetch(`https://api.github.com/user/${id}`, {
-    headers: { accept: 'application/vnd.github+json', 'user-agent': 'token-monitor-leaderboard' },
-    redirect: 'manual', signal: AbortSignal.timeout(10_000)
-  }).catch(() => null);
-  if (response?.status === 404) throw new HttpError(404, 'not_found');
-  if (!response?.ok) throw new HttpError(502, 'github_unavailable');
-  const user = await response.json().catch(() => null);
-  if (user?.id !== id || typeof user.login !== 'string' || !/^[a-z\d][a-z\d_-]{0,49}$/i.test(user.login)) throw new HttpError(502, 'github_unavailable');
-  return new Response(null, { status: 302, headers: { location: `https://github.com/${user.login}`, 'cache-control': 'no-store' } });
+// Released Apps still open /github/:id. Only redirect for a public profile,
+// and look up its saved login again on each visit in case it changes.
+export async function githubProfile(id, db) {
+  const account = await db.prepare(`SELECT login ${BY_ID} AND by_month <> '{}'`).bind(id).first();
+  const location = githubProfileUrl(account?.login);
+  if (!location) throw new HttpError(404, 'not_found');
+  return new Response(null, { status: 302, headers: { location, 'cache-control': 'no-store' } });
 }
 
 export async function getPerson(id, db, now) {

@@ -68,16 +68,19 @@ test('the renderer channel runs only listed actions and passes on a code, not th
   assert.deepEqual(await call('preview'), { ok: false, code: 'unavailable' });
 });
 
-test('desktop profile actions only accept a positive GitHub id', async (t) => {
+test('desktop profiles use the numeric ID internally and only open valid GitHub logins externally', async (t) => {
   const { call, requests, opened } = connect(t, 'https://board.example');
   for (const id of [0, -1, 'ann', '3', 2 ** 53]) {
     await call('person', id);
-    await call('openProfile', id);
+  }
+  for (const login of [3, null, ['ann'], '', '../settings', 'ann/repo', 'a?b', 'a#b', 'https://other.example']) {
+    await call('openProfile', login);
   }
   await call('person', 3);
-  await call('openProfile', 3);
+  await call('openProfile', '12345');
+  await call('openProfile', 'New-name');
   assert.deepEqual(requests, ['https://board.example/v1/profiles/3']);
-  assert.deepEqual(opened, ['https://board.example/github/3']);
+  assert.deepEqual(opened, ['https://github.com/12345', 'https://github.com/New-name']);
 });
 
 test('personal rankings only show a trend recorded for the selected period', () => {
@@ -228,6 +231,7 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
     join: async (choice) => { page.joined = choice; return page.join ? page.join(choice) : calls.status(); },
     setPace: async seconds => { page.pace = seconds; return calls.status(); },
     refresh: () => page.refresh ? page.refresh() : calls.status(),
+    openProfile: async login => { page.githubLogin = login; },
     person: async id => { page.requested = id; return page.person; },
     signOut: async () => { page.signedOut = true; return { ...await calls.status(), phase: 'signed_out' }; },
     async board({ offset, following, refresh }) {
@@ -328,6 +332,8 @@ test('the profile request and follow button stay with the id on the selected row
   await page.settle();
   assert.equal(page.requested, 3);
   assert.match(page.panel.textContent, /@renamed/);
+  page.panel.querySelector('.leaderboard-github').fire('click');
+  assert.equal(page.githubLogin, 'renamed');
   page.panel.querySelector('.leaderboard-follow').fire('click');
   assert.equal(page.saved, '[3]');
 });

@@ -87,13 +87,13 @@ To take a new price at once, run `npm run update:prices`, read the change and de
 | `GET /v1/profiles/:id`, `GET /v1/people?ids=`, `GET /v1/search?q=` | Anyone | Profile by GitHub ID, followed people with board totals (up to 200 distinct IDs, otherwise HTTP 400), name search |
 | `GET /token-monitor/u/:login` | Anyone | Website origin only. HTML and social metadata for a unique public GitHub login, ignoring case |
 | `GET /token-monitor/u/:login/:id.png` | Anyone | Website origin only. Social preview for a unique public login matching the GitHub ID |
-| `GET /github/:id` | Anyone | Resolve the current GitHub username by ID and redirect to the profile |
+| `GET /github/:id` | Anyone | Redirect older Apps to the saved GitHub login of a public profile, or return 404 |
 | `GET /v1/tools`, `GET /v1/models` | Anyone | Totals by tool and model, rebuilt hourly |
 | `GET /v1/model-names` | App | Public model names. The App never uploads any other name |
 
 `HEAD` is answered wherever `GET` is, and `OPTIONS` everywhere, for browsers on another site. Any other method gets `405` and an `Allow` header.
 
-Website links use `/token-monitor/u/<GitHub login>`. A direct visit resolves the login recorded at sign-in, so a renamed account’s old link may stop working or point to a new owner. Ambiguous names return 404. In-app navigation, follows, nearby rankings and moderation use GitHub IDs. Rank history and best rank are available only for the month and all-time rankings.
+Website links use `/token-monitor/u/<GitHub login>`. A direct visit resolves the login recorded at sign-in, so a renamed account’s old link may stop working or point to a new owner. Ambiguous names return 404. External GitHub links open the displayed username directly. It updates when the person signs in to the App again, so a link can be stale after a rename. In-app navigation, follows, nearby rankings and moderation use GitHub IDs. Rank history and best rank are available only for the month and all-time rankings.
 
 An upload is `{ offset, sources: [{ id, allTime?, days: [{ date, tools, models }] }] }`. `offset` is minutes east of UTC and `id` is a 32-digit hash, never a device name. Row layouts are at the top of `src/usage.js`.
 

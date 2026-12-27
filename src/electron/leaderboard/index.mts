@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { IpcMain, IpcMainInvokeEvent } from 'electron';
+import githubProfileUrl from '../../shared/githubProfileUrl.js';
 import credentialStore from '../../shared/credentialStore.js';
 import { createLeaderboardService, type BoardQuery, type JoinChoice, type Membership, type ServiceOptions } from './service.mts';
 
@@ -92,7 +93,10 @@ export function connectLeaderboard({ url, userData, fetch: request, ipcMain, ope
     board: (query: BoardQuery) => service?.board(query),
     person: (id) => isAccountId(id) ? service?.person(id) : undefined,
     avatar: (id) => avatar(request, id),
-    openProfile: (id) => url && isAccountId(id) ? openExternal(`${url}/github/${id}`) : undefined,
+    openProfile: (login) => {
+      const profile = githubProfileUrl(login);
+      if (service && profile) return openExternal(profile);
+    },
     join: async (choice: JoinChoice) => { await service?.join(choice); return currentStatus(); },
     cancelJoin: () => service?.cancelJoin(),
     setDeviceIncluded: async (source, included) => { await service?.setDeviceIncluded(String(source), included === true); return currentStatus(); },

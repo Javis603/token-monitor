@@ -732,24 +732,40 @@ test('reassigned logins keep distinct profiles, neighbours and review targets by
   assert.equal((await get('board?near=1')).status, 404);
 });
 
-test('external GitHub links resolve the current login for the selected id without credentials', async (t) => {
+test('older Apps open the public login by ID without contacting GitHub', async (t) => {
   const service = await createService(t);
-  const replies = [Response.json({ id: 1, login: 'new-name', html_url: 'https://wrong.example' }),
-    Response.json({ id: 2, login: 'old-name' }), Response.json({ id: 1, login: ['other'] }),
-    new Response('not JSON'), Response.redirect('https://other.example/'), new Response(null, { status: 404 })];
-  const lookup = t.mock.method(globalThis, 'fetch', async () => replies.shift());
-  const open = () => service.call('GET', '/github/1');
+  const key = await service.join(1, '12345', A);
+  const open = (id = 1) => service.call('GET', `/github/${id}`);
+  const unshared = await open();
+  await service.upload(key, [source(A, usage(1000))]);
+  const lookup = t.mock.method(globalThis, 'fetch', async () => { throw new Error('GitHub unavailable'); });
   const result = await open();
-  assert.equal(result.headers.get('location'), 'https://github.com/new-name');
+  assert.equal(result.status, 302);
+  assert.equal(result.headers.get('location'), 'https://github.com/12345');
+  assert.equal(unshared.status, 404, 'no shared history');
   assert.equal(result.headers.get('cache-control'), 'no-store');
-  const [url, init] = lookup.mock.calls[0].arguments;
-  assert.equal(url, 'https://api.github.com/user/1');
-  assert.equal(new Headers(init.headers).has('authorization'), false);
-  assert.equal(init.redirect, 'manual');
-  for (let i = 0; i < 4; i++) assert.equal((await open()).status, 502);
-  assert.equal((await open()).status, 404);
-  assert.equal((await service.call('GET', '/github/old-name')).status, 404);
-  assert.equal(lookup.mock.callCount(), 6);
+  assert.equal((await open('old-name')).status, 404);
+  assert.equal((await open(2)).status, 404);
+  const update = service.db.sqlite.prepare('UPDATE accounts SET login = ?, status = ? WHERE id = 1');
+  update.run('New-name', 'ok');
+  assert.equal((await open()).headers.get('location'), 'https://github.com/New-name');
+  for (const [login, status] of [['New-name', 'review'], ['New-name', 'hidden'], ['bad/name', 'ok']]) {
+    update.run(login, status);
+    const off = await open();
+    assert.equal(off.status, 404);
+    assert.equal(off.headers.get('location'), null);
+    assert.equal(off.headers.get('cache-control'), 'no-store');
+  }
+  assert.equal(lookup.mock.callCount(), 0);
+});
+
+test('the review desk links directly to the displayed GitHub login while decisions use the account ID', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, '12345', A);
+  await service.upload(key, [source(A, usage(600e9))]);
+  const { opened } = await service.review(1);
+  assert.ok(opened.text.includes('href="https://github.com/12345"'));
+  assert.ok(opened.text.includes('name="id" value="1"'));
 });
 
 test('following keeps the board totals and rejects oversized lists instead of truncating them', async (t) => {
