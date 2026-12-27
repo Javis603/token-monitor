@@ -611,7 +611,6 @@ function dayLabel(date) {
   return new Date(`${date}T00:00:00Z`).toLocaleDateString(locale(), { month: "short", day: "numeric", timeZone: "UTC" });
 }
 
-const joinedMonth = (month) => new Date(`${month}-01T00:00:00Z`).toLocaleDateString(locale(), { year: "numeric", month: "long", timeZone: "UTC" });
 function monthLabel({ label }) {
   return new Date(`${label.slice(0, 7)}-01T00:00:00Z`).toLocaleDateString(locale(), { month: "short", timeZone: "UTC" });
 }
@@ -782,7 +781,7 @@ function paintPerson() {
   const difference = own && standing && !mine ? standing[state.sort] - own[state.sort] : 0;
   const focused = holder.contains(document.activeElement) ? document.activeElement.dataset.focus || document.activeElement.dataset.id : "";
   put(holder, close,
-    h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, nameOf(detail), liveNote(detail)), h("p", {}, githubLink(detail), h("span", {}, app("leaderboard.joined", { month: joinedMonth(detail.joined) })))), totalList([tokens(totals.tokens), cost(totals.cost), tokens(totals.messages)]), actions),
+    h("header", { class: "lb-profile" }, face, h("div", {}, h("h2", {}, nameOf(detail), liveNote(detail)), h("p", {}, githubLink(detail))), totalList([tokens(totals.tokens), cost(totals.cost), tokens(totals.messages)]), actions),
     h("div", { class: "lb-now" }, h("div", { class: "lb-standing" },
       h("div", {}, h("span", {}, title()), h("strong", {}, standing ? count(standing.rank) : "—", standing ? h("small", {}, `/ ${count(standing.people)}`) : null, standing?.move ? move(standing.move) : null)),
       SORTS.map(id => h("div", {}, h("span", {}, app(`leaderboard.sort.${id}`)), h("b", {}, standing ? amount(standing, id) : "—"))),

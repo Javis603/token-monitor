@@ -211,7 +211,7 @@ html:has(#lbPerson[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .lb-close button::before { content: ""; display: block; height: 100%; background: linear-gradient(currentColor 0 0) center / 13px 1.6px no-repeat, linear-gradient(currentColor 0 0) center / 1.6px 13px no-repeat; transform: rotate(45deg); }
 .lb-profile { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 16px 20px; padding: 20px 34px 24px 0; }
 .lb-profile h2 { margin: 0; font-size: clamp(26px, 3vw, 32px); line-height: 1.2; overflow-wrap: anywhere; }
-.lb-profile h2 + p { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; margin: 5px 0 0; color: var(--ink-mute); font-size: 14.5px; }
+.lb-profile h2 + p { display: flex; margin: 5px 0 0; font-size: 14.5px; }
 .lb-profile p a { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-soft); transition: color 0.15s; }
 .lb-profile p a:hover { color: var(--ink); }
 .lb-profile p svg { flex: none; width: 16px; height: 16px; }

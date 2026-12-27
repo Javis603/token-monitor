@@ -327,11 +327,11 @@ test('following keeps the GitHub id, which stays the same when a login changes',
 
 test('the profile request and follow button stay with the id on the selected row', async (t) => {
   const page = await openBoard(t);
-  page.person = personPage({ id: 3, login: 'renamed' });
+  page.person = personPage({ id: 3, name: 'Alex', login: 'renamed', joined: '2026-12' });
   page.rows()[2].fire('click');
   await page.settle();
   assert.equal(page.requested, 3);
-  assert.match(page.panel.textContent, /@renamed/);
+  assert.equal(page.panel.querySelector('.leaderboard-who').textContent, 'Alex@renamed');
   page.panel.querySelector('.leaderboard-github').fire('click');
   assert.equal(page.githubLogin, 'renamed');
   page.panel.querySelector('.leaderboard-follow').fire('click');

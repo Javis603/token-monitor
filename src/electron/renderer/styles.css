@@ -13185,8 +13185,7 @@ button[data-icon=""]::before { content: none; }
 :is(.leaderboard-bar, .leaderboard-sent-row) > .dot { justify-self: center; }
 .leaderboard-bar u { height: 5px; overflow: hidden; border-radius: 3px; background: rgba(var(--overlay-rgb), 0.08); }
 .leaderboard-bar u i { display: block; height: 100%; border-radius: 3px; background: color-mix(in srgb, var(--leaderboard-tool) 58%, light-dark(#a0a0a0, var(--text))); }
-.leaderboard-who > span { display: flex; flex-wrap: wrap; gap: 0 10px; }
-.leaderboard-panel .leaderboard-github { display: inline-flex; align-items: center; gap: 5px; padding: 0; color: inherit; font: inherit; }
+.leaderboard-panel .leaderboard-github { display: inline-flex; justify-self: start; align-items: center; gap: 5px; padding: 0; color: inherit; font: inherit; }
 .leaderboard-panel .leaderboard-github:hover { color: var(--text); }
 .leaderboard-github .about-settings-github-mark { width: 12px; height: 12px; }
 .leaderboard-heatmap .heat { cursor: pointer; transition: opacity 0.2s; }
