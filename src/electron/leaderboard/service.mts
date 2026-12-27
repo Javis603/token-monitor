@@ -391,11 +391,11 @@ export function createLeaderboardService(options: ServiceOptions) {
       const base = { period: String(period), sort: String(sort), ...(refresh ? { refresh: '1' } : {}) };
       const read = (path: string, query: Record<string, string>) =>
         call(`${path}?${new URLSearchParams({ ...base, ...query })}`, { authorized: false });
-      const login = key && member?.login;
+      const id = key && status().id;
       const list = (query: Record<string, string> = {}) => read('/v1/board', { offset: String(offset), ...query });
-      const place = (query: Record<string, string> = {}) => read('/v1/board', { near: login || '', ...query })
+      const place = (query: Record<string, string> = {}) => read('/v1/board', { near: String(id), ...query })
         .catch(error => { if (error.status === 404) return null; throw error; });
-      const near = login && !offset ? place() : null;
+      const near = id && !offset ? place() : null;
       let [page, mine] = await Promise.all([
         scope === 'near' ? near : scope === 'following' ? read('/v1/people', { ids: following.join(',') }) : list(),
         near
@@ -410,7 +410,7 @@ export function createLeaderboardService(options: ServiceOptions) {
       return { version: page?.version, builtAt: page?.builtAt || mine?.builtAt || 0, rows: page?.rows || [], people: page?.people || mine?.people || 0, tokens: page?.tokens || 0, cost: page?.cost || 0, near: mine?.rows || [] };
     },
 
-    person: (login: string) => call(`/v1/people/${encodeURIComponent(login)}`, { authorized: false }),
+    person: (id: number) => call(`/v1/profiles/${id}`, { authorized: false }),
 
     /** Exactly what joining would send for each device, for the person to check first. */
     async preview() {

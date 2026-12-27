@@ -7508,9 +7508,9 @@ function renderHomeLimitModule() {
   // Low-limit colour is opt-in in every layout; the reading and meter length
   // already show how much is left.
   const highlightLow = state.settings?.showHomeLimitBars === true;
-  function applyWarning(metric, value, remainingPercent) {
+  function applyWarning(metric, value, window) {
     if (!highlightLow) return;
-    const warning = homeOverviewApi.limitWarning(remainingPercent);
+    const warning = homeOverviewApi.limitWarning(homeOverviewApi.limitStatusPercent(window));
     if (warning === 'exhausted') {
       value.classList.add('home-limit-value-critical');
       metric.classList.add('is-exhausted');
@@ -7608,7 +7608,7 @@ function renderHomeLimitModule() {
         value.setAttribute('data-limit-motion-value', String(readingPercent));
         value.setAttribute('data-limit-motion-text', value.textContent);
       }
-      applyWarning(metric, value, remainingPercent);
+      applyWarning(metric, value, window);
       // An untouched window needs no attention, so it steps back.
       if (remainingPercent === 100 && !fixedValue) metric.classList.add('is-untouched');
       let reading = value;
@@ -7618,15 +7618,15 @@ function renderHomeLimitModule() {
         reading.className = 'home-limit-window-value';
         reading.append(value, info);
       }
-      // Money and fixed labels retain a remaining meter; only percentage
-      // labels follow the global used/remaining display preference.
+      // Plugin percentage meters follow the display mode while Home keeps
+      // their balance labels in money.
       const meterPercent = window.showMeter !== false ? remainingPercent : null;
       if (meterPercent != null) {
         // A groove whose fill brightens toward a lit tail. The ghost is the
         // just-used chunk while it drains (limits/homeMotion.js).
         const track = document.createElement('div');
         track.className = 'home-limit-track';
-        const percentUsed = showUsed && !fixedValue;
+        const percentUsed = showUsed && (!fixedValue || window.creditsDisplay === 'percent');
         const fillPercent = Math.max(0, Math.min(100, limitFillPercent(meterPercent, null, percentUsed)));
         track.setAttribute('data-limit-fill', String(fillPercent));
         track.style.setProperty('--home-limit-fill', `${fillPercent}%`);
@@ -7736,7 +7736,7 @@ function renderClassicHomeLimits(module, body, rows, showBars, applyWarning) {
       value.className = 'home-list-value';
       value.textContent = window.value || formatHomeLimitWindowValue(window, showUsed);
       const remainingPercent = optionalFiniteNumber(window.remainingPercent);
-      applyWarning(metric, value, remainingPercent);
+      applyWarning(metric, value, window);
       const info = limitWindowsView.limitDetailInfoNode(window.detailEntries);
       if (info) {
         const right = document.createElement('span');
@@ -7747,10 +7747,9 @@ function renderClassicHomeLimits(module, body, rows, showBars, applyWarning) {
         line.append(label, value);
       }
       metric.append(line);
-      // Money and fixed labels retain a remaining meter; only percentage
-      // labels follow the global used/remaining display preference.
       if (showBars && window.showMeter !== false && remainingPercent != null) {
-        const fillPercent = limitFillPercent(remainingPercent, null, showUsed && !isCreditsWindow(window) && !window.value);
+        const percentUsed = showUsed && (window.creditsDisplay === 'percent' || (!isCreditsWindow(window) && !window.value));
+        const fillPercent = limitFillPercent(remainingPercent, null, percentUsed);
         const tone = window.kind === 'session' || window.kind === 'daily' ? 0.95 : 0.68;
         const meter = limitWindowsView.limitMeterNode(row.color, fillPercent, tone);
         meter.setAttribute('aria-hidden', 'true');
@@ -17548,9 +17547,34 @@ const recapInvite = window.TokenMonitorRecapInvite.create({
   cardPicture: recapPicture('recapCardPicture'),
   cardPlay: document.getElementById('recapCardPlay'),
   cardDismiss: document.getElementById('recapCardDismiss'),
-  api: window.tokenMonitor.recap,
+  present(kind) {
+    const board = kind === 'leaderboard';
+    const dialog = document.getElementById('recapInvite');
+    dialog.setAttribute('aria-describedby', board ? 'recapInviteCopy leaderboardInvitePrivacy' : 'recapInviteCopy');
+    for (const root of [dialog, els.recapCard]) {
+      root.classList.toggle('leaderboard-invite', board);
+      for (const label of root.querySelectorAll('[data-recap-key]')) {
+        label.dataset.i18n = board ? label.dataset.leaderboardKey : label.dataset.recapKey;
+        label.textContent = t(label.dataset.i18n);
+      }
+    }
+  },
+  api: {
+    due: window.tokenMonitor.widgetInvite.due,
+    leaderboardShown: window.tokenMonitor.widgetInvite.leaderboardShown,
+    onSettled: window.tokenMonitor.widgetInvite.onSettled,
+    open(kind) {
+      if (kind === 'leaderboard') openViewFromTray('leaderboard');
+      else void window.tokenMonitor.recap.open();
+    },
+    later: window.tokenMonitor.recap.later,
+    seen(kind) {
+      if (kind === 'leaderboard') window.tokenMonitor.widgetInvite.dismissLeaderboard();
+      else window.tokenMonitor.recap.seen();
+    }
+  },
   isClear: () => Boolean(state.stats) && visibleStatsSurface() === 'main' && !isSettingsPanelOpen() && !document.querySelector(':modal, :popover-open'),
-  historySource: () => JSON.stringify([state.settings?.hubMode, state.settings?.hubUrl, state.settings?.historyEnabled])
+  historySource: () => JSON.stringify([state.settings?.hubMode, state.settings?.hubUrl, state.settings?.historyEnabled, state.settings?.hiddenViews])
 });
 
 function renderStatsUpdate() {

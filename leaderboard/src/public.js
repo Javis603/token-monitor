@@ -1,5 +1,6 @@
 // Everything a visitor can read without signing in. Rows are built field by field:
 // never spread an account row into a response.
+import githubProfileUrl from '../../src/shared/githubProfileUrl.js';
 import { HttpError } from './http.js';
 import { BOARD_FORMAT, PART_SIZE, PERIODS, SORTS, rankSlot, trendColumn } from './boards.js';
 import { loadPrices } from './prices.js';
@@ -175,26 +176,27 @@ function usageOf({ t, c, m }, [input, output, cacheRead, cacheWrite, unclassifie
   };
 }
 
-const BY_LOGIN = "FROM accounts WHERE login_key = ? AND status = 'ok' ORDER BY signed_in_at DESC LIMIT 1";
+const BY_ID = "FROM accounts WHERE id = ? AND status = 'ok'";
 
 export async function getBoard(url, db, now) {
   const period = checkPeriod(url.searchParams.get('period') || 'month');
   const sort = checkSort(url.searchParams.get('sort') || 'tokens');
   const offset = Number(url.searchParams.get('offset') || 0);
   if (!Number.isSafeInteger(offset) || offset < 0) throw new HttpError(400, 'invalid_offset');
-  const login = url.searchParams.get('near');
-  const account = login && await db.prepare(`SELECT id ${BY_LOGIN}`).bind(login.toLowerCase()).first();
-  const near = account?.id;
+  const value = url.searchParams.get('near');
+  const near = value === null ? null : Number(value);
+  if (value !== null && (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(near))) throw new HttpError(400, 'invalid_near');
   const { version, boards: [parts] } = await readRankings(db, [boardQuery(db, period, sort, offset, near)]);
   if (!parts.length) return { period, sort, builtAt: null, version: 0, people: 0, rows: [] };
-  if (login && (!near || parts[0].target === null)) throw new HttpError(404, 'not_ranked');
   const target = parts[0].target;
-  const rows = selectRows(parts, near ? { first: target - NEAR, end: target + NEAR + 1 }
+  const selected = target === null ? [] : selectRows(parts, near ? { first: target - NEAR, end: target + NEAR + 1 }
     : { first: target, end: target + PAGE });
+  const rows = await hydrate(db, selected, { period, sort }, now);
+  // An upload can put the target in review while its rank is still published.
+  if (near && !rows.some(row => row.id === near)) throw new HttpError(404, 'not_ranked');
   return {
     period, sort, builtAt: parts[0].built_at, version, people: sum(parts, 'n'),
-    tokens: sum(parts, 'tokens'), cost: dollars(sum(parts, 'cost')),
-    rows: await hydrate(db, rows, { period, sort }, now)
+    tokens: sum(parts, 'tokens'), cost: dollars(sum(parts, 'cost')), rows
   };
 }
 
@@ -203,14 +205,19 @@ export async function getBoard(url, db, now) {
 export async function getPeople(url, db, now) {
   const period = checkPeriod(url.searchParams.get('period') || 'month');
   const sort = checkSort(url.searchParams.get('sort') || 'tokens');
-  const wanted = new Set((url.searchParams.get('ids') || '').split(',').slice(0, MOST_FOLLOWED).map(Number));
-  const ids = [...wanted].filter(id => Number.isSafeInteger(id) && id > 0);
+  const wanted = new Set((url.searchParams.get('ids') || '').split(',').map(Number).filter(id => Number.isSafeInteger(id) && id > 0));
+  if (wanted.size > MOST_FOLLOWED) throw new HttpError(400, 'too_many_ids');
+  const ids = [...wanted];
   const bulk = ids.length > INDEXED_FOLLOWS;
   const query = bulk ? followedParts(db, period, sort, ids) : peopleQuery(db, period, sort, ids);
-  const { builtAt, boards: [results] } = await readRankings(db, [query]);
+  // The headline describes the whole ranking, even when this reader has no nearby rank.
+  const totals = db.prepare('SELECT sum(people) AS people, sum(tokens) AS tokens, sum(cost) AS cost FROM boards WHERE key GLOB ? AND sort = ?')
+    .bind(period + ':*', sort);
+  const { builtAt, boards: [results, [all]] } = await readRankings(db, [query, totals]);
   const rows = bulk ? selectRows(results, { followed: wanted })
     : results.map(row => ({ id: row.id, ...figures(row.rank, JSON.parse(row.stats)) }));
-  return { period, sort, builtAt, rows: await hydrate(db, rows, { period, sort }, now) };
+  return { period, sort, builtAt, people: all.people ?? 0, tokens: all.tokens ?? 0, cost: dollars(all.cost ?? 0),
+    rows: await hydrate(db, rows, { period, sort }, now) };
 }
 
 export async function search(url, db) {
@@ -230,11 +237,20 @@ export async function getMix(url, db, kind) {
     rows: row ? JSON.parse(row.data).map(item => ({ ...item, cost: dollars(item.cost) })) : [] };
 }
 
-export async function getPerson(login, db, now) {
+// Released Apps still open /github/:id. Only redirect for a public profile,
+// and look up its saved login again on each visit in case it changes.
+export async function githubProfile(id, db) {
+  const account = await db.prepare(`SELECT login ${BY_ID} AND by_month <> '{}'`).bind(id).first();
+  const location = githubProfileUrl(account?.login);
+  if (!location) throw new HttpError(404, 'not_found');
+  return new Response(null, { status: 302, headers: { location, 'cache-control': 'no-store' } });
+}
+
+export async function getPerson(id, db, now) {
   // Together, so usage that is held back meanwhile does not show.
-  const [{ results: [account] }, usage] = await db.batch([`${PERSON}, trend, all_time, created_at ${BY_LOGIN}`,
-    `source, month, data FROM usage WHERE account_id = (SELECT id ${BY_LOGIN})`]
-    .map(query => db.prepare(`SELECT ${query}`).bind(login.toLowerCase())));
+  const [{ results: [account] }, usage] = await db.batch([`${PERSON}, trend, all_time, created_at ${BY_ID}`,
+    `source, month, data FROM usage WHERE account_id = (SELECT id ${BY_ID})`]
+    .map(query => db.prepare(`SELECT ${query}`).bind(id)));
   if (!account || account.by_month === '{}') throw new HttpError(404, 'not_found');
   const { boards } = await readRankings(db, SORTS.flatMap(sort => PERIODS.map(period =>
     peopleQuery(db, period, sort, [account.id]))));

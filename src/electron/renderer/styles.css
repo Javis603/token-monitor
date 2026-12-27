@@ -4280,9 +4280,24 @@ input.tm-ui-input,
 .recap-invite > strong { font-size: 0.875rem; }
 .recap-invite > p { margin: 4px 0 14px; color: var(--muted); white-space: pre-line; }
 .recap-invite .settings-actions { justify-content: flex-end; }
+.leaderboard-invite-art, .leaderboard-invite-privacy, .leaderboard-invite canvas { display: none; }
+.leaderboard-invite .leaderboard-invite-art { display: block; object-fit: contain; }
+.leaderboard-invite > p { margin-bottom: 9px; color: var(--readable-muted); }
+.leaderboard-invite .leaderboard-invite-privacy {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin-bottom: 14px;
+  color: var(--readable-muted);
+  overflow-wrap: anywhere;
+}
+.leaderboard-invite-privacy svg { flex: none; margin-top: 2px; color: var(--chart-color); }
+.leaderboard-invite .recap-card-picture { width: 142px; height: 62px; margin: -5px 0 -5px -12px; }
+.leaderboard-invite .recap-card-copy > span::before { display: none; }
+.leaderboard-invite .recap-card-copy > span::after { content: ' →'; }
 @media (max-height: 320px) {
   .recap-invite { padding-top: 14px; }
-  .recap-invite-picture { display: none; }
+  .recap-invite .recap-invite-picture { display: none; }
 }
 /* What "Later" leaves at the top of Home. */
 .recap-card { position: relative; }
@@ -4333,7 +4348,7 @@ input.tm-ui-input,
 .recap-card-dismiss:hover { background: rgba(var(--overlay-rgb), 0.07); color: var(--text); }
 @media (max-width: 270px) {
   .recap-card-play { grid-template-columns: minmax(0, 1fr); }
-  .recap-card-play > .recap-picture { display: none; }
+  .recap-card-play > .recap-picture, .recap-card-play > .leaderboard-invite-art { display: none; }
 }
 .select-control-popup {
   box-sizing: border-box;
@@ -5750,10 +5765,14 @@ input.tm-ui-input:focus,
 .home-trend-date:last-child {
   text-align: right;
 }
-.home-activity-scroll {
-  width: 100%;
+.home-activity-scroll,
+.home-ghost-activity {
+  container-type: inline-size;
   min-height: 90px;
   margin-top: 1px;
+}
+.home-activity-scroll {
+  width: 100%;
   overflow-x: auto;
   overflow-y: hidden;
   cursor: default;
@@ -5779,6 +5798,12 @@ input.tm-ui-input:focus,
 .home-activity-canvas .dash-heatmap {
   display: block;
   overflow: visible;
+}
+.home-module-trends .dash-heatmap {
+  /* The canvas is at least one year wide, so only spare space scales the grid. */
+  --heatmap-width: attr(width px);
+  width: 100%;
+  height: auto;
 }
 .home-activity-canvas .heat {
   fill: rgba(var(--overlay-rgb), 0.03);
@@ -5831,6 +5856,15 @@ input.tm-ui-input:focus,
 .home-activity-canvas .heat-month {
   fill: rgba(var(--line-rgb), 0.5);
   font-size: 0.5625rem;
+}
+.home-module-trends .heat-month {
+  /* Cancel the SVG scale only when the panel is wider than the year. */
+  font-size: calc(0.5625rem * min(1, var(--heatmap-width) / 100cqw));
+}
+.home-module-trends .heat-month:last-child {
+  /* A new month can have just one column. Shift only the overhanging text. */
+  transform-box: fill-box;
+  translate: min(0px, var(--heatmap-width) - attr(x px) - 100%);
 }
 .home-activity-tooltip {
   position: fixed;
@@ -5943,8 +5977,6 @@ input.tm-ui-input:focus,
 /* The latest months sit at the end, as the live heatmap scrolls to them. */
 .home-ghost-activity {
   display: flex;
-  min-height: 90px;
-  margin-top: 1px;
   justify-content: flex-end;
   overflow: hidden;
 }
@@ -13130,7 +13162,8 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-panel .leaderboard-head .back-home-button { font-size: 0.75rem; }
 .leaderboard-updated { color: var(--muted); font-size: 0.6875rem; }
 .leaderboard-panel .leaderboard-link { padding: 4px 0; color: var(--readable-muted); font-size: 0.75rem; }
-.leaderboard-panel .leaderboard-link:hover { color: var(--text); }
+.leaderboard-panel .leaderboard-link:disabled { cursor: default; }
+.leaderboard-panel .leaderboard-link:enabled:hover { color: var(--text); }
 .leaderboard-identity { display: flex; align-items: center; gap: 11px; padding: 14px 0 13px; border-bottom: 1px solid var(--row-divider); }
 .leaderboard-who { display: grid; min-width: 0; gap: 1px; color: var(--muted); font-size: 0.75rem; }
 .leaderboard-who b { overflow: hidden; color: var(--text); font-size: 0.875rem; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
@@ -13153,8 +13186,7 @@ button[data-icon=""]::before { content: none; }
 :is(.leaderboard-bar, .leaderboard-sent-row) > .dot { justify-self: center; }
 .leaderboard-bar u { height: 5px; overflow: hidden; border-radius: 3px; background: rgba(var(--overlay-rgb), 0.08); }
 .leaderboard-bar u i { display: block; height: 100%; border-radius: 3px; background: color-mix(in srgb, var(--leaderboard-tool) 58%, light-dark(#a0a0a0, var(--text))); }
-.leaderboard-who > span { display: flex; flex-wrap: wrap; gap: 0 10px; }
-.leaderboard-panel .leaderboard-github { display: inline-flex; align-items: center; gap: 5px; padding: 0; color: inherit; font: inherit; }
+.leaderboard-panel .leaderboard-github { display: inline-flex; justify-self: start; align-items: center; gap: 5px; padding: 0; color: inherit; font: inherit; }
 .leaderboard-panel .leaderboard-github:hover { color: var(--text); }
 .leaderboard-github .about-settings-github-mark { width: 12px; height: 12px; }
 .leaderboard-heatmap .heat { cursor: pointer; transition: opacity 0.2s; }

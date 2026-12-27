@@ -24,6 +24,12 @@ From the repository root, run `node scripts/benchmark-leaderboard.js` to rebuild
 
 ## Deploy
 
+Before deploying or merging changes that enable profile links, proxy the website hostname through Cloudflare and verify that GitHub Pages serves the website and other projects over HTTPS with Full (strict) TLS. Keep the website route in `wrangler.toml` aligned with `SITE_URL`. A DNS-only record bypasses the Worker and Pages returns 404 for profile links. Enable the leaderboard in the Pages build.
+
+Deploy Pages and the Worker from the same revision before announcing profile links. During the cutover, mixed versions can return a 404 or serve HTML with missing scripts. If either deployment fails, finish both deployments or roll back both to the same working revision. Check a direct visit in a fresh browser after cached HTML expires. Verify that the stylesheet and script load from `/token-monitor/leaderboard/` and the profile opens with its numeric ID.
+
+Also check a shared profile with `curl -i https://javis-ai.com/token-monitor/u/<login>` (substitute a public login). Expect HTTP 200, the account's Open Graph title and a canonical URL without query parameters. An unknown login should return 404. Follow the profile’s `og:image` URL and check for a 1200 × 630 PNG showing the correct @login. The card shows the display name above the login when Inter covers the entire name. Otherwise it centers the login beside the avatar. The Worker bundles Inter and resvg WASM. A HEAD request checks visibility and identity without loading usage or rendering an image. On a GET cache miss the Worker reads the public profile and requests the avatar from GitHub by numeric ID, falling back to the login initial if unavailable. The PNG shares the public cache tag and one-minute expiry. Other sites may keep their own copies.
+
 Once, from a computer signed in with `npx wrangler login`:
 
 1. `npx wrangler d1 create token-monitor-leaderboard`, then put the printed id in `wrangler.toml` as `database_id`. The id is not a secret. Set the service address, a subdomain of a domain in the same Cloudflare account, in `routes` and `SERVICE_URL`.
@@ -48,7 +54,9 @@ The website shows the ranking once the repository itself, not only that environm
 
 ## Review
 
-The checks in `src/review.js` hold back accounts with unusual usage. Open `<service address>/review` and sign in with the GitHub account in `MAINTAINER_ID`: it lists who is waiting, and each account's page shows the reasons, the daily usage and the buttons to approve or hide. Any account can be looked up by name there.
+The checks in `src/review.js` hold back accounts with unusual usage. Open `<service address>/review` and sign in with the GitHub account in `MAINTAINER_ID`: it lists who is waiting, and each account's page shows the reasons, the daily usage and the buttons to approve or hide. Search by GitHub username. If more than one account has used the same name, choose by GitHub ID. Review links and actions use that ID.
+
+The surge check and the review page compare each day with the median of up to 30 previous days with positive token usage. At least seven such days are required. A surge must exceed both 5 billion tokens and 20 times that median. The page uses the latest records, which may include corrections made after the review began.
 
 Approving clears the reasons on the page. A new unusual day can hold the account again, and so can an approved one that doubles.
 
@@ -76,13 +84,18 @@ To take a new price at once, run `npm run update:prices`, read the change and de
 | `POST /v1/usage` | App, upload key | Send changed days |
 | `GET, PATCH, DELETE /v1/me` | App, upload key | Status, live setting, devices to leave out or include, a new `source` for this device, leave |
 | `GET /account` | Browser | Sign out devices or erase data without the App |
-| `GET /review`, `GET, POST /review/:login` | Browser, maintainer | Accounts held back, one account's days, `approve` or `hide` |
-| `GET /v1/board?period=&sort=&offset=&near=` | Anyone | Ranking, 50 a page. Only combine pages with the same `version`. `period` is `day`, `week`, `month` or `all` |
-| `GET /v1/people/:login`, `GET /v1/people?ids=`, `GET /v1/search?q=` | Anyone | Personal page, followed people, name search |
-| `GET /v1/tools`, `GET /v1/models` | Anyone | Totals by tool and model, rebuilt hourly |
+| `GET /review`, `GET, POST /review/:id` | Browser, maintainer | Accounts held back, one account's days, `approve` or `hide` |
+| `GET /v1/board?period=&sort=&offset=&near=` | Anyone | Ranking, 50 a page. Set `near` to a GitHub ID to center the results on that account. Only combine pages with the same `version`. `period` is `day`, `week`, `month` or `all` |
+| `GET /v1/profiles/:id`, `GET /v1/people?ids=`, `GET /v1/search?q=` | Anyone | Profile by GitHub ID, followed people with board totals (up to 200 distinct IDs, otherwise HTTP 400), name search |
+| `GET /token-monitor/u/:login` | Anyone | Website origin only. HTML and social metadata for a unique public GitHub login, ignoring case |
+| `GET /token-monitor/u/:login/:id.png` | Anyone | Website origin only. Social preview for a unique public login matching the GitHub ID |
+| `GET /github/:id` | Anyone | Redirect older Apps to the saved GitHub login of a public profile, or return 404 |
+| `GET /v1/tools`, `GET /v1/models` | Anyone | Totals by tool and model, rebuilt every five minutes |
 | `GET /v1/model-names` | App | Public model names. The App never uploads any other name |
 
 `HEAD` is answered wherever `GET` is, and `OPTIONS` everywhere, for browsers on another site. Any other method gets `405` and an `Allow` header.
+
+Website links use `/token-monitor/u/<GitHub login>`. A direct visit resolves the login recorded at sign-in, so a renamed account’s old link may stop working or point to a new owner. Ambiguous names return 404. External GitHub links open the displayed username directly. It updates when the person signs in to the App again, so a link can be stale after a rename. In-app navigation, follows, nearby rankings and moderation use GitHub IDs. Rank history and best rank are available only for the month and all-time rankings.
 
 An upload is `{ offset, sources: [{ id, allTime?, days: [{ date, tools, models }] }] }`. `offset` is minutes east of UTC and `id` is a 32-digit hash, never a device name. Row layouts are at the top of `src/usage.js`.
 
@@ -108,7 +121,7 @@ Joining shares all available history for the selected devices. Both the join pag
 - **`accounts.rev` guards every usage write.** A concurrent upload, sign-in or review decision makes the batch fail and retry from fresh data. So does signing out, which then refuses the upload.
 - **Public reads come from Workers Cache.** The cache serves ordinary repeat requests and joins simultaneous misses into one run. Explicit ranking refreshes use `refresh=1` and return `no-store` so a reader returning after a rebuild can see the new ranking. Other answers are fresh for up to 30 seconds. Background revalidation and [serving stale data on Worker errors](https://developers.cloudflare.com/workers/cache/debugging/#cf-cache-status-stale-appears-unexpectedly) share the remaining time, up to another 30 seconds. Explicitly set `stale-if-error` even when zero. Count the read time and both cache windows within the [one minute promised on leaving](../docs/privacy.md#community-leaderboard), even if purging the `public` tag fails. The cache key ignores headers, so a public answer must never depend on who asks.
 - **Pages share a ranking version.** The publication batch and every removal increment `meta.board_version`. Read it in the same snapshot as the ranking. `builtAt` only dates the build and stays unchanged on removal. The App and website count the freshness of a ranking, including a following list, from its `builtAt` time. They retry an older page without the cache. If a newer ranking has been published, they reload up to four preceding pages and restart from the first page for deeper lists or another version change.
-- **Every minute, everyone.** The job rebuilds all boards each minute, so nothing has to track who is new. For 10,000 people that is about a fifth of the CPU time the plan includes.
+- **Refresh intervals.** The minute job publishes people rankings every minute and includes tool and model totals every five minutes. The website uses each list's build time and interval, including the tool bar above the rankings. If the summary scan fails, rankings still update and the next minute retries the totals. The service adjusts upload pacing at most once an hour.
 - **Rankings publish in one batch.** Each part holds up to 5,000 people to stay below D1’s 2 MB per row. The daily rank updates use the same bound per SQL parameter. Pages read counts and totals across the ranking and fetch only the parts they need. The suffix of a part key is its original offset. After someone leaves, use the remaining counts to find ranks until the next rebuild.
 - **Find a person by GitHub id.** The same batch publishes an index of the eight ranks in SQLite JSONB pages of up to 5,000 ranked accounts each, ordered by id. The primary key is the smallest id in the page. Leaving removes the entry and updates that key if needed. A stored rank identifies the original part until the next rebuild. If someone ahead left, look up the shifted position within that part and count the remaining places before it. Long following lists instead filter matching parts in rank order to avoid decoding the same part for each person. Changing the slot order in `rankSlot()` or the part size requires a new `BOARD_FORMAT`.
 - **Unchanged uploads write nothing.** `chooseInterval()` stretches the upload interval as `DAILY_WRITE_BUDGET` gets close. That budget is set by requests, not rows: the plan's 10 million a month are shared by every Worker in the account, so this one slows down early.

@@ -170,6 +170,7 @@ export function createDefaultSettings({ env, platform, getDefaultDeviceId }: Def
     lastViewState: { period: 'today', breakdown: 'home' },
     recapSeenYear: '',
     recapLaterYear: '',
+    leaderboardInvite: '',
     discordRpcEnabled: false,
     systemMonitorEnabled: false,
     deviceId: env.TOKEN_MONITOR_DEVICE_ID || getDefaultDeviceId(),

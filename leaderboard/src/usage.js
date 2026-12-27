@@ -1,6 +1,7 @@
 // Pure usage rules: what an upload may contain, how several devices become one
 // day, and what that day costs. No database access here.
 import catalog from '../../src/shared/clientCatalog.js';
+import { dayKey, addDays } from './dates.js';
 import { HttpError } from './http.js';
 import { priceFor, publicName } from './prices.js';
 
@@ -20,14 +21,12 @@ const TYPE_FIELDS = 5;
 export const MAX_SOURCES = 30;
 const MAX_DAYS = 1000;
 const MAX_ENTRIES = 200;
-const DAY_MS = 86_400_000;
 
-const dayKey = (ms) => new Date(ms).toISOString().slice(0, 10);
 export const localDay = (now, offsetMinutes) => dayKey(now + offsetMinutes * 60_000);
 const isDate = (value) => typeof value === 'string' && /^20\d{2}-\d{2}-\d{2}$/.test(value)
   && !Number.isNaN(Date.parse(value)) && dayKey(Date.parse(value)) === value;
 
-export const addDays = (key, days) => dayKey(Date.parse(key) + days * DAY_MS);
+export { addDays };
 
 export function weekStart(key) {
   return addDays(key, -((new Date(key).getUTCDay() + 6) % 7));

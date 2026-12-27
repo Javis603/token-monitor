@@ -11,7 +11,7 @@ import { useSiteLang } from "../telemetryStore.js";
 // (src/electron/edgeDock/controller.js): places the windows with the App's
 // geometry, derives their silhouettes with the App's shapes, and turns the
 // pointer into a focused cell.
-var PAGE = "app/src/electron/renderer/edgeDock/index.html";
+var PAGE = "app/src/electron/renderer/edgeDock/index.";
 var M = Geometry.EDGE_DOCK_METRICS;
 var STAGE_HEIGHT = 600;
 var CLOSE_DELAY_MS = 260;
@@ -88,7 +88,7 @@ function useRailMotion(x, floating) {
 // `embedded` places the dock on a desktop the caller draws (LiveDesktop.jsx):
 // no wallpaper or controls, and the work area is the caller's size below its
 // menu bar.
-export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen, onFirstRender }) {
+export default function RealEdgeDock({ embedded = false, compact = false, menuBar = 0, started = true, poster, onCardOpen, onFirstRender }) {
   var { t, lang } = useSiteLang();
   var stageRef = useRef(null);
   var railRef = useRef(null);
@@ -107,7 +107,8 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
   var drag = useRef(null);
   var { side: dockSide, floatingX } = placement;
   var floating = floatingX !== null;
-  var [kinds, setKinds] = useState(null);
+  // Match the six cells in the captured rail until the first live layout.
+  var [kinds, setKinds] = useState(poster ? ["stat", "provider", "provider", "provider", "stat", "stat"] : null);
   var [cells, setCells] = useState([]);
   var [focus, setFocus] = useState(null);
   var [loadBubble, setLoadBubble] = useState(false);
@@ -127,7 +128,8 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
   var reportedFirstRender = useRef(false);
   var [src] = useState(function () {
     var language = (typeof document !== "undefined" && document.documentElement.lang) || "en";
-    return { rail: PAGE + "?surface=rail&lang=" + language, bubble: PAGE + "?surface=bubble&lang=" + language };
+    var page = PAGE + language + ".html?lang=" + language;
+    return { rail: page + "&surface=rail", bubble: page + "&surface=bubble" };
   });
 
   var workArea = { x: 0, y: menuBar, width: width, height: stageHeight - menuBar };
@@ -147,6 +149,7 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
     var el = stageRef.current;
     if (!el || typeof ResizeObserver !== "function") return undefined;
     var observer = new ResizeObserver(function () {
+      if (!el.clientWidth) return;
       setWidth(Math.max(360, Math.round(el.clientWidth)));
       if (embedded) setStageHeight(Math.max(420, Math.round(el.clientHeight)));
     });
@@ -267,9 +270,15 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
         var nextKinds = message.cells.map(function (cell) { return cell.kind; });
         setKinds(function (previous) { return previous && previous.join() === nextKinds.join() ? previous : nextKinds; });
         setCells(function (previous) { return JSON.stringify(previous) === JSON.stringify(message.cells) ? previous : message.cells; });
-        if (onFirstRender && message.cells.length && !reportedFirstRender.current) {
+        if (message.cells.length && !reportedFirstRender.current) {
           reportedFirstRender.current = true;
-          onFirstRender();
+          onFirstRender?.();
+          // On touch screens there is no hover to demonstrate a quota card.
+          // The compact dock itself only mounts after an explicit tab choice.
+          if (compact && touchOnly) {
+            var provider = nextKinds.indexOf("provider");
+            if (provider >= 0) selectCell(provider);
+          }
         }
       } else if (fromRail && message.event === "dragStart") {
         cancelClose();
@@ -312,7 +321,7 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [rail.height, kinds, placement, width, stageHeight, menuBar, cells, maxCardHeight, touchOnly, onFirstRender]);
+  }, [rail.height, kinds, placement, width, stageHeight, menuBar, cells, maxCardHeight, touchOnly, compact, onFirstRender]);
 
   useEffect(function disposeCloseTimer() {
     return () => window.clearTimeout(closeTimer.current);
@@ -332,12 +341,14 @@ export default function RealEdgeDock({ embedded = false, menuBar = 0, onCardOpen
         className="dock-frame-shell dock-material dock-frame-shell--rail"
         style={{ ...railBox, ...silhouetteMask(railOutline), clipPath: "path('" + railOutline.d + "')" }}
       >
-        <iframe
+        {poster}
+        {started && <iframe
           ref={railRef}
+          inert={!!poster}
           className="dock-frame"
           title={t("edgeDock.railTitle", "Token Monitor Edge Dock")}
           src={src.rail}
-        />
+        />}
       </div>
       {loadBubble && <div
         className={"dock-frame-shell dock-material dock-frame-shell--bubble" + (bubble ? " is-open" : "")}

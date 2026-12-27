@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { access, readFile } from "node:fs/promises";
+import { addressOf, pinProfile, profileLogin } from "./scripts/leaderboardAddress.js";
 import appText from "../src/electron/renderer/i18n.js";
 import { addLeaderboardLink } from "./build-leaderboard.mjs";
 import { TEXT } from "./scripts/leaderboardText.js";
@@ -26,4 +27,49 @@ test("the header link sits before the guides at either depth", () => {
 test("a build without a service address publishes no leaderboard", { skip: Boolean(process.env.TOKEN_MONITOR_LEADERBOARD_URL) }, async () => {
   await assert.rejects(access(new URL("../_site/leaderboard/", import.meta.url)));
   for (const page of ["index.html", "docs/app.html", "sitemap.xml"]) assert.ok(!(await readFile(new URL(`../_site/${page}`, import.meta.url), "utf8")).includes("leaderboard/"), page);
+});
+
+test("public links use the GitHub login while the selected account stays numeric", () => {
+  const board = "https://javis-ai.com/token-monitor/leaderboard/";
+  const state = { user: 42, login: "Javis603", period: "month", sort: "tokens", view: "people", scope: "all" };
+  const profile = addressOf(state, board);
+  assert.equal(profile, "/token-monitor/u/Javis603");
+  assert.equal(profileLogin(profile), "Javis603");
+  assert.equal(profileLogin("/token-monitor/u/123"), "123");
+  assert.equal(profileLogin("/token-monitor/u/name/extra"), undefined);
+  const selected = new URL(profile + "?lang=en", board).href;
+  assert.equal(addressOf({ ...state, period: "week" }, selected), profile + "?period=week");
+  assert.equal(addressOf({ ...state, user: null }, selected), "/token-monitor/leaderboard/?lang=en");
+});
+
+test("the leaderboard shell loads its assets from both board and profile paths", { skip: !process.env.TOKEN_MONITOR_LEADERBOARD_URL }, async () => {
+  const html = await readFile(new URL("../_site/leaderboard/index.html", import.meta.url), "utf8");
+  for (const file of ["leaderboard.css", "leaderboard.js"]) {
+    assert.ok(html.includes(`"../leaderboard/${file}?v=`));
+  }
+});
+
+test("pinProfile preserves an existing history ID and seeds a fresh entry with the server ID", () => {
+  const tab = { state: { opened: true, id: 42 }, replaceState(entry) { this.state = entry; } };
+  pinProfile(tab, 73);
+  assert.deepEqual(tab.state, { opened: true, id: 42 });
+  tab.state = null;
+  pinProfile(tab, NaN);
+  assert.equal(tab.state, null);
+  pinProfile(tab, 73);
+  assert.deepEqual(tab.state, { id: 73 });
+});
+
+test("share fonts ship together on demand with their license", { skip: !process.env.TOKEN_MONITOR_LEADERBOARD_URL }, async () => {
+  const root = new URL("../_site/leaderboard/", import.meta.url);
+  const entry = await readFile(new URL("leaderboard.js", root), "utf8");
+  const chunk = entry.match(/import\("(\.\/leaderboardFonts-[\w-]+\.js)"\)/);
+  assert.ok(chunk, "load the share font module through a dynamic import");
+  const fonts = await readFile(new URL(chunk[1], root), "utf8");
+  for (const face of ["500Medium", "700Bold"]) {
+    const bytes = await readFile(new URL(`node_modules/@expo-google-fonts/inter/${face}/Inter_${face}.ttf`, import.meta.url));
+    assert.ok(!entry.includes(bytes.toString("base64")));
+    assert.ok(fonts.includes(bytes.toString("base64")));
+  }
+  assert.match(await readFile(new URL("Inter-OFL.txt", root), "utf8"), /SIL Open Font License/);
 });

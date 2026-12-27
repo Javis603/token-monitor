@@ -145,7 +145,8 @@ async function store(db, key, upload, now) {
 
   const merged = mergeRows(rows);
   const changedMonths = new Set([...changedDates].map(date => date.slice(0, 7)));
-  const figures = accountFigures(JSON.parse(account.by_month), merged, changedMonths, today);
+  const byMonth = JSON.parse(account.by_month);
+  const figures = accountFigures(byMonth, merged, changedMonths, today);
 
   const allTime = JSON.parse(account.all_time);
   for (const [source] of sources) {
@@ -153,8 +154,16 @@ async function store(db, key, upload, now) {
     else delete allTime[source];
   }
 
-  const reasons = holdFor(JSON.parse(account.reasons), JSON.parse(account.cleared),
-    reviewReasons({ merged, changed: changedDates, rewritten, today, total: figures.all_t }));
+  const found = await reviewReasons({
+    merged, changed: changedDates, rewritten, today, total: figures.all_t,
+    missingMonths: Object.keys(byMonth).filter(month => !months.includes(month) && byMonth[month].t[0] > 0),
+    async readMonth(month) {
+      const { results } = await db.prepare('SELECT source, month, data FROM usage WHERE account_id = ? AND month = ?')
+        .bind(account.id, month).all();
+      return mergeRows(parseRows(results));
+    }
+  });
+  const reasons = holdFor(JSON.parse(account.reasons), JSON.parse(account.cleared), found);
   const status = account.status === 'ok' && reasons.length ? 'review' : account.status;
 
   const utcDay = localDay(now, 0);

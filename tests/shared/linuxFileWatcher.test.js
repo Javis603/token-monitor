@@ -197,29 +197,28 @@ test('writes arriving to an already-discovered file before ready reach openWatch
   const root = fixture(t);
   const file = path.join(root, 'old.jsonl');
   fs.writeFileSync(file, 'initial\n');
-  const past = new Date(Date.now() - 60_000);
-  fs.utimesSync(file, past, past);
+  // Keep both file times clear of the startup cutoff and the future-file filter.
+  const now = Math.floor(Date.now() / 1000);
+  fs.utimesSync(file, now, now - 60);
   const open = streams(t);
-  const watchSinceMs = Date.now() - 1000;
   const replayed = [];
-  // Inject a pre-ready write right after the first slice examines `file` (when
-  // discovery is still draining another entry before emitting `ready`).
-  const slow = path.join(root, 'z-other.jsonl');
-  fs.writeFileSync(slow, 'x\n');
-  fs.utimesSync(slow, past, past);
+  // Return the original snapshot on discovery. Only the queued change can
+  // make the watcher read the new timestamp before it emits ready.
   let triggered = false;
   const origLstat = fs.lstatSync;
   t.mock.method(fs, 'lstatSync', (target, ...args) => {
-    if (!triggered && target === slow && open.has(root)) {
+    const stats = origLstat(target, ...args);
+    if (!triggered && target === file && open.has(root)) {
       triggered = true;
       fs.appendFileSync(file, 'startup-write\n');
+      fs.utimesSync(file, now, now - 2);
       open.get(root).notify('change', 'old.jsonl');
     }
-    return origLstat(target, ...args);
+    return stats;
   });
   const watcher = openWatch({ watch }, {
     dirs: [root],
-    watchSinceMs,
+    watchSinceMs: (now - 30) * 1000,
     usePolling: false
   }, (event, f) => replayed.push([event, f]));
   t.after(() => watcher.close());

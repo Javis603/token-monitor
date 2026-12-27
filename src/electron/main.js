@@ -743,7 +743,8 @@ function setCodexManagedAccountEnabled(...args) { return codexAccountService().s
 
 
 const { registerDashboardRecapIpc } = require('./dashboard/recapExportIpc.mts');
-const { createRecapInvite, normalizeRecapYear, recapSeasonYear, registerRecapInviteIpc } = require('./dashboard/recapInvite.mts');
+const { normalizeRecapYear, recapSeasonYear } = require('./dashboard/recapInvite.mts');
+const { createWidgetInvites, registerWidgetInviteIpc } = require('./widgetInvites.mts');
 const { registerProviderAccountIpc } = require('./limits/providerAccountIpc.mts');
 const { createCursorAccountService } = require('./providers/cursor/accountService');
 let cursorAccountsOwner;
@@ -2032,6 +2033,7 @@ function readSettings() {
     merged.onboardingVersion = Math.max(0, Math.round(Number(merged.onboardingVersion) || 0));
     merged.recapSeenYear = normalizeRecapYear(merged.recapSeenYear);
     merged.recapLaterYear = normalizeRecapYear(merged.recapLaterYear);
+    if (!['later', 'seen'].includes(merged.leaderboardInvite)) merged.leaderboardInvite = '';
     delete merged.edgeDrawerEnabled;
     return merged;
   }
@@ -5699,7 +5701,7 @@ function openDashboardFromTray() {
   createDashboardWindow();
 }
 
-const recapInvite = createRecapInvite({
+const widgetInvites = createWidgetInvites({
   getSettings: () => settings,
   saveSettings: () => saveSettings(),
   getTodayKey: () => fixedPeriodRangesApi.localDayKey(),
@@ -5710,7 +5712,8 @@ const recapInvite = createRecapInvite({
     createDashboardWindow({ playRecap: true });
     return true;
   },
-  onSettled: () => sendMainWindowEvent('recap:settled')
+  canInviteLeaderboard: () => leaderboard?.canInvite() && !settings.hiddenViews.split(',').includes('leaderboard'),
+  onSettled: (kind) => sendMainWindowEvent('widgetInvite:settled', kind)
 });
 
 function enabledTrayCodexAccounts() {
@@ -5845,7 +5848,7 @@ function ensureTray() {
     onCancelMouseDown: () => { recentPopoverBlur = null; },
     onOpenView: openViewFromTray,
     onOpenDashboard: openDashboardFromTray,
-    onOpenRecap: () => { recapInvite.open(); },
+    onOpenRecap: () => { widgetInvites.recap.open(); },
     onRefresh: () => { void refreshFromTray(); },
     onSetTrayContent: setTrayContentFromMenu,
     onSetWindowPresentation: setWindowPresentationFromMenu,
@@ -6155,6 +6158,8 @@ function performQuit() {
 function requestAppQuit() {
   if (quitRequested) return;
   quitRequested = true;
+  // Tray and signal exits use app.exit(), which skips before-quit.
+  widgetInvites.flushPending();
   performQuit();
 }
 
@@ -7711,6 +7716,7 @@ app.whenReady().then(() => {
   desktopSubscriptions.registerIpc(ipcMain);
   leaderboard = connectLeaderboard({
     url: leaderboardUrl(process.env.TOKEN_MONITOR_LEADERBOARD_URL),
+    onOpened: widgetInvites.leaderboardSeen,
     userData: app.getPath('userData'), fetch: electronLimitsFetch(), ipcMain,
     openExternal: (url) => shell.openExternal(url), getCredentialStore: ensureCredentialStore,
     language: trayMenuLocale,
@@ -8921,7 +8927,7 @@ app.whenReady().then(() => {
     getDownloadsPath: () => app.getPath('downloads'),
     writeFile: (filePath, data) => fs.promises.writeFile(filePath, data)
   });
-  registerRecapInviteIpc(ipcMain, recapInvite);
+  registerWidgetInviteIpc(ipcMain, widgetInvites);
   ipcMain.handle('stats:fixedPeriod', (_event, ...args) => getSyncedFixedPeriod(...args));
   ipcMain.on('dashboard:ready', (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
@@ -9096,6 +9102,7 @@ app.on('render-process-gone', (_event, contents, details) => {
 // taking the quit over would cancel an OS-initiated logout or restart on macOS.
 app.on('before-quit', () => {
   quitRequested = true;
+  widgetInvites.flushPending();
   cancelMainWindowHibernate();
   idleHeapCollector?.stop();
   limitsHistoryController?.dispose();
