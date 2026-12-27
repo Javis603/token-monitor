@@ -21,8 +21,9 @@ const SORTS = ["tokens", "cost"];
 const PAGE_SIZE = 50;
 /** A ranking shorter than this shows its free places. */
 const SHORT_BOARD = 7;
-// The service rebuilds its boards every minute.
+// Match the service's publication intervals, including the tool bar above every list.
 const FRESH_MS = 60_000;
+const MIX_FRESH_MS = 5 * 60_000;
 const YEAR_DAYS = 369;
 /** Rows in each list of a person. */
 const SHARES = 6;
@@ -175,8 +176,9 @@ const hasTrend = () => state.view === "people" && view.hasRankTrend(state.period
 const placeKey = () => `${state.period}|${state.sort}|${me()}`;
 
 async function fetchList({ view, period, sort, scope }, offset, refresh) {
-  if (view !== "people") return { ...await get(`/v1/${view}?period=${period}`), done: true };
-  const place = `period=${period}&sort=${sort}${refresh ? "&refresh=1" : ""}`;
+  const fresh = refresh ? "&refresh=1" : "";
+  if (view !== "people") return { ...await get(`/v1/${view}?period=${period}${fresh}`), done: true };
+  const place = `period=${period}&sort=${sort}${fresh}`;
   if (scope === "following") {
     const ids = following();
     const board = ids.length ? await get(`/v1/people?${place}&ids=${ids.join(",")}`) : { rows: [] };
@@ -211,7 +213,8 @@ async function fetchNearby() {
 async function loadList({ more = false, of = state } = {}) {
   const key = listKey(of);
   const held = lists.get(key);
-  if (more ? held?.done : held?.rows && Date.now() - held.at < FRESH_MS) return;
+  const freshMs = of.view === "people" ? FRESH_MS : MIX_FRESH_MS;
+  if (more ? held?.done : held?.rows && Date.now() - held.at < freshMs) return;
   if (held?.loading) {
     if (!more && held.loading === "more") held.refreshAfterPage = true;
     return;
@@ -229,8 +232,7 @@ async function loadList({ more = false, of = state } = {}) {
       return;
     }
     if (!more || entry.version !== next.version) {
-      // Tool and model totals are rebuilt hourly, independently of rankings.
-      entry.at = of.view === "people" ? view.boardFreshFrom(next.builtAt, Date.now(), Boolean(entry.rows)) : Date.now();
+      entry.at = view.boardFreshFrom(next.builtAt, Date.now(), Boolean(entry.rows), freshMs);
     }
     Object.assign(entry, next);
   } catch {

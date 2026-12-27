@@ -407,6 +407,14 @@ test('missing, invalid or future build times cannot extend freshness beyond rece
   assert.equal(boardFreshFrom(41_000, 100_000, true), 41_000);
 });
 
+test('a refreshed tool or model list keeps its five-minute lifetime and retries an overdue build after five seconds', () => {
+  const lifetime = 5 * 60_000;
+  const builtAt = 100_000;
+  assert.equal(boardFreshFrom(builtAt, builtAt + lifetime - 1, true, lifetime), builtAt);
+  const now = builtAt + lifetime;
+  assert.equal(boardFreshFrom(builtAt, now, true, lifetime) + lifetime, now + 5_000);
+});
+
 test('a cached ranking only has the remainder of its minute on return', async (t) => {
   const page = await openBoard(t, { age: 59_000 });
   const focus = () => page.document.defaultView.dispatchEvent(new Event('focus'));

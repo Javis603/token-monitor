@@ -14,7 +14,7 @@
   const PAGE_SIZE = 50;
   const FOLLOW_LIMIT = 200;
   const MAX_REPLAY_PAGES = 4;
-  // The service rebuilds its boards every minute.
+  // The service rebuilds the people rankings every minute.
   const STALE_MS = 60_000;
   // Right after an upload the ranking on screen is older than it; the next one follows within a minute.
   const RANKING_WAIT_MS = 5 * 60_000;
@@ -158,13 +158,14 @@
   }
 
   /**
-   * A cached board may already be a minute old. If even an uncached read
+   * A cached board may already be stale. If even an uncached read
    * is overdue, give the job five seconds before another focus can retry.
    * @param {number | null | undefined} builtAt @param {number} receivedAt @param {boolean} refreshed
+   * @param {number} [freshMs]
    */
-  function boardFreshFrom(builtAt, receivedAt, refreshed) {
+  function boardFreshFrom(builtAt, receivedAt, refreshed, freshMs = STALE_MS) {
     if (!builtAt || !Number.isSafeInteger(builtAt) || builtAt < 0 || builtAt > receivedAt) return receivedAt;
-    return refreshed && receivedAt - builtAt >= STALE_MS ? receivedAt - STALE_MS + 5_000 : builtAt;
+    return refreshed && receivedAt - builtAt >= freshMs ? receivedAt - freshMs + 5_000 : builtAt;
   }
 
   /**

@@ -16,6 +16,7 @@ const SCAN_PAGE = 5000;
 export const PART_SIZE = 5000;
 // Small enough for a page of the longest summaries: D1 answers at most 50 MB at once.
 const MIX_PAGE = 100;
+const MIX_INTERVAL_MINUTES = 5;
 const REFRESH_PER_RUN = 100;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
@@ -118,7 +119,7 @@ export function chooseInterval(current, uploadsToday, dayFraction, budget) {
   return INTERVALS[step];
 }
 
-// Tools and models people use, per period. Rebuilt hourly: it parses every account.
+// Tools and models people use, per period. Read the larger summaries in small pages.
 async function buildMixes(db, now) {
   const mixes = Object.fromEntries(PERIODS.map(period => [period, { tools: {}, models: {} }]));
   const add = (rows, source) => {
@@ -215,14 +216,23 @@ export async function rebuildBoards(env, now) {
     delete entries[period];
   }
 
-  const interval = chooseInterval(Number(meta.interval) || DEFAULT_INTERVAL, uploadsToday,
-    (now % DAY_MS) / DAY_MS, Number(env.DAILY_WRITE_BUDGET) || 600_000);
+  // Count cron minutes so a few seconds of scheduling jitter cannot skip the fifth tick.
+  const minute = Math.floor(now / 60_000);
+  if (!meta.mix_minute || minute - Number(meta.mix_minute) >= MIX_INTERVAL_MINUTES) {
+    try {
+      const mixes = await buildMixes(db, now);
+      writes.push(...mixes, putMeta(db, 'mix_minute', minute));
+    } catch (error) {
+      // Keep the last successful minute so the next tick retries the totals.
+      console.error('Totals by tool and model failed:', error);
+    }
+  }
+
   // Step at most hourly so one busy moment does not jump to the longest interval.
-  const hourly = now - (Number(meta.hourly_at) || 0) >= HOUR_MS;
-  if (hourly) {
-    // The totals of an hour ago are better than no new ranking.
-    const mixes = await buildMixes(db, now).catch((error) => { console.error('Totals by tool and model failed:', error); return []; });
-    writes.push(...mixes, putMeta(db, 'interval', interval), putMeta(db, 'hourly_at', now));
+  if (now - (Number(meta.hourly_at) || 0) >= HOUR_MS) {
+    const interval = chooseInterval(Number(meta.interval) || DEFAULT_INTERVAL, uploadsToday,
+      (now % DAY_MS) / DAY_MS, Number(env.DAILY_WRITE_BUDGET) || 600_000);
+    writes.push(putMeta(db, 'interval', interval), putMeta(db, 'hourly_at', now));
   }
 
   const daily = meta.trend_day !== utcDay;
