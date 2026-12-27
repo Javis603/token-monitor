@@ -62,3 +62,13 @@ simple = { limit = 120, period = 60 }
 name = "ACCOUNT_LIMITER"
 namespace_id = "1002"
 simple = { limit = 10, period = 60 }
+
+[[rules]]
+type = "Data"
+globs = ["**/*.ttf", "**/*.png"]
+fallthrough = true
+
+[[rules]]
+type = "Text"
+globs = ["**/*.svg"]
+fallthrough = true

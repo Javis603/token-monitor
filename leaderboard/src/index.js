@@ -72,9 +72,11 @@ async function route(request, env, ctx, now) {
   if (request.method === 'OPTIONS') return json(200, {});
   const url = new URL(request.url);
   if (env.SITE_URL && url.origin === new URL(env.SITE_URL).origin) {
-    if (request.method !== 'GET') throw new HttpError(405, 'method_not_allowed', { allow: 'GET, HEAD' });
-    return profilePage(url, env, () => publicCache(now));
+    if (request.method !== 'GET' && request.method !== 'HEAD') throw new HttpError(405, 'method_not_allowed', { allow: 'GET, HEAD' });
+    return profilePage(url, env, now, () => publicCache(now), request.method);
   }
+  // Non-website handlers (including sign-in) continue to handle HEAD as GET.
+  if (request.method === 'HEAD') request = new Request(request, { method: 'GET' });
   const [address, methods, handle] = ROUTES.find(([pattern]) => pattern.test(url.pathname)) || [];
   if (!handle) throw new HttpError(404, 'not_found');
   if (!methods.split(' ').includes(request.method)) {
@@ -101,9 +103,8 @@ async function answer(request, env, ctx) {
 
 export default {
   async fetch(request, env, ctx) {
-    if (request.method !== 'HEAD') return answer(request, env, ctx);
-    // Linux can ask for this before it opens the sign-in page.
-    return new Response(null, await answer(new Request(request, { method: 'GET' }), env, ctx));
+    const response = await answer(request, env, ctx);
+    return request.method === 'HEAD' ? new Response(null, response) : response;
   },
   scheduled(controller, env, ctx) {
     if (controller.cron === PRICE_CRON) {

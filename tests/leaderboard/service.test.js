@@ -669,10 +669,33 @@ test('profile pages resolve only unique public names on the website origin', asy
   assert.equal(values.get('html/data-profile-id'), '3');
   assert.equal(values.get('title'), '@User3 · Token Monitor');
   assert.equal(values.get('meta[property="og:url"]/content'), 'https://site.example/u/User3');
+  assert.equal(values.get('meta[property="og:image"]/content'), 'https://site.example/u/User3/3.png');
   assert.ok([...values.values()].some(value => value.includes('12,000 total tokens')));
   const head = await visit('User3', { method: 'HEAD' });
   assert.equal(head.status, 200);
   assert.equal(head.body, null);
+});
+
+test('profile images stay bound to one visible account and one cache URL', async (t) => {
+  const service = await createService(t);
+  const visit = path => service.appFetch('https://site.example/u/' + path);
+  const key = await service.join(3, 'User3', A);
+  assert.equal((await visit('User3/3.png')).status, 404);
+  await service.upload(key, [source(A, usage(12000))]);
+  const canonical = await visit('user3/3.png?refresh=1');
+  assert.equal(canonical.status, 308);
+  assert.equal(canonical.headers.get('location'), 'https://site.example/u/User3/3.png');
+  for (const path of ['User3/4.png', 'User3/03.png', 'User3/3.png/', 'User3/3.svg']) {
+    assert.equal((await visit(path)).status, 404);
+  }
+  const other = await service.join(4, 'user3', B);
+  await service.upload(other, [source(B, usage(100))]);
+  assert.equal((await visit('User3/3.png')).status, 404);
+  await service.join(4, 'renamed', B);
+  await service.review(3, 'hide');
+  const hidden = await visit('User3/3.png');
+  assert.equal(hidden.status, 404);
+  assert.equal(hidden.headers.get('cache-control'), 'no-store');
 });
 
 test('reassigned logins keep distinct profiles, neighbours and review targets by GitHub id', async (t) => {
@@ -1695,4 +1718,26 @@ test('the upload interval stretches near the write budget and relaxes again', as
   assert.equal(chooseInterval(600, 8000, 0.5, 100_000), 600);
   assert.equal(chooseInterval(600, 1000, 0.5, 100_000), 300);
   assert.equal(chooseInterval(4800, 90_000, 0.5, 100_000), 4800);
+});
+
+test('profile image HEAD checks visibility and identity without loading usage or fetching an avatar', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(3, 'User3', A);
+  const head = path => service.appFetch('https://site.example/u/' + path, { method: 'HEAD' });
+  assert.equal((await head('User3/3.png')).status, 404);
+  await service.upload(key, [source(A, usage(12000))]);
+  const batch = t.mock.method(service.db, 'batch');
+  const calls = globalThis.fetch.mock.callCount();
+  const image = await head('User3/3.png');
+  assert.equal(batch.mock.callCount(), 0);
+  assert.equal(globalThis.fetch.mock.callCount(), calls);
+  assert.equal(image.status, 200);
+  assert.equal(image.body, null);
+  assert.equal(image.headers.get('content-type'), 'image/png');
+  assert.equal(image.headers.get('cache-tag'), 'public');
+  assert.match(image.headers.get('cache-control'), /^public, max-age=30,/);
+  assert.equal((await head('user3/3.png')).status, 308);
+  assert.equal((await head('User3/4.png')).status, 404);
+  await service.review(3, 'hide');
+  assert.equal((await head('User3/3.png')).status, 404);
 });

@@ -28,7 +28,7 @@ Before deploying or merging changes that enable profile links, proxy the website
 
 Deploy Pages and the Worker from the same revision before announcing profile links. During the cutover, mixed versions can return a 404 or serve HTML with missing scripts. If either deployment fails, finish both deployments or roll back both to the same working revision. Check a direct visit in a fresh browser after cached HTML expires. Verify that the stylesheet and script load from `/token-monitor/leaderboard/` and the profile opens with its numeric ID.
 
-Also check a shared profile with `curl -i https://javis-ai.com/token-monitor/u/<login>` (substitute a public login). Expect HTTP 200, the account's Open Graph title and a canonical URL without query parameters. An unknown login should return 404.
+Also check a shared profile with `curl -i https://javis-ai.com/token-monitor/u/<login>` (substitute a public login). Expect HTTP 200, the account's Open Graph title and a canonical URL without query parameters. An unknown login should return 404. Follow the profile’s `og:image` URL and check for a 1200 × 630 PNG showing the correct @login. The card shows the display name above the login when Inter covers the entire name. Otherwise it centers the login beside the avatar. The Worker bundles Inter and resvg WASM. A HEAD request checks visibility and identity without loading usage or rendering an image. On a GET cache miss the Worker reads the public profile and requests the avatar from GitHub by numeric ID, falling back to the login initial if unavailable. The PNG shares the public cache tag and one-minute expiry. Other sites may keep their own copies.
 
 Once, from a computer signed in with `npx wrangler login`:
 
@@ -86,6 +86,7 @@ To take a new price at once, run `npm run update:prices`, read the change and de
 | `GET /v1/board?period=&sort=&offset=&near=` | Anyone | Ranking, 50 a page. Set `near` to a GitHub ID to center the results on that account. Only combine pages with the same `version`. `period` is `day`, `week`, `month` or `all` |
 | `GET /v1/profiles/:id`, `GET /v1/people?ids=`, `GET /v1/search?q=` | Anyone | Profile by GitHub ID, followed people with board totals (up to 200 distinct IDs, otherwise HTTP 400), name search |
 | `GET /token-monitor/u/:login` | Anyone | Website origin only. HTML and social metadata for a unique public GitHub login, ignoring case |
+| `GET /token-monitor/u/:login/:id.png` | Anyone | Website origin only. Social preview for a unique public login matching the GitHub ID |
 | `GET /github/:id` | Anyone | Resolve the current GitHub username by ID and redirect to the profile |
 | `GET /v1/tools`, `GET /v1/models` | Anyone | Totals by tool and model, rebuilt hourly |
 | `GET /v1/model-names` | App | Public model names. The App never uploads any other name |
