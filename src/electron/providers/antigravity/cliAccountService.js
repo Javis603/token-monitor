@@ -217,12 +217,13 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
     return stateFor(inventory, parseCliCredential(current?.contents));
   }
 
-  /** @param {() => Promise<ReturnType<typeof stateFor> & {removedAccountKey?: string | null, synced?: boolean}>} operation */
+  /** @param {() => Promise<ReturnType<typeof stateFor> & {removedAccountKey?: string | null, synced?: boolean, liveRenewed?: boolean}>} operation */
   function run(operation) {
     return enqueue(async () => {
       try {
-        const { synced = true, ...state } = await operation();
-        return synced ? { ok: true, ...state } : { ok: false, errorCode: 'credentialStorageUnavailable', ...state };
+        const { synced = true, liveRenewed, ...state } = await operation();
+        if (synced) return { ok: true, ...state };
+        return { ok: false, errorCode: liveRenewed ? 'cliRenewalNotSaved' : 'credentialStorageUnavailable', ...state };
       } catch (error) {
         const code = /** @type {NodeJS.ErrnoException} */ (error).code;
         const known = ['cliNoLogin', 'cliStoreUnavailable', 'cliLoginChanged', 'cliAccountMissing',
@@ -270,7 +271,13 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
       const renewed = parseCliCredential((await (interrupted ?? store.read()))?.contents);
       if (!renewed || renewed.email !== account.email) return null;
       if (renewed.contents !== seeded.contents) {
-        await persistRenewal(account, renewed);
+        // The isolated home holds the only renewed grant. Retry storage once
+        // through the same queue so a removal or newer sign-in still wins.
+        try { await persistRenewal(account, renewed); }
+        catch (error) {
+          if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'credentialStorageUnavailable') throw error;
+          await persistRenewal(account, renewed);
+        }
       }
       deps.signal?.throwIfAborted();
       return reading;
@@ -456,9 +463,18 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
           const inventory = await Promise.race([readAccounts(), cancelled]).finally(checkCancelled);
           // Signing in again renews the active login too. Otherwise the next
           // switch would save the old login over the new one.
-          if (current?.email === credential.email && live.contents !== credential.contents) await replaceLiveLogin(live, credential);
-          const synced = save(inventory, encrypted);
-          return { ...stateFor(inventory, current), synced };
+          const liveRenewed = current?.email === credential.email && live.contents !== credential.contents;
+          if (liveRenewed) await replaceLiveLogin(live, credential);
+          // save mutates the inventory before writing it. A refused write
+          // leaves the verified live login and the previous saved list.
+          const previous = liveRenewed && stateFor(inventory, current);
+          let synced;
+          try { synced = save(inventory, encrypted); }
+          catch (error) {
+            if (!previous || /** @type {NodeJS.ErrnoException} */ (error).code !== 'credentialStorageUnavailable') throw error;
+            return { ...previous, synced: false, liveRenewed };
+          }
+          return { ...stateFor(inventory, current), synced, liveRenewed };
         });
         // Cancel the queue wait without releasing the lane or interrupting
         // a replacement that must finish saving the new login.

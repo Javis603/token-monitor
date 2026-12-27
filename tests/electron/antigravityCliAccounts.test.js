@@ -300,6 +300,22 @@ for (const change of ['a different collection', 'stale tokens']) {
   });
 }
 
+test('a failed saved copy reports the renewed live login without inventing a saved row', async t => {
+  const renewed = login('a@example.test', 'renewed');
+  const { service, tokenFile, credentialStore } = fixture(t, {
+    login: async () => parseCliCredential(JSON.stringify(renewed))
+  });
+  writePrivateJsonAtomic(tokenFile, login('a@example.test', 'old'));
+  t.mock.method(credentialStore, 'writeDocument', () => { throw new Error('read only'); });
+  let refreshes = 0;
+  const { invoke } = cliIpc(service, { refreshLimits: async () => { refreshes++; } });
+  const result = await invoke('addCliAccount');
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), renewed);
+  assert.deepEqual(result, { ...await service.state(), ok: false, errorCode: 'cliRenewalNotSaved' });
+  assert.deepEqual(result.accounts, []);
+  assert.equal(refreshes, 1);
+});
+
 test('does not save a sign-in while the active login cannot be read', async t => {
   const keyring = { read: () => { throw credentialError('cliStoreUnavailable'); }, write: () => assert.fail('unexpected write') };
   const { service, credentialStore } = fixture(t, {
@@ -547,6 +563,48 @@ test('a failed live usage command still preserves a saved login renewed by statu
   fs.unlinkSync(tokenFile);
   assert.ok((await restart().switchTo(a)).ok);
   assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), renewed);
+});
+
+for (const failure of ['encryption', 'write']) {
+  test(`an isolated renewal survives a temporary ${failure} failure without repeating usage`, async t => {
+    const renewed = login('b@example.test', 'renewed');
+    renewed.token.refresh_token = 'rotated-grant';
+    let probes = 0;
+    const { service, restart, deps, add, tokenFile, homes, storage, credentialStore } = quotaFixture(t, (email, file) => {
+      if (email !== renewed.id_token_email) return;
+      probes++;
+      writePrivateJsonAtomic(file, renewed);
+    });
+    const b = await add(renewed.id_token_email);
+    await add('a@example.test');
+    if (failure === 'encryption') {
+      t.mock.method(storage, 'encryptStringAsync', async () => { throw new Error('locked'); }, { times: 1 });
+    } else {
+      t.mock.method(credentialStore, 'writeDocument', () => { throw new Error('busy'); }, { times: 1 });
+    }
+    const rows = await service.readQuota(deps, true);
+    assert.equal(probes, 1);
+    assert.ok([...homes].every(home => !fs.existsSync(home)));
+    assert.ok((await restart().switchTo(b)).ok);
+    assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), renewed);
+    assert.ok(rows[1].windows.length);
+  });
+}
+
+test('persistent storage failure stops after one retry and leaves no isolated login behind', async t => {
+  const { service, deps, add, homes, credentialStore } = quotaFixture(t, (email, file) => {
+    if (email.startsWith('b')) writePrivateJsonAtomic(file, login(email, 'renewed'));
+  });
+  await add('b@example.test');
+  await add('a@example.test');
+  const before = credentialStore.readDocument();
+  const write = t.mock.method(credentialStore, 'writeDocument', () => { throw new Error('read only'); });
+  const [live, saved] = await service.readQuota(deps, true);
+  assert.equal(write.mock.callCount(), 2);
+  assert.deepEqual(credentialStore.readDocument(), before);
+  assert.ok(live.windows.length);
+  assert.deepEqual(saved, { accountEmail: 'b@example.test', windows: [] });
+  assert.ok([...homes].every(home => !fs.existsSync(home)));
 });
 
 test('a failed isolated usage command still saves the grant rotated by login status', async t => {

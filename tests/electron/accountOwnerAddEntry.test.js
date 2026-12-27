@@ -390,6 +390,22 @@ test('Antigravity uses the shared Add button for isolated CLI login and keeps li
   assert.equal(h.calls.length, 2);
 });
 
+test('Antigravity shows the renewed live login and warns when its saved copy failed', async () => {
+  const h = harness('antigravity', {
+    addCliAccount: async () => ({ ok: false, errorCode: 'cliRenewalNotSaved', accounts: [],
+      activeId: 'alice', activeAccountKey: 'key-a', activeEmail: 'alice@example.test' })
+  });
+  h.owner.setup();
+  await flush();
+  await h.add().click();
+  await flush();
+  assert.equal(h.owner.state.antigravityAccountError, 'settings.antigravity.cliRenewalNotSaved');
+  const rows = h.document.root.querySelectorAll('.slot-row');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].dataset.slotId, 'alice');
+  assert.ok(rows[0].classList.contains('is-current'));
+});
+
 test('Antigravity cancels the running CLI login even after the quota mode changed', async () => {
   let finish;
   let cancelled = 0;

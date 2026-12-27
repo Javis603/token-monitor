@@ -191,11 +191,18 @@ async function startAntigravityLogin() {
     cliSigningIn = false;
     state.antigravitySignInBusy = false;
   }
+  if (useCli && result?.accounts) {
+    cli = result;
+    cliStorageError = false;
+    host.renderLimits?.();
+    refreshStats({ force: true }).catch(() => {});
+  }
   if (!result?.ok && result?.errorCode !== 'cancelled') {
     const errorKeys = {
       cliMissing: 'settings.antigravity.cliMissing',
       cliStoreUnavailable: 'settings.antigravity.cliStoreUnavailable',
       cliLoginChanged: 'settings.antigravity.cliLoginChanged',
+      cliRenewalNotSaved: 'settings.antigravity.cliRenewalNotSaved',
       OAUTH_CLIENT_NOT_FOUND: 'settings.antigravity.oauthClientMissing',
       TIMEOUT: 'settings.antigravity.loginTimeout',
       STATE_MISMATCH: 'settings.antigravity.loginStateMismatch',
@@ -205,12 +212,7 @@ async function startAntigravityLogin() {
     state.antigravityAccountError = errorKeys[result?.errorCode]
       ? t(errorKeys[result.errorCode])
       : result?.error || t('settings.antigravity.loginFailed');
-  } else if (result?.ok && useCli) {
-    cli = result;
-    cliStorageError = false;
-    host.renderLimits?.();
-    refreshStats({ force: true }).catch(() => {});
-  } else if (result?.ok) {
+  } else if (result?.ok && !useCli) {
     state.antigravityAccountError = '';
     state.settings.antigravityManagedAccounts = result.accounts || [];
     // Match the Codex account flow: the account is connected as soon as its
