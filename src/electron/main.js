@@ -7382,8 +7382,9 @@ async function getSyncedFixedPeriod(snapshotId, source, selection, request) {
   const stats = rendererSnapshots.get(snapshotId, source);
   if (mode === 'local' && fixedPeriodRangesApi.isDay(selection)) {
     // Live activity can replace the snapshot object without changing its accounting.
-    if (!stats || source !== hubModeGeneration || !localStats
-      || (stats !== localStats && (stats !== latestStats || stats.updatedAt !== localStats.updatedAt))) return null;
+    if (source !== hubModeGeneration || !localStats) return null;
+    // A superseded snapshot cannot tell the renderer that this day lost detail.
+    if (!stats || (stats !== localStats && (stats !== latestStats || stats.updatedAt !== localStats.updatedAt))) return undefined;
     const yesterday = stats.nativeRangeWindows?.yesterday;
     let period = localDevice?.dailySessionPeriods?.[selection];
     if (!period && yesterday?.start === selection && yesterday.end === selection) period = stats.periods.yesterday;

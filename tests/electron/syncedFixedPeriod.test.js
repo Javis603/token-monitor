@@ -670,6 +670,6 @@ test('local day IPC reads only the requested snapshot slice and respects title p
   const result = await read(1, 1, lastDay);
   assert.equal(result.sessions['claude:local'].totalTokens, 12);
   assert.equal(JSON.stringify(result).includes('private'), false);
-  assert.equal(await read(2, 1, lastDay), null);
+  assert.equal(await read(2, 1, lastDay), undefined);
   assert.equal(await read(1, 1, '2020-01-01'), null);
 });

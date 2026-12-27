@@ -6354,13 +6354,8 @@ function renderTrends() {
     + `<div class="trends-spark" role="button" tabindex="0" aria-label="${t('trends.open')}">${svg}</div>`
     + `<div class="trends-axis"><span>${first}</span><span>${last}</span></div>`
     + `<div class="trends-stats">${statsHtml}</div>`;
-  const zeroMarkers = next.querySelectorAll('.spark-zero-marker');
-  let zeroIndex = 0;
   Array.from(next.querySelectorAll('.spark-bar')).forEach((bar, index) => {
-    if (labelKey === 'date') {
-      bar.dataset.day = finalPoints[index].date;
-      if (!model.bars[index].value && zeroMarkers[zeroIndex]) zeroMarkers[zeroIndex++].dataset.day = bar.dataset.day;
-    }
+    if (labelKey === 'date') bar.dataset.day = finalPoints[index].date;
     bar.dataset.key = String(finalPoints[index]?.[labelKey] || index);
     bar.dataset.motionKey = String(finalPoints[index]?.[labelKey] || index);
   });
@@ -8243,6 +8238,11 @@ function openUsageDay(day) {
   return true;
 }
 
+function openTrendSelection(spark) {
+  const selected = spark.querySelector('.spark-bar[data-active="true"]');
+  if (!openUsageDay(selected?.dataset.day)) window.tokenMonitor.openDashboard();
+}
+
 // Keep one tab stop per chart. Arrow keys move through the individual dates.
 function handleChartDayKey(event) {
   const chart = event.target.closest('.home-activity-scroll');
@@ -8254,7 +8254,7 @@ function handleChartDayKey(event) {
     openUsageDay(current.dataset.d);
     return;
   }
-  const delta = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+  const delta = { ArrowLeft: -7, ArrowRight: 7, ArrowUp: -1, ArrowDown: 1 }[event.key];
   if (!delta) return;
   const days = Array.from(chart.querySelectorAll('.heat[data-d]'));
   if (!days.length) return;
@@ -8264,7 +8264,10 @@ function handleChartDayKey(event) {
   const next = days[Math.max(0, Math.min(days.length - 1, index))];
   current?.removeAttribute('data-day-focus');
   next.dataset.dayFocus = 'true';
-  chart.setAttribute('aria-label', next.dataset.d);
+  const locale = currentLocale();
+  const date = new Date(next.dataset.d + 'T00:00:00Z').toLocaleDateString(locale, { dateStyle: 'long', timeZone: 'UTC' });
+  const tokens = Number(next.dataset.t).toLocaleString(locale);
+  chart.setAttribute('aria-label', `${date} · ${tokens} ${t('dashboard.heatmap.tokens')}`);
   next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
@@ -17284,9 +17287,9 @@ els.closeButton.addEventListener('click', (event) => {
   window.tokenMonitor.close();
 });
 els.trendsPanel.addEventListener('click', (event) => {
-  const mark = event.target.closest('.spark-bar, .spark-zero-marker');
-  if (openUsageDay(mark?.dataset.day)) return;
-  if (event.target.closest('.trends-spark, .trends-open-hint')) window.tokenMonitor.openDashboard();
+  const spark = event.target.closest('.trends-spark');
+  if (spark) openTrendSelection(spark);
+  else if (event.target.closest('.trends-open-hint')) window.tokenMonitor.openDashboard();
 });
 els.homePanel.addEventListener('keydown', handleChartDayKey, true);
 els.homePanel.addEventListener('focusout', event => {
@@ -17298,8 +17301,7 @@ els.homePanel.addEventListener('focusout', event => {
 els.trendsPanel.addEventListener('keydown', (event) => {
   if ((event.key === 'Enter' || event.key === ' ') && event.target.closest('.trends-spark')) {
     event.preventDefault();
-    const selected = event.target.closest('.trends-spark').querySelector('.spark-bar[data-active="true"]');
-    if (!openUsageDay(selected?.dataset.day)) window.tokenMonitor.openDashboard();
+    openTrendSelection(event.target.closest('.trends-spark'));
   }
 });
 els.floatingBubbleTab.addEventListener('pointerdown', handleFloatingBubblePointerDown);
