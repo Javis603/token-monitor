@@ -28,10 +28,11 @@ function registerCliAccounts({ ipcMain, getWindow, getService, getQuotaSource, g
 
   /** @param {Awaited<ReturnType<Service['remove']>>} result */
   function refresh(result) {
-    if (result.ok && cliOnly()) {
+    // A returned inventory also covers a rename followed by a sync error.
+    if ('accounts' in result && cliOnly()) {
       // A replacement runtime reconciles its snapshot from the latest logins.
       // Never replay a removal that may have been undone in the meantime.
-      if ('removedAccountKey' in result && result.removedAccountKey) {
+      if (result.removedAccountKey) {
         clearLimits({ provider: 'antigravity', source: 'cli', accountKey: result.removedAccountKey }, 'cli-account-removed');
       }
       void queueLimitInvalidation({ provider: 'antigravity' }, 'credential-change').catch(() => {});

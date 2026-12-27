@@ -938,6 +938,48 @@ test('CLI account IPC checks the current Add and shared Remove source in main', 
   assert.ok((await invoke('addCliAccount')).ok);
 });
 
+for (const boundary of ['file', 'directory']) {
+  test(`CLI account changes notify Limits only after rename when ${boundary} sync fails`, { skip: process.platform === 'win32' && boundary === 'directory' }, async t => {
+    const { service, credentialStore, add, tokenFile } = quotaFixture(t);
+    const b = await add('b@example.test');
+    const a = await add('a@example.test');
+    const before = await service.state();
+    const key = before.accounts.find(row => row.id === b).accountKey;
+    const cleared = [];
+    let refreshes = 0;
+    const { invoke } = cliIpc(service, {
+      clearLimits: scope => cleared.push(scope.accountKey),
+      refreshLimits: async () => { refreshes++; }
+    });
+    credentialStore.fs = {
+      ...fs,
+      fsyncSync(fd) {
+        if (fs.fstatSync(fd).isDirectory() === (boundary === 'directory')) throw new Error('sync failed');
+        fs.fsyncSync(fd);
+      }
+    };
+    const result = await invoke('removeCliAccount', b);
+    assert.equal(result.ok, false);
+    assert.equal(result.errorCode, 'credentialStorageUnavailable');
+    const committed = boundary === 'directory';
+    assert.deepEqual((await service.state()).accounts.map(row => row.id), committed ? [a] : [b, a]);
+    assert.deepEqual(cleared, committed ? [key] : []);
+    assert.equal(refreshes, committed ? 1 : 0);
+
+    const live = login('c@example.test');
+    writePrivateJsonAtomic(tokenFile, live);
+    assert.equal((await invoke('addCliAccount')).errorCode, 'credentialStorageUnavailable');
+    assert.equal(refreshes, committed ? 2 : 0);
+    assert.deepEqual(cleared, committed ? [key] : []);
+
+    // A failed backup of a new live login must still stop the switch.
+    const departing = login('d@example.test');
+    writePrivateJsonAtomic(tokenFile, departing);
+    assert.equal((await invoke('switchCliAccount', a)).errorCode, 'credentialStorageUnavailable');
+    assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), departing);
+  });
+}
+
 test('removing the last inactive CLI copy retires only its quota even if the next probe fails', async t => {
   const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
   const { service, deps, add } = quotaFixture(t);

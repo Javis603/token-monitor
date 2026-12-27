@@ -17,6 +17,11 @@ const { credentialError, createCliCredentialStore, parseCliCredential } = requir
 
 const CLI_BATCH_SIZE = 3;
 
+/** @param {unknown} error */
+function writeCommitted(error) {
+  return error instanceof Error && 'atomicWriteCommitted' in error && error.atomicWriteCommitted === true;
+}
+
 /** @param {string} email */
 function accountId(email) {
   return hashKey('antigravity', 'agy-login', email);
@@ -102,7 +107,11 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
       if (unreadable.length && removedIds.size) antigravity.removedCliAccountIds = [...removedIds];
       else delete antigravity.removedCliAccountIds;
       store.writeDocument(document);
-    } catch {
+      return true;
+    } catch (error) {
+      // The renamed inventory is visible even if directory sync failed.
+      // Publish that change to Limits, but still report the storage error.
+      if (writeCommitted(error)) return false;
       throw credentialError('credentialStorageUnavailable');
     }
   }
@@ -123,7 +132,7 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
     const id = accountId(account.email);
     inventory.removedIds.delete(id);
     inventory.accounts.set(id, account);
-    writeAccounts(inventory);
+    return writeAccounts(inventory);
   }
 
   /** @param {Inventory} inventory @param {{email: string} | null} current */
@@ -208,11 +217,12 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
     return stateFor(inventory, parseCliCredential(current?.contents));
   }
 
-  /** @param {() => Promise<ReturnType<typeof stateFor> & {removedAccountKey?: string | null}>} operation */
+  /** @param {() => Promise<ReturnType<typeof stateFor> & {removedAccountKey?: string | null, synced?: boolean}>} operation */
   function run(operation) {
     return enqueue(async () => {
       try {
-        return { ok: true, ...await operation() };
+        const { synced = true, ...state } = await operation();
+        return synced ? { ok: true, ...state } : { ok: false, errorCode: 'credentialStorageUnavailable', ...state };
       } catch (error) {
         const code = /** @type {NodeJS.ErrnoException} */ (error).code;
         const known = ['cliNoLogin', 'cliStoreUnavailable', 'cliLoginChanged', 'cliAccountMissing',
@@ -343,7 +353,7 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
     } catch (error) {
       // A refused write leaves quota intact. A failed directory sync after
       // rename or a failed readback can leave a different login active.
-      if (written || (error instanceof Error && 'atomicWriteCommitted' in error && error.atomicWriteCommitted === true)) onSwitched();
+      if (written || writeCommitted(error)) onSwitched();
       throw error;
     }
   }
@@ -368,7 +378,8 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
       // native store was locked. Never rewrite the selected record here.
       const newer = saved && saved.refreshToken === departing.refreshToken && saved.expiresAt > departing.expiresAt;
       if (!newer && saved?.contents !== departing.contents && saved?.renewalSeed !== departing.tokenFingerprint) {
-        save(inventory, await encrypt(departing));
+        // Never replace the live login without a durable backup.
+        if (!save(inventory, await encrypt(departing))) throw credentialError('credentialStorageUnavailable');
       }
     }
 
@@ -446,8 +457,8 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
           // Signing in again renews the active login too. Otherwise the next
           // switch would save the old login over the new one.
           if (current?.email === credential.email && live.contents !== credential.contents) await replaceLiveLogin(live, credential);
-          save(inventory, encrypted);
-          return stateFor(inventory, current);
+          const synced = save(inventory, encrypted);
+          return { ...stateFor(inventory, current), synced };
         });
         // Cancel the queue wait without releasing the lane or interrupting
         // a replacement that must finish saving the new login.
@@ -468,14 +479,15 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
       // A sign-in may have locked since Settings listed it. Only use the
       // displayed email for quota eviction if it matches the requested ID.
       let email = inventory.accounts.get(id)?.email;
+      let synced = true;
       if (inventory.accounts.delete(id) || inventory.unreadable.length) {
         if (!email && typeof listedEmail === 'string' && accountId(listedEmail) === id) email = listedEmail;
         inventory.removedIds.add(id);
-        writeAccounts(inventory);
+        synced = writeAccounts(inventory);
       }
       const live = await loginStore.read().catch(() => null);
       const current = parseCliCredential(live?.contents);
-      return { ...stateFor(inventory, current),
+      return { ...stateFor(inventory, current), synced,
         removedAccountKey: email && email !== current?.email ? accountKey(email) : null };
     }),
     switchTo(/** @type {string} */ id) {
