@@ -175,8 +175,9 @@ const hasTrend = () => state.view === "people" && view.hasRankTrend(state.period
 const placeKey = () => `${state.period}|${state.sort}|${me()}`;
 
 async function fetchList({ view, period, sort, scope }, offset, refresh) {
-  if (view !== "people") return { ...await get(`/v1/${view}?period=${period}`), done: true };
-  const place = `period=${period}&sort=${sort}${refresh ? "&refresh=1" : ""}`;
+  const fresh = refresh ? "&refresh=1" : "";
+  if (view !== "people") return { ...await get(`/v1/${view}?period=${period}${fresh}`), done: true };
+  const place = `period=${period}&sort=${sort}${fresh}`;
   if (scope === "following") {
     const ids = following();
     const board = ids.length ? await get(`/v1/people?${place}&ids=${ids.join(",")}`) : { rows: [] };
@@ -229,8 +230,7 @@ async function loadList({ more = false, of = state } = {}) {
       return;
     }
     if (!more || entry.version !== next.version) {
-      // Tool and model totals are rebuilt hourly, independently of rankings.
-      entry.at = of.view === "people" ? view.boardFreshFrom(next.builtAt, Date.now(), Boolean(entry.rows)) : Date.now();
+      entry.at = view.boardFreshFrom(next.builtAt, Date.now(), Boolean(entry.rows));
     }
     Object.assign(entry, next);
   } catch {

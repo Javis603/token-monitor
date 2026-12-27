@@ -118,7 +118,7 @@ export function chooseInterval(current, uploadsToday, dayFraction, budget) {
   return INTERVALS[step];
 }
 
-// Tools and models people use, per period. Rebuilt hourly: it parses every account.
+// Tools and models people use, per period. Read the larger summaries in small pages.
 async function buildMixes(db, now) {
   const mixes = Object.fromEntries(PERIODS.map(period => [period, { tools: {}, models: {} }]));
   const add = (rows, source) => {
@@ -215,14 +215,18 @@ export async function rebuildBoards(env, now) {
     delete entries[period];
   }
 
-  const interval = chooseInterval(Number(meta.interval) || DEFAULT_INTERVAL, uploadsToday,
-    (now % DAY_MS) / DAY_MS, Number(env.DAILY_WRITE_BUDGET) || 600_000);
+  // Keep the previous totals if the summary scan fails. Retry on the next minute.
+  try {
+    writes.push(...await buildMixes(db, now));
+  } catch (error) {
+    console.error('Totals by tool and model failed:', error);
+  }
+
   // Step at most hourly so one busy moment does not jump to the longest interval.
-  const hourly = now - (Number(meta.hourly_at) || 0) >= HOUR_MS;
-  if (hourly) {
-    // The totals of an hour ago are better than no new ranking.
-    const mixes = await buildMixes(db, now).catch((error) => { console.error('Totals by tool and model failed:', error); return []; });
-    writes.push(...mixes, putMeta(db, 'interval', interval), putMeta(db, 'hourly_at', now));
+  if (now - (Number(meta.hourly_at) || 0) >= HOUR_MS) {
+    const interval = chooseInterval(Number(meta.interval) || DEFAULT_INTERVAL, uploadsToday,
+      (now % DAY_MS) / DAY_MS, Number(env.DAILY_WRITE_BUDGET) || 600_000);
+    writes.push(putMeta(db, 'interval', interval), putMeta(db, 'hourly_at', now));
   }
 
   const daily = meta.trend_day !== utcDay;

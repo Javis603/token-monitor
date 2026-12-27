@@ -1483,7 +1483,7 @@ test('explicit return refreshes cannot cache a ranking from just before a rebuil
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);
   await service.upload(key, [source(A, usage(100))]);
-  for (const path of ['/v1/board?refresh=1', '/v1/people?ids=1&refresh=1', '/v1/profiles/1?refresh=1']) {
+  for (const path of ['/v1/board?refresh=1', '/v1/tools?refresh=1', '/v1/models?refresh=1', '/v1/people?ids=1&refresh=1', '/v1/profiles/1?refresh=1']) {
     assert.equal((await service.call('GET', path)).headers.get('cache-control'), 'no-store', path);
   }
   await service.rebuild();
@@ -1652,6 +1652,33 @@ test('an upload that arrives while a device left out is taken off does not bring
   assert.equal((await service.call('GET', '/v1/profiles/1')).body.totals.tokens, 700);
 });
 
+test('the next minute includes new people in tool and model totals without changing the upload pace', async (t) => {
+  const service = await createService(t);
+  await service.upload(await service.join(1, 'ann', A), [source(A, usage(100))]);
+  await service.tick();
+  service.env.DAILY_WRITE_BUDGET = '1';
+  const interval = () => Number(service.db.sqlite.prepare("SELECT value FROM meta WHERE key = 'interval'").get().value);
+  await service.upload(await service.join(2, 'bob', B), [source(B, usage(200))]);
+  service.advance(60);
+  await service.tick();
+  for (const period of ['day', 'week', 'month', 'all']) {
+    const get = async kind => (await service.call('GET', `/v1/${kind}?period=${period}`)).body;
+    const ranking = await get('board');
+    assert.equal(ranking.people, 2);
+    assert.equal(ranking.tokens, 300);
+    for (const kind of ['tools', 'models']) {
+      const totals = await get(kind);
+      assert.equal(totals.builtAt, ranking.builtAt, `${period} ${kind}`);
+      assert.equal(totals.rows[0].people, ranking.people);
+      assert.equal(totals.rows[0].tokens, ranking.tokens);
+    }
+  }
+  assert.equal(interval(), 300);
+  service.advance(59 * 60);
+  await service.tick();
+  assert.equal(interval(), 600);
+});
+
 test('totals by tool that cannot be counted do not hold up the ranking', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);
@@ -1666,6 +1693,9 @@ test('totals by tool that cannot be counted do not hold up the ranking', async (
   service.db.prepare = prepare;
   assert.equal(errors.mock.callCount(), 1);
   assert.equal((await service.call('GET', '/v1/tools')).body.rows[0].tokens, 100, 'those of an hour ago');
+  service.advance(60);
+  await service.tick();
+  assert.equal((await service.call('GET', '/v1/tools')).body.rows[0].tokens, 200, 'retries the next minute');
 });
 
 test('an upload that ends after its account was deleted is not reported as stored', async (t) => {
