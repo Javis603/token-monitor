@@ -120,7 +120,7 @@ export function cardSvg(detail, stats, { avatar, logo, icons, characters }) {
     ${image(873, 64, 44, logo)}${text(1136, 96, 28, 'Token Monitor', ink, 700, 'end')}
     ${metric(64, 262, 'All-time rank', rank, shades[4])}
     ${metric(344, 386, 'Tokens', compact.format(usage.tokens))}
-    ${metric(748, 388, 'Est. API cost', price)}
+    ${metric(748, 388, 'Spent', price)}
     ${text(64, 372, 26, active + (active === 1 ? ' active day' : ' active days'), ink, 700)}
     ${text(276, 372, 23, '·  Last 12 months', muted)}
     ${tools.map(({ id, name, percent }, i) => {

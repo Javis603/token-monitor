@@ -40,6 +40,7 @@ test('the card separates all-time ranking from 12 months of activity across the 
   assert.match(svg, />#3</);
   assert.doesNotMatch(svg, />of |128<\/text>/);
   assert.match(svg, />6.2K</);
+  assert.match(svg, />Spent</);
   assert.match(svg, />\$17\.25</);
   assert.match(svg, />@example<\/text>/);
   assert.match(svg, /A &amp; B &lt;test&gt;/);
