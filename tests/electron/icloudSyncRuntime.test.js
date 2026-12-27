@@ -1,5 +1,6 @@
 'use strict';
 
+const { resolveLeaderboardDevices } = require('../../src/electron/historySource');
 const { rendererSettings: renderSettings } = require('../fixtures/rendererSettings');
 
 const assert = require('node:assert/strict');
@@ -1026,12 +1027,17 @@ test('failed replacement keeps the old cloud record and failed cleanup retries o
     await store.writeDevice(record('mac-a', 42));
     runtime = createIcloudSyncRuntime({ store, reconcileMs: 0, watchFactory: () => null });
     await runtime.start();
-    const snapshot = record('mac-b', 42);
+    const snapshot = record('mac-b', 50);
+    snapshot.history.summary.activeDaysComplete = true;
+    const shared = async () => (await resolveLeaderboardDevices({
+      hubMode: 'icloud', icloudSync: runtime, localDevice: snapshot
+    }, 'mac-b')).map(row => [row.deviceId, row.history.daily[0].tokens]);
     const options = { retiredDeviceIds: ['mac-a'] };
     failure = 'publish';
     assert.equal(await runtime.writeDevice(snapshot, options), false);
     assert.deepEqual((await store.discoverDevices()).records.map((entry) => entry.deviceId), ['mac-a']);
     assert.equal(runtime.getStats().periods.allTime.totalTokens, 42);
+    assert.deepEqual(await shared(), [], 'do not relay the former ID or overlay its replacement');
     failure = 'cleanup';
     assert.equal(await runtime.writeDevice(snapshot, options), false);
     assert.equal((await store.discoverDevices()).records.length, 2);
@@ -1039,10 +1045,12 @@ test('failed replacement keeps the old cloud record and failed cleanup retries o
     await runtime.reconcile('cleanup-still-failing');
     assert.equal(runtime.getStats().periods.today.totalTokens, 42);
     assert.equal(runtime.getStats().periods.allTime.totalTokens, 42);
+    assert.deepEqual(await shared(), [], 'both copies on disk still represent one pending device');
     failure = '';
     assert.equal(await runtime.writeDevice(snapshot, options), true);
+    assert.deepEqual(await shared(), [['mac-b', 50]]);
     assert.deepEqual(runtime.getDevices().map((entry) => entry.deviceId), ['mac-b']);
-    assert.equal(runtime.getStats().periods.allTime.totalTokens, 42);
+    assert.equal(runtime.getStats().periods.allTime.totalTokens, 50);
   } finally {
     await runtime?.stop();
     fixture.cleanup();
@@ -1120,6 +1128,7 @@ test('restart keeps an unfinished multi-ID handoff out of the aggregate until ma
     await runtime.start();
     assert.equal(runtime.getStats().periods.today.totalTokens, 42);
     assert.equal(runtime.getStats().periods.allTime.totalTokens, 42);
+    assert.deepEqual(runtime.getDevices({ omitPendingHandoff: true }), []);
     // A write without the matching cleanup is not proof the handoff completed.
     await runtime.writeDevice(record('mac-c', 42));
     await runtime.reconcile('still-pending');

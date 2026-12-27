@@ -311,7 +311,7 @@ test('a synced device sends its all-time token types only when its days lack the
 });
 
 test('the browser is told to start again when the service refuses the code', async (t) => {
-  const { app, store } = await createApp(t, { devices: [] });
+  const { app, store } = await createApp(t, { devices: [deviceHistory('laptop')] });
   store.answer = (url) => (url.endsWith('/v1/token') ? Response.json({ error: 'expired' }, { status: 400 }) : null);
   const status = await app.join();
   assert.deepEqual([status.phase, status.error, (await store.page).location], ['out', 'rejected', `${ORIGIN}/login?lang=ja`]);
@@ -362,6 +362,21 @@ test('an internal model name goes out as the public model only when that explain
   assert.deepEqual(days.find(({ date }) => date === day.date).models, daily[1].models);
   assert.deepEqual(Object.keys(days.find(({ date }) => date === synced.date).models), ['gemini-4-neon']);
   assert.deepEqual(store.lookups, ['gemini-4-neon-control', 'acme-review', 'acme-llm', 'acme-bot'], 'once per unknown name with a cost');
+});
+
+test('joining requires this computer in the preview even when a peer is ready', async (t) => {
+  const peer = deviceHistory('desktop', historyDay('2026-12-23', 300));
+  const { app, store, board, runTimer } = await createApp(t, { devices: [peer] });
+  assert.deepEqual(await app.preview(), []);
+  await assert.rejects(app.join(), { code: 'devices_changed' });
+  assert.deepEqual([store.page, store.key, store.requests], [undefined, '', []]);
+
+  store.devices.push(deviceHistory('laptop', historyDay('2026-12-23', 1000)));
+  const offered = await app.preview();
+  assert.deepEqual(offered.map(row => row.tokens), [300, 1000]);
+  await app.join({ offered });
+  await runTimer();
+  assert.equal((await board())[0].tokens, 1300);
 });
 
 test('a stale Hub copy at startup cannot shrink local history and trigger review on recovery', async (t) => {
@@ -971,7 +986,7 @@ test('a device whose clock is ahead does not stop the other days', async (t) => 
 
 test('sign-in ignores callbacks with another state and can be cancelled', async (t) => {
   const answers = [];
-  const { app, store } = await createApp(t, { devices: [], browser: async (url, state) => {
+  const { app, store } = await createApp(t, { devices: [deviceHistory('laptop')], browser: async (url, state) => {
     const { searchParams } = new URL(url);
     state.port = searchParams.get('port');
     for (const path of ['//', '/callback?code=stolen&state=guess']) answers.push((await get(`http://127.0.0.1:${state.port}${path}`)).status);

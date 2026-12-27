@@ -31,7 +31,8 @@ function connect(t, url) {
     fetch: async (target) => { requests.push(target); throw new TypeError('fetch failed'); },
     ipcMain: { handle: (_channel, run) => { handler = run; } },
     getCredentialStore: () => ({ readLeaderboardKey: () => '', writeLeaderboardKey() {} }),
-    language: () => 'en', localDeviceId: () => 'laptop', loadDevices: async () => [], isOwnPage: event => event.own
+    language: () => 'en', localDeviceId: () => 'laptop', isOwnPage: event => event.own,
+    loadDevices: async () => [{ deviceId: 'laptop', historyAvailable: true, history: { daily: [] } }]
   });
   t.after(() => connection.stop());
   return { call: (...args) => handler({ own: true }, ...args), fromElsewhere: (...args) => handler({}, ...args), connection, requests, opened, visits: () => visits };
@@ -653,6 +654,23 @@ test('the management preview drops a selected day when its device is left out', 
   assert.match(page.panel.textContent, /leaderboard.noSharedDays/);
   assert.equal(page.panel.querySelector('.leaderboard-json'), null);
   assert.equal(page.panel.querySelector('.leaderboard-share-summary'), null);
+});
+
+test('retry after a pending local scan shows the preview before joining', async (t) => {
+  const page = await openBoard(t, { devices: [] });
+  page.view.openAccount();
+  await page.settle();
+  const primary = () => page.panel.querySelector('.leaderboard-primary');
+  assert.match(page.panel.textContent, /leaderboard.noHistory/);
+  assert.equal(primary().textContent, 'en:leaderboard.retry');
+  page.preview = () => [{ source: 'laptop', local: true, name: 'Laptop', included: true, tokens: 0, cost: 0, daily: [], modelNames: {} }];
+  primary().fire('click');
+  await page.settle();
+  assert.equal(page.joined, undefined);
+  assert.match(page.panel.textContent, /Laptop/);
+  primary().fire('click');
+  await page.settle();
+  assert.deepEqual(page.joined.offered, [{ source: 'laptop', local: true }]);
 });
 
 test('joining waits for the devices the page shows, and a failed list is only read again', async (t) => {

@@ -196,11 +196,17 @@ async function resolveCompleteHistoryWithDevices(options = {}) {
 }
 
 async function resolveLeaderboardDevices(options, localDeviceId) {
-  if (completeHistorySource(options) === 'empty') return [];
+  const source = completeHistorySource(options);
+  if (source === 'empty') return [];
   // Synced copies can lag behind what this computer already uploaded. Sending
   // one and then restoring the full scan looks like a rewrite of old days.
-  const records = await resolveDeviceRecords({ ...options, localDevice: null, sessions: false });
-  const peers = parseDeviceHistories(records).filter(row => row.deviceId !== localDeviceId);
+  const records = source === 'icloud'
+    ? await options.icloudSync.getDevices({ omitPendingHandoff: true })
+    : await resolveDeviceRecords({ ...options, localDevice: null, sessions: false });
+  const devices = parseDeviceHistories(records);
+  // Respect iCloud's visibility decision even when a local scan has finished.
+  if (source === 'icloud' && !devices.some(row => row.deviceId === localDeviceId)) return devices;
+  const peers = devices.filter(row => row.deviceId !== localDeviceId);
   const local = options.localDevice;
   // Only the local collector can vouch for completeness. A peer can lose its
   // lifetime totals to the sync size limit while its daily rows remain usable.
