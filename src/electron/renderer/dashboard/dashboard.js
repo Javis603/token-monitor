@@ -2463,6 +2463,9 @@ function renderWorkPanel(overview) {
 
   state.sessionPage ??= { scope, limit: SESSION_BATCH_SIZE };
   state.sessionPage.total = list.length;
+  // A refresh can add rows past the loaded batch while the list is already
+  // scrolled to its end, where no further scroll event would reveal them.
+  if (state.sessionPage.limit < list.length) Promise.resolve().then(revealMoreSessions);
   const visibleSessions = list.slice(0, state.sessionPage.limit);
   const nextSig = JSON.stringify([state.workMode, state.locale, Boolean(overview?.sessionsIncomplete), visibleSessions.map((s) => s.key)]);
   if (nextSig === lastWorkStructureSig) {

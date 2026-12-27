@@ -6093,3 +6093,29 @@ test('the session card exposes all 33 rows and grows larger lists without losing
   assert.equal(panel.scrollTop, 0);
   assert.ok(rows() < 120);
 });
+test('a refresh that adds sessions past the loaded batch reveals them when the list is already at its end', async () => {
+  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const panel = { scrollTop: 0, clientHeight: 540, scrollHeight: 1000, querySelectorAll: () => [] };
+  const state = { periodKey: 'today', selectedDeviceId: 'all', workMode: 'sessions', locale: 'en' };
+  const context = {
+    state, els: { workPanel: panel, workSummary: {} }, lastWorkStructureSig: '',
+    sessionLiveApi: require('../../src/shared/sessionLive'), sessionRowsApi,
+    escapeHtml: String, displayColor: String, formatCompact: String, formatCost: String,
+    t: String, applySwatchColors() {}, captureListSnapshot() {}, animateListSnapshot() {},
+    withPreservedFocus(_el, _sel, _key, render) { render(); }
+  };
+  vm.runInNewContext(js.slice(js.indexOf('function sessionGroupBadgeLabel('), js.indexOf('\nfunction renderTopology(')), context);
+  const sessions = Array.from({ length: 49 }, (_, i) => ({
+    key: 'session-' + i, title: 'Session ' + i, activityState: 'idle', totalTokens: 100, costUsd: 1
+  }));
+  const rows = () => panel.innerHTML.match(/data-session-key=/g).length;
+  state.overview = { sessions: sessions.slice(0, 48) };
+  context.renderWorkPanel(state.overview);
+  panel.scrollTop = 460;
+  state.overview = { sessions };
+  context.renderWorkPanel(state.overview);
+  assert.equal(rows(), 48);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(rows(), 49);
+  assert.equal(panel.scrollTop, 460);
+});
