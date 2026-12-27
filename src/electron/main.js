@@ -2623,8 +2623,16 @@ function codexSideChatOptions() {
   return { local: mode === 'local', deviceId: settings?.deviceId };
 }
 
-function desktopCodexSideChatParents() {
-  return readCodexSideChatParents({ customScanPaths: settings?.customScanPaths });
+// All projections of the same accounting snapshot use the same catalog evidence.
+const codexSideChatCatalogs = new WeakMap();
+function desktopCodexSideChatParents(stats) {
+  if (!stats) return new Map();
+  let parents = codexSideChatCatalogs.get(stats);
+  if (!parents) {
+    parents = readCodexSideChatParents({ customScanPaths: settings?.customScanPaths });
+    codexSideChatCatalogs.set(stats, parents);
+  }
+  return parents;
 }
 
 // Every input besides `stats` belongs in the cache key, or a settings change
@@ -2644,7 +2652,7 @@ function electronPresentationStats(stats) {
     grouping ?? null, settings?.sessionTitlesEnabled !== false, sideChatOptions, settings?.customScanPaths?.codex]);
   return presentationCache.get(stats, key, () => {
     const sourced = projectCodexSideChatStats(projectSessionDeviceStats(stats, settings?.deviceId),
-      desktopCodexSideChatParents(), sideChatOptions);
+      desktopCodexSideChatParents(stats), sideChatOptions);
     return projectModelAliasStats(
       projectLimitStatsForDisplay(settings?.sessionTitlesEnabled === false ? withoutSessionTitleStats(sourced) : sourced, { ...limitOptions, accountPresentation }),
       aliases,
@@ -2683,7 +2691,7 @@ function rendererAllTimeSessions(stats) {
       : complete.devices;
     const sourced = projectSessionDeviceSessions(sessions, devices, ['month', 'allTime'], { resetSource: true });
     const inline = projectModelAliasSessions(stats, settings?.sessionTitlesEnabled === false ? withoutSessionTitles(sourced) : sourced, aliases, { grouping });
-    const parents = desktopCodexSideChatParents();
+    const parents = desktopCodexSideChatParents(stats);
     const groupSideChats = rows => projectCodexSideChatSessions(rows, parents, sideChatOptions);
     if (!stats.sessionDetailsOmitted?.month) return groupSideChats(inline);
 
@@ -3910,6 +3918,14 @@ function publishLocalSessionActivity(patch) {
   // Only activity metadata crosses IPC. Accounting freshness, sync uploads,
   // exports, History and rate samples remain on the usage publication lane.
   const displayPatch = localActivityPatch(latestStats);
+  const sideChatParents = desktopCodexSideChatParents(previous);
+  codexSideChatCatalogs.set(latestStats, sideChatParents);
+  if (sideChatParents.size) {
+    const { nativeSessions } = projectSessionDeviceStats({
+      devices: latestStats.devices, nativeSessions: displayPatch.nativeSessions
+    }, settings.deviceId);
+    displayPatch.nativeSessions = projectCodexSideChatStats({ nativeSessions }, sideChatParents, codexSideChatOptions()).nativeSessions;
+  }
   const visiblePatch = settings.sessionTitlesEnabled === false
     ? { ...displayPatch, nativeSessions: Object.fromEntries(Object.entries(displayPatch.nativeSessions)
         .map(([name, sessions]) => [name, withoutSessionTitles(sessions)])) }
@@ -7482,7 +7498,7 @@ async function resolveSyncedPeriodForStats(stats, source, selection, { loadHisto
   };
   const visible = sessionTitlesEnabled === false || settings?.sessionTitlesEnabled === false
     ? withoutSessionTitleStats(input) : input;
-  const grouped = projectCodexSideChatStats(visible, desktopCodexSideChatParents(), codexSideChatOptions());
+  const grouped = projectCodexSideChatStats(visible, desktopCodexSideChatParents(stats), codexSideChatOptions());
   const projected = projectModelAliasStats(grouped, modelAliases, { grouping: modelAliasGrouping });
   return {
     ...fixed,

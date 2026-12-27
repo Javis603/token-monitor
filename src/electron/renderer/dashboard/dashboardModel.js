@@ -1132,7 +1132,6 @@
    *   labels?: {
    *     subagent?: string,
    *     subagentCount?: (count: number) => string,
-   *     sideChat?: string,
    *     sideChatCount?: (count: number) => string,
    *     backgroundReviews?: string,
    *     backgroundReviewCount?: (count: number) => string,
@@ -1323,8 +1322,8 @@
         tokenDataUnavailable: session.tokenDataUnavailable === true,
         backgroundReview: backgroundReview || undefined,
         subagent: subagent || undefined,
-        subagentLabel: subagent ? (session.sideChat ? labels.sideChat || 'Side chat' : labels.subagent || 'Subagent') : undefined,
-        sideChat: session.sideChat === true,
+        subagentLabel: subagent ? (labels.subagent || 'Subagent') : undefined,
+        sideChatParentId: String(session.sideChatParentId || ''),
         parentKey: subagent ? `session:${rawParentClient}:${parentSessionId}` : undefined,
         rawParentKey: subagent ? `session:${rawParentClient}:${parentSessionId}` : undefined,
         canonicalParentKey: subagent ? `session:${parentClient}:${parentSessionId}` : undefined,

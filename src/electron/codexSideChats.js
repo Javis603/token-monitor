@@ -42,28 +42,16 @@ function readCodexSideChatParents(options = {}) {
  */
 function projectCodexSideChatSessions(sessions, parents, { local = false, deviceId } = {}) {
   if (!sessions || !parents.size) return sessions;
-  /** @param {any} session */
-  const isLocal = session => session.sourceDevice
-    ? Boolean(deviceId && session.sourceDevice.deviceId === deviceId && !session.sourceDevice.ambiguous)
-    : local;
-  const byNativeId = new Map();
-  const candidates = [];
-  for (const [key, session] of Object.entries(sessions)) {
-    if (session.client !== 'codex' || !isLocal(session)) continue;
-    const id = nativeAccountingId('codex', session.nativeSessionId, true);
-    if (!id) continue;
-    const previous = byNativeId.get(id);
-    if (key === `codex:${session.sessionId}` && (!previous || key < previous.key)) {
-      byNativeId.set(id, { key, sessionId: session.sessionId });
-    }
-    if (!session.parentSessionId && parents.has(id)) candidates.push({ id, key, session });
-  }
   let projected = sessions;
-  for (const { id, key, session } of candidates) {
-    const parent = byNativeId.get(parents.get(id));
-    if (!parent || parent.key === key) continue;
+  for (const [key, session] of Object.entries(sessions)) {
+    const isLocal = session.sourceDevice
+      ? Boolean(deviceId && session.sourceDevice.deviceId === deviceId && !session.sourceDevice.ambiguous)
+      : local;
+    if (!isLocal || session.client !== 'codex' || session.parentSessionId) continue;
+    const parent = parents.get(nativeAccountingId('codex', session.nativeSessionId, true));
+    if (!parent) continue;
     if (projected === sessions) projected = { ...sessions };
-    projected[key] = { ...session, parentSessionId: parent.sessionId, sideChat: true };
+    projected[key] = { ...session, sideChatParentId: parent };
   }
   return projected;
 }
@@ -89,7 +77,11 @@ function projectCodexSideChatStats(stats, parents, options = {}) {
     }
     return projected;
   });
-  return { ...stats, periods: projectPeriods(stats.periods, options.local), ...(devices && { devices }) };
+  const nativeSessions = stats.nativeSessions && Object.fromEntries(Object.entries(stats.nativeSessions)
+    .map(([name, sessions]) => [name, projectCodexSideChatSessions(/** @type {Record<string, any>} */ (sessions),
+      parents, { ...options, local: true })]));
+  return { ...stats, periods: projectPeriods(stats.periods, options.local),
+    ...(devices && { devices }), ...(nativeSessions && { nativeSessions }) };
 }
 
 module.exports = { readCodexSideChatParents, projectCodexSideChatSessions, projectCodexSideChatStats };

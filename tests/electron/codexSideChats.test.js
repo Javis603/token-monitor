@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const test = require('node:test');
+const vm = require('node:vm');
 const { readCodexSideChatParents, projectCodexSideChatStats, projectCodexSideChatSessions } = require('../../src/electron/codexSideChats');
 const { groupSessionRows, sessionRowsForPeriod } = require('../../src/electron/renderer/sessionRows');
 
@@ -45,8 +46,9 @@ test('groups saved side chats with the parent without changing token or cost tot
   const projected = projectCodexSideChatStats(stats, parents, { local: true });
   const month = projected.periods.month;
 
-  assert.strictEqual(projected.periods.today, stats.periods.today);
-  assert.equal(sessions['codex:child'].parentSessionId, undefined);
+  assert.equal(projected.periods.today.sessions['codex:child'].sideChatParentId, parent);
+  assert.equal(groupSessionRows(sessionRowsForPeriod(projected.periods.today)).length, 1);
+  assert.equal(sessions['codex:child'].sideChatParentId, undefined);
   assert.strictEqual(month.sessions['codex:fork'], sessions['codex:fork']);
   assert.equal(month.totalTokens, period.totalTokens);
   assert.equal(month.costUsd, period.costUsd);
@@ -70,10 +72,50 @@ test('links synced rows only when the catalog belongs to both session records', 
   const sessions = { 'codex:main': main, 'codex:child': secondary };
   const options = { deviceId: 'local' };
   const projected = projectCodexSideChatSessions(sessions, parents, options);
-  assert.equal(projected['codex:child'].parentSessionId, main.sessionId);
+  assert.equal(projected['codex:child'].sideChatParentId, parent);
 
+  // A later page can replace the parent's provenance after we added the
+  // reference. The renderer must use the ownership it sees at grouping time.
+  main.totalTokens = 20;
+  secondary.totalTokens = 10;
+  const local = projectCodexSideChatSessions(sessions, parents, options);
+  assert.equal(groupSessionRows(sessionRowsForPeriod({ sessions: local }))[0].sideChatCount, 1);
   for (const sourceDevice of [{ deviceId: 'remote' }, { ambiguous: true }, undefined]) {
-    const foreign = { ...sessions, 'codex:main': { ...main, sourceDevice } };
-    assert.strictEqual(projectCodexSideChatSessions(foreign, parents, options), foreign);
+    const foreign = { ...local, 'codex:main': { ...main, sourceDevice } };
+    const rows = groupSessionRows(sessionRowsForPeriod({ sessions: foreign }));
+    assert.equal(rows.length, 2);
+    assert.ok(rows.every(row => !row.groupRows));
   }
+});
+
+
+test('groups a visible native-only side chat before its first usage scan', () => {
+  const main = { client: 'codex', sessionId: 'main', nativeSessionId: parent, totalTokens: 25, costUsd: 0.125 };
+  const pending = { client: 'codex', sessionId: 'child', nativeSessionId: child, totalTokens: 0, tokenDataUnavailable: true,
+    lastUsedAt: new Date().toISOString() };
+  const snapshot = { periods: { today: { sessions: { 'codex:main': main } } },
+    nativeSessions: { today: { 'codex:child': pending } } };
+  const projected = projectCodexSideChatStats(snapshot, new Map([[child, parent]]), { local: true });
+  const rows = groupSessionRows(sessionRowsForPeriod(projected.periods.today, { nativeSessions: projected.nativeSessions.today }));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].groupRows[1].groupRole, 'side-chat');
+  assert.equal(rows[0].groupRows[1].tokenDataUnavailable, true);
+  assert.equal(rows[0].value, main.totalTokens);
+  assert.equal(rows[0].cost, main.costUsd);
+});
+
+test('lazy views reuse catalog evidence from their accounting snapshot', () => {
+  const source = fs.readFileSync(require.resolve('../../src/electron/main'), 'utf8');
+  const start = source.indexOf('const codexSideChatCatalogs =');
+  const end = source.indexOf('// Every input besides', start);
+  let current = new Map([[child, parent]]);
+  const parentsFor = vm.runInNewContext(source.slice(start, end) + '\ndesktopCodexSideChatParents;', {
+    settings: {},
+    readCodexSideChatParents: () => current
+  });
+  const oldSnapshot = {};
+  assert.equal(parentsFor(oldSnapshot).get(child), parent);
+  current = new Map([[child, fork]]);
+  assert.equal(parentsFor(oldSnapshot).get(child), parent);
+  assert.equal(parentsFor({}).get(child), fork);
 });

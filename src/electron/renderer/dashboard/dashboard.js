@@ -4871,7 +4871,6 @@ function renderNow() {
     sessionLabels: {
       subagent: t('sessions.subagent'),
       subagentCount: (count) => t('sessions.subagentCount', { count }),
-      sideChat: t('sessions.sideChat'),
       sideChatCount: (count) => count === 1 ? t('sessions.sideChat') : t('sessions.sideChatCount', { count }),
       backgroundReviews: t('sessions.backgroundReviews'),
       backgroundReviewCount: (count) => t('sessions.backgroundReviewCount', { count }),

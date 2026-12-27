@@ -12,6 +12,7 @@ const syncDisplay = require('../../src/electron/syncDisplayStats');
 const { mergedLocalAllTimeSessions } = require('../../src/shared/localSessions');
 const codexSideChats = {
   ...require('../../src/electron/codexSideChats'),
+  codexSideChatCatalogs: new WeakMap(),
   desktopCodexSideChatParents: () => new Map(),
   codexSideChatOptions: () => ({ deviceId: 'local' })
 };
@@ -170,7 +171,7 @@ function mainActivityHarness(hubMode) {
     console, Date, AbortSignal, settings: { hubMode }, mode: 'sync', hubModeGeneration: 1,
     lastCollectedDevice: local, localDevice: null, localStats: null, latestStats: /** @type {Stats|null} */ (null), statsPushSource: null,
     statsPushRevision: 0, manualStatsRevision: 0, lastExportAt: 0, edgeDockManualStats: null, deviceRuntimeHandle: {},
-    ...projection, ...syncDisplay,
+    ...projection, ...syncDisplay, ...codexSideChats,
     ...require('../../src/electron/statsDelivery.mts'),
     fingerprintStats: require('../../src/shared/statsDelta').fingerprintStats,
     lastRendererStatsFingerprint: null,

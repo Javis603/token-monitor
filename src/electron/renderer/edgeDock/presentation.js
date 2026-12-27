@@ -268,7 +268,7 @@
           t3ThreadId: session.t3ThreadId || accounted.session.t3ThreadId,
           parentSessionId: session.parentSessionId || accounted.session.parentSessionId,
           parentClient: session.parentSessionId ? session.parentClient : accounted.session.parentClient,
-          sideChat: session.parentSessionId ? session.sideChat : accounted.session.sideChat }
+          sideChatParentId: session.sideChatParentId || accounted.session.sideChatParentId }
         : session, lastUsedMs });
     }
     const additions = [...native.values()].sort((a, b) => b.lastUsedMs - a.lastUsedMs);
@@ -386,7 +386,8 @@
         value: finite(session.totalTokens) || 0, cost: finite(session.costUsd) || 0,
         unpricedTokens: session.unpricedTokens > 0 ? finite(session.unpricedTokens) : undefined,
         tokenDataUnavailable: session.tokenDataUnavailable === true,
-        sideChat: session.sideChat === true,
+        sideChatParentId: String(session.sideChatParentId || ''),
+        sourceDevice: session.sourceDevice,
         parentKey: parentSessionId && (parentClient !== client || parentSessionId !== sessionId)
           ? `session:${parentClient}:${parentSessionId}` : undefined,
         grokBot: client === 'cursor' && session.grokBotSession === true,
@@ -434,6 +435,7 @@
         // Context and prompt-cache expiry are the latest main record’s snapshots,
         // inherited above; totals and activity cover the whole group.
         sessionGroup: summary.sessionGroup, subagentGroup: summary.subagentGroup, subagentCount: summary.subagentCount,
+        sideChatCount: summary.sideChatCount,
         running: sessionActivityState({ groupRows: members }) === 'running',
         activityState: sessionActivityState({ groupRows: members }),
         groupRows: members

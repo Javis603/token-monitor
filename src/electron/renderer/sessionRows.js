@@ -480,8 +480,8 @@
       modelTokens: session?.models || (session?.model ? { [session.model]: value } : {}),
       parentKey: subagent ? `session:${parentClient}:${parentSessionId}` : undefined,
       subagent: subagent || undefined,
-      subagentLabel: subagent ? (session.sideChat ? options.sideChatLabel || 'Side chat' : options.subagentLabel || 'Subagent') : undefined,
-      sideChat: session.sideChat === true,
+      subagentLabel: subagent ? options.subagentLabel || 'Subagent' : undefined,
+      sideChatParentId: textValue(session.sideChatParentId),
       backgroundReview: isBackgroundReviewSession(session) || undefined,
       sortTime: sessionTimestampValue(session),
       title: `${clientLabel} session ${sessionIdLabel(session?.sessionId || key)}`
@@ -594,8 +594,7 @@
           tokenRate
         ].filter(Boolean);
         const activitySummary = activityParts.join(' · ');
-        const roleLabel = session.sideChat ? options.sideChatLabel || 'Side chat' : subagentLabel;
-        if (subagent) activityParts.splice(archived ? 1 : 0, 0, roleLabel);
+        if (subagent) activityParts.splice(archived ? 1 : 0, 0, subagentLabel);
         return {
           key: `session:${key}`,
           kind: 'session',
@@ -636,8 +635,8 @@
           modelTokens: session?.models,
           backgroundReview: backgroundReview || undefined,
           subagent: subagent || undefined,
-          subagentLabel: subagent ? roleLabel : undefined,
-          sideChat: session.sideChat === true,
+          subagentLabel: subagent ? subagentLabel : undefined,
+          sideChatParentId: textValue(session.sideChatParentId),
           parentKey: subagent ? `session:${parentClient}:${parentSessionId}` : undefined,
           grokBot: grokBot || undefined,
           sortTime: sessionTimestampValue(session),
@@ -692,7 +691,7 @@
     for (const row of list) {
       if (!eligible(row)) continue;
       const id = sessionConversationIdentity(row);
-      if (row.parentKey || identities.has(id)) { needsGrouping = true; break; }
+      if (row.parentKey || row.sideChatParentId || identities.has(id)) { needsGrouping = true; break; }
       identities.add(id);
     }
     if (!needsGrouping) return list;
@@ -702,21 +701,33 @@
     // keys or pretending a continuation is a delegated child.
     const identity = sessionConversationIdentity;
     const aliases = new Map();
+    const nativeParents = new Map();
+    const nativeOwnerKey = (row, id) => row.sourceDevice?.ambiguous ? '' : JSON.stringify([row.sourceDevice?.deviceId || '', id.toLowerCase()]);
     for (const row of byKey.values()) {
+      if (row.client === 'codex' && row.nativeSessionId) {
+        const key = nativeOwnerKey(row, row.nativeSessionId);
+        if (key && (!nativeParents.has(key) || row.key < nativeParents.get(key))) nativeParents.set(key, row.key);
+      }
       const id = identity(row);
       const previous = aliases.get(id);
       if (!previous || row.key.localeCompare(previous.key) < 0) aliases.set(id, row);
     }
     const parentLinks = new Map();
     const conflicts = new Set();
+    const sideChats = new Set();
     for (const row of byKey.values()) {
-      if (!row.parentKey) continue;
+      // Paged data can revise ownership after a local catalog lookup. Bind the
+      // display link only when both currently visible rows share their owner.
+      const sideParent = row.sideChatParentId && nativeParents.get(nativeOwnerKey(row, row.sideChatParentId));
+      const parentKey = row.parentKey || sideParent;
+      if (!parentKey) continue;
       const id = identity(row);
-      const parent = byKey.get(row.parentKey);
-      const link = parent ? identity(parent) : row.parentKey;
+      const parent = byKey.get(parentKey);
+      const link = parent ? identity(parent) : parentKey;
       if (link === id) continue;
+      if (!row.parentKey && sideParent) sideChats.add(id);
       if (parentLinks.has(id) && parentLinks.get(id).link !== link) conflicts.add(id);
-      else parentLinks.set(id, { link, parentKey: row.parentKey, subagentLabel: row.subagentLabel });
+      else parentLinks.set(id, { link, parentKey, subagentLabel: row.subagentLabel });
     }
     // Contradictory relationship facts never justify collapsing identities.
     const canonical = row => conflicts.has(identity(row)) ? row : aliases.get(identity(row));
@@ -749,7 +760,8 @@
     return list
       .filter(row => !grouped.has(row?.key))
       .map(row => children.has(row?.key) ? subagentGroupRow(row, children.get(row.key), options,
-        conflicts.has(identity(row)), conflicts.has(identity(row)) ? undefined : parentLinks.get(identity(row))?.subagentLabel) : row);
+        conflicts.has(identity(row)), conflicts.has(identity(row)) ? undefined : parentLinks.get(identity(row))?.subagentLabel,
+        sideChats) : row);
   }
 
   // The group row is the parent's own row with the group's totals: members are
@@ -760,18 +772,17 @@
     return row.client === 'codex' && row.nativeSessionId ? `codex:${row.nativeSessionId}` : row.key;
   }
 
-  function subagentGroupRow(parent, members, options, splitIdentity = false, rootSubagentLabel) {
+  function subagentGroupRow(parent, members, options, splitIdentity, rootSubagentLabel, sideChats) {
     const sameConversation = row => sessionConversationIdentity(row) === sessionConversationIdentity(parent);
     const all = [parent, ...members];
     const main = all.filter(sameConversation).sort((a, b) => finiteNumber(b.sortTime) - finiteNumber(a.sortTime));
     const ordered = all.filter(row => !sameConversation(row)).sort((a, b) => finiteNumber(b.sortTime) - finiteNumber(a.sortTime));
     const childIdentities = new Set(ordered.map(sessionConversationIdentity));
-    const sideChats = new Set(ordered.filter(row => row.sideChat).map(sessionConversationIdentity));
+    const sideChatCount = [...childIdentities].filter(id => sideChats.has(id)).length;
     const groupRows = [
       ...main.map(row => ({ ...row, groupRole: 'main' })),
       ...ordered.map(row => ({ ...row, groupRole: sideChats.has(sessionConversationIdentity(row)) ? 'side-chat' : 'subagent' }))
     ];
-    const sideChatCount = sideChats.size;
     const subagentCount = childIdentities.size - sideChatCount;
     const value = groupRows.reduce((sum, row) => sum + finiteNumber(row.value), 0);
     const cost = groupRows.reduce((sum, row) => sum + finiteNumber(row.cost), 0);
