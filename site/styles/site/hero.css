@@ -796,8 +796,7 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   isolation: isolate;
   background: var(--demo-wallpaper);
   box-shadow:
-    0 0 0 1px rgba(216, 227, 240, 0.23),
-    0 0 0 6px rgba(216, 227, 240, 0.045),
+    0 0 0 1px rgba(255, 255, 255, 0.1),
     var(--shadow-deep);
 }
 html:not(.js) .desk-screen { display: none; }

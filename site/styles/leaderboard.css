@@ -46,7 +46,7 @@
 
 /* ---------- Heading and controls ---------- */
 .lb-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px 40px; margin-bottom: 30px; }
-.ranking h1 { font-size: clamp(32px, 4vw, 48px); line-height: 1.15; }
+.ranking h1 { font-size: clamp(32px, 4vw, 40px); line-height: 1.15; }
 .lb-totals { display: flex; flex-wrap: wrap; gap: 12px 0; min-height: 56px; margin-top: 20px; }
 .lb-totals > div + div { margin-left: 30px; padding-left: 30px; border-left: 1px solid var(--hair-strong); }
 .lb-totals p { color: var(--ink-soft); }

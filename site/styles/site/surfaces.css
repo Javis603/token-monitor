@@ -194,18 +194,19 @@
   .bento-card:hover { border-color: var(--hair-strong); }
 }
 .bento-card h3, .sync-arch-title h3, .plugins-prompt-card h3 {
-  font-size: clamp(19px, 2vw, 22px);
-  line-height: 1.23;
-  letter-spacing: -.025em;
+  font-size: 19px;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
 }
 .bento-card p, .sync-arch-title p, .plugins-prompt-card > p {
-  margin-top: 8px;
+  margin-top: 6px;
   color: var(--ink-mute);
-  font-size: 15px;
+  font-size: 14.5px;
   line-height: 1.55;
 }
 .bento-card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 14px; }
 .bento-card-head > div:first-child { max-width: 480px; }
+.bento-widgets-panel .bento-card-head > div:first-child { max-width: none; }
 .bento-presets, .plugins-placement-bar, .privacy-field-pills, .sync-mode-tabs, .sync-backend-pills {
   display: flex;
   flex-wrap: wrap;

@@ -8,8 +8,8 @@
   --bg-raised: #0d0f12;
   --ink: #f4f8fc;
   --ink-soft: #c9d2dd;
-  --ink-mute: #9da9bc;
-  --ink-faint: #7f8ca1;
+  --ink-mute: #8a95a4;
+  --ink-faint: #5d6774;
   --hair: rgba(232, 238, 244, 0.095);
   --hair-strong: rgba(232, 238, 244, 0.14);
   --panel: rgba(255, 255, 255, 0.025);
@@ -297,8 +297,8 @@ html[data-platform="generic"] [data-smart-icon] { display: none; }
   height: 50px;
   padding: 0 8px 0 18px;
   border: 1px solid var(--hair-strong);
-  border-radius: 13px;
-  background: var(--panel-strong);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.03);
   color: var(--ink-soft);
   font-size: 13.5px;
   transition: border-color 0.2s ease, background 0.2s ease;
@@ -359,7 +359,7 @@ html[data-platform="generic"] [data-smart-icon] { display: none; }
 .section-head {
   display: grid;
   gap: 18px;
-  max-width: 830px;
+  max-width: 760px;
   margin-bottom: clamp(28px, 4vw, 48px);
 }
 .section-kicker {
@@ -374,22 +374,37 @@ html[data-platform="generic"] [data-smart-icon] { display: none; }
 }
 
 .section-head h2 {
-  font-size: clamp(31px, 4.5vw, 60px);
-  letter-spacing: -0.035em;
-  line-height: 1.09;
+  font-size: clamp(36px, 5vw, 64px);
+  letter-spacing: -0.025em;
+  line-height: 1.02;
+  text-wrap: balance;
+  background: linear-gradient(180deg, #ffffff 30%, #aab4c0 120%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
-.section-head h2:is(:lang(zh), :lang(ja), :lang(ko)) {
-  letter-spacing: -0.02em;
-  line-height: 1.22;
-  word-break: keep-all;
-  overflow-wrap: anywhere;
-}
+.section-head h2:is(:lang(zh), :lang(ja), :lang(ko)) { overflow-wrap: anywhere; }
+.section-head h2:lang(ko) { word-break: keep-all; }
 .section-lede {
   max-width: 640px;
   color: var(--ink-mute);
   font-size: clamp(16px, 1.4vw, 18.5px);
   line-height: 1.6;
 }
+
+/* A soft rule between acts. */
+.section + .section:not(#plugins)::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: min(1200px, calc(100% - 48px));
+  height: 1px;
+  transform: translateX(-50%);
+  background: linear-gradient(90deg, transparent, var(--hair-strong) 20%, var(--hair-strong) 80%, transparent);
+}
+.section-tight::before,
+.closing::before { display: none; }
 
 /* The previous section's tail is visible inside the header's scroll padding.
    Anchor to the linked section instead while that tail is still loading. */
