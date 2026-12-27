@@ -158,6 +158,15 @@ test('a failed count does not cost a device its new key, and is made up for with
   assert.equal((await board(service)).rows[0].tokens, 1000);
 });
 
+test('recovery issues no key for a different membership of the same GitHub ID', async (t) => {
+  const service = await createService(t);
+  await service.join(1, 'ann', A);
+  const { created_at: created } = service.db.sqlite.prepare('SELECT created_at FROM accounts WHERE id = 1').get();
+  const key = await service.token(1, 'ann', B, '', { recoverAccount: `1-${created - 1}` });
+  assert.equal(key, undefined);
+  assert.equal(service.db.sqlite.prepare('SELECT count(*) AS n FROM keys').get().n, 1);
+});
+
 test('a new membership for the same GitHub ID ignores an earlier retirement choice', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);

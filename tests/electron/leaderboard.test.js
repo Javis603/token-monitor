@@ -54,6 +54,7 @@ async function createApp(t, { devices, browser, prices = {}, key = '' } = {}) {
     },
     readState: () => store.state,
     writeState: (state) => {
+      if (store.failRollback && state?.source === deviceSource('laptop')) throw new Error('disk full');
       store.keyAtFirstWrite ??= store.key;
       store.state = state && JSON.parse(JSON.stringify(state));
     },
@@ -416,15 +417,23 @@ test('a returning member can exclude a peer while local history loads without en
   restored.usageChanged();
   restored.setPaused(false);
   assert.deepEqual(waits(), [], 'local data has not been previewed');
+  const read = Promise.withResolvers();
+  store.reading = () => read.promise;
+  const older = restored.preview();
+  store.reading = null;
   await restored.preview();
+  store.devices = [peer];
+  read.resolve();
+  await older;
+  store.devices = [local, peer];
   restored.setPaused(false);
-  assert.equal(waits().length, 1);
+  assert.equal(waits().length, 1, 'a late peer-only preview cannot undo a local preview');
 });
 
 test('a peer-only preview cannot recover a different membership', async (t) => {
   let user = 1;
   const peer = deviceHistory('desktop');
-  const { app, store } = await createApp(t, { devices: [deviceHistory('laptop'), peer],
+  const { app, store, server } = await createApp(t, { devices: [deviceHistory('laptop'), peer],
     browser: (url, state) => { state.page = state.finish(url, { id: user, login: 'user' + user }); } });
   await app.join();
   await app.signOut();
@@ -435,6 +444,8 @@ test('a peer-only preview cannot recover a different membership', async (t) => {
   assert.equal(result.error, 'rejected');
   assert.equal(store.key, '');
   assert.equal(store.state.source, deviceSource('laptop'));
+  assert.equal(server.db.sqlite.prepare('SELECT count(*) AS n FROM accounts WHERE id = 2').get().n, 0);
+  assert.equal(server.db.sqlite.prepare('SELECT count(*) AS n FROM keys WHERE account_id = 2').get().n, 0);
 });
 
 test('a stale Hub copy at startup cannot shrink local history and trigger review on recovery', async (t) => {
@@ -1199,8 +1210,10 @@ test('a failed key save preserves the former Device ID across restart until remo
   store.devices = [deviceHistory('studio', historyDay('2026-12-23', 1200))];
   const removePrevious = deviceSource('laptop');
   store.failKey = 'before';
+  store.failRollback = true;
   assert.equal((await app.join({ offered: await app.preview(), removePrevious })).error, 'unavailable');
   assert.equal((await board())[0].tokens, 1000);
+  store.failRollback = false;
   const restored = restart();
   const offered = await restored.preview();
   assert.equal(offered[0].previousSource, removePrevious);
@@ -1208,8 +1221,27 @@ test('a failed key save preserves the former Device ID across restart until remo
   store.failKey = 'after';
   assert.equal((await restored.join({ offered, removePrevious })).phase, 'joined');
   assert.equal(store.state.source, deviceSource('studio'));
+  assert.equal('beforeKey' in store.state, false);
   await runTimer();
   assert.equal((await board())[0].tokens, 1200);
+});
+
+test('a saved key selects the new source on restart even before the first account refresh', async (t) => {
+  const { app, store, restart } = await createApp(t, { devices: [deviceHistory('laptop')] });
+  await app.join();
+  await app.signOut();
+  store.deviceId = 'studio';
+  store.devices = [deviceHistory('studio')];
+  store.answer = url => url.endsWith('/v1/me') ? new Response(null, { status: 503 }) : null;
+  await app.join({ offered: await app.preview() });
+  assert.equal(store.state.beforeKey.source, deviceSource('laptop'));
+  assert.equal(JSON.stringify(store.state).includes(store.key), false);
+  const restored = restart();
+  store.answer = null;
+  assert.equal((await restored.refreshAccount()).phase, 'joined');
+  assert.equal(store.state.source, deviceSource('studio'));
+  assert.equal('beforeKey' in store.state, false);
+  assert.equal(store.requests.some(request => request.path === '/v1/me' && request.body.source), false);
 });
 
 test('rejoining keeps former usage by default and rejects a stale or unrelated removal', async (t) => {

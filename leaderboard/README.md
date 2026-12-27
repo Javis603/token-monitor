@@ -74,10 +74,10 @@ To take a new price at once, run `npm run update:prices`, read the change and de
 
 | Route | Caller | Purpose |
 |---|---|---|
-| `GET, POST /login`, `GET /auth/callback` | Browser | GitHub sign-in, then a redirect to the App on `127.0.0.1` with a one-time code |
+| `GET, POST /login`, `GET /auth/callback` | Browser | GitHub sign-in, then a redirect to the App on `127.0.0.1` with a one-time code. With `recover=1`, the browser flow never creates or updates an account |
 | `GET /joined` | Browser | Where the App sends the browser once it holds its key |
 | `GET /signin` | Website | GitHub sign-in, then back to `SITE_URL` with the account number, username and display name. No key, nothing stored |
-| `POST /v1/token` | App | Swap that code and the PKCE verifier for an upload key. `leaveOut` and `include` list the devices to leave out and to count again. Optional `retire` carries a former `source` and the previous `account` returned by this endpoint. It leaves that source out only for the same membership. Choices take effect on first use of the key |
+| `POST /v1/token` | App | Swap that code and the PKCE verifier for an upload key. During recovery, `recoverAccount` must match the membership before a key can be issued. `leaveOut` and `include` list the devices to leave out and to count again. Optional `retire` carries a former `source` and the previous `account` returned by this endpoint. It leaves that source out only for the same membership. Choices take effect on first use of the key |
 | `DELETE /v1/token` | App, upload key | Sign out this device. Its days stay |
 | `POST /v1/usage` | App, upload key | Send changed days |
 | `GET, PATCH, DELETE /v1/me` | App, upload key | Status, live setting, devices to leave out or include, a new `source` for this device, leave |
@@ -103,7 +103,7 @@ The widget and Dashboard each keep their own device choices while the join page 
 
 Joining shares all available history for the selected devices. Both the join page and **What is uploaded** show the date range, number of distinct days with usage, total tokens and cost. The daily breakdown opens on today when available, otherwise the newest included day. Picking another date changes the breakdown and sample JSON locally. It leaves the sharing choices and upload schedule alone. The App uses the same redacted daily rows for the example and the upload, which can batch multiple days and omit unchanged ones.
 
-`src/electron/renderer/leaderboardView.js` draws the page in both the widget and the Dashboard, which uses its `wide` layout. `src/electron/leaderboard/` signs in, decides when to upload, signs out and leaves. The upload key is in the App's credential store. `userData/leaderboard.json` remembers what was sent, so only changed days go out. Usage changes trigger an upload, never a timer alone, and never sooner than the interval the service last returned or the slower pace the person chose. A device included again and the rest of a long history do not wait for that pace. Opening the page may send as early as a minute after the last upload, unless the service has stretched its interval. The App marks days as pending before sending them so it can retry if the reply is lost.
+`src/electron/renderer/leaderboardView.js` draws the page in both the widget and the Dashboard, which uses its `wide` layout. `src/electron/leaderboard/` signs in, decides when to upload, signs out and leaves. The upload key is in the App's credential store. `userData/leaderboard.json` remembers what was sent, so only changed days go out. During sign-in the state file also retains the previous membership until the new key is saved. If that write fails, the App can recover the former Device ID on restart without a rollback write. The next regular save drops the fallback. Usage changes trigger an upload, never a timer alone, and never sooner than the interval the service last returned or the slower pace the person chose. A device included again and the rest of a long history do not wait for that pace. Opening the page may send as early as a minute after the last upload, unless the service has stretched its interval. The App marks days as pending before sending them so it can retry if the reply is lost.
 
 ## Rules worth keeping
 

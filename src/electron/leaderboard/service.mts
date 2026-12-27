@@ -33,6 +33,10 @@ export type Membership = {
   every?: number;
 };
 
+// The upload key is the commit point across the two private files. The next
+// ordinary state save drops the fallback, which never includes credentials.
+export type SavedMembership = Membership & { beforeKey?: Membership | null };
+
 type DeviceHistory = {
   deviceId: string;
   displayName: string;
@@ -58,8 +62,8 @@ export type ServiceOptions = {
   openExternal: (url: string) => Promise<unknown> | void;
   language: () => string;
   credentials: { read: () => string; write: (key: string) => void; remove: () => void };
-  readState: () => Membership | null;
-  writeState: (state: Membership | null) => void;
+  readState: () => SavedMembership | null;
+  writeState: (state: SavedMembership | null) => void;
   localDeviceId: () => string;
   loadDevices: () => Promise<DeviceHistory[]>;
   lookupPrice: (model: string) => Promise<PriceMatch | null>;
@@ -87,8 +91,14 @@ export function createLeaderboardService(options: ServiceOptions) {
   const setTimer = options.setTimer || ((run, ms) => { const timer = setTimeout(run, ms); timer.unref?.(); return timer; });
   const clearTimer = options.clearTimer || clearTimeout;
 
-  let member: Membership | null = options.readState();
   let key = credentials.read();
+  function readMember(): Membership | null {
+    const saved = options.readState();
+    if (!saved) return null;
+    const { beforeKey, ...current } = saved;
+    return !key && beforeKey !== undefined ? beforeKey : current;
+  }
+  let member = readMember();
   let joining: AbortController | null = null;
   let account: Account | null = null;
   let error = '';
@@ -419,11 +429,13 @@ export function createLeaderboardService(options: ServiceOptions) {
 
     /** Exactly what joining would send for each device, for the person to check first. */
     async preview() {
+      const startedIn = session;
       const rows = await devices();
       // Existing members can manage peers before the local scan completes.
       const localRow = rows.find(row => row.local);
       if (!localRow && !member?.account && !(key && member)) return [];
       const publicModel = await publicModels(rows);
+      if (startedIn !== session) return [];
       const { names } = models;
       // The old ID can disappear from iCloud before sign-in. It has no days
       // to preview here, but the previous membership can still have its copy.
@@ -431,7 +443,9 @@ export function createLeaderboardService(options: ServiceOptions) {
         && !rows.some(row => row.source === member?.source)
         ? member.source : undefined;
       previewedPrevious = previousSource;
-      previewedLocal = key ? localRow?.source : undefined;
+      // A slower peer-only response from the other window cannot undo a
+      // completed preview. Signing out or changing Device ID invalidates it.
+      if (key && localRow?.source === deviceSource(options.localDeviceId())) previewedLocal = localRow.source;
       return rows.map(({ source, local, name, days, period }, index) => {
         if (!local && !(key && member)) previewedRemotes.add(source);
         const built = days.map(day => buildDay(day, publicModel)).filter(day => Object.keys(day.tools).length);
@@ -497,19 +511,12 @@ export function createLeaderboardService(options: ServiceOptions) {
           credentials.remove();
           key = '';
         }
-        let stateSaved = false;
+        options.writeState({ ...joinedAs, beforeKey: member });
         try {
-          options.writeState(joinedAs);
-          stateSaved = true;
           credentials.write(next);
         } catch (cause) {
-          // A directory sync can fail after either file was replaced. Roll
-          // back the state only if the new key did not reach the store.
-          const committed = (cause as { atomicWriteCommitted?: boolean })?.atomicWriteCommitted;
-          if (!stateSaved || !committed) {
-            if (stateSaved || committed) options.writeState(member);
-            throw cause;
-          }
+          // A directory sync can fail after the key was replaced.
+          if (!(cause as { atomicWriteCommitted?: boolean })?.atomicWriteCommitted) throw cause;
         }
         session += 1;
         key = next;

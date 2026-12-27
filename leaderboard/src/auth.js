@@ -44,33 +44,38 @@ const expired = (request) => page(request, text => ({ title: text.expired, body:
 // The App's request, rebuilt from checked values so nothing else can ride along.
 function parseLogin(url) {
   const value = (name) => url.searchParams.get(name) || '';
+  if (url.searchParams.has('recover') && value('recover') !== '1') return null;
   const port = Number(value('port'));
   if (!Number.isInteger(port) || port < 1024 || port > 65_535 || !/^[\w-]{16,128}$/.test(value('state'))
     || !/^[\w-]{43}$/.test(value('challenge')) || !isSource(value('source'))) return null;
   const login = { port, state: value('state'), challenge: value('challenge'), source: value('source'),
+    ...(value('recover') === '1' ? { recover: '1' } : {}),
     ...(Object.hasOwn(TEXT, value('lang')) ? { lang: value('lang') } : {}) };
   return { ...login, path: `/login?${new URLSearchParams(login)}` };
 }
 
 // Only device choices can be honored, both when issuing a key and on its first use.
 const onlyDeviceChoices = settings => Object.keys(settings).every(key => key === 'leaveOut' || key === 'include');
+const isMembership = value => typeof value === 'string' && /^\d+-\d+$/.test(value);
 
 export async function exchangeCode(request, env, now) {
-  const { code, verifier, retire, ...devices } = await readJson(request, 8192);
+  const { code, verifier, retire, recoverAccount, ...devices } = await readJson(request, 8192);
   if (typeof code !== 'string' || typeof verifier !== 'string') throw new HttpError(400, 'invalid_code');
   if (!onlyDeviceChoices(devices)) throw new HttpError(400, 'invalid_setting');
-  if (retire !== undefined && (!isSource(retire?.source) || typeof retire.account !== 'string'
-    || !/^\d+-\d+$/.test(retire.account))) throw new HttpError(400, 'invalid_setting');
+  if (retire !== undefined && (!isSource(retire?.source) || !isMembership(retire.account))) throw new HttpError(400, 'invalid_setting');
+  if (recoverAccount !== undefined && !isMembership(recoverAccount)) throw new HttpError(400, 'invalid_setting');
   const choice = JSON.stringify(deviceChoice(devices));
   const db = env.LEADERBOARD;
   const key = randomToken();
   const [codeHash, hash] = [await sha256(code), await sha256(key)];
-  const fitting = 'FROM logins WHERE code_hash = ?1 AND challenge = ?2 AND expires_at >= ?3';
+  const fitting = `FROM logins JOIN accounts ON accounts.id = logins.account_id
+    WHERE code_hash = ?1 AND challenge = ?2 AND expires_at >= ?3
+    AND (?6 IS NULL OR accounts.id || '-' || accounts.created_at = ?6)`;
   const fits = [codeHash, await challengeFor(verifier), now];
   // One batch, so signing out everywhere cannot fall between the code and its key. The code
   // goes whether or not the verifier fits.
   const done = await db.batch([
-    db.prepare(`INSERT INTO keys (hash, account_id, source, created_at, choice) SELECT ?4, account_id, source, ?3, ?5 ${fitting}`).bind(...fits, hash, choice),
+    db.prepare(`INSERT INTO keys (hash, account_id, source, created_at, choice) SELECT ?4, account_id, source, ?3, ?5 ${fitting}`).bind(...fits, hash, choice, recoverAccount ?? null),
     // Only the same membership can retire this computer's previous ID. Queue
     // an ordinary exclusion so a lost response never deletes anyone's days.
     ...(retire ? [db.prepare(`UPDATE keys SET choice = json_insert(choice, '$.leaveOut[#]', ?2)
@@ -217,11 +222,14 @@ export async function loginPage(request, env, now) {
     // `rev` starts at the time, so a job still working for a deleted account cannot match the new one.
     db.prepare(`INSERT INTO accounts (id, login, login_key, name, name_key, created_at, signed_in_at, rev, status)
       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6, ?6, CASE WHEN EXISTS (SELECT 1 FROM bans WHERE id = ?1) THEN 'hidden' ELSE 'ok' END
-      WHERE true
+      WHERE ?7 = 0
       ON CONFLICT (id) DO UPDATE SET login = excluded.login, login_key = excluded.login_key,
         name = excluded.name, name_key = excluded.name_key, signed_in_at = excluded.signed_in_at`)
-      .bind(user.id, user.login, user.login.toLowerCase(), user.name, user.name.toLowerCase(), now),
-    db.prepare('INSERT INTO logins (code_hash, account_id, source, challenge, expires_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(user.id, user.login, user.login.toLowerCase(), user.name, user.name.toLowerCase(), now, login.recover ? 1 : 0),
+    // Recovery never enrolls or edits a different account. For an unknown
+    // account the callback still completes, but its code cannot be exchanged.
+    db.prepare(`INSERT INTO logins (code_hash, account_id, source, challenge, expires_at)
+      SELECT ?1, id, ?3, ?4, ?5 FROM accounts WHERE id = ?2`)
       .bind(await sha256(code), user.id, login.source, login.challenge, now + CODE_MS)
   ]);
   return new Response(null, { status: 303, headers: {

@@ -63,6 +63,8 @@ export async function signIn({ url, source, leaveOut, include, retire, recoverAc
     stop.throwIfAborted();
     const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
     const params = new URLSearchParams({ port: String(port), state, challenge, source, lang: language });
+    // Keep the membership ID out of the browser URL and its history.
+    if (recoverAccount) params.set('recover', '1');
     await Promise.race([openExternal(`${url}/login?${params}`), interrupted]);
     const { code, answer } = await Promise.race([received, interrupted]);
     let joined = false;
@@ -72,7 +74,7 @@ export async function signIn({ url, source, leaveOut, include, retire, recoverAc
       stop.throwIfAborted();
       const response = await request(`${url}/v1/token`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, redirect: 'error',
-        body: JSON.stringify({ code, verifier, leaveOut, include, retire }), signal: stop
+        body: JSON.stringify({ code, verifier, leaveOut, include, retire, recoverAccount }), signal: stop
       });
       const { key = '', account = '' } = response.ok ? await response.json() : {};
       joined = /^[a-f0-9]{64}$/.test(key) && (!recoverAccount || account === recoverAccount);
