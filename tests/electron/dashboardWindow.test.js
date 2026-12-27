@@ -3889,6 +3889,7 @@ test('dashboard Trends and device selector recover to All Devices when selected 
     currentLiveRatesByDevice: () => ({}),
     isSyncedSessionPagesLoaded: () => false,
     hasPendingSyncedOwnership: () => false,
+    fixedPeriodRangesApi: require('../../src/electron/renderer/fixedPeriodRanges'),
     render: () => context.renderNow(),
     todayKey: () => today,
     shortDate: (d) => d,
@@ -6059,4 +6060,87 @@ test('opening a reconciled drawer after session detail removes the previous summ
     open({ kind });
     assert.deepEqual(drawerBody.children.map(child => child.textContent), [kind]);
   }
+});
+
+test('a daily Overview uses retained history without borrowing all-time sessions and handles empty days', () => {
+  const model = require('../../src/electron/renderer/dashboard/dashboardModel');
+  const options = {
+    stats: { periods: { allTime: { sessions: { s: { totalTokens: 999 } } } } },
+    history: { fixedPeriods: { historyTransportAvailable: true }, daily: [
+      { date: '2024-02-29', tokens: 17, cost: 1.25, perClient: { claude: { tokens: 17 } }, perModel: { m: { tokens: 17 } } }
+    ] }
+  };
+  const overview = model.buildScopedOverview({ ...options, periodKey: '2024-02-29' });
+  assert.equal(overview.periodData.totalTokens, 17);
+  assert.equal(overview.periodData.costUsd, 1.25);
+  assert.equal(overview.periodData.clients.claude, 17);
+  assert.equal(overview.periodData.models.m, 17);
+  assert.equal(overview.sessionsIncomplete, true);
+  assert.deepEqual(overview.sessions, []);
+  assert.equal(model.buildScopedOverview({ ...options, periodKey: '2024-03-01' }).periodData.totalTokens, 0);
+});
+
+test('a late local day response cannot replace another date or a preset', async () => {
+  const pending = {};
+  const state = { periodKey: '2024-02-29' };
+  const stats = { snapshot: { source: 1, id: 2 } };
+  let renders = 0;
+  const read = dashboardFunction('statsForDay', '\nfunction renderNow(', {
+    localDayRead: null, state, isSyncedStatsContext: () => false, render: () => renders++,
+    fixedPeriodRangesApi: require('../../src/electron/renderer/fixedPeriodRanges'),
+    window: { tokenMonitor: { getSyncedFixedPeriod: (_, __, day) => new Promise(resolve => { pending[day] = resolve; }) } }
+  });
+  read(stats, state.periodKey);
+  state.periodKey = '2024-03-01';
+  read(stats, state.periodKey);
+  pending['2024-03-01']({ totalTokens: 5 });
+  pending['2024-02-29']({ totalTokens: 8 });
+  await Promise.resolve();
+  assert.equal(renders, 1);
+  assert.equal(read(stats, state.periodKey).periods[state.periodKey].totalTokens, 5);
+  state.periodKey = 'today';
+  assert.equal(read(stats, state.periodKey), stats);
+});
+
+test('a day opens a cold Dashboard and later selections reuse the same window', () => {
+  const { open, ready } = dashboardWindowFixture('darwin');
+  const win = open({ day: '2024-02-29' });
+  assert.equal(win.loadedQuery.day, '2024-02-29');
+  ready(win);
+  assert.equal(open({ day: '2024-03-01' }), win);
+  assert.ok(win.sent.includes('dashboard:day'));
+});
+
+test('daily navigation steps over leap day and exits through a configured preset', () => {
+  const source = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const handlers = {};
+  const button = id => ({
+    dataset: { period: id }, addEventListener: (_, fn) => { handlers[id] = fn; }
+  });
+  const state = { settings: {}, selectedDeviceId: 'one', periodKey: 'today' };
+  const context = vm.createContext({
+    state, document: { getElementById: button }, window: { tokenMonitor: {} },
+    fixedPeriodRangesApi: require('../../src/electron/renderer/fixedPeriodRanges'),
+    els: { periodSelect: { querySelectorAll: () => [button('yesterday'), button('today')] } },
+    dashboardPeriodTabs: () => ['today', 'yesterday'], periodTabsSignature: '',
+    syncSegmentSelection() {}, syncSegIndicator() {}, ensureSyncedSessionPages() {},
+    segmentButtonsHtml() {}, hideTooltip() {}, activateSegButton() {}, closeDrawer() {}, render() {},
+    openTab: tab => { state.tab = tab; }
+  });
+  vm.runInContext(source.slice(source.indexOf('const daySelect ='), source.indexOf('function updateTrendSelection(')), context);
+  context.selectDay('2024-03-01', true);
+  assert.equal(state.tab, 'activity');
+  assert.equal(state.selectedDeviceId, 'all');
+  handlers.dayBack();
+  assert.equal(state.periodKey, '2024-02-29');
+  handlers.dayForward();
+  assert.equal(state.periodKey, '2024-03-01');
+  context.selectDay('2024-02-30');
+  assert.equal(state.periodKey, '2024-03-01');
+  dashboardFunction('populatePeriodSelect', '\nfunction populateRangeSelect(', context)();
+  assert.equal(state.periodKey, '2024-03-01');
+  handlers.yesterday();
+  assert.equal(state.periodKey, 'yesterday');
+  handlers.today();
+  assert.equal(state.periodKey, 'today');
 });

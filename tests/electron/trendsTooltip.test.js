@@ -482,3 +482,19 @@ test('a retained Home chart can lose all points and regain keyboard and pointer 
   assert.equal(homePanel.handlers.scroll.length, 1);
   assert.equal(Object.values(chart.handlers).flat().length, 3);
 });
+
+test('Trends opens ISO daily bars and keeps default navigation for monthly bars and the hint', () => {
+  const calls = [];
+  let click;
+  const panel = { addEventListener: (_, handler) => { click = handler; } };
+  const start = source.indexOf("els.trendsPanel.addEventListener('click'");
+  vm.runInNewContext(source.slice(source.indexOf('function openUsageDay('), source.indexOf('const homeActivityHeatmap ='))
+    + source.slice(start, source.indexOf("els.homePanel.addEventListener('keydown', handleChartDayKey", start)), {
+    els: { trendsPanel: panel }, fixedPeriodRangesApi: require('../../src/electron/renderer/fixedPeriodRanges'),
+    window: { tokenMonitor: { openDashboardDay: day => calls.push(day), openDashboard: () => calls.push('default') } }
+  });
+  for (const key of ['2024-02-29', '2024-02', null]) {
+    click({ target: { closest: selector => selector === '.spark-bar, .spark-zero-marker' ? key && { dataset: { day: key } } : {} } });
+  }
+  assert.deepEqual(calls, ['2024-02-29', 'default', 'default']);
+});

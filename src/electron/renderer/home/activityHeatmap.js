@@ -6,6 +6,7 @@
    * @typedef {object} Host
    * @property {{homeActivityFollowEnd: boolean, homeActivityScrollLeft: number|null}} state
    * @property {Pick<typeof import('../homeOverview'), 'homeActivityScrollTarget'|'homeActivityScrollRecord'>} overview
+   * @property {(day: string) => void} openUsageDay
    * @property {() => HTMLElement} getTooltip
    * @property {(tooltip: HTMLElement, cell: Element) => void} moveTooltip
    * @property {(tokens: number) => string} formatCompact
@@ -37,7 +38,7 @@
     let restoring = false;
     let lastScrollLimit = scroller.scrollWidth - scroller.clientWidth;
     let ready = false;
-    /** @type {{x: number, left: number, id: number}|null} */
+    /** @type {{x: number, y: number, left: number, id: number, day: string}|null} */
     let drag = null;
 
     function restore() {
@@ -81,11 +82,24 @@
       }
       hover.hide();
     }, { signal });
-    scroller.addEventListener('click', event => event.stopPropagation(), { signal });
+    /** @param {EventTarget|null} target */
+    function cellDay(target) {
+      return /** @type {Element|null} */ (target)?.closest?.('.heat[data-d]')?.getAttribute('data-d') || '';
+    }
+    let capturedDay = '';
+    scroller.addEventListener('click', event => {
+      event.stopPropagation();
+      // Touch scrolls cancel click. Mouse clicks are captured by the scroller.
+      const day = capturedDay || cellDay(event.target);
+      capturedDay = '';
+      if (day) host.openUsageDay(day);
+    }, { signal });
     scroller.addEventListener('pointerdown', event => {
+      capturedDay = '';
       if (drag || event.button !== 0 || event.pointerType === 'touch') return;
       event.preventDefault();
-      drag = { x: event.clientX, left: scroller.scrollLeft, id: event.pointerId };
+      const day = cellDay(event.target);
+      drag = { day, x: event.clientX, y: event.clientY, left: scroller.scrollLeft, id: event.pointerId };
       scroller.classList.add('is-dragging');
       scroller.setPointerCapture?.(event.pointerId);
     }, { signal });
@@ -93,6 +107,7 @@
       if (drag) {
         if (event.pointerId !== drag.id) return;
         event.preventDefault();
+        if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 4) drag.day = '';
         const previous = scroller.scrollLeft;
         scroller.scrollLeft = drag.left - (event.clientX - drag.x);
         // A drag may share a single scroll event with a pending restore.
@@ -109,7 +124,11 @@
     }
     /** @param {PointerEvent} event */
     function finishPointer(event) {
-      if (event.pointerId === drag?.id) endDrag();
+      if (!drag || event.pointerId !== drag.id) return;
+      const { day, x, y } = drag;
+      endDrag();
+      if (day && event.type === 'pointerup' && Math.hypot(event.clientX - x, event.clientY - y) <= 4
+        && cellDay(scroller.ownerDocument.elementFromPoint(event.clientX, event.clientY)) === day) capturedDay = day;
     }
     scroller.addEventListener('pointerup', finishPointer, { signal });
     scroller.addEventListener('pointercancel', finishPointer, { signal });

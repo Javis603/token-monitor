@@ -600,6 +600,7 @@ function collectorWeekStartsOn() {
 function electronUsageConfig(errorPrefix, { synced = false } = {}) {
   return usageConfigFromSettings(settings, {
     nativeRangesEnabled: true,
+    localDailyDetails: !synced,
     dailySessionSyncEnabled: synced && settings?.hubMode !== 'icloud',
     agentVersion: appVersion(),
     agentRuntime: 'electron-widget',
@@ -7270,8 +7271,9 @@ function restoredDashboardBounds() {
   };
 }
 
-function createDashboardWindow({ playRecap = false } = {}) {
+function createDashboardWindow({ playRecap = false, day = '' } = {}) {
   if (dashboardWindow && !dashboardWindow.isDestroyed()) {
+    if (day) sendWhenRendererReady(dashboardWindow.webContents, 'dashboard:day', day);
     if (playRecap) sendWhenRendererReady(dashboardWindow.webContents, 'recap:play');
     // Focus/visibility already refresh history in place. Preserve the selected
     // view, and let the initial ready event reveal a still-loading Dashboard.
@@ -7371,13 +7373,28 @@ function createDashboardWindow({ playRecap = false } = {}) {
     }
     quitIfOnlyAuxiliaryWindowsRemain();
   });
-  win.loadFile(path.join(__dirname, 'renderer', 'dashboard', 'dashboard.html'), playRecap ? { query: { recap: 'play' } } : {})
+  win.loadFile(path.join(__dirname, 'renderer', 'dashboard', 'dashboard.html'), playRecap ? { query: { recap: 'play' } } : day ? { query: { day } } : {})
     .catch((error) => discardFailedDashboardWindow(win, `load failed: ${error.message}`));
   return win;
 }
 
 async function getSyncedFixedPeriod(snapshotId, source, selection, request) {
   const stats = rendererSnapshots.get(snapshotId, source);
+  if (mode === 'local' && fixedPeriodRangesApi.isDay(selection)) {
+    // Live activity can replace the snapshot object without changing its accounting.
+    if (!stats || source !== hubModeGeneration || !localStats
+      || (stats !== localStats && (stats !== latestStats || stats.updatedAt !== localStats.updatedAt))) return null;
+    const yesterday = stats.nativeRangeWindows?.yesterday;
+    let period = localDevice?.dailySessionPeriods?.[selection];
+    if (!period && yesterday?.start === selection && yesterday.end === selection) period = stats.periods.yesterday;
+    if (!period && stats.periodWindows?.today?.key === selection && selection === fixedPeriodRangesApi.localDayKey()) {
+      period = stats.periods.today;
+    }
+    if (!period) return null;
+    const input = { periods: { [selection]: period }, devices: [] };
+    const visible = settings.sessionTitlesEnabled === false ? withoutSessionTitleStats(input) : input;
+    return projectModelAliasStats(visible, settings.modelAliases, { grouping: settings.modelAliasGrouping }).periods[selection];
+  }
   if (selection === 'allTimeProjects') return resolveAllTimeProjects(stats, source, request);
   return resolveSyncedPeriodForStats(stats, source, selection, { includeDevicePeriods: request?.includeDevicePeriods === true });
 }
@@ -8690,9 +8707,9 @@ app.whenReady().then(() => {
     }
     actionWindowForEvent(BrowserWindow, event, mainWindow)?.close();
   });
-  ipcMain.handle('dashboard:open', () => {
+  ipcMain.handle('dashboard:open', (_event, day) => {
     if (screenUiSuspended) return false;
-    createDashboardWindow();
+    createDashboardWindow({ day: fixedPeriodRangesApi.isDay(day) ? day : '' });
     return true;
   });
 

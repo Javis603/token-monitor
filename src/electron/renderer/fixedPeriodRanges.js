@@ -89,7 +89,12 @@
     return true;
   }
 
+  function isDay(value) {
+    return typeof value === 'string' && value.length === 10 && normalizeDateKey(value) === value;
+  }
+
   function isDerived(value) {
+    if (isDay(value)) return true;
     return value === 'yesterday' || value === 'week' || value === 'last7' || value === 'last30';
   }
 
@@ -111,6 +116,7 @@
   function rangeForSelection(selection, options = {}) {
     const todayKey = normalizeDateKey(options.todayKey) || localDayKey(options.now);
     if (!todayKey) return null;
+    if (isDay(selection)) return { start: selection, end: selection };
     if (selection === 'yesterday') {
       const yesterday = dayKeyAddDays(todayKey, -1);
       return { start: yesterday, end: yesterday };
@@ -769,6 +775,7 @@
   }
 
   return {
+    isDay,
     MONTH_MODES,
     PERIOD_TAB_OPTIONS,
     MIN_PERIOD_TABS,

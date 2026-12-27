@@ -14,6 +14,8 @@ Capture one system IANA timezone at scan start for all reports, WSL homes and Hi
 
 The full scan reads 29 past days for Yesterday, Week, Last 7 days and Last 30 days, plus day 30 for daily sync. Missing day 30 alone disables daily sync. Other missing days disable native ranges. Only full ticks capture past days. Watch ticks combine anchored days with fresh Today. Preview requires matching date, week start and source coverage.
 
+Dashboard drill-down uses a validated YYYY-MM-DD as a temporary period key. Local mode keeps the existing 29 scanned past days in memory until the next full scan. Only daily sync writes those slices to the scan anchor. The Dashboard requests one date at a time and falls back to History without Session or Project attribution when exact detail is unavailable.
+
 Retain up to 30 past dates for deleted sessions. Scanned rows win within a range. Exclude untracked clients. Sync ranges separately from ordinary records. Fall back to History when `--window` or Cursor days are unavailable, WSL or Codex Dots contribute, or calendar boundaries differ. See [range publication](hub-sync.md#fixed-ranges-and-projects).
 
 ## Refresh and pricing

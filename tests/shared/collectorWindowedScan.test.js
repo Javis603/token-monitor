@@ -263,3 +263,22 @@ test('the offline Cursor scan keeps native ranges when only the extra sync day i
     }
   });
 });
+
+test('local drill-down keeps cross-midnight slices from the same 29 past windows', async () => {
+  const { collectUsageOnce } = freshCollector();
+  const result = await collectUsageOnce(baseOptions({
+    nativeRangesEnabled: true, localDailyDetails: true,
+    runTokscaleWindows: async ({ windows }) => {
+      assert.equal(windows.length, 32);
+      return Object.fromEntries(windows.map(({ name }) => {
+        const input = { today: 3, month: 10, allTime: 100, 'd2026-11-23': 7 }[name];
+        const row = report(input || 0).entries[0];
+        return [name, { entries: input ? [{ ...row, sessionId: 'same' }] : [] }];
+      }));
+    }
+  }));
+  const days = result.dailySessionPeriods;
+  assert.equal(days['2026-11-23'].sessions['claude:same'].totalTokens, 7);
+  assert.equal(days['2026-11-24'].sessions['claude:same'].totalTokens, 3);
+  assert.equal(days['2026-11-22'].totalTokens, 0);
+});
