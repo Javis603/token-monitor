@@ -23,7 +23,7 @@ export async function profilePage(url, env, cacheHeaders) {
 
   // Only fetch the configured public shell. Never forward cookies, request
   // headers, query strings or the origin's cache lifetime to a profile.
-  const page = await fetch(env.SITE_URL, { redirect: 'error', signal: AbortSignal.timeout(10000) }).catch(() => null);
+  const page = await fetch(env.SITE_URL, { redirect: 'manual', signal: AbortSignal.timeout(10000) }).catch(() => null);
   if (page?.status !== 200 || !/^text\/html\b/i.test(page.headers.get('content-type'))) {
     throw new HttpError(502, 'website_unavailable');
   }
