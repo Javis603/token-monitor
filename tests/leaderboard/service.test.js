@@ -603,6 +603,22 @@ test('pages, neighbours, follows and daily ranks stay global across ranking part
   assert.equal((await service.call('GET', '/v1/board?near=' + count)).status, 404);
 });
 
+test('profile links normalize a single trailing slash and preserve the query', async (t) => {
+  const service = await createService(t);
+  service.env.SITE_URL = 'https://site.example/token-monitor/leaderboard/';
+  const root = 'https://site.example/token-monitor/u/';
+  for (const [method, login] of [['GET', 'User-3'], ['HEAD', '123']]) {
+    const query = '?period=week&lang=zh-TW';
+    const response = await service.appFetch(root + login + '/' + query, { method });
+    assert.equal(response.status, 308);
+    assert.equal(response.headers.get('location'), root + login + query);
+    assert.equal(response.body, null);
+  }
+  for (const path of ['', '/', 'User3//', 'User3/more/', 'User3%2F/']) {
+    assert.equal((await service.appFetch(root + path)).status, 404);
+  }
+});
+
 test('profile pages resolve only unique public names on the website origin', async (t) => {
   const service = await createService(t);
   const visit = (path, init) => service.appFetch('https://site.example/u/' + path, init);

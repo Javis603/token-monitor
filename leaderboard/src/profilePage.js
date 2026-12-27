@@ -5,9 +5,13 @@ import { HttpError } from './http.js';
 export async function profilePage(url, env, cacheHeaders) {
   const root = new URL('../u/', env.SITE_URL);
   const path = url.pathname;
-  const login = path.slice(root.pathname.length);
+  const login = path.slice(root.pathname.length).replace(/\/$/, '');
   if (!path.startsWith(root.pathname) || !/^[a-z0-9][a-z0-9_-]{0,49}$/i.test(login)) {
     throw new HttpError(404, 'not_found');
+  }
+  if (path.endsWith('/')) {
+    url.pathname = path.slice(0, -1);
+    return Response.redirect(url.href, 308);
   }
   const { results } = await env.LEADERBOARD.prepare(
     "SELECT id, login, status, all_t, by_month <> '{}' AS shared FROM accounts WHERE login_key = ? LIMIT 2"

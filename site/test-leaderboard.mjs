@@ -49,7 +49,7 @@ test("the leaderboard shell loads its assets from both board and profile paths",
   }
 });
 
-test("a reassigned login keeps the selected account on reload but resolves its new owner on a fresh visit", () => {
+test("pinProfile preserves an existing history ID and seeds a fresh entry with the server ID", () => {
   const tab = { state: { opened: true, id: 42 }, replaceState(entry) { this.state = entry; } };
   pinProfile(tab, 73);
   assert.deepEqual(tab.state, { opened: true, id: 42 });
