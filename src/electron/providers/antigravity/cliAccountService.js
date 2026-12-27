@@ -29,7 +29,7 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
   /** @type {Map<AbortController, Promise<unknown>>} */
   const liveProbes = new Map();
   let switchVersion = 0;
-  /** @type {Map<Promise<unknown>, string>} */
+  /** @type {Map<Promise<unknown>, { id: string, mayBeLive: boolean }>} */
   const probing = new Map();
   /** @type {AbortController | undefined} */
   let signingIn;
@@ -177,8 +177,7 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
     const inventory = await readAccounts();
     const { accounts } = inventory;
     if (savedOnly && !accounts.size) return stateFor(inventory, null);
-    // Opening settings should not request Keychain access before the
-    // user has opted into saving CLI sign-ins.
+    // Avoid a Keychain prompt when Settings has no readable saved sign-ins.
     if (readEmail && !accounts.size) {
       const email = await probeLive(readEmail).catch(() => null);
       return stateFor(inventory, email ? { email } : null);
@@ -249,7 +248,7 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
   async function trackProbe(account, deps, mayBeLive) {
     const id = accountId(account.email);
     const pending = probeSaved(account, deps, mayBeLive);
-    probing.set(pending, id);
+    probing.set(pending, { id, mayBeLive });
     try { return await pending; }
     finally { probing.delete(pending); }
   }
@@ -349,11 +348,12 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
         const credential = await login(controller.signal);
         controller.signal.throwIfAborted();
         const encrypted = await Promise.race([encrypt(credential), cancelled]);
-        return await run(async () => {
-          // An unreadable login may be an older one for this same account.
+        const ready = lane;
+        const result = run(async () => {
           const checkCancelled = () => {
             if (controller.signal.aborted) throw credentialError('cancelled');
           };
+          checkCancelled();
           const running = [...liveProbes.values()];
           // Native keyring reads cannot be interrupted. Only race the read-only
           // work so a late result can never resume a cancelled write.
@@ -369,6 +369,10 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
           save(inventory, encrypted);
           return stateFor(inventory, current);
         });
+        // Cancel the queue wait without releasing the lane or interrupting
+        // a replacement that must finish saving the new login.
+        await Promise.race([ready, cancelled]);
+        return await result;
       } catch (error) {
         const code = /** @type {NodeJS.ErrnoException} */ (error).code;
         const known = ['cliMissing', 'credentialStorageUnavailable', 'cliStoreUnavailable', 'cliNoLogin', 'TIMEOUT'];
@@ -398,8 +402,10 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
       // Wait outside the lane so renewals can commit. Map iteration also
       // visits probes registered while waiting. Fence the next batch before
       // yielding again, then read the latest credential inside the lane.
-      for (const [pending, target] of probing) {
-        if (target === id) await pending.catch(() => {});
+      for (const [pending, probe] of probing) {
+        // When live identity was unavailable, an isolated probe may be
+        // renewing the departing login as well as the selected one.
+        if (probe.id === id || probe.mayBeLive) await pending.catch(() => {});
       }
       switchVersion++;
       return run(async () => {

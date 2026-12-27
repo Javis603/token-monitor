@@ -547,6 +547,58 @@ test('cancelling a re-login releases the account lane while live quota continues
   assert.deepEqual((await service.state()).accounts, []);
 });
 
+test('cancelling an add queued behind a renewal settles before storage resumes', async t => {
+  const { service, storage, tokenFile, deps, add } = quotaFixture(t, (email, file) => {
+    if (email.startsWith('b')) writePrivateJsonAtomic(file, login(email, 'renewed'));
+  });
+  const b = await add('b@example.test');
+  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
+  const blocked = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const encrypt = storage.encryptStringAsync;
+  storage.encryptStringAsync = async value => {
+    if (value.includes('renewed')) {
+      blocked.resolve();
+      await resume.promise;
+    }
+    return encrypt(value);
+  };
+  const quota = service.readQuota(deps, true);
+  await blocked.promise;
+  const adding = service.addAccount();
+  await new Promise(resolve => setImmediate(resolve));
+  service.cancelLogin();
+  const result = await Promise.race([adding, new Promise(resolve => setImmediate(resolve))]);
+  resume.resolve();
+  await Promise.all([quota, adding]);
+  assert.deepEqual(result, { ok: false, errorCode: 'cancelled' });
+  assert.deepEqual((await service.state()).accounts.map(row => row.id), [b]);
+  assert.ok((await service.switchTo(b)).ok);
+  assert.equal(JSON.parse(fs.readFileSync(tokenFile)).token.access_token, 'renewed');
+});
+
+test('cancelling after active login replacement starts still commits the saved copy', async t => {
+  const email = 'a@example.test';
+  let native = JSON.stringify(login(email, 'old'));
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const { service, restart } = fixture(t, {
+    env: {}, platform: 'darwin',
+    keyring: {
+      read: () => native,
+      async write(value) { started.resolve(); await resume.promise; native = value; }
+    },
+    login: async () => parseCliCredential(JSON.stringify(login(email, 'renewed')))
+  });
+  const adding = service.addAccount();
+  await started.promise;
+  service.cancelLogin();
+  resume.resolve();
+  assert.ok((await adding).ok);
+  assert.equal(JSON.parse(native).token.access_token, 'renewed');
+  assert.equal((await restart().state()).accounts[0].accountEmail, email);
+});
+
 test('a failed usage command waits for status to exit and re-sign-in respects an external switch', async t => {
   const email = 'a@example.test';
   const { service, tokenFile, deps } = quotaFixture(t, undefined, {
@@ -983,6 +1035,36 @@ test('switch cancels a Settings login check and saves the departing login after 
   assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), login(b));
   assert.ok((await service.switchTo(saved.activeId)).ok);
   assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), renewed);
+});
+
+test('switch preserves an isolated renewal of the departing login when live identity was unavailable', async t => {
+  const controller = new AbortController();
+  const started = Promise.withResolvers();
+  const original = login('a@example.test');
+  const rotated = login(original.id_token_email, 'renewed');
+  rotated.token.refresh_token = 'rotated-grant';
+  const { service, tokenFile, deps, add, homes } = quotaFixture(t, (_, file, answer) => {
+    writePrivateJsonAtomic(file, rotated);
+    started.resolve(answer);
+    return true;
+  }, { onSwitching: () => controller.abort() });
+  const a = await add(original.id_token_email);
+  fs.unlinkSync(tokenFile);
+  fs.mkdirSync(tokenFile);
+  const quota = service.readQuota({ ...deps, signal: controller.signal }, true).catch(error => {
+    assert.equal(error.name, 'AbortError');
+  });
+  const finish = await started.promise;
+  fs.rmdirSync(tokenFile);
+  const b = await add('b@example.test');
+  writePrivateJsonAtomic(tokenFile, original);
+  const switching = service.switchTo(b);
+  finish();
+  assert.ok((await switching).ok);
+  await quota;
+  assert.ok([...homes].every(home => !fs.existsSync(home)));
+  assert.ok((await service.switchTo(a)).ok);
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), rotated);
 });
 
 test('switch prevents a refresh preparing its CLI environment from launching a late target probe', async t => {
