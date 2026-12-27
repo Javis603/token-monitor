@@ -111,7 +111,8 @@ function rankChart(ranks, width, height) {
   return holder;
 }
 
-const move = (places) => h("span", { class: `lb-move${places > 0 ? " is-up" : ""}` }, places ? `${places > 0 ? "▲" : "▼"}${Math.abs(places)}` : "");
+const move = (places) => h("span", { class: `lb-move${places > 0 ? " is-up" : ""}` },
+  places ? [h("span", {}, places > 0 ? "▲" : "▼"), String(Math.abs(places))] : null);
 
 // ---- Address and data --------------------------------------------------------
 
