@@ -5,7 +5,7 @@ import { addDays } from './usage.js';
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const month = date => MONTHS[Number(date.slice(5, 7)) - 1];
 
-// The board is monthly. The activity count, tool shares and grid all cover
+// The rank and headline figures are all-time. The activity count, tool shares and grid all cover
 // the same 182 local dates, including today, regardless of the UTC date.
 export function cardStats(detail) {
   const start = addDays(detail.today, 1 - 26 * 7);
@@ -23,12 +23,12 @@ export function cardStats(detail) {
     .map(([id, count]) => ({
       id, name: Object.hasOwn(catalog.CLIENT_LABELS, id) ? catalog.CLIENT_LABELS[id] : id, percent: Math.round(100 * count / total)
     }));
-  const standing = detail.periods.tokens.month;
+  const standing = detail.periods.tokens.all;
   const year = detail.today.slice(0, 4);
   const firstYear = start.slice(0, 4);
   return {
-    month: month(detail.today), year: firstYear === year ? year : firstYear + '–' + year.slice(2), standing,
-    usage: standing ?? detail.mixes.month?.totals ?? { tokens: 0, cost: 0 },
+    year: firstYear === year ? year : firstYear + '–' + year.slice(2), standing,
+    usage: standing ?? detail.totals,
     active: days.size, start, days, tools
   };
 }
@@ -111,9 +111,8 @@ export function cardSvg(detail, stats, { avatar, logo, icons, characters }) {
     ${identity(detail, characters)}
     ${image(873, 64, 44, logo)}${text(1136, 96, 28, 'Token Monitor', ink, 700, 'end')}
     <path d="M460 174v94M824 174v94M64 311h1072" stroke="#34383e"/>
-    ${text(64, 187, 25, stats.month + ' rank', muted)}
-    ${text(64, 264, Math.min(72, 288 / rank.length), rank, shades[4], 700)}
-    ${standing ? text(76 + Math.min(209, rank.length * 48), 264, 28, 'of ' + compact.format(standing.people), muted) : ''}
+    ${text(64, 187, 25, 'All-time rank', muted)}
+    ${text(64, 264, Math.min(72, 480 / rank.length), rank, shades[4], 700)}
     ${metric(508, 'Tokens', compact.format(usage.tokens))}${metric(872, 'Est. API cost', price)}
     ${text(64, 390, 50, active, ink, 700)}
     ${text(74 + String(active).length * 33, 390, 23, active === 1 ? 'active day' : 'active days', ink, 700)}
