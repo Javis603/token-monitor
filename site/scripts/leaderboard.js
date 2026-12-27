@@ -262,6 +262,7 @@ async function loadList({ more = false, of = state, force = false, scheduled = f
     const id = me();
     const read = (offset, refresh) => offset ? fetchList(of, offset, refresh)
       : view.readPublished(bypass => fetchList(of, 0, bypass), entry, refresh);
+    const startedAt = Date.now();
     let next = more ? await view.extendBoard(entry, read) : await read(0, force);
     if (!more && scheduled && entry.end > PAGE_SIZE && next.version > entry.version) {
       next = await view.replayBoard(next, entry.end, read);
@@ -280,8 +281,8 @@ async function loadList({ more = false, of = state, force = false, scheduled = f
         entry.checkTimer = null;
         if (held?.rows && !more && !force && !scheduled && key === listKey()) {
           const now = Date.now();
-          const deadline = view.expiryDeadline(next.builtAt, now);
-          if (deadline) scheduleCheck(key, entry, next.version, deadline - now, {});
+          const deadline = view.expiryDeadline(next.builtAt, startedAt, now);
+          if (deadline) scheduleCheck(key, entry, next.version, Math.max(0, deadline - now), {});
         }
         for (const scope of SCOPES) {
           const other = lists.get(listKey({ ...of, scope }));

@@ -119,6 +119,31 @@ test("closing a profile dispatches the pending correction before another Nearby 
   assert.equal(api.current().rows[0].id, 3);
 });
 
+test("a returning website read that expires in flight checks once on receipt", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  const pending = Promise.withResolvers();
+  const requests = [];
+  const api = rankingFixture(async query => {
+    requests.push(query.has("refresh"));
+    const version = requests.length;
+    const builtAt = Date.now() - (version === 2 ? 59999 : 0);
+    if (version === 2) await pending.promise;
+    return Response.json({ version, builtAt, people: 1, rows: [{ id: version }] });
+  });
+  await api.loadList();
+  t.mock.timers.tick(90000);
+  const returning = api.loadList();
+  t.mock.timers.tick(2);
+  pending.resolve();
+  await returning;
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(api.current().rows[0].id, 3);
+  t.mock.timers.tick(120000);
+  await settle();
+  assert.deepEqual(requests, [false, false, false]);
+});
+
 for (const outcome of ["recover", "offline", "switch", "replace"]) {
   test(`a fresh replacement checks at expiry and retries once on failure (${outcome})`, async t => {
     t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });

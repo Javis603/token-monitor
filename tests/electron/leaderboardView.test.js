@@ -854,6 +854,65 @@ test('a cached ranking only has the remainder of its minute on return', async (t
   assert.deepEqual(page.offsets, [0, 0]);
 });
 
+for (const newer of [false, true]) {
+  test(`a late All copy keeps the selected Nearby check on the ${newer ? 'new' : 'same'} build`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const page = await openBoard(t, { me: 10 });
+    const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
+    await tick(90_000);
+    const builtAt = page.time - 30_000;
+    const pending = Promise.withResolvers();
+    page.respond = async ({ scope, rows, place }) => {
+      if (scope === 'all') {
+        await pending.promise;
+        if (newer) return { version: 4, builtAt: builtAt + 10_000, people: 120,
+          rows: rows.map(row => row.id === 7 ? { ...place(120), rank: 7 } : row) };
+      }
+      return { version: 3, builtAt, rows, people: 120 };
+    };
+    const refresh = page.view.refresh();
+    page.panel.querySelector('.leaderboard-scopes').children[1].fire('click');
+    await page.settle();
+    const first = () => page.rows()[0].querySelector('.leaderboard-name').textContent;
+    assert.equal(first(), 'dev-7');
+    await tick(1000);
+    pending.resolve();
+    await refresh;
+    assert.equal(first(), newer ? 'dev-121' : 'dev-7');
+    page.respond = ({ rows }) => ({ version: 5, builtAt: page.time, people: 119, rows: rows.slice(1) });
+    await tick((newer ? 40_000 : 30_000) - 1001);
+    assert.deepEqual(page.reads, [['all', false], ['all', true], ['near', false]]);
+    await tick(1);
+    assert.equal(first(), 'dev-8');
+    await tick(120_000);
+    assert.deepEqual(page.reads.slice(3), [['near', false]]);
+  });
+}
+
+test('a returning App read that expires in flight checks once on receipt', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 10 });
+  page.time += 90_000;
+  const builtAt = page.time - 59_999;
+  const pending = Promise.withResolvers();
+  page.respond = async ({ rows }) => {
+    await pending.promise;
+    return { version: 3, builtAt, rows, people: 120 };
+  };
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  page.time += 2;
+  page.respond = ({ rows }) => ({ version: 4, builtAt: page.time, rows: rows.slice(1), people: 119 });
+  pending.resolve();
+  await page.settle();
+  t.mock.timers.tick(1);
+  await page.settle();
+  assert.equal(page.rows()[0].querySelector('.leaderboard-name').textContent, 'dev-2');
+  page.time += 120_000;
+  t.mock.timers.tick(120_000);
+  await page.settle();
+  assert.deepEqual(page.reads, [['all', false], ['all', false], ['all', false]]);
+});
+
 test('a cached replacement on return gets one visible check at expiry if purging failed', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const page = await openBoard(t, { me: 10 });
