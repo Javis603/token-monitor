@@ -279,6 +279,9 @@ body.desktop-mode .dash-header { -webkit-app-region: no-drag; }
 .dash-header-center > :not(.is-off) {
   -webkit-app-region: no-drag;
 }
+#daySelect { flex: none; align-items: center; font-size: calc(12px * var(--ui-text-scale, 1)); font-variant-numeric: tabular-nums; }
+#daySelect button { font-size: calc(16px * var(--ui-text-scale, 1)); }
+#daySelect button:disabled { opacity: .4; }
 .dash-period-seg {
   min-width: 0;
   overflow-x: auto;
@@ -2790,6 +2793,23 @@ html.native-liquid-glass .dash-skyline-reset-btn {
   padding: 14px 16px;
   border-bottom: 1px solid var(--surface-border);
 }
+
+.dash-drawer:not([data-kind="day"]) :is(.day-preview-nav, .day-preview-open) { display: none; }
+.day-preview-nav { display: flex; gap: 4px; margin-left: auto; }
+.day-preview-nav button:disabled { opacity: .4; }
+.day-preview-open {
+  flex: none;
+  margin: 0 16px 16px;
+  padding: 10px;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  border-radius: 9px;
+  border: 1px solid var(--surface-border);
+  background: rgba(var(--overlay-rgb), .08);
+  cursor: pointer;
+}
+.day-preview-open:hover { background: rgba(var(--overlay-rgb), .14); }
 
 .dash-drawer-identity {
   display: flex;

@@ -1786,9 +1786,10 @@ async function collectUsageOnce(options) {
       ? { nativeRangeDays: Object.fromEntries(Object.entries(nativeDays).map(([key, period]) => [key, { sessions: period.sessions }])) }
       : {})
   };
-  if (options.dailySessionSyncEnabled === true && nativeRangeSnapshot) {
+  const keepDailyDetails = options.dailySessionSyncEnabled === true || options.localDailyDetails === true;
+  if (keepDailyDetails && nativeRangeSnapshot) {
     const past = nativeDays || anchor?.dailySessionPastDays;
-    const dayKeys = nativeRangePastDays(todayKey, true);
+    const dayKeys = nativeRangePastDays(todayKey, options.dailySessionSyncEnabled === true);
     if (dayKeys.every(key => Number.isFinite(past?.[key]?.totalTokens)
       && past[key].sessions && typeof past[key].sessions === 'object' && !Array.isArray(past[key].sessions))
       && String(allTimeSince) <= dayKeys[dayKeys.length - 1]) {
@@ -1807,6 +1808,7 @@ async function collectUsageOnce(options) {
       }
       propagateIdentity(allTime, days, { ...localSessionMetadataDeps, projectsFromToday: true });
       summary.dailySessionPeriods = { ...days, [todayKey]: today };
+      if (options.localDailyDetails && !options.dailySessionSyncEnabled) summary.localDailyDetails = true;
     }
   }
   // The request ledger is this source's archive. A second per-session archive
@@ -1852,7 +1854,7 @@ async function collectUsageOnce(options) {
       } : {}),
       ...(summary.nativeSessions ? { nativeSessions: summary.nativeSessions } : {}),
       ...(summary.nativeProjects ? { nativeProjects: summary.nativeProjects } : {}),
-      ...(options.dailySessionSyncEnabled === true && nativeDays ? { dailySessionPastDays: nativeDays } : {})
+      ...(keepDailyDetails && nativeDays ? { dailySessionPastDays: nativeDays } : {})
     });
   }
   assertCollectionCalendar();
@@ -2751,7 +2753,8 @@ function startCollector(options) {
         // Watch ticks after a restart reuse the anchor; without its past days
         // the native ranges would wait for the next full scan.
         ...(anchor.nativePastRanges ? { nativePastRanges: anchor.nativePastRanges } : {}),
-        ...(anchor.dailySessionPastDays ? { dailySessionPastDays: anchor.dailySessionPastDays } : {}),
+        // Local drill-down reuses full scan slices in memory only.
+        ...(options.dailySessionSyncEnabled === true && anchor.dailySessionPastDays ? { dailySessionPastDays: anchor.dailySessionPastDays } : {}),
         configFingerprint: configFingerprint(clients, allTimeSince, options.projectsEnabled, options.customScanPaths, tickPricingRevision, sourceOptions, tickSourceRevision),
         fullScanAt: new Date(lastFullScanAt).toISOString()
       }));

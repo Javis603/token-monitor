@@ -24,6 +24,11 @@
         </div>
 
         <div class="dash-header-center">
+          <div id="daySelect" class="seg dash-period-seg hidden">
+            <button type="button" class="seg-btn" id="dayBack">‹</button>
+            <time aria-live="polite"></time>
+            <button type="button" class="seg-btn" id="dayForward">›</button>
+          </div>
           <div id="periodSelect" class="seg dash-period-seg" role="group" aria-label="Period"></div>
           <nav class="dash-tabs" aria-label="Dashboard views">
             <button id="activityTab" type="button" class="dash-tab active" data-tab="activity" data-i18n="dashboard.tab.activity">Overview</button>
@@ -343,9 +348,14 @@
             <div id="dashDrawerSubtitle" class="dash-drawer-subtitle"></div>
           </div>
         </div>
+        <div class="day-preview-nav">
+          <button type="button" class="icon-button" data-preview-back>‹</button>
+          <button type="button" class="icon-button" data-preview-forward>›</button>
+        </div>
         <button id="dashDrawerClose" type="button" autofocus class="icon-button" aria-label="Close">×</button>
       </div>
       <div id="dashDrawerBody" class="dash-drawer-body"></div>
+      <button type="button" class="day-preview-open" data-preview-open></button>
     </aside>
     <div id="dashTooltip" class="dash-tooltip" popover="manual" role="tooltip" aria-hidden="true"></div>
 

@@ -764,7 +764,7 @@ function saveDashboardSettings(patchOrRead, { shortcut = false } = {}) {
 function populatePeriodSelect() {
   if (!els.periodSelect) return;
   const periods = dashboardPeriodTabs(state.settings);
-  const selectionChanged = !periods.includes(state.periodKey);
+  const selectionChanged = !fixedPeriodRangesApi.isDay(state.periodKey) && !periods.includes(state.periodKey);
   if (selectionChanged) state.periodKey = periods.includes(state.settings.defaultUsageRange)
     ? state.settings.defaultUsageRange
     : periods[0];
@@ -2243,6 +2243,8 @@ function ghostTopologyNodeHtml(withBar) {
 
 function renderWorkPanel(overview) {
   if (!els.workPanel) return;
+  const incompleteKey = overview?.sessionsIncomplete && fixedPeriodRangesApi.isDay(state.periodKey)
+    ? 'dashboard.day.incomplete' : 'sessions.incomplete';
   const allSessions = overview?.sessions || [];
   const runningSessions = allSessions.filter((s) => s.activityState === 'running' || s.activityState === 'waiting');
 
@@ -2346,7 +2348,7 @@ function renderWorkPanel(overview) {
     const workspaces = overview?.workspaces || [];
     if (workspaces.length === 0) {
       lastWorkStructureSig = '';
-      if (overview?.sessionsIncomplete) els.workPanel.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t('sessions.incomplete'))}</div>`;
+      if (overview?.sessionsIncomplete) els.workPanel.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t(incompleteKey))}</div>`;
       else showWorkEmpty('dashboard.work.emptyWorkspaces');
       return;
     }
@@ -2433,12 +2435,12 @@ function renderWorkPanel(overview) {
 
   const list = state.workMode === 'running' ? runningSessions : allSessions;
   const incompleteFooter = state.workMode === 'sessions' && overview?.sessionsIncomplete
-    ? `<div class="dash-quotas-empty">${escapeHtml(t('sessions.incomplete'))}</div>`
+    ? `<div class="dash-quotas-empty">${escapeHtml(t(incompleteKey))}</div>`
     : '';
   if (list.length === 0) {
     lastWorkStructureSig = '';
     const emptyKey = state.workMode === 'running' ? 'dashboard.work.emptyRunning' : 'dashboard.work.emptySessions';
-    if (overview?.sessionsIncomplete) els.workPanel.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t('sessions.incomplete'))}</div>`;
+    if (overview?.sessionsIncomplete) els.workPanel.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t(incompleteKey))}</div>`;
     else showWorkEmpty(emptyKey);
     return;
   }
@@ -3130,30 +3132,23 @@ const HEATMAP_DAY_SELECTOR = '.heat-base-layer .heat[data-d]';
 
 function syncHeatmapKeyboard(preferredDate) {
   const cells = [...els.heatmap.querySelectorAll(HEATMAP_DAY_SELECTOR)];
-  const recorded = cells.filter(cell => state.dayMap.has(cell.getAttribute('data-d')));
-  const current = recorded.find(cell => cell.getAttribute('data-d') === preferredDate)
-    || recorded.find(cell => cell.getAttribute('tabindex') === '0')
-    || recorded.at(-1);
-  const available = new Set(recorded);
-  const focused = document.activeElement;
-  const lostFocusedDay = cells.includes(focused) && !available.has(focused);
+  const current = cells.find(cell => cell.getAttribute('data-d') === preferredDate)
+    || cells.find(cell => cell.getAttribute('tabindex') === '0')
+    || cells.at(-1);
+  const dates = new Intl.DateTimeFormat(state.locale, { dateStyle: 'long', timeZone: 'UTC' });
+  const numbers = new Intl.NumberFormat(state.locale);
   for (const cell of cells) {
-    if (!available.has(cell)) {
-      if (cell.hasAttribute('tabindex')) {
-        for (const attr of ['tabindex', 'role', 'aria-label']) cell.removeAttribute(attr);
-      }
-      continue;
-    }
     const index = cell === current ? '0' : '-1';
     if (cell.getAttribute('tabindex') !== index) cell.setAttribute('tabindex', index);
-    if (cell.hasAttribute('role')) continue;
-    cell.setAttribute('role', 'button');
     const date = cell.getAttribute('data-d');
-    cell.setAttribute('aria-label', new Date(`${date}T00:00:00Z`).toLocaleDateString(state.locale, {
-      dateStyle: 'long', timeZone: 'UTC'
-    }));
+    const count = state.dayMap.get(date)?.tokens || 0;
+    const labelKey = `${state.locale}:${count}`;
+    if (cell.getAttribute('data-day-label') === labelKey) continue;
+    cell.setAttribute('data-day-label', labelKey);
+    cell.setAttribute('role', 'button');
+    const label = dates.format(new Date(`${date}T00:00:00Z`));
+    cell.setAttribute('aria-label', `${label} · ${numbers.format(count)} ${t('dashboard.heatmap.tokens')}`);
   }
-  if (lostFocusedDay) current?.focus({ preventScroll: true });
   return current;
 }
 
@@ -3471,8 +3466,10 @@ function closeDrawer({ restoreFocus = true } = {}) {
     try { els.drawer.hidePopover(); } catch (_) {}
   }
   els.drawerScrim?.classList.add('hidden');
-  if (restoreFocus && focusDate && state.tab === 'activity' && state.stageView === '2d') {
-    els.heatmap?.querySelector(`${HEATMAP_DAY_SELECTOR}[data-d="${focusDate}"][tabindex]`)?.focus({ preventScroll: true });
+  if (restoreFocus && focusDate && state.tab === 'activity' && state.stageView === '2d'
+    && els.heatmap?.querySelector(`${HEATMAP_DAY_SELECTOR}[data-d="${focusDate}"][tabindex]`)) {
+    // Move the single tab stop with focus after previewing another day.
+    syncHeatmapKeyboard(focusDate).focus({ preventScroll: true });
   }
   // After a save the pane redraws on the next frame; the control is found then.
   if (restoreFocus && opener && state.tab === 'subscriptions') {
@@ -3808,6 +3805,12 @@ function renderUsageDrawer(kind, item) {
   if (patchDashboardMarkup(els.drawerBody, html)) applySwatchColors(els.drawerBody);
 }
 
+function usageDateLabel(day) {
+  return new Date(day + 'T00:00:00Z').toLocaleDateString(state.locale, {
+    year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC'
+  });
+}
+
 function openDrawer(payload) {
   state.subscriptionColorPicker?.close();
   // Moving to another record inside the drawer keeps the control it came from.
@@ -3870,8 +3873,28 @@ function openDrawer(payload) {
 
   if (payload.kind === 'day') {
     const day = payload.day;
-    els.drawerTitle.textContent = longDate(day.date);
-    els.drawerSubtitle.textContent = day.date;
+    els.drawerTitle.textContent = usageDateLabel(day.date);
+    els.drawerSubtitle.textContent = '';
+    const previous = fixedPeriodRangesApi.dayKeyAddDays(day.date, -1);
+    const next = fixedPeriodRangesApi.dayKeyAddDays(day.date, 1);
+    // A keyboard preview returns focus to the last day it showed, when that cell exists.
+    const move = date => openDrawer({
+      ...payload,
+      day: previewDay(date),
+      returnHeatmapDate: payload.returnHeatmapDate && els.heatmap?.querySelector(`${HEATMAP_DAY_SELECTOR}[data-d="${date}"]`)
+        ? date : payload.returnHeatmapDate
+    });
+    const back = els.drawer.querySelector('[data-preview-back]');
+    const forward = els.drawer.querySelector('[data-preview-forward]');
+    back.setAttribute('aria-label', t('dashboard.day.previous'));
+    forward.setAttribute('aria-label', t('dashboard.day.next'));
+    forward.disabled = day.date >= fixedPeriodRangesApi.localDayKey();
+    back.onclick = () => move(previous);
+    forward.onclick = () => move(next);
+    const open = els.drawer.querySelector('[data-preview-open]');
+    open.textContent = t('dashboard.day.open');
+    open.onclick = () => selectDay(day.date);
+    els.drawerBody.scrollTop = 0;
     const axis = payload.axis || 'client';
     const breakdown = Object.entries(modelApi.trendSeriesMap(day.raw, axis))
       .map(([id, v]) => ({
@@ -4423,6 +4446,12 @@ function ensureSyncedSessionPages(targetPeriodKey = state.periodKey) {
       }
       const devicesOnly = result?.status === 'devicesOnly';
       if (derived && result?.period && (result.status === 'ready' || devicesOnly)) {
+        if (fixedPeriodRangesApi.isDay(periodKey)) {
+          if (state.periodKey !== periodKey) return;
+          for (const previous of syncedSessionPagesByPeriod.keys()) {
+            if (previous !== periodKey && fixedPeriodRangesApi.isDay(previous)) syncedSessionPagesByPeriod.delete(previous);
+          }
+        }
         // Preserve a complete projection through a temporary failure. Partial totals
         // are still useful on a cold load, and the next refresh can retry this revision.
         if (result.detailsAvailable !== true && existing?.detailsAvailable && existing.calendarKey === calendarKey) return;
@@ -4807,6 +4836,39 @@ function renderRecap() {
   recapController.setActive(!document.hidden && state.tab === 'recap');
 }
 
+let localDayRead = null;
+
+function statsForDay(stats, day) {
+  if (!fixedPeriodRangesApi.isDay(day) || !stats?.snapshot || isSyncedStatsContext(stats)) {
+    localDayRead = null;
+    return stats;
+  }
+  const { id, source } = stats.snapshot;
+  const scope = JSON.stringify([source, day, state.settings?.sessionTitlesEnabled, state.settings?.projectsEnabled,
+    state.settings?.modelAliases, state.settings?.modelAliasGrouping, state.settings?.clients]);
+  const key = JSON.stringify([scope, id]);
+  if (localDayRead?.key !== key) {
+    const previous = localDayRead?.scope === scope ? localDayRead.period : null;
+    const request = localDayRead = { key, scope, period: previous };
+    window.tokenMonitor.getSyncedFixedPeriod(id, source, day).then(period => {
+      if (localDayRead !== request || state.periodKey !== day || period === undefined || request.period === period) return;
+      request.period = period;
+      render();
+    }).catch(() => {});
+  }
+  const period = localDayRead.period;
+  if (!period) return stats;
+  // Deleted records may survive in History beyond the scanner's coverage.
+  const retained = state.history?.daily?.find(row => row.date === day);
+  if (day !== stats.periodWindows?.today?.key
+    && (retained?.tokens > period.totalTokens || retained?.cost > period.costUsd + 0.0000005)) return stats;
+  return {
+    ...stats,
+    periods: { ...stats.periods, [day]: period },
+    nativeRangeWindows: { ...stats.nativeRangeWindows, [day]: { start: day, end: day } }
+  };
+}
+
 function renderNow() {
   const nextFixedPeriodExpiryAt = revalidateSyncedPeriodOnRender();
   const sample = rateHistory ? deviceRateTracker?.getSample?.() || null : null;
@@ -4824,7 +4886,7 @@ function renderNow() {
   }
   const overview = modelApi?.buildScopedOverview?.({
     stats: state.periodKey === 'allTime' && state.stats?.allTimeProjectRevisions && readAllTimeProjects
-      ? readAllTimeProjects(state.stats, state.settings) : state.stats,
+      ? readAllTimeProjects(state.stats, state.settings) : statsForDay(state.stats, state.periodKey),
     history: state.history,
     periodKey: state.periodKey,
     selectedDeviceId: state.selectedDeviceId,
@@ -4893,6 +4955,22 @@ function renderNow() {
     const periodOff = ['subscriptions', 'recap', 'leaderboard'].includes(state.tab);
     els.periodSelect.classList.toggle('is-off', periodOff);
     els.periodSelect.inert = periodOff;
+    const day = state.periodKey;
+    const showDay = fixedPeriodRangesApi.isDay(day);
+    daySelect.classList.toggle('is-off', periodOff);
+    daySelect.inert = periodOff;
+    daySelect.classList.toggle('hidden', !showDay);
+    if (showDay) {
+      const time = daySelect.querySelector('time');
+      const label = usageDateLabel(day);
+      if (time.textContent !== label) {
+        time.dateTime = day;
+        time.textContent = label;
+      }
+      dayBack.setAttribute('aria-label', t('dashboard.day.previous'));
+      dayForward.setAttribute('aria-label', t('dashboard.day.next'));
+      dayForward.disabled = day >= fixedPeriodRangesApi.localDayKey();
+    }
   }
 
   syncSegmentSelection(els.modeBtns, 'mode', state.mode);
@@ -5567,11 +5645,16 @@ async function boot() {
     const streamStatus = await window.tokenMonitor.getStreamStatus?.();
     if (streamSourceGeneration === statsSourceGeneration && streamStatus?.mode) state.statsMode = streamStatus.mode;
   } catch (_) {}
-  if (new URLSearchParams(window.location.search).get('recap') === 'play') playRecap();
+  const initialDay = state.pendingDay || new URLSearchParams(window.location.search).get('day');
+  state.pendingDay = null;
+  if (initialDay) selectDay(initialDay, true);
+  else if (new URLSearchParams(window.location.search).get('recap') === 'play') playRecap();
   else render();
   document.fonts?.ready?.then?.(() => syncAllSegIndicators({ animate: false })).catch(() => {});
   await refresh();
   dashboardReady = true;
+  if (state.pendingDay) selectDay(state.pendingDay, true);
+  state.pendingDay = null;
   window.tokenMonitor.dashboard.ready();
 }
 
@@ -5887,6 +5970,27 @@ function playRecap() {
   openTab('recap');
 }
 window.tokenMonitor.recap?.onPlay(playRecap);
+
+const daySelect = document.getElementById('daySelect');
+const dayBack = document.getElementById('dayBack');
+const dayForward = document.getElementById('dayForward');
+
+function selectDay(day, fromWidget = false) {
+  if (!fixedPeriodRangesApi.isDay(day)) return;
+  closeDrawer({ restoreFocus: false });
+  if (fromWidget) state.selectedDeviceId = 'all';
+  state.periodKey = day;
+  syncSegmentSelection(els.periodSelect.querySelectorAll('[data-period]'), 'period', day);
+  syncSegIndicator(els.periodSelect);
+  ensureSyncedSessionPages();
+  openTab('activity');
+}
+dayBack.addEventListener('click', () => selectDay(fixedPeriodRangesApi.dayKeyAddDays(state.periodKey, -1)));
+dayForward.addEventListener('click', () => selectDay(fixedPeriodRangesApi.dayKeyAddDays(state.periodKey, 1)));
+window.tokenMonitor.onDashboardDay?.(day => {
+  if (dashboardReady) selectDay(day, true);
+  else state.pendingDay = day;
+});
 
 function updateTrendSelection() {
   hideTooltip();
@@ -6523,12 +6627,16 @@ els.heatmap.addEventListener('pointermove', (ev) => {
   showHeatTooltip(date, state.dayMap && state.dayMap.get(date), anchor);
 });
 els.heatmap.addEventListener('pointerleave', hideHeatmapHover);
+function previewDay(date) {
+  return state.overview.dailyLedger.find(day => day.date === date)
+    || { date, tokens: 0, cost: 0, raw: {} };
+}
+
 function openHeatmapDay(hit, keyboard = false) {
   const rawDate = hit?.getAttribute('data-d');
   const date = /^\d{4}-\d{2}-\d{2}$/.test(String(rawDate || '')) ? rawDate : null;
   if (!date) return;
-  const day = (state.overview?.dailyLedger || []).find((d) => d.date === date);
-  if (day) openDrawer({ kind: 'day', day, returnHeatmapDate: keyboard ? date : null });
+  openDrawer({ kind: 'day', day: previewDay(date), returnHeatmapDate: keyboard ? date : null });
 }
 
 els.heatmap.addEventListener('click', (ev) => openHeatmapDay(ev.target.closest('.heat[data-d], .iso-col[data-d]')));
@@ -6541,7 +6649,7 @@ els.heatmap.addEventListener('keydown', (ev) => {
     if (!ev.repeat) openHeatmapDay(hit, true);
     return;
   }
-  const delta = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[ev.key];
+  const delta = { ArrowLeft: -7, ArrowUp: -1, ArrowRight: 7, ArrowDown: 1 }[ev.key];
   if (!delta && ev.key !== 'Home' && ev.key !== 'End') return;
   ev.preventDefault();
   const cells = [...els.heatmap.querySelectorAll(selector)];

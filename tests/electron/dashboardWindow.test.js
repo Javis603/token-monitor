@@ -3889,6 +3889,7 @@ test('dashboard Trends and device selector recover to All Devices when selected 
     currentLiveRatesByDevice: () => ({}),
     isSyncedSessionPagesLoaded: () => false,
     hasPendingSyncedOwnership: () => false,
+    fixedPeriodRangesApi: require('../../src/electron/renderer/fixedPeriodRanges'),
     render: () => context.renderNow(),
     todayKey: () => today,
     shortDate: (d) => d,
@@ -4804,15 +4805,17 @@ test('Play shows the whole year of every device, with nothing left open over it'
   assert.deepEqual(calls, [['closeDrawer', false], ['recap', 'all', true]]);
 });
 
-for (const [search, first] of [['', 'render'], ['?recap=play', 'playRecap']]) {
+for (const [search, first] of [['', 'render'], ['?recap=play', 'playRecap'], ['?day=2024-02-29', '2024-02-29']]) {
   test(`a Dashboard opened with "${search}" first draws through ${first}`, async () => {
     const drawn = [];
+    const state = { settings: {} };
     const boot = dashboardFunction('boot', '\nwindow.tokenMonitor.onSettingsPush', {
-      state: { settings: {} }, document: {}, navigator: { languages: ['en'] }, URLSearchParams,
+      state, document: {}, navigator: { languages: ['en'] }, URLSearchParams,
       i18n: { resolveLocale: () => 'en' }, compactTokenApi: { normalizeCompactTokenUnits: value => value },
       nativeMaterialRevision: 0, statsSourceGeneration: 0, dashboardReady: false,
       applyAppearance() {}, applyTranslations() {}, populateDashboardSettings() {}, syncDashboardSettings() {},
-      populatePeriodSelect() {}, populateRangeSelect() {}, refresh() {},
+      populatePeriodSelect() {}, populateRangeSelect() {}, refresh() { state.periodKey = 'month'; },
+      selectDay(day) { drawn.push(day); state.periodKey = day; },
       render: () => drawn.push('render'), playRecap: () => drawn.push('playRecap'),
       window: { location: { search }, tokenMonitor: { getSettings: async () => ({}), dashboard: { ready() {} } } }
     });
@@ -5503,7 +5506,7 @@ test('Dashboard date labels format UTC calendar keys independently of the deskto
 });
 
 
-test('2D heatmap assigns one tab stop across recorded dates and retains the selected day', () => {
+test('2D heatmap keeps a single tab stop, including empty days, and announces usage', () => {
   const document = { activeElement: null };
   let focusCalls = 0;
   const cell = date => {
@@ -5523,22 +5526,23 @@ test('2D heatmap assigns one tab stop across recorded dates and retains the sele
   const [earlier, unrecorded, latest] = ['2026-11-24', '2026-11-25', '2026-11-26'].map(cell);
   const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
   const state = { locale: 'en-US', dayMap: new Map([['2026-11-24', {}], ['2026-11-26', {}]]) };
-  const context = { state, document, els: { heatmap: { querySelectorAll: () => [earlier, unrecorded, latest] } } };
+  state.dayMap.set('2026-11-26', { tokens: 1234 });
+  const context = { state, document, t: () => 'Tokens', els: { heatmap: { querySelectorAll: () => [earlier, unrecorded, latest] } } };
   vm.runInNewContext(js.slice(js.indexOf('const HEATMAP_DAY_SELECTOR'), js.indexOf('function setHeatmapMarkup(')), context);
   assert.equal(context.syncHeatmapKeyboard(), latest);
   assert.equal(latest.getAttribute('tabindex'), '0');
-  assert.equal(latest.getAttribute('aria-label'), 'November 26, 2026');
+  assert.equal(latest.getAttribute('aria-label'), 'November 26, 2026 · 1,234 Tokens');
   assert.equal(earlier.getAttribute('tabindex'), '-1');
-  assert.equal(unrecorded.hasAttribute('tabindex'), false);
+  assert.equal(unrecorded.getAttribute('tabindex'), '-1');
+  assert.equal(unrecorded.getAttribute('aria-label'), 'November 25, 2026 · 0 Tokens');
   assert.equal(context.syncHeatmapKeyboard('2026-11-24'), earlier);
   document.activeElement = earlier;
   assert.equal(context.syncHeatmapKeyboard(), earlier);
   assert.equal(focusCalls, 0);
   state.dayMap.delete('2026-11-24');
-  assert.equal(context.syncHeatmapKeyboard(), latest);
-  assert.equal(earlier.hasAttribute('tabindex'), false);
-  assert.equal(document.activeElement, latest);
-  assert.equal(focusCalls, 1);
+  assert.equal(context.syncHeatmapKeyboard(), earlier);
+  assert.equal(document.activeElement, earlier);
+  assert.equal(focusCalls, 0);
 });
 
 test('Live Flow configures sync/stagger flowMode and applies workspace-gradient and flowPhase via CSSOM without inline style', () => {
@@ -6060,3 +6064,205 @@ test('opening a reconciled drawer after session detail removes the previous summ
     assert.deepEqual(drawerBody.children.map(child => child.textContent), [kind]);
   }
 });
+
+test('a daily Overview uses retained history without borrowing all-time sessions and handles empty days', () => {
+  const model = require('../../src/electron/renderer/dashboard/dashboardModel');
+  const options = {
+    stats: { periods: { allTime: { sessions: { s: { totalTokens: 999 } } } } },
+    history: { fixedPeriods: { historyTransportAvailable: true }, daily: [
+      { date: '2024-02-29', tokens: 17, cost: 1.25, perClient: { claude: { tokens: 17 } }, perModel: { m: { tokens: 17 } } }
+    ] }
+  };
+  const overview = model.buildScopedOverview({ ...options, periodKey: '2024-02-29' });
+  assert.equal(overview.periodData.totalTokens, 17);
+  assert.equal(overview.periodData.costUsd, 1.25);
+  assert.equal(overview.periodData.clients.claude, 17);
+  assert.equal(overview.periodData.models.m, 17);
+  assert.equal(overview.sessionsIncomplete, true);
+  assert.deepEqual(overview.sessions, []);
+  assert.equal(model.buildScopedOverview({ ...options, periodKey: '2024-03-01' }).periodData.totalTokens, 0);
+});
+
+test('a late local day response cannot replace another date or a preset', async () => {
+  const pending = {};
+  const state = { periodKey: '2024-02-29' };
+  const stats = { snapshot: { source: 1, id: 2 } };
+  let renders = 0;
+  const read = dashboardFunction('statsForDay', '\nfunction renderNow(', {
+    localDayRead: null, state, isSyncedStatsContext: () => false, render: () => renders++,
+    fixedPeriodRangesApi: require('../../src/electron/renderer/fixedPeriodRanges'),
+    window: { tokenMonitor: { getSyncedFixedPeriod: (_, __, day) => new Promise(resolve => { pending[day] = resolve; }) } }
+  });
+  read(stats, state.periodKey);
+  state.periodKey = '2024-03-01';
+  read(stats, state.periodKey);
+  pending['2024-03-01']({ totalTokens: 5 });
+  pending['2024-02-29']({ totalTokens: 8 });
+  await Promise.resolve();
+  assert.equal(renders, 1);
+  assert.equal(read(stats, state.periodKey).periods[state.periodKey].totalTokens, 5);
+  state.periodKey = 'today';
+  assert.equal(read(stats, state.periodKey), stats);
+});
+
+test('a day opens a cold Dashboard and later selections reuse the same window', () => {
+  const { open, ready } = dashboardWindowFixture('darwin');
+  const win = open({ day: '2024-02-29' });
+  assert.equal(win.loadedQuery.day, '2024-02-29');
+  ready(win);
+  assert.equal(open({ day: '2024-03-01' }), win);
+  assert.ok(win.sent.includes('dashboard:day'));
+});
+
+test('daily navigation steps over leap day and exits through a configured preset', () => {
+  const source = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const handlers = {};
+  const button = id => ({
+    dataset: { period: id }, addEventListener: (_, fn) => { handlers[id] = fn; }
+  });
+  const state = { settings: {}, selectedDeviceId: 'one', periodKey: 'today' };
+  const context = vm.createContext({
+    state, document: { getElementById: button }, window: { tokenMonitor: {} },
+    fixedPeriodRangesApi: require('../../src/electron/renderer/fixedPeriodRanges'),
+    els: { periodSelect: { querySelectorAll: () => [button('yesterday'), button('today')] } },
+    dashboardPeriodTabs: () => ['today', 'yesterday'], periodTabsSignature: '',
+    syncSegmentSelection() {}, syncSegIndicator() {}, ensureSyncedSessionPages() {},
+    segmentButtonsHtml() {}, hideTooltip() {}, activateSegButton() {}, closeDrawer() {}, render() {},
+    openTab: tab => { state.tab = tab; }
+  });
+  vm.runInContext(source.slice(source.indexOf('const daySelect ='), source.indexOf('function updateTrendSelection(')), context);
+  context.selectDay('2024-03-01', true);
+  assert.equal(state.tab, 'activity');
+  assert.equal(state.selectedDeviceId, 'all');
+  handlers.dayBack();
+  assert.equal(state.periodKey, '2024-02-29');
+  handlers.dayForward();
+  assert.equal(state.periodKey, '2024-03-01');
+  context.selectDay('2024-02-30');
+  assert.equal(state.periodKey, '2024-03-01');
+  dashboardFunction('populatePeriodSelect', '\nfunction populateRangeSelect(', context)();
+  assert.equal(state.periodKey, '2024-03-01');
+  handlers.yesterday();
+  assert.equal(state.periodKey, 'yesterday');
+  handlers.today();
+  assert.equal(state.periodKey, 'today');
+});
+
+test('same-day reads preserve detail while pending, respect history gaps and clear on a confirmed miss', async () => {
+  const day = '2026-12-15';
+  const state = { periodKey: day, history: { daily: [] } };
+  let resolve;
+  const read = dashboardFunction('statsForDay', '\nfunction renderNow(', {
+    localDayRead: null, state, isSyncedStatsContext: () => false, render() {},
+    fixedPeriodRangesApi: require('../../src/electron/renderer/fixedPeriodRanges'),
+    window: { tokenMonitor: { getSyncedFixedPeriod: () => new Promise(done => { resolve = done; }) } }
+  });
+  const load = (id, source = 1) => read({ snapshot: { source, id } }, day).periods?.[day];
+  const exact = { totalTokens: 8, costUsd: 1 };
+  assert.equal(load(1), undefined);
+  resolve(exact);
+  await Promise.resolve();
+  assert.equal(load(2), exact);
+  resolve(undefined);
+  await Promise.resolve();
+  assert.equal(load(2), exact);
+  state.history.daily = [{ date: day, tokens: 9, cost: 1 }];
+  assert.equal(load(2), undefined);
+  state.history.daily = [{ date: day, tokens: 8, cost: 2 }];
+  assert.equal(load(2), undefined);
+  state.history.daily = [];
+  assert.equal(load(3), exact);
+  resolve(null);
+  await Promise.resolve();
+  assert.equal(load(3), undefined);
+  load(4);
+  resolve(exact);
+  await Promise.resolve();
+  assert.equal(load(5, 2), undefined);
+});
+
+test('a late synced response cannot attach the previously selected date', async () => {
+  const state = { periodKey: '2026-12-15', stats: { snapshot: { source: 1, id: 2 } } };
+  const cache = new Map();
+  let resolve;
+  const ensure = dashboardFunction('ensureSyncedSessionPages', '\nconst allTimeSessions =', {
+    state, syncedSessionPagesKeyFor: () => 'key', syncedSessionPagesRevisionsKey: () => 'revision',
+    syncedPeriodCalendarKey: () => 'calendar', isSyncedDerivedPeriod: () => true,
+    fixedPeriodRangesApi: require('../../src/electron/renderer/fixedPeriodRanges'),
+    syncedSessionPagesByPeriod: cache, syncedSessionPagesRequests: new Map(),
+    window: { tokenMonitor: { getSyncedFixedPeriod: () => new Promise(done => { resolve = done; }) } }
+  });
+  ensure();
+  await Promise.resolve();
+  state.periodKey = '2026-12-16';
+  resolve({ status: 'ready', period: { totalTokens: 50 } });
+  await new Promise(setImmediate);
+  assert.equal(cache.size, 0);
+});
+
+test('the 2D day drawer previews adjacent days before opening the selected date in Overview', () => {
+  const state = { locale: 'zh-TW', periodKey: 'month', overview: { dailyLedger: [
+    { date: '2024-02-29', raw: {}, tokens: 12, cost: 1 }
+  ] } };
+  const controls = {};
+  const els = {
+    drawer: { dataset: {}, querySelector: key => controls[key] ||= { setAttribute() {} } },
+    drawerTitle: {}, drawerSubtitle: {}, drawerBody: {}
+  };
+  const source = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const context = {
+    state, els, drawerRequestToken: 0, fixedPeriodRangesApi: require('../../src/electron/renderer/fixedPeriodRanges'),
+    t: key => key, modelApi: { trendSeriesMap: () => ({}) }, drawerStatGrid: () => '',
+    formatCompact: String, formatCost: String, applySwatchColors() {}, selectDay: day => { state.periodKey = day; }
+  };
+  vm.runInNewContext(source.slice(source.indexOf('function usageDateLabel('), source.indexOf('function refreshActiveHover('))
+    + source.slice(source.indexOf('function previewDay('), source.indexOf("els.heatmap.addEventListener('click'")), context);
+  context.openHeatmapDay({ getAttribute: () => '2024-02-29' }, true);
+  assert.equal(state.drawer.day.tokens, 12);
+  controls['[data-preview-forward]'].onclick();
+  assert.equal(state.drawer.day.date, '2024-03-01');
+  assert.equal(state.drawer.day.tokens, 0);
+  assert.equal(state.periodKey, 'month');
+  controls['[data-preview-back]'].onclick();
+  controls['[data-preview-open]'].onclick();
+  assert.equal(state.periodKey, '2024-02-29');
+});
+
+test('closing a keyboard day preview focuses the last previewed day and moves the tab stop there', () => {
+  const state = { locale: 'en', tab: 'activity', stageView: '2d', overview: { dailyLedger: [] } };
+  const controls = {};
+  const focused = [];
+  const synced = [];
+  const cells = new Map(['2024-02-28', '2024-02-29'].map(date => [date, { focus: () => focused.push(date) }]));
+  const els = {
+    drawer: { dataset: {}, querySelector: key => controls[key] ||= { setAttribute() {} } },
+    drawerTitle: {}, drawerSubtitle: {}, drawerBody: {},
+    heatmap: { querySelector: selector => cells.get(selector.match(/data-d="([^"]+)"/)?.[1]) || null }
+  };
+  const source = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const context = {
+    state, els, drawerRequestToken: 0, HEATMAP_DAY_SELECTOR: '.heat-base-layer .heat[data-d]',
+    fixedPeriodRangesApi: require('../../src/electron/renderer/fixedPeriodRanges'),
+    t: key => key, modelApi: { trendSeriesMap: () => ({}) }, drawerStatGrid: () => '',
+    formatCompact: String, formatCost: String, applySwatchColors() {}, selectDay() {},
+    syncHeatmapKeyboard: date => { synced.push(date); return cells.get(date); }
+  };
+  vm.runInNewContext(source.slice(source.indexOf('function closeDrawer('), source.indexOf('\nfunction isRemoteSession('))
+    + source.slice(source.indexOf('function usageDateLabel('), source.indexOf('function refreshActiveHover('))
+    + source.slice(source.indexOf('function previewDay('), source.indexOf("els.heatmap.addEventListener('click'")), context);
+  context.openHeatmapDay({ getAttribute: () => '2024-02-29' }, true);
+  controls['[data-preview-back]'].onclick();
+  assert.equal(state.drawer.returnHeatmapDate, '2024-02-28');
+  // Outside the rendered heatmap, keep the last cell that can take focus.
+  controls['[data-preview-back]'].onclick();
+  assert.equal(state.drawer.returnHeatmapDate, '2024-02-28');
+  context.closeDrawer();
+  assert.deepEqual(synced, ['2024-02-28']);
+  assert.deepEqual(focused, ['2024-02-28']);
+
+  // A pointer preview never moves keyboard focus.
+  context.openHeatmapDay({ getAttribute: () => '2024-02-29' });
+  controls['[data-preview-back]'].onclick();
+  assert.equal(state.drawer.returnHeatmapDate, null);
+});
+

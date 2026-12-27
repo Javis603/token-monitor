@@ -642,3 +642,95 @@ test('shared sessions leave both scanned devices incomplete when a peer has no H
     assert.equal(view.sessionsIncomplete, true);
   }
 });
+
+test('a selected day requests one published slice per device across a midnight rollover', async () => {
+  const sources = [publishedDevice('awake', day), publishedDevice('asleep', lastDay)];
+  const { result, reads } = await resolvePublished(lastDay, sources);
+  assert.equal(result.detailsAvailable, true);
+  assert.equal(result.period.totalTokens, 20);
+  assert.equal(result.period.sessions['claude:awake'].totalTokens, 10);
+  assert.equal(result.period.sessions['claude:asleep'].totalTokens, 10);
+  assert.deepEqual(reads.map(read => read.slice(1, 3)), [[lastDay, lastDay], [lastDay, lastDay]]);
+});
+
+test('local day IPC reads only the requested snapshot slice and respects title privacy', async () => {
+  const source = fs.readFileSync(require.resolve('../../src/electron/main'), 'utf8');
+  const stats = { periods: {} };
+  const slice = period('local', 12);
+  slice.sessions['claude:local'].title = 'private';
+  const read = vm.runInNewContext(source.slice(source.indexOf('async function getSyncedFixedPeriod('),
+    source.indexOf('async function resolveAllTimeProjects(')) + '\ngetSyncedFixedPeriod;', {
+    mode: 'local', hubModeGeneration: 1, fixedPeriodRangesApi, localStats: stats,
+    localDevice: { dailySessionPeriods: { [lastDay]: slice } },
+    settings: { sessionTitlesEnabled: false },
+    rendererSnapshots: { get: id => id === 1 ? stats : null },
+    withoutSessionTitleStats: require('../../src/electron/sessionTitleDisplay').withoutSessionTitleStats,
+    projectModelAliasStats: require('../../src/electron/modelAliasPresentation').projectModelAliasStats
+  });
+  const result = await read(1, 1, lastDay);
+  assert.equal(result.sessions['claude:local'].totalTokens, 12);
+  assert.equal(JSON.stringify(result).includes('private'), false);
+  assert.equal(await read(2, 1, lastDay), undefined);
+  assert.equal(await read(1, 1, '2020-01-01'), null);
+});
+
+test('a warm local restart replays only matching archived days without borrowing lifetime usage', async () => {
+  const source = fs.readFileSync(require.resolve('../../src/electron/main'), 'utf8');
+  const stats = {};
+  const settings = { clients: 'claude', sessionTitlesEnabled: false };
+  const date = '2024-12-24';
+  const row = { date, tokens: 12, cost: 0 };
+  const localDevice = { history: { daily: [row] } };
+  const key = 'claude:local';
+  const slice = { ...period('local', 12).sessions[key], title: 'private' };
+  const archive = { sessions: { [key]: {
+    days: { [date]: { session: slice } }, periods: { allTime: period('local', 999).sessions[key] }
+  } } };
+  let reads = 0;
+  const read = vm.runInNewContext(source.slice(source.indexOf('const archivedDayByRuntime'),
+    source.indexOf('async function resolveAllTimeProjects(')) + '\ngetSyncedFixedPeriod;', {
+    ...require('../../src/shared/usage'),
+    ...require('../../src/shared/usage/sessionUsageArchive'),
+    mode: 'local', settings, localDevice, deviceRuntimeHandle: {}, hubModeGeneration: 1,
+    fixedPeriodRangesApi, localStats: stats, rendererSnapshots: { get: () => stats },
+    sessionUsageArchiveStore: { snapshot() { reads++; return archive; } },
+    withoutSessionTitleStats: require('../../src/electron/sessionTitleDisplay').withoutSessionTitleStats,
+    projectModelAliasStats: require('../../src/electron/modelAliasPresentation').projectModelAliasStats
+  });
+  const result = await read(1, 1, date);
+  assert.equal(result.sessions[key].totalTokens, 12);
+  assert.equal(JSON.stringify(result).includes('private'), false);
+  localDevice.history = { daily: [{ ...row }] };
+  await read(2, 1, date);
+  assert.equal(reads, 1);
+  localDevice.history.daily[0].tokens++;
+  assert.equal(await read(3, 1, date), null);
+  // Later snapshots of the same mismatched day reuse the cached miss.
+  assert.equal(await read(31, 1, date), null);
+  assert.equal(reads, 2);
+  localDevice.history.daily = [{ ...row, cost: 1 }];
+  assert.equal(await read(4, 1, date), null);
+  localDevice.history.daily = [{ ...row, date: '2024-12-23' }];
+  assert.equal(await read(5, 1, '2024-12-23'), null);
+  settings.sessionUsageArchiveEnabled = false;
+  localDevice.history.daily = [row];
+  assert.equal(await read(6, 1, date), null);
+});
+
+test('an unreadable session archive leaves a warm local day unavailable and logs the failure', async () => {
+  const source = fs.readFileSync(require.resolve('../../src/electron/main'), 'utf8');
+  const stats = {};
+  const date = '2024-12-24';
+  const logs = [];
+  const read = vm.runInNewContext(source.slice(source.indexOf('const archivedDayByRuntime'),
+    source.indexOf('async function resolveAllTimeProjects(')) + '\ngetSyncedFixedPeriod;', {
+    ...require('../../src/shared/usage'),
+    ...require('../../src/shared/usage/sessionUsageArchive'),
+    mode: 'local', settings: { clients: 'claude' }, localDevice: { history: { daily: [{ date, tokens: 12, cost: 0 }] } },
+    deviceRuntimeHandle: {}, hubModeGeneration: 1, fixedPeriodRangesApi, localStats: stats, rendererSnapshots: { get: () => stats },
+    sessionUsageArchiveStore: { snapshot() { throw new Error('database is locked'); } },
+    console: { log: message => logs.push(message) }
+  });
+  assert.equal(await read(1, 1, date), null);
+  assert.deepEqual(logs, ['[dashboard] archived day read failed: database is locked']);
+});

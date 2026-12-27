@@ -6355,6 +6355,7 @@ function renderTrends() {
     + `<div class="trends-axis"><span>${first}</span><span>${last}</span></div>`
     + `<div class="trends-stats">${statsHtml}</div>`;
   Array.from(next.querySelectorAll('.spark-bar')).forEach((bar, index) => {
+    if (labelKey === 'date') bar.dataset.day = finalPoints[index].date;
     bar.dataset.key = String(finalPoints[index]?.[labelKey] || index);
     bar.dataset.motionKey = String(finalPoints[index]?.[labelKey] || index);
   });
@@ -8231,8 +8232,47 @@ function moveHomeActivityTooltip(tooltip, cell) {
   tooltip.style.transform = `translate(${x}px, ${y}px) translate(-50%, 0)`;
 }
 
+function openUsageDay(day) {
+  if (!fixedPeriodRangesApi.isDay(day)) return false;
+  window.tokenMonitor.openDashboardDay(day);
+  return true;
+}
+
+function openTrendSelection(spark) {
+  const selected = spark.querySelector('.spark-bar[data-active="true"]');
+  if (!openUsageDay(selected?.dataset.day)) window.tokenMonitor.openDashboard();
+}
+
+// Keep one tab stop per chart. Arrow keys move through the individual dates.
+function handleChartDayKey(event) {
+  const chart = event.target.closest('.home-activity-scroll');
+  if (!chart) return;
+  const current = chart.querySelector('[data-day-focus]');
+  if (current && (event.key === 'Enter' || event.key === ' ')) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    openUsageDay(current.dataset.d);
+    return;
+  }
+  const delta = { ArrowLeft: -7, ArrowRight: 7, ArrowUp: -1, ArrowDown: 1 }[event.key];
+  if (!delta) return;
+  const days = Array.from(chart.querySelectorAll('.heat[data-d]'));
+  if (!days.length) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const index = current ? days.indexOf(current) + delta : days.length - 1;
+  const next = days[Math.max(0, Math.min(days.length - 1, index))];
+  current?.removeAttribute('data-day-focus');
+  next.dataset.dayFocus = 'true';
+  const locale = currentLocale();
+  const date = new Date(next.dataset.d + 'T00:00:00Z').toLocaleDateString(locale, { dateStyle: 'long', timeZone: 'UTC' });
+  const tokens = Number(next.dataset.t).toLocaleString(locale);
+  chart.setAttribute('aria-label', `${date} · ${tokens} ${t('dashboard.heatmap.tokens')}`);
+  next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
 const homeActivityHeatmap = window.TokenMonitorHomeActivityHeatmap.create({
-  state, overview: homeOverviewApi, getTooltip: homeActivityTooltipEl,
+  state, openUsageDay, overview: homeOverviewApi, getTooltip: homeActivityTooltipEl,
   moveTooltip: moveHomeActivityTooltip, formatCompact
 });
 
@@ -17247,12 +17287,21 @@ els.closeButton.addEventListener('click', (event) => {
   window.tokenMonitor.close();
 });
 els.trendsPanel.addEventListener('click', (event) => {
-  if (event.target.closest('.trends-spark, .trends-open-hint')) window.tokenMonitor.openDashboard();
+  const spark = event.target.closest('.trends-spark');
+  if (spark) openTrendSelection(spark);
+  else if (event.target.closest('.trends-open-hint')) window.tokenMonitor.openDashboard();
+});
+els.homePanel.addEventListener('keydown', handleChartDayKey, true);
+els.homePanel.addEventListener('focusout', event => {
+  const chart = event.target.closest('.home-activity-scroll');
+  if (!chart) return;
+  chart.querySelector('[data-day-focus]')?.removeAttribute('data-day-focus');
+  chart.setAttribute('aria-label', t('home.activityScroll'));
 });
 els.trendsPanel.addEventListener('keydown', (event) => {
   if ((event.key === 'Enter' || event.key === ' ') && event.target.closest('.trends-spark')) {
     event.preventDefault();
-    window.tokenMonitor.openDashboard();
+    openTrendSelection(event.target.closest('.trends-spark'));
   }
 });
 els.floatingBubbleTab.addEventListener('pointerdown', handleFloatingBubblePointerDown);

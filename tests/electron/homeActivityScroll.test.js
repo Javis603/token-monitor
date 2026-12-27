@@ -46,8 +46,9 @@ function fixture({ clientWidth = 300, scrollWidth = 640 } = {}) {
   /** @type {{homeActivityScrollLeft: number|null, homeActivityFollowEnd: boolean}} */
   const state = { homeActivityScrollLeft: null, homeActivityFollowEnd: true };
   const tooltip = { dataset: { visible: 'false' }, style: {}, setAttribute() {}, querySelector() { return null; } };
+  const opened = /** @type {string[]} */ ([]);
   const controller = heatmap.create({
-    state, overview,
+    state, overview, openUsageDay(day) { opened.push(day); },
     getTooltip: () => /** @type {HTMLElement} */ (/** @type {unknown} */ (tooltip)),
     moveTooltip() {}, formatCompact: String
   });
@@ -82,7 +83,7 @@ function fixture({ clientWidth = 300, scrollWidth = 640 } = {}) {
   /** @param {number} left */
   const userScroll = (left) => { scroller.scrollLeft = left; dispatchScroll(); };
   const max = () => Math.max(0, scroller.scrollWidth - scroller.clientWidth);
-  return { bind, tooltip, get ready() { return ready; }, scroller, state, resizeTo, userScroll, max, settle: () => frame(scroller.clientWidth) };
+  return { opened, bind, tooltip, get ready() { return ready; }, scroller, state, resizeTo, userScroll, max, settle: () => frame(scroller.clientWidth) };
 }
 
 test('Home activity heatmap returns to the newest week after widening past the content and narrowing again', () => {
@@ -280,4 +281,22 @@ test('a retired heatmap ignores pending layout, scroll and pointer events after 
   next.dispatchEvent(new Event('scroll'));
   assert.equal(f.state.homeActivityScrollLeft, 90);
   assert.equal(f.tooltip.dataset.visible, 'false');
+});
+
+test('a captured click opens one day, while dragging back to the same cell does not', () => {
+  const { scroller, opened } = fixture();
+  const cell = { getAttribute: () => '2026-01-03' };
+  let overCell = true;
+  Object.assign(scroller, { closest: () => overCell ? cell : null });
+  Object.assign(scroller.ownerDocument, { elementFromPoint: () => scroller });
+  for (const drag of [false, true]) {
+    overCell = true;
+    const pointer = { button: 0, pointerType: 'mouse', pointerId: 1, clientX: 100, clientY: 10 };
+    scroller.dispatchEvent(Object.assign(new Event('pointerdown'), pointer));
+    if (drag) scroller.dispatchEvent(Object.assign(new Event('pointermove'), pointer, { clientX: 140 }));
+    scroller.dispatchEvent(Object.assign(new Event('pointerup'), pointer));
+    overCell = false;
+    scroller.dispatchEvent(new Event('click'));
+  }
+  assert.deepEqual(opened, ['2026-01-03']);
 });

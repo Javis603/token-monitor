@@ -36,6 +36,9 @@ function dailySessionsCoverSummary(days, summary) {
     today: { start: today, end: today },
     month: { start: today?.slice(0, 7) + '-01', end: today }
   };
+  // Local scans cover Last 30, so on the 31st they cannot certify Month.
+  // Daily sync still requires all 31 days. Last 30 is always checked below.
+  if (summary.localDailyDetails && windows.last30?.start > windows.month.start) delete windows.month;
   // Hub aggregates expose USD to six decimal places. Allow sub-resolution
   // noise from summing the same observations in different orders.
   const costsMatch = (left, right) => Math.abs((left || 0) - (right || 0)) <= 0.0000005;
@@ -72,7 +75,9 @@ function projectDailySessionPeriods(days, summary, archive, { projectsEnabled, .
   const restored = archive
     ? applySessionDayArchive({ nativeRanges: days, nativeRangeWindows: windows }, archive, archiveOptions).nativeRanges
     : days;
-  if (dailySessionsCoverSummary(restored, summary)) {
+  const covered = dailySessionsCoverSummary(restored, summary);
+  delete summary.localDailyDetails;
+  if (covered) {
     summary.dailySessionPeriods = Object.fromEntries(Object.entries(restored).map(([day, period]) => [day, {
       ...period,
       projects: projectsEnabled === false ? {} : projectRollupFromSessions(period.sessions)
