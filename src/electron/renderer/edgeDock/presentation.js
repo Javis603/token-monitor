@@ -258,7 +258,10 @@
       if (accounted && ((!zeroUsage && !sessionLive.isArchivedSession(accounted.session))
         || !['running', 'waiting'].includes(sessionLive.sessionActivityState(session)))) continue;
       const lastUsedMs = Date.parse(session.lastUsedAt || session.startedAt || '');
-      if (Number.isFinite(lastUsedMs)) native.set(key, { key, session: accounted
+      const usageOwner = accounted?.session.sourceDevice;
+      const liveOwner = session.sourceDevice;
+      const sameOwner = !usageOwner?.ambiguous && !liveOwner?.ambiguous && usageOwner?.deviceId === liveOwner?.deviceId;
+      if (Number.isFinite(lastUsedMs)) native.set(key, { key, usageOwner: accounted ? usageOwner : liveOwner, session: accounted
         ? { ...session, totalTokens: accounted.session.totalTokens, costUsd: accounted.session.costUsd,
           unpricedTokens: accounted.session.unpricedTokens, models: accounted.session.models,
           inputTokens: accounted.session.inputTokens, cacheReadTokens: accounted.session.cacheReadTokens,
@@ -268,7 +271,7 @@
           t3ThreadId: session.t3ThreadId || accounted.session.t3ThreadId,
           parentSessionId: session.parentSessionId || accounted.session.parentSessionId,
           parentClient: session.parentSessionId ? session.parentClient : accounted.session.parentClient,
-          sideChatParentId: session.sideChatParentId || accounted.session.sideChatParentId }
+          sideChatParentId: accounted.session.sideChatParentId || (sameOwner ? session.sideChatParentId : undefined) }
         : session, lastUsedMs });
     }
     const additions = [...native.values()].sort((a, b) => b.lastUsedMs - a.lastUsedMs);
@@ -387,7 +390,7 @@
         unpricedTokens: session.unpricedTokens > 0 ? finite(session.unpricedTokens) : undefined,
         tokenDataUnavailable: session.tokenDataUnavailable === true,
         sideChatParentId: String(session.sideChatParentId || ''),
-        sourceDevice: session.sourceDevice,
+        sourceDevice: Object.hasOwn(entry, 'usageOwner') ? entry.usageOwner : session.sourceDevice,
         parentKey: parentSessionId && (parentClient !== client || parentSessionId !== sessionId)
           ? `session:${parentClient}:${parentSessionId}` : undefined,
         grokBot: client === 'cursor' && session.grokBotSession === true,

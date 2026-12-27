@@ -9,6 +9,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 const { readCodexSideChatParents, projectCodexSideChatStats, projectCodexSideChatSessions } = require('../../src/electron/codexSideChats');
 const { groupSessionRows, sessionRowsForPeriod } = require('../../src/electron/renderer/sessionRows');
+const { recentSessionRows, waitingSessionSummary } = require('../../src/electron/renderer/edgeDock/presentation');
 
 const parent = '12345678-0000-4000-8000-000000000001';
 const child = '12345678-0000-4000-8000-000000000002';
@@ -109,8 +110,9 @@ test('lazy views reuse catalog evidence from their accounting snapshot', () => {
   const start = source.indexOf('const codexSideChatCatalogs =');
   const end = source.indexOf('// Every input besides', start);
   let current = new Map([[child, parent]]);
+  const settings = { customScanPaths: { codex: [] } };
   const parentsFor = vm.runInNewContext(source.slice(start, end) + '\ndesktopCodexSideChatParents;', {
-    settings: {},
+    settings,
     readCodexSideChatParents: () => current
   });
   const oldSnapshot = {};
@@ -118,4 +120,26 @@ test('lazy views reuse catalog evidence from their accounting snapshot', () => {
   current = new Map([[child, fork]]);
   assert.equal(parentsFor(oldSnapshot).get(child), parent);
   assert.equal(parentsFor({}).get(child), fork);
+  settings.customScanPaths = { codex: ['/another-home'] };
+  assert.equal(parentsFor(oldSnapshot).get(child), fork);
+});
+
+
+test('Edge Dock keeps resumed activity without moving usage owned by a different device', () => {
+  const lastUsedAt = new Date().toISOString();
+  const sourceDevice = { deviceId: 'local' };
+  const main = { client: 'codex', sessionId: 'main', nativeSessionId: parent, lastUsedAt, sourceDevice, totalTokens: 20, turnEnded: true };
+  const live = { client: 'codex', sessionId: 'child', nativeSessionId: child, lastUsedAt, sourceDevice,
+    liveActivity: { state: 'waiting', observedAt: lastUsedAt }, sideChatParentId: parent, totalTokens: 0 };
+  for (const owner of [{ deviceId: 'local' }, { deviceId: 'remote' }, { ambiguous: true }]) {
+    const archived = { client: 'codex', sessionId: 'child', nativeSessionId: child, lastUsedAt, archived: true,
+      sourceDevice: owner, totalTokens: 7, costUsd: 0.125 };
+    const rows = recentSessionRows({
+      periods: { month: { sessions: { 'codex:main': main, 'codex:child': archived } } },
+      nativeSessions: { today: { 'codex:child': live } }
+    });
+    assert.equal(rows.reduce((tokens, row) => tokens + row.totalTokens, 0), 27);
+    assert.equal(rows.length, owner.deviceId === 'local' ? 1 : 2);
+    assert.equal(waitingSessionSummary(rows).count, 1);
+  }
 });

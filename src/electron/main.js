@@ -2627,11 +2627,12 @@ function codexSideChatOptions() {
 const codexSideChatCatalogs = new WeakMap();
 function desktopCodexSideChatParents(stats) {
   if (!stats) return new Map();
-  let parents = codexSideChatCatalogs.get(stats);
-  if (!parents) {
-    parents = readCodexSideChatParents({ customScanPaths: settings?.customScanPaths });
-    codexSideChatCatalogs.set(stats, parents);
-  }
+  const customScanPaths = settings?.customScanPaths;
+  const key = JSON.stringify(customScanPaths?.codex || []);
+  const cached = codexSideChatCatalogs.get(stats);
+  if (cached?.key === key) return cached.parents;
+  const parents = readCodexSideChatParents({ customScanPaths });
+  codexSideChatCatalogs.set(stats, { key, parents });
   return parents;
 }
 
@@ -3919,7 +3920,7 @@ function publishLocalSessionActivity(patch) {
   // exports, History and rate samples remain on the usage publication lane.
   const displayPatch = localActivityPatch(latestStats);
   const sideChatParents = desktopCodexSideChatParents(previous);
-  codexSideChatCatalogs.set(latestStats, sideChatParents);
+  codexSideChatCatalogs.set(latestStats, codexSideChatCatalogs.get(previous));
   if (sideChatParents.size) {
     const { nativeSessions } = projectSessionDeviceStats({
       devices: latestStats.devices, nativeSessions: displayPatch.nativeSessions
