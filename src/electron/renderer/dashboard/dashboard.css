@@ -2311,6 +2311,15 @@ html.native-liquid-glass .dash-skyline-reset-btn {
 .dash-session-row.is-linked { background: rgba(var(--overlay-rgb), .075); }
 
 /* One-Stop Mission Control List */
+.dash-work-list:has(> .dash-session-row) {
+  max-height: calc(540px * var(--ui-text-scale, 1));
+  overflow-y: auto;
+  overflow-x: hidden;
+  margin-inline: -8px;
+  padding-inline: 8px;
+}
+.dash-work-list > .dash-session-row { flex: none; }
+
 .dash-work-list {
   display: flex;
   flex-direction: column;
@@ -3286,6 +3295,8 @@ body.flat .dash-drawer {
 }
 
 .dash-period-seg > .seg-btn:focus-visible { outline-offset: -2px; }
+/* The scrollable session list clips anything drawn outside its rows. */
+.dash-work-list > .dash-session-row:focus-visible { outline-offset: -2px; }
 
 .dash-header .dash-settings-trigger { anchor-name: --dashboard-settings; }
 .dash-shortcut-save-error {

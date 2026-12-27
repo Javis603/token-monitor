@@ -6060,3 +6060,67 @@ test('opening a reconciled drawer after session detail removes the previous summ
     assert.deepEqual(drawerBody.children.map(child => child.textContent), [kind]);
   }
 });
+test('the session card exposes all 33 rows and grows larger lists without losing position on refresh', () => {
+  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const panel = { scrollTop: 0, clientHeight: 540, scrollHeight: 2112, querySelectorAll: () => [] };
+  const state = { periodKey: 'today', selectedDeviceId: 'all', workMode: 'sessions', locale: 'en' };
+  const context = {
+    state, els: { workPanel: panel, workSummary: {} }, lastWorkStructureSig: '',
+    sessionLiveApi: require('../../src/shared/sessionLive'), sessionRowsApi,
+    escapeHtml: String, displayColor: String, formatCompact: String, formatCost: String,
+    t: String, applySwatchColors() {}, captureListSnapshot() {}, animateListSnapshot() {},
+    withPreservedFocus(_el, _sel, _key, render) { render(); }
+  };
+  vm.runInNewContext(js.slice(js.indexOf('function sessionGroupBadgeLabel('), js.indexOf('\nfunction renderTopology(')), context);
+  const sessions = Array.from({ length: 120 }, (_, i) => ({
+    key: 'session-' + i, title: 'Session ' + i, activityState: 'idle', totalTokens: 100, costUsd: 1
+  }));
+  const rows = () => panel.innerHTML.match(/data-session-key=/g).length;
+  context.renderWorkPanel({ sessions: sessions.slice(0, 33) });
+  assert.equal(context.els.workSummary.textContent, '33');
+  assert.equal(rows(), 33);
+  assert.match(panel.innerHTML, /data-session-key="session-32"/);
+  state.overview = { sessions };
+  context.renderWorkPanel(state.overview);
+  assert.ok(rows() < 120);
+  panel.scrollTop = 1500;
+  context.revealMoreSessions();
+  context.revealMoreSessions();
+  assert.equal(rows(), 120);
+  assert.equal(panel.scrollTop, 1500);
+  state.periodKey = 'yesterday';
+  context.renderWorkPanel(state.overview);
+  assert.equal(panel.scrollTop, 0);
+  assert.ok(rows() < 120);
+});
+test('a refresh that adds sessions past the loaded batch reveals them when the list is already at its end', async () => {
+  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const panel = { scrollTop: 0, clientHeight: 540, scrollHeight: 1000, querySelectorAll: () => [] };
+  const state = { periodKey: 'today', selectedDeviceId: 'all', workMode: 'sessions', locale: 'en' };
+  const context = {
+    state, els: { workPanel: panel, workSummary: {} }, lastWorkStructureSig: '',
+    sessionLiveApi: require('../../src/shared/sessionLive'), sessionRowsApi,
+    escapeHtml: String, displayColor: String, formatCompact: String, formatCost: String,
+    t: String, applySwatchColors() {}, captureListSnapshot() {}, animateListSnapshot() {},
+    withPreservedFocus(_el, _sel, _key, render) { render(); }
+  };
+  vm.runInNewContext(js.slice(js.indexOf('function sessionGroupBadgeLabel('), js.indexOf('\nfunction renderTopology(')), context);
+  const sessions = Array.from({ length: 49 }, (_, i) => ({
+    key: 'session-' + i, title: 'Session ' + i, activityState: 'idle', totalTokens: 100, costUsd: 1
+  }));
+  const rows = () => panel.innerHTML.match(/data-session-key=/g).length;
+  state.overview = { sessions: sessions.slice(0, 48) };
+  context.renderWorkPanel(state.overview);
+  panel.scrollTop = 460;
+  state.overview = { sessions };
+  context.renderWorkPanel(state.overview);
+  assert.equal(rows(), 48);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(rows(), 49);
+  assert.equal(panel.scrollTop, 460);
+});
+test('session focus rings stay inside the scrollable session list', () => {
+  const css = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.css');
+  assert.match(css, /\.dash-work-list > \.dash-session-row:focus-visible \{ outline-offset: -2px; \}/);
+  assert.ok(css.indexOf('.dash-work-list > .dash-session-row:focus-visible') > css.indexOf('.dash-drawer-member-row\n):focus-visible'));
+});

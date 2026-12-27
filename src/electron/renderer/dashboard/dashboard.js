@@ -2174,7 +2174,7 @@ function sessionRowParts(s, overview) {
 }
 
 function renderSessionRowsHtml(list, overview) {
-  return list.slice(0, 12).map((s) => {
+  return list.map((s) => {
     const iconHtml = s.iconClass
       ? `<span class="dash-session-brand row-icon ${escapeHtml(s.iconClass)}" aria-hidden="true"></span>`
       : `<span class="dash-bd-swatch" data-c="${displayColor(s.color)}"></span>`;
@@ -2241,8 +2241,25 @@ function ghostTopologyNodeHtml(withBar) {
     + '</div>';
 }
 
+// Keep the first render bounded even for All Time. Grow the list as the
+// user approaches the end, including when tabbing through session buttons.
+const SESSION_BATCH_SIZE = 48;
+
+function revealMoreSessions() {
+  const panel = els.workPanel;
+  const page = state.sessionPage;
+  if (!page || page.limit >= page.total || panel.scrollHeight - panel.scrollTop > panel.clientHeight * 1.5) return;
+  page.limit += SESSION_BATCH_SIZE;
+  renderWorkPanel(state.overview);
+}
+
 function renderWorkPanel(overview) {
   if (!els.workPanel) return;
+  const scope = JSON.stringify([state.workMode, state.periodKey, state.selectedDeviceId]);
+  if (state.sessionPage && state.sessionPage.scope !== scope) {
+    els.workPanel.scrollTop = 0;
+    state.sessionPage = null;
+  }
   const allSessions = overview?.sessions || [];
   const runningSessions = allSessions.filter((s) => s.activityState === 'running' || s.activityState === 'waiting');
 
@@ -2436,6 +2453,7 @@ function renderWorkPanel(overview) {
     ? `<div class="dash-quotas-empty">${escapeHtml(t('sessions.incomplete'))}</div>`
     : '';
   if (list.length === 0) {
+    state.sessionPage = null;
     lastWorkStructureSig = '';
     const emptyKey = state.workMode === 'running' ? 'dashboard.work.emptyRunning' : 'dashboard.work.emptySessions';
     if (overview?.sessionsIncomplete) els.workPanel.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t('sessions.incomplete'))}</div>`;
@@ -2443,7 +2461,12 @@ function renderWorkPanel(overview) {
     return;
   }
 
-  const visibleSessions = list.slice(0, 12);
+  state.sessionPage ??= { scope, limit: SESSION_BATCH_SIZE };
+  state.sessionPage.total = list.length;
+  // A refresh can add rows past the loaded batch while the list is already
+  // scrolled to its end, where no further scroll event would reveal them.
+  if (state.sessionPage.limit < list.length) Promise.resolve().then(revealMoreSessions);
+  const visibleSessions = list.slice(0, state.sessionPage.limit);
   const nextSig = JSON.stringify([state.workMode, state.locale, Boolean(overview?.sessionsIncomplete), visibleSessions.map((s) => s.key)]);
   if (nextSig === lastWorkStructureSig) {
     const rowMap = new Map();
@@ -2501,7 +2524,7 @@ function renderWorkPanel(overview) {
   lastWorkStructureSig = nextSig;
 
   withPreservedFocus(els.workPanel, '.dash-session-row[data-session-key]', (r) => r.dataset.sessionKey || '', () => {
-    els.workPanel.innerHTML = renderSessionRowsHtml(list, overview) + incompleteFooter;
+    els.workPanel.innerHTML = renderSessionRowsHtml(visibleSessions, overview) + incompleteFooter;
     applySwatchColors(els.workPanel);
     // Before focus is restored: focusing a row commits its new state first.
     replaySessionStateChanges(els.workPanel, previousStates);
@@ -6360,6 +6383,7 @@ els.breakdown?.addEventListener('click', (ev) => {
 });
 els.breakdown?.addEventListener('keydown', handleKeyboardClick);
 
+els.workPanel?.addEventListener('scroll', revealMoreSessions, { passive: true });
 els.workPanel?.addEventListener('click', (ev) => {
   if (!state.overview) return;
   const devRow = ev.target.closest('.dash-device-row[data-device-id]');
