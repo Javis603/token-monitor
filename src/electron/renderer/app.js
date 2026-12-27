@@ -17502,9 +17502,34 @@ const recapInvite = window.TokenMonitorRecapInvite.create({
   cardPicture: recapPicture('recapCardPicture'),
   cardPlay: document.getElementById('recapCardPlay'),
   cardDismiss: document.getElementById('recapCardDismiss'),
-  api: window.tokenMonitor.recap,
+  present(kind) {
+    const board = kind === 'leaderboard';
+    const dialog = document.getElementById('recapInvite');
+    dialog.setAttribute('aria-describedby', board ? 'recapInviteCopy leaderboardInvitePrivacy' : 'recapInviteCopy');
+    for (const root of [dialog, els.recapCard]) {
+      root.classList.toggle('leaderboard-invite', board);
+      for (const label of root.querySelectorAll('[data-recap-key]')) {
+        label.dataset.i18n = board ? label.dataset.leaderboardKey : label.dataset.recapKey;
+        label.textContent = t(label.dataset.i18n);
+      }
+    }
+  },
+  api: {
+    due: window.tokenMonitor.widgetInvite.due,
+    leaderboardShown: window.tokenMonitor.widgetInvite.leaderboardShown,
+    onSettled: window.tokenMonitor.widgetInvite.onSettled,
+    open(kind) {
+      if (kind === 'leaderboard') openViewFromTray('leaderboard');
+      else void window.tokenMonitor.recap.open();
+    },
+    later: window.tokenMonitor.recap.later,
+    seen(kind) {
+      if (kind === 'leaderboard') window.tokenMonitor.widgetInvite.dismissLeaderboard();
+      else window.tokenMonitor.recap.seen();
+    }
+  },
   isClear: () => Boolean(state.stats) && visibleStatsSurface() === 'main' && !isSettingsPanelOpen() && !document.querySelector(':modal, :popover-open'),
-  historySource: () => JSON.stringify([state.settings?.hubMode, state.settings?.hubUrl, state.settings?.historyEnabled])
+  historySource: () => JSON.stringify([state.settings?.hubMode, state.settings?.hubUrl, state.settings?.historyEnabled, state.settings?.hiddenViews])
 });
 
 function renderStatsUpdate() {

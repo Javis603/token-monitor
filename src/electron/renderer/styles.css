@@ -4280,9 +4280,24 @@ input.tm-ui-input,
 .recap-invite > strong { font-size: 0.875rem; }
 .recap-invite > p { margin: 4px 0 14px; color: var(--muted); white-space: pre-line; }
 .recap-invite .settings-actions { justify-content: flex-end; }
+.leaderboard-invite-art, .leaderboard-invite-privacy, .leaderboard-invite canvas { display: none; }
+.leaderboard-invite .leaderboard-invite-art { display: block; object-fit: contain; }
+.leaderboard-invite > p { margin-bottom: 9px; color: var(--readable-muted); }
+.leaderboard-invite .leaderboard-invite-privacy {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin-bottom: 14px;
+  color: var(--readable-muted);
+  overflow-wrap: anywhere;
+}
+.leaderboard-invite-privacy svg { flex: none; margin-top: 2px; color: var(--chart-color); }
+.leaderboard-invite .recap-card-picture { width: 142px; height: 62px; margin: -5px 0 -5px -12px; }
+.leaderboard-invite .recap-card-copy > span::before { display: none; }
+.leaderboard-invite .recap-card-copy > span::after { content: ' →'; }
 @media (max-height: 320px) {
   .recap-invite { padding-top: 14px; }
-  .recap-invite-picture { display: none; }
+  .recap-invite .recap-invite-picture { display: none; }
 }
 /* What "Later" leaves at the top of Home. */
 .recap-card { position: relative; }
@@ -4333,7 +4348,7 @@ input.tm-ui-input,
 .recap-card-dismiss:hover { background: rgba(var(--overlay-rgb), 0.07); color: var(--text); }
 @media (max-width: 270px) {
   .recap-card-play { grid-template-columns: minmax(0, 1fr); }
-  .recap-card-play > .recap-picture { display: none; }
+  .recap-card-play > .recap-picture, .recap-card-play > .leaderboard-invite-art { display: none; }
 }
 .select-control-popup {
   box-sizing: border-box;

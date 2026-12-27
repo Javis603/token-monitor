@@ -14,6 +14,7 @@ type Host = Pick<ServiceOptions, 'url' | 'fetch' | 'openExternal' | 'language' |
   /** Whether a call comes from a page of the App that shows the leaderboard. */
   isOwnPage: (event: IpcMainInvokeEvent) => boolean;
   push: (status: object) => void;
+  onOpened: () => void;
 };
 
 /** Released Apps keep this address, so the service has to go on answering it. */
@@ -59,7 +60,7 @@ function readState(file: string): Membership | null {
 }
 
 /** Connects the leaderboard service to the desktop App and its renderer channels. */
-export function connectLeaderboard({ url, userData, fetch: request, ipcMain, openExternal, getCredentialStore, language, localDeviceId, loadDevices, lookupPrice, isOwnPage, push }: Host) {
+export function connectLeaderboard({ url, userData, fetch: request, ipcMain, openExternal, getCredentialStore, language, localDeviceId, loadDevices, lookupPrice, isOwnPage, push, onOpened }: Host) {
   const file = path.join(userData, STATE_FILE);
   const service = url ? createLeaderboardService({
     url, fetch: request, openExternal, language, localDeviceId, loadDevices, lookupPrice,
@@ -83,7 +84,11 @@ export function connectLeaderboard({ url, userData, fetch: request, ipcMain, ope
     refresh: async () => { await service?.refreshAccount(); return currentStatus(); },
     preview: () => service?.preview(),
     // Opening the page sends anything still waiting, so the person sees themselves up to date.
-    opened: () => { void service?.uploadSoon(); },
+    opened: () => {
+      if (!service) return;
+      onOpened();
+      void service.uploadSoon();
+    },
     board: (query: BoardQuery) => service?.board(query),
     person: (id) => isAccountId(id) ? service?.person(id) : undefined,
     avatar: (id) => avatar(request, id),
@@ -106,5 +111,9 @@ export function connectLeaderboard({ url, userData, fetch: request, ipcMain, ope
     }
   });
   service?.start();
-  return { usageChanged: () => service?.usageChanged(), stop: () => service?.stop() };
+  return {
+    canInvite: () => service?.status().phase === 'out',
+    usageChanged: () => service?.usageChanged(),
+    stop: () => service?.stop()
+  };
 }
