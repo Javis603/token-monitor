@@ -25,7 +25,9 @@ WorkBuddy shares the [CodeBuddy transcript format and readers](codebuddy.md#work
 
 On-demand Session Detail uses the shared streaming line reader and CodeBuddy parser. It retains the 16 MiB per-record bound and explicit read-error results; Windows detail resolution follows the async native-to-WSL fallback contract. There is no CodeBuddy VS Code extension-store fallback for WorkBuddy, whose conversations use the transcript roots above.
 
-Turn state, including `acp-terminal-state` and sub-agent transcripts under `<session-id>/subagents/`, follows the shared [turn boundary rules](codebuddy.md#titles-and-the-turn-boundary). The sub-agent lookup checks both roots in the order above.
+Turn state, including `acp-terminal-state` and sub-agent transcripts under `<session-id>/subagents/`, follows the shared [turn boundary rules](codebuddy.md#titles-and-the-turn-boundary). Session Detail checks for a named transcript in both roots before matching a sub-agent by the first ordinary record's `sessionId` (up to 16 lines or 256 KiB). The leading `session-meta` id names the agent.
+
+For grouping, the filename walk also collects `<parent-id>/subagents/agent-*.jsonl` candidates under parents represented in the scan. Nested agents use the outer session directory. The collector caches header identities even for idle sessions, while full turn reads retain the live window. A named session or conflicting parents suppress the inferred link. Only presentation groups the rows; each keeps its own usage and detail.
 
 The shared metadata scanner still skips records above 64 KiB, so oversized user, assistant or tool-call records can leave turn status stale. This metadata limit is separate from Session Detail's record bound. The desktop credential-encryption boundary described below concerns quota access; it does not prevent reading local session transcripts.
 

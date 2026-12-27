@@ -19,9 +19,25 @@ export function useMediaQuery(query) {
   return matches;
 }
 
-export function useVisibleDemo(sectionRef) {
+// Keep controls responsive even while the still preview is on screen.
+// A direct selection can start the live renderer before scrolling settles.
+export function usePreviewStart(sectionRef, enabled = true) {
+  const [started, setStarted] = useState(false);
+  useEffect(() => {
+    if (enabled && !started) {
+      return window.whenPreviewSettles(sectionRef.current, () => setStarted(true), {
+        prepare: window.tokenMonitorSiteDemo.prepare
+      });
+    }
+  }, [sectionRef, started, enabled]);
+  return [started, () => setStarted(true)];
+}
+
+export function useVisibleDemo(sectionRef, enabled = true) {
   var [snapshot, setSnapshot] = useState(null);
-  useEffect(() => window.tokenMonitorSiteDemo.subscribe(setSnapshot, sectionRef.current), [sectionRef]);
+  useEffect(() => {
+    if (enabled) return window.tokenMonitorSiteDemo.subscribe(setSnapshot, sectionRef.current);
+  }, [sectionRef, enabled]);
   return snapshot;
 }
 

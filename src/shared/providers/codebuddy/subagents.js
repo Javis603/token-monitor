@@ -23,7 +23,7 @@ const path = require('node:path');
 // Sub-agent usage is the scan's own per-session accounting; nothing here
 // merges it into the parent, which would double-count against tokscale.
 //
-// Two lookups share the walk and the bounded read of each candidate's first
+// Detail and activity share the walk and the bounded read of each candidate's first
 // records. Session Detail opens on demand, considers every transcript and caches
 // nothing. The collector asks per tick, so its lookup opens only transcripts
 // written since a cutoff and remembers what each one states. The client nests
@@ -125,6 +125,8 @@ function findSubagentSessionFile(root, sessionId, options = {}) {
 // root -> transcript path -> { identity, sessionId }. A transcript never changes
 // the session it belongs to, so an entry holds until the file is replaced.
 const recentFileCache = new Map();
+// Grouping can read idle duplicates that never qualified for live lookup.
+const groupingFileCache = new Map();
 
 function fileStat(filePath, fsApi) {
   try {
@@ -132,6 +134,29 @@ function fileStat(filePath, fsApi) {
     return { identity: `${stat.dev}:${stat.ino}`, mtimeMs: stat.mtimeMs };
   } catch (_) {
     return null;
+  }
+}
+
+function cachedSessionId(file, stat, known, fsApi) {
+  const entry = known.get(file);
+  if (entry?.identity === stat.identity) return entry.sessionId;
+  const sessionId = sessionIdOfFile(file, fsApi);
+  // Nothing stated yet: the writer may still be on the first record.
+  if (sessionId) known.set(file, { identity: stat.identity, sessionId });
+  return sessionId;
+}
+
+// Reuse the ordinary filename walk. Only inspect
+// families represented in the scan, even when the child is long since idle.
+function subagentParents(root, candidates, parents, { fs: fsApi = fs, groupingCache: cache = groupingFileCache } = {}) {
+  const known = cache.get(root) || new Map();
+  cache.set(root, known);
+  for (const [file, parent] of candidates) {
+    const stat = fileStat(file, fsApi);
+    if (!stat) continue;
+    const id = cachedSessionId(file, stat, known, fsApi);
+    if (!id || id === parent) continue;
+    parents.set(id, parents.has(id) && parents.get(id) !== parent ? '' : parent);
   }
 }
 
@@ -165,19 +190,12 @@ function findRecentSubagentSessionFiles(roots, sessionIds, { since, fs: fsApi = 
     visitSubagentFiles(root, fsApi, (file) => {
       const stat = fileStat(file, fsApi);
       if (!stat || stat.mtimeMs < since) return false;
-      let entry = known.get(file);
-      if (entry?.identity !== stat.identity) {
-        const sessionId = sessionIdOfFile(file, fsApi);
-        // Nothing stated yet: the writer may still be on the first record.
-        if (!sessionId) return false;
-        entry = { identity: stat.identity, sessionId };
-        known.set(file, entry);
-      }
-      if (wanted.delete(entry.sessionId)) found.set(entry.sessionId, file);
+      const sessionId = cachedSessionId(file, stat, known, fsApi);
+      if (sessionId && wanted.delete(sessionId)) found.set(sessionId, file);
       return wanted.size === 0;
     });
   }
   return found;
 }
 
-module.exports = { findRecentSubagentSessionFiles, findSubagentSessionFile };
+module.exports = { findRecentSubagentSessionFiles, findSubagentSessionFile, subagentParents };

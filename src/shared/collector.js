@@ -8,7 +8,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { customPricingPath, tokscaleConfigDir } = require('./tokscaleConfig');
 const { catalogRevision, createPricingCatalogRefresher } = require('./pricingCatalog');
 const { senpiWatchSources } = require('./providers/senpi/paths');
-const { abortReason, throwIfAborted } = require('./abortSignal');
+const { abortReason, throwIfAborted, waitForSharedOperation } = require('./abortSignal');
 const { readJson, sharedDataDir } = require('./config');
 const { appVersion } = require('./appVersion');
 const { normalizeClientsCsv } = require('./clientTracking');
@@ -28,6 +28,7 @@ const { normalizeCustomScanPaths, customScanPathsFingerprint, tokscaleExtraDirsE
 const { TOKSCALE_CLIENT_ALIASES, tokscaleScanClientIds } = require('./tokscaleClientMapping');
 const {
   applyPeriodDelta,
+  copyParentProvenance,
   emptyPeriod,
   extractUsageBundleFromTokscale,
   mergeNormalizedPeriods,
@@ -82,6 +83,7 @@ const { createCursorSelfSync } = require('./providers/cursor/selfSync');
 const { createCursorUsageSource, snapshotUsageKey } = require('./providers/cursor/usageSource');
 const { isCursorDesktopStateWrite } = require('./providers/cursor/desktopState');
 const {
+  revokeWorkBuddyParent,
   applySessionMetadata,
   applyT3SessionParents,
   applySessionIdentities,
@@ -393,30 +395,6 @@ function isUnknownTokscaleClientError(error) {
     && !isUnknownTokscaleWindowError(error);
 }
 
-// The capability lookup is process-wide and must keep running so it can fill
-// the shared cache for a later collector. A superseded collector only gives up
-// its own wait: otherwise its in-flight tick keeps whenIdle() pending and holds
-// the replacement behind a probe it may no longer need.
-function waitForSharedCapabilityProbe(probe, signal) {
-  if (!signal) return Promise.resolve(probe);
-  if (signal.aborted) return Promise.reject(abortReason(signal));
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const finish = (callback, value) => {
-      if (settled) return;
-      settled = true;
-      signal.removeEventListener('abort', onAbort);
-      callback(value);
-    };
-    const onAbort = () => finish(reject, abortReason(signal));
-    signal.addEventListener('abort', onAbort, { once: true });
-    Promise.resolve(probe).then(
-      (supported) => finish(resolve, supported),
-      (error) => finish(reject, error)
-    );
-  });
-}
-
 // Discover capabilities only after a client rejection. The client's enum
 // values can come from help or the rejection itself. Both sources need the
 // same empty-home checks for fork-only ids before filtering the scan.
@@ -429,7 +407,7 @@ function retryWithKnownCapabilities(error, requested, command, emptyResult, retr
     command.identity,
     () => probeTokscaleCapabilities(command, options, error.tokscaleStderr)
   );
-  return waitForSharedCapabilityProbe(sharedProbe, signal).then((supported) => {
+  return waitForSharedOperation(sharedProbe, signal).then((supported) => {
     throwIfAborted(signal);
     if (!supported) return Promise.reject(error);
     const filtered = filterSupportedClients(requested, supported);
@@ -707,6 +685,7 @@ function propagateTodayProjects(today, periods, titleMetadata = {}) {
       // deleted, say) yields to the fresh link when that one resolves.
       if (session.nativeSessionId) target.nativeSessionId = session.nativeSessionId;
       if (session.t3ThreadId && !target.t3ParentLink) target.t3ThreadId = session.t3ThreadId;
+      if (titleMetadata.rejectedWorkBuddyParents?.has(key)) revokeWorkBuddyParent(target);
       const parentClient = session.parentClient || session.client;
       const targetParentClient = target.parentClient || target.client;
       if (session.parentSessionId && ((target.t3ParentLink && !session.t3ParentLink
@@ -717,6 +696,7 @@ function propagateTodayProjects(today, periods, titleMetadata = {}) {
           && (!target.parentSessionId || (!sessionHasPeriodUsage(period, targetParentClient, target.parentSessionId)
             && sessionHasPeriodUsage(period, parentClient, session.parentSessionId)))))) {
         target.parentSessionId = session.parentSessionId;
+        copyParentProvenance(target, session);
         if (session.t3ParentLink) target.t3ParentLink = true;
         else delete target.t3ParentLink;
         if (parentClient !== target.client) target.parentClient = parentClient;
@@ -821,6 +801,7 @@ function copySessionLinks(source, target, { preserveRangeParents = false } = {})
       if (preserveRangeParents
         && sessionHasPeriodUsage(target, session.parentClient || session.client, session.parentSessionId)) continue;
       session.parentSessionId = resolved.parentSessionId;
+      copyParentProvenance(session, resolved);
       if (resolved.t3ParentLink) session.t3ParentLink = true;
       else delete session.t3ParentLink;
       if (resolved.parentClient && resolved.parentClient !== session.client) session.parentClient = resolved.parentClient;
@@ -1240,6 +1221,7 @@ async function collectUsageOnce(options) {
     invalidatedTitleKeys: new Set(),
     t3Titles: {},
     catalogTitleSources: {},
+    rejectedWorkBuddyParents: new Set(),
     revokedT3ThreadKeys: new Set(),
     changedT3ThreadKeys: new Set(),
     completeT3ParentRows: new WeakSet(),
@@ -1326,6 +1308,7 @@ async function collectUsageOnce(options) {
       const synced = await maybeSyncAntigravity(syncClients, options.logger, options.homeDir || os.homedir(), {
         minIntervalMs: selfSyncThrottle.minIntervalForTick(options, 'antigravity'),
         run: options.runAntigravitySync,
+        onDeferred: options.onAntigravitySyncDeferred,
         syncLockPath: options.antigravitySyncLockPath,
         signal: options.signal,
         timeoutMs: options.selfSyncTimeoutMs,
@@ -2477,6 +2460,7 @@ function startCollector(options) {
   let tickHadFailure = false;
   let antigravitySourceScanDue = false;
   let antigravityStartupSync = null;
+  let antigravitySourceObserved = false;
   // Direct callers can gate intervals and enable Live debounce independently.
   // Widening a future Live scan after a failure must not wake idle intervals.
   const liveBatch = createWatchBatch();
@@ -2503,9 +2487,9 @@ function startCollector(options) {
   });
   const restoreCursorSource = kind => sourceSyncQueue.restore(['cursor'], kind);
   const selfSyncedClients = normalizeClientsCsv(clients).split(',').filter((client) => SELF_SYNCED_CLIENTS.has(client));
-  const nonCursorSyncSelection = selection => selection === true
-    ? SELF_SYNC_KINDS.filter(client => client !== 'cursor')
-    : Array.isArray(selection) ? selection.filter(client => client !== 'cursor') : selection;
+  const withoutSync = (selection, kind) => selection === true
+    ? SELF_SYNC_KINDS.filter(client => client !== kind)
+    : Array.isArray(selection) ? selection.filter(client => client !== kind) : selection;
   let publishedCursorRevision = trackedClients.has('cursor') ? -1 : 0;
   const cursorSource = trackedClients.has('cursor') ? createCursorUsageSource({
     signal: runtimeSignal,
@@ -2946,6 +2930,11 @@ function startCollector(options) {
         mergeSelfSyncSelection(tickOptions.sourceSelfSync, tickOptions.acknowledgedSourceSync),
         antigravityAcknowledged
       ) || [];
+      // Startup borrows the source queue for one import. Only a real write
+      // warrants a retry timer. Keep historical reconciliation pending until
+      // the next successful import, even if the desktop stays idle meanwhile.
+      const retryableSourceSync = antigravityStartupSync === 'pending' && !antigravitySourceObserved
+        ? withoutSync(consumedSourceSync, 'antigravity') : consumedSourceSync;
       // A covering tick can update the cache, then discard its scan before
       // publication. Keep recovery due until Antigravity is published.
       if (scansAntigravity && selfSyncSelected(consumedSourceSync, 'antigravity')) {
@@ -2993,6 +2982,7 @@ function startCollector(options) {
         forceSelfSync: tickOptions.forceSelfSync ?? null,
         sourceSelfSync: tickOptions.sourceSelfSync ?? null,
         skipAntigravitySync: skipAntigravitySync || catalogOnly,
+        onAntigravitySyncDeferred: () => sourceSyncQueue.restore(retryableSourceSync, 'antigravity'),
         onAntigravitySynced: () => {
           if (antigravityStartupSync === 'pending') antigravityStartupSync = 'synced';
         },
@@ -3006,7 +2996,7 @@ function startCollector(options) {
         // Both selections name clients whose pending source event this tick has
         // already consumed — the queue's drain for one, its acknowledgement for
         // the other — so either is a legitimate restore.
-        onSelfSyncFailed: (kind) => sourceSyncQueue.restore(consumedSourceSync, kind),
+        onSelfSyncFailed: (kind) => sourceSyncQueue.restore(retryableSourceSync, kind),
         targetClients,
         cachedAntigravityToday: catalogOnly ? cachedAntigravityToday : undefined,
         sessionMetadataFallback,
@@ -3456,7 +3446,12 @@ function startCollector(options) {
       pendingRefreshWsl ||= tickOptions.refreshWsl === true;
       pendingRolloverHistoryRetry = pendingRolloverHistoryRetry
         || Boolean(tickOptions.rolloverHistoryRetry);
-      pendingForceSelfSync = mergeSelfSyncSelection(pendingForceSelfSync, tickOptions.forceSelfSync);
+      // A refresh queued during an import already waits for its checkpoint.
+      // Keep the rescan and other providers' requests, but do not immediately
+      // force the same import again or acknowledge newer source events.
+      const forceSelfSync = selfSyncThrottle.syncStatus('antigravity').state === 'pending'
+        ? withoutSync(tickOptions.forceSelfSync, 'antigravity') : tickOptions.forceSelfSync;
+      pendingForceSelfSync = mergeSelfSyncSelection(pendingForceSelfSync, forceSelfSync);
       pendingSourceSelfSync = mergeSelfSyncSelection(pendingSourceSelfSync, tickOptions.sourceSelfSync);
       pendingTodayOnly = pendingTodayOnly === null
         ? Boolean(tickOptions.todayOnly)
@@ -3487,7 +3482,7 @@ function startCollector(options) {
       const initialResult = await performWithInputReplay(reason, {
         ...tickOptions,
         acknowledgedSourceSync: mergeSelfSyncSelection(tickOptions.acknowledgedSourceSync,
-          sourceSyncQueue.acknowledge(cursorSource ? nonCursorSyncSelection(tickOptions.forceSelfSync) : tickOptions.forceSelfSync))
+          sourceSyncQueue.acknowledge(cursorSource ? withoutSync(tickOptions.forceSelfSync, 'cursor') : tickOptions.forceSelfSync))
       });
       const initialOutcome = initialResult === true ? { historyFailed: Boolean(lastHistoryFailureCode) } : false;
       while (tickPending && !stopped) {
@@ -3514,7 +3509,7 @@ function startCollector(options) {
         pendingSourceSelfSync = null;
         pendingTodayOnly = null;
         pendingTargetClients = null;
-        const acknowledgedSourceSync = sourceSyncQueue.acknowledge(cursorSource ? nonCursorSyncSelection(forceSelfSync) : forceSelfSync);
+        const acknowledgedSourceSync = sourceSyncQueue.acknowledge(cursorSource ? withoutSync(forceSelfSync, 'cursor') : forceSelfSync);
         const result = await performWithInputReplay('coalesced', {
           forceHistory,
           refreshTodayHistory,
@@ -3787,6 +3782,7 @@ function startCollector(options) {
         // Cursor cloud sync.
         if (client === 'cursor' && (!isCursorDesktopStateWrite(filePath)
           || !sourceSyncRootsByClient.cursor.some((root) => path.dirname(path.resolve(filePath)) === path.resolve(root)))) continue;
+        if (client === 'antigravity') antigravitySourceObserved = true;
         sourceSyncQueue.record(client);
       }
       if (intervalRequiresActivity) intervalActivity.record(eventClients);

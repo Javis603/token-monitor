@@ -2,15 +2,18 @@
 'use strict';
 
 (function exposeLeaderboardView(root, factory) {
-  const api = factory();
+  const helpApi = typeof module === 'object' && module.exports ? require('./helpPopover') : /** @type {any} */ (root).TokenMonitorHelpPopover;
+  const api = factory(helpApi);
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) /** @type {any} */ (root).TokenMonitorLeaderboardView = api;
-})(typeof window !== 'undefined' ? window : null, function createLeaderboardViewApi() {
+})(typeof window !== 'undefined' ? window : null, function createLeaderboardViewApi(/** @type {typeof import('./helpPopover')} */ helpApi) {
   const SORTS = ['tokens', 'cost'];
   /** @type {[number, string][]} */
   const PACES = [[0, 'auto'], [3600, 'hour'], [6 * 3600, 'sixHours'], [24 * 3600, 'day']];
   const SCOPES = ['all', 'near', 'following'];
   const PAGE_SIZE = 50;
+  const FOLLOW_LIMIT = 200;
+  const MAX_REPLAY_PAGES = 4;
   // The service rebuilds its boards every minute.
   const STALE_MS = 60_000;
   // Right after an upload the ranking on screen is older than it; the next one follows within a minute.
@@ -35,9 +38,10 @@
 
   /**
    * @typedef {{ name: string, tokens: number, cost: number }} Share
+   * @typedef {{date: string, tools: Record<string, number[]>, models: Record<string, number[]>}} UploadDay
    * @typedef {{
-   *   source: string, local: boolean, name: string, included: boolean, days: number, firstDate: string, tokens: number, cost: number, allTime?: number[],
-   *   withoutPast: { tokens: number, cost: number }, latest: { date: string, exact: object, tools: Share[], models: Share[] } | null
+   *   source: string, local: boolean, name: string, included: boolean, tokens: number, cost: number, allTime?: number[],
+   *   daily: UploadDay[], modelNames: Record<string, string>
    * }} Device
    */
 
@@ -47,28 +51,45 @@
    */
   const restLast = rows => [...rows].sort((a, b) => Number(a.name === 'other') - Number(b.name === 'other'));
 
-  /**
-   * The newest day across the devices that count, added up the way the board shows it.
-   * @param {Device[]} devices
-   */
-  function latestDay(devices, from = '') {
-    const days = devices.flatMap(device => (device.included && device.latest && device.latest.date >= from ? [device.latest] : []));
-    const date = days.map(day => day.date).sort().at(-1);
-    if (!date) return null;
-    /** @param {'tools' | 'models'} kind */
-    const total = kind => {
-      /** @type {Map<string, Share>} */
-      const sums = new Map();
-      for (const day of days) {
-        if (day.date !== date) continue;
-        for (const { name, tokens, cost } of day[kind]) {
-          const sum = sums.get(name) || { name, tokens: 0, cost: 0 };
-          sums.set(name, { name, tokens: sum.tokens + tokens, cost: sum.cost + cost });
-        }
-      }
-      return restLast([...sums.values()].sort((a, b) => b.tokens - a.tokens));
-    };
-    return { date, tools: total('tools'), models: total('models') };
+  /** A day counts once even when several devices have usage that day. @param {Device[]} devices */
+  function sharingTotals(devices) {
+    const dates = new Set();
+    let tokens = 0;
+    let cost = 0;
+    for (const device of devices) {
+      if (!device.included) continue;
+      tokens += device.tokens;
+      cost += device.cost;
+      for (const { date } of device.daily) dates.add(date);
+    }
+    return { tokens, cost, dates: [...dates].sort().reverse() };
+  }
+
+  /** Build the table and JSON from exactly the same rows. @param {Device[]} devices @param {string} date */
+  function previewDay(devices, date) {
+    const sources = [];
+    /** @type {Map<string, Share>} */
+    const tools = new Map();
+    /** @type {Map<string, Share>} */
+    const models = new Map();
+    /** @param {Map<string, Share>} sums @param {string} name @param {number[]} row */
+    function add(sums, name, row) {
+      const sum = sums.get(name) || { name, tokens: 0, cost: 0 };
+      sum.tokens += row[0];
+      sum.cost += row[5] / 1e6;
+      sums.set(name, sum);
+    }
+    for (const device of devices) {
+      if (!device.included) continue;
+      const day = device.daily.find(row => row.date === date);
+      if (!day) continue;
+      sources.push({ id: device.source, ...(device.allTime ? { allTime: device.allTime } : {}), days: [day] });
+      for (const [tool, row] of Object.entries(day.tools)) add(tools, tool, row);
+      for (const [key, row] of Object.entries(day.models)) add(models, device.modelNames[key], row);
+    }
+    /** @param {Map<string, Share>} sums */
+    const sorted = sums => restLast([...sums.values()].sort((a, b) => b.tokens - a.tokens));
+    return { sources, tools: sorted(tools), models: sorted(models) };
   }
 
   /**
@@ -98,6 +119,24 @@
   /** Ranks are kept once a day, too few to draw today or this week. @param {string} period */
   const hasRankTrend = (period) => period === 'month' || period === 'all';
 
+  /** @param {any} detail @param {string} sort @param {string} period */
+  function rankTrend(detail, sort, period) {
+    return hasRankTrend(period) && detail ? detail.trend[sort][period] : [];
+  }
+
+  /** @param {unknown} saved */
+  function followedIds(saved) {
+    return Array.isArray(saved) ? [...new Set(saved.filter(id => Number.isSafeInteger(id) && id > 0))] : [];
+  }
+
+  /** A full list still allows unfollowing. @param {number[]} ids @param {number} id */
+  function followChoice(ids, id) {
+    const followed = ids.includes(id);
+    const full = !followed && ids.length >= FOLLOW_LIMIT;
+    const label = full ? 'leaderboard.followLimit' : followed ? 'leaderboard.unfollow' : 'leaderboard.follow';
+    return { followed, full, label, next: full ? null : followed ? ids.filter(other => other !== id) : [...ids, id] };
+  }
+
   /**
    * A smooth line through ranks, best rank on top. '' when there is nothing to connect.
    * @param {number[]} ranks @param {number} width @param {number} height
@@ -116,6 +155,45 @@
       const middle = Math.round((px + x) * 5) / 10;
       return `C${middle},${py} ${middle},${y} ${x},${y}`;
     }).join('');
+  }
+
+  /**
+   * A cached board may already be a minute old. If even an uncached read
+   * is overdue, give the job five seconds before another focus can retry.
+   * @param {number | null | undefined} builtAt @param {number} receivedAt @param {boolean} refreshed
+   */
+  function boardFreshFrom(builtAt, receivedAt, refreshed) {
+    if (!builtAt || !Number.isSafeInteger(builtAt) || builtAt < 0 || builtAt > receivedAt) return receivedAt;
+    return refreshed && receivedAt - builtAt >= STALE_MS ? receivedAt - STALE_MS + 5_000 : builtAt;
+  }
+
+  /**
+   * The site and App both page by rank. A cached page can predate the one
+   * already on screen. Deduplicating across versions would silently skip ids.
+   * @param {{ version: number, rows: any[], end: number }} held
+   * @param {(offset: number, refresh: boolean) => Promise<any>} read
+   */
+  async function extendBoard(held, read) {
+    const offset = held.end;
+    let next = await read(offset, false);
+    if (next.version < held.version) next = await read(offset, true);
+    const end = offset + PAGE_SIZE;
+    if (next.version === held.version) {
+      return { ...held, rows: held.rows.concat(next.rows), end, done: end >= next.people };
+    }
+
+    // A new publication overtook the reader. Keep their depth for short
+    // lists, but never replay an unbounded number of requests on one scroll.
+    const first = await read(0, true);
+    const restart = { ...first, end: PAGE_SIZE, done: PAGE_SIZE >= first.people };
+    if (first.version !== next.version || restart.done || offset > MAX_REPLAY_PAGES * PAGE_SIZE) return restart;
+    const rows = first.rows.slice();
+    for (let at = PAGE_SIZE; at < offset && at < first.people; at += PAGE_SIZE) {
+      const part = await read(at, true);
+      if (part.version !== first.version) return restart;
+      rows.push(...part.rows);
+    }
+    return { ...first, rows: rows.concat(next.rows), end, done: end >= first.people };
   }
 
   /**
@@ -202,6 +280,29 @@
   }
 
   /**
+   * Tabs become visible, but switching back to an already visible window only gives it focus.
+   * A longer list cannot be replaced with page one until the reader scrolls back up.
+   * @param {Document} document
+   * @param {() => boolean} readingOn
+   * @param {() => void} refresh
+   */
+  function onLeaderboardReturn(document, readingOn, refresh) {
+    function resume() {
+      if (document.hidden) return;
+      if (readingOn()) {
+        document.addEventListener('scroll', resume, true);
+        return;
+      }
+      document.removeEventListener('scroll', resume, true);
+      refresh();
+    }
+    document.addEventListener('visibilitychange', resume);
+    document.defaultView?.addEventListener('focus', resume);
+    document.defaultView?.addEventListener('pageshow', event => { if (event.persisted) resume(); });
+    return resume;
+  }
+
+  /**
    * The leaderboard page: the ranking, one person, joining and managing. `wide` is the
    * Dashboard's version: a table instead of rows, and the period tabs inside the page.
    * @param {{
@@ -230,6 +331,7 @@
     let page = 'board';
     /** @type {'join' | 'manage'} Where the page about uploaded data goes back to. */
     let sentFrom = 'join';
+    let sentDate = '';
     let shown = false;
     let period = 'month';
     let sort = 'tokens';
@@ -254,8 +356,11 @@
     let dailyKind = 'tools';
     /** @type {Device[] | null} */
     let devices = null;
+    /** Explicit switch choices outlive individual sync snapshots. @type {Map<string, boolean>} */
+    const joinChoices = new Map();
+    /** @type {{dispose: () => void} | null} */
+    let deviceHelp = null;
     let previews = 0;
-    const choices = { includePast: true };
     let failure = '';
     let confirming = /** @type {'' | 'signOut' | 'leave'} */ ('');
     let busy = false;
@@ -283,10 +388,11 @@
     const boardKey = () => `${period}|${sort}|${scope}`;
     const nearRows = () => near.get(`${period}|${sort}`) || [];
     const ownRow = () => nearRows().find(isMe);
+    /** GitHub ids, because a login can be given up and taken by someone else. */
     const following = () => {
       try {
         const saved = JSON.parse(storage.getItem(FOLLOWING_KEY) || '[]');
-        return Array.isArray(saved) ? saved.filter(login => typeof login === 'string') : [];
+        return followedIds(saved);
       } catch {
         return [];
       }
@@ -404,19 +510,33 @@
       const key = boardKey();
       const paged = scope === 'all';
       const held = boards.get(key);
-      if (held?.loading || (!more && !force && held && now() - held.at < STALE_MS)) return;
+      if (!more && !force && held && now() - held.at < STALE_MS) return;
+      if (held?.loading) {
+        if (!more && held.loading === 'more') held.refreshAfterPage = true;
+        return;
+      }
       const place = `${period}|${sort}`;
-      if (held) held.loading = true;
+      if (held) held.loading = more ? 'more' : true;
       else boards.set(key, { loading: true, rows: null });
       try {
-        const offset = more ? held.end : 0;
-        const next = await api.leaderboard('board', { period, sort, scope, offset, logins: following() });
-        // Counted in places, because someone who just left the ranking is missing from the rows.
-        const end = offset + PAGE_SIZE;
-        const done = !paged || end >= next.people;
-        const rows = more ? [...held.rows, ...next.rows.filter((/** @type {any} */ row) => !held.rows.some((/** @type {any} */ old) => old.id === row.id))] : next.rows;
-        boards.set(key, more ? { ...held, rows, end, loading: false, done } : { ...next, end, at: now(), loading: false, done });
-        if (!more) {
+        // Keep retries on the original selection if the reader changes tabs.
+        const query = { period, sort, scope, following: following() };
+        /** @param {number} offset @param {boolean} refresh */
+        const read = (offset, refresh) => api.leaderboard('board', { ...query, offset, refresh });
+        const next = more ? await extendBoard(held, read) : await read(0, Boolean(held?.rows));
+        // The reader may have moved into a later page while the first was in flight.
+        if (!more && key === boardKey() && page === 'board' && readingOn()) {
+          held.loading = false;
+          // Reobserve the end. It may have entered view while loading blocked pagination.
+          paint();
+          resumeBoard();
+          return;
+        }
+        const replaced = !more || next.version !== held.version;
+        boards.set(key, { ...next, loading: false, refreshAfterPage: false,
+          at: replaced ? boardFreshFrom(next.builtAt, now(), Boolean(held?.rows)) : held.at,
+          end: more ? next.end : PAGE_SIZE, done: more ? next.done : !paged || PAGE_SIZE >= next.people });
+        if (replaced) {
           // The ranks moved, so the other lists for this period and sort are out of date too.
           if (JSON.stringify(near.get(place)) !== JSON.stringify(next.near)) {
             for (const [other, board] of boards) if (other !== key && other.startsWith(`${place}|`)) board.at = 0;
@@ -429,12 +549,18 @@
         else boards.delete(key);
         boardError = true;
       }
-      if (key === boardKey() && page === 'board') paint();
+      if (key === boardKey() && page === 'board') {
+        paint();
+        if (more && held.refreshAfterPage) {
+          held.refreshAfterPage = false;
+          resumeBoard();
+        }
+      }
       lookAgainSoon();
     }
 
     /** A new reading starts with the first page again, so it waits while someone is further down. */
-    const readingOn = () => (boards.get(boardKey())?.rows?.length || 0) > PAGE_SIZE && scroller().scrollTop > 0;
+    const readingOn = () => scope === 'all' && boards.get(boardKey())?.end > PAGE_SIZE && scroller().scrollTop > 0;
 
     /** Waits for the first ranking that includes this person, so joining ends with a rank on screen. */
     function lookAgainSoon() {
@@ -524,7 +650,7 @@
         h('span', 'leaderboard-name', nameOf(row)), ...(plain() ? [] : [rankChart(44, 16, row.trend || [])]),
         h('span', 'leaderboard-figures', h('b', '', main), h('span', '', second)));
       node.style.setProperty('--leaderboard-tool', options.toolColor(row.tools[0]?.name));
-      node.dataset.key = row.login;
+      node.dataset.key = String(row.id);
       return node;
     }
 
@@ -535,7 +661,7 @@
         h('span', 'leaderboard-who', h('b', '', nameOf(row)), h('span', '', `@${row.login}`)), ...(plain() ? [] : [rankChart(120, 22, row.trend || [])]), toolMix(row.tools),
         ...SORTS.map(id => h('span', `leaderboard-figure${id === sort ? ' is-sorted' : ''}`, id === 'cost' ? formatCost(row.cost) : formatFullTokens(row.tokens))));
       node.style.setProperty('--leaderboard-tool', options.toolColor(row.tools[0]?.name));
-      node.dataset.key = row.login;
+      node.dataset.key = String(row.id);
       return node;
     }
 
@@ -579,12 +705,14 @@
 
     const ghostBars = () => h('div', 'ghost-list is-pending', ...Array.from({ length: 4 }, () => h('div', 'leaderboard-ghost-share is-ghost', ghost('name'), ghost('num'))));
 
+    const githubAvatar = () => h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark'));
+
     /** The places of a list that is loading or has nobody yet. @param {boolean} pending @param {boolean} [offered] whether first place is offered to a visitor */
     function places(pending, offered = false) {
       const lead = (/** @type {number} */ rank) => [h('span', `leaderboard-rank${rank <= 3 ? ` is-top-${rank}` : ''}`, String(rank)), ...(wide && !plain() ? [h('span')] : [])];
       const shape = `leaderboard-row${wide ? ' is-wide' : ''}${plain()}`;
       const first = offered ? [button(`${shape} is-open`, t('leaderboard.joinTitle'), () => open('join'), ...lead(1),
-        h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark')), h('span', 'leaderboard-name', t('leaderboard.yourName')), h('span', 'cursor-disclosure-icon'))] : [];
+        githubAvatar(), h('span', 'leaderboard-name', t('leaderboard.yourName')), h('span', 'cursor-disclosure-icon'))] : [];
       const rows = Array.from({ length: 9 - first.length }, (_, index) => h('div', `${shape} is-ghost`, ...lead(index + 1 + first.length), h('span', 'leaderboard-avatar ghost-fill'), h('span', '', ghost('name')),
         ...(plain() ? [] : [h('span', '', wide ? ghost('name') : '')]), ...(wide ? [h('span', '', ghost('title')), ...SORTS.map(() => h('span', 'leaderboard-figure', ghost('num')))] : [h('span', 'leaderboard-figures', ghost('num'))])));
       const list = h('div', `ghost-list${pending ? ' is-pending' : ''}`, ...rows);
@@ -682,7 +810,10 @@
       const asked = person;
       if (wide) openFloat();
       else open('person');
-      api.leaderboard('person', row.login).then((/** @type {any} */ detail) => { asked.detail = detail; }, () => { asked.failed = true; })
+      api.leaderboard('person', row.id).then((/** @type {any} */ detail) => {
+        if (detail?.id === row.id) asked.detail = detail;
+        else asked.failed = true;
+      }, () => { asked.failed = true; })
         .then(() => {
           if (person !== asked) return;
           if (float?.open) paintPerson();
@@ -698,7 +829,7 @@
         let outside = false;
         dialog.addEventListener('pointerdown', event => { outside = event.target === dialog; });
         dialog.addEventListener('click', event => { if (outside && event.target === dialog) dialog.close(); });
-        dialog.addEventListener('close', () => { if (shown) focusRow(person.row.login); });
+        dialog.addEventListener('close', () => { if (shown) focusRow(person.row.id); });
         for (const type of ['pointerover', 'focusin']) dialog.addEventListener(type, readUnderPointer);
         els.shell.append(dialog);
         float = dialog;
@@ -709,15 +840,16 @@
       float.scrollTop = 0;
     }
 
-    /** @param {any} row @param {string} login */
-    function identity(row, login) {
+    /** @param {any} row */
+    function identity(row) {
+      const { login } = row;
       const joined = row.joined ? new Date(`${row.joined}-01T00:00:00Z`).toLocaleDateString(getLocale(), { year: 'numeric', month: 'long', timeZone: 'UTC' }) : '';
       return h('div', 'leaderboard-identity', avatar(row, 'is-large'), h('span', 'leaderboard-who', h('b', '', nameOf(row)),
-        h('span', '', button('leaderboard-github', `GitHub @${login}`, () => void api.leaderboard('openProfile', login), h('span', 'about-settings-github-mark'), `@${login}`),
+        h('span', '', button('leaderboard-github', `GitHub @${login}`, () => void api.leaderboard('openProfile', row.id), h('span', 'about-settings-github-mark'), `@${login}`),
           joined ? h('span', '', t('leaderboard.joined', { month: joined })) : null)));
     }
 
-    /** @param {string} title @param {string} detail @param {...Node} content */
+    /** @param {string | Node} title @param {string} detail @param {...Node} content */
     const section = (title, detail, ...content) => h('section', 'leaderboard-section', h('h3', '', h('span', '', title), h('span', '', detail)), ...content);
 
     /** @param {Share[]} rows @param {(row: Share) => [Node | null, string, string, string?]} describe @param {number} [limit] */
@@ -742,7 +874,7 @@
         h('span', 'leaderboard-people', place.people ? `/ ${Number(place.people).toLocaleString('en-US')}` : ''), move(place.move), h('span', 'leaderboard-rise', ...(line ? riseChart(line) : [])));
     }
     /** @param {any} detail @param {string} period */
-    const ranksOf = (detail, period) => (detail?.trend[sort][period === 'all' ? 'all' : 'month'] || []).map((/** @type {any} */ entry) => entry[1]);
+    const ranksOf = (detail, period) => rankTrend(detail, sort, period).map((/** @type {any} */ entry) => entry[1]);
     /** @param {number[]} ranks */
     const bestOf = ranks => (new Set(ranks).size > 1 ? t('leaderboard.best', { rank: Math.min(...ranks) }) : '');
     /** @param {any} place */
@@ -754,17 +886,19 @@
     function paintPerson() {
       const { row, detail, failed } = person;
       const mine = isMe(row);
-      const followed = following().includes(row.login);
+      const { followed, full, label } = followChoice(following(), row.id);
       const action = mine ? button('leaderboard-link', t('leaderboard.manage'), () => { float?.close(); open('manage'); })
-        : button(`leaderboard-link leaderboard-follow${followed ? ' is-followed' : ''}`, t(followed ? 'leaderboard.unfollow' : 'leaderboard.follow'), () => {
-          storage.setItem(FOLLOWING_KEY, JSON.stringify(followed ? following().filter(login => login !== row.login) : [...following(), row.login]));
+        : button(`leaderboard-link leaderboard-follow${followed ? ' is-followed' : ''}`, t(label, { count: FOLLOW_LIMIT }), () => {
+          const { next } = followChoice(following(), row.id);
+          if (next) storage.setItem(FOLLOWING_KEY, JSON.stringify(next));
           for (const key of boards.keys()) if (key.endsWith('|following')) boards.delete(key);
           paint();
         });
+      action.disabled = !mine && full;
       if (wide) return paintWidePerson(action);
       const place = detail?.periods[sort][period] || row;
       const ranks = ranksOf(detail, period);
-      const content = [head(t('views.leaderboard'), action), identity({ ...row, ...detail }, row.login),
+      const content = [head(t('views.leaderboard'), action), identity(detail || row),
         section(periodName(period), bestOf(ranks), placeRow(place, ranks)), facts(place)];
       const me = ownRow();
       if (me && !mine) {
@@ -933,7 +1067,7 @@
       const card = (/** @type {string} */ className, /** @type {Node[]} */ ...content) => h('section', `dash-glass-card ${className}`, ...content);
       const title = (/** @type {string} */ text, /** @type {Node[]} */ ...rest) => h('div', 'dash-section-head', h('h2', 'dash-section-title', text), ...rest);
       const figures = (/** @type {string} */ className, /** @type {[string, string | Node][]} */ entries) => h('div', className, ...entries.map(([label, value]) => h('span', '', h('b', '', value), t(label))));
-      const who = identity({ ...row, ...detail }, row.login);
+      const who = identity(detail || row);
       who.append(action);
       const { totals } = detail || {};
       const ranks = ranksOf(detail, floatPeriod);
@@ -990,8 +1124,8 @@
     }
 
     /** @param {string} key @param {boolean} checked @param {(checked: boolean) => void} change */
-    function toggle(key, checked, change, note = t(`leaderboard.${key}Note`)) {
-      return h('label', 'leaderboard-option', h('span', '', t(`leaderboard.${key}`), h('small', '', note)), switchInput(key, checked, change));
+    function toggle(key, checked, change) {
+      return h('label', 'leaderboard-option', h('span', '', t(`leaderboard.${key}`), h('small', '', t(`leaderboard.${key}Note`))), switchInput(key, checked, change));
     }
 
     /** Uploads by hour, or as often as the service allows. */
@@ -1032,31 +1166,51 @@
       }
     }
 
-    /** Only the newest answer counts: the switches on the page may have been used since an older one was asked for. */
-    async function loadDevices() {
-      const asked = ++previews;
-      const next = await api.leaderboard('preview').catch((/** @type {any} */ error) => { if (asked === previews) throw error; });
-      if (asked !== previews) return;
-      devices = next;
-      if (!devices?.length) failure = 'leaderboard.noHistory';
+    // Release the daily rows when leaving the preview flow, including any still in flight.
+    function clearPreview() {
+      previews += 1;
+      devices = null;
+      joinChoices.clear();
     }
 
-    /** The days that count without past usage: today, or since the first start date when signing in again. */
-    function laterDays() {
-      const today = status.since && charts.localDayKey(new Date(now()));
-      return status.since === today ? t('trayComposer.period.today') : `${shortDate(status.since)} – ${shortDate(today)}`;
+    /** Only the newest answer counts, including when reviewing a changed list. */
+    async function loadDevices() {
+      const asked = ++previews;
+      const refreshing = devices?.length;
+      // Another computer can change which devices are included.
+      if (page === 'manage') {
+        const current = await api.leaderboard('refresh').catch(() => null);
+        if (current && asked === previews) accept(current);
+        if (asked !== previews) return;
+      }
+      const next = await api.leaderboard('preview').catch(() => null);
+      if (asked !== previews) return;
+      if (refreshing && !next) {
+        // Keep the switches for the next attempt, which checks the list again.
+        failure = 'leaderboard.errorUnavailable';
+        return;
+      }
+      if (next?.length) {
+        for (const row of next) {
+          if (row.local) joinChoices.delete(row.source);
+          else row.included = joinChoices.get(row.source) ?? row.included;
+        }
+        if (refreshing) failure = 'leaderboard.devicesChanged';
+      }
+      devices = next;
+      if (!devices?.length) failure = devices ? 'leaderboard.noHistory' : 'leaderboard.errorUnavailable';
+      if (!busy) paint();
     }
 
     /** The devices, with a switch for each one this computer only relays. @param {boolean} plain */
     function deviceRows(plain) {
       if (!devices) return failure ? [] : [h('div', 'ghost-list is-pending', h('div', 'leaderboard-option is-ghost', h('span', 'leaderboard-ghost-lines', ghost('name'), ghost('sub')), ghost('num')))];
       return devices.map(device => {
-        const text = h('span', '', device.name, h('small', '', plain && !choices.includePast
-          ? `${laterDays()} · ${formatTokens(device.withoutPast.tokens)}`
-          : t('leaderboard.deviceDays', { days: device.days, tokens: formatTokens(device.tokens) })));
+        const text = h('span', '', device.name, h('small', '', t('leaderboard.deviceDays', { days: device.daily.length, tokens: formatTokens(device.tokens) })));
         if (device.local) return h('div', 'leaderboard-option', text, h('small', '', t('leaderboard.thisDevice')));
         return h('label', 'leaderboard-option', text, switchInput(device.source, device.included, checked => {
           if (plain) {
+            joinChoices.set(device.source, checked);
             device.included = checked;
             return paint();
           }
@@ -1074,32 +1228,110 @@
       return link;
     }
 
-    /** Everything an upload holds: in words, as the latest day reads, and as the request carries it. */
+    /** @param {string[]} dates @param {string} date @param {(key: string) => string} text */
+    function previewPicker(dates, date, text) {
+      const label = t('leaderboard.dailyDetails');
+      const row = h('div', 'leaderboard-option leaderboard-preview-day', h('span', '', label));
+      // The upload frequency select has a different change handler.
+      row.dataset.key = 'preview-day';
+      if (dates.length === 1) {
+        row.append(h('span', '', text(date)));
+        return row;
+      }
+      const select = document.createElement('select');
+      select.setAttribute('aria-label', label);
+      data(select, { value: date });
+      for (const key of dates) {
+        const option = document.createElement('option');
+        option.value = key;
+        option.textContent = text(key);
+        option.selected = key === date;
+        select.append(option);
+      }
+      select.addEventListener('change', () => { sentDate = select.value; paint(); });
+      row.append(select);
+      return row;
+    }
+
+    /** The join page and upload details describe the same selected devices. @param {Device[]} rows */
+    function sharingPreview(rows) {
+      const { dates, tokens, cost } = sharingTotals(rows);
+      if (!dates.length) return null;
+      const today = charts.localDayKey(new Date(now()));
+      const first = dates[dates.length - 1];
+      const last = dates[0];
+      const showYear = [first, last].some(key => key.slice(0, 4) !== today.slice(0, 4));
+      const format = new Intl.DateTimeFormat(getLocale(), { month: 'short', day: 'numeric', year: showYear ? 'numeric' : undefined });
+      const dateLabel = (/** @type {string} */ key) => format.format(new Date(key + 'T12:00:00'));
+      const dateElement = (/** @type {string} */ key) => {
+        const node = h('time', '', dateLabel(key));
+        node.setAttribute('datetime', key);
+        return node;
+      };
+      const range = first === last ? [dateElement(first)] : [dateElement(first), ' – ', dateElement(last)];
+      const count = new Intl.NumberFormat(getLocale(), { style: 'unit', unit: 'day', unitDisplay: 'long' }).format(dates.length);
+      return { dates, today, dateLabel, range, count, tokens: formatTokens(tokens), cost: formatCost(cost) };
+    }
+
+    function joinPreview() {
+      if (!devices) return ghost('name');
+      const preview = sharingPreview(devices);
+      if (!preview) return h('p', 'leaderboard-line', t('leaderboard.noSharedDays'));
+      const { range, count, tokens, cost } = preview;
+      return h('div', 'leaderboard-row is-me leaderboard-join-preview', githubAvatar(),
+        h('span', '', t('leaderboard.yourName'), h('small', '', ...range, ' ', h('span', '', '· ', count))),
+        h('span', 'leaderboard-figures', h('b', '', tokens, h('span', 'token-number-reading', ' ', t('leaderboard.sort.tokens'))), h('span', '', cost)));
+    }
+
     function paintSent() {
-      const past = sentFrom === 'join' ? choices.includePast : !status.since;
-      // Without past usage, a day from before joining is not sent and so not shown.
-      const day = latestDay(devices || [], past ? '' : status.since || charts.localDayKey(new Date(now())));
-      const content = [head(t(sentFrom === 'join' ? 'leaderboard.joinTitle' : 'leaderboard.manage'), '', sentFrom), h('h2', '', t('leaderboard.sentExact')),
-        h('div', 'leaderboard-scope-lists', section(t('leaderboard.sentTitle'), '', marked('sent', past ? 'UsagePast' : 'Usage', 'Names', 'Profile')), section(t('leaderboard.keptTitle'), '', marked('kept', 'Text', 'Places', 'Names')))];
-      if (!day) return fill(els.panel, ...content);
+      const rows = devices || [];
+      const preview = sharingPreview(rows);
+      const content = [head(t(sentFrom === 'join' ? 'leaderboard.joinTitle' : 'leaderboard.manage'), '', sentFrom), h('h2', '', t('leaderboard.sentExact'))];
+      const privacy = h('div', 'leaderboard-scope-lists', section(t('leaderboard.sentTitle'), '', marked('sent', 'Usage', 'Names', 'Profile')), section(t('leaderboard.keptTitle'), '', marked('kept', 'Text', 'Places', 'Names')));
+      if (!preview) return fill(els.panel, ...content, devices || failure ? h('p', 'leaderboard-line', t(failure || 'leaderboard.noSharedDays')) : ghost('name'), privacy);
+
+      const { dates, today, dateLabel, range, count, tokens, cost } = preview;
+      const summary = h('div', 'leaderboard-share-summary',
+        h('div', '', h('small', '', t('leaderboard.shareRange'), ' · ', count), h('b', '', ...range)),
+        h('div', 'leaderboard-figures', h('b', '', tokens, ' ', t('leaderboard.sort.tokens')), h('span', '', cost)));
+      const date = dates.includes(sentDate) ? sentDate : dates.includes(today) ? today : dates[0];
+      content.push(summary, privacy, previewPicker(dates, date, dateLabel));
+      const day = previewDay(rows, date);
       const line = (/** @type {Share} */ row, /** @type {string} */ name, /** @type {Node} */ icon) => h('div', 'leaderboard-sent-row', icon, h('span', 'leaderboard-name', name),
         h('b', '', formatTokens(row.tokens)), h('span', '', formatCost(row.cost)));
-      const body = { offset: -new Date().getTimezoneOffset(), sources: (devices || []).flatMap(device =>
-        (device.included && device.latest?.date === day.date
-          ? [{ id: device.source, ...(past && device.allTime ? { allTime: device.allTime } : {}), days: [device.latest.exact] }] : [])) };
+      const body = { offset: -new Date(now()).getTimezoneOffset(), sources: day.sources };
       const json = JSON.stringify(body, null, 2).replace(/\[[\d,\s]+\]/g, numbers => numbers.replace(/\s+/g, '').replaceAll(',', ', '));
       // The order of the numbers in each row (leaderboard/src/usage.js).
       const fields = ['leaderboard.sort.tokens', 'leaderboard.output', 'dashboard.anatomy.cacheRead', 'dashboard.anatomy.cacheWrite', 'dashboard.tooltip.unclassified', 'leaderboard.sort.cost', 'dashboard.stat.messages'].map(key => t(key));
       const code = h('pre', 'leaderboard-json', json);
+      code.dataset.key = date;
       code.tabIndex = 0;
       code.setAttribute('role', 'region');
       code.setAttribute('aria-label', 'JSON');
       fill(els.panel, ...content,
-        section(t('leaderboard.sent', { date: shortDate(day.date) }), `${t('leaderboard.sort.tokens')} / ${t('leaderboard.sort.cost')}`,
-          h('div', 'leaderboard-sent-rows', ...day.tools.map(row => line(row, options.toolLabel(row.name), toolIcon(row.name))), h('hr'),
-            ...day.models.map(row => line(row, modelName(row.name), modelIcon(row.name))))),
+        h('div', 'leaderboard-sent-rows', ...day.tools.map(row => line(row, options.toolLabel(row.name), toolIcon(row.name))), h('hr'),
+          ...day.models.map(row => line(row, modelName(row.name), modelIcon(row.name)))),
+        h('h3', 'leaderboard-json-title', t('leaderboard.sent', { date: dateLabel(date) })),
         code, h('p', 'leaderboard-line', t('leaderboard.sentOrder', { fields: new Intl.ListFormat(getLocale()).format(fields) })),
         ...(body.sources.some(source => source.allTime) ? [h('p', 'leaderboard-line', t('leaderboard.sentAllTime'))] : []));
+    }
+
+    function joinWithPreview() {
+      const rows = devices;
+      if (!rows?.length) return;
+      const offered = rows.map(({ source, local }) => ({ source, local }));
+      // A relay can come back after joining. Keep its exclusion even while it is missing.
+      const choices = new Map(joinChoices);
+      for (const row of rows) choices.set(row.source, row.included);
+      const excluded = [...choices].filter(([, included]) => !included).map(([source]) => source);
+      void run(async () => {
+        try {
+          return await api.leaderboard('join', { offered, excluded });
+        } catch (error) {
+          if (/** @type {{code?: string}} */ (error).code !== 'devices_changed') throw error;
+          if (devices === rows) await loadDevices();
+        }
+      });
     }
 
     function paintJoin() {
@@ -1108,35 +1340,38 @@
           button('leaderboard-retry', t('leaderboard.cancel'), () => void api.leaderboard('cancelJoin'))));
         return;
       }
-      // The same days as the devices below, so the figures add up.
-      const counted = (devices || []).filter(device => device.included);
-      const sum = (/** @type {'tokens' | 'cost'} */ field) => counted.reduce((total, device) => total + (choices.includePast ? device : device.withoutPast)[field], 0);
       const label = t(status.phase === 'signed_out' ? 'leaderboard.signInAgain' : 'leaderboard.join');
       // Nobody joins with devices this page did not show first.
-      const join = !devices?.length && failure
+      const retry = !devices?.length && failure;
+      const join = retry
         ? button('leaderboard-primary', t('leaderboard.retry'), () => void run(loadDevices))
-        : button('leaderboard-primary', label, () => void run(() => api.leaderboard('join', { ...choices, excluded: (devices || []).filter(device => !device.included).map(device => device.source) })),
-          h('span', 'about-settings-github-mark'), label);
-      join.disabled = busy || !devices?.length && !failure;
+        : button('leaderboard-primary', label, joinWithPreview, h('span', 'about-settings-github-mark'), label);
+      join.disabled = busy || (!devices?.length && !retry);
       fill(els.panel, head(t('views.leaderboard')), h('h2', '', t('leaderboard.joinTitle')),
-        h('div', 'leaderboard-row is-me is-sample', h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark')), h('span', 'leaderboard-name', t('leaderboard.yourName'), h('small', '', choices.includePast ? t('leaderboard.allTime') : laterDays())),
-          h('span', 'leaderboard-figures', ...(devices || failure ? [h('b', '', devices ? formatTokens(sum('tokens')) : '—'), h('span', '', devices ? formatCost(sum('cost')) : '—')] : [ghost('num'), ghost('num-sm')]))),
+        ...(retry ? [] : [joinPreview()]),
         ...[message()].filter(node => node !== null), marked('sent', 'Short'), marked('kept', 'Short'), sentLink(),
-        ...(devices ? devices.length : !failure) ? [section(t('leaderboard.devices'), '', ...deviceRows(true))] : [],
-        toggle('includePast', choices.includePast, checked => { choices.includePast = checked; paint(); }, status.since ? t('leaderboard.includePastSince', { date: shortDate(status.since) }) : undefined), join);
+        ...(retry ? [] : [section(t('leaderboard.devices'), '', ...deviceRows(true))]),
+        join);
     }
 
     function paintManage() {
-      const mine = (near.get(`${period}|tokens`) || []).find(isMe) || { id: 0, login: status.login, name: status.name };
+      const mine = (near.get(`${period}|tokens`) || []).find(isMe) || { id: status.id, login: status.login, name: status.name };
       const updated = status.paused ? t('leaderboard.paused') : status.lastUploadAt ? t('leaderboard.lastUpload', { time: when(status.lastUploadAt) }) : t('leaderboard.notUploaded');
-      fill(els.panel, head(t('views.leaderboard'), h('span', 'leaderboard-updated', updated)), identity(mine, status.login),
+      const trigger = h('button', 'settings-help-trigger', h('span', '', 'i'));
+      trigger.setAttribute('aria-label', t('leaderboard.devicesHelp'));
+      const heading = h('span', 'settings-help-heading', t('leaderboard.devices'), trigger);
+      const popover = h('div', 'settings-help-popover', t('leaderboard.devicesNote'));
+      popover.id = 'leaderboard-devices-help';
+      popover.setAttribute('popover', 'auto');
+      fill(els.panel, head(t('views.leaderboard'), h('span', 'leaderboard-updated', updated)), identity(mine),
         ...[message()].filter(node => node !== null),
         toggle('keepUploading', !status.paused, checked => void run(() => api.leaderboard('setPaused', !checked))),
         ...(status.paused ? [] : [pace()]),
         toggle('showLive', status.showLive, checked => void run(() => api.leaderboard('setShowLive', checked))),
-        section(t('leaderboard.devices'), t('leaderboard.onlyYou'), ...deviceRows(false), h('p', 'leaderboard-line', t('leaderboard.devicesNote'))),
+        section(heading, t('leaderboard.onlyYou'), ...deviceRows(false), popover),
         sentLink(),
         ending());
+      deviceHelp ??= helpApi.createHelpPopover({ trigger: dom.resolve(trigger), popover: dom.resolve(popover), document, align: 'start', preferAbove: true });
     }
 
     /** The two ways out. Pressing one says what it does, and the same row then holds the answers. */
@@ -1158,7 +1393,7 @@
             const next = await api.leaderboard(action);
             boards.clear();
             near.clear();
-            devices = null;
+            clearPreview();
             return next;
           });
         })
@@ -1201,23 +1436,33 @@
 
     /** @param {string} selector */
     const focus = selector => /** @type {HTMLElement | null} */ (els.panel.querySelector(selector))?.focus({ preventScroll: true });
-    /** @param {string} login */
-    const focusRow = login => focus(`.leaderboard-list > [data-key="${login}"]`);
+    /** @param {number} id */
+    const focusRow = id => focus(`.leaderboard-list > [data-key="${id}"]`);
 
     /** @param {'board' | 'person' | 'join' | 'manage' | 'sent'} next */
     function open(next) {
+      if (page === 'manage' && next !== page) {
+        deviceHelp?.dispose();
+        deviceHelp = null;
+      }
       const back = page === 'sent' && next === sentFrom;
-      if (next === 'sent') sentFrom = page === 'manage' ? 'manage' : 'join';
+      if (next === 'sent') {
+        sentFrom = page === 'manage' ? 'manage' : 'join';
+        sentDate = '';
+      }
       if (page === 'board') boardScroll = scroller().scrollTop;
-      const from = page === 'person' ? person?.row.login : '';
+      const from = page === 'person' ? person?.row.id : null;
       page = next;
       confirming = '';
-      failure = '';
-      if (next === 'join' && !back) devices = null;
+      if (!back) {
+        failure = '';
+        if (next === 'board' || next === 'join' || next === 'manage') clearPreview();
+        if (next === 'join' || next === 'manage') void loadDevices();
+      }
       paint();
       scroller().scrollTop = next === 'board' ? boardScroll : 0;
       if (next === 'board') {
-        if (!readingOn()) void loadBoard();
+        resumeBoard();
         if (from) focusRow(from);
       } else if (back) {
         // The choices made on that page are still there, so it is not loaded again.
@@ -1226,10 +1471,6 @@
         link?.scrollIntoView({ block: 'nearest' });
         return;
       } else focus('.back-home-button');
-      if (next === 'join' || next === 'manage') {
-        void loadDevices().catch(() => { failure = 'leaderboard.errorUnavailable'; }).then(() => { if (page === next || page === 'sent') paint(); });
-      }
-      if (next === 'manage') void api.leaderboard('refresh').then(accept, () => {});
     }
 
     /** @param {any} next */
@@ -1237,7 +1478,6 @@
       const joined = next.phase === 'joined';
       const changed = next.phase !== status.phase;
       if (changed) failure = '';
-      if (changed && next.phase === 'signed_out') choices.includePast = !next.since;
       const uploaded = next.lastUploadAt !== status.lastUploadAt;
       status = next;
       // Another computer can leave a device out while this page is open. Before joining, the switches are choices made here.
@@ -1256,6 +1496,9 @@
       const tab = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (event.target).closest('[data-scope]'));
       if (tab && tab.dataset.scope !== period) choose(() => { period = tab.dataset.scope || 'month'; });
     });
+    const resumeBoard = onLeaderboardReturn(document, readingOn, () => {
+      if (shown && page === 'board') void loadBoard();
+    });
     api.onLeaderboardPush(accept);
     void api.leaderboard('status').then(accept, () => {});
 
@@ -1271,6 +1514,9 @@
       hide() {
         if (!shown) return;
         shown = false;
+        deviceHelp?.dispose();
+        deviceHelp = null;
+        clearPreview();
         clearTimeout(rankingSoon);
         float?.close();
         page = 'board';
@@ -1289,5 +1535,5 @@
     };
   }
 
-  return { costFormatter, createLeaderboardView, dailyMix, dayOf, figureDays, hasRankTrend, latestDay, mixOf, noticeKey, rankLine };
+  return { FOLLOW_LIMIT, boardFreshFrom, costFormatter, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, followChoice, followedIds, hasRankTrend, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
 });

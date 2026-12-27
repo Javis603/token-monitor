@@ -75,7 +75,7 @@ const tokensOf = (day) => day ? Object.values(day[1]).reduce((sum, row) => sum +
 
 async function store(db, key, upload, now) {
   const [accounts, keys] = await db.batch([
-    db.prepare(`SELECT id, rev, price_rev, status, reasons, cleared, by_month, all_time, upload_log, uploads_day, uploads_n, show_live, left_out, starts
+    db.prepare(`SELECT id, rev, price_rev, status, reasons, cleared, by_month, all_time, upload_log, uploads_day, uploads_n, show_live, left_out
       FROM accounts WHERE id = ?`).bind(key.account_id),
     // Without keys no App has used yet: that device may never have received its own.
     db.prepare("SELECT hash, source FROM keys WHERE account_id = ? AND choice = ''").bind(key.account_id)
@@ -88,10 +88,7 @@ async function store(db, key, upload, now) {
   const leftOut = JSON.parse(account.left_out);
   const signedIn = keys.results.map(row => row.source).filter(source => source !== own);
   const ignored = new Set([...signedIn, ...leftOut]);
-  // One that signed in without past usage keeps its first day when another device sends for it.
-  const starts = JSON.parse(account.starts);
-  const sources = [...upload.sources].filter(([source]) => source === own || !ignored.has(source))
-    .map(([source, days]) => [source, new Map([...days].filter(([date]) => !(date < starts[source])))]);
+  const sources = [...upload.sources].filter(([source]) => source === own || !ignored.has(source));
 
   const today = localDay(now, upload.offset);
   const touched = new Set(sources.flatMap(([, days]) => [...days.keys()].map(date => date.slice(0, 7))));
@@ -152,8 +149,7 @@ async function store(db, key, upload, now) {
 
   const allTime = JSON.parse(account.all_time);
   for (const [source] of sources) {
-    // Its all-time types would include that past.
-    if (upload.allTime.has(source) && !starts[source]) allTime[source] = upload.allTime.get(source);
+    if (upload.allTime.has(source)) allTime[source] = upload.allTime.get(source);
     else delete allTime[source];
   }
 

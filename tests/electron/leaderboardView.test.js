@@ -7,7 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { connectLeaderboard, leaderboardUrl } = require('../../src/electron/leaderboard/index.mts');
 const domApi = require('../../src/electron/renderer/domReconcile');
-const { costFormatter, createLeaderboardView, dailyMix, figureDays, latestDay, mixOf, noticeKey, rankLine } = require('../../src/electron/renderer/leaderboardView');
+const { boardFreshFrom, costFormatter, createLeaderboardView, dailyMix, extendBoard, figureDays, mixOf, noticeKey, previewDay, rankLine, rankTrend, sharingTotals } = require('../../src/electron/renderer/leaderboardView');
 const { translate } = require('../../src/electron/renderer/i18n');
 const { Element } = require('../helpers/notchPanel');
 
@@ -23,15 +23,16 @@ function connect(t, url) {
   t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
   let handler;
   const requests = [];
+  const opened = [];
   const connection = connectLeaderboard({
-    url, userData, push() {}, openExternal: async () => {},
+    url, userData, push() {}, openExternal: async target => { opened.push(target); },
     fetch: async (target) => { requests.push(target); throw new TypeError('fetch failed'); },
     ipcMain: { handle: (_channel, run) => { handler = run; } },
     getCredentialStore: () => ({ readLeaderboardKey: () => '', writeLeaderboardKey() {} }),
     language: () => 'en', localDeviceId: () => 'laptop', loadDevices: async () => [], isOwnPage: event => event.own
   });
   t.after(() => connection.stop());
-  return { call: (...args) => handler({ own: true }, ...args), fromElsewhere: (...args) => handler({}, ...args), connection, requests };
+  return { call: (...args) => handler({ own: true }, ...args), fromElsewhere: (...args) => handler({}, ...args), connection, requests, opened };
 }
 
 test('without a service address the App makes no request and reports nothing to show', async (t) => {
@@ -50,15 +51,44 @@ test('the renderer channel runs only listed actions and passes on a code, not th
   assert.deepEqual(await call('preview'), { ok: false, code: 'unavailable' });
 });
 
-test('the preview adds up the newest day of the devices that count', () => {
-  const device = (included, date, tokens) => ({ included, latest: { date, tools: [{ name: 'codex', tokens, cost: tokens / 10 }], models: [{ name: 'other', tokens, cost: 0 }] } });
-  const day = latestDay([device(true, '2026-12-23', 5), device(true, '2026-12-23', 7), device(true, '2026-12-20', 100), device(false, '2026-12-23', 1000)]);
-  assert.deepEqual(day, { date: '2026-12-23', tools: [{ name: 'codex', tokens: 12, cost: 1.2 }], models: [{ name: 'other', tokens: 12, cost: 0 }] });
+test('desktop profile actions only accept a positive GitHub id', async (t) => {
+  const { call, requests, opened } = connect(t, 'https://board.example');
+  for (const id of [0, -1, 'ann', '3', 2 ** 53]) {
+    await call('person', id);
+    await call('openProfile', id);
+  }
+  await call('person', 3);
+  await call('openProfile', 3);
+  assert.deepEqual(requests, ['https://board.example/v1/profiles/3']);
+  assert.deepEqual(opened, ['https://board.example/github/3']);
+});
+
+test('personal rankings only show a trend recorded for the selected period', () => {
+  const month = [['2026-12-22', 1], ['2026-12-23', 2]];
+  const all = [['2026-12-22', 2], ['2026-12-23', 3]];
+  const detail = { trend: { tokens: { month, all } } };
+  assert.deepEqual(rankTrend(detail, 'tokens', 'day'), []);
+  assert.deepEqual(rankTrend(detail, 'tokens', 'week'), []);
+  assert.deepEqual(rankTrend(detail, 'tokens', 'month'), month);
+  assert.deepEqual(rankTrend(detail, 'tokens', 'all'), all);
+});
+
+test('shared days count once across all selected devices', () => {
+  const device = (included, date, tokens) => ({
+    included, tokens, cost: tokens / 10, modelNames: { other: 'other' },
+    daily: [{ date, tools: { codex: [tokens, 0, 0, 0, 0, tokens * 100000] }, models: { other: [tokens, 0, 0, 0, 0, 0] } }]
+  });
+  const devices = [device(true, '2026-12-23', 5), device(true, '2026-12-23', 7), device(true, '2026-12-20', 100), device(false, '2026-12-24', 1000)];
+  assert.deepEqual(sharingTotals(devices), { dates: ['2026-12-23', '2026-12-20'], tokens: 112, cost: 11.2 });
+  const day = previewDay(devices, '2026-12-23');
+  assert.deepEqual(day.tools, [{ name: 'codex', tokens: 12, cost: 1.2 }]);
+  assert.deepEqual(day.models, [{ name: 'other', tokens: 12, cost: 0 }]);
+  assert.deepEqual(previewDay(devices, '2026-12-24').sources, []);
+  assert.deepEqual(previewDay(devices, '2026-12-20').sources[0].days, devices[2].daily);
   const mixed = device(true, '2026-12-23', 5);
-  mixed.latest.models.push({ name: 'gpt-5.5', tokens: 3, cost: 0 }, { name: 'gpt-5.4', tokens: 4, cost: 0 });
-  assert.deepEqual(latestDay([mixed]).models.map(row => row.name), ['gpt-5.4', 'gpt-5.5', 'other'], 'what has no public name comes last');
-  assert.equal(latestDay([device(false, '2026-12-23', 5)]), null);
-  assert.equal(latestDay([device(true, '2026-12-23', 5)], '2026-12-24'), null, 'from before joining');
+  Object.assign(mixed.modelNames, { a: 'gpt-5.5', b: 'gpt-5.4' });
+  Object.assign(mixed.daily[0].models, { a: [3, 0, 0, 0, 0, 0], b: [4, 0, 0, 0, 0, 0] });
+  assert.deepEqual(previewDay([mixed], '2026-12-23').models.map(row => row.name), ['gpt-5.4', 'gpt-5.5', 'other']);
 });
 
 test('each standing has one message, and every message exists', () => {
@@ -88,6 +118,8 @@ test('costs keep cents only while they are small in the currency shown', () => {
 
 /** @type {(date: string, tokens: number, tools?: [string, number, number][]) => any[]} */
 const personDay = (date, tokens, tools = [['codex', tokens, tokens / 100]]) => [date, tokens, tokens / 100, 3, tools, [['gpt', tokens, tokens / 100]], [1, 2, 3, 4, 5]];
+const personPage = (values) => ({ id: 1, login: 'dev-1', name: '', joined: '2026-07', today: '2026-07-30', streak: { current: 0, longest: 0 }, peak: { date: '' }, days: [],
+  periods: { tokens: {}, cost: {} }, trend: { tokens: { month: [], all: [] }, cost: { month: [], all: [] } }, mixes: {}, tools: [], models: [], totals: { tokens: 0 }, ...values });
 
 test('a period and a picked day are made of the same parts', () => {
   const month = { totals: { tokens: 9 }, tools: [], models: [] };
@@ -135,11 +167,14 @@ test('the rank line puts the best rank on top and needs two points', () => {
 });
 
 /** The page over a ranking of `people` places; those in `gone` left since it was built. `me` is this person's place. */
-async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devices = [] } = {}) {
-  const document = { activeElement: null, hidden: false };
+async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = [], devices = [] } = {}) {
+  const document = Object.assign(new EventTarget(), { activeElement: null, hidden: false, defaultView: new EventTarget() });
   document.createElementNS = (_space, tag) => document.createElement(tag);
   document.createElement = tag => {
     const node = new Element(tag, document);
+    node.matches = selector => selector === ':popover-open' && node.open;
+    node.showPopover = () => { node.open = true; };
+    node.hidePopover = () => { node.open = false; };
     // An attribute, as in a real page.
     Object.defineProperty(node, 'disabled', { get: () => node.getAttribute('disabled') !== undefined, set: on => { if (on) node.setAttribute('disabled', ''); else node.removeAttribute('disabled'); } });
     Object.defineProperty(node, 'innerHTML', { set(days) { node.append(...days.map(({ date, tokens }) => {
@@ -167,26 +202,29 @@ async function openBoard(t, { people = 120, gone = [], me = 0, trend = [], devic
   t.after(() => { delete global.IntersectionObserver; });
   const settle = () => new Promise(resolve => { setImmediate(resolve); });
   const place = index => ({ id: index + 1, login: `dev-${index + 1}`, name: '', rank: index + 1, tokens: 1000 - index, cost: 1, trend, tools: [] });
-  const page = { watched, offsets: [], previews: 0, time: 1e6, language: 'en', document, panel, headline, tabs, settle,
+  const page = { watched, offsets: [], saved: null, previews: 0, time: 1e6, language: 'en', document, panel, headline, tabs, settle,
     rows: () => panel.querySelector('.leaderboard-list').children.filter(node => node.classList.contains('leaderboard-row')),
     scrollTo(top) { panel.querySelector('.leaderboard-list').scrollTop = top; },
     async scrollOn() { page.scrollTo(500); watched[0].seen([{ isIntersecting: true }]); await settle(); } };
   const calls = {
     status: async () => ({ available: true, phase: me ? 'joined' : 'out', id: me, login: `dev-${me}`, error: '', status: 'ok', excluded: [] }), opened: async () => {}, avatar: async () => 'data:,', preview: async () => { page.previews += 1; return page.preview ? page.preview() : devices; },
-    join: async (choice) => { page.joined = choice; return calls.status(); },
-    refresh: () => calls.status(),
-    person: async () => page.person,
+    join: async (choice) => { page.joined = choice; return page.join ? page.join(choice) : calls.status(); },
+    setPace: async seconds => { page.pace = seconds; return calls.status(); },
+    refresh: () => page.refresh ? page.refresh() : calls.status(),
+    person: async id => { page.requested = id; return page.person; },
     signOut: async () => { page.signedOut = true; return { ...await calls.status(), phase: 'signed_out' }; },
-    async board({ offset }) {
+    async board({ offset, following, refresh }) {
       page.offsets.push(offset);
+      page.following = following;
       const rows = Array.from({ length: Math.min(50, people - offset) }, (_, index) => place(offset + index)).filter(row => !gone.includes(row.rank));
-      return { builtAt: 1, rows, people, tokens: 1, cost: 1, near: rows.filter(row => me && Math.abs(row.rank - me) < 3) };
+      if (page.respond) return page.respond({ offset, refresh, rows, place });
+      return { version: 2, builtAt: page.time - age, rows, people, tokens: 1, cost: 1, near: rows.filter(row => me && Math.abs(row.rank - me) < 3) };
     }
   };
   // The calendar arrives as markup, which these elements cannot read.
-  const charts = { computeHeatmapIntensities: days => days, contribHeatmap: days => days, heatmapSvg: days => days, modelColor: () => '', modelVendorFor: () => '' };
+  const charts = { localDayKey: () => page.today || '2026-12-23', computeHeatmapIntensities: days => days, contribHeatmap: days => days, heatmapSvg: days => days, modelColor: () => '', modelVendorFor: () => '' };
   page.view = createLeaderboardView({
-    document, api: { leaderboard: (action, query) => calls[action](query), onLeaderboardPush(run) { page.push = run; } }, storage: { getItem: () => null }, charts, counters: { animate() {}, cancel() {} }, domApi,
+    document, api: { leaderboard: (action, query) => calls[action](query), onLeaderboardPush(run) { page.push = run; } }, storage: { getItem: () => page.saved, setItem: (_key, value) => { page.saved = value; } }, charts, counters: { animate() {}, cancel() {} }, domApi,
     els: { panel, headline, tabs, shell }, translate: (key, { value, rank } = {}) => `${page.language}:${key}${rank ? ` ${value} ${rank}` : ''}`, getLocale: () => page.language,
     formatTokens: value => `${value} short`, formatFullTokens: value => `${value} tokens`, formatCost: value => `$${value}`, toolColor: () => '', toolLabel: id => id, hasToolIcon: () => false, now: () => page.time
   });
@@ -209,34 +247,393 @@ test('a longer list keeps its rows and pictures, and does not end where someone 
   assert.equal(page.panel.querySelector('.leaderboard-more'), null);
 });
 
+test('a stale second page cannot drop the person who moved into 51st place', async (t) => {
+  const page = await openBoard(t, { people: 51 });
+  page.respond = ({ refresh, rows, place }) => ({
+    version: refresh ? 2 : 1, builtAt: 1, people: 51, rows: refresh ? rows : [place(49)]
+  });
+  await page.scrollOn();
+  assert.deepEqual(page.offsets, [0, 50, 50]);
+  assert.equal(page.rows().length, 51);
+  assert.match(page.rows().at(-1).textContent, /dev-51/);
+});
+
+test('a departure during pagination replaces the old prefix even with the same build time', async (t) => {
+  const page = await openBoard(t, { people: 52 });
+  page.respond = ({ offset, place }) => ({
+    version: 3, builtAt: 1, people: 51, near: [], tokens: 1, cost: 1,
+    rows: Array.from({ length: Math.min(50, 51 - offset) }, (_, i) => ({ ...place(offset + i + 1), rank: offset + i + 1 }))
+  });
+  await page.scrollOn();
+  assert.equal(page.rows().length, 51);
+  assert.match(page.rows()[0].textContent, /dev-2/);
+  assert.match(page.rows().at(-1).textContent, /dev-52/);
+  assert.equal(page.panel.querySelector('.leaderboard-more'), null);
+});
+
+test('a second change during page recovery discards the partial replay and bounds deep reads', async () => {
+  const requests = [];
+  const read = async (offset, refresh) => {
+    requests.push([offset, refresh]);
+    return { version: offset === 50 ? 4 : 3, rows: [offset], people: 500 };
+  };
+  const held = { version: 2, rows: [0, 50], end: 100 };
+  const restarted = await extendBoard(held, read);
+  assert.deepEqual(requests, [[100, false], [0, true], [50, true]]);
+  assert.deepEqual([restarted.rows, restarted.end, restarted.done], [[0], 50, false]);
+  assert.deepEqual(held.rows, [0, 50]);
+  requests.length = 0;
+  const deep = await extendBoard({ ...held, end: 400 }, read);
+  assert.deepEqual(requests, [[400, false], [0, true]]);
+  assert.deepEqual(deep.rows, [0]);
+});
+
+test('following keeps the GitHub id, which stays the same when a login changes', async (t) => {
+  const page = await openBoard(t);
+  const press = async (selector) => { page.panel.querySelector(selector).fire('click'); await page.settle(); };
+  for (const saved of ['[3]', '[]']) {
+    page.rows()[2].fire('click');
+    await page.settle();
+    await press('.leaderboard-follow');
+    assert.equal(page.saved, saved);
+    await press('.back-home-button');
+    page.time += 3_600_000;
+    page.view.show();
+    await page.settle();
+    assert.deepEqual(page.following, JSON.parse(saved));
+  }
+});
+
+test('the profile request and follow button stay with the id on the selected row', async (t) => {
+  const page = await openBoard(t);
+  page.person = personPage({ id: 3, login: 'renamed' });
+  page.rows()[2].fire('click');
+  await page.settle();
+  assert.equal(page.requested, 3);
+  assert.match(page.panel.textContent, /@renamed/);
+  page.panel.querySelector('.leaderboard-follow').fire('click');
+  assert.equal(page.saved, '[3]');
+});
+
+test('a mismatched profile response never replaces the selected account', async (t) => {
+  const page = await openBoard(t);
+  page.person = personPage({ id: 900, login: 'someone-else' });
+  page.rows()[2].fire('click');
+  await page.settle();
+  assert.match(page.panel.textContent, /errorUnavailable/);
+  assert.doesNotMatch(page.panel.textContent, /someone-else/);
+  page.panel.querySelector('.leaderboard-follow').fire('click');
+  assert.equal(page.saved, '[3]');
+});
+
+test('the follow limit still permits unfollowing and adding a replacement', async (t) => {
+  const page = await openBoard(t);
+  page.saved = JSON.stringify(Array.from({ length: 200 }, (_, i) => i + 2));
+  const open = async id => {
+    page.person = personPage({ id });
+    page.rows()[id - 1].fire('click');
+    await page.settle();
+    return page.panel.querySelector('.leaderboard-follow');
+  };
+  const full = await open(1);
+  assert.equal(full.disabled, true);
+  assert.match(full.textContent, /followLimit/);
+  page.panel.querySelector('.back-home-button').fire('click');
+  const current = await open(2);
+  assert.equal(current.disabled, false);
+  current.fire('click');
+  page.panel.querySelector('.back-home-button').fire('click');
+  (await open(1)).fire('click');
+  assert.equal(JSON.parse(page.saved).length, 200);
+  assert.equal(JSON.parse(page.saved).at(-1), 1);
+});
+
+test('returning to a visible leaderboard refreshes once after a minute, without opening it again', async (t) => {
+  const page = await openBoard(t);
+  const focus = () => page.document.defaultView.dispatchEvent(new Event('focus'));
+  const visibility = () => page.document.dispatchEvent(new Event('visibilitychange'));
+  page.time += 59_999;
+  focus();
+  page.time++;
+  page.document.hidden = true;
+  visibility();
+  focus();
+  assert.deepEqual(page.offsets, [0]);
+  page.document.hidden = false;
+  visibility();
+  focus();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0]);
+  page.time += 60_000;
+  focus();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0, 0]);
+  page.view.openAccount();
+  page.time += 60_000;
+  focus();
+  page.view.hide();
+  visibility();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0, 0]);
+});
+
+test('missing, invalid or future build times cannot extend freshness beyond receipt', () => {
+  for (const builtAt of [null, undefined, 0, -1, 1.5, '123', NaN, 100_001]) {
+    assert.equal(boardFreshFrom(builtAt, 100_000, false), 100_000);
+  }
+  assert.equal(boardFreshFrom(41_000, 100_000, true), 41_000);
+});
+
+test('a cached ranking only has the remainder of its minute on return', async (t) => {
+  const page = await openBoard(t, { age: 59_000 });
+  const focus = () => page.document.defaultView.dispatchEvent(new Event('focus'));
+  page.time += 999;
+  focus();
+  assert.deepEqual(page.offsets, [0]);
+  page.time++;
+  focus();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0]);
+});
+
+test('an overdue build refreshes on return without repeating the same uncached request on focus', async (t) => {
+  const page = await openBoard(t, { age: 90_000 });
+  const focus = () => page.document.defaultView.dispatchEvent(new Event('focus'));
+  focus();
+  await page.settle();
+  focus();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0]);
+  page.time += 5_000;
+  focus();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 0, 0]);
+});
+
 test('a refresh waits while someone is further down a long list', async (t) => {
   const page = await openBoard(t);
   await page.scrollOn();
   page.time += 3_600_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
   page.view.show();
   await page.settle();
   assert.equal(page.rows().length, 100);
   page.scrollTo(0);
-  page.view.show();
+  page.document.dispatchEvent(new Event('scroll'));
   await page.settle();
   assert.deepEqual(page.offsets, [0, 50, 0]);
   assert.equal(page.rows().length, 50);
 });
 
-test('a pressed switch stays in place while the page around it changes', async (t) => {
+test('scrolling down during a return request keeps the expanded list until the next scroll to the top', async (t) => {
   const page = await openBoard(t);
+  await page.scrollOn();
+  page.scrollTo(0);
+  page.time += 60_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  page.scrollTo(500);
+  await page.settle();
+  assert.equal(page.rows().length, 100);
+  page.scrollTo(0);
+  page.document.dispatchEvent(new Event('scroll'));
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50, 0, 0]);
+  assert.equal(page.rows().length, 50);
+});
+
+test('a missed intersection during a return refresh can still load the next page', async (t) => {
+  const page = await openBoard(t);
+  await page.scrollOn();
+  page.scrollTo(0);
+  page.time += 60_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  const observer = page.watched[0];
+  page.scrollTo(6000);
+  observer.seen([{ isIntersecting: true }]);
+  await page.settle();
+  assert.notEqual(page.watched[0], observer, 'observe again even when the last row never left view');
+  page.watched[0].seen([{ isIntersecting: true }]);
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50, 0, 100]);
+  assert.equal(page.rows().length, 120);
+});
+
+test('returning while a profile is open refreshes the long list on scrolling back to the top', async (t) => {
+  const page = await openBoard(t);
+  await page.scrollOn();
+  page.person = personPage({ id: 53, login: 'dev-53' });
+  page.rows()[52].fire('click');
+  await page.settle();
+  page.time += 60_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  page.panel.querySelector('.back-home-button').fire('click');
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50]);
+  page.scrollTo(0);
+  page.document.dispatchEvent(new Event('scroll'));
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50, 0]);
+});
+
+test('a return to the top during pagination refreshes once after the page arrives', async (t) => {
+  const page = await openBoard(t);
+  await page.scrollOn();
+  page.time += 60_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  page.watched[0].seen([{ isIntersecting: true }]);
+  page.scrollTo(0);
+  page.document.dispatchEvent(new Event('scroll'));
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50, 100, 0]);
+  assert.equal(page.rows().length, 50);
+});
+
+test('the upload preview lets the person inspect any shared date without changing the choice', async (t) => {
+  const day = (date, tokens) => ({ date, tools: { codex: [tokens, 0, 0, 0, 0, 1000000, 1] }, models: { model: [tokens, 0, 0, 0, 0, 1000000] } });
+  const laptop = { source: 'laptop', name: 'Laptop', local: true, included: true, tokens: 1200, cost: 2,
+    daily: [day('2025-12-23', 1000), day('2026-12-23', 200)], modelNames: { model: 'Public model' } };
+  const desktop = { ...laptop, source: 'desktop', local: false, tokens: 450, daily: [day('2026-12-22', 150), day('2026-12-23', 300)],
+    allTime: [450, 0, 0, 0, 0] };
+  const page = await openBoard(t, { devices: [laptop, desktop] });
   page.view.openAccount();
   await page.settle();
-  const past = page.panel.querySelector('.settings-switch');
-  past.checked = false;
-  past.fire('change');
-  assert.equal(page.panel.querySelector('.settings-switch'), past);
-  assert.equal(past.checked, false);
-  assert.match(page.panel.querySelector('.is-sample').textContent, /trayComposer\.period\.today/);
+  const click = selector => page.panel.querySelector(selector).fire('click');
+  const sources = () => JSON.parse(page.panel.querySelector('.leaderboard-json').textContent).sources;
+  const preview = () => page.panel.querySelector('.leaderboard-join-preview');
+  const summary = () => page.panel.querySelector('.leaderboard-share-summary').textContent;
+  assert.equal(page.panel.querySelectorAll('.settings-switch').length, 1, 'only the other device has a switch');
+  assert.ok(preview()?.querySelector('.about-settings-github-mark'));
+  assert.match(preview().textContent, /leaderboard\.yourName/);
+  assert.equal(preview().querySelector('small').textContent, 'Dec 23, 2025 – Dec 23, 2026 · 3 days');
+  assert.deepEqual(preview().querySelectorAll('time').map(node => node.getAttribute('datetime')), ['2025-12-23', '2026-12-23']);
+  assert.match(preview().querySelector('.leaderboard-figures').textContent, /1650 short.*\$4/);
+  assert.equal(page.panel.querySelector('.leaderboard-share-summary'), null);
+  click('.leaderboard-more');
+  assert.equal(preview(), null);
+  assert.match(summary(), /3 days.*Dec 23, 2025 – Dec 23, 2026.*1650 short.*\$4/);
+  const select = page.panel.querySelector('select');
+  assert.ok(select, 'there is a date picker when sharing multiple days');
+  assert.deepEqual(select.children.map(option => option.textContent), ['Dec 23, 2026', 'Dec 22, 2026', 'Dec 23, 2025']);
+  assert.equal(select.value, '2026-12-23');
+  assert.match(summary(), /1650 short/);
+  assert.match(summary(), /2025/);
+  assert.match(page.panel.querySelector('.leaderboard-sent-rows').textContent, /Public model500 short/);
+  assert.deepEqual(sources().map(row => row.id), ['laptop', 'desktop']);
+  select.value = '2026-12-22';
+  select.fire('change');
+  assert.deepEqual(sources(), [{ id: 'desktop', allTime: desktop.allTime, days: [desktop.daily[0]] }]);
+  assert.match(page.panel.querySelector('.leaderboard-sent-rows').textContent, /codex150 short/);
+  assert.match(summary(), /1650 short/);
+  assert.equal(page.previews, 1);
+  click('.back-home-button');
+  const toggle = page.panel.querySelector('.settings-switch');
+  toggle.checked = false;
+  toggle.fire('change');
+  assert.equal(page.panel.querySelector('.settings-switch'), toggle);
+  assert.equal(toggle.checked, false);
+  assert.match(preview().textContent, /2 days.*1200 short.*\$2/);
+  click('.leaderboard-more');
+  assert.match(summary(), /2 days.*1200 short.*\$2/);
+  assert.deepEqual(page.panel.querySelector('select').children.map(option => option.textContent), ['Dec 23, 2026', 'Dec 23, 2025']);
+  assert.deepEqual(sources(), [{ id: 'laptop', days: [laptop.daily[1]] }]);
+  click('.back-home-button');
+  click('.leaderboard-primary');
+  assert.deepEqual(page.joined, { offered: [{ source: 'laptop', local: true }, { source: 'desktop', local: false }], excluded: ['desktop'] });
+});
+
+test('the management date picker and upload frequency keep separate change handlers in both directions', async (t) => {
+  const daily = [12, 34].map((tokens, i) => ({ date: `2026-12-2${i + 2}`, tools: { codex: [tokens, 0, 0, 0, 0, 0, 1] }, models: {} }));
+  const device = { source: 'laptop', name: 'Laptop', local: true, included: true, tokens: 46, cost: 0, daily, modelNames: {} };
+  const page = await openBoard(t, { me: 1, devices: [device] });
+  page.view.openAccount();
+  await page.settle();
+  const change = value => {
+    const select = page.panel.querySelector('select');
+    select.value = value;
+    select.fire('change');
+  };
+  page.panel.querySelector('.leaderboard-more').fire('click');
+  change('2026-12-22');
+  await page.settle();
+  assert.equal(page.pace, undefined);
+  assert.match(page.panel.querySelector('.leaderboard-sent-rows').textContent, /codex12 short/);
+  assert.deepEqual(JSON.parse(page.panel.querySelector('.leaderboard-json').textContent).sources[0].days, [daily[0]]);
+  page.panel.querySelector('.back-home-button').fire('click');
+  change('3600');
+  assert.equal(page.pace, 3600);
+});
+
+test('device help stays in the heading and closes on leaving management', async (t) => {
+  const page = await openBoard(t, { me: 1 });
+  page.view.openAccount();
+  await page.settle();
+  const trigger = page.panel.querySelector('.leaderboard-section').querySelector('h3').querySelector('.settings-help-trigger');
+  const note = page.panel.querySelector('.settings-help-popover');
+  assert.equal(trigger.getAttribute('aria-describedby'), note.id);
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  assert.match(note.textContent, /leaderboard\.devicesNote/);
+  trigger.getBoundingClientRect = () => ({ left: 70, top: 200, right: 88, bottom: 218, width: 18 });
+  trigger.fire('click');
+  assert.equal(note.open, true);
+  page.view.render();
+  assert.equal(page.panel.querySelector('.settings-help-trigger'), trigger);
+  page.panel.querySelector('.leaderboard-more').fire('click');
+  assert.equal(note.open, false);
+});
+
+test('signing in again shows the whole available history without a date switch', async (t) => {
+  const day = { date: '2026-12-21', tools: { codex: [8, 0, 0, 0, 0, 0, 1] }, models: {} };
+  const device = { source: 'laptop', name: 'Laptop', local: true, included: true, tokens: 8, cost: 1, daily: [day], modelNames: {} };
+  const page = await openBoard(t, { devices: [device] });
+  page.push({ phase: 'signed_out', error: '', status: 'ok', excluded: [] });
+  page.view.openAccount();
+  await page.settle();
+  assert.equal(page.panel.querySelector('.settings-switch'), null);
+  const preview = page.panel.querySelector('.leaderboard-join-preview');
+  assert.equal(preview.querySelector('small').textContent, 'Dec 21 · 1 day');
+  assert.match(preview.textContent, /8 short/);
+  page.today = '2026-12-24';
+  page.panel.querySelector('.leaderboard-more').fire('click');
+  assert.equal(page.previews, 1);
+  assert.match(page.panel.querySelector('.leaderboard-share-summary').textContent, /shareRange.*1 day.*Dec 21.*8 short/);
+  assert.equal(page.panel.querySelector('select'), null);
+  assert.match(page.panel.querySelector('.leaderboard-json').textContent, /2026-12-21/);
+});
+
+test('opening upload details during an account refresh uses the latest device choices', async (t) => {
+  const page = await openBoard(t, { me: 1 });
+  const refresh = Promise.withResolvers();
+  page.refresh = () => refresh.promise;
+  page.preview = () => ['laptop', 'desktop'].map((source, index) => ({
+    source, local: !index, name: source, included: !index, tokens: 10, cost: 0, modelNames: {},
+    daily: [{ date: '2026-12-23', tools: { codex: [10, 0, 0, 0, 0, 0, 1] }, models: {} }]
+  }));
+  page.view.openAccount();
+  await page.settle();
+  page.panel.querySelector('.leaderboard-more').fire('click');
+  refresh.resolve({ phase: 'joined', id: 1, login: 'dev-1', error: '', status: 'ok', excluded: ['desktop'] });
+  await page.settle();
+  assert.match(page.panel.querySelector('.leaderboard-share-summary').textContent, /10 short/);
+  assert.deepEqual(JSON.parse(page.panel.querySelector('.leaderboard-json').textContent).sources.map(row => row.id), ['laptop']);
+});
+
+test('the management preview drops a selected day when its device is left out', async (t) => {
+  const yesterday = { date: '2026-12-22', tools: { codex: [15, 0, 0, 0, 0, 0, 1] }, models: {} };
+  const desktop = { source: 'desktop', name: 'Desktop', local: false, included: true, tokens: 15, cost: 0,
+    daily: [yesterday], modelNames: {} };
+  const page = await openBoard(t, { me: 1, devices: [desktop] });
+  page.view.openAccount();
+  await page.settle();
+  page.panel.querySelector('.leaderboard-more').fire('click');
+  assert.match(page.panel.querySelector('.leaderboard-json').textContent, /2026-12-22/, 'the newest available day when today is missing');
+  page.push({ available: true, phase: 'joined', id: 1, login: 'dev-1', error: '', status: 'ok', excluded: ['desktop'] });
+  assert.match(page.panel.textContent, /leaderboard.noSharedDays/);
+  assert.equal(page.panel.querySelector('.leaderboard-json'), null);
+  assert.equal(page.panel.querySelector('.leaderboard-share-summary'), null);
 });
 
 test('joining waits for the devices the page shows, and a failed list is only read again', async (t) => {
-  const device = (source, included = true) => ({ source, local: false, name: source, included, days: 1, tokens: 5, withoutPast: { tokens: 5, cost: 1 }, latest: null });
+  const device = (source, included = true) => ({ source, local: false, name: source, included, tokens: 0, cost: 0, daily: [], modelNames: {} });
   const page = await openBoard(t);
   const join = () => page.panel.querySelector('.leaderboard-primary');
   const answers = [];
@@ -267,11 +664,94 @@ test('joining waits for the devices the page shows, and a failed list is only re
   page.panel.querySelector('.back-home-button').fire('click');
   join().fire('click');
   await page.settle();
-  assert.deepEqual(page.joined, { includePast: true, excluded: ['desktop'] }, 'neither a late answer nor a look at what is sent undoes a choice');
+  assert.deepEqual(page.joined, { offered: [{ source: 'desktop', local: false }], excluded: ['desktop'] }, 'neither a late answer nor a look at what is sent undoes a choice');
+});
+
+test('a changed device list refreshes the join preview and keeps switches until another explicit click', async (t) => {
+  const device = (source, tokens, included = true) => ({
+    source, name: source, local: source === 'laptop', included, tokens, cost: 0, modelNames: {},
+    daily: [{ date: '2026-12-23', tools: { codex: [tokens, 0, 0, 0, 0, 0] }, models: {} }]
+  });
+  const page = await openBoard(t, { devices: [device('laptop', 10), device('desktop', 20), device('studio', 30, false)] });
+  page.view.openAccount();
+  await page.settle();
+  for (const toggle of page.panel.querySelectorAll('.settings-switch')) {
+    toggle.checked = !toggle.checked;
+    toggle.fire('change');
+  }
+  const attempts = [];
+  page.join = async choice => {
+    attempts.push(choice);
+    if (attempts.length === 1) throw Object.assign(new Error(), { code: 'devices_changed' });
+  };
+  page.preview = () => [device('studio', 30, false), device('desktop', 20), device('new', 50), device('laptop', 10)];
+  const join = () => page.panel.querySelector('.leaderboard-primary').fire('click');
+  join();
+  await page.settle();
+  assert.equal(attempts.length, 1);
+  assert.equal(page.previews, 2);
+  assert.match(page.panel.querySelector('.leaderboard-notice').textContent, /devicesChanged/);
+  assert.match(page.panel.querySelector('.leaderboard-join-preview').textContent, /90 short/);
+  assert.deepEqual(page.panel.querySelectorAll('.settings-switch').map(toggle => toggle.checked), [true, false, true]);
+  const added = page.panel.querySelectorAll('.settings-switch')[2];
+  added.checked = false;
+  added.fire('change');
+  join();
+  await page.settle();
+  assert.deepEqual(attempts[1].excluded, ['desktop', 'new']);
+  assert.deepEqual(attempts[1].offered.map(row => row.source), ['studio', 'desktop', 'new', 'laptop']);
+});
+
+test('join choices follow a missing device until this preview is closed', async (t) => {
+  const device = source => ({ source, name: source, local: source === 'laptop', included: true, tokens: 0, cost: 0, daily: [], modelNames: {} });
+  const page = await openBoard(t);
+  let sources = ['laptop', 'desktop'];
+  page.preview = () => sources.map(device);
+  page.join = () => Promise.reject({ code: 'devices_changed' });
+  const refresh = async next => {
+    sources = next;
+    page.panel.querySelector('.leaderboard-primary').fire('click');
+    await page.settle();
+  };
+  page.view.openAccount();
+  await page.settle();
+  const toggle = page.panel.querySelector('.settings-switch');
+  toggle.checked = false;
+  toggle.fire('change');
+  await refresh(['laptop']);
+  assert.equal(page.panel.querySelector('.settings-switch'), null);
+  await refresh(['laptop', 'new', 'desktop']);
+  assert.deepEqual(page.joined.offered, [{ source: 'laptop', local: true }]);
+  assert.deepEqual(page.joined.excluded, ['desktop'], 'the submission while offline still excludes it');
+  assert.deepEqual(page.panel.querySelectorAll('.settings-switch').map(node => node.checked), [true, false]);
+  page.panel.querySelector('.back-home-button').fire('click');
+  page.view.openAccount();
+  await page.settle();
+  assert.deepEqual(page.panel.querySelectorAll('.settings-switch').map(node => node.checked), [true, true]);
+});
+
+test('a failed join preview refresh keeps exclusions for the next device check', async (t) => {
+  const desktop = { source: 'desktop', name: 'Desktop', local: false, included: true, tokens: 0, cost: 0, daily: [], modelNames: {} };
+  const page = await openBoard(t, { devices: [desktop] });
+  page.view.openAccount();
+  await page.settle();
+  const toggle = page.panel.querySelector('.settings-switch');
+  toggle.checked = false;
+  toggle.fire('change');
+  page.join = () => Promise.reject({ code: 'devices_changed' });
+  page.preview = () => Promise.reject(new Error('offline'));
+  page.panel.querySelector('.leaderboard-primary').fire('click');
+  await page.settle();
+  assert.match(page.panel.textContent, /leaderboard.errorUnavailable/);
+  assert.equal(page.panel.querySelector('.settings-switch').checked, false);
+  page.preview = () => [{ ...desktop, included: true }, { ...desktop, source: 'new', included: true }];
+  page.panel.querySelector('.leaderboard-primary').fire('click');
+  await page.settle();
+  assert.deepEqual(page.panel.querySelectorAll('.settings-switch').map(node => node.checked), [false, true]);
 });
 
 test('a device left out on another computer switches off while its page is open', async (t) => {
-  const device = { source: 'desktop', local: false, name: 'Desktop', included: true, days: 1, tokens: 5, withoutPast: { tokens: 5, cost: 1 }, latest: null };
+  const device = { source: 'desktop', local: false, name: 'Desktop', included: true, tokens: 0, cost: 0, daily: [], modelNames: {} };
   const page = await openBoard(t, { me: 1, devices: [device] });
   page.view.openAccount();
   await page.settle();
@@ -347,8 +827,7 @@ test('a person sees their own row below the list while the list does not show it
 test('the keyboard walks the calendar and picks a day like a click does', async (t) => {
   const page = await openBoard(t);
   const dates = Array.from({ length: 21 }, (_, index) => `2026-07-${index + 10}`);
-  page.person = { id: 1, login: 'dev-1', name: '', joined: '2026-07', today: '2026-07-30', streak: { current: 0, longest: 0 }, peak: { date: '' }, days: dates.map((date, index) => personDay(date, index + 1)),
-    periods: { tokens: {}, cost: {} }, trend: { tokens: { month: [], all: [] }, cost: { month: [], all: [] } }, mixes: {}, tools: [], models: [], totals: { tokens: 0 } };
+  page.person = personPage({ days: dates.map((date, index) => personDay(date, index + 1)) });
   page.rows()[0].fire('click');
   await page.settle();
   const canvas = () => page.panel.querySelector('.leaderboard-heatmap');

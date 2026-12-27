@@ -44,10 +44,10 @@ export async function buildLeaderboard({ siteRoot, outputRoot, assetVersion, lan
   const parts = {
     head: `<script>\n${languageScript}\ndocument.documentElement.lang = preferredLanguage();\n    </script>
     <link rel="preconnect" href="${new URL(api).origin}" crossorigin>
-    <link rel="stylesheet" href="leaderboard.css?v=${assetVersion}">
+    <link rel="stylesheet" href="../leaderboard/leaderboard.css?v=${assetVersion}">
     <script src="../app.js?v=${assetVersion}" defer></script>
-    <script type="module" src="leaderboard.js?v=${assetVersion}"></script>`,
-    header: addLeaderboardLink(landingPart(landing, "header")).replace(/href="\.\.\/leaderboard\/"/, 'href="./" aria-current="page"')
+    <script type="module" src="../leaderboard/leaderboard.js?v=${assetVersion}"></script>`,
+    header: addLeaderboardLink(landingPart(landing, "header")).replace(/href="\.\.\/leaderboard\/"/, 'href="../leaderboard/" aria-current="page"')
       .replace(/<a class="nav-cta"[^]*?<\/a>/, `${SIGN_IN}\n          ${ACCOUNT}`),
     footer: landingPart(landing, "footer").replace("docs/privacy.md", "$&#community-leaderboard")
   };

@@ -101,3 +101,55 @@ test('a warm tick keeps a derived parent link the period can still resolve', () 
   assert.equal(warm.allTime.sessions[`codex:${CHILD}`].parentSessionId, FIRST);
   assert.equal(warm.month.sessions[`codex:${FIRST}`].totalTokens, 51);
 }));
+
+for (const evidence of ['named transcript', 'conflicting directory']) {
+  test(`WorkBuddy watch revokes only inferred links after a ${evidence}`, () => withHome(async (home) => {
+    const project = path.join(home, '.workbuddy', 'projects', 'demo');
+    const writeAgent = (parent) => {
+      const dir = path.join(project, parent, 'subagents');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'agent-1.jsonl'), '{"sessionId":"child"}\n');
+    };
+    writeAgent('parent');
+    const client = 'workbuddy';
+    const key = 'workbuddy:child';
+    const entries = ['parent', 'other', 'child', 'native', 'delegated'].map(id => ({ ...entry(id, 10), client }));
+    const report = {
+      groupBy: 'client,workspace,session,model',
+      entries,
+      sessions: entries.map(({ sessionId }) => ({ client, sessionId,
+        ...(sessionId === 'native' ? { parentSessionId: 'parent' } : {}) }))
+    };
+    let anchor;
+    const config = options(home, { today: report, month: report }, {
+      clients: client,
+      onAnchorComputed: ({ windowsPeriods, todayPartitions, sessionIdentityVersion }) => {
+        anchor = { ...windowsPeriods, todayPartitions, sessionIdentityVersion, dateKey: localDayKey(new Date()) };
+      }
+    });
+    await collectUsageOnce(config);
+    const retained = anchor;
+    for (const period of [retained.today, retained.month, retained.allTime]) {
+      const row = period.sessions[key];
+      assert.equal(row.parentSessionId, 'parent');
+      period.sessions[key] = { ...row };
+      Object.assign(period.sessions['workbuddy:delegated'], { parentSessionId: 'parent', t3ParentLink: true });
+    }
+    if (evidence === 'named transcript') {
+      for (const sessionId of ['child', 'native', 'delegated']) {
+        fs.writeFileSync(path.join(project, `${sessionId}.jsonl`), JSON.stringify({ sessionId }));
+      }
+    } else writeAgent('other');
+    const warm = await collectUsageOnce({ ...config, todayOnlyAnchor: retained });
+    for (const name of ['today', 'month', 'allTime']) {
+      const { sessions } = warm[name];
+      assert.equal(sessions[key].parentSessionId, undefined, name);
+      assert.equal(sessions['workbuddy:native'].parentSessionId, 'parent');
+      if (name !== 'today') {
+        assert.equal(sessions['workbuddy:delegated'].parentSessionId, 'parent');
+        assert.equal(sessions['workbuddy:delegated'].t3ParentLink, true);
+      }
+      assert.equal(retained[name].sessions[key].parentSessionId, 'parent');
+    }
+  }));
+}
