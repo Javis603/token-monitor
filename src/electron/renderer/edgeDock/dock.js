@@ -214,7 +214,7 @@ function isMacLegacy(payload) {
 
 function applyAppearance(payload) {
   const appearance = payload?.appearance || {};
-  const key = JSON.stringify([appearance, payload?.platform, payload?.glass, payload?.liquidGlass, payload?.style]);
+  const key = JSON.stringify([appearance, payload?.platform, payload?.glass, payload?.liquidGlass, payload?.style, payload?.geometry?.notched]);
   if (key === state.appearanceKey) return;
   state.appearanceKey = key;
 
@@ -229,8 +229,18 @@ function applyAppearance(payload) {
     if (value) style.setProperty(name, value);
     else style.removeProperty(name);
   }
-  const vendors = themePresetsApi.mergeVendorColors(BRAND_VENDOR_COLORS, appearance.vendorColors);
-  window.TokenMonitorUsageCharts.applyVendorColors(vendors);
+  // Notch CSS can override both the glass tint and text independently of
+  // the selected theme. Read them once when the material changes.
+  let theme = appearance.themeColors;
+  if (surface === 'notch') {
+    const css = getComputedStyle(docEl);
+    const hex = rgb => '#' + rgb.map(c => c.toString(16).padStart(2, '0')).join('');
+    theme = {
+      bg: hex(parseColor(`rgb(${css.getPropertyValue('--glass-rgb')})`)),
+      text: hex(parseColor(css.getPropertyValue('--text')))
+    };
+  }
+  window.TokenMonitorUsageCharts.applyVendorPalette(themePresetsApi.vendorPalette(BRAND_VENDOR_COLORS, appearance.vendorColors, theme));
   const { interfaceFont, displayFont } = fontSettingsApi.resolveEffectiveFontSettings(appearance, appearance.fontContext);
   style.setProperty('--ui-font', interfaceFont);
   style.setProperty('--display-font', displayFont);
@@ -261,25 +271,6 @@ function parseColor(value) {
   if (match) return [0, 2, 4].map((index) => Number.parseInt(match[1].slice(index, index + 2), 16));
   match = /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i.exec(text);
   return match ? match.slice(1, 4).map(Number) : null;
-}
-
-function luminance(rgb) {
-  const [r, g, b] = rgb.map((channel) => {
-    const value = channel / 255;
-    return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-
-// Keep chart accents readable against the current glass tint.
-function readableColor(color) {
-  const rgb = parseColor(color);
-  const surface = parseColor(`rgb(${getComputedStyle(document.documentElement).getPropertyValue('--glass-rgb')})`);
-  if (!rgb || !surface) return color;
-  const a = luminance(rgb);
-  const b = luminance(surface);
-  const contrast = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-  return contrast < 1.8 ? 'var(--text)' : color;
 }
 
 // The provider's own colour, as the Limits view resolves it.
@@ -2191,13 +2182,13 @@ function statCard(cell) {
       id: modelVendorFor(model.model) || 'token-monitor',
       name: model.model === UNATTRIBUTED_KEY ? t('dashboard.tooltip.unclassified') : model.model,
       tokens: model.tokens,
-      color: readableColor(model.unattributed ? clientColors.default : modelColor(model.model))
+      color: model.unattributed ? clientColors.default : modelColor(model.model)
     }))
     : cell.clients.map((client) => ({
       id: client.unattributed ? 'token-monitor' : client.client,
       name: client.client === UNATTRIBUTED_KEY ? t('dashboard.tooltip.unclassified') : clientLabel(client.client),
       tokens: client.tokens,
-      color: readableColor(clientColors[client.client] || clientColors.default)
+      color: clientColors[client.client] || clientColors.default
     }));
   const list = el('div', 'edge-dock-accounts edge-dock-clients');
   const top = rows[0]?.tokens || 1;
@@ -2205,12 +2196,11 @@ function statCard(cell) {
   for (const entry of rows) {
     const row = el('div', 'edge-dock-client');
     row.dataset.key = entry.id;
-    // The same bar as the quota meters above it, built by the same helper.
+    // Tint only the track so the fill matches the chart colour on either theme.
     const meter = el('div', 'limit-meter');
     meter.style.background = colorWithAlpha(entry.color, 0.16);
     const fill = el('div', 'limit-meter-fill');
     fill.style.background = entry.color;
-    fill.style.opacity = '0.95';
     applyBarScale(fill, Math.max(0.02, entry.tokens / top));
     meter.append(fill);
     row.append(
@@ -2597,7 +2587,7 @@ const notchRenderer = surface === 'notch'
   ? window.TokenMonitorNotchRenderer.createNotchRenderer({
     document, window, bridge, state, root, shapeLayer, contentLayer,
     shared: {
-      el, t, appearance, prefersReducedMotion, readableColor, providerLabel, limitProviderColor,
+      el, t, appearance, prefersReducedMotion, providerLabel, limitProviderColor,
       markNode, hasMask, providerCellNode, formatTokens, formatCardTokens, formatBreakdownTokens, formatCost, usageCostNode, formatRate, overflowText, limitWindowsView,
       limitAccountTitle: (...args) => limitWindowsView.limitAccountTitle(...args),
       captureRingResetMotion, animateRingResets, updateShape, ensureRefreshButton, paintRefreshButton, resetRefreshVisit, pluginHost, pluginContent
@@ -2613,8 +2603,8 @@ function render(payload) {
     inlineHistory = pendingHistory = null;
   }
   state.payload = payload;
-  applyAppearance(payload);
   notchRenderer?.applyAppearance(payload);
+  applyAppearance(payload);
   if (surface === 'notch') notchRenderer.applyMotion(payload.motion, { syncWave: deferBubbleRender() });
   else updateShape(payload);
   if (surface === 'peek') renderPeek(payload);

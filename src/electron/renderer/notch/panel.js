@@ -40,7 +40,7 @@
 
   function createNotchPanel({ document, window, el, t, state, bridge, shared }) {
     const { markNode, hasMask, providerLabel, limitProviderColor, formatTokens, formatCardTokens, formatBreakdownTokens, usageCostNode: usageCost, formatRate,
-      appearance, prefersReducedMotion, readableColor = color => color, limitAccountTitle, overflowText, limitWindowsView, pluginHost = null, pluginContent = null } = shared;
+      appearance, prefersReducedMotion, limitAccountTitle, overflowText, limitWindowsView, pluginHost = null, pluginContent = null } = shared;
     const pluginViews = window.TokenMonitorPluginViews;
     const presentation = window.TokenMonitorEdgeDockPresentation;
     const trayText = window.TokenMonitorTrayText;
@@ -350,7 +350,7 @@
       return level === 'critical' || level === 'low' ? level : '';
     }
     function clientColor(id) {
-      return readableColor(clientColors[id] || limitProviderColor(id) || clientColors.default);
+      return clientColors[id] || limitProviderColor(id) || clientColors.default;
     }
     function mark(id, className = '') {
       const node = markNode(id);
@@ -1245,7 +1245,7 @@
       const rows = breakdownRows(entries);
       // Both columns describe this same period, rather than separate subtotals.
       const total = period?.totalTokens || 0;
-      const colorFor = (row) => row.other || row.unattributed ? 'var(--notch-faint)' : row.client ? clientColor(row.client) : readableColor(modelColor(row.model));
+      const colorFor = (row) => row.other || row.unattributed ? 'var(--notch-faint)' : row.client ? clientColor(row.client) : modelColor(row.model);
       const labelFor = (row) => row.other ? t('notch.other') : row.unattributed ? t('dashboard.tooltip.unclassified') : row.client ? clientLabel(row.client) : row.model;
       const spectrum = el('div', 'notch-spectrum');
       spectrum.setAttribute('aria-hidden', 'true');

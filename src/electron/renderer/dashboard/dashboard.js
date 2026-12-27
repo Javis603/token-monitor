@@ -558,8 +558,14 @@ function applyAppearance(settings) {
   applyReduceMotionPreference(settings?.reduceMotion);
   applyFontSettings(settings);
   const paletteKey = themePresetsApi.themePaletteKey(settings, nativeMaterialState.colorScheme);
-  applyThemeColors(themePresetsApi.themePalette(settings, paletteKey));
-  applyVendorColorOverrides(settings?.vendorColors);
+  const theme = themePresetsApi.themePalette(settings, paletteKey);
+  applyThemeColors(theme);
+  const colorsChanged = applyVendorColorOverrides(settings?.vendorColors, theme);
+  if (colorsChanged && state.overview) {
+    lastWorkStructureSig = '';
+    hideTooltip();
+    render();
+  }
   els.body.classList.toggle('flat', settings?.dashboardBackdrop === 'solid');
   els.body.classList.toggle('desktop-mode', settings?.dashboardWindowBehavior === 'desktop');
   skylineController?.refreshTheme?.();
@@ -587,9 +593,8 @@ function applyThemeColors(overrides) {
   }
 }
 
-function applyVendorColorOverrides(overrides) {
-  const merged = themePresetsApi.mergeVendorColors(BRAND_VENDOR_COLORS, overrides);
-  charts.applyVendorColors(merged);
+function applyVendorColorOverrides(overrides, theme) {
+  return charts.applyVendorPalette(themePresetsApi.vendorPalette(BRAND_VENDOR_COLORS, overrides, theme));
 }
 
 function formatCompact(value) {
@@ -809,13 +814,7 @@ function populateRangeSelect() {
 }
 
 function displayColor(hex) {
-  const m = /^#([0-9a-fA-F]{6})$/.exec(String(hex || ''));
-  if (!m) return hex || '#6ab4f0';
-  const r = parseInt(m[1].slice(0, 2), 16), g = parseInt(m[1].slice(2, 4), 16), b = parseInt(m[1].slice(4, 6), 16);
-  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  if (lum >= 42) return hex;
-  const lift = (c) => Math.round(c + (205 - c) * 0.62);
-  return `rgb(${lift(r)}, ${lift(g)}, ${lift(b)})`;
+  return hex || '#6ab4f0';
 }
 
 function colorFor(key) {
@@ -894,16 +893,31 @@ function renderLegend(model, daily) {
   const rows = (model.keys || []).map((k) => ({ key: k, value: totals[k] || 0 }))
     .filter((r) => r.value > 0)
     .sort((a, b) => b.value - a.value);
+  // A range or metric change can remove the pinned series entirely.
+  if (state.soloKey != null && !rows.some(row => row.key === state.soloKey)) state.soloKey = null;
   withPreservedFocus(els.legend, '.dash-legend-row[data-legend-key]', (r) => r.dataset.legendKey || '', () => {
     els.legend.innerHTML = rows.map((r) => {
-      const soloCls = state.soloKey === r.key ? ' is-solo' : (state.soloKey && state.soloKey !== r.key ? ' is-dimmed' : '');
-      return `<div class="dash-legend-row${soloCls}" data-legend-key="${escapeHtml(r.key)}" tabindex="0" role="button">`
+      const selected = state.soloKey === r.key;
+      const soloCls = selected ? ' is-solo' : (state.soloKey ? ' is-dimmed' : '');
+      return `<div class="dash-legend-row${soloCls}" data-legend-key="${escapeHtml(r.key)}" tabindex="0" role="button" aria-pressed="${selected}">`
         + `<span class="dash-legend-name"><span class="dash-legend-swatch" data-c="${colorFor(r.key)}"></span>${escapeHtml(r.key)}</span>`
         + `<span class="dash-legend-val">${state.trendMetric === 'cost' ? formatCost(r.value) : formatCompact(r.value)}</span>`
         + `<span class="dash-legend-pct">${(r.value / grand * 100).toFixed(1)}%</span>`
         + `</div>`;
     }).join('');
     applySwatchColors(els.legend);
+    const highlight = key => {
+      els.chart.querySelectorAll('.bar-seg').forEach(seg => {
+        seg.classList.toggle('is-dimmed', key != null && seg.dataset.series !== key);
+      });
+    };
+    // A refresh can remove the hovered row without firing mouseleave.
+    // Handle gaps on the persistent legend even when the SVG is reused.
+    els.legend.onmouseover = event => {
+      const row = event.target.closest('.dash-legend-row');
+      if (!row || !row.contains(event.relatedTarget)) highlight(row?.dataset.legendKey ?? state.soloKey);
+    };
+    els.legend.onmouseleave = () => highlight(state.soloKey);
     els.legend.querySelectorAll('.dash-legend-row').forEach((row) => {
       row.addEventListener('click', () => {
         const key = row.dataset.legendKey;
@@ -1155,17 +1169,13 @@ function renderTrends(daily) {
   const model = charts.dailyBarsChart(daily, { width: w, height: h, gap: 0.3, stackBy: state.stackBy, metric, ...pad });
   state.chartModel = model; state.chartKind = 'bars';
   const every = axisEvery(model.bars);
-  const html = charts.barsChartSvg(model, { colorFor, yTicks: 4, formatTick: formatAxisTick, axisLabel: (bar, i) => (i % every === 0 ? shortDate(bar.label) : '') });
+  const html = charts.barsChartSvg(model, { colorFor, separateMatching: true, highlightKey: state.soloKey, yTicks: 4, formatTick: formatAxisTick, axisLabel: (bar, i) => (i % every === 0 ? shortDate(bar.label) : '') });
   const fromZero = entryMotion || state.motion === 'series' || previousKind !== 'bars';
   let previousGeometry;
   const captureBars = animate && !fromZero
     ? () => { previousGeometry = captureGeometry(els.chart, '.bar-stack[data-motion-key]'); }
     : undefined;
   const changed = patchDashboardMarkup(els.chart, html, captureBars);
-  const soloColor = state.soloKey ? colorFor(state.soloKey) : '';
-  els.chart.querySelectorAll('.bar-seg').forEach((seg) => {
-    seg.classList.toggle('is-dimmed', Boolean(soloColor && seg.getAttribute('fill') !== soloColor));
-  });
   if (animate && (changed || entering)) animateBarGeometry(previousGeometry, { fromZero });
 }
 

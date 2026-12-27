@@ -2404,6 +2404,8 @@ test('period cards expose an accessible tools and models switch', () => {
   assert.doesNotMatch(card, /button\.addEventListener\('click'/);
   assert.match(card, /state\.breakdownMode = mode;\s+renderBubble\(state\.payload\);/);
   assert.match(card, /modelVendorFor\(model\.model\) \|\| 'token-monitor'/);
+  assert.match(card, /meter\.style\.background = colorWithAlpha\(entry\.color, 0\.16\)/);
+  assert.doesNotMatch(card, /fill\.style\.opacity\s*=/);
   assert.match(card, /t\('dashboard\.tooltip\.unclassified'\)/);
   assert.doesNotMatch(card, /edgeDock\.more(?:Models|Clients)/);
   const bubble = dock.slice(dock.indexOf('function clampBreakdownList('), dock.indexOf('// ---- Wiring'));

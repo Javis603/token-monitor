@@ -24,7 +24,7 @@
 
   function createNotchRenderer({ document, window, bridge, state, root, shapeLayer, contentLayer, shared }) {
     const {
-      el, t, appearance, prefersReducedMotion, providerLabel, limitProviderColor, readableColor, limitAccountTitle,
+      el, t, appearance, prefersReducedMotion, providerLabel, limitProviderColor, limitAccountTitle,
       markNode, hasMask, providerCellNode, formatTokens, formatCardTokens, formatBreakdownTokens, formatCost, usageCostNode, formatRate, overflowText, limitWindowsView,
       captureRingResetMotion, animateRingResets, updateShape, ensureRefreshButton, paintRefreshButton, resetRefreshVisit, pluginHost, pluginContent
     } = shared;
@@ -41,7 +41,7 @@
     const panelApi = window.TokenMonitorNotchPanel;
     const panel = panelApi.createNotchPanel({ document, window, el, t, state, bridge, shared: {
       markNode, hasMask, providerLabel, limitProviderColor, formatTokens, formatCardTokens, formatBreakdownTokens, formatCost, usageCostNode, formatRate,
-      appearance, prefersReducedMotion, ensureRefreshButton, readableColor, limitAccountTitle, overflowText, limitWindowsView, pluginHost, pluginContent
+      appearance, prefersReducedMotion, ensureRefreshButton, limitAccountTitle, overflowText, limitWindowsView, pluginHost, pluginContent
     } });
 
     // ---- Top notch ------------------------------------------------------------

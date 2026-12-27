@@ -25,7 +25,7 @@ const {
   defaultFollowSystemAppearance,
   themePaletteKey,
   themePalette,
-  mergeVendorColors,
+  vendorPalette,
   orderedVendorIds,
   vendorLabel
 } = require('../../src/electron/renderer/themePresets');
@@ -294,18 +294,18 @@ test('chart preview, invalid input and reset share one isolated palette mapping'
   }
 });
 
-test('mergeVendorColors overrides brand defaults, ignoring junk', () => {
+test('plugin palette overrides brand defaults, ignoring junk', () => {
   const brand = { claude: '#cc7c5e', codex: '#49a3b0', default: '#6ab4f0' };
-  assert.deepEqual(mergeVendorColors(brand, {}), brand);
+  assert.deepEqual(vendorPalette(brand, {}).providerColors, brand);
   assert.deepEqual(
-    mergeVendorColors(brand, { claude: '#000000', unknown: '#fff000', codex: 'bad' }),
+    vendorPalette(brand, { claude: '#000000', unknown: '#fff000', codex: 'bad' }).providerColors,
     { claude: '#000000', codex: '#49a3b0', default: '#6ab4f0' }
   );
 });
 
 test('empty overrides resolve to exactly the live brand colours', () => {
-  assert.deepEqual(mergeVendorColors(clientColors, {}), clientColors);
-  assert.deepEqual(mergeVendorColors(clientColors, undefined), { ...clientColors });
+  assert.deepEqual(vendorPalette(clientColors, {}).providerColors, clientColors);
+  assert.deepEqual(vendorPalette(clientColors, undefined).providerColors, { ...clientColors });
 });
 
 test('orderedVendorIds covers every brand key once, tracked first, default last', () => {
@@ -330,4 +330,44 @@ test('every non-default brand vendor has a display label', () => {
 test('Kimi usage and limits share one vendor color entry', () => {
   assert.equal(VENDOR_ORDER.filter((id) => id === 'kimi').length, 1);
   assert.equal(clientColors.kimi, '#16191e');
+});
+
+test('neutral vendor marks below 3:1 use readable theme ink unless explicitly pinned', () => {
+  const brand = { cursor: '#000000', opencode: '#000000', copilot: '#000000', goose: '#FFFFFF', claude: '#cc7c5e' };
+  const dark = vendorPalette(brand, {}, { bg: '#121212', text: '#ecebe8' });
+  assert.deepEqual(dark.colors, { ...brand, cursor: '#ecebe8', opencode: '#ecebe8', copilot: '#ecebe8' });
+  const light = vendorPalette(brand, { copilot: '#aa3377' }, { bg: '#ffffff', text: '#1f1e1c' });
+  assert.deepEqual(light.colors, { ...brand, goose: '#1f1e1c', copilot: '#aa3377' });
+  assert.equal(vendorPalette(brand, {}, { bg: '#ffffff', text: '#ffffff' }).colors.goose, '#000000');
+  assert.equal(brand.cursor, '#000000');
+  // Against white, #949494 is just above 3:1 and #959595 just below.
+  const edge = { bright: '#959595', dark: '#949494', pinned: '#959595' };
+  const palette = vendorPalette(edge, { pinned: '#959595' }, { bg: '#ffffff', text: '#cccccc' });
+  assert.deepEqual(palette.colors, { ...edge, bright: '#000000' });
+  assert.equal(palette.resolveFallback(edge.bright), palette.colors.bright);
+  assert.equal(palette.resolveFallback(edge.dark), edge.dark);
+});
+
+test('low-contrast default hues stay distinct in light and dark themes', () => {
+  const brand = { codex: '#49a3b0', qoder: '#2ADB5C', cohere: '#39594d' };
+  const light = vendorPalette(brand, {}, { bg: '#ffffff', text: '#1f1e1c' });
+  assert.deepEqual(light.colors, { codex: '#459ba7', qoder: '#20a445', cohere: '#39594d' });
+  const dark = vendorPalette(brand, {}, { bg: '#121212', text: '#ecebe8' });
+  assert.deepEqual(dark.colors, { ...brand, cohere: '#4d6a5f' });
+  const { fallbackModelColors } = require('../../src/electron/renderer/usageCharts');
+  assert.equal(new Set(fallbackModelColors.map(light.resolveFallback)).size, fallbackModelColors.length);
+});
+
+test('explicit vendor colours survive theme changes even when equal to defaults, until reset', () => {
+  const brand = { cursor: '#000000', copilot: '#000000', opencode: '#000000', goose: '#FFFFFF' };
+  const custom = { cursor: '#000000', copilot: '#08081B', goose: '#FFFFFF' };
+  for (const { colors } of THEME_PRESETS) {
+    const palette = vendorPalette(brand, custom, colors).colors;
+    assert.equal(palette.cursor, '#000000');
+    assert.equal(palette.copilot, '#08081b');
+    assert.equal(palette.goose, '#ffffff');
+    const reset = vendorPalette(brand, { cursor: 'invalid' }, colors).colors;
+    assert.equal(reset.cursor, palette.opencode);
+    assert.equal(vendorPalette(brand, {}, colors).colors.cursor, palette.opencode);
+  }
 });
