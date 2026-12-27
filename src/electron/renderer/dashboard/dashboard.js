@@ -3466,8 +3466,10 @@ function closeDrawer({ restoreFocus = true } = {}) {
     try { els.drawer.hidePopover(); } catch (_) {}
   }
   els.drawerScrim?.classList.add('hidden');
-  if (restoreFocus && focusDate && state.tab === 'activity' && state.stageView === '2d') {
-    els.heatmap?.querySelector(`${HEATMAP_DAY_SELECTOR}[data-d="${focusDate}"][tabindex]`)?.focus({ preventScroll: true });
+  if (restoreFocus && focusDate && state.tab === 'activity' && state.stageView === '2d'
+    && els.heatmap?.querySelector(`${HEATMAP_DAY_SELECTOR}[data-d="${focusDate}"][tabindex]`)) {
+    // Move the single tab stop with focus after previewing another day.
+    syncHeatmapKeyboard(focusDate).focus({ preventScroll: true });
   }
   // After a save the pane redraws on the next frame; the control is found then.
   if (restoreFocus && opener && state.tab === 'subscriptions') {
@@ -3875,7 +3877,13 @@ function openDrawer(payload) {
     els.drawerSubtitle.textContent = '';
     const previous = fixedPeriodRangesApi.dayKeyAddDays(day.date, -1);
     const next = fixedPeriodRangesApi.dayKeyAddDays(day.date, 1);
-    const move = date => openDrawer({ ...payload, day: previewDay(date) });
+    // A keyboard preview returns focus to the last day it showed, when that cell exists.
+    const move = date => openDrawer({
+      ...payload,
+      day: previewDay(date),
+      returnHeatmapDate: payload.returnHeatmapDate && els.heatmap?.querySelector(`${HEATMAP_DAY_SELECTOR}[data-d="${date}"]`)
+        ? date : payload.returnHeatmapDate
+    });
     const back = els.drawer.querySelector('[data-preview-back]');
     const forward = els.drawer.querySelector('[data-preview-forward]');
     back.setAttribute('aria-label', t('dashboard.day.previous'));
