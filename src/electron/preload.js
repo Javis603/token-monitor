@@ -57,6 +57,12 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   getServiceStatus: (options) => ipcRenderer.invoke('serviceStatus:get', options),
   getCodexResetForecast: (options) => ipcRenderer.invoke('codexResetForecast:get', options),
   openDashboard: () => ipcRenderer.invoke('dashboard:open'),
+  openDashboardDay: (day) => ipcRenderer.invoke('dashboard:open', day),
+  onDashboardDay: (callback) => {
+    const listener = (_event, day) => callback(day);
+    ipcRenderer.on('dashboard:day', listener);
+    return () => ipcRenderer.removeListener('dashboard:day', listener);
+  },
   getDashboardHistory: (options) => ipcRenderer.invoke('dashboard:getHistory', options),
   getSyncedFixedPeriod: (...args) => ipcRenderer.invoke('stats:fixedPeriod', ...args),
   onDashboardLiveRates: (callback) => {

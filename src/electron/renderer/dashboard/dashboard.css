@@ -279,6 +279,9 @@ body.desktop-mode .dash-header { -webkit-app-region: no-drag; }
 .dash-header-center > :not(.is-off) {
   -webkit-app-region: no-drag;
 }
+#daySelect { flex: none; align-items: center; font-size: calc(12px * var(--ui-text-scale, 1)); font-variant-numeric: tabular-nums; }
+#daySelect button { font-size: calc(16px * var(--ui-text-scale, 1)); }
+#daySelect button:disabled { opacity: .4; }
 .dash-period-seg {
   min-width: 0;
   overflow-x: auto;

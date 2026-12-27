@@ -642,3 +642,34 @@ test('shared sessions leave both scanned devices incomplete when a peer has no H
     assert.equal(view.sessionsIncomplete, true);
   }
 });
+
+test('a selected day requests one published slice per device across a midnight rollover', async () => {
+  const sources = [publishedDevice('awake', day), publishedDevice('asleep', lastDay)];
+  const { result, reads } = await resolvePublished(lastDay, sources);
+  assert.equal(result.detailsAvailable, true);
+  assert.equal(result.period.totalTokens, 20);
+  assert.equal(result.period.sessions['claude:awake'].totalTokens, 10);
+  assert.equal(result.period.sessions['claude:asleep'].totalTokens, 10);
+  assert.deepEqual(reads.map(read => read.slice(1, 3)), [[lastDay, lastDay], [lastDay, lastDay]]);
+});
+
+test('local day IPC reads only the requested snapshot slice and respects title privacy', async () => {
+  const source = fs.readFileSync(require.resolve('../../src/electron/main'), 'utf8');
+  const stats = { periods: {} };
+  const slice = period('local', 12);
+  slice.sessions['claude:local'].title = 'private';
+  const read = vm.runInNewContext(source.slice(source.indexOf('async function getSyncedFixedPeriod('),
+    source.indexOf('async function resolveAllTimeProjects(')) + '\ngetSyncedFixedPeriod;', {
+    mode: 'local', hubModeGeneration: 1, fixedPeriodRangesApi, localStats: stats,
+    localDevice: { dailySessionPeriods: { [lastDay]: slice } },
+    settings: { sessionTitlesEnabled: false },
+    rendererSnapshots: { get: id => id === 1 ? stats : null },
+    withoutSessionTitleStats: require('../../src/electron/sessionTitleDisplay').withoutSessionTitleStats,
+    projectModelAliasStats: require('../../src/electron/modelAliasPresentation').projectModelAliasStats
+  });
+  const result = await read(1, 1, lastDay);
+  assert.equal(result.sessions['claude:local'].totalTokens, 12);
+  assert.equal(JSON.stringify(result).includes('private'), false);
+  assert.equal(await read(2, 1, lastDay), null);
+  assert.equal(await read(1, 1, '2020-01-01'), null);
+});

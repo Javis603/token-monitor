@@ -764,7 +764,7 @@ function saveDashboardSettings(patchOrRead, { shortcut = false } = {}) {
 function populatePeriodSelect() {
   if (!els.periodSelect) return;
   const periods = dashboardPeriodTabs(state.settings);
-  const selectionChanged = !periods.includes(state.periodKey);
+  const selectionChanged = !fixedPeriodRangesApi.isDay(state.periodKey) && !periods.includes(state.periodKey);
   if (selectionChanged) state.periodKey = periods.includes(state.settings.defaultUsageRange)
     ? state.settings.defaultUsageRange
     : periods[0];
@@ -4423,6 +4423,12 @@ function ensureSyncedSessionPages(targetPeriodKey = state.periodKey) {
       }
       const devicesOnly = result?.status === 'devicesOnly';
       if (derived && result?.period && (result.status === 'ready' || devicesOnly)) {
+        if (fixedPeriodRangesApi.isDay(periodKey)) {
+          if (state.periodKey !== periodKey) return;
+          for (const previous of syncedSessionPagesByPeriod.keys()) {
+            if (previous !== periodKey && fixedPeriodRangesApi.isDay(previous)) syncedSessionPagesByPeriod.delete(previous);
+          }
+        }
         // Preserve a complete projection through a temporary failure. Partial totals
         // are still useful on a cold load, and the next refresh can retry this revision.
         if (result.detailsAvailable !== true && existing?.detailsAvailable && existing.calendarKey === calendarKey) return;
@@ -4807,6 +4813,36 @@ function renderRecap() {
   recapController.setActive(!document.hidden && state.tab === 'recap');
 }
 
+let localDayRead = null;
+
+function statsForDay(stats, day) {
+  if (!fixedPeriodRangesApi.isDay(day) || !stats?.snapshot || isSyncedStatsContext(stats)) {
+    localDayRead = null;
+    return stats;
+  }
+  const { id, source } = stats.snapshot;
+  const key = JSON.stringify([source, id, day]);
+  if (localDayRead?.key !== key) {
+    const request = localDayRead = { key, period: null };
+    window.tokenMonitor.getSyncedFixedPeriod(id, source, day).then(period => {
+      if (localDayRead !== request || state.periodKey !== day || !period) return;
+      request.period = period;
+      render();
+    }).catch(() => {});
+  }
+  const period = localDayRead.period;
+  if (!period) return stats;
+  // Deleted records may survive in History beyond the scanner's coverage.
+  const retained = state.history?.daily?.find(row => row.date === day);
+  if (day !== stats.periodWindows?.today?.key
+    && (retained?.tokens > period.totalTokens || retained?.cost > period.costUsd + 0.0000005)) return stats;
+  return {
+    ...stats,
+    periods: { ...stats.periods, [day]: period },
+    nativeRangeWindows: { ...stats.nativeRangeWindows, [day]: { start: day, end: day } }
+  };
+}
+
 function renderNow() {
   const nextFixedPeriodExpiryAt = revalidateSyncedPeriodOnRender();
   const sample = rateHistory ? deviceRateTracker?.getSample?.() || null : null;
@@ -4824,7 +4860,7 @@ function renderNow() {
   }
   const overview = modelApi?.buildScopedOverview?.({
     stats: state.periodKey === 'allTime' && state.stats?.allTimeProjectRevisions && readAllTimeProjects
-      ? readAllTimeProjects(state.stats, state.settings) : state.stats,
+      ? readAllTimeProjects(state.stats, state.settings) : statsForDay(state.stats, state.periodKey),
     history: state.history,
     periodKey: state.periodKey,
     selectedDeviceId: state.selectedDeviceId,
@@ -4893,6 +4929,18 @@ function renderNow() {
     const periodOff = ['subscriptions', 'recap', 'leaderboard'].includes(state.tab);
     els.periodSelect.classList.toggle('is-off', periodOff);
     els.periodSelect.inert = periodOff;
+    const day = state.periodKey;
+    const showDay = fixedPeriodRangesApi.isDay(day);
+    daySelect.classList.toggle('is-off', periodOff);
+    daySelect.inert = periodOff;
+    daySelect.classList.toggle('hidden', !showDay);
+    if (showDay) {
+      const time = daySelect.querySelector('time');
+      if (time.textContent !== day) time.textContent = time.dateTime = day;
+      dayBack.setAttribute('aria-label', fixedPeriodRangesApi.dayKeyAddDays(day, -1));
+      dayForward.setAttribute('aria-label', fixedPeriodRangesApi.dayKeyAddDays(day, 1));
+      dayForward.disabled = day >= fixedPeriodRangesApi.localDayKey();
+    }
   }
 
   syncSegmentSelection(els.modeBtns, 'mode', state.mode);
@@ -5567,11 +5615,14 @@ async function boot() {
     const streamStatus = await window.tokenMonitor.getStreamStatus?.();
     if (streamSourceGeneration === statsSourceGeneration && streamStatus?.mode) state.statsMode = streamStatus.mode;
   } catch (_) {}
-  if (new URLSearchParams(window.location.search).get('recap') === 'play') playRecap();
+  state.pendingDay ||= new URLSearchParams(window.location.search).get('day');
+  if (state.pendingDay) selectDay(state.pendingDay, true);
+  else if (new URLSearchParams(window.location.search).get('recap') === 'play') playRecap();
   else render();
   document.fonts?.ready?.then?.(() => syncAllSegIndicators({ animate: false })).catch(() => {});
   await refresh();
   dashboardReady = true;
+  if (state.pendingDay && state.pendingDay !== state.periodKey) selectDay(state.pendingDay, true);
   window.tokenMonitor.dashboard.ready();
 }
 
@@ -5887,6 +5938,27 @@ function playRecap() {
   openTab('recap');
 }
 window.tokenMonitor.recap?.onPlay(playRecap);
+
+const daySelect = document.getElementById('daySelect');
+const dayBack = document.getElementById('dayBack');
+const dayForward = document.getElementById('dayForward');
+
+function selectDay(day, fromWidget = false) {
+  if (!fixedPeriodRangesApi.isDay(day)) return;
+  closeDrawer({ restoreFocus: false });
+  if (fromWidget) state.selectedDeviceId = 'all';
+  state.periodKey = day;
+  syncSegmentSelection(els.periodSelect.querySelectorAll('[data-period]'), 'period', day);
+  syncSegIndicator(els.periodSelect);
+  ensureSyncedSessionPages();
+  openTab('activity');
+}
+dayBack.addEventListener('click', () => selectDay(fixedPeriodRangesApi.dayKeyAddDays(state.periodKey, -1)));
+dayForward.addEventListener('click', () => selectDay(fixedPeriodRangesApi.dayKeyAddDays(state.periodKey, 1)));
+window.tokenMonitor.onDashboardDay?.(day => {
+  state.pendingDay = day;
+  if (dashboardReady) selectDay(day, true);
+});
 
 function updateTrendSelection() {
   hideTooltip();

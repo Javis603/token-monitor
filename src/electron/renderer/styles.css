@@ -5780,6 +5780,11 @@ input.tm-ui-input:focus,
   display: block;
   overflow: visible;
 }
+.home-activity-scroll:focus-visible [data-day-focus] {
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+
 .home-activity-canvas .heat {
   fill: rgba(var(--overlay-rgb), 0.03);
   stroke: none;

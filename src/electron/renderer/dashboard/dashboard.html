@@ -24,6 +24,11 @@
         </div>
 
         <div class="dash-header-center">
+          <div id="daySelect" class="seg dash-period-seg hidden">
+            <button type="button" class="seg-btn" id="dayBack">‹</button>
+            <time aria-live="polite"></time>
+            <button type="button" class="seg-btn" id="dayForward">›</button>
+          </div>
           <div id="periodSelect" class="seg dash-period-seg" role="group" aria-label="Period"></div>
           <nav class="dash-tabs" aria-label="Dashboard views">
             <button id="activityTab" type="button" class="dash-tab active" data-tab="activity" data-i18n="dashboard.tab.activity">Overview</button>
