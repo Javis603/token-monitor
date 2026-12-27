@@ -135,9 +135,7 @@ test('long handles keep their full spelling and missing avatars use the initial'
   assert.doesNotMatch(svg, /undefined|NaN/);
 });
 
-test('a canonical profile GET renders a cacheable PNG with the bundled renderer and fonts', {
-  skip: !existsSync(font) && 'requires npm ci in leaderboard/'
-}, async (t) => {
+function registerAssets(t) {
   // Match Wrangler's asset module types while running the real renderer in Node.
   const hooks = registerHooks({
     load(url, context, next) {
@@ -151,6 +149,37 @@ test('a canonical profile GET renders a cacheable PNG with the bundled renderer 
     }
   });
   t.after(() => hooks.deregister());
+}
+
+test('profile cards mask the App artwork in white for every tracked tool', async (t) => {
+  registerAssets(t);
+  const { CLIENT_IDS } = require('../../src/shared/clientCatalog.js');
+  const { ROW_ICON_MASKS } = require('../../src/shared/vendorPresentation.js');
+  const { iconFile, cardStats, cardSvg } = await load('profileCard.js');
+  const marks = await load('profileIcons.js');
+  for (const id of CLIENT_IDS) {
+    const file = ROW_ICON_MASKS[id];
+    assert.equal(iconFile(id), file);
+    assert.equal(marks[file], readFileSync(path.resolve(__dirname, '../../assets/icons', file + '.svg'), 'utf8'), id);
+  }
+  assert.equal(iconFile('other'), null);
+  const detail = {
+    login: 'example', today: '2026-12-27', periods: { tokens: {} }, totals: { tokens: 100, cost: 0 },
+    days: [['2026-12-27', 100, 0, 1, [['claude', 60], ['antigravity', 40]]]]
+  };
+  const icons = { claude: 'claude.svg', antigravity: 'antigravity.svg' };
+  const svg = cardSvg(detail, cardStats(detail), { logo: '', icons });
+  for (const [i, file] of Object.values(icons).entries()) {
+    assert.ok(svg.includes(`<mask id="tool${i}" mask-type="alpha"><image`));
+    assert.ok(svg.includes(`href="${file}"`));
+    assert.ok(svg.includes(`fill="#fff" mask="url(#tool${i})"`));
+  }
+});
+
+test('a canonical profile GET renders a cacheable PNG with the bundled renderer and fonts', {
+  skip: !existsSync(font) && 'requires npm ci in leaderboard/'
+}, async (t) => {
+  registerAssets(t);
   if (!Uint8Array.prototype.toBase64) {
     Uint8Array.prototype.toBase64 = function () { return Buffer.from(this).toString('base64'); };
     t.after(() => { delete Uint8Array.prototype.toBase64; });

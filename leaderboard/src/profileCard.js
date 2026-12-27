@@ -1,6 +1,11 @@
 // @ts-check
 import catalog from '../../src/shared/clientCatalog.js';
+import vendors from '../../src/shared/vendorPresentation.js';
 import { addDays } from './dates.js';
+
+export function iconFile(id) {
+  return Object.hasOwn(vendors.ROW_ICON_MASKS, id) ? vendors.ROW_ICON_MASKS[id] : null;
+}
 
 const MONTHS = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
 
@@ -135,7 +140,11 @@ export function cardSvg(detail, stats, { avatar, logo, icons, characters, font =
     ${text(276, 372, 23, '·  Last 12 months', muted)}
     ${tools.map(({ id, name, percent }, i) => {
       const x = 1136 - (tools.length - i) * toolWidth + 22;
-      const icon = Object.hasOwn(icons, id) ? image(x, 349, 27, icons[id]) : `<circle cx="${x + 13}" cy="362" r="7" fill="#86bcdf"/>`;
+      // Use the silhouette, like the App's row masks, even for multicolour artwork.
+      const icon = Object.hasOwn(icons, id)
+        ? `<mask id="tool${i}" mask-type="alpha">${image(x, 349, 27, icons[id])}</mask>`
+          + `<rect x="${x}" y="349" width="27" height="27" fill="#fff" mask="url(#tool${i})"/>`
+        : `<circle cx="${x + 13}" cy="362" r="7" fill="#86bcdf"/>`;
       return icon + text(x + 36, 371, Math.min(23, (toolWidth - 132) / (.65 * name.length)), name)
         + text(x + toolWidth - 24, 371, 23, percent + '%', muted, 500, 'end');
     }).join('')}
