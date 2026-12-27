@@ -175,6 +175,8 @@ function usageOf({ t, c, m }, [input, output, cacheRead, cacheWrite, unclassifie
   };
 }
 
+const BY_ID = "FROM accounts WHERE id = ? AND status = 'ok'";
+
 export async function getBoard(url, db, now) {
   const period = checkPeriod(url.searchParams.get('period') || 'month');
   const sort = checkSort(url.searchParams.get('sort') || 'tokens');
@@ -248,15 +250,11 @@ export async function githubProfile(id) {
   return new Response(null, { status: 302, headers: { location: `https://github.com/${user.login}`, 'cache-control': 'no-store' } });
 }
 
-export async function getPerson(target, db, now) {
-  // Only shared links start with a login. Never guess between accounts
-  // that still have the same saved login, even if one is hidden.
-  const id = typeof target === 'number' ? '?' : '(SELECT MIN(id) FROM accounts WHERE login_key = ? HAVING COUNT(*) = 1)';
-  const match = `FROM accounts WHERE id = ${id} AND status = 'ok'`;
-  // Resolve both reads in the same snapshot, including the login lookup.
-  const [{ results: [account] }, usage] = await db.batch([`${PERSON}, trend, all_time, created_at ${match}`,
-    `source, month, data FROM usage WHERE account_id = (SELECT id ${match})`]
-    .map(query => db.prepare(`SELECT ${query}`).bind(target)));
+export async function getPerson(id, db, now) {
+  // Together, so usage that is held back meanwhile does not show.
+  const [{ results: [account] }, usage] = await db.batch([`${PERSON}, trend, all_time, created_at ${BY_ID}`,
+    `source, month, data FROM usage WHERE account_id = (SELECT id ${BY_ID})`]
+    .map(query => db.prepare(`SELECT ${query}`).bind(id)));
   if (!account || account.by_month === '{}') throw new HttpError(404, 'not_found');
   const { boards } = await readRankings(db, SORTS.flatMap(sort => PERIODS.map(period =>
     peopleQuery(db, period, sort, [account.id]))));
