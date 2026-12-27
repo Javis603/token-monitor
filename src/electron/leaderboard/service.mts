@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import leaderboardModel from '../../shared/leaderboardModel.js';
 import { signIn } from './login.mts';
 import { UNSURE, allTimeTypes, buildDay, deviceSource, markSent, markUnsure, modelUsage, planUpload } from './payload.mts';
@@ -126,16 +127,19 @@ export function createLeaderboardService(options: ServiceOptions) {
     });
   }
 
-  // The widget and Dashboard can ask at the same time. Share only the
-  // in-flight, parsed public response. Never retain a settled result here.
-  const publicReads = new Map<string, Promise<any>>();
+  // Batch simultaneous requests only until dispatch. A later window must
+  // not join a snapshot taken before an account was removed.
+  const queuedReads = new Map<string, Promise<any>>();
   function readPublic(path: string, refresh = false) {
     // A manual refresh after a removal must start a new read.
     if (refresh) return call(path, { authorized: false });
-    const held = publicReads.get(path);
+    const held = queuedReads.get(path);
     if (held) return held;
-    const pending = call(path, { authorized: false }).finally(() => publicReads.delete(path));
-    publicReads.set(path, pending);
+    const pending = nextTurn().then(() => {
+      queuedReads.delete(path);
+      return call(path, { authorized: false });
+    });
+    queuedReads.set(path, pending);
     return pending;
   }
 

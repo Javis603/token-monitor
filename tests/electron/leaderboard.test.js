@@ -257,7 +257,7 @@ test('only an explicit refresh asks for an uncached ranking', async (t) => {
   assert.deepEqual(store.reads.map(path => new URL(path, ORIGIN).searchParams.get('refresh')), [null, '1']);
 });
 
-test('windows share only ordinary pending public reads with the same URL, including failures', async (t) => {
+test('windows batch identical ordinary public reads before dispatch, including failures', async (t) => {
   const { app, store } = await createApp(t);
   const query = { period: 'month', sort: 'tokens' };
   const force = { ...query, refresh: true };
@@ -270,6 +270,20 @@ test('windows share only ordinary pending public reads with the same URL, includ
   store.answer = null;
   await app.board(query);
   assert.equal(store.reads.length, 6);
+});
+
+test('a returning window cannot join a snapshot already taken before a removal', async (t) => {
+  const { app, store } = await createApp(t);
+  const sent = Promise.withResolvers();
+  const old = Promise.withResolvers();
+  store.answer = () => { sent.resolve(); return old.promise; };
+  const query = { period: 'month', sort: 'tokens' };
+  const first = app.board(query);
+  await sent.promise;
+  store.answer = () => Response.json({ version: 3, rows: [] });
+  const returning = app.board(query);
+  old.resolve(Response.json({ version: 2, rows: [{ id: 1 }] }));
+  assert.deepEqual((await Promise.all([first, returning])).map(board => board.version), [2, 3]);
 });
 
 test('a list older than the own place is read again from the same ranking', async (t) => {

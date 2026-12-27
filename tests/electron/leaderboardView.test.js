@@ -452,21 +452,13 @@ test('a removal with unchanged build time cannot roll back a list or mix in an o
   const older = { ...board, version: 2, rows: [{ id: 70, rank: 70 }] };
   const reads = [];
   const read = async force => { reads.push(force); return older; };
-  await assert.rejects(readPublished(read, board, false, () => 20), /Older leaderboard version/);
+  await assert.rejects(readPublished(read, board, false), /Older leaderboard version/);
   assert.deepEqual(reads, [false, true]);
   reads.length = 0;
   const result = await withNearby(board, 70, assert.fail, read);
   assert.deepEqual(reads, [false, true]);
   assert.deepEqual(result.near, []);
   assert.equal(result.nearComplete, false);
-});
-
-test('an overdue build still publishes a removal if the bypass fails or regresses', async () => {
-  const held = { version: 2, builtAt: 1, at: 1 };
-  const newer = { ...held, version: 3 };
-  for (const retry of [async () => held, async () => { throw new Error('offline'); }]) {
-    assert.equal(await readPublished(async force => force ? retry() : newer, held, false, () => 90_000), newer);
-  }
 });
 
 test('a refresh older than the public page cannot bring a removed row back', async () => {
@@ -525,6 +517,15 @@ test('Following and Nearby track removals even when the publication time stays f
   const count = page.reads.length;
   await select(2);
   assert.deepEqual(page.reads.slice(count), [['following', false]]);
+});
+
+test('Following from an older Worker can match a rank by build time and population', async () => {
+  const board = { builtAt: 10, people: 80, rows: [] };
+  for (const people of [80, 79]) {
+    const mine = { ...board, version: 3, people, rows: [{ id: 70, rank: 70 }] };
+    const result = await withNearby(board, null, assert.fail, async () => mine);
+    assert.deepEqual(result.near, people === 80 ? mine.rows : []);
+  }
 });
 
 test('the first page supplies the headline and Nearby only fetches missing neighbours', async (t) => {
@@ -596,6 +597,20 @@ test('a slow rank refresh cannot delay a removal or overwrite newly appended row
   assert.equal(page.rows().length, 99);
 });
 
+test('finding the reader on page two cannot discard a newer first page with a removal', async (t) => {
+  const corrected = Promise.withResolvers();
+  const page = await openBoard(t, { me: 80, respond: ({ scope, rows, refresh }) => {
+    if (scope === 'near') return { version: 3, builtAt: 1e6, people: 119, rows };
+    if (refresh) return corrected.promise.then(() => ({ version: 3, builtAt: 1e6, people: 119, rows: rows.slice(1) }));
+    return { version: 2, builtAt: 1e6, people: 120, rows };
+  } });
+  await page.scrollOn();
+  assert.equal(page.rows().length, 100);
+  corrected.resolve();
+  await page.settle();
+  assert.match(page.rows()[0].textContent, /dev-2/);
+});
+
 test('Nearby can refresh after its rank arrived during an All page request', async (t) => {
   const rank = Promise.withResolvers();
   const second = Promise.withResolvers();
@@ -646,20 +661,23 @@ test('a cached ranking only has the remainder of its minute on return', async (t
   assert.deepEqual(page.offsets, [0, 0]);
 });
 
-test('an overdue build refreshes on return without repeating the same uncached request on focus', async (t) => {
-  const page = await openBoard(t, { age: 90_000 });
-  const builtAt = page.time - 90_000;
-  page.respond = ({ rows }) => ({ version: 2, builtAt, rows, people: 120 });
+test('an overdue removal appears without a second request and allows a retry after five seconds', async (t) => {
+  const page = await openBoard(t);
+  const builtAt = page.time;
+  page.reads.length = 0;
+  page.time += 90_000;
+  page.respond = ({ rows }) => ({ version: 3, builtAt, rows: rows.slice(1), people: 119 });
   const focus = () => page.document.defaultView.dispatchEvent(new Event('focus'));
   focus();
   await page.settle();
+  assert.match(page.rows()[0].textContent, /dev-2/);
   focus();
   await page.settle();
-  assert.deepEqual(page.offsets, [0, 0]);
+  assert.deepEqual(page.reads, [['all', false]]);
   page.time += 5_000;
   focus();
   await page.settle();
-  assert.deepEqual(page.offsets, [0, 0, 0]);
+  assert.deepEqual(page.reads, [['all', false], ['all', false]]);
 });
 
 test('a refresh waits while someone is further down a long list', async (t) => {

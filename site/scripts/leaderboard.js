@@ -230,7 +230,7 @@ async function loadList({ more = false, of = state, force = false } = {}) {
   try {
     const id = me();
     const read = (offset, refresh) => offset ? fetchList(of, offset, refresh)
-      : view.readPublished(bypass => fetchList(of, 0, bypass), entry, refresh, Date.now, freshMs);
+      : view.readPublished(bypass => fetchList(of, 0, bypass), entry, refresh);
     const next = more ? await view.extendBoard(entry, read) : await read(0, force);
     if (!more && key === listKey() && readingOn()) {
       entry.loading = false;

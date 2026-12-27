@@ -187,8 +187,8 @@
   }
 
   /**
-   * A cached board may already be stale. If even an uncached read
-   * is overdue, give the job five seconds before another focus can retry.
+   * An overdue build may still be the latest one. Give the job five
+   * seconds before another focus can retry.
    * @param {number | null | undefined} builtAt @param {number} receivedAt @param {boolean} refreshed
    * @param {number} [freshMs]
    */
@@ -198,24 +198,15 @@
   }
 
   /**
-   * Ordinary returns share the public URL. Bypass it at most once if an old
-   * cache entry outlived the publication or would roll back a removal.
+   * Only retry a rollback. The Worker already stops caching overdue builds,
+   * and a removal can advance the version without changing the build time.
    * @param {(refresh: boolean) => Promise<any>} read
    * @param {any} held
    * @param {boolean} force
-   * @param {() => number} now
-   * @param {number} [freshMs]
    */
-  async function readPublished(read, held, force, now, freshMs = STALE_MS) {
+  async function readPublished(read, held, force) {
     let next = await read(force);
-    const overdue = next.builtAt && now() - next.builtAt >= freshMs;
-    const alreadyChecked = next.builtAt === held?.builtAt && held?.at > next.builtAt;
     if (!force && next.version < held?.version) next = await read(true);
-    else if (!force && overdue && !alreadyChecked) {
-      // A removal advances the version even when the build is overdue.
-      const fresh = await read(true).catch(() => null);
-      if (fresh && !(fresh.version < next.version)) next = fresh;
-    }
     if (next.version < held?.version) throw new Error('Older leaderboard version');
     return next;
   }
@@ -252,7 +243,11 @@
         const refreshed = await refreshList();
         if (refreshed.version >= board.version) board = refreshed;
       } else if (mine.version < board.version) mine = await readNear(true);
-      if (mine.version === undefined || mine.version === board.version) {
+      // Older /people responses omit version. A removal changes the
+      // population even when the publication time stays the same.
+      const legacy = board.version === undefined && board.builtAt != null
+        && board.builtAt === mine.builtAt && board.people === mine.people;
+      if (mine.version === undefined || mine.version === board.version || legacy) {
         return { ...board, near: mine.rows, nearComplete: true };
       }
     } catch {
@@ -625,7 +620,7 @@
         const get = (/** @type {boolean} */ refresh, target = query.scope, offset = 0) =>
           api.leaderboard('board', { ...query, scope: target, offset, refresh });
         /** @param {number} offset @param {boolean} refresh */
-        const read = (offset, refresh) => offset ? get(refresh, query.scope, offset) : readPublished(get, held, refresh, now);
+        const read = (offset, refresh) => offset ? get(refresh, query.scope, offset) : readPublished(get, held, refresh);
         const next = more ? await extendBoard(held, read) : await read(0, force);
         if (boards.get(key) !== entry) return;
         boardError = false;
@@ -656,7 +651,7 @@
           const nearKey = `${place}|near`;
           const joined = status.phase === 'joined';
           const local = joined && paged ? nearbyFromPage(next, status.id) : null;
-          const board = { ...next, near: query.scope === 'near' ? next.rows : local?.rows || [],
+          let board = { ...next, near: query.scope === 'near' ? next.rows : local?.rows || [],
             nearComplete: local?.complete, nearPending: joined && query.scope !== 'near' && !local };
           const publish = () => {
             board.at = boardFreshFrom(board.builtAt, now(), true);
@@ -677,24 +672,32 @@
             if (visible() && shown) paint();
             const neighbours = (/** @type {boolean} */ bypass) => {
               const cached = boards.get(nearKey);
-              if (!force && !bypass && cached?.rows && now() - cached.at < STALE_MS
+              if (!force && !bypass && board.version !== undefined && cached?.rows && now() - cached.at < STALE_MS
                 && cached.version === board.version) return Promise.resolve(cached);
               return get(force || bypass, 'near');
             };
             const result = await withNearby(next, paged ? status.id : null, () => get(true), neighbours);
-            if (boards.get(key) !== board || !board.nearPending) return;
+            if (boards.get(key) !== board) return;
+            const newer = result.version > board.version;
+            if (!board.nearPending && !newer) return;
             board.nearPending = false;
-            if (result.version > board.version) {
-              if (board.loading || (visible() && readingOn())) {
+            if (newer) {
+              // Pagination may have found the reader, but it cannot cancel a
+              // correction. Keep the scroll position only if nobody disappeared.
+              const ids = new Set(result.rows.map((/** @type {any} */ row) => row.id));
+              const missing = result.people < board.people
+                || board.rows.some((/** @type {any} */ row) => row.rank <= PAGE_SIZE && !ids.has(row.id));
+              if (!missing && (board.loading || (visible() && readingOn()))) {
                 board.at = 0;
-                board.nearFailed = true;
+                board.nearFailed = !board.near.length;
                 if (visible()) {
                   paint();
                   resumeBoard();
                 }
                 return;
               }
-              Object.assign(board, result, { end: PAGE_SIZE, done: !paged || PAGE_SIZE >= result.people });
+              // A page still in flight belongs to the previous board object.
+              board = { ...result, end: PAGE_SIZE, done: !paged || PAGE_SIZE >= result.people };
               publish();
             } else {
               Object.assign(board, { near: result.near, nearComplete: result.nearComplete, nearFailed: result.nearFailed });
