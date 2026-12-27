@@ -267,7 +267,8 @@
           nativeSessionId: session.nativeSessionId || accounted.session.nativeSessionId,
           t3ThreadId: session.t3ThreadId || accounted.session.t3ThreadId,
           parentSessionId: session.parentSessionId || accounted.session.parentSessionId,
-          parentClient: session.parentSessionId ? session.parentClient : accounted.session.parentClient }
+          parentClient: session.parentSessionId ? session.parentClient : accounted.session.parentClient,
+          sideChat: session.parentSessionId ? session.sideChat : accounted.session.sideChat }
         : session, lastUsedMs });
     }
     const additions = [...native.values()].sort((a, b) => b.lastUsedMs - a.lastUsedMs);
@@ -385,6 +386,7 @@
         value: finite(session.totalTokens) || 0, cost: finite(session.costUsd) || 0,
         unpricedTokens: session.unpricedTokens > 0 ? finite(session.unpricedTokens) : undefined,
         tokenDataUnavailable: session.tokenDataUnavailable === true,
+        sideChat: session.sideChat === true,
         parentKey: parentSessionId && (parentClient !== client || parentSessionId !== sessionId)
           ? `session:${parentClient}:${parentSessionId}` : undefined,
         grokBot: client === 'cursor' && session.grokBotSession === true,

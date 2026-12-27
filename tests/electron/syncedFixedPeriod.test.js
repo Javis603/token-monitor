@@ -4,6 +4,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const test = require('node:test');
 const vm = require('node:vm');
+const codexSideChats = {
+  ...require('../../src/electron/codexSideChats'),
+  desktopCodexSideChatParents: () => new Map(),
+  codexSideChatOptions: () => ({ deviceId: 'local' })
+};
 const { fetchFixedRange } = require('../../src/shared/fixedRangeClient');
 const { encodeFixedRangeSnapshot } = require('../../src/shared/fixedRangeSync');
 const { mergeSyncDeviceRecord, normalizePeriod } = require('../../src/shared/usage');
@@ -61,6 +66,7 @@ test('desktop Client reads the fixed-range index and page through the Hub proxy'
     return Response.json(page === null ? { revision, ranges } : { rows: pages[Number(page)] });
   }, directFetch);
   const resolve = vm.runInNewContext(source.slice(start, end) + '\nresolveSyncedPeriodForStats;', {
+    ...codexSideChats,
     AbortSignal,
     Date: { now: () => options.now },
     mode: 'sync',
@@ -540,6 +546,7 @@ test('one range resolution reads Device History once for several sleeping device
   const devices = ['a', 'b'].map(id => publishedDevice(id, '2026-10-01').device);
   let loads = 0;
   const resolve = vm.runInNewContext(source.slice(start, source.indexOf('\n}\n', start) + 3) + '\nresolveSyncedPeriodForStats;', {
+    ...codexSideChats,
     Date: { now: () => afterMidnight }, mode: 'sync', hubModeGeneration: 1, SYNC_WEEK_STARTS_ON: 1, settings: {},
     historyResolverOptions: () => ({ hubMode: 'client', historyEnabled: true }),
     resolveCompleteHistoryWithDevices: async () => { loads++; return { deviceHistories: devices }; },
@@ -595,6 +602,7 @@ test('only an opted-in Dashboard gets revision-checked, redacted device-only ses
   const scan = period('s', 17);
   scan.sessions['claude:s'].title = 'private';
   const read = vm.runInNewContext(source.slice(start, end) + '\ngetSyncedFixedPeriod;', {
+    ...codexSideChats,
     Date: { now: () => options.now }, mode: 'sync', hubModeGeneration: 1, SYNC_WEEK_STARTS_ON: 1,
     settings: { sessionTitlesEnabled: false },
     rendererSnapshots: { get: () => stats },

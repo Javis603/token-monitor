@@ -10,6 +10,11 @@ const titles = require('../../src/electron/sessionTitleDisplay');
 const publisher = require('../../src/electron/statsPublisher');
 const syncDisplay = require('../../src/electron/syncDisplayStats');
 const { mergedLocalAllTimeSessions } = require('../../src/shared/localSessions');
+const codexSideChats = {
+  ...require('../../src/electron/codexSideChats'),
+  desktopCodexSideChatParents: () => new Map(),
+  codexSideChatOptions: () => ({ deviceId: 'local' })
+};
 
 /** @typedef {{client: string, sessionId: string, title?: string, totalTokens?: number, liveActivity?: {state: string}, sourceDevice?: {deviceId: string, ambiguous?: boolean}}} Session */
 /** @typedef {Record<string, Session>} Sessions */
@@ -64,7 +69,7 @@ test('host and iCloud activity snapshots retain the captured local history for T
       ownsUsageRuntime: () => true, ...syncDisplay, ...projection, ...require('../../src/electron/sessionDeviceSources'),
       snapshotLocalDevices: snapshots, rendererSnapshots: publisher.createRendererSnapshots({ source: () => mode }),
       presentationCache: publisher.createStatsPresentationCache(), allTimeSessionsCache: publisher.createStatsPresentationCache(),
-      mergedLocalAllTimeSessions, projectModelAliasSessions,
+      mergedLocalAllTimeSessions, projectModelAliasSessions, ...codexSideChats,
       electronPresentationStats: identity, updateEdgeDockCells: () => {}, sendPush: () => {},
       withoutSessionTitles: titles.withoutSessionTitles, pluginRuntime: null, leaderboard: null
     };
@@ -397,7 +402,7 @@ test('All Time summaries deny local ownership on incomplete Month pages or a pag
     settings: {}, hubModeGeneration: 1, snapshotLocalDevices: new WeakMap(),
     mergedLocalAllTimeSessions, ...projection, completeLocalSyncStats: identity,
     allTimeSessionsCache: publisher.createStatsPresentationCache(),
-    projectModelAliasSessions,
+    projectModelAliasSessions, ...codexSideChats,
     ...require('../../src/electron/sessionDeviceSources')
   };
   vm.runInNewContext(source.slice(start, end), globals);

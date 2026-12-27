@@ -381,6 +381,7 @@ const { rendererNeedsStatsWhileHidden } = require('./statsPushPolicy');
 const { fingerprintStats } = require('../shared/statsDelta');
 const { prepareStatsPush, stampRendererStats } = require('./statsDelivery.mts');
 const { withoutSessionTitleStats, withoutSessionTitles } = require('./sessionTitleDisplay');
+const { readCodexSideChatParents, projectCodexSideChatStats, projectCodexSideChatSessions } = require('./codexSideChats');
 const { createSseBlockReader, parseSseBlock } = require('./sseEventReader');
 const { createSyncUploadScheduler, normalizeSyncUploadIntervalMs } = require('./syncUploadScheduler');
 const { createLatestWinsReconciler } = require('./latestWinsReconciler');
@@ -2618,6 +2619,14 @@ function syncProvenanceActive() {
 const presentationCache = createStatsPresentationCache();
 const { projectSessionDeviceSessions, projectSessionDeviceStats } = require('./sessionDeviceSources');
 
+function codexSideChatOptions() {
+  return { local: mode === 'local', deviceId: settings?.deviceId };
+}
+
+function desktopCodexSideChatParents() {
+  return readCodexSideChatParents({ customScanPaths: settings?.customScanPaths });
+}
+
 // Every input besides `stats` belongs in the cache key, or a settings change
 // would keep serving the projection it replaced.
 function electronPresentationStats(stats) {
@@ -2630,9 +2639,12 @@ function electronPresentationStats(stats) {
   const accountPresentation = settings?.limitAccountPresentation;
   const aliases = settings?.modelAliases;
   const grouping = settings?.modelAliasGrouping;
-  const key = JSON.stringify([limitOptions, accountPresentation?.antigravity?.planLabels, aliases ?? null, grouping ?? null, settings?.sessionTitlesEnabled !== false]);
+  const sideChatOptions = codexSideChatOptions();
+  const key = JSON.stringify([limitOptions, accountPresentation?.antigravity?.planLabels, aliases ?? null,
+    grouping ?? null, settings?.sessionTitlesEnabled !== false, sideChatOptions, settings?.customScanPaths?.codex]);
   return presentationCache.get(stats, key, () => {
-    const sourced = projectSessionDeviceStats(stats, settings?.deviceId);
+    const sourced = projectCodexSideChatStats(projectSessionDeviceStats(stats, settings?.deviceId),
+      desktopCodexSideChatParents(), sideChatOptions);
     return projectModelAliasStats(
       projectLimitStatsForDisplay(settings?.sessionTitlesEnabled === false ? withoutSessionTitleStats(sourced) : sourced, { ...limitOptions, accountPresentation }),
       aliases,
@@ -2657,7 +2669,9 @@ function rendererAllTimeSessions(stats) {
   if (!stats) return null;
   const aliases = settings?.modelAliases;
   const grouping = settings?.modelAliasGrouping;
-  const key = JSON.stringify([aliases ?? null, grouping ?? null, settings?.sessionTitlesEnabled !== false]);
+  const sideChatOptions = codexSideChatOptions();
+  const key = JSON.stringify([aliases ?? null, grouping ?? null, settings?.sessionTitlesEnabled !== false,
+    sideChatOptions, settings?.customScanPaths?.codex]);
   return allTimeSessionsCache.get(stats, key, () => {
     const complete = completeLocalSyncStats(stats);
     const hubSnapshot = snapshotLocalDevices.get(stats);
@@ -2669,7 +2683,9 @@ function rendererAllTimeSessions(stats) {
       : complete.devices;
     const sourced = projectSessionDeviceSessions(sessions, devices, ['month', 'allTime'], { resetSource: true });
     const inline = projectModelAliasSessions(stats, settings?.sessionTitlesEnabled === false ? withoutSessionTitles(sourced) : sourced, aliases, { grouping });
-    if (!stats.sessionDetailsOmitted?.month) return inline;
+    const parents = desktopCodexSideChatParents();
+    const groupSideChats = rows => projectCodexSideChatSessions(rows, parents, sideChatOptions);
+    if (!stats.sessionDetailsOmitted?.month) return groupSideChats(inline);
 
     const withoutConfirmedOwners = rows => Object.fromEntries(Object.entries(rows).map(([id, session]) => [
       id, { ...session, sourceDevice: { ambiguous: true } }
@@ -2687,7 +2703,7 @@ function rendererAllTimeSessions(stats) {
           merged[id] = { ...merged[id], sourceDevice: { ambiguous: true } };
         }
       }
-      return paged?.detailsAvailable === true ? merged : withoutConfirmedOwners(merged);
+      return paged?.detailsAvailable === true ? groupSideChats(merged) : withoutConfirmedOwners(merged);
     });
   });
 }
@@ -7466,7 +7482,8 @@ async function resolveSyncedPeriodForStats(stats, source, selection, { loadHisto
   };
   const visible = sessionTitlesEnabled === false || settings?.sessionTitlesEnabled === false
     ? withoutSessionTitleStats(input) : input;
-  const projected = projectModelAliasStats(visible, modelAliases, { grouping: modelAliasGrouping });
+  const grouped = projectCodexSideChatStats(visible, desktopCodexSideChatParents(), codexSideChatOptions());
+  const projected = projectModelAliasStats(grouped, modelAliases, { grouping: modelAliasGrouping });
   return {
     ...fixed,
     period: projected.periods[selection],

@@ -480,7 +480,8 @@
       modelTokens: session?.models || (session?.model ? { [session.model]: value } : {}),
       parentKey: subagent ? `session:${parentClient}:${parentSessionId}` : undefined,
       subagent: subagent || undefined,
-      subagentLabel: subagent ? options.subagentLabel || 'Subagent' : undefined,
+      subagentLabel: subagent ? (session.sideChat ? options.sideChatLabel || 'Side chat' : options.subagentLabel || 'Subagent') : undefined,
+      sideChat: session.sideChat === true,
       backgroundReview: isBackgroundReviewSession(session) || undefined,
       sortTime: sessionTimestampValue(session),
       title: `${clientLabel} session ${sessionIdLabel(session?.sessionId || key)}`
@@ -593,7 +594,8 @@
           tokenRate
         ].filter(Boolean);
         const activitySummary = activityParts.join(' · ');
-        if (subagent) activityParts.splice(archived ? 1 : 0, 0, subagentLabel);
+        const roleLabel = session.sideChat ? options.sideChatLabel || 'Side chat' : subagentLabel;
+        if (subagent) activityParts.splice(archived ? 1 : 0, 0, roleLabel);
         return {
           key: `session:${key}`,
           kind: 'session',
@@ -634,7 +636,8 @@
           modelTokens: session?.models,
           backgroundReview: backgroundReview || undefined,
           subagent: subagent || undefined,
-          subagentLabel: subagent ? subagentLabel : undefined,
+          subagentLabel: subagent ? roleLabel : undefined,
+          sideChat: session.sideChat === true,
           parentKey: subagent ? `session:${parentClient}:${parentSessionId}` : undefined,
           grokBot: grokBot || undefined,
           sortTime: sessionTimestampValue(session),
@@ -762,15 +765,23 @@
     const all = [parent, ...members];
     const main = all.filter(sameConversation).sort((a, b) => finiteNumber(b.sortTime) - finiteNumber(a.sortTime));
     const ordered = all.filter(row => !sameConversation(row)).sort((a, b) => finiteNumber(b.sortTime) - finiteNumber(a.sortTime));
-    const groupRows = [...main, ...ordered].map(row => ({ ...row, groupRole: sameConversation(row) ? 'main' : 'subagent' }));
-    const subagentCount = new Set(ordered.map(sessionConversationIdentity)).size;
+    const childIdentities = new Set(ordered.map(sessionConversationIdentity));
+    const sideChats = new Set(ordered.filter(row => row.sideChat).map(sessionConversationIdentity));
+    const groupRows = [
+      ...main.map(row => ({ ...row, groupRole: 'main' })),
+      ...ordered.map(row => ({ ...row, groupRole: sideChats.has(sessionConversationIdentity(row)) ? 'side-chat' : 'subagent' }))
+    ];
+    const sideChatCount = sideChats.size;
+    const subagentCount = childIdentities.size - sideChatCount;
     const value = groupRows.reduce((sum, row) => sum + finiteNumber(row.value), 0);
     const cost = groupRows.reduce((sum, row) => sum + finiteNumber(row.cost), 0);
     const unpricedTokens = groupRows.reduce((sum, row) => sum + finiteNumber(row.unpricedTokens), 0);
     const activityState = ['running', 'waiting'].find(state => groupRows.some(row => row.activityState === state))
       || parent.activityState;
-    const countLabel = subagentCount === 0 ? '' : (typeof options.countLabel === 'function'
-      ? options.countLabel(subagentCount) : `${subagentCount} subagents`);
+    const countLabel = [
+      subagentCount && (options.countLabel?.(subagentCount) || `${subagentCount} subagents`),
+      sideChatCount && (options.sideChatCountLabel?.(sideChatCount) || (sideChatCount === 1 ? 'Side chat' : `${sideChatCount} side chats`))
+    ].filter(Boolean).join(' · ');
     const id = `subagents:${sessionConversationIdentity(parent).replace(/^session:/, '')}${splitIdentity ? `:root:${encodeURIComponent(parent.key)}` : ''}`;
     // The model label and its tooltip describe the tokens the row shows, which
     // are the whole group's, so they are rebuilt from every member's models.
@@ -836,6 +847,7 @@
       usageMetrics,
       subagentCountLabel: countLabel,
       subagentCount,
+      ...(sideChatCount && { sideChatCount }),
       detail: display.activity ? '' : display.detail,
       groupDetail: countLabel,
       value,

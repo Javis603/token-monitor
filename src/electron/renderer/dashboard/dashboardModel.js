@@ -1132,6 +1132,8 @@
    *   labels?: {
    *     subagent?: string,
    *     subagentCount?: (count: number) => string,
+   *     sideChat?: string,
+   *     sideChatCount?: (count: number) => string,
    *     backgroundReviews?: string,
    *     backgroundReviewCount?: (count: number) => string,
    *     grokBot?: string,
@@ -1321,7 +1323,8 @@
         tokenDataUnavailable: session.tokenDataUnavailable === true,
         backgroundReview: backgroundReview || undefined,
         subagent: subagent || undefined,
-        subagentLabel: subagent ? (labels.subagent || 'Subagent') : undefined,
+        subagentLabel: subagent ? (session.sideChat ? labels.sideChat || 'Side chat' : labels.subagent || 'Subagent') : undefined,
+        sideChat: session.sideChat === true,
         parentKey: subagent ? `session:${rawParentClient}:${parentSessionId}` : undefined,
         rawParentKey: subagent ? `session:${rawParentClient}:${parentSessionId}` : undefined,
         canonicalParentKey: subagent ? `session:${parentClient}:${parentSessionId}` : undefined,
@@ -1351,6 +1354,7 @@
         sortBy: 'recent',
         subagents: {
           countLabel: typeof labels.subagentCount === 'function' ? labels.subagentCount : undefined,
+          sideChatCountLabel: labels.sideChatCount,
           includeModelTooltip: false
         },
         backgroundReviews: {
@@ -1457,6 +1461,7 @@
           context: isSubagentGroup ? mainMember.context : null,
           promptCache: isSubagentGroup ? mainMember.promptCache : null,
           subagentCount: isSubagentGroup ? Math.max(0, n(grouped.subagentCount)) : 0,
+          ...(grouped.sideChatCount > 0 && { sideChatCount: grouped.sideChatCount }),
           isSubagent: false,
           backgroundReview: groupKind === 'background-review',
           grokBot: groupKind === 'grok-bot',
@@ -2599,6 +2604,7 @@
             isActive: Boolean(s.isActive),
             context: s.context || null,
             subagentCount: Math.max(0, n(s.subagentCount)),
+            ...(s.sideChatCount > 0 && { sideChatCount: s.sideChatCount }),
             groupCount: Math.max(0, n(s.groupCount)),
             groupKind: String(s.groupKind || ''),
             groupDetail: String(s.groupDetail || ''),
