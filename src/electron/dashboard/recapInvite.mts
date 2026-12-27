@@ -1,4 +1,3 @@
-import type { IpcMain } from 'electron';
 import recapModel from '../renderer/dashboard/recap/model.js';
 
 // The recap itself picks a year only once it holds this many active days.
@@ -89,11 +88,4 @@ export function createRecapInvite({ getSettings, saveSettings, getTodayKey, getH
   }
 
   return { due, later, seen, open };
-}
-
-export function registerRecapInviteIpc(ipcMain: Pick<IpcMain, 'handle' | 'on'>, invite: ReturnType<typeof createRecapInvite>): void {
-  ipcMain.handle('recap:due', () => invite.due());
-  ipcMain.handle('recap:open', () => invite.open());
-  ipcMain.on('recap:later', () => invite.later());
-  ipcMain.on('recap:seen', () => invite.seen());
 }
