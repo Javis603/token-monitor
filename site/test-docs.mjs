@@ -1174,6 +1174,7 @@ test("post-midnight worker preparation reuses the visitor's current-day archive"
   assert.equal(workerRequests.length, 1, "reuse the current-day archive across subsequent post-midnight ticks");
   assert.equal(snapshots.length, 3);
   assert.equal(snapshots[2].history, snapshots[1].history);
+  assert.equal(host.opening().history, snapshots[1].history, "a hero reopening after midnight reuses the current-day archive");
 });
 
 test("demo history revisions follow the cached snapshot across ticks and refreshes", () => {

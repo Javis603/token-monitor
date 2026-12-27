@@ -100,7 +100,7 @@ window.tokenMonitorSiteDemo = {
   waitForScroll: () => new Promise(afterScroll),
   // Match the poster's fixed opening sample while sharing the expensive
   // history cache with subsequent live samples and the other previews.
-  opening: () => homepageDemoStats(new Date()),
+  opening: () => homepageDemoStats(new Date(), 0, demoSnapshot ? { openingDay: demoSnapshot.openingDay } : undefined),
   read: readDemo,
   subscribe(listener, section) {
     function resume() {
