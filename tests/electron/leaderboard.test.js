@@ -31,7 +31,7 @@ async function createApp(t, { devices, browser, prices = {}, key = '' } = {}) {
     store.callback = done.headers.get('location');
     return get(store.callback);
   }
-  const service = createLeaderboardService({
+  const options = {
     url: ORIGIN,
     fetch: async (url, init) => {
       if (store.offline) throw new TypeError('fetch failed');
@@ -43,7 +43,15 @@ async function createApp(t, { devices, browser, prices = {}, key = '' } = {}) {
     },
     openExternal: browser ? (url) => browser(url, store) : (url) => { store.page = finishInBrowser(url); },
     language: () => 'ja',
-    credentials: { read: () => store.key, write: (key) => { store.key = key; }, remove: () => { if (store.locked) throw new Error('locked'); store.key = ''; } },
+    credentials: {
+      read: () => store.key,
+      write: (key) => {
+        if (store.failKey === 'before') throw new Error('locked');
+        store.key = key;
+        if (store.failKey === 'after') throw Object.assign(new Error('directory sync'), { atomicWriteCommitted: true });
+      },
+      remove: () => { if (store.locked) throw new Error('locked'); store.key = ''; }
+    },
     readState: () => store.state,
     writeState: (state) => {
       store.keyAtFirstWrite ??= store.key;
@@ -59,9 +67,15 @@ async function createApp(t, { devices, browser, prices = {}, key = '' } = {}) {
     random: () => 0,
     setTimer: (run, ms) => { timers.set(nextTimer, { run, ms }); return nextTimer++; },
     clearTimer: (id) => timers.delete(id)
-  });
+  };
+  let service = createLeaderboardService(options);
   t.after(() => service.stop());
   return {
+    restart() {
+      service.stop();
+      service = createLeaderboardService(options);
+      return service;
+    },
     app: {
       ...service,
       // Unless the test supplies an earlier preview, the page shows the current devices.
@@ -377,6 +391,50 @@ test('joining requires this computer in the preview even when a peer is ready', 
   await app.join({ offered });
   await runTimer();
   assert.equal((await board())[0].tokens, 1300);
+});
+
+test('a returning member can exclude a peer while local history loads without enabling uploads', async (t) => {
+  const peer = deviceHistory('desktop', historyDay('2026-12-23', 300));
+  const local = deviceHistory('laptop', historyDay('2026-12-23', 200));
+  const { app, store, board, waits, runTimer, restart } = await createApp(t, { devices: [local, peer] });
+  await app.join();
+  await runTimer();
+  await app.signOut();
+  store.devices = [peer];
+  const offered = await app.preview();
+  assert.deepEqual(offered.map(row => row.source), [deviceSource('desktop')]);
+  store.devices = [local, peer];
+  await assert.rejects(app.join({ offered }), { code: 'devices_changed' });
+  store.devices = [peer];
+  const result = await app.join({ offered, excluded: [offered[0].source] });
+  assert.equal(result.phase, 'joined');
+  assert.equal(result.paused, true);
+  assert.equal((await board())[0].tokens, 200);
+  const restored = restart();
+  restored.start();
+  store.devices = [local, peer];
+  restored.usageChanged();
+  restored.setPaused(false);
+  assert.deepEqual(waits(), [], 'local data has not been previewed');
+  await restored.preview();
+  restored.setPaused(false);
+  assert.equal(waits().length, 1);
+});
+
+test('a peer-only preview cannot recover a different membership', async (t) => {
+  let user = 1;
+  const peer = deviceHistory('desktop');
+  const { app, store } = await createApp(t, { devices: [deviceHistory('laptop'), peer],
+    browser: (url, state) => { state.page = state.finish(url, { id: user, login: 'user' + user }); } });
+  await app.join();
+  await app.signOut();
+  store.devices = [peer];
+  user = 2;
+  const result = await app.join({ offered: await app.preview() });
+  assert.equal(result.phase, 'signed_out');
+  assert.equal(result.error, 'rejected');
+  assert.equal(store.key, '');
+  assert.equal(store.state.source, deviceSource('laptop'));
 });
 
 test('a stale Hub copy at startup cannot shrink local history and trigger review on recovery', async (t) => {
@@ -1128,6 +1186,30 @@ test('rejoining can remove the former Device ID after iCloud finishes the handof
   assert.equal(preview.previousSource, removePrevious);
   assert.deepEqual(app.status().excluded, [removePrevious]);
   assert.equal((await app.preview())[0].previousSource, undefined);
+});
+
+test('a failed key save preserves the former Device ID across restart until removal succeeds', async (t) => {
+  const old = deviceHistory('laptop', historyDay('2026-12-23', 1000));
+  const { app, store, server, runTimer, board, restart } = await createApp(t, { devices: [old] });
+  await app.join();
+  await runTimer();
+  await app.signOut();
+  server.advance(900);
+  store.deviceId = 'studio';
+  store.devices = [deviceHistory('studio', historyDay('2026-12-23', 1200))];
+  const removePrevious = deviceSource('laptop');
+  store.failKey = 'before';
+  assert.equal((await app.join({ offered: await app.preview(), removePrevious })).error, 'unavailable');
+  assert.equal((await board())[0].tokens, 1000);
+  const restored = restart();
+  const offered = await restored.preview();
+  assert.equal(offered[0].previousSource, removePrevious);
+  server.advance(900);
+  store.failKey = 'after';
+  assert.equal((await restored.join({ offered, removePrevious })).phase, 'joined');
+  assert.equal(store.state.source, deviceSource('studio'));
+  await runTimer();
+  assert.equal((await board())[0].tokens, 1200);
 });
 
 test('rejoining keeps former usage by default and rejects a stale or unrelated removal', async (t) => {

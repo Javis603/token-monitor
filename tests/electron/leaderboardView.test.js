@@ -684,6 +684,30 @@ test('removing the former Device ID is optional and scoped to the current join p
   assert.equal('removePrevious' in page.joined, false);
 });
 
+test('peer-only recovery opens management and offers updates only after previewing this computer', async (t) => {
+  const peer = { source: 'desktop', name: 'Desktop', local: false, included: true, tokens: 0, cost: 0, daily: [], modelNames: {} };
+  const page = await openBoard(t, { devices: [peer] });
+  page.push({ phase: 'signed_out', error: '', status: 'ok', excluded: [] });
+  page.view.openAccount();
+  await page.settle();
+  assert.match(page.panel.textContent, /leaderboard\.recoverAccount/);
+  const toggle = page.panel.querySelector('.settings-switch');
+  toggle.checked = false;
+  toggle.fire('change');
+  page.join = page.refresh = async () => ({ available: true, phase: 'joined', id: 1, login: 'dev-1',
+    error: '', status: 'ok', excluded: ['desktop'], paused: true, needsPreview: true });
+  page.panel.querySelector('.leaderboard-primary').fire('click');
+  await page.settle();
+  assert.deepEqual(page.joined.excluded, ['desktop']);
+  assert.match(page.panel.textContent, /leaderboard\.noHistory/);
+  assert.doesNotMatch(page.panel.textContent, /leaderboard\.keepUploading/);
+  page.preview = () => [peer, { ...peer, source: 'laptop', local: true, name: 'Laptop' }];
+  page.panel.querySelector('.leaderboard-retry').fire('click');
+  await page.settle();
+  assert.match(page.panel.textContent, /leaderboard\.keepUploading/);
+  assert.equal(page.panel.querySelector('.settings-switch').checked, false);
+});
+
 test('retry after a pending local scan shows the preview before joining', async (t) => {
   const page = await openBoard(t, { devices: [] });
   page.view.openAccount();

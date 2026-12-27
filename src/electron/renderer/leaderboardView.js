@@ -1197,11 +1197,11 @@
         for (const row of next) {
           if (row.local) {
             joinChoices.delete(row.source);
-            // This former peer now has its own account-specific removal switch.
-            if (row.previousSource) joinChoices.delete(row.previousSource);
           } else row.included = joinChoices.get(row.source) ?? row.included;
+          // This former peer now has its own account-specific removal switch.
+          if (row.previousSource) joinChoices.delete(row.previousSource);
         }
-        if (refreshing) failure = 'leaderboard.devicesChanged';
+        if (refreshing && page === 'join') failure = 'leaderboard.devicesChanged';
       }
       // A refreshed preview needs a fresh opt-in to deleting old usage.
       removePrevious = undefined;
@@ -1351,14 +1351,15 @@
       const label = t(status.phase === 'signed_out' ? 'leaderboard.signInAgain' : 'leaderboard.join');
       // Nobody joins with devices this page did not show first.
       const retry = !devices?.length && failure;
-      const previous = devices?.find(device => device.local)?.previousSource;
+      const previous = devices?.find(device => device.previousSource)?.previousSource;
+      const recovering = status.phase === 'signed_out' && devices?.length && !devices.some(device => device.local);
       const join = retry
         ? button('leaderboard-primary', t('leaderboard.retry'), () => void run(loadDevices))
         : button('leaderboard-primary', label, joinWithPreview, h('span', 'about-settings-github-mark'), label);
       join.disabled = busy || (!devices?.length && !retry);
       fill(els.panel, head(t('views.leaderboard')), h('h2', '', t('leaderboard.joinTitle')),
-        ...(retry ? [] : [joinPreview()]),
-        ...[message()].filter(node => node !== null), marked('sent', 'Short'), marked('kept', 'Short'), sentLink(),
+        ...(recovering ? [h('p', 'leaderboard-line', t('leaderboard.recoverAccount'))] : retry ? [] : [joinPreview()]),
+        ...(recovering && !failure && !status.error ? [] : [message()].filter(node => node !== null)), marked('sent', 'Short'), marked('kept', 'Short'), sentLink(),
         ...(retry ? [] : [section(t('leaderboard.devices'), '', ...deviceRows(true))]),
         ...(previous ? [toggle('removePrevious', removePrevious === previous, checked => {
           removePrevious = checked ? previous : undefined;
@@ -1375,9 +1376,17 @@
       const popover = h('div', 'settings-help-popover', t('leaderboard.devicesNote'));
       popover.id = 'leaderboard-devices-help';
       popover.setAttribute('popover', 'auto');
+      const updates = [];
+      if (status.needsPreview && !devices?.some(device => device.local)) {
+        if (!failure && devices) updates.push(h('p', 'leaderboard-line', t('leaderboard.noHistory')));
+        const retry = button('leaderboard-retry', t('leaderboard.retry'), () => void run(loadDevices));
+        retry.disabled = busy;
+        updates.push(retry);
+      } else {
+        updates.push(toggle('keepUploading', !status.paused, checked => void run(() => api.leaderboard('setPaused', !checked))));
+      }
       fill(els.panel, head(t('views.leaderboard'), h('span', 'leaderboard-updated', updated)), identity(mine),
-        ...[message()].filter(node => node !== null),
-        toggle('keepUploading', !status.paused, checked => void run(() => api.leaderboard('setPaused', !checked))),
+        ...[message()].filter(node => node !== null), ...updates,
         ...(status.paused ? [] : [pace()]),
         toggle('showLive', status.showLive, checked => void run(() => api.leaderboard('setShowLive', checked))),
         section(heading, t('leaderboard.onlyYou'), ...deviceRows(false), popover),
@@ -1498,7 +1507,7 @@
       const from = page === 'sent' ? sentFrom : page;
       if (changed && ((joined && from === 'join') || (!joined && from === 'manage'))) {
         if (!joined && scope === 'near') scope = 'all';
-        open('board');
+        open(joined && status.needsPreview ? 'manage' : 'board');
       }
       if (shown && (changed || uploaded) && page === 'board' && !readingOn()) void loadBoard({ force: true });
       paint();

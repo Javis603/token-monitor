@@ -12,6 +12,8 @@ type SignInOptions = {
   include: string[];
   /** Remove this computer's former ID only on the original membership. */
   retire?: { source: string; account: string };
+  /** A peer-only preview may restore access, never enroll another membership. */
+  recoverAccount?: string;
   checkDevices: () => Promise<void>;
   fetch: typeof fetch;
   openExternal: (url: string) => Promise<unknown> | void;
@@ -28,7 +30,7 @@ const loginError = (code: string) => Object.assign(new Error(`Leaderboard sign-i
  * The browser ends on the service's own page, once it is known whether joining worked.
  * Gives the upload key and the membership it is for. The service follows the choices from the first use of that key.
  */
-export async function signIn({ url, source, leaveOut, include, retire, checkDevices, fetch: request, openExternal, language, signal, timeoutMs = TIMEOUT_MS }: SignInOptions): Promise<{ key: string; account: string }> {
+export async function signIn({ url, source, leaveOut, include, retire, recoverAccount, checkDevices, fetch: request, openExternal, language, signal, timeoutMs = TIMEOUT_MS }: SignInOptions): Promise<{ key: string; account: string }> {
   const state = crypto.randomBytes(24).toString('base64url');
   const verifier = crypto.randomBytes(32).toString('base64url');
   const stop = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
@@ -73,7 +75,7 @@ export async function signIn({ url, source, leaveOut, include, retire, checkDevi
         body: JSON.stringify({ code, verifier, leaveOut, include, retire }), signal: stop
       });
       const { key = '', account = '' } = response.ok ? await response.json() : {};
-      joined = /^[a-f0-9]{64}$/.test(key);
+      joined = /^[a-f0-9]{64}$/.test(key) && (!recoverAccount || account === recoverAccount);
       if (!joined) throw loginError('rejected');
       return { key, account: String(account) };
     } finally {
