@@ -26,18 +26,11 @@ export type Membership = {
   name: string;
   /** As the service has it, for all devices of the account. */
   excluded: string[];
-  /** Offer this ID again if the key expires before the service confirms removal. */
-  pendingRemoval?: string;
   paused: boolean;
-  needsPreview?: boolean;
   sent: Sent;
   lastUploadAt: number;
   every?: number;
 };
-
-// The upload key is the commit point across the two private files. The next
-// ordinary state save drops the fallback, which never includes credentials.
-export type SavedMembership = Membership & { beforeKey?: Membership | null };
 
 type DeviceHistory = {
   deviceId: string;
@@ -64,8 +57,8 @@ export type ServiceOptions = {
   openExternal: (url: string) => Promise<unknown> | void;
   language: () => string;
   credentials: { read: () => string; write: (key: string) => void; remove: () => void };
-  readState: () => SavedMembership | null;
-  writeState: (state: SavedMembership | null) => void;
+  readState: () => Membership | null;
+  writeState: (state: Membership | null) => void;
   localDeviceId: () => string;
   loadDevices: () => Promise<DeviceHistory[]>;
   lookupPrice: (model: string) => Promise<PriceMatch | null>;
@@ -77,7 +70,7 @@ export type ServiceOptions = {
 };
 
 export type BoardQuery = { period: string; sort: string; scope?: string; offset?: number; refresh?: boolean; following?: number[] };
-export type JoinChoice = { offered: { source: string; local: boolean }[]; excluded?: string[]; removePrevious?: string };
+export type JoinChoice = { offered: { source: string; local: boolean }[]; excluded?: string[] };
 
 type Account = { status: string; reasons: string[]; showLive: boolean };
 /** A request that failed: `status` is missing when the service gave no answer. */
@@ -93,18 +86,8 @@ export function createLeaderboardService(options: ServiceOptions) {
   const setTimer = options.setTimer || ((run, ms) => { const timer = setTimeout(run, ms); timer.unref?.(); return timer; });
   const clearTimer = options.clearTimer || clearTimeout;
 
+  let member: Membership | null = options.readState();
   let key = credentials.read();
-  function readMember(): Membership | null {
-    const saved = options.readState();
-    if (!saved) return null;
-    const { beforeKey, ...current } = saved;
-    const selected = !key && beforeKey !== undefined ? beforeKey : current;
-    if (selected && (typeof selected.pendingRemoval !== 'string' || !/^[a-f0-9]{32}$/.test(selected.pendingRemoval))) {
-      delete selected.pendingRemoval;
-    }
-    return selected;
-  }
-  let member = readMember();
   let joining: AbortController | null = null;
   let account: Account | null = null;
   let error = '';
@@ -122,8 +105,6 @@ export function createLeaderboardService(options: ServiceOptions) {
   let signedIn: string[] = [];
   // An explicitly excluded device can drop out of sync before the next join attempt.
   const previewedRemotes = new Set<string>();
-  let previewedPrevious: string | undefined;
-  let previewedLocal: string | undefined;
   // Changes with every join and leave, so an answer meant for an earlier one is dropped.
   let session = 0;
   let models: { at: number; names: Map<string, string>; keys: Map<string, string> } = { at: 0, names: new Map(), keys: new Map() };
@@ -195,21 +176,12 @@ export function createLeaderboardService(options: ServiceOptions) {
     });
   }
 
-  function removeStoredKey() {
-    // A failed first refresh can leave beforeKey on disk. Commit the current
-    // membership before removing the only evidence that its key was saved.
-    if (member && (key || credentials.read())) options.writeState(member);
-    credentials.remove();
-  }
-
   function forget() {
-    previewedPrevious = undefined;
-    previewedLocal = undefined;
-    // A revoked key left on disk gets a 401 on restart. Retry cleanup then.
-    try { removeStoredKey(); } catch (error) { console.error('Removing the leaderboard key failed:', error); }
     key = '';
     account = null;
     signedIn = [];
+    // The key is dead by now. One that cannot be removed gets a 401 next time and comes back here.
+    try { credentials.remove(); } catch (error) { console.error('Removing the leaderboard key failed:', error); }
   }
 
   /** When the pace this person chose allows the next upload. */
@@ -326,7 +298,7 @@ export function createLeaderboardService(options: ServiceOptions) {
       phase: joining ? 'joining' : !member ? 'out' : key ? 'joined' : 'signed_out',
       error, id: Number.parseInt(member?.account || '', 10) || 0, login: member?.login || '', name: member?.name || '', every: member?.every || 0,
       lastUploadAt: member?.lastUploadAt || 0, status: account?.status || 'ok', reasons: account?.reasons || [],
-      showLive: Boolean(account?.showLive), paused: Boolean(member?.paused), needsPreview: Boolean(member?.needsPreview), excluded: member?.excluded || []
+      showLive: Boolean(account?.showLive), paused: Boolean(member?.paused), excluded: member?.excluded || []
     };
   }
 
@@ -335,16 +307,14 @@ export function createLeaderboardService(options: ServiceOptions) {
    * signs out, is sent from the start: what this App sent for it before says nothing by then.
    */
   function followDevices({ leftOut, signedIn: others }: { leftOut: string[]; signedIn: string[] }) {
-    const { excluded, sent, pendingRemoval } = member as Membership;
-    const removed = pendingRemoval && leftOut.includes(pendingRemoval);
+    const { excluded, sent } = member as Membership;
     const moved = [...excluded, ...leftOut].filter(id => excluded.includes(id) !== leftOut.includes(id));
     const signedOut = signedIn.some(source => !others.includes(source));
     // Stays the same list while nothing changed, so an upload on its way can tell.
     if (signedOut || others.length !== signedIn.length) signedIn = others;
     const stale = [...moved, ...others];
-    if (removed || moved.length || others.some(source => sent[source])) {
+    if (moved.length || others.some(source => sent[source])) {
       member = { ...member as Membership, excluded: moved.length ? leftOut : excluded, sent: Object.fromEntries(Object.entries(sent).filter(([source]) => !stale.includes(source))) };
-      if (removed) delete member.pendingRemoval;
       options.writeState(member);
     }
     if (!moved.length && !signedOut) return;
@@ -444,25 +414,12 @@ export function createLeaderboardService(options: ServiceOptions) {
 
     /** Exactly what joining would send for each device, for the person to check first. */
     async preview() {
-      const startedIn = session;
       const rows = await devices();
-      // Existing members can manage peers before the local scan completes.
-      const localRow = rows.find(row => row.local);
-      if (!localRow && !member?.account && !(key && member)) return [];
+      // First-time members need to see this computer before sharing it.
+      if (!member && !rows.some(row => row.local)) return [];
       const publicModel = await publicModels(rows);
-      if (startedIn !== session) return [];
       const { names } = models;
-      // The old ID can disappear from iCloud before sign-in. It has no days
-      // to preview here, but the previous membership can still have its copy.
-      const former = member?.pendingRemoval ?? member?.source;
-      const previousSource = !key && member?.account && former !== deviceSource(options.localDeviceId())
-        && !rows.some(row => row.source === former)
-        ? former : undefined;
-      previewedPrevious = previousSource;
-      // A slower peer-only response from the other window cannot undo a
-      // completed preview. Signing out or changing Device ID invalidates it.
-      if (key && localRow?.source === deviceSource(options.localDeviceId())) previewedLocal = localRow.source;
-      return rows.map(({ source, local, name, days, period }, index) => {
+      return rows.map(({ source, local, name, days, period }) => {
         if (!local && !(key && member)) previewedRemotes.add(source);
         const built = days.map(day => buildDay(day, publicModel)).filter(day => Object.keys(day.tools).length);
         // Reuse the redacted upload rows for every selectable day. Only public
@@ -476,7 +433,6 @@ export function createLeaderboardService(options: ServiceOptions) {
           micros += row[5];
         }
         return {
-          ...(previousSource && (local || (!localRow && index === 0)) ? { previousSource } : {}),
           source, local, name, ...allTimeTypes(period, built), included: local || !member?.excluded.includes(source),
           tokens, cost: micros / 1e6,
           daily: built, modelNames: Object.fromEntries([...keys].map(key => [key, names.get(key) || key]))
@@ -484,17 +440,15 @@ export function createLeaderboardService(options: ServiceOptions) {
       });
     },
 
-    async join({ offered, excluded = [], removePrevious }: JoinChoice) {
+    async join({ offered, excluded = [] }: JoinChoice) {
       if (joining || (key && member)) return status();
       // The widget and Dashboard can be showing different previews. Check the one submitted.
       const shown = new Map(offered.map(row => [row.source, row.local]));
       // Not the one of an earlier membership: another computer can use that Device ID by now.
       const source = deviceSource(options.localDeviceId());
-      const recovering = !shown.has(source);
-      const recoverAccount = recovering && !key ? member?.account : undefined;
-      const former = member?.pendingRemoval ?? member?.source;
-      const retire = removePrevious && member?.account && removePrevious === former
-        ? { source: removePrevious, account: member.account } : undefined;
+      // A returning member can still manage synced devices while this one
+      // loads. Leave uploads off until they explicitly turn them back on.
+      const paused = !shown.has(source);
       // A device left out before stays out when it was not there to choose.
       const include = (member?.excluded || []).filter(id => shown.has(id) && !excluded.includes(id));
       joining = new AbortController();
@@ -503,43 +457,30 @@ export function createLeaderboardService(options: ServiceOptions) {
       onChange();
       const checkDevices = async () => {
         const current = await devices();
-        if ((recovering && (!recoverAccount || !shown.size || current.some(row => !previewedRemotes.has(row.source))))
-          || source !== deviceSource(options.localDeviceId()) || current.length !== shown.size
-          || (removePrevious !== undefined && (!retire || removePrevious === source || removePrevious !== previewedPrevious || shown.has(removePrevious)))
+        if ((paused && (!member || !shown.size)) || source !== deviceSource(options.localDeviceId()) || current.length !== shown.size
           || current.some(row => shown.get(row.source) !== row.local)
-          || excluded.some(id => id === source || (!shown.has(id) && (id === member?.source || id === member?.pendingRemoval || !previewedRemotes.has(id))))) {
+          || excluded.some(id => id === source || (!shown.has(id) && !previewedRemotes.has(id)))) {
           throw Object.assign(new Error('Leaderboard devices changed'), { code: 'devices_changed' });
         }
       };
       try {
         const { key: next, account: joined } = await signIn({
-          url, source, leaveOut: excluded, include, retire, recoverAccount, fetch: options.fetch, openExternal: options.openExternal,
+          url, source, leaveOut: excluded, include, fetch: options.fetch, openExternal: options.openExternal,
           language: options.language(), signal, checkDevices
         });
         // Another GitHub account, or one joined anew, holds nothing from this App.
         const known = member?.account === joined ? member : null;
         const stillOut = new Set([...(known?.excluded || []), ...excluded].filter(id => !include.includes(id)));
-        // Saving the key does not apply its choices. Only a server response
-        // can confirm removal, and trying again requires a fresh opt-in.
-        const joinedAs: Membership = { source, account: joined, login: '', name: '', excluded: [...stillOut], paused: recovering,
-          ...(known && retire ? { pendingRemoval: retire.source } : {}),
-          ...(recovering ? { needsPreview: true } : {}), sent: markUnsure(known?.sent || {}), lastUploadAt: 0, every: member?.every || 0 };
-        // Sign-out can clear the in-memory key even when disk cleanup failed.
-        removeStoredKey();
-        key = '';
-        options.writeState({ ...joinedAs, beforeKey: member });
-        try {
-          credentials.write(next);
-        } catch (cause) {
-          // A directory sync can fail after the key was replaced.
-          if (!(cause as { atomicWriteCommitted?: boolean })?.atomicWriteCommitted) throw cause;
-        }
+        const joinedAs: Membership = { source, account: joined, login: '', name: '', excluded: [...stillOut], paused, sent: markUnsure(known?.sent || {}), lastUploadAt: 0, every: member?.every || 0 };
+        // First, so a key can never be found next to someone else's choices. One is still there
+        // when only the state file was lost.
+        if (key) credentials.remove();
+        options.writeState(joinedAs);
+        credentials.write(next);
         session += 1;
         key = next;
         member = joinedAs;
         previewedRemotes.clear();
-        previewedPrevious = undefined;
-        previewedLocal = undefined;
         failures = 0;
         nextAt = 0;
         dirty = true;
@@ -568,9 +509,7 @@ export function createLeaderboardService(options: ServiceOptions) {
 
     setPaused(paused: boolean) {
       if (!member) return status();
-      if (!paused && member.needsPreview && previewedLocal !== deviceSource(options.localDeviceId())) return status();
       member = { ...member, paused };
-      if (!paused) delete member.needsPreview;
       options.writeState(member);
       dirty = true;
       schedule();
@@ -632,8 +571,8 @@ export function createLeaderboardService(options: ServiceOptions) {
       // The person has joined again since, and that membership still exists.
       if (session !== startedIn) return status();
       session += 1;
-      member = null;
       forget();
+      member = null;
       error = '';
       options.writeState(null);
       schedule();

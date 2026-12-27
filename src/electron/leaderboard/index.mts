@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { IpcMain, IpcMainInvokeEvent } from 'electron';
 import githubProfileUrl from '../../shared/githubProfileUrl.js';
 import credentialStore from '../../shared/credentialStore.js';
-import { createLeaderboardService, type BoardQuery, type JoinChoice, type Membership, type SavedMembership, type ServiceOptions } from './service.mts';
+import { createLeaderboardService, type BoardQuery, type JoinChoice, type Membership, type ServiceOptions } from './service.mts';
 
 const STATE_FILE = 'leaderboard.json';
 const MAX_AVATAR_BYTES = 256 * 1024;
@@ -50,16 +50,10 @@ async function avatar(request: typeof fetch, id: unknown): Promise<string> {
   return bytes.length <= MAX_AVATAR_BYTES ? `data:${type};base64,${bytes.toString('base64')}` : '';
 }
 
-function isMember(state: Membership | null): state is Membership {
-  return !!state && typeof state.source === 'string' && !!state.sent && Array.isArray(state.excluded);
-}
-
-function readState(file: string): SavedMembership | null {
+function readState(file: string): Membership | null {
   try {
-    const state: SavedMembership = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (!isMember(state)) return null;
-    if (state.beforeKey != null && !isMember(state.beforeKey)) state.beforeKey = null;
-    return state;
+    const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return state && typeof state.source === 'string' && state.sent && Array.isArray(state.excluded) ? state : null;
   } catch {
     // Missing or damaged: the next upload sends everything again, which changes nothing.
     return null;

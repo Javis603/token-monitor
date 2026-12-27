@@ -31,7 +31,7 @@ async function createApp(t, { devices, browser, prices = {}, key = '' } = {}) {
     store.callback = done.headers.get('location');
     return get(store.callback);
   }
-  const options = {
+  const service = createLeaderboardService({
     url: ORIGIN,
     fetch: async (url, init) => {
       if (store.offline) throw new TypeError('fetch failed');
@@ -43,18 +43,9 @@ async function createApp(t, { devices, browser, prices = {}, key = '' } = {}) {
     },
     openExternal: browser ? (url) => browser(url, store) : (url) => { store.page = finishInBrowser(url); },
     language: () => 'ja',
-    credentials: {
-      read: () => store.key,
-      write: (key) => {
-        if (store.failKey === 'before') throw new Error('locked');
-        store.key = key;
-        if (store.failKey === 'after') throw Object.assign(new Error('directory sync'), { atomicWriteCommitted: true });
-      },
-      remove: () => { if (store.locked) throw new Error('locked'); store.key = ''; }
-    },
+    credentials: { read: () => store.key, write: (key) => { store.key = key; }, remove: () => { if (store.locked) throw new Error('locked'); store.key = ''; } },
     readState: () => store.state,
     writeState: (state) => {
-      if (store.failLaptopSave && state?.source === deviceSource('laptop')) throw new Error('disk full');
       store.keyAtFirstWrite ??= store.key;
       store.state = state && JSON.parse(JSON.stringify(state));
     },
@@ -68,15 +59,9 @@ async function createApp(t, { devices, browser, prices = {}, key = '' } = {}) {
     random: () => 0,
     setTimer: (run, ms) => { timers.set(nextTimer, { run, ms }); return nextTimer++; },
     clearTimer: (id) => timers.delete(id)
-  };
-  let service = createLeaderboardService(options);
+  });
   t.after(() => service.stop());
   return {
-    restart() {
-      service.stop();
-      service = createLeaderboardService(options);
-      return service;
-    },
     app: {
       ...service,
       // Unless the test supplies an earlier preview, the page shows the current devices.
@@ -394,58 +379,26 @@ test('joining requires this computer in the preview even when a peer is ready', 
   assert.equal((await board())[0].tokens, 1300);
 });
 
-test('a returning member can exclude a peer while local history loads without enabling uploads', async (t) => {
-  const peer = deviceHistory('desktop', historyDay('2026-12-23', 300));
+test('a returning member can manage peers while the local scan is pending', async (t) => {
   const local = deviceHistory('laptop', historyDay('2026-12-23', 200));
-  const { app, store, board, waits, runTimer, restart } = await createApp(t, { devices: [local, peer] });
+  const peer = deviceHistory('desktop', historyDay('2026-12-23', 300));
+  const { app, store, board, waits, runTimer } = await createApp(t, { devices: [local, peer] });
   await app.join();
   await runTimer();
   await app.signOut();
   store.devices = [peer];
   const offered = await app.preview();
   assert.deepEqual(offered.map(row => row.source), [deviceSource('desktop')]);
-  store.devices = [local, peer];
-  await assert.rejects(app.join({ offered }), { code: 'devices_changed' });
-  store.devices = [peer];
   const result = await app.join({ offered, excluded: [offered[0].source] });
   assert.equal(result.phase, 'joined');
   assert.equal(result.paused, true);
   assert.equal((await board())[0].tokens, 200);
-  const restored = restart();
-  restored.start();
   store.devices = [local, peer];
-  restored.usageChanged();
-  restored.setPaused(false);
-  assert.deepEqual(waits(), [], 'local data has not been previewed');
-  const read = Promise.withResolvers();
-  store.reading = () => read.promise;
-  const older = restored.preview();
-  store.reading = null;
-  await restored.preview();
-  store.devices = [peer];
-  read.resolve();
-  await older;
-  store.devices = [local, peer];
-  restored.setPaused(false);
-  assert.equal(waits().length, 1, 'a late peer-only preview cannot undo a local preview');
-});
-
-test('a peer-only preview cannot recover a different membership', async (t) => {
-  let user = 1;
-  const peer = deviceHistory('desktop');
-  const { app, store, server } = await createApp(t, { devices: [deviceHistory('laptop'), peer],
-    browser: (url, state) => { state.page = state.finish(url, { id: user, login: 'user' + user }); } });
-  await app.join();
-  await app.signOut();
-  store.devices = [peer];
-  user = 2;
-  const result = await app.join({ offered: await app.preview() });
-  assert.equal(result.phase, 'signed_out');
-  assert.equal(result.error, 'rejected');
-  assert.equal(store.key, '');
-  assert.equal(store.state.source, deviceSource('laptop'));
-  assert.equal(server.db.sqlite.prepare('SELECT count(*) AS n FROM accounts WHERE id = 2').get().n, 0);
-  assert.equal(server.db.sqlite.prepare('SELECT count(*) AS n FROM keys WHERE account_id = 2').get().n, 0);
+  app.usageChanged();
+  assert.deepEqual(waits(), []);
+  app.setPaused(false);
+  await runTimer();
+  assert.equal((await board())[0].tokens, 200);
 });
 
 test('a stale Hub copy at startup cannot shrink local history and trigger review on recovery', async (t) => {
@@ -1171,194 +1124,6 @@ test('signing in again includes older days that became available since the first
   assert.deepEqual(store.requests.at(-1).body.sources[0].days.map(day => day.date).sort(), ['2026-12-22', '2026-12-23', '2026-12-25']);
 });
 
-test('rejoining can remove the former Device ID after iCloud finishes the handoff', async (t) => {
-  const old = deviceHistory('laptop', historyDay('2026-12-23', 1000));
-  const { app, store, server, runTimer, board } = await createApp(t, { devices: [old] });
-  await app.join();
-  await runTimer();
-  await app.signOut();
-  server.advance(900);
-  store.deviceId = 'studio';
-  const local = deviceHistory('studio', historyDay('2026-12-23', 1200));
-  local.history.summary = { activeDaysComplete: true };
-  store.devices = await resolveLeaderboardDevices({
-    hubMode: 'icloud', icloudSync: { getDevices: () => [local] }, localDevice: local
-  }, 'studio');
-  const [preview] = await app.preview();
-  assert.equal(preview.tokens, 1200);
-  const removePrevious = deviceSource('laptop');
-  store.lost = true;
-  await app.join({ removePrevious });
-  assert.equal((await board())[0].tokens, 1000, 'a lost token response cannot remove anything');
-  store.lost = false;
-  await app.join({ removePrevious });
-  await runTimer();
-  assert.equal((await board())[0].tokens, 1200, 'the former 1000 must not count again');
-  assert.equal(preview.previousSource, removePrevious);
-  assert.deepEqual(app.status().excluded, [removePrevious]);
-  assert.equal((await app.preview())[0].previousSource, undefined);
-});
-
-for (const outcome of ['sign-out', 'revocation', 'refresh', 'keep']) {
-  test(`former Device ID removal after the first account request fails: ${outcome}`, async (t) => {
-    const old = deviceHistory('laptop', historyDay('2026-12-23', 1000));
-    const { app, store, server, restart, runTimer, board } = await createApp(t, { devices: [old] });
-    await app.join();
-    await runTimer();
-    await app.signOut();
-    server.advance(900);
-    store.deviceId = 'studio';
-    store.devices = [deviceHistory('studio', historyDay('2026-12-23', 1200))];
-    const removePrevious = deviceSource('laptop');
-    store.answer = url => url.endsWith('/v1/me') ? new Response(null, { status: 503 }) : null;
-    assert.equal((await app.join({ offered: await app.preview(), removePrevious })).phase, 'joined');
-    assert.equal((await board())[0].tokens, 1000, 'the new key has not been used');
-    store.answer = null;
-
-    const resumed = restart();
-    if (outcome === 'revocation') {
-      server.db.sqlite.exec('DELETE FROM keys');
-      assert.equal((await resumed.refreshAccount()).phase, 'signed_out');
-    } else {
-      if (outcome === 'refresh') await resumed.refreshAccount();
-      await resumed.signOut();
-    }
-    server.advance(900);
-    const restored = restart();
-    const offered = await restored.preview();
-    assert.equal(offered[0].previousSource, outcome === 'refresh' ? undefined : removePrevious);
-    const retry = outcome === 'sign-out' || outcome === 'revocation';
-    assert.equal((await restored.join({ offered, ...(retry ? { removePrevious } : {}) })).phase, 'joined');
-    await runTimer();
-    assert.equal((await board())[0].tokens, outcome === 'keep' ? 2200 : 1200);
-    await restored.signOut();
-    assert.equal((await restart().preview())[0].previousSource, undefined);
-  });
-}
-
-test('a failed key save preserves the former Device ID across restart until removal succeeds', async (t) => {
-  const old = deviceHistory('laptop', historyDay('2026-12-23', 1000));
-  const { app, store, server, runTimer, board, restart } = await createApp(t, { devices: [old] });
-  await app.join();
-  await runTimer();
-  await app.signOut();
-  server.advance(900);
-  store.deviceId = 'studio';
-  store.devices = [deviceHistory('studio', historyDay('2026-12-23', 1200))];
-  const removePrevious = deviceSource('laptop');
-  store.failKey = 'before';
-  store.failLaptopSave = true;
-  assert.equal((await app.join({ offered: await app.preview(), removePrevious })).error, 'unavailable');
-  assert.equal((await board())[0].tokens, 1000);
-  store.failLaptopSave = false;
-  const restored = restart();
-  const offered = await restored.preview();
-  assert.equal(offered[0].previousSource, removePrevious);
-  server.advance(900);
-  store.failKey = 'after';
-  assert.equal((await restored.join({ offered, removePrevious })).phase, 'joined');
-  assert.equal(store.state.source, deviceSource('studio'));
-  assert.equal('beforeKey' in store.state, false);
-  await runTimer();
-  assert.equal((await board())[0].tokens, 1200);
-});
-
-for (const reason of ['sign-out', '401']) {
-  test(`${reason} keeps the new membership when the first account refresh failed`, async (t) => {
-    const { app, store, restart } = await createApp(t, { devices: [deviceHistory('laptop')] });
-    store.answer = url => url.endsWith('/v1/me') ? new Response(null, { status: 503 }) : null;
-    const joined = await app.join();
-    assert.equal(joined.phase, 'joined');
-    assert.equal(store.state.beforeKey, null);
-    if (reason === 'sign-out') await app.signOut();
-    else {
-      store.answer = url => url.endsWith('/v1/me') ? new Response(null, { status: 401 }) : null;
-      await app.refreshAccount();
-    }
-    assert.equal(store.key, '');
-    const restored = restart().status();
-    assert.deepEqual([restored.phase, restored.id], ['signed_out', joined.id]);
-  });
-}
-
-test('a failed membership save keeps the revoked key until cleanup can retry', async (t) => {
-  const { app, store, restart } = await createApp(t, { devices: [deviceHistory('laptop')] });
-  store.answer = url => url.endsWith('/v1/me') ? new Response(null, { status: 503 }) : null;
-  const joined = await app.join();
-  t.mock.method(console, 'error', () => {});
-  store.failLaptopSave = true;
-  assert.equal((await app.signOut()).phase, 'signed_out');
-  assert.ok(store.key);
-  store.failLaptopSave = false;
-  store.answer = null;
-  assert.equal((await restart().refreshAccount()).phase, 'signed_out');
-  assert.equal(store.key, '');
-  assert.equal(restart().status().id, joined.id);
-});
-
-test('a revoked key left on disk cannot commit a failed replacement after restart', async (t) => {
-  const { app, store, server, restart } = await createApp(t, { devices: [deviceHistory('laptop')] });
-  await app.join();
-  t.mock.method(console, 'error', () => {});
-  store.locked = true;
-  await app.signOut();
-  assert.ok(store.key);
-  server.advance(900);
-  store.deviceId = 'studio';
-  store.devices = [deviceHistory('studio')];
-  const offered = await app.preview();
-  const removePrevious = deviceSource('laptop');
-  assert.equal((await app.join({ offered, removePrevious })).error, 'unavailable');
-  assert.equal(store.state.source, removePrevious, 'no replacement while the old key is locked');
-  store.locked = false;
-  store.failKey = 'before';
-  server.advance(900);
-  assert.equal((await app.join({ offered, removePrevious })).error, 'unavailable');
-  assert.equal(store.key, '');
-  assert.equal((await restart().preview())[0].previousSource, removePrevious);
-});
-
-test('a saved key selects the new source on restart even before the first account refresh', async (t) => {
-  const { app, store, restart } = await createApp(t, { devices: [deviceHistory('laptop')] });
-  await app.join();
-  await app.signOut();
-  store.deviceId = 'studio';
-  store.devices = [deviceHistory('studio')];
-  store.answer = url => url.endsWith('/v1/me') ? new Response(null, { status: 503 }) : null;
-  await app.join({ offered: await app.preview() });
-  assert.equal(store.state.beforeKey.source, deviceSource('laptop'));
-  assert.equal(JSON.stringify(store.state).includes(store.key), false);
-  const restored = restart();
-  store.answer = null;
-  assert.equal((await restored.refreshAccount()).phase, 'joined');
-  assert.equal(store.state.source, deviceSource('studio'));
-  assert.equal('beforeKey' in store.state, false);
-  assert.equal(store.requests.some(request => request.path === '/v1/me' && request.body.source), false);
-});
-
-test('rejoining keeps former usage by default and rejects a stale or unrelated removal', async (t) => {
-  const old = deviceHistory('laptop', historyDay('2026-12-22', 1000));
-  const { app, store, runTimer, board } = await createApp(t, { devices: [old] });
-  await app.join();
-  await runTimer();
-  await app.signOut();
-  const next = deviceHistory('studio', historyDay('2026-12-23', 200));
-  store.deviceId = 'studio';
-  store.devices = [next];
-  const [{ previousSource }] = await app.preview();
-  assert.equal(previousSource, deviceSource('laptop'));
-  await assert.rejects(app.join({ removePrevious: deviceSource('desktop') }), { code: 'devices_changed' });
-  store.devices = [next, old];
-  assert.equal((await app.preview())[0].previousSource, undefined, 'use the ordinary peer switch while visible');
-  await assert.rejects(app.join({ removePrevious: previousSource }), { code: 'devices_changed' });
-  store.devices = [next];
-  await assert.rejects(app.join({ excluded: [previousSource] }), { code: 'devices_changed' }, 'a missing former ID needs the scoped choice');
-  await app.join();
-  await runTimer();
-  assert.equal((await board())[0].tokens, 1200);
-  assert.deepEqual(app.status().excluded, []);
-});
-
 test('signing in with another account under a new Device ID leaves its other computers alone', async (t) => {
   const { app, server, store, runTimer, board } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 100))],
     browser: (url, state) => { state.page = state.finish(url, state.who); } });
@@ -1372,9 +1137,7 @@ test('signing in with another account under a new Device ID leaves its other com
   store.deviceId = 'studio';
   store.devices = [deviceHistory('studio', historyDay('2026-12-23', 300))];
   store.who = { id: 2, login: 'bob', name: '' };
-  const [{ previousSource }] = await app.preview();
-  assert.equal(previousSource, deviceSource('laptop'));
-  await app.join({ removePrevious: previousSource });
+  await app.join();
   await runTimer();
   assert.deepEqual([(await board())[0].tokens, (await server.call('GET', '/v1/me', { key: other })).status], [900, 200]);
   assert.equal(app.status().id, 2);
