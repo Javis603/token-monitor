@@ -76,37 +76,108 @@ test("share fonts ship together on demand with their license", { skip: !process.
   assert.match(await readFile(new URL("Inter-OFL.txt", root), "utf8"), /SIL Open Font License/);
 });
 
-test("a newer Nearby shared by two pages refreshes the loaded depth once without scrolling up", async () => {
-  const rank = Promise.withResolvers();
-  const requests = [];
+function rankingFixture(fetch, id = 0) {
   const state = { view: "people", scope: "all", period: "month", sort: "tokens" };
   const api = runInNewContext([
     script.slice(script.indexOf("const lists ="), script.indexOf("const asked = new Map()")),
     script.slice(script.indexOf("const readingOn ="), script.indexOf("function paintHead")),
-    "({ loadList, current: () => lists.get(listKey()) })"
+    "({ loadList, refreshBoard, current: () => lists.get(listKey()) })"
   ].join("\n"), {
-    view, state, document: { hidden: false }, scrollY: 500, me: () => 120,
-    FRESH_MS: 60000, PAGE_SIZE: 50, SCOPES: ["all", "near", "following"],
-    AbortSignal, LEADERBOARD_API: "https://example.org", clearTimeout, paintRows() {},
-    async fetch(url) {
-      const query = new URL(url).searchParams;
-      if (query.has("near")) {
-        requests.push("near");
-        await rank.promise;
-        return Response.json({ version: 3, rows: [{ id: 120 }] });
-      }
+    view, state, document: { hidden: false }, scrollY: 500, me: () => id,
+    FRESH_MS: 60000, MIX_FRESH_MS: 300000, PAGE_SIZE: 50, SCOPES: ["all", "near", "following"],
+    AbortSignal, LEADERBOARD_API: "https://example.org", Date, clearTimeout, setTimeout, paintRows() {}, paintTotals() {}, paintPin() {},
+    fetch: url => url.includes("/tools?") ? Response.json({ rows: [] }) : fetch(new URL(url).searchParams)
+  });
+  return { ...api, state };
+}
+
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test("closing a profile dispatches the pending correction before another Nearby read", async () => {
+  const rank = Promise.withResolvers();
+  const requests = [];
+  const api = rankingFixture(async query => {
+    if (query.has("near")) {
+      requests.push("near");
+      if (requests.length > 2) throw new Error("second lookup unavailable");
+      await rank.promise;
+      return Response.json({ version: 3, builtAt: Date.now(), rows: [{ id: 120 }] });
+    }
+    const version = query.has("refresh") ? 3 : 2;
+    requests.push(version);
+    return Response.json({ version, people: 120, builtAt: Date.now(), rows: [{ id: version }] });
+  }, 120);
+  await api.loadList();
+  api.state.user = 2;
+  rank.resolve();
+  await settle();
+  assert.deepEqual(requests, [2, "near"]);
+  api.state.user = null;
+  api.refreshBoard();
+  await settle();
+  assert.deepEqual(requests, [2, "near", 3]);
+  assert.equal(api.current().rows[0].id, 3);
+});
+
+for (const outcome of ["recover", "offline", "switch", "replace"]) {
+  test(`a fresh replacement checks at expiry and retries once on failure (${outcome})`, async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+    const tick = async ms => { t.mock.timers.tick(ms); await settle(); };
+    const requests = [];
+    let version = 1;
+    const api = rankingFixture(query => {
       const offset = Number(query.get("offset"));
-      const version = query.has("refresh") ? 3 : 2;
-      requests.push([offset, version]);
-      return Response.json({ version, people: 120, builtAt: Date.now() - 90000,
-        rows: Array.from({ length: 50 }, (_, i) => ({ id: offset + i + version })) });
+      requests.push(offset);
+      if (requests.length === 4 || outcome === "offline" && requests.length > 4) throw new Error("offline");
+      return Response.json({ version, builtAt: Date.now() - 30000, people: 120,
+        rows: Array.from({ length: 50 }, (_, i) => ({ id: version + offset + i })) });
+    });
+    await api.loadList();
+    await tick(60000);
+    version = 2;
+    await api.loadList();
+    await api.loadList({ more: true });
+    await tick(29999);
+    assert.deepEqual(requests, [0, 0, 50]);
+    await tick(1);
+    assert.equal(api.current().failed, true);
+    version = 3;
+    if (outcome === "switch") api.state.period = "week";
+    if (outcome === "replace") await api.loadList({ force: true, scheduled: true });
+    await tick(4999);
+    assert.equal(requests.length, outcome === "replace" ? 6 : 4);
+    await tick(1);
+    await tick(120000);
+    const expected = { recover: [0, 50], offline: [0], switch: [], replace: [0, 50] };
+    assert.deepEqual(requests, [0, 0, 50, 0, ...expected[outcome]]);
+    if (outcome === "recover" || outcome === "replace") {
+      assert.equal(api.current().rows.length, 100);
+      assert.equal(api.current().rows[0].id, 3);
+      assert.equal(api.current().failed, false);
     }
   });
+}
+
+test("a newer Nearby shared by two pages refreshes the loaded depth once without scrolling up", async () => {
+  const rank = Promise.withResolvers();
+  const requests = [];
+  const api = rankingFixture(async query => {
+    if (query.has("near")) {
+      requests.push("near");
+      await rank.promise;
+      return Response.json({ version: 3, rows: [{ id: 120 }] });
+    }
+    const offset = Number(query.get("offset"));
+    const version = query.has("refresh") ? 3 : 2;
+    requests.push([offset, version]);
+    return Response.json({ version, people: 120, builtAt: Date.now() - 90000,
+      rows: Array.from({ length: 50 }, (_, i) => ({ id: offset + i + version })) });
+  }, 120);
   await api.loadList();
   await api.loadList({ more: true });
   assert.equal(api.current().rows[0].id, 2);
   rank.resolve();
-  await new Promise(resolve => setImmediate(resolve));
+  await settle();
   assert.deepEqual(requests, [[0, 2], "near", [50, 2], [0, 3], [50, 3]]);
   assert.equal(api.current().rows.length, 100);
   assert.equal(api.current().rows[0].id, 3);

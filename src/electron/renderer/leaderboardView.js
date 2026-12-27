@@ -200,12 +200,10 @@
   /**
    * If a purge failed, a cached replacement can still predate a removal.
    * Check once when that answer expires, without polling the next one.
-   * @param {number | null} builtAt @param {number} now @param {() => void} check
+   * @param {number | null} builtAt @param {number} now
    */
-  function checkAtExpiry(builtAt, now, check) {
-    if (!builtAt || builtAt > now) return;
-    const remaining = builtAt + STALE_MS - now;
-    if (remaining > 0) return setTimeout(check, remaining);
+  function expiryDeadline(builtAt, now) {
+    return builtAt && builtAt <= now && builtAt + STALE_MS > now ? builtAt + STALE_MS : 0;
   }
 
   /**
@@ -640,23 +638,36 @@
       near.clear();
     }
 
+    // Only the visible selection owns a timer. The deadline belongs to the
+    // cached ranking, so hiding and reopening it cannot restart its minute.
+    function armExpiry() {
+      clearTimeout(expiryCheck);
+      const board = boards.get(boardKey());
+      if (shown && board?.expiryAt) {
+        expiryCheck = setTimeout(() => {
+          if (boards.get(boardKey()) === board) recheckBoard();
+        }, Math.max(0, board.expiryAt - now()));
+      }
+    }
+
     function recheckBoard() {
       const board = boards.get(boardKey());
-      if (!board?.expiryDue || !shown || document.hidden || page !== 'board') return false;
+      if (!board?.expiryAt || board.expiryAt > now() || !shown || document.hidden || page !== 'board') return false;
       if (!board.loading) {
-        board.expiryDue = false;
+        board.expiryAt = 0;
         board.refreshAfterPage = false;
-        void loadBoard({ scheduled: true });
+        void loadBoard({ scheduled: true, retryOnFailure: !board.expiryRetry });
       }
       return true;
     }
 
-    /** @param {{ more?: boolean, force?: boolean, scheduled?: boolean }} [request] */
-    async function loadBoard({ more = false, force = false, scheduled = false } = {}, selection = { period, sort, scope }) {
+    /** @param {{ more?: boolean, force?: boolean, scheduled?: boolean, retryOnFailure?: boolean }} [request] */
+    async function loadBoard({ more = false, force = false, scheduled = false, retryOnFailure = false } = {}, selection = { period, sort, scope }) {
       const place = `${selection.period}|${selection.sort}`;
       const key = `${place}|${selection.scope}`;
       const paged = selection.scope === 'all';
       const held = boards.get(key);
+      if (!more && !force && !scheduled && held?.expiryRetry && held.expiryAt > now()) return;
       if (!more && !force && !scheduled && held && now() - held.at < STALE_MS
         && !(held.nearFailed && now() >= held.retryAt)) {
         if (rankingSoon === undefined && status.lastUploadAt > (held.builtAt || 0)) lookAgainSoon();
@@ -719,7 +730,15 @@
             board.at = boardFreshFrom(board.builtAt, now(), true);
             board.end ??= PAGE_SIZE;
             board.done ??= !paged || board.end >= board.people;
+            const previous = boards.get(key);
+            if (returning || previous?.expiryAt) {
+              // A forced read can span the deadline without advancing the build.
+              board.expiryAt = previous?.expiryAt && !previous.expiryRetry && previous.builtAt === board.builtAt
+                ? previous.expiryAt : expiryDeadline(board.builtAt, now());
+              board.expiryRetry = false;
+            }
             boards.set(key, board);
+            if (key === boardKey()) armExpiry();
             for (const [other, sibling] of boards) {
               if (other === key || !other.startsWith(`${place}|`)) continue;
               if ((sibling.version ?? 0) < board.version || (sibling.builtAt || 0) < board.builtAt) sibling.at = 0;
@@ -730,17 +749,6 @@
             }
           };
           publish();
-          if (returning && shown && visible()) {
-            clearTimeout(expiryCheck);
-            const returned = board;
-            const version = board.version;
-            expiryCheck = checkAtExpiry(board.builtAt, now(), () => {
-              if (boards.get(key) === returned && returned.version === version) {
-                returned.expiryDue = true;
-                if (visible()) recheckBoard();
-              }
-            });
-          }
           if (board.nearPending) {
             // A separate rank must not hold up removals or a queued refresh.
             if (visible() && shown) paint();
@@ -795,6 +803,11 @@
         if (boards.get(key) !== entry) return;
         entry.loading = false;
         entry.failed = more ? 'more' : 'refresh';
+        if (retryOnFailure) {
+          entry.expiryAt = now() + RETRY_MS;
+          entry.expiryRetry = true;
+          if (key === boardKey()) armExpiry();
+        }
       }
       if (key === boardKey() && page === 'board') paint();
       if (entry.forceAfterLoad) {
@@ -1062,7 +1075,8 @@
       boardScroll = 0;
       paint();
       if (!wide) scroller().scrollTop = 0;
-      void loadBoard();
+      armExpiry();
+      if (!recheckBoard()) void loadBoard();
     }
 
     // ---- One person ------------------------------------------------------------
@@ -1777,8 +1791,11 @@
         const opening = !shown;
         shown = true;
         if (opening || painted !== look()) paint();
-        if (opening) void api.leaderboard('opened').catch(() => {});
-        if (page === 'board' && !document.hidden && (opening || !readingOn())) void loadBoard();
+        if (opening) {
+          void api.leaderboard('opened').catch(() => {});
+          armExpiry();
+        }
+        if (page === 'board' && !document.hidden && (opening || !readingOn()) && !recheckBoard()) void loadBoard();
       },
       hide() {
         if (!shown) return;
@@ -1806,5 +1823,5 @@
     };
   }
 
-  return { FOLLOW_LIMIT, boardFreshFrom, checkAtExpiry, nearbyFromPage, readPublished, replayBoard, withNearby, costFormatter, costSummary, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, followChoice, followedIds, hasRankTrend, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
+  return { FOLLOW_LIMIT, boardFreshFrom, expiryDeadline, RETRY_MS, nearbyFromPage, readPublished, replayBoard, withNearby, costFormatter, costSummary, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, followChoice, followedIds, hasRankTrend, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
 });

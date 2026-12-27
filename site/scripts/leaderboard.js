@@ -155,7 +155,6 @@ finishSignIn();
 let state = readAddress();
 /** Lists by address, so going back shows them at once. */
 const lists = new Map();
-let expiryCheck;
 const people = new Map();
 /** The reader's own row and neighbours, by period, sort and account ID. */
 const nearby = new Map();
@@ -218,21 +217,33 @@ async function fetchNearby(of, id, { refresh = false, full = false, version } = 
   }
 }
 
+// A retry belongs to the failed publication, even if a different list
+// becomes active before the timer fires.
+function scheduleCheck(key, entry, version, delay, options) {
+  clearTimeout(entry.checkTimer);
+  entry.checkTimer = setTimeout(() => {
+    if (lists.get(key) !== entry || entry.version !== version) return;
+    entry.checkTimer = null;
+    entry.recheck ||= options;
+    if (key === listKey()) recheckList();
+  }, delay);
+}
+
 // A missed expiry or newer rank must not wait for a scroll back to the top.
 // Keep it on the specific list until the tab is visible and pagination settles.
 function recheckList() {
   const entry = lists.get(listKey());
   if (!entry?.recheck || document.hidden || state.user) return false;
   if (!entry.loading) {
-    const force = entry.recheck === "force";
+    const options = entry.recheck;
     entry.recheck = null;
     entry.refreshAfterPage = false;
-    void loadList({ scheduled: true, force });
+    void loadList({ scheduled: true, ...options });
   }
   return true;
 }
 
-async function loadList({ more = false, of = state, force = false, scheduled = false } = {}) {
+async function loadList({ more = false, of = state, force = false, scheduled = false, retry = false } = {}) {
   const key = listKey(of);
   const held = lists.get(key);
   const freshMs = of.view === "people" ? FRESH_MS : MIX_FRESH_MS;
@@ -265,22 +276,19 @@ async function loadList({ more = false, of = state, force = false, scheduled = f
     if (!more || entry.version !== next.version) {
       entry.at = view.boardFreshFrom(next.builtAt, Date.now(), true, freshMs);
       if (of.view === "people") {
+        clearTimeout(entry.checkTimer);
+        entry.checkTimer = null;
         if (held?.rows && !more && !force && !scheduled && key === listKey()) {
-          clearTimeout(expiryCheck);
-          const version = next.version;
-          expiryCheck = view.checkAtExpiry(next.builtAt, Date.now(), () => {
-            if (lists.get(key) === entry && entry.version === version) {
-              entry.recheck ||= "expiry";
-              if (key === listKey()) recheckList();
-            }
-          });
+          const now = Date.now();
+          const deadline = view.expiryDeadline(next.builtAt, now);
+          if (deadline) scheduleCheck(key, entry, next.version, deadline - now, {});
         }
         for (const scope of SCOPES) {
           const other = lists.get(listKey({ ...of, scope }));
           if (other && other !== entry && (other.version ?? 0) < next.version) other.at = 0;
         }
         const mine = nearby.get(placeKey(of, id));
-        if (next.version > entry.version && (entry.recheck === "expiry" || next.version >= mine?.version)) entry.recheck = null;
+        if (next.version > entry.version && (!entry.recheck?.force || next.version >= mine?.version)) entry.recheck = null;
         if (mine && (mine.version ?? 0) < next.version) nearby.delete(placeKey(of, id));
         if (of.scope === "near") rememberNearby(of, id, { ...next, at: entry.at });
       }
@@ -288,6 +296,7 @@ async function loadList({ more = false, of = state, force = false, scheduled = f
     Object.assign(entry, next);
   } catch {
     entry.failed = true;
+    if (scheduled && !retry) scheduleCheck(key, entry, entry.version, view.RETRY_MS, { force, retry: true });
   }
   entry.loading = false;
   if (key === listKey()) {
@@ -430,8 +439,10 @@ function paintBoard() {
 const readingOn = () => state.view === "people" && state.scope === "all" && lists.get(listKey())?.end > PAGE_SIZE && scrollY > 0;
 
 function refreshBoard() {
-  if (!readingOn()) void loadList();
-  else if (!state.user) resumeBoard();
+  if (!recheckList()) {
+    if (!readingOn()) void loadList();
+    else if (!state.user) resumeBoard();
+  }
   for (const of of [everyone(), everyTool()]) if (listKey(of) !== listKey()) void loadList({ of });
 }
 
@@ -461,7 +472,7 @@ async function findMe(board, force = false) {
       // consumer needs to request the corrected publication.
       if (nearby.get(placeKey(of, id)) === mine) return;
       rememberNearby(of, id, mine);
-      board.recheck = "force";
+      board.recheck = { force: true };
       recheckList();
       return;
     }

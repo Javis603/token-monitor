@@ -879,6 +879,54 @@ test('a cached replacement on return gets one visible check at expiry if purging
   assert.equal(page.reads.length, 4);
 });
 
+for (const action of ['reopen', 'refresh', 'queued refresh', 'retry']) {
+  test(`the returned ranking keeps its one expiry check through ${action}`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const page = await openBoard(t);
+    const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
+    await tick(90_000);
+    const builtAt = page.time - 30_000;
+    const gate = Promise.withResolvers();
+    page.respond = async ({ rows }) => {
+      if (action === 'queued refresh') await gate.promise;
+      return { version: 3, builtAt, rows, people: 120 };
+    };
+    page.document.defaultView.dispatchEvent(new Event('focus'));
+    if (action === 'queued refresh') {
+      await page.view.refresh();
+      gate.resolve();
+    }
+    await page.settle();
+    if (action === 'reopen') {
+      page.view.hide();
+      await tick(1000);
+      page.view.show();
+      await page.settle();
+    }
+    if (action === 'refresh') await page.view.refresh();
+    const count = action.includes('refresh') ? 3 : 2;
+    let fail = action === 'retry';
+    page.respond = ({ rows }) => {
+      if (fail) throw new Error('offline');
+      return { version: 4, builtAt: page.time, rows: rows.slice(1), people: 119 };
+    };
+    await tick(builtAt + 59_999 - page.time);
+    assert.equal(page.reads.length, count);
+    await tick(1);
+    assert.equal(page.reads.length, count + 1);
+    if (fail) {
+      fail = false;
+      page.view.show();
+      await tick(4999);
+      assert.equal(page.reads.length, count + 1);
+      await tick(1);
+    }
+    assert.equal(page.rows()[0].querySelector('.leaderboard-name').textContent, 'dev-2');
+    await tick(120_000);
+    assert.equal(page.reads.length, count + (action === 'retry' ? 2 : 1));
+  });
+}
+
 test('expiry rechecks the expanded ranking after pagination or visibility returns without scrolling up', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const hidden of [false, true]) {
