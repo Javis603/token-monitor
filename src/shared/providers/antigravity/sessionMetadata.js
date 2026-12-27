@@ -13,6 +13,7 @@ const { normalizeSessionContext } = require('../../sessionContext');
 const { cliContextPath, readCliContext } = require('./cliContext');
 const { PLANNER_RESPONSE, resolveConversationDbs } = require('./sessionDetail');
 const { openDb } = require('../../sqliteReadOnly');
+const { hashKey } = require('../../hashKey');
 
 // Deferred like cursor: importing this resolver must not emit Node's
 // experimental node:sqlite warning for collectors that never see an Antigravity row.
@@ -198,6 +199,26 @@ function projectFromWorkspaceUris(workspaceUris, context) {
   return null;
 }
 
+function hasWorkspaceUrisValue(workspaceUris) {
+  if (!workspaceUris) return false;
+  if (Array.isArray(workspaceUris)) return workspaceUris.length > 0;
+  const trimmed = String(workspaceUris).trim();
+  return Boolean(trimmed && trimmed !== '[]');
+}
+
+function projectFromSummaryRow(row, context) {
+  const fromUri = projectFromWorkspaceUris(row?.workspace_uris, context);
+  if (fromUri) return fromUri;
+  if (!context?.resolveProjects) return null;
+  const label = typeof row?.project_name === 'string' ? row.project_name.trim().normalize('NFC') : '';
+  if (!label) return null;
+  const projectIdRaw = typeof row?.project_id === 'string' ? row.project_id.trim() : '';
+  const keySource = projectIdRaw
+    ? `antigravity-project:${projectIdRaw}`
+    : `antigravity-project-name:${label.toLowerCase()}`;
+  return { projectId: hashKey('project', keySource), projectLabel: label };
+}
+
 function catalogTime(value) {
   // Use ISO parsing for SQLite's space-separated timestamps. V8 otherwise
   // interprets the year-0001 sentinel as 2001.
@@ -312,7 +333,7 @@ function readSummaries(dbPath, sqlite, wantedIds) {
     }
 
     const optional = [
-      'parent_conversation_id', 'agent_name', 'status', 'not_fully_idle', 'last_user_input_time'
+      'project_id', 'parent_conversation_id', 'agent_name', 'status', 'not_fully_idle', 'last_user_input_time'
     ].filter((name) => columns.has(name));
     let stmt = null;
     let parentLinkStmt = null;
@@ -322,9 +343,12 @@ function readSummaries(dbPath, sqlite, wantedIds) {
         `SELECT ${['title', 'preview', 'workspace_uris', ...optional].join(', ')} FROM conversation_summaries WHERE conversation_id = ?`
       );
       if (hasParentColumns) {
-        const parentSelect = columns.has('raw_summary')
-          ? `workspace_uris, CASE WHEN length(raw_summary) <= ${MAX_RAW_SUMMARY_BYTES} THEN raw_summary END AS raw_summary`
-          : 'workspace_uris';
+        const parentCols = ['workspace_uris'];
+        if (columns.has('project_id')) parentCols.push('project_id');
+        if (columns.has('raw_summary')) {
+          parentCols.push(`CASE WHEN length(raw_summary) <= ${MAX_RAW_SUMMARY_BYTES} THEN raw_summary END AS raw_summary`);
+        }
+        const parentSelect = parentCols.join(', ');
         parentLinkStmt = db.prepare('SELECT parent_id FROM conversation_parents WHERE conversation_id = ?');
         parentSummaryStmt = db.prepare(`SELECT ${parentSelect} FROM conversation_summaries WHERE conversation_id = ?`);
       }
@@ -332,10 +356,63 @@ function readSummaries(dbPath, sqlite, wantedIds) {
       return null;
     }
 
+    // Antigravity Hub projects store `project_id` on `conversation_summaries`
+    // with an empty `workspace_uris`, while the display name lives in
+    // `conversations_fts.project`. Scan FTS5 lazily at most once per read so
+    // per-conversation lookups never trigger repeated full virtual-table scans.
+    let ftsProjectLookup = null;
+    const resolveFtsProjectName = (conversationId, projectId) => {
+      if (ftsProjectLookup === null) {
+        ftsProjectLookup = { byConversationId: new Map(), byProjectId: new Map() };
+        try {
+          const hasFtsTable = Boolean(
+            db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversations_fts'").get()
+          );
+          if (hasFtsTable) {
+            const ftsColumns = new Set(
+              db.prepare('PRAGMA table_info(conversations_fts)').all().map((column) => String(column.name))
+            );
+            if (ftsColumns.has('conversation_id') && ftsColumns.has('project')) {
+              const ftsRows = db.prepare(
+                "SELECT conversation_id, project FROM conversations_fts WHERE project IS NOT NULL AND project != ''"
+              ).all();
+              for (const ftsRow of ftsRows) {
+                const cid = typeof ftsRow?.conversation_id === 'string' ? ftsRow.conversation_id.trim() : '';
+                const name = typeof ftsRow?.project === 'string' ? ftsRow.project.trim() : '';
+                if (cid && name && !ftsProjectLookup.byConversationId.has(cid)) {
+                  ftsProjectLookup.byConversationId.set(cid, name);
+                }
+              }
+              if (columns.has('project_id') && ftsProjectLookup.byConversationId.size > 0) {
+                const projectRows = db.prepare(
+                  "SELECT conversation_id, project_id FROM conversation_summaries WHERE project_id IS NOT NULL AND project_id != ''"
+                ).all();
+                for (const pRow of projectRows) {
+                  const cid = typeof pRow?.conversation_id === 'string' ? pRow.conversation_id.trim() : '';
+                  const pid = typeof pRow?.project_id === 'string' ? pRow.project_id.trim() : '';
+                  const name = cid ? ftsProjectLookup.byConversationId.get(cid) : '';
+                  if (pid && name && !ftsProjectLookup.byProjectId.has(pid)) {
+                    ftsProjectLookup.byProjectId.set(pid, name);
+                  }
+                }
+              }
+            }
+          }
+        } catch (_) {
+          // Older schemas or temporarily locked FTS5 tables simply skip fallback.
+        }
+      }
+      const cid = typeof conversationId === 'string' ? conversationId.trim() : '';
+      const pid = typeof projectId === 'string' ? projectId.trim() : '';
+      return (cid && ftsProjectLookup.byConversationId.get(cid))
+        || (pid && ftsProjectLookup.byProjectId.get(pid))
+        || '';
+    };
+
     // Cache decoded parent rows for this read so multiple side questions under
     // one parent share a single SQLite lookup and protobuf decode.
-    // `parentSummaryStmt` selects only `workspace_uris` and bounded
-    // `raw_summary`, never parent title, preview, status or turn timestamps.
+    // `parentSummaryStmt` selects only `workspace_uris`, optional `project_id`
+    // and bounded `raw_summary`, never parent title, preview, status or turn timestamps.
     const parentCache = new Map();
     for (const id of wantedIds) {
       try {
@@ -350,9 +427,15 @@ function readSummaries(dbPath, sqlite, wantedIds) {
           let parent = parentCache.get(parentId);
           if (parent === undefined) {
             const summary = parentSummaryStmt.get(parentId);
+            const parentProjectId = typeof summary?.project_id === 'string' ? summary.project_id.trim() : '';
+            const parentProjectName = summary && !hasWorkspaceUrisValue(summary.workspace_uris)
+              ? resolveFtsProjectName(parentId, parentProjectId)
+              : '';
             parent = summary
               ? {
                 workspace_uris: summary.workspace_uris || '',
+                project_id: parentProjectId,
+                project_name: parentProjectName,
                 sideQuestionTitles: extractSideQuestionTitles(summary.raw_summary)
               }
               : null;
@@ -372,12 +455,19 @@ function readSummaries(dbPath, sqlite, wantedIds) {
             title: parent.sideQuestionTitles.get(id) || '',
             preview: '',
             workspace_uris: parent.workspace_uris,
+            ...(parent.project_id ? { project_id: parent.project_id } : {}),
+            ...(parent.project_name ? { project_name: parent.project_name } : {}),
             fromParentCatalog: true
           });
           continue;
         }
         // Cache source fields, not a projection tied to this tick's Projects
         // setting or path platform. Even an empty row is a definitive read.
+        if (!hasWorkspaceUrisValue(row.workspace_uris)) {
+          const projectName = resolveFtsProjectName(id, row.project_id)
+            || resolveFtsProjectName(row.parent_conversation_id, '');
+          if (projectName) row.project_name = projectName;
+        }
         summaries.set(id, row);
       } catch (_) {
         // A transient failure is neither a hit nor a cached miss; retry next time.
@@ -529,7 +619,7 @@ function resolveSessionMetadata(sessionIds, context = {}) {
       priorities.set(sessionId, priority);
       if (directRow) directCatalogIds.add(sessionId);
       else directCatalogIds.delete(sessionId);
-      const identity = projectFromWorkspaceUris(row?.workspace_uris, context);
+      const identity = projectFromSummaryRow(row, context);
       const parentSessionId = typeof row?.parent_conversation_id === 'string'
         ? row.parent_conversation_id.trim()
         : '';

@@ -2161,3 +2161,62 @@ test('Antigravity multi-store side question aligns direct catalog turn precedenc
   assert.equal(resolvedB.get(sideB.id)?.title, 'Winning Side Title');
   assert.equal(resolvedB.get(sideB.id)?.turnEnded, false, 'validated direct turn must not be overwritten by fallback conversation DB');
 });
+
+test('Antigravity Hub sessions without workspace_uris resolve project from conversations_fts and project_id', { skip: !sqlite }, t => {
+  const store = summaryStore(t);
+  store.db.exec(`
+    ALTER TABLE conversation_summaries ADD COLUMN project_id TEXT;
+    ALTER TABLE conversation_summaries ADD COLUMN parent_conversation_id TEXT;
+    CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT);
+    CREATE TABLE conversations_fts (conversation_id TEXT, workspace TEXT, project TEXT);
+  `);
+  const putSummary = store.db.prepare(
+    'INSERT OR REPLACE INTO conversation_summaries (conversation_id, title, preview, workspace_uris, last_modified_time, project_id, parent_conversation_id) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  );
+  const putFts = store.db.prepare('INSERT INTO conversations_fts (conversation_id, workspace, project) VALUES (?, ?, ?)');
+  const putParent = store.db.prepare('INSERT INTO conversation_parents (conversation_id, parent_id) VALUES (?, ?)');
+
+  const workspaceDir = path.join(store.home, 'folder-workspace');
+  fs.mkdirSync(workspaceDir, { recursive: true });
+  const now = new Date().toISOString();
+  const hubProjectUuid = 'f3eed55f-e52b-4753-8429-ccbeba36226b';
+
+  // 1. Folder-backed session keeps workspace_uris priority over FTS project.
+  putSummary.run('ide-session', 'IDE Session', '', JSON.stringify([pathToFileURL(workspaceDir).href]), now, hubProjectUuid, '');
+  putFts.run('ide-session', '', 'Hub Project');
+
+  // 2. Hub parent session with empty workspace_uris resolves name from conversations_fts.
+  putSummary.run('hub-parent', 'Hub Parent', '', '', now, hubProjectUuid, '');
+  putFts.run('hub-parent', '', 'Hub Project');
+
+  // 3. Newly created sibling session in the same project_id (not yet indexed in FTS) resolves via project_id.
+  putSummary.run('hub-sibling', 'Hub Sibling', '', '', now, hubProjectUuid, '');
+
+  // 4. Subagent with empty workspace_uris and project_id inherits from parent_conversation_id.
+  putSummary.run('hub-subagent', '', '', '', now, '', 'hub-parent');
+
+  // 5. Side question (/btw) with no direct conversation_summaries row inherits from parent via conversation_parents.
+  putParent.run('hub-side-q', 'hub-parent');
+
+  const resolved = resolveSessionMetadata(
+    new Set(['ide-session', 'hub-parent', 'hub-sibling', 'hub-subagent', 'hub-side-q']),
+    { home: store.home, deps: store.deps, resolveProjects: true, projectIdentity }
+  );
+
+  assert.equal(resolved.get('ide-session')?.projectLabel, 'folder-workspace');
+  assert.equal(resolved.get('hub-parent')?.projectLabel, 'Hub Project');
+  assert.ok(resolved.get('hub-parent')?.projectId?.startsWith('sha256:'));
+  assert.equal(resolved.get('hub-sibling')?.projectLabel, 'Hub Project');
+  assert.equal(resolved.get('hub-sibling')?.projectId, resolved.get('hub-parent')?.projectId);
+  assert.equal(resolved.get('hub-subagent')?.projectLabel, 'Hub Project');
+  assert.equal(resolved.get('hub-side-q')?.projectLabel, 'Hub Project');
+  assert.equal(resolved.get('hub-side-q')?.projectId, resolved.get('hub-parent')?.projectId);
+
+  // Respects resolveProjects: false.
+  const disabled = resolveSessionMetadata(
+    new Set(['hub-parent']),
+    { home: store.home, deps: { ...store.deps, antigravityTitleCache: new Map() }, resolveProjects: false, projectIdentity }
+  );
+  assert.equal(disabled.get('hub-parent')?.projectId, undefined);
+  assert.equal(disabled.get('hub-parent')?.projectLabel, undefined);
+});
