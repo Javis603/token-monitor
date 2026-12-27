@@ -18,7 +18,7 @@ test('the shipped bold face supports accented names and detects missing glyphs',
   assert.ok(!characters.has('🙂'));
 });
 
-test('the card separates all-time ranking from 26 weeks of activity across the year boundary', async () => {
+test('the card separates all-time ranking from 12 months of activity across the year boundary', async () => {
   const { cardStats, cardSvg } = await load('profileCard.js');
   const day = (date, tokens, tool) => [date, tokens, 0, 1, [[tool, tokens, 0]]];
   const detail = {
@@ -27,11 +27,11 @@ test('the card separates all-time ranking from 26 weeks of activity across the y
       month: { rank: 1, people: 8, tokens: 900, cost: 2.5 },
       all: { rank: 3, people: 128, tokens: 6200, cost: 17.25 }
     } },
-    days: [day('2026-07-03', 5000, 'cursor'), day('2026-07-04', 300, 'claude'),
+    days: [day('2026-01-01', 5000, 'cursor'), day('2026-01-02', 300, 'claude'),
       day('2027-01-01', 900, 'codex'), day('2027-01-02', 5000, 'cursor')]
   };
   const stats = cardStats(detail);
-  assert.equal(stats.start, '2026-07-04');
+  assert.equal(stats.start, '2026-01-02');
   assert.equal(stats.active, 2);
   assert.deepEqual(stats.tools.map(tool => [tool.id, tool.percent]), [['codex', 75], ['claude', 25]]);
   const assets = { logo: '', icons: {}, characters: new Set(detail.name) };
@@ -48,7 +48,27 @@ test('the card separates all-time ranking from 26 weeks of activity across the y
   assert.match(svg, /y="121"[^>]*>@example</);
   assert.equal(single, cardSvg({ ...detail, name: '陳小明' }, stats, assets));
   assert.equal(single, cardSvg({ ...detail, name: 'A明' }, stats, assets));
-  assert.equal(svg.match(/width="25" height="25"/g).length, 182);
+  assert.equal(svg.match(/rx="20"/g).length, 3);
+  assert.match(svg, />2 active days</);
+  assert.match(svg, /Last 12 months/);
+  assert.equal(svg.match(/width="16.4" height="16.4"/g).length, 365);
+});
+
+test('the rolling year includes leap day exactly once and labels each month', async () => {
+  const { cardStats, cardSvg } = await load('profileCard.js');
+  for (const [today, start, count] of [
+    ['2024-02-29', '2023-03-01', 366],
+    ['2024-12-31', '2024-01-01', 366],
+    ['2025-02-28', '2024-02-29', 366],
+    ['2025-03-01', '2024-03-02', 365]
+  ]) {
+    const detail = { login: 'Test', today, periods: { tokens: {} }, totals: { tokens: 0, cost: 0 }, days: [] };
+    const stats = cardStats(detail);
+    assert.equal(stats.start, start);
+    const svg = cardSvg(detail, stats, { logo: '', icons: {} });
+    assert.equal(svg.match(/width="16.4" height="16.4"/g).length, count);
+    assert.equal(svg.match(/y="577"/g).length, 12);
+  }
 });
 
 test('unranked profiles can still show usage and an empty calendar', async () => {
