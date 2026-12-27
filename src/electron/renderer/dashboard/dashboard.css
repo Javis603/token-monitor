@@ -2794,6 +2794,23 @@ html.native-liquid-glass .dash-skyline-reset-btn {
   border-bottom: 1px solid var(--surface-border);
 }
 
+.dash-drawer:not([data-kind="day"]) :is(.day-preview-nav, .day-preview-open) { display: none; }
+.day-preview-nav { display: flex; gap: 4px; margin-left: auto; }
+.day-preview-nav button:disabled { opacity: .4; }
+.day-preview-open {
+  flex: none;
+  margin: 0 16px 16px;
+  padding: 10px;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  border-radius: 9px;
+  border: 1px solid var(--surface-border);
+  background: rgba(var(--overlay-rgb), .08);
+  cursor: pointer;
+}
+.day-preview-open:hover { background: rgba(var(--overlay-rgb), .14); }
+
 .dash-drawer-identity {
   display: flex;
   align-items: center;

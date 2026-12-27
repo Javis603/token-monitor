@@ -483,18 +483,24 @@ test('a retained Home chart can lose all points and regain keyboard and pointer 
   assert.equal(Object.values(chart.handlers).flat().length, 3);
 });
 
-test('Trends opens ISO daily bars and keeps default navigation for monthly bars and the hint', () => {
+test('Trends opens the active daily column from a gap or the keyboard and preserves monthly and hint navigation', () => {
   const calls = [];
-  let click;
-  const panel = { addEventListener: (_, handler) => { click = handler; } };
+  const handlers = {};
+  const panel = { addEventListener: (type, handler) => { handlers[type] = handler; } };
   const start = source.indexOf("els.trendsPanel.addEventListener('click'");
   vm.runInNewContext(source.slice(source.indexOf('function openUsageDay('), source.indexOf('const homeActivityHeatmap ='))
-    + source.slice(start, source.indexOf("els.homePanel.addEventListener('keydown', handleChartDayKey", start)), {
-    els: { trendsPanel: panel }, fixedPeriodRangesApi: require('../../src/electron/renderer/fixedPeriodRanges'),
+    + source.slice(start, source.indexOf("els.floatingBubbleTab.addEventListener('pointerdown'", start)), {
+    els: { trendsPanel: panel, homePanel: { addEventListener() {} } },
+    fixedPeriodRangesApi: require('../../src/electron/renderer/fixedPeriodRanges'),
     window: { tokenMonitor: { openDashboardDay: day => calls.push(day), openDashboard: () => calls.push('default') } }
   });
-  for (const key of ['2024-02-29', '2024-02', null]) {
-    click({ target: { closest: selector => selector === '.spark-bar, .spark-zero-marker' ? key && { dataset: { day: key } } : {} } });
-  }
-  assert.deepEqual(calls, ['2024-02-29', 'default', 'default']);
+  const bar = { dataset: { day: '2024-02-29' } };
+  const spark = { querySelector: selector => selector === '.spark-bar[data-active="true"]' ? bar : null };
+  const target = { closest: selector => selector === '.trends-spark' ? spark : null };
+  handlers.click({ target });
+  handlers.keydown({ target, key: 'Enter', preventDefault() {} });
+  delete bar.dataset.day;
+  handlers.click({ target });
+  handlers.click({ target: { closest: selector => selector === '.trends-open-hint' } });
+  assert.deepEqual(calls, ['2024-02-29', '2024-02-29', 'default', 'default']);
 });

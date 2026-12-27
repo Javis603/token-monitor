@@ -3130,30 +3130,23 @@ const HEATMAP_DAY_SELECTOR = '.heat-base-layer .heat[data-d]';
 
 function syncHeatmapKeyboard(preferredDate) {
   const cells = [...els.heatmap.querySelectorAll(HEATMAP_DAY_SELECTOR)];
-  const recorded = cells.filter(cell => state.dayMap.has(cell.getAttribute('data-d')));
-  const current = recorded.find(cell => cell.getAttribute('data-d') === preferredDate)
-    || recorded.find(cell => cell.getAttribute('tabindex') === '0')
-    || recorded.at(-1);
-  const available = new Set(recorded);
-  const focused = document.activeElement;
-  const lostFocusedDay = cells.includes(focused) && !available.has(focused);
+  const current = cells.find(cell => cell.getAttribute('data-d') === preferredDate)
+    || cells.find(cell => cell.getAttribute('tabindex') === '0')
+    || cells.at(-1);
+  const dates = new Intl.DateTimeFormat(state.locale, { dateStyle: 'long', timeZone: 'UTC' });
+  const numbers = new Intl.NumberFormat(state.locale);
   for (const cell of cells) {
-    if (!available.has(cell)) {
-      if (cell.hasAttribute('tabindex')) {
-        for (const attr of ['tabindex', 'role', 'aria-label']) cell.removeAttribute(attr);
-      }
-      continue;
-    }
     const index = cell === current ? '0' : '-1';
     if (cell.getAttribute('tabindex') !== index) cell.setAttribute('tabindex', index);
-    if (cell.hasAttribute('role')) continue;
-    cell.setAttribute('role', 'button');
     const date = cell.getAttribute('data-d');
-    cell.setAttribute('aria-label', new Date(`${date}T00:00:00Z`).toLocaleDateString(state.locale, {
-      dateStyle: 'long', timeZone: 'UTC'
-    }));
+    const count = state.dayMap.get(date)?.tokens || 0;
+    const labelKey = `${state.locale}:${count}`;
+    if (cell.getAttribute('data-day-label') === labelKey) continue;
+    cell.setAttribute('data-day-label', labelKey);
+    cell.setAttribute('role', 'button');
+    const label = dates.format(new Date(`${date}T00:00:00Z`));
+    cell.setAttribute('aria-label', `${label} · ${numbers.format(count)} ${t('dashboard.heatmap.tokens')}`);
   }
-  if (lostFocusedDay) current?.focus({ preventScroll: true });
   return current;
 }
 
@@ -3808,6 +3801,12 @@ function renderUsageDrawer(kind, item) {
   if (patchDashboardMarkup(els.drawerBody, html)) applySwatchColors(els.drawerBody);
 }
 
+function usageDateLabel(day) {
+  return new Date(day + 'T00:00:00Z').toLocaleDateString(state.locale, {
+    year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC'
+  });
+}
+
 function openDrawer(payload) {
   state.subscriptionColorPicker?.close();
   // Moving to another record inside the drawer keeps the control it came from.
@@ -3870,8 +3869,22 @@ function openDrawer(payload) {
 
   if (payload.kind === 'day') {
     const day = payload.day;
-    els.drawerTitle.textContent = longDate(day.date);
-    els.drawerSubtitle.textContent = day.date;
+    els.drawerTitle.textContent = usageDateLabel(day.date);
+    els.drawerSubtitle.textContent = '';
+    const previous = fixedPeriodRangesApi.dayKeyAddDays(day.date, -1);
+    const next = fixedPeriodRangesApi.dayKeyAddDays(day.date, 1);
+    const move = date => openDrawer({ ...payload, day: previewDay(date) });
+    const back = els.drawer.querySelector('[data-preview-back]');
+    const forward = els.drawer.querySelector('[data-preview-forward]');
+    back.setAttribute('aria-label', t('dashboard.day.previous'));
+    forward.setAttribute('aria-label', t('dashboard.day.next'));
+    forward.disabled = day.date >= fixedPeriodRangesApi.localDayKey();
+    back.onclick = () => move(previous);
+    forward.onclick = () => move(next);
+    const open = els.drawer.querySelector('[data-preview-open]');
+    open.textContent = t('dashboard.day.open');
+    open.onclick = () => selectDay(day.date);
+    els.drawerBody.scrollTop = 0;
     const axis = payload.axis || 'client';
     const breakdown = Object.entries(modelApi.trendSeriesMap(day.raw, axis))
       .map(([id, v]) => ({
@@ -4821,11 +4834,14 @@ function statsForDay(stats, day) {
     return stats;
   }
   const { id, source } = stats.snapshot;
-  const key = JSON.stringify([source, id, day]);
+  const scope = JSON.stringify([source, day, state.settings?.sessionTitlesEnabled, state.settings?.projectsEnabled,
+    state.settings?.modelAliases, state.settings?.modelAliasGrouping, state.settings?.clients]);
+  const key = JSON.stringify([scope, id]);
   if (localDayRead?.key !== key) {
-    const request = localDayRead = { key, period: null };
+    const previous = localDayRead?.scope === scope ? localDayRead.period : null;
+    const request = localDayRead = { key, scope, period: previous };
     window.tokenMonitor.getSyncedFixedPeriod(id, source, day).then(period => {
-      if (localDayRead !== request || state.periodKey !== day || !period) return;
+      if (localDayRead !== request || state.periodKey !== day || period === undefined || request.period === period) return;
       request.period = period;
       render();
     }).catch(() => {});
@@ -4936,9 +4952,13 @@ function renderNow() {
     daySelect.classList.toggle('hidden', !showDay);
     if (showDay) {
       const time = daySelect.querySelector('time');
-      if (time.textContent !== day) time.textContent = time.dateTime = day;
-      dayBack.setAttribute('aria-label', fixedPeriodRangesApi.dayKeyAddDays(day, -1));
-      dayForward.setAttribute('aria-label', fixedPeriodRangesApi.dayKeyAddDays(day, 1));
+      const label = usageDateLabel(day);
+      if (time.textContent !== label) {
+        time.dateTime = day;
+        time.textContent = label;
+      }
+      dayBack.setAttribute('aria-label', t('dashboard.day.previous'));
+      dayForward.setAttribute('aria-label', t('dashboard.day.next'));
       dayForward.disabled = day >= fixedPeriodRangesApi.localDayKey();
     }
   }
@@ -5615,14 +5635,16 @@ async function boot() {
     const streamStatus = await window.tokenMonitor.getStreamStatus?.();
     if (streamSourceGeneration === statsSourceGeneration && streamStatus?.mode) state.statsMode = streamStatus.mode;
   } catch (_) {}
-  state.pendingDay ||= new URLSearchParams(window.location.search).get('day');
-  if (state.pendingDay) selectDay(state.pendingDay, true);
+  const initialDay = state.pendingDay || new URLSearchParams(window.location.search).get('day');
+  state.pendingDay = null;
+  if (initialDay) selectDay(initialDay, true);
   else if (new URLSearchParams(window.location.search).get('recap') === 'play') playRecap();
   else render();
   document.fonts?.ready?.then?.(() => syncAllSegIndicators({ animate: false })).catch(() => {});
   await refresh();
   dashboardReady = true;
-  if (state.pendingDay && state.pendingDay !== state.periodKey) selectDay(state.pendingDay, true);
+  if (state.pendingDay) selectDay(state.pendingDay, true);
+  state.pendingDay = null;
   window.tokenMonitor.dashboard.ready();
 }
 
@@ -5956,8 +5978,8 @@ function selectDay(day, fromWidget = false) {
 dayBack.addEventListener('click', () => selectDay(fixedPeriodRangesApi.dayKeyAddDays(state.periodKey, -1)));
 dayForward.addEventListener('click', () => selectDay(fixedPeriodRangesApi.dayKeyAddDays(state.periodKey, 1)));
 window.tokenMonitor.onDashboardDay?.(day => {
-  state.pendingDay = day;
   if (dashboardReady) selectDay(day, true);
+  else state.pendingDay = day;
 });
 
 function updateTrendSelection() {
@@ -6595,12 +6617,16 @@ els.heatmap.addEventListener('pointermove', (ev) => {
   showHeatTooltip(date, state.dayMap && state.dayMap.get(date), anchor);
 });
 els.heatmap.addEventListener('pointerleave', hideHeatmapHover);
+function previewDay(date) {
+  return state.overview.dailyLedger.find(day => day.date === date)
+    || { date, tokens: 0, cost: 0, raw: {} };
+}
+
 function openHeatmapDay(hit, keyboard = false) {
   const rawDate = hit?.getAttribute('data-d');
   const date = /^\d{4}-\d{2}-\d{2}$/.test(String(rawDate || '')) ? rawDate : null;
   if (!date) return;
-  const day = (state.overview?.dailyLedger || []).find((d) => d.date === date);
-  if (day) openDrawer({ kind: 'day', day, returnHeatmapDate: keyboard ? date : null });
+  openDrawer({ kind: 'day', day: previewDay(date), returnHeatmapDate: keyboard ? date : null });
 }
 
 els.heatmap.addEventListener('click', (ev) => openHeatmapDay(ev.target.closest('.heat[data-d], .iso-col[data-d]')));
@@ -6613,7 +6639,7 @@ els.heatmap.addEventListener('keydown', (ev) => {
     if (!ev.repeat) openHeatmapDay(hit, true);
     return;
   }
-  const delta = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[ev.key];
+  const delta = { ArrowLeft: -7, ArrowUp: -1, ArrowRight: 7, ArrowDown: 1 }[ev.key];
   if (!delta && ev.key !== 'Home' && ev.key !== 'End') return;
   ev.preventDefault();
   const cells = [...els.heatmap.querySelectorAll(selector)];

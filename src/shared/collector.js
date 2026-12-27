@@ -1808,6 +1808,7 @@ async function collectUsageOnce(options) {
       }
       propagateIdentity(allTime, days, { ...localSessionMetadataDeps, projectsFromToday: true });
       summary.dailySessionPeriods = { ...days, [todayKey]: today };
+      if (options.localDailyDetails && !options.dailySessionSyncEnabled) summary.localDailyDetails = true;
     }
   }
   // The request ledger is this source's archive. A second per-session archive
