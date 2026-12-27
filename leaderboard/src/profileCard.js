@@ -1,12 +1,12 @@
 // @ts-check
 import catalog from '../../src/shared/clientCatalog.js';
-import { addDays } from './usage.js';
+import { addDays } from './dates.js';
 
 const MONTHS = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
 
-// The headline is all-time. Count the last 12 months through the user's
+// Count the last 12 months through the user's
 // local today, starting after the previous anniversary (Feb 28 for Feb 29).
-export function cardStats(detail) {
+export function cardStats(detail, { sort = 'tokens', period = 'all' } = {}) {
   const previous = Number(detail.today.slice(0, 4)) - 1;
   const anniversary = previous + (detail.today.endsWith('-02-29') ? '-02-28' : detail.today.slice(4));
   const start = addDays(anniversary, 1);
@@ -26,8 +26,12 @@ export function cardStats(detail) {
     }));
   // Keep rank, tokens and cost on the same published snapshot. The profile's
   // live totals can be newer and are used only before a rank is available.
-  const standing = detail.periods.tokens.all;
-  return { standing, usage: standing ?? detail.totals, active: days.size, start, today: detail.today, days, tools };
+  const standing = detail.periods[sort][period];
+  const usage = standing ?? (period === 'all' ? detail.totals : null);
+  const month = new Date(detail.today).toLocaleString('en-US', { month: 'long', timeZone: 'UTC' });
+  const label = { day: 'Today’s', week: 'Weekly', month, all: 'All-time' }[period];
+  const rankLabel = label + (sort === 'cost' ? ' cost rank' : ' rank');
+  return { standing, usage, rankLabel, active: days.size, start, today: detail.today, days, tools };
 }
 
 // Match the website's token intensity thresholds and original blue palette.
@@ -63,7 +67,7 @@ function calendar({ days, start, today }) {
 function metric(x, width, label, value, color = ink) {
   const size = Math.min(62, (width - 52) / (value.length * .71));
   return `<rect x="${x}" y="158" width="${width}" height="150" rx="20" fill="#20242b" stroke="#30353d"/>`
-    + text(x + 26, 201, 25, label, '#b1bdcc')
+    + text(x + 26, 201, Math.min(25, (width - 52) / (label.length * .54)), label, '#b1bdcc')
     + text(x + 26, 277, size, value, color, 700);
 }
 
@@ -97,11 +101,11 @@ export function fontCharacters(buffer) {
 
 function displayName(name, characters) {
   const letters = Array.from(name?.normalize('NFC').trim() || '');
-  if (!letters.length || !letters.every(letter => characters.has(letter))) return '';
+  if (!letters.length || (characters && !letters.every(letter => characters.has(letter)))) return '';
   return letters.length > 23 ? letters.slice(0, 22).join('') + '…' : letters.join('');
 }
 
-export function cardSvg(detail, stats, { avatar, logo, icons, characters }) {
+export function cardSvg(detail, stats, { avatar, logo, icons, characters, font = 'Inter' }) {
   const { standing, usage, active, tools } = stats;
   const name = displayName(detail.name, characters);
   const handle = '@' + detail.login;
@@ -111,9 +115,11 @@ export function cardSvg(detail, stats, { avatar, logo, icons, characters }) {
       + text(175, 121, Math.min(26, 620 / handle.length), handle, muted)
     : text(175, 100, Math.min(42, 640 / handle.length), handle, ink, 700);
   const rank = standing ? '#' + standing.rank.toLocaleString('en-US') : '—';
-  const price = '$' + (usage.cost < 10000 ? usage.cost.toFixed(2) : compact.format(usage.cost));
+  const price = usage ? '$' + (usage.cost < 10000
+    ? usage.cost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    : compact.format(usage.cost)) : '—';
   const toolWidth = tools.some(tool => tool.name.length > 7) ? 274 : 209;
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" font-family="Inter">
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" font-family="${font}">
     <defs>
       <linearGradient id="bg" x2="0%" y2="100%"><stop stop-color="#1b1e23"/><stop offset="1" stop-color="#101217"/></linearGradient>
       <clipPath id="circle"><circle cx="109" cy="86" r="45"/></clipPath>
@@ -121,9 +127,9 @@ export function cardSvg(detail, stats, { avatar, logo, icons, characters }) {
     <rect width="1200" height="630" fill="url(#bg)"/>
     ${avatar ? image(64, 41, 90, avatar, 'clip-path="url(#circle)"') : '<circle cx="109" cy="86" r="45" fill="#243548"/>' + text(109, 100, 40, detail.login[0].toUpperCase(), ink, 700, 'middle')}
     ${identity}
-    ${image(873, brandCenter - 22, 44, logo)}${text(1136, brandCenter + 10, 28, 'Token Monitor', ink, 700, 'end')}
-    ${metric(64, 262, 'All-time rank', rank, shades[4])}
-    ${metric(344, 386, 'Tokens', compact.format(usage.tokens))}
+    ${logo ? image(873, brandCenter - 22, 44, logo) : ''}${text(1136, brandCenter + 10, 28, 'Token Monitor', ink, 700, 'end')}
+    ${metric(64, 262, stats.rankLabel, rank, shades[4])}
+    ${metric(344, 386, 'Tokens', usage ? compact.format(usage.tokens) : '—')}
     ${metric(748, 388, 'Spent', price)}
     ${text(64, 372, 26, active + (active === 1 ? ' active day' : ' active days'), ink, 700)}
     ${text(276, 372, 23, '·  Last 12 months', muted)}

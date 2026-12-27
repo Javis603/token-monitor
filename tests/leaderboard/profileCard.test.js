@@ -35,7 +35,7 @@ test('the card separates all-time ranking from 12 months of activity across the 
   assert.equal(stats.start, '2026-01-02');
   assert.equal(stats.active, 2);
   assert.deepEqual(stats.tools.map(tool => [tool.id, tool.percent]), [['codex', 75], ['claude', 25]]);
-  const assets = { logo: '', icons: {}, characters: new Set(detail.name) };
+  const assets = { logo: 'data:image/png;base64,AA==', icons: {}, characters: new Set(detail.name) };
   const svg = cardSvg(detail, stats, assets);
   assert.match(svg, />All-time rank</);
   assert.match(svg, />#3</);
@@ -58,6 +58,32 @@ test('the card separates all-time ranking from 12 months of activity across the 
   assert.match(svg, />2 active days</);
   assert.match(svg, /Last 12 months/);
   assert.equal(svg.match(/width="16.4" height="16.4"/g).length, 365);
+});
+
+test('website cards use the selected standing and retain the same annual activity', async () => {
+  const { cardStats, cardSvg } = await load('profileCard.js');
+  const detail = {
+    login: 'example', name: '小明', today: '2026-12-27', totals: { tokens: 999, cost: 3 },
+    periods: { tokens: {
+      day: { rank: 4, tokens: 120, cost: 0.25 },
+      week: { rank: 2, tokens: 560, cost: 1.5 },
+      month: { rank: 1, tokens: 31052904749, cost: 9727.13 }
+    }, cost: { month: { rank: 7, tokens: 31052904749, cost: 9727.13 } } },
+    days: [['2026-02-01', 100, 0, 1, [['codex', 100]]]]
+  };
+  for (const [period, sort, label, rank, tokens, spent] of [
+    ['day', 'tokens', 'Today’s rank', '#4', '120', '$0.25'],
+    ['week', 'tokens', 'Weekly rank', '#2', '560', '$1.50'],
+    ['month', 'tokens', 'December rank', '#1', '31.05B', '$9,727.13'],
+    ['month', 'cost', 'December cost rank', '#7', '31.05B', '$9,727.13'],
+    ['week', 'cost', 'Weekly cost rank', '—', '—', '—']
+  ]) {
+    const stats = cardStats(detail, { period, sort });
+    const svg = cardSvg(detail, stats, { logo: '', icons: {}, font: 'system-ui' });
+    const fields = Array.from(svg.matchAll(/<text [^>]*>([^<]*)<\/text>/g), match => match[1]);
+    assert.deepEqual(fields.slice(1, 10), ['小明', '@example', 'Token Monitor', label, rank, 'Tokens', tokens, 'Spent', spent]);
+    assert.deepEqual(fields.slice(10, 14), ['1 active day', '·  Last 12 months', 'Codex', '100%']);
+  }
 });
 
 test('the rolling year includes leap day exactly once and labels each month', async () => {

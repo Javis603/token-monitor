@@ -2,6 +2,7 @@
    is configured, and fills in LEADERBOARD_API and APP_MESSAGES. The ranking
    itself, one person and sharing live here; the numbers, colours, icons, heatmap
    and most wording are the App's own modules. */
+import { cardStats, cardSvg } from "../../leaderboard/src/profileCard.js";
 import charts from "../../src/electron/renderer/usageCharts.js";
 import view from "../../src/electron/renderer/leaderboardView.js";
 import catalog from "../../src/shared/clientCatalog.js";
@@ -84,8 +85,9 @@ function put(node, ...children) {
 }
 const button = (className, label, run, attributes = {}) => h("button", { type: "button", class: className, on: { click: run }, ...attributes }, label);
 
+const iconFile = (id) => id === "gemini" ? "gemini" : vendors.ROW_ICON_MASKS[id];
 function icon(id) {
-  const file = id === "gemini" ? "gemini" : vendors.ROW_ICON_MASKS[id];
+  const file = iconFile(id);
   return file ? h("span", { class: "lb-icon", style: { "--icon": `url("${new URL(`../app/assets/icons/${file}.svg`, location.href)}")` } }) : h("span", { class: "lb-icon is-dot" });
 }
 const modelIcon = (name) => icon(vendors.modelVendorFor(name));
@@ -816,8 +818,6 @@ function pickDay(cell) {
 
 // ---- Sharing -----------------------------------------------------------------
 
-const escapeXml = (text) => String(text).replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
-
 function asDataUrl(blob) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -827,30 +827,35 @@ function asDataUrl(blob) {
   });
 }
 
-/** A 1200 × 630 picture of this period. An image inside an SVG cannot load anything, so the avatar goes in as data. */
+// SVGs decoded as images cannot load external resources. Inline the assets
+// before drawing to canvas, keeping the card usable if any asset is missing.
+async function cardImage(url, mask = false) {
+  try {
+    const response = await fetch(url);
+    if (!response.ok) return "";
+    if (!mask) return await asDataUrl(await response.blob());
+    const svg = (await response.text()).replaceAll(/#000000|currentColor/g, "#ffffff");
+    return await asDataUrl(new Blob([svg], { type: "image/svg+xml" }));
+  } catch {
+    return "";
+  }
+}
+
 async function shareCard(detail) {
-  // Read before waiting for the picture: the visitor may pick another period meanwhile.
-  const { sort, period } = state;
-  const heading = title();
-  const standing = detail.periods[sort][period];
-  const second = SORTS.find(id => id !== sort);
-  const figure = (id) => (standing ? amount(standing, id) : "—");
-  const face = await fetch(avatarUrl(detail.id, 160)).then(response => (response.ok ? response.blob() : Promise.reject())).then(asDataUrl).catch(() => "");
-  const map = heatmap(detail, 16, 4.6);
-  const levels = ["#ffffff0d", "#5aaaff2e", "#78beff73", "#96d2ffcc", "#b4e6ff"];
-  const scale = 1056 / map.width;
-  const cells = map.cells.map(cell => `<rect x="${cell.x}" y="${cell.y}" width="${cell.size}" height="${cell.size}" rx="3.5" fill="${levels[cell.intensity]}"/>`).join("");
-  const text = (x, y, size, color, value, more = "") => `<text x="${x}" y="${y}" font-size="${size}" fill="${color}" ${more}>${escapeXml(value)}</text>`;
-  const end = 'text-anchor="end"';
-  const name = nameOf(detail).length > 26 ? `${nameOf(detail).slice(0, 25)}…` : nameOf(detail);
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang TC','Microsoft JhengHei',sans-serif">
-<defs><radialGradient id="g" cx="1" cy="0" r="1.1"><stop offset="0" stop-color="#1d3a63"/><stop offset=".55" stop-color="#0c1420"/><stop offset="1" stop-color="#080b10"/></radialGradient><clipPath id="c"><circle cx="112" cy="104" r="40"/></clipPath></defs>
-<rect width="1200" height="630" fill="url(#g)"/><circle cx="112" cy="104" r="40" fill="#ffffff14"/>${face ? `<image href="${face}" x="72" y="64" width="80" height="80" clip-path="url(#c)"/>` : ""}
-${text(174, 100, 34, "#f7faff", name, 'font-weight="600"')}${text(174, 133, 21, "#9aa7b8", `@${detail.login}`)}${text(1128, 112, 23, "#b4c0cf", `Token Monitor · ${heading}`, end)}
-${text(68, 338, 148, "#f7faff", standing ? count(standing.rank) : "—", 'font-weight="600" letter-spacing="-5" id="rank"')}${text(72, 386, 24, "#9aa7b8", standing ? `/ ${count(standing.people)}` : "")}
-${text(1128, 274, 56, "#f7faff", figure(sort), `${end} font-weight="600"`)}${text(1128, 306, 21, "#9aa7b8", app(`leaderboard.sort.${sort}`), end)}
-${text(1128, 364, 38, "#c3d6f2", figure(second), `${end} font-weight="600"`)}${text(1128, 393, 21, "#9aa7b8", app(`leaderboard.sort.${second}`), end)}
-<g transform="translate(72 438) scale(${scale})">${cells}</g></svg>`;
+  // Capture the selected period and sort before waiting for any images.
+  const stats = cardStats(detail, state);
+  const icons = {};
+  const [avatar, logo] = await Promise.all([
+    cardImage(avatarUrl(detail.id, 180)),
+    cardImage("../assets/icon-192.png"),
+    ...stats.tools.map(async ({ id }) => {
+      const file = iconFile(id);
+      if (!file) return;
+      const icon = await cardImage(`../app/assets/icons/${file}.svg`, true);
+      if (icon) icons[id] = icon;
+    })
+  ]);
+  return cardSvg(detail, stats, { avatar, logo, icons, font: "system-ui, sans-serif" });
 }
 
 async function asPng(svg) {
