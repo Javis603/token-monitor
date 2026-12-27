@@ -7,7 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { connectLeaderboard, leaderboardUrl } = require('../../src/electron/leaderboard/index.mts');
 const domApi = require('../../src/electron/renderer/domReconcile');
-const { boardFreshFrom, costFormatter, createLeaderboardView, dailyMix, extendBoard, figureDays, mixOf, noticeKey, previewDay, rankLine, rankTrend, sharingTotals } = require('../../src/electron/renderer/leaderboardView');
+const { boardFreshFrom, costFormatter, costSummary, createLeaderboardView, dailyMix, extendBoard, figureDays, mixOf, noticeKey, previewDay, rankLine, rankTrend, sharingTotals } = require('../../src/electron/renderer/leaderboardView');
 const { translate } = require('../../src/electron/renderer/i18n');
 const { Element } = require('../helpers/notchPanel');
 
@@ -126,6 +126,35 @@ test('each standing has one message, and every message exists', () => {
     assert.equal(noticeKey(status), key);
     if (key) assert.notEqual(translate('zh-TW', key), key);
   }
+});
+
+test('only leaderboard summaries compact costs from 10,000 in the displayed currency', () => {
+  let currency = 'USD';
+  let units = 'western';
+  const format = costFormatter(require('../../src/shared/currency'), () => currency, () => units, () => 'zh-TW');
+  const summary = value => format(value, 'summary');
+  assert.deepEqual([44.65, 6518, 9999, 10000, 39270, 1194332, 2e9].map(summary),
+    ['$44.65', '$6,518', '$9,999', '$10K', '$39.27K', '$1.19M', '$2B']);
+  assert.equal(format(1194332), '$1,194,332');
+  units = 'localized';
+  assert.equal(summary(1194332), '$119.43萬');
+  currency = 'HKD';
+  assert.equal(summary(1000), 'HK$7,800');
+  assert.equal(summary(2000), 'HK$1.56萬');
+});
+
+test('abbreviated totals expose the full cost on hover and keyboard focus', () => {
+  const document = { createElement: tag => new Element(tag, document) };
+  const format = costFormatter(require('../../src/shared/currency'), () => 'USD');
+  const label = cost => translate('zh-TW', 'leaderboard.total', { tokens: '3T', cost });
+  const total = costSummary(document, format, 1_194_332, label);
+  assert.equal(total.textContent, '3T Token · $1.19M');
+  assert.equal(total.getAttribute('tabindex'), '0');
+  assert.equal(total.getAttribute('data-focus'), 'summary-cost');
+  assert.equal(total.getAttribute('aria-label'), '3T Token · $1,194,332');
+  assert.equal(total.getAttribute('data-tip'), '$1,194,332');
+  assert.equal(costSummary(document, format, 39_270).textContent, '$39.27K');
+  assert.equal(costSummary(document, format, 6518), '$6,518');
 });
 
 test('costs keep cents only while they are small in the currency shown', () => {

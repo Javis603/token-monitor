@@ -3,10 +3,11 @@
 
 (function exposeLeaderboardView(root, factory) {
   const helpApi = typeof module === 'object' && module.exports ? require('./helpPopover') : /** @type {any} */ (root).TokenMonitorHelpPopover;
-  const api = factory(helpApi);
+  const money = typeof module === 'object' && module.exports ? require('../../shared/compactMoney') : /** @type {any} */ (root).TokenMonitorCompactMoney;
+  const api = factory(helpApi, money);
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) /** @type {any} */ (root).TokenMonitorLeaderboardView = api;
-})(typeof window !== 'undefined' ? window : null, function createLeaderboardViewApi(/** @type {typeof import('./helpPopover')} */ helpApi) {
+})(typeof window !== 'undefined' ? window : null, function createLeaderboardViewApi(/** @type {typeof import('./helpPopover')} */ helpApi, /** @type {typeof import('../../shared/compactMoney')} */ money) {
   const SORTS = ['tokens', 'cost'];
   /** @type {[number, string][]} */
   const PACES = [[0, 'auto'], [3600, 'hour'], [6 * 3600, 'sixHours'], [24 * 3600, 'day']];
@@ -107,14 +108,41 @@
   }
 
   /**
-   * Costs are estimates in narrow columns, so from 100 up they drop the fraction.
+   * Match the share card's 10K threshold after conversion. Keep ranking rows
+   * and hover values unabridged so close amounts are distinguishable.
    * @param {any} currencyApi @param {() => string} getCurrency
+   * @param {() => string} [getUnits] @param {() => string} [getLocale]
    */
-  const costFormatter = (currencyApi, getCurrency) => (/** @type {number} */ usd) => {
-    const currency = currencyApi.normalizeCurrency(getCurrency());
-    const amount = currencyApi.convertUsd(usd, currency);
-    return currencyApi.formatCurrencyAmount(amount, currency, amount >= 100 ? 0 : undefined);
-  };
+  function costFormatter(currencyApi, getCurrency, getUnits = () => 'western', getLocale = () => 'en') {
+    /** @param {number} usd @param {'summary'} [style] */
+    return (usd, style) => {
+      const currency = currencyApi.normalizeCurrency(getCurrency());
+      const amount = currencyApi.convertUsd(usd, currency);
+      if (style === 'summary' && amount >= 10_000) {
+        return money.formatCompactCurrencyFromUsd(usd, currency, getUnits(), getLocale(), { fractionDigits: 2, keepTrailingZeros: false });
+      }
+      return currencyApi.formatCurrencyAmount(amount, currency, amount >= 100 ? 0 : undefined);
+    };
+  }
+
+  /**
+   * @param {Document} document @param {ReturnType<typeof costFormatter>} format
+   * @param {number} usd @param {(value: string) => string} [label]
+   */
+  function costSummary(document, format, usd, label = value => value) {
+    const short = format(usd, 'summary');
+    const full = format(usd);
+    if (short === full) return label(full);
+    const span = document.createElement('span');
+    span.className = 'leaderboard-cost';
+    span.textContent = label(short);
+    span.setAttribute('data-tip', full);
+    span.setAttribute('data-focus', 'summary-cost');
+    span.setAttribute('role', 'group');
+    span.setAttribute('tabindex', '0');
+    span.setAttribute('aria-label', label(full));
+    return span;
+  }
 
   /** Ranks are kept once a day, too few to draw today or this week. @param {string} period */
   const hasRankTrend = (period) => period === 'month' || period === 'all';
@@ -311,7 +339,7 @@
    *   els: { panel: HTMLElement, headline: HTMLElement, tabs: HTMLElement, shell: HTMLElement, scroller?: HTMLElement },
    *   translate: (key: string, params?: object) => string, getLocale: () => string,
    *   counters: { animate: (el: HTMLElement, from: number, to: number) => void, cancel: (el: HTMLElement) => void },
-   *   formatTokens: (value: number) => string, formatCost: (value: number) => string,
+   *   formatTokens: (value: number) => string, formatCost: ReturnType<typeof costFormatter>,
    *   formatFullTokens: (value: number) => string,
    *   toolLabel: (id: string) => string, toolColor: (id: string) => string, hasToolIcon: (id: string) => boolean,
    *   monthLabel: (label: string) => string, wide?: { onPaint: (tabs: HTMLElement) => void }, onStatus?: (status: any) => void, now?: () => number
@@ -581,7 +609,9 @@
         h('div', 'leaderboard-mine', h('strong', 'total-number', board?.rows ? Number(board.people).toLocaleString('en-US') : boardError ? '—' : h('span', 'leaderboard-ghost-total ghost-fill')),
           status.phase === 'joining' ? button('leaderboard-join', t('leaderboard.waiting'), () => open('join'))
             : button('leaderboard-join', t(status.phase === 'signed_out' ? 'leaderboard.signInAgain' : 'leaderboard.joinShort'), () => open('join'))),
-        message() || h('p', 'leaderboard-line', !board?.rows ? '\u00a0' : board.people ? t('leaderboard.total', { tokens: formatTokens(board.tokens), cost: formatCost(board.cost) }) : t('leaderboard.empty'))]);
+        message() || h('p', 'leaderboard-line', !board?.rows ? '\u00a0' : board.people
+          ? costSummary(document, formatCost, board.cost, cost => t('leaderboard.total', { tokens: formatTokens(board.tokens), cost }))
+          : t('leaderboard.empty'))]);
     }
 
     /** @param {any} board */
@@ -1071,7 +1101,7 @@
       const { totals } = detail || {};
       const ranks = ranksOf(detail, floatPeriod);
       const content = [h('div', 'leaderboard-close-row', close),
-        h('div', 'leaderboard-float-head', who, figures('leaderboard-totals', [['dashboard.stat.totalTokens', totals ? formatTokens(totals.tokens) : ghost('num')], ['dashboard.stat.totalCost', totals ? formatCost(totals.cost) : ghost('num')], ['dashboard.stat.messages', totals ? formatTokens(totals.messages) : ghost('num')]])),
+        h('div', 'leaderboard-float-head', who, figures('leaderboard-totals', [['dashboard.stat.totalTokens', totals ? formatTokens(totals.tokens) : ghost('num')], ['dashboard.stat.totalCost', totals ? costSummary(document, formatCost, totals.cost) : ghost('num')], ['dashboard.stat.messages', totals ? formatTokens(totals.messages) : ghost('num')]])),
         h('div', 'leaderboard-profile',
           card('leaderboard-standing', tabs, placeRow(place, ranks), h('p', 'dash-surface-sub', bestOf(ranks)), facts(place)),
           card('', title(`${t('periodRange.last30')} · ${t(`leaderboard.sort.${sort}`)}`, h('span', 'dash-surface-sub leaderboard-daily-read'), kinds), detail ? dailyChart(detail) : h('div', 'home-ghost-plot leaderboard-daily')))];
@@ -1534,5 +1564,5 @@
     };
   }
 
-  return { FOLLOW_LIMIT, boardFreshFrom, costFormatter, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, followChoice, followedIds, hasRankTrend, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
+  return { FOLLOW_LIMIT, boardFreshFrom, costFormatter, costSummary, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, followChoice, followedIds, hasRankTrend, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
 });
