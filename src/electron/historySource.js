@@ -132,9 +132,8 @@ async function resolveCompleteHistory(options = {}) {
 // posting the existing device record and Hubs expose /api/devices. Fixed ranges
 // still require the current producer's explicit History capability, so an older
 // Hub that strips it fails closed instead of turning disabled History into zero.
-async function resolveCompleteHistoryWithDevices(options = {}) {
+async function resolveDeviceRecords(options) {
   const {
-    aggregateHistory,
     embeddedHub,
     fetchImpl = globalThis.fetch,
     hubUrl,
@@ -145,7 +144,6 @@ async function resolveCompleteHistoryWithDevices(options = {}) {
     sessions = true,
     timeoutMs = 15_000
   } = options;
-  const aggregate = typeof aggregateHistory === 'function' ? aggregateHistory : () => parseCompleteHistory(null);
   let records;
   switch (completeHistorySource(options)) {
     case 'empty':
@@ -185,14 +183,33 @@ async function resolveCompleteHistoryWithDevices(options = {}) {
       break;
     }
   }
-  const devices = Array.isArray(records) ? records : [];
+  return Array.isArray(records) ? records : [];
+}
+
+async function resolveCompleteHistoryWithDevices(options = {}) {
+  const devices = await resolveDeviceRecords(options);
+  const aggregate = typeof options.aggregateHistory === 'function' ? options.aggregateHistory : () => parseCompleteHistory(null);
   return {
     history: parseCompleteHistory(aggregate(devices)),
     deviceHistories: parseDeviceHistories(devices)
   };
 }
 
+async function resolveLeaderboardDevices(options, localDeviceId) {
+  if (completeHistorySource(options) === 'empty') return [];
+  // Synced copies can lag behind what this computer already uploaded. Sending
+  // one and then restoring the full scan looks like a rewrite of old days.
+  const records = await resolveDeviceRecords({ ...options, localDevice: null, sessions: false });
+  const peers = parseDeviceHistories(records).filter(row => row.deviceId !== localDeviceId);
+  const local = options.localDevice;
+  // Only the local collector can vouch for completeness. A peer can lose its
+  // lifetime totals to the sync size limit while its daily rows remain usable.
+  if (local?.deviceId !== localDeviceId || local.history?.summary?.activeDaysComplete !== true) return peers;
+  return [...parseDeviceHistories([local]), ...peers];
+}
+
 module.exports = {
+  resolveLeaderboardDevices,
   completeHistorySource,
   devicesWithLocalHistory,
   parseDeviceHistories,

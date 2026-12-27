@@ -300,7 +300,7 @@ const { createLocalArchivedSessionCounter } = require('./localArchivedSessionCou
 const { MIMO_PLATFORM_CONSOLE_URL } = require('../shared/providers/mimo/limits');
 
 const { deviceHistoryRevision, historyPreview, historyRevision } = require('../shared/history');
-const { completeHistorySource, resolveCompleteHistory, resolveCompleteHistoryWithDevices } = require('./historySource');
+const { completeHistorySource, resolveCompleteHistory, resolveCompleteHistoryWithDevices, resolveLeaderboardDevices } = require('./historySource');
 const { fixedPeriodHistoryMeta } = require('./fixedPeriodHistory');
 const { readSessionDetailForPlatform, runSessionDetailWorker } = require('../shared/sessionDetailResolver');
 const { startDiscordRpc, stopDiscordRpc, updateDiscordRpc } = require('./discordRpc');
@@ -7694,7 +7694,7 @@ app.whenReady().then(() => {
     openExternal: (url) => shell.openExternal(url), getCredentialStore: ensureCredentialStore,
     language: trayMenuLocale,
     localDeviceId: () => settings.deviceId,
-    loadDevices: async () => (await resolveCompleteHistoryWithDevices({ ...historyResolverOptions(), sessions: false })).deviceHistories,
+    loadDevices: () => resolveLeaderboardDevices(historyResolverOptions(), settings.deviceId),
     lookupPrice: lookupModelPricing,
     isOwnPage: (event) => [mainWindow, dashboardWindow].some(win => win && !win.isDestroyed() && event.senderFrame === win.webContents.mainFrame),
     push: (status) => {

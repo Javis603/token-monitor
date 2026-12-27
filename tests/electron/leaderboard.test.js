@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const test = require('node:test');
 const { deviceSource, markSent, planUpload } = require('../../src/electron/leaderboard/payload.mts');
+const { resolveLeaderboardDevices } = require('../../src/electron/historySource');
 const { createLeaderboardService } = require('../../src/electron/leaderboard/service.mts');
 const { ORIGIN, createService, load } = require('../helpers/leaderboard');
 
@@ -361,6 +362,40 @@ test('an internal model name goes out as the public model only when that explain
   assert.deepEqual(days.find(({ date }) => date === day.date).models, daily[1].models);
   assert.deepEqual(Object.keys(days.find(({ date }) => date === synced.date).models), ['gemini-4-neon']);
   assert.deepEqual(store.lookups, ['gemini-4-neon-control', 'acme-review', 'acme-llm', 'acme-bot'], 'once per unknown name with a cost');
+});
+
+test('a stale Hub copy at startup cannot shrink local history and trigger review on recovery', async (t) => {
+  const laptop = tokens => deviceHistory('laptop', historyDay('2026-12-01', tokens));
+  const full = laptop(9e9);
+  full.history.summary = { activeDaysComplete: true };
+  const desktop = deviceHistory('desktop', historyDay('2026-12-23', 100));
+  const hub = [laptop(1e9), desktop];
+  const load = localDevice => resolveLeaderboardDevices({
+    mode: 'sync', hubMode: 'client', hubUrl: 'https://hub.example', localDevice,
+    fetchImpl: async () => ({ ok: true, json: async () => hub })
+  }, 'laptop');
+  const { app, store, runTimer } = await createApp(t, { devices: await load(full) });
+  const uploads = () => store.requests.filter(request => request.path === '/v1/usage');
+  await app.join();
+  await runTimer();
+  assert.equal(uploads().length, 1);
+
+  // The Hub answers before this computer finishes scanning. A peer has new usage.
+  desktop.history.daily[0] = historyDay('2026-12-23', 300);
+  store.devices = await load(null);
+  app.usageChanged();
+  await runTimer();
+  store.devices = await load(full);
+  app.usageChanged();
+  await runTimer();
+  assert.deepEqual((await app.refreshAccount()).reasons, []);
+  assert.deepEqual(uploads().slice(1).map(({ body }) => body.sources.map(row => row.id)), [[deviceSource('desktop')]]);
+
+  // A real downward correction after a successful scan still replaces the day.
+  full.history.daily[0] = historyDay('2026-12-01', 8e9);
+  app.usageChanged();
+  await runTimer();
+  assert.equal(uploads().at(-1).body.sources[0].days[0].tools.codex[0], 8e9);
 });
 
 test('only changed days are sent, at the pace the service asks for', async (t) => {
