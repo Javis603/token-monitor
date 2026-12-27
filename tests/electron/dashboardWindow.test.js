@@ -6227,3 +6227,42 @@ test('the 2D day drawer previews adjacent days before opening the selected date 
   controls['[data-preview-open]'].onclick();
   assert.equal(state.periodKey, '2024-02-29');
 });
+
+test('closing a keyboard day preview focuses the last previewed day and moves the tab stop there', () => {
+  const state = { locale: 'en', tab: 'activity', stageView: '2d', overview: { dailyLedger: [] } };
+  const controls = {};
+  const focused = [];
+  const synced = [];
+  const cells = new Map(['2024-02-28', '2024-02-29'].map(date => [date, { focus: () => focused.push(date) }]));
+  const els = {
+    drawer: { dataset: {}, querySelector: key => controls[key] ||= { setAttribute() {} } },
+    drawerTitle: {}, drawerSubtitle: {}, drawerBody: {},
+    heatmap: { querySelector: selector => cells.get(selector.match(/data-d="([^"]+)"/)?.[1]) || null }
+  };
+  const source = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const context = {
+    state, els, drawerRequestToken: 0, HEATMAP_DAY_SELECTOR: '.heat-base-layer .heat[data-d]',
+    fixedPeriodRangesApi: require('../../src/electron/renderer/fixedPeriodRanges'),
+    t: key => key, modelApi: { trendSeriesMap: () => ({}) }, drawerStatGrid: () => '',
+    formatCompact: String, formatCost: String, applySwatchColors() {}, selectDay() {},
+    syncHeatmapKeyboard: date => { synced.push(date); return cells.get(date); }
+  };
+  vm.runInNewContext(source.slice(source.indexOf('function closeDrawer('), source.indexOf('\nfunction isRemoteSession('))
+    + source.slice(source.indexOf('function usageDateLabel('), source.indexOf('function refreshActiveHover('))
+    + source.slice(source.indexOf('function previewDay('), source.indexOf("els.heatmap.addEventListener('click'")), context);
+  context.openHeatmapDay({ getAttribute: () => '2024-02-29' }, true);
+  controls['[data-preview-back]'].onclick();
+  assert.equal(state.drawer.returnHeatmapDate, '2024-02-28');
+  // Outside the rendered heatmap, keep the last cell that can take focus.
+  controls['[data-preview-back]'].onclick();
+  assert.equal(state.drawer.returnHeatmapDate, '2024-02-28');
+  context.closeDrawer();
+  assert.deepEqual(synced, ['2024-02-28']);
+  assert.deepEqual(focused, ['2024-02-28']);
+
+  // A pointer preview never moves keyboard focus.
+  context.openHeatmapDay({ getAttribute: () => '2024-02-29' });
+  controls['[data-preview-back]'].onclick();
+  assert.equal(state.drawer.returnHeatmapDate, null);
+});
+
