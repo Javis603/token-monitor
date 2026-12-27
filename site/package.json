@@ -4,13 +4,14 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node --test test-docs.mjs"
+    "test": "node --test test-docs.mjs test-leaderboard.mjs"
   },
   "dependencies": {
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@expo-google-fonts/inter": "0.4.3",
     "esbuild": "0.28.1",
     "marked": "18.1.1"
   }

@@ -424,3 +424,23 @@ test('sync selections read `true` as every client and an array as only its own',
   assert.deepEqual(mergeSelfSyncSelection(['cursor'], ['cursor']), ['cursor']);
   assert.deepEqual(mergeSelfSyncSelection(null, ['cursor']), ['cursor']);
 });
+
+for (const failed of [false, true]) test(
+  `an Antigravity source write during a slow ${failed ? 'failed' : 'successful'} sync stays queued through the next floor`,
+  () => {
+    const { clock, throttle, queue, drained } = queueHarness();
+    throttle.claim('antigravity', 0);
+    const attempt = throttle.beginAttempt('antigravity');
+    clock.advance(20_000);
+    queue.record('antigravity');
+    assert.equal(queue.takeDue(), null);
+    clock.advance(5_000);
+    throttle.completeAttempt('antigravity', attempt, failed);
+    const floor = failed ? SYNC_MIN_INTERVAL_MS : SYNC_SOURCE_EVENT_MIN_INTERVAL_MS;
+    clock.advance(floor - 1);
+    assert.deepEqual(drained, []);
+    clock.advance(1);
+    assert.deepEqual(drained, [['antigravity']]);
+    assert.equal(queue.size, 0);
+  }
+);

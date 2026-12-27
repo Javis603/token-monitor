@@ -43,6 +43,7 @@ async function smart(t, watch = { watchEnabled: true, watchTriggersCollection: f
   let tokens = 1;
   let seen = 0;
   let fail = false;
+  let timeoutClient = '';
   let rejectPublication = false;
   const handle = startCollector({
     homeDir: dir, clients: 'claude,codex', deviceId: 'test', agentVersion: 'test',
@@ -57,6 +58,7 @@ async function smart(t, watch = { watchEnabled: true, watchTriggersCollection: f
     runTokscale: async ({ clients }) => {
       scans.push(clients);
       if (fail) throw new Error('test scan failed');
+      if (timeoutClient && clients.includes(timeoutClient)) throw Object.assign(new Error('deadline'), { code: 'ETIMEDOUT' });
       return { entries: clients.includes('claude') ? [{ client: 'claude', model: 'm', input: tokens }] : [] };
     },
     /** @param {{today:{totalTokens:number}}} summary @param {string} reason */
@@ -78,6 +80,9 @@ async function smart(t, watch = { watchEnabled: true, watchTriggersCollection: f
     handle, scans, updates, get seen() { return seen; },
     /** @param {boolean} value */
     setFailure(value) { fail = value; },
+    /** @param {string} client */
+    setTimeoutClient(client) { timeoutClient = client; },
+    codexWrite() { watcher.emit('all', 'change', path.join(dir, '.codex', 'sessions', 'one.jsonl')); },
     /** @param {boolean} value */
     setPublicationFailure(value) { rejectPublication = value; },
     change(file = path.join(projects, 'one.jsonl')) { tokens++; watcher.emit('all', 'change', file); },
@@ -146,6 +151,24 @@ test('a failed refresh widens the next Live event without waking idle intervals'
   await f.handle.whenIdle();
   assert.deepEqual(f.scans.slice(idle), ['claude,codex']);
   assert.equal(f.seen, 2);
+});
+
+test('a catalog event retries Antigravity usage after a partial Live timeout', async t => {
+  const f = await smart(t, { watchEnabled: true, clients: 'claude,antigravity' });
+  const startup = f.scans.length;
+  f.setTimeoutClient('antigravity');
+  f.change();
+  f.catalogWrite();
+  t.mock.timers.tick(2000);
+  await f.handle.whenIdle();
+  assert.deepEqual(f.scans.slice(startup), ['claude,antigravity', 'claude', 'antigravity']);
+
+  f.setTimeoutClient('');
+  await new Promise(resolve => setImmediate(resolve));
+  f.catalogWrite();
+  t.mock.timers.tick(2000);
+  await f.handle.whenIdle();
+  assert.deepEqual(f.scans.slice(startup + 3), ['antigravity']);
 });
 
 test('an unchanged Antigravity catalog handled by Live leaves the next gated interval idle', async t => {
@@ -249,4 +272,24 @@ test('a matching targeted refresh covers the change and an unknown path still re
   await f.handle.whenIdle();
   assert.equal(f.scans.at(-1), 'claude,codex');
   assert.equal(f.seen, 3);
+});
+
+test('a partial Today timeout keeps only the missed Smart activity pending', async t => {
+  const f = await smart(t);
+  f.setTimeoutClient('codex');
+  f.change();
+  f.codexWrite();
+  f.interval();
+  await f.handle.whenIdle();
+  assert.equal(f.seen, 2);
+  assert.deepEqual(f.scans.slice(3), ['claude,codex', 'claude', 'codex']);
+  f.setTimeoutClient('');
+  await new Promise(resolve => setImmediate(resolve));
+  f.interval();
+  await f.handle.whenIdle();
+  assert.deepEqual(f.scans.slice(6), ['codex']);
+  await new Promise(resolve => setImmediate(resolve));
+  f.interval();
+  await f.handle.whenIdle();
+  assert.equal(f.scans.length, 7);
 });

@@ -7,6 +7,8 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'site/**'
+      - 'leaderboard/src/profileCard.js'
+      - 'leaderboard/src/dates.js'
       # Canonical plugin references are rendered by the site build.
       - 'docs/plugins/README.md'
       - 'docs/plugins/author-quickstart.md'
@@ -36,6 +38,8 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'site/**'
+      - 'leaderboard/src/profileCard.js'
+      - 'leaderboard/src/dates.js'
       # Canonical plugin references are rendered by the site build.
       - 'docs/plugins/README.md'
       - 'docs/plugins/author-quickstart.md'
@@ -72,6 +76,9 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # Without it the build leaves the leaderboard page out.
+      TOKEN_MONITOR_LEADERBOARD_URL: ${{ vars.TOKEN_MONITOR_LEADERBOARD_URL }}
     permissions:
       contents: read
     steps:

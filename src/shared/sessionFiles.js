@@ -34,7 +34,7 @@ function isPathInside(root, candidate) {
   return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
 }
 
-function findSessionFiles(root, sessionIds, { maxDepth = Infinity, maxEntries = Infinity, skipDirectories } = {}) {
+function findSessionFiles(root, sessionIds, { maxDepth = Infinity, maxEntries = Infinity, skipDirectories, onFile } = {}) {
   const wanted = new Set();
   for (const sessionId of sessionIds) {
     if (!isSafeSessionId(sessionId)) continue;
@@ -52,8 +52,9 @@ function findSessionFiles(root, sessionIds, { maxDepth = Infinity, maxEntries = 
       if (wanted.size === 0 || entriesLeft-- <= 0) return;
       if (entry.isDirectory()) {
         if (!skipDirectories?.has(entry.name)) walk(path.join(dir, entry.name), depth + 1);
-      } else if (entry.isFile() && wanted.delete(entry.name)) {
-        found.set(entry.name.slice(0, -'.jsonl'.length), path.join(dir, entry.name));
+      } else if (entry.isFile()) {
+        onFile?.(dir, entry.name);
+        if (wanted.delete(entry.name)) found.set(entry.name.slice(0, -'.jsonl'.length), path.join(dir, entry.name));
       }
     }
   }
@@ -221,16 +222,21 @@ function resolveSessionFile(client, sessionId, home, options = {}) {
     // is named after the agent id, so the name-based lookup cannot find it. The
     // fallback reads the first record of each sub-agent transcript and runs only
     // when the session's own file is absent — a parent session always resolves
-    // to its own transcript, and the collector's per-tick path, which calls
-    // findSessionFiles directly, is untouched. Sub-agent usage stays the scan's
+    // to its own transcript. The collector's per-tick path has its own bounded
+    // lookup in the same module. Sub-agent usage stays the scan's
     // separate sessions; nothing here merges it into the parent.
     return findSessionFiles(projectsRoot, [id]).get(id)
       || findSubagentSessionFile(projectsRoot, id, { fs: options.fs })
       || '';
   }
   if (client === 'workbuddy') {
-    for (const root of workbuddyProjectsRoots(home)) {
+    const roots = workbuddyProjectsRoots(home);
+    for (const root of roots) {
       const found = findSessionFiles(root, [id]).get(id);
+      if (found) return found;
+    }
+    for (const root of roots) {
+      const found = findSubagentSessionFile(root, id, { fs: options.fs });
       if (found) return found;
     }
     return '';

@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('node:fs');
 const { readJson, writeJsonAtomic } = require('./config');
 
 const INVALID_UNIT_PRICE = Symbol('invalid custom pricing value');
@@ -62,13 +63,28 @@ function mergeManaged(existingModels, managedModels, previousManagedIds) {
   return { models: result, managedIds: Object.keys(managedModels) };
 }
 
+// The file can hold entries we do not own, so only a missing or blank one counts
+// as empty. readJson() would also return its fallback for a read or parse error,
+// and the merge below would then write the file back without those entries.
+function readPricingFile(pricingPath) {
+  let content;
+  try {
+    content = fs.readFileSync(pricingPath, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  return content.trim() ? JSON.parse(content) : null;
+}
+
 // Orchestrate: read existing file + sidecar, merge, write both atomically.
 // No-op (creates nothing) when there are no overrides and no prior state, so a
-// fresh install with no overrides never litters tokscale's config dir.
+// fresh install with no overrides never litters tokscale's config dir. Throws,
+// leaving both files alone, when the existing pricing file cannot be read.
 function applyCustomPricing(settingValue, { pricingPath, sidecarPath }) {
   const managedModels = buildTokscaleModels(normalizeCustomPricingSetting(settingValue));
 
-  const existing = readJson(pricingPath, null);
+  const existing = readPricingFile(pricingPath);
   const existingModels = (existing && typeof existing === 'object' && existing.models && typeof existing.models === 'object')
     ? existing.models
     : {};

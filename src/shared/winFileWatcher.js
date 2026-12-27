@@ -14,9 +14,9 @@ const RETRY_MS = 1000;
 const SLICE_MS = 12;
 
 /**
- * @typedef {{persistent?: boolean, ignored?: (file: string, stats?: fs.Stats) => boolean,
+ * @typedef {{persistent?: boolean, ignored?: (file: string, stats?: fs.BigIntStats) => boolean,
  *   awaitWriteFinish?: false | {stabilityThreshold?: number}}} WatchOptions
- * @typedef {{file: string, stats: fs.Stats, children?: Map<string, string>,
+ * @typedef {{file: string, stats: fs.BigIntStats, children?: Map<string, string>,
  *   pending?: {event: 'add' | 'change', timer: NodeJS.Timeout}}} Entry
  * @typedef {{watcher: fs.FSWatcher, overflow?: NodeJS.Timeout}} Tree
  * @typedef {{file: string, notified: boolean, rescan: boolean}} Work
@@ -26,7 +26,10 @@ const SLICE_MS = 12;
 const keyOf = file => path.win32.normalize(file).toLowerCase();
 /** @param {unknown} error */
 const codeOf = error => String(/** @type {NodeJS.ErrnoException} */ (error)?.code);
-/** @param {fs.Stats} a @param {fs.Stats} b */
+// NTFS file ids exceed 2^53, so as numbers two directories made one after the
+// other can look like the same one. Every stat here is therefore a BigInt one.
+const EXACT = /** @type {const} */ ({ bigint: true });
+/** @param {fs.BigIntStats} a @param {fs.BigIntStats} b */
 const sameFile = (a, b) => a.ino === b.ino && a.dev === b.dev;
 
 class WinFileWatcher extends EventEmitter {
@@ -117,9 +120,9 @@ class WinFileWatcher extends EventEmitter {
     let link;
     let stats;
     try {
-      link = fs.lstatSync(file, { throwIfNoEntry: false });
+      link = fs.lstatSync(file, { ...EXACT, throwIfNoEntry: false });
       if (!link) return this.remove(key);
-      stats = link.isSymbolicLink() ? fs.statSync(file) : link;
+      stats = link.isSymbolicLink() ? fs.statSync(file, EXACT) : link;
     } catch (error) {
       // Short-lived sidecars frequently vanish before the first stat. This
       // says nothing about their siblings, even for a rename notification.
@@ -175,12 +178,12 @@ class WinFileWatcher extends EventEmitter {
       }
       for (const child of missing) this.remove(child);
     } else if (this.ready && (notified || !previous || !sameFile(previous, stats)
-      || previous.size !== stats.size || previous.mtimeMs !== stats.mtimeMs || previous.ctimeMs !== stats.ctimeMs)) {
+      || previous.size !== stats.size || previous.mtimeNs !== stats.mtimeNs || previous.ctimeNs !== stats.ctimeNs)) {
       this.settle(key, entry, previous ? 'change' : 'add');
     }
   }
 
-  /** @param {string} key @param {string} file @param {fs.Stats} stats */
+  /** @param {string} key @param {string} file @param {fs.BigIntStats} stats */
   attach(key, file, stats) {
     try {
       const real = fs.realpathSync.native(file);
@@ -233,7 +236,7 @@ class WinFileWatcher extends EventEmitter {
         // Windows reports EPERM when a watched directory is deleted.
         if (codeOf(error) === 'EPERM') {
           try {
-            if (sameFile(fs.statSync(file), stats)) return this.fail(error);
+            if (sameFile(fs.statSync(file, EXACT), stats)) return this.fail(error);
           } catch (_) { /* Deleted or delete-pending. */ }
         }
         if (GONE.has(codeOf(error)) || codeOf(error) === 'EPERM') {
@@ -265,7 +268,7 @@ class WinFileWatcher extends EventEmitter {
     }
     const check = () => {
       let stats;
-      try { stats = fs.statSync(entry.file); } catch (error) {
+      try { stats = fs.statSync(entry.file, EXACT); } catch (error) {
         if (GONE.has(codeOf(error))) this.remove(key);
         else entry.pending?.timer.refresh();
         return;
@@ -305,7 +308,7 @@ class WinFileWatcher extends EventEmitter {
     if (publish && this.ready && entry.pending?.event !== 'add') this.publish(entry.children ? 'unlinkDir' : 'unlink', entry.file);
   }
 
-  /** @param {string} event @param {string} file @param {fs.Stats} [stats] */
+  /** @param {string} event @param {string} file @param {fs.BigIntStats} [stats] */
   publish(event, file, stats) {
     this.emit(event, file, stats);
     this.emit('all', event, file, stats);

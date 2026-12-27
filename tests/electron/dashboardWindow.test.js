@@ -37,14 +37,17 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
       const { x = 40, y = 50, width, height } = options;
       this.bounds = { x, y, width, height };
       this.calls = [];
+      this.sent = [];
       this.webContents = new EventEmitter();
       this.webContents.setWindowOpenHandler = () => {};
       this.webContents.reload = () => this.calls.push('reload');
       this.webContents.isDestroyed = () => this.isDestroyed();
+      this.webContents.isLoading = () => this.loading === true;
       this.webContents.setZoomFactor = value => { this.zoomFactor = value; this.calls.push(['zoom', value]); };
       this.webContents.id = windows.length + 1;
       this.webContents.draft = { tab: 'activity', range: 'month' };
       this.webContents.send = (channel, readings) => {
+        this.sent.push(channel);
         if (channel === 'dashboard:liveRates') liveRateSends.push({ readings, visible: this.isVisible() });
       };
       windows.push(this);
@@ -75,7 +78,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     setAlwaysOnTop(value) { this.alwaysOnTop = value; }
     setMovable(value) { this.movable = value; }
     setResizable(value) { this.resizable = value; }
-    loadFile(file) { this.loadedFile = file; this.calls.push('load'); return Promise.resolve(); }
+    loadFile(file, options) { this.loadedFile = file; this.loadedQuery = options?.query; this.calls.push('load'); return Promise.resolve(); }
     close() { this.emit('close'); this.destroy(); }
     destroy() { this.destroyed = true; this.emit('closed'); }
     static fromWebContents(sender) { return windows.find(win => win.webContents === sender); }
@@ -104,6 +107,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
       getPrimaryDisplay: () => displays[0]
     },
     canPositionWindow: () => true,
+    keepIntendedSize: require('../../src/electron/windowState').keepIntendedSize,
     normalWindowBounds: require('../../src/electron/windowState').normalWindowBounds,
     saveSettings() {},
     updateDesktopLiveRate() {}, dashboardLiveRates: { all: null, devices: {} }, dashboardLiveRatesSent: null,
@@ -115,6 +119,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     windowsBackdropFallback: () => false,
     nativeBlurEnabled: (source = settings) => source.systemGlass !== false,
     ...require('../../src/electron/windowPresentation.mts'),
+    ...require('../../src/electron/deferredWindowSend'),
     attachNativeMaterialVisibility() {}, syncNativeMaterialVisibility() {},
     normalizeDashboardBackdrop: require('../../src/electron/settings/dashboard.mts').normalizeDashboardBackdrop,
     isLiquidGlassBackdrop: require('../../src/electron/macBackdropMode').isLiquidGlassBackdrop,
@@ -154,7 +159,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
   });
   vm.runInContext(main.slice(main.indexOf('const rendererCrashReloadAt ='), main.indexOf('// Every quit route')), context);
   return {
-    context, windows, backdrops, displays, liveRateSends, pluginVisibility, shortcutCalls, open: () => context.createDashboardWindow(),
+    context, windows, backdrops, displays, liveRateSends, pluginVisibility, shortcutCalls, open: (options) => context.createDashboardWindow(options),
     quits() {
       for (const fn of immediates.splice(0)) fn();
       return quits;
@@ -1293,7 +1298,7 @@ test('main forwards live stats:push snapshots to a ready visible dashboard windo
     ...require('../../src/electron/statsDelivery.mts'),
     rendererSnapshots: require('../../src/electron/statsPublisher').createRendererSnapshots({ source: () => 1 }),
     scheduleMacWidgetSnapshot() {},
-    pluginRuntime: null,
+    pluginRuntime: null, leaderboard: null,
     updateEdgeDockCells() {},
     syncCodexPresentationActiveAccount() {},
     updateTrayDisplay() {},
@@ -4380,6 +4385,7 @@ test('dashboard resolves synced fixed periods (yesterday, week, last7, last30) w
 
   let requestedSelection = null;
   let missingDevice = 'linux-2';
+  let missingHistory = true;
   let delayedRead;
   const detailCalls = [];
   const context = {
@@ -4439,14 +4445,15 @@ test('dashboard resolves synced fixed periods (yesterday, week, last7, last30) w
     t: (k) => k,
     window: {
       tokenMonitor: {
-        async getSyncedFixedPeriod(_id, _source, selection) {
+        async getSyncedFixedPeriod(_id, _source, selection, options) {
           requestedSelection = selection;
           if (delayedRead) await delayedRead;
           return resolveSyncedFixedPeriod(selection, baseStats.devices, baseStats.fixedRangeRevisions, {
+            includeDevicePeriods: options?.includeDevicePeriods,
             now: now.getTime(),
             weekStartsOn: 1,
             read: (devId, name) => devId === missingDevice ? null : remotePeriods[`${devId}:${name}`],
-            history: async devices => devices.map(device => ({
+            history: async devices => missingHistory ? null : devices.map(device => ({
               deviceId: device.deviceId,
               range: { start: yestKey, end: yestKey },
               period: { totalTokens: 30, costUsd: 0.03 }
@@ -4469,13 +4476,44 @@ test('dashboard resolves synced fixed periods (yesterday, week, last7, last30) w
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(requestedSelection, 'yesterday');
 
+  const isolated = selectedDeviceId => dashboardModel.buildScopedOverview({
+    stats: context.state.stats, periodKey: 'yesterday', selectedDeviceId, statsMode: 'sync', nowMs: now.getTime()
+  });
+  assert.equal(context.state.stats.periods.yesterday, undefined, 'no synthetic fleet period');
+  assert.equal(isolated('all').hero.accountingStatus, 'unavailable');
+  assert.equal(isolated('linux-2').hero.accountingStatus, 'unavailable');
+  assert.equal(isolated('all').sessions.length, 0);
+  const healthy = isolated('mac-1');
+  assert.equal(healthy.hero.tokens, 40);
+  assert.equal(healthy.sessionsIncomplete, false);
+  assert.deepEqual(healthy.sessions.map(row => row.sessionId), ['y1']);
+  assert.equal(healthy.workspaces[0].tokens, 40);
+  assert.equal(context.isSyncedSessionPagesLoaded(), false);
+  context.state.selectedDeviceId = 'mac-1';
+  assert.equal(context.isSyncedSessionPagesLoaded(), true);
+  context.state.selectedDeviceId = 'all';
+  missingHistory = false;
+  context.ensureSyncedSessionPages('yesterday');
+  await new Promise(setImmediate);
   const partial = dashboardModel.buildScopedOverview({
     stats: context.state.stats, periodKey: 'yesterday', statsMode: 'sync'
   });
   assert.equal(partial.hero.tokens, 70, 'keep History totals for the device without detail');
+  assert.equal(isolated('mac-1').sessions.length, 1, 'peer History recovery preserves scoped detail');
+  assert.equal(isolated('linux-2').sessionsIncomplete, true);
   assert.equal(partial.sessionsIncomplete, true);
   assert.equal(partial.sessions.length, 0);
   assert.equal(partial.workspaces.length, 0);
+
+  const refreshing = context.attachSyncedSessionPages({
+    ...baseStats,
+    fixedRangeRevisions: { ...baseStats.fixedRangeRevisions, 'mac-1': 'rev-m2' }
+  });
+  const stale = dashboardModel.buildScopedOverview({
+    stats: refreshing, periodKey: 'yesterday', selectedDeviceId: 'mac-1', statsMode: 'sync', nowMs: now.getTime()
+  });
+  assert.equal(stale.hero.tokens, 40, 'keep the previous projection while refreshing');
+  assert.equal(stale.sessionsIncomplete, true, 'previous device detail cannot certify the new revision');
 
   missingDevice = '';
   context.ensureSyncedSessionPages('yesterday');
@@ -4730,6 +4768,59 @@ test('Dashboard schedules a repaint for session expiry without throughput sample
   assert.equal(rendered, 1);
 });
 
+test('the yearly recap plays whether or not the Dashboard is already open', () => {
+  const { open, ready, windows } = dashboardWindowFixture('darwin');
+  const plain = open();
+  assert.equal(plain.loadedQuery, undefined);
+  ready(plain);
+  assert.equal(open({ playRecap: true }), plain);
+  const plays = (win) => win.sent.filter((channel) => channel === 'recap:play').length;
+  assert.equal(plays(plain), 1);
+  plain.close();
+
+  const slow = open();
+  slow.loading = true;
+  open({ playRecap: true });
+  assert.equal(plays(slow), 0, 'a page still loading would drop it');
+  slow.loading = false;
+  slow.webContents.emit('did-finish-load');
+  assert.equal(plays(slow), 1);
+  slow.close();
+
+  const fresh = open({ playRecap: true });
+  assert.equal(windows.length, 3);
+  assert.equal(fresh.loadedQuery.recap, 'play');
+});
+
+test('Play shows the whole year of every device, with nothing left open over it', () => {
+  const calls = [];
+  const state = { tab: 'overview', selectedDeviceId: 'laptop' };
+  const context = {
+    state, recapPlayWanted: false,
+    closeDrawer: (options) => calls.push(['closeDrawer', options?.restoreFocus]),
+    openTab: (id) => calls.push([id, state.selectedDeviceId, context.recapPlayWanted])
+  };
+  dashboardFunction('playRecap', '\nwindow.tokenMonitor.recap?.onPlay', context)();
+  assert.deepEqual(calls, [['closeDrawer', false], ['recap', 'all', true]]);
+});
+
+for (const [search, first] of [['', 'render'], ['?recap=play', 'playRecap']]) {
+  test(`a Dashboard opened with "${search}" first draws through ${first}`, async () => {
+    const drawn = [];
+    const boot = dashboardFunction('boot', '\nwindow.tokenMonitor.onSettingsPush', {
+      state: { settings: {} }, document: {}, navigator: { languages: ['en'] }, URLSearchParams,
+      i18n: { resolveLocale: () => 'en' }, compactTokenApi: { normalizeCompactTokenUnits: value => value },
+      nativeMaterialRevision: 0, statsSourceGeneration: 0, dashboardReady: false,
+      applyAppearance() {}, applyTranslations() {}, populateDashboardSettings() {}, syncDashboardSettings() {},
+      populatePeriodSelect() {}, populateRangeSelect() {}, refresh() {},
+      render: () => drawn.push('render'), playRecap: () => drawn.push('playRecap'),
+      window: { location: { search }, tokenMonitor: { getSettings: async () => ({}), dashboard: { ready() {} } } }
+    });
+    await boot();
+    assert.deepEqual(drawn, [first]);
+  });
+}
+
 test('Dashboard preserves pushed settings during both startup reads', async () => {
   let resolveSettings;
   let resolveStream;
@@ -4751,7 +4842,8 @@ test('Dashboard preserves pushed settings during both startup reads', async () =
     populateRangeSelect() {},
     render() {},
     refresh() {},
-    window: { tokenMonitor: {
+    URLSearchParams,
+    window: { location: { search: '' }, tokenMonitor: {
       getSettings: () => new Promise(resolve => { resolveSettings = resolve; }),
       getStreamStatus: () => new Promise(resolve => { resolveStream = resolve; }),
       dashboard: { ready() {} }

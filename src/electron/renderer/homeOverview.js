@@ -130,6 +130,12 @@
         : window);
   }
 
+  function limitStatusPercent(window) {
+    // A non-positive plugin balance is exhausted even when its meter is hidden.
+    const exhausted = window.creditsDisplay && Number.isFinite(window.remaining) && window.remaining <= 0;
+    return window.remainingPercent ?? (exhausted ? 0 : null);
+  }
+
   function limitWarning(remainingPercent) {
     if (!Number.isFinite(remainingPercent)) return null;
     if (remainingPercent <= 0) return 'exhausted';
@@ -172,13 +178,15 @@
               // here rather than read off the wire.
               remainingPercent: credits
                 ? balanceDisplay.creditsMeterPercent(account, window, {
-                  inferBalance: (providerId !== 'ollama' && providerId !== 'codex') || window.showMeter !== false
+                  inferBalance: (providerId !== 'ollama' && providerId !== 'codex') || window.showMeter !== false,
+                  respectDisplay: true
                 })
                 : remainingPercent(window),
               remaining: credits
                 ? balanceDisplay.creditsAmount(account, window)
                 : finiteNumber(window.remaining),
               currency: credits ? balanceDisplay.creditsCurrency(account, window) : '',
+              ...(credits && window.creditsDisplay ? { creditsDisplay: window.creditsDisplay } : {}),
               resetsAt: window.resetsAt,
               ...(window.boundaryKind ? { boundaryKind: window.boundaryKind } : {}),
               ...(finiteNumber(window.windowMinutes) != null ? { windowMinutes: finiteNumber(window.windowMinutes) } : {}),
@@ -218,7 +226,7 @@
           name: account.name || '',
           plan: account.plan || '',
           color: account.color || '',
-          lowestRemaining: Math.min(...shownWindows.map((window) => window.remainingPercent ?? 100)),
+          lowestRemaining: Math.min(...shownWindows.map((window) => limitStatusPercent(window) ?? 100)),
           ...(resetCount > 0 ? { resetCount } : {}),
           windows: shownWindows,
           index
@@ -619,6 +627,7 @@
     homeActivityScrollTarget,
     homeActivityScrollRecord,
     homeActiveDaysPresentation,
+    limitStatusPercent,
     limitWarning,
     limitWindowPaceRemainingPercent,
     remainingPercent,

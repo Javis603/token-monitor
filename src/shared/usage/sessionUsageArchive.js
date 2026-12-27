@@ -21,6 +21,7 @@ const { filterReasonixSyntheticSessions, isReasonixSyntheticSession } = require(
 const { isForkEraPromaSession } = require('../providers/proma/sessionGuard');
 const { CLIENT_IDENTITY_GENERATION, isPreSplitEntry, splitClientIdFor } = require('../clientIdentitySplits');
 const { resolveOmpForkParents } = require('../providers/omp/archiveReconciliation');
+const { resolveAntigravityForkParents } = require('../providers/antigravity/archiveReconciliation');
 const {
   isLegacyCursorEntry,
   legacyCursorLookup,
@@ -191,6 +192,11 @@ function normalizeSessionUsageArchive(value) {
       const parent = sessionKey('omp', rawEntry.supersededBy.slice(4));
       if (parent) entry.supersededBy = parent;
     }
+    if (entry.client === 'antigravity' && typeof rawEntry.supersededBy === 'string'
+      && rawEntry.supersededBy.startsWith('antigravity:')) {
+      const fork = sessionKey('antigravity', rawEntry.supersededBy.slice('antigravity:'.length));
+      if (fork) entry.supersededBy = fork;
+    }
     const key = `${entry.client}:${entry.sessionId}`;
     const previous = normalized.sessions[key];
     if (!previous) normalized.sessions[key] = entry;
@@ -299,6 +305,18 @@ function legacyPiForkParents(archive, deviceRecord, options) {
   return resolveOmpForkParents(candidates.map(entry => entry.sessionId), live, options);
 }
 
+function antigravityForkParents(archive, deviceRecord, options) {
+  const fullScan = isFullSessionScan(deviceRecord);
+  const periodName = fullScan ? 'allTime' : 'today';
+  const live = (deviceRecord.periods?.[periodName] || deviceRecord[periodName])?.sessions || {};
+  const candidates = Object.values(archive.sessions).filter(entry => entry.client === 'antigravity'
+    && (fullScan || entry.periods?.today)
+    && !live[`antigravity:${entry.sessionId}`] && !live[entry.supersededBy]);
+  const liveIds = Object.values(live).filter(session => session.client === 'antigravity').map(session => session.sessionId);
+  if (!candidates.length || !liveIds.length) return new Map();
+  return resolveAntigravityForkParents(candidates.map(entry => entry.sessionId), liveIds, options);
+}
+
 function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = new Date(), options = {}) {
   const archive = canonicalSessionUsageArchive(existingArchive);
   const changedKeys = new Set();
@@ -323,6 +341,28 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
     ? (options.canonicalSummary === true
       ? deviceRecord.periods?.today || deviceRecord.today || {}
       : periodFor(deviceRecord, 'today')) : null;
+  // Resolve forks before capture, so a watch tick can save the parent's earlier
+  // days once Today belongs to the fork.
+  for (const [id, fork] of antigravityForkParents(archive, deviceRecord, options)) {
+    const key = sessionKey('antigravity', id);
+    const entry = archive.sessions[key];
+    const liveUsage = name => hasSessionUsage((deviceRecord.periods?.[name] || deviceRecord[name])?.sessions?.[key] || {});
+    if (!fullScan && liveUsage('allTime')) {
+      // Only Today moved. The anchor still counts earlier days under the parent,
+      // so a full scan must assign those to the fork before it covers the parent.
+      if (Date.parse(entry.periodWindows?.today?.capturedAt || entry.capturedAt) > captureTime) continue;
+      for (const name of liveUsage('month') ? ['today'] : ['today', 'month']) {
+        delete entry.periods[name];
+        delete entry.periodWindows?.[name];
+      }
+      changedKeys.add(key);
+      continue;
+    }
+    const supersededBy = sessionKey('antigravity', fork);
+    if (entry.supersededBy === supersededBy) continue;
+    entry.supersededBy = supersededBy;
+    changedKeys.add(key);
+  }
   for (const periodName of PERIODS) {
     if (periodName === 'today' && archive.prunedDay && day < archive.prunedDay) continue;
     if (periodName === 'month' && archive.prunedMonth && month < archive.prunedMonth) continue;
@@ -346,11 +386,16 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
       const archiveKey = sessionKey(observation.client, observation.sessionId);
       if (!archiveKey) continue;
       if (sourceArchivedKeys.has(archiveKey)) continue;
-      const session = sessionWithRetainedSettings(observation, archive.sessions[archiveKey]?.periods?.[periodName]);
-      // An empty Today scan can leave zero rows in broader anchor deltas.
-      // Only a still-identified Today row proves a watch zero was observed.
-      if (watchToday && periodName !== 'today' && !hasUsage && !watchToday.sessions?.[archiveKey]) continue;
-      const entry = archive.sessions[archiveKey] || {
+      const retained = archive.sessions[archiveKey];
+      // When Today drops a session, the anchor delta leaves only its earlier
+      // days (possibly zero). That remainder cannot replace a whole period.
+      if (watchToday && periodName !== 'today' && !watchToday.sessions?.[archiveKey]) {
+        if (!hasUsage) continue;
+        const priorToday = retained?.periods?.today;
+        if (priorToday && hasSessionUsage(priorToday) && shouldApplyPeriod('today', retained, day)) continue;
+      }
+      const session = sessionWithRetainedSettings(observation, retained?.periods?.[periodName]);
+      const entry = retained || {
         client: session.client,
         sessionId: session.sessionId,
         capturedAt: capturedAtIso,
@@ -370,6 +415,10 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
       if (periodName === 'allTime' && entry.client === 'pi' && isPreSplitEntry(entry)) {
         entry.clientIdentityGeneration = CLIENT_IDENTITY_GENERATION;
         if (entry.supersededBy?.startsWith('omp:')) delete entry.supersededBy;
+        changedKeys.add(archiveKey);
+      }
+      if (hasUsage && entry.client === 'antigravity' && entry.supersededBy && (fullScan || periodName === 'today')) {
+        delete entry.supersededBy;
         changedKeys.add(archiveKey);
       }
       const sameWindow = periodName === 'today'
@@ -554,6 +603,10 @@ function addArchivedSession(period, session, archiveKey = null, shareSessions = 
 
   const archived = shareSessions ? { ...session, archived: true } : { ...cloneJson(session), archived: true };
   period.sessions[key] = archived;
+  addArchivedUsage(period, archived);
+}
+
+function addArchivedUsage(period, archived) {
   const tokens = Math.max(0, Math.round(numberValue(archived.totalTokens)));
   const cost = numberValue(archived.costUsd);
   const cacheRead = Math.max(0, Math.round(numberValue(archived.cacheReadTokens)));
@@ -590,6 +643,15 @@ function addArchivedSession(period, session, archiveKey = null, shareSessions = 
   }
 
   addSessionBreakdown(period, archived);
+}
+
+// An anchored row already contributes every day before Today. Restore only
+// the missing slice, using the same breakdown accounting as whole-row replay.
+function restoreWatchToday(period, key, today) {
+  const past = period.sessions[key];
+  const merged = mergePeriods({ sessions: { [key]: past } }, { sessions: { [key]: today } });
+  period.sessions[key] = { ...merged.sessions[key], archived: true };
+  addArchivedUsage(period, today);
 }
 
 // The session id is product-owned: the Pi-format header id is written by the
@@ -667,7 +729,18 @@ function applySessionUsageArchive(summary, archive, options = {}) {
       selectRetainedRow(retainedRows, { periodName, period, key, entry, session, observedAt, archiveKey });
     }
   }
-  replayRetainedRows(retainedRows, forkParents, options.shareSessions === true);
+  replayRetainedRows(retainedRows, forkParents, normalizedArchive.sessions, options.shareSessions === true);
+  if (next.sessionUsageArchiveFullScan === false) {
+    // Use only Today rows that survived alias and fork reconciliation. Absent
+    // broader rows already received their whole archived period above.
+    for (const { periodName, period, key } of retainedRows.values()) {
+      if (periodName !== 'today' || !period.sessions[key]?.archived) continue;
+      for (const name of ['month', 'allTime']) {
+        const past = periodContainer[name]?.sessions?.[key];
+        if (past && !past.archived) restoreWatchToday(targetFor(name), key, period.sessions[key]);
+      }
+    }
+  }
   return next;
 }
 
@@ -682,7 +755,16 @@ function selectRetainedRow(retainedRows, row) {
   retainedRows.set(selectionKey, row);
 }
 
-function replayRetainedRows(retainedRows, forkParents, shareSessions = false) {
+function isCoveredByReplacement(period, waiting, archivedSessions, archiveKey, supersededBy) {
+  const seen = new Set([archiveKey]);
+  for (let key = supersededBy; key && !seen.has(key); key = archivedSessions[key]?.supersededBy) {
+    if (period.sessions[key] || waiting.has(key)) return true;
+    seen.add(key);
+  }
+  return false;
+}
+
+function replayRetainedRows(retainedRows, forkParents, archivedSessions, shareSessions = false) {
   const supersededRows = [];
   const mergedRows = [];
   for (const { period, key: archiveKey, entry, session } of retainedRows.values()) {
@@ -722,8 +804,17 @@ function replayRetainedRows(retainedRows, forkParents, shareSessions = false) {
 
   // Legacy Cursor events and inherited Pi fork copies are judged after every
   // other row has replayed. Without the replacement, retain the only record.
+  const waitingByPeriod = new Map();
+  for (const [period, archiveKey] of supersededRows) {
+    if (!waitingByPeriod.has(period)) waitingByPeriod.set(period, new Set());
+    waitingByPeriod.get(period).add(archiveKey);
+  }
   for (const [period, archiveKey, session, supersededBy] of supersededRows) {
-    if (!period.sessions[supersededBy]) addArchivedSession(period, session, archiveKey, shareSessions);
+    const waiting = waitingByPeriod.get(period);
+    waiting.delete(archiveKey);
+    if (!isCoveredByReplacement(period, waiting, archivedSessions, archiveKey, supersededBy)) {
+      addArchivedSession(period, session, archiveKey, shareSessions);
+    }
   }
 }
 
@@ -782,8 +873,8 @@ function writablePeriod(period) {
 
 // Native ranges hold only what the scan still finds, so a session whose source
 // files are gone is added back from its retained days, like Today, Month and
-// All Time take it from their retained periods. A session the range already
-// lists keeps its scanned row.
+// All Time take it from their retained periods. An anchored past row can
+// still need the Today contribution restored by applySessionUsageArchive.
 function applySessionDayArchive(summary, archive, options = {}) {
   const ranges = summary?.nativeRanges;
   const windows = summary?.nativeRangeWindows;
@@ -822,8 +913,16 @@ function applySessionDayArchive(summary, archive, options = {}) {
     const window = windows[name];
     if (!range || typeof range !== 'object' || !window?.start || !window?.end) continue;
     const relevant = window.start === window.end ? dayCandidates.get(window.start) : candidates;
+    const watchSessions = summary.sessionUsageArchiveFullScan === false && window.end === today
+      ? summary.today?.sessions : null;
     for (const [key, entry, archiveKey] of relevant) {
-      if (range.sessions?.[key]) continue;
+      if (range.sessions?.[key]) {
+        if (!watchSessions?.[key]?.archived) continue;
+        if (!targets.has(name)) targets.set(name, writablePeriod(range));
+        const target = targets.get(name);
+        if (!target.sessions[key].archived) restoreWatchToday(target, key, watchSessions[key]);
+        continue;
+      }
       const restored = sessionForRange(entry, window, today, key);
       if (!restored) continue;
       // Copied only once a row can reach the range, never written in place.
@@ -832,7 +931,7 @@ function applySessionDayArchive(summary, archive, options = {}) {
     }
   }
   if (!targets.size) return summary;
-  replayRetainedRows(retainedRows, legacyPiForkParents(normalizedArchive, summary, options), true);
+  replayRetainedRows(retainedRows, legacyPiForkParents(normalizedArchive, summary, options), normalizedArchive.sessions, true);
   const nextRanges = { ...ranges };
   for (const [name, target] of targets) nextRanges[name] = target;
   return { ...summary, nativeRanges: nextRanges };

@@ -55,6 +55,15 @@ function acceptsEncoding(source, requestedEncoding) {
   return wildcardQuality === true;
 }
 
+// Sessions are most of a device record, and a reader of usage totals needs none.
+function devicesForRequest(devices, searchParams) {
+  if (searchParams.get('sessions') !== '0') return devices;
+  return devices.map((device) => ({
+    ...device,
+    periods: Object.fromEntries(Object.entries(device.periods).map(([name, { sessions: _sessions, ...totals }]) => [name, totals]))
+  }));
+}
+
 // Only lease clocks move out of content identity. State, presence, session keys,
 // counters and transcript timestamps still require a complete snapshot.
 function periodsWithoutActivityClocks(periods) {
@@ -266,6 +275,7 @@ module.exports = {
   SSE_BACKLOG_LIMIT_BYTES,
   acceptsEncoding,
   createStatsStreamReceiver,
+  devicesForRequest,
   wantsDeltaEvents,
   applyFreshnessEvent,
   encodeSseEvent,

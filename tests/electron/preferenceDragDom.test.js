@@ -365,8 +365,9 @@ test('unavailable Limits does not let the last visible view be hidden', () => {
   const shown = [];
   const hidden = [];
   const inspectors = [];
+  const options = ['home', 'limits', 'status'].map((id) => ({ id }));
   const context = {
-    VIEW_DISPLAY_OPTIONS: ['home', 'limits', 'status'].map((id) => ({ id })),
+    VIEW_DISPLAY_OPTIONS: options, viewDisplayOptions: () => options,
     viewDisplayPreferencesApi: require('../../src/electron/renderer/viewDisplayPreferences'),
     state: { mainSettingsView: 'home', settings: { hiddenViews: 'status' } },
     document: { activeElement: null },

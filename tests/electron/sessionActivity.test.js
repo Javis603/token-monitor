@@ -66,7 +66,7 @@ test('host and iCloud activity snapshots retain the captured local history for T
       presentationCache: publisher.createStatsPresentationCache(), allTimeSessionsCache: publisher.createStatsPresentationCache(),
       mergedLocalAllTimeSessions, projectModelAliasSessions,
       electronPresentationStats: identity, updateEdgeDockCells: () => {}, sendPush: () => {},
-      withoutSessionTitles: titles.withoutSessionTitles, pluginRuntime: null
+      withoutSessionTitles: titles.withoutSessionTitles, pluginRuntime: null, leaderboard: null
     };
     vm.runInNewContext(source.slice(publishStart, publishEnd) + '\n' + source.slice(pullStart, pullEnd), globals);
     const context = /** @type {typeof globals & {publishLocalSessionActivity(patch: object): void, rendererAllTimeSessions(stats: object): Sessions}} */ (globals);
@@ -180,7 +180,7 @@ function mainActivityHarness(hubMode) {
     getAccountPresentationSync: () => ({ notifyStats() {}, refresh: async () => {} }),
     getSyncContentRuntime: () => ({ notifyStats() {} }), electronPresentationStats: identity,
     getLimitsHistoryStore: () => ({ record() {} }), limitsHistoryController: null,
-    migrateCodexAdditionalLimits() {}, scheduleMacWidgetSnapshot() {}, updateEdgeDockCells() {}, pluginRuntime: null,
+    migrateCodexAdditionalLimits() {}, scheduleMacWidgetSnapshot() {}, updateEdgeDockCells() {}, pluginRuntime: null, leaderboard: null,
     syncCodexPresentationActiveAccount() {}, updateTrayDisplay() {}, statsHistoryRevision: () => '',
     maybeAdoptSharedSubscriptionRevision() {}, withoutSessionTitles: titles.withoutSessionTitles,
     mainWindow: { isDestroyed: () => false, webContents: { send: (/** @type {string} */ _topic, /** @type {typeof pushes[number]} */ payload) => pushes.push(payload) } },

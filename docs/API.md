@@ -510,6 +510,8 @@ Returns the authenticated aggregate History. The detailed `daily` tier remains c
 
 Returns normalized records for all stored devices.
 
+Add `?sessions=0` to leave out each period's `sessions`, which are most of the response. Older Hubs ignore it and return them.
+
 ## `DELETE /api/devices/:id`
 
 Deletes one device record from the hub store.

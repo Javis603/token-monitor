@@ -3011,7 +3011,8 @@
       : [];
     const syncedPage = fixed && synced ? stats?.periods?.[periodKey] : null;
     const pageWindows = stats?.syncedFixedPeriodDeviceWindows?.[periodKey];
-    const coveredDevices = syncedPage ? new Set([
+    const deviceSessions = fixed && synced && !syncedPage && stats?.syncedFixedPeriodDeviceSessions?.[periodKey];
+    const coveredDevices = syncedPage || deviceSessions ? new Set([
       ...Object.keys(pageWindows || {}),
       ...(stats?.devices || []).filter((/** @type {any} */ device) => !pageWindows || device.periods?.[periodKey])
         .map((/** @type {any} */ device) => device.deviceId)
@@ -3023,22 +3024,25 @@
       locale: settings.locale,
       weekStartsOn: settings.syncWeekStartsOn ?? 1
     };
-    const uncoveredSnapshots = new Map(deviceHistorySources
-      .filter(device => coveredDevices && !coveredDevices.has(device.deviceId))
-      .map(device => [device.deviceId, fixedPeriodRanges.fixedPeriodSnapshotFromDevices(periodKey, [device], historyOptions)]));
     const fixedHistorySnapshot = fixed && synced && !syncedPage
       ? fixedPeriodRanges.fixedPeriodSnapshotFromDevices(periodKey, deviceHistorySources, historyOptions)
       : null;
+    // A missing History blocks the fleet total, but each device can still
+    // establish its own coverage using the same calendar and History rules.
+    const isolateHistory = fixedHistorySnapshot?.status === 'unavailable';
+    const uncoveredSnapshots = new Map(deviceHistorySources
+      .filter(device => (coveredDevices || isolateHistory) && !coveredDevices?.has(device.deviceId))
+      .map(device => [device.deviceId, fixedPeriodRanges.fixedPeriodSnapshotFromDevices(periodKey, [device], historyOptions)]));
     let syncedAccounting = syncedPage;
     for (const snapshot of uncoveredSnapshots.values()) {
-      if (snapshot.status === 'ready' && periodHasUsage(snapshot.period)) {
+      if (syncedPage && snapshot.status === 'ready' && periodHasUsage(snapshot.period)) {
         syncedAccounting = mergeFixedPeriodAccounting(syncedAccounting, snapshot.period);
       }
     }
     let fleetHistorySnapshot = null;
     if (syncedPage || fixedHistorySnapshot) {
-      const devices = fixedHistorySnapshot?.devices
-        || [...uncoveredSnapshots.values()].flatMap(snapshot => snapshot.devices);
+      const devices = fixedHistorySnapshot?.status === 'ready' ? fixedHistorySnapshot.devices
+        : [...uncoveredSnapshots.values()].flatMap(snapshot => snapshot.devices);
       const fixedDeviceIds = new Set(devices.map((/** @type {any} */ device) => device.deviceId));
       // Ready History snapshots omit devices that have no accounting to add.
       const zeroDeviceIds = new Set(deviceHistorySources
@@ -3048,9 +3052,14 @@
       fleetHistorySnapshot = { devices, zeroDeviceIds };
     }
     const freshness = aggregatePeriodFreshness(stats, periodKey, nowMs);
+    // Ownership filtering needs the verified rows, even though the
+    // accounting snapshot has no fleet period for this selection.
+    const detailStats = deviceSessions ? {
+      ...stats, periods: { ...stats.periods, [periodKey]: { sessions: deviceSessions } }
+    } : stats;
     const fleet = { ...buildFleetModel({
       fixedHistorySnapshot: fleetHistorySnapshot,
-      stats,
+      stats: detailStats,
       history,
       periodKey,
       liveRatesByDevice: options.liveRatesByDevice,
@@ -3105,7 +3114,7 @@
         liveUsageDay: periodHasUsage(stats?.periods?.today) ? stats?.periodWindows?.today?.key || todayKey : undefined
       }];
     const activity = summarizeHeroActivity(
-      accountingExpired || settings.historyEnabled === false || (fixedHistorySnapshot && fixedHistorySnapshot.status !== 'ready')
+      accountingExpired || settings.historyEnabled === false || (isolateHistory && !activeMachine?.periodData)
         ? []
         : activitySources,
       periodKey
@@ -3151,13 +3160,14 @@
     const uncoveredDetails = [...uncoveredSnapshots.entries()].some(([deviceId, snapshot]) =>
       (!activeMachine || activeMachine.deviceId === deviceId)
       && (snapshot.status !== 'ready' || periodHasUsage(snapshot.period)));
-    const derivedIncomplete = Boolean(
+    const exactDevice = activeMachine && stats?.syncedFixedPeriodDetailDeviceIds?.[periodKey]?.includes(activeMachine.deviceId);
+    const derivedIncomplete = !exactDevice && Boolean(
       uncoveredDetails
       || (!syncedPage && fixedHistorySnapshot) || stats?.syncedFixedPeriodDetailsAvailable?.[periodKey] === false
       || (fixed && !synced && (!periodData || periodData.derivedFromHistory))
     );
     const sessions = derivedIncomplete ? [] : buildSessionList({
-      stats,
+      stats: detailStats,
       periodData,
       periodKey,
       selectedDeviceId: activeMachine ? activeMachine.deviceId : 'all',
@@ -3168,7 +3178,7 @@
       nowMs
     });
     const workspaces = derivedIncomplete || accountingExpired ? [] : buildWorkspaceList({
-      stats,
+      stats: detailStats,
       periodData,
       periodKey,
       selectedDeviceId: activeMachine ? activeMachine.deviceId : 'all',

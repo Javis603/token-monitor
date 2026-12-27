@@ -137,7 +137,7 @@ function fixture(platform = 'linux', configure = null) {
     activateWindowAction: () => 'none', shouldQuitOnWindowClosed,
     ...require('../../src/electron/statsPushPolicy'),
     isGeneratedTrayIconMode: require('../../src/shared/trayText').isGeneratedTrayIconMode,
-    popoverSize: require('../../src/electron/windowState').popoverSize,
+    keepIntendedSize: require('../../src/electron/windowState').keepIntendedSize,
     popoverBounds: (_tray, width, height, { clickPoint }) => ({ width, height, x: clickPoint?.x }),
     restoredBounds: () => ({ width: 420, height: 660 }),
     clampZoom: value => value, applyZoomFactor() {}, ensureSettingsLoaded() {}, skipTaskbarForSettings: () => true,
@@ -173,6 +173,7 @@ function fixture(platform = 'linux', configure = null) {
   });
   vm.runInContext([
     section('const MAIN_WINDOW_HIBERNATE_MS', 'function stopPersistBoundsTimer('),
+    section('function intendedWindowBounds(', 'function applyZoomFactor('),
     section('function rendererHiddenStatsNeeded(', 'function mainWindowStatsPushWanted('),
     section('function updateTrayDisplay(', 'function recordDiagnosticEvent('),
     section('function setTrayContentFromMenu(', 'function setEdgeDockFromMenu('),
@@ -213,6 +214,20 @@ function fixture(platform = 'linux', configure = null) {
 
 const HIBERNATE_MS = 600_000;
 const RETRY_MS = 60_000;
+
+test('a Windows window created too large is brought back to the size it was asked for', () => {
+  const bounds = { x: 653, y: 165, width: 420, height: 660 };
+  const f = fixture('win32', context => {
+    const create = context.createRetainedWindow;
+    context.restoredBounds = () => bounds;
+    context.createRetainedWindow = (...args) => {
+      const win = create(...args);
+      win.bounds = { ...bounds, width: win.bounds.width + 8, height: win.bounds.height + 6 };
+      return win;
+    };
+  });
+  assert.deepEqual({ ...f.original.getBounds() }, bounds);
+});
 
 test('switching Windows tray mode changes hosts without reloading the page', async () => {
   const { context, original, summons, windows } = fixture('win32', ctx => { ctx.settings.trayMode = false; });

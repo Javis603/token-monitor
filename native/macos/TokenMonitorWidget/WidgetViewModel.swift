@@ -424,27 +424,25 @@ enum WidgetFormat {
         let isJapanese = language == "ja" || language.hasPrefix("ja-")
         let isKorean = language == "ko" || language.hasPrefix("ko-")
         guard unitSystem == "localized", isChinese || isJapanese || isKorean else {
-            switch value {
-            case 1_000_000_000...: return String(format: "%.1fB", Double(value) / 1_000_000_000)
-            case 1_000_000...: return String(format: "%.1fM", Double(value) / 1_000_000)
-            case 1_000...: return String(format: "%.1fK", Double(value) / 1_000)
-            default: return value.formatted()
-            }
+            // A unit starts where the one below it would round to 1000.0.
+            let units: [(size: Double, suffix: String)] = [(1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "K")]
+            guard let unit = units.first(where: { Double(value) >= $0.size * 0.99995 }) else { return value.formatted() }
+            return String(format: "%.1f", Double(value) / unit.size) + unit.suffix
         }
 
         let suffixes: [String]
         if isKorean {
-            suffixes = ["\u{B9CC}", "\u{C5B5}"]
+            suffixes = ["\u{B9CC}", "\u{C5B5}", "\u{C870}"]
         } else if isJapanese {
-            suffixes = ["\u{4E07}", "\u{5104}"]
+            suffixes = ["\u{4E07}", "\u{5104}", "\u{5146}"]
         } else {
             let simplified = language.hasPrefix("zh-hans")
                 || language == "zh-cn" || language.hasPrefix("zh-cn-")
                 || language == "zh-sg" || language.hasPrefix("zh-sg-")
                 || language == "zh-my" || language.hasPrefix("zh-my-")
-            suffixes = simplified ? ["\u{4E07}", "\u{4EBF}"] : ["\u{842C}", "\u{5104}"]
+            suffixes = simplified ? ["\u{4E07}", "\u{4EBF}", "\u{4E07}\u{4EBF}"] : ["\u{842C}", "\u{5104}", "\u{5146}"]
         }
-        let divisors: [Double] = [1e4, 1e8]
+        let divisors: [Double] = [1e4, 1e8, 1e12]
         let absolute = abs(Double(value))
         var unitIndex = -1
         for index in stride(from: divisors.count - 1, through: 0, by: -1) {

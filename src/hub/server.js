@@ -35,6 +35,7 @@ const { CURRENCY_CODES, normalizeCurrency } = require('../shared/currency');
 const { currentHubBuild } = require('../shared/hubBuildIdentity');
 const {
   SSE_BACKLOG_LIMIT_BYTES,
+  devicesForRequest,
   encodeSseEvent,
   prepareSseFanout,
   sseClientKinds,
@@ -668,7 +669,7 @@ function createHub({
 
     if (req.method === 'GET' && url.pathname === '/api/stats') return sendJson(res, 200, getStats());
     if (req.method === 'GET' && url.pathname === '/api/devices') {
-      return sendJson(res, 200, projectLimitPlanLabels({ devices: getDevices() }, getSyncSettings('limitAccountPresentation').value));
+      return sendJson(res, 200, projectLimitPlanLabels({ devices: devicesForRequest(getDevices(), url.searchParams) }, getSyncSettings('limitAccountPresentation').value));
     }
     if (req.method === 'GET' && url.pathname === '/api/history') return sendJson(res, 200, getHistory());
 

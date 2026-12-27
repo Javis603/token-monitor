@@ -15,6 +15,8 @@ const WORKBUDDY_AI_ENDPOINT = 'https://www.workbuddy.ai';
 const WORKBUDDY_PERSONAL_PATH = '/v2/billing/meter/get-user-resource';
 const WORKBUDDY_ENTERPRISE_PATH = '/v2/billing/meter/get-enterprise-user-usage';
 const WORKBUDDY_PRODUCT_CODE = 'p_tcaca';
+const WORKBUDDY_PACKAGE_VALID = 0;
+const WORKBUDDY_PACKAGE_EXHAUSTED = 3;
 const WORKBUDDY_PERSONAL_RANGE_MS = 101 * 365 * 24 * 60 * 60 * 1000;
 // The Electron reader reports why the app-owned session is unusable. Only the
 // encrypted case changes the limits outcome — signing in again cannot fix a
@@ -138,7 +140,25 @@ function parsePersonalAccounts(body) {
   return accounts;
 }
 
-function parsePersonalUsage(body) {
+// Zone-less billing timestamps are China Standard Time, not device time.
+function billingTimeMs(value) {
+  const text = String(value ?? '').trim();
+  const time = /^\d+$/.test(text)
+    ? Number(text)
+    : Date.parse(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(text) ? `${text.replace(' ', 'T')}+08:00` : text);
+  return time > 0 ? time : null;
+}
+
+// The cycle end comes last: a recurring package outlives its current cycle.
+function packageEndMs(resource) {
+  for (const key of ['PackageEndTime', 'DeductionEndTime', 'ExpiredTime', 'CycleEndTime']) {
+    const time = billingTimeMs(resource[key]);
+    if (time !== null) return time;
+  }
+  return null;
+}
+
+function parsePersonalUsage(body, now = Date.now()) {
   const resources = parsePersonalAccounts(body);
   let used = 0;
   let limit = 0;
@@ -153,16 +173,26 @@ function parsePersonalUsage(body) {
       continue;
     }
     const status = numberOrNull(pickValue(resource, ['Status', 'status']));
-    // The official client requests Status 3 packages for its wider UI, but
-    // those historical rows are not part of the currently spendable balance.
-    if (status !== null && status !== 0) continue;
+    // A used-up reward package turns to Status 3 but still counts toward the
+    // total until it expires. Dropping it would make the meter jump backward.
+    const exhausted = status === WORKBUDDY_PACKAGE_EXHAUSTED;
+    if (status !== null && status !== WORKBUDDY_PACKAGE_VALID && !exhausted) continue;
+    if (exhausted) {
+      // The request range uses device time, so it can admit expired packages.
+      const end = packageEndMs(resource);
+      if (end !== null && end < now) continue;
+    }
     candidateResources += 1;
     const total = numberOrNull(pickValue(resource, ['CycleCapacitySizePrecise', 'cycleCapacitySizePrecise']));
-    const left = numberOrNull(pickValue(resource, ['CycleCapacityRemainPrecise', 'cycleCapacityRemainPrecise']));
+    const left = exhausted
+      ? 0
+      : numberOrNull(pickValue(resource, ['CycleCapacityRemainPrecise', 'cycleCapacityRemainPrecise']));
     if (total === null || left === null || total < 0 || left < 0) continue;
     const safeTotal = total;
     const safeRemaining = Math.min(safeTotal, left);
-    const reportedUsed = numberOrNull(pickValue(resource, ['CycleCapacityUsedPrecise', 'cycleCapacityUsedPrecise']));
+    const reportedUsed = exhausted
+      ? safeTotal
+      : numberOrNull(pickValue(resource, ['CycleCapacityUsedPrecise', 'cycleCapacityUsedPrecise']));
     const safeUsed = reportedUsed === null
       ? Math.max(0, safeTotal - safeRemaining)
       : Math.min(safeTotal, Math.max(0, reportedUsed));
@@ -173,8 +203,8 @@ function parsePersonalUsage(body) {
   }
 
   // Returning a partial aggregate is worse than returning no snapshot: the
-  // omitted active package would make a plausible-looking balance incorrect.
-  // Explicitly inactive rows were excluded before candidateResources increased.
+  // omitted package would make a plausible-looking balance incorrect.
+  // Inactive and expired rows were excluded before candidateResources increased.
   if (candidateResources > validResources) {
     throw new Error('WorkBuddy personal billing response contains unusable active resource packages');
   }
@@ -481,7 +511,7 @@ async function fetchWorkbuddyAccount(options, deps, account = null, managed = fa
         credential = await resolveCredential(true);
         body = await requestQuota();
       }
-      const usage = enterpriseId ? parseEnterpriseUsage(body) : parsePersonalUsage(body);
+      const usage = enterpriseId ? parseEnterpriseUsage(body) : parsePersonalUsage(body, now);
       return row('ok', {
         accountKey: managed || userId ? accountKey : workbuddyAccountKey(explicitToken, userId, enterpriseId, usage.accountId, realm),
         windows: usage.window ? [usage.window] : [],

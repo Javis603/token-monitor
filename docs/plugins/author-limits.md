@@ -130,7 +130,7 @@ The host reuses its existing hover/focus tooltip, keyboard dismissal, theme and 
 
 ### Credit presentation
 
-Credit windows can opt into desktop presentation with `creditsDisplay: 'percent'` or `'balance'`. Omission preserves the existing money headline and meter behavior. `balance` shows the remaining money without a meter. `percent` uses the native percentage headline and bar, with expiry/reset on the lower left and money / total on the lower right. Percentage, bar and money numerator follow the App's global used/remaining mode together. This option is projected by the desktop quota registry, not added to Hub wire data.
+Credit windows can opt into desktop presentation with `creditsDisplay: 'percent'` or `'balance'`. Omission preserves the existing money headline and meter behavior. `balance` shows the remaining money without a meter. On the Limits page, `percent` uses the native percentage headline and bar, with expiry/reset on the lower left and money / total on the lower right. Percentage, bar and money numerator follow the App's global used/remaining mode together. Home shows the same bar while keeping the remaining balance as the reading. This option is projected by the desktop quota registry, not added to Hub wire data.
 
 ```js
 return {status: 'ok', windows: [{

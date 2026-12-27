@@ -700,3 +700,152 @@ for (const client of ['codex', 'claude']) test(`${client} anchored latest-model 
     }
   }
 });
+
+function timeoutFixture() {
+  const { localTodayKey } = freshCollector();
+  const clients = { claude: 10, codex: 20, proma: 5 };
+  return {
+    ...baseOptions, clients: Object.keys(clients).join(','), projectsEnabled: false, historyEnabled: false,
+    todayOnlyAnchor: {
+      dateKey: localTodayKey(),
+      today: combinedPeriod(clients),
+      month: combinedPeriod({ ...clients, claude: 40, codex: 60 }),
+      allTime: combinedPeriod({ ...clients, claude: 100, codex: 120 }),
+      todayPartitions: Object.fromEntries(Object.entries(clients).map(([id, tokens]) => [id, clientPeriod(id, tokens)]))
+    }
+  };
+}
+
+test('a Today timeout waits for close then isolates clients and retains only the slow partition', async t => {
+  const options = timeoutFixture();
+  const { collectUsageOnce } = freshCollector();
+  const calls = [];
+  const log = [];
+  let open = false;
+  t.mock.method(require('node:child_process'), 'spawn', (_bin, args) => {
+    assert.equal(open, false, 'no overlapping subprocesses');
+    open = true;
+    const clients = args[args.indexOf('--client') + 1];
+    calls.push(clients);
+    assert.ok(args.includes('--today'));
+    const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+    const close = code => { open = false; child.emit('close', code); };
+    if (clients.includes('claude')) {
+      child.kill = () => { setImmediate(() => close(null)); return true; };
+    } else {
+      queueMicrotask(() => {
+        child.stdout.emit('data', Buffer.from(JSON.stringify(tokscaleRows(clients === 'codex' ? { codex: 37 } : {}))));
+        close(0);
+      });
+    }
+    return child;
+  });
+  let captured;
+  const summary = await collectUsageOnce({
+    ...options, commandTimeoutMs: 5, logger: message => log.push(message),
+    onAnchorComputed: value => { captured = value; }
+  });
+  assert.deepEqual(calls, ['claude,codex,proma', 'claude', 'codex', 'proma']);
+  assert.deepEqual(summary.today.clients, { claude: 10, codex: 37 });
+  assert.equal(summary.today.sessions['codex:codex-session'].totalTokens, 37);
+  assert.equal(summary.month.totalTokens, 117);
+  assert.equal(summary.allTime.totalTokens, 237);
+  assert.equal(summary.sessionUsageArchiveFullScan, false);
+  assert.equal(captured.todayPartitions.claude.totalTokens, 10);
+  assert.equal(captured.todayPartitions.proma.totalTokens, 0);
+  assert.ok(log.some(message => message.includes('claude') && message.includes('timed out')));
+  assert.equal(options.todayOnlyAnchor.today.totalTokens, 35);
+});
+
+const scanTimeout = () => Object.assign(new Error('scan deadline'), { code: 'ETIMEDOUT' });
+
+test('targeted Today timeout uses rolling partitions and recovers against the frozen baseline', async () => {
+  const options = timeoutFixture();
+  const { collectUsageOnce } = freshCollector();
+  const calls = [];
+  const scan = async (targetClients, run) => collectUsageOnce({
+    ...options, targetClients, watchEvent: true,
+    runTokscale: async ({ clients, flags, liveScan }) => {
+      calls.push(clients);
+      assert.deepEqual(flags, ['--today']);
+      assert.equal(liveScan, true);
+      return run(clients);
+    },
+    onAnchorComputed: ({ todayPartitions }) => { options.todayOnlyAnchor.todayPartitions = todayPartitions; }
+  });
+  await scan(['claude'], () => tokscaleRows({ claude: 14 }));
+  const partial = await scan(['claude', 'codex'], clients => {
+    if (clients.includes('claude')) throw scanTimeout();
+    return tokscaleRows({ codex: 40 });
+  });
+  assert.deepEqual(partial.today.clients, { claude: 14, codex: 40, proma: 5 });
+  assert.equal(partial.month.totalTokens, 129);
+  const recovered = await scan(['claude'], () => tokscaleRows({ claude: 18 }));
+  assert.deepEqual(recovered.today.clients, { claude: 18, codex: 40, proma: 5 });
+  assert.equal(recovered.allTime.totalTokens, 253);
+  assert.deepEqual(calls, ['claude', 'claude,codex', 'claude', 'codex', 'claude']);
+});
+
+test('Today timeout isolation rejects retries across local midnight', async () => {
+  const { collectUsageOnce, localTodayKey } = freshCollector();
+  const options = timeoutFixture();
+  let now = new Date(2026, 0, 15, 23, 59, 59);
+  options.todayOnlyAnchor.dateKey = localTodayKey(now);
+  const calls = [];
+  await assert.rejects(collectUsageOnce({
+    ...options, now: () => now, targetClients: ['claude', 'codex'],
+    runTokscale: async ({ clients }) => {
+      calls.push(clients);
+      if (clients === 'claude,codex') {
+        now = new Date(2026, 0, 16);
+        throw scanTimeout();
+      }
+      return tokscaleRows({ [clients]: 40 });
+    }
+  }), /local date changed/i);
+  assert.deepEqual(calls, ['claude,codex']);
+});
+
+test('Today timeout isolation rejects unsafe retries and never consumes an aborted scan', async t => {
+  const { collectUsageOnce } = freshCollector();
+  for (const [name, retry] of [
+    ['all timed out', () => { throw scanTimeout(); }],
+    ['wrong client', () => tokscaleRows({ proma: 9 })],
+    ['unattributed usage', () => ({ totalTokens: 9 })],
+    ['malformed result', () => ({})],
+    ['non-timeout failure', () => { throw new Error('invalid JSON'); }],
+    ['cancelled', controller => { controller.abort(); throw scanTimeout(); }]
+  ]) await t.test(name, async () => {
+    const controller = new AbortController();
+    const calls = [];
+    await assert.rejects(collectUsageOnce({
+      ...timeoutFixture(), signal: controller.signal, targetClients: ['claude', 'codex'],
+      runTokscale: async ({ clients }) => {
+        calls.push(clients);
+        if (clients.includes(',')) throw scanTimeout();
+        if (clients === 'codex' && name !== 'all timed out') return tokscaleRows({ codex: 40 });
+        return retry(controller);
+      }
+    }), error => name !== 'cancelled' || error.name === 'AbortError');
+    assert.deepEqual(calls, ['claude,codex', 'claude', ...(name === 'all timed out' ? ['codex'] : [])]);
+  });
+});
+
+test('Today timeout isolation requires a multi-client scan and an exact partition baseline', async () => {
+  const { collectUsageOnce } = freshCollector();
+  for (const scenario of ['cold', 'missing', 'unattributed', 'single', 'full', 'termination-unconfirmed']) {
+    const options = timeoutFixture();
+    if (scenario === 'cold') options.todayOnlyAnchor.todayPartitions = null;
+    if (scenario === 'missing') delete options.todayOnlyAnchor.todayPartitions.claude;
+    if (scenario === 'unattributed') options.todayOnlyAnchor.todayPartitions.__unattributed = clientPeriod('unknown', 10);
+    if (scenario === 'single') options.targetClients = ['claude'];
+    if (scenario === 'full') options.todayOnlyAnchor = null;
+    const error = scanTimeout();
+    if (scenario === 'termination-unconfirmed') error.code = scenario;
+    let scans = 0;
+    await assert.rejects(collectUsageOnce({
+      ...options, runTokscale: async () => { scans++; throw error; }
+    }), error);
+    assert.equal(scans, 1, scenario);
+  }
+});

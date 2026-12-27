@@ -1,15 +1,24 @@
 'use strict';
 
 const fs = require('node:fs');
+const path = require('node:path');
 const { findExtensionSessions } = require('./extension');
 const { findSessionFiles } = require('../../sessionFiles');
 const { codebuddyProjectsRoot } = require('./paths');
-const { assistantStatus, cleanTitle, isUserPromptRecord } = require('./transcript');
+const { findRecentSubagentSessionFiles, subagentParents } = require('./subagents');
+const { RUNNING_WINDOW_MS } = require('../../sessionLive');
+const {
+  assistantStatus,
+  cleanTitle,
+  isTurnStepRecord,
+  isTurnTerminalRecord,
+  isUserPromptRecord
+} = require('./transcript');
 
 // One bounded pass over a transcript answers both things the scan cannot:
 // the title (an `ai-title` record the client writes when it names a session)
-// and the turn boundary (the `status` on each assistant response). They ride
-// together because they must — a second pass would re-read every transcript per
+// and the turn boundary (response statuses, tool steps and terminal records).
+// They ride together because they must — a second pass would re-read every transcript per
 // tick for a field that sits in the same file, which is the same reason
 // providers/claude/sessionMetadata.js reads its two fields out of one scan.
 //
@@ -62,6 +71,18 @@ function applyLine(state, line) {
     // The response answered, so any prompt the user sent before it belongs to
     // the turn this record closes.
     state.userSinceStop = false;
+    return;
+  }
+  if (isTurnTerminalRecord(entry)) {
+    state.status = 'terminal';
+    state.userSinceStop = false;
+    return;
+  }
+  if (isTurnStepRecord(entry)) {
+    // A cancelled call's result can land after the terminal record. A result
+    // never starts a turn, so only a new call or new reasoning reopens one.
+    if (state.status === 'terminal' && entry.type === 'function_call_result') return;
+    state.status = 'working';
     return;
   }
   if (isUserPromptRecord(entry)) {
@@ -133,7 +154,7 @@ function scanRange(fd, size, state, fsApi) {
 function turnEndedOf(state) {
   if (!state.status) return undefined;
   if (state.userSinceStop) return false;
-  return state.status === 'completed';
+  return state.status === 'completed' || state.status === 'terminal';
 }
 
 function readSessionMetadata(filePath, deps = {}) {
@@ -143,8 +164,9 @@ function readSessionMetadata(filePath, deps = {}) {
   const fsApi = deps.fs || fs;
   const cached = cache.get(file);
   let fd;
+  let stat;
   try {
-    const stat = fsApi.statSync(file);
+    stat = fsApi.statSync(file);
     const identity = `${String(stat.dev ?? '')}:${String(stat.ino ?? '')}`;
     if (
       cached
@@ -161,11 +183,31 @@ function readSessionMetadata(filePath, deps = {}) {
     cache.set(file, { ...metadata, identity, size: stat.size, mtimeMs: stat.mtimeMs });
     return metadata;
   } catch (_) {
-    return { title: cached?.title || '', turnEnded: cached?.turnEnded };
+    // A successful stat means the file is not the one the cache describes, and
+    // what was written since may have reopened the turn. Its title still stands.
+    return { title: cached?.title || '', turnEnded: stat ? undefined : cached?.turnEnded };
   } finally {
     if (fd !== undefined) {
       try { fsApi.closeSync(fd); } catch (_) {}
     }
+  }
+}
+
+// Sub-agent transcripts are named after the agent, so the name lookup misses
+// them. Only the turn state is taken from one: usage, times and project are the
+// scan's own, and a value read only inside this window would change once the
+// session leaves it. Past the window the row reads as idle either way.
+function applySubagentTurns(roots, sessionIds, context, result) {
+  const { deps, now, periods, client = 'codebuddy' } = context;
+  const today = periods?.today?.sessions;
+  const since = now - RUNNING_WINDOW_MS;
+  const wanted = [...sessionIds].filter((sessionId) => (
+    !result.has(sessionId) && Date.parse(today?.[`${client}:${sessionId}`]?.lastUsedAt) >= since
+  ));
+  const files = findRecentSubagentSessionFiles(roots, wanted, { since, ...deps.codebuddySubagentDeps });
+  for (const [sessionId, filePath] of files) {
+    const { turnEnded } = readSessionMetadata(filePath, deps.codebuddyMetadataDeps);
+    result.set(sessionId, turnEnded === undefined ? {} : { turnEnded });
   }
 }
 
@@ -177,8 +219,27 @@ function createProjectsResolver(projectsRoots, { extension = false } = {}) {
     const { deps, metadata, client = 'codebuddy' } = context;
     const result = new Map();
     const files = new Map();
-    for (const root of projectsRoots(context)) {
-      for (const [sessionId, filePath] of findSessionFiles(root, sessionIds)) {
+    const roots = projectsRoots(context);
+    const candidates = new Map();
+    const periods = [
+      ...Object.values(context.periods || {}),
+      ...Object.values(deps.retainedProjectPeriods || {})
+    ];
+    for (const root of roots) {
+      const children = new Map();
+      const onFile = client === 'workbuddy' ? (dir, name) => {
+        if (!/^agent-.+\.jsonl$/.test(name)) return;
+        const parts = path.relative(root, dir).split(path.sep);
+        const index = parts.indexOf('subagents', 2);
+        if (index < 0) return;
+        const parent = parts[index - 1];
+        // A previous metadata pass may have resolved the parent already.
+        if (periods.some(period => period?.sessions?.[`workbuddy:${parent}`])) {
+          children.set(path.join(dir, name), parent);
+        }
+      } : undefined;
+      if (onFile) candidates.set(root, children);
+      for (const [sessionId, filePath] of findSessionFiles(root, sessionIds, { onFile })) {
         if (!files.has(sessionId)) files.set(sessionId, filePath);
       }
     }
@@ -193,11 +254,28 @@ function createProjectsResolver(projectsRoots, { extension = false } = {}) {
         filePath,
         metadata.get(`${client}:${sessionId}`)
       );
+      // A named WorkBuddy transcript supersedes any earlier directory inference.
+      if (client === 'workbuddy') {
+        delete meta.parentSessionId;
+        deps.rejectedWorkBuddyParents?.add(`workbuddy:${sessionId}`);
+      }
       result.set(sessionId, {
         ...meta,
         ...(local.title ? { title: local.title } : {}),
         ...(local.turnEnded === undefined ? {} : { turnEnded: local.turnEnded })
       });
+    }
+    applySubagentTurns(roots, sessionIds, context, result);
+    if (files.size < sessionIds.size && candidates.size) {
+      const parents = new Map();
+      for (const [root, children] of candidates) subagentParents(root, children, parents, deps.codebuddySubagentDeps);
+      for (const [id, parentSessionId] of parents) {
+        if (!sessionIds.has(id) || files.has(id)) continue;
+        if (!parentSessionId) deps.rejectedWorkBuddyParents?.add(`workbuddy:${id}`);
+        // Don't mask the session-id timestamp fallback for a first-pass conflict.
+        if (!parentSessionId && !metadata.get(`workbuddy:${id}`)?.parentSessionId) continue;
+        result.set(id, { ...result.get(id), parentSessionId: parentSessionId || undefined });
+      }
     }
     if (extension) applyExtensionMetadata(sessionIds, context, result);
     return result;

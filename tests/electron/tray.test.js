@@ -517,6 +517,14 @@ test('tray context menu complements the primary click with useful commands', () 
   ]);
 });
 
+test('the tray menu offers the yearly recap below Dashboard while it is in season', () => {
+  const calls = [];
+  const template = buildTrayMenuTemplate({ state: { recapYear: '2026' }, onOpenRecap: () => calls.push('recap') });
+  assert.deepEqual(template.slice(2, 5).map((item) => item.label || item.type), ['Dashboard', '2026 Recap', 'separator']);
+  template[3].click();
+  assert.deepEqual(calls, ['recap']);
+});
+
 test('monthly tray menu presets are selectable radio items with exactly one checked mode', () => {
   const monthlyItems = [
     ['tokensMonth', 'Tokens This Month'],

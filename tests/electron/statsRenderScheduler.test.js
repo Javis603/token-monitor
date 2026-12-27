@@ -110,6 +110,23 @@ test('a hidden floating-bubble state update changes state without touching DOM',
   assert.equal(scheduledRenders, 1);
 });
 
+test('an open recap invitation never covers the collapsed bubble', () => {
+  const classList = { toggle() {} };
+  let putAside = 0;
+  const applyFloatingBubbleState = rendererFunction('applyFloatingBubbleState', 'const BUBBLE_CONTENT_VALUES', {
+    document: { documentElement: { classList }, body: { classList } },
+    isRendererWindowHidden: () => false,
+    syncPluginTrayDemand() {}, syncPluginLimitsDemand() {},
+    state: { floatingBubble: { collapsed: false, side: null } },
+    els: {}, t: (key) => key,
+    recapInvite: { putAside() { putAside += 1; } }
+  });
+  applyFloatingBubbleState({ collapsed: false }, { renderContent: false });
+  assert.equal(putAside, 0);
+  applyFloatingBubbleState({ collapsed: true, side: 'left' }, { renderContent: false });
+  assert.equal(putAside, 1);
+});
+
 test('hidden payloads keep the latest state and tray updates before visible rendering resumes', () => {
   let hidden = true;
   let latestStats = null;

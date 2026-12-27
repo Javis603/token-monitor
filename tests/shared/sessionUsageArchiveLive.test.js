@@ -326,9 +326,10 @@ test('collector marks only completed full reports; failures and anchored watch r
   assert.equal(transform.transform(watch).allTime.totalTokens, 20);
 });
 
-for (const correction of [null, 20]) {
-  test(`an omitted anchored session retains ${correction ?? 100} after SQLite reload and an empty full scan`, async t => {
+for (const [past, correction] of [[0, null], [0, 20], [140, null], [140, 20]]) {
+  test(`an omitted anchored session retains ${past} past and ${correction ?? 100} today through SQLite reload`, async t => {
     const { collectUsageOnce, localTodayKey } = require('../../src/shared/collector');
+    const { syncPayload } = require('../../src/shared/syncPayload');
     const { transform, reopen } = setup(t);
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'archive-watch-absence-'));
     t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
@@ -343,8 +344,10 @@ for (const correction of [null, 20]) {
       runGraph: async () => { throw new Error('unexpected graph request'); },
       runTokscale: async ({ flags }) => {
         calls.push(flags);
-        return { entries: tokens === null ? [] : [
-          { client: 'claude', sessionId: 'one', model: 'fixture', input: tokens, output: 0, cost: tokens / 100 }
+        if (tokens === null) return { entries: [] };
+        const input = tokens + (flags.includes('--today') ? 0 : past);
+        return { entries: [
+          { client: 'claude', sessionId: 'one', model: 'fixture', input, output: 0, cost: input / 100 }
         ] };
       }
     };
@@ -356,14 +359,14 @@ for (const correction of [null, 20]) {
     const values = record => ['today', 'month', 'allTime'].map(name => record[name].totalTokens);
     const initial = await scan(AT);
     assert.equal(initial.sessionUsageArchiveFullScan, true);
-    assert.deepEqual(values(transform.transform(initial)), [100, 100, 100]);
+    assert.deepEqual(values(transform.transform(initial)), [100, past + 100, past + 100]);
     if (correction !== null) {
       tokens = correction;
       const current = await scan(LATER, true);
       assert.equal(current.sessionUsageArchiveFullScan, false);
       assert.equal(current.today.sessions['claude:one'].totalTokens, correction,
         'the scanner still explicitly identifies the corrected session');
-      assert.deepEqual(values(transform.transform(current)), [correction, correction, correction]);
+      assert.deepEqual(values(transform.transform(current)), [correction, past + correction, past + correction]);
     }
     tokens = null;
     calls.length = 0;
@@ -374,10 +377,10 @@ for (const correction of [null, 20]) {
     assert.ok(calls[0].includes('--today'));
     assert.equal(omitted.today.sessions['claude:one'], undefined);
     for (const name of ['month', 'allTime']) {
-      assert.equal(omitted[name].sessions['claude:one'].totalTokens, 0,
-        'the anchor delta retains a synthetic zero row for the absent identity');
+      assert.equal(omitted[name].sessions['claude:one'].totalTokens, past,
+        'the anchor delta contains only the days before Today');
     }
-    transform.transform(omitted);
+    const visible = transform.transform(omitted);
     const restarted = reopen();
     const retained = restarted.read(omittedAt).sessions['claude:one'];
     const emptyAt = new Date(AT.getTime() + 3000);
@@ -387,13 +390,67 @@ for (const correction of [null, 20]) {
     const restartedTransform = createUsageTransform({
       store: restarted, getSettings: () => ({ projectsEnabled: false }), log: () => {}
     });
-    const expected = correction ?? 100;
-    assert.deepEqual(values(restartedTransform.transform(empty)), [expected, expected, expected]);
-    for (const name of ['today', 'month', 'allTime']) {
-      assert.equal(retained.periods[name].totalTokens, expected, `${name} survives close/reopen`);
+    const today = correction ?? 100;
+    const expected = [today, past + today, past + today];
+    assert.deepEqual(values(retained.periods), expected);
+    assert.deepEqual(values(restartedTransform.transform(empty)), expected);
+    assert.deepEqual(values(visible), expected);
+    assert.deepEqual(values(syncPayload(visible)), expected);
+    for (const name of ['month', 'allTime']) {
+      assert.equal(visible[name].sessions['claude:one'].totalTokens, past + today);
+      assert.equal(visible[name].models.fixture, past + today);
+      assert.equal(visible[name].clients.claude, past + today);
+      assert.ok(Math.abs(visible[name].costUsd - (past + today) / 100) < 1e-9);
     }
   });
 }
+
+test('an omitted session spanning months keeps each period until a fresh correction arrives', t => {
+  const { transform } = setup(t);
+  const now = new Date(2026, 6, 1, 12);
+  const scan = (today, allTime, fullScan) => transform.transform({
+    ...summary(today, now), month: period(today ?? 0), allTime: period(allTime),
+    sessionUsageArchiveFullScan: fullScan
+  });
+  scan(140, 240, true);
+  const omitted = scan(null, 100, false);
+  assert.equal(omitted.month.totalTokens, 140);
+  assert.equal(omitted.allTime.totalTokens, 240);
+  const corrected = scan(30, 130, false);
+  assert.equal(corrected.month.totalTokens, 30);
+  assert.equal(corrected.allTime.totalTokens, 130);
+  assert.equal(corrected.allTime.sessions['claude:one'].archived, undefined);
+  assert.equal(scan(null, 100, false).allTime.totalTokens, 130);
+});
+
+test('a missing Today contribution completes anchored ranges once and preserves daily sync', t => {
+  const { store } = setup(t);
+  const project = headlessArchiveProjection({ sessionUsageArchiveStore: store, projectsEnabled: false });
+  const now = new Date(2026, 6, 9, 12);
+  const yesterday = period(100);
+  const windows = {
+    yesterday: { start: '2026-07-08', end: '2026-07-08' },
+    last7: { start: '2026-07-03', end: '2026-07-09' }
+  };
+  project({
+    ...summary(240, now), today: period(140), sessionUsageArchiveFullScan: true,
+    nativeRangeDays: { '2026-07-08': yesterday }
+  });
+  const watch = {
+    ...summary(100, now), today: period(null), sessionUsageArchiveFullScan: false,
+    periodWindows: { today: { key: '2026-07-09' } },
+    nativeRangeWindows: windows, nativeRanges: { yesterday, last7: yesterday },
+    dailySessionPeriods: { '2026-07-08': yesterday, '2026-07-09': period(null) }
+  };
+  for (let i = 0; i < 2; i++) {
+    const visible = project(watch);
+    assert.equal(visible.nativeRanges.last7.totalTokens, 240);
+    assert.equal(visible.nativeRanges.last7.sessions['claude:one'].totalTokens, 240);
+    assert.equal(visible.nativeRanges.yesterday.totalTokens, 100);
+    assert.equal(visible.dailySessionPeriods['2026-07-09'].totalTokens, 140);
+    assert.equal(yesterday.sessions['claude:one'].totalTokens, 100);
+  }
+});
 
 for (const fullScan of [false, true]) {
   test(`an identified zero DTO survives SQLite reload (full scan: ${fullScan})`, t => {

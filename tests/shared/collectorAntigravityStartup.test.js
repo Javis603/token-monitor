@@ -1,11 +1,15 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const collectorPath = require.resolve('../../src/shared/collector');
+const { installInProcessWatchHost } = require('../helpers/watchHost');
+
+installInProcessWatchHost(test);
 
 for (const scenario of ['queued', 'refresh', 'missing-source']) test(
   scenario === 'missing-source'
@@ -206,5 +210,103 @@ for (const discardScan of [false, true]) test(
     await collector.whenIdle();
     assert.deepEqual(totals, [15, 15, 25], 'Smart mode must retry after an unrelated successful refresh');
     assert.deepEqual(allTimeTotals, [15, 15, 105]);
+  }
+);
+
+test('refresh during a slow startup sync reuses the checkpoint and keeps the next source floor', async t => {
+  delete require.cache[collectorPath];
+  const { startCollector, selfSyncThrottle } = require(collectorPath);
+  const { SYNC_SOURCE_EVENT_MIN_INTERVAL_MS: floor } = require('../../src/shared/selfSyncThrottle');
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-antigravity-overlap-'));
+  fs.mkdirSync(path.join(homeDir, '.gemini', 'antigravity'), { recursive: true });
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  let syncs = 0;
+  const publications = [];
+  const collector = startCollector({
+    clients: 'antigravity', allTimeSince: '2024-01-01', deviceId: 'desktop',
+    homeDir, historyEnabled: false, watchEnabled: false, intervalMs: 600_000,
+    anchorPersistenceEnabled: false, sessionActivityPolling: false,
+    deferAntigravityStartupSync: true,
+    async runAntigravitySync() {
+      syncs++;
+      started.resolve();
+      await finish.promise;
+    },
+    async runTokscale() {
+      return { entries: [{ client: 'antigravity', sessionId: 'session', model: 'test', input: syncs + 1 }] };
+    },
+    onUpdate(summary) { publications.push(summary.allTime.totalTokens); }
+  });
+  t.after(async () => {
+    collector.stop();
+    finish.resolve();
+    await collector.whenIdle();
+    fs.rmSync(homeDir, { force: true, recursive: true });
+  });
+  await collector.whenIdle();
+  assert.deepEqual(publications, [1]);
+  t.mock.timers.tick(1);
+  await started.promise;
+  t.mock.timers.tick(25_000);
+  const refresh = collector.refreshClient('antigravity', { forceSync: true });
+  finish.resolve();
+  assert.equal(await refresh, true);
+  assert.equal(syncs, 1, 'do not force a second import immediately after the startup checkpoint');
+  assert.deepEqual(publications, [1, 2, 2]);
+  assert.equal(selfSyncThrottle.msUntilDue('antigravity', floor), floor);
+  t.mock.timers.tick(floor);
+  await collector.tick('source-sync', { sourceSelfSync: ['antigravity'], todayOnly: true });
+  assert.equal(syncs, 2, 'a later source change can sync normally');
+});
+
+for (const sourceChanged of [false, true]) test(
+  sourceChanged
+    ? 'a real source event consumed by a failed startup import retries after backoff'
+    : 'a failed deferred startup import does not schedule recurring full scans on an idle desktop',
+  async t => {
+    delete require.cache[collectorPath];
+    const { startCollector } = require(collectorPath);
+    const { SYNC_MIN_INTERVAL_MS } = require('../../src/shared/selfSyncThrottle');
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+    const homeDir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'tm-antigravity-idle-'));
+    fs.mkdirSync(path.join(homeDir, '.gemini', 'antigravity'), { recursive: true });
+    const watcher = Object.assign(new EventEmitter(), { close() {} });
+    t.mock.method(require('../../src/shared/fileWatcher'), 'watch', () => watcher);
+    const totals = [];
+    let attempts = 0;
+    const collector = startCollector({
+      clients: 'antigravity', allTimeSince: '2024-01-01', deviceId: 'desktop',
+      homeDir, historyEnabled: false, watchEnabled: true, watchTriggersCollection: false, intervalMs: 3_600_000,
+      anchorPersistenceEnabled: false, sessionActivityPolling: false,
+      deferAntigravityStartupSync: true,
+      async runAntigravitySync() {
+        if (++attempts === 1) throw new Error('unavailable');
+      },
+      async runTokscale({ flags }) {
+        const input = attempts > 1 && flags.includes('--since') ? 50 : 1;
+        return { entries: [{ client: 'antigravity', sessionId: 'test', model: 'test', input }] };
+      },
+      onUpdate(summary) { totals.push(summary.allTime.totalTokens); }
+    });
+    t.after(async () => {
+      collector.stop();
+      await collector.whenIdle();
+      fs.rmSync(homeDir, { force: true, recursive: true });
+    });
+    await collector.whenIdle();
+    if (sourceChanged) watcher.emit('all', 'change', path.join(homeDir, '.gemini', 'antigravity', 'conversations', 'test.db'));
+    t.mock.timers.tick(1);
+    await collector.whenIdle();
+    assert.equal(attempts, 1);
+    t.mock.timers.tick(SYNC_MIN_INTERVAL_MS + 1);
+    await collector.whenIdle();
+    if (!sourceChanged) {
+      assert.equal(attempts, 1, 'startup alone is not a native write to retry');
+      await collector.refreshClient('antigravity', { forceSync: true });
+    }
+    assert.equal(attempts, 2);
+    assert.deepEqual(totals, [1, 1, 50], 'the next actual import still reconciles older usage');
   }
 );

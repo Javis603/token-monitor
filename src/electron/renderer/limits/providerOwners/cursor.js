@@ -20,6 +20,9 @@
  let statusRevision = 0;
  let keychainBusy = false;
  let initialKeychainEnabled = false;
+ /** @type {boolean | undefined} Unknown until an account status settles. */
+ let loginUsable;
+ let trackToggleRevision = 0;
  let browserLoginBusy = false;
  // Host exposes named capabilities, never the application state object.
  const { document, window, setAccountGroupExpanded, isSettingsSurfaceVisible, accountShellApi, t, accountShellErrors, setCursorStatusText, setSettingsSectionExpanded, renderSettingsSummaries, refreshStats, setAccountShellError, accountProfileSaves } = host;
@@ -123,12 +126,40 @@ async function refreshCursorStatus({ force = false, discover = false } = {}) {
 
 /** @param {boolean} enabled */
 function setCursorCheckboxesEnabled(enabled) {
+  loginUsable = enabled;
   const row = document.querySelector('#clientDisplayList .tool-preference-row[data-client="cursor"]');
   const input = /** @type {HTMLInputElement | null | undefined} */ (row?.querySelector('input[data-preference="track"]'));
-  row?.classList.toggle('disabled', !enabled);
+  // Login is only needed to turn tracking on. Keep opting out reachable.
+  const locked = !enabled && !input?.checked;
+  row?.classList.toggle('disabled', locked);
   if (input) {
-    input.disabled = !enabled;
-    input.setAttribute('aria-description', enabled ? '' : t('settings.cursor.loginRequired'));
+    input.disabled = locked;
+    input.setAttribute('aria-description', locked ? t('settings.cursor.loginRequired') : '');
+  }
+}
+function refreshTrackLock() {
+  if (loginUsable !== undefined) setCursorCheckboxesEnabled(loginUsable);
+}
+/**
+ * The row is repainted only once the save settles, so the lock follows the
+ * switch here, and a rejected save puts the switch back.
+ * @param {HTMLInputElement} input
+ * @param {() => Promise<unknown>} save
+ */
+async function onTrackToggle(input, save) {
+  const revision = ++trackToggleRevision;
+  const saved = save();
+  refreshTrackLock();
+  try {
+    await saved;
+  } catch (error) {
+    // A newer toggle owns the switch; otherwise show what is actually saved.
+    if (revision === trackToggleRevision) {
+      const { clients } = /** @type {{ clients?: string }} */ (host.getSettings());
+      input.checked = String(clients || '').split(',').includes('cursor');
+      refreshTrackLock();
+    }
+    throw error;
   }
 }
 /** @param {boolean | undefined} expanded */
@@ -251,5 +282,5 @@ function setup() {
 
 
 }
- return { state, setCursorAccountExpanded, renderCursorStatus, refreshReadings: () => accountList?.refreshReadings(), refreshCursorStatus, setCursorCheckboxesEnabled, setup };
+ return { state, setCursorAccountExpanded, renderCursorStatus, refreshReadings: () => accountList?.refreshReadings(), refreshCursorStatus, setCursorCheckboxesEnabled, onTrackToggle, setup };
 });

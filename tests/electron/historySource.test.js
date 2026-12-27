@@ -143,6 +143,17 @@ test('keeps device identity when resolving fixed-range histories', async () => {
   ]);
 });
 
+test('asks the Hub to leave sessions out only for a reader that needs none', async () => {
+  const urls = [];
+  const options = {
+    hubUrl: 'https://hub.example', aggregateHistory: aggregate,
+    fetchImpl: async (url) => { urls.push(url); return { ok: true, async json() { return { devices: [] }; } }; }
+  };
+  await resolveCompleteHistoryWithDevices(options);
+  await resolveCompleteHistoryWithDevices({ ...options, sessions: false });
+  assert.deepEqual(urls, ['https://hub.example/api/devices', 'https://hub.example/api/devices?sessions=0']);
+});
+
 test('remote fixed-range history overlays a fresher local device record', async () => {
   const hubDevice = {
     deviceId: 'mac',

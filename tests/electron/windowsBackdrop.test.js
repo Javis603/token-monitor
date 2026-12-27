@@ -270,7 +270,7 @@ test('Windows material preferences update document hosts in place', () => {
   assert.match(main, /windowsBackdropFallback: windowsBackdropFallback\(mainWindow\)/);
   assert.doesNotMatch(main, /previousNativeMaterial|nextNativeMaterial|replaceDashboardWindow|function rebuildWindow/);
   assert.match(main, /transparent: !windowsTrayPopover,/);
-  assert.match(main, /function createDashboardWindow\(\)[\s\S]*?transparent: true,[\s\S]*?new BrowserWindow\(windowOptions\)/);
+  assert.match(main, /function createDashboardWindow\([\s\S]*?transparent: true,[\s\S]*?new BrowserWindow\(windowOptions\)/);
   assert.doesNotMatch(main, /windowsBackdropChanged/);
   assert.doesNotMatch(main, /windowsLayeredBlur/);
 });

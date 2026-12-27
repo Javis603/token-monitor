@@ -20,7 +20,7 @@
     <meta name="twitter:description" content="Install, enable and manage experimental Token Monitor plugins.">
     <meta name="twitter:image" content="https://javis-ai.com/token-monitor/assets/og-card.png">
     <meta name="twitter:image:alt" content="Token Monitor desktop dashboard showing live tokens, velocity, active sessions, and quota limits across AI coding tools">
-    <meta name="theme-color" content="#14171c">
+    <meta name="theme-color" content="#06070a">
     <link rel="canonical" href="https://javis-ai.com/token-monitor/docs/plugins.html">
     <link rel="icon" href="../favicon.ico" sizes="32x32">
     <link rel="icon" href="../assets/icon-192.png" type="image/png" sizes="192x192">
@@ -31,15 +31,14 @@
       document.documentElement.classList.add("js");
       document.documentElement.lang = preferredLanguage();
     </script>
-    <link rel="stylesheet" href="../styles/tokens.css?v=20261205">
-    <link rel="stylesheet" href="../styles/base.css?v=20261205">
-    <link rel="stylesheet" href="../styles/chrome.css?v=20261205">
-    <link rel="stylesheet" href="../styles/docs.css?v=20261205">
+    <link rel="stylesheet" href="../styles/site/foundation.css?v=20261226">
+    <link rel="stylesheet" href="../styles/site/closing.css?v=20261226">
+    <link rel="stylesheet" href="../styles/docs.css?v=20261226">
   </head>
-  <body>
+  <body class="docs-page">
     <a class="skip-link" href="#main" data-i18n="nav.skip">Skip to content</a>
 
-    <header class="site-header">
+    <header class="site-header" data-site-header>
       <nav class="nav shell" aria-label="Primary" data-i18n-attr="aria-label:nav.primary">
         <a class="brand" href="../" aria-label="Token Monitor home" data-i18n-attr="aria-label:nav.home">
           <img class="brand-mark" src="../assets/brand-small.png" alt="" width="36" height="36">
@@ -75,6 +74,7 @@
             <span class="nav-github-label" data-i18n="nav.star">Star</span>
             <span class="nav-github-count" data-github-stars>1000</span>
           </a>
+          <a class="nav-cta" href="../#download" data-i18n="nav.download">Download</a>
         </div>
       </nav>
     </header>
@@ -132,19 +132,15 @@
       </main>
     </div>
 
-    <footer class="footer section shell">
-      <span class="footer-copy">© 2026 Token Monitor</span>
-      <div class="footer-links">
-        <a href="https://github.com/Javis603/token-monitor">
-          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
-            <path fill="currentColor" d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.18-3.37-1.18-.45-1.15-1.1-1.45-1.1-1.45-.9-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.9 1.52 2.34 1.08 2.91.83.09-.65.35-1.08.63-1.33-2.22-.25-4.55-1.11-4.55-4.95 0-1.09.39-1.99 1.03-2.69-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.03A9.55 9.55 0 0 1 12 6.99c.85 0 1.7.11 2.5.34 1.9-1.3 2.74-1.03 2.74-1.03.55 1.38.2 2.4.1 2.65.64.7 1.03 1.6 1.03 2.69 0 3.85-2.34 4.7-4.57 4.95.36.31.68.92.68 1.86v2.76c0 .27.18.58.69.48A10 10 0 0 0 12 2Z"/>
-          </svg>
-          <span data-i18n="nav.github">GitHub</span>
-        </a>
-        <a href="./" data-i18n="footer.docs">Guides</a>
-        <a href="https://github.com/Javis603/token-monitor/blob/main/docs/API.md" data-i18n="footer.api">API docs</a>
-        <a href="https://github.com/Javis603/token-monitor/blob/main/worker/README.md" data-i18n="footer.worker">Worker docs</a>
-        <a href="https://github.com/Javis603/token-monitor/blob/main/LICENSE" data-i18n="footer.license">License</a>
+    <footer class="site-footer">
+      <div class="shell footer-inner">
+        <span class="footer-copy"><img src="../assets/brand-small.png" alt="" width="20" height="20">© 2026 Token Monitor</span>
+        <nav class="footer-links" aria-label="Footer">
+          <a href="https://github.com/Javis603/token-monitor/blob/main/docs/privacy.md" data-i18n="footer.privacy">Privacy</a>
+          <a class="footer-extra" href="https://github.com/Javis603/token-monitor/releases" data-i18n="footer.releases">Releases</a>
+          <a class="footer-extra" href="https://github.com/Javis603/token-monitor/issues/new/choose" data-i18n="footer.report">Report an issue</a>
+          <a href="https://github.com/Javis603/token-monitor" data-i18n="nav.github">GitHub</a>
+        </nav>
       </div>
     </footer>
 

@@ -16,11 +16,17 @@ Linux Wayland sessions default to XWayland when `DISPLAY` is available so window
 
 Sidebar and quota-history windows fit their painted card bounds, including during spring motion, so system window screenshots and window pickers do not include a display-height transparent canvas. Their native material, outline and content use the same window-local coordinates; existing content crossfades and pointer routing follow the painted card. On macOS, input outside the painted card is forwarded to windows behind it; an active press or drag retains capture until release. Windows quota-history backdrops use the card-sized HWND without native region clipping. Linux and unsupported native shapes retain rectangular material fallbacks.
 
+The widget shares one dialog and one Home card between the annual recap and the community leaderboard. Main gives the seasonal recap priority, including its deferred card. After a recap offer, the leaderboard waits for another launch or local day. Showing the leaderboard dialog records “Later” immediately. Opening the leaderboard in either window or dismissing its card retires the invitation locally. Browsing never opts anyone into sharing.
+
+If saving either invitation fails, main remembers the choice for this session and retries on the next invitation check and once before normal exit. A choice that still cannot be saved at exit can reappear as a prompt after restart.
+
 ## Windows document windows
 
 Use a transparent background for Windows document windows. `windowsBackdrop.js` clears Accent policy on exit and restores transparency after removing system material. `setBackgroundMaterial('none')` alone cannot undo an opaque background. Keep a hidden host transparent until paint, handle paused frames and reapply system material just before reveal to avoid an opaque flash.
 
 The tray popover uses a standard Windows host with a transparent background and native DWM transitions disabled. Electron's transparent host can still scale the popover content with that flag. Switching modes transfers the retained page to the appropriate host, so the popover can appear at full size as soon as the page paints. Tray clicks and the global shortcut can toggle a pending reveal before the new host becomes visible.
+
+Never save a widget or Dashboard size straight from `getBounds()`. At fractional display scales it reads back larger than the size that was set, so a window opened from it grows every time. `keepIntendedSize()` keeps the saved size unless the user resized the window.
 
 The Windows widget transfers a retained `WebContentsView` between `BaseWindow` hosts when the floating bubble changes frame. Dashboard and other platforms retain `BrowserWindow`.
 

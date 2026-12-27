@@ -306,6 +306,28 @@ test('directory junctions have their own stream, preserve aliases and reject cyc
   await until(() => open.size === 1);
 });
 
+test('neighbouring NTFS file ids that round to one number stay separate directories', async t => {
+  const ids = new Map();
+  for (const name of ['statSync', 'lstatSync']) {
+    const real = fs[name];
+    t.mock.method(fs, name, (file, options) => {
+      const stats = real(file, options);
+      if (!stats) return stats;
+      const key = String(stats.ino);
+      if (!ids.has(key)) ids.set(key, (300n << 48n) + BigInt(ids.size));
+      const id = ids.get(key);
+      stats.ino = typeof stats.ino === 'bigint' ? id : Number(id);
+      return stats;
+    });
+  }
+  const root = fixture(t);
+  const target = fixture(t);
+  fs.symlinkSync(target, path.join(root, 'alias'), 'junction');
+  const open = streams(t);
+  await start(t, root);
+  assert.deepEqual([...open.keys()].sort(), [root, target].sort());
+});
+
 test('Windows dispatch keeps polling on chokidar and uses one native handle for open WAL writes',
   { skip: process.platform !== 'win32', timeout: 30000 }, async t => {
     const root = fixture(t);

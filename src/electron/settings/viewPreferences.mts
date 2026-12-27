@@ -13,7 +13,7 @@ import { defaultLimitProviderOrder, HOME_LIMIT_ACCOUNT_COUNT_DEFAULT, type creat
 
 const { parseBoolean, parseLimitProviders } = limits;
 const clientIds = tracking.KNOWN_CLIENTS.split(',');
-const viewIds = ['home', 'limits', 'tool', 'model', 'project', 'session', 'device', 'trends', 'subscriptions', 'status'];
+const viewIds = ['home', 'limits', 'tool', 'model', 'project', 'session', 'device', 'trends', 'subscriptions', 'leaderboard', 'status'];
 const homeModules = home.DEFAULT_HOME_MODULE_ORDER.split(',').map((id: string) => ({ id }));
 const monthModes = new Set(['month', 'yesterday', 'week', 'last7', 'last30']);
 
