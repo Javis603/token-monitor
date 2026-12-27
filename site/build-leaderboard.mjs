@@ -28,14 +28,6 @@ export async function buildLeaderboard({ siteRoot, outputRoot, assetVersion, lan
   const read = (file) => readFile(new URL(file, siteRoot), "utf8");
   await mkdir(new URL("leaderboard/", outputRoot), { recursive: true });
 
-  // GitHub Pages serves 404.html for a direct visit to a dynamic profile.
-  // Bounce to the static entry point without adding a Back button stop.
-  const redirect = String.raw`<script>
-    const profile = location.pathname.match(/^\/token-monitor\/u\/([a-z0-9][a-z0-9_-]{0,49})\/?$/i);
-    if (profile) location.replace("/token-monitor/leaderboard/" + location.search + "#u/" + profile[1]);
-  </script>`;
-  await writeFile(new URL("404.html", outputRoot), (await read("404.html")).replace("</head>", redirect + "</head>"));
-
   const messages = Object.fromEntries(Object.keys(TEXT).map(language => [language,
     Object.fromEntries(Object.entries(appText.MESSAGES[language]).filter(([key]) => APP_KEYS.test(key)))]));
   await bundle({
@@ -52,9 +44,9 @@ export async function buildLeaderboard({ siteRoot, outputRoot, assetVersion, lan
   const parts = {
     head: `<script>\n${languageScript}\ndocument.documentElement.lang = preferredLanguage();\n    </script>
     <link rel="preconnect" href="${new URL(api).origin}" crossorigin>
-    <link rel="stylesheet" href="leaderboard.css?v=${assetVersion}">
+    <link rel="stylesheet" href="../leaderboard/leaderboard.css?v=${assetVersion}">
     <script src="../app.js?v=${assetVersion}" defer></script>
-    <script type="module" src="leaderboard.js?v=${assetVersion}"></script>`,
+    <script type="module" src="../leaderboard/leaderboard.js?v=${assetVersion}"></script>`,
     header: addLeaderboardLink(landingPart(landing, "header")).replace(/href="\.\.\/leaderboard\/"/, 'href="../leaderboard/" aria-current="page"')
       .replace(/<a class="nav-cta"[^]*?<\/a>/, `${SIGN_IN}\n          ${ACCOUNT}`),
     footer: landingPart(landing, "footer").replace("docs/privacy.md", "$&#community-leaderboard")

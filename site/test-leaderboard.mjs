@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { access, readFile } from "node:fs/promises";
-import { runInNewContext } from "node:vm";
 import { addressOf, profileLogin } from "./scripts/leaderboardAddress.js";
 import appText from "../src/electron/renderer/i18n.js";
 import { addLeaderboardLink } from "./build-leaderboard.mjs";
@@ -43,19 +42,9 @@ test("public links use the GitHub login while the selected account stays numeric
   assert.equal(addressOf({ ...state, user: null }, selected), "/token-monitor/leaderboard/?lang=en");
 });
 
-test("only enabled builds redirect public profile visits from the Pages fallback", async () => {
-  const page = await readFile(new URL("../_site/404.html", import.meta.url), "utf8");
-  const redirect = page.match(/<script>([^<]*location\.replace[^<]*)<\/script>/)?.[1];
-  if (!process.env.TOKEN_MONITOR_LEADERBOARD_URL) return assert.equal(redirect, undefined);
-  assert.ok(redirect);
-  function visit(pathname) {
-    let target;
-    runInNewContext(redirect, { location: { pathname, search: "?period=day", replace(url) { target = url; } } });
-    return target;
-  }
-  assert.equal(visit("/token-monitor/u/Rin-c"), "/token-monitor/leaderboard/?period=day#u/Rin-c");
-  assert.equal(visit("/token-monitor/u/123/"), "/token-monitor/leaderboard/?period=day#u/123");
-  for (const path of ["/token-monitor/u/", "/token-monitor/u/x/y", "/token-monitor/leaderboard/", "/token-monitor/docs/missing"]) {
-    assert.equal(visit(path), undefined);
+test("the leaderboard shell loads its assets from both board and profile paths", { skip: !process.env.TOKEN_MONITOR_LEADERBOARD_URL }, async () => {
+  const html = await readFile(new URL("../_site/leaderboard/index.html", import.meta.url), "utf8");
+  for (const file of ["leaderboard.css", "leaderboard.js"]) {
+    assert.ok(html.includes(`"../leaderboard/${file}?v=`));
   }
 });

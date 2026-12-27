@@ -58,7 +58,7 @@ const assets = [
   ["assets/quota-alerts-icon.svg", "assets/quota-alerts-icon.svg"],
   ["favicon.ico", "favicon.ico"],
   ["site.webmanifest", "site.webmanifest"],
-  ...(leaderboardUrl ? [] : [["404.html", "404.html"]]),
+  ["404.html", "404.html"],
   ["THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"],
   ...iconNames.map((name) => [`assets/icons/${name}.svg`, `assets/icons/${name}.svg`]),
   ...viewIconNames.map((name) => [`assets/icons/views/${name}.svg`, `assets/icons/views/${name}.svg`]),

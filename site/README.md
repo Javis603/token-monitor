@@ -34,7 +34,7 @@ Refresh the full desktop captures from a 1200 × 750 CSS pixel desktop at 2× de
 
 `leaderboard.html`, `scripts/leaderboard.js` and `styles/leaderboard.css` are the public community ranking. `build-leaderboard.mjs` adds the page, its sitemap entry and the header links only when `TOKEN_MONITOR_LEADERBOARD_URL` names the [service](../leaderboard/README.md), so an ordinary build publishes none of them. The header and footer come from `index.html` and most wording from the App's translations. `scripts/leaderboardText.js` holds what only the page needs.
 
-GitHub Pages serves the custom 404 page for direct visits to `/token-monitor/u/<login>`. With the leaderboard enabled, that page redirects to the static leaderboard entry point. JavaScript restores the public path and resolves the login once. Opening a row within the page uses its GitHub ID directly.
+The [leaderboard Worker](../leaderboard/README.md#deploy) handles direct visits to `/token-monitor/u/<login>`. It fetches the static leaderboard HTML from Pages and adds social metadata and the GitHub ID. Keep asset paths valid from both routes. In-page navigation and sign-in restore the ID from browser history.
 
 Signing in only tells the page who is reading, so it can show their own place. The service sends the browser to GitHub and back with the name after `#`; the page keeps it in the browser with the followed people. Nothing on this page needs a session.
 

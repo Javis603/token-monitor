@@ -603,6 +603,58 @@ test('pages, neighbours, follows and daily ranks stay global across ranking part
   assert.equal((await service.call('GET', '/v1/board?near=' + count)).status, 404);
 });
 
+test('profile pages resolve only unique public names on the website origin', async (t) => {
+  const service = await createService(t);
+  const visit = (path, init) => service.appFetch('https://site.example/u/' + path, init);
+  const key = await service.join(3, 'User3', A);
+  assert.equal((await visit('User3')).status, 404);
+  await service.upload(key, [source(A, usage(12000))]);
+  assert.equal((await visit('User3/more')).status, 404);
+  assert.equal((await visit('missing')).status, 404);
+  assert.equal((await visit('User3', { method: 'POST' })).status, 405);
+  assert.equal((await service.call('GET', '/u/User3')).status, 404);
+  const other = await service.join(4, 'user3', B);
+  await service.upload(other, [source(B, usage(100))]);
+  assert.equal((await visit('User3')).status, 404);
+  await service.review(4, 'hide');
+  assert.equal((await visit('User3')).status, 404);
+  await service.join(4, 'renamed', B);
+  assert.equal((await visit('renamed')).status, 404);
+
+  const origin = t.mock.method(globalThis, 'fetch', async () => Response.json({}));
+  assert.equal((await visit('User3')).status, 502);
+  origin.mock.mockImplementation(async () => new Response('<html></html>', {
+    headers: { 'content-type': 'text/html', 'cache-control': 'max-age=600' }
+  }));
+  // Capture the handlers registered with the Workers HTMLRewriter in Node.
+  const values = new Map();
+  globalThis.HTMLRewriter = class {
+    on(selector, handler) {
+      handler.element({
+        setAttribute: (name, value) => values.set(selector + '/' + name, value),
+        setInnerContent: value => values.set(selector, value)
+      });
+      return this;
+    }
+    transform(response) { return response; }
+  };
+  t.after(() => { delete globalThis.HTMLRewriter; });
+  const page = await visit('uSeR3?period=week', { headers: { cookie: 'private=1' } });
+  assert.equal(page.status, 200);
+  const [url, init] = origin.mock.calls.at(-1).arguments;
+  assert.equal(url, service.env.SITE_URL);
+  assert.equal(init.headers, undefined);
+  assert.equal(init.redirect, 'error');
+  assert.match(page.headers.get('cache-control'), /public, max-age=30,/);
+  assert.equal(values.get('html/data-profile-id'), '3');
+  assert.equal(values.get('title'), '@User3 · Token Monitor');
+  assert.equal(values.get('meta[property="og:url"]/content'), 'https://site.example/u/User3');
+  assert.ok([...values.values()].some(value => value.includes('12,000 total tokens')));
+  const head = await visit('User3', { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal(head.body, null);
+});
+
 test('reassigned logins keep distinct profiles, neighbours and review targets by GitHub id', async (t) => {
   const service = await createService(t);
   for (let id = 1; id <= 10; id++) {
@@ -618,9 +670,6 @@ test('reassigned logins keep distinct profiles, neighbours and review targets by
   assert.deepEqual((await get('board?near=1')).body.rows.map(row => row.id), [4, 3, 2, 1]);
   assert.equal((await get('board?near=same')).status, 400);
   assert.equal((await get('people/same')).status, 404);
-  assert.equal((await get('profiles/by-login/same')).status, 404);
-  assert.equal((await get('profiles/by-login/DeV2')).body.id, 2);
-  assert.equal((await get('profiles/by-login/unknown')).status, 404);
   assert.equal((await get('profiles/9007199254740993')).status, 404);
   assert.deepEqual((await get('search?q=same')).body.rows.map(row => row.id).sort(), [1, 10]);
   const { cookie } = await service.signIn('/review', { id: 99, login: 'maintainer' });
@@ -637,10 +686,6 @@ test('reassigned logins keep distinct profiles, neighbours and review targets by
   await service.review(1, 'hide');
   assert.equal((await get('profiles/1')).status, 404);
   assert.equal((await get('profiles/10')).body.id, 10);
-  assert.equal((await get('profiles/by-login/same')).status, 404);
-  await service.join(1, 'renamed', A);
-  assert.equal((await get('profiles/by-login/renamed')).status, 404);
-  assert.equal((await get('profiles/by-login/same')).body.id, 10);
   assert.equal((await get('board?near=1')).status, 404);
 });
 

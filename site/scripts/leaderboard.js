@@ -119,7 +119,8 @@ function readAddress() {
   const pick = (name, allowed, fallback) => (allowed.includes(query.get(name)) ? query.get(name) : fallback);
   const login = profileLogin(location.pathname);
   // A history entry opened from a row already knows which account was selected.
-  const user = login ? history.state?.id || login : null;
+  const id = history.state?.id;
+  const user = login && validId(id) ? id : null;
   const scope = pick("scope", SCOPES, "all");
   return { user, login, view: pick("view", VIEWS, "people"), period: pick("period", PERIODS, "month"), sort: pick("sort", SORTS, "tokens"), scope: scope === "near" && !me() ? "all" : scope };
 }
@@ -147,9 +148,10 @@ function signOut() {
   else show();
 }
 
-const shared = location.hash.startsWith("#u/") && profileLogin(location.hash.slice(1));
-if (shared) history.replaceState(null, "", `../u/${shared}${location.search}`);
-else finishSignIn();
+// Pin direct visits too, so a round trip through GitHub can restore the profile.
+const profileId = Number(document.documentElement.dataset.profileId);
+if (validId(profileId)) history.replaceState({ ...history.state, id: profileId }, "");
+finishSignIn();
 let state = readAddress();
 /** Lists by address, so going back shows them at once. */
 const lists = new Map();
@@ -246,42 +248,24 @@ async function loadList({ more = false, of = state } = {}) {
 
 const asked = new Map();
 /** Asks for a person once at a time, so an old answer cannot arrive after a newer one. */
-function loadPerson(target) {
-  if (!asked.has(target)) asked.set(target, fetchPerson(target).finally(() => asked.delete(target)));
-  return asked.get(target);
+function loadPerson(id) {
+  if (!asked.has(id)) asked.set(id, fetchPerson(id).finally(() => asked.delete(id)));
+  return asked.get(id);
 }
 
-// A shared login is a string, even for an all-digit name. Pin the resolved
-// account ID for later refreshes, period changes and history navigation.
-async function fetchPerson(target) {
-  const held = people.get(target);
-  const byLogin = typeof target === "string";
-  const fresh = held?.detail && Date.now() - held.at < FRESH_MS;
-  if (fresh && held.detail.login === state.login) return;
-  let detail;
+async function fetchPerson(id) {
+  const held = people.get(id);
+  if (held?.detail && Date.now() - held.at < FRESH_MS) return;
   try {
-    const key = byLogin ? `by-login/${target}` : target;
-    detail = fresh ? held.detail : await get(`/v1/profiles/${key}${held?.detail ? "?refresh=1" : ""}`);
-    if (!validId(detail.id) || (byLogin ? detail.login.toLowerCase() !== target.toLowerCase() : detail.id !== target)) {
-      throw new Error("Unexpected GitHub account");
-    }
+    const detail = await get(`/v1/profiles/${id}${held?.detail ? "?refresh=1" : ""}`);
+    if (detail.id !== id) throw new Error("Unexpected GitHub account");
+    people.set(id, { detail, at: Date.now() });
   } catch (error) {
     // Someone who left is gone from an open page too; any other failure keeps what it shows.
     const missing = error.status === 404;
-    if (missing || !held?.detail) {
-      people.set(target, { missing, failed: true });
-      if (state.user === target) paintPerson();
-    }
-    return;
+    if (missing || !held?.detail) people.set(id, { missing, failed: true });
   }
-  if (byLogin && state.user !== target) return;
-  if (!fresh) people.set(detail.id, { detail, at: Date.now() });
-  if (state.user !== target) return;
-  if (byLogin || state.login !== detail.login) {
-    state = { ...state, user: detail.id, login: detail.login };
-    history.replaceState({ ...history.state, id: detail.id }, "", addressOf(state));
-  }
-  paintPerson();
+  if (state.user === id) paintPerson();
 }
 
 /** A person floats over the ranking: opening one is a step in the history, changes inside replace it. */
@@ -758,6 +742,10 @@ function paintPerson() {
     return;
   }
   const { periods, totals, login } = detail;
+  if (state.login !== login) {
+    state = { ...state, login };
+    history.replaceState(history.state, "", addressOf(state));
+  }
   const standing = periods[state.sort][state.period];
   const mine = isMe(detail);
   const { full, label } = view.followChoice(following(), detail.id);

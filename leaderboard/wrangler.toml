@@ -2,7 +2,10 @@ name = "token-monitor-leaderboard"
 main = "src/index.js"
 compatibility_date = "2026-12-17"
 keep_vars = true
-routes = [{ pattern = "leaderboard.javis-ai.com", custom_domain = true }]
+routes = [
+  { pattern = "leaderboard.javis-ai.com", custom_domain = true },
+  { pattern = "javis-ai.com/token-monitor/u/*", zone_name = "javis-ai.com" }
+]
 workers_dev = false
 
 # Workers Cache: https://developers.cloudflare.com/workers/cache/
