@@ -320,7 +320,7 @@ html:has(#lbPerson[open]) { overflow: hidden; scrollbar-gutter: stable; }
   #lbSignIn { margin-left: 2px; padding: 0 12px; }
   .ranking { --shell: calc(100% - 32px); }
   .ranking main { padding-top: 88px; }
-  .lb-rays { background: radial-gradient(ellipse 80% 52% at 94% 0%, #536d91, transparent); }
+  .lb-rays { background-image: url("../assets/hero-rays-mobile.webp"); opacity: 0.3; }
   .lb-top { flex-direction: column; align-items: stretch; gap: 20px; margin-bottom: 22px; }
   .lb-totals { min-height: 51px; margin-top: 14px; }
   .lb-totals > div + div { margin-left: 18px; padding-left: 18px; }

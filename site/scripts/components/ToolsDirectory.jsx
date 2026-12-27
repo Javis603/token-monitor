@@ -71,7 +71,6 @@ const ToolsPreview = memo(function ToolsPreview({ label, animate, paused }) {
 export default function ToolsDirectory() {
   var { t } = useSiteLang();
   var animate = useMediaQuery("(prefers-reduced-motion: no-preference)");
-  var [autoScroll, setAutoScroll] = useState(true);
   var [modalOpen, setModalOpen] = useState(false);
   var [query, setQuery] = useState("");
   var [capFilter, setCapFilter] = useState("all");
@@ -123,7 +122,7 @@ export default function ToolsDirectory() {
         </button>
       </div>
 
-      <ToolsPreview label={t("tools.aria")} animate={animate} paused={!autoScroll || modalOpen} />
+      <ToolsPreview label={t("tools.aria")} animate={animate} paused={modalOpen} />
 
       {modalOpen ? (
         <dialog
@@ -141,12 +140,6 @@ export default function ToolsDirectory() {
                 <h3 id="tools-modal-title">{t("tools.modalTitle", "Supported Tools & Providers")}</h3>
                 <p>{t("tools.modalSub", "Token usage, AI Tool Limits, and per-session detail tracked separately from local data.")}</p>
               </div>
-              {animate && (
-                <label className="tools-auto-scroll">
-                  <span>{t("tools.autoScroll")}</span>
-                  <input type="checkbox" role="switch" checked={autoScroll} onChange={e => setAutoScroll(e.target.checked)} />
-                </label>
-              )}
               <button
                 type="button"
                 className="tools-modal-close"

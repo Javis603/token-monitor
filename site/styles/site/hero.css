@@ -361,8 +361,7 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   }
   .hero-title { font-size: clamp(30px, 9.35vw, 56px); line-height: 1.08; }
   .hero-lede { max-width: 26em; }
-  .hero-shot { width: calc(100% - 32px); }
-  .hero-downloads { width: min(100%, 340px); }
+  .hero-downloads { width: min(100%, 360px); }
   .hero-actions { width: 100%; min-width: 0; }
   .hero-actions .btn, .hero-actions .copy-command { width: 100%; }
   .hero-actions .copy-command { justify-content: center; min-width: 0; }
@@ -383,8 +382,7 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
 :is(:lang(zh-TW), :lang(zh-CN), :lang(ja), :lang(ko)) :is(.hero-title, .hero-lede) { word-break: keep-all; overflow-wrap: anywhere; }
 
 @media (max-width: 759px) {
-  :is(:lang(zh-TW), :lang(zh-CN), :lang(ja), :lang(ko)) .hero-title { font-size: clamp(33px, 10.6vw, 76px); line-height: 1.14; }
-  :is(:lang(ko), :lang(ja)) .hero-title { font-size: 8.8vw; }
+  :is(:lang(ko), :lang(ja)) .hero-title { font-size: 8.8vw; line-height: 1.14; }
 }
 
 /* ---------- Tools band ---------- */
@@ -481,8 +479,8 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   .tools-band-summary { font-size: 14px; line-height: 1.4; }
   .tools-band-summary p { text-wrap: balance; }
   .tools-band-summary:is(:lang(zh), :lang(ko)) p { word-break: keep-all; overflow-wrap: anywhere; }
-  .tools-browse-btn { min-height: 42px; padding-inline: 12px; }
-  .tool-chip { height: 42px; padding: 0 12px 0 7px; gap: 7px; font-size: 13px; }
+  .tools-browse-btn { padding-inline: 14px; }
+  .tool-chip { height: 40px; padding: 0 12px 0 7px; gap: 7px; font-size: 13px; }
   .tools-marquee-stack { --tool-gap: 8px; }
 }
 @media (max-width: 360px) {
@@ -538,41 +536,6 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
 .tools-modal-head > div { flex: 1; }
 .tools-modal-head h3 { font-size: 22px; }
 .tools-modal-head p { margin-top: 6px; color: var(--ink-mute); font-size: 14px; }
-.tools-auto-scroll {
-  display: flex;
-  align-items: center;
-  align-self: flex-start;
-  gap: 10px;
-  min-height: 40px;
-  color: var(--ink-soft);
-  font-size: 13px;
-  cursor: pointer;
-}
-@media (forced-colors: none) {
-  .tools-auto-scroll input {
-    appearance: none;
-    flex: none;
-    width: 34px;
-    height: 20px;
-    margin: 0;
-    padding: 3px;
-    border: 0;
-    border-radius: 999px;
-    background: #677384;
-    cursor: pointer;
-  }
-  .tools-auto-scroll input::before {
-    content: "";
-    display: block;
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background: var(--ink);
-    transition: transform 160ms var(--ease-out);
-  }
-  .tools-auto-scroll input:checked { background: var(--mint); }
-  .tools-auto-scroll input:checked::before { background: var(--bg); transform: translateX(14px); }
-}
 .tools-modal-close {
   flex: 0 0 auto;
   width: 40px;
@@ -676,10 +639,6 @@ html[data-platform="linux"] .hero-meta [data-platform-download="linux"] { displa
   .tools-matrix-table th, .tools-matrix-table td { padding: 10px 2px; overflow-wrap: anywhere; }
   .tools-matrix-table th:nth-child(n + 3), .tools-matrix-table td:nth-child(n + 3) { width: 19%; }
   .tools-matrix-name { gap: 6px; vertical-align: middle; }
-}
-@media (max-width: 640px) {
-  .tools-modal-head { flex-wrap: wrap; row-gap: 4px; }
-  .tools-auto-scroll { order: 1; flex-basis: 100%; justify-content: space-between; min-height: 44px; }
 }
 @media (max-height: 500px) {
   .tools-modal-head { align-items: center; padding-block: 6px; }
@@ -921,39 +880,27 @@ html:not(.js) .desk-screen { display: none; }
   .compact-desktop-controls {
     display: flex;
     justify-content: center;
-    padding: 9px 8px;
-    background: linear-gradient(180deg, #1b1e23, #0d1014);
-  }
-  .compact-desktop-controls .pill-switch {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    width: min(100%, 320px);
-    background: rgba(3, 5, 13, .5);
+    padding: 10px;
+    background: var(--bg);
   }
   .compact-desktop-controls button {
-    display: flex;
+    display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 8px;
-    padding: 0 6px;
-    min-height: 40px;
-    font-weight: 550;
+    gap: 7px;
+    min-height: 36px;
   }
   .compact-desktop-controls button::before {
     content: "";
-    width: 16px;
-    height: 12px;
+    width: 15px;
+    height: 11px;
     border: 1.5px solid;
     border-radius: 3px;
-    background: linear-gradient(currentColor, currentColor) top center / 7px 3px no-repeat;
+    background: linear-gradient(currentColor, currentColor) top center / 6px 3px no-repeat;
   }
   .compact-desktop-controls button:last-child::before {
     background-position: left center;
     background-size: 3px 6px;
-  }
-  .compact-desktop-controls button.is-active {
-    background: linear-gradient(160deg, #f4f7fb, #c0ccda);
-    color: #10141a;
   }
   .compact-desktop-stage {
     position: relative;

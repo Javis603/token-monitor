@@ -482,7 +482,7 @@ html:not(.js) .docs-page .site-header::before { opacity: 1; }
 }
 
 @media (max-width: 680px) {
-  .docs-shell::before { background: radial-gradient(ellipse 80% 52% at 94% 0%, #536d91, transparent); }
+  .docs-shell::before { background-image: url("../assets/hero-rays-mobile.webp"); opacity: 0.24; }
 }
 
 @media (max-width: 560px) {

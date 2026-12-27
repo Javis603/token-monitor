@@ -251,7 +251,6 @@ test("guides and rankings use shared navigation without loading the landing dict
   for (const [lang, messages] of Object.entries(bundles.app)) {
     assert.equal(messages["hero.titleA"], undefined);
     assert.ok(bundles.landing[lang]["hero.titleA"]);
-    assert.ok(bundles.landing[lang]["tools.autoScroll"], `${lang} must name the marquee switch`);
     const nodes = ["nav.docs", "nav.download", "hero.release", "hero.titleA", "hero.titleB", "hero.lede", "cta.download.generic"]
       .map(i18n => ({ dataset: { i18n } }));
     runInNewContext(heroBoot, { document: {

@@ -7,6 +7,8 @@
     transition-property: max-height, opacity, padding, transform, display;
     transition-behavior: allow-discrete;
   }
+  /* Preserve the 8px flex gap the native 0px hidden settings panel leaves below the header. */
+  .shell:has(> #settingsPanel.hidden) > header { margin-bottom: 8px; }
   @starting-style {
     #settingsPanel:not(.hidden) {
       max-height: 0;

@@ -228,15 +228,16 @@ code { font-family: var(--mono); }
 }
 
 @media (max-width: 520px) {
-  .nav:has([data-i18n="nav.leaderboard"]) .brand span { display: none; }
+  .nav .brand span { display: none; }
   .nav .brand { font-size: 14px; }
-  .nav-actions { gap: 0; }
-  .nav-docs-link, .nav-github-link, .nav-icon-btn { padding: 0 6px; min-height: 40px; }
+  .nav-docs-link, .nav-github-link, .nav-icon-btn { min-height: 40px; }
   .ranking .nav-github-link { display: none; }
 }
 
 @media (max-width: 374px) {
-  .nav .brand span, .nav-github-count { display: none; }
+  .nav-github-count { display: none; }
+  .nav-actions { gap: 0; }
+  .nav-docs-link, .nav-github-link, .nav-icon-btn { padding: 0 6px; }
   .nav .nav-docs-link { padding: 0 4px; }
 }
 @media (max-width: 390px) {

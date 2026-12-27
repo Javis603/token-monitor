@@ -182,9 +182,9 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
-  gap: 20px;
+  gap: 18px;
   min-width: 0;
-  padding: clamp(16px, 2.2vw, 28px);
+  padding: clamp(20px, 2.4vw, 24px);
   border: 1px solid var(--hair);
   border-radius: var(--radius-lg);
   background: linear-gradient(180deg, rgba(255, 255, 255, .035), rgba(255, 255, 255, .012));
@@ -215,8 +215,8 @@
 }
 :is(.bento-presets, .plugins-placement-bar, .privacy-field-pills, .sync-mode-tabs, .sync-backend-pills) button,
 .plugins-copy-btn {
-  min-height: 32px;
-  padding: 5px 12px;
+  min-height: 30px;
+  padding: 4px 12px;
   border: 1px solid var(--hair);
   border-radius: 999px;
   background: transparent;
@@ -236,18 +236,18 @@
   /* Extend the touch area into the row gap without stretching the pills. */
   :is(.bento-presets, .plugins-placement-bar, .privacy-field-pills, .sync-mode-tabs, .sync-backend-pills) button {
     position: relative;
-    min-height: 36px;
   }
   :is(.bento-presets, .plugins-placement-bar, .privacy-field-pills, .sync-mode-tabs, .sync-backend-pills) button::after {
     content: "";
     position: absolute;
-    inset: -4px -1px;
+    inset: -5px -1px;
   }
-  .plugins-copy-btn { min-height: 42px; }
+  .plugins-copy-btn { position: relative; }
+  .plugins-copy-btn::after { content: ""; position: absolute; inset: -5px -1px; }
 }
 
 /* Menu bar composer */
-.composer-desktop, .surface-mock.bubble { min-height: 112px; }
+.composer-desktop, .surface-mock.bubble { min-height: 100px; }
 @media (min-width: 961px) {
   .bento-menubar, .bento-bubble { grid-row: span 3; grid-template-rows: subgrid; }
 }
@@ -300,11 +300,11 @@
   gap: 5px;
   align-content: center;
   min-width: 0;
-  min-height: 132px;
-  padding: 14px;
+  min-height: 116px;
+  padding: 12px;
   background: #1b2027;
   border: 1px solid var(--hair-strong);
-  border-radius: var(--radius-md);
+  border-radius: 10px;
 }
 .session-preview-tool { display: flex; align-items: center; gap: 6px; }
 .session-preview-tool img { width: 14px; height: 14px; }
@@ -639,12 +639,11 @@
   .dock-controls-hint { display: none; }
   .plugins-surface-desc { min-height: 2lh; }
   .bento-widgets-panel { padding: 0; overflow: hidden; }
-  .bento-widgets-panel .bento-card-head { padding: 16px 16px 0; }
+  .bento-widgets-panel .bento-card-head { padding: 20px 20px 0; }
   .bento-widgets-panel .wdg-wall { border-radius: 0; border: 0; border-top: 1px solid var(--hair); }
 }
 @media (max-width: 520px) {
   .bento-discord, .bento-sessions { grid-template-columns: minmax(0, 1fr); gap: 16px; }
-  .bento-discord > :last-child, .bento-sessions > :last-child { grid-row: 1; }
 }
 
 /* Desktop previews and native widget wall. */
@@ -678,7 +677,7 @@
   display: block; height: 100%; width: var(--w);
   border-radius: 999px; background: rgba(255,255,255,0.92);
 }
-.surface-mock.discord { background: #22252a; min-height: 132px; border: 1px solid var(--hair-strong); border-radius: var(--radius-md); gap: 10px; padding: 14px; }
+.surface-mock.discord { background: #22252a; min-height: 112px; border: 1px solid var(--hair-strong); border-radius: 10px; gap: 0.16rem; padding: 0.54rem 0.72rem 0.62rem; }
 .surface-mock.discord .d-status { display: flex; align-items: center; justify-content: space-between; color: var(--ink-mute); font-size: 0.67rem; line-height: 1.25; transform: translateY(-2px); }
 .surface-mock.discord .d-status .d-dots { letter-spacing: 1px; line-height: 1.25; opacity: 0.6; }
 .surface-mock.discord .d-body { display: flex; align-items: flex-start; gap: 0.88rem; }
