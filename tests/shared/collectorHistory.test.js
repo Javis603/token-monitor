@@ -14,6 +14,13 @@ const {
   localTodayKey, collectHistoryOnce, collectUsageOnce, shouldIncludeHistory, startCollector
 } = require('../../src/shared/collector');
 
+// startCollector starts the first tick immediately. Wait for it to finish
+// before changing the inputs for the next tick, even on a busy runner.
+async function waitForInitialUpdate(runtime, updates) {
+  await runtime.whenIdle();
+  assert.ok(updates.length > 0, 'the initial tick should publish an update');
+}
+
 function waitForCondition(predicate, timeoutMs = 2000) {
   const startedAt = Date.now();
   return new Promise((resolve, reject) => {
@@ -171,7 +178,7 @@ test('collector preserves the last successful history timestamp after a failed r
   });
 
   try {
-    await waitForCondition(() => updates.length >= 1);
+    await waitForInitialUpdate(runtime, updates);
     const firstDiagnostics = runtime.getDiagnostics();
     assert.ok(firstDiagnostics.lastHistorySuccessAt);
     const previousSuccessAt = firstDiagnostics.lastHistorySuccessAt;
@@ -217,7 +224,7 @@ test('startCollector finalizes history on local day rollover before the interval
   });
 
   try {
-    await waitForCondition(() => updates.length >= 1);
+    await waitForInitialUpdate(runtime, updates);
     nowMs += 16 * 60 * 1000;
     const nextDay = localTodayKey(new Date(nowMs));
     assert.notEqual(nextDay, initialDay);
@@ -276,7 +283,7 @@ test('resident History replaces Today every 15 minutes and reconciles older days
     }
   });
   t.after(() => runtime.stop());
-  await waitForCondition(() => updates.length > 0);
+  await waitForInitialUpdate(runtime, updates);
 
   todayTokens = 150;
   olderTokens = 70;
@@ -367,7 +374,7 @@ test('Today History keeps archive-only models with the same retention rules as a
     await runtime.whenIdle();
     fs.rmSync(homeDir, { recursive: true, force: true });
   });
-  await waitForCondition(() => updates.length > 0);
+  await waitForInitialUpdate(runtime, updates);
   const assertHistory = (tokens, cost, archivedTokens) => {
     const history = updates.at(-1).history;
     for (const row of [history.daily[0], history.monthly[0]]) {
@@ -428,7 +435,7 @@ test('a failed Dots ledger read preserves published History and retries at the n
     await runtime.whenIdle();
     fs.rmSync(homeDir, { recursive: true, force: true });
   });
-  await waitForCondition(() => updates.length > 0);
+  await waitForInitialUpdate(runtime, updates);
   const initialHistory = updates.at(-1).history;
   assert.equal(initialHistory.daily.find(day => day.date === '2026-06-07').perClient.codex.tokens, 30);
 
@@ -474,7 +481,7 @@ test('Today refresh keeps the same active-time semantics as reconciled Dots Hist
     onUpdate: summary => updates.push(summary)
   });
   t.after(() => runtime.stop());
-  await waitForCondition(() => updates.length > 0);
+  await waitForInitialUpdate(runtime, updates);
   assert.equal(updates[0].history.summary.totalTokens, 40);
   assert.equal(updates[0].history.summary.activeTimeMs, 900);
   now += 15 * 60_000;
@@ -509,7 +516,7 @@ test('a successful empty day graph clears Dots Today while retaining Yesterday',
     await runtime.whenIdle();
     fs.rmSync(homeDir, { recursive: true, force: true });
   });
-  await waitForCondition(() => updates.length > 0);
+  await waitForInitialUpdate(runtime, updates);
   assert.equal(updates.at(-1).history.summary.totalTokens, 60);
 
   ledgerRows = [];
@@ -540,7 +547,8 @@ test('routine Today tick preserves fallback History published by a failed archiv
     onUpdate: summary => { state.updateUsage(summary); }
   });
   t.after(() => runtime.stop());
-  await waitForCondition(() => state.getSnapshot()?.history);
+  await runtime.whenIdle();
+  assert.ok(state.getSnapshot()?.history);
   failArchive = true;
   now = initial + 14 * 60_000;
   await runtime.tick('manual', { forceHistory: true });
@@ -585,7 +593,7 @@ test('startCollector retries a failed rollover History scan once', async () => {
   });
 
   try {
-    await waitForCondition(() => updates.length >= 1);
+    await waitForInitialUpdate(runtime, updates);
     nowMs += 16 * 60 * 1000;
 
     await runtime.tick('interval');
@@ -690,7 +698,7 @@ test('a coalesced rollover retry keeps its one-attempt marker', async () => {
   });
 
   try {
-    await waitForCondition(() => updates.length >= 1);
+    await waitForInitialUpdate(runtime, updates);
     nowMs += 16 * 60 * 1000;
 
     await runtime.tick('interval');
@@ -877,8 +885,7 @@ test('startCollector retains a transformed watch total until the next history ti
   });
 
   try {
-    await waitForCondition(() => updates.length >= 1);
-    await runtime.whenIdle();
+    await waitForInitialUpdate(runtime, updates);
     await runtime.tick('watch', { todayOnly: true });
     await runtime.tick('manual', { forceHistory: true });
 
@@ -965,8 +972,8 @@ test('startCollector does not subtract a stale Dots view after the current read 
   };
 
   try {
-    await waitForCondition(() => runtime.getDiagnostics().lastTickSuccessAt != null);
     await runtime.whenIdle();
+    assert.ok(runtime.getDiagnostics().lastTickSuccessAt != null);
     assert.equal(usageReads, 1);
     assert.equal(retainedTokens(), 100);
 
