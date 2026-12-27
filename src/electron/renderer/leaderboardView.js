@@ -688,7 +688,10 @@
               if (board.loading || (visible() && readingOn())) {
                 board.at = 0;
                 board.nearFailed = true;
-                if (visible()) resumeBoard();
+                if (visible()) {
+                  paint();
+                  resumeBoard();
+                }
                 return;
               }
               Object.assign(board, result, { end: PAGE_SIZE, done: !paged || PAGE_SIZE >= result.people });
@@ -701,7 +704,9 @@
           near.set(place, board.near);
           const existing = boards.get(nearKey);
           if (paged && board.nearComplete && !existing?.loading && (existing?.version ?? 0) <= board.version) {
-            boards.set(nearKey, { ...board, rows: board.near, done: true });
+            // Only the publication is shared. All may already be loading another page.
+            const { version, builtAt, at, people, near: rows } = board;
+            boards.set(nearKey, { version, builtAt, at, people, rows, near: rows, done: true });
           }
         }
       } catch {

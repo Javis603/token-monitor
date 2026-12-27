@@ -596,6 +596,26 @@ test('a slow rank refresh cannot delay a removal or overwrite newly appended row
   assert.equal(page.rows().length, 99);
 });
 
+test('Nearby can refresh after its rank arrived during an All page request', async (t) => {
+  const rank = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const page = await openBoard(t, { me: 110, respond: async ({ scope, offset, rows }) => {
+    if (scope === 'near') await rank.promise;
+    if (offset) await second.promise;
+    return { version: 2, builtAt: 1e6, people: 120, rows };
+  } });
+  await page.scrollOn();
+  rank.resolve();
+  await page.settle();
+  second.resolve();
+  await page.settle();
+  page.panel.querySelector('.leaderboard-scopes').children[1].fire('click');
+  await page.settle();
+  assert.equal(page.rows().length, 7);
+  await page.view.refresh();
+  assert.deepEqual(page.reads.at(-1), ['near', true]);
+});
+
 test('an upload waits for the next publication even for an existing rank and stops when hidden', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const page = await openBoard(t, { me: 2, age: 50_000 });
