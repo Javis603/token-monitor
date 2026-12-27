@@ -45,15 +45,30 @@ async function concatScripts(repoRoot, pageDir, sources) {
 // original deferred script. Standalone URLs still support every locale.
 async function buildFrameLanguages(rendererDir, bundleDir) {
   const source = await readFile(path.join(rendererDir, "i18n.js"), "utf8");
-  const runtime = source.replace(/const dictionaries = \{[\s\S]*?\n  \};/, () =>
-    `const dictionaries = { en: () => (${JSON.stringify(appText.MESSAGES.en)}) };`);
+  const runtime = source.replace(
+    /const dictionaries = \{[\s\S]*?\n  \};/,
+    "const dictionaries = { en: () => (__TM_EN_MESSAGES__) };"
+  );
   if (runtime === source) throw new Error("Cannot split renderer dictionaries");
-  const result = await transform(runtime, { minify: true, charset: "utf8", target: "es2022" });
+  const result = await transform(runtime, {
+    minify: true,
+    charset: "utf8",
+    target: "es2022",
+    define: { __TM_EN_MESSAGES__: JSON.stringify(appText.MESSAGES.en) }
+  });
   await writeFile(path.join(bundleDir, "i18n-base.js"), result.code);
   for (const [lang, messages] of Object.entries(appText.MESSAGES)) {
     if (lang === "en") continue;
-    await writeFile(path.join(bundleDir, `i18n-${lang}.js`),
-      `window.TokenMonitorI18n.MESSAGES["${lang}"]=${JSON.stringify(messages)};\n`);
+    const localized = await transform("window.TokenMonitorI18n.MESSAGES[__TM_LANG__]=__TM_MESSAGES__;", {
+      minify: true,
+      charset: "utf8",
+      target: "es2022",
+      define: {
+        __TM_LANG__: JSON.stringify(lang),
+        __TM_MESSAGES__: JSON.stringify(messages)
+      }
+    });
+    await writeFile(path.join(bundleDir, `i18n-${lang}.js`), localized.code);
   }
 }
 

@@ -46,7 +46,7 @@ function finishHistory() {
   waiting.forEach(finish => finish());
 }
 function needsWorker() {
-  return window.Worker && !hasHomepageHistory(new Date());
+  return window.Worker && !hasHomepageHistory(new Date(), demoSnapshot?.openingDay);
 }
 function requestHistory(signal) {
   return new Promise(resolve => {
@@ -66,12 +66,26 @@ function requestHistory(signal) {
     try {
       historyWorker = new Worker(__TM_DEMO_WORKER__, { type: "module" });
       historyTimeout = window.setTimeout(finishHistory, DEMO_UPDATE_MS);
+      var retries = 0;
+      function postHistoryRequest() {
+        historyWorker.postMessage({
+          now: Date.now(),
+          elapsed: performance.now(),
+          openingDay: demoSnapshot?.openingDay
+        });
+      }
       historyWorker.onmessage = event => {
-        adoptHomepageHistory(new Date(), event.data);
+        var now = new Date();
+        adoptHomepageHistory(now, event.data, demoSnapshot?.openingDay);
+        if (!hasHomepageHistory(now, demoSnapshot?.openingDay) && retries < 1) {
+          retries++;
+          postHistoryRequest();
+          return;
+        }
         finishHistory();
       };
       historyWorker.onerror = historyWorker.onmessageerror = finishHistory;
-      historyWorker.postMessage({ now: Date.now(), elapsed: performance.now() });
+      postHistoryRequest();
     } catch {
       // The bridge can still compute its opening reading locally.
       finishHistory();

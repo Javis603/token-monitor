@@ -689,6 +689,64 @@ test("a language change while the demo scripts load reaches the initialized rend
   assert.equal((await window.tokenMonitor.getSettings()).language, "zh-TW");
 });
 
+test("switching language inside a localized preview loads its dictionary before committing", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const renderer = new URL("_site/app/src/electron/renderer/", root);
+  const baseUrl = "https://example.test/app/src/electron/renderer/i18n-base.js?v=1";
+  const imports = [];
+  const pushed = [];
+  let releaseEs;
+  const esLoaded = new Promise(resolve => { releaseEs = resolve; });
+  const window = {
+    location: new URL("https://example.test/app/src/electron/renderer/index.en.html?lang=en"),
+    addEventListener() {},
+    setTimeout() {}, setInterval() {}
+  };
+  runInNewContext(await readFile(new URL("i18n-base.js", renderer), "utf8"), { window });
+  const document = {
+    querySelector: selector => selector === 'script[src*="/i18n-base.js?"]' ? { src: baseUrl } : null
+  };
+  const bridge = (await readFile(new URL("_site/app/bridge.js", root), "utf8")).replace(/\bimport\(/g, "__testImport(");
+  runInNewContext(bridge, {
+    window, document, URLSearchParams, console,
+    async __testImport(specifier) {
+      imports.push(specifier);
+      if (specifier.endsWith("/i18n-ja.js?v=1")) {
+        runInNewContext(await readFile(new URL("i18n-ja.js", renderer), "utf8"), { window });
+        return;
+      }
+      if (specifier.endsWith("/i18n-es.js?v=1")) {
+        await esLoaded;
+        runInNewContext(await readFile(new URL("i18n-es.js", renderer), "utf8"), { window });
+        return;
+      }
+      throw new Error("network error");
+    }
+  });
+  window.tokenMonitor.onSettingsPush(next => {
+    assert.ok(window.TokenMonitorI18n.MESSAGES[next.language], "dictionary must be loaded before push");
+    pushed.push(next.language);
+  });
+
+  const ja = await window.tokenMonitor.updateSettings({ language: "ja" });
+  assert.equal(ja.language, "ja");
+  assert.deepEqual(imports, ["https://example.test/app/src/electron/renderer/i18n-ja.js?v=1"]);
+  assert.equal(window.TokenMonitorI18n.translate("ja", "settings.sync.listeningLoopback", { port: 123 }), appText.translate("ja", "settings.sync.listeningLoopback", { port: 123 }));
+  assert.deepEqual(pushed, ["ja"]);
+
+  const failed = await window.tokenMonitor.updateSettings({ language: "ko" });
+  assert.equal(failed.language, "ja");
+  assert.deepEqual(pushed, ["ja"]);
+
+  const stale = window.tokenMonitor.updateSettings({ language: "es" });
+  const en = await window.tokenMonitor.updateSettings({ language: "en" });
+  assert.equal(en.language, "en");
+  releaseEs();
+  assert.equal((await stale).language, "en");
+  assert.equal((await window.tokenMonitor.getSettings()).language, "en");
+  assert.deepEqual(pushed, ["ja", "en"]);
+});
+
 async function demoHostPage(t, fleet, Worker, nativeEnd = false) {
   const { runInNewContext } = await import("node:vm");
   const { transform } = await import("esbuild");
@@ -747,6 +805,40 @@ test("overlapping previews build one archive and cancel only when the last previ
   assert.equal(workers[1].stopped, true);
   await host.prepare();
   assert.equal(workers.length, 2);
+});
+
+test("preparation retries a worker archive discarded at a five-minute boundary", async t => {
+  const requests = [];
+  const workers = [];
+  class Worker {
+    constructor() { workers.push(this); }
+    postMessage(payload) { requests.push(payload); }
+    terminate() { this.stopped = true; }
+  }
+  let cache;
+  const { host } = await demoHostPage(t, {
+    hasHomepageHistory: () => !!cache,
+    adoptHomepageHistory: (_, archive) => {
+      if (archive === "fresh") cache = archive;
+    }
+  }, Worker);
+  let resolved = false;
+  const pending = host.prepare().then(() => { resolved = true; });
+  assert.equal(workers.length, 1);
+  assert.equal(requests.length, 1);
+
+  workers[0].onmessage({ data: "expired" });
+  await Promise.resolve();
+  assert.equal(resolved, false, "wait for the retried archive before releasing previews");
+  assert.equal(workers.length, 1, "reuse the running worker for the retry");
+  assert.equal(requests.length, 2);
+  assert.ok(!workers[0].stopped);
+
+  workers[0].onmessage({ data: "fresh" });
+  await pending;
+  assert.equal(resolved, true);
+  assert.equal(cache, "fresh");
+  assert.equal(workers[0].stopped, true);
 });
 
 test("history expiry and returning previews keep archive rebuilds off the scroll path", async t => {
@@ -1029,6 +1121,59 @@ test("a background archive is reused without replacing newer work or advancing t
   assert.equal(tick.sampleAt, expected.sampleAt);
   adoptHomepageHistory(now, structuredClone(archive));
   assert.equal(homepageDemoStats(now, 4000, tick).history, archive.history);
+});
+
+test("post-midnight worker preparation reuses the visitor's current-day archive", async t => {
+  const workerFleet = await import("./app-demo/demoFleet.js?midnight-worker");
+  const mainFleet = await import("./app-demo/demoFleet.js?midnight-main");
+  const beforeMidnight = new Date(2027, 0, 19, 23, 58);
+  const opening = mainFleet.homepageDemoStats(beforeMidnight, 0);
+  const afterMidnight = new Date(2027, 0, 20, 0, 1);
+  assert.equal(mainFleet.hasHomepageHistory(afterMidnight, opening.openingDay), false);
+
+  const archive = structuredClone(workerFleet.buildHomepageHistory(afterMidnight, 180000, opening.openingDay));
+  mainFleet.adoptHomepageHistory(afterMidnight, archive, opening.openingDay);
+  assert.equal(mainFleet.hasHomepageHistory(afterMidnight, opening.openingDay), true);
+  const next = mainFleet.homepageDemoStats(afterMidnight, 180000, opening);
+  assert.equal(next.history, archive.history, "consume the worker's current-day archive without rebuilding");
+
+  const workerRequests = [];
+  const hostFleet = await import("./app-demo/demoFleet.js?midnight-host");
+  const hostWorkerFleet = await import("./app-demo/demoFleet.js?midnight-host-worker");
+  const { host } = await demoHostPage(t, {
+    homepageDemoStats: hostFleet.homepageDemoStats,
+    hasHomepageHistory: hostFleet.hasHomepageHistory,
+    adoptHomepageHistory: hostFleet.adoptHomepageHistory
+  }, class {
+    postMessage(payload) {
+      workerRequests.push(payload);
+      const built = structuredClone(hostWorkerFleet.buildHomepageHistory(new Date(payload.now), payload.elapsed, payload.openingDay));
+      queueMicrotask(() => this.onmessage?.({ data: built }));
+    }
+    terminate() {}
+  });
+  t.mock.timers.setTime(beforeMidnight.getTime());
+  const section = {};
+  const snapshots = [];
+  host.subscribe(snap => snapshots.push(snap), section);
+  section.visible(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(snapshots.length, 1);
+  const openingDay = snapshots[0].openingDay;
+  workerRequests.length = 0;
+
+  t.mock.timers.setTime(afterMidnight.getTime() - DEMO_UPDATE_MS);
+  t.mock.timers.tick(DEMO_UPDATE_MS);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(workerRequests.length, 1);
+  assert.equal(workerRequests[0].openingDay, openingDay);
+  assert.equal(snapshots.length, 2);
+
+  t.mock.timers.tick(DEMO_UPDATE_MS);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(workerRequests.length, 1, "reuse the current-day archive across subsequent post-midnight ticks");
+  assert.equal(snapshots.length, 3);
+  assert.equal(snapshots[2].history, snapshots[1].history);
 });
 
 test("demo history revisions follow the cached snapshot across ticks and refreshes", () => {

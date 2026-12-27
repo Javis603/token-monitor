@@ -470,23 +470,35 @@ function publishWidgetLiveRate() {
 // A frame can outlive a change to the site's language. Reuse the same
 // cacheable dictionary as a fresh localized frame, preserving frame state.
 var requestedLanguage;
+function resolveDemoLocale(language) {
+  const api = window.TokenMonitorI18n;
+  if (!api) return null;
+  const preferred = typeof navigator !== "undefined" ? (navigator.languages || [navigator.language]) : undefined;
+  return api.resolveLocale(language, preferred);
+}
+
+async function loadLanguageDictionary(lang) {
+  const api = window.TokenMonitorI18n;
+  if (!api) return false;
+  if (api.MESSAGES[lang]) return true;
+  const script = document.querySelector?.('script[src*="/i18n-base.js?"]');
+  if (!script) return false;
+  try {
+    await import(script.src.replace("i18n-base.js", "i18n-" + lang + ".js"));
+  } catch {
+    // Keep the current translation on a failed download.
+    return false;
+  }
+  return Boolean(api.MESSAGES[lang]);
+}
+
 async function changeLanguage(language) {
   await rendererReady;
-  const api = window.TokenMonitorI18n;
-  if (!api) return;
-  const lang = api.resolveLocale(language);
+  const lang = resolveDemoLocale(language);
+  if (!lang) return;
   requestedLanguage = lang;
-  if (!api.MESSAGES[lang]) {
-    const script = document.querySelector('script[src*="/i18n-base.js?"]');
-    if (!script) return;
-    try {
-      await import(script.src.replace("i18n-base.js", "i18n-" + lang + ".js"));
-    } catch {
-      // Keep the current translation on a failed download.
-      return;
-    }
-  }
-  if (lang === requestedLanguage && lang !== settings.language) handlers.updateSettings({ language: lang });
+  if (!window.TokenMonitorI18n.MESSAGES[lang] && !(await loadLanguageDictionary(lang))) return;
+  if (lang === requestedLanguage && lang !== settings.language) updateDemoSettings({ language: lang });
 }
 
 function updateDemoSettings(patch) {
@@ -503,9 +515,23 @@ function updateDemoSettings(patch) {
 
 var handlers = {
   "getSettings": function () { return settings; },
-  "updateSettings": function (patch) {
+  "updateSettings": async function (patch) {
     if (patch && Object.hasOwn(patch, "vendorColors")) {
       patch = { ...patch, vendorColors: { ...siteVendorColors, ...patch.vendorColors } };
+    }
+    if (patch && Object.hasOwn(patch, "language")) {
+      const lang = resolveDemoLocale(patch.language);
+      if (lang) {
+        requestedLanguage = lang;
+        if (!window.TokenMonitorI18n.MESSAGES[lang]) {
+          const loaded = await loadLanguageDictionary(lang);
+          if (!loaded || requestedLanguage !== lang) {
+            const { language: _ignored, ...rest } = patch;
+            if (!Object.keys(rest).length) return settings;
+            patch = rest;
+          }
+        }
+      }
     }
     return updateDemoSettings(patch);
   },
@@ -616,7 +642,7 @@ function api(path) {
         if (window.frameElement?.inert) await getDemoHost()?.waitForScroll?.();
       }
       var handler = handlers[path];
-      return handler ? clone(handler.apply(null, args)) : undefined;
+      return handler ? clone(await handler.apply(null, args)) : undefined;
     }
   });
 }

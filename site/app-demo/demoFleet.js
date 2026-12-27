@@ -547,18 +547,24 @@ function historyBucket(now, day) {
   return Math.floor(now.getTime() / 300000) + ":" + localKey(day);
 }
 
-export function hasHomepageHistory(now) {
-  return cachedHistory?.bucket === historyBucket(now, openingSample);
+function homepageActivityDay(now, openingDay) {
+  return openingDay && openingDay !== localKey(now) ? now : openingSample;
 }
 
-export function buildHomepageHistory(now, elapsedMs) {
-  homepageDemoStats(now, elapsedMs);
+export function hasHomepageHistory(now, openingDay) {
+  return cachedHistory?.bucket === historyBucket(now, homepageActivityDay(now, openingDay));
+}
+
+export function buildHomepageHistory(now, elapsedMs, openingDay) {
+  homepageDemoStats(now, elapsedMs, openingDay ? { openingDay } : undefined);
   return cachedHistory;
 }
 
 // Another preview may have populated the cache during worker startup.
-export function adoptHomepageHistory(now, cache) {
-  if (!hasHomepageHistory(now) && cache.bucket === historyBucket(now, openingSample)) cachedHistory = cache;
+export function adoptHomepageHistory(now, cache, openingDay) {
+  if (!hasHomepageHistory(now, openingDay) && cache?.bucket === historyBucket(now, homepageActivityDay(now, openingDay))) {
+    cachedHistory = cache;
+  }
 }
 
 export function demoStats(now, previous, activityAt = now, activityDay) {
