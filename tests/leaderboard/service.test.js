@@ -1210,13 +1210,18 @@ test('a sudden jump at the start of a month is compared with the month before', 
 });
 
 test('a growing account gets the same surge decision on a first import and a daily upload', async (t) => {
-  const service = await createService(t);
   const past = Array.from({ length: 90 }, (_, i) => usage(i < 60 ? 1e8 : 1e9,
     new Date(Date.UTC(2026, 11, 23 - 90 + i)).toISOString().slice(0, 10)));
-  const first = await service.join(1, 'ann', A);
+  const service = await createService(t, { now: `${past[0].date}T12:00:00Z` });
   const daily = await service.join(2, 'bob', B);
-  await service.upload(daily, [source(B, ...past)]);
-  service.advance(300);
+  for (const day of past) {
+    const { body } = await service.upload(daily, [source(B, day)]);
+    assert.equal(body.status, 'ok', day.date);
+    assert.equal(body.changedDays, 1, day.date);
+    service.advance(86400);
+  }
+
+  const first = await service.join(1, 'ann', A);
   assert.equal((await service.upload(first, [source(A, ...past, usage(6e9))])).body.status, 'ok');
   assert.equal((await service.upload(daily, [source(B, usage(6e9))])).body.status, 'ok');
 
