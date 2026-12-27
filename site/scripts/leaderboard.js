@@ -845,9 +845,10 @@ async function shareCard(detail) {
   // Capture the selected period and sort before waiting for any images.
   const stats = cardStats(detail, state);
   const icons = {};
-  const [avatar, logo] = await Promise.all([
+  const [avatar, logo, fontCss] = await Promise.all([
     cardImage(avatarUrl(detail.id, 180)),
     cardImage("../assets/icon-192.png"),
+    import("./leaderboardFonts.js").then(module => module.fontCss).catch(() => ""),
     ...stats.tools.map(async ({ id }) => {
       const file = iconFile(id);
       if (!file) return;
@@ -855,7 +856,8 @@ async function shareCard(detail) {
       if (icon) icons[id] = icon;
     })
   ]);
-  return cardSvg(detail, stats, { avatar, logo, icons, font: "system-ui, sans-serif" });
+  const font = fontCss ? "Inter, system-ui, sans-serif" : "system-ui, sans-serif";
+  return cardSvg(detail, stats, { avatar, logo, icons, font, fontCss });
 }
 
 async function asPng(svg) {

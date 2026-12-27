@@ -105,7 +105,7 @@ function displayName(name, characters) {
   return letters.length > 23 ? letters.slice(0, 22).join('') + '…' : letters.join('');
 }
 
-export function cardSvg(detail, stats, { avatar, logo, icons, characters, font = 'Inter' }) {
+export function cardSvg(detail, stats, { avatar, logo, icons, characters, font = 'Inter', fontCss = '' }) {
   const { standing, usage, active, tools } = stats;
   const name = displayName(detail.name, characters);
   const handle = '@' + detail.login;
@@ -120,7 +120,7 @@ export function cardSvg(detail, stats, { avatar, logo, icons, characters, font =
     : compact.format(usage.cost)) : '—';
   const toolWidth = tools.some(tool => tool.name.length > 7) ? 274 : 209;
   return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" font-family="${font}">
-    <defs>
+    <defs>${fontCss ? `<style>${fontCss}</style>` : ''}
       <linearGradient id="bg" x2="0%" y2="100%"><stop stop-color="#1b1e23"/><stop offset="1" stop-color="#101217"/></linearGradient>
       <clipPath id="circle"><circle cx="109" cy="86" r="45"/></clipPath>
     </defs>

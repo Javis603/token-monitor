@@ -37,6 +37,14 @@ test('the card separates all-time ranking from 12 months of activity across the 
   assert.deepEqual(stats.tools.map(tool => [tool.id, tool.percent]), [['codex', 75], ['claude', 25]]);
   const assets = { logo: 'data:image/png;base64,AA==', icons: {}, characters: new Set(detail.name) };
   const svg = cardSvg(detail, stats, assets);
+  assert.doesNotMatch(svg, /<style>/);
+  const fontCss = '@font-face{font-family:Inter;font-weight:500}';
+  const browser = cardSvg({ ...detail, name: '陳小明' }, stats, {
+    logo: '', icons: {}, font: 'Inter, system-ui, sans-serif', fontCss
+  });
+  assert.ok(browser.includes(`<style>${fontCss}</style>`));
+  assert.match(browser, /font-family="Inter, system-ui, sans-serif"/);
+  assert.match(browser, />陳小明</);
   assert.match(svg, />All-time rank</);
   assert.match(svg, />#3</);
   assert.doesNotMatch(svg, />of |128<\/text>/);

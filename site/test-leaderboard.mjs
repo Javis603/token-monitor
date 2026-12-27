@@ -59,3 +59,17 @@ test("pinProfile preserves an existing history ID and seeds a fresh entry with t
   pinProfile(tab, 73);
   assert.deepEqual(tab.state, { id: 73 });
 });
+
+test("share fonts ship together on demand with their license", { skip: !process.env.TOKEN_MONITOR_LEADERBOARD_URL }, async () => {
+  const root = new URL("../_site/leaderboard/", import.meta.url);
+  const entry = await readFile(new URL("leaderboard.js", root), "utf8");
+  const chunk = entry.match(/import\("(\.\/leaderboardFonts-[\w-]+\.js)"\)/);
+  assert.ok(chunk, "load the share font module through a dynamic import");
+  const fonts = await readFile(new URL(chunk[1], root), "utf8");
+  for (const face of ["500Medium", "700Bold"]) {
+    const bytes = await readFile(new URL(`node_modules/@expo-google-fonts/inter/${face}/Inter_${face}.ttf`, import.meta.url));
+    assert.ok(!entry.includes(bytes.toString("base64")));
+    assert.ok(fonts.includes(bytes.toString("base64")));
+  }
+  assert.match(await readFile(new URL("Inter-OFL.txt", root), "utf8"), /SIL Open Font License/);
+});

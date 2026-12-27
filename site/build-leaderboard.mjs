@@ -1,6 +1,6 @@
 // The public leaderboard page. It borrows the landing page's header and footer and
 // the App's own translations, so neither is written down twice.
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { build as bundle, transform } from "esbuild";
 import appText from "../src/electron/renderer/i18n.js";
@@ -32,10 +32,14 @@ export async function buildLeaderboard({ siteRoot, outputRoot, assetVersion, lan
     Object.fromEntries(Object.entries(appText.MESSAGES[language]).filter(([key]) => APP_KEYS.test(key)))]));
   await bundle({
     entryPoints: [fileURLToPath(new URL("scripts/leaderboard.js", siteRoot))],
-    outfile: fileURLToPath(new URL("leaderboard/leaderboard.js", outputRoot)),
+    outdir: fileURLToPath(new URL("leaderboard/", outputRoot)),
+    splitting: true, chunkNames: "[name]-[hash]", loader: { ".ttf": "base64" },
     bundle: true, minify: true, format: "esm", platform: "browser", target: ["es2020"], charset: "utf8",
     define: { LEADERBOARD_API: JSON.stringify(api), APP_MESSAGES: JSON.stringify(messages) }
   });
+
+  await copyFile(fileURLToPath(import.meta.resolve("@expo-google-fonts/inter/LICENSE_FONT")),
+    new URL("leaderboard/Inter-OFL.txt", outputRoot));
 
   const css = (await Promise.all(["styles/site/foundation.css", "styles/site/closing.css", "styles/leaderboard.css"].map(read))).join("\n")
     .replace(/url\((["']?)(?:\.\.\/)+assets\//g, "url($1../assets/");

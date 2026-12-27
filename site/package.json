@@ -11,6 +11,7 @@
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@expo-google-fonts/inter": "0.4.3",
     "esbuild": "0.28.1",
     "marked": "18.1.1"
   }
