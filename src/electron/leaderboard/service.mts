@@ -26,6 +26,8 @@ export type Membership = {
   name: string;
   /** As the service has it, for all devices of the account. */
   excluded: string[];
+  /** Offer this ID again if the key expires before the service confirms removal. */
+  pendingRemoval?: string;
   paused: boolean;
   needsPreview?: boolean;
   sent: Sent;
@@ -96,7 +98,11 @@ export function createLeaderboardService(options: ServiceOptions) {
     const saved = options.readState();
     if (!saved) return null;
     const { beforeKey, ...current } = saved;
-    return !key && beforeKey !== undefined ? beforeKey : current;
+    const selected = !key && beforeKey !== undefined ? beforeKey : current;
+    if (selected && (typeof selected.pendingRemoval !== 'string' || !/^[a-f0-9]{32}$/.test(selected.pendingRemoval))) {
+      delete selected.pendingRemoval;
+    }
+    return selected;
   }
   let member = readMember();
   let joining: AbortController | null = null;
@@ -329,14 +335,16 @@ export function createLeaderboardService(options: ServiceOptions) {
    * signs out, is sent from the start: what this App sent for it before says nothing by then.
    */
   function followDevices({ leftOut, signedIn: others }: { leftOut: string[]; signedIn: string[] }) {
-    const { excluded, sent } = member as Membership;
+    const { excluded, sent, pendingRemoval } = member as Membership;
+    const removed = pendingRemoval && leftOut.includes(pendingRemoval);
     const moved = [...excluded, ...leftOut].filter(id => excluded.includes(id) !== leftOut.includes(id));
     const signedOut = signedIn.some(source => !others.includes(source));
     // Stays the same list while nothing changed, so an upload on its way can tell.
     if (signedOut || others.length !== signedIn.length) signedIn = others;
     const stale = [...moved, ...others];
-    if (moved.length || others.some(source => sent[source])) {
+    if (removed || moved.length || others.some(source => sent[source])) {
       member = { ...member as Membership, excluded: moved.length ? leftOut : excluded, sent: Object.fromEntries(Object.entries(sent).filter(([source]) => !stale.includes(source))) };
+      if (removed) delete member.pendingRemoval;
       options.writeState(member);
     }
     if (!moved.length && !signedOut) return;
@@ -446,9 +454,10 @@ export function createLeaderboardService(options: ServiceOptions) {
       const { names } = models;
       // The old ID can disappear from iCloud before sign-in. It has no days
       // to preview here, but the previous membership can still have its copy.
-      const previousSource = !key && member?.account && member.source !== deviceSource(options.localDeviceId())
-        && !rows.some(row => row.source === member?.source)
-        ? member.source : undefined;
+      const former = member?.pendingRemoval ?? member?.source;
+      const previousSource = !key && member?.account && former !== deviceSource(options.localDeviceId())
+        && !rows.some(row => row.source === former)
+        ? former : undefined;
       previewedPrevious = previousSource;
       // A slower peer-only response from the other window cannot undo a
       // completed preview. Signing out or changing Device ID invalidates it.
@@ -483,8 +492,9 @@ export function createLeaderboardService(options: ServiceOptions) {
       const source = deviceSource(options.localDeviceId());
       const recovering = !shown.has(source);
       const recoverAccount = recovering && !key ? member?.account : undefined;
-      const retire = removePrevious && member?.account && removePrevious === member.source
-        ? { source: member.source, account: member.account } : undefined;
+      const former = member?.pendingRemoval ?? member?.source;
+      const retire = removePrevious && member?.account && removePrevious === former
+        ? { source: removePrevious, account: member.account } : undefined;
       // A device left out before stays out when it was not there to choose.
       const include = (member?.excluded || []).filter(id => shown.has(id) && !excluded.includes(id));
       joining = new AbortController();
@@ -497,7 +507,7 @@ export function createLeaderboardService(options: ServiceOptions) {
           || source !== deviceSource(options.localDeviceId()) || current.length !== shown.size
           || (removePrevious !== undefined && (!retire || removePrevious === source || removePrevious !== previewedPrevious || shown.has(removePrevious)))
           || current.some(row => shown.get(row.source) !== row.local)
-          || excluded.some(id => id === source || (!shown.has(id) && (id === member?.source || !previewedRemotes.has(id))))) {
+          || excluded.some(id => id === source || (!shown.has(id) && (id === member?.source || id === member?.pendingRemoval || !previewedRemotes.has(id))))) {
           throw Object.assign(new Error('Leaderboard devices changed'), { code: 'devices_changed' });
         }
       };
@@ -509,8 +519,10 @@ export function createLeaderboardService(options: ServiceOptions) {
         // Another GitHub account, or one joined anew, holds nothing from this App.
         const known = member?.account === joined ? member : null;
         const stillOut = new Set([...(known?.excluded || []), ...excluded].filter(id => !include.includes(id)));
-        if (known && retire) stillOut.add(retire.source);
+        // Saving the key does not apply its choices. Only a server response
+        // can confirm removal, and trying again requires a fresh opt-in.
         const joinedAs: Membership = { source, account: joined, login: '', name: '', excluded: [...stillOut], paused: recovering,
+          ...(known && retire ? { pendingRemoval: retire.source } : {}),
           ...(recovering ? { needsPreview: true } : {}), sent: markUnsure(known?.sent || {}), lastUploadAt: 0, every: member?.every || 0 };
         // Sign-out can clear the in-memory key even when disk cleanup failed.
         removeStoredKey();

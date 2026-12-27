@@ -1199,6 +1199,43 @@ test('rejoining can remove the former Device ID after iCloud finishes the handof
   assert.equal((await app.preview())[0].previousSource, undefined);
 });
 
+for (const outcome of ['sign-out', 'revocation', 'refresh', 'keep']) {
+  test(`former Device ID removal after the first account request fails: ${outcome}`, async (t) => {
+    const old = deviceHistory('laptop', historyDay('2026-12-23', 1000));
+    const { app, store, server, restart, runTimer, board } = await createApp(t, { devices: [old] });
+    await app.join();
+    await runTimer();
+    await app.signOut();
+    server.advance(900);
+    store.deviceId = 'studio';
+    store.devices = [deviceHistory('studio', historyDay('2026-12-23', 1200))];
+    const removePrevious = deviceSource('laptop');
+    store.answer = url => url.endsWith('/v1/me') ? new Response(null, { status: 503 }) : null;
+    assert.equal((await app.join({ offered: await app.preview(), removePrevious })).phase, 'joined');
+    assert.equal((await board())[0].tokens, 1000, 'the new key has not been used');
+    store.answer = null;
+
+    const resumed = restart();
+    if (outcome === 'revocation') {
+      server.db.sqlite.exec('DELETE FROM keys');
+      assert.equal((await resumed.refreshAccount()).phase, 'signed_out');
+    } else {
+      if (outcome === 'refresh') await resumed.refreshAccount();
+      await resumed.signOut();
+    }
+    server.advance(900);
+    const restored = restart();
+    const offered = await restored.preview();
+    assert.equal(offered[0].previousSource, outcome === 'refresh' ? undefined : removePrevious);
+    const retry = outcome === 'sign-out' || outcome === 'revocation';
+    assert.equal((await restored.join({ offered, ...(retry ? { removePrevious } : {}) })).phase, 'joined');
+    await runTimer();
+    assert.equal((await board())[0].tokens, outcome === 'keep' ? 2200 : 1200);
+    await restored.signOut();
+    assert.equal((await restart().preview())[0].previousSource, undefined);
+  });
+}
+
 test('a failed key save preserves the former Device ID across restart until removal succeeds', async (t) => {
   const old = deviceHistory('laptop', historyDay('2026-12-23', 1000));
   const { app, store, server, runTimer, board, restart } = await createApp(t, { devices: [old] });
