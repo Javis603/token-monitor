@@ -6139,6 +6139,8 @@ function performQuit() {
 function requestAppQuit() {
   if (quitRequested) return;
   quitRequested = true;
+  // Tray and signal exits use app.exit(), which skips before-quit.
+  widgetInvites.flushPending();
   performQuit();
 }
 
@@ -9059,6 +9061,7 @@ app.on('render-process-gone', (_event, contents, details) => {
 // taking the quit over would cancel an OS-initiated logout or restart on macOS.
 app.on('before-quit', () => {
   quitRequested = true;
+  widgetInvites.flushPending();
   cancelMainWindowHibernate();
   idleHeapCollector?.stop();
   limitsHistoryController?.dispose();

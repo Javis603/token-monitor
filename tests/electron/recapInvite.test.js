@@ -22,7 +22,7 @@ function invitation({ todayKey, history = null, seen = '', later = '', opens = t
   const source = { id: 'one', history };
   const invite = createRecapInvite({
     getSettings: () => settings,
-    saveSettings: () => { calls.saves += 1; },
+    recordYear: (key, year) => { settings[key] = year; calls.saves += 1; },
     getTodayKey: () => day.key,
     getHistorySource: () => source.id,
     getHistory: async () => { calls.reads += 1; if (source.history instanceof Error) throw source.history; return source.history; },
@@ -377,42 +377,104 @@ test('closing the App during the leaderboard introduction leaves a card, never a
   assert.equal(state.saves, 2);
 });
 
-test('failed leaderboard writes survive settings rollback and retry only the latest choice', async () => {
-  let stored = { leaderboardInvite: '', recapSeenYear: '', recapLaterYear: '' };
+function failingStorage() {
+  let stored = { leaderboardInvite: '', recapSeenYear: '', recapLaterYear: '', unrelated: 'initial' };
   let settings = { ...stored };
-  let writable = false;
-  let saves = 0;
-  let settled = 0;
+  const state = { day: '2026-10-10', writable: false, saves: 0, settled: 0 };
   const start = () => createWidgetInvites({
     getSettings: () => settings,
-    getTodayKey: () => '2026-10-10',
+    getTodayKey: () => state.day,
     getHistorySource: () => 'local',
-    getHistory: async () => null,
+    getHistory: async () => ({ daily: activeDays(state.day.slice(0, 4) + '-03-01', 10), summary: { activeDaysComplete: true } }),
     canInviteLeaderboard: () => true,
     saveSettings() {
-      saves += 1;
-      if (writable) stored = { ...settings };
+      state.saves += 1;
+      if (state.writable) stored = { ...settings };
       else settings = { ...stored }; // Main replaces the whole object on failure.
-      return writable;
+      return state.writable;
     },
     openRecap: () => true,
-    onSettled: () => { settled += 1; }
+    onSettled: () => { state.settled += 1; }
   });
+  return { start, state, get stored() { return stored; }, get settings() { return settings; } };
+}
+
+test('failed leaderboard writes survive settings rollback and retry only the latest choice', async () => {
+  const storage = failingStorage();
+  const { state, start } = storage;
   const running = start();
   running.leaderboardShown();
   assert.deepEqual(await running.due(), { kind: 'leaderboard', as: 'card' });
-  assert.equal(stored.leaderboardInvite, '');
+  assert.equal(storage.stored.leaderboardInvite, '');
   running.leaderboardSeen();
   running.leaderboardShown();
   assert.equal(await running.due(), null);
-  assert.equal(settled, 1);
-  writable = true;
+  assert.equal(state.settled, 1);
+  state.writable = true;
   assert.equal(await running.due(), null);
-  assert.equal(stored.leaderboardInvite, 'seen');
+  assert.equal(storage.stored.leaderboardInvite, 'seen');
   assert.equal(await start().due(), null);
   assert.equal(await running.due(), null);
-  assert.equal(saves, 5, 'after recovery, polling no longer writes');
-  assert.equal(settled, 1);
+  assert.equal(state.saves, 5, 'after recovery, polling no longer writes');
+  assert.equal(state.settled, 1);
+});
+
+test('failed recap saves preserve Later and watching across checks without suppressing another year', async () => {
+  const storage = failingStorage();
+  storage.state.day = '2026-12-24';
+  const running = storage.start();
+  running.recap.later();
+  assert.deepEqual(await running.due(), { kind: 'recap', year: '2026', as: 'card' });
+  assert.equal(storage.stored.recapLaterYear, '');
+  running.recap.open();
+  running.recap.seen();
+  assert.equal(await running.due(), null);
+  assert.equal(storage.state.settled, 1);
+  storage.state.writable = true;
+  storage.state.day = '2027-12-24';
+  assert.deepEqual(await running.due(), { kind: 'recap', year: '2027', as: 'dialog' });
+  assert.equal(storage.stored.recapSeenYear, '2026');
+});
+
+test('one final save retries both choices against current settings before restart', async () => {
+  const storage = failingStorage();
+  const running = storage.start();
+  running.leaderboardSeen();
+  storage.state.day = '2026-12-24';
+  running.recap.later();
+  storage.settings.unrelated = 'updated';
+  storage.state.writable = true;
+  const before = storage.state.saves;
+  running.flushPending();
+  running.flushPending();
+  assert.equal(storage.state.saves, before + 1);
+  assert.deepEqual(storage.stored, {
+    leaderboardInvite: 'seen', recapSeenYear: '', recapLaterYear: '2026', unrelated: 'updated'
+  });
+  const restarted = storage.start();
+  assert.deepEqual(await restarted.due(), { kind: 'recap', year: '2026', as: 'card' });
+  restarted.recap.seen();
+  assert.equal(await storage.start().due(), null);
+});
+
+test('a pending Later never replaces an already saved dismissal', async () => {
+  const storage = failingStorage();
+  const running = storage.start();
+  running.leaderboardShown();
+  storage.settings.leaderboardInvite = 'seen';
+  assert.equal(await running.due(), null);
+  assert.equal(storage.state.saves, 1);
+});
+
+test('an unsuccessful quit retry keeps the choice for an aborted update', async () => {
+  const storage = failingStorage();
+  const running = storage.start();
+  running.leaderboardShown();
+  assert.equal(running.flushPending(), false);
+  assert.equal(storage.stored.leaderboardInvite, '');
+  storage.state.writable = true;
+  assert.deepEqual(await running.due(), { kind: 'leaderboard', as: 'card' });
+  assert.equal(storage.stored.leaderboardInvite, 'later');
 });
 
 test('late history never stacks dialogs or loses the outstanding leaderboard card', async () => {

@@ -3,14 +3,14 @@ import recapModel from '../renderer/dashboard/recap/model.js';
 // The recap itself picks a year only once it holds this many active days.
 const MIN_ACTIVE_DAYS = 7;
 
-type InviteSettings = { recapSeenYear?: unknown; recapLaterYear?: unknown };
+export type RecapSettings = { recapSeenYear?: string; recapLaterYear?: string };
 
 /** Asked once in a dialog; after "Later" a card on Home keeps the offer open. */
 export type RecapOffer = { year: string; as: 'dialog' | 'card' };
 
 export type RecapInviteDeps = {
-  getSettings: () => InviteSettings | null | undefined;
-  saveSettings: () => unknown;
+  getSettings: () => RecapSettings | null;
+  recordYear: (key: keyof RecapSettings, year: string) => void;
   getTodayKey: () => string;
   getHistory: () => Promise<unknown>;
   /** Changes whenever `getHistory` starts to read from somewhere else. */
@@ -33,7 +33,7 @@ export function recapSeasonYear(todayKey: string): string | null {
   return null;
 }
 
-export function createRecapInvite({ getSettings, saveSettings, getTodayKey, getHistory, getHistorySource, openRecap, onSettled }: RecapInviteDeps) {
+export function createRecapInvite({ getSettings, recordYear, getTodayKey, getHistory, getHistorySource, openRecap, onSettled }: RecapInviteDeps) {
   // The history may be a full download from a remote Hub, and whether the year
   // qualifies changes by the day, so each source is judged once a day.
   let judged = { day: '', source: '', qualifies: false };
@@ -64,12 +64,11 @@ export function createRecapInvite({ getSettings, saveSettings, getTodayKey, getH
   }
 
   /** Records the season's year under `key`; false when it already was, or there is none. */
-  function record(key: keyof InviteSettings): boolean {
+  function record(key: keyof RecapSettings): boolean {
     const settings = getSettings();
     const year = recapSeasonYear(getTodayKey());
     if (!settings || !year || settings[key] === year) return false;
-    settings[key] = year;
-    saveSettings();
+    recordYear(key, year);
     return true;
   }
 

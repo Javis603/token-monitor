@@ -1,14 +1,17 @@
 import type { IpcMain } from 'electron';
-import { createRecapInvite, type RecapInviteDeps } from './dashboard/recapInvite.mts';
+import { createRecapInvite, type RecapInviteDeps, type RecapSettings } from './dashboard/recapInvite.mts';
 
 export type WidgetOffer =
   | { kind: 'recap'; year: string; as: 'dialog' | 'card' }
   | { kind: 'leaderboard'; as: 'dialog' | 'card' };
 
-type InviteDeps = Omit<RecapInviteDeps, 'getSettings' | 'saveSettings' | 'onSettled'> & {
-  getSettings: () => (NonNullable<ReturnType<RecapInviteDeps['getSettings']>> & { leaderboardInvite?: string }) | null;
+type InviteSettings = RecapSettings & { leaderboardInvite?: string };
+type InviteChange = RecapSettings & { leaderboardInvite?: 'later' | 'seen' };
+type InviteDeps = Omit<RecapInviteDeps, 'getSettings' | 'recordYear' | 'onSettled'> & {
+  getSettings: () => InviteSettings | null;
   saveSettings: () => boolean;
   canInviteLeaderboard: () => boolean;
+  /** Withdraw the prompt in this session. Only a successful flush survives a restart. */
   onSettled: (kind: 'recap' | 'leaderboard') => void;
 };
 
@@ -17,58 +20,81 @@ export function createWidgetInvites(deps: InviteDeps) {
   // A fresh launch or a new day gives the other invitation another chance.
   let recapDay = '';
   let leaderboardDay = '';
-  let pendingLeaderboard: 'later' | 'seen' | undefined;
+  // A failed save replaces the settings object. Keep only the unsaved fields
+  // so a retry never rolls back unrelated changes or recalculates the year.
+  let pending: InviteChange | undefined;
+
+  function choices() {
+    const settings = deps.getSettings();
+    if (!settings || !pending) return settings;
+    return {
+      recapSeenYear: pending.recapSeenYear ?? settings.recapSeenYear,
+      recapLaterYear: pending.recapLaterYear ?? settings.recapLaterYear,
+      leaderboardInvite: settings.leaderboardInvite === 'seen' ? 'seen' : pending.leaderboardInvite ?? settings.leaderboardInvite
+    };
+  }
+
+  function flushPending(): boolean {
+    if (!pending) return true;
+    const settings = deps.getSettings();
+    if (!settings) return false;
+    if (settings.leaderboardInvite === 'seen' && pending.leaderboardInvite) {
+      delete pending.leaderboardInvite;
+      if (!Object.keys(pending).length) {
+        pending = undefined;
+        return true;
+      }
+    }
+    Object.assign(settings, pending);
+    if (!deps.saveSettings()) return false;
+    pending = undefined;
+    return true;
+  }
+
+  function record(change: InviteChange) {
+    pending = { ...pending, ...change };
+    flushPending();
+  }
+
   const recap = createRecapInvite({
     ...deps,
+    getSettings: choices,
+    recordYear: (key, year) => record({ [key]: year }),
     onSettled() {
       recapDay = deps.getTodayKey();
       deps.onSettled('recap');
     }
   });
 
-  // A failed save replaces the settings object. Keep just the latest choice in
-  // main and retry on the next invitation check using the current settings.
-  function saveLeaderboard(choice: 'later' | 'seen') {
-    const settings = deps.getSettings();
-    if (!settings) return;
-    if (settings.leaderboardInvite === 'seen') {
-      pendingLeaderboard = undefined;
-      return;
-    }
-    settings.leaderboardInvite = choice;
-    pendingLeaderboard = deps.saveSettings() ? undefined : choice;
-  }
-
   async function due(): Promise<WidgetOffer | null> {
-    if (pendingLeaderboard) saveLeaderboard(pendingLeaderboard);
+    flushPending();
     const annual = await recap.due();
     const today = deps.getTodayKey();
     if (annual && !(annual.as === 'dialog' && leaderboardDay === today)) {
       recapDay = today;
       return { kind: 'recap', ...annual };
     }
-    const settings = deps.getSettings();
-    const choice = pendingLeaderboard ?? settings?.leaderboardInvite;
-    if (!settings || recapDay === today || choice === 'seen' || !deps.canInviteLeaderboard()) return null;
-    return { kind: 'leaderboard', as: choice === 'later' ? 'card' : 'dialog' };
+    const settings = choices();
+    if (!settings || recapDay === today || settings.leaderboardInvite === 'seen' || !deps.canInviteLeaderboard()) return null;
+    return { kind: 'leaderboard', as: settings.leaderboardInvite === 'later' ? 'card' : 'dialog' };
   }
 
   // Save on display so quitting with the dialog open also leaves only the card.
   function leaderboardShown() {
-    const settings = deps.getSettings();
-    if (!settings || pendingLeaderboard || settings.leaderboardInvite) return;
+    const settings = choices();
+    if (!settings || settings.leaderboardInvite) return;
     leaderboardDay = deps.getTodayKey();
-    saveLeaderboard('later');
+    record({ leaderboardInvite: 'later' });
   }
 
   function leaderboardSeen() {
-    const settings = deps.getSettings();
-    if (!settings || pendingLeaderboard === 'seen' || settings.leaderboardInvite === 'seen') return;
-    saveLeaderboard('seen');
+    const settings = choices();
+    if (!settings || settings.leaderboardInvite === 'seen') return;
+    record({ leaderboardInvite: 'seen' });
     deps.onSettled('leaderboard');
   }
 
-  return { due, recap, leaderboardShown, leaderboardSeen };
+  return { due, recap, leaderboardShown, leaderboardSeen, flushPending };
 }
 
 export function registerWidgetInviteIpc(ipcMain: Pick<IpcMain, 'handle' | 'on'>, invites: ReturnType<typeof createWidgetInvites>): void {
