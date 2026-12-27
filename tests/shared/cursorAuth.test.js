@@ -719,11 +719,14 @@ test('Cursor sync includes lifecycle queueing in its timeout', async (t) => {
   mockSyncClock(t);
   const { promise, resolve } = Promise.withResolvers();
   const blocked = runCursorLogout({ accountId: 'test', runSubcommand: () => promise });
-  const pending = runCursorSync({ timeoutMs: 5, runSubcommand: async () => assert.fail('expired sync') });
-  t.mock.timers.tick(5);
-  await assert.rejects(pending, { syncFailureStage: 'timeout' });
-  resolve();
-  await blocked;
+  try {
+    const pending = runCursorSync({ timeoutMs: 5, runSubcommand: async () => assert.fail('expired sync') });
+    t.mock.timers.tick(5);
+    await assert.rejects(pending, { syncFailureStage: 'timeout' });
+  } finally {
+    resolve();
+    await blocked;
+  }
 });
 
 test('aborting desktop import also stops its Keychain helper', { skip: process.platform !== 'darwin' }, async () => {
