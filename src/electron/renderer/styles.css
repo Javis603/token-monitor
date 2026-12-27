@@ -5750,10 +5750,14 @@ input.tm-ui-input:focus,
 .home-trend-date:last-child {
   text-align: right;
 }
-.home-activity-scroll {
-  width: 100%;
+.home-activity-scroll,
+.home-ghost-activity {
+  container-type: inline-size;
   min-height: 90px;
   margin-top: 1px;
+}
+.home-activity-scroll {
+  width: 100%;
   overflow-x: auto;
   overflow-y: hidden;
   cursor: default;
@@ -5779,6 +5783,12 @@ input.tm-ui-input:focus,
 .home-activity-canvas .dash-heatmap {
   display: block;
   overflow: visible;
+}
+.home-module-trends .dash-heatmap {
+  /* The canvas is at least one year wide, so only spare space scales the grid. */
+  --heatmap-width: attr(width px);
+  width: 100%;
+  height: auto;
 }
 .home-activity-canvas .heat {
   fill: rgba(var(--overlay-rgb), 0.03);
@@ -5831,6 +5841,15 @@ input.tm-ui-input:focus,
 .home-activity-canvas .heat-month {
   fill: rgba(var(--line-rgb), 0.5);
   font-size: 0.5625rem;
+}
+.home-module-trends .heat-month {
+  /* Cancel the SVG scale only when the panel is wider than the year. */
+  font-size: calc(0.5625rem * min(1, var(--heatmap-width) / 100cqw));
+}
+.home-module-trends .heat-month:last-child {
+  /* A new month can have just one column. Shift only the overhanging text. */
+  transform-box: fill-box;
+  translate: min(0px, var(--heatmap-width) - attr(x px) - 100%);
 }
 .home-activity-tooltip {
   position: fixed;
@@ -5943,8 +5962,6 @@ input.tm-ui-input:focus,
 /* The latest months sit at the end, as the live heatmap scrolls to them. */
 .home-ghost-activity {
   display: flex;
-  min-height: 90px;
-  margin-top: 1px;
   justify-content: flex-end;
   overflow: hidden;
 }
