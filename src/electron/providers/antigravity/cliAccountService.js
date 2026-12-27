@@ -239,25 +239,33 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
     const command = findAgy(deps.env || process.env);
     if (!command) return null;
     const { home, cleanup, cleanupSync } = await createCliHome(cliHomePrefix);
-    deps.signal?.addEventListener('abort', cleanupSync, { once: true });
+    const env = isolatedEnvironment(deps.env || process.env, home);
+    const store = createCliCredentialStore({ home, env });
+    /** @type {Promise<LiveLogin | null> | undefined} */
+    let interrupted;
+    const onAbort = () => {
+      // Forced file reads capture the bytes synchronously. An earlier CLI
+      // command may already have rotated the grant before quota was cancelled.
+      interrupted = store.read().catch(() => null);
+      cleanupSync();
+    };
+    deps.signal?.addEventListener('abort', onAbort, { once: true });
     try {
       deps.signal?.throwIfAborted();
-      const env = isolatedEnvironment(deps.env || process.env, home);
       env.PATH = [path.dirname(command), env.PATH].filter(Boolean).join(path.delimiter);
-      const store = createCliCredentialStore({ home, env });
       await store.replace(await store.read(), account.contents);
       const seeded = await store.read();
       // Status can rotate the grant even if the subsequent usage command fails.
       const reading = await readAntigravityCliQuota({ ...deps, env, resolveLimitsCliEnv: undefined }, account.email).catch(() => null);
-      deps.signal?.throwIfAborted();
-      const renewed = parseCliCredential((await store.read()).contents);
+      const renewed = parseCliCredential((await (interrupted ?? store.read()))?.contents);
       if (!renewed || renewed.email !== account.email) return null;
       if (renewed.contents !== seeded.contents) {
-        await persistRenewal(account, renewed, deps.signal, mayBeLive);
+        await persistRenewal(account, renewed, undefined, mayBeLive);
       }
+      deps.signal?.throwIfAborted();
       return reading;
     } finally {
-      deps.signal?.removeEventListener('abort', cleanupSync);
+      deps.signal?.removeEventListener('abort', onAbort);
       await cleanup();
     }
   }
@@ -470,4 +478,4 @@ function createAntigravityCliAccountService({ storage, platform = process.platfo
   };
 }
 
-module.exports = { createAntigravityCliAccountService };
+module.exports = { createAntigravityCliAccountService, accountId };

@@ -8525,6 +8525,7 @@ app.whenReady().then(() => {
   require('./providers/antigravity/cliIpc').registerCliAccounts({
     ipcMain, getWindow: () => mainWindow, getService: antigravityCliAccountService,
     getQuotaSource: () => settings?.antigravityQuotaSource,
+    getLinkedAccounts: antigravityAccountsForRenderer,
     queueLimitInvalidation,
     clearLimits: (scope, reason) => deviceRuntimeHandle?.clearLimits(scope, reason)
   });

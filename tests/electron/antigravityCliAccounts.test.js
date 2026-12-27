@@ -549,6 +549,29 @@ test('a changed identity discards the isolated reading and never replaces the sa
   assert.equal(JSON.parse(fs.readFileSync(tokenFile)).id_token_email, 'b@example.test');
 });
 
+test('cancelling quota retires the temporary home but keeps a completed isolated renewal', async t => {
+  const controller = new AbortController();
+  const started = Promise.withResolvers();
+  const rotated = login('b@example.test', 'renewed');
+  rotated.token.refresh_token = 'rotated-grant';
+  const { service, restart, tokenFile, deps, add, homes } = quotaFixture(t, (email, file, answer) => {
+    if (email !== rotated.id_token_email) return false;
+    writePrivateJsonAtomic(file, rotated);
+    started.resolve(answer);
+    return true;
+  });
+  const b = await add(rotated.id_token_email);
+  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
+  const pending = service.readQuota({ ...deps, signal: controller.signal }, true);
+  const finish = await started.promise;
+  controller.abort();
+  assert.ok([...homes].every(home => !fs.existsSync(home)));
+  finish();
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.ok((await restart().switchTo(b)).ok);
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), rotated);
+});
+
 test('a late CLI token renewal cannot recreate a removed account', async t => {
   const started = Promise.withResolvers();
   const { service, deps, add } = quotaFixture(t, (email, file, answer) => {
@@ -820,7 +843,7 @@ test('the CLI deadline counts saved batches and reserves space for an unsaved li
   assert.equal(bound('oauth'), base);
 });
 
-function cliIpc(service, runtime = null, getQuotaSource = () => 'cli') {
+function cliIpc(service, runtime = null, getQuotaSource = () => 'cli', getLinkedAccounts = () => []) {
   const { registerCliAccounts } = require('../../src/electron/providers/antigravity/cliIpc');
   const { createLimitInvalidationQueue } = require('../../src/electron/deviceRuntimeCoordinator');
   const limitInvalidations = createLimitInvalidationQueue(() => runtime);
@@ -830,7 +853,7 @@ function cliIpc(service, runtime = null, getQuotaSource = () => 'cli') {
   const win = { webContents: sender, isDestroyed: () => false };
   registerCliAccounts({
     ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
-    getWindow: () => win, getService: () => service, getQuotaSource,
+    getWindow: () => win, getService: () => service, getQuotaSource, getLinkedAccounts,
     queueLimitInvalidation: limitInvalidations.queueLimitInvalidation,
     clearLimits: (scope, reason) => runtime?.clearLimits(scope, reason)
   });
@@ -854,6 +877,25 @@ test('only the main window top frame can access any CLI account handler', async 
   }
   win.isDestroyed = () => true;
   assert.throws(() => invoke('cliAccounts'), /requires the main window/);
+});
+
+test('CLI account IPC checks the current Add and shared Remove source in main', async t => {
+  const { service, add, tokenFile } = quotaFixture(t);
+  const shared = await add('shared@example.test');
+  const standalone = await add('standalone@example.test');
+  writePrivateJsonAtomic(tokenFile, login('new@example.test'));
+  let mode = 'cli';
+  const { invoke } = cliIpc(service, null, () => mode, () => [{ accountEmail: 'shared@example.test', enabled: false }]);
+  for (mode of ['auto', 'oauth']) {
+    assert.equal((await invoke('addCliAccount')).ok, false);
+    assert.equal((await invoke('removeCliAccount', shared, 'other@example.test')).ok, false);
+    assert.deepEqual((await invoke('cliAccounts')).accounts.map(row => row.id), [shared, standalone]);
+  }
+  assert.ok((await invoke('removeCliAccount', standalone)).ok);
+  assert.equal((await invoke('switchCliAccount', shared)).activeId, shared);
+  mode = 'cli';
+  assert.ok((await invoke('removeCliAccount', shared)).ok);
+  assert.ok((await invoke('addCliAccount')).ok);
 });
 
 test('removing the last inactive CLI copy retires only its quota even if the next probe fails', async t => {
