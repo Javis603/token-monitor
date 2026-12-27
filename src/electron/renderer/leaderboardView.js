@@ -372,7 +372,7 @@
 
   /**
    * Tabs become visible, but switching back to an already visible window only gives it focus.
-   * A longer list cannot be replaced with page one until the reader scrolls back up.
+   * Defer automatic return reads while the reader is further down the list.
    * @param {Document} document
    * @param {() => boolean} readingOn
    * @param {() => void} refresh
@@ -597,9 +597,10 @@
     // ---- Ranking ---------------------------------------------------------------
 
     /** @param {{ more?: boolean, force?: boolean, afterUpload?: boolean }} [request] */
-    async function loadBoard({ more = false, force = false, afterUpload = false } = {}) {
-      const key = boardKey();
-      const paged = scope === 'all';
+    async function loadBoard({ more = false, force = false, afterUpload = false } = {}, selection = { period, sort, scope }) {
+      const place = `${selection.period}|${selection.sort}`;
+      const key = `${place}|${selection.scope}`;
+      const paged = selection.scope === 'all';
       const held = boards.get(key);
       if (!more && !force && !afterUpload && held && now() - held.at < STALE_MS
         && !(held.nearFailed && now() >= held.retryAt)) {
@@ -607,16 +608,16 @@
         return;
       }
       if (held?.loading) {
-        if (!more && held.loading === 'more') held.refreshAfterPage = true;
+        if (force) held.forceAfterLoad = true;
+        else if (!more && held.loading === 'more') held.refreshAfterPage = true;
         return;
       }
-      const place = `${period}|${sort}`;
       const entry = held || { rows: null };
       entry.loading = more ? 'more' : true;
       boards.set(key, entry);
       try {
         // Keep retries on the original selection if the reader changes tabs.
-        const query = { period, sort, scope, following: following() };
+        const query = { ...selection, following: following() };
         const get = (/** @type {boolean} */ refresh, target = query.scope, offset = 0) =>
           api.leaderboard('board', { ...query, scope: target, offset, refresh });
         /** @param {number} offset @param {boolean} refresh */
@@ -633,8 +634,8 @@
           }
         } else {
           const visible = () => key === boardKey() && page === 'board';
-          const keepPages = !more && visible() && readingOn();
-          if (keepPages && !(held.nearFailed && next.version === held.version)) {
+          const keepPages = !more && visible() && readingOn() && next.version === held.version;
+          if (keepPages && !held.nearFailed && !force && !entry.forceAfterLoad) {
             held.loading = false;
             paint();
             resumeBoard();
@@ -663,13 +664,19 @@
               if ((sibling.version ?? 0) < board.version || (sibling.builtAt || 0) < board.builtAt) sibling.at = 0;
               else if (query.scope === 'near' && sibling.nearFailed && sibling.version === board.version) {
                 Object.assign(sibling, { near: board.rows, nearFailed: false });
+                if (other === boardKey() && page === 'board') paint();
               }
             }
           };
           publish();
           if (board.nearPending) {
-            // A separate rank must not hold up removals or the next page.
+            // A separate rank must not hold up removals or a queued refresh.
             if (visible() && shown) paint();
+            if (entry.forceAfterLoad) {
+              entry.forceAfterLoad = false;
+              await loadBoard({ force: true }, selection);
+              if (boards.get(key) !== board) return;
+            }
             const neighbours = (/** @type {boolean} */ bypass) => {
               const cached = boards.get(nearKey);
               if (!force && !bypass && board.version !== undefined && cached?.rows && now() - cached.at < STALE_MS
@@ -682,22 +689,15 @@
             if (!board.nearPending && !newer) return;
             board.nearPending = false;
             if (newer) {
-              // Pagination may have found the reader, but it cannot cancel a
-              // correction. Keep the scroll position only if nobody disappeared.
-              const ids = new Set(result.rows.map((/** @type {any} */ row) => row.id));
-              const missing = result.people < board.people
-                || board.rows.some((/** @type {any} */ row) => row.rank <= PAGE_SIZE && !ids.has(row.id));
-              if (!missing && (board.loading || (visible() && readingOn()))) {
-                board.at = 0;
-                board.nearFailed = !board.near.length;
-                if (visible()) {
-                  paint();
-                  resumeBoard();
-                }
-                return;
+              // The first page and population cannot validate later pages.
+              // Invalidate old pagination, but let a pending first page compare
+              // its version against this correction when it arrives.
+              const first = { ...result, end: PAGE_SIZE, done: !paged || PAGE_SIZE >= result.people };
+              if (board.loading === true) Object.assign(board, first);
+              else {
+                if (board.forceAfterLoad) entry.forceAfterLoad = true;
+                board = first;
               }
-              // A page still in flight belongs to the previous board object.
-              board = { ...result, end: PAGE_SIZE, done: !paged || PAGE_SIZE >= result.people };
               publish();
             } else {
               Object.assign(board, { near: result.near, nearComplete: result.nearComplete, nearFailed: result.nearFailed });
@@ -718,17 +718,21 @@
         else boards.delete(key);
         boardError = true;
       }
-      if (key === boardKey() && page === 'board') {
-        paint();
-        if (more && held.refreshAfterPage) {
-          held.refreshAfterPage = false;
-          resumeBoard();
-        }
+      if (key === boardKey() && page === 'board') paint();
+      if (entry.forceAfterLoad) {
+        entry.forceAfterLoad = false;
+        entry.refreshAfterPage = false;
+        await loadBoard({ force: true }, selection);
+        return;
+      }
+      if (more && held.refreshAfterPage && key === boardKey() && page === 'board') {
+        held.refreshAfterPage = false;
+        resumeBoard();
       }
       lookAgainSoon();
     }
 
-    /** A new reading starts with the first page again, so it waits while someone is further down. */
+    /** Automatic returns wait while someone is reading further down the list. */
     const readingOn = () => scope === 'all' && boards.get(boardKey())?.end > PAGE_SIZE && scroller().scrollTop > 0;
 
     // An upload changes the account immediately but not the published ranks.

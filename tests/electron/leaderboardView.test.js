@@ -564,6 +564,44 @@ test('a return shares the public URL, a manual refresh bypasses it', async (t) =
   assert.deepEqual(page.reads, [['all', false], ['near', false], ['all', false], ['near', false], ['all', true], ['near', true]]);
 });
 
+test('refresh during a first-page read queues one uncached request even after a failure', async (t) => {
+  for (const fail of [false, true]) {
+    const pending = Promise.withResolvers();
+    const page = await openBoard(t, { respond: async ({ refresh, rows }) => {
+      if (!refresh) {
+        await pending.promise;
+        if (fail) throw new Error('offline');
+      }
+      return { version: refresh ? 3 : 2, builtAt: 1e6, people: 120, rows: refresh ? rows.slice(1) : rows };
+    } });
+    void page.view.refresh();
+    void page.view.refresh();
+    assert.equal(page.reads.length, 1);
+    pending.resolve();
+    await page.settle();
+    assert.deepEqual(page.reads, [['all', false], ['all', true]]);
+    assert.match(page.rows()[0].textContent, /dev-2/);
+  }
+});
+
+test('a late Nearby success repaints the failed rank after switching back to All', async (t) => {
+  const pending = Promise.withResolvers();
+  const page = await openBoard(t, { me: 80, respond: ({ scope, rows }) => {
+    if (scope === 'near') throw new Error('offline');
+    return { version: 2, builtAt: 1e6, people: 120, rows };
+  } });
+  page.respond = ({ rows }) => pending.promise.then(() => ({ version: 2, builtAt: 1e6, people: 120, rows }));
+  const select = index => page.panel.querySelector('.leaderboard-scopes').children[index].fire('click');
+  select(1);
+  select(0);
+  assert.ok(page.headline.querySelector('.leaderboard-retry'));
+  pending.resolve();
+  await page.settle();
+  assert.equal(page.headline.querySelector('.leaderboard-retry'), null);
+  assert.ok(page.panel.querySelector('.leaderboard-pin'));
+  assert.match(page.headline.textContent, /gap/);
+});
+
 test('the public rows appear before a slow off-page rank and stay usable on failure', async (t) => {
   const pending = Promise.withResolvers();
   const page = await openBoard(t, { me: 80, respond: ({ rows, scope }) =>
@@ -597,18 +635,22 @@ test('a slow rank refresh cannot delay a removal or overwrite newly appended row
   assert.equal(page.rows().length, 99);
 });
 
-test('finding the reader on page two cannot discard a newer first page with a removal', async (t) => {
-  const corrected = Promise.withResolvers();
-  const page = await openBoard(t, { me: 80, respond: ({ scope, rows, refresh }) => {
-    if (scope === 'near') return { version: 3, builtAt: 1e6, people: 119, rows };
-    if (refresh) return corrected.promise.then(() => ({ version: 3, builtAt: 1e6, people: 119, rows: rows.slice(1) }));
-    return { version: 2, builtAt: 1e6, people: 120, rows };
-  } });
-  await page.scrollOn();
-  assert.equal(page.rows().length, 100);
-  corrected.resolve();
-  await page.settle();
-  assert.match(page.rows()[0].textContent, /dev-2/);
+test('finding the reader on page two cannot preserve removed accounts from an older ranking', async (t) => {
+  for (const removed of [1, 64]) {
+    const corrected = Promise.withResolvers();
+    const page = await openBoard(t, { me: 80, respond: async ({ scope, rows, refresh }) => {
+      if (scope === 'near') return { version: 3, builtAt: 1e6, people: 120, rows };
+      if (refresh) await corrected.promise;
+      return { version: refresh ? 3 : 2, builtAt: 1e6, people: 120,
+        rows: refresh ? rows.filter(row => row.id !== removed) : rows };
+    } });
+    await page.scrollOn();
+    assert.equal(page.rows().length, 100);
+    corrected.resolve();
+    await page.settle();
+    assert.equal(page.rows().length, removed === 1 ? 49 : 50);
+    assert.ok(page.panel.querySelector('.leaderboard-pin'));
+  }
 });
 
 test('Nearby can refresh after its rank arrived during an All page request', async (t) => {
