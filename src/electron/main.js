@@ -674,12 +674,11 @@ function antigravityCliAccountService() {
       env: await resolveLimitsCliEnv(process.env, signal)
     }),
     readEmail: signal => require('../shared/providers/antigravity/cliQuota').readAntigravityCliEmail({ resolveLimitsCliEnv, signal }),
-    onSwitching: () => {
-      if (!readsCli()) return;
-      deviceRuntimeHandle?.clearLimits({ provider: 'antigravity', source: 'cli' }, 'system-account-switch');
-    },
     onSwitched: () => {
       if (!readsCli()) return;
+      void queueLimitInvalidation({ provider: 'antigravity', source: 'cli' }, 'system-account-switch', {
+        clear: true, refresh: false
+      }).catch(() => {});
       void queueLimitInvalidation({ provider: 'antigravity' }, 'system-account-switch').catch(() => {});
     }
   });

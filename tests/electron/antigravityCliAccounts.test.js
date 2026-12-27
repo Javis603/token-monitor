@@ -35,7 +35,7 @@ function fixture(t, options = {}) {
       if (!credential) throw credentialError('cliNoLogin');
       return credential;
     }),
-    onSwitching: options.onSwitching, onSwitched: () => { refreshes++; } });
+    onSwitched: () => { refreshes++; options.onSwitched?.(); } });
   return { tokenFile, credentialStore, storage, service: restart(), restart, refreshes: () => refreshes };
 }
 
@@ -757,18 +757,19 @@ test('a new login wins over an older CLI quota renewal still in flight', async t
   assert.equal(JSON.parse(fs.readFileSync(tokenFile)).token.access_token, 'new-login');
 });
 
-test('an unreadable or unsupported live login does not block saved CLI quota', async t => {
-  const { service, tokenFile, deps, add } = quotaFixture(t);
+test('unknown identity defers saved CLI checks until the live store confirms logout', async t => {
+  const { service, tokenFile, deps, add, homes } = quotaFixture(t);
   await add('b@example.test');
   writePrivateJsonAtomic(tokenFile, { auth_method: 'unsupported' });
-  const read = async () => {
-    const { partialReadings } = await service.readQuota(deps, true);
-    return partialReadings.map(row => [row.accountEmail, row.windows[0]?.remainingFraction]);
-  };
-  assert.deepEqual(await read(), [['b@example.test', 0.8]]);
+  assert.deepEqual(await service.readQuota(deps, true), { partialReadings: [] });
   fs.unlinkSync(tokenFile);
   fs.mkdirSync(tokenFile);
-  assert.deepEqual(await read(), [['b@example.test', 0.8]]);
+  assert.deepEqual(await service.readQuota(deps, true), { partialReadings: [] });
+  assert.equal(homes.size, 0);
+  fs.rmdirSync(tokenFile);
+  const [row] = await service.readQuota(deps, true);
+  assert.equal(row.accountEmail, 'b@example.test');
+  assert.equal(row.windows[0].remainingFraction, 0.8);
 });
 
 test('anonymous live usage stays on this device alongside verified saved accounts', async t => {
@@ -946,7 +947,7 @@ test('explicit CLI removal clears only the removed quota when live identity is u
   assert.deepEqual(rows(), ['a@example.test']);
 });
 
-test('an incomplete CLI inventory refreshes saved B and retains unsaved A until confirmed logout', async t => {
+test('an unknown login retains both saved and unsaved quota until confirmed logout', async t => {
   const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
   const { service, deps, tokenFile, add } = quotaFixture(t);
   await add('b@example.test');
@@ -962,7 +963,7 @@ test('an incomplete CLI inventory refreshes saved B and retains unsaved A until 
   assert.deepEqual(await read(), [['a@example.test', 'ok', 30], ['b@example.test', 'ok', 80]]);
   fs.unlinkSync(tokenFile);
   fs.mkdirSync(tokenFile);
-  assert.deepEqual(await read(), [['a@example.test', 'unavailable', 30], ['b@example.test', 'ok', 80]]);
+  assert.deepEqual(await read(), [['a@example.test', 'unavailable', 30], ['b@example.test', 'unavailable', 80]]);
   fs.rmdirSync(tokenFile);
   assert.deepEqual(await read(), [['b@example.test', 'ok', 80]]);
 });
@@ -987,13 +988,12 @@ async function checkIsolatedRenewals(t, rotate) {
   initial.token.expiry = '2029-12-31T00:00:00Z';
   writePrivateJsonAtomic(tokenFile, initial);
   const a = (await service.addAccount()).activeId;
-  const renewWhileLocked = async () => {
-    fs.renameSync(tokenFile, tokenFile + '.held');
-    fs.mkdirSync(tokenFile);
+  const renewWhileInactive = async () => {
+    // Only a confirmed logout permits probing every saved account.
+    fs.unlinkSync(tokenFile);
     await service.readQuota(deps, true);
     await restart().readQuota(deps, true);
-    fs.rmdirSync(tokenFile);
-    fs.renameSync(tokenFile + '.held', tokenFile);
+    if (!rotate) writePrivateJsonAtomic(tokenFile, initial);
   };
   const resumed = restart();
   const roundTrip = async () => {
@@ -1001,11 +1001,11 @@ async function checkIsolatedRenewals(t, rotate) {
     assert.equal((await resumed.switchTo(a)).ok, true);
     return JSON.parse(fs.readFileSync(tokenFile)).token.access_token;
   };
-  await renewWhileLocked();
+  await renewWhileInactive();
   assert.equal(await roundTrip(), 'renewal-2');
-  await renewWhileLocked();
+  await renewWhileInactive();
   assert.equal(await roundTrip(), 'renewal-4');
-  await renewWhileLocked();
+  await renewWhileInactive();
   const external = login('a@example.test', 'external');
   external.token.expiry = initial.token.expiry;
   external.token.refresh_token = 'external-grant';
@@ -1048,7 +1048,7 @@ test('Linux replacement checks the physical collection and hands the checked pat
 test('Auto keeps live CLI quota when saving the departing login prevents a switch', async t => {
   const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
   const { service, tokenFile, deps, add, credentialStore, refreshes } = quotaFixture(t, undefined, {
-    onSwitching: () => runtime.clear({ provider: 'antigravity', source: 'cli' }, 'system-account-switch')
+    onSwitched: () => runtime.clear({ provider: 'antigravity', source: 'cli' }, 'system-account-switch')
   });
   const b = await add('b@example.test');
   const a = login('a@example.test');
@@ -1107,7 +1107,7 @@ test('switch stops the live usage command and waits for exit before clearing quo
   let killed = false;
   let cleared = false;
   const { service, tokenFile, deps, add } = quotaFixture(t, undefined, {
-    onSwitching: () => { cleared = true; }
+    onSwitched: () => { cleared = true; }
   });
   const b = await add('b@example.test');
   const a = login('a@example.test');
@@ -1160,31 +1160,16 @@ test('switch cancels a Settings login check and saves the departing login after 
   assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), renewed);
 });
 
-test('switch preserves an isolated renewal of the departing login when live identity was unavailable', async t => {
-  const controller = new AbortController();
-  const started = Promise.withResolvers();
+test('switch restores a renewed saved login after a confirmed logout', async t => {
   const original = login('a@example.test');
   const rotated = login(original.id_token_email, 'renewed');
   rotated.token.refresh_token = 'rotated-grant';
-  const { service, tokenFile, deps, add, homes } = quotaFixture(t, (_, file, answer) => {
+  const { service, tokenFile, deps, add, homes } = quotaFixture(t, (_, file) => {
     writePrivateJsonAtomic(file, rotated);
-    started.resolve(answer);
-    return true;
-  }, { onSwitching: () => controller.abort() });
+  });
   const a = await add(original.id_token_email);
   fs.unlinkSync(tokenFile);
-  fs.mkdirSync(tokenFile);
-  const quota = service.readQuota({ ...deps, signal: controller.signal }, true).catch(error => {
-    assert.equal(error.name, 'AbortError');
-  });
-  const finish = await started.promise;
-  fs.rmdirSync(tokenFile);
-  const b = await add('b@example.test');
-  writePrivateJsonAtomic(tokenFile, original);
-  const switching = service.switchTo(b);
-  finish();
-  assert.ok((await switching).ok);
-  await quota;
+  await service.readQuota(deps, true);
   assert.ok([...homes].every(home => !fs.existsSync(home)));
   assert.ok((await service.switchTo(a)).ok);
   assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), rotated);
@@ -1200,7 +1185,7 @@ test('switch preserves an unrelated isolated renewal before cancelling the CLI r
     writePrivateJsonAtomic(file, rotated);
     started.resolve(answer);
     return true;
-  }, { onSwitching: () => controller.abort() });
+  }, { onSwitched: () => controller.abort() });
   const c = await add(rotated.id_token_email);
   await add('d@example.test');
   // B is in the next batch, so no target probe can incidentally delay the switch.
@@ -1219,6 +1204,83 @@ test('switch preserves an unrelated isolated renewal before cancelling the CLI r
   assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), rotated);
   assert.equal(homes.size, 2);
   assert.ok([...homes].every(home => !fs.existsSync(home)));
+});
+
+test('unknown live identity never rotates a saved copy of the same grant', async t => {
+  const { service, add, deps, tokenFile, homes } = quotaFixture(t, (email, file) => {
+    const rotated = login(email, 'isolated');
+    rotated.token.refresh_token = 'rotated';
+    writePrivateJsonAtomic(file, rotated);
+  });
+  const b = await add('b@example.test');
+  const a = await add('a@example.test');
+  const live = login('a@example.test', 'different-access');
+  writePrivateJsonAtomic(tokenFile, live);
+  fs.renameSync(tokenFile, tokenFile + '.held');
+  fs.mkdirSync(tokenFile);
+  await service.readQuota(deps, true);
+  fs.rmdirSync(tokenFile);
+  fs.renameSync(tokenFile + '.held', tokenFile);
+  assert.ok((await service.switchTo(b)).ok);
+  assert.ok((await service.switchTo(a)).ok);
+  assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile)), live);
+  assert.equal(homes.size, 0);
+});
+
+test('a refused switch preserves a legacy renewal when the old live login resurfaces', async t => {
+  const original = login('a@example.test');
+  const rotated = login('a@example.test', 'renewed');
+  rotated.token.refresh_token = 'rotated';
+  let native = JSON.stringify(original);
+  let refuse = true;
+  const { service, restart, credentialStore, storage, refreshes } = fixture(t, {
+    env: {}, platform: 'darwin', keyring: {
+      read: () => native,
+      write(value) {
+        if (refuse) throw credentialError('cliLoginChanged');
+        native = value;
+      }
+    }
+  });
+  const a = (await service.addAccount()).activeId;
+  native = JSON.stringify(login('b@example.test'));
+  const b = (await service.addAccount()).activeId;
+  const document = credentialStore.readDocument();
+  const renewalSeed = parseCliCredential(JSON.stringify(original)).tokenFingerprint;
+  const wrapped = JSON.stringify({ contents: JSON.stringify(rotated), renewalSeed });
+  document.credentials.providers.antigravity.cliAccounts[0] = (await storage.encryptStringAsync(wrapped)).toString('base64');
+  credentialStore.writeDocument(document);
+  assert.equal((await service.switchTo(a)).errorCode, 'cliLoginChanged');
+  refuse = false;
+  native = JSON.stringify(original);
+  const resumed = restart();
+  assert.ok((await resumed.switchTo(b)).ok);
+  assert.ok((await resumed.switchTo(a)).ok);
+  assert.deepEqual(JSON.parse(native), rotated);
+  assert.equal(refreshes(), 2);
+});
+
+test('refresh requested during a switch waits for the new login before starting any probes', async t => {
+  const started = Promise.withResolvers();
+  let waiting = true;
+  const { service, add, deps, tokenFile } = quotaFixture(t, (email, _, answer) => {
+    if (waiting && email.startsWith('b')) {
+      waiting = false;
+      started.resolve(answer);
+      return true;
+    }
+  });
+  const b = await add('b@example.test');
+  writePrivateJsonAtomic(tokenFile, login('a@example.test'));
+  const first = service.readQuota(deps, true);
+  const finish = await started.promise;
+  const switching = service.switchTo(b);
+  const second = service.readQuota(deps, true);
+  await new Promise(resolve => setImmediate(resolve));
+  finish();
+  await first;
+  assert.ok((await switching).ok);
+  assert.equal((await second)[0].accountEmail, 'b@example.test');
 });
 
 test('switch prevents a refresh preparing its CLI environment from launching a late target probe', async t => {
@@ -1302,7 +1364,10 @@ for (const oauthAction of ['remove', 'disable', 'disable then re-enable']) {
       if (oauthAction === 'disable then re-enable') {
         assert.ok((await oauth.setAntigravityManagedAccountEnabled('linked', true)).ok);
       }
-      if (cliAction === 'switch') await limitInvalidations.queueLimitInvalidation({ provider }, 'system-account-switch');
+      if (cliAction === 'switch') {
+        await limitInvalidations.queueLimitInvalidation({ provider, source: 'cli' }, 'system-account-switch', { clear: true, refresh: false });
+        await limitInvalidations.queueLimitInvalidation({ provider }, 'system-account-switch');
+      }
       if (cliAction === 'add') await invoke('addCliAccount');
       if (cliAction === 'remove') await invoke('removeCliAccount', target);
 
@@ -1323,6 +1388,28 @@ for (const oauthAction of ['remove', 'disable', 'disable then re-enable']) {
     });
   }
 }
+
+test('a switch during runtime replacement clears anonymous quota before the next offline refresh', async t => {
+  const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
+  const { cliDeviceKey } = require('../../src/shared/providers/antigravity/cliDeviceKey');
+  const { activate, limitInvalidations } = cliIpc({});
+  const provider = 'antigravity';
+  const deviceId = 'local';
+  const previousLimits = { providers: [{
+    provider, source: 'cli', status: 'ok', accountKey: cliDeviceKey(deviceId),
+    windows: [{ kind: 'weekly', usedPercent: 20 }]
+  }] };
+  const runtime = createLimitsRuntime({ limitProviders: [provider], deviceId, previousLimits }, {
+    autoStart: false, autoRetry: false, antigravityCliQuota: async () => null
+  });
+  t.after(() => runtime.stop());
+  assert.equal(runtime.getSnapshot().providers[0].windows[0].remainingPercent, 80);
+  await limitInvalidations.queueLimitInvalidation({ provider, source: 'cli' }, 'system-account-switch', { clear: true, refresh: false });
+  await limitInvalidations.queueLimitInvalidation({ provider }, 'system-account-switch');
+  await limitInvalidations.queueLimitInvalidation({ provider }, 'credential-change');
+  await activate({ clearLimits: runtime.clear, refreshLimits: runtime.refresh });
+  assert.ok(!runtime.getSnapshot().providers.some(row => row.windows.length));
+});
 
 test('a queued refresh reconciles removals with saved and external logins even offline', async t => {
   const { service, add, tokenFile, deps } = quotaFixture(t);

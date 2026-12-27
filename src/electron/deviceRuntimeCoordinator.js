@@ -77,7 +77,9 @@ function limitInvalidationKey(scope) {
     || ''
   ).trim();
   // Different sources may own independent credentials for the same account.
-  if (account) return JSON.stringify([provider, scope.source || '', account]);
+  if (account || (provider === 'antigravity' && scope.source === 'cli')) {
+    return JSON.stringify([provider, scope.source || '', account]);
+  }
   return provider === 'minimax' && scope?.source === 'api' ? `${provider}:source:api` : `${provider}:*`;
 }
 
