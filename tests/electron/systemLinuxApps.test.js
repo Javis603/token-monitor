@@ -6,6 +6,36 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { parseDesktopEntry, entryCommand, desktopIndex, linuxArtwork } = require('../../src/electron/systemMonitor/linuxApps.mts');
+const { samplerClient } = require('../../src/electron/systemMonitor/samplerClient.mts');
+const { processIcons } = require('../../src/electron/systemMonitor/processIcons.mts');
+
+test('Linux icons reuse the worker desktop index without scanning in main', {skip:process.platform !== 'linux'}, async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-icon-worker-'));
+  const previous = process.env.XDG_DATA_HOME;
+  const client = samplerClient();
+  try {
+    process.env.XDG_DATA_HOME = home;
+    fs.mkdirSync(path.join(home, 'applications'));
+    const entry = path.join(home, 'applications/tm-icon-test.desktop');
+    fs.writeFileSync(entry, '[Desktop Entry]\nType=Application\nName=Example\nIcon=tm-icon-test');
+    await client.rank();
+    await client.table();
+    // A second index would no longer find this entry.
+    fs.unlinkSync(entry);
+    const rows = [{pid: 9999999, name: 'tm-icon-test'}];
+    const scan = t.mock.method(fs, 'readdirSync');
+    const icons = processIcons(/** @type {typeof import('electron')} */ ({}), client.iconKeys);
+    assert.deepEqual(await icons.decorate(rows), rows);
+    assert.deepEqual(await client.iconKeys(rows), ['tm-icon-test']);
+    assert.equal(scan.mock.callCount(), 0);
+    icons.clear();
+  } finally {
+    client.close();
+    if (previous === undefined) delete process.env.XDG_DATA_HOME;
+    else process.env.XDG_DATA_HOME = previous;
+    fs.rmSync(home, {recursive:true, force:true});
+  }
+});
 
 test('desktop entries keep the unlocalized name, icon and launched program', () => {
   const entry = parseDesktopEntry('code', [

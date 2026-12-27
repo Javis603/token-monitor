@@ -34,7 +34,8 @@ export function appNames() {
     const linux = linuxApps();
     return {
       bundle: (_pid: number): string | undefined => undefined,
-      name: (pid: number, name?: string) => linux.entry(pid,name)?.name
+      name: (pid: number, name?: string) => linux.entry(pid,name)?.name,
+      icon: (pid: number, name?: string) => linux.entry(pid,name)?.icon
     };
   }
   return { bundle: (_pid: number): string | undefined => undefined, name: (_pid: number, _name?: string): string | undefined => undefined };

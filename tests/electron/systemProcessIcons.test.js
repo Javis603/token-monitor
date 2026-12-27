@@ -6,13 +6,35 @@ const { EventEmitter, once } = require('node:events');
 const { setImmediate: settle } = require('node:timers/promises');
 const { iconQueue } = require('../../src/electron/systemMonitor/processIcons.mts');
 
+test('Linux icon keys are batched, stay private and cannot refill a cleared queue', async () => {
+  const rows = [{ pid: 1, name: 'editor' }, { pid: 2, name: 'unknown' }];
+  /** @type {string[]} */
+  const calls = [];
+  const icons = iconQueue({
+    async iconKeys(batch) {
+      assert.deepEqual(batch, rows);
+      return ['/private/editor.png', undefined];
+    },
+    async artwork(key) { calls.push(key); return 'image'; }
+  });
+  const pending = icons.decorate(rows);
+  icons.clear();
+  await pending;
+  await settle();
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await icons.decorate(rows), [rows[0], {...rows[1], icon: ''}]);
+  await settle();
+  assert.deepEqual(await icons.decorate(rows), [{...rows[0], icon: 'image'}, {...rows[1], icon: ''}]);
+  assert.deepEqual(calls, ['/private/editor.png']);
+});
+
 test('clearing process icons drops queued work without starting a second loader', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const first = new EventEmitter();
   /** @type {string[]} */
   const calls = [];
   const icons = iconQueue({
-    iconKey: pid => String(pid),
+    iconKeys: async rows => rows.map(({pid}) => String(pid)),
     async artwork(key) {
       calls.push(key);
       if (calls.length === 1) {
@@ -22,21 +44,21 @@ test('clearing process icons drops queued work without starting a second loader'
       return 'icon-' + key;
     }
   });
-  icons.decorate([{ pid: 1 }, { pid: 2 }]);
+  await icons.decorate([{ pid: 1 }, { pid: 2 }]);
   await settle();
   icons.clear();
-  icons.decorate([{ pid: 1 }, { pid: 3 }, { pid: 3 }]);
+  await icons.decorate([{ pid: 1 }, { pid: 3 }, { pid: 3 }]);
   await settle();
   assert.deepEqual(calls, ['1']);
 
   first.emit('done');
   await settle();
-  assert.deepEqual(icons.decorate([{ pid: 1 }]), [{ pid: 1 }], 'the old result was discarded');
+  assert.deepEqual(await icons.decorate([{ pid: 1 }]), [{ pid: 1 }], 'the old result was discarded');
   t.mock.timers.runAll();
   await settle();
   t.mock.timers.runAll();
   await settle();
   assert.deepEqual(calls, ['1', '1', '3']);
-  assert.deepEqual(icons.decorate([{ pid: 1 }, { pid: 3 }]), [{ pid: 1, icon: 'icon-1' }, { pid: 3, icon: 'icon-3' }]);
+  assert.deepEqual(await icons.decorate([{ pid: 1 }, { pid: 3 }]), [{ pid: 1, icon: 'icon-1' }, { pid: 3, icon: 'icon-3' }]);
   icons.clear();
 });

@@ -75,7 +75,7 @@ export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: num
     if (waiting.size) idle = setTimeout(rest, idleMs).unref();
     else if (worker) { stop(); onIdle(); }
   }
-  async function call<T>(method: string, needIo?: boolean) {
+  async function call<T>(method: string, options: {needIo?: boolean; rows?: {pid:number; name?:string}[]} = {}) {
     if (!worker && stopping.size) {
       const requested = generation;
       await Promise.all(Array.from(stopping.values(), wait => wait()));
@@ -87,7 +87,7 @@ export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: num
     return new Promise<T>((resolve, reject) => {
       const id = ++next;
       // The OS can refuse a thread; such a call is not left waiting.
-      try { (worker ?? start()).postMessage({id, method, ...(needIo === undefined ? {} : {needIo})}); } catch (error) { return reject(error as Error); }
+      try { (worker ?? start()).postMessage({id, method, ...options}); } catch (error) { return reject(error as Error); }
       // New requests reset the idle timer, but must not extend a pending read.
       const deadline = setTimeout(() => {
         stop(Error('sampler timed out'));
@@ -96,7 +96,8 @@ export function samplerClient({idleMs = 15000, onIdle = () => {}}: {idleMs?: num
     });
   }
   return {
-    sample: (_now?: number, needIo = true) => call<ReturnType<Sampler['sample']>>('sample', needIo),
+    sample: (_now?: number, needIo = true) => call<ReturnType<Sampler['sample']>>('sample', {needIo}),
+    iconKeys: (rows: {pid:number; name?:string}[]) => call<(string|undefined)[]>('iconKeys', {rows:rows.map(({pid,name})=>({pid,name}))}),
     rank: () => call<ReturnType<Sampler['rank']>>('rank'),
     table: () => call<ReturnType<typeof processTable>>('table').then(table => ({...table, revision: ++revision})),
     sensors: () => call<HostSensors | null>('sensors'),

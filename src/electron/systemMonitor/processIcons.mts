@@ -1,14 +1,24 @@
 import { windowsApps } from './windowsApps.mts';
-import { linuxApps, linuxArtwork } from './linuxApps.mts';
+import { linuxArtwork } from './linuxApps.mts';
 import { appNames } from './appNames.mts';
+import type { samplerClient } from './samplerClient.mts';
+
+type IconKeys = ReturnType<typeof samplerClient>['iconKeys'];
+type PlatformApps = { iconKeys: IconKeys; artwork(key: string): Promise<string> };
+
+function localKeys(lookup: (pid:number) => string | undefined): IconKeys {
+  return async rows => rows.map(({pid}) => {
+    try { return lookup(pid); } catch { return undefined; }
+  });
+}
 
 // The application a process belongs to: its bundle on macOS, its executable on
 // Windows and its desktop entry on Linux. Icons load after the ranking returns.
-function platformApps(electron: typeof import('electron')) {
+function platformApps(electron: typeof import('electron'), iconKeys: IconKeys): PlatformApps | undefined {
   const {app, nativeImage} = electron;
   if (process.platform === 'darwin') {
     return {
-      iconKey: appNames().bundle,
+      iconKeys: localKeys(appNames().bundle),
       // Quick Look renders the bundle's own icon off the main thread;
       // app.getFileIcon returns generic artwork for application bundles.
       async artwork(key: string) {
@@ -18,28 +28,24 @@ function platformApps(electron: typeof import('electron')) {
   }
   if (process.platform === 'win32') {
     return {
-      iconKey: windowsApps().executable,
+      iconKeys: localKeys(windowsApps().executable),
       async artwork(key: string) {
         return (await app.getFileIcon(key,{size:'large'})).toDataURL();
       }
     };
   }
   if (process.platform === 'linux') {
-    const linux = linuxApps();
-    return {
-      iconKey: (pid: number, name?: string) => linux.entry(pid,name)?.icon,
-      artwork: linuxArtwork
-    };
+    return { iconKeys, artwork: linuxArtwork };
   }
 }
 
-export function processIcons(electron: typeof import('electron')) {
-  let apps: ReturnType<typeof platformApps>;
-  try { apps = platformApps(electron); } catch { /* Process identity is optional. */ }
+export function processIcons(electron: typeof import('electron'), iconKeys: IconKeys) {
+  let apps: PlatformApps | undefined;
+  try { apps = platformApps(electron, iconKeys); } catch { /* Process identity is optional. */ }
   return iconQueue(apps);
 }
 
-export function iconQueue(apps: ReturnType<typeof platformApps>) {
+export function iconQueue(apps: PlatformApps | undefined) {
   const icons = new Map<string, string>();
   let pending = new Set<string>();
   // clear() drops demand, but a scheduled or running loader still owns the queue.
@@ -66,9 +72,7 @@ export function iconQueue(apps: ReturnType<typeof platformApps>) {
   }
   // '' is a definitive miss, so the Dashboard moves on to other rows;
   // undefined means the artwork is still loading.
-  function lookup(row: {pid:number; name?:string}) {
-    let key;
-    try { key = apps?.iconKey(row.pid,row.name); } catch { return ''; }
+  function lookup(key: string | undefined) {
     if (!key) return '';
     if (icons.has(key)) return icons.get(key) || '';
     if (!pending.has(key) && pending.size<12) {
@@ -79,9 +83,13 @@ export function iconQueue(apps: ReturnType<typeof platformApps>) {
       }
     }
   }
-  function decorate<T extends {pid:number; name?:string}>(rows: T[]) {
-    return rows.map(row=>{
-      const icon = lookup(row);
+  async function decorate<T extends {pid:number; name?:string}>(rows: T[]) {
+    if (!rows.length) return rows;
+    const queue = pending;
+    const keys = apps ? await apps.iconKeys(rows).catch(() => null) : [];
+    if (!keys || queue !== pending) return rows;
+    return rows.map((row, i)=>{
+      const icon = lookup(keys[i]);
       return icon === undefined ? row : {...row,icon};
     });
   }

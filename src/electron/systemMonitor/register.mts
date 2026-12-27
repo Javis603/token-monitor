@@ -20,10 +20,10 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
   const root = path.join(import.meta.dirname,'../renderer');
   const dashboard = path.join(root,'dashboard','dashboard.html');
   const widget = path.join(root,'index.html');
-  const icons = processIcons(electron);
   // A sharing device must keep its worker, and so its CPU and rate baselines,
   // between unwatched publications; a cold sampler has no CPU reading.
-  const sampler = samplerClient({idleMs: monitor.UNWATCHED_PUBLISH_MS+5000, onIdle: icons.clear});
+  const sampler = samplerClient({idleMs: monitor.UNWATCHED_PUBLISH_MS+5000, onIdle: () => icons.clear()});
+  const icons = processIcons(electron, sampler.iconKeys);
   // Apple sensors have their own worker; Windows and Linux read in the sampler's.
   const appleSensors = sensorReader();
   const sensors = () => process.platform === 'darwin' ? appleSensors() : sampler.sensors().catch(() => null);
@@ -107,14 +107,15 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
       const readings = await sensors();
       if (closed) return null;
       details = {sensors:readings,top:{},revision:table?.revision,
-        icons:table ? icons.decorate(table.rows.filter(r=>ids.has(r.pid))) : [],
+        icons:table ? await icons.decorate(table.rows.filter(r=>ids.has(r.pid))) : [],
         processes:!table || request.revision===table.revision ? undefined : table.rows};
     } else {
       const field = request?.field;
       const top = rank && ['cpu','ram','read'].includes(field)
-        ? {[field]:icons.decorate(snapshot.top[field] || [])} : {};
+        ? {[field]:await icons.decorate(snapshot.top[field] || [])} : {};
       details = {top};
     }
+    if (closed) return null;
     // Sampling, table and sensor reads can outlive a change of Hub or device.
     if (snapshot.generation !== service.currentGeneration()) throw Error('system binding changed');
     return {...snapshot,...details};

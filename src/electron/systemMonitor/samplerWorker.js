@@ -19,8 +19,9 @@ let sensors;
 // told to stop ranking, has no process list yet, which is not an empty table.
 let ranked = false;
 
-/** @param {string} method @param {boolean | undefined} needIo */
-function run(method, needIo) {
+/** @typedef {{id?: number, method: string, needIo?: boolean, rows?: {pid:number,name?:string}[]}} Request */
+/** @param {Request} request */
+function run({method, needIo, rows}) {
   if (method === 'sample') return sampler.sample(undefined, needIo);
   if (method === 'rank') {
     const top = sampler.rank();
@@ -28,6 +29,11 @@ function run(method, needIo) {
     return top;
   }
   if (method === 'sensors') return (sensors ??= hostSensorReader())();
+  // Reuse the process table's desktop index for both Dashboard and Dock icons.
+  if (method === 'iconKeys' && rows) {
+    const apps = names ??= appNames();
+    return rows.map(row => apps.icon?.(row.pid, row.name));
+  }
   if (method === 'table') {
     if (!ranked) throw Error('no ranking');
     const apps = names ??= appNames();
@@ -38,7 +44,8 @@ function run(method, needIo) {
   throw Error('unknown sampler method ' + method);
 }
 
-parentPort?.on('message', (/** @type {{id?: number, method: string, needIo?: boolean}} */ { id, method, needIo }) => {
+parentPort?.on('message', (/** @type {Request} */ request) => {
+  const {id, method} = request;
   if (method === 'close') {
     sampler.close();
     sensors?.close();
@@ -49,7 +56,7 @@ parentPort?.on('message', (/** @type {{id?: number, method: string, needIo?: boo
     return void sampler.stopRanking();
   }
   try {
-    parentPort?.postMessage({ id, result: run(method, needIo) });
+    parentPort?.postMessage({ id, result: run(request) });
   } catch (error) {
     parentPort?.postMessage({ id, error: String(error) });
   }
