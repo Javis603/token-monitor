@@ -1115,7 +1115,8 @@ function resolveSessionMetadata(sessionIds, context) {
     applyFile(id, file);
     missingIds.delete(id);
   }
-  const extraRoots = claudeExtraSessionRoots({
+  const extraRoots = missingIds.size === 0 ? [] : claudeExtraSessionRoots({
+    homeDir: home,
     env: deps.env,
     useEnvRoots: !deps.scopedHome,
     customScanPaths: deps.customScanPaths

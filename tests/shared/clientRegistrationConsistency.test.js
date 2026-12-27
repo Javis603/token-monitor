@@ -63,7 +63,7 @@ test('source markers declare each WSL path once and preserve discovery order', (
     'qwen', 'pi', 'omp', 'senpi', 'commandcode', 'droid', 'fx', 'junie', 'opencodereview', 'augment', 'claude'
   ]);
   assert.deepEqual(WSL_DATA_MARKERS, [
-    '.claude/projects', '.claude/transcripts', '.codex/sessions', '.local/share/opencode',
+    '.claude/projects', '.claude/transcripts', '.cc-mirror', '.codex/sessions', '.local/share/opencode',
     '.openclaw/agents', '.clawdbot/agents', '.moltbot/agents', '.moldbot/agents',
     '.local/share/goose/sessions/sessions.db', '.local/share/Block/goose/sessions/sessions.db',
     '.hermes', '.kimi/sessions', '.kimi-code/sessions', '.qwen/projects',

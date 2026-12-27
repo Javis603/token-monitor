@@ -201,15 +201,11 @@ function resolveSessionFile(client, sessionId, home, options = {}) {
       env: options.env,
       useEnvRoots: options.useEnvRoots
     });
-    const extraRoots = claudeExtraSessionRoots({
-      env: options.env,
-      useEnvRoots: options.useEnvRoots,
-      customScanPaths: options.customScanPaths
-    });
     for (const root of [projects, transcripts]) {
       const file = findSessionFiles(root, [id]).get(id);
       if (file) return file;
     }
+    const extraRoots = claudeExtraSessionRoots({ ...options, homeDir: home });
     for (const root of extraRoots) {
       const file = findClaudeExtraSessionFiles(root, [id]).get(id);
       if (file) return file;

@@ -29,6 +29,7 @@ const CLAUDE_DESKTOP_SOURCES = CLAUDE_DESKTOP_APP_ROOTS.flatMap((app) => [
 const SOURCE_MARKERS = [
   { marker: '.claude/projects', client: 'claude' },
   { marker: '.claude/transcripts', client: 'claude' },
+  { marker: '.cc-mirror', client: 'claude' },
   { marker: '.codex/sessions', client: 'codex' },
   { marker: '.local/share/opencode', client: 'opencode' },
   { marker: '.openclaw/agents', client: 'openclaw' },
