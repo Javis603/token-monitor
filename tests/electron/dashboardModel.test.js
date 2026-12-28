@@ -3198,6 +3198,35 @@ test('buildTopologyFlowView names a helping device beside its subagent, and on t
   assert.deepEqual(routes(orphan), ['pc->ws:app']);
 });
 
+test('buildTopologyFlowView branches live sessions revealed past the first batch', () => {
+  const now = Date.now();
+  const sessions = Object.fromEntries(Array.from({ length: 17 }, (_, i) => ['parent', 'child'].map((role) => [`codex:${role}-${i}`, {
+    client: 'codex', sessionId: `${role}-${i}`, title: `${role} ${i}`, projectLabel: 'app', latestModel: 'm', models: { m: 10 }, totalTokens: 10,
+    lastUsedAt: new Date(now).toISOString(), turnEnded: false, ...(role === 'child' ? { parentSessionId: `parent-${i}` } : {})
+  }])).flat());
+  const { topology } = model.buildScopedOverview({
+    stats: { devices: [{ deviceId: 'mac', displayName: 'Mac', periods: { today: { totalTokens: 340 } } }], localDeviceId: 'mac', periods: { today: { totalTokens: 340, sessions } } },
+    periodKey: 'today', nowMs: now
+  });
+  assert.equal(model.buildTopologyFlowView(topology).subagents.length, 16);
+  const revealed = model.buildTopologyFlowView(topology, { idleLimit: 12 });
+  assert.equal(revealed.endpoints.length, 17);
+  assert.equal(revealed.subagents.length, 17);
+  assert.equal(revealed.endToSub.length, 17);
+});
+
+test('buildTopologyFlowView keeps a low-ranked tool that is the only source of a shown model', () => {
+  const tools = Array.from({ length: 10 }, (_, i) => ({ id: `tool-${i}`, label: `Tool ${i}`, tokens: 100 - i,
+    models: i === 9 ? [{ id: 'rare', tokens: 91 }] : i === 8 ? [] : [{ id: 'common', tokens: 100 - i }] }));
+  const view = model.buildTopologyFlowView(model.buildTopologyGraph({
+    fleet: { machines: [{ deviceId: 'mac', name: 'Mac', isLocal: true }] }, tools,
+    models: [{ id: 'common', label: 'Common', tokens: 772 }, { id: 'rare', label: 'Rare', tokens: 91 }]
+  }));
+  assert.equal(view.mode, 'tools');
+  assert.deepEqual(view.hubs.map((hub) => hub.id), [0, 1, 2, 3, 4, 5, 6, 7, 9].map((i) => `tool:tool-${i}`));
+  assert.ok(view.hubToEnd.some((edge) => edge.from === 'tool:tool-9' && edge.to === 'model:rare'));
+});
+
 test('alignTopologyBranches pulls branches to their sessions without overlap or leaving the column', () => {
   assert.deepEqual(model.alignTopologyBranches([10, 40], 100), [10, 40], 'free branches reach their session');
   assert.deepEqual(model.alignTopologyBranches([30, 10, 60], 100), [20, 20, 60], 'colliding branches meet halfway');
