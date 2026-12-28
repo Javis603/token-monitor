@@ -1850,18 +1850,33 @@ test('pacing ignores incomparable samples after deletion or a Worker rollback', 
   assert.equal(await nextHour(), 300);
 });
 
-test('pacing starts a new hourly sample when UTC upload counters reset', async (t) => {
-  const service = await createService(t, { now: '2026-12-23T22:00:00Z' });
-  service.env.DAILY_WRITE_BUDGET = '1';
+test('pacing ignores a scan that sees reset UTC counters and resumes on the new day', async (t) => {
+  const { rebuildBoards } = await load('boards.js');
+  const service = await createService(t, { now: '2026-12-23T21:59:59Z' });
+  service.env.DAILY_WRITE_BUDGET = '100';
   const key = await service.join(1, 'ann', A);
+  const interval = () => Number(service.db.sqlite.prepare("SELECT value FROM meta WHERE key = 'interval'").get().value);
   await service.tick();
   await service.upload(key, [source(A, usage(100))]);
-  const interval = () => Number(service.db.sqlite.prepare("SELECT value FROM meta WHERE key = 'interval'").get().value);
-  for (const expected of [600, 600, 300]) {
-    service.advance(3600);
-    await service.tick();
-    assert.equal(interval(), expected);
-  }
+  service.advance(3600);
+  await service.tick();
+  assert.equal(interval(), 600);
+
+  service.advance(1800);
+  await service.upload(key, [source(A, usage(200))]);
+  service.advance(1800);
+  const started = Date.now(); // 23:59:59 UTC. The next upload commits before the scan reaches Ann.
+  service.advance(2);
+  assert.equal((await service.upload(key, [source(A, usage(300))])).body.changedDays, 1);
+  await rebuildBoards(service.env, started);
+  assert.equal(interval(), 600, 'a reset counter cannot prove a quiet hour');
+
+  service.advance(60);
+  await service.tick();
+  assert.equal(interval(), 600, 'the first sample of the new day only sets a baseline');
+  service.advance(3600);
+  await service.tick();
+  assert.equal(interval(), 300);
 });
 
 test('list highlights match legacy accounts and trim only the list trend', async (t) => {

@@ -201,13 +201,17 @@ export async function rebuildBoards(env, now) {
   const index = [];
   const outdated = [];
   const lastHour = Number(meta.hourly_at) || 0;
-  const hourly = now - lastHour >= HOUR_MS;
+  let sampleUploads = now - lastHour >= HOUR_MS;
   let uploadsToday = 0;
-  await scan(db, `status, utc_offset, day_key, week_key, month_key, price_rev, ${hourly ? 'uploads_day, uploads_n,' : ''}
+  await scan(db, `status, utc_offset, day_key, week_key, month_key, price_rev, ${sampleUploads ? 'uploads_day, uploads_n,' : ''}
     substr(trend, -${NEWEST_CHARS}) AS newest, json_extract(recent, '$.ahead') AS ahead,
     ${PERIODS.flatMap(period => ['t', 'c', 'u'].map(suffix => `${period}_${suffix}`)).join(', ')}`,
   SCAN_PAGE, (row) => {
-    if (hourly && row.uploads_day === utcDay) uploadsToday += row.uploads_n;
+    if (sampleUploads) {
+      // A new-day upload has already replaced this counter. Retry sampling on the next tick.
+      if (row.uploads_day > utcDay) sampleUploads = false;
+      else if (row.uploads_day === utcDay) uploadsToday += row.uploads_n;
+    }
     const current = calendar(row.utc_offset);
     const newDay = row.ahead && row.day_key !== current.day;
     if ((row.price_rev !== rev || newDay) && row.all_t && outdated.length < REFRESH_PER_RUN) outdated.push(row.id);
@@ -247,7 +251,7 @@ export async function rebuildBoards(env, now) {
   }
 
   // Step at most hourly so one busy moment does not jump to the longest interval.
-  if (hourly) {
+  if (sampleUploads) {
     // Older Workers update hourly_at alone. Daily counters reset at UTC midnight.
     const previous = meta.hourly_sample && JSON.parse(meta.hourly_sample);
     const removals = Number(meta.removals) || 0;
