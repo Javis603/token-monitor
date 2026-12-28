@@ -75,7 +75,6 @@
   function create(options) {
     const list = legacy.create({ ...options,
       changed: () => {}, refresh: () => {},
-      statusReading: (/** @type {any} */ account, /** @type {any} */ reading) => account.observation || reading,
       secondaryText: (/** @type {any} */ account) => account.sourceName
     });
     /** @param {any[]} readings */
