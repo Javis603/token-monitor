@@ -3691,14 +3691,14 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
   context.renderTopology(syntheticOverview, false, { [localDeviceId]: { speed: 150, idle: true } });
   assert.match(topology.innerHTML, /class="topo-live-rate is-rate is-idle">150 tok\/s/);
 
-  // The button counts the conversations the column head counts, not the review groups beside them.
+  // The fold counts the conversations the column head counts, not the review groups beside them.
   const moreButton = (conversations) => {
     const [endpoint] = overview.topology.endpoints;
     const idle = { isActive: false, activityState: 'idle', groupKind: '', groupCount: 0 };
     const review = { ...endpoint, ...idle, id: 'review', groupKind: 'background-review', groupCount: 3 };
     const others = Array.from({ length: conversations }, (_, i) => ({ ...endpoint, ...idle, id: `idle-${i}` }));
     const live = { ...endpoint, isActive: true, groupKind: '', groupCount: 0 };
-    const endpoints = [live, ...others, review];
+    const endpoints = [live, ...others, review, { ...review, id: 'review-2' }];
     const translate = context.t;
     context.t = (key, values) => (key.startsWith('dashboard.topology.more') ? `${key}:${values.count}` : translate(key, values));
     context.renderTopology({
@@ -3707,11 +3707,11 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
       topology: { ...overview.topology, endpoints, totals: { ...overview.topology.totals, endpoints: endpoints.length } }
     });
     context.t = translate;
-    return /data-topo-more="reveal">([^<]*)</.exec(topology.innerHTML)[1];
+    return /data-topo-col="endpoints">.*data-topo-more="reveal"[^>]*>.*?topo-fold-label">([^<]*)</.exec(topology.innerHTML)[1];
   };
   assert.equal(moreButton(3), 'dashboard.topology.moreIdle:3');
   assert.match(topology.innerHTML, /colSessions<\/span><span>1\/4<\/span>/);
-  assert.equal(moreButton(0), 'dashboard.topology.more:1', 'a review group alone is not an idle conversation');
+  assert.equal(moreButton(0), 'dashboard.topology.more:2', 'review groups alone are not idle conversations');
 
   const emptyFlow = {
     hero: { accountingStatus: 'ready', tokens: 0 },
@@ -6200,4 +6200,25 @@ test('session focus rings stay inside the scrollable session list', () => {
   const css = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.css');
   assert.match(css, /\.dash-work-list > \.dash-session-row:focus-visible \{ outline-offset: -2px; \}/);
   assert.ok(css.indexOf('.dash-work-list > .dash-session-row:focus-visible') > css.indexOf('.dash-drawer-member-row\n):focus-visible'));
+});
+
+test('folded Live Flow cards open the parent details or unfold idle sessions in place', () => {
+  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const parent = { key: 'claude:a' };
+  const opened = [];
+  const context = {
+    state: { flowIdleLimit: 0, flowView: { endpoints: [{ id: 'codex:b', raw: {} }, { id: 'claude:a', raw: parent }] } },
+    openDrawer: (request) => opened.push(request), render() {}
+  };
+  vm.runInNewContext(js.slice(js.indexOf('const TOPOLOGY_IDLE_BATCH'), js.indexOf('\nfunction leaveTopologyNode(')), context);
+  const press = (topoMore, topoId) => context.handleTopologyMore({ dataset: { topoMore, topoId } });
+  press('finished', 'more:claude:a');
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].session, parent);
+  assert.equal(context.state.flowIdleLimit, 0);
+  press('reveal', 'more');
+  assert.equal(context.state.flowIdleLimit, 12);
+  press('less');
+  assert.equal(context.state.flowIdleLimit, 0);
+  assert.equal(opened.length, 1);
 });
