@@ -2057,6 +2057,40 @@ test('running sessions follow live activity rather than the selected period', ()
     'background runs on two devices count per device on every period');
 });
 
+test('work delegated to another device counts as one running session in the all-devices view', () => {
+  const now = Date.now();
+  const session = (sessionId, deviceId, extra = {}) => ({
+    client: 'codex', sessionId, title: sessionId, totalTokens: 10, turnEnded: false,
+    lastUsedAt: new Date(now).toISOString(), sourceDevice: { deviceId, name: deviceId }, ...extra
+  });
+  const parent = { parentClient: 'codex', parentSessionId: 'parent' };
+  const stats = {
+    localDeviceId: 'mac',
+    devices: ['mac', 'pc'].map((deviceId) => ({ deviceId, displayName: deviceId, periods: { today: { totalTokens: 20, clients: { codex: 20 } } } })),
+    periods: {
+      today: {
+        totalTokens: 40,
+        clients: { codex: 40 },
+        sessions: {
+          'codex:parent': session('parent', 'mac'),
+          'codex:h1': session('h1', 'pc', parent),
+          'codex:h2': session('h2', 'pc', parent),
+          'codex:own': session('own', 'pc')
+        }
+      },
+      yesterday: { totalTokens: 0, sessions: {} }
+    }
+  };
+  for (const periodKey of ['today', 'yesterday']) {
+    assert.equal(model.buildScopedOverview({ stats, periodKey, nowMs: now }).runningSessions, 2, periodKey);
+    assert.equal(model.buildScopedOverview({ stats, periodKey, selectedDeviceId: 'pc', nowMs: now }).runningSessions,
+      model.buildScopedOverview({ stats, periodKey: 'today', nowMs: now }).fleet.machines.find((m) => m.deviceId === 'pc').activeSessionCount,
+      `${periodKey} keeps the device's own count`);
+  }
+  const today = model.buildScopedOverview({ stats, periodKey: 'today', nowMs: now });
+  assert.equal(today.sessions.filter((s) => s.isActive).length, 2, 'the session list shows the same number');
+});
+
 test('buildScopedOverview keeps mixed-device subagent group unowned and splits Live Flow edges by member device', () => {
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
