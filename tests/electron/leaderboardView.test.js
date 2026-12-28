@@ -404,6 +404,43 @@ test('a viewport spanning two pages refreshes just those blocks, with no mixed v
   assert.equal(page.panel.querySelector('.leaderboard-list').scrollTop, 44 * 196);
 });
 
+test('a shorter ranking fills its new last page when the visible page disappears', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { people: 120 });
+  await page.scrollOn();
+  await page.scrollOn();
+  page.scrollTo(105 * 44);
+  page.respond = ({ rows }) => ({ version: 3, people: 50, builtAt: page.time, rows: rows.filter(row => row.rank <= 50) });
+  await page.view.refresh();
+  t.mock.timers.tick(100);
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50, 100, 100, 0]);
+  assert.equal(page.rows().length, 50);
+  assert.match(page.rows()[49].textContent, /dev-50/);
+});
+
+test('a shorter Nearby correction fills only the last visible block', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { people: 120, me: 10 });
+  await page.scrollOn();
+  await page.scrollOn();
+  page.scrollTo(105 * 44);
+  page.respond = ({ rows, refresh, scope, offset }) => {
+    const newer = refresh || scope === 'near' || offset === 50;
+    const people = newer ? 75 : 120;
+    return { version: newer ? 4 : 3, people, builtAt: page.time, rows: rows.filter(row => row.rank <= people) };
+  };
+  page.time += 300_000;
+  t.mock.timers.tick(300_000);
+  await page.settle();
+  t.mock.timers.tick(100);
+  await page.settle();
+  assert.deepEqual(page.offsets.slice(3), [100, 0, 100, 50]);
+  assert.equal(page.rows().length, 75);
+  assert.match(page.rows()[74].textContent, /dev-75/);
+  assert.ok(page.panel.querySelector('.leaderboard-pin'));
+});
+
 test('a partial viewport failure hides superseded rows and retries at the same position', async t => {
   const page = await openBoard(t, { people: 400 });
   await page.scrollOn();

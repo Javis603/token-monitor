@@ -820,9 +820,10 @@
               return;
             }
             if (result.version < current.version) return;
-            // A partial refresh can retain the correction's version but none of its rows.
-            const restoresRows = current === board && result.version === current.version && !hasRanking(current) && hasRanking(result);
-            if (result.version > current.version || restoresRows) {
+            // A successful correction can shrink the list past the requested block.
+            // Publish its new extent even if the visible rows still need fetching.
+            const restoresList = current === board && result.version === current.version && !hasRanking(current) && result.rows != null;
+            if (result.version > current.version || restoresList) {
               // A newer visible range replaces the old list. Late page reads lose
               // ownership, while a pending first page can still return newer data.
               if (current !== board && !paged) return;
@@ -868,7 +869,11 @@
 
     function fillVisible() {
       const board = boards.get(boardKey());
-      if (boardVisible() && scope === 'all' && board?.pages?.size && board.pages.size * PAGE_SIZE < board.end && !board.failed && !board.loading
+      if (!boardVisible() || scope !== 'all' || !board?.pages || board.failed || board.loading) return;
+      // Only skip an empty map while the retired list awaits correction.
+      // A published list may have shrunk past every requested block.
+      if (!board.pages.size && board.at === 0) return;
+      if (board.pages.size * PAGE_SIZE < board.end
         && currentPages().some(offset => !board.pages.has(offset) && offset < board.people)) void loadBoard();
     }
 
