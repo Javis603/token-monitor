@@ -31,6 +31,15 @@ test('the default desktop does not load the monitor and toggling it owns a singl
   assert.deepEqual(calls, ['./systemMonitor/register.mts', 'electron', 'sync', 'close']);
 });
 
+// Linux shares one worker for counters and device discovery. Each test must
+// finish shutting down its own worker before the next registration starts.
+async function observeSampler(t) {
+  const [worker] = await once(process, 'worker');
+  worker.ref();
+  t.after(() => worker.unref());
+  return { exited: once(worker, 'exit', { signal: AbortSignal.timeout(15000) }) };
+}
+
 test('desktop sharing consent applies only to the Hub and device shown by the control', async t => {
   const handlers = new Map();
   const app = new EventEmitter();
@@ -91,6 +100,7 @@ test('desktop sharing consent applies only to the Hub and device shown by the co
   assert.equal((await prefs()).share, false);
   assert.equal(publications, 0);
 
+  const started = observeSampler(t);
   const oldSnapshot = handlers.get('system:read')(event, { needIo: false });
   hub.secret = 'replacement-secret';
   await assert.rejects(oldSnapshot, /system binding changed/);
@@ -118,7 +128,9 @@ test('desktop sharing consent applies only to the Hub and device shown by the co
   hub.url = previousUrl;
   assert.equal((await prefs()).share, false, 'reconnecting does not resume revoked sharing');
 
+  const { exited } = await started;
   close();
+  await exited;
   assert.equal(handlers.size, 0);
   assert.equal(app.listenerCount('will-quit'), 0);
   assert.deepEqual(pushes.at(-1), { channel: 'system:prefs', payload: null });
@@ -144,20 +156,20 @@ function deviceFixture(t) {
 
 test('disabling the monitor cancels a device-only read and stops its worker', async t => {
   const { read, close } = deviceFixture(t);
-  const started = once(process, 'worker');
+  const started = observeSampler(t);
   const pending = read();
-  const [worker] = await started;
-  worker.ref();
-  t.after(() => worker.unref());
-  const exited = once(worker, 'exit', { signal: AbortSignal.timeout(15000) });
+  const { exited } = await started;
   close();
   await Promise.all([assert.rejects(pending, /sampler closed/), exited]);
 });
 
 test('disabling the monitor suppresses a late device reply after discovery', async t => {
   const { read, close } = deviceFixture(t);
+  const started = observeSampler(t);
   assert.ok((await read()).memory > 0);
+  const { exited } = await started;
   const pending = read();
   close();
   assert.equal(await pending, null);
+  await exited;
 });
