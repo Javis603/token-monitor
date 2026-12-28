@@ -1313,7 +1313,7 @@ function captureListSnapshot(container, rowSelector, keyFn, barSelector) {
 
 const LIST_MOVE = { duration: 300, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' };
 
-function animateListSnapshot(container, rowSelector, keyFn, barSelector, snapshot, { staggerMs = 8, enterDelay = 0, move = LIST_MOVE } = {}) {
+function animateListSnapshot(container, rowSelector, keyFn, barSelector, snapshot, { staggerMs = 8, enterDelay = 0, move = LIST_MOVE, perColumn = false } = {}) {
   if (!container || prefersReducedMotion() || document.hidden || state.motion === 'none') return;
   const entered = new Map();
   container.querySelectorAll(rowSelector).forEach((row) => {
@@ -1328,8 +1328,9 @@ function animateListSnapshot(container, rowSelector, keyFn, barSelector, snapsho
         );
       }
     } else {
-      const enterIndex = entered.get(row.parentElement) ?? 0;
-      entered.set(row.parentElement, enterIndex + 1);
+      const list = perColumn ? row.parentElement : container;
+      const enterIndex = entered.get(list) ?? 0;
+      entered.set(list, enterIndex + 1);
       // No end keyframe: the fade lands on the row's own CSS opacity (stale, focus dimming).
       row.animate?.(
         [{ opacity: 0, offset: 0 }],
@@ -3153,7 +3154,7 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
   if (motionSnapshot?.rowTops?.size) {
     animateListSnapshot(els.topology, TOPOLOGY_NODE_SELECTOR, topologyNodeKey, null, motionSnapshot, {
       // New cards follow the fold card down instead of showing through it.
-      staggerMs: 24, enterDelay: topologyMotionApi.ENTER_DELAY, move: topologyMotionApi.GLIDE
+      staggerMs: 24, perColumn: true, enterDelay: topologyMotionApi.ENTER_DELAY, move: topologyMotionApi.GLIDE
     });
   }
   const canvas = els.topology.querySelector('.dash-topo-canvas');

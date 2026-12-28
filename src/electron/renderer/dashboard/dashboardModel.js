@@ -3038,7 +3038,7 @@
       const branch = branchById.get(ep.id);
       // A session with one row gains nothing from a summary, so it keeps the name.
       const { shown, folded } = summed && branch.drawn > 1 ? { shown: [], folded: branch.rows } : branch;
-      const foldedLive = folded.filter((/** @type {any} */ row) => row.isActive).length;
+      const foldedLive = folded.filter((/** @type {any} */ row) => row.isActive);
       subagentTotal += branch.rows.length;
       // A card fed by several workspaces has no phase of its own; follow a live route in.
       const flowPhase = ep.flowPhase
@@ -3086,7 +3086,7 @@
       if (folded.length > 0) {
         endToSub.push({
           id: `e2s:${ep.id}->more`, from: ep.id, to: `more:${ep.id}`,
-          share: 0, active: foldedLive > 0, liveRate: foldedLive > 0 ? 1 : 0, color: ep.color, flowPhase
+          share: 0, active: foldedLive.length > 0, liveRate: foldedLive.length > 0 ? 1 : 0, color: ep.color, flowPhase
         });
       }
       return {
@@ -3094,8 +3094,8 @@
         compact,
         branches: shown.length + (folded.length ? 1 : 0),
         foldedBranches: folded.length,
-        foldedLive,
-        foldedHelpers: foldedLive ? [...new Set(folded.map(helperOf).filter(Boolean))] : [],
+        foldedLive: foldedLive.length,
+        foldedHelpers: [...new Set(foldedLive.map(helperOf).filter(Boolean))],
         foldedTokens: folded.reduce((/** @type {number} */ sum, /** @type {any} */ row) => sum + Math.max(0, n(row.totalTokens)), 0)
       };
     });
@@ -3113,9 +3113,12 @@
     /** @type {Set<string>} */
     const filledHubIds = new Set();
     if (sessionMode) {
-      for (const hub of allHubs) {
+      // Sessions come most recent first, hubs by tokens, so the sessions name the recent ones.
+      const recentHubIds = allHubToEnd.filter((/** @type {any} */ edge) => edge.current).map((/** @type {any} */ edge) => edge.from);
+      const ownHubIds = new Set(allHubs.filter((/** @type {any} */ hub) => !hub.delegatedOnly).map((/** @type {any} */ hub) => hub.id));
+      for (const id of [...recentHubIds, ...ownHubIds]) {
         if (hubIds.size + filledHubIds.size >= FLOW_MIN_CARDS) break;
-        if (!hub.delegatedOnly && !hubIds.has(hub.id)) filledHubIds.add(hub.id);
+        if (ownHubIds.has(id) && !hubIds.has(id)) filledHubIds.add(id);
       }
     }
     // Tools and models rank separately, so a low-ranked tool can be a shown model's only source.

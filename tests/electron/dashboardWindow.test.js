@@ -1473,6 +1473,23 @@ test('dashboard refresh button reuses native stationary spinner markup and invok
   assert.equal(attrs.get('aria-label'), 'refreshButton.label');
 });
 
+test('new list rows fade in one after another, and Live Flow counts each column on its own', () => {
+  const js = read('src/electron/renderer/dashboard/dashboard.js');
+  const source = /const LIST_MOVE = [\s\S]*?\n\}\n(?=\nlet statCardMeasureCanvas)/.exec(js)[0];
+  const animateListSnapshot = new Function('prefersReducedMotion', 'document', 'state', `${source}\nreturn animateListSnapshot;`)(
+    () => false, { hidden: false }, { motion: 'data' });
+  const delays = (options) => {
+    const played = [];
+    const row = (parentElement) => ({ parentElement, animate: (_frames, timing) => played.push(timing.delay) });
+    const [tools, models] = [{}, {}];
+    const rows = [row(tools), row(tools), row(models), row(models)];
+    animateListSnapshot({ querySelectorAll: () => rows }, '.row', () => 'new', null, { rowTops: new Map() }, options);
+    return played;
+  };
+  assert.deepEqual(delays(), [0, 8, 16, 24]);
+  assert.deepEqual(delays({ perColumn: true, enterDelay: 80, staggerMs: 24 }), [80, 104, 80, 104]);
+});
+
 test('dashboard hero removes redundant streak, aligns borderless active status, and stabilizes switching controls', () => {
   const html = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.html');
   const css = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.css');

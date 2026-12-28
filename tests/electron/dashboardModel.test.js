@@ -3164,14 +3164,15 @@ test('buildTopologyFlowView fills a quiet flow with recent sessions and workspac
   assert.deepEqual(view.more, { hidden: 6, revealable: 6, expanded: false });
 
   // Four live sessions in one workspace leave room for the ones the fold card holds.
-  const session = (key, projectLabel, activityState) => ({
-    key, sessionId: key, title: key, client: 'claude', color: '#d97757', projectLabel, totalTokens: 100,
+  // The most recent of those come first, however large an older workspace is.
+  const session = (key, projectLabel, activityState, totalTokens = 100) => ({
+    key, sessionId: key, title: key, client: 'claude', color: '#d97757', projectLabel, totalTokens,
     activityState, isActive: activityState === 'running', isNativeLocal: true
   });
   const shared = model.buildTopologyFlowView(model.buildTopologyGraph({
     fleet: { machines: [{ deviceId: 'mac', name: 'Mac', isLocal: true }] },
     sessions: [...['a', 'b', 'c', 'd'].map((key) => session(key, 'app', 'running')),
-      ...['e', 'f', 'g', 'h'].map((key) => session(key, `repo-${key}`, 'idle'))]
+      ...['e', 'f', 'g', 'h'].map((key) => session(key, `repo-${key}`, 'idle', key === 'h' ? 9000 : 100))]
   }));
   assert.equal(shared.endpoints.length, 4);
   assert.deepEqual(shared.hubs.map((hub) => hub.id), ['ws:app', 'ws:repo-e', 'ws:repo-f', 'ws:repo-g']);
@@ -3355,6 +3356,12 @@ test('buildTopologyFlowView names a helping device beside its subagent, and on t
 
   const sameName = flow([main, session('codex', 'helper', 'ws:app', { t3ThreadId: 'thread-helper', t3ParentThreadId: 'thread-main' })], { helperId: 'ws:app' });
   assert.deepEqual(sameName.devices.map((device) => device.id), ['mac'], 'a device id that reads like a workspace id is still a device');
+
+  // Summed up, the card names only who is still helping.
+  const crew = Array.from({ length: 13 }, (_, i) => session('codex', `local-${i}`, 'mac', { parentClient: 'claude', parentSessionId: 'main' }));
+  const helpersOf = (rows) => flow(rows).endpoints[0].foldedHelpers.map((device) => device.id);
+  assert.deepEqual(helpersOf([main, ...crew, helper]), ['pc']);
+  assert.deepEqual(helpersOf([main, ...crew, session('codex', 'helper', 'pc', { ...helper[1], turnEnded: true })]), []);
 
   const orphan = flow([helper]);
   assert.deepEqual(orphan.devices.map((device) => device.id).includes('pc'), true, 'without its parent the run stands on its own');
