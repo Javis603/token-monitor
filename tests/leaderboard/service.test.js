@@ -1855,6 +1855,7 @@ test('pacing ignores a scan that sees reset UTC counters and resumes on the new 
   const service = await createService(t, { now: '2026-12-23T21:59:59Z' });
   service.env.DAILY_WRITE_BUDGET = '100';
   const key = await service.join(1, 'ann', A);
+  const other = await service.join(1, 'ann', B);
   const interval = () => Number(service.db.sqlite.prepare("SELECT value FROM meta WHERE key = 'interval'").get().value);
   await service.tick();
   await service.upload(key, [source(A, usage(100))]);
@@ -1866,10 +1867,16 @@ test('pacing ignores a scan that sees reset UTC counters and resumes on the new 
   await service.upload(key, [source(A, usage(200))]);
   service.advance(1800);
   const started = Date.now(); // 23:59:59 UTC. The next upload commits before the scan reaches Ann.
-  service.advance(2);
-  assert.equal((await service.upload(key, [source(A, usage(300))])).body.changedDays, 1);
+  // Device B starts before midnight but reads the account after A's new-day write.
+  service.interrupt('before', async () => {
+    service.advance(2);
+    assert.equal((await service.upload(key, [source(A, usage(300))])).body.changedDays, 1);
+  });
+  assert.equal((await service.upload(other, [source(B, usage(50))])).body.changedDays, 1);
   await rebuildBoards(service.env, started);
   assert.equal(interval(), 600, 'a reset counter cannot prove a quiet hour');
+  const counter = service.db.sqlite.prepare('SELECT uploads_day, uploads_n FROM accounts WHERE id = 1').get();
+  assert.deepEqual({ ...counter }, { uploads_day: '2026-12-24', uploads_n: 2 });
 
   service.advance(60);
   await service.tick();

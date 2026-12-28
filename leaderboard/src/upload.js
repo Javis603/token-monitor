@@ -165,7 +165,9 @@ async function store(db, key, upload, now) {
   const reasons = holdFor(JSON.parse(account.reasons), JSON.parse(account.cleared), found);
   const status = account.status === 'ok' && reasons.length ? 'review' : account.status;
 
-  const utcDay = localDay(now, 0);
+  // Another device may have rolled the counter forward while this upload was in flight.
+  const requestDay = localDay(now, 0);
+  const utcDay = account.uploads_day > requestDay ? account.uploads_day : requestDay;
   const usedToday = changedDates.has(today);
   const topTool = Object.entries(merged.get(today)?.[0] || {}).sort((a, b) => b[1][0] - a[1][0])[0]?.[0] || '';
   const [{ meta }] = await db.batch([
