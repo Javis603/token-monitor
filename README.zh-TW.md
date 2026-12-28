@@ -2,7 +2,10 @@
    <a href="./README.md">EN</a> | <a href="./README.zh-CN.md">简</a> | <strong>繁</strong> | <a href="./README.ko.md">KO</a> | <a href="./README.ja.md">JA</a> | <a href="./README.pt-BR.md">PT</a>
 </p>
 <div align="center">
-    <img src=".github/assets/app.png" alt="Token Monitor logo" width="120">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/app-dark.png">
+      <img src=".github/assets/app.png" alt="Token Monitor logo" width="120">
+    </picture>
     <h1>Token Monitor</h1>
 </div>
 
