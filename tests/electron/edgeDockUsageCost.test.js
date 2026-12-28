@@ -17,7 +17,7 @@ const { LANGUAGE_OPTIONS, MESSAGES } = require(path.join(rendererDir, 'i18n'));
 function dock(settings) {
   const source = fs.readFileSync(path.join(rendererDir, 'edgeDock', 'dock.js'), 'utf8');
   const ast = require('espree').parse(source, { ecmaVersion: 'latest', range: true });
-  const wanted = new Set(['showsUsageCost', 'usageCostNode', 'statCellNode', 'usageTile', 'statCard', 'statLabel', 'createCardWindowsView']);
+  const wanted = new Set(['showsUsageCost', 'usageCostNode', 'markLongFigure', 'statCellNode', 'usageTile', 'statCard', 'statLabel', 'createCardWindowsView']);
   const functions = ast.body.filter(node => node.type === 'FunctionDeclaration' && wanted.has(node.id.name))
     .map(node => source.slice(...node.range)).join('\n');
   const document = {};
@@ -36,10 +36,11 @@ function dock(settings) {
     const formatTokens = String, formatCardTokens = String, formatBreakdownTokens = String;
     const compactCardTotal = () => '', statShortLabel = () => 'TODAY', markRoll = node => node;
     const runningSessionSummary = presentation.runningSessionSummary, runningMarksNode = () => null;
+    const formatRate = String, rollSnapshot = new Map();
     const formatCost = value => '$' + value, formatRailCost = formatCost;
     const limitWindowsViewApi = { createLimitWindowsView: options => options };
     ${functions}
-    return { statCellNode, usageTile, statCard, createCardWindowsView };
+    return { statCellNode: cell => statCellNode(cell, rollSnapshot), usageTile, statCard, createCardWindowsView };
   }`)({ el, presentation, t: key => MESSAGES.en[key] || key, appearance: () => settings }, inert);
 }
 
@@ -86,6 +87,10 @@ test('two-line rail readouts grow only while costs are hidden, and sessions keep
     .querySelector('.edge-dock-stat-value').classList.contains('is-long');
   assert.equal(long('912.0M'), false);
   assert.equal(long('123.46B'), true);
+  const rate = value => dock({ edgeDockShowCost: false }).statCellNode({ id: 'stat:liveRate', metric: 'liveRate', rate: value })
+    .querySelector('.edge-dock-stat-value').classList.contains('is-long');
+  assert.equal(rate('154'), false);
+  assert.equal(rate('1234.6萬'), true);
 });
 
 test('the cost preference defaults on, survives unrelated edits and can be reset', () => {

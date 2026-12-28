@@ -1150,6 +1150,12 @@ function runningMarksNode(cell, now = Date.now()) {
   return row;
 }
 
+// Six characters are the most the roomy size fits; a clipped figure loses its unit.
+function markLongFigure(value) {
+  if (value.textContent.length > 6) value.classList.add('is-long');
+  return value;
+}
+
 // Caption, tokens, and the period's cost in a smaller line beneath: one item
 // per period rather than separate token and cost items, since the two are read
 // together. Usage has no quota to measure against, so it gets text, not a ring.
@@ -1165,6 +1171,7 @@ function statCellNode(cell, rollSnapshot) {
     node.setAttribute('aria-description', t('edgeDock.rate.switch'));
     const rate = markRoll(el('span', 'edge-dock-stat-value', cell.rate === null || cell.rate === undefined ? '—' : formatRate(cell.rate)),
       `${cell.id}:value`, cell.rate, formatRate);
+    markLongFigure(rate);
     // Keep the integer reels across comparable updates. The normal roll owns
     // its text nodes, so give that path a separate reconciliation identity.
     const previous = rollSnapshot.get(rate.dataset.rollKey)?.text;
@@ -1209,9 +1216,7 @@ function statCellNode(cell, rollSnapshot) {
     node.append(el('span', 'edge-dock-stat-value', '—'));
   } else {
     const value = markRoll(el('span', 'edge-dock-stat-value', formatTokens(cell.totalTokens)), `${cell.id}:value`, cell.totalTokens, formatTokens);
-    // Six characters are the most the roomy size fits; a clipped figure loses its unit.
-    if (value.textContent.length > 6) value.classList.add('is-long');
-    node.append(value);
+    node.append(markLongFigure(value));
     if (showsUsageCost()) node.append(
       markRoll(el('span', 'edge-dock-stat-cost', formatRailCost(cell.costUsd, cell.unpricedTokens)), `${cell.id}:cost`, cell.costUsd, value => formatRailCost(value, cell.unpricedTokens))
     );
