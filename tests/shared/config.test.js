@@ -49,8 +49,7 @@ test('computers named in another script get their own device ID', (t) => {
     '张三-PC': '张三-pc',
     '李四-PC': '李四-pc',
     'राम-पीसी.local': 'राम-पीसी-local',
-    '🖥️ Иван': 'иван',
-    'ＰＣ': 'ｐｃ'
+    '🖥️ Иван': 'иван'
   };
   for (const [hostname, id] of Object.entries(ids)) assert.equal(deviceIdFor(t, hostname), id);
 });
@@ -63,6 +62,8 @@ test('Latin computer names keep their device ID', (t) => {
     'Müller’s Laptop': 'm-ller-s-laptop',
     'Johnʼs-PC': 'john-s-pc',
     '192.168.1.5': '192-168-1-5',
+    'É': 'device',
+    'ＰＣ': 'device',
     '🖥️': 'device',
     '': 'device'
   };

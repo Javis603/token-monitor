@@ -75,12 +75,13 @@ const OTHER_SCRIPT_LETTER = /[^\P{L}\p{Script=Latin}\p{Script=Common}]/u;
 
 function defaultDeviceId() {
   const name = os.hostname().toLowerCase();
-  const slug = (dropped) => name.replace(dropped, '-').replace(/^-+|-+$/g, '');
   // Latin names keep the ID they always had. Names in another script keep their own letters:
   // without them "Иван-ПК" and "Ноутбук" are both "device", "张三-PC" and "李四-PC" are both "pc",
   // and the Hub stores one record per ID.
-  const latin = OTHER_SCRIPT_LETTER.test(name) ? '' : slug(/[^a-z0-9_-]+/g);
-  return latin || slug(/(?:[^\p{L}\p{M}\p{N}_-]\p{M}*)+/gu) || 'device';
+  const dropped = OTHER_SCRIPT_LETTER.test(name)
+    ? /(?:[^\p{L}\p{M}\p{N}_-]\p{M}*)+/gu
+    : /[^a-z0-9_-]+/g;
+  return name.replace(dropped, '-').replace(/^-+|-+$/g, '') || 'device';
 }
 
 function pidFilePath() {
