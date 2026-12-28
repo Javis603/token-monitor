@@ -1,8 +1,14 @@
 import { buildReferences, references } from "./build-docs.mjs";
 import { buildAppDemo } from "./app-demo/buildAppDemo.mjs";
+import { homepageDemoStats } from "./app-demo/demoFleet.js";
+import { surfaceActivity } from "./scripts/surfaceActivity.js";
+import { TOOLS_DIRECTORY } from "./scripts/telemetryStore.js";
+import macWidget from "../src/shared/macWidgetSnapshot.js";
+import vendors from "../src/shared/vendorPresentation.js";
 import { addLeaderboardLink, buildLeaderboard, landingPart } from "./build-leaderboard.mjs";
 import { mkdir, rm, writeFile, copyFile, readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 import { build as bundle, transform } from "esbuild";
 
 const siteRoot = new URL("./", import.meta.url);
@@ -19,7 +25,7 @@ const appVersion = String(rootPkg.version || "").trim();
 const siteCssFiles = ["styles/site/foundation.css", "styles/site/hero.css", "styles/site/app-window.css", "styles/site/surfaces.css", "styles/site/closing.css"];
 const docsCssFiles = ["styles/site/foundation.css", "styles/site/closing.css", "styles/docs.css"];
 const languageFile = "scripts/language.js";
-const jsFiles = [languageFile, "scripts/i18n.js", "scripts/main.js"];
+const languageFiles = [languageFile, "scripts/i18n.js"];
 // Stamped per build: the pages and the App frames they embed must never pair a
 // fresh document with a bundle a browser kept from an earlier deploy.
 const assetVersion = Date.now().toString(36);
@@ -28,18 +34,24 @@ const assetVersion = Date.now().toString(36);
 // draws as ink — the brands whose art renders black — are copied verbatim and flattened
 // to white by the marquee rule in styles/site/foundation.css; the rest are brand-colored.
 // tray-claude / tray-codex are the real tray glyphs, masked to monochrome in the surfaces section.
-const iconNames = ["claude", "codex", "cursor", "antigravity", "hermes-agent", "opencode", "openclaw", "codebuddy", "workbuddy", "reasonix", "dsh", "openrouter", "newapi", "volcengine", "os-apple", "os-windows", "os-linux", "tray-claude", "tray-codex", "gemini", "xai", "deepseek", "qwen", "kimi", "mistral", "meta", "zai", "minimax", "cline", "copilot", "pi", "zed", "kilo", "kiro", "mimo", "devin", "amp", "droid", "omp", "senpi", "commandcode", "qoder", "trae", "cherrystudio", "lmstudio", "unsloth", "alibaba", "typesafe", "ollama", "proma", "catpaw", "fx", "stepfun", "spinner", "token-monitor", "gemini-cli", "goose", "jcode", "manus", "notion", "opendesign", "prime-agent", "thirdparty", "hark", "junie", "opencodereview"];
+const iconNames = [
+  ...TOOLS_DIRECTORY.map(tool => tool.icon),
+  "dsh", "newapi", "os-apple", "os-windows", "os-linux", "tray-claude", "tray-codex", "spinner", "token-monitor"
+];
 const viewIconNames = ["session"];
-const actionIconNames = ["zap", "search", "shield-check", "check"];
+const actionIconNames = ["zap", "search", "shield-check", "check", "x"];
 const deviceIconNames = ["laptop", "mini", "workstation", "server"];
-const heroPosters = (await readdir(new URL("assets/", siteRoot))).filter(name => /^hero-(dashboard|widget)-.+\.webp$/.test(name));
+const demoPosters = (await readdir(new URL("assets/", siteRoot))).filter(name =>
+  /^(?:hero-dashboard|hero-widget|desktop-notch)-.+\.webp$/.test(name) || /^desktop-rail-.+\.png$/.test(name));
 const assets = [
-  ...heroPosters.map(name => [`assets/${name}`, `assets/${name}`]),
+  ...demoPosters.map(name => [`assets/${name}`, `assets/${name}`]),
   ["assets/og-card.png", "assets/og-card.png"],
   ["assets/apple-touch-icon.png", "assets/apple-touch-icon.png"],
   ["assets/icon-192.png", "assets/icon-192.png"],
   ["assets/icon-512.png", "assets/icon-512.png"],
   ["assets/app-small.webp", "assets/app-small.webp"],
+  ["assets/menu-quotas.png", "assets/menu-quotas.png"],
+  ["assets/desktop-camera.png", "assets/desktop-camera.png"],
   ["assets/brand-small.png", "assets/brand-small.png"],
   ["assets/hero-rays.webp", "assets/hero-rays.webp"],
   ["assets/hero-rays-mobile.webp", "assets/hero-rays-mobile.webp"],
@@ -67,14 +79,15 @@ async function minifyCss(code) {
 async function minifyJs(code) {
   return (await transform(code, { loader: "js", minify: true, charset: "utf8", target: ["es2020"] })).code;
 }
-function rewriteHtml(html, languageScript) {
+function rewriteHtml(html, languageScript, heroMessages) {
   // Collapse the dev CSS links into one, then add the bundled React islands
   // beside the concatenated i18n/main script.
   return html
+    .replace("/* hero-messages */{}", () => JSON.stringify(heroMessages).replaceAll("<", "\\u003c"))
     .replace(/<script src="scripts\/language\.js"><\/script>\s*<script>/, () => `<script>
 ${languageScript}`)
     .replace(/\s*<link rel="stylesheet" href="styles\/site\/foundation\.css(?:\?[^"]*)?">[\s\S]*?<link rel="stylesheet" href="styles\/site\/closing\.css(?:\?[^"]*)?">/, `\n    <link rel="stylesheet" href="site.css?v=${assetVersion}">`)
-    .replace(/\s*<script src="scripts\/i18n\.js(?:\?[^"]*)?" defer><\/script>[\s\S]*?<script src="scripts\/main\.js(?:\?[^"]*)?" defer><\/script>/, `\n    <script src="app.js?v=${assetVersion}" defer></script>\n    <script type="module" src="islands.js?v=${assetVersion}"></script>`)
+    .replace(/\s*<script src="scripts\/i18n\.js(?:\?[^"]*)?" defer><\/script>[\s\S]*?<script src="scripts\/main\.js(?:\?[^"]*)?" defer><\/script>/, `\n    <script src="landing.js?v=${assetVersion}" defer></script>\n    <script type="module" src="islands.js?v=${assetVersion}"></script>`)
     .replace(/<span class="release-tag" data-release-tag>v[^<]+<\/span>/, `<span class="release-tag" data-release-tag>v${appVersion}</span>`)
     .replace(/"softwareVersion":\s*"[^"]+"/, `"softwareVersion": "${appVersion}"`)
     .replaceAll("?v=hero-sample", `?v=${assetVersion}`)
@@ -90,18 +103,52 @@ await mkdir(new URL("assets/icons/devices/", outputRoot), { recursive: true });
 
 const siteCss = (await concat(siteCssFiles)).replace(/url\((["']?)\.\.\/\.\.\/assets\//g, "url($1assets/");
 await writeFile(new URL("site.css", outputRoot), await minifyCss(siteCss));
-await writeFile(new URL("app.js", outputRoot), await minifyJs(await concat(jsFiles)));
+const mainScript = await readFile(new URL("scripts/main.js", siteRoot), "utf8");
+const sharedDictionaries = await concat(languageFiles);
+const landingDictionaries = sharedDictionaries + "\n" + await readFile(new URL("scripts/landingText.js", siteRoot), "utf8");
+await writeFile(new URL("app.js", outputRoot), await minifyJs(sharedDictionaries + "\n" + mainScript));
+await writeFile(new URL("landing.js", outputRoot), await minifyJs(landingDictionaries + "\n" + mainScript));
+
+// Translating the title after first paint moves both lines and can push
+// the downloads down. Inline just the text that sets the hero's geometry.
+const messages = runInNewContext(landingDictionaries + "\ntranslations");
+const heroKeys = [
+  "nav.docs", "nav.star", "nav.download", "nav.leaderboard",
+  "hero.release", "hero.titleA", "hero.titleB", "hero.lede",
+  "cta.download.generic", "cta.download.mac", "cta.download.windows", "cta.download.linux"
+];
+const heroMessages = Object.fromEntries(Object.entries(messages).map(([lang, text]) =>
+  [lang, Object.fromEntries(heroKeys.map(key => [key, text[key]]))]));
+
+// Put an opening sample in the lazy card bundle. During continuous scrolling
+// the visitor can see the widgets without starting a hidden App renderer.
+function openingActivity() {
+  const { stats, history, liveRate } = homepageDemoStats(new Date());
+  const snapshot = macWidget.buildMacWidgetSnapshot(stats, { history });
+  const { day, month } = snapshot.periods;
+  return {
+    ...surfaceActivity(stats, { ...snapshot, periods: { day, month } }, vendors.modelVendorFor),
+    speed: liveRate.speed
+  };
+}
+
 // islands.jsx imports src/electron/tokenNumberAnimation.js so the site's token
 // readings roll with the widget's own animation instead of a second copy. The
 // module is bundled here, so it is not fetched from the site root: keep its
 // exported names (normalize, beginRoll, capture, duration, layoutDuration) as
 // the contract this build depends on.
 await bundle({
-  entryPoints: [fileURLToPath(new URL("scripts/islands.jsx", siteRoot))],
+  entryPoints: ["islands.jsx", "demoHistory.js"].map(name => fileURLToPath(new URL("scripts/" + name, siteRoot))),
   outdir: fileURLToPath(outputRoot),
   chunkNames: "chunks/[name]-[hash]",
   bundle: true,
   splitting: true,
+  // A literal string stays in SurfacesBento. An object define would hoist
+  // the entire sample into the shared chunk imported at first paint.
+  define: {
+    __TM_SURFACE_PREVIEW_JSON__: JSON.stringify(JSON.stringify(openingActivity())),
+    __TM_DEMO_WORKER__: JSON.stringify("demoHistory.js?v=" + assetVersion)
+  },
   format: "esm",
   platform: "browser",
   target: ["es2020"],
@@ -114,7 +161,7 @@ await bundle({
 const rawLanguageScript = await readFile(new URL(languageFile, siteRoot), "utf8");
 const languageScript = await minifyJs(rawLanguageScript);
 const html = await readFile(new URL("index.html", siteRoot), "utf8");
-await writeFile(new URL("index.html", outputRoot), withLeaderboardLink(rewriteHtml(html, languageScript)));
+await writeFile(new URL("index.html", outputRoot), withLeaderboardLink(rewriteHtml(html, languageScript, heroMessages)));
 
 for (const [src, dest] of assets) await copyFile(new URL(src, siteRoot), new URL(dest, outputRoot));
 
@@ -169,7 +216,7 @@ await writeFile(new URL("sitemap.xml", outputRoot), sitemapXml);
 const llmsTxt = [
   "# Token Monitor",
   "",
-  "> Local-first desktop app that tracks live tokens, costs, limits, sessions, and usage history across 56+ AI coding tools and providers.",
+  `> Local-first desktop app that tracks live tokens, costs, limits, sessions, and usage history across ${TOOLS_DIRECTORY.length}+ AI coding tools and providers.`,
   "",
   `- Homepage: ${siteOrigin}`,
   "- Repository: https://github.com/Javis603/token-monitor",

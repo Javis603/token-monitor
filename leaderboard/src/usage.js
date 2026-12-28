@@ -1,6 +1,7 @@
 // Pure usage rules: what an upload may contain, how several devices become one
 // day, and what that day costs. No database access here.
 import catalog from '../../src/shared/clientCatalog.js';
+import { dayKey, addDays } from './dates.js';
 import { HttpError } from './http.js';
 import { priceFor, publicName } from './prices.js';
 
@@ -20,14 +21,12 @@ const TYPE_FIELDS = 5;
 export const MAX_SOURCES = 30;
 const MAX_DAYS = 1000;
 const MAX_ENTRIES = 200;
-const DAY_MS = 86_400_000;
 
-const dayKey = (ms) => new Date(ms).toISOString().slice(0, 10);
 export const localDay = (now, offsetMinutes) => dayKey(now + offsetMinutes * 60_000);
-export const isDate = (value) => typeof value === 'string' && /^20\d{2}-\d{2}-\d{2}$/.test(value)
+const isDate = (value) => typeof value === 'string' && /^20\d{2}-\d{2}-\d{2}$/.test(value)
   && !Number.isNaN(Date.parse(value)) && dayKey(Date.parse(value)) === value;
 
-export const addDays = (key, days) => dayKey(Date.parse(key) + days * DAY_MS);
+export { addDays };
 
 export function weekStart(key) {
   return addDays(key, -((new Date(key).getUTCDay() + 6) % 7));
@@ -106,6 +105,7 @@ export const saysLess = (day, held) => unclassifiedIn(day) > unclassifiedIn(held
 
 // Combines every device's version of one day into the day that is ranked.
 function mergeDay(versions) {
+  if (versions.length === 1) return versions[0];
   const tools = Object.create(null);
   const models = Object.create(null);
   // A renamed device uploads the same day under a new id; count its fullest copy once.
@@ -161,6 +161,14 @@ function modelCost(name, [tokens, output, cacheRead, cacheWrite, unclassified, r
     return [Math.round(Math.min(reported, typed(most) + unclassified * (most[0] + most[1]) / 2e6)), 0];
   }
   return price ? [Math.round(typed(price.slice(1))), unclassified] : [0, tokens];
+}
+
+// Store just the public list fields with the account, shared by every ranking.
+export function boardHighlights(mix) {
+  return {
+    tools: byTokens(mix.c).slice(0, 4).map(([name, [tokens]]) => ({ name, tokens })),
+    model: byTokens(mix.m)[0]?.[0] || OTHER
+  };
 }
 
 // Summary: { t: [tokens, cost, output, unpriced, cache read, cache write, unclassified, messages],

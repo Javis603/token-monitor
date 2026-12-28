@@ -1,0 +1,23 @@
+/* The native widget keeps the entire settings grid laid out at zero height
+   for its closing transition. Embedded previews can defer that layout until
+   the first open and let the browser keep the grid through the exit. */
+@supports (transition-behavior: allow-discrete) {
+  #settingsPanel.hidden {
+    display: none !important;
+    transition-property: max-height, opacity, padding, transform, display;
+    transition-behavior: allow-discrete;
+  }
+  /* Preserve the 8px flex gap the native 0px hidden settings panel leaves below the header. */
+  .shell:has(> #settingsPanel.hidden) > header {
+    margin-bottom: 8px;
+    transition: margin-bottom 140ms step-end;
+  }
+  @starting-style {
+    #settingsPanel:not(.hidden) {
+      max-height: 0;
+      padding-block: 0;
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+  }
+}

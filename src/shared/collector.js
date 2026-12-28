@@ -99,7 +99,7 @@ const { sessionActivityProvidersFor, refreshSessionActivity } = require('./sessi
 const { isSessionActivityClient } = require('./sessionActivityProviders');
 const { normalizeReasoningEffort, isSessionReasoningEffortClient } = require('./sessionLive');
 const { readT3Activities } = require('./t3/sessionActivity');
-const { revokeT3SessionLinks, supportsT3SessionClient } = require('./t3/sessionIdentity');
+const { copyT3Identity, revokeT3SessionLinks, supportsT3SessionClient } = require('./t3/sessionIdentity');
 const { createProcessStartBatch } = require('./processStarts');
 const { catpawSourcesFingerprint } = require('./providers/catpaw/paths');
 const { readLocalUsageView, resolveLocalUsagePricing } = require('./providers/codex/localUsage');
@@ -693,7 +693,7 @@ function propagateTodayProjects(today, periods, titleMetadata = {}) {
       // stays; one whose parent has no usage left there (its rollout was
       // deleted, say) yields to the fresh link when that one resolves.
       if (session.nativeSessionId) target.nativeSessionId = session.nativeSessionId;
-      if (session.t3ThreadId && !target.t3ParentLink) target.t3ThreadId = session.t3ThreadId;
+      if (session.t3ThreadId && !target.t3ParentLink) copyT3Identity(target, session);
       if (titleMetadata.rejectedWorkBuddyParents?.has(key)) revokeWorkBuddyParent(target);
       const parentClient = session.parentClient || session.client;
       const targetParentClient = target.parentClient || target.client;
@@ -779,7 +779,7 @@ function projectRetainedAntigravityTurns(today, periods, turns) {
 // Yesterday is a closed day: it takes a session's current title, project and
 // links, but its times, context and turn state stay those of that day.
 const PAST_DAY_IDENTITY_FIELDS = Object.freeze([
-  'title', 'projectId', 'projectLabel', 'sessionKind', 'nativeSessionId', 't3ThreadId', 'parentSessionId', 'parentClient', 't3ParentLink'
+  'title', 'projectId', 'projectLabel', 'sessionKind', 'nativeSessionId', 't3ThreadId', 't3ParentThreadId', 'parentSessionId', 'parentClient', 't3ParentLink'
 ]);
 
 function propagateIdentity(source, periods, titleMetadata) {
@@ -803,9 +803,8 @@ function propagateIdentity(source, periods, titleMetadata) {
 function copySessionLinks(source, target, { preserveRangeParents = false } = {}) {
   for (const [key, session] of Object.entries(target?.sessions || {})) {
     const resolved = source?.sessions?.[key];
-    for (const field of ['nativeSessionId', 't3ThreadId']) {
-      if (resolved?.[field]) session[field] = resolved[field];
-    }
+    if (resolved?.nativeSessionId) session.nativeSessionId = resolved.nativeSessionId;
+    if (resolved?.t3ThreadId) copyT3Identity(session, resolved);
     if (resolved?.parentSessionId) {
       if (preserveRangeParents
         && sessionHasPeriodUsage(target, session.parentClient || session.client, session.parentSessionId)) continue;
@@ -821,6 +820,7 @@ function copySessionLinks(source, target, { preserveRangeParents = false } = {})
 
 function t3SessionLinksChanged(session, resolved) {
   return Boolean(resolved?.t3ThreadId && (session.t3ThreadId !== resolved.t3ThreadId
+    || session.t3ParentThreadId !== resolved.t3ParentThreadId
     || ((session.t3ParentLink || resolved.t3ParentLink)
       && (session.parentSessionId !== resolved.parentSessionId || session.parentClient !== resolved.parentClient
         || Boolean(session.t3ParentLink) !== Boolean(resolved.t3ParentLink)))));
@@ -830,7 +830,7 @@ function refreshT3SessionLinks(session, resolved, revoked = false) {
   if (!revoked && !t3SessionLinksChanged(session, resolved)) return;
   const hadT3Parent = session.t3ParentLink;
   revokeT3SessionLinks(session);
-  if (!revoked) session.t3ThreadId = resolved.t3ThreadId;
+  if (!revoked) copyT3Identity(session, resolved);
   if (session.parentSessionId || !resolved?.parentSessionId || (revoked && (!hadT3Parent || resolved.t3ParentLink))) return;
   session.parentSessionId = resolved.parentSessionId;
   if (resolved.parentClient) session.parentClient = resolved.parentClient;
@@ -1522,7 +1522,7 @@ async function collectUsageOnce(options) {
       }
       propagateTodayProjects(today, { month, allTime }, { ...localSessionMetadataDeps, t3Titles: anchor.t3Titles, scanTitleClears });
       if (trackedClientSet.has('antigravity')) {
-        retainedAntigravityTurns = readRecentAntigravityTurns(options.homeDir || os.homedir(), localSessionMetadataDeps, collectedAt.getTime());
+        retainedAntigravityTurns = readRecentAntigravityTurns(options.homeDir || os.homedir(), localSessionMetadataDeps, collectedAt.getTime(), anchor);
         projectRetainedAntigravityTurns(today, [month, allTime], retainedAntigravityTurns);
       }
       // A delegated child may be new today while its idle parent exists only in
@@ -1565,7 +1565,8 @@ async function collectUsageOnce(options) {
         // Fresh scans lack the old T3 edge even if the relationship read
         // could not confirm its removal. Persist only verified changes.
         const todayLinkChanged = savedToday && t3SessionLinksChanged(savedToday, currentToday)
-          && (savedToday.t3ThreadId !== currentToday.t3ThreadId || currentToday.parentSessionId
+          && (savedToday.t3ThreadId !== currentToday.t3ThreadId
+            || savedToday.t3ParentThreadId !== currentToday.t3ParentThreadId || currentToday.parentSessionId
             || localSessionMetadataDeps.completeT3ParentRows.has(currentToday));
         if (!revoked && supportsT3SessionClient(currentToday.client)
           && (todayLinkChanged
@@ -2245,7 +2246,7 @@ function antigravityMetadataStamp(summary) {
   return JSON.stringify(['today', 'month', 'allTime'].map(period =>
     Object.entries(summary[period].sessions).filter(([, row]) => row.client === 'antigravity')
       .map(([key, row]) => [key, row.title, row.projectId, row.projectLabel, row.lastUsedAt, row.turnEnded,
-        row.parentSessionId, row.parentClient, row.t3ThreadId, row.t3ParentLink, row.contextTokens, row.contextWindow])));
+        row.parentSessionId, row.parentClient, row.t3ThreadId, row.t3ParentThreadId, row.t3ParentLink, row.contextTokens, row.contextWindow])));
 }
 
 function periodHasUsage(period) {
@@ -2366,7 +2367,7 @@ function collectorAnchorTrust(saved, options = {}) {
 // valid, so a long-running session periodically rescans month/allTime
 // and picks up any changes that the delta-derivation might miss.
 const FULL_SCAN_INTERVAL_MS = 60 * 60 * 1000;
-const SESSION_IDENTITY_VERSION = 3;
+const SESSION_IDENTITY_VERSION = 4;
 
 // Ceiling on how long an unbroken run of watch events may keep deferring the
 // tick. Every event clears the pending debounce timer and re-arms a fresh one,

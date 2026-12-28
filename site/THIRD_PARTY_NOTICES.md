@@ -1,8 +1,14 @@
 # Third-party notices
 
+## Inter
+
+Leaderboard share cards use Inter Medium and Bold from `@expo-google-fonts/inter`.
+Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter).
+The build publishes the SIL Open Font License 1.1 alongside the font bundle at `leaderboard/Inter-OFL.txt`.
+
 ## React Bits Side Rays
 
-The homepage lighting images `assets/hero-rays.webp` and
+The website lighting images `assets/hero-rays.webp` and
 `assets/hero-rays-mobile.webp` are rendered from a shader adapted from the
 React Bits Side Rays component:
 

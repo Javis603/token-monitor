@@ -71,7 +71,9 @@ async function benchmark(people) {
     const before = db.written.rows;
     const minuteMs = await measure(5, rebuild);
     const minuteWrites = (db.written.rows - before) / 5;
-    db.sqlite.exec("DELETE FROM meta WHERE key='hourly_at'");
+    db.sqlite.exec("DELETE FROM meta WHERE key='mix_minute'");
+    const fiveMinuteMs = await measure(1, rebuild);
+    db.sqlite.exec("DELETE FROM meta WHERE key IN ('mix_minute', 'hourly_at')");
     const hourlyMs = await measure(1, rebuild);
     const sizes = db.sqlite.prepare(`SELECT key, sort, length(CAST(data AS BLOB)) AS bytes FROM boards
       WHERE sort IN ('tokens','cost') ORDER BY bytes DESC`).all();
@@ -96,7 +98,7 @@ async function benchmark(people) {
     const burst20Ms = await measure(1, () => Promise.all(Array.from({ length: 20 }, (_, i) =>
       board(i * 50 % (Math.floor(people / 50) * 50)))));
     const nearMs = await measure(10, async () => {
-      const page = await read('/v1/board?period=all&near=dev-0');
+      const page = await read('/v1/board?period=all&near=100000000');
       assert.ok(page.rows.some((/** @type {{ id: number }} */ row) => row.id === 100_000_000));
     });
     const follows = (/** @type {number} */ count) => {
@@ -110,11 +112,11 @@ async function benchmark(people) {
     const follows200Ms = people >= 200 ? await follows(200) : null;
     // No usage history: isolate the cost of finding one person's ranks on all eight boards.
     const profileMs = await measure(10, async () => {
-      const person = await read('/v1/people/dev-0');
+      const person = await read('/v1/profiles/100000000');
       assert.equal(person.periods.tokens.all.people, people);
     });
     console.log(JSON.stringify({ people, parts: sizes.length, largest: sizes[0], overLimit: sizes.filter(row => Number(row.bytes) > D1_ROW_BYTES).length,
-      index, dailyMs, minuteMs, minuteWrites, hourlyMs, pageMs, burst20Ms, profileMs, nearMs, followsMs, follows200Ms }));
+      index, dailyMs, minuteMs, minuteWrites, fiveMinuteMs, hourlyMs, pageMs, burst20Ms, profileMs, nearMs, followsMs, follows200Ms }));
   } finally {
     db.sqlite.close();
   }

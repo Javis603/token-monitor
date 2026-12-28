@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { IpcMain, IpcMainInvokeEvent } from 'electron';
+import githubProfileUrl from '../../shared/githubProfileUrl.js';
 import credentialStore from '../../shared/credentialStore.js';
 import { createLeaderboardService, type BoardQuery, type JoinChoice, type Membership, type ServiceOptions } from './service.mts';
 
@@ -14,6 +15,7 @@ type Host = Pick<ServiceOptions, 'url' | 'fetch' | 'openExternal' | 'language' |
   /** Whether a call comes from a page of the App that shows the leaderboard. */
   isOwnPage: (event: IpcMainInvokeEvent) => boolean;
   push: (status: object) => void;
+  onOpened: () => void;
 };
 
 /** Released Apps keep this address, so the service has to go on answering it. */
@@ -34,9 +36,13 @@ export function leaderboardUrl(value: string = SERVICE_URL): string {
   }
 }
 
+function isAccountId(id: unknown): id is number {
+  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
+}
+
 /** A GitHub picture as a data URL: the renderer may not load remote images. */
 async function avatar(request: typeof fetch, id: unknown): Promise<string> {
-  if (!Number.isInteger(id)) return '';
+  if (!isAccountId(id)) return '';
   const response = await request(`https://avatars.githubusercontent.com/u/${id}?s=80&v=4`, { signal: AbortSignal.timeout(15_000) });
   const type = (response.headers.get('content-type') || '').split(';')[0];
   if (!response.ok || !/^image\/(?:png|jpeg|gif|webp)$/.test(type)) return '';
@@ -55,7 +61,7 @@ function readState(file: string): Membership | null {
 }
 
 /** Connects the leaderboard service to the desktop App and its renderer channels. */
-export function connectLeaderboard({ url, userData, fetch: request, ipcMain, openExternal, getCredentialStore, language, localDeviceId, loadDevices, lookupPrice, isOwnPage, push }: Host) {
+export function connectLeaderboard({ url, userData, fetch: request, ipcMain, openExternal, getCredentialStore, language, localDeviceId, loadDevices, lookupPrice, isOwnPage, push, onOpened }: Host) {
   const file = path.join(userData, STATE_FILE);
   const service = url ? createLeaderboardService({
     url, fetch: request, openExternal, language, localDeviceId, loadDevices, lookupPrice,
@@ -79,12 +85,19 @@ export function connectLeaderboard({ url, userData, fetch: request, ipcMain, ope
     refresh: async () => { await service?.refreshAccount(); return currentStatus(); },
     preview: () => service?.preview(),
     // Opening the page sends anything still waiting, so the person sees themselves up to date.
-    opened: () => { void service?.uploadSoon(); },
+    opened: () => {
+      if (!service) return;
+      onOpened();
+      void service.uploadSoon();
+    },
     board: (query: BoardQuery) => service?.board(query),
-    person: (login) => service?.person(String(login)),
+    person: (id, refresh) => isAccountId(id) ? service?.person(id, refresh === true) : undefined,
     avatar: (id) => avatar(request, id),
-    openProfile: (login) => (/^[\w-]{1,50}$/.test(login) ? openExternal(`https://github.com/${login}`) : undefined),
-    join: async (choice?: JoinChoice) => { await service?.join(choice); return currentStatus(); },
+    openProfile: (login) => {
+      const profile = githubProfileUrl(login);
+      if (service && profile) return openExternal(profile);
+    },
+    join: async (choice: JoinChoice) => { await service?.join(choice); return currentStatus(); },
     cancelJoin: () => service?.cancelJoin(),
     setDeviceIncluded: async (source, included) => { await service?.setDeviceIncluded(String(source), included === true); return currentStatus(); },
     setPaused: (paused) => { service?.setPaused(paused === true); return currentStatus(); },
@@ -102,5 +115,9 @@ export function connectLeaderboard({ url, userData, fetch: request, ipcMain, ope
     }
   });
   service?.start();
-  return { usageChanged: () => service?.usageChanged(), stop: () => service?.stop() };
+  return {
+    canInvite: () => service?.status().phase === 'out',
+    usageChanged: () => service?.usageChanged(),
+    stop: () => service?.stop()
+  };
 }

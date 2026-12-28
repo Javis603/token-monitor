@@ -1285,16 +1285,16 @@ test('Ollama hides spending details when that usage item is disabled and keeps s
   assert.doesNotMatch(spendOnly.text, /Credit balance/);
 });
 
-function renderHomeLimitFixture(rows) {
+function renderHomeLimitFixture(rows, settings = {}) {
   const source = fs.readFileSync(path.join(root, 'src/electron/renderer/app.js'), 'utf8');
-  const functions = ['homeModuleShell', 'homeVendorColorsEnabled', 'homeNearBlackColor', 'homeVendorRevealColor', 'homeLimitWindowLabel', 'homeLimitResetText', 'formatHomeLimitWindowValue', 'renderHomeLimitModule'].map((name) => {
+  const functions = ['homeModuleShell', 'homeVendorColorsEnabled', 'homeNearBlackColor', 'homeVendorRevealColor', 'homeLimitWindowLabel', 'homeLimitResetText', 'formatHomeLimitWindowValue', 'renderHomeLimitModule', 'classicHomeLimitWindowLabel', 'renderClassicHomeLimits'].map((name) => {
     const start = source.indexOf(`function ${name}(`);
     return source.slice(start, source.indexOf('\n}\n', start) + 2);
   }).join('\n');
   const context = {
     document: { createElement: (tag) => new FakeElement(tag) }, homeLimitRows: () => rows,
     els: { homePanel: { children: [] } }, pluginContent: null,
-    state: { settings: { homeLimitDisplayMode: 'rows' } }, VIEW_ICON_CLASSES: {}, renderBreakdownChange() {},
+    state: { settings: { homeLimitDisplayMode: 'rows', ...settings } }, VIEW_ICON_CLASSES: {}, renderBreakdownChange() {},
     homeModulePreferencesApi: require('../../src/electron/renderer/homeModulePreferences'),
     t: (key) => i18n.translate('en', key), applyHomeListMark() {}, iconKindFor: () => '',
     limitWindowsView: dockView(), limitProviderPresentationApi: limitPresentationApi,
@@ -1307,6 +1307,100 @@ function renderHomeLimitFixture(rows) {
   vm.runInNewContext(`${functions}\nthis.result = renderHomeLimitModule();`, context);
   return context.result;
 }
+
+test('Home credit bars match the Limits page and keep showing the remaining balance', () => {
+  const { normalizeReading } = require('../../src/electron/plugins/limits');
+  const { homeLimitAccountsForProviders } = require('../../src/electron/renderer/homeOverview');
+  const provider = 'plugin:openai-api-credit:credits';
+  const providerOptions = [{ id: provider, label: 'OpenAI' }];
+  const credit = {
+    kind: 'billing', metric: 'credits', label: 'API credits', creditsDisplay: 'percent',
+    remaining: 160.31, limit: 200, currency: 'USD', boundaryKind: 'expiry',
+    resetsAt: '2030-12-31T00:00:00.000Z'
+  };
+  const cases = [
+    { patch: {}, remainingPercent: 80.155 },
+    { patch: { usedPercent: 99 }, remainingPercent: 80.155 },
+    { patch: { remaining: 0 }, remainingPercent: 0 },
+    { patch: { creditsDisplay: 'balance' }, remainingPercent: null },
+    { patch: { limit: null }, remainingPercent: null },
+    { patch: { limit: 100 }, remainingPercent: null },
+    { patch: { showMeter: false }, remainingPercent: null }
+  ];
+  for (const { patch, remainingPercent } of cases) {
+    const record = normalizeReading({ status: 'ok', windows: [{ ...credit, ...patch }] }, provider);
+    const rows = homeLimitAccountsForProviders({ providers: [record], providerOptions });
+    const amount = balanceDisplay.formatMoney(record.windows[0].remaining, 'USD');
+    for (const showLimitUsed of [false, true]) {
+      const expected = remainingPercent == null ? null : showLimitUsed ? 100 - remainingPercent : remainingPercent;
+      const detail = dockView({ showLimitUsed }).renderProviderWindows(record, '#888888');
+      const detailFill = detail.find('limit-meter-fill');
+      assert.equal(detailFill ? Number(detailFill.style['--bar-scale']) * 100 : null, expected);
+      for (const homeLimitDisplayMode of ['rows', 'bars']) {
+        const home = renderHomeLimitFixture(rows, { showLimitUsed, homeLimitDisplayMode });
+        const track = home.find('home-limit-track');
+        const fill = home.find('limit-meter-fill');
+        const homeFill = track ? Number(track.getAttribute('data-limit-fill'))
+          : fill ? Number(fill.style['--bar-scale']) * 100 : null;
+        assert.equal(home.find('home-list-value').textContent, amount);
+        assert.equal(homeFill, expected, `${homeLimitDisplayMode} layout with ${JSON.stringify(patch)}`);
+      }
+    }
+  }
+});
+
+test('Home prioritizes and highlights exhausted plugin balances without a meter', () => {
+  const { normalizeReading } = require('../../src/electron/plugins/limits');
+  const { homeLimitAccountsForProviders } = require('../../src/electron/renderer/homeOverview');
+  const provider = 'plugin:openai-api-credit:credits';
+  const providerOptions = [{ id: 'codex', label: 'Codex' }, { id: provider, label: 'OpenAI' }];
+  const codex = { provider: 'codex', status: 'ok', windows: [{ kind: 'weekly', remainingPercent: 30 }] };
+
+  for (const meter of [
+    { creditsDisplay: 'balance', limit: 200 },
+    { creditsDisplay: 'percent', limit: null },
+    { creditsDisplay: 'percent', limit: 200, showMeter: false }
+  ]) {
+    const options = (remaining) => ({
+      providers: [codex, normalizeReading({ status: 'ok', windows: [{
+        kind: 'billing', metric: 'credits', label: 'API credits', currency: 'USD', remaining, ...meter
+      }] }, provider)],
+      providerOptions,
+      limit: 1
+    });
+    assert.equal(homeLimitAccountsForProviders(options(1))[0].providerId, 'codex');
+    const rows = homeLimitAccountsForProviders(options(0));
+    assert.equal(rows[0].providerId, provider, JSON.stringify(meter));
+    assert.equal(rows[0].lowestRemaining, 0);
+    for (const homeLimitDisplayMode of ['rows', 'bars', 'text']) {
+      const home = renderHomeLimitFixture(rows, { homeLimitDisplayMode, showHomeLimitBars: true });
+      const amount = home.find('home-list-value');
+      assert.equal(amount.textContent, '$0.00');
+      assert.equal(amount.classList.contains('home-limit-value-critical'), true);
+      assert.equal(home.find('home-limit-track'), null);
+      assert.equal(home.find('limit-meter-fill'), null);
+    }
+  }
+});
+
+test('Home keeps negative plugin balances exhausted and ahead of healthy limits', () => {
+  const { normalizeReading } = require('../../src/electron/plugins/limits');
+  const { homeLimitAccountsForProviders } = require('../../src/electron/renderer/homeOverview');
+  const provider = 'plugin:acme:credits';
+  const providerOptions = [{ id: 'claude', label: 'Claude' }, { id: provider, label: 'Acme' }];
+  const claude = { provider: 'claude', status: 'ok', windows: [{ kind: 'weekly', remainingPercent: 72 }] };
+
+  for (const creditsDisplay of ['percent', 'balance']) {
+    const credit = normalizeReading({ status: 'ok', windows: [{
+      kind: 'billing', metric: 'credits', label: 'Credits', currency: 'USD', remaining: -1, limit: 200, creditsDisplay
+    }] }, provider);
+    const rows = homeLimitAccountsForProviders({ providers: [claude, credit], providerOptions });
+    assert.equal(rows[0].providerId, provider, creditsDisplay);
+    assert.equal(rows[0].lowestRemaining, 0);
+    const home = renderHomeLimitFixture(rows, { homeLimitDisplayMode: 'rows', showHomeLimitBars: true });
+    assert.equal(home.find('home-list-value').classList.contains('home-limit-value-critical'), true);
+  }
+});
 
 test('Home renders Ollama included quota before balance on separate rows with the shared tooltip', () => {
   const { parseOllamaBalance } = require('../../src/shared/providers/ollama/limits');

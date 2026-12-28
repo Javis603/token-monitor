@@ -1,3 +1,4 @@
+import { profilePage } from './profilePage.js';
 import { handleMe } from './account.js';
 import { accountPage, exchangeCode, gitHubCallback, joinedPage, loginPage, requireKey, signOut, webSignIn } from './auth.js';
 import { BOARD_FORMAT, PUBLIC_TAG, rebuildBoards } from './boards.js';
@@ -5,14 +6,24 @@ import { deskPage } from './desk.js';
 import { HttpError, errorResponse, json, networkOf } from './http.js';
 import { reportHeld } from './notify.js';
 import { loadPrices, modelNames, updatePrices } from './prices.js';
-import { getBoard, getMix, getPeople, getPerson, search } from './public.js';
+import { getBoard, getMix, getPeople, getPerson, githubProfile, search } from './public.js';
 import { handleUpload } from './upload.js';
 
 // A read started before a deletion can finish after the purge. Count the read
 // against the minute promised on leaving, including background revalidation.
-function publicCache(started) {
-  const remaining = 60 - Math.ceil((Date.now() - started) / 1000);
+function publicCache(started, builtAt, interval = 60_000) {
+  const now = Date.now();
+  const remaining = 60 - Math.ceil((now - started) / 1000);
   if (remaining <= 0) return {};
+  // A ranking read just before the next publication must not start a new
+  // minute in cache. Never revalidate a previous ranking in the background.
+  if (builtAt !== undefined) {
+    if (!builtAt) return {};
+    // Keep simultaneous readers off D1 while the next build is late.
+    const seconds = Math.floor((builtAt + interval - now) / 1000);
+    const fresh = Math.min(remaining, seconds > 0 ? seconds : 5);
+    return { 'cache-control': `public, max-age=${fresh}, stale-if-error=0`, 'cache-tag': PUBLIC_TAG };
+  }
   const fresh = Math.min(30, remaining);
   // Workers Cache can otherwise serve stale data indefinitely on a failed fill.
   const stale = remaining - fresh;
@@ -28,21 +39,29 @@ const publicRead = (handler) => async ({ url, env, now, part }) => {
   const result = await handler(url, env.LEADERBOARD, now, part);
   // Two readers can return on either side of a rebuild in the same minute.
   // Explicit refreshes keep json()'s no-store default.
-  const headers = url.searchParams.get('refresh') === '1' ? {} : publicCache(now);
+  const interval = part === 'tools' || part === 'models' ? 300_000 : 60_000;
+  const headers = url.searchParams.get('refresh') === '1' ? {} : publicCache(now, result.builtAt, interval);
   if (handler === getBoard && result.builtAt !== null) headers['x-board-format'] = BOARD_FORMAT;
   return json(200, result, headers);
 };
 
+function accountId(part) {
+  const id = Number(part);
+  if (!Number.isSafeInteger(id)) throw new HttpError(404, 'not_found');
+  return id;
+}
+
 // Each address, the methods it takes and what answers it. `part` is what its pattern picks out.
 const ROUTES = [
+  [/^\/github\/([1-9]\d*)$/, 'GET', ({ part, env }) => githubProfile(accountId(part), env.LEADERBOARD)],
   [/^\/login$/, 'GET POST', ({ request, env, now }) => loginPage(request, env, now)],
   [/^\/signin$/, 'GET', ({ request, env, now }) => webSignIn(request, env, now)],
   [/^\/auth\/callback$/, 'GET', ({ request, env, now }) => gitHubCallback(request, env, now)],
   [/^\/joined$/, 'GET', ({ request, env, now }) => joinedPage(request, env, now)],
   [/^\/account$/, 'GET', ({ request, env, ctx, now }) => accountPage(request, env, ctx, '', now)],
   [/^\/account\/(delete|sign-out)$/, 'POST', ({ request, env, ctx, now, part }) => accountPage(request, env, ctx, part, now)],
-  [/^\/review$/, 'GET', ({ request, env, ctx, now }) => deskPage(request, env, ctx, '', now)],
-  [/^\/review\/([\w-]{1,50})$/, 'GET POST', ({ request, env, ctx, now, part }) => deskPage(request, env, ctx, part, now)],
+  [/^\/review$/, 'GET', ({ request, env, ctx, now }) => deskPage(request, env, ctx, null, now)],
+  [/^\/review\/([1-9]\d*)$/, 'GET POST', ({ request, env, ctx, now, part }) => deskPage(request, env, ctx, accountId(part), now)],
   [/^\/v1\/usage$/, 'POST', signedIn(({ request, env, now }, key) => handleUpload(request, env, key, now))],
   [/^\/v1\/token$/, 'POST DELETE', async ({ request, env, now }) => json(200, request.method === 'POST'
     ? await exchangeCode(request, env, now)
@@ -50,7 +69,7 @@ const ROUTES = [
   [/^\/v1\/me$/, 'GET PATCH DELETE', signedIn(({ request, env, ctx }, key) => handleMe(request, env, ctx, key))],
   [/^\/v1\/board$/, 'GET', publicRead(getBoard)],
   [/^\/v1\/people$/, 'GET', publicRead(getPeople)],
-  [/^\/v1\/people\/([a-z\d][a-z\d_-]{0,49})$/i, 'GET', publicRead((_url, db, now, login) => getPerson(login, db, now))],
+  [/^\/v1\/profiles\/([1-9]\d*)$/, 'GET', publicRead((_url, db, now, part) => getPerson(accountId(part), db, now))],
   [/^\/v1\/search$/, 'GET', publicRead(search)],
   [/^\/v1\/(tools|models)$/, 'GET', publicRead((url, db, _now, kind) => getMix(url, db, kind))],
   // Names the App may send as they are; it replaces every other model name first.
@@ -63,6 +82,12 @@ const ROUTES = [
 async function route(request, env, ctx, now) {
   if (request.method === 'OPTIONS') return json(200, {});
   const url = new URL(request.url);
+  if (env.SITE_URL && url.origin === new URL(env.SITE_URL).origin) {
+    if (request.method !== 'GET' && request.method !== 'HEAD') throw new HttpError(405, 'method_not_allowed', { allow: 'GET, HEAD' });
+    return profilePage(url, env, now, () => publicCache(now), request.method);
+  }
+  // Non-website handlers (including sign-in) continue to handle HEAD as GET.
+  if (request.method === 'HEAD') request = new Request(request, { method: 'GET' });
   const [address, methods, handle] = ROUTES.find(([pattern]) => pattern.test(url.pathname)) || [];
   if (!handle) throw new HttpError(404, 'not_found');
   if (!methods.split(' ').includes(request.method)) {
@@ -89,9 +114,8 @@ async function answer(request, env, ctx) {
 
 export default {
   async fetch(request, env, ctx) {
-    if (request.method !== 'HEAD') return answer(request, env, ctx);
-    // Linux can ask for this before it opens the sign-in page.
-    return new Response(null, await answer(new Request(request, { method: 'GET' }), env, ctx));
+    const response = await answer(request, env, ctx);
+    return request.method === 'HEAD' ? new Response(null, response) : response;
   },
   scheduled(controller, env, ctx) {
     if (controller.cron === PRICE_CRON) {

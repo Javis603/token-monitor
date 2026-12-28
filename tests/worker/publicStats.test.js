@@ -14,7 +14,8 @@ test('public stats periods strip every project identity field', async () => {
     sessions: { 'codex:s1': {
       client: 'codex', sessionId: 's1', totalTokens: 1,
       projectId: 'sha256:secret', projectLabel: 'Private-Client', projectPath: '/Users/alice/Private-Client',
-      title: 'Private conversation', preview: 'Private preview', first_user_message: 'Private prompt'
+      title: 'Private conversation', preview: 'Private preview', first_user_message: 'Private prompt',
+      t3ParentThreadId: 'thread-on-another-device'
     } }
   } });
   assert.deepEqual(periods.today.sessions['codex:s1'], { client: 'codex', sessionId: 's1', totalTokens: 1 });
