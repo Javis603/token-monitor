@@ -45,13 +45,14 @@ async function readT3Activities(options = {}, drivers = SESSION_ACTIVITY_PROVIDE
       // lookups. ORDER BY/LIMIT in the subquery lets SQLite defer that work until
       // after sorting, rather than evaluating it for every historical candidate.
       // Join through the request's node and run, never a shared session id.
+      // Newer T3 versions leave the node's provider empty; its run names one.
       const statement = db.prepare(`
         SELECT json_extract(c.payloadJson, '$.nativeThreadRef.nativeId') AS nativeId,
                c.providerStatus, c.runStatus, c.requestedAt, c.completedAt, c.deleted,
                EXISTS (
                  SELECT 1 FROM orchestration_v2_projection_runtime_requests q
                  JOIN orchestration_v2_projection_nodes n ON n.node_id = q.node_id
-                 WHERE n.provider_thread_id = c.providerThreadId AND n.run_id = c.runId
+                 WHERE COALESCE(n.provider_thread_id, c.providerThreadId) = c.providerThreadId AND n.run_id = c.runId
                    AND q.thread_id = c.threadId AND q.status = 'pending' AND q.resolved_at IS NULL
                    AND n.status = 'waiting' AND n.completed_at IS NULL
                    AND q.kind IN (${REQUEST_KINDS.map(() => '?').join(',')})
@@ -65,7 +66,7 @@ async function readT3Activities(options = {}, drivers = SESSION_ACTIVITY_PROVIDE
                CASE WHEN c.runStatus = 'completed' THEN (
                  SELECT MAX(q.resolved_at) FROM orchestration_v2_projection_runtime_requests q
                  JOIN orchestration_v2_projection_nodes n ON n.node_id = q.node_id
-                 WHERE n.provider_thread_id = c.providerThreadId AND n.run_id = c.runId
+                 WHERE COALESCE(n.provider_thread_id, c.providerThreadId) = c.providerThreadId AND n.run_id = c.runId
                    AND q.thread_id = c.threadId AND q.kind = 'user_input'
                    AND q.status IN ('resolved', 'cancelled', 'expired') AND q.resolved_at IS NOT NULL
                    AND json_valid(q.payload_json)

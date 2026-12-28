@@ -456,6 +456,9 @@ test('T3 requests belong to the native provider, current run and server incarnat
   const f = fixture(t);
   f.db.exec("UPDATE orchestration_v2_projection_nodes SET provider_thread_id = 'other'");
   assert.equal((await activity.readT3Activity(f.options)).get(nativeId).state, 'running');
+  // Newer T3 versions leave the node's provider empty; its run still names one.
+  f.db.exec('UPDATE orchestration_v2_projection_nodes SET provider_thread_id = NULL');
+  assert.equal((await activity.readT3Activity(f.options)).get(nativeId).state, 'waiting');
   f.db.exec("UPDATE orchestration_v2_projection_nodes SET provider_thread_id = 'provider', run_id = 'old-run'");
   assert.equal((await activity.readT3Activity(f.options)).get(nativeId).state, 'running');
   f.db.exec("UPDATE orchestration_v2_projection_nodes SET run_id = 'run'; UPDATE orchestration_v2_projection_runtime_requests SET created_at = '2020-01-01T00:00:00Z'");
