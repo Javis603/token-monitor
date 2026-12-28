@@ -181,6 +181,7 @@ const state = {
   flowMode: 'sync',
   // What Live Flow draws from overview.topology, and how many idle sessions it reveals.
   flowView: null,
+  flowOpen: false,
   flowIdleLimit: 0,
   flowTooltipWarmUntil: 0,
   workspaceFlowOffsets: new Map(),
@@ -2960,20 +2961,20 @@ function topologyMoreHtml(graph, hiddenConversations) {
   const fold = (action, label, live = null) => topologyFoldHtml({ kind: 'endpoint', id: 'more', port: 'end:more', action, label, live });
   if (running > 0) {
     const edge = graph.hubToEnd.find((link) => link.to === 'more' && link.active);
-    return fold('reveal', t('dashboard.topology.moreRunning', { count: running }),
+    return fold('open', t('dashboard.topology.moreRunning', { count: running }),
       { accent: displayColor(edge?.color || '#6ab4f0'), phase: Number(edge?.flowPhase || 0) });
   }
   if (revealable > 0) return fold('reveal', t(idleOnly ? 'dashboard.topology.moreIdle' : 'dashboard.topology.more', { count: hidden }));
   return hidden > 0 && isSessionMode ? fold('list', t('dashboard.topology.moreInList', { count: hidden })) : '';
 }
 
-// One switch for the whole chart, on the edge of its frame.
+// On the edge of the frame: down for what its height holds back, up to close whatever is open.
 function renderTopologyToggle(more) {
   const button = els.topologyToggle;
   if (!button) return;
   const expanded = Boolean(more?.expanded);
-  button.classList.toggle('hidden', !more || !(expanded || more.expandable));
-  button.dataset.topoMore = expanded ? 'less' : 'reveal';
+  button.classList.toggle('hidden', !expanded && !more?.squeezed);
+  button.dataset.topoMore = expanded ? 'less' : 'open';
   button.setAttribute('aria-expanded', String(expanded));
   button.setAttribute('aria-label', t(expanded ? 'dashboard.topology.showLess' : 'dashboard.topology.showMore'));
 }
@@ -2990,8 +2991,12 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
     return;
   }
 
-  const graph = modelApi.buildTopologyFlowView(overview.topology, { idleLimit: state.flowIdleLimit, summed: state.flowView?.summed });
+  const graph = modelApi.buildTopologyFlowView(overview.topology, {
+    open: state.flowOpen, idleLimit: state.flowIdleLimit, summed: state.flowView?.summed
+  });
   state.flowView = graph;
+  // Once nothing needs the room, new work must not reopen the chart by itself.
+  if (!graph.more.expanded) Object.assign(state, { flowOpen: false, flowIdleLimit: 0 });
   renderTopologyToggle(graph.more);
   const isSessionMode = graph.mode === 'sessions';
   // The subagent column narrows every card, so totals move under the name.
@@ -6384,7 +6389,7 @@ function previewTopologyNode(ev) {
   }, 350);
 }
 
-// The first batch opens the flow, and each further one adds idle sessions to it.
+// Idle sessions unfold a batch at a time; opening the flow for running ones adds none.
 const TOPOLOGY_IDLE_BATCH = 12;
 
 function handleTopologyMore(more) {
@@ -6400,7 +6405,8 @@ function handleTopologyMore(more) {
     els.workPanel?.closest('.dash-work-col')?.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
     return;
   }
-  state.flowIdleLimit = action === 'less' ? 0 : state.flowIdleLimit + TOPOLOGY_IDLE_BATCH;
+  state.flowOpen = action !== 'less';
+  if (action !== 'open') state.flowIdleLimit = action === 'less' ? 0 : state.flowIdleLimit + TOPOLOGY_IDLE_BATCH;
   state.motion = 'update';
   render();
 }

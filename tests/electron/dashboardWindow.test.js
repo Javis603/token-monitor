@@ -6253,7 +6253,7 @@ test('session focus rings stay inside the scrollable session list', () => {
   assert.ok(css.indexOf('.dash-work-list > .dash-session-row:focus-visible') > css.indexOf('.dash-drawer-member-row\n):focus-visible'));
 });
 
-test('one button opens and closes the whole Live Flow', () => {
+test('the Live Flow arrow opens what the frame holds back and closes everything', () => {
   const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
   const button = { hidden: false, dataset: {}, setAttribute: (name, value) => { button[name] = value; },
     classList: { toggle: (_name, on) => { button.hidden = on; } } };
@@ -6263,9 +6263,9 @@ test('one button opens and closes the whole Live Flow', () => {
     context.renderTopologyToggle(more);
     return button.hidden ? 'hidden' : [button.dataset.topoMore, button['aria-expanded'], button['aria-label'].split('.').pop()].join(' ');
   };
-  assert.equal(show({ expanded: false, expandable: true }), 'reveal false showMore');
-  assert.equal(show({ expanded: true, expandable: false }), 'less true showLess', 'an opened flow can always be closed');
-  assert.equal(show({ expanded: false, expandable: false }), 'hidden');
+  assert.equal(show({ expanded: false, squeezed: true }), 'open false showMore');
+  assert.equal(show({ expanded: true, squeezed: false }), 'less true showLess', 'an opened flow can always be closed');
+  assert.equal(show({ expanded: false, squeezed: false }), 'hidden', 'folded idle sessions have their own card');
   assert.equal(show(null), 'hidden', 'and the 2D and 3D views have no use for it');
 });
 
@@ -6274,7 +6274,7 @@ test('folded Live Flow cards open the parent details or unfold idle sessions in 
   const parent = { key: 'claude:a' };
   const opened = [];
   const context = {
-    state: { flowIdleLimit: 0, flowView: { endpoints: [{ id: 'codex:b', raw: {} }, { id: 'claude:a', raw: parent }] } },
+    state: { flowOpen: false, flowIdleLimit: 0, flowView: { endpoints: [{ id: 'codex:b', raw: {} }, { id: 'claude:a', raw: parent }] } },
     openDrawer: (request) => opened.push(request), render() {}
   };
   vm.runInNewContext(js.slice(js.indexOf('const TOPOLOGY_IDLE_BATCH'), js.indexOf('\nfunction leaveTopologyNode(')), context);
@@ -6283,9 +6283,12 @@ test('folded Live Flow cards open the parent details or unfold idle sessions in 
   assert.equal(opened.length, 1);
   assert.equal(opened[0].session, parent);
   assert.equal(context.state.flowIdleLimit, 0);
+  const flow = () => [context.state.flowOpen, context.state.flowIdleLimit];
+  press('open');
+  assert.deepEqual(flow(), [true, 0], 'opening for running sessions unfolds no idle ones');
   press('reveal', 'more');
-  assert.equal(context.state.flowIdleLimit, 12);
+  assert.deepEqual(flow(), [true, 12]);
   press('less');
-  assert.equal(context.state.flowIdleLimit, 0);
+  assert.deepEqual(flow(), [false, 0]);
   assert.equal(opened.length, 1);
 });

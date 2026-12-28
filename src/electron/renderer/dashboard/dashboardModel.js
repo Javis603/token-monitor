@@ -3023,13 +3023,12 @@
    * the running ones too when that alone does not make them fit the frame.
    *
    * @param {any[]} nodes
-   * @param {boolean} expanded
    */
-  function compactFlowNodes(nodes, expanded) {
+  function compactFlowNodes(nodes) {
     if (nodes.length <= FLOW_FULL_CARDS) return nodes;
     const active = nodes.filter((node) => node.activeSessionCount > 0).length;
     const height = active * FLOW_NODE_HEIGHT + (nodes.length - active) * FLOW_NODE_LINE_HEIGHT;
-    const dense = !expanded && height > FLOW_FULL_CARDS * FLOW_NODE_HEIGHT + FLOW_NODE_LINE_HEIGHT;
+    const dense = height > FLOW_FULL_CARDS * FLOW_NODE_HEIGHT + FLOW_NODE_LINE_HEIGHT;
     return nodes.map((node) => ({ ...node, compact: dense || !(node.activeSessionCount > 0) }));
   }
 
@@ -3037,8 +3036,11 @@
    * Narrows the full topology to what fits Live Flow's frame: what is running, then
    * the most recent sessions and workspaces and the idle devices, up to four cards.
    * Only more than four running ones shrink to one line, never an idle card beside
-   * them. The rest folds into one card, linked as `more`. `idleLimit` opens the flow:
-   * it draws every live session and device, and that many more sessions.
+   * them. The rest folds into one card, linked as `more`.
+   *
+   * `open` lifts what the frame's height holds back: every running session and every
+   * device is drawn, and in full. `idleLimit` adds that many more sessions in one line,
+   * which outgrows the frame, so it opens the flow too. Neither ever shrinks a card.
    *
    * Subagents branch off their parent. Finished ones fold into `more:<session>`, and
    * when the column would outgrow the frame, that card holds all of them. Device
@@ -3046,7 +3048,7 @@
    * delegated tasks is named beside those subagents instead.
    *
    * @param {any} graph
-   * @param {{ idleLimit?: number, summed?: boolean }} [options] `summed` is the last view's own value
+   * @param {{ open?: boolean, idleLimit?: number, summed?: boolean }} [options] `summed` is the last view's own value
    */
   function buildTopologyFlowView(graph, options = {}) {
     const allDevices = graph?.devices || [];
@@ -3057,22 +3059,18 @@
     const requested = Math.max(0, Math.floor(n(options.idleLimit)));
     const sessionMode = graph?.mode !== 'tools';
 
-    const expanded = requested > 0;
+    const open = options.open === true || requested > 0;
 
     const liveIds = new Set(allEndpoints.filter((/** @type {any} */ ep) => sessionMode && (ep.isActive || ep.activityState === 'ended'))
       .map((/** @type {any} */ ep) => ep.id));
     const running = allEndpoints.filter((/** @type {any} */ ep) => ep.isActive);
-    const lead = !expanded ? running.slice(0, FLOW_SESSION_LIMIT)
-      : sessionMode ? allEndpoints.filter((/** @type {any} */ ep) => liveIds.has(ep.id)) : allEndpoints.slice(0, FLOW_NODE_LIMIT);
-    const primaryIds = new Set(lead.map((/** @type {any} */ ep) => ep.id));
+    const primaryIds = new Set((open ? running : running.slice(0, FLOW_SESSION_LIMIT)).map((/** @type {any} */ ep) => ep.id));
     for (const ep of allEndpoints) if (primaryIds.size < FLOW_FULL_CARDS) primaryIds.add(ep.id);
     const primary = allEndpoints.filter((/** @type {any} */ ep) => primaryIds.has(ep.id));
     const rest = allEndpoints.filter((/** @type {any} */ ep) => !primaryIds.has(ep.id));
     const extra = rest.length - requested === 1 ? rest.length : requested;
     const shownEndpoints = [...primary, ...rest.slice(0, extra)];
-    const dense = !expanded && running.length > FLOW_FULL_CARDS;
-    /** @param {any} ep */
-    const isCompact = (ep) => (ep.isActive ? dense : !primaryIds.has(ep.id) || primary.length > FLOW_FULL_CARDS);
+    const dense = !open && running.length > FLOW_FULL_CARDS;
 
     /** @type {any[]} */
     const subagents = [];
@@ -3096,7 +3094,7 @@
     }
     const summed = subagentRows > (options.summed ? FLOW_SUBAGENT_RETURN : FLOW_SUBAGENT_ROOM);
     const endpoints = shownEndpoints.map((/** @type {any} */ ep) => {
-      const compact = isCompact(ep);
+      const compact = dense || !primaryIds.has(ep.id);
       if (!liveIds.has(ep.id)) return { ...ep, compact, branches: 0, foldedBranches: 0 };
       const branch = /** @type {ReturnType<typeof flowSubagents>} */ (branchById.get(ep.id));
       // A session with one row gains nothing from a summary, so it keeps the name.
@@ -3178,15 +3176,15 @@
     // A workspace can also be live through a device whose sessions are not listed here.
     const wanted = [
       ...allHubs.filter((/** @type {any} */ hub) => hub.activeSessionCount > 0 && !hub.delegatedOnly).map((/** @type {any} */ hub) => hub.id),
-      ...hubToEnd.filter((/** @type {any} */ edge) => sessionMode ? edge.current : expanded).map((/** @type {any} */ edge) => edge.from)
+      ...hubToEnd.filter((/** @type {any} */ edge) => sessionMode ? edge.current : open).map((/** @type {any} */ edge) => edge.from)
     ];
-    for (const id of wanted) if (expanded || hubIds.size < FLOW_NODE_LIMIT) hubIds.add(id);
+    for (const id of wanted) if (open || hubIds.size < FLOW_NODE_LIMIT) hubIds.add(id);
     const spareHubs = allHubs.filter((/** @type {any} */ hub) => !hub.delegatedOnly && !hub.helperOnly && !hubIds.has(hub.id));
     if (sessionMode) {
       const rank = (/** @type {any} */ hub) => (hub.recentRank < 0 ? Infinity : hub.recentRank);
       spareHubs.sort((/** @type {any} */ a, /** @type {any} */ b) => (rank(a) === rank(b) ? 0 : rank(a) - rank(b)));
     }
-    const hubFloor = sessionMode || !expanded ? FLOW_FULL_CARDS : FLOW_NODE_LIMIT + extra;
+    const hubFloor = FLOW_FULL_CARDS + (sessionMode ? 0 : extra);
     const filledHubIds = new Set(spareHubs.slice(0, Math.max(0, hubFloor - hubIds.size)).map((/** @type {any} */ hub) => hub.id));
     const hubs = allHubs.filter((/** @type {any} */ hub) => hubIds.has(hub.id) || filledHubIds.has(hub.id));
     const shownHubIds = new Set(hubs.map((/** @type {any} */ hub) => hub.id));
@@ -3231,16 +3229,18 @@
       ...endpoints.flatMap((/** @type {any} */ ep) => ep.ownDeviceIds || ep.memberDeviceIds || []),
       ...devRoutes.filter(isCurrentRoute).map((/** @type {any} */ edge) => edge.from)
     ];
-    for (const id of wantedDevices) if (expanded || deviceIds.size < FLOW_NODE_LIMIT) deviceIds.add(id);
+    for (const id of wantedDevices) if (open || deviceIds.size < FLOW_NODE_LIMIT) deviceIds.add(id);
     // Quiet devices fill the column like the other two, on whatever routes are drawn.
     const quietDevices = allDevices.filter((/** @type {any} */ device) => !deviceIds.has(device.id) && !device.helperOnly);
-    const filledDeviceIds = new Set(quietDevices.slice(0, expanded ? Infinity : Math.max(0, FLOW_FULL_CARDS - deviceIds.size))
+    const filledDeviceIds = new Set(quietDevices.slice(0, open ? Infinity : Math.max(0, FLOW_FULL_CARDS - deviceIds.size))
       .map((/** @type {any} */ device) => device.id));
     let devices = allDevices.filter((/** @type {any} */ device) => deviceIds.has(device.id) || filledDeviceIds.has(device.id));
     if (devices.length === 0) devices = allDevices.slice(0, FLOW_FULL_CARDS);
     const shownDeviceIds = new Set(devices.map((/** @type {any} */ device) => device.id));
     const devToHub = devRoutes.filter((/** @type {any} */ edge) => shownDeviceIds.has(edge.from)
       && (isCurrentRoute(edge) || (filledDeviceIds.has(edge.from) && !edge.helperOnly)));
+
+    const [deviceCards, hubCards] = open ? [devices, hubs] : [compactFlowNodes(devices), compactFlowNodes(hubs)];
 
     const totals = {
       devices: Math.max(devices.length, n(graph?.totals?.devices)),
@@ -3249,8 +3249,8 @@
     };
     return {
       ...graph,
-      devices: compactFlowNodes(devices, expanded),
-      hubs: compactFlowNodes(hubs, expanded),
+      devices: deviceCards,
+      hubs: hubCards,
       endpoints,
       subagents,
       devToHub,
@@ -3264,8 +3264,11 @@
         hidden: totals.endpoints - endpoints.length,
         revealable: allEndpoints.length - endpoints.length,
         running: running.filter((/** @type {any} */ ep) => !endpointIds.has(ep.id)).length,
-        expanded,
-        expandable: allEndpoints.length > endpoints.length || wanted.some((id) => !shownHubIds.has(id))
+        // Whether being open still draws anything the frame would not.
+        expanded: open && (running.length > FLOW_FULL_CARDS || rest.length > 1 && requested > 0
+          || devices.length > FLOW_FULL_CARDS || hubs.length > FLOW_FULL_CARDS),
+        // Whether the frame's height holds anything back. Folded idle sessions do not count.
+        squeezed: dense || [...deviceCards, ...hubCards].some((card) => card.compact) || wanted.some((id) => !shownHubIds.has(id))
           || quietDevices.length > filledDeviceIds.size || wantedDevices.some((id) => !deviceIds.has(id))
       }
     };

@@ -3147,21 +3147,21 @@ test('buildTopologyFlowView keeps live and just-finished sessions on their own r
   assert.deepEqual(view.devices.map((device) => device.id), ['mac', 'pc'], 'a device without sessions still has its card');
   assert.equal(view.devToHub.length, 4);
   assert.equal(view.endpoints.some((ep) => ep.compact), false);
-  assert.deepEqual(view.more, { hidden: 29, revealable: 29, running: 0, expanded: false, expandable: true });
+  assert.deepEqual(view.more, { hidden: 29, revealable: 29, running: 0, expanded: false, squeezed: false });
   assert.equal(graph.endpoints.length, 33, 'the full topology stays intact');
   assert.equal(view.hubToEnd.some((edge) => edge.to === 'more'), false, 'no drawn workspace leads to the folded sessions');
 
   const revealed = model.buildTopologyFlowView(graph, { idleLimit: 12 });
   assert.equal(revealed.endpoints.length, 16);
   assert.equal(revealed.endpoints.filter((ep) => ep.compact).length, 12, 'revealed idle sessions are one-line cards');
-  assert.deepEqual(revealed.more, { hidden: 17, revealable: 17, running: 0, expanded: true, expandable: true });
+  assert.deepEqual(revealed.more, { hidden: 17, revealable: 17, running: 0, expanded: true, squeezed: false });
 });
 
 test('buildTopologyFlowView fills a quiet flow with recent sessions and workspaces', () => {
   const view = model.buildTopologyFlowView(flowFixture({ live: 1, idle: 9 }));
   assert.deepEqual(view.endpoints.map((ep) => ep.id), ['running-0', 'idle-0', 'idle-1', 'idle-2']);
   assert.equal(view.endpoints.some((ep) => ep.compact), false);
-  assert.deepEqual(view.more, { hidden: 6, revealable: 6, running: 0, expanded: false, expandable: true });
+  assert.deepEqual(view.more, { hidden: 6, revealable: 6, running: 0, expanded: false, squeezed: false });
 
   // Four live sessions in one workspace leave room for the ones the fold card holds.
   // The most recent of those come first, however large an older workspace is.
@@ -3291,9 +3291,21 @@ test('buildTopologyFlowView keeps its rules on random flows', () => {
     assert.ok(running.length > 4 || view.endpoints.every((ep) => !ep.isActive || !ep.compact), at('an idle session never shrinks a running one'));
     assert.equal(view.more.running, running.filter((ep) => !endpointIds.includes(ep.id)).length, at('folded running sessions are counted'));
 
-    const opened = model.buildTopologyFlowView(topology, { idleLimit: 12 });
-    assert.ok(running.every((ep) => opened.endpoints.some((card) => card.id === ep.id && !card.compact)), at('opened, every running session is drawn in full'));
-    assert.equal(opened.devices.length, eligible.length, at('opened, every device is drawn'));
+    const cards = (flow) => ['devices', 'hubs', 'endpoints'].map((column) => flow[column].map((card) => `${card.id}${card.compact ? ' small' : ''}`));
+    const opened = model.buildTopologyFlowView(topology, { open: true });
+    const idle = (flow) => flow.endpoints.filter((ep) => !ep.isActive).length;
+    assert.equal(idle(opened), idle(view), at('opening for running sessions adds no idle one'));
+    if (!view.more.squeezed || !opened.more.expanded) assert.deepEqual(cards(opened), cards(view), at('without the arrow nothing is held back'));
+    const unfolded = model.buildTopologyFlowView(topology, { idleLimit: 12 });
+    if (!unfolded.more.expanded) assert.deepEqual(cards(unfolded), cards(view), at('a flow that counts as closed looks closed'));
+    for (const flow of [opened, unfolded]) {
+      assert.ok(running.every((ep) => flow.endpoints.some((card) => card.id === ep.id && !card.compact)), at('opened, every running session is drawn in full'));
+      assert.equal(flow.devices.length, eligible.length, at('opened, every device is drawn'));
+      for (const column of ['devices', 'hubs', 'endpoints']) {
+        const small = new Set(flow[column].filter((card) => card.compact).map((card) => card.id));
+        assert.ok(view[column].every((card) => card.compact || !small.has(card.id)), at(`opening never shrinks a card in ${column}`));
+      }
+    }
   }
 });
 
@@ -3350,12 +3362,13 @@ test('buildTopologyFlowView shows recent sessions when nothing is live, and coun
   assert.equal(crowded.endpoints.length, 7);
   assert.deepEqual([crowded.more.hidden, crowded.more.running], [14, 11]);
   assert.deepEqual(crowded.hubToEnd.filter((edge) => edge.to === 'more').map((edge) => edge.active), [true], 'the fold card is lit by the live work it holds');
-  const opened = model.buildTopologyFlowView(crowd, { idleLimit: 1 });
-  assert.equal(opened.endpoints.filter((ep) => ep.isActive && !ep.compact).length, 18, 'opened, every live session is drawn in full');
+  const opened = model.buildTopologyFlowView(crowd, { open: true });
+  assert.deepEqual(opened.endpoints.map((ep) => [ep.isActive, ep.compact]), Array(18).fill([true, false]), 'opened, it draws every running session in full and no idle one');
+  assert.deepEqual([crowded.more.squeezed, opened.more.expanded, opened.more.hidden], [true, true, 3]);
 
   const single = model.buildTopologyFlowView(flowFixture({ live: 5, idle: 1 }));
   assert.equal(single.endpoints.length, 6, 'one leftover session is drawn, not folded');
-  assert.deepEqual(single.more, { hidden: 0, revealable: 0, running: 0, expanded: false, expandable: false });
+  assert.deepEqual(single.more, { hidden: 0, revealable: 0, running: 0, expanded: false, squeezed: true });
 
   // Past the topology's own cap the remainder is only in the session list.
   const all = model.buildTopologyFlowView(flowFixture({ idle: 60 }), { idleLimit: 48 });
