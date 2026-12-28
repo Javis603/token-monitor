@@ -334,18 +334,19 @@
    * @param {number | null} id Only a contiguous page can supply neighbours.
    * @param {(version: number) => Promise<any>} refreshList
    * @param {(force: boolean) => Promise<any>} readNear
-   * @param {boolean} [canRetry]
+   * @param {boolean} [canRetryNear]
    */
-  async function withNearby(board, id, refreshList, readNear, canRetry = true) {
+  async function withNearby(board, id, refreshList, readNear, canRetryNear = true) {
     const local = id && nearbyFromPage(board, id);
     if (local) return { ...board, near: local.rows, nearComplete: local.complete };
     let mine;
     try {
       mine = await readNear(false);
-      if (canRetry && mine.version > board.version) {
+      // Even a cache bypass can precede a publication seen by the later rank read.
+      if (mine.version > board.version) {
         const refreshed = await refreshList(mine.version);
         if (refreshed.version >= board.version) board = refreshed;
-      } else if (canRetry && mine.version < board.version) mine = await readNear(true);
+      } else if (canRetryNear && mine.version < board.version) mine = await readNear(true);
       if (mine.version !== undefined && mine.version === board.version) {
         return { ...board, near: mine.rows, nearComplete: true };
       }
@@ -717,7 +718,7 @@
           if (boardVisible() && (scope !== 'near' || key !== `${place}|all` || !board.nearComplete)) void loadBoard();
         }
         if ((sibling.builtAt || 0) < board.builtAt) sibling.at = 0;
-        if (key === `${place}|near` && sibling.nearFailed && sibling.version === board.version) {
+        if (key === `${place}|near` && sibling.nearFailed && sibling.version === board.version && hasRanking(board)) {
           Object.assign(sibling, { near: board.rows, nearFailed: false });
           if (other === boardKey() && page === 'board') paint();
         }

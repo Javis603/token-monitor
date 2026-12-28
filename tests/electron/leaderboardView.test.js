@@ -1021,6 +1021,26 @@ test('a queued Following refresh failure leaves All pagination usable after reop
   assert.doesNotMatch(page.panel.textContent, /errorUnavailable/);
 });
 
+test('a retired Nearby refresh cannot turn a failed All rank into not ranked', async t => {
+  const page = await openBoard(t, { me: 80 });
+  const pending = Promise.withResolvers();
+  const select = index => page.panel.querySelector('.leaderboard-scopes').children[index].fire('click');
+  select(1);
+  page.respond = () => pending.promise;
+  const refreshing = page.view.refresh();
+  select(0);
+  page.respond = ({ scope, rows }) => {
+    if (scope === 'near') throw new Error('offline');
+    return { version: 3, builtAt: page.time, people: 120, rows };
+  };
+  await page.view.refresh();
+  assert.ok(page.headline.querySelector('.leaderboard-retry'));
+  pending.reject(new Error('offline'));
+  await refreshing;
+  assert.doesNotMatch(page.headline.textContent, /notRanked/);
+  assert.ok(page.headline.querySelector('.leaderboard-retry'));
+});
+
 test('a late Nearby success repaints the failed rank after switching back to All', async (t) => {
   const pending = Promise.withResolvers();
   const page = await openBoard(t, { me: 80, respond: ({ scope, rows }) => {
@@ -1145,6 +1165,24 @@ for (const fails of [false, true]) {
   });
 }
 
+test('a manual refresh corrects All once when Nearby sees a newer publication', async t => {
+  const page = await openBoard(t, { me: 80 });
+  const before = page.reads.length;
+  let first = true;
+  page.respond = ({ scope, rows }) => {
+    if (first) {
+      first = false;
+      return { version: 3, builtAt: page.time, people: 120, rows };
+    }
+    return { version: 4, builtAt: page.time, people: 119, rows: scope === 'near' ? rows : rows.slice(1) };
+  };
+  await page.view.refresh();
+  assert.deepEqual(page.reads.slice(before), [['all', true], ['near', true], ['all', true]]);
+  assert.match(page.rows()[0].textContent, /dev-2/);
+  assert.ok(page.panel.querySelector('.leaderboard-pin'));
+  assert.equal(page.panel.querySelector('.leaderboard-retry'), null);
+});
+
 test('a successful Nearby correction clears a previous list error even if Retry fails later', async t => {
   const initialRank = Promise.withResolvers();
   const retry = Promise.withResolvers();
@@ -1154,7 +1192,8 @@ test('a successful Nearby correction clears a previous list error even if Retry 
       if (!refresh) await initialRank.promise;
       return { version: refresh ? 4 : 5, builtAt: 1e6, people: 119, rows };
     }
-    if (refresh && ++refreshes === 2) await retry.promise;
+    if (refresh && ++refreshes === 2) throw new Error('correction failed');
+    if (refresh && refreshes === 3) await retry.promise;
     if (refreshes < 2) return { version: 2 + refreshes, builtAt: 1e6, people: 120, rows };
     return { version: 5, builtAt: 1e6, people: 119, rows: offset ? rows : rows.slice(1) };
   } });
