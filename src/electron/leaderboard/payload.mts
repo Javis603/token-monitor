@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import clientCatalog from '../../shared/clientCatalog.js';
+import { normalizeTokscaleClientName } from '../../shared/history.js';
 
 // Turns the History the App already keeps for each device into the numbers the
 // leaderboard accepts. Nothing here reads sessions, projects, titles or names: a
@@ -95,9 +96,15 @@ export function buildDay(day: HistoryDay, publicModel: PublicModel): Day {
   const models: Rows = Object.create(null);
   const complete = day.tokenComponentsAvailable === true;
   const row = (value: Usage) => [...parts(value, complete), count(Number(value.cost) * 1e6)];
-  for (const [tool, value] of Object.entries(day.perClient || {})) {
+  // Per-device History can retain older IDs even after the Hub has folded
+  // them in its aggregate. Only catalog IDs may leave this device.
+  for (const [rawTool, value] of Object.entries(day.perClient || {})) {
+    const id = normalizeTokscaleClientName(rawTool);
+    // Tokscale uses cc-mirror/<variant> and older snapshots used a dash.
+    // The private variant name can mention an unrelated tool.
+    const tool = id && /^cc-mirror[/-][a-z0-9][a-z0-9._-]*$/.test(id) ? 'claude' : id;
     const next = [...row(value), count(value.messages)];
-    if (next[0] || next[6]) add(tools, TOOLS.has(tool) ? tool : OTHER, next);
+    if (next[0] || next[6]) add(tools, tool && TOOLS.has(tool) ? tool : OTHER, next);
   }
   for (const [model, value] of Object.entries(day.perModel || {})) {
     const next = row(value);

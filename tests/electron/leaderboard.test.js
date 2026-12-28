@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const test = require('node:test');
-const { deviceSource, markSent, planUpload } = require('../../src/electron/leaderboard/payload.mts');
+const { buildDay, deviceSource, markSent, planUpload } = require('../../src/electron/leaderboard/payload.mts');
 const { createLeaderboardService } = require('../../src/electron/leaderboard/service.mts');
 const { ORIGIN, createService, load } = require('../helpers/leaderboard');
 
@@ -16,10 +16,13 @@ const historyDay = (date, tokens, model = 'gpt-6.1-sol') => ({
 const deviceHistory = (deviceId, ...daily) => ({ deviceId, displayName: `${deviceId} name`, historyAvailable: true, history: { daily } });
 
 // The App's service talking to the real leaderboard code, with a scripted browser.
-async function createApp(t, { devices, browser, prices = {}, key = '' } = {}) {
+async function createApp(t, { devices, browser, prices = {}, key = '', previous } = {}) {
   // Noon on this computer, so 23 December is today in every time zone.
-  const server = await createService(t, { now: new Date(2026, 11, 23, 12).toISOString() });
-  const store = { key, state: null, devices, deviceId: 'laptop', requests: [], reads: [], lookups: [], finish: finishInBrowser };
+  const server = previous?.server ?? await createService(t, { now: new Date(2026, 11, 23, 12).toISOString() });
+  const store = {
+    key: previous?.store.key ?? key, state: previous?.store.state ?? null,
+    devices, deviceId: 'laptop', requests: [], reads: [], lookups: [], finish: finishInBrowser
+  };
   const timers = new Map();
   let nextTimer = 1;
   async function finishInBrowser(url, user = { id: 1, login: 'ann', name: 'Ann' }) {
@@ -425,6 +428,56 @@ test('an internal model name goes out as the public model only when that explain
   assert.deepEqual(days.find(({ date }) => date === day.date).models, daily[1].models);
   assert.deepEqual(Object.keys(days.find(({ date }) => date === synced.date).models), ['gemini-4-neon']);
   assert.deepEqual(store.lookups, ['gemini-4-neon-control', 'acme-review', 'acme-llm', 'acme-bot'], 'once per unknown name with a cost');
+});
+
+test('leaderboard groups CC Mirror variants without guessing from product names or changing device history', () => {
+  const ids = ['cc-mirror/kimi-code', 'cc-mirror/codex.test', 'cc-mirror-demo', 'kimi', 'codex',
+    'antigravity-extension', 'private-claude-proxy', 'cc-mirror/'];
+  const day = historyDay('2026-09-01', ids.length * 100);
+  day.perClient = Object.fromEntries(ids.map(id => [id, { tokens: 100, messages: 1, ...PARTS }]));
+  const original = structuredClone(day);
+  const { tools } = buildDay(day, model => model);
+  assert.deepEqual(Object.fromEntries(Object.entries(tools).map(([id, row]) => [id, row[0]])),
+    { claude: 300, kimi: 100, codex: 100, antigravity: 100, other: 200 });
+  assert.deepEqual(day, original);
+});
+
+test('startup replaces a previously uploaded other row when device history still has the tool IDs', async (t) => {
+  const day = historyDay('2026-09-01', 600);
+  const usage = { tokens: 100, messages: 1, cost: 0.1, ...PARTS };
+  const devices = (perClient) => [deviceHistory('laptop', { ...day, perClient }, historyDay('2026-12-23', 200))];
+  // Reproduce the previous payload and saved hashes, including the unchanged day.
+  const previous = await createApp(t, { devices: devices({
+    claude: usage, other: { tokens: 500, messages: 5, cost: 0.5, outputTokens: 50, cacheReadTokens: 250, unclassifiedTokens: 0 }
+  }) });
+  await previous.app.join();
+  await previous.runTimer();
+  const before = (await previous.server.call('GET', '/v1/profiles/1')).body;
+  assert.equal(before.tools.find(row => row.name === 'other').tokens, 500);
+  previous.app.stop();
+  previous.server.advance(300);
+  const { app, store, server, runTimer } = await createApp(t, { previous, devices: devices({
+    claude: usage, 'cc-mirror/private-kimi': usage, 'antigravity-cli': usage,
+    micode: usage, kilocode: usage, 'private-claude-proxy': usage
+  }) });
+  app.start();
+  await runTimer();
+  const uploads = () => store.requests.filter(request => request.path === '/v1/usage');
+  assert.equal(uploads().length, 1);
+  const { days } = uploads()[0].body.sources[0];
+  assert.deepEqual(days.map(row => row.date), [day.date]);
+  assert.deepEqual(days[0].tools.claude, [200, 20, 100, 0, 0, 200000, 2]);
+  assert.deepEqual(Object.keys(days[0].tools), ['antigravity', 'claude', 'kilo', 'mimo', 'other']);
+  assert.deepEqual((await app.preview())[0].daily[0], days[0]);
+  const profile = (await server.call('GET', '/v1/profiles/1')).body;
+  assert.deepEqual(profile.totals, before.totals);
+  await server.rebuild();
+  const { rows } = (await server.call('GET', '/v1/tools?period=all')).body;
+  assert.deepEqual(Object.fromEntries(rows.map(row => [row.name, row.tokens])),
+    { antigravity: 100, claude: 200, codex: 200, kilo: 100, mimo: 100, other: 100 });
+  app.usageChanged();
+  await runTimer();
+  assert.equal(uploads().length, 1);
 });
 
 test('only changed days are sent, at the pace the service asks for', async (t) => {
