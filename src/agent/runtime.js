@@ -45,6 +45,7 @@ async function runAgentOnce(options = {}, deps = {}) {
   const usageOptions = {
     ...(options.usageOptions || {}),
     awaitInitialAmpSync: true,
+    awaitWslScan: true,
     onError(error, reason) {
       originalUsageError?.(error, reason);
       if (!usageSettled) {

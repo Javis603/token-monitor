@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const childProcess = require('node:child_process');
+const { EventEmitter } = require('node:events');
 const test = require('node:test');
 
 const {
@@ -11,8 +12,10 @@ const {
   wslUsageHomes,
   homeHasData,
   detectWslClientsAsync,
-  collectWslUsage
+  collectWslUsage,
+  createWslRefresh
 } = require('../../src/shared/wslUsage');
+const { createLiveSubprocessTable, trackLiveSubprocesses } = require('../../src/shared/subprocessTermination');
 
 test('homeHasData returns the client ids whose markers are present', () => {
   const home = '\\\\wsl$\\Ubuntu\\home\\u';
@@ -344,7 +347,7 @@ for (const encoding of ['utf16le', 'utf8']) {
     t.mock.method(childProcess, 'execFile', (cmd, args, options, callback) => {
       const bytes = stdout(cmd, args, options);
       queueMicrotask(() => callback(null, bytes));
-      return {};
+      return new EventEmitter();
     });
     const readdirSync = (dir) => dir === homeRoot ? ['alice'] : [];
     const existsSync = (file) => file === `${home}\\.claude\\projects`;
@@ -591,3 +594,113 @@ test('detectWslClientsAsync probes requested clients asynchronously in a single 
   assert.equal(checkedPaths.filter((p) => p.endsWith('\\.hermes')).length, 1);
   assert.equal(checkedPaths.some((p) => p.includes('\\.claude\\')), false);
 });
+
+test('the WSL grace timer expires during asynchronous home discovery', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const gate = Promise.withResolvers();
+  const sync = t.mock.method(childProcess, 'execFileSync', () => Buffer.from('Ubuntu'));
+  t.mock.method(childProcess, 'execFile', (cmd, args, options, callback) => {
+    queueMicrotask(() => callback(null, Buffer.from('Ubuntu')));
+    return new EventEmitter();
+  });
+  let reading = false;
+  const refresh = require('../../src/shared/wslUsage').createWslRefresh(
+    request => collectWslUsage(request, {
+      platform: 'win32',
+      readdirSync: () => [], existsSync: () => false,
+      readdir: async () => { reading = true; await gate.promise; return []; },
+      exists: async () => false
+    }), () => {}, assert.fail
+  );
+  const read = refresh.read('day', { clients: 'claude' }, false);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(1000);
+  try {
+    assert.equal(sync.mock.callCount(), 0);
+    assert.ok(reading);
+    assert.equal(await read, null);
+    assert.equal(refresh.ready, false);
+  } finally {
+    gate.resolve();
+    await refresh.whenIdle();
+  }
+  assert.ok(refresh.fullDue);
+});
+
+for (const command of ['reg', 'wsl.exe']) {
+  for (const ending of ['close', 'unconfirmed termination']) {
+    test(`cancelling ${command} discovery holds the replacement until ${ending}`, async t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const table = createLiveSubprocessTable();
+      trackLiveSubprocesses(table);
+      t.after(() => trackLiveSubprocesses(null));
+      const flush = () => new Promise(resolve => setImmediate(resolve));
+      const signals = [];
+      let child;
+      t.mock.method(childProcess, 'execFile', (cmd, args, options, callback) => {
+        assert.equal(options.timeout, 5000);
+        assert.equal(options.windowsHide, true);
+        // Like Node, an execFile signal reports the abort before any close.
+        options.signal?.addEventListener('abort', () => callback(options.signal.reason));
+        const spawned = Object.assign(new EventEmitter(), {
+          pid: cmd === 'reg' ? 4301 : 4302,
+          kill(signal) {
+            signals.push(signal);
+            // Node reports a refused kill as an error, before any close.
+            callback(new Error('kill EPERM'));
+          }
+        });
+        if (cmd === command) child = spawned;
+        else {
+          queueMicrotask(() => {
+            callback(null, Buffer.from('Lxss'));
+            spawned.emit('exit', 0, null);
+            spawned.emit('close', 0, null);
+          });
+        }
+        return spawned;
+      });
+      let replacementStarted = false;
+      const refresh = createWslRefresh((request) => {
+        if (request.replacement) {
+          replacementStarted = true;
+          return { state: 'ok' };
+        }
+        return collectWslUsage(request, { platform: 'win32' });
+      }, () => {}, assert.fail);
+
+      const first = refresh.read('old', { clients: 'claude' }, false);
+      await flush();
+      t.mock.timers.tick(1000);
+      assert.equal(await first, null);
+      const second = refresh.read('new', { replacement: true }, false);
+      await flush();
+      assert.equal(replacementStarted, false, 'the replacement waits for the cancelled child');
+      assert.deepEqual(signals, ['SIGTERM']);
+      assert.deepEqual([...table].filter(Boolean), [child.pid], 'only the running command is tracked');
+
+      if (ending === 'close') {
+        child.emit('exit', null, 'SIGTERM');
+        await flush();
+        assert.equal(replacementStarted, false, 'exit alone does not release the replacement');
+        child.emit('close', null, 'SIGTERM');
+      } else {
+        t.mock.timers.tick(2000);
+        assert.deepEqual(signals, ['SIGTERM', 'SIGKILL']);
+        t.mock.timers.tick(4999);
+        await flush();
+        assert.equal(replacementStarted, false);
+        t.mock.timers.tick(1);
+      }
+      await flush();
+      assert.equal(replacementStarted, true);
+      await second;
+      if (ending === 'close') assert.ok(table.every(pid => pid === 0));
+      else {
+        assert.ok(table.includes(child.pid), 'an unconfirmed child stays visible to worker quit');
+        child.emit('close', null, 'SIGKILL');
+        assert.ok(table.every(pid => pid === 0));
+      }
+    });
+  }
+}
