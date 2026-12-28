@@ -2228,7 +2228,12 @@ function ghostListHtml(kind, count) {
   return `<div class="ghost-list dash-ghost-list dash-ghost-list--${kind}" aria-hidden="true">${ghostRowHtml(kind).repeat(count)}</div>`;
 }
 
-function showWorkEmpty(key) {
+function showWorkEmpty(key, incomplete = false) {
+  if (incomplete) {
+    if (els.workSummary) els.workSummary.textContent = '';
+    els.workPanel.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t('sessions.incomplete'))}</div>`;
+    return;
+  }
   if (els.workSummary) els.workSummary.textContent = t(key);
   els.workPanel.innerHTML = ghostListHtml('work', 4);
 }
@@ -2260,25 +2265,10 @@ function renderWorkPanel(overview) {
     els.workPanel.scrollTop = 0;
     state.sessionPage = null;
   }
-  const allSessions = overview?.sessions || [];
-  const runningSessions = allSessions.filter((s) => s.activityState === 'running' || s.activityState === 'waiting');
-
   const titleKey = state.workMode === 'devices'
     ? 'dashboard.work.devices'
     : (state.workMode === 'workspaces' ? 'dashboard.work.workspaces' : 'dashboard.work.sessions');
   if (els.workTitle) els.workTitle.textContent = t(titleKey);
-
-  if (els.workSummary) {
-    if (runningSessions.length > 0) {
-      els.workSummary.textContent = t('dashboard.fleet.activeAgents', { count: runningSessions.length });
-    } else if (overview?.fleet?.isFleetMode) {
-      const online = overview.fleet.fleetTotals?.onlineCount || 0;
-      const total = overview.fleet.machines?.length || 0;
-      els.workSummary.textContent = `${online}/${total}`;
-    } else {
-      els.workSummary.textContent = allSessions.length ? `${allSessions.length}` : '';
-    }
-  }
 
   if (state.workMode === 'devices') {
     const fleet = overview?.fleet;
@@ -2289,6 +2279,7 @@ function renderWorkPanel(overview) {
       showWorkEmpty('dashboard.empty');
       return;
     }
+    if (els.workSummary) els.workSummary.textContent = `${fleet.fleetTotals?.onlineCount || 0}/${machines.length}`;
     const nextSig = JSON.stringify(['devices', state.locale, state.selectedDeviceId, machines.map((m) => [m.deviceId, m.name, m.isLocal, m.deviceKind])]);
     if (nextSig === lastWorkStructureSig) {
       machines.forEach((m) => {
@@ -2363,11 +2354,11 @@ function renderWorkPanel(overview) {
     const workspaces = overview?.workspaces || [];
     if (workspaces.length === 0) {
       lastWorkStructureSig = '';
-      if (overview?.sessionsIncomplete) els.workPanel.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t('sessions.incomplete'))}</div>`;
-      else showWorkEmpty('dashboard.work.emptyWorkspaces');
+      showWorkEmpty('dashboard.work.emptyWorkspaces', overview?.sessionsIncomplete);
       return;
     }
     const visibleWs = workspaces.slice(0, 12);
+    if (els.workSummary) els.workSummary.textContent = String(visibleWs.length);
     // A device name only distinguishes rows when more than one device appears.
     const showDevices = new Set(visibleWs.flatMap((w) => w.devices || [])).size > 1;
     const deviceKinds = new Map((overview?.fleet?.machines || []).map((m) => [m.name, m.deviceKind]));
@@ -2448,6 +2439,9 @@ function renderWorkPanel(overview) {
     return;
   }
 
+  const allSessions = overview?.sessions || [];
+  const runningSessions = allSessions.filter((s) => s.activityState === 'running' || s.activityState === 'waiting');
+
   const list = state.workMode === 'running' ? runningSessions : allSessions;
   const incompleteFooter = state.workMode === 'sessions' && overview?.sessionsIncomplete
     ? `<div class="dash-quotas-empty">${escapeHtml(t('sessions.incomplete'))}</div>`
@@ -2456,11 +2450,15 @@ function renderWorkPanel(overview) {
     state.sessionPage = null;
     lastWorkStructureSig = '';
     const emptyKey = state.workMode === 'running' ? 'dashboard.work.emptyRunning' : 'dashboard.work.emptySessions';
-    if (overview?.sessionsIncomplete) els.workPanel.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t('sessions.incomplete'))}</div>`;
-    else showWorkEmpty(emptyKey);
+    showWorkEmpty(emptyKey, overview?.sessionsIncomplete);
     return;
   }
 
+  if (els.workSummary) {
+    els.workSummary.textContent = runningSessions.length
+      ? t('dashboard.fleet.activeAgents', { count: runningSessions.length })
+      : String(allSessions.length);
+  }
   state.sessionPage ??= { scope, limit: SESSION_BATCH_SIZE };
   state.sessionPage.total = list.length;
   // A refresh can add rows past the loaded batch while the list is already
