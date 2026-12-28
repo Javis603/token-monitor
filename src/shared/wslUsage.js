@@ -2,7 +2,8 @@
 
 const fs = require('node:fs');
 const childProcess = require('node:child_process');
-const { throwIfAborted } = require('./abortSignal');
+const { abortReason, throwIfAborted } = require('./abortSignal');
+const { createSubprocessTermination } = require('./subprocessTermination');
 const { emptyPeriod, extractUsageFromTokscale, mergePeriods } = require('./usage');
 const { REASONIX_CLIENT } = require('./providers/reasonix/paths');
 const { WSL_DATA_MARKERS, MARKER_CLIENTS } = require('./clientSourceRegistration');
@@ -252,16 +253,35 @@ function createWslRefresh(collect, onReady, log) {
 }
 
 function defaultExecAsync(cmd, args, signal) {
+  if (signal?.aborted) return Promise.reject(abortReason(signal));
   return new Promise((resolve, reject) => {
+    let aborted = false;
+    const finish = (error, stdout) => {
+      signal?.removeEventListener('abort', onAbort);
+      if (error) reject(error);
+      else resolve(stdout);
+    };
+    // execFile's own signal option rejects before the child has closed.
     const child = childProcess.execFile(cmd, args, {
-      signal,
       timeout: 5000,
       windowsHide: true,
       encoding: 'buffer'
     }, (error, stdout) => {
-      if (error) reject(error);
-      else resolve(stdout);
+      // A failed kill also reports here while the child is still running.
+      if (!aborted) finish(error, stdout);
     });
+    const termination = createSubprocessTermination(child, {
+      onUnconfirmed: () => finish(abortReason(signal))
+    });
+    const onAbort = () => {
+      aborted = true;
+      termination.request();
+    };
+    child.once('close', () => {
+      termination.confirmClosed();
+      if (aborted) finish(abortReason(signal));
+    });
+    signal?.addEventListener('abort', onAbort, { once: true });
     child.stdin?.end();
   });
 }
