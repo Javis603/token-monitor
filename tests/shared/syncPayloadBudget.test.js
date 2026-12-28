@@ -216,3 +216,64 @@ test('413 reduced retry diffs against the frozen pre-drain snapshot when caller 
   assert.equal(retryTarget.endsWith('/delta'), true);
   assert.equal(serverDoc.history.daily[0].tokens, 200);
 });
+
+test('legacy Hub history key reflects the pre-mutation serialized body, including 413 reduced retries', async (t) => {
+  const upload = createSyncPayloadUploader();
+  const url = 'https://hub.invalid/api/ingest';
+  const summary = {
+    deviceId: 'legacy-hist',
+    updatedAt: '2026-10-31T10:00:00.000Z',
+    today: { totalTokens: 100, sessions: Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`codex:s-${i}`, { client: 'codex', sessionId: `s-${i}`, totalTokens: 10 + i }])) },
+    history: { daily: [{ date: '2026-10-31', tokens: 100, cost: 0, inputTokens: 60, outputTokens: 40 }] }
+  };
+  const fullBodyLen = serializeSyncPayload(summary).body.length;
+  const parseSpy = t.mock.method(JSON, 'parse');
+
+  /** @type {string[]} */
+  const bodies = [];
+  let attempt = 0;
+  /** @param {string} _target @param {{ body: string }} request */
+  const legacyHub = async (_target, request) => {
+    attempt += 1;
+    bodies.push(request.body);
+    // Attempt 1: mutate live history while full POST is in flight.
+    if (attempt === 1) {
+      summary.history.daily[0].tokens = 150;
+      return Response.json({ ok: true, deviceId: 'legacy-hist' });
+    }
+    // Attempt 2: return 413 so postSyncPayload retries with tokenComponents stripped;
+    // mutate live history during 413 drain as well.
+    if (attempt === 2) {
+      return /** @type {any} */ ({
+        status: 413,
+        ok: false,
+        async arrayBuffer() {
+          summary.history.daily[0].tokens = 250;
+          return new ArrayBuffer(0);
+        }
+      });
+    }
+    return Response.json({ ok: true, deviceId: 'legacy-hist' });
+  };
+
+  // Upload 1 sends tokens=100; in-flight mutation changes caller to 150.
+  await upload(legacyHub, url, { summary });
+  // Upload 2 must NOT omit history (stored key is for 100, caller now has 150).
+  // Attempt 2 returns 413; reduced retry (attempt 3) sends tokens=150 without tokenComponents.
+  await upload(legacyHub, url, { summary: { ...summary, updatedAt: '2026-10-31T10:01:00.000Z' } });
+  // Upload 3 has caller tokens=250 (and tokenComponents); must NOT omit history because
+  // the acknowledged key came from the stripped 413 retry snapshot (tokens=150).
+  await upload(legacyHub, url, { summary: { ...summary, updatedAt: '2026-10-31T10:02:00.000Z' } });
+
+  // Zero full-body parses occurred across all legacy uploads & 413 retry.
+  assert.equal(parseSpy.mock.calls.some(call => String(call.arguments[0]).length >= fullBodyLen / 2), false);
+  assert.equal(bodies.length, 4);
+  const sentOnUpload2 = JSON.parse(bodies[1]);
+  const sentOnRetry = JSON.parse(bodies[2]);
+  const sentOnUpload3 = JSON.parse(bodies[3]);
+  assert.equal(sentOnUpload2.history.daily[0].tokens, 150);
+  assert.equal(sentOnUpload2.history.daily[0].outputTokens, 40);
+  assert.equal(sentOnRetry.history.daily[0].tokens, 150);
+  assert.equal(sentOnRetry.history.daily[0].outputTokens, undefined);
+  assert.equal(sentOnUpload3.history.daily[0].tokens, 250);
+});

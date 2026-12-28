@@ -431,12 +431,22 @@ async function postSyncPayload(fetchFn, url, { headers = {}, summary, logger, sy
   const canRetryReduced = response.status === 413
     && retrySerialized?.body !== serialized.body;
   if (canRetryReduced) {
+    // Capture the reduced retry's history key synchronously before yielding on
+    // response drain; in-window history rows retain caller references and could
+    // mutate while draining or while the retry request is in flight.
+    const retryHistoryKey = hasOwn(retrySerialized.payload, 'history')
+      ? historyKey(retrySerialized.payload.history)
+      : undefined;
     try { await response.arrayBuffer(); } catch (_) { /* best-effort drain before retry */ }
     serialized = retrySerialized;
     // Do not expose live payload references after awaiting response drain:
     // caller-owned nested data may have mutated, so any retry delta must diff
     // against the frozen wire snapshot in serialized.body.
-    onSerialized?.(null);
+    onSerialized?.({
+      body: serialized.body,
+      bytes: serialized.bytes,
+      historyKey: retryHistoryKey
+    });
     if (typeof logger === 'function') {
       logger('hub rejected the payload; retrying once within the legacy 1 MiB budget without model timing detail, additive History components or all-time projects');
     }
@@ -493,11 +503,13 @@ function createSyncPayloadUploader({ now = Date.now } = {}) {
       // The caller can mutate the source record while the request is in flight.
       let sentBody;
       let sentPayload;
+      let sentHistoryKey;
       let nextBaselinePayload;
       let latestSerialized;
       const send = async (target, request) => {
         sentBody = request.body;
         sentPayload = undefined;
+        sentHistoryKey = undefined;
         nextBaselinePayload = undefined;
         const matchedSerialized = latestSerialized?.body === sentBody ? latestSerialized : undefined;
         const currentPayload = matchedSerialized?.payload;
@@ -534,9 +546,20 @@ function createSyncPayloadUploader({ now = Date.now } = {}) {
             }
             // A lost ACK, evicted baseline or downgraded Hub needs exactly one
             // current full snapshot. Never replay a queue of obsolete patches.
+            const fallbackHistory = nextBaselinePayload?.history ?? parsedWire?.history;
+            if (fallbackHistory !== undefined) sentHistoryKey = historyKey(fallbackHistory);
             try { await response.arrayBuffer(); } catch (_) { /* drain before recovery */ }
             deltaBaseline = null;
             nextBaselinePayload = undefined;
+          }
+        }
+        if (sentHistoryKey === undefined) {
+          if (matchedSerialized?.historyKey !== undefined) {
+            sentHistoryKey = matchedSerialized.historyKey;
+          } else if (sentPayload) {
+            sentHistoryKey = hasOwn(sentPayload, 'history') ? historyKey(sentPayload.history) : undefined;
+          } else if (currentPayload && hasOwn(currentPayload, 'history')) {
+            sentHistoryKey = historyKey(currentPayload.history);
           }
         }
         return fetchFn(target, { ...request, headers: Object.fromEntries(fullHeaders) });
@@ -561,11 +584,11 @@ function createSyncPayloadUploader({ now = Date.now } = {}) {
         if (hasOwn(upload.payload, 'history')) {
           const sameHistory = Boolean(acknowledged?.key) && previousHistory !== undefined
             && nextPayload?.history === previousHistory;
-          const historyForKey = nextPayload && hasOwn(nextPayload, 'history')
-            ? nextPayload.history
-            : upload.payload.history;
+          const nextHistoryKey = sameHistory
+            ? acknowledged.key
+            : (sentHistoryKey ?? historyKey(nextPayload && hasOwn(nextPayload, 'history') ? nextPayload.history : upload.payload.history));
           acknowledged = {
-            key: sameHistory ? acknowledged.key : historyKey(historyForKey),
+            key: nextHistoryKey,
             at: startedAt
           };
         }
@@ -580,7 +603,7 @@ function createSyncPayloadUploader({ now = Date.now } = {}) {
       });
       const ack = await readAck(result);
       remember(result, ack);
-      sentBody = sentPayload = nextBaselinePayload = latestSerialized = undefined;
+      sentBody = sentPayload = sentHistoryKey = nextBaselinePayload = latestSerialized = undefined;
       const summary = options.summary;
       if (projects && ack?.ok && ack.deviceId === (summary?.deviceId || summary?.id)
         && ack.allTimeProjectPages === 1 && ack.allTimeProjectsRevision !== projects.revision
