@@ -1,8 +1,114 @@
 'use strict';
 
-const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+const own = (object, key) => Object.hasOwn(object, key);
 const object = value => value !== null && typeof value === 'object';
-const escape = key => key.replace(/~/g, '~0').replace(/\//g, '~1');
+const escape = key => (key.includes('~') || key.includes('/') ? key.replace(/~/g, '~0').replace(/\//g, '~1') : key);
+const omittedJsonProperty = value => value === undefined || typeof value === 'function' || typeof value === 'symbol';
+const hasToJson = value => object(value) && typeof value.toJSON === 'function';
+
+// Structural JSON equality matching JSON.stringify wire semantics without
+// allocating intermediate JSON strings for unchanged session/project rows.
+// Exotic values (Date, boxed primitives, custom toJSON, BigInt) fall back to
+// JSON.stringify so wire behavior stays exact.
+function sameJsonValue(left, right) {
+  if (left === right) return true;
+  const leftObj = object(left);
+  const rightObj = object(right);
+  if (!leftObj || !rightObj) {
+    if (typeof left === 'bigint' || typeof right === 'bigint') {
+      return JSON.stringify(left) === JSON.stringify(right);
+    }
+    if (!leftObj && !rightObj) {
+      if (omittedJsonProperty(left) && omittedJsonProperty(right)) return true;
+      const leftNull = left === null || (typeof left === 'number' && !Number.isFinite(left));
+      const rightNull = right === null || (typeof right === 'number' && !Number.isFinite(right));
+      return leftNull && rightNull;
+    }
+    const obj = leftObj ? left : right;
+    const proto = Object.getPrototypeOf(obj);
+    if ((Array.isArray(obj) || proto === Object.prototype || proto === null) && obj.toJSON === undefined) return false;
+    return JSON.stringify(left) === JSON.stringify(right);
+  }
+  const leftArray = Array.isArray(left);
+  const rightArray = Array.isArray(right);
+  if (leftArray !== rightArray) {
+    if (left.toJSON === undefined && right.toJSON === undefined) {
+      const lp = Object.getPrototypeOf(left);
+      const rp = Object.getPrototypeOf(right);
+      if ((leftArray || lp === Object.prototype || lp === null)
+        && (rightArray || rp === Object.prototype || rp === null)) return false;
+    }
+    return JSON.stringify(left) === JSON.stringify(right);
+  }
+  if (leftArray) {
+    if (left.toJSON !== undefined || right.toJSON !== undefined) {
+      return JSON.stringify(left) === JSON.stringify(right);
+    }
+    const len = left.length;
+    if (len !== right.length) return false;
+    for (let i = 0; i < len; i += 1) {
+      let lv = left[i];
+      let rv = right[i];
+      if (lv === rv) continue;
+      if (hasToJson(lv) || hasToJson(rv)) return JSON.stringify(left) === JSON.stringify(right);
+      if (omittedJsonProperty(lv)) lv = null;
+      if (omittedJsonProperty(rv)) rv = null;
+      if (!sameJsonValue(lv, rv)) return false;
+    }
+    return true;
+  }
+  const leftProto = Object.getPrototypeOf(left);
+  const rightProto = Object.getPrototypeOf(right);
+  if ((leftProto !== Object.prototype && leftProto !== null)
+    || (rightProto !== Object.prototype && rightProto !== null)
+    || left.toJSON !== undefined || right.toJSON !== undefined) {
+    return JSON.stringify(left) === JSON.stringify(right);
+  }
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  const leftLen = leftKeys.length;
+  const rightLen = rightKeys.length;
+  // Fast path: identical property order and no omitted/toJSON values.
+  if (leftLen === rightLen) {
+    let ordered = true;
+    for (let i = 0; i < leftLen; i += 1) {
+      const key = leftKeys[i];
+      if (rightKeys[i] !== key) { ordered = false; break; }
+      const lv = left[key];
+      const rv = right[key];
+      if (lv === rv) {
+        if (lv !== undefined && typeof lv !== 'function' && typeof lv !== 'symbol') continue;
+        ordered = false;
+        break;
+      }
+      if (omittedJsonProperty(lv) || omittedJsonProperty(rv)) { ordered = false; break; }
+      if (hasToJson(lv) || hasToJson(rv)) return JSON.stringify(left) === JSON.stringify(right);
+      if (!sameJsonValue(lv, rv)) return false;
+    }
+    if (ordered) return true;
+  }
+  let leftCount = 0;
+  for (let i = 0; i < leftLen; i += 1) {
+    const key = leftKeys[i];
+    const lv = left[key];
+    if (omittedJsonProperty(lv)) continue;
+    if (hasToJson(lv)) return JSON.stringify(left) === JSON.stringify(right);
+    leftCount += 1;
+    if (!own(right, key)) return false;
+    const rv = right[key];
+    if (hasToJson(rv)) return JSON.stringify(left) === JSON.stringify(right);
+    if (omittedJsonProperty(rv) || !sameJsonValue(lv, rv)) return false;
+  }
+  let rightCount = 0;
+  for (let i = 0; i < rightLen; i += 1) {
+    const rv = right[rightKeys[i]];
+    if (omittedJsonProperty(rv)) continue;
+    if (hasToJson(rv)) return JSON.stringify(left) === JSON.stringify(right);
+    rightCount += 1;
+    if (rightCount > leftCount) return false;
+  }
+  return leftCount === rightCount;
+}
 
 // RFC 6902 add/remove/replace only. Arrays of unchanged length are compared by
 // index; structural array edits replace the array, avoiding index-shift scripts.
@@ -16,19 +122,33 @@ function statsPatch(previous, next) {
         if (before.length !== after.length) { patch.push({ op: 'replace', path, value: after }); return; }
         for (let i = 0; i < after.length; i++) visit(before[i] ?? null, after[i] ?? null, `${path}/${i}`);
       } else {
-        for (const key of Object.keys(before)) {
-          if (before[key] !== undefined && (!own(after, key) || after[key] === undefined)) patch.push({ op: 'remove', path: `${path}/${escape(key)}` });
+        const beforeKeys = Object.keys(before);
+        for (let i = 0; i < beforeKeys.length; i += 1) {
+          const key = beforeKeys[i];
+          if (before[key] !== undefined && (!own(after, key) || after[key] === undefined)) {
+            patch.push({ op: 'remove', path: `${path}/${escape(key)}` });
+          }
         }
-        // Sessions/projects are keyed records. Compare their serialized rows
-        // atomically instead of walking every unchanged metadata field in JS.
+        // Sessions/projects are keyed records. Compare rows structurally
+        // instead of walking every unchanged metadata field or stringifying.
         const rows = path.endsWith('/sessions') || path.endsWith('/projects');
-        for (const key of Object.keys(after)) {
-          if (after[key] === undefined || (own(before, key) && before[key] === after[key])) continue;
-          const child = `${path}/${escape(key)}`;
-          if (!own(before, key) || before[key] === undefined) patch.push({ op: 'add', path: child, value: after[key] });
-          else if (rows) {
-            if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) patch.push({ op: 'replace', path: child, value: after[key] });
-          } else visit(before[key], after[key], child);
+        const afterKeys = Object.keys(after);
+        for (let i = 0; i < afterKeys.length; i += 1) {
+          const key = afterKeys[i];
+          const afterValue = after[key];
+          if (afterValue === undefined) continue;
+          const hasBefore = own(before, key);
+          const beforeValue = hasBefore ? before[key] : undefined;
+          if (hasBefore && beforeValue === afterValue) continue;
+          if (!hasBefore || beforeValue === undefined) {
+            patch.push({ op: 'add', path: `${path}/${escape(key)}`, value: afterValue });
+          } else if (rows) {
+            if (!sameJsonValue(beforeValue, afterValue)) {
+              patch.push({ op: 'replace', path: `${path}/${escape(key)}`, value: afterValue });
+            }
+          } else {
+            visit(beforeValue, afterValue, `${path}/${escape(key)}`);
+          }
         }
       }
     } else patch.push({ op: 'replace', path, value: after });
@@ -116,4 +236,4 @@ function createStatsStreamReceiver(applyFreshness) {
   };
 }
 
-module.exports = { statsPatch, applyStatsPatch, createStatsStreamReceiver };
+module.exports = { sameJsonValue, statsPatch, applyStatsPatch, createStatsStreamReceiver };
