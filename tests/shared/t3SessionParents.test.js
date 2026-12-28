@@ -1392,3 +1392,18 @@ test('work delegated from another device names the thread there without becoming
   assert.equal(read().threadId, 'helper');
   assert.equal(read().remoteParentThreadId, undefined);
 });
+
+test('stores that disagree on the delegating thread supply none, in either order', t => {
+  const stores = ['first', 'second'].map(threadId => {
+    const s = store(t);
+    s.thread('helper'); s.provider('helper-provider', 'helper', 'helper-native', 'claudeAgent');
+    s.db.prepare("UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json, '$.delegatedFrom', json(?))")
+      .run(JSON.stringify({ environmentId: 'other', threadId }));
+    return s;
+  });
+  const read = (...order) => readT3SessionRelations(['helper-native'], { env: {}, t3DbPaths: order.map(i => stores[i].file) }).get('claude:helper-native');
+  assert.equal(read(0).remoteParentThreadId, 'first');
+  for (const order of [[0, 1], [1, 0], [0, 1, 0]]) {
+    assert.deepEqual(read(...order), { threadId: 'helper' });
+  }
+});

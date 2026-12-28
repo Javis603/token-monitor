@@ -3184,6 +3184,9 @@ test('buildTopologyFlowView names a helping device beside its subagent, and on t
   const elsewhere = flow([main, session('codex', 'helper', 'pc', { ...helper[1], projectLabel: 'app-checkout' })]);
   assert.deepEqual(elsewhere.hubs.map((hub) => hub.id), ['ws:app'], 'no workspace is left without a device');
 
+  const unplaced = flow([session('claude', 'main', 'mac', { ...main[1], projectLabel: '' }), helper]);
+  assert.deepEqual(unplaced.hubs, [], 'a workspace only the helper uses is not a stand-in for an unknown one');
+
   const both = flow([main, helper, session('codex', 'own', 'pc', { projectLabel: 'site' })]);
   assert.deepEqual(both.devices.map((device) => device.id).sort(), ['mac', 'pc']);
   assert.deepEqual(routes(both), ['mac->ws:app', 'pc->ws:site']);

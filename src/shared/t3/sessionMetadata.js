@@ -461,13 +461,15 @@ function readT3SessionRelationResult(nativeIds, deps = {}) {
           }
           if (previous?.parentThreadId && fact.parentThreadId && (previous.parentThreadId !== fact.parentThreadId
             || previous.parentClient !== fact.parentClient || previous.parentNativeId !== fact.parentNativeId)) ambiguousParents.add(key);
+          if (previous?.remoteParentThreadId && fact.remoteParentThreadId
+            && previous.remoteParentThreadId !== fact.remoteParentThreadId) ambiguousParents.add(key);
           const merged = { ...previous, ...fact };
           if (previous?.titleStore) {
             merged.title = previous.title;
             merged.titleStore = previous.titleStore;
           }
           if (previous && Object.hasOwn(previous, 'contextUsage')) merged.contextUsage = previous.contextUsage;
-          if (ambiguousParents.has(key)) for (const field of ['parentThreadId', 'parentClient', 'parentNativeId']) delete merged[field];
+          if (ambiguousParents.has(key)) for (const field of ['parentThreadId', 'parentClient', 'parentNativeId', 'remoteParentThreadId']) delete merged[field];
           out.set(key, merged);
         }
       }

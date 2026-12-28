@@ -3072,7 +3072,7 @@
       // Tools and models rank separately, so a low-ranked tool can be a shown model's only source.
       hubs = allHubs.filter((/** @type {any} */ hub, /** @type {number} */ i) => i < FLOW_TOOL_LIMIT + extra || hubIds.has(hub.id));
     } else if (hubs.length === 0) {
-      hubs = allHubs.slice(0, FLOW_RECENT_LIMIT);
+      hubs = allHubs.filter((/** @type {any} */ hub) => !hub.delegatedOnly).slice(0, FLOW_RECENT_LIMIT);
     }
     const shownHubIds = new Set(hubs.map((/** @type {any} */ hub) => hub.id));
     const routes = new Set(hubToEnd.flatMap((/** @type {any} */ edge) =>
