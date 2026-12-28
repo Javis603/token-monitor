@@ -71,7 +71,8 @@ function sameJsonValue(left, right) {
   const rightKeys = Object.keys(right);
   const leftLen = leftKeys.length;
   const rightLen = rightKeys.length;
-  // Fast path: identical property order and no omitted/toJSON values.
+  // Fast path: check key order and omitted/toJSON eligibility before recursing
+  // so distinct objects with trailing omitted keys never compare children twice.
   if (leftLen === rightLen) {
     let ordered = true;
     for (let i = 0; i < leftLen; i += 1) {
@@ -79,16 +80,16 @@ function sameJsonValue(left, right) {
       if (rightKeys[i] !== key) { ordered = false; break; }
       const lv = left[key];
       const rv = right[key];
-      if (lv === rv) {
-        if (lv !== undefined && typeof lv !== 'function' && typeof lv !== 'symbol') continue;
-        ordered = false;
-        break;
-      }
       if (omittedJsonProperty(lv) || omittedJsonProperty(rv)) { ordered = false; break; }
       if (hasToJson(lv) || hasToJson(rv)) return JSON.stringify(left) === JSON.stringify(right);
-      if (!sameJsonValue(lv, rv)) return false;
     }
-    if (ordered) return true;
+    if (ordered) {
+      for (let i = 0; i < leftLen; i += 1) {
+        const key = leftKeys[i];
+        if (!sameJsonValue(left[key], right[key])) return false;
+      }
+      return true;
+    }
   }
   let leftCount = 0;
   for (let i = 0; i < leftLen; i += 1) {

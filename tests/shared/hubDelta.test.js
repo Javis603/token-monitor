@@ -325,3 +325,20 @@ test('prepareSseFanout keeps exact selection when content key adds synthetic clo
   const frames = prepareSseFanout({ ...input, previousStats: before, stats: after, hasDeltaClients: true });
   assert.equal(frames.delta, Buffer.byteLength(expectedDelta) < Buffer.byteLength(frames.stats) ? expectedDelta : undefined);
 });
+
+test('statsPatch compares deeply nested session rows with trailing undefined properties linearly', () => {
+  const buildChain = (depth, leaf) => {
+    let node = { leaf, u: undefined };
+    for (let i = 0; i < depth; i += 1) node = { c: node, u: undefined };
+    return node;
+  };
+  const before = { periods: { today: { sessions: { s1: buildChain(24, 1) } } } };
+  const equalAfter = { periods: { today: { sessions: { s1: buildChain(24, 1) } } } };
+  const changedAfter = { periods: { today: { sessions: { s1: buildChain(24, 2) } } } };
+  const started = performance.now();
+  assert.deepEqual(statsPatch(before, equalAfter), []);
+  assert.deepEqual(statsPatch(before, changedAfter), [
+    { op: 'replace', path: '/periods/today/sessions/s1', value: changedAfter.periods.today.sessions.s1 }
+  ]);
+  assert.ok(performance.now() - started < 500, 'nested omitted-property diff should stay linear');
+});
