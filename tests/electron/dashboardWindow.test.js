@@ -4778,6 +4778,35 @@ test('Dashboard distinguishes cold Hub timeouts from empty data and recovers eac
   assert.equal(view.els.stage.hidden, false);
 });
 
+test('an older Dashboard History success fills in data without dismissing a newer manual failure', async () => {
+  const background = Promise.withResolvers();
+  const history = { daily: [{ tokens: 123 }] };
+  const api = {
+    getStats: async () => ({ periods: {} }),
+    getDashboardHistory: () => background.promise
+  };
+  const view = dashboardLoadFixture(api);
+  const pending = view.refresh();
+  await new Promise(setImmediate);
+
+  api.getDashboardHistory = async () => { throw new Error('manual timeout'); };
+  await assert.rejects(view.pullDashboardData({ manual: true }), /manual timeout/);
+  assert.equal(view.els.loadStatus.hidden, false);
+
+  background.resolve(history);
+  await pending;
+  assert.equal(view.state.history, history);
+  assert.equal(view.els.loadStatus.hidden, false);
+  assert.equal(view.els.loadMessage.textContent, 'dashboard.load.historyFailed');
+  assert.equal(view.els.retryLoad.hidden, false);
+
+  const recovered = { daily: [{ tokens: 456 }] };
+  api.getDashboardHistory = async () => recovered;
+  await view.pullDashboardData({ manual: true });
+  assert.equal(view.state.history, recovered);
+  assert.equal(view.els.loadStatus.hidden, true);
+});
+
 test('a newer push or a Hub switch makes late Dashboard failures irrelevant', async () => {
   let rejectStats, rejectHistory;
   const view = dashboardLoadFixture({

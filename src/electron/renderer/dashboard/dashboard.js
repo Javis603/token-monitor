@@ -198,7 +198,7 @@ const state = {
   stats: null,
   history: null,
   statsFailed: false,
-  historyFailed: false,
+  failedHistoryRequestSeq: 0,
   chartModel: null,
   chartKind: 'bars',
   motion: 'none',
@@ -4551,7 +4551,7 @@ function resetDashboardSource() {
   state.overview = null;
   state.history = null;
   state.statsFailed = false;
-  state.historyFailed = false;
+  state.failedHistoryRequestSeq = 0;
   localSessionActivity = null;
   syncedSessionPagesByPeriod.clear();
   syncedSessionPagesRequests.clear();
@@ -4840,14 +4840,15 @@ function renderRecap() {
 function renderDashboardLoadStatus() {
   const usageTab = ['activity', 'trends', 'recap'].includes(state.tab);
   const waiting = usageTab && !state.stats && !state.history;
-  const failed = state.statsFailed || state.historyFailed;
+  const historyFailed = state.failedHistoryRequestSeq > 0;
+  const failed = state.statsFailed || historyFailed;
   els.stage.hidden = waiting;
   els.loadStatus.hidden = !usageTab || (!waiting && !failed);
   if (els.loadStatus.hidden) return;
   els.retryLoad.hidden = !failed;
-  const key = state.statsFailed && state.historyFailed ? 'dashboard.load.failed'
+  const key = state.statsFailed && historyFailed ? 'dashboard.load.failed'
     : state.statsFailed ? 'dashboard.load.statsFailed'
-      : state.historyFailed ? 'dashboard.load.historyFailed' : 'refreshButton.refreshing';
+      : historyFailed ? 'dashboard.load.historyFailed' : 'refreshButton.refreshing';
   const message = t(key);
   if (els.loadMessage.textContent !== message) els.loadMessage.textContent = message;
 }
@@ -5514,7 +5515,7 @@ async function pullDashboardData({ manual = false } = {}) {
     return window.tokenMonitor.getDashboardHistory({ includeDevices: true });
   }).catch(error => {
     if (sourceIsCurrent() && seq === historyRequestSeq) {
-      state.historyFailed = true;
+      state.failedHistoryRequestSeq = seq;
       render();
     }
     throw error;
@@ -5523,7 +5524,8 @@ async function pullDashboardData({ manual = false } = {}) {
     || shouldAcceptPulledHistory(stats, statsAccepted, { pullSource, pullSourceGen });
   if (seq > appliedHistoryRequestSeq && acceptHistory) {
     appliedHistoryRequestSeq = seq;
-    state.historyFailed = false;
+    // An older response can fill in History while a newer failure still needs Retry.
+    if (seq >= state.failedHistoryRequestSeq) state.failedHistoryRequestSeq = 0;
     state.history = history;
     if (typeof noteRecapYears === 'function') noteRecapYears(history);
     state.motion = state.overview ? 'update' : 'entry';
