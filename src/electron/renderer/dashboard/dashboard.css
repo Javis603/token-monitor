@@ -3996,6 +3996,8 @@ body.flat .dash-drawer {
   animation-timeline: --leaderboard-list;
   animation-range: entry-crossing 0% entry-crossing 100%;
 }
+/* Inside the row: the mask cuts anything past the list's sides. */
+.dash-leaderboard .leaderboard-list > .leaderboard-row:focus-visible { outline-offset: -2px; }
 .dash-leaderboard .is-wide .leaderboard-avatar { width: 32px; height: 32px; }
 .dash-leaderboard .leaderboard-row .leaderboard-move {
   display: flex;
