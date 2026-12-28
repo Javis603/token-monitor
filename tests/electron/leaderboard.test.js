@@ -257,6 +257,15 @@ test('sequential reads use the cache unless explicitly refreshed', async (t) => 
   assert.deepEqual(store.reads.map(path => new URL(path, ORIGIN).searchParams.get('refresh')), [null, '1']);
 });
 
+test('invalid JSON rejects a successful board read and preserves HTTP errors', async (t) => {
+  const { app, store } = await createApp(t);
+  const query = { period: 'month', sort: 'tokens' };
+  store.answer = () => new Response('{"rows":');
+  await assert.rejects(app.board(query), SyntaxError);
+  store.answer = () => new Response('Busy', { status: 503, headers: { 'retry-after': '60' } });
+  await assert.rejects(app.board(query), { status: 503, code: 'unavailable', retryAfter: 60 });
+});
+
 test('windows batch identical ordinary public reads before dispatch, including failures', async (t) => {
   const { app, store } = await createApp(t);
   const query = { period: 'month', sort: 'tokens' };
@@ -1139,11 +1148,12 @@ test('signing in with another account under a new Device ID leaves its other com
   assert.equal(app.status().id, 2);
 });
 
-test('the renderer can distinguish cacheable rankings from uncached overdue builds', async t => {
+test('the renderer receives the remaining HTTP lifetime of a cached ranking', async t => {
   const { app, store } = await createApp(t);
   store.answer = url => Response.json({ builtAt: 100, version: 1, rows: [] },
-    { headers: { 'cache-control': url.includes('refresh=1') ? 'no-store' : 'public, max-age=8, stale-if-error=0' } });
+    { headers: { 'cache-control': url.includes('refresh=1') ? 'no-store' : 'public, max-age=60, stale-if-error=0', age: '55' } });
   const query = { period: 'month', sort: 'tokens' };
-  assert.equal((await app.board(query)).cacheable, true);
-  assert.ok(!(await app.board({ ...query, refresh: true })).cacheable);
+  const { expiryDeadline } = require('../../src/electron/renderer/leaderboardView');
+  assert.equal(expiryDeadline(await app.board(query), 45100), 50100);
+  assert.equal(expiryDeadline(await app.board({ ...query, refresh: true }), 45100), 60100);
 });

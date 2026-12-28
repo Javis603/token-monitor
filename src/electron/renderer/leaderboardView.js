@@ -198,25 +198,22 @@
   }
 
   /**
-   * Check a visible ranking at the next publication, including a deadline
-   * crossed in transit. For clock skew or an already overdue build, use
-   * one publication interval from dispatch instead of polling every retry.
-   * @param {number | null} builtAt @param {number} startedAt
+   * The remaining HTTP lifetime also bounds a visible ranking when the
+   * client clock is slow. Count from dispatch so transit never adds time.
+   * @param {{builtAt: number | null, cache?: {control: string | null, age: string | null}}} board
+   * @param {number} startedAt
    */
-  function expiryDeadline(builtAt, startedAt) {
+  function expiryDeadline({ builtAt, cache }, startedAt) {
     if (!builtAt) return 0;
-    const deadline = Math.min(builtAt, startedAt) + STALE_MS;
-    return deadline > startedAt ? deadline : startedAt + STALE_MS;
-  }
-
-  /**
-   * The Worker never caches an overdue publication. If a shared response
-   * falls outside our minute, recheck it uncached before trusting the clock.
-   * @param {any} board @param {number} startedAt
-   */
-  function needsClockCheck(board, startedAt) {
-    return Boolean(board.cacheable && board.builtAt &&
-      (board.builtAt > startedAt || board.builtAt + STALE_MS <= startedAt));
+    const deadline = builtAt + STALE_MS;
+    const maxAge = cache?.control?.match(/\bmax-age=(\d+)/i);
+    if (maxAge) {
+      // A cacheable build outside our minute needs an uncached check now.
+      if (builtAt > startedAt || deadline <= startedAt) return startedAt;
+      const remaining = Math.max(0, Number(maxAge[1]) - (Number(cache?.age) || 0));
+      return Math.min(deadline, startedAt + remaining * 1000);
+    }
+    return deadline > startedAt ? Math.min(deadline, startedAt + STALE_MS) : startedAt + STALE_MS;
   }
 
   /**
@@ -690,8 +687,8 @@
      * @param {string} key @param {any} board @param {number} startedAt
      */
     function storePublication(key, board, startedAt) {
-      board.clockCheck = needsClockCheck(board, startedAt);
-      board.expiryAt = board.clockCheck ? startedAt : expiryDeadline(board.builtAt, startedAt);
+      board.expiryAt = expiryDeadline(board, startedAt);
+      board.clockCheck = board.expiryAt === startedAt;
       board.expiryRetry = false;
       boards.set(key, board);
       if (key === boardKey()) armExpiry();
@@ -768,7 +765,7 @@
           const keepPages = !more && visible() && readingOn() && next.version === previousVersion;
           if (keepPages && !held.nearFailed && !force && !entry.forceAfterLoad) {
             held.loading = false;
-            held.cacheable = next.cacheable;
+            held.cache = next.cache;
             held.at = boardFreshFrom(next.builtAt, startedAt, true);
             storePublication(key, held, startedAt);
             paint();
@@ -849,8 +846,8 @@
           const existing = boards.get(nearKey);
           if (paged && board.nearComplete && !existing?.loading && (existing?.version ?? 0) <= board.version) {
             // Only the publication is shared. All may already be loading another page.
-            const { version, builtAt, cacheable, at, people, near: rows } = board;
-            storePublication(nearKey, { version, builtAt, cacheable, at, people, rows, near: rows, done: true }, startedAt);
+            const { version, builtAt, cache, at, people, near: rows } = board;
+            storePublication(nearKey, { version, builtAt, cache, at, people, rows, near: rows, done: true }, startedAt);
             if (nearKey === boardKey() && page === 'board' && shown) paint();
           }
         }
@@ -1881,5 +1878,5 @@
     };
   }
 
-  return { FOLLOW_LIMIT, boardFreshFrom, expiryDeadline, needsClockCheck, RETRY_MS, nearbyFromPage, readPublished, replayBoard, withNearby, costFormatter, costSummary, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, followChoice, followedIds, hasRankTrend, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
+  return { FOLLOW_LIMIT, boardFreshFrom, expiryDeadline, RETRY_MS, nearbyFromPage, readPublished, replayBoard, withNearby, costFormatter, costSummary, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, followChoice, followedIds, hasRankTrend, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
 });

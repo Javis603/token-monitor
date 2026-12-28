@@ -166,7 +166,9 @@ async function get(path, signal) {
   const response = await fetch(LEADERBOARD_API + path, { signal });
   if (!response.ok) throw Object.assign(new Error(`Leaderboard returned ${response.status}`), { status: response.status, response });
   const result = await response.json();
-  if (result?.version !== undefined) result.cacheable = Boolean(response.headers?.get("cache-control")?.includes("max-age="));
+  if (result?.version !== undefined && response.headers) {
+    result.cache = { control: response.headers.get("cache-control"), age: response.headers.get("age") };
+  }
   return result;
 }
 
@@ -316,9 +318,8 @@ async function loadList({ more = false, of = state, force = false, scheduled = f
         // An in-flight result may finish on another tab. Keep the deadline
         // with its list and only dispatch if that list is visible.
         const dispatch = next.dispatchedAt ?? startedAt;
-        const deadline = view.expiryDeadline(next.builtAt, dispatch);
-        if (view.needsClockCheck(next, dispatch)) scheduleCheck(key, entry, next.version, 0, { force: true });
-        else if (deadline) scheduleCheck(key, entry, next.version, Math.max(0, deadline - now), {});
+        const deadline = view.expiryDeadline(next, dispatch);
+        if (deadline) scheduleCheck(key, entry, next.version, Math.max(0, deadline - now), { force: deadline === dispatch });
         else clearTimeout(entry.checkTimer);
         if (!more && key === listKey() && readingOn() && next.version === previousVersion) {
           entry.loading = false;

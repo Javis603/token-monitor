@@ -1615,7 +1615,7 @@ test('the App bypasses a cached publication still served at its local expiry', a
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const page = await openBoard(t, { me: 50, age: 50_000 });
   const builtAt = page.time - 50_000;
-  page.respond = ({ rows, refresh }) => ({ version: refresh ? 3 : 2, builtAt, cacheable: !refresh,
+  page.respond = ({ rows, refresh }) => ({ version: refresh ? 3 : 2, builtAt, cache: refresh ? null : { control: 'public, max-age=8' },
     rows: refresh ? rows.slice(1) : rows, people: 120 });
   page.time += 10_000;
   t.mock.timers.tick(10_000);

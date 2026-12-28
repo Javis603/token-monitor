@@ -1521,6 +1521,7 @@ test('public answers are kept no longer than a ranking and cleared when someone 
   await service.upload(key, [source(A, usage(100))]);
   await service.rebuild();
   const answer = await service.call('GET', '/v1/board');
+  assert.match(answer.headers.get('access-control-expose-headers'), /\bage\b/i);
   for (const path of ['/v1/board', '/v1/profiles/1', '/v1/people?ids=1', '/v1/tools', '/v1/models', '/v1/search?q=ann']) {
     const { headers } = await service.call('GET', path);
     const expected = path.includes('profiles') || path.includes('search')

@@ -120,15 +120,14 @@ export function createLeaderboardService(options: ServiceOptions) {
       },
       ...(body ? { body: JSON.stringify(body) } : {})
     });
-    const payload = await response.json().catch(() => ({}));
     if (response.ok) {
-      // A still-cacheable ranking outside the renderer's publication
-      // window needs validation even if its version has not changed.
-      if (payload?.version !== undefined && response.headers.get('cache-control')?.includes('max-age=')) {
-        payload.cacheable = true;
+      const payload = await response.json();
+      if (payload?.version !== undefined) {
+        payload.cache = { control: response.headers.get('cache-control'), age: response.headers.get('age') };
       }
       return payload;
     }
+    const payload = await response.json().catch(() => ({}));
     throw Object.assign(new Error(`Leaderboard ${response.status}`), {
       publication: payload.error === 'not_ranked' ? { version: payload.version, builtAt: payload.builtAt, people: payload.people } : undefined,
       code: payload.error || 'unavailable', status: response.status, retryAfter: Number(response.headers.get('retry-after')) || 0

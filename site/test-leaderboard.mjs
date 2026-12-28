@@ -437,3 +437,18 @@ for (const age of [-10000, 60000]) {
     assert.equal(api.current().rows[0].id, 2);
   });
 }
+
+test("a slow client clock cannot extend the remaining five seconds of a cached ranking", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  let version = 1;
+  const api = rankingFixture(() => Response.json({ version, builtAt: Date.now() - 45000, people: 1, rows: [{ id: version }] },
+    { headers: { "cache-control": "public, max-age=60, stale-if-error=0", age: "55" } }));
+  await api.loadList();
+  version++;
+  t.mock.timers.tick(4999);
+  await settle();
+  assert.equal(api.current().rows[0].id, 1);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(api.current().rows[0].id, 2);
+});
