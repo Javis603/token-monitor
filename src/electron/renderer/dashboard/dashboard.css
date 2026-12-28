@@ -3978,9 +3978,24 @@ body.flat .dash-drawer {
 .dash-leaderboard .leaderboard-column { padding: 4px 0; color: inherit; font-size: inherit; text-align: right; }
 .dash-leaderboard .leaderboard-column:hover,
 .dash-leaderboard .leaderboard-column[aria-pressed="true"] { color: var(--text); }
-.dash-leaderboard .leaderboard-pin { position: sticky; z-index: 1; bottom: 14px; margin: 0; }
+.dash-leaderboard .leaderboard-pin { position: sticky; z-index: 1; bottom: 14px; margin: 0 -10px; }
 .dash-leaderboard .leaderboard-list:has(+ .leaderboard-pin:not([hidden])) .leaderboard-retry.is-sticky { bottom: 76px; }
-.dash-leaderboard .leaderboard-pin > .leaderboard-row.is-wide.is-me { border-radius: 10px; background: linear-gradient(rgba(var(--overlay-rgb), 0.085) 0 0), rgb(var(--glass-rgb)); }
+.dash-leaderboard .leaderboard-pin > .leaderboard-row.is-wide { border-radius: 10px; }
+/* The pinned row is as clear as the App's, so the list ends at its top edge (52px row + 14px
+   offset) instead of showing through. A mask, as clip-path would hide the end of the list
+   from the observers that load more rows. */
+@keyframes leaderboard-list-end {
+  from { mask-size: 100% 0; }
+  to { mask-size: 100% 100%; }
+}
+.dash-leaderboard .leaderboard-list:has(+ .leaderboard-pin:not([hidden])) {
+  mask: linear-gradient(#000 0 0) top / 100% 100% no-repeat;
+  view-timeline: --leaderboard-list block;
+  view-timeline-inset: 0 66px;
+  animation: leaderboard-list-end linear both;
+  animation-timeline: --leaderboard-list;
+  animation-range: entry-crossing 0% entry-crossing 100%;
+}
 .dash-leaderboard .is-wide .leaderboard-avatar { width: 32px; height: 32px; }
 .dash-leaderboard .leaderboard-row .leaderboard-move {
   display: flex;
