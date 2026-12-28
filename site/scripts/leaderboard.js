@@ -435,7 +435,14 @@ function paintBoard() {
 
 const readingOn = () => state.view === "people" && state.scope === "all" && lists.get(listKey())?.end > PAGE_SIZE && scrollY > 0;
 
+const { resume: resumeBoard, schedule: scheduleRefresh, stop: stopRefresh } = view.onLeaderboardReturn(document, () => !state.user && readingOn() && !lists.get(listKey())?.correction, () => {
+  if (state.user) refreshPerson();
+  else refreshBoard();
+});
+
 function refreshBoard() {
+  if (state.user || document.hidden) return stopRefresh();
+  scheduleRefresh();
   if (!correctList()) {
     if (!readingOn()) void loadList();
     else if (!state.user) resumeBoard();
@@ -1099,10 +1106,6 @@ for (const dialog of [byId("lbPerson"), byId("lbShare")]) {
 }
 byId("lbPerson").addEventListener("close", () => { hideTip(); if (state.user) leavePerson(); });
 addEventListener("popstate", () => { state = readAddress(); show(); });
-const resumeBoard = view.onLeaderboardReturn(document, () => !state.user && readingOn() && !lists.get(listKey())?.correction, () => {
-  if (state.user) refreshPerson();
-  else refreshBoard();
-});
 history.scrollRestoration = "manual";
 // The shared site script sets the language, then announces it; it also names the page.
 addEventListener("token-monitor-languagechange", show);

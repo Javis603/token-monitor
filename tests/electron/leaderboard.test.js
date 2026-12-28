@@ -458,6 +458,7 @@ test('only changed days are sent, at the pace the service asks for', async (t) =
   app.usageChanged();
   await runTimer();
   assert.deepEqual(uploads()[1].body.sources[0].days.map(day => day.date), ['2026-12-23']);
+  assert.deepEqual(store.reads.filter(path => /^\/v1\/(board|people)\?/.test(path)), []);
 });
 
 test('opening the board uploads early, but never within a minute of the last upload', async (t) => {

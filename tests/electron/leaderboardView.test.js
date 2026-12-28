@@ -277,7 +277,7 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
   // The calendar arrives as markup, which these elements cannot read.
   const charts = { localDayKey: () => page.today || '2026-12-23', computeHeatmapIntensities: days => days, contribHeatmap: days => days, heatmapSvg: days => days, modelColor: () => '', modelVendorFor: () => '' };
   page.view = createLeaderboardView({
-    document, api: { leaderboard: (action, query) => calls[action](query), onLeaderboardPush(run) { page.push = run; } }, storage: { getItem: () => page.saved, setItem: (_key, value) => { page.saved = value; } }, charts, counters: { animate() {}, cancel() {} }, domApi,
+    document, isWindowVisible: () => !page.windowHidden, api: { leaderboard: (action, query) => calls[action](query), onLeaderboardPush(run) { page.push = run; } }, storage: { getItem: () => page.saved, setItem: (_key, value) => { page.saved = value; } }, charts, counters: { animate() {}, cancel() {} }, domApi,
     els: { panel, headline, tabs, shell }, translate: (key, { value, rank } = {}) => `${page.language}:${key}${rank ? ` ${value} ${rank}` : ''}`, getLocale: () => page.language,
     formatTokens: value => `${value} short`, formatFullTokens: value => `${value} tokens`, formatCost: value => `$${value}`, toolColor: () => '', toolLabel: id => id, hasToolIcon: () => false, now: () => page.time
   });
@@ -853,7 +853,48 @@ test('Nearby can refresh after its rank arrived during an All page request', asy
   assert.deepEqual(page.reads.at(-1), ['near', true]);
 });
 
-for (const depth of [1, 5, 6]) {
+test('a visible first page checks every five minutes and stops on tray hide or leaving the board', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 2 });
+  const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
+  await tick(299_999);
+  assert.equal(page.reads.length, 1);
+  await tick(1);
+  await tick(300_000);
+  assert.deepEqual(page.reads, [['all', false], ['all', false], ['all', false]]);
+  page.windowHidden = true;
+  page.view.visibilityChanged();
+  const upload = () => page.push({ available: true, phase: 'joined', id: 2, status: 'ok', lastUploadAt: page.time, excluded: [] });
+  upload();
+  await tick(600_000);
+  assert.equal(page.reads.length, 3);
+  page.windowHidden = false;
+  page.view.visibilityChanged();
+  await page.settle();
+  assert.equal(page.reads.length, 4);
+  page.view.hide();
+  upload();
+  await tick(600_000);
+  assert.equal(page.reads.length, 4);
+});
+
+test('an upload just before the periodic check replaces it with a single post-publication read', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 2 });
+  const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
+  await tick(290_000);
+  page.push({ available: true, phase: 'joined', id: 2, status: 'ok', lastUploadAt: page.time, excluded: [] });
+  await tick(14_999);
+  assert.equal(page.reads.length, 1);
+  await tick(1);
+  assert.deepEqual(page.reads, [['all', false], ['all', false]]);
+  await tick(299_999);
+  assert.equal(page.reads.length, 2);
+  await tick(1);
+  assert.equal(page.reads.length, 3);
+});
+
+for (const depth of [5, 6]) {
   test(`idle renders keep ${depth} pages without polling across five publications`, async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const page = await openBoard(t, { people: 400, me: 10 });
@@ -870,7 +911,7 @@ for (const depth of [1, 5, 6]) {
     assert.equal(page.reads.length, depth);
     assert.equal(page.rows().length, depth * 50);
     page.scrollTo(0);
-    page.document.defaultView.dispatchEvent(new Event('online'));
+    page.document.dispatchEvent(new Event('scroll'));
     await page.settle();
     assert.equal(page.reads.length, depth + 1);
     assert.deepEqual(page.reads.at(-1), ['all', false]);

@@ -18,8 +18,7 @@
   // The service rebuilds the people rankings every minute.
   const STALE_MS = 60_000;
   const RETRY_MS = 5_000;
-  // Right after an upload the ranking on screen is older than it; the next one follows within a minute.
-  const RANKING_WAIT_MS = 5 * 60_000;
+  const REFRESH_MS = 5 * 60_000;
   const RANKING_SOON_MS = 15_000;
   const HEATMAP_DAYS = 182;
   // As far back as the service lists single days.
@@ -406,8 +405,26 @@
    * @param {() => void} refresh
    */
   function onLeaderboardReturn(document, readingOn, refresh) {
-    function resume() {
+    // One timer per visible list. An upload can replace the periodic check.
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let timer;
+    function stop() {
+      clearTimeout(timer);
+      timer = undefined;
+      document.removeEventListener('scroll', resume, true);
+    }
+    function schedule(delay = REFRESH_MS, run = refresh) {
+      stop();
       if (document.hidden) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (document.hidden) return;
+        if (readingOn()) resume();
+        else run();
+      }, delay);
+    }
+    function resume() {
+      if (document.hidden) return stop();
       if (readingOn()) {
         document.addEventListener('scroll', resume, true);
         return;
@@ -419,7 +436,7 @@
     document.defaultView?.addEventListener('focus', resume);
     document.defaultView?.addEventListener('online', resume);
     document.defaultView?.addEventListener('pageshow', event => { if (event.persisted) resume(); });
-    return resume;
+    return { resume, schedule, stop };
   }
 
   /**
@@ -433,7 +450,7 @@
    *   formatTokens: (value: number) => string, formatCost: ReturnType<typeof costFormatter>,
    *   formatFullTokens: (value: number) => string,
    *   toolLabel: (id: string) => string, toolColor: (id: string) => string, hasToolIcon: (id: string) => boolean,
-   *   monthLabel: (label: string) => string, wide?: { onPaint: (tabs: HTMLElement) => void }, onStatus?: (status: any) => void, now?: () => number
+   *   monthLabel: (label: string) => string, wide?: { onPaint: (tabs: HTMLElement) => void }, onStatus?: (status: any) => void, isWindowVisible?: () => boolean, now?: () => number
    * }} options
    */
   function createLeaderboardView(options) {
@@ -493,8 +510,7 @@
     /** Whether this person's row in the App's list is out of sight. */
     let ownRowAway = false;
     let boardScroll = 0;
-    /** @type {ReturnType<typeof setTimeout> | undefined} */
-    let rankingSoon;
+    const boardVisible = () => shown && page === 'board' && !float?.open && !document.hidden && (options.isWindowVisible?.() ?? true);
     let checkedUpload = 0;
     /** @type {{ parts: any, line: string, rank: number } | null} The open headline; it stays in place so its number can roll. */
     let standing = null;
@@ -640,9 +656,10 @@
       const key = `${place}|${selection.scope}`;
       const paged = selection.scope === 'all';
       const held = boards.get(key);
+      if (!more && key === boardKey() && boardVisible()) scheduleRefresh();
       if (!more && !force && !afterUpload && held?.rows && now() - held.at < STALE_MS
         && !(held.nearFailed && now() >= held.retryAt)) {
-        if (rankingSoon === undefined && status.lastUploadAt > (held.builtAt || 0)) lookAgainSoon();
+        if (key === boardKey() && boardVisible()) lookAgainSoon();
         return;
       }
       if (held?.loading) {
@@ -788,22 +805,21 @@
     // An upload changes the account immediately but not the published ranks.
     // Wait for the next build, including when this account is already ranked.
     function lookAgainSoon() {
-      clearTimeout(rankingSoon);
-      rankingSoon = undefined;
       const board = boards.get(boardKey());
       const builtAt = board?.builtAt || 0;
-      if (!shown || document.hidden || page !== 'board' || readingOn() || board?.loading
+      if (!boardVisible() || readingOn() || board?.loading
         || status.phase !== 'joined' || status.status !== 'ok' || !status.lastUploadAt
-        || checkedUpload === status.lastUploadAt || builtAt >= status.lastUploadAt || now() - status.lastUploadAt >= RANKING_WAIT_MS) return;
-      const untilBuild = Math.min(builtAt, now()) + STALE_MS - now();
+        || checkedUpload === status.lastUploadAt || builtAt >= status.lastUploadAt || now() - status.lastUploadAt >= REFRESH_MS) return;
+      // The displayed build can be several publication intervals old.
+      const intervals = Math.floor((status.lastUploadAt - builtAt) / STALE_MS) + 1;
+      const untilBuild = builtAt ? builtAt + intervals * STALE_MS - now() : 0;
       // Allow the shared five-second cache for a late publication to expire.
       const delay = untilBuild > 0 ? untilBuild + RETRY_MS : RANKING_SOON_MS;
-      rankingSoon = setTimeout(() => {
-        rankingSoon = undefined;
-        if (!shown || document.hidden || page !== 'board' || readingOn()) return;
+      scheduleRefresh(delay, () => {
+        if (!boardVisible()) return;
         checkedUpload = status.lastUploadAt;
         void loadBoard({ afterUpload: true });
-      }, delay);
+      });
     }
 
     function headline() {
@@ -1037,7 +1053,7 @@
       boardScroll = 0;
       paint();
       if (!wide) scroller().scrollTop = 0;
-      void loadBoard();
+      resumeBoard();
     }
 
     // ---- One person ------------------------------------------------------------
@@ -1069,12 +1085,18 @@
         let outside = false;
         dialog.addEventListener('pointerdown', event => { outside = event.target === dialog; });
         dialog.addEventListener('click', event => { if (outside && event.target === dialog) dialog.close(); });
-        dialog.addEventListener('close', () => { if (shown) focusRow(person.row.id); });
+        dialog.addEventListener('close', () => {
+          if (shown && page === 'board') {
+            focusRow(person.row.id);
+            resumeBoard();
+          }
+        });
         for (const type of ['pointerover', 'focusin']) dialog.addEventListener(type, readUnderPointer);
         els.shell.append(dialog);
         float = dialog;
       }
       float.setAttribute('aria-label', nameOf(person.row));
+      stopRefresh();
       float.showModal();
       paintPerson();
       float.scrollTop = 0;
@@ -1690,6 +1712,7 @@
       if (page === 'board') boardScroll = scroller().scrollTop;
       const from = page === 'person' ? person?.row.id : null;
       page = next;
+      if (page !== 'board') stopRefresh();
       confirming = '';
       if (!back) {
         failure = '';
@@ -1729,7 +1752,7 @@
         if (!joined && scope === 'near') scope = 'all';
         open('board');
       }
-      if (shown && changed && !document.hidden && page === 'board' && !readingOn()) void loadBoard();
+      if (changed && boardVisible()) resumeBoard();
       if (uploaded || changed || noticeChanged) lookAgainSoon();
       // The board displays a publication and the status notice. Upload
       // timestamps and device choices only appear on the account pages.
@@ -1740,9 +1763,10 @@
       const tab = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (event.target).closest('[data-scope]'));
       if (tab && tab.dataset.scope !== period) choose(() => { period = tab.dataset.scope || 'month'; });
     });
-    const resumeBoard = onLeaderboardReturn(document, readingOn, () => {
-      if (shown && page === 'board') void loadBoard();
-    });
+    const { resume: resumeBoard, schedule: scheduleRefresh, stop: stopRefresh } = onLeaderboardReturn(document,
+      () => boardVisible() && readingOn(), () => {
+        if (boardVisible()) void loadBoard();
+      });
     api.onLeaderboardPush(accept);
     void api.leaderboard('status').then(accept, () => {});
 
@@ -1763,8 +1787,7 @@
         deviceHelp?.dispose();
         deviceHelp = null;
         clearPreview();
-        clearTimeout(rankingSoon);
-        rankingSoon = undefined;
+        stopRefresh();
         float?.close();
         page = 'board';
         boardScroll = 0;
@@ -1775,6 +1798,7 @@
         dom.clear(els.headline);
         dom.clear(els.panel);
       },
+      visibilityChanged() { if (boardVisible()) resumeBoard(); else stopRefresh(); },
       render: paint,
       refresh: () => loadBoard({ force: true }),
       /** From Settings: straight to joining or managing. */

@@ -81,17 +81,39 @@ function rankingFixture(fetch, id = 0, signals = AbortSignal) {
   const api = runInNewContext([
     script.slice(script.indexOf("const lists ="), script.indexOf("const asked = new Map()")),
     script.slice(script.indexOf("const readingOn ="), script.indexOf("function paintHead")),
-    "({ loadList, fetchNearby, refreshBoard, current: () => lists.get(listKey()) })"
+    "({ loadList, fetchNearby, refreshBoard, document, scrollToTop() { scrollY = 0; document.dispatchEvent(new Event('scroll')); }, current: () => lists.get(listKey()) })"
   ].join("\n"), {
-    view, state, document: { hidden: false }, scrollY: 500, me: () => id,
+    view, state, document: Object.assign(new EventTarget(), { hidden: false, defaultView: new EventTarget() }), scrollY: 500, me: () => id,
     FRESH_MS: 60000, MIX_FRESH_MS: 300000, PAGE_SIZE: 50, SCOPES: ["all", "near", "following"],
-    AbortController, AbortSignal: signals, LEADERBOARD_API: "https://example.org", Date, clearTimeout, setTimeout, paintRows() {}, paintTotals() {}, paintPin() {}, resumeBoard() {},
+    AbortController, AbortSignal: signals, LEADERBOARD_API: "https://example.org", Date, Event, clearTimeout, setTimeout, paintRows() {}, paintTotals() {}, paintPin() {},
     fetch: (url, options) => url.includes("/tools?") ? Response.json({ rows: [] }) : fetch(new URL(url).searchParams, options?.signal)
   });
   return { ...api, state };
 }
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test("the website refreshes a visible list every five minutes and resumes on return", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  let reads = 0;
+  const api = rankingFixture(() => Response.json({ version: ++reads, builtAt: Date.now(), people: 1, rows: [{ id: reads }] }));
+  const tick = async ms => { t.mock.timers.tick(ms); await settle(); };
+  api.refreshBoard();
+  await settle();
+  await tick(299999);
+  assert.equal(reads, 1);
+  await tick(1);
+  await tick(300000);
+  assert.equal(reads, 3);
+  api.document.hidden = true;
+  api.document.dispatchEvent(new Event("visibilitychange"));
+  await tick(600000);
+  assert.equal(reads, 3);
+  api.document.hidden = false;
+  api.document.dispatchEvent(new Event("visibilitychange"));
+  await settle();
+  assert.equal(reads, 4);
+});
 
 test("closing a profile dispatches the pending correction before another Nearby read", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -159,7 +181,8 @@ test("leaving a deep website list open never polls or collapses it", async t => 
     return Response.json({ version, builtAt: Date.now(), people: 400,
       rows: Array.from({ length: 50 }, (_, i) => ({ id: offset + i + 1 })) });
   });
-  await api.loadList();
+  api.refreshBoard();
+  await settle();
   for (let i = 1; i < 6; i++) await api.loadList({ more: true });
   for (let i = 0; i < 5; i++) {
     version++;
@@ -168,6 +191,10 @@ test("leaving a deep website list open never polls or collapses it", async t => 
   }
   assert.deepEqual(requests, [0, 50, 100, 150, 200, 250]);
   assert.equal(api.current().rows.length, 300);
+  api.scrollToTop();
+  await settle();
+  assert.deepEqual(requests, [0, 50, 100, 150, 200, 250, 0]);
+  assert.equal(api.current().version, version);
 });
 
 for (const stage of ["headers", "body"]) {
