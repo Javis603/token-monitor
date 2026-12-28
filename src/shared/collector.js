@@ -101,7 +101,9 @@ const { readT3Activities } = require('./t3/sessionActivity');
 const { revokeT3SessionLinks, supportsT3SessionClient } = require('./t3/sessionIdentity');
 const { createProcessStartBatch } = require('./processStarts');
 const { catpawSourcesFingerprint } = require('./providers/catpaw/paths');
-const { readLocalUsageView, resolveLocalUsagePricing } = require('./providers/codex/localUsage');
+const { readLocalUsageView } = require('./providers/codex/localUsage');
+const { resolveLocalUsagePricing } = require('./usage/localPricing');
+const { readCcSwitchUsage } = require('./providers/claude/ccSwitchUsage');
 const { createLocalUsageSource } = require('./providers/codex/localUsageSource');
 const { hostOsInfo, normalizeOsInfo } = require('./osVersion');
 const { hostDeviceKind } = require('./deviceHardware');
@@ -989,7 +991,11 @@ async function collectHistoryOnce(options) {
     // A failed native scan without retained history is no update, not a new
     // Dots-only replacement for the device's last successful full history.
     if (!history && failureCode === 'history-graph-failed') return null;
-    const localGraph = options.codexLocalGraph && parseGraphResult(scopeGraph(options.codexLocalGraph));
+    const ledgers = [options.codexLocalGraph, options.ccSwitchGraph].filter(Boolean)
+      .map(source => parseGraphResult(scopeGraph(source)));
+    const localGraph = ledgers.length > 1
+      ? { contributions: mergeDailyMaps(ledgers.map(ledger => ({ daily: ledger.contributions }))) }
+      : ledgers[0];
     if (baseline) {
       if (failureCode) return null;
       const today = mergeDailyMaps([graph, localGraph].filter(Boolean).map(item => ({ daily: item.contributions })));
@@ -1701,6 +1707,10 @@ async function collectUsageOnce(options) {
 
   // This contribution is durable but has no rollout file. Keep it outside
   // windowsPeriods/todayPartitions so exact native watch deltas stay native.
+  const localPricing = () => ({
+    lookupModelPricing: options.lookupModelPricing || lookupModelPricing,
+    commandTimeoutMs: options.pricingTimeoutMs, pricingRevision: options.pricingRevision ?? pricingFingerprint(options)
+  });
   let codexLocalView = null;
   let codexLocalHistoryReadFailed = false;
   if (trackedClientSet.has('codex') && options.codexLocalUsageEnabled !== false
@@ -1709,10 +1719,7 @@ async function collectUsageOnce(options) {
       codexLocalView = await readLocalUsageView({
         ...options, store: options.codexLocalUsageStore, now: collectedAt,
         nativePeriod: allTime, projectIdentity,
-        resolvePricing: (rows) => resolveLocalUsagePricing(rows, {
-          ...options, lookupModelPricing: options.lookupModelPricing || lookupModelPricing,
-          commandTimeoutMs: options.pricingTimeoutMs, pricingRevision: options.pricingRevision ?? pricingFingerprint(options)
-        })
+        resolvePricing: (rows) => resolveLocalUsagePricing(rows, localPricing())
       });
       throwIfAborted(options.signal);
       if (codexLocalView.sessionKeys.length) {
@@ -1732,14 +1739,44 @@ async function collectUsageOnce(options) {
     }
   }
 
+  // Reconcile only host Claude transcripts. The proxy ledger, like Dots,
+  // stays outside native delta anchors and generic live-history retention.
+  const todayBeforeCcSwitch = today;
+  let ccSwitchView = null;
+  const env = options.env || process.env;
+  if (trackedClientSet.has('claude') && env.TOKEN_MONITOR_CLAUDE_CC_SWITCH === '1') {
+    try {
+      ccSwitchView = await readCcSwitchUsage({
+        env, homeDir: options.homeDir || os.homedir(), customScanPaths: options.customScanPaths,
+        now: collectedAt, allTimeSince, nativePeriod: windowsPeriods.allTime,
+        pricing: localPricing()
+      });
+    } catch {
+      options.logger?.('CC Switch usage unavailable; using native Claude totals');
+    }
+    throwIfAborted(options.signal);
+    if (ccSwitchView) {
+      today = mergeNormalizedPeriods(today, ccSwitchView.today);
+      month = mergeNormalizedPeriods(month, ccSwitchView.month);
+      allTime = mergeNormalizedPeriods(allTime, ccSwitchView.allTime);
+      options.onCcSwitchToday?.(ccSwitchView.today);
+    }
+  }
+
   const codexDotsUsage = Boolean(codexLocalView?.sessionKeys?.length && periodHasUsage(codexLocalView.allTime));
   const nativeRangeSnapshot = options.nativeRangesEnabled === true && nativePastRanges?.weekStartsOn === weekStartsOn
-    ? composeNativeRanges(nativePastRanges, today, {
+    ? composeNativeRanges(nativePastRanges, todayBeforeCcSwitch, {
       allTimeSince,
       wslAllTime: wslBundle.allTime,
       codexDotsUsage,
       titleMetadata: { ...localSessionMetadataDeps, t3Titles: anchor?.t3Titles, scanTitleClears }
     }) : null;
+  if (nativeRangeSnapshot && ccSwitchView) {
+    for (const [name, { start, end }] of Object.entries(nativeRangeSnapshot.nativeRangeWindows)) {
+      const ranges = nativeRangeSnapshot.nativeRanges;
+      ranges[name] = mergeNormalizedPeriods(ranges[name], ccSwitchView.range(start, end));
+    }
+  }
   if (nativeRangeSnapshot && retainedAntigravityTurns) {
     const { yesterday, ...current } = nativeRangeSnapshot.nativeRanges;
     projectRetainedAntigravityTurns(today, Object.values(current), retainedAntigravityTurns);
@@ -1806,6 +1843,11 @@ async function collectUsageOnce(options) {
         }
       }
       propagateIdentity(allTime, days, { ...localSessionMetadataDeps, projectsFromToday: true });
+      if (ccSwitchView) {
+        for (const { date } of ccSwitchView.graph.contributions) {
+          if (days[date]) days[date] = mergeNormalizedPeriods(days[date], ccSwitchView.range(date, date));
+        }
+      }
       summary.dailySessionPeriods = { ...days, [todayKey]: today };
     }
   }
@@ -1867,6 +1909,7 @@ async function collectUsageOnce(options) {
       // cross-client History until the initial offline snapshot is ready.
       cursorGraphFailed: cursorSnapshot?.revision === 0 || cursorSnapshot?.graphFailed,
       codexLocalGraph: codexLocalView?.graph || null,
+      ccSwitchGraph: ccSwitchView?.graph,
       codexLocalHistoryReadFailed,
       historyBaseline: options.historyBaseline,
       historyEnabled: options.historyEnabled,
@@ -2913,6 +2956,7 @@ function startCollector(options) {
       let captured = null;
       let nextHistoryBaseline = null;
       let tickLocalView = null;
+      let ccSwitchToday = null;
       let sourceChangeObserved = false;
       const targetClients = anchored && targetAnchorReady ? requestedTargetClients : [];
       // A catalog write can refresh metadata alone once real usage and the
@@ -2987,6 +3031,7 @@ function startCollector(options) {
           if (antigravityStartupSync === 'pending') antigravityStartupSync = 'synced';
         },
         codexLocalUsageStore: codexLocalSource?.store || options.codexLocalUsageStore,
+        onCcSwitchToday: (period) => { ccSwitchToday = period; },
         onCodexLocalUsageComputed: (view) => {
           if (visibilityRevision !== codexVisibilityRevision) return;
           codexLocalView = view;
@@ -3265,9 +3310,10 @@ function startCollector(options) {
           // The scanner window owns the date, even if the OS timezone changes
           // while the runtime awaits its archive/presentation transform.
           const visibleDateKey = summary.periodWindows.today.key;
-          const retainedToday = tickLocalView?.sessionKeys?.length
+          let retainedToday = tickLocalView?.sessionKeys?.length
             ? applyPeriodDelta(visibleSummary.today, emptyPeriod(), tickLocalView.today)
             : visibleSummary.today;
+          if (ccSwitchToday) retainedToday = applyPeriodDelta(retainedToday, emptyPeriod(), ccSwitchToday);
           const retainedLive = retainLiveDailyHistory(retainedToday, {
             ...(options.dailyHistoryArchiveOptions || {}),
             liveDays: liveDailyHistoryDays,

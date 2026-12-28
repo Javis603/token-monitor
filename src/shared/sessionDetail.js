@@ -176,7 +176,17 @@ function parseClaudeTranscript(text) {
   return parseClaudeTranscriptLines(String(text || '').split(/\r?\n/));
 }
 
-function parseClaudeTranscriptLines(lines) {
+// Use the same resume and streaming-block rules for proxy reconciliation as
+// for Session Detail. Never retain prompts, tool names or message IDs there.
+function readClaudeUsageTurns(file) {
+  return parseClaudeTranscriptLines(readTranscriptLines(file), true).flatMap(event => {
+    if (!('tokens' in event) || !event.tokens.total) return [];
+    const { timestamp, lastTimestamp, model, tokens } = event;
+    return [{ timestamp, lastTimestamp, model, tokens }];
+  });
+}
+
+function parseClaudeTranscriptLines(lines, usageOnly = false) {
   const events = [];
   // Claude Code inflates a transcript two ways, both of which would otherwise multiply token counts:
   //   1. Resume replay — on resume it re-appends prior transcript entries verbatim, copying their
@@ -198,7 +208,7 @@ function parseClaudeTranscriptLines(lines) {
     const message = obj.message || {};
     const timestamp = obj.timestamp || '';
     if (obj.type === 'assistant' && message.usage) {
-      const tools = Array.isArray(message.content)
+      const tools = !usageOnly && Array.isArray(message.content)
         ? message.content.filter((part) => part && part.type === 'tool_use').map((part) => part.name)
         : [];
       const id = message.id;
@@ -206,18 +216,20 @@ function parseClaudeTranscriptLines(lines) {
         const reply = turnByMessageId.get(id);
         reply.usage = mergeClaudeUsage(reply.usage, message.usage);
         reply.event.tokens = claudeTokens(reply.usage);
-        reply.event.tools = uniqueTools(reply.event.tools.concat(tools)); // merge tool_use from a later block of the same reply
+        if (usageOnly) reply.event.lastTimestamp = timestamp;
+        else reply.event.tools = uniqueTools(reply.event.tools.concat(tools)); // merge tool_use from a later block of the same reply
         continue;
       }
       const event = {
         kind: 'turn',
         timestamp,
+        ...(usageOnly ? { model: message.model, lastTimestamp: timestamp } : {}),
         tokens: claudeTokens(message.usage),
         tools: uniqueTools(tools)
       };
       if (id) turnByMessageId.set(id, { event, usage: message.usage });
       events.push(event);
-    } else if (obj.type === 'user') {
+    } else if (!usageOnly && obj.type === 'user') {
       const promptText = claudePromptText(message.content);
       if (promptText === null) continue; // tool_result or unsupported shape — not a boundary
       events.push({ kind: 'prompt', timestamp, text: promptText });
@@ -811,6 +823,7 @@ function readSessionDetail({ client, sessionId, reasonixSessionRef, period = 'to
 
 module.exports = {
   parseClaudeTranscript,
+  readClaudeUsageTurns,
   parseCodebuddyTranscript,
   parseCodexTranscript,
   parsePiTranscript,

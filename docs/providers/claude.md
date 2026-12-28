@@ -17,9 +17,19 @@ Claude has independent local-usage/session and account-limits planes. A Claude C
 
 ## Usage and session metadata
 
-Aggregate tokens and costs come from tokscale. Its source cache preserves observed compacted Claude history even after the original transcript disappears; deleting the transcript alone does not remove that retained usage. Clearing the corresponding Tokscale cache removes its retained copy. The local adapter in `src/shared/providers/claude/sessionMetadata.js` enriches sessions from `CLAUDE_CONFIG_DIR` or `~/.claude`, checking `projects/` before `transcripts/`.
+Native tokens and costs come from tokscale. Its source cache preserves observed compacted Claude history even after the original transcript disappears; deleting the transcript alone does not remove that retained usage. Clearing the corresponding Tokscale cache removes its retained copy. The local adapter in `src/shared/providers/claude/sessionMetadata.js` enriches sessions from `CLAUDE_CONFIG_DIR` or `~/.claude`, checking `projects/` before `transcripts/`.
 
 Cold scans of transcripts over 2 MiB read widening tail windows and stop once `tailStateIsComplete()` returns true; only titles are then searched for in the earlier part. Any new field the metadata scanner tracks must also be checked there, or a cold read of a large file can silently omit it.
+
+### Optional CC Switch reconciliation
+
+If Claude Code runs through CC Switch and some streamed responses have zero usage or no transcript, set `TOKEN_MONITOR_CLAUDE_CC_SWITCH=1` in the widget or agent process environment and restart it. Packaged widgets do not load the checkout's `.env`. Keep Claude tracked. Use **Settings → Collection → Full scan** to reconcile older imports. Unset the variable and restart to return to native accounting.
+
+The collector opens `~/.cc-switch/cc-switch.db` read-only. Only successful `claude` and `claude-desktop` proxy records with separate uncached input (input token semantics 2) are eligible. Imported session rows are not proxy requests. The served `model` gets the usage, even when several requested model names route to it. Costs are estimates from local Tokscale rates, not CC Switch billing totals or provider multipliers. Missing rates leave the affected tokens unpriced. An absent, incompatible or unreadable database leaves native usage alone.
+
+The sources have no shared request ID. Match the model and all four token counters within the streamed response interval, allowing two seconds of clock skew, and consume each match once. If the available transcripts cannot explain the scanner's full token count for a shared model, skip its supplement rather than assume the missing transcript contains no matches. Timing or counter differences between sources can still prevent a match. Use this only for a local ledger covering this device's Claude traffic, not mirrored sources.
+
+Unmatched requests contribute to Claude tool and model totals, fixed ranges and History, not to session or project attribution, message counts or active time. The ledger is read on collection ticks, not watched separately. It owns retention of the supplement from the configured All Time start; clearing its rows removes that evidence on rescan. Native anchors and the live daily archive must not capture the supplement. No proxy IDs, prompts, provider configuration or credentials are needed.
 
 ### Title precedence
 

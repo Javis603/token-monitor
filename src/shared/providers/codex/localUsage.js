@@ -4,21 +4,7 @@ const { extractUsageFromTokscale } = require('../../usage');
 const { localDayKey } = require('../../history');
 const { projectIdentityFromPath } = require('../../sessionMetadata');
 const { createLocalUsageStore } = require('./localUsageStore');
-
-function estimatedCost(usage, pricing) {
-  if (!pricing) return { cost: 0, unpricedTokens: usage.total || 0 };
-  let cost = 0;
-  let unpricedTokens = 0;
-  for (const [field, rate] of [
-    ['input', 'inputCostPerToken'], ['cacheRead', 'cacheReadInputTokenCost'],
-    ['cacheWrite', 'cacheCreationInputTokenCost'], ['output', 'outputCostPerToken']
-  ]) {
-    if (!usage[field]) continue;
-    if (!Number.isFinite(pricing[rate]) || pricing[rate] < 0) unpricedTokens += usage[field];
-    else cost += usage[field] * pricing[rate];
-  }
-  return { cost, unpricedTokens };
-}
+const { estimatedCost, refreshModelPricing, resolveLocalUsagePricing } = require('../../usage/localPricing');
 
 function buildLocalUsageView(rows, options = {}) {
   const now = new Date(options.now || Date.now());
@@ -96,59 +82,6 @@ async function readLocalUsageView(options = {}) {
   } finally {
     if (!options.store) store.close();
   }
-}
-
-const pricingCache = new Map();
-const MAX_PRICING_LOOKUPS_PER_TICK = 4;
-let pricingCursor = 0;
-
-function modelPricingCacheKey(model, options) {
-  return `${options.pricingRevision || ''}:${model}`;
-}
-
-async function refreshModelPricing(model, options = {}) {
-  const key = modelPricingCacheKey(model, options);
-  let pricing;
-  let retryMs = 30000;
-  try {
-    pricing = (await options.lookupModelPricing?.(model, options.commandTimeoutMs || 1500))?.pricing || null;
-    if (pricing) retryMs = 300000;
-  } catch (_) {
-    // A transport/command failure says nothing about whether a rate exists.
-    pricing = pricingCache.get(key)?.pricing || null;
-  }
-  pricingCache.set(key, { pricing, until: Date.now() + retryMs });
-  if (pricingCache.size > 256) pricingCache.delete(pricingCache.keys().next().value);
-  return pricing;
-}
-
-async function resolveLocalUsagePricing(rows, options = {}) {
-  const result = {};
-  const models = [...new Set(rows.map((row) => row.model.toLowerCase()))];
-  const pending = [];
-  for (const [index, model] of models.entries()) {
-    if (model === 'unknown') { result[model] = null; continue; }
-    const key = modelPricingCacheKey(model, options);
-    const cached = pricingCache.get(key);
-    if (!cached || cached.until <= Date.now()) {
-      // A deferred refresh must not erase a known price from this revision.
-      result[model] = cached?.pricing || null;
-      pending.push({ model, index });
-    } else {
-      result[model] = cached.pricing;
-    }
-  }
-  // Keep serial catalog subprocesses bounded without delaying native scans for
-  // every historical model. Rotate through pending models so failures, expiry
-  // and cache eviction cannot starve later models on subsequent ticks.
-  const start = pricingCursor % (models.length || 1);
-  pending.sort((a, b) => (a.index - start + models.length) % models.length
-    - (b.index - start + models.length) % models.length);
-  for (const { model, index } of pending.slice(0, MAX_PRICING_LOOKUPS_PER_TICK)) {
-    pricingCursor = index + 1;
-    result[model] = await refreshModelPricing(model, options);
-  }
-  return result;
 }
 
 // Details carry request buckets through the worker, then resolve prices in main
