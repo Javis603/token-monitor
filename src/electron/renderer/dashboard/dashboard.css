@@ -3939,6 +3939,7 @@ body.flat .dash-drawer {
 .dash-leaderboard .leaderboard-column:hover,
 .dash-leaderboard .leaderboard-column[aria-pressed="true"] { color: var(--text); }
 .dash-leaderboard .leaderboard-pin { position: sticky; z-index: 1; bottom: 14px; margin: 0; }
+.dash-leaderboard .leaderboard-list:has(+ .leaderboard-pin:not([hidden])) .leaderboard-retry.is-sticky { bottom: 76px; }
 .dash-leaderboard .leaderboard-pin > .leaderboard-row.is-wide.is-me { border-radius: 10px; background: linear-gradient(rgba(var(--overlay-rgb), 0.085) 0 0), rgb(var(--glass-rgb)); }
 .dash-leaderboard .is-wide .leaderboard-avatar { width: 32px; height: 32px; }
 .dash-leaderboard .leaderboard-row .leaderboard-move {

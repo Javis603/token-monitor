@@ -1196,10 +1196,14 @@
       asked.loading = true;
       try {
         const detail = await api.leaderboard('person', asked.row.id, refresh);
-        if (detail?.id === asked.row.id) Object.assign(asked, { detail, failed: false });
-        else asked.failed = true;
-      } catch {
-        asked.failed = true;
+        if (detail?.id !== asked.row.id) throw new Error('Unexpected GitHub account');
+        Object.assign(asked, { detail, failed: false });
+      } catch (error) {
+        // Keep the last complete profile on a network error, but never after a withdrawal.
+        asked.at = 0;
+        if (/** @type {{code?: string}} */ (error)?.code === 'not_found') {
+          Object.assign(asked, { detail: null, failed: 'not_found' });
+        } else if (!asked.detail) asked.failed ||= 'unavailable';
       }
       asked.loading = false;
       if (person !== asked || (page !== 'person' && !float?.open)) return;
@@ -1289,6 +1293,7 @@
         });
       action.disabled = !mine && full;
       if (wide) return paintWidePerson(action);
+      if (failed === 'not_found') return fill(els.panel, head(t('views.leaderboard')), h('p', 'leaderboard-empty', t('leaderboard.hidden')));
       const place = detail?.periods[sort][period] || row;
       const ranks = ranksOf(detail, period);
       const content = [head(t('views.leaderboard'), action), identity(detail || row),
@@ -1448,7 +1453,9 @@
       const body = /** @type {HTMLElement} */ (dialog.firstElementChild);
       /** @type {any} The row is from the period the ranking shows. */
       const place = detail?.periods[sort][floatPeriod] || (floatPeriod === period ? row : {});
-      const close = button('leaderboard-close', t('settings.appUpdate.close'), () => dialog.close(), h('span'));
+      const close = h('div', 'leaderboard-close-row', button('leaderboard-close', t('settings.appUpdate.close'), () => dialog.close(), h('span')));
+      dialog.setAttribute('aria-label', failed === 'not_found' ? t('views.leaderboard') : nameOf(row));
+      if (failed === 'not_found') return fill(body, close, h('p', 'leaderboard-empty', t('leaderboard.hidden')));
       const segments = (/** @type {string} */ className, /** @type {[string, string][]} */ entries, /** @type {string} */ active, /** @type {(id: any) => void} */ choose) => h('div', className, ...entries.map(([id, label]) => {
         const tab = button(`seg-btn${id === active ? ' active' : ''}`, label, () => { choose(id); paintPerson(); });
         tab.setAttribute('aria-pressed', String(id === active));
@@ -1464,7 +1471,7 @@
       who.append(action);
       const { totals } = detail || {};
       const ranks = ranksOf(detail, floatPeriod);
-      const content = [h('div', 'leaderboard-close-row', close),
+      const content = [close,
         h('div', 'leaderboard-float-head', who, figures('leaderboard-totals', [['dashboard.stat.totalTokens', totals ? formatTokens(totals.tokens) : ghost('num')], ['dashboard.stat.totalCost', totals ? costSummary(document, formatCost, totals.cost) : ghost('num')], ['dashboard.stat.messages', totals ? formatTokens(totals.messages) : ghost('num')]])),
         h('div', 'leaderboard-profile',
           card('leaderboard-standing', tabs, placeRow(place, ranks), h('p', 'dash-surface-sub', bestOf(ranks)), facts(place)),

@@ -1639,6 +1639,37 @@ test('manual profile refresh bypasses the cache while ordinary focus reuses the 
   assert.equal(page.personRefresh, true);
 });
 
+test('an offline profile keeps its details and retries immediately when back online', async t => {
+  const page = await openBoard(t);
+  page.person = personPage({ name: 'Original' });
+  page.rows()[0].fire('click');
+  await page.settle();
+  page.time += 60_000;
+  page.person = Promise.reject({ code: 'unavailable' });
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  await page.settle();
+  assert.match(page.panel.textContent, /Original/);
+  assert.doesNotMatch(page.panel.textContent, /errorUnavailable/);
+  page.person = personPage({ name: 'Updated' });
+  page.document.defaultView.dispatchEvent(new Event('online'));
+  await page.settle();
+  assert.match(page.panel.textContent, /Updated/);
+});
+
+test('a missing profile no longer shows the old details or the original ranking row', async t => {
+  const page = await openBoard(t);
+  page.person = personPage({ name: 'Original' });
+  page.rows()[0].fire('click');
+  await page.settle();
+  assert.match(page.panel.textContent, /Original/);
+  page.person = Promise.reject({ code: 'not_found' });
+  await page.view.refresh();
+  assert.match(page.panel.textContent, /leaderboard.hidden/);
+  assert.doesNotMatch(page.panel.textContent, /Original|dev-1/);
+  assert.equal(page.panel.querySelector('.leaderboard-facts'), null);
+  assert.ok(page.panel.querySelector('.back-home-button'));
+});
+
 test('a personal profile loading across the upload deadline refreshes once when free', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const page = await openBoard(t, { me: 1, age: 50_000 });
