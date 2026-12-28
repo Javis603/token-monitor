@@ -34,6 +34,8 @@ const { installInProcessWatchHost } = require('../helpers/watchHost');
 const { withoutWindowedScan } = require('../helpers/tokscaleWithoutWindows');
 
 installInProcessWatchHost(test);
+// Mocked scanner subprocesses must not trigger pricing for the developer's ledger.
+process.env.TOKEN_MONITOR_CLAUDE_CC_SWITCH = '0';
 
 const baseOptions = {
   clients: 'claude',

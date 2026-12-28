@@ -13,6 +13,8 @@ const { EventEmitter } = require('node:events');
 const { referencedTerminationOptions } = require('../helpers/referencedTerminationTimers');
 const { withoutWindowedScan } = require('../helpers/tokscaleWithoutWindows');
 
+// Mocked scanner subprocesses must not trigger pricing for the developer's ledger.
+process.env.TOKEN_MONITOR_CLAUDE_CC_SWITCH = '0';
 const collectorPath = require.resolve('../../src/shared/collector');
 
 function freshCollector() {

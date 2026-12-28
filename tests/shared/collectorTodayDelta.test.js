@@ -66,7 +66,9 @@ function waitForUpdates(updates, count) {
 }
 
 const baseOptions = {
-  codexLocalUsageEnabled: false, // Synthetic scans must not import a real supplementary ledger.
+  // The subprocess stub replaces the scanner, not the host's local ledgers.
+  env: { TOKEN_MONITOR_CLAUDE_CC_SWITCH: '0' },
+  codexLocalUsageEnabled: false,
   clients: 'claude',
   allTimeSince: '2024-01-01',
   commandTimeoutMs: 1000,

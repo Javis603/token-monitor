@@ -1707,7 +1707,7 @@ async function collectUsageOnce(options) {
 
   // This contribution is durable but has no rollout file. Keep it outside
   // windowsPeriods/todayPartitions so exact native watch deltas stay native.
-  const localPricing = () => ({
+  const resolvePricing = (rows) => resolveLocalUsagePricing(rows, {
     lookupModelPricing: options.lookupModelPricing || lookupModelPricing,
     commandTimeoutMs: options.pricingTimeoutMs, pricingRevision: options.pricingRevision ?? pricingFingerprint(options)
   });
@@ -1718,8 +1718,7 @@ async function collectUsageOnce(options) {
     try {
       codexLocalView = await readLocalUsageView({
         ...options, store: options.codexLocalUsageStore, now: collectedAt,
-        nativePeriod: allTime, projectIdentity,
-        resolvePricing: (rows) => resolveLocalUsagePricing(rows, localPricing())
+        nativePeriod: allTime, projectIdentity, resolvePricing
       });
       throwIfAborted(options.signal);
       if (codexLocalView.sessionKeys.length) {
@@ -1744,12 +1743,15 @@ async function collectUsageOnce(options) {
   const todayBeforeCcSwitch = today;
   let ccSwitchView = null;
   const env = options.env || process.env;
-  if (trackedClientSet.has('claude') && env.TOKEN_MONITOR_CLAUDE_CC_SWITCH === '1') {
+  // An injected scanner can describe a different device. Only auto-discover
+  // its ledger when the caller also supplies the matching home.
+  const discoverLedger = Boolean(options.homeDir) || (!options.runTokscale && !options.runTokscaleWindows);
+  const ccSwitch = env.TOKEN_MONITOR_CLAUDE_CC_SWITCH?.trim();
+  if (trackedClientSet.has('claude') && (ccSwitch ? ccSwitch === '1' : discoverLedger)) {
     try {
       ccSwitchView = await readCcSwitchUsage({
         env, homeDir: options.homeDir || os.homedir(), customScanPaths: options.customScanPaths,
-        now: collectedAt, allTimeSince, nativePeriod: windowsPeriods.allTime,
-        pricing: localPricing()
+        now: collectedAt, allTimeSince, nativePeriod: windowsPeriods.allTime, resolvePricing
       });
     } catch {
       options.logger?.('CC Switch usage unavailable; using native Claude totals');

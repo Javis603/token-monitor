@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { localDayKey } = require('../../history');
 const { extractUsageFromTokscale } = require('../../usage');
-const { estimatedCost, resolveLocalUsagePricing } = require('../../usage/localPricing');
+const { estimatedCost } = require('../../usage/localPricing');
 const { findSessionFiles, findClaudeExtraSessionFiles } = require('../../sessionFiles');
 const { claudeSessionRoots, claudeExtraSessionRoots } = require('./paths');
 
@@ -16,7 +16,7 @@ const { claudeSessionRoots, claudeExtraSessionRoots } = require('./paths');
  * @typedef {{client:string, sessionId:string, models:Record<string, number>}} Session
  * @typedef {{homeDir:string, env:NodeJS.ProcessEnv, customScanPaths?:unknown, now:Date, allTimeSince:string,
  *   nativePeriod:{sessions:Record<string,Session>, clientModels:Record<string,Record<string,number>>},
- *   pricing:import('../../usage/localPricing').Options}} Options
+ *   resolvePricing:typeof import('../../usage/localPricing').resolveLocalUsagePricing}} Options
  */
 
 // request_id is the table's primary key. Neither it nor the proxy session id is
@@ -144,7 +144,7 @@ async function readCcSwitchUsage(options) {
   if (!requests.length) return null;
   const missing = missingRequests(requests, options, since);
   if (!missing.length) return null;
-  const prices = await resolveLocalUsagePricing(missing, options.pricing);
+  const prices = await options.resolvePricing(missing);
   /** @typedef {{client:string, modelId:string, tokens:Usage, cost:number, unpricedTokens:number, messages:number}} ModelDay */
   /** @type {Map<string,Map<string,ModelDay>>} */
   const days = new Map();

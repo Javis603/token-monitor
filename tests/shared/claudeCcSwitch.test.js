@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
-const { collectUsageOnce, localTodayKey } = require('../../src/shared/collector');
+const { collectUsageOnce, localTodayKey, startCollector } = require('../../src/shared/collector');
 
 const model = 'bridge-model';
 const now = new Date(2026, 2, 3, 15);
@@ -41,7 +41,7 @@ function fixture(t) {
   const transcript = path.join(projects, 'session.jsonl');
   const options = {
     homeDir, deviceId: 'device', now, clients: 'claude', allTimeSince: '2026-01-01', includeHistory: true,
-    env: { TOKEN_MONITOR_CLAUDE_CC_SWITCH: '1' }, pricingRevision: 'test-cc-switch',
+    env: {}, pricingRevision: 'test-cc-switch',
     runTokscale: async () => ({ entries: [] }), runGraph: async () => ({ contributions: [] }),
     lookupModelPricing: async () => ({ pricing: rate })
   };
@@ -60,6 +60,36 @@ function nativeSession(f) {
   f.options.runTokscale = async () => ({ entries: [{ client: 'claude', model, sessionId: 'session', ...tokens, cost: 0.24, messageCount: 2 }] });
   f.options.runGraph = async () => ({ contributions: [{ date: today, clients: [{ client: 'claude', modelId: model, tokens, cost: 0.24, messages: 2 }] }] });
 }
+
+test('Claude: the first collector update reconciles current and past usage without configuration', async t => {
+  const f = fixture(t);
+  nativeSession(f);
+  f.add();
+  f.add({ time: at(3, 1) });
+  f.add({ time: at(2) });
+  const updates = [];
+  const runtime = startCollector({
+    ...f.options, watchEnabled: false, anchorPersistenceEnabled: false, sessionActivityPolling: false,
+    dailyHistoryArchiveEnabled: false, onUpdate: summary => { updates.push(summary); }
+  });
+  try {
+    await runtime.whenIdle();
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].today.totalTokens, 224);
+    assert.equal(updates[0].month.totalTokens, 336);
+    assert.equal(updates[0].history.daily.find(d => d.date === localTodayKey(at(2))).tokens, 112);
+  } finally {
+    runtime.stop();
+  }
+});
+
+test('Claude: an unscoped injected scan does not import the host ledger', async t => {
+  const { add, options } = fixture(t);
+  add();
+  t.mock.method(os, 'homedir', () => options.homeDir);
+  const result = await collectUsageOnce({ ...options, homeDir: undefined });
+  assert.equal(result.today.totalTokens, 0);
+});
 
 test('Claude: reconcile served-model proxy requests once, preserving native sessions and watch deltas', async t => {
   const f = fixture(t);
@@ -105,7 +135,7 @@ test('Claude: proxy-only history uses local days, fixed ranges and model pricing
   assert.equal(result.nativeRanges.last7.totalTokens, 336);
   assert.equal(result.dailySessionPeriods[localTodayKey(at(2))].totalTokens, 112);
   assert.equal(result.history.daily.find(d => d.date === localTodayKey(at(2))).perClient.claude.tokens, 112);
-  const disabled = await collectUsageOnce({ ...config, env: {} });
+  const disabled = await collectUsageOnce({ ...config, env: { TOKEN_MONITOR_CLAUDE_CC_SWITCH: '0' } });
   assert.equal(disabled.allTime.totalTokens, 0);
   assert.equal(disabled.history?.daily.some(d => d.tokens > 0) || false, false);
 });
@@ -126,7 +156,9 @@ test('Claude: ignore disabled, untracked, imported, malformed, failed, future an
   assert.equal(result.today.totalTokens, 112);
   assert.equal(result.today.unpricedTokens, 112);
   assert.equal(result.today.costUsd, 0);
-  for (const override of [{ env: {} }, { clients: 'pi' }]) {
+  const enabled = { TOKEN_MONITOR_CLAUDE_CC_SWITCH: '1' };
+  assert.equal((await collectUsageOnce({ ...options, env: enabled })).today.totalTokens, 112);
+  for (const override of [{ env: { TOKEN_MONITOR_CLAUDE_CC_SWITCH: '0' } }, { clients: 'pi' }, { clients: 'pi', env: enabled }]) {
     assert.equal((await collectUsageOnce({ ...options, ...override })).today.totalTokens, 0);
   }
   db.exec('DROP TABLE proxy_request_logs');

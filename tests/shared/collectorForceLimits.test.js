@@ -16,6 +16,7 @@ installInProcessWatchHost(test);
 // does not write the real user data dir during the suite.
 const sharedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-force-limits-'));
 process.env.TOKEN_MONITOR_SHARED_DIR = sharedDir;
+process.env.TOKEN_MONITOR_CLAUDE_CC_SWITCH = '0';
 process.on('exit', () => { try { fs.rmSync(sharedDir, { recursive: true, force: true }); } catch (_) {} });
 
 function fakeTokscaleSpawn() {
