@@ -2353,12 +2353,13 @@
         // A just-finished run still shows, so it still explains its device's rate.
         if (!row.isActive && row.activityState !== 'ended') continue;
         const hubId = hubIdOf(row);
-        for (const id of [deviceId, hubId, deviceId && hubId && `${deviceId}->${hubId}`]) {
-          if (id) (away ? delegated : own).add(id);
+        // Device ids are free text, so each kind of key is kept apart.
+        for (const key of [deviceId && `device:${deviceId}`, hubId && `hub:${hubId}`, deviceId && hubId && `route:${deviceId}->${hubId}`]) {
+          if (key) (away ? delegated : own).add(key);
         }
       }
     }
-    return { remote, only: (/** @type {string} */ id) => delegated.has(id) && !own.has(id) };
+    return { remote, only: (/** @type {string} */ key) => delegated.has(key) && !own.has(key) };
   }
 
   /**
@@ -2642,7 +2643,7 @@
       for (const hub of hubs) {
         hub.activeToolColors.sort();
         hub.clientMarks = clientMarks(hub.clients, hub.clientTokens);
-        hub.delegatedOnly = delegation.only(hub.id);
+        hub.delegatedOnly = delegation.only(`hub:${hub.id}`);
       }
       const visibleHubSet = new Set(hubs.map((h) => h.id));
 
@@ -2661,6 +2662,8 @@
             deviceId: owners.size === 1 ? memberDeviceIds[0] || '' : '',
             memberDeviceIds,
             ownDeviceIds: Array.from(new Set(ownRows(s, delegation.remote).map(resolveSessionDeviceId))).filter(Boolean),
+            remoteDeviceIds: new Map((s.groupRows || []).filter((/** @type {any} */ row) => delegation.remote.has(row))
+              .map((/** @type {any} */ row) => [row.key, resolveSessionDeviceId(row)])),
             title: String(s.title || s.sessionId || s.key),
             client: String(s.client || ''),
             clientLabel: String(s.clientLabel || ''),
@@ -2809,9 +2812,9 @@
         // instead of whichever active session the endpoint loop happened to visit last.
         edge.toolColors = edge.active ? [...(linkToolColors.get(`${edge.from}->${edge.to}`) || [])].sort() : [];
         if (edge.toolColors.length) edge.color = edge.toolColors[0];
-        edge.delegatedOnly = delegation.only(`${edge.from}->${edge.to}`);
+        edge.delegatedOnly = delegation.only(`route:${edge.from}->${edge.to}`);
       }
-      for (const device of devices) device.delegatedOnly = delegation.only(device.id);
+      for (const device of devices) device.delegatedOnly = delegation.only(`device:${device.id}`);
 
       const activeEdges = devToHub.filter((e) => e.active).length + hubToEnd.filter((e) => e.active).length;
       const graph = {
@@ -3031,12 +3034,6 @@
     const endToSub = [];
     let subagentTotal = 0;
     const deviceById = new Map(allDevices.map((/** @type {any} */ device) => [device.id, device]));
-    /** @param {any} ep @param {any} row */
-    const remoteDeviceOf = (ep, row) => {
-      const device = deviceById.get(String(row.sourceDevice?.deviceId || ''));
-      return device && row.sourceDevice.ambiguous !== true && ep.ownDeviceIds?.length && !ep.ownDeviceIds.includes(device.id)
-        ? device : null;
-    };
     const endpoints = [...primary, ...rest.slice(0, extra)].map((/** @type {any} */ ep) => {
       const compact = primaryIds.has(ep.id) ? dense : true;
       if (!liveIds.has(ep.id)) return { ...ep, compact, branches: 0, foldedBranches: 0 };
@@ -3045,7 +3042,7 @@
       // A card fed by several workspaces has no phase of its own; follow a live route in.
       const flowPhase = ep.flowPhase
         ?? allHubToEnd.find((/** @type {any} */ edge) => edge.to === ep.id && edge.active)?.flowPhase ?? 0;
-      const branchRows = branch.shown.map((/** @type {any} */ row) => ({ row, remote: remoteDeviceOf(ep, row) }));
+      const branchRows = branch.shown.map((/** @type {any} */ row) => ({ row, remote: deviceById.get(ep.remoteDeviceIds?.get(row.key)) || null }));
       // One frame per device: the parent's own subagents, then each helper's.
       const helpers = [null, ...new Set(branchRows.map((/** @type {any} */ item) => item.remote).filter(Boolean))];
       branchRows.sort((/** @type {any} */ a, /** @type {any} */ b) => helpers.indexOf(a.remote) - helpers.indexOf(b.remote));

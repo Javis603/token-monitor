@@ -3206,14 +3206,15 @@ test('buildTopologyFlowView names a helping device beside its subagent, and on t
     client, sessionId: id, title: id, projectLabel: 'app', latestModel: 'm', models: { m: 100 }, totalTokens: 100,
     lastUsedAt: new Date(now).toISOString(), turnEnded: false, sourceDevice: { deviceId, name: deviceId }, ...extra
   }];
-  const flow = (rows) => model.buildTopologyFlowView(model.buildScopedOverview({
+  const flow = (rows, { helperId = 'pc', native = {} } = {}) => model.buildTopologyFlowView(model.buildScopedOverview({
     stats: {
       localDeviceId: 'mac',
-      devices: ['mac', 'pc'].map((deviceId) => ({ deviceId, displayName: deviceId, platform: deviceId === 'mac' ? 'darwin' : 'win32',
+      nativeSessions: { today: native },
+      devices: ['mac', helperId].map((deviceId) => ({ deviceId, displayName: deviceId, platform: deviceId === 'mac' ? 'darwin' : 'win32',
         periods: { today: { totalTokens: 500, clients: { codex: 500 } } } })),
       periods: { today: { totalTokens: 1000, sessions: Object.fromEntries(rows) } }
     },
-    periodKey: 'today', nowMs: now, liveRatesByDevice: { mac: 5, pc: 5 }
+    periodKey: 'today', nowMs: now, liveRatesByDevice: { mac: 5, [helperId]: 5 }
   }).topology);
   const main = session('claude', 'main', 'mac', { t3ThreadId: 'thread-main' });
   const helper = session('codex', 'helper', 'pc', { t3ThreadId: 'thread-helper', t3ParentThreadId: 'thread-main' });
@@ -3243,6 +3244,14 @@ test('buildTopologyFlowView names a helping device beside its subagent, and on t
 
   const shared = flow([main, helper, session('codex', 'own', 'pc')]);
   assert.deepEqual(routes(shared), ['mac->ws:app', 'pc->ws:app']);
+
+  const [nativeKey, nativeRow] = session('codex', 'helper', 'mac', { ...helper[1], sourceDevice: undefined });
+  const here = flow([session('claude', 'main', 'pc', { t3ThreadId: 'thread-main' })], { native: { [nativeKey]: nativeRow } });
+  assert.deepEqual(here.devices.map((device) => device.id), ['pc']);
+  assert.equal(here.subagents[0].remoteDevice?.id, 'mac', 'this computer is named when it is the one helping');
+
+  const sameName = flow([main, session('codex', 'helper', 'ws:app', { t3ThreadId: 'thread-helper', t3ParentThreadId: 'thread-main' })], { helperId: 'ws:app' });
+  assert.deepEqual(sameName.devices.map((device) => device.id), ['mac'], 'a device id that reads like a workspace id is still a device');
 
   const orphan = flow([helper]);
   assert.deepEqual(orphan.devices.map((device) => device.id).includes('pc'), true, 'without its parent the run stands on its own');
