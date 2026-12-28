@@ -1460,7 +1460,8 @@
           context: isSubagentGroup ? mainMember.context : null,
           promptCache: isSubagentGroup ? mainMember.promptCache : null,
           subagentCount: isSubagentGroup ? Math.max(0, n(grouped.subagentCount)) : 0,
-          isSubagent: false,
+          // A root whose own parent is not listed is still delegated work.
+          isSubagent: Boolean(grouped.subagentLabel),
           backgroundReview: groupKind === 'background-review',
           grokBot: groupKind === 'grok-bot',
           groupCount: members.length,

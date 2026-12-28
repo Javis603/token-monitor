@@ -3230,6 +3230,18 @@ test('buildTopologyFlowView keeps a low-ranked tool that is the only source of a
   assert.ok(view.hubToEnd.some((edge) => edge.from === 'tool:tool-9' && edge.to === 'model:rare'));
 });
 
+test('buildSessionList keeps delegated work marked as a subagent when it has subagents but no listed parent', () => {
+  const now = Date.now();
+  const session = (id, extra) => ({ client: 'codex', sessionId: id, title: id, totalTokens: 10, models: { m: 10 },
+    lastUsedAt: new Date(now).toISOString(), ...extra });
+  const list = (extra) => model.buildScopedOverview({ stats: { localDeviceId: 'pc', devices: [{ deviceId: 'pc', displayName: 'PC' }],
+    periods: { today: { totalTokens: 20, sessions: {
+      'codex:run': session('run', { t3ThreadId: 'thread-run', ...extra }), 'codex:nested': session('nested', { parentSessionId: 'run' })
+    } } } }, periodKey: 'today', nowMs: now }).sessions.map((row) => [row.subagentGroup, row.isSubagent]);
+  assert.deepEqual(list({ t3ParentThreadId: 'elsewhere' }), [[true, true]]);
+  assert.deepEqual(list({}), [[true, false]]);
+});
+
 test('alignTopologyBranches pulls branches to their sessions without overlap or leaving the column', () => {
   assert.deepEqual(model.alignTopologyBranches([10, 40], 100), [10, 40], 'free branches reach their session');
   assert.deepEqual(model.alignTopologyBranches([30, 10, 60], 100), [20, 20, 60], 'colliding branches meet halfway');
