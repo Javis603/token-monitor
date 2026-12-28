@@ -412,10 +412,11 @@ test("bundled tools keep their own publication deadline even at the end of a cac
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
   for (const age of [0, 50]) {
     const reads = [];
-    const builtAt = Date.now() - 10000;
+    const servedAt = Date.now() - age * 1000;
+    const builtAt = servedAt - 10000;
     const api = rankingFixture(query => {
       reads.push(query.has("tools"));
-      return Response.json({ version: 1, builtAt: Date.now(), people: 1, rows: [{ id: 1 }],
+      return Response.json({ version: 1, builtAt: servedAt, servedAt, people: 1, rows: [{ id: 1 }],
         ...(query.has("tools") && { toolMix: { builtAt, rows: [{ name: "codex" }] } }) },
       { headers: { "cache-control": "public, max-age=50", age: String(age) } });
     });
@@ -426,13 +427,34 @@ test("bundled tools keep their own publication deadline even at the end of a cac
     api.refreshBoard();
     await settle();
     assert.deepEqual(reads, [true, false]);
-    t.mock.timers.tick(229000);
+    t.mock.timers.tick(229000 - age * 1000);
     api.refreshBoard();
     await settle();
     assert.deepEqual(reads, [true, false, true]);
     api.document.hidden = true;
     api.document.dispatchEvent(new Event("visibilitychange"));
   }
+});
+
+test("bundled tools expire on server time including cache age when the client clock is behind", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  const reads = [];
+  const api = rankingFixture(query => {
+    reads.push(query.has("tools"));
+    return Response.json({ version: 1, builtAt: 1260000, servedAt: 1300000, people: 1, rows: [{ id: 1 }],
+      toolMix: { builtAt: 1020000, rows: [] } }, { headers: { "cache-control": "public, max-age=20", age: "10" } });
+  });
+  api.refreshBoard();
+  await settle();
+  t.mock.timers.tick(9999);
+  api.refreshBoard();
+  await settle();
+  assert.deepEqual(reads, [true]);
+  assert.equal(api.toolsReads.length, 0);
+  t.mock.timers.tick(1);
+  api.refreshBoard();
+  await settle();
+  assert.deepEqual(reads, [true, true]);
 });
 
 test("refreshing during a list-only read still fetches due tool totals", async t => {

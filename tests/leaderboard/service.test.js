@@ -49,6 +49,22 @@ test('devices add up, and a signed-in device outranks a relayed copy of itself',
   assert.equal(rows[0].tokens, 1800);
 });
 
+test('only eligible relays read older usage months', async t => {
+  const service = await createService(t);
+  const relay = await service.join(1, 'ann', A);
+  const own = await service.join(1, 'ann', B);
+  const past = usage(500, '2026-09-20');
+  await service.upload(own, [source(B, past)]);
+  const batch = t.mock.method(service.db, 'batch');
+  const change = [source(B, usage(600, '2026-09-21'))];
+  assert.equal((await service.upload(relay, change)).body.changedDays, 0);
+  const snapshot = await batch.mock.calls[0].result;
+  assert.ok(!snapshot.some(({ results }) => results.some(row => row.month === '2026-09')));
+  await service.call('DELETE', '/v1/token', { key: own });
+  assert.equal((await service.upload(relay, change)).body.changedDays, 1);
+  assert.equal((await board(service, 'period=all')).rows[0].tokens, 1100);
+});
+
 test('signing out one device keeps its days, and another device can send for it again', async (t) => {
   const service = await createService(t);
   const relay = await service.join(1, 'ann', A);
@@ -1627,6 +1643,8 @@ test('rankings cache briefly during late builds and stay within the removal budg
   await service.rebuild();
   assert.equal(await header('board'), 'public, max-age=60, stale-if-error=0');
   assert.equal(await header('board?tools=1'), 'public, max-age=6, stale-if-error=0');
+  const bundled = (await service.call('GET', '/v1/board?tools=1')).body;
+  assert.equal(bundled.servedAt - bundled.toolMix.builtAt, 294000);
   assert.equal(await header('board?tools=1&refresh=1'), 'no-store');
   service.advance(6);
   assert.equal(await header('tools'), 'public, max-age=5, stale-if-error=0');

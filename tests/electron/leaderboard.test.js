@@ -1033,7 +1033,7 @@ test('background relay checks batch too, but returning with local usage can uplo
   assert.deepEqual(waits(), []);
 });
 
-test('a background handoff does not wait another interval when a third device remains signed in', async t => {
+for (const overlap of [false, true]) test(`a background handoff does not wait another interval with a third device signed in (overlap=${overlap})`, async t => {
   const { app, server, store, runTimer, waits } = await createApp(t, { devices: [
     deviceHistory('laptop', historyDay('2026-12-23', 100)), deviceHistory('desktop', historyDay('2026-12-23', 200)),
     deviceHistory('tablet', historyDay('2026-12-23', 300))
@@ -1043,7 +1043,17 @@ test('a background handoff does not wait another interval when a third device re
   await app.join();
   await runTimer();
   server.advance(60);
-  await server.call('DELETE', '/v1/token', { key: desktop });
+  const signOut = () => server.call('DELETE', '/v1/token', { key: desktop });
+  if (overlap) {
+    store.answer = async (url, init) => {
+      if (!url.endsWith('/v1/me')) return null;
+      store.answer = null;
+      const earlier = await server.appFetch(url, init);
+      await signOut();
+      await app.refreshAccount();
+      return earlier;
+    };
+  } else await signOut();
   store.devices[1] = deviceHistory('desktop', historyDay('2026-12-23', 250));
   app.usageChanged();
   assert.deepEqual(waits(), [24 * 60_000]);

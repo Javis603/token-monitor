@@ -233,7 +233,7 @@ export async function getBoard(url, db, now) {
     if (extra[0].target === null || nearby.some(row => row.id === id)) around = { id, version, rows: nearby };
   }
   return {
-    period, sort, ...publication, ...(around && { around }), ...(mix && { toolMix: mix }),
+    period, sort, ...publication, ...(around && { around }), ...(mix && { toolMix: mix, servedAt: Date.now() }),
     tokens: sum(parts, 'tokens'), cost: dollars(sum(parts, 'cost')), rows
   };
 }

@@ -282,8 +282,9 @@ async function loadList({ more = false, of = state, force = false } = {}) {
     if (lists.get(key) !== entry) return;
     const mix = next.toolMix;
     if (next !== entry && includeTools && mix?.builtAt && lists.get(toolsKey) === tools && !tools?.loading && mix.builtAt >= (tools?.builtAt ?? 0)) {
-      // The response deadline protects the ranking. Tools publish separately.
-      const at = view.boardFreshFrom(mix, startedAt, MIX_FRESH_MS);
+      // Tools publish separately. Map their age at the edge onto the reader's clock.
+      const builtAt = next.servedAt ? startedAt - (next.servedAt - mix.builtAt) - Number(next.cache?.age || 0) * 1000 : mix.builtAt;
+      const at = view.boardFreshFrom({ builtAt }, startedAt, MIX_FRESH_MS);
       lists.set(toolsKey, { ...mix, at, done: true });
     }
     if (!more || previousVersion !== next.version) {

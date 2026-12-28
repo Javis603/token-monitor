@@ -291,9 +291,10 @@ export function createLeaderboardService(options: ServiceOptions) {
           return;
         }
         // The change can be from a device that has signed out since and needs this one again.
+        const others = signedIn;
         const me = await call('/v1/me');
         if (session !== startedIn) return;
-        if (member?.excluded === current.excluded) {
+        if (member?.excluded === current.excluded && signedIn === others) {
           lastRelayCheck = now();
           followDevices(me);
         }
@@ -367,13 +368,14 @@ export function createLeaderboardService(options: ServiceOptions) {
     try {
       await followDeviceId();
       const excluded = member?.excluded;
+      const others = signedIn;
       const me = await call('/v1/me');
       if (session !== startedIn) return status();
       // An upload that failed keeps its message until one works.
       if (!failures) error = '';
       account = { status: me.status, reasons: me.reasons, showLive: me.showLive };
       // Another device may have left one out. An answer from before a choice made here is too old.
-      if (member?.excluded === excluded) followDevices(me);
+      if (member?.excluded === excluded && signedIn === others) followDevices(me);
       if (member && (me.login !== member.login || me.name !== member.name)) {
         member = { ...member, login: me.login, name: me.name };
         options.writeState(member);

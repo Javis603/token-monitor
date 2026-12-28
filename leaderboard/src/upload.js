@@ -72,13 +72,13 @@ export const isRaceLost = (error) => /NOT NULL constraint failed: accounts\.rev/
 const tokensOf = (day) => day ? Object.values(day[1]).reduce((sum, row) => sum + row[0], 0) : 0;
 
 async function store(db, key, upload, now) {
-  // Read the account, prices and candidate months in one snapshot. Device
-  // ownership below still decides which incoming days can change those rows.
+  // Batch the current totals and this device's own history with the account read.
   const today = localDay(now, upload.offset);
-  const touched = new Set([...upload.sources].flatMap(([, days]) => [...days.keys()].map(date => date.slice(0, 7))));
-  // reviewReasons reads older months on demand for a possible surge.
   // A device further east can already hold days up to two dates ahead of this one.
-  const months = [...new Set([...touched, ...[today, weekStart(today), addDays(today, 2)].map(date => date.slice(0, 7))])];
+  const months = new Set([today, weekStart(today), addDays(today, 2)].map(date => date.slice(0, 7)));
+  for (const date of upload.sources.get(key.source)?.keys() ?? []) months.add(date.slice(0, 7));
+  const readMonths = selected => db.prepare(`SELECT source, month, data FROM usage
+    WHERE account_id = ? AND month IN (SELECT value FROM json_each(?))`).bind(key.account_id, JSON.stringify([...selected]));
   const [accounts, keys, prices, { results }, { results: devices }] = await db.batch([
     db.prepare(`SELECT id, rev, price_rev, status, reasons, cleared, by_month, all_time, upload_log, uploads_day, uploads_n, show_live, left_out,
       (SELECT value FROM meta WHERE key = 'interval') AS interval
@@ -86,11 +86,9 @@ async function store(db, key, upload, now) {
     // Without keys no App has used yet: that device may never have received its own.
     db.prepare("SELECT hash, source FROM keys WHERE account_id = ? AND choice = ''").bind(key.account_id),
     priceQuery(db),
-    db.prepare(`SELECT source, month, data FROM usage
-      WHERE account_id = ? AND month IN (SELECT value FROM json_each(?))`).bind(key.account_id, JSON.stringify(months)),
+    readMonths(months),
     db.prepare('SELECT source, sum(length(data)) AS chars FROM usage WHERE account_id = ? GROUP BY source').bind(key.account_id)
   ]);
-  usePrices(prices.results[0]);
   const account = accounts.results[0];
   const own = keys.results.find(row => row.hash === key.hash)?.source;
   if (!account || !own) throw new HttpError(401, 'signed_out');
@@ -101,6 +99,18 @@ async function store(db, key, upload, now) {
   const ignored = new Set([...signedIn, ...leftOut]);
   const sources = [...upload.sources].filter(([source]) => source === own || !ignored.has(source));
 
+  // Only backfills for eligible relays need another read. Never load history
+  // solely because an ignored device submitted old dates.
+  const extra = new Set();
+  for (const [, days] of sources) for (const date of days.keys()) {
+    const month = date.slice(0, 7);
+    if (!months.has(month)) extra.add(month);
+  }
+  if (extra.size) {
+    results.push(...(await readMonths(extra).all()).results);
+    for (const month of extra) months.add(month);
+  }
+  usePrices(prices.results[0]);
   const rows = parseRows(results);
 
   const changedRows = new Set();
@@ -157,7 +167,7 @@ async function store(db, key, upload, now) {
 
   const found = await reviewReasons({
     merged, changed: changedDates, rewritten, today, total: figures.all_t,
-    missingMonths: Object.keys(byMonth).filter(month => !months.includes(month) && byMonth[month].t[0] > 0),
+    missingMonths: Object.keys(byMonth).filter(month => !months.has(month) && byMonth[month].t[0] > 0),
     async readMonth(month) {
       const { results } = await db.prepare('SELECT source, month, data FROM usage WHERE account_id = ? AND month = ?')
         .bind(account.id, month).all();
