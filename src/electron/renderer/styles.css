@@ -13081,6 +13081,8 @@ button[data-icon=""]::before { content: none; }
   margin-inline: -10px;
   padding-inline: 10px;
   overflow: hidden auto;
+  /* Keep the rank at the same offset when placeholders become real rows. */
+  overflow-anchor: none;
   scrollbar-width: none;
 }
 .leaderboard-list::-webkit-scrollbar { display: none; }
@@ -13158,6 +13160,7 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-more { height: 1px; }
 .leaderboard-empty { margin: 28px 0 12px; color: var(--muted); font-size: 0.75rem; line-height: 1.55; text-align: center; }
 .leaderboard-list .leaderboard-retry { display: block; margin: 0 auto; }
+.leaderboard-list .leaderboard-retry.is-sticky { position: sticky; bottom: 8px; z-index: 1; background: rgb(var(--glass-rgb)); }
 .leaderboard-head { display: flex; align-items: center; justify-content: space-between; min-height: 28px; font-size: 0.75rem; }
 .leaderboard-panel .leaderboard-head .back-home-button { font-size: 0.75rem; }
 .leaderboard-updated { color: var(--muted); font-size: 0.6875rem; }

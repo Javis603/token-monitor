@@ -3960,7 +3960,7 @@ body.flat .dash-drawer {
 .dash-leaderboard .leaderboard-scopes { margin-left: 0; }
 .dash-leaderboard .leaderboard-rise { max-width: none; height: 62px; margin: 6px 0 0 28px; }
 .dash-leaderboard .leaderboard-label .leaderboard-link { margin-left: auto; border: 0; background: transparent; font: inherit; cursor: pointer; }
-.dash-leaderboard .leaderboard-list { display: block; padding: 0; overflow: visible; }
+.dash-leaderboard .leaderboard-list { display: block; flex: none; padding: 0; overflow: visible; }
 .dash-leaderboard .leaderboard-row.is-wide {
   grid-template-columns: 1.875rem 1.5rem 32px minmax(150px, 1.3fr) minmax(90px, 0.8fr) minmax(150px, 1.7fr) repeat(2, minmax(126px, 0.5fr));
   column-gap: 12px;
@@ -3978,9 +3978,9 @@ body.flat .dash-drawer {
 .dash-leaderboard .leaderboard-column { padding: 4px 0; color: inherit; font-size: inherit; text-align: right; }
 .dash-leaderboard .leaderboard-column:hover,
 .dash-leaderboard .leaderboard-column[aria-pressed="true"] { color: var(--text); }
-.dash-leaderboard .leaderboard-row.is-wide.is-me { position: sticky; z-index: 1; bottom: 14px; margin: 0; width: 100%; border-radius: 10px; background: rgba(var(--overlay-rgb), 0.085); }
-/* Solid while rows pass beneath: the window is transparent, so a blur leaves their text readable. */
-.dash-leaderboard .leaderboard-row.is-wide.is-me.is-stuck { background: linear-gradient(rgba(var(--overlay-rgb), 0.085) 0 0), rgb(var(--glass-rgb)); }
+.dash-leaderboard .leaderboard-pin { position: sticky; z-index: 1; bottom: 14px; margin: 0; }
+.dash-leaderboard .leaderboard-list:has(+ .leaderboard-pin:not([hidden])) .leaderboard-retry.is-sticky { bottom: 76px; }
+.dash-leaderboard .leaderboard-pin > .leaderboard-row.is-wide.is-me { border-radius: 10px; background: linear-gradient(rgba(var(--overlay-rgb), 0.085) 0 0), rgb(var(--glass-rgb)); }
 .dash-leaderboard .is-wide .leaderboard-avatar { width: 32px; height: 32px; }
 .dash-leaderboard .leaderboard-row .leaderboard-move {
   display: flex;

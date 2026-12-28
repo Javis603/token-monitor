@@ -882,6 +882,7 @@ const diagnosticsPanel = window.TokenMonitorDiagnosticsPanel?.createDiagnosticsP
 });
 
 const leaderboardView = window.TokenMonitorLeaderboardView?.createLeaderboardView({
+  isWindowVisible: () => state.windowVisible,
   document, api: window.tokenMonitor, storage: localStorage, charts: window.TokenMonitorUsageCharts, domApi: window.TokenMonitorDomReconcile,
   els: { panel: els.leaderboardPanel, headline: els.leaderboardTotalPanel, tabs: els.leaderboardScopeTabs, shell: els.shell },
   translate: t, getLocale: currentLocale, formatTokens: value => formatCompact(value), formatFullTokens: formatNumber,
@@ -17618,6 +17619,7 @@ window.tokenMonitor.onWindowVisibilityPush?.((visible) => {
   if (!visible) windowActivationFocus.cancel();
   if (!visible) hideTrendTooltip();
   state.windowVisible = visible;
+  leaderboardView?.visibilityChanged();
   handleWindowVisibilityChange();
 });
 window.tokenMonitor.onWindowSummoned(() => windowActivationFocus.summon());
