@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { stopWorker } from './stopWorker.mts';
-import { linuxSensors, windowsSensors, type HostSensors } from './hostSensors.mts';
+import type { HostSensors } from './hostSensors.mts';
 
 export function sensorValues(values: Float64Array) {
   const [fast, efficient, gpu, cpuTemp, gpuTemp, cpuPower, gpuPower, fastGHz, efficientGHz] = values;
@@ -21,8 +21,12 @@ const stopping = new Map<Worker, () => Promise<void>>();
 // switching tabs or pausing needs no timer or separate subscription loop. The
 // worker exits when the Dashboard stops reading.
 export function sensorReader() {
-  if (process.platform !== 'darwin' || process.arch !== 'arm64') return Object.assign(() => null, { close() {} });
-  let sample: ReturnType<typeof sensorValues> | null = null;
+  const apple = process.platform === 'darwin' && process.arch === 'arm64';
+  if (!apple && process.platform !== 'win32' && process.platform !== 'linux') {
+    return Object.assign(() => null, { close() {} });
+  }
+  const script = apple ? 'appleSensorsWorker.js' : 'hostSensorsWorker.js';
+  let sample: ReturnType<typeof sensorValues> | HostSensors | null = null;
   let started = -Infinity;
   let busy = false;
   let worker: Worker | null | undefined;
@@ -30,7 +34,9 @@ export function sensorReader() {
   function stop() {
     if (worker) stopWorker(worker, 'dispose', stopping);
     worker = undefined;
+    sample = null;
     busy = false;
+    started = -Infinity;
   }
   const read = () => {
     if (!worker && stopping.size) return null;
@@ -41,20 +47,21 @@ export function sensorReader() {
       started = now;
       if (!worker) {
         let owned: Worker;
-        try { owned = new Worker(path.join(import.meta.dirname, 'appleSensorsWorker.js')); } catch {
+        try { owned = new Worker(path.join(import.meta.dirname, script)); } catch {
           busy = false; // The OS refused a thread; the next read tries again.
           return sample;
         }
         worker = owned;
         owned.unref();
-        owned.on('message', (values: Float64Array) => {
+        owned.on('message', (values: Float64Array | HostSensors | null) => {
           if (worker !== owned) return;
-          sample = sensorValues(values);
+          sample = values instanceof Float64Array ? sensorValues(values) : values;
+          if (values === null) started = performance.now() + 60000; // Back off after a native query failure.
           busy = false;
         });
         owned.once('error', () => {
           if (worker !== owned) return;
-          worker = null; // The undocumented interfaces are unavailable on this system.
+          worker = null; // The platform sensor interfaces are unavailable.
           sample = null;
         });
       }
@@ -65,28 +72,4 @@ export function sensorReader() {
     return sample;
   };
   return Object.assign(read, { close() { clearTimeout(idle); stop(); } });
-}
-
-// Windows releases its PDH query when the Dashboard stops reading.
-export function hostSensorReader() {
-  const windows = process.platform === 'win32' ? windowsSensors() : null;
-  let sample: HostSensors | null = null;
-  let started = -Infinity;
-  let idle: NodeJS.Timeout | undefined;
-  const read = () => {
-    const now = performance.now();
-    if (now - started >= 2850) {
-      started = now;
-      try { sample = windows ? windows.read() : linuxSensors(); } catch {
-        // Retry a failed PDH query after a minute.
-        windows?.close();
-        sample = null;
-        started = now + 60000;
-      }
-    }
-    clearTimeout(idle);
-    if (windows) idle = setTimeout(() => { windows.close(); started = -Infinity; }, 15000).unref();
-    return sample;
-  };
-  return Object.assign(read, { close() { clearTimeout(idle); windows?.close(); } });
 }

@@ -6,7 +6,6 @@ import type { createSampler } from '../../shared/system/sampler.js';
 import type { processTable } from './processTable.mts';
 import type { ProcessIdentity } from './appNames.mts';
 import type { hardware } from './device.mts';
-import type { HostSensors } from './hostSensors.mts';
 
 type Sampler = ReturnType<typeof createSampler>;
 type Options = {
@@ -19,7 +18,7 @@ type Call = { resolve(value: never): void; reject(error: Error): void; deadline:
 const stoppingCounters = new Map<Worker, () => Promise<void>>();
 const stoppingIdentity = new Map<Worker, () => Promise<void>>();
 
-// The sampler, process table and host sensors run in samplerWorker.js. The
+// The sampler and process table run in samplerWorker.js. The
 // worker starts on first use and ends on close or once no surface has read for
 // idleMs, so a monitor that was shown and then hidden releases its memory. A
 // crashed or stopped worker is replaced by the next call.
@@ -102,7 +101,7 @@ function workerClient(identityOnly: boolean, idleMs: number, onIdle?: () => void
       try { (worker ?? start()).postMessage({id, method, ...options}); } catch (error) { return reject(error as Error); }
       // New requests reset the idle timer, but must not extend a pending read.
       // Missing artwork or a slow desktop index must not reset counter baselines.
-      const metadata = identityOnly || method === 'iconKeys' || method === 'table' || method === 'hardware';
+      const metadata = method === 'iconKeys' || method === 'table' || method === 'hardware';
       if (metadata) pendingMetadata.set(method,id);
       const deadline = setTimeout(() => {
         if (!metadata) return stop(Error('sampler timed out'));
@@ -138,8 +137,6 @@ export function samplerClient({idleMs = 15000, onIdle}: {idleMs?: number; onIdle
     rank: () => counters.call<ReturnType<Sampler['rank']>>('rank'),
     table,
     hardware: () => identity.call<Awaited<ReturnType<typeof hardware>>>('hardware'),
-    // Windows PDH and driver sensor queries must not block counter sampling.
-    sensors: () => identity.call<HostSensors | null>('sensors'),
     stopRanking() { counters.stopRanking(); stopIdentity(); },
     close() { counters.stop(); stopIdentity(); }
   };

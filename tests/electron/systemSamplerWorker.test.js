@@ -116,8 +116,8 @@ test('a replacement waits for sampler cleanup that outlives the termination dead
   } finally { client.close(); }
 });
 
-test('reopening Apple sensors waits for the previous worker to exit', {
-  skip: process.platform !== 'darwin' || process.arch !== 'arm64'
+test('reopening sensors waits for the previous worker to exit', {
+  skip: process.platform === 'darwin' && process.arch !== 'arm64'
 }, async t => {
   const first = sensorReader();
   const second = sensorReader();
@@ -125,11 +125,17 @@ test('reopening Apple sensors waits for the previous worker to exit', {
   first();
   const [worker] = await started;
   worker.ref();
-  // The native interfaces may be unavailable. Only thread lifetime matters here.
+  t.after(() => { worker.unref(); first.close(); second.close(); });
+  // Apple interfaces can be unavailable on CI. The host worker returns a
+  // reading or null even when the machine has no supported sensor channels.
+  if (process.platform !== 'darwin') {
+    const [reading] = await once(worker, 'message', { signal: AbortSignal.timeout(10000) });
+    assert.deepEqual(first(), reading);
+  }
   const exited = new Promise(resolve => worker.once('exit', resolve));
   const restarts = t.mock.fn();
   process.on('worker', restarts);
-  t.after(() => { process.off('worker', restarts); first.close(); second.close(); });
+  t.after(() => { process.off('worker', restarts); });
   first.close();
   assert.equal(second(), null);
   await exited;
@@ -188,27 +194,4 @@ test('native identity work is lazy and independent of the numeric sampler', {
   await exited;
   assert.ok((await client.sample()).total > 0);
   assert.equal(started.mock.callCount(), 3, 'ending ranking releases only the identity worker');
-});
-
-test('a stalled native sensor read cannot stop the counter worker', {
-  skip: process.platform !== 'darwin' && process.platform !== 'win32'
-}, async t => {
-  const client = samplerClient();
-  const started = t.mock.fn();
-  process.on('worker', started);
-  t.after(() => { process.off('worker', started); client.close(); });
-  await client.sample();
-  await client.hardware();
-  const metadata = started.mock.calls[1].arguments[0];
-  const blocked = t.mock.method(metadata, 'postMessage', () => {});
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const sensors = client.sensors();
-  t.mock.timers.tick(10000);
-  t.mock.timers.reset();
-  blocked.mock.restore();
-  await assert.rejects(sensors, /timed out/);
-  assert.equal(blocked.mock.calls[0]?.arguments[0].method, 'sensors');
-  await assert.rejects(client.sensors(), /metadata busy/);
-  assert.ok((await client.sample()).total > 0);
-  assert.equal(started.mock.callCount(), 2, 'neither worker restarted');
 });

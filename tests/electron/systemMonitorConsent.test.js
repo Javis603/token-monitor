@@ -176,7 +176,7 @@ for (const change of ['revoke', 'rebind', 'close']) {
   });
 }
 
-function deviceFixture(t) {
+function dashboardFixture(t) {
   const handlers = new Map();
   const app = new EventEmitter();
   app.getGPUInfo = async () => ({});
@@ -191,11 +191,11 @@ function deviceFixture(t) {
   const url = pathToFileURL(path.resolve(__dirname, '../../src/electron/renderer/dashboard/dashboard.html')).href;
   const event = { senderFrame: frame, sender: { mainFrame: frame, getURL: () => url } };
   t.after(() => app.emit('will-quit'));
-  return { close, read: () => handlers.get('system:read')(event, { deviceInfo: true }) };
+  return { close, read: (request = { deviceInfo: true }) => handlers.get('system:read')(event, request) };
 }
 
 test('disabling the monitor cancels a device-only read and stops its worker', async t => {
-  const { read, close } = deviceFixture(t);
+  const { read, close } = dashboardFixture(t);
   const started = observeSampler(t);
   const pending = read();
   const { exited } = await started;
@@ -204,7 +204,7 @@ test('disabling the monitor cancels a device-only read and stops its worker', as
 });
 
 test('disabling the monitor suppresses a late device reply after discovery', async t => {
-  const { read, close } = deviceFixture(t);
+  const { read, close } = dashboardFixture(t);
   const started = observeSampler(t);
   assert.ok((await read()).memory > 0);
   const { exited } = await started;
@@ -212,4 +212,30 @@ test('disabling the monitor suppresses a late device reply after discovery', asy
   close();
   assert.equal(await pending, null);
   await exited;
+});
+
+test('a stalled sensor read leaves Dashboard counters and process details available', {
+  skip: process.platform === 'darwin' && process.arch !== 'arm64'
+}, async t => {
+  const { Worker } = require('node:worker_threads');
+  const { read, close } = dashboardFixture(t);
+  const post = Worker.prototype.postMessage;
+  const otherWorkers = new Set();
+  let sensor;
+  t.mock.method(Worker.prototype, 'postMessage', function (message, ...args) {
+    if (message === null) {
+      sensor = this;
+      return; // Leave the sensor request unanswered.
+    }
+    if (message?.method) otherWorkers.add(this);
+    return post.call(this, message, ...args);
+  });
+  const snapshot = await read({ rank: true });
+  assert.ok(sensor && !otherWorkers.has(sensor), 'sensors have their own worker');
+  assert.equal(snapshot.sensors, null);
+  assert.ok(snapshot.local.total > 0);
+  assert.ok(snapshot.processes.length > 0);
+  assert.ok((await read()).memory > 0);
+  assert.equal(otherWorkers.has(sensor), false);
+  close();
 });

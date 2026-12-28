@@ -5,15 +5,12 @@ const { parentPort, workerData } = require('node:worker_threads');
 const { createSampler, platform } = require('../../shared/system/sampler');
 const { processTable } = require('./processTable.mts');
 const { appNames } = require('./appNames.mts');
-const { hostSensorReader } = require('./sensors.mts');
 
-// Keep native process and sensor calls off Electron's main thread. Linux
+// Keep native process calls off Electron's main thread. Linux
 // metadata reads also yield here so a slow filesystem cannot block samples.
 const sampler = workerData.identityOnly ? null : createSampler(platform(workerData.macHost));
 /** @type {ReturnType<typeof appNames> | undefined} */
 let names;
-/** @type {ReturnType<typeof hostSensorReader> | undefined} */
-let sensors;
 /** @typedef {ReturnType<ReturnType<typeof createSampler>['processList']>} ProcessList */
 /** @typedef {{id?: number, method: string, list?: ProcessList, needIo?: boolean, rows?: import('./appNames.mts').ProcessIdentity[]}} Request */
 // A replacement sampler, or one told to stop ranking, has no process
@@ -34,7 +31,6 @@ async function run({method, needIo, rows, list}) {
   }
   if (method === 'processList') return processList();
   if (method === 'hardware') return require('./device.mts').hardware();
-  if (method === 'sensors') return (sensors ??= hostSensorReader())();
   // Reuse the process table's desktop index for both Dashboard and Dock icons.
   if (method === 'iconKeys' && rows) {
     const apps = names ??= appNames();
@@ -58,7 +54,6 @@ parentPort?.on('message', async (/** @type {Request} */ request) => {
   const {id, method} = request;
   if (method === 'close') {
     sampler?.close();
-    sensors?.close();
     return void process.exit();
   }
   if (method === 'stopRanking') {

@@ -24,9 +24,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
   // between unwatched publications; a cold sampler has no CPU reading.
   const sampler = samplerClient({idleMs: monitor.UNWATCHED_PUBLISH_MS+5000, onIdle: () => icons.clear()});
   const icons = processIcons(electron, sampler.iconKeys);
-  // Apple sensors have their own worker.
-  const appleSensors = sensorReader();
-  const sensors = () => process.platform === 'darwin' ? appleSensors() : sampler.sensors().catch(() => null);
+  const sensors = sensorReader();
   const readDevice = deviceReader(app, sampler.hardware);
   const tables = new WeakMap<object,Awaited<ReturnType<typeof sampler.table>>>();
   const allowed = new Set([dashboard,widget,path.join(root,'edgeDock','index.html')]);
@@ -110,9 +108,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
         }
         if (closed) return null;
         const ids = new Set(Array.isArray(request.icons) ? request.icons.slice(0,12) : []);
-        const readings = await sensors();
-        if (closed) return null;
-        details = {sensors:readings,top:{},revision:table?.revision,
+        details = {sensors:sensors(),top:{},revision:table?.revision,
           icons:table ? await icons.decorate(table.rows.filter(r=>ids.has(r.pid))) : [],
           processes:!table || request.revision===table.revision ? undefined : table.rows};
       } else {
@@ -122,7 +118,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
         details = {top};
       }
       if (closed) return null;
-      // Sampling, table and sensor reads can outlive a change of Hub or device.
+      // Sampling, table and icon reads can outlive a change of Hub or device.
       if (snapshot.generation !== service.currentGeneration()) throw Error('system binding changed');
       return {...snapshot,...details};
     } finally {
@@ -140,7 +136,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
     clearTimeout(rankTimeout);
     service.close();
     sampler.close(); // Device-only reads can start a worker before the service samples.
-    appleSensors.close();
+    sensors.close();
     icons.clear();
     // Dock windows receive cells rather than the widget's settings pushes.
     sendPrefs(null);
