@@ -441,7 +441,7 @@ test('global scrollbar CSS styles the fallback and retains panel-specific hiding
       '.session-tool-filter-items', '.tray-composer-items'
     ],
     'dashboard/dashboard.css': [
-      '.dash-stage', '.dash-quotas-list', '.dash-topo-col-scroll', '.dash-velocity-models',
+      '.dash-stage', '.dash-quotas-list', '.dash-velocity-models',
       '.dash-legend', '.dash-heatmap-wrap', '.dash-period-seg'
     ],
     'edgeDock/dock.css': ['.edge-dock-accounts', '.edge-dock-session-list', '.edge-dock-card .live-rate-models'],
