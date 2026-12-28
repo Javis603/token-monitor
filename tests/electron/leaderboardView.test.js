@@ -425,10 +425,13 @@ test('a partial viewport failure hides superseded rows and retries at the same p
 
 test('a late Nearby correction restores both visible blocks at the retained version without Retry', async t => {
   const rank = Promise.withResolvers();
-  const page = await openBoard(t, { people: 400, me: 200, respond: async ({ scope, rows }) => {
-    if (scope === 'near') await rank.promise;
-    return { version: scope === 'near' ? 3 : 2, rows, people: 400, builtAt: 1e6 };
+  const page = await openBoard(t, { people: 400, me: 200, respond: async ({ scope, rows, refresh }) => {
+    const delayed = scope === 'near' && !refresh;
+    if (delayed) await rank.promise;
+    return { version: delayed ? 3 : 2, rows, people: 400, builtAt: 1e6 };
   } });
+  // Replace the original entry while its rank lookup is still pending.
+  await page.view.refresh();
   await page.scrollOn();
   await page.scrollOn();
   page.scrollTo(96 * 44);
@@ -441,7 +444,7 @@ test('a late Nearby correction restores both visible blocks at the retained vers
   page.respond = ({ rows }) => ({ version: 3, people: 400, rows, builtAt: page.time });
   rank.resolve();
   await page.settle();
-  assert.deepEqual(page.offsets.slice(4), [50, 100, 50, 100]);
+  assert.deepEqual(page.offsets.slice(6), [50, 100, 50, 100]);
   assert.match(page.rows()[96].textContent, /dev-97/);
   assert.match(page.rows()[100].textContent, /dev-101/);
   assert.equal(page.panel.querySelector('.leaderboard-retry'), null);
@@ -1010,9 +1013,13 @@ test('a slow rank refresh cannot delay a removal or overwrite newly appended row
 test('finding the reader on page two cannot preserve removed accounts from an older ranking', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const removed of [1, 64]) {
+    const rank = Promise.withResolvers();
     const corrected = Promise.withResolvers();
     const page = await openBoard(t, { me: 80, respond: async ({ scope, rows, refresh }) => {
-      if (scope === 'near') return { version: 3, builtAt: 1e6, people: 120, rows };
+      if (scope === 'near') {
+        await rank.promise;
+        return { version: 3, builtAt: 1e6, people: 120, rows };
+      }
       if (refresh) await corrected.promise;
       return { version: refresh ? 3 : 2, builtAt: 1e6, people: 120,
         rows: refresh ? rows.filter(row => row.id !== removed) : rows };
@@ -1021,6 +1028,14 @@ test('finding the reader on page two cannot preserve removed accounts from an ol
     assert.equal(page.rows().length, 100);
     const logins = () => page.rows().map(row => row.querySelector('.leaderboard-name')?.textContent).filter(Boolean);
     assert.ok(logins().includes(`dev-${removed}`));
+    rank.resolve();
+    await page.settle();
+    assert.equal(logins().length, 0);
+    assert.equal(page.rows().length, 100);
+    assert.doesNotMatch(page.headline.textContent, /notRanked/);
+    t.mock.timers.tick(100);
+    await page.settle();
+    assert.deepEqual(page.offsets, [0, 0, 50, 0]);
     corrected.resolve();
     await page.settle();
     assert.equal(logins().length, removed === 1 ? 49 : 50);
@@ -1139,8 +1154,10 @@ test('a delayed removal supersedes an intermediate page but never a newer list',
     const first = () => page.rows()[0].querySelector('.leaderboard-name')?.textContent;
     assert.equal(first(), 'dev-1');
     corrected = true;
+    const before = page.reads.length;
     rank.resolve();
     await page.settle();
+    assert.equal(page.reads.length - before, replay === 3 ? 1 : 0);
     assert.equal(first(), replay === 3 ? 'dev-2' : 'dev-1');
     assert.equal(page.rows().length, replay === 3 ? 99 : 100);
     assert.equal(page.rows().filter(node => node.classList.contains('is-ghost')).length, replay === 3 ? 50 : 0);

@@ -332,7 +332,7 @@
    * leaves the list usable unless Nearby proved it was superseded.
    * @param {any} board
    * @param {number | null} id Only a contiguous page can supply neighbours.
-   * @param {() => Promise<any>} refreshList
+   * @param {(version: number) => Promise<any>} refreshList
    * @param {(force: boolean) => Promise<any>} readNear
    * @param {boolean} [canRetry]
    */
@@ -343,7 +343,7 @@
     try {
       mine = await readNear(false);
       if (canRetry && mine.version > board.version) {
-        const refreshed = await refreshList();
+        const refreshed = await refreshList(mine.version);
         if (refreshed.version >= board.version) board = refreshed;
       } else if (canRetry && mine.version < board.version) mine = await readNear(true);
       if (mine.version !== undefined && mine.version === board.version) {
@@ -797,11 +797,17 @@
               return get(refreshed || bypass, 'near');
             };
             const session = boardSession;
-            const correctList = async () => {
+            const correctList = async (/** @type {number} */ version) => {
+              const current = boards.get(key);
+              if (session !== boardSession || (!paged && current !== board)) return next;
+              if (current.version >= version && hasRanking(current)) return current;
               const range = paged && visible() ? currentPages() : offsets;
-              if (session !== boardSession) return next;
-              const current = boards.get(key) || next;
-              const corrected = await readBoardPage(current, { force: true, offsets: range }, offset => get(true, query.scope, offset));
+              // Nearby already proved the old rows obsolete. Correct the entry
+              // that owns the visible range now, even if pagination replaced it.
+              const removed = invalidateOlder(boards, key, version);
+              board = boards.get(key);
+              if (removed && visible() && shown) paint();
+              const corrected = await readBoardPage(board, { force: true, offsets: range }, offset => get(true, query.scope, offset));
               return corrected.board;
             };
             const result = await withNearby(next, paged ? status.id : null, correctList, neighbours, !refreshed);
@@ -862,7 +868,7 @@
 
     function fillVisible() {
       const board = boards.get(boardKey());
-      if (boardVisible() && scope === 'all' && board?.pages && board.pages.size * PAGE_SIZE < board.end && !board.failed && !board.loading
+      if (boardVisible() && scope === 'all' && board?.pages?.size && board.pages.size * PAGE_SIZE < board.end && !board.failed && !board.loading
         && currentPages().some(offset => !board.pages.has(offset) && offset < board.people)) void loadBoard();
     }
 
@@ -936,7 +942,7 @@
         dom.reconcileChildren(parts.foot, [message() || retry]);
         return;
       }
-      const distance = !mine ? (board?.rows && !board.loading && !board.nearPending && !board.failed ? t('leaderboard.notRanked') : '\u00a0')
+      const distance = !mine ? (hasRanking(board) && !board.loading && !board.nearPending && !board.failed ? t('leaderboard.notRanked') : '\u00a0')
         : rival && t(mine.rank === 1 ? 'leaderboard.lead' : 'leaderboard.gap', { value: ranked(Math.abs(rival[value] - mine[value])), rank: rival.rank });
       dom.reconcileChildren(parts.foot, [message() || (distance ? h('p', 'leaderboard-line', distance) : null)].filter(node => node !== null));
     }
