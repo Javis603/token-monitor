@@ -19,19 +19,23 @@ let list = deployed;
 let names;
 
 export function priceQuery(db) {
-  return db.prepare('SELECT updated, CASE WHEN updated <> ? THEN data END AS data FROM prices').bind(list.updated);
-}
-
-export function usePrices(stored) {
-  const newer = stored?.updated > deployed.updated;
-  if (newer ? stored.data : list.updated !== deployed.updated) {
+  const known = list.updated;
+  const statement = db.prepare('SELECT updated, CASE WHEN updated <> ? THEN data END AS data FROM prices').bind(known);
+  function apply(stored) {
+    // A slower read must not undo a refresh. A fresh read can still see a deletion.
+    const updated = stored?.updated ?? '';
+    if (known !== list.updated && updated <= list.updated) return;
+    const newer = updated > deployed.updated;
+    if (newer ? !stored.data : list === deployed) return;
     list = newer ? JSON.parse(stored.data) : deployed;
     names = undefined;
   }
+  return { statement, apply };
 }
 
 export async function loadPrices(db) {
-  usePrices(await priceQuery(db).first());
+  const query = priceQuery(db);
+  query.apply(await query.statement.first());
 }
 
 // Runs once a day. A failure leaves the list as it is until the next day.

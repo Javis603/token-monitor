@@ -1,5 +1,5 @@
 import { HttpError, readJson } from './http.js';
-import { priceQuery, priceRev, usePrices } from './prices.js';
+import { priceQuery, priceRev } from './prices.js';
 import { holdFor, reviewReasons } from './review.js';
 import { MAX_SOURCES, addDays, addSummaries, boardHighlights, localDay, mergeRows, parseUpload, saysLess, summarize, weekStart } from './usage.js';
 
@@ -79,13 +79,14 @@ async function store(db, key, upload, now) {
   const months = new Set([today, weekStart(today), addDays(today, 2)].map(date => date.slice(0, 7)));
   const readMonths = selected => db.prepare(`SELECT source, month, data FROM usage
     WHERE account_id = ? AND month IN (SELECT value FROM json_each(?))`).bind(key.account_id, JSON.stringify([...selected]));
+  const catalogue = priceQuery(db);
   const [accounts, keys, prices, { results }, { results: devices }] = await db.batch([
     db.prepare(`SELECT id, rev, price_rev, status, reasons, cleared, by_month, all_time, upload_log, uploads_day, uploads_n, show_live, left_out,
       (SELECT value FROM meta WHERE key = 'interval') AS interval
       FROM accounts WHERE id = ?`).bind(key.account_id),
     // Without keys no App has used yet: that device may never have received its own.
     db.prepare("SELECT hash, source FROM keys WHERE account_id = ? AND choice = ''").bind(key.account_id),
-    priceQuery(db),
+    catalogue.statement,
     readMonths(months),
     db.prepare('SELECT source, sum(length(data)) AS chars FROM usage WHERE account_id = ? GROUP BY source').bind(key.account_id)
   ]);
@@ -109,7 +110,7 @@ async function store(db, key, upload, now) {
     results.push(...(await readMonths(extra).all()).results);
     for (const month of extra) months.add(month);
   }
-  usePrices(prices.results[0]);
+  catalogue.apply(prices.results[0]);
   const rows = parseRows(results);
 
   const changedRows = new Set();
