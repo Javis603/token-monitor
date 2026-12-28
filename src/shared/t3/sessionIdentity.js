@@ -54,6 +54,14 @@ function readT3IdentityBindings(dbPath, onUnavailable) {
   return bindings;
 }
 
+// T3 keeps a node's provider in its payload and, since December 2026, writes
+// NULL to the column that used to repeat it.
+function nodeProviderThreadId(alias, hasPayload) {
+  const column = `${alias}.provider_thread_id`;
+  return hasPayload ? `COALESCE(${column}, CASE WHEN json_valid(${alias}.payload_json)
+    THEN json_extract(${alias}.payload_json, '$.providerThreadId') END)` : column;
+}
+
 function t3AccountingClient(driver, instanceId, bindings) {
   return driver === 'acpRegistry' ? bindings.get(instanceId)
     : (Object.hasOwn(DRIVER_CLIENTS, driver) ? DRIVER_CLIENTS[driver] : null);
@@ -67,4 +75,4 @@ function revokeT3SessionLinks(session) {
   delete session.t3ParentLink;
 }
 
-module.exports = { revokeT3SessionLinks, supportsT3SessionClient, nativeAccountingId, readT3IdentityBindings, t3AccountingClient };
+module.exports = { nodeProviderThreadId, revokeT3SessionLinks, supportsT3SessionClient, nativeAccountingId, readT3IdentityBindings, t3AccountingClient };
