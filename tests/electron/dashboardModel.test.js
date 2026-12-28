@@ -3577,13 +3577,20 @@ test('buildTopologyFlowView branches every live session once opened', () => {
 test('buildTopologyFlowView keeps a low-ranked tool that is the only source of a shown model', () => {
   const tools = Array.from({ length: 10 }, (_, i) => ({ id: `tool-${i}`, label: `Tool ${i}`, tokens: 100 - i,
     models: i === 9 ? [{ id: 'rare', tokens: 91 }] : i === 8 ? [] : [{ id: 'common', tokens: 100 - i }] }));
-  const view = model.buildTopologyFlowView(model.buildTopologyGraph({
+  const topology = model.buildTopologyGraph({
     fleet: { machines: [{ deviceId: 'mac', name: 'Mac', isLocal: true }] }, tools,
     models: [{ id: 'common', label: 'Common', tokens: 772 }, { id: 'rare', label: 'Rare', tokens: 91 }]
-  }));
+  });
+  const view = model.buildTopologyFlowView(topology);
   assert.equal(view.mode, 'tools');
   assert.deepEqual(view.hubs.map((hub) => hub.id), [0, 1, 2, 9].map((i) => `tool:tool-${i}`));
   assert.ok(view.hubToEnd.some((edge) => edge.from === 'tool:tool-9' && edge.to === 'model:rare'));
+
+  // Tools have no fold card, so the arrow is the only way to the other six.
+  assert.equal(view.more.squeezed, true);
+  const opened = model.buildTopologyFlowView(topology, { open: true });
+  assert.equal(opened.hubs.length, 10, 'a tool without a model is drawn too');
+  assert.deepEqual([opened.more.expanded, opened.more.squeezed], [true, false]);
 });
 
 test('buildSessionList keeps delegated work marked as a subagent when it has subagents but no listed parent', () => {

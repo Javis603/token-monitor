@@ -6269,6 +6269,16 @@ test('the Live Flow arrow opens what the frame holds back and closes everything'
   assert.equal(show(null), 'hidden', 'and the 2D and 3D views have no use for it');
 });
 
+test('an empty Live Flow closes, so later work does not reopen it', () => {
+  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const state = { flowOpen: true, flowIdleLimit: 12, flowView: {} };
+  const context = { state, els: { topology: {} }, topologyResizeObserver: null, t: (key) => key, escapeHtml: (text) => text,
+    renderTopologyToggle() {}, destroyTopologyBeams() {}, patchDashboardMarkup() {} };
+  vm.runInNewContext(js.slice(js.indexOf('function renderTopology(overview'), js.indexOf('\n}\n', js.indexOf('function renderTopology(overview')) + 3), context);
+  context.renderTopology({ topology: { devices: [] } });
+  assert.deepEqual({ ...state }, { flowOpen: false, flowIdleLimit: 0, flowView: null });
+});
+
 test('folded Live Flow cards open the parent details or unfold idle sessions in place', () => {
   const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
   const parent = { key: 'claude:a' };

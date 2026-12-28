@@ -2982,7 +2982,7 @@ function renderTopologyToggle(more) {
 function renderTopology(overview, revealed = false, cardRateSamples = {}) {
   if (!els.topology) return;
   if (!overview?.topology?.devices?.length) {
-    state.flowView = null;
+    Object.assign(state, { flowView: null, flowOpen: false, flowIdleLimit: 0 });
     renderTopologyToggle(null);
     topologyResizeObserver?.disconnect();
     topologyResizeObserver = null;

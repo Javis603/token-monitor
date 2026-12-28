@@ -3193,7 +3193,8 @@
       const rank = (/** @type {any} */ hub) => (hub.recentRank < 0 ? Infinity : hub.recentRank);
       spareHubs.sort((/** @type {any} */ a, /** @type {any} */ b) => (rank(a) === rank(b) ? 0 : rank(a) - rank(b)));
     }
-    const hubFloor = FLOW_FULL_CARDS + (sessionMode ? 0 : extra);
+    // Tools have no fold card of their own, so opening the flow draws them all.
+    const hubFloor = !sessionMode && open ? Infinity : FLOW_FULL_CARDS;
     const filledHubIds = new Set(spareHubs.slice(0, Math.max(0, hubFloor - hubIds.size)).map((/** @type {any} */ hub) => hub.id));
     const hubs = allHubs.filter((/** @type {any} */ hub) => hubIds.has(hub.id) || filledHubIds.has(hub.id));
     const shownHubIds = new Set(hubs.map((/** @type {any} */ hub) => hub.id));
@@ -3278,6 +3279,7 @@
           || devices.length > FLOW_FULL_CARDS || hubs.length > FLOW_FULL_CARDS),
         // Whether the frame's height holds anything back. Folded idle sessions do not count.
         squeezed: dense || [...deviceCards, ...hubCards].some((card) => card.compact) || wanted.some((id) => !shownHubIds.has(id))
+          || (!sessionMode && hubs.length < allHubs.length)
           || quietDevices.length > filledDeviceIds.size || wantedDevices.some((id) => !deviceIds.has(id))
       }
     };
