@@ -2323,7 +2323,8 @@
   /**
    * Finds subagents that ran on a different device from the conversation that
    * started them, and what is live only because of them. A device, workspace or
-   * `device->workspace` route with live work of its own is never `only`.
+   * `device->workspace` route with live work of its own is never `only`. A device
+   * or route is `helperOnly` when all its sessions, live or not, were delegated to it.
    *
    * @param {any[]} sessions
    * @param {(row: any) => string} deviceIdOf
@@ -2333,6 +2334,8 @@
     const remote = new Set();
     const own = new Set();
     const delegated = new Set();
+    const started = new Set();
+    const helped = new Set();
     for (const session of sessions) {
       const rows = session.groupRows?.length ? session.groupRows : [session];
       const home = new Set(session.subagentGroup === true
@@ -2341,16 +2344,22 @@
         const deviceId = deviceIdOf(row);
         const away = row.groupRole === 'subagent' && home.size > 0 && Boolean(deviceId) && !home.has(deviceId);
         if (away) remote.add(row);
-        // A just-finished run still shows, so it still explains its device's rate.
-        if (!row.isActive && row.activityState !== 'ended') continue;
         const hubId = hubIdOf(row);
+        // A just-finished run still shows, so it still explains its device's rate.
+        const live = row.isActive || row.activityState === 'ended';
         // Device ids are free text, so each kind of key is kept apart.
         for (const key of [deviceId && `device:${deviceId}`, hubId && `hub:${hubId}`, deviceId && hubId && `route:${deviceId}->${hubId}`]) {
-          if (key) (away ? delegated : own).add(key);
+          if (!key) continue;
+          (away ? helped : started).add(key);
+          if (live) (away ? delegated : own).add(key);
         }
       }
     }
-    return { remote, only: (/** @type {string} */ key) => delegated.has(key) && !own.has(key) };
+    return {
+      remote,
+      only: (/** @type {string} */ key) => delegated.has(key) && !own.has(key),
+      helperOnly: (/** @type {string} */ key) => helped.has(key) && !started.has(key)
+    };
   }
 
   /**
@@ -2815,8 +2824,12 @@
         edge.toolColors = edge.active ? [...(linkToolColors.get(`${edge.from}->${edge.to}`) || [])].sort() : [];
         if (edge.toolColors.length) edge.color = edge.toolColors[0];
         edge.delegatedOnly = delegation.only(`route:${edge.from}->${edge.to}`);
+        edge.helperOnly = delegation.helperOnly(`route:${edge.from}->${edge.to}`);
       }
-      for (const device of devices) device.delegatedOnly = delegation.only(`device:${device.id}`);
+      for (const device of devices) {
+        device.delegatedOnly = delegation.only(`device:${device.id}`);
+        device.helperOnly = delegation.helperOnly(`device:${device.id}`);
+      }
 
       const activeEdges = devToHub.filter((e) => e.active).length + hubToEnd.filter((e) => e.active).length;
       const graph = {
@@ -3001,13 +3014,13 @@
   /**
    * Narrows the full topology to what Live Flow draws: live and just-finished
    * sessions on their own routes, with subagents branching off their parent.
-   * A quiet flow fills up with the most recent sessions and workspaces. `idleLimit`
+   * A quiet flow fills up with the most recent sessions and workspaces, and with idle devices. `idleLimit`
    * reveals that many more sessions in place. The rest folds into one card, linked
    * as `more`, and each session's finished subagents into `more:<session>`. When
    * the subagent column would outgrow the rest, that card holds all of them.
    *
-   * The device column names where a conversation started. A device that only
-   * helps with a delegated task is named beside that subagent instead.
+   * Device routes lead to where a conversation started. A device that has only
+   * helped with delegated tasks is named beside those subagents instead.
    *
    * @param {any} graph
    * @param {{ idleLimit?: number, summed?: boolean }} [options] `summed` is the last view's own value
@@ -3145,23 +3158,36 @@
       fold.deviceIds = [...new Set([...fold.deviceIds, ...(edge.ownDeviceIds || edge.deviceIds || [])])];
       foldEdges.set(edge.from, fold);
     }
-    const filledEdges = [...foldEdges.values()].filter((edge) => filledHubIds.has(edge.from));
-    const routes = new Set([...hubToEnd, ...filledEdges].flatMap((/** @type {any} */ edge) =>
+    // Past the topology's session cap a filled workspace has no edge, though the fold card counts its sessions.
+    for (const hub of hubs) {
+      if (!filledHubIds.has(hub.id) || foldEdges.has(hub.id) || hubToEnd.some((/** @type {any} */ edge) => edge.from === hub.id)) continue;
+      foldEdges.set(hub.id, {
+        id: `h2e:${hub.id}->more`, from: hub.id, to: 'more', share: 0, active: false, liveRate: 0, color: hub.color, deviceIds: []
+      });
+    }
+    const routes = new Set(hubToEnd.flatMap((/** @type {any} */ edge) =>
       (edge.deviceIds || []).map((/** @type {string} */ deviceId) => `${deviceId}->${edge.from}`)));
     const routeless = !sessionMode || endpoints.length === 0;
-    const devToHub = allDevToHub
+    const devRoutes = allDevToHub
       .map((/** @type {any} */ edge) => (edge.delegatedOnly ? { ...edge, active: false, liveRate: 0 } : edge))
-      .filter((/** @type {any} */ edge) => shownHubIds.has(edge.to)
-        && (routeless || edge.active || routes.has(`${edge.from}->${edge.to}`)));
+      .filter((/** @type {any} */ edge) => shownHubIds.has(edge.to));
+    /** @param {any} edge */
+    const isCurrentRoute = (edge) => routeless || edge.active || routes.has(`${edge.from}->${edge.to}`)
+      || (filledHubIds.has(edge.to) && !edge.helperOnly);
 
     const deviceIds = new Set([
-      ...devToHub.map((/** @type {any} */ edge) => edge.from),
+      ...devRoutes.filter(isCurrentRoute).map((/** @type {any} */ edge) => edge.from),
       ...endpoints.flatMap((/** @type {any} */ ep) => ep.ownDeviceIds || ep.memberDeviceIds || []),
       ...allDevices.filter((/** @type {any} */ device) => !device.delegatedOnly && (device.activeSessionCount > 0
         || device.liveTokPerSec > 0 || device.activeToolColors?.length > 0)).map((/** @type {any} */ device) => device.id)
     ]);
-    let devices = allDevices.filter((/** @type {any} */ device) => deviceIds.has(device.id));
+    // Quiet devices fill the column like the other two, on whatever routes are drawn.
+    const quietDevices = allDevices.filter((/** @type {any} */ device) => !deviceIds.has(device.id) && !device.helperOnly);
+    const filledDeviceIds = new Set(quietDevices.slice(0, Math.max(0, FLOW_MIN_CARDS - deviceIds.size)).map((/** @type {any} */ device) => device.id));
+    let devices = allDevices.filter((/** @type {any} */ device) => deviceIds.has(device.id) || filledDeviceIds.has(device.id));
     if (devices.length === 0) devices = allDevices.slice(0, FLOW_MIN_CARDS);
+    const devToHub = devRoutes.filter((/** @type {any} */ edge) => isCurrentRoute(edge)
+      || (filledDeviceIds.has(edge.from) && !edge.helperOnly));
 
     const totals = {
       devices: Math.max(devices.length, n(graph?.totals?.devices)),

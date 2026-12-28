@@ -3144,7 +3144,7 @@ test('buildTopologyFlowView keeps live and just-finished sessions on their own r
   assert.deepEqual(view.endpoints.map((ep) => ep.id), ['running-0', 'running-1', 'running-2', 'ended-0']);
   assert.deepEqual(view.hubs.map((hub) => hub.id).sort(),
     ['ws:repo-ended-0', 'ws:repo-running-0', 'ws:repo-running-1', 'ws:repo-running-2']);
-  assert.deepEqual(view.devices.map((device) => device.id), ['mac']);
+  assert.deepEqual(view.devices.map((device) => device.id), ['mac', 'pc'], 'a device without sessions still has its card');
   assert.equal(view.devToHub.length, 4);
   assert.equal(view.endpoints.some((ep) => ep.compact), false);
   assert.deepEqual(view.more, { hidden: 29, revealable: 29, expanded: false });
@@ -3178,6 +3178,39 @@ test('buildTopologyFlowView fills a quiet flow with recent sessions and workspac
   assert.deepEqual(shared.hubs.map((hub) => hub.id), ['ws:app', 'ws:repo-e', 'ws:repo-f', 'ws:repo-g']);
   assert.equal(shared.devToHub.length, 4, 'a filled workspace keeps its device');
   assert.equal(shared.hubToEnd.filter((edge) => edge.to === 'more').length, 3, 'and leads to the folded sessions');
+});
+
+test('buildTopologyFlowView keeps idle devices and the routes of filled workspaces', () => {
+  const now = Date.now();
+  const flow = (rows, deviceIds) => model.buildTopologyFlowView(model.buildScopedOverview({
+    stats: {
+      localDeviceId: 'mac',
+      devices: deviceIds.map((deviceId) => ({ deviceId, displayName: deviceId, periods: { today: { totalTokens: 10 } } })),
+      periods: { today: { totalTokens: 100, sessions: Object.fromEntries(rows.map(([id, projectLabel, deviceId, minutes, extra]) => [`codex:${id}`, {
+        client: 'codex', sessionId: id, title: id, projectLabel, latestModel: 'm', models: { m: 10 }, totalTokens: 10, turnEnded: minutes > 0,
+        lastUsedAt: new Date(now - minutes * 60_000).toISOString(), sourceDevice: { deviceId, name: deviceId }, ...extra
+      }])) } }
+    },
+    periodKey: 'today', nowMs: now, liveRatesByDevice: {}
+  }).topology);
+  const ids = (view) => view.devices.map((device) => device.id).sort();
+  const routes = (view) => view.devToHub.map((edge) => `${edge.from}->${edge.to.slice(3)}`).sort();
+  const busy = Array.from({ length: 45 }, (_, i) => [`a${i}`, 'app', 'mac', i]);
+
+  // The recent sessions are all in one workspace, past the topology's session cap.
+  const filled = flow([...busy, ['old', 'repo', 'pc', 900]], ['mac', 'pc']);
+  assert.deepEqual(routes(filled), ['mac->app', 'pc->repo']);
+  assert.deepEqual(filled.hubToEnd.filter((edge) => edge.to === 'more').map((edge) => edge.from).sort(), ['ws:app', 'ws:repo']);
+
+  const idle = flow([...busy, ['old', 'app', 'pc', 900]], ['mac', 'pc', 'd3', 'd4', 'd5']);
+  assert.equal(idle.devices.length, 4, 'idle devices fill the column to four');
+  assert.equal(flow([...busy, ['old', 'app', 'pc', 900]], ['mac', 'pc']).devToHub.length, 2, 'an idle device keeps its route to a drawn workspace');
+
+  const parent = ['main', 'app', 'mac', 0, { t3ThreadId: 'main' }];
+  const helper = ['help', 'app', 'pc', 60, { t3ThreadId: 'help', t3ParentThreadId: 'main' }];
+  assert.deepEqual(ids(flow([parent, helper], ['mac', 'pc'])), ['mac'], 'a device that only ever helped stays beside its subagents');
+  const own = flow([parent, helper, ...busy.slice(1), ['own', 'site', 'pc', 900]], ['mac', 'pc']);
+  assert.deepEqual(routes(own), ['mac->app', 'pc->site'], 'and its own work draws its own route only');
 });
 
 test('buildTopologyFlowView keeps recent sessions when many larger workspaces are older', () => {
