@@ -664,11 +664,11 @@
       for (const [other, sibling] of boards) {
         if (other === key || !other.startsWith(`${place}|`)) continue;
         const invalidated = invalidateOlder(sibling, board.version);
-        if (invalidated && other === boardKey() && boardVisible()) {
+        if (invalidated && other === boardKey() && page === 'board') {
           // A late response from another tab retired the visible pagination sentinel.
           if (sibling.loading === 'more') boards.set(other, { version: board.version, rows: null });
           paint();
-          if (scope !== 'near' || key !== `${place}|all` || !board.nearComplete) void loadBoard();
+          if (boardVisible() && (scope !== 'near' || key !== `${place}|all` || !board.nearComplete)) void loadBoard();
         }
         if ((sibling.builtAt || 0) < board.builtAt) sibling.at = 0;
         if (key === `${place}|near` && sibling.nearFailed && sibling.version === board.version) {

@@ -724,6 +724,28 @@ test('a late Following response refreshes the visible All list and restores pagi
   assert.equal(page.rows().length, 99);
 });
 
+test('a hidden window retires outdated rows but waits until visible to reload', async t => {
+  const page = await openBoard(t, { me: 10 });
+  const pending = Promise.withResolvers();
+  page.respond = async ({ scope, rows }) => {
+    if (scope === 'following') await pending.promise;
+    return { version: 3, builtAt: page.time, people: 119, rows: rows.slice(1) };
+  };
+  const select = index => page.panel.querySelector('.leaderboard-scopes').children[index].fire('click');
+  select(2);
+  select(0);
+  page.windowHidden = true;
+  page.view.visibilityChanged();
+  pending.resolve();
+  await page.settle();
+  assert.equal(page.reads.filter(([scope]) => scope === 'all').length, 1);
+  page.windowHidden = false;
+  page.view.visibilityChanged();
+  assert.equal(page.rows().length, 0);
+  await page.settle();
+  assert.match(page.rows()[0].textContent, /dev-2/);
+});
+
 test('a queued Following refresh failure leaves All pagination usable after reopening', async (t) => {
   const page = await openBoard(t, { me: 10 });
   const pending = Promise.withResolvers();

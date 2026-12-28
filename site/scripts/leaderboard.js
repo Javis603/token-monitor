@@ -268,10 +268,10 @@ async function loadList({ more = false, of = state, force = false } = {}) {
           const siblingKey = listKey({ ...of, scope });
           const other = lists.get(siblingKey);
           if (other !== entry && view.invalidateOlder(other, next.version)
-            && siblingKey === listKey() && !document.hidden && !state.user) {
+            && siblingKey === listKey()) {
             if (other.loading === "more") lists.set(siblingKey, { version: next.version, rows: null });
             paintRows();
-            void loadList();
+            if (!document.hidden && !state.user) void loadList();
           }
         }
         const mine = nearby.get(placeKey(of, id));
@@ -467,9 +467,10 @@ async function findMe(board, force = false) {
       // Replacing the entry also retires any pending page of the old list.
       rememberNearby(of, id, mine);
       lists.set(key, { version: mine.version, rows: null, failed: force && "refresh" });
-      if (key === listKey() && !document.hidden && !state.user) {
+      if (key === listKey()) {
+        // Retire the old DOM now, even if the replacement must wait for visibility.
         paintRows();
-        if (!force) void loadList({ force: true });
+        if (!force && !document.hidden && !state.user) void loadList({ force: true });
       }
       return;
     }

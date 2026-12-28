@@ -81,15 +81,17 @@ function rankingFixture(fetch, id = 0, signals = AbortSignal) {
   const api = runInNewContext([
     script.slice(script.indexOf("const lists ="), script.indexOf("const asked = new Map()")),
     script.slice(script.indexOf("const readingOn ="), script.indexOf("function paintHead")),
-    `function scrollTo({ top }) { scrollY = top; }
-    ({ loadList, fetchNearby, refreshBoard, document, top: () => scrollY,
+    `let paintedRows;
+    function paintRows() { paintedRows = lists.get(listKey())?.rows; }
+    function scrollTo({ top }) { scrollY = top; }
+    ({ loadList, fetchNearby, refreshBoard, document, top: () => scrollY, painted: () => paintedRows,
       select(period) { state = { ...state, period }; },
       scrollToTop() { scrollY = 0; document.dispatchEvent(new Event("scroll")); },
       current: () => lists.get(listKey()) })`
   ].join("\n"), {
     view, state, document: Object.assign(new EventTarget(), { hidden: false, defaultView: new EventTarget() }), scrollY: 500, me: () => id,
     FRESH_MS: 60000, MIX_FRESH_MS: 300000, PAGE_SIZE: 50, SCOPES: ["all", "near", "following"],
-    AbortController, AbortSignal: signals, LEADERBOARD_API: "https://example.org", Date, Event, clearTimeout, setTimeout, paintRows() {}, paintTotals() {}, paintPin() {},
+    AbortController, AbortSignal: signals, LEADERBOARD_API: "https://example.org", Date, Event, clearTimeout, setTimeout, paintTotals() {}, paintPin() {},
     fetch: (url, options) => url.includes("/tools?") ? Response.json({ rows: [] }) : fetch(new URL(url).searchParams, options?.signal)
   });
   return { ...api, state };
@@ -149,6 +151,31 @@ test("a late website Nearby response renews the visible All list", async () => {
   await settle();
   assert.equal(api.current().version, version);
   assert.equal(api.current().rows?.length, 1);
+});
+
+test("hidden website rows disappear when Nearby supersedes them, before the return read settles", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const rank = Promise.withResolvers();
+  const replacement = Promise.withResolvers();
+  let reads = 0;
+  const api = rankingFixture(query => {
+    if (query.has("near")) return rank.promise;
+    if (++reads > 1) return replacement.promise;
+    return Response.json({ version: 2, rows: [{ id: 1 }], people: 120 });
+  }, 80);
+  await api.loadList();
+  assert.equal(api.painted()[0].id, 1);
+  api.document.hidden = true;
+  rank.resolve(Response.json({ version: 3, builtAt: Date.now(), rows: [{ id: 80 }] }));
+  await settle();
+  assert.equal(reads, 1);
+  api.document.hidden = false;
+  api.document.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(reads, 2);
+  assert.equal(api.painted(), null);
+  replacement.resolve(Response.json({ version: 3, rows: [{ id: 2 }], people: 119 }));
+  await settle();
+  assert.equal(api.painted()[0].id, 2);
 });
 
 test("an inactive list rejects a stale cache hit on return and retries only once", async t => {
