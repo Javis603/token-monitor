@@ -1,3 +1,4 @@
+import type { ProcessIdentity } from './appNames.mts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -125,15 +126,19 @@ export function linuxApps() {
     if (!index || Date.now() - built > 300000) { index = desktopIndex(); built = Date.now(); }
     return index;
   }
-  async function entry(pid: number, name?: string) {
+  async function entry({pid, name, start}: ProcessIdentity) {
     const known = await entries();
     let program: string | undefined;
     try { program = (await fs.promises.readlink('/proc/' + pid + '/exe')).replace(/ \(deleted\)$/, ''); } catch {
       // Other users' executables are unreadable; their argv[0] is public.
       try { program = (await fs.promises.readFile('/proc/' + pid + '/cmdline', 'utf8')).split('\0')[0]; } catch { /* Exited. */ }
     }
-    return (program && (known.get(program) || known.get(path.basename(program).toLowerCase()))) ||
-      (name ? known.get(name.toLowerCase()) : undefined);
+    const match = program && (known.get(program) || known.get(path.basename(program).toLowerCase()));
+    if (match && start !== undefined) {
+      const stat = await fs.promises.readFile('/proc/' + pid + '/stat', 'utf8').catch(() => '');
+      if (Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]) !== start) return;
+    }
+    return match || (name ? known.get(name.toLowerCase()) : undefined);
   }
   return { entry };
 }

@@ -4,12 +4,14 @@ import { stopWorker } from './stopWorker.mts';
 import { openMacHost } from '../../shared/system/mac.js';
 import type { createSampler } from '../../shared/system/sampler.js';
 import type { processTable } from './processTable.mts';
+import type { ProcessIdentity } from './appNames.mts';
+import type { hardware } from './device.mts';
 import type { HostSensors } from './hostSensors.mts';
 
 type Sampler = ReturnType<typeof createSampler>;
 type Options = {
   needIo?: boolean;
-  rows?: {pid:number; name?:string}[];
+  rows?: ProcessIdentity[];
   list?: ReturnType<Sampler['processList']>;
 };
 type Call = { resolve(value: never): void; reject(error: Error): void; deadline: NodeJS.Timeout };
@@ -100,7 +102,7 @@ function workerClient(identityOnly: boolean, idleMs: number, onIdle?: () => void
       try { (worker ?? start()).postMessage({id, method, ...options}); } catch (error) { return reject(error as Error); }
       // New requests reset the idle timer, but must not extend a pending read.
       // Missing artwork or a slow desktop index must not reset counter baselines.
-      const metadata = method === 'iconKeys' || method === 'table';
+      const metadata = method === 'iconKeys' || method === 'table' || method === 'hardware';
       if (metadata) pendingMetadata.set(method,id);
       const deadline = setTimeout(() => {
         if (!metadata) return stop(Error('sampler timed out'));
@@ -132,9 +134,10 @@ export function samplerClient({idleMs = 15000, onIdle}: {idleMs?: number; onIdle
   }
   return {
     sample: (_now?: number, needIo = true) => counters.call<ReturnType<Sampler['sample']>>('sample', {needIo}),
-    iconKeys: (rows: {pid:number; name?:string}[]) => identity.call<(string|undefined)[]>('iconKeys', {rows:rows.map(({pid,name})=>({pid,name}))}),
+    iconKeys: (rows: ProcessIdentity[]) => identity.call<(string|undefined)[]>('iconKeys', {rows:rows.map(({pid,name,start})=>({pid,name,start}))}),
     rank: () => counters.call<ReturnType<Sampler['rank']>>('rank'),
     table,
+    hardware: () => identity.call<Awaited<ReturnType<typeof hardware>>>('hardware'),
     sensors: () => counters.call<HostSensors | null>('sensors'),
     stopRanking() { counters.stopRanking(); stopIdentity(); },
     close() { counters.stop(); stopIdentity(); }

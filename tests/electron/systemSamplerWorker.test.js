@@ -167,8 +167,14 @@ test('native identity work is lazy and independent of the numeric sampler', {
   await client.sample();
   await client.rank();
   assert.equal(started.mock.callCount(), 1);
-  await client.table();
-  await client.iconKeys([{pid:process.pid}]);
+  const hardware = await client.hardware();
+  assert.ok(hardware.memory > 0);
+  const {rows} = await client.table();
+  const self = rows.find(row => row.pid === process.pid);
+  assert.ok(self && self.start !== undefined);
+  const [key, reused] = await client.iconKeys([self, {...self, start:self.start - 1}]);
+  if (process.platform === 'win32') assert.ok(key, 'the current executable is accessible');
+  assert.equal(reused, undefined, 'a reused PID must not inherit the new executable');
   assert.equal(started.mock.callCount(), 2);
   const metadata = started.mock.calls[1].arguments[0];
   await metadata.terminate();

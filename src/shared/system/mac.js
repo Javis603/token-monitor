@@ -157,11 +157,14 @@ function mac(borrowedHost) {
     const gpu = gpuTimes();
     const ids = new Int32Array(Math.max(256, list(null, 0)+256));
     const n = Math.min(list(ids, ids.byteLength), ids.length);
+    const out = Buffer.alloc(256);
     const r = new BigUint64Array(20); // rusage_info_v2
     const rows = [];
     for (let i=0; i<n; i++) {
       const pid = ids[i];
-      if (pid > 0 && !usage(pid, 2, r)) rows.push({ pid, start: Number(r[10]),
+      if (pid <= 0) continue;
+      const length = name(pid, out, out.length);
+      if (!usage(pid, 2, r)) rows.push({ pid, start: Number(r[10]), name: out.toString('utf8', 0, Math.max(0, length)),
         cpu: Number(r[2]+r[3])*factor, gpuTime: gpu.size ? gpu.get(pid) ?? 0 : undefined, ram: Number(r[9]), read: Number(r[18]), write: Number(r[19]) });
     }
     return rows;
@@ -169,11 +172,6 @@ function mac(borrowedHost) {
   const owned = borrowedHost === undefined ? openMacHost() : undefined;
   const host = borrowedHost ?? owned?.port;
   return { counters, processes, close: owned?.close,
-    /** @param {number} pid */
-    label(pid) {
-      const out = Buffer.alloc(256);
-      return out.toString('utf8', 0, Math.max(0, name(pid, out, out.length)));
-    },
     io() {
       const [gpu] = values('IOAccelerator', 'PerformanceStatistics', ['Device Utilization %']);
       const [read, write] = values('IOBlockStorageDriver', 'Statistics', ['Bytes (Read)', 'Bytes (Write)']);

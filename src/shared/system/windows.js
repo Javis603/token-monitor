@@ -6,6 +6,11 @@ const { pdhQuery } = require('./pdh');
 
 const UNIX_EPOCH = 116444736000000000n; // FILETIME ticks (100 ns since 1601)
 
+/** @param {bigint} created */
+function processStart(created) {
+  return created > UNIX_EPOCH ? Number((created-UNIX_EPOCH)/10000n) : undefined;
+}
+
 // SYSTEM_PROCESS_INFORMATION (x64 and arm64), as Task Manager, System
 // Informer and psutil read every process in one call: unique PIDs, creation
 // time, cumulative CPU time, private working set and I/O transfer counts.
@@ -19,7 +24,7 @@ function parseProcessInformation(buffer, imageName) {
       rows.push({
         pid, ppid:Number(buffer.readBigUInt64LE(offset+88)),
         name:imageName(offset, buffer.readUInt16LE(offset+56)).replace(/\.exe$/i, ''),
-        start:created > UNIX_EPOCH ? Number((created-UNIX_EPOCH)/10000n) : undefined,
+        start:processStart(created),
         cpu:Number(buffer.readBigInt64LE(offset+40)+buffer.readBigInt64LE(offset+48))/1e4, // ms
         ram:Number(buffer.readBigUInt64LE(offset+8)), // WorkingSetPrivateSize
         read:Number(buffer.readBigUInt64LE(offset+232)), write:Number(buffer.readBigUInt64LE(offset+240))
@@ -115,4 +120,4 @@ function windows() {
     close() { meters.close(); }
   };
 }
-module.exports = { windows, parseProcessInformation };
+module.exports = { windows, parseProcessInformation, processStart };

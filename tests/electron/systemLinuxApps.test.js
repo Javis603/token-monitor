@@ -17,9 +17,12 @@ test('Linux icons reuse the worker desktop index without scanning in main', {ski
     process.env.XDG_DATA_HOME = home;
     fs.mkdirSync(path.join(home, 'applications'));
     const entry = path.join(home, 'applications/tm-icon-test.desktop');
-    fs.writeFileSync(entry, '[Desktop Entry]\nType=Application\nName=Example\nIcon=tm-icon-test');
+    fs.writeFileSync(entry, '[Desktop Entry]\nType=Application\nName=Example\nIcon=tm-icon-test\nExec=' + process.execPath);
     await client.rank();
-    await client.table();
+    const {rows: processes} = await client.table();
+    const self = processes.find(row => row.pid === process.pid);
+    assert.ok(self && self.start !== undefined);
+    assert.deepEqual(await client.iconKeys([self, {...self,start:self.start - 1}]), ['tm-icon-test', undefined]);
     // A second index would no longer find this entry.
     fs.unlinkSync(entry);
     const rows = [{pid: 9999999, name: 'tm-icon-test'}];

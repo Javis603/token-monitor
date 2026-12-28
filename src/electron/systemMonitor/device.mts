@@ -74,27 +74,30 @@ async function adapters(platform = process.platform): Promise<Adapter[] | undefi
   } catch { /* Electron's active GPU still names one adapter. */ }
 }
 
+// Native adapter queries, OS detection and CPU discovery run in the worker.
+export async function hardware() {
+  const cpus = os.cpus();
+  const [release, gpus] = await Promise.all([systemRelease(), adapters()]);
+  return { ...release, gpus: gpus?.length ? gpus : undefined, cpu: cpus[0]?.model.trim(), threads: cpus.length,
+    arch: os.machine(), memory: os.totalmem() };
+}
+
 // Read only on local Dashboard demand. Never attach these fields to Hub data.
-export function deviceReader(app: Electron.App) {
-  async function hardware() {
-    const cpus = os.cpus();
-    const [release, gpus] = await Promise.all([systemRelease(), adapters()]);
+export function deviceReader(app: Electron.App, discover: typeof hardware) {
+  async function details() {
+    const info = await discover();
     // Complete GPU info briefly wakes a sleeping discrete GPU on hybrid
     // laptops. It is only needed where the adapter list is unavailable.
-    const graphics = gpus?.length ? {} : await app.getGPUInfo('complete').catch(() => ({}));
-    return {
-      ...graphicsDetails(graphics as Graphics), ...release,
-      ...(gpus?.length ? {gpus} : {}),
-      cpu: cpus[0]?.model.trim(), threads: cpus.length,
-      arch: os.machine(), memory: os.totalmem()
-    };
+    const graphics = info.gpus ? {} : await app.getGPUInfo('complete').catch(() => ({}));
+    return { ...graphicsDetails(graphics as Graphics), ...info };
   }
-  let fixed: ReturnType<typeof hardware> | undefined;
+  let fixed: ReturnType<typeof details> | undefined;
   return async () => {
-    fixed ??= hardware();
+    fixed ??= details().catch(error => { fixed = undefined; throw error; });
+    const info = await fixed;
     const disk = await statfs(os.homedir()).catch(() => null);
     return {
-      ...await fixed, uptime: os.uptime(),
+      ...info, uptime: os.uptime(),
       storage: disk && disk.blocks > 0 ? {
         total: disk.blocks * disk.bsize, free: disk.bavail * disk.bsize
       } : null

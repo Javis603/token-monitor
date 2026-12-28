@@ -1,3 +1,5 @@
+import type { ProcessIdentity } from './appNames.mts';
+import { processStart } from '../../shared/system/windows.js';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
@@ -11,17 +13,20 @@ export function windowsApps() {
   const version = koffi.load('version.dll');
   const open = kernel32.func('void * __stdcall OpenProcess(uint32_t access, int inherit, uint32_t pid)');
   const image = kernel32.func('int __stdcall QueryFullProcessImageNameW(void *process, uint32_t flags, void *name, _Inout_ uint32_t *size)');
+  const times = kernel32.func('int __stdcall GetProcessTimes(void*, void*, void*, void*, void*)');
+  const created = Buffer.alloc(8), exit = Buffer.alloc(8), kernel = Buffer.alloc(8), user = Buffer.alloc(8);
   const close = kernel32.func('int __stdcall CloseHandle(void *handle)');
   const infoSize = version.func('uint32_t __stdcall GetFileVersionInfoSizeW(const char16_t *file, void *handle)');
   const info = version.func('int __stdcall GetFileVersionInfoW(const char16_t *file, uint32_t handle, uint32_t size, void *data)');
   const query = version.func('int __stdcall VerQueryValueW(void *block, const char16_t *sub, _Out_ void **value, _Out_ uint32_t *size)');
   const names = new Map<string, string>();
 
-  function executable(pid: number) {
+  function executable({pid, start}: ProcessIdentity) {
     let handle;
     try {
       handle = open(0x1000, 0, pid); // PROCESS_QUERY_LIMITED_INFORMATION
       if (!handle) return;
+      if (start !== undefined && (!times(handle, created, exit, kernel, user) || processStart(created.readBigInt64LE()) !== start)) return;
       const buffer = Buffer.alloc(32768 * 2);
       const size = [32768];
       if (!image(handle, 0, buffer, size)) return;

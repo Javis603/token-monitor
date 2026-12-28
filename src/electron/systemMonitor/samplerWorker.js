@@ -15,7 +15,7 @@ let names;
 /** @type {ReturnType<typeof hostSensorReader> | undefined} */
 let sensors;
 /** @typedef {ReturnType<ReturnType<typeof createSampler>['processList']>} ProcessList */
-/** @typedef {{id?: number, method: string, list?: ProcessList, needIo?: boolean, rows?: {pid:number,name?:string}[]}} Request */
+/** @typedef {{id?: number, method: string, list?: ProcessList, needIo?: boolean, rows?: import('./appNames.mts').ProcessIdentity[]}} Request */
 // A replacement sampler, or one told to stop ranking, has no process
 // list yet. That is distinct from a successful but empty table.
 let ranked = false;
@@ -33,21 +33,22 @@ async function run({method, needIo, rows, list}) {
     return top;
   }
   if (method === 'processList') return processList();
+  if (method === 'hardware') return require('./device.mts').hardware();
   if (method === 'sensors') return (sensors ??= hostSensorReader())();
   // Reuse the process table's desktop index for both Dashboard and Dock icons.
   if (method === 'iconKeys' && rows) {
     const apps = names ??= appNames();
     return Promise.all(rows.map(async row => {
-      try { return await apps.icon?.(row.pid, row.name); } catch { return undefined; }
+      try { return await apps.icon?.(row); } catch { return undefined; }
     }));
   }
   if (method === 'table') {
     const processes = list ?? processList();
     const apps = names ??= appNames();
-    return processTable(processes, pid => {
-      try { return apps.bundle(pid); } catch { return undefined; }
-    }, async (pid, name) => {
-      try { return await apps.name(pid, name); } catch { return undefined; }
+    return processTable(processes, row => {
+      try { return apps.bundle(row); } catch { return undefined; }
+    }, async row => {
+      try { return await apps.name(row); } catch { return undefined; }
     });
   }
   throw Error('unknown sampler method ' + method);

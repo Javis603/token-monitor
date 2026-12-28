@@ -1,4 +1,4 @@
-import fs from 'node:fs';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
@@ -119,20 +119,21 @@ export function pciName(vendor: string, device: string, database: string) {
 export async function linuxAdapters(): Promise<Adapter[]> {
   let database = '';
   for (const file of ['/usr/share/hwdata/pci.ids', '/usr/share/misc/pci.ids']) {
-    try { database = await fs.promises.readFile(file, 'utf8'); break; } catch { /* Try the next location. */ }
+    try { database = await fs.readFile(file, 'utf8'); break; } catch { /* Try the next location. */ }
   }
   const adapters: Adapter[] = [];
-  const cards = fs.existsSync('/sys/class/drm') ? fs.readdirSync('/sys/class/drm').filter(card => /^card\d+$/.test(card)) : [];
-  const text = (file: string) => { try { return fs.readFileSync(file, 'utf8').trim(); } catch { return ''; } };
+  const cards = await fs.readdir('/sys/class/drm').catch(() => []);
+  const text = async (file: string) => (await fs.readFile(file, 'utf8').catch(() => '')).trim().replace(/^0x/, '');
   for (const card of cards) {
+    if (!/^card\d+$/.test(card)) continue;
     const device = '/sys/class/drm/' + card + '/device';
-    const vendor = text(device + '/vendor').replace(/^0x/, ''), model = text(device + '/device').replace(/^0x/, '');
+    const [vendor, model] = await Promise.all([text(device + '/vendor'), text(device + '/device')]);
     if (!vendor || !model) continue;
     let id = card;
-    try { id = path.basename(fs.realpathSync(device)); } catch { /* Keep the card name. */ }
+    try { id = path.basename(await fs.realpath(device)); } catch { /* Keep the card name. */ }
     // Unlisted devices (virtual adapters, for example) keep the vendor and driver.
     let driver = '';
-    try { driver = path.basename(fs.realpathSync(device + '/driver')); } catch { /* No bound driver. */ }
+    try { driver = path.basename(await fs.realpath(device + '/driver')); } catch { /* No bound driver. */ }
     const known = pciName(vendor, model, database);
     // The sampler reads VRAM only while the GPU is awake.
     adapters.push({ id, name: known.name ?? ((known.vendor ?? vendor + ':' + model) + (driver ? ' (' + driver + ')' : '')) });

@@ -5,7 +5,7 @@ const os = require('node:os');
 /** @typedef {{id:string,busy?:number,dedicated?:number,shared?:number,total?:number}} Gpu */
 /** @typedef {Counts & {ram?:number,gpus?:Gpu[],rates?:Counts,ticks?:{busy:number,idle:number}}} Raw */
 /** @typedef {Raw & {pid:number,start?:number,ppid?:number,name?:string,gpuTime?:number}} Task */
-/** @typedef {{counters:()=>Raw, io?:()=>Raw, processes?:()=>Task[],label?:(pid:number)=>string,close?:()=>void,stopRanking?:()=>void}} Source */
+/** @typedef {{counters:()=>Raw, io?:()=>Raw, processes?:()=>Task[],close?:()=>void,stopRanking?:()=>void}} Source */
 /** @param {number|undefined} n @param {number|undefined} before @param {number} ms */
 function rate(n,before,ms) {
   return n != null && before != null && n >= before && ms > 0 ? (n-before)*1000/ms : null;
@@ -82,10 +82,10 @@ function createSampler(source = platform()) {
     // Dock bubbles show two rows. The Dashboard sorts the full process list locally.
     return Object.fromEntries((/** @type {const} */ (['cpu','ram','read'])).map(key =>
       [key,rows.filter(r=>Number(r[key])>0).sort((a,b)=>Number(b[key])-Number(a[key])).slice(0,2)
-        .map(r=>({name:r.name || source.label?.(r.pid) || String(r.pid),pid:r.pid,value:r[key]}))]));
+        .map(r=>({name:r.name || String(r.pid),pid:r.pid,start:r.start,value:r[key]}))]));
   }
   function processList() {
-    return current.map(r=>({...r,name:r.name || source.label?.(r.pid) || String(r.pid)}));
+    return current.map(r=>({...r,name:r.name || String(r.pid)}));
   }
   return {sample,rank,processList,stopRanking(){ current=[]; tasks.clear(); source.stopRanking?.(); },close(){source.close?.();}};
 }

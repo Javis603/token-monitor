@@ -27,7 +27,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
   // Apple sensors have their own worker; Windows and Linux read in the sampler's.
   const appleSensors = sensorReader();
   const sensors = () => process.platform === 'darwin' ? appleSensors() : sampler.sensors().catch(() => null);
-  const readDevice = deviceReader(app);
+  const readDevice = deviceReader(app, sampler.hardware);
   const tables = new WeakMap<object,Awaited<ReturnType<typeof sampler.table>>>();
   const allowed = new Set([dashboard,widget,path.join(root,'edgeDock','index.html')]);
   function page(url: string) {

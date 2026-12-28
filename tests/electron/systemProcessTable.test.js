@@ -57,7 +57,7 @@ test('groups without a macOS bundle take the platform application name for their
   const names=new Map([[30,'Google Chrome']]);
   /** @type {number[]} */
   const lookups=[];
-  const rows=(await processTable(sampler.processList(),()=>undefined,pid=>{
+  const rows=(await processTable(sampler.processList(),()=>undefined,({pid})=>{
     lookups.push(pid);
     return names.get(pid);
   })).rows;
