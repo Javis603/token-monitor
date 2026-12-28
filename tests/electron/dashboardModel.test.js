@@ -3301,7 +3301,13 @@ test('buildTopologyFlowView keeps its rules on random flows', () => {
     if (!view.more.squeezed || !opened.more.expanded) assert.deepEqual(cards(opened), cards(view), at('without the arrow nothing is held back'));
     const unfolded = model.buildTopologyFlowView(topology, { idleLimit: 12 });
     if (!unfolded.more.expanded) assert.deepEqual(cards(unfolded), cards(view), at('a flow that counts as closed looks closed'));
+    if (view.summed && !opened.summed) assert.ok(view.more.squeezed, at('the arrow leads to the folded subagents'));
     for (const flow of [opened, unfolded]) {
+      const named = new Set(flow.subagents.map((sub) => sub.id));
+      if (!flow.summed) {
+        assert.ok(flow.endpoints.every((ep) => !ep.foldedLive), at('opened, every running subagent is named'));
+        assert.ok(view.subagents.every((sub) => named.has(sub.id)), at('opening never folds a named subagent'));
+      }
       assert.ok(running.every((ep) => flow.endpoints.some((card) => card.id === ep.id && !card.compact)), at('opened, every running session is drawn in full'));
       assert.equal(flow.devices.length, eligible.length, at('opened, every device is drawn'));
       for (const column of ['devices', 'hubs', 'endpoints']) {
@@ -3492,6 +3498,19 @@ test('buildTopologyFlowView sums up each session once the subagent column would 
     fleet: { machines: [{ deviceId: 'mac', name: 'Mac', isLocal: true }] }, sessions: [parent('a', running(count))]
   }), { summed }).summed;
   assert.deepEqual([at(9, false), at(10, false), at(9, true), at(8, true), at(7, true)], [false, true, true, true, false]);
+
+  // An opened flow has the room for twelve names. More stay folded, and then the arrow has nothing to open.
+  const press = (count) => {
+    const topology = model.buildTopologyGraph({
+      fleet: { machines: [{ deviceId: 'mac', name: 'Mac', isLocal: true }] }, sessions: [parent('a', running(count))]
+    });
+    const [closed, opened] = [{}, { open: true, summed: true }].map((options) => model.buildTopologyFlowView(topology, options));
+    return [closed.subagents.length, closed.more.squeezed, opened.subagents.length, opened.more.expanded];
+  };
+  assert.deepEqual(press(9), [9, false, 9, false]);
+  assert.deepEqual(press(10), [0, true, 10, true]);
+  assert.deepEqual(press(12), [0, true, 12, true]);
+  assert.deepEqual(press(13), [0, false, 0, false]);
 });
 
 test('buildTopologyFlowView names a helping device beside its subagent, and on the left only for its own work', () => {

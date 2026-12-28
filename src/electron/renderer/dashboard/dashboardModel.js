@@ -3001,6 +3001,8 @@
   // second, so one subagent starting or finishing does not flip it back and forth.
   const FLOW_SUBAGENT_ROOM = 9.75;
   const FLOW_SUBAGENT_RETURN = 7.75;
+  // An opened flow has the room, but a list of dozens would bury the sessions.
+  const FLOW_OPEN_SUBAGENTS = 12;
 
   /**
    * Every live subagent, then finished ones in the few rows left over. A crowded
@@ -3044,8 +3046,9 @@
    * them. The rest folds into one card, linked as `more`.
    *
    * `open` lifts what the frame's height holds back: every running session and every
-   * device is drawn, and in full. `idleLimit` adds that many more sessions in one line,
-   * which outgrows the frame, so it opens the flow too. Neither ever shrinks a card.
+   * device is drawn, and in full, and up to twelve subagents are named. `idleLimit`
+   * adds that many more sessions in one line, which outgrows the frame, so it opens
+   * the flow too. Neither ever shrinks a card.
    *
    * Subagents branch off their parent. Finished ones fold into `more:<session>`, and
    * when the column would outgrow the frame, that card holds all of them. Device
@@ -3087,6 +3090,7 @@
     /** @param {any} ep @param {any} row */
     const helperOf = (ep, row) => deviceById.get(ep.remoteDeviceIds?.get(row.key)) || null;
     let subagentRows = 0;
+    let subagentCards = 0;
     /** @type {Map<string, ReturnType<typeof flowSubagents>>} */
     const branchById = new Map();
     for (const ep of shownEndpoints) {
@@ -3096,9 +3100,11 @@
       if (!branch.drawn) continue;
       // A device frame's head takes a row; the gap after a branch and the edges of a fold card, a quarter.
       const frames = new Set(branch.shown.map((/** @type {any} */ row) => helperOf(ep, row)?.id).filter(Boolean)).size;
+      subagentCards += branch.drawn;
       subagentRows += branch.drawn + frames + (branch.folded.length ? 0.5 : 0.25);
     }
-    const summed = subagentRows > (options.summed ? FLOW_SUBAGENT_RETURN : FLOW_SUBAGENT_ROOM);
+    const summed = open ? subagentCards > FLOW_OPEN_SUBAGENTS
+      : subagentRows > (options.summed ? FLOW_SUBAGENT_RETURN : FLOW_SUBAGENT_ROOM);
     const endpoints = shownEndpoints.map((/** @type {any} */ ep) => {
       const compact = dense || !primaryIds.has(ep.id);
       if (!liveIds.has(ep.id)) return { ...ep, compact, branches: 0, foldedBranches: 0 };
@@ -3276,10 +3282,12 @@
         running: running.filter((/** @type {any} */ ep) => !endpointIds.has(ep.id)).length,
         // Whether being open still draws anything the frame would not.
         expanded: open && (running.length > FLOW_FULL_CARDS || rest.length > 1 && requested > 0
-          || devices.length > FLOW_FULL_CARDS || hubs.length > FLOW_FULL_CARDS),
+          || devices.length > FLOW_FULL_CARDS || hubs.length > FLOW_FULL_CARDS
+          || (!summed && subagentRows > FLOW_SUBAGENT_ROOM)),
         // Whether the frame's height holds anything back. Folded idle sessions do not count.
         squeezed: dense || [...deviceCards, ...hubCards].some((card) => card.compact) || wanted.some((id) => !shownHubIds.has(id))
           || (!sessionMode && hubs.length < allHubs.length)
+          || (!open && summed && subagentCards <= FLOW_OPEN_SUBAGENTS)
           || quietDevices.length > filledDeviceIds.size || wantedDevices.some((id) => !deviceIds.has(id))
       }
     };
