@@ -1047,7 +1047,7 @@ for (const scenario of ['cross-client', 'antigravity', 'antigravity-disabled-ran
     assert.equal(updates[0].month.sessions[childKey].parentSessionId, undefined);
     assert.equal(updates[0].month.sessions[childKey].t3ThreadId, undefined, 'no partial T3 identity is applied');
     const failed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    assert.equal(failed.sessionIdentityVersion, retryable ? 1 : 3);
+    assert.equal(failed.sessionIdentityVersion, retryable ? 1 : 4);
     assert.equal(failed.month.sessions[childKey].parentSessionId, undefined);
     assert.equal(failed.month.totalTokens, 40);
     assert.equal(failed.fullScanAt, capturedAt);
@@ -1076,7 +1076,7 @@ for (const scenario of ['cross-client', 'antigravity', 'antigravity-disabled-ran
   assert.equal(relationReads, unavailable ? 0 : scenario === 'locked' ? 1 : scenario === 'partial' ? 3 : 2, 'one lookup per eligible tick');
   assert.equal(resolved.includes('historical'), false, 'migration only reads identity headers, never full historical metadata');
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
-  assert.equal(saved.sessionIdentityVersion, 3);
+  assert.equal(saved.sessionIdentityVersion, 4);
   assert.equal(saved.fullScanAt, capturedAt, 'metadata migration does not pretend to be a new full scan');
   assert.equal(saved.today.totalTokens, 10, 'frozen delta baseline is retained');
   assert.equal(saved.month.totalTokens, 40);

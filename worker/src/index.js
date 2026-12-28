@@ -1150,6 +1150,7 @@ function publicPeriods(periods) {
         projectId, projectLabel, projectPath,
         title, sessionTitle, session_title, name, preview, firstUserMessage, first_user_message,
         customTitle, custom_title, aiTitle, ai_title,
+        t3ParentThreadId,
         ...safe
       } = session;
       return [key, safe];
