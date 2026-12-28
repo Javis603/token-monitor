@@ -272,8 +272,26 @@
 .recap-preview[data-ratio="16:9"] { height: 66px; }
 .recap-sender { display: inline-grid; justify-items: center; align-items: center; }
 .recap-sender > span { grid-area: 1 / 1; transition: opacity 140ms ease; }
-.recap-sent { display: inline-flex; align-items: center; gap: 5px; }
-.recap-sender:not(.is-done) > .recap-sent, .recap-sender.is-done > :not(.recap-sent) { visibility: hidden; opacity: 0; transition: none; }
+.recap-sent, .recap-icon-idle { display: inline-flex; align-items: center; gap: 5px; }
+.recap-sender:not(.is-done) > .recap-sent, .recap-sender.is-done > :not(.recap-sent):not(.recap-hint) { visibility: hidden; opacity: 0; transition: none; }
+.recap-button.is-busy { border-color: rgba(var(--accent-rgb), 0.48); background: rgba(var(--accent-rgb), 0.14); font-variant-numeric: tabular-nums; }
+.recap-button.is-busy:hover { background: rgba(var(--accent-rgb), 0.22); }
+.recap-icon-btn { position: relative; width: 32px; height: 32px; padding: 0; }
+.recap-hint {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 7px);
+  transform: translateX(-50%);
+  color: var(--text);
+  font-size: calc(10.5px * var(--ui-text-scale, 1));
+  font-style: normal;
+  font-weight: 500;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms ease;
+}
+.recap-icon-btn:is(:hover, :focus-visible) > .recap-hint { opacity: 1; }
 .recap-status { color: var(--recap-quiet); font-size: calc(12px * var(--ui-text-scale, 1)); }
 .recap-status.is-spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
@@ -374,4 +392,97 @@
 :root[data-reduce-motion="on"] .dash-recap-shell :is(.recap-caption > *, .recap-mark, .recap-tick, .recap-core, .recap-core *) { animation: none; transition: none; }
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-reduce-motion="off"]) .dash-recap-shell :is(.recap-caption > *, .recap-mark, .recap-tick, .recap-core, .recap-core *) { animation: none; transition: none; }
+}
+
+/* ---- video export controls & offscreen recording surface */
+.recap-tool.is-recording-busy {
+  width: auto;
+  min-width: 58px;
+  padding: 3px 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: calc(11px * var(--ui-text-scale, 1));
+  font-variant-numeric: tabular-nums;
+}
+.recap-tool-pct {
+  font-style: normal;
+  font-size: inherit;
+}
+
+:root[data-recap-surface="dark"] {
+  color-scheme: dark;
+  --recap-surface-bg: #0e1013;
+  --text: #edf2fa;
+  --muted: rgba(237, 242, 250, 0.62);
+  --readable-muted: rgba(237, 242, 250, 0.62);
+  --line-rgb: 237, 242, 250;
+  --overlay-rgb: 237, 242, 250;
+  --glass-rgb: 14, 16, 19;
+  --chart-rgb: 115, 189, 245;
+  --accent-rgb: 115, 189, 245;
+}
+:root[data-recap-surface="light"] {
+  color-scheme: light;
+  --recap-surface-bg: #f7f7f5;
+  --text: #1f1f1c;
+  --muted: rgba(31, 31, 28, 0.66);
+  --readable-muted: rgba(31, 31, 28, 0.66);
+  --line-rgb: 31, 31, 28;
+  --overlay-rgb: 31, 31, 28;
+  --glass-rgb: 247, 247, 245;
+  --chart-rgb: 31, 117, 199;
+  --accent-rgb: 31, 117, 199;
+}
+
+body.recap-video-body {
+  margin: 0;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  display: flex;
+  background: var(--recap-surface-bg, #0e1013);
+}
+body.recap-video-body .dash-recap-pane {
+  max-width: none;
+  flex: 1 1 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  display: flex;
+  overflow: hidden;
+}
+.dash-recap-shell.is-recording {
+  --recap-edge: 44px;
+  width: 100%;
+  height: 100%;
+  background: var(--recap-surface-bg, #0e1013);
+}
+.dash-recap-shell.is-recording .recap-canvas {
+  z-index: 0;
+}
+.dash-recap-shell.is-recording :is(.recap-marks, .recap-core, .recap-hand, .recap-caption, .recap-brand) {
+  z-index: 1;
+}
+.dash-recap-shell.is-recording .recap-caption {
+  bottom: 48px;
+}
+.recap-brand {
+  position: fixed;
+  top: 28px;
+  right: var(--recap-edge);
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--recap-quiet);
+  font-size: calc(13px * var(--ui-text-scale, 1));
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  pointer-events: none;
+}
+.recap-brand-mark {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 700;
+  font-size: calc(15px * var(--ui-text-scale, 1));
+  line-height: 1;
 }

@@ -129,9 +129,9 @@
   /**
    * `onFrame` places the words and returns the room they need; `onDrawn` runs
    * once the frame is out and may change the formation.
-   * @param {{ canvas: HTMLCanvasElement, reduceMotion: () => boolean, onFrame: (view: any) => any[], onDrawn: () => void, busy?: () => boolean }} options
+   * @param {{ canvas: HTMLCanvasElement, reduceMotion: () => boolean, onFrame: (view: any) => any[], onDrawn: () => void, busy?: () => boolean, fixedQuality?: boolean, edgePadding?: [number, number] }} options
    */
-  function createStage({ canvas, reduceMotion, onFrame, onDrawn, busy = () => false }) {
+  function createStage({ canvas, reduceMotion, onFrame, onDrawn, busy = () => false, fixedQuality = false, edgePadding = [HEADER, BAR] }) {
     /** @type {any} */
     let engine = null;
     // The GPU has dropped the picture and may yet give it back.
@@ -206,7 +206,7 @@
         tint: rush?.tinted ? ease(rush.x / 0.85) : 0,
         width: Math.max(2, Math.round(width * dpr)), height: Math.max(2, Math.round(height * dpr)),
         camera: cameraNow(), pointer: [...pointer.at, pointer.on],
-        light: look.light, ink: look.ink, quiet, edge: [(HEADER * 2) / height, (BAR * 2) / height],
+        light: look.light, ink: look.ink, quiet, edge: [(edgePadding[0] * 2) / height, (edgePadding[1] * 2) / height],
         gain: (gpu ? (look.light ? 1.45 : 1.15) : 1) * (1 + flare * 0.9), glow: (look.light ? 0.05 : 0.16) * (1 + flare), minPx: 1.15 * Math.max(1, dpr * 0.8),
         // Several draws a frame, so only where frames have been easy so far.
         smear: speed > SMEAR_FROM && quality === 1 ? (1 - SMEAR_FROM / speed) * SHUTTER : 0, flowRate: formation.flow ? speed / formation.flow.speed : 0,
@@ -248,7 +248,7 @@
       draw();
       // Sustained slow frames trade detail for motion, never the other way round.
       // One long gap is a window that was covered; most of them long is a slow machine.
-      if (speed <= SMEAR_FROM) costs.push(elapsed);
+      if (!fixedQuality && speed <= SMEAR_FROM) costs.push(elapsed);
       if (costs.length >= 45 || (costs.length >= 6 && costs.reduce((sum, v) => sum + v, 0) > 1)) {
         const sorted = costs.sort((a, b) => a - b);
         if (sorted[Math.floor(sorted.length * 0.6)] > 0.027 && !engine.thin?.() && quality > (engine.kind === 'gpu' ? 0.5 : 0.8)) quality *= 0.8;

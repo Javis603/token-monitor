@@ -15,6 +15,14 @@ const {
   sanitizeRecapFilename,
   registerDashboardRecapIpc
 } = require('../../src/electron/dashboard/recapExportIpc.mts');
+const {
+  VIDEO_PRESETS,
+  resolveVideoPreset,
+  resolveVideoFormat,
+  sanitizeRecapVideoFilename,
+  registerDashboardRecapVideoIpc
+} = require('../../src/electron/dashboard/recapVideoExport.mts');
+const { pickVideoMimeType, prepareVideoSnapshot } = require('../../src/electron/renderer/dashboard/recap/view');
 
 const RECAP_RENDERER_FILES = ['model.js', 'formations.js', 'engine.js', 'stage.js', 'story.js', 'card.js', 'view.js'];
 const readRecapRendererSources = () =>
@@ -325,4 +333,231 @@ test('recapExportIpc enforces sender, PNG, size, and filename validation for das
   });
   assert.deepEqual(canceledRes, { ok: true, canceled: true });
   assert.equal(writtenFiles.length, 1);
+});
+
+test('recapVideoExport validates presets, formats, filenames, codec preference, and cost stripping', () => {
+  assert.deepEqual(resolveVideoPreset('4:5'), { ratio: '4:5', ...VIDEO_PRESETS['4:5'] });
+  assert.deepEqual(resolveVideoPreset('1:1'), { ratio: '1:1', ...VIDEO_PRESETS['1:1'] });
+  assert.deepEqual(resolveVideoPreset('16:9'), { ratio: '16:9', ...VIDEO_PRESETS['16:9'] });
+  assert.deepEqual(resolveVideoPreset('unknown'), { ratio: '16:9', ...VIDEO_PRESETS['16:9'] });
+
+  assert.deepEqual(resolveVideoFormat('video/mp4;codecs=avc1.640028'), {
+    mimeType: 'video/mp4;codecs=avc1.640028',
+    ext: 'mp4',
+    filterName: 'MP4 Video'
+  });
+  assert.deepEqual(resolveVideoFormat('video/webm;codecs=vp9'), {
+    mimeType: 'video/webm;codecs=vp9',
+    ext: 'webm',
+    filterName: 'WebM Video'
+  });
+  assert.deepEqual(resolveVideoFormat('text/plain'), {
+    mimeType: '',
+    ext: 'mp4',
+    filterName: 'MP4 Video'
+  });
+
+  assert.equal(sanitizeRecapVideoFilename('../../my video?.webm', 'mp4'), 'my-video-.mp4');
+  assert.equal(sanitizeRecapVideoFilename('2026-recap', 'webm'), '2026-recap.webm');
+  assert.equal(sanitizeRecapVideoFilename('..', 'mp4'), 'token-monitor-recap.mp4');
+  assert.equal(sanitizeRecapVideoFilename('', 'mp4'), 'token-monitor-recap.mp4');
+
+  assert.deepEqual(
+    pickVideoMimeType((t) => t === 'video/webm;codecs=vp9' || t === 'video/mp4;codecs=avc1.42E01E'),
+    { mimeType: 'video/mp4;codecs=avc1.42E01E', ext: 'mp4' }
+  );
+  assert.deepEqual(
+    pickVideoMimeType((t) => t === 'video/webm;codecs=vp9'),
+    { mimeType: 'video/webm;codecs=vp9', ext: 'webm' }
+  );
+  assert.deepEqual(pickVideoMimeType(() => false), { mimeType: '', ext: 'mp4' });
+
+  const sampleSnap = {
+    hasData: true,
+    rangeId: '2026',
+    cost: { total: 123 },
+    chapterIds: ['open', 'year', 'value', 'finale']
+  };
+  assert.equal(prepareVideoSnapshot(sampleSnap, true), sampleSnap);
+  assert.deepEqual(prepareVideoSnapshot(sampleSnap, false), {
+    hasData: true,
+    rangeId: '2026',
+    cost: null,
+    chapterIds: ['open', 'year', 'finale']
+  });
+});
+
+test('recapVideoExportIpc wires preload, main, offscreen page, streaming save, and cancellation cleanly', async () => {
+  const os = require('node:os');
+  const main = read('src', 'electron', 'main.js');
+  const preload = read('src', 'electron', 'preload.js');
+  const videoHtml = read('src', 'electron', 'renderer', 'dashboard', 'recap', 'videoExport.html');
+  const videoJs = read('src', 'electron', 'renderer', 'dashboard', 'recap', 'videoExport.js');
+  assert.match(preload, /saveVideo:\s*\(payload\)\s*=>\s*ipcRenderer\.invoke\('dashboard:saveVideo',\s*payload\)/);
+  assert.match(preload, /cancelVideo:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('dashboard:cancelVideo'\)/);
+  assert.match(preload, /onVideoProgress:\s*\(callback\)\s*=>/);
+  assert.match(main, /require\('\.\/dashboard\/recapVideoExport\.mts'\)/);
+  assert.match(main, /registerDashboardRecapVideoIpc\(ipcMain,/);
+  assert.match(main, /recapVideoExporter\?\.cancelActive\(\)/);
+  assert.doesNotMatch(videoHtml, /\sstyle=/i);
+  assert.doesNotMatch(videoJs, /\sstyle=/i);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-recap-video-test-'));
+  /** @type {{ cancelActive: () => void } | null} */
+  let controller = null;
+  try {
+    /** @type {Map<string, (event: any, arg?: any) => Promise<any>>} */
+    const handlers = new Map();
+    const dashMainFrame = {};
+    /** @type {any[]} */
+    const progressEvents = [];
+    const dashWebContents = {
+      mainFrame: dashMainFrame,
+      send(/** @type {string} */ channel, /** @type {any} */ data) {
+        if (channel === 'dashboard:videoProgress') progressEvents.push(data);
+      }
+    };
+    /** @type {any} */
+    let displayMediaHandler = null;
+    /** @type {any} */
+    let lastWindow = null;
+    const currentWindow = () => /** @type {any} */ (lastWindow);
+    /** @type {(() => void) | null} */
+    let onWindowCreated = null;
+    const nextWindow = () => new Promise((resolve) => { onWindowCreated = () => resolve(undefined); });
+    let cancelDialog = false;
+    let nextTargetPath = path.join(tmpRoot, 'out.mp4');
+
+    controller = registerDashboardRecapVideoIpc(
+      {
+        handle(channel, listener) {
+          handlers.set(channel, listener);
+        }
+      },
+      {
+        getDashboardWindow: () => ({ webContents: dashWebContents, isDestroyed: () => false }),
+        dialog: {
+          async showSaveDialog() {
+            if (cancelDialog) return { canceled: true, filePath: '' };
+            return { canceled: false, filePath: nextTargetPath };
+          }
+        },
+        getDownloadsPath: () => tmpRoot,
+        getSession: () => ({
+          setDisplayMediaRequestHandler(handler) {
+            displayMediaHandler = handler;
+          }
+        }),
+        createWindow(options) {
+          const workerMainFrame = {};
+          let destroyed = false;
+          /** @type {any[]} */
+          const sent = [];
+          const win = {
+            options,
+            sent,
+            destroyed: () => destroyed,
+            isDestroyed: () => destroyed,
+            destroy() { destroyed = true; },
+            setContentSize() {},
+            on() {},
+            async loadFile() {},
+            webContents: {
+              mainFrame: workerMainFrame,
+              setFrameRate() {},
+              setZoomFactor() {},
+              setWindowOpenHandler() {},
+              send(/** @type {string} */ channel, /** @type {any} */ data) { sent.push([channel, data]); },
+              on() {}
+            }
+          };
+          lastWindow = win;
+          const notify = onWindowCreated;
+          onWindowCreated = null;
+          notify?.();
+          return /** @type {any} */ (win);
+        },
+        videoHtmlPath: '/fake/videoExport.html',
+        videoPreloadPath: '/fake/recapVideoPreload.js',
+        tempDir: () => tmpRoot
+      }
+    );
+
+    const saveVideo = handlers.get('dashboard:saveVideo');
+    const cancelVideo = handlers.get('dashboard:cancelVideo');
+    const getJob = handlers.get('recapVideo:getJob');
+    const sendChunk = handlers.get('recapVideo:chunk');
+    const sendProgress = handlers.get('recapVideo:progress');
+    const sendDone = handlers.get('recapVideo:done');
+    assert.ok(saveVideo && cancelVideo && getJob && sendChunk && sendProgress && sendDone);
+
+    const validPayload = {
+      snap: { hasData: true, rangeId: '2026', chapterIds: ['open', 'year', 'finale'] },
+      ratio: '4:5',
+      light: false,
+      hideNames: true,
+      showCost: true,
+      mimeType: 'video/mp4;codecs=avc1.640028',
+      defaultName: 'token-monitor-2026-4x5.mp4'
+    };
+
+    await assert.rejects(() => saveVideo({ sender: {}, senderFrame: dashMainFrame }, validPayload), /unauthorized-dashboard-sender/);
+    await assert.rejects(() => saveVideo({ sender: dashWebContents, senderFrame: dashMainFrame }, { snap: { hasData: false } }), /invalid-recap-video-payload/);
+
+    cancelDialog = true;
+    assert.deepEqual(await saveVideo({ sender: dashWebContents, senderFrame: dashMainFrame }, validPayload), { ok: true, canceled: true });
+    assert.equal(lastWindow, null);
+    cancelDialog = false;
+
+    // Happy path: stream two chunks and finish
+    const waitWin1 = nextWindow();
+    const exportPromise = saveVideo({ sender: dashWebContents, senderFrame: dashMainFrame }, validPayload);
+    await waitWin1;
+    const win1 = currentWindow();
+    assert.ok(win1);
+    assert.equal(win1.options.width, 1080);
+    assert.equal(win1.options.height, 1350);
+    assert.equal(typeof displayMediaHandler, 'function');
+
+    // Concurrent export rejected
+    await assert.rejects(() => saveVideo({ sender: dashWebContents, senderFrame: dashMainFrame }, validPayload), /recap-video-in-progress/);
+
+    // Unauthorized worker rejected
+    await assert.rejects(() => getJob({ sender: {}, senderFrame: win1.webContents.mainFrame }), /unauthorized-video-worker/);
+
+    const workerEvent = { sender: win1.webContents, senderFrame: win1.webContents.mainFrame };
+    const job = await getJob(workerEvent);
+    assert.equal(job.ratio, '4:5');
+    assert.equal(job.hideNames, true);
+
+    await sendProgress(workerEvent, { id: job.id, progress: 0.5 });
+    assert.ok(progressEvents.some((e) => e.active === true && e.progress === 0.5));
+
+    assert.deepEqual(await sendChunk(workerEvent, { id: job.id, data: new Uint8Array([1, 2, 3]) }), { ok: true });
+    assert.deepEqual(await sendChunk(workerEvent, { id: job.id, data: new Uint8Array([4, 5]) }), { ok: true });
+    assert.deepEqual(await sendDone(workerEvent, { id: job.id, ext: 'mp4' }), { ok: true });
+
+    const doneRes = await exportPromise;
+    assert.deepEqual(doneRes, { ok: true, canceled: false, filePath: nextTargetPath, ext: 'mp4' });
+    assert.deepEqual([...fs.readFileSync(nextTargetPath)], [1, 2, 3, 4, 5]);
+    assert.equal(win1.isDestroyed(), true);
+    assert.equal(displayMediaHandler, null);
+
+    // Cancellation path cleans up window and temp file
+    nextTargetPath = path.join(tmpRoot, 'canceled.mp4');
+    const waitWin2 = nextWindow();
+    const cancelPromise = saveVideo({ sender: dashWebContents, senderFrame: dashMainFrame }, validPayload);
+    await waitWin2;
+    const win2 = currentWindow();
+    const job2 = await getJob({ sender: win2.webContents, senderFrame: win2.webContents.mainFrame });
+    await sendChunk({ sender: win2.webContents, senderFrame: win2.webContents.mainFrame }, { id: job2.id, data: new Uint8Array([9, 9]) });
+    await cancelVideo({ sender: dashWebContents, senderFrame: dashMainFrame });
+    assert.deepEqual(await cancelPromise, { ok: true, canceled: true });
+    assert.equal(fs.existsSync(nextTargetPath), false);
+    assert.equal(win2.isDestroyed(), true);
+    assert.equal(displayMediaHandler, null);
+  } finally {
+    controller?.cancelActive();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });
