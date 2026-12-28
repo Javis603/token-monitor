@@ -1822,12 +1822,12 @@
       painted = look();
       els.panel.dataset.page = page;
       els.shell.classList.toggle('leaderboard-subpage', page !== 'board');
-      for (const tab of els.tabs.querySelectorAll('[data-scope]')) {
+      for (const [index, tab] of [...els.tabs.querySelectorAll('[data-scope]')].entries()) {
         const selected = /** @type {HTMLElement} */ (tab).dataset.scope === period;
         tab.classList.toggle('active', selected);
         tab.setAttribute('aria-pressed', String(selected));
+        if (selected) els.tabs.style.setProperty('--period-index', String(index));
       }
-      els.tabs.style.setProperty('--period-index', String(['day', 'month', 'all'].indexOf(period)));
       ({ board: paintBoard, person: paintPerson, join: paintJoin, manage: paintManage, sent: paintSent })[page]();
       wide?.onPaint(els.tabs);
       if (float?.open) paintPerson();
