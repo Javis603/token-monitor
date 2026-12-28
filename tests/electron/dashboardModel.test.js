@@ -3523,6 +3523,11 @@ test('buildTopologyFlowView makes the subagent column give way to the frame in s
   assert.deepEqual(press(9), [9, true, 9, 0]);
   assert.deepEqual(press(13), [0, true, 13, 0], 'folding just one saves nothing');
   assert.deepEqual(press(20), [0, true, 12, 8]);
+  const shared = model.buildTopologyFlowView(model.buildTopologyGraph({
+    fleet: { machines: [{ deviceId: 'mac', name: 'Mac', isLocal: true }] },
+    sessions: [parent('a', running(12)), parent('b', ['running']), parent('c', running(3))]
+  }), { open: true });
+  assert.deepEqual(shared.endpoints.map((ep) => [ep.branches, ep.foldedLive]), [[12, 0], [1, 0], [1, 3]], 'a lone subagent keeps its name past twelve');
 });
 
 test('buildTopologyFlowView stays open until it is closed', () => {

@@ -3007,7 +3007,8 @@
   const FLOW_SUBAGENT_FRAME_HEIGHT = 31;
   const FLOW_SUBAGENT_FOLD_HEIGHT = 34;
   const FLOW_SUBAGENT_BRANCH_GAP = 7;
-  // An opened flow has the room, but a list of dozens would bury the sessions.
+  // An opened flow has the room, but a list of dozens would bury the sessions. Past these,
+  // a session's subagents fold, except a lone one: its card is no taller than a fold card.
   const FLOW_OPEN_SUBAGENTS = 12;
   // How the column gives way, finished subagents first: they fold, the running ones take
   // one line, a device's frame becomes an icon, and last a session's subagents share a card.
@@ -3072,7 +3073,7 @@
    * them. The rest folds into one card, linked as `more`.
    *
    * `open` lifts what the frame's height holds back: every running session and every
-   * device is drawn, and in full, and up to twelve subagents are named. `idleLimit`
+   * device is drawn, and in full, and twelve subagents are named. `idleLimit`
    * adds that many more sessions in one line, which outgrows the frame, so it opens
    * the flow too. Neither ever shrinks a card, and it stays open until it is closed.
    *
