@@ -724,6 +724,33 @@ test('a late Following response refreshes the visible All list and restores pagi
   assert.equal(page.rows().length, 99);
 });
 
+test('a forced read overtaken by Following recovers only if its response is older', async t => {
+  for (const responseVersion of [2, 3]) {
+    const page = await openBoard(t, { me: 10 });
+    const following = Promise.withResolvers();
+    const pending = Promise.withResolvers();
+    let refreshes = 0;
+    page.respond = async ({ scope, rows, refresh }) => {
+      if (scope === 'following') await following.promise;
+      if (scope === 'all' && refresh && ++refreshes === 1) await pending.promise;
+      const version = scope === 'all' && refreshes === 1 ? responseVersion : 3;
+      return { version, rows: version === 3 ? rows.slice(1) : rows, people: 120, builtAt: page.time };
+    };
+    const select = index => page.panel.querySelector('.leaderboard-scopes').children[index].fire('click');
+    select(2);
+    select(0);
+    const refreshing = page.view.refresh();
+    following.resolve();
+    await page.settle();
+    assert.equal(page.rows().length, 0);
+    pending.resolve();
+    await refreshing;
+    assert.equal(refreshes, responseVersion === 2 ? 2 : 1);
+    assert.match(page.rows()[0].textContent, /dev-2/);
+    assert.equal(page.panel.querySelector('.leaderboard-retry'), null);
+  }
+});
+
 test('a late Following result keeps the manual refresh queued during All pagination', async t => {
   const page = await openBoard(t, { me: 10 });
   const following = Promise.withResolvers();
@@ -1157,6 +1184,25 @@ test('one upload only checks once even if publication is delayed', async t => {
     await page.settle();
   }
   assert.deepEqual(page.reads, [['all', false], ['all', false]]);
+});
+
+test('a return read that crosses its cache deadline checks once before the next periodic refresh', async t => {
+  const page = await openBoard(t);
+  page.time += 60_000;
+  const started = page.time;
+  const pending = Promise.withResolvers();
+  page.respond = async ({ refresh, rows }) => {
+    if (refresh) return { version: 4, rows: rows.slice(1), builtAt: page.time, people: 119 };
+    await pending.promise;
+    return { version: 3, rows, builtAt: started - 45_000, people: 120,
+      cache: { dispatchedAt: started, control: 'public, max-age=15', age: '14' } };
+  };
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  page.time += 1_100;
+  pending.resolve();
+  await page.settle();
+  assert.deepEqual(page.reads, [['all', false], ['all', false], ['all', true]]);
+  assert.match(page.rows()[0].textContent, /dev-2/);
 });
 
 test('an overdue removal appears without a second request and allows a retry after five seconds', async (t) => {

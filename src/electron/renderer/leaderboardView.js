@@ -228,7 +228,10 @@
     const version = held.version;
     let page = await read(offset, force);
     if (more && !held.rows) return { board: held, refreshed: force };
-    if (!force && page.version < held.version && (!held.rows || held.version === version)) {
+    // If another scope advanced the version mid-read, even a manual refresh
+    // may need one retry. Keep any newer rows already supplied by Nearby.
+    const canRetry = held.version === version ? !force : !held.rows;
+    if (page.version < held.version && canRetry) {
       force = true;
       page = await read(offset, true);
     }
@@ -760,6 +763,12 @@
           let board = { ...next, near: query.scope === 'near' ? next.rows : local?.rows || [],
             nearComplete: local?.complete, nearPending: joined && query.scope !== 'near' && !local };
           publishBoard(key, place, board, startedAt);
+          // A cached replacement may expire in transit. Reuse the queued refresh
+          // once, without polling a publication already overdue at dispatch.
+          const replacement = !more && !refreshed && !afterUpload && held?.rows;
+          const expiresAt = board.at + STALE_MS;
+          const crossedExpiry = board.builtAt + STALE_MS > startedAt && startedAt < expiresAt && expiresAt <= now();
+          if (replacement && crossedExpiry && key === boardKey() && boardVisible() && !readingOn()) entry.forceAfterLoad = true;
           if (board.nearPending) {
             // A separate rank must not hold up removals or a queued refresh.
             if (visible() && shown) paint();
