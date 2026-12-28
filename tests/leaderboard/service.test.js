@@ -229,6 +229,20 @@ test('a device that takes the Device ID of another one replaces it, also when co
   assert.equal((await board(service)).rows[0].tokens, 300);
 });
 
+test('a rename after authentication does not prefetch history for the old Device ID', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100, '2026-09-20'))]);
+  service.interrupt('before', async () => {
+    await service.call('PATCH', '/v1/me', { key, body: { source: B } });
+  });
+  const batch = t.mock.method(service.db, 'batch');
+  const result = await service.upload(key, [source(A, usage(200, '2026-09-20'))]);
+  assert.equal(result.body.changedDays, 0);
+  const snapshot = await batch.mock.calls[0].result;
+  assert.ok(!snapshot.some(({ results }) => results.some(row => row.month === '2026-09')));
+});
+
 test('an upload under way while its device gets a new Device ID adds nothing under the old one', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);

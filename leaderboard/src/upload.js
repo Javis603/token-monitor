@@ -72,11 +72,11 @@ export const isRaceLost = (error) => /NOT NULL constraint failed: accounts\.rev/
 const tokensOf = (day) => day ? Object.values(day[1]).reduce((sum, row) => sum + row[0], 0) : 0;
 
 async function store(db, key, upload, now) {
-  // Batch the current totals and this device's own history with the account read.
+  // Batch current totals with the account read. A key's device can change
+  // after authentication, so only this snapshot can authorize backfills.
   const today = localDay(now, upload.offset);
   // A device further east can already hold days up to two dates ahead of this one.
   const months = new Set([today, weekStart(today), addDays(today, 2)].map(date => date.slice(0, 7)));
-  for (const date of upload.sources.get(key.source)?.keys() ?? []) months.add(date.slice(0, 7));
   const readMonths = selected => db.prepare(`SELECT source, month, data FROM usage
     WHERE account_id = ? AND month IN (SELECT value FROM json_each(?))`).bind(key.account_id, JSON.stringify([...selected]));
   const [accounts, keys, prices, { results }, { results: devices }] = await db.batch([
@@ -99,8 +99,7 @@ async function store(db, key, upload, now) {
   const ignored = new Set([...signedIn, ...leftOut]);
   const sources = [...upload.sources].filter(([source]) => source === own || !ignored.has(source));
 
-  // Only backfills for eligible relays need another read. Never load history
-  // solely because an ignored device submitted old dates.
+  // Only backfills outside the current totals need another read.
   const extra = new Set();
   for (const [, days] of sources) for (const date of days.keys()) {
     const month = date.slice(0, 7);

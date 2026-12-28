@@ -1,6 +1,7 @@
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import view from "../src/electron/renderer/leaderboardView.js";
+import leaderboardRead from "../src/shared/leaderboardRead.js";
 import assert from "node:assert/strict";
 import { access, readFile } from "node:fs/promises";
 import { addressOf, pinProfile, profileLogin } from "./scripts/leaderboardAddress.js";
@@ -95,7 +96,7 @@ function rankingFixture(fetch, id = 0, signals = AbortSignal) {
   ].join("\n"), {
     view: { ...view, visiblePages: () => state.offsets ?? [state.offset || 0] }, state, byId: () => null, document: Object.assign(new EventTarget(), { hidden: false, defaultView: new EventTarget() }), scrollY: 500, me: () => id,
     FRESH_MS: 60000, MIX_FRESH_MS: 300000, PAGE_SIZE: 50, SCOPES: ["all", "near", "following"], following: () => [2, 3],
-    AbortController, AbortSignal: signals, LEADERBOARD_API: "https://example.org", Date, Event, clearTimeout, setTimeout, paintTotals() {}, paintPin() {},
+    leaderboardRead, AbortController, AbortSignal: signals, LEADERBOARD_API: "https://example.org", Date, Event, clearTimeout, setTimeout, paintTotals() {}, paintPin() {},
     fetch: (url, options) => {
       if (!url.includes("/tools?")) return fetch(new URL(url).searchParams, options?.signal);
       toolsReads.push(url);
@@ -408,7 +409,40 @@ test("the website shares cold pages, bundles the pin on return and supports olde
   }
 });
 
-test("a failed tool bundle retries the ranking alone within its original deadline", async () => {
+test("a failed combined lookup drops both extras and reads Nearby separately", async () => {
+  const queries = [];
+  const api = rankingFixture(query => {
+    queries.push(query);
+    if (query.has("around")) return Response.json({ error: "internal" }, { status: 500 });
+    const id = query.has("near") ? 90 : 1;
+    return Response.json({ version: 2, builtAt: Date.now(), people: 100, rows: [{ id, rank: id }] });
+  }, 90);
+  await api.loadList({ force: true });
+  await settle();
+  assert.deepEqual(queries.map(q => [q.get("around"), q.has("tools"), q.get("near")]),
+    [["90", true, null], [null, false, null], [null, false, "90"]]);
+  assert.equal(api.painted()[0].id, 1);
+  assert.equal(api.toolsReads.length, 1);
+});
+
+test("a stalled bundle leaves time to read the ranking alone", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(AbortSignal, "timeout", timedSignals.timeout);
+  const api = rankingFixture((query, signal) => {
+    if (query.has("tools")) return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+    signal.throwIfAborted();
+    return Response.json({ version: 2, builtAt: Date.now(), people: 1, rows: [{ id: 1 }] });
+  });
+  void api.loadList();
+  t.mock.timers.tick(7500);
+  await settle();
+  assert.equal(api.current().loading, false);
+  assert.equal(api.painted()[0].id, 1);
+});
+
+test("a failed tool bundle retries the ranking alone within its original deadline", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(AbortSignal, "timeout", timedSignals.timeout);
   const reads = [];
   const api = rankingFixture((query, signal) => {
     reads.push({ query, signal });
@@ -417,7 +451,11 @@ test("a failed tool bundle retries the ranking alone within its original deadlin
   });
   await api.loadList();
   assert.deepEqual(reads.map(({ query }) => query.has("tools")), [true, false]);
-  assert.equal(reads[0].signal, reads[1].signal);
+  t.mock.timers.tick(7500);
+  assert.equal(reads[0].signal.aborted, true);
+  assert.equal(reads[1].signal.aborted, false);
+  t.mock.timers.tick(7500);
+  assert.equal(reads[1].signal.aborted, true);
   assert.equal(api.painted()[0].id, 1);
   assert.equal(api.toolsReads.length, 1);
 });

@@ -8,6 +8,7 @@ import view from "../../src/electron/renderer/leaderboardView.js";
 import catalog from "../../src/shared/clientCatalog.js";
 import compactTokens from "../../src/shared/compactTokens.js";
 import githubProfileUrl from "../../src/shared/githubProfileUrl.js";
+import leaderboardRead from "../../src/shared/leaderboardRead.js";
 import currency from "../../src/shared/currency.js";
 import vendors from "../../src/shared/vendorPresentation.js";
 import { addressOf, pinProfile, profileLogin, validId } from "./leaderboardAddress.js";
@@ -196,16 +197,8 @@ async function fetchList({ view, period, sort, scope }, offset, refresh, signal,
   }
   if (scope === "near") return { ...await fetchNearby({ period, sort }, id, { refresh, full: true, signal }), done: true };
   const around = includeRank && id ? `&around=${id}` : "";
-  const path = `/v1/board?${place}&offset=${offset}${around}`;
-  let board;
-  try {
-    board = await get(path + (includeTools ? "&tools=1" : ""), signal);
-  } catch (error) {
-    // An optional totals query can fail independently. Keep the list deadline
-    // and respect rate limits and the Worker's rebuild interval.
-    if (!includeTools || error.status !== 500 || signal.aborted) throw error;
-    board = await get(path, signal);
-  }
+  const extras = around + (includeTools ? "&tools=1" : "");
+  const board = await leaderboardRead.readBoard(`/v1/board?${place}&offset=${offset}`, extras, signal, get);
   // Counted in places, because someone who just left the ranking is missing from the rows.
   const end = offset + PAGE_SIZE;
   return { ...board, end, done: end >= board.people };

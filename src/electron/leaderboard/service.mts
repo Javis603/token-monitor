@@ -1,4 +1,5 @@
 import leaderboardModel from '../../shared/leaderboardModel.js';
+import leaderboardRead from '../../shared/leaderboardRead.js';
 import { signIn } from './login.mts';
 import { UNSURE, allTimeTypes, buildDay, deviceSource, markSent, markUnsure, modelUsage, planUpload } from './payload.mts';
 import type { AllTime, HistoryDay, PublicModel, Sent } from './payload.mts';
@@ -116,12 +117,12 @@ export function createLeaderboardService(options: ServiceOptions) {
   let session = 0;
   let models: { at: number; names: Map<string, string>; keys: Map<string, string> } = { at: 0, names: new Map(), keys: new Map() };
 
-  async function call(path: string, { method = 'GET', body, authorized = true, statusOnly = false }: {
-    method?: string; body?: object; authorized?: boolean; statusOnly?: boolean
+  async function call(path: string, { method = 'GET', body, authorized = true, statusOnly = false, signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS) }: {
+    method?: string; body?: object; authorized?: boolean; statusOnly?: boolean; signal?: AbortSignal
   } = {}): Promise<any> {
     const response = await options.fetch(url + path, {
       // This process decides when to read again; a copy kept by Chromium would mix two builds of the board.
-      method, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      method, cache: 'no-store', redirect: 'error', signal,
       headers: {
         ...(authorized ? { authorization: `Bearer ${key}` } : {}),
         ...(body ? { 'content-type': 'application/json' } : {})
@@ -372,9 +373,14 @@ export function createLeaderboardService(options: ServiceOptions) {
       others = signedIn;
       me = await call('/v1/me');
     }
-    if (current() && signedIn === others) {
+    if (!current()) return me;
+    if (signedIn === others) {
       if (relayCheck) lastRelayCheck = now();
       followDevices(me);
+    } else {
+      // A second ownership change raced the retry. Use the regular timer.
+      dirty = true;
+      schedule();
     }
     return me;
   }
@@ -446,9 +452,10 @@ export function createLeaderboardService(options: ServiceOptions) {
     /** One public list. The view requests neighbours only if it needs them. */
     async board({ period, sort, scope = 'all', offset = 0, refresh = false, includeRank = false, following = [] }: BoardQuery) {
       const base = { period: String(period), sort: String(sort), ...(refresh ? { refresh: '1' } : {}) };
-      const read = (path: string, query: Record<string, string>) => {
+      const read = (path: string, query: Record<string, string>, extras = '') => {
         const address = `${path}?${new URLSearchParams({ ...base, ...query })}`;
-        return call(address, { authorized: false });
+        return leaderboardRead.readBoard(address, extras, AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          (url, signal) => call(url, { authorized: false, signal }));
       };
       if (scope === 'following') return read('/v1/people', { ids: following.join(',') });
       if (scope === 'near') {
@@ -463,7 +470,7 @@ export function createLeaderboardService(options: ServiceOptions) {
         });
       }
       const id = includeRank && key && status().id;
-      return read('/v1/board', { offset: String(offset), ...(id ? { around: String(id) } : {}) });
+      return read('/v1/board', { offset: String(offset) }, id ? `&around=${id}` : '');
     },
 
     person: (id: number, refresh = false) => call(`/v1/profiles/${id}${refresh ? '?refresh=1' : ''}`, { authorized: false }),

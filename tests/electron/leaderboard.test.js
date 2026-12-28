@@ -987,6 +987,18 @@ test('signing out ends here too when the dead key cannot be removed', async (t) 
   assert.equal(server.db.sqlite.prepare('SELECT count(*) AS n FROM keys').get().n, 0);
 });
 
+test('an App refresh can still read the visible page if the bundled rank lookup fails', async t => {
+  const { app, store } = await createApp(t, { devices: [] });
+  await app.join();
+  store.reads = [];
+  store.answer = url => url.includes('around=') ? Response.json({ error: 'internal' }, { status: 500 })
+    : Response.json({ version: 3, people: 300, rows: [{ id: 201 }] });
+  const page = await app.board({ period: 'month', sort: 'tokens', offset: 200, refresh: true, includeRank: true });
+  assert.equal(page.rows[0].id, 201);
+  const path = '/v1/board?period=month&sort=tokens&refresh=1&offset=200';
+  assert.deepEqual(store.reads, [path + '&around=1', path]);
+});
+
 test('reopening with no new usage shares a device check and still notices a sign-out', async t => {
   const { app, server, store, runTimer, waits } = await createApp(t, { devices: [
     deviceHistory('laptop', historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-23', 300))
@@ -1125,6 +1137,28 @@ test('a newer account read still notices a sign-out after a relay check adds the
   assert.deepEqual(waits(), [300000]);
   await runTimer();
   assert.deepEqual(store.requests.at(-1).body.sources.map(row => row.id), [deviceSource('desktop')]);
+});
+
+test('two concurrent device additions leave one scheduled check when the retry also races', async t => {
+  const { app, server, store, runTimer, waits } = await createApp(t, { devices: [
+    deviceHistory('laptop', historyDay('2026-12-23', 100))
+  ] });
+  await app.join();
+  await runTimer();
+  const devices = ['desktop', 'tablet'];
+  const interrupt = async (url, init) => {
+    store.answer = null;
+    const key = await server.join(1, 'ann', deviceSource(devices.shift()));
+    await app.refreshAccount();
+    if (devices.length) store.answer = interrupt;
+    else await server.call('DELETE', '/v1/token', { key });
+    return server.appFetch(url, init);
+  };
+  store.answer = interrupt;
+  await app.refreshAccount();
+  assert.deepEqual(waits(), [25 * 60000]);
+  await runTimer();
+  assert.deepEqual(waits(), [300000], 'the scheduled check discovered the sign-out');
 });
 
 test('a manual upload pace also batches idle device checks after its deadline', async t => {
