@@ -481,9 +481,30 @@ test('a refresh older than the public page cannot bring a removed row back', asy
   const result = await withNearby(board, 70,
     async () => ({ ...board, version: 2, rows: [{ id: 1, rank: 1 }] }),
     async () => ({ ...board, version: 4, rows: [{ id: 70, rank: 69 }] }));
-  assert.equal(result.version, 3);
-  assert.deepEqual(result.rows, []);
+  assert.equal(result.version, 4);
+  assert.equal(result.rows, null);
+  assert.equal(result.failed, 'refresh');
   assert.deepEqual(result.near, []);
+});
+
+test('a failed correction hides the superseded page until a retry reaches the Nearby version', async t => {
+  let attempts = 0;
+  const page = await openBoard(t, { me: 80, respond: ({ rows, scope, refresh }) => {
+    if (scope === 'near') return { version: 3, builtAt: 1e6, people: 119, rows };
+    if (refresh && ++attempts === 1) throw new Error('offline');
+    if (attempts < 3) return { version: 2, builtAt: 1e6, people: 120, rows };
+    return { version: 3, builtAt: 1e6, people: 119, rows: rows.slice(1) };
+  } });
+  assert.deepEqual(page.reads, [['all', false], ['near', false], ['all', true]]);
+  for (let i = 0; i < 2; i++) {
+    assert.equal(page.rows().length, 0);
+    assert.doesNotMatch(page.headline.textContent, /notRanked/);
+    page.panel.querySelector('.leaderboard-retry').fire('click');
+    await page.settle();
+  }
+  assert.equal(page.rows()[0].querySelector('.leaderboard-name').textContent, 'dev-2');
+  assert.equal(page.panel.querySelector('.leaderboard-retry'), null);
+  assert.ok(page.panel.querySelector('.leaderboard-pin'));
 });
 
 test('an unresolved rank can retry without requesting page two or claiming the reader is unranked', async (t) => {

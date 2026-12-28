@@ -262,8 +262,8 @@
   }
 
   /**
-   * Match the App's headline to the displayed list. A failed or mismatched
-   * lookup leaves the public rows usable and the rank available for retry.
+   * Match the App's headline to the displayed list. A rank lookup failure
+   * leaves the list usable unless Nearby proved it was superseded.
    * @param {any} board
    * @param {number | null} id Only a contiguous page can supply neighbours.
    * @param {() => Promise<any>} refreshList
@@ -272,8 +272,9 @@
   async function withNearby(board, id, refreshList, readNear) {
     const local = id && nearbyFromPage(board, id);
     if (local) return { ...board, near: local.rows, nearComplete: local.complete };
+    let mine;
     try {
-      let mine = await readNear(false);
+      mine = await readNear(false);
       const order = publicationOrder(mine, board);
       if (order > 0) {
         const refreshed = await refreshList();
@@ -283,7 +284,12 @@
         return { ...board, near: mine.rows, nearComplete: true };
       }
     } catch {
-      // Keep the accepted list even when its separate rank lookup fails.
+      // A failed correction still leaves us with the version seen by Nearby.
+    }
+    if (mine?.version > board.version) {
+      // Keep the minimum version for readPublished, without displaying stale rows.
+      const { version, builtAt, people, cache } = mine;
+      return { version, builtAt, people, cache, rows: null, near: [], failed: 'refresh' };
     }
     const updated = id && nearbyFromPage(board, id);
     if (updated) return { ...board, near: updated.rows, nearComplete: updated.complete };
@@ -751,7 +757,7 @@
           if (boards.get(key) !== entry) return;
         }
         entry.pendingRows = 0;
-        entry.failed = false;
+        if (entry.rows) entry.failed = false;
         if (next === entry || next.version < entry.version) entry.loading = false;
         else if (more && next.version === previousVersion) {
           // Keep the rank lookup attached to this publication while adding rows.
