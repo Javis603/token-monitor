@@ -138,7 +138,7 @@ async function buildMixes(db, now, calendar) {
     }
   };
   // Older accounts acquire the all-time mix with their next update.
-  await scan(db, `status, utc_offset, day_key, week_key, recent,
+  await scan(db, `status, utc_offset, day_key, week_key, json_remove(recent, '$.board') AS recent,
     CASE WHEN json_type(recent, '$.all') IS NULL THEN by_month
       ELSE ${MONTH_MIX} END AS monthly`, MIX_PAGE, (row) => {
     if (row.status !== 'ok') return;
@@ -201,13 +201,17 @@ export async function rebuildBoards(env, now) {
   const index = [];
   const outdated = [];
   const lastHour = Number(meta.hourly_at) || 0;
-  const hourly = now - lastHour >= HOUR_MS;
+  let sampleUploads = now - lastHour >= HOUR_MS;
   let uploadsToday = 0;
-  await scan(db, `status, utc_offset, day_key, week_key, month_key, price_rev, ${hourly ? 'uploads_day, uploads_n,' : ''}
+  await scan(db, `status, utc_offset, day_key, week_key, month_key, price_rev, ${sampleUploads ? 'uploads_day, uploads_n,' : ''}
     substr(trend, -${NEWEST_CHARS}) AS newest, json_extract(recent, '$.ahead') AS ahead,
     ${PERIODS.flatMap(period => ['t', 'c', 'u'].map(suffix => `${period}_${suffix}`)).join(', ')}`,
   SCAN_PAGE, (row) => {
-    if (hourly && row.uploads_day === utcDay) uploadsToday += row.uploads_n;
+    if (sampleUploads) {
+      // A new-day upload has already replaced this counter. Retry sampling on the next tick.
+      if (row.uploads_day > utcDay) sampleUploads = false;
+      else if (row.uploads_day === utcDay) uploadsToday += row.uploads_n;
+    }
     const current = calendar(row.utc_offset);
     const newDay = row.ahead && row.day_key !== current.day;
     if ((row.price_rev !== rev || newDay) && row.all_t && outdated.length < REFRESH_PER_RUN) outdated.push(row.id);
@@ -247,15 +251,19 @@ export async function rebuildBoards(env, now) {
   }
 
   // Step at most hourly so one busy moment does not jump to the longest interval.
-  if (hourly) {
-    // Daily counters reset at UTC midnight. Keep the pace until two samples are comparable.
+  if (sampleUploads) {
+    // Older Workers update hourly_at alone. Daily counters reset at UTC midnight.
+    const previous = meta.hourly_sample && JSON.parse(meta.hourly_sample);
+    const removals = Number(meta.removals) || 0;
     let interval = Number(meta.interval) || DEFAULT_INTERVAL;
-    if (meta.hourly_uploads != null && localDay(lastHour, 0) === utcDay) {
-      interval = chooseInterval(interval, uploadsToday - Number(meta.hourly_uploads),
-        (now - lastHour) / DAY_MS, Number(env.DAILY_WRITE_BUDGET) || 100_000);
+    if (previous?.at === lastHour && localDay(lastHour, 0) === utcDay) {
+      const next = chooseInterval(interval, uploadsToday - previous.uploads,
+        (now - lastHour) / DAY_MS, Number(env.DAILY_WRITE_BUDGET) || 600_000);
+      // Deletions can only lower the delta. It can still prove a busy hour, never a quiet one.
+      if (next > interval || previous.removals === removals) interval = next;
     }
     writes.push(putMeta(db, 'interval', interval), putMeta(db, 'hourly_at', now),
-      putMeta(db, 'hourly_uploads', uploadsToday));
+      putMeta(db, 'hourly_sample', JSON.stringify({ at: now, uploads: uploadsToday, removals })));
   }
 
   const daily = meta.trend_day !== utcDay;

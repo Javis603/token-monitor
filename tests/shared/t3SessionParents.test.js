@@ -716,6 +716,52 @@ for (const parentDriver of ['codex', 'claudeAgent']) for (const childDriver of [
   });
 }
 
+// T3 now writes NULL to the provider column and keeps the value in the node's payload.
+function payloadProviders(s) {
+  s.db.exec(`ALTER TABLE orchestration_v2_projection_nodes ADD COLUMN payload_json TEXT;
+    UPDATE orchestration_v2_projection_nodes
+      SET payload_json = json_object('providerThreadId', provider_thread_id), provider_thread_id = NULL;`);
+}
+
+test('delegation resolves when T3 names node providers only in the payload', async t => {
+  const expected = { parentClient: 'codex', parentNativeId: 'parent-native' };
+  await t.test('completed delegation', t => {
+    const s = store(t); pair(s); payloadProviders(s);
+    s.provider('later-provider', 'parent', 'later-native', 'claudeAgent');
+    assert.deepEqual([...s.read(['child-native']).values()], [expected]);
+  });
+  await t.test('running task', t => {
+    const s = store(t); pair(s); runningTask(s); payloadProviders(s);
+    assert.deepEqual([...s.read(['child-native']).values()], [expected]);
+  });
+  for (const [name, payload] of [['malformed', 'invalid'], ['empty', '{}'], ['another thread', '{"providerThreadId":"child-provider"}']]) {
+    await t.test(`${name} root payload`, t => {
+      const s = store(t); pair(s); payloadProviders(s);
+      s.db.prepare("UPDATE orchestration_v2_projection_nodes SET payload_json = ? WHERE kind = 'root_turn'").run(payload);
+      assert.equal(s.read(['child-native']).size, 0);
+    });
+  }
+});
+
+test('replaced native identities resolve when T3 names the root provider only in the payload', t => {
+  const s = store(t);
+  const old = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  withTransaction(s.db, () => {
+    s.thread('main');
+    s.provider('provider', 'main', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb');
+    s.db.exec(`CREATE TABLE orchestration_v2_projection_run_attempts (
+      thread_id TEXT, provider_thread_id TEXT, root_node_id TEXT, status TEXT, payload_json TEXT)`);
+    s.db.prepare('INSERT INTO orchestration_v2_projection_nodes VALUES (?, ?, ?, ?, ?)').run('root', 'main', 'root', 'root_turn', 'provider');
+    s.db.prepare('INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, ?, ?, ?, ?)')
+      .run('main', 'provider', 'root', 'completed', JSON.stringify({ nativeThreadId: old }));
+  });
+  payloadProviders(s);
+  const threadOf = () => readT3SessionRelations([old], { homeDir: s.home, env: {} }).get(`codex:${old}`)?.threadId;
+  assert.equal(threadOf(), 'main');
+  s.db.exec(`UPDATE orchestration_v2_projection_nodes SET payload_json = '{"providerThreadId":"other-provider"}'`);
+  assert.equal(threadOf(), undefined, 'a contradictory root provider still fails closed');
+});
+
 test('running task ownership must match the child, parent, app origin and launching execution root', async t => {
   const cases = [
     ['wrong child', "UPDATE orchestration_v2_projection_subagents SET child_thread_id = 'other'"],

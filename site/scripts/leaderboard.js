@@ -111,7 +111,8 @@ function rankChart(ranks, width, height) {
   return holder;
 }
 
-const move = (places) => h("span", { class: `lb-move${places > 0 ? " is-up" : ""}` }, places ? `${places > 0 ? "▲" : "▼"}${Math.abs(places)}` : "");
+const move = (places) => h("span", { class: `lb-move${places > 0 ? " is-up" : ""}` },
+  places ? [h("span", {}, places > 0 ? "▲" : "▼"), String(Math.abs(places))] : null);
 
 // ---- Address and data --------------------------------------------------------
 
@@ -232,7 +233,7 @@ async function loadList({ more = false, of = state, force = false } = {}) {
   const held = lists.get(key);
   const freshMs = of.view === "people" ? FRESH_MS : MIX_FRESH_MS;
   const offsets = of.view === "people" && of.scope === "all" ? (key === listKey() ? currentPages() : [0]) : undefined;
-  const fresh = !force && held?.rows && Date.now() - held.at < freshMs;
+  const fresh = !force && view.hasRanking(held) && Date.now() - held.at < freshMs;
   const needed = fresh ? offsets?.filter(offset => !held.pages?.has(offset)) : offsets;
   const needsRank = () => key === listKey() && me() && of.view === "people" && of.scope !== "near";
   if (more ? !held?.rows || held.done : fresh && !needed?.length) {
@@ -251,7 +252,7 @@ async function loadList({ more = false, of = state, force = false } = {}) {
     const signal = listDeadline();
     const startedAt = Date.now();
     const previousVersion = entry.version;
-    const { board: next, refreshed } = await view.readBoardPage(entry, { more, force, offsets: needed },
+    const { board: next, refreshed } = await view.readBoardPage(entry, { more, force, offsets: needed, visible: offsets },
       (offset, refresh) => fetchList(of, offset, refresh, signal));
     force = refreshed;
     if (lists.get(key) !== entry) return;
@@ -266,7 +267,7 @@ async function loadList({ more = false, of = state, force = false } = {}) {
           }
         }
         const mine = nearby.get(placeKey(of, id));
-        if (mine && (mine.version ?? 0) < next.version) nearby.delete(placeKey(of, id));
+        if (mine && (mine.version ?? 0) < next.version) mine.at = 0;
         if (of.scope === "near") rememberNearby(of, id, { ...next, at: entry.at });
       }
     }
@@ -274,13 +275,13 @@ async function loadList({ more = false, of = state, force = false } = {}) {
     if (entry.pages && entry.pages.size * PAGE_SIZE < entry.end) checkViewport();
   } catch {
     if (lists.get(key) !== entry) return;
-    entry.failed = more && entry.rows ? "more" : "refresh";
+    entry.failed = more && view.hasRanking(entry) ? "more" : "refresh";
   }
   entry.loading = false;
   if (key === listKey()) {
     // A personal lookup must never delay publishing a removal or observing the next page.
-    paintRows();
     if (!entry.failed && needsRank()) void findMe(entry, force);
+    paintRows();
   } else if (key === listKey(everyone()) || key === listKey(everyTool())) paintTotals();
   if (more && entry.refreshAfterPage) {
     entry.refreshAfterPage = false;
@@ -451,6 +452,7 @@ async function findMe(board, force = false) {
   if (held && Date.now() - held.at < FRESH_MS && (version === undefined || held.version === version)) return;
   try {
     const local = of.scope === "all" && board && view.nearbyFromPage(board, id);
+    if (board) board.rankPending = !local;
     let mine = local ? { ...local, version, people: board.people, builtAt: board.builtAt, at: board.at }
       : await fetchNearby(of, id, { version, refresh: force });
     if (!force && mine.version < version) {
@@ -476,6 +478,7 @@ async function findMe(board, force = false) {
     if (board?.version !== undefined && mine.version !== board.version) return;
     rememberNearby(of, id, mine);
   } catch { /* An unavailable rank leaves the public list usable. */ }
+  finally { if (board && board.version === version) board.rankPending = false; }
   paintPin();
 }
 
@@ -533,14 +536,13 @@ const unavailable = (retry) => h("div", { class: "lb-empty" }, h("p", {}, app("l
 function paintTotals() {
   paintTools();
   const ranking = lists.get(listKey(everyone()));
+  if (ranking?.rows && !view.hasRanking(ranking)) return;
   const holder = byId("lbTotals");
   holder.classList.toggle("is-loading", !ranking?.rows && !ranking?.failed);
   if (ranking?.rows && !ranking.people) return put(holder, h("p", {}, app("leaderboard.empty")));
   if (!ranking?.rows && !ranking?.failed && holder.childElementCount) return;
   const total = (label, value) => h("div", {}, h("span", {}, label), h("b", {}, ranking?.rows ? value() : ranking?.failed ? "—" : ghost("is-figure")));
-  const focused = holder.contains(document.activeElement) && document.activeElement.dataset.focus;
   put(holder, total(app("leaderboard.sort.tokens"), () => tokens(ranking.tokens)), total(say("estimated"), () => view.costSummary(document, cost, ranking.cost)), total(say("members"), () => count(ranking.people)));
-  if (focused) holder.querySelector(`[data-focus="${focused}"]`)?.focus({ preventScroll: true });
 }
 
 const LEGEND_TOOLS = 6;
@@ -592,9 +594,7 @@ function paintRows() {
     const start = appending ? painted.rows : 0;
     const fresh = list.rows.slice(start).map((row, index) => {
       if (state.view !== "people") return mixRow(row, index, most);
-      const node = row.placeholder
-        ? h("div", { class: "lb-row is-pending", "aria-hidden": "true" }, h("span", { class: "lb-rank" }, count(row.rank)), ghost("is-face"))
-        : personRow(row);
+      const node = row.placeholder ? ghostRows(1, row.rank - 1)[0] : personRow(row);
       const offset = Math.floor((row.rank - 1) / PAGE_SIZE) * PAGE_SIZE;
       if (state.scope === "all" && (index === 0 || list.rows[start + index - 1].rank <= offset)) node.dataset.pageOffset = String(offset);
       return node;
@@ -610,9 +610,9 @@ function paintRows() {
     else if (!appending && isWholeBoard && list.done && list.people < SHORT_BOARD) holder.append(...ghostRows(SHORT_BOARD - list.people, list.people));
     painted = { key: signature, rows: list.rows.length, at: list.at, first: list.rows[0] };
     // Watching again right after a failure would ask the service without pause.
-    if (list.failed === "refresh") holder.prepend(unavailable(() => void loadList()));
+    if (list.failed === "refresh") holder.append(unavailable(() => void loadList({ force: true })));
     else if (list.failed === "more") holder.append(unavailable(() => void loadList({ more: true })));
-    else if (!list.done) {
+    else if (!list.done && view.hasRanking(list)) {
       // One callback can carry both "out of view" and "in view".
       moreObserver = new IntersectionObserver(entries => { if (!document.hidden && !state.user && entries.some(entry => entry.isIntersecting)) void loadList({ more: true }); }, { rootMargin: "1200px" });
       if (list.rows.length) moreObserver.observe(holder.lastElementChild);
@@ -627,7 +627,7 @@ function paintPin() {
   const pin = byId("lbPin");
   const held = nearby.get(placeKey());
   const list = lists.get(listKey());
-  const mismatch = list?.version !== undefined && list.version !== held?.version;
+  const mismatch = !list?.rankPending && list?.version !== undefined && list.version !== held?.version;
   const rows = held?.rows || [];
   const mine = rows.find(isMe);
   pin.hidden = state.view !== "people" || state.scope === "near" || (Boolean(me()) && (mismatch || (!mine && !people.get(me())?.missing)));
@@ -640,10 +640,10 @@ function paintPin() {
   // The place above, or for first place the one below.
   const rival = rows.find(row => row.rank === (mine.rank - 1 || 2));
   const distance = rival && app(mine.rank === 1 ? "leaderboard.lead" : "leaderboard.gap", { value: short(Math.abs(rival[state.sort] - mine[state.sort])), rank: rival.rank });
-  pin.className = "lb-glass";
+  pin.className = pin.classList.contains("is-away") ? "lb-glass is-away" : "lb-glass";
   pin.replaceChildren(personRow(mine, distance));
   const inList = byId("lbRows").querySelector(".is-me");
-  if (!inList) return;
+  if (!inList) return pin.classList.remove("is-away");
   ownObserver?.disconnect();
   ownObserver = new IntersectionObserver(entries => { pin.classList.toggle("is-away", entries.at(-1).isIntersecting); });
   ownObserver.observe(inList);
@@ -1034,10 +1034,9 @@ function showTip(target) {
   tip.showPopover();
   const box = target.getBoundingClientRect();
   const left = Math.min(Math.max(8, box.left + box.width / 2 - tip.offsetWidth / 2), document.documentElement.clientWidth - tip.offsetWidth - 8);
-  const group = target.closest(".lb-totals, .lb-total")?.getBoundingClientRect() ?? box;
-  const above = group.top - tip.offsetHeight - 8;
+  const above = box.top - tip.offsetHeight - 8;
   tip.style.left = `${left}px`;
-  tip.style.top = `${above > 70 && !target.closest(".lb-totals") ? above : group.bottom + 8}px`;
+  tip.style.top = `${above > 70 ? above : box.bottom + 8}px`;
 }
 
 /** Makes a chart one stop for the keyboard. Its days are read with the arrow keys, `across` of them to the side. */
@@ -1057,17 +1056,11 @@ function stepTo(chart, index) {
 const figureAt = ({ target }) => [...document.querySelectorAll("#lbPerson .lb-stats button")].indexOf(target.closest(".lb-stats button"));
 
 function setupTips() {
-  document.addEventListener("pointerover", event => {
-    // Replacing rows under a stationary pointer can fire pointerover again.
-    const focused = document.activeElement;
-    showTip(event.target.closest?.(TIPPED) ?? (focused?.matches(".leaderboard-cost:focus-visible") ? focused : null));
-  });
+  document.addEventListener("pointerover", event => showTip(event.target.closest?.(TIPPED)));
   document.addEventListener("focusin", event => {
-    if (event.target.matches(".leaderboard-cost")) return showTip(event.target);
     if (event.target.dataset.across && event.target.matches(":focus-visible")) stepTo(event.target, Number(event.target.getAttribute("aria-valuenow") ?? Infinity));
   });
   document.addEventListener("focusout", event => {
-    if (event.target.matches(".leaderboard-cost")) return hideTip();
     if (!event.target.dataset.across) return;
     event.target.querySelector(".is-at")?.classList.remove("is-at");
     hideTip();

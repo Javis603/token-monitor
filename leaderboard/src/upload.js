@@ -1,7 +1,7 @@
 import { HttpError, readJson } from './http.js';
 import { loadPrices, priceRev } from './prices.js';
 import { holdFor, reviewReasons } from './review.js';
-import { MAX_SOURCES, addDays, addSummaries, localDay, mergeRows, parseUpload, saysLess, summarize, weekStart } from './usage.js';
+import { MAX_SOURCES, addDays, addSummaries, boardHighlights, localDay, mergeRows, parseUpload, saysLess, summarize, weekStart } from './usage.js';
 
 export const DEFAULT_INTERVAL = 300;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -46,8 +46,9 @@ export function accountFigures(byMonth, merged, months, today) {
   const week = summarize([...merged].filter(([date]) => date >= monday && date < nextMonday).map(([, value]) => value));
   const all = addSummaries(Object.values(next));
   const current = next[month] || summarize([]);
-  // Reuse the lifetime breakdown on board reads and five-minute aggregation.
-  const recent = JSON.stringify({ day, week, ahead, all: { c: all.c, m: all.m } });
+  // Key the month by local date so a rollover cannot serve last month's tools.
+  const board = { day: boardHighlights(day), week: boardHighlights(week), [month]: boardHighlights(current), all: boardHighlights(all) };
+  const recent = JSON.stringify({ day, week, ahead, all: { c: all.c, m: all.m }, board });
   const figures = { by_month: JSON.stringify(next), recent, price_rev: priceRev() };
   for (const [prefix, key, { t }] of [['day', today, day], ['week', monday, week], ['month', month, current], ['all', null, all]]) {
     if (key) figures[`${prefix}_key`] = key;
@@ -164,7 +165,9 @@ async function store(db, key, upload, now) {
   const reasons = holdFor(JSON.parse(account.reasons), JSON.parse(account.cleared), found);
   const status = account.status === 'ok' && reasons.length ? 'review' : account.status;
 
-  const utcDay = localDay(now, 0);
+  // Another device may have rolled the counter forward while this upload was in flight.
+  const requestDay = localDay(now, 0);
+  const utcDay = account.uploads_day > requestDay ? account.uploads_day : requestDay;
   const usedToday = changedDates.has(today);
   const topTool = Object.entries(merged.get(today)?.[0] || {}).sort((a, b) => b[1][0] - a[1][0])[0]?.[0] || '';
   const [{ meta }] = await db.batch([

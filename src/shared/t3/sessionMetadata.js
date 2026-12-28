@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { resolveSqlite, openDb } = require('../sqliteReadOnly');
-const { nativeAccountingId, readT3IdentityBindings, t3AccountingClient } = require('./sessionIdentity');
+const { nativeAccountingId, nodeProviderThreadId, readT3IdentityBindings, t3AccountingClient } = require('./sessionIdentity');
 
 const QUERY_CHUNK_SIZE = 400;
 const T3_DEFAULT_TITLES = new Set(['new thread', 'start a new conversation']);
@@ -295,6 +295,7 @@ function readT3SessionRelationResult(nativeIds, deps = {}) {
         }
         continue;
       }
+      const nodeProvider = alias => nodeProviderThreadId(alias, columns.n.has('payload_json'));
       let bindingsUnavailable = false;
       const bindings = readT3IdentityBindings(file, () => { bindingsUnavailable = true; });
       const instance = alias => {
@@ -359,7 +360,7 @@ function readT3SessionRelationResult(nativeIds, deps = {}) {
           CROSS JOIN ${names.p} p ON p.provider_thread_id = a.provider_thread_id AND p.thread_id = a.thread_id
           CROSS JOIN ${names.t} t ON t.thread_id = p.thread_id
           CROSS JOIN ${names.n} root ON root.node_id = a.root_node_id
-            AND root.thread_id = a.thread_id AND root.provider_thread_id = a.provider_thread_id
+            AND root.thread_id = a.thread_id AND ${nodeProvider('root')} = a.provider_thread_id
             AND root.kind = 'root_turn'
           WHERE a.status IN ('running', 'completed', 'failed', 'interrupted', 'cancelled', 'superseded')
             AND (json_extract(${json('a')}, '$.nativeThreadId') IN (SELECT value FROM json_each(?))
@@ -389,16 +390,16 @@ function readT3SessionRelationResult(nativeIds, deps = {}) {
           CROSS JOIN ${names.n} n ON n.node_id = json_extract(${json('t')}, '$.forkedFrom.nodeId')
             AND n.kind = 'subagent'
             AND n.thread_id = json_extract(${json('t')}, '$.lineage.parentThreadId')
-          LEFT JOIN ${names.p} initial ON initial.provider_thread_id = n.provider_thread_id
+          LEFT JOIN ${names.p} initial ON initial.provider_thread_id = ${nodeProvider('n')}
             AND initial.thread_id = cp.thread_id
           ${hasTasks ? `LEFT JOIN ${names.s} task ON task.subagent_id = n.node_id` : ''}
           JOIN ${names.n} root ON root.node_id = n.root_node_id
             AND root.kind = 'root_turn' AND root.thread_id = n.thread_id
-          JOIN ${names.p} pp ON pp.provider_thread_id = root.provider_thread_id AND pp.thread_id = n.thread_id
+          JOIN ${names.p} pp ON pp.provider_thread_id = ${nodeProvider('root')} AND pp.thread_id = n.thread_id
           JOIN ${names.t} parent ON parent.thread_id = pp.thread_id
           WHERE t.deleted_at IS NULL AND parent.deleted_at IS NULL
             ${hasTasks ? `AND (task.subagent_id IS NULL OR (task.thread_id = n.thread_id AND task.child_thread_id = cp.thread_id))
-            AND (initial.provider_thread_id IS NOT NULL OR (n.provider_thread_id IS NULL
+            AND (initial.provider_thread_id IS NOT NULL OR (${nodeProvider('n')} IS NULL
               AND task.origin = 'app_owned' AND task.child_thread_id = cp.thread_id))`
     : 'AND initial.provider_thread_id IS NOT NULL'}
             AND json_extract(${json('t')}, '$.lineage.relationshipToParent') = 'subagent'

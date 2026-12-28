@@ -354,10 +354,12 @@ test("a website reader keeps their place across a publication on page three", as
   await api.loadList();
   await api.loadList({ more: true });
   assert.equal(api.top(), 500);
+  api.state.offset = 50;
   version++;
   await api.loadList({ more: true });
   assert.equal(api.top(), 500);
-  assert.deepEqual(reads, [0, 50, 100]);
+  assert.deepEqual(reads, [0, 50, 100, 50]);
+  assert.equal(api.current().pages.get(50)[0].id, 2);
   assert.equal(api.current().rows.at(-1).id, 2);
   assert.equal(api.current().rows[0].placeholder, true);
 });

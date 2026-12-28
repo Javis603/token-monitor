@@ -163,6 +163,14 @@ function modelCost(name, [tokens, output, cacheRead, cacheWrite, unclassified, r
   return price ? [Math.round(typed(price.slice(1))), unclassified] : [0, tokens];
 }
 
+// Store just the public list fields with the account, shared by every ranking.
+export function boardHighlights(mix) {
+  return {
+    tools: byTokens(mix.c).slice(0, 4).map(([name, [tokens]]) => ({ name, tokens })),
+    model: byTokens(mix.m)[0]?.[0] || OTHER
+  };
+}
+
 // Summary: { t: [tokens, cost, output, unpriced, cache read, cache write, unclassified, messages],
 //   c: { tool: [tokens, cost, messages] }, m: { model: [tokens, cost] } }
 export function summarize(days) {

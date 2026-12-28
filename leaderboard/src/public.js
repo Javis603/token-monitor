@@ -5,7 +5,7 @@ import { HttpError } from './http.js';
 import { BOARD_FORMAT, MONTH_MIX, PART_SIZE, PERIODS, SORTS, rankSlot, trendColumn } from './boards.js';
 import { loadPrices } from './prices.js';
 import { parseRows } from './upload.js';
-import { OTHER, addDays, addSummaries, allTimeTypes, byTokens, localDay, mergeRows, streaks, summarize, typesOf, weekStart } from './usage.js';
+import { addDays, addSummaries, allTimeTypes, boardHighlights, byTokens, localDay, mergeRows, streaks, summarize, typesOf, weekStart } from './usage.js';
 
 const PAGE = 50;
 const MOST_FOLLOWED = 200;
@@ -62,15 +62,22 @@ function indexedQuery(db, period, sort, ids, select) {
     .bind(`${period}:*`, sort, JSON.stringify(ids), rankSlot(sort, period), period, BOARD_FORMAT);
 }
 
+// A Nearby read needs at most seven places, even when a part has 5,000.
+// Filter the offsets against each part so removals and part boundaries work
+// exactly like a contiguous page. For 50 places, parsing the part once is faster.
+const NEAR_ROWS = Array.from({ length: NEAR * 2 + 1 }, (_, i) => {
+  const slot = `(target + ${i} - ${NEAR} - p.start)`;
+  const paths = ['ids', 't', 'c', 'u', 'prev'].map(name => `'$.${name}[' || ${slot} || ']'`);
+  return `CASE WHEN ${slot} BETWEEN 0 AND p.n - 1 THEN json_extract(b.data, ${paths.join(', ')}) END`;
+}).join(', ');
+
 function boardQuery(db, period, sort, offset, near) {
-  const before = near ? NEAR : 0;
-  const after = near ? NEAR + 1 : PAGE;
-  const target = near ? '(SELECT start + place FROM locations JOIN positions USING (key))' : '?3';
-  const select = `SELECT p.*, target, CASE WHEN p.start + p.n > target - ${before} AND p.start < target + ${after} THEN b.data END AS data
-    FROM positions AS p JOIN boards AS b ON b.key = p.key AND b.sort = ?2
-    CROSS JOIN (SELECT ${target} AS target) ORDER BY p.start`;
-  if (near) return indexedQuery(db, period, sort, [near], select);
-  return db.prepare(`SELECT * FROM (WITH positions AS (${POSITIONS}) ${select})`)
+  if (near) return indexedQuery(db, period, sort, [near], `SELECT p.*, target,
+      json_array(${NEAR_ROWS}) AS nearby
+    FROM positions p JOIN boards b ON b.key = p.key AND b.sort = ?2
+    CROSS JOIN (SELECT (SELECT start + place FROM locations JOIN positions USING (key)) AS target) ORDER BY p.start`);
+  return db.prepare(`SELECT p.*, CASE WHEN p.start + p.n > ?3 AND p.start < ?3 + ${PAGE} THEN b.data END AS data
+    FROM (${POSITIONS}) p JOIN boards b ON b.key = p.key AND b.sort = ?2 ORDER BY p.start`)
     .bind(`${period}:*`, sort, offset);
 }
 
@@ -126,12 +133,12 @@ function identity(account, now) {
   return { id: account.id, login: account.login, name: account.name, ...(live ? { live: account.live_tool } : {}) };
 }
 
-// Only older accounts without an all-time mix need every monthly summary.
+// Older accounts get the compact list fields on their next update.
 const boardSummary = {
-  day: "json_extract(recent, '$.day') AS mix",
-  week: "json_extract(recent, '$.week') AS mix",
-  month: `${MONTH_MIX} AS mix, trend`,
-  all: "coalesce(json_extract(recent, '$.all'), by_month) AS mix, trend"
+  day: "coalesce(json_extract(recent, '$.board.day'), json_extract(recent, '$.day')) AS mix",
+  week: "coalesce(json_extract(recent, '$.board.week'), json_extract(recent, '$.week')) AS mix",
+  month: `coalesce(json_extract(recent, strftime('$.board."%Y-%m"', ?2 + utc_offset * 60, 'unixepoch')), ${MONTH_MIX}) AS mix, trend`,
+  all: "coalesce(json_extract(recent, '$.board.all'), json_extract(recent, '$.all'), by_month) AS mix, trend"
 };
 
 async function hydrate(db, rows, { period, sort }, now) {
@@ -145,24 +152,26 @@ async function hydrate(db, rows, { period, sort }, now) {
     const account = people.get(row.id);
     if (!account) return [];
     const summary = JSON.parse(account.mix);
-    const mix = period === 'all' && !summary.c ? addSummaries(Object.values(summary)) : summary || summarize([]);
+    const { tools, model } = summary?.tools ? summary : boardHighlights(
+      period === 'all' && !summary.c ? addSummaries(Object.values(summary)) : summary || summarize([]));
     return [{
-      ...identity(account, now), ...row,
-      tools: byTokens(mix.c).slice(0, 4).map(([name, [tokens]]) => ({ name, tokens })),
-      model: byTokens(mix.m)[0]?.[0] || OTHER,
-      ...(PERIODS.indexOf(period) >= 2 ? { trend: trendOf(account.trend, sort, period, row.rank, now).slice(-14).map(([, rank]) => rank) } : {})
+      ...identity(account, now), ...row, tools, model,
+      ...(PERIODS.indexOf(period) >= 2 ? { trend: trendOf(account.trend, sort, period, row.rank, now, 14).map(([, rank]) => rank) } : {})
     }];
   });
 }
 
 // How each day ended, then the rank right now, so a line starts the day after joining.
 // The oldest entry may be cut short.
-function trendOf(text, sort, period, rank, now) {
+function trendOf(text, sort, period, rank, now, limit = Infinity) {
   const column = trendColumn(sort, period);
-  const ended = text.split(';').map(entry => entry.split(','))
-    .filter(entry => entry[0].length === 10 && Number(entry[column]) > 0)
-    .map(entry => [entry[0], Number(entry[column])]);
-  return rank ? [...ended, [localDay(now, 0), rank]] : ended;
+  const entries = text.split(';');
+  const points = rank ? [[localDay(now, 0), rank]] : [];
+  for (let i = entries.length - 1; i >= 0 && points.length < limit; i--) {
+    const entry = entries[i].split(',');
+    if (entry[0].length === 10 && Number(entry[column]) > 0) points.push([entry[0], Number(entry[column])]);
+  }
+  return points.reverse();
 }
 
 // A tool or model can cost less than a cent in a day, and still has a place in its chart.
@@ -191,13 +200,16 @@ export async function getBoard(url, db, now) {
   if (value !== null && (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(near))) throw new HttpError(400, 'invalid_near');
   const { version, boards: [parts] } = await readRankings(db, [boardQuery(db, period, sort, offset, near)]);
   if (!parts.length) return { period, sort, builtAt: null, version: 0, people: 0, rows: [] };
-  const target = parts[0].target;
-  const selected = target === null ? [] : selectRows(parts, near ? { first: target - NEAR, end: target + NEAR + 1 }
-    : { first: target, end: target + PAGE });
+  const selected = near ? parts.flatMap(part => {
+    const start = Math.max(part.start, part.target - NEAR);
+    return JSON.parse(part.nearby).filter(Boolean).map(([id, ...stats], i) => ({ id, ...figures(start + i + 1, stats) }));
+  }) : selectRows(parts, { first: offset, end: offset + PAGE });
   const rows = await hydrate(db, selected, { period, sort }, now);
   const publication = { builtAt: parts[0].built_at, version, people: sum(parts, 'n') };
-  // An upload can put the target in review while its rank is still published.
-  if (near && !rows.some(row => row.id === near)) throw new HttpError(404, 'not_ranked', publication);
+  if (near && !rows.some(row => row.id === near)) {
+    // A visibility change can hide a published rank. Only certify absence in the snapshot itself.
+    throw new HttpError(404, 'not_ranked', parts[0].target === null ? publication : {});
+  }
   return {
     period, sort, ...publication,
     tokens: sum(parts, 'tokens'), cost: dollars(sum(parts, 'cost')), rows
