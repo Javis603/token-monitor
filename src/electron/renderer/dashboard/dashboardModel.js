@@ -586,7 +586,7 @@
       const cost = Math.max(0, n(resolvedPeriod?.costUsd ?? resolvedPeriod?.totalCost));
       const unpricedTokens = Math.max(0, n(resolvedPeriod?.unpricedTokens));
       const devSessions = sessionsByDevice.get(deviceId) || [];
-      const activeSessionKeys = activeRowKeys(devSessions);
+      const activeRows = devSessions.filter((s) => s.isActive);
       let activeWorkspace = '';
       let newestTs = 0;
 
@@ -635,8 +635,8 @@
         unpricedTokens,
         share: 0,
         liveTokPerSec: Math.max(0, n(liveRatesByDevice[deviceId])),
-        activeSessionCount: activeSessionKeys.length,
-        activeSessionKeys,
+        activeSessionCount: activeRows.length,
+        activeRows,
         sessionCount: devSessions.length,
         // Rows carried over from an earlier period prove nothing about this
         // period's session detail.
@@ -1523,31 +1523,22 @@
   }
 
   /**
-   * Keys of the running rows in one device's session list. A subagent group is
-   * named by its first member, which a list of every device also contains.
-   *
-   * @param {any[]} sessions
-   * @returns {string[]}
-   */
-  function activeRowKeys(sessions) {
-    return sessions.filter((s) => s.isActive).map((s) => (s.subagentGroup ? s.groupRows[0].key : s.key));
-  }
-
-  /**
    * Counts running rows per device, except that work delegated to another device
    * counts with the session that started it, as it does in the session list.
    *
-   * @param {string[][]} keysByDevice
+   * @param {any[][]} rowsByDevice
    * @param {any[]} sessions the list covering all of those devices
    */
-  function countRunningSessions(keysByDevice, sessions) {
+  function countRunningSessions(rowsByDevice, sessions) {
     /** @type {Map<string, string>} */
-    const groupKeyByMember = new Map();
+    const listedAs = new Map();
     for (const s of sessions) {
-      if (s.subagentGroup) for (const member of s.groupRows) groupKeyByMember.set(member.key, s.key);
+      if (s.subagentGroup || !s.sessionGroup) for (const member of s.groupRows || [s]) listedAs.set(member.key, s.key);
     }
-    return new Set(keysByDevice.flatMap((keys, device) =>
-      keys.map((key) => groupKeyByMember.get(key) || `${device}:${key}`))).size;
+    // Read from each running member: the full list can split a group that one device's list shows.
+    return new Set(rowsByDevice.flatMap((rows, device) => rows.flatMap((row) => (row.groupRows || [row])
+      .filter((/** @type {any} */ member) => member.isActive)
+      .map((/** @type {any} */ member) => listedAs.get(member.key) || `${device}:${row.key}`)))).size;
   }
 
   /**
@@ -3554,7 +3545,7 @@
     let runningSessions;
     if (periodKey === 'today') {
       runningSessions = scopeMachines.length
-        ? countRunningSessions(scopeMachines.map((m) => m.activeSessionKeys), sessions)
+        ? countRunningSessions(scopeMachines.map((m) => m.activeRows), sessions)
         : sessions.filter((s) => s.isActive).length;
     } else {
       const todaySessions = (/** @type {string} */ deviceId) => buildSessionList({
@@ -3568,7 +3559,7 @@
       });
       const byDevice = (scopeMachines.length ? scopeMachines.map((m) => m.deviceId) : ['all']).map(todaySessions);
       liveSessions = byDevice.flat();
-      runningSessions = countRunningSessions(byDevice.map(activeRowKeys), byDevice.length > 1 ? todaySessions('all') : []);
+      runningSessions = countRunningSessions(byDevice, byDevice.length > 1 ? todaySessions('all') : []);
     }
     const toolRows = sessionSummary.status === 'ready'
       ? tools.map((row) => {

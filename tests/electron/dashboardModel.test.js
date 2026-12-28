@@ -2089,6 +2089,22 @@ test('work delegated to another device counts as one running session in the all-
   }
   const today = model.buildScopedOverview({ stats, periodKey: 'today', nowMs: now });
   assert.equal(today.sessions.filter((s) => s.isActive).length, 2, 'the session list shows the same number');
+
+  // Another device can contradict a link, so a group in one device's list may be split in the full list.
+  const idle = { turnEnded: true, lastUsedAt: new Date(now - 3 * 3600e3).toISOString() };
+  const split = structuredClone(stats);
+  split.periods.today.sessions = {
+    'codex:x': session('x', 'mac', { t3ThreadId: 'tx' }),
+    'codex:r3': session('r3', 'mac', { t3ThreadId: 'shared', parentClient: 'codex', parentSessionId: 'x', ...idle }),
+    'codex:a': session('a', 'pc', { t3ThreadId: 'ta', t3ParentThreadId: 'tx', ...idle }),
+    'codex:r1': session('r1', 'pc', { t3ThreadId: 'shared' }),
+    'codex:r2': session('r2', 'pc', { t3ThreadId: 'shared', parentClient: 'codex', parentSessionId: 'a', ...idle })
+  };
+  const listed = model.buildScopedOverview({ stats: split, periodKey: 'today', nowMs: now }).sessions.filter((s) => s.isActive);
+  assert.equal(listed.length, 2);
+  for (const periodKey of ['today', 'yesterday']) {
+    assert.equal(model.buildScopedOverview({ stats: split, periodKey, nowMs: now }).runningSessions, 2, `${periodKey} follows the full list's grouping`);
+  }
 });
 
 test('buildScopedOverview keeps mixed-device subagent group unowned and splits Live Flow edges by member device', () => {
