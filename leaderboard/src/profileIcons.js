@@ -17,6 +17,7 @@ export { default as devin } from '../../assets/icons/devin.svg';
 export { default as droid } from '../../assets/icons/droid.svg';
 export { default as dsh } from '../../assets/icons/dsh.svg';
 export { default as fx } from '../../assets/icons/fx.svg';
+export { default as gcmp } from '../../assets/icons/gcmp.svg';
 export { default as gemini } from '../../assets/icons/gemini.svg';
 export { default as goose } from '../../assets/icons/goose.svg';
 export { default as 'hermes-agent' } from '../../assets/icons/hermes-agent.svg';
