@@ -2324,7 +2324,8 @@
    * Finds subagents that ran on a different device from the conversation that
    * started them, and what is live only because of them. A device, workspace or
    * `device->workspace` route with live work of its own is never `only`. Any of
-   * them is `helperOnly` when all its sessions, live or not, were delegated to it.
+   * them is `helperOnly` when all its sessions, live or not, were delegated to it, and
+   * `subagentOnly` when all of them are subagents, wherever they ran.
    *
    * @param {any[]} sessions
    * @param {(row: any) => string} deviceIdOf
@@ -2336,6 +2337,7 @@
     const delegated = new Set();
     const started = new Set();
     const helped = new Set();
+    const main = new Set();
     for (const session of sessions) {
       const rows = session.groupRows?.length ? session.groupRows : [session];
       const home = new Set(session.subagentGroup === true
@@ -2351,6 +2353,7 @@
         for (const key of [deviceId && `device:${deviceId}`, hubId && `hub:${hubId}`, deviceId && hubId && `route:${deviceId}->${hubId}`]) {
           if (!key) continue;
           (away ? helped : started).add(key);
+          if (row.groupRole !== 'subagent') main.add(key);
           if (live) (away ? delegated : own).add(key);
         }
       }
@@ -2358,7 +2361,8 @@
     return {
       remote,
       only: (/** @type {string} */ key) => delegated.has(key) && !own.has(key),
-      helperOnly: (/** @type {string} */ key) => helped.has(key) && !started.has(key)
+      helperOnly: (/** @type {string} */ key) => helped.has(key) && !started.has(key),
+      subagentOnly: (/** @type {string} */ key) => (helped.has(key) || started.has(key)) && !main.has(key)
     };
   }
 
@@ -2656,6 +2660,7 @@
         hub.helperOnly = delegation.helperOnly(`hub:${hub.id}`);
         // Where its latest session ranks, also for sessions past the endpoint cap. -1 has none listed.
         hub.recentRank = recentHubIds.indexOf(hub.id);
+        hub.subagentOnly = hub.recentRank < 0 && delegation.subagentOnly(`hub:${hub.id}`);
       }
       const visibleHubSet = new Set(hubs.map((h) => h.id));
 
@@ -3068,7 +3073,8 @@
     for (const ep of allEndpoints) if (primaryIds.size < FLOW_FULL_CARDS) primaryIds.add(ep.id);
     const primary = allEndpoints.filter((/** @type {any} */ ep) => primaryIds.has(ep.id));
     const rest = allEndpoints.filter((/** @type {any} */ ep) => !primaryIds.has(ep.id));
-    const extra = rest.length - requested === 1 ? rest.length : requested;
+    // Folding a lone session saves nothing, except a running one: its subagents need room too.
+    const extra = rest.length - requested === 1 && !rest[requested].isActive ? rest.length : requested;
     const shownEndpoints = [...primary, ...rest.slice(0, extra)];
     const dense = !open && running.length > FLOW_FULL_CARDS;
 
@@ -3097,8 +3103,10 @@
       const compact = dense || !primaryIds.has(ep.id);
       if (!liveIds.has(ep.id)) return { ...ep, compact, branches: 0, foldedBranches: 0 };
       const branch = /** @type {ReturnType<typeof flowSubagents>} */ (branchById.get(ep.id));
-      // A session with one row gains nothing from a summary, so it keeps the name.
-      const { shown, folded } = summed && branch.drawn > 1 ? { shown: [], folded: branch.rows } : branch;
+      // A session with one row gains nothing from a summary, so it keeps the name,
+      // unless that row also needs a device's frame.
+      const framed = branch.shown.some((/** @type {any} */ row) => helperOf(ep, row));
+      const { shown, folded } = summed && (branch.drawn > 1 || framed) ? { shown: [], folded: branch.rows } : branch;
       const foldedLive = folded.filter((/** @type {any} */ row) => row.isActive);
       subagentTotal += branch.rows.length;
       // A card fed by several workspaces has no phase of its own; follow a live route in.
@@ -3179,7 +3187,8 @@
       ...hubToEnd.filter((/** @type {any} */ edge) => sessionMode ? edge.current : open).map((/** @type {any} */ edge) => edge.from)
     ];
     for (const id of wanted) if (open || hubIds.size < FLOW_NODE_LIMIT) hubIds.add(id);
-    const spareHubs = allHubs.filter((/** @type {any} */ hub) => !hub.delegatedOnly && !hub.helperOnly && !hubIds.has(hub.id));
+    // A workspace that only subagents worked in has no session to link to.
+    const spareHubs = allHubs.filter((/** @type {any} */ hub) => !hub.delegatedOnly && !hub.helperOnly && !hub.subagentOnly && !hubIds.has(hub.id));
     if (sessionMode) {
       const rank = (/** @type {any} */ hub) => (hub.recentRank < 0 ? Infinity : hub.recentRank);
       spareHubs.sort((/** @type {any} */ a, /** @type {any} */ b) => (rank(a) === rank(b) ? 0 : rank(a) - rank(b)));

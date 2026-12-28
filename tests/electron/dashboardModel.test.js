@@ -3221,9 +3221,10 @@ test('buildTopologyFlowView keeps its rules on random flows', () => {
   const now = Date.now();
   for (let round = 0; round < 600; round += 1) {
     const deviceIds = Array.from({ length: int(1, 6) }, (_, i) => `d${i}`);
-    const [workspaces, count, live] = [pick([1, 3, 5, 12, 45]), pick([1, 3, 6, 20, 45, 90]), pick([0, 0, 1, 2, 5, 8])];
+    const [workspaces, count, live] = [pick([1, 3, 5, 12, 45]), pick([1, 3, 6, 8, 20, 45, 90]), pick([0, 0, 1, 2, 5, 8])];
     // Often the recent sessions sit in a few workspaces, up to and past the topology's caps.
     const [focused, hot] = [pick([0, 0, 38, 42, 60]), int(1, 3)];
+    const [delegating, most] = pick([[0.15, 4], [0.15, 4], [1, 1], [1, 3]]);
     const sessions = {};
     const add = (id, projectLabel, minutes, extra) => {
       const deviceId = pick(deviceIds);
@@ -3237,7 +3238,7 @@ test('buildTopologyFlowView keeps its rules on random flows', () => {
       const minutes = i < live ? 0 : 20 + i * 7;
       const projectLabel = `w${int(0, (i < focused ? hot : workspaces) - 1)}`;
       add(`s${i}`, projectLabel, minutes);
-      for (let child = random() < 0.15 ? int(1, 4) : 0; child > 0; child -= 1) {
+      for (let child = random() < delegating ? int(1, most) : 0; child > 0; child -= 1) {
         add(`s${i}c${child}`, random() < 0.2 ? `w${int(0, workspaces - 1)}` : projectLabel, minutes,
           random() < 0.4 ? { t3ParentThreadId: `thread-s${i}` } : { parentSessionId: `s${i}`, sourceDevice: sessions[`codex:s${i}`].sourceDevice });
       }
@@ -3260,7 +3261,9 @@ test('buildTopologyFlowView keeps its rules on random flows', () => {
     assert.deepEqual(endpointIds, list.slice(0, endpointIds.length).map((session) => session.key), at('no recent session is skipped'));
     assert.ok(endpointIds.length >= Math.min(4, list.length), at('four sessions'));
 
-    const recent = [...new Set(list.map((session) => `ws:${(session.groupRows?.[0] || session).projectLabel}`))];
+    // A workspace that is live only through delegated work does not take a free card.
+    const delegated = new Set(topology.hubs.filter((hub) => hub.delegatedOnly).map((hub) => hub.id));
+    const recent = [...new Set(list.map((session) => `ws:${(session.groupRows?.[0] || session).projectLabel}`))].filter((id) => hubIds.has(id) || !delegated.has(id));
     assert.ok(hubIds.size >= Math.min(4, recent.length), at('four workspaces'));
     const led = new Set(view.hubToEnd.filter((edge) => edge.to !== 'more').map((edge) => edge.from));
     const filled = view.hubs.filter((hub) => !led.has(hub.id) && !hub.activeSessionCount).map((hub) => recent.indexOf(hub.id));
