@@ -4,6 +4,7 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 
+const LINUX_RELEASE_FILES = ['/etc/os-release', '/usr/lib/os-release'];
 const MAX_OS_NAME_LENGTH = 64;
 const MAX_OS_VERSION_LENGTH = 128;
 const WINDOWS_CURRENT_VERSION_KEY = 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion';
@@ -100,13 +101,28 @@ function systemRelease(options) {
 function detectLinuxInfo(options) {
   const readFile = options.readFileSync || fs.readFileSync;
   let values = Object.create(null);
-  for (const filePath of ['/etc/os-release', '/usr/lib/os-release']) {
+  for (const filePath of LINUX_RELEASE_FILES) {
     try {
       values = parseOsRelease(readFile(filePath, 'utf8'));
       break;
     } catch (_) {}
   }
 
+  return linuxOsInfo(values, options);
+}
+
+// The Dashboard reads this on the same worker that serves live counters.
+async function readLinuxOsInfo() {
+  for (const filePath of LINUX_RELEASE_FILES) {
+    try {
+      const text = await fs.promises.readFile(filePath, 'utf8');
+      return linuxOsInfo(parseOsRelease(text));
+    } catch (_) {}
+  }
+  return linuxOsInfo({});
+}
+
+function linuxOsInfo(values, options = {}) {
   const name = normalizeOsName(values.NAME);
   const prettyName = normalizeOsVersion(values.PRETTY_NAME);
   if (name) {
@@ -160,4 +176,4 @@ function hostOsInfo() {
   return cachedHostOsInfo;
 }
 
-module.exports = { detectOsInfo, hostOsInfo, normalizeOsInfo, normalizeOsName, normalizeOsVersion };
+module.exports = { detectOsInfo, hostOsInfo, readLinuxOsInfo, normalizeOsInfo, normalizeOsName, normalizeOsVersion };

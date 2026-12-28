@@ -40,6 +40,17 @@ test('Windows release adds the edition and full build that reg.exe reports', () 
   assert.equal(windowsRelease('    CurrentBuildNumber    REG_SZ    22631', 'Windows 11', '').build, '22631');
 });
 
+test('Linux device details read the distribution asynchronously with the vendor fallback', async t => {
+  const { systemRelease } = require('../../src/electron/systemMonitor/device.mts');
+  const files = t.mock.method(require('node:fs/promises'), 'readFile', async (/** @type {string} */ file) => {
+    if (file === '/etc/os-release') throw Error('missing');
+    return 'NAME="Test Linux"\nPRETTY_NAME="Test Linux 42"';
+  });
+  const info = await systemRelease('linux');
+  assert.equal(info.system, 'Test Linux 42');
+  assert.deepEqual(files.mock.calls.map(call => call.arguments[0]), ['/etc/os-release', '/usr/lib/os-release']);
+});
+
 test('Linux GPUs are named from the PCI ID database', () => {
   const { pciName } = require('../../src/electron/systemMonitor/gpuAdapters.mts');
   const database = [

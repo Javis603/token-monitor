@@ -28,7 +28,7 @@ export function graphicsDetails(info: Graphics) {
 // on macOS, the kernel on Linux. hostOsInfo() is a shared contract, so its
 // name and version are only extended here.
 export async function systemRelease(platform = process.platform) {
-  const {name, version} = osVersion.hostOsInfo();
+  const {name, version} = platform === 'linux' ? await osVersion.readLinuxOsInfo() : osVersion.hostOsInfo();
   try {
     if (platform === 'win32') {
       const {stdout} = await run('reg.exe', ['query', 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'], {timeout: 2000, windowsHide: true});
