@@ -1413,6 +1413,10 @@ html.native-high-contrast .dash-stage {
   border-radius: 8px;
 }
 
+.topo-node--subagent.is-compact {
+  padding-block: 4px;
+}
+
 .topo-node--subagent .topo-node-title,
 .topo-node--subagent .topo-node-val {
   font-size: calc(10.5px * var(--ui-text-scale, 1));
@@ -1421,6 +1425,17 @@ html.native-high-contrast .dash-stage {
 .topo-node--subagent .topo-node-val {
   font-weight: 550;
   opacity: 0.72;
+}
+
+.topo-node--subagent > .topo-node-sub > .topo-node-val {
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  opacity: 1;
+}
+
+.topo-node--subagent .topo-fold-device {
+  margin-inline-start: auto;
 }
 
 .topo-node--subagent.is-finished {

@@ -3711,14 +3711,17 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
   assert.match(topology.innerHTML, /claude-sonnet-4-5 \+1<\/span> · <span class="dash-session-effort"[^>]*>high<\/span><\/span>/);
   assert.doesNotMatch(topology.innerHTML, /1 subagents/);
   assert.match(topology.innerHTML, /data-port="end-out:[^"]+"/);
-  assert.match(topology.innerHTML, /class="topo-branch"[^>]*><div class="topo-node topo-node--subagent is-active"[^>]*data-topo-id="claude:child-s".*Child Helper<\/span><\/span><span class="topo-node-val">1200<\/span>/);
-  assert.doesNotMatch(topology.innerHTML, />(low|medium)<\/span>/);
+  assert.match(topology.innerHTML, /class="topo-branch"[^>]*><div class="topo-node topo-node--subagent is-active"[^>]*data-topo-id="claude:child-s".*Child Helper<\/span><\/span><\/div><div class="topo-node-sub">.*<span class="topo-node-val">1200<\/span><\/div>/);
+  const parentCards = topology.innerHTML.slice(0, topology.innerHTML.indexOf('class="topo-branch"'));
+  assert.doesNotMatch(parentCards, />(low|medium)<\/span>/, 'a subagent keeps its effort on its own card');
   assert.doesNotMatch(topology.innerHTML, /topo-remote/);
-  const branch = context.topologyBranchHtml({ id: 'p', hiddenBranches: 0 }, [
-    { id: 'here', parentId: 'p', title: 'Here', isActive: true, remoteDevice: null },
-    { id: 'there', parentId: 'p', title: 'There', isActive: true, remoteDevice: { id: 'pc', name: 'PC', deviceKind: 'desktop' } }
+  const branchOf = (framed) => context.topologyBranchHtml({ id: 'p', hiddenBranches: 0 }, [
+    { id: 'here', parentId: 'p', title: 'Here', isActive: true, framed, compact: !framed, remoteDevice: null },
+    { id: 'there', parentId: 'p', title: 'There', isActive: true, framed, compact: !framed, remoteDevice: { id: 'pc', name: 'PC', deviceKind: 'desktop' } }
   ], false);
-  assert.match(branch, /data-topo-id="here".*class="topo-remote".*device-kind-desktop.*>PC<.*data-topo-id="there"/);
+  assert.doesNotMatch(branchOf(false), /topo-remote/);
+  assert.match(branchOf(false), /data-topo-id="there".*There.*device-kind-desktop" role="img" aria-label="PC"/, 'without room for the frame its icon names the device');
+  assert.match(branchOf(true), /data-topo-id="here".*class="topo-remote".*device-kind-desktop.*>PC<.*data-topo-id="there"/);
   assert.match(topology.innerHTML, /1 background runs/);
   // An automated group reports its run count where conversations show context,
   // and the session column counts conversations only.
