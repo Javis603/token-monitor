@@ -244,6 +244,8 @@ function readT3SessionMeta(sessionIds, deps = {}) {
 // provider_thread_id: projection_subagents must then prove origin, parent and
 // child_thread_id. Completed nodes may instead name their child provider.
 // Never use the parent's current default provider, human forks or prompt text.
+// Newer T3 versions leave provider_thread_id empty on every node. The run or
+// attempt that owns the root then names the provider; a value on the node wins.
 function readT3SessionRelationResult(nativeIds, deps = {}) {
   const ids = [...new Set(Array.from(nativeIds || []).map(String).filter(Boolean))];
   const requested = new Set(ids);
@@ -267,6 +269,7 @@ function readT3SessionRelationResult(nativeIds, deps = {}) {
     p: 'orchestration_v2_projection_provider_threads',
     n: 'orchestration_v2_projection_nodes',
     a: 'orchestration_v2_projection_run_attempts',
+    r: 'orchestration_v2_projection_runs',
     s: 'orchestration_v2_projection_subagents'
   };
   const json = alias => `CASE WHEN json_valid(${alias}.payload_json) THEN ${alias}.payload_json ELSE '{}' END`;
@@ -359,7 +362,8 @@ function readT3SessionRelationResult(nativeIds, deps = {}) {
           CROSS JOIN ${names.p} p ON p.provider_thread_id = a.provider_thread_id AND p.thread_id = a.thread_id
           CROSS JOIN ${names.t} t ON t.thread_id = p.thread_id
           CROSS JOIN ${names.n} root ON root.node_id = a.root_node_id
-            AND root.thread_id = a.thread_id AND root.provider_thread_id = a.provider_thread_id
+            AND root.thread_id = a.thread_id
+            AND COALESCE(root.provider_thread_id, a.provider_thread_id) = a.provider_thread_id
             AND root.kind = 'root_turn'
           WHERE a.status IN ('running', 'completed', 'failed', 'interrupted', 'cancelled', 'superseded')
             AND (json_extract(${json('a')}, '$.nativeThreadId') IN (SELECT value FROM json_each(?))
@@ -375,6 +379,7 @@ function readT3SessionRelationResult(nativeIds, deps = {}) {
       const links = new Map();
       const conflictingThreads = new Set();
       const hasTasks = has('s', ['subagent_id', 'thread_id', 'child_thread_id', 'origin']);
+      const hasRuns = has('r', ['run_id', 'thread_id', 'provider_thread_id']) && has('n', ['run_id']);
       for (let offset = 0; offset < threads.length; offset += QUERY_CHUNK_SIZE) {
         const chunk = threads.slice(offset, offset + QUERY_CHUNK_SIZE);
         // The referenced delegation node is a primary-key lookup, not a scan
@@ -394,7 +399,9 @@ function readT3SessionRelationResult(nativeIds, deps = {}) {
           ${hasTasks ? `LEFT JOIN ${names.s} task ON task.subagent_id = n.node_id` : ''}
           JOIN ${names.n} root ON root.node_id = n.root_node_id
             AND root.kind = 'root_turn' AND root.thread_id = n.thread_id
-          JOIN ${names.p} pp ON pp.provider_thread_id = root.provider_thread_id AND pp.thread_id = n.thread_id
+          ${hasRuns ? `LEFT JOIN ${names.r} run ON run.run_id = root.run_id AND run.thread_id = root.thread_id` : ''}
+          JOIN ${names.p} pp ON pp.thread_id = n.thread_id
+            AND pp.provider_thread_id = ${hasRuns ? 'COALESCE(root.provider_thread_id, run.provider_thread_id)' : 'root.provider_thread_id'}
           JOIN ${names.t} parent ON parent.thread_id = pp.thread_id
           WHERE t.deleted_at IS NULL AND parent.deleted_at IS NULL
             ${hasTasks ? `AND (task.subagent_id IS NULL OR (task.thread_id = n.thread_id AND task.child_thread_id = cp.thread_id))
