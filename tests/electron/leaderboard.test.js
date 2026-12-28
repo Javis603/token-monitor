@@ -971,6 +971,31 @@ test('leaving deletes the account, and a failed request keeps the App signed in'
   assert.deepEqual([store.key, store.state, await board()], ['', null, []]);
 });
 
+test('a live sharing change is reflected even if the initial account read failed', async t => {
+  const { app, store } = await createApp(t, { devices: [] });
+  store.answer = url => url.endsWith('/v1/me') && new Response('', { status: 503 });
+  await app.join();
+  store.answer = null;
+  assert.equal((await app.setShowLive(true)).showLive, true);
+});
+
+test('live sharing follows the committed setting even when the success body is interrupted', async t => {
+  const { app, store, server } = await createApp(t, { devices: [] });
+  await app.join();
+  store.answer = async (url, init) => {
+    const response = await server.appFetch(url, init);
+    assert.ok(response.ok);
+    return new Response('{"showLive":', { status: response.status });
+  };
+  for (const showLive of [true, false]) {
+    assert.equal((await app.setShowLive(showLive)).showLive, showLive);
+    assert.equal((await server.call('GET', '/v1/me', { key: store.key })).body.showLive, showLive);
+  }
+  store.answer = () => new Response('', { status: 503 });
+  await assert.rejects(app.setShowLive(true));
+  assert.equal(app.status().showLive, false);
+});
+
 for (const action of ['leave', 'signOut']) {
   test(`${action} completes local cleanup after a successful DELETE with an unreadable body`, async t => {
     const { app, store, server } = await createApp(t, { devices: [] });

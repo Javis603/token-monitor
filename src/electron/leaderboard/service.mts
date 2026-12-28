@@ -72,7 +72,7 @@ export type ServiceOptions = {
 export type BoardQuery = { period: string; sort: string; scope?: string; offset?: number; refresh?: boolean; following?: number[] };
 export type JoinChoice = { offered: { source: string; local: boolean }[]; excluded?: string[] };
 
-type Account = { status: string; reasons: string[]; showLive: boolean };
+type Account = { status?: string; reasons?: string[]; showLive: boolean };
 /** A request that failed: `status` is missing when the service gave no answer. */
 type Failure = { code?: string; status?: number; retryAfter?: number };
 
@@ -109,7 +109,9 @@ export function createLeaderboardService(options: ServiceOptions) {
   let session = 0;
   let models: { at: number; names: Map<string, string>; keys: Map<string, string> } = { at: 0, names: new Map(), keys: new Map() };
 
-  async function call(path: string, { method = 'GET', body, authorized = true }: { method?: string; body?: object; authorized?: boolean } = {}): Promise<any> {
+  async function call(path: string, { method = 'GET', body, authorized = true, statusOnly = false }: {
+    method?: string; body?: object; authorized?: boolean; statusOnly?: boolean
+  } = {}): Promise<any> {
     const dispatchedAt = now();
     const response = await options.fetch(url + path, {
       // This process decides when to read again; a copy kept by Chromium would mix two builds of the board.
@@ -121,8 +123,8 @@ export function createLeaderboardService(options: ServiceOptions) {
       ...(body ? { body: JSON.stringify(body) } : {})
     });
     if (response.ok) {
-      // Sign-out and account deletion are final once the server acknowledges them.
-      if (method === 'DELETE') {
+      // A committed change can be acknowledged even if its unused body is interrupted.
+      if (statusOnly) {
         void response.body?.cancel().catch(() => {});
         return;
       }
@@ -542,8 +544,8 @@ export function createLeaderboardService(options: ServiceOptions) {
 
     async setShowLive(showLive: boolean) {
       const startedIn = session;
-      await call('/v1/me', { method: 'PATCH', body: { showLive } });
-      if (session === startedIn && account) account = { ...account, showLive };
+      await call('/v1/me', { method: 'PATCH', body: { showLive }, statusOnly: true });
+      if (session === startedIn) account = { ...account, showLive };
       onChange();
       return status();
     },
@@ -555,7 +557,7 @@ export function createLeaderboardService(options: ServiceOptions) {
     async signOut() {
       const startedIn = session;
       try {
-        await call('/v1/token', { method: 'DELETE' });
+        await call('/v1/token', { method: 'DELETE', statusOnly: true });
       } catch (cause) {
         if ((cause as Failure).status !== 401) throw cause;
       }
@@ -572,7 +574,7 @@ export function createLeaderboardService(options: ServiceOptions) {
     async leave() {
       const startedIn = session;
       try {
-        await call('/v1/me', { method: 'DELETE' });
+        await call('/v1/me', { method: 'DELETE', statusOnly: true });
       } catch (cause) {
         if ((cause as Failure).status !== 401) throw cause;
         if (session !== startedIn) return status();

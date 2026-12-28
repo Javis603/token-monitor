@@ -317,7 +317,7 @@
     if (mine?.version > board.version) {
       // Keep the minimum version for the next read, without displaying stale rows.
       const { version, builtAt, people, cache } = mine;
-      return { version, builtAt, people, cache, rows: null, near: [], failed: 'refresh' };
+      return { version, builtAt, people, cache, rows: null, near: [], nearComplete: false, failed: 'refresh' };
     }
     const updated = id && nearbyFromPage(board, id);
     if (updated) return { ...board, near: updated.rows, nearComplete: updated.complete };
@@ -521,6 +521,7 @@
     let ownRowAway = false;
     let boardScroll = 0;
     const boardVisible = () => shown && page === 'board' && !float?.open && !document.hidden && (options.isWindowVisible?.() ?? true);
+    let pendingUpload = 0;
     let checkedUpload = 0;
     let uploadRetryAt = 0;
     /** @type {{ parts: any, line: string, rank: number } | null} The open headline; it stays in place so its number can roll. */
@@ -656,6 +657,7 @@
     function clearBoards() {
       // A late correction must not cross a sign-out, even for the same id.
       boardSession++;
+      pendingUpload = 0;
       checkedUpload = 0;
       uploadRetryAt = 0;
       boards.clear();
@@ -702,9 +704,10 @@
         else if (!more && held.loading === 'more') held.refreshAfterPage = true;
         return;
       }
-      const upload = afterUpload && checkedUpload !== status.lastUploadAt ? status.lastUploadAt : 0;
+      const upload = afterUpload ? pendingUpload : 0;
       if (afterUpload) {
-        checkedUpload = status.lastUploadAt;
+        if (upload) checkedUpload = upload;
+        pendingUpload = 0;
         uploadRetryAt = 0;
       }
       const startedAt = now();
@@ -767,7 +770,8 @@
           // once, without polling a publication already overdue at dispatch.
           const replacement = !more && !refreshed && !afterUpload && held?.rows;
           const expiresAt = board.at + STALE_MS;
-          const crossedExpiry = board.builtAt + STALE_MS > startedAt && startedAt < expiresAt && expiresAt <= now();
+          const sent = Math.min(startedAt, board.cache?.dispatchedAt ?? startedAt);
+          const crossedExpiry = board.builtAt + STALE_MS > sent && sent < expiresAt && expiresAt <= now();
           if (replacement && crossedExpiry && key === boardKey() && boardVisible() && !readingOn()) entry.forceAfterLoad = true;
           if (board.nearPending) {
             // A separate rank must not hold up removals or a queued refresh.
@@ -846,11 +850,12 @@
         if (uploadRetryAt) scheduleUploadCheck(Math.max(0, uploadRetryAt - now()));
         return;
       }
-      // The displayed build can be several publication intervals old.
-      const intervals = Math.floor((status.lastUploadAt - builtAt) / STALE_MS) + 1;
-      const untilBuild = builtAt ? builtAt + intervals * STALE_MS - now() : 0;
-      // Allow the shared five-second cache for a late publication to expire.
-      scheduleUploadCheck(untilBuild > 0 ? untilBuild + RETRY_MS : RANKING_SOON_MS);
+      // A second batch can arrive in the five-second grace period. Check the
+      // first publication on time, then schedule the next from the new board.
+      if (pendingUpload <= builtAt || now() - pendingUpload >= STALE_MS + RETRY_MS) pendingUpload = status.lastUploadAt;
+      const intervals = Math.floor((pendingUpload - builtAt) / STALE_MS) + 1;
+      const untilCheck = builtAt + intervals * STALE_MS + RETRY_MS - now();
+      scheduleUploadCheck(builtAt && untilCheck > 0 ? untilCheck : RANKING_SOON_MS);
     }
 
     /** @param {number} delay */

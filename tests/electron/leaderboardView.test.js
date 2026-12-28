@@ -963,6 +963,33 @@ test('a successful Nearby correction clears a previous list error even if Retry 
   assert.equal(page.rows().length, 99);
 });
 
+test('a failed correction cannot cache an empty neighbourhood as complete for the next publication', async t => {
+  const initialRank = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  let refreshes = 0;
+  const page = await openBoard(t, { me: 80, respond: async ({ scope, refresh, rows }) => {
+    if (scope === 'near' && !refresh) await initialRank.promise;
+    if (scope === 'all' && refresh) {
+      if (++refreshes === 2) await pending.promise;
+      if (refreshes > 1) throw new Error('offline');
+    }
+    const version = refreshes === 0 ? 2 : refreshes === 1 ? 4 : 5;
+    return { version, builtAt: 1e6, rows, people: 120 };
+  } });
+  await page.view.refresh();
+  const refreshing = page.view.refresh();
+  initialRank.resolve();
+  await page.settle();
+  assert.equal(page.rows().length, 0);
+  pending.resolve();
+  await refreshing;
+  const before = page.reads.length;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  await page.settle();
+  assert.deepEqual(page.reads.slice(before), [['all', false], ['near', false]]);
+  assert.match(page.headline.textContent, /leaderboard.gap/);
+});
+
 test('a delayed removal supersedes an intermediate page but never a newer list', async (t) => {
   for (const replay of [3, 5]) {
     const rank = Promise.withResolvers();
@@ -1110,6 +1137,26 @@ test('an upload waits for the next publication even for an existing rank and sto
   assert.equal(page.reads.length, 2);
 });
 
+test('a second upload just after publication keeps the first check and schedules its own', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 2, age: 1_000 });
+  const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
+  const upload = () => page.push({ available: true, phase: 'joined', id: 2, status: 'ok', lastUploadAt: page.time, excluded: [] });
+  page.respond = ({ rows }) => ({ version: page.reads.length + 1, builtAt: page.time - 5_000, rows, people: 120 });
+  upload();
+  await tick(61_000);
+  upload();
+  await tick(2_999);
+  assert.equal(page.reads.length, 1);
+  await tick(1);
+  assert.equal(page.reads.length, 2);
+  await tick(59_999);
+  assert.equal(page.reads.length, 2);
+  await tick(1);
+  await tick(60_000);
+  assert.deepEqual(page.reads, [['all', false], ['all', false], ['all', false]]);
+});
+
 test('a cached ranking only has the remainder of its minute on return', async (t) => {
   const page = await openBoard(t, { age: 59_000 });
   const focus = () => page.document.defaultView.dispatchEvent(new Event('focus'));
@@ -1210,6 +1257,19 @@ test('one upload only checks once even if publication is delayed', async t => {
     await page.settle();
   }
   assert.deepEqual(page.reads, [['all', false], ['all', false]]);
+});
+
+test('a window joining a shared read after its cache deadline refreshes once', async t => {
+  const page = await openBoard(t);
+  page.time += 60_000;
+  page.respond = ({ refresh, rows }) => refresh
+    ? { version: 4, rows: rows.slice(1), builtAt: page.time, people: 119 }
+    : { version: 3, rows, builtAt: page.time - 61_000, people: 120,
+      cache: { dispatchedAt: page.time - 2_000, control: 'public, max-age=1' } };
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  await page.settle();
+  assert.deepEqual(page.reads, [['all', false], ['all', false], ['all', true]]);
+  assert.match(page.rows()[0].textContent, /dev-2/);
 });
 
 test('a return read that crosses its cache deadline checks once before the next periodic refresh', async t => {
