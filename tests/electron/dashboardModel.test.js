@@ -3064,3 +3064,97 @@ test('a missing peer History leaves verified device totals and activity accessib
     assert.equal(view('idle').hero.tokens, 0);
   }
 });
+
+function flowFixture({ live = 0, ended = 0, idle = 0, subagents = [] } = {}) {
+  const session = (key, activityState, extra = {}) => ({
+    key, sessionId: key, title: key, client: 'claude', color: '#d97757', projectLabel: activityState === 'idle' ? 'repo-idle' : `repo-${key}`,
+    totalTokens: 100, activityState, isActive: activityState === 'running', isNativeLocal: true, ...extra
+  });
+  const rows = (state, count) => Array.from({ length: count }, (_, i) => session(`${state}-${i}`, state));
+  const sessions = [...rows('running', live), ...rows('ended', ended), ...rows('idle', idle)];
+  if (subagents.length) {
+    const parent = sessions[0];
+    parent.subagentGroup = true;
+    parent.groupRows = [
+      { ...parent, key: 'main', groupRole: 'main', totalTokens: 40 },
+      ...subagents.map((state, i) => session(`sub-${i}`, state, {
+        groupRole: 'subagent', client: 'codex', color: '#10a37f', projectLabel: parent.projectLabel, totalTokens: 10
+      }))
+    ];
+  }
+  return model.buildTopologyGraph({
+    fleet: { machines: [{ deviceId: 'mac', name: 'Mac', isLocal: true }, { deviceId: 'pc', name: 'PC' }] },
+    sessions
+  });
+}
+
+test('buildTopologyFlowView keeps live and just-finished sessions on their own routes and counts the rest', () => {
+  const graph = flowFixture({ live: 2, ended: 1, idle: 30 });
+  const view = model.buildTopologyFlowView(graph);
+  assert.deepEqual(view.endpoints.map((ep) => ep.id), ['running-0', 'running-1', 'ended-0']);
+  assert.deepEqual(view.hubs.map((hub) => hub.id).sort(), ['ws:repo-ended-0', 'ws:repo-running-0', 'ws:repo-running-1']);
+  assert.deepEqual(view.devices.map((device) => device.id), ['mac']);
+  assert.equal(view.devToHub.length, 3);
+  assert.equal(view.endpoints.some((ep) => ep.compact), false);
+  assert.deepEqual(view.more, { hidden: 30, revealable: 30, live: false, expanded: false });
+  assert.equal(graph.endpoints.length, 33, 'the full topology stays intact');
+
+  const revealed = model.buildTopologyFlowView(graph, { idleLimit: 12 });
+  assert.equal(revealed.endpoints.length, 15);
+  assert.equal(revealed.endpoints.filter((ep) => ep.compact).length, 12, 'revealed idle sessions are one-line cards');
+  assert.deepEqual(revealed.more, { hidden: 18, revealable: 18, live: false, expanded: true });
+});
+
+test('buildTopologyFlowView falls back to recent sessions, and tightens then caps a crowded flow', () => {
+  const quiet = model.buildTopologyFlowView(flowFixture({ idle: 9 }));
+  assert.equal(quiet.endpoints.length, 5);
+  assert.equal(quiet.more.hidden, 4);
+
+  const busy = model.buildTopologyFlowView(flowFixture({ live: 6 }));
+  assert.equal(busy.endpoints.length, 6);
+  assert.ok(busy.endpoints.every((ep) => ep.compact));
+  assert.equal(busy.more.hidden, 0);
+
+  const crowded = model.buildTopologyFlowView(flowFixture({ live: 18, idle: 3 }));
+  assert.equal(crowded.endpoints.length, 16);
+  assert.equal(crowded.more.live, true, 'the hidden rows are not all idle');
+  assert.equal(crowded.more.hidden, 5);
+
+  // Past the topology's own cap the remainder is only in the session list.
+  const all = model.buildTopologyFlowView(flowFixture({ idle: 60 }), { idleLimit: 48 });
+  assert.equal(all.endpoints.length, 40);
+  assert.equal(all.more.revealable, 0);
+  assert.equal(all.more.hidden, 20);
+});
+
+test('buildTopologyFlowView branches subagents off their parent, live ones first', () => {
+  const view = model.buildTopologyFlowView(flowFixture({
+    live: 1, subagents: ['idle', 'running', 'ended', 'idle', 'running']
+  }));
+  assert.deepEqual(view.subagents.map((sub) => [sub.id, sub.isActive]),
+    [['sub-1', true], ['sub-4', true], ['sub-0', false]]);
+  assert.ok(view.subagents.every((sub) => sub.parentId === 'running-0'));
+  assert.deepEqual(view.endToSub.map((edge) => [edge.from, edge.to, edge.active]),
+    [['running-0', 'sub-1', true], ['running-0', 'sub-4', true], ['running-0', 'sub-0', false]]);
+  assert.equal(view.endToSub[0].color, '#10a37f', 'the branch takes the colour of the tool it runs on');
+  assert.equal(view.endpoints[0].hiddenBranches, 2);
+  assert.equal(view.endpoints[0].hiddenBranchesLive, false);
+  assert.equal(view.counts.subagents, 5);
+
+  const many = model.buildTopologyFlowView(flowFixture({ live: 1, subagents: Array(7).fill('running') }));
+  assert.equal(many.subagents.length, 5);
+  assert.equal(many.endpoints[0].hiddenBranchesLive, true);
+
+  const dense = model.buildTopologyFlowView(flowFixture({ live: 6, subagents: ['running', 'idle', 'idle'] }));
+  assert.deepEqual(dense.subagents.map((sub) => sub.id), ['sub-0'], 'a crowded flow folds finished ones');
+
+  const quiet = model.buildTopologyFlowView(flowFixture({ idle: 2, subagents: ['idle'] }));
+  assert.deepEqual(quiet.subagents, [], 'nothing live keeps three columns');
+});
+
+test('alignTopologyBranches pulls branches to their sessions without overlap or leaving the column', () => {
+  assert.deepEqual(model.alignTopologyBranches([10, 40], 100), [10, 40], 'free branches reach their session');
+  assert.deepEqual(model.alignTopologyBranches([30, 10, 60], 100), [20, 20, 60], 'colliding branches meet halfway');
+  assert.deepEqual(model.alignTopologyBranches([-20, 80], 50), [0, 50]);
+  assert.deepEqual(model.alignTopologyBranches([15], -4), [0]);
+});

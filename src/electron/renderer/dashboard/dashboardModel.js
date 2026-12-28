@@ -2875,6 +2875,196 @@
     return flowMode === 'stagger' ? assignTopologyFlowPhases(graph) : graph;
   }
 
+  // Live Flow shows what is moving and grows with it, so its columns never scroll.
+  const FLOW_LIVE_LIMIT = 16;
+  const FLOW_RECENT_LIMIT = 5;
+  const FLOW_TOOL_LIMIT = 8;
+  const FLOW_FULL_CARD_LIMIT = 5;
+  const FLOW_HUB_CARD_LIMIT = 7;
+  const FLOW_SUBAGENT_LIMIT = 5;
+  const FLOW_SUBAGENT_DENSE_LIMIT = 3;
+  const FLOW_FINISHED_SUBAGENT_ROWS = 3;
+
+  /**
+   * Live subagents come first; finished ones only fill a few rows left over, and
+   * none in a crowded flow.
+   *
+   * @param {any} endpoint
+   * @param {boolean} dense
+   */
+  function flowSubagents(endpoint, dense) {
+    const limit = dense ? FLOW_SUBAGENT_DENSE_LIMIT : FLOW_SUBAGENT_LIMIT;
+    const rows = endpoint.raw?.subagentGroup === true && Array.isArray(endpoint.raw.groupRows)
+      ? endpoint.raw.groupRows.filter((/** @type {any} */ row) => row.groupRole === 'subagent')
+      : [];
+    const live = rows.filter((/** @type {any} */ row) => row.isActive);
+    const finished = rows.filter((/** @type {any} */ row) => !row.isActive);
+    const shown = live.slice(0, limit);
+    if (!dense) shown.push(...finished.slice(0, Math.max(0, FLOW_FINISHED_SUBAGENT_ROWS - shown.length)));
+    return {
+      total: rows.length,
+      shown,
+      hidden: rows.length - shown.length,
+      hiddenLive: live.length > limit
+    };
+  }
+
+  /**
+   * Narrows the full topology to what Live Flow draws: live and just-finished
+   * sessions on their own routes, with subagents branching off their parent.
+   * With nothing live it falls back to the most recent sessions. `idleLimit`
+   * reveals that many more sessions in place.
+   *
+   * @param {any} graph
+   * @param {{ idleLimit?: number }} [options]
+   */
+  function buildTopologyFlowView(graph, options = {}) {
+    const allDevices = graph?.devices || [];
+    const allHubs = graph?.hubs || [];
+    const allEndpoints = graph?.endpoints || [];
+    const allDevToHub = graph?.devToHub || [];
+    const allHubToEnd = graph?.hubToEnd || [];
+    const extra = Math.max(0, Math.floor(n(options.idleLimit)));
+    const sessionMode = graph?.mode !== 'tools';
+
+    const live = sessionMode ? allEndpoints.filter((/** @type {any} */ ep) => ep.isActive || ep.activityState === 'ended') : [];
+    const primary = live.length > 0
+      ? live.slice(0, FLOW_LIVE_LIMIT)
+      : allEndpoints.slice(0, sessionMode ? FLOW_RECENT_LIMIT : FLOW_TOOL_LIMIT);
+    const primaryIds = new Set(primary.map((/** @type {any} */ ep) => ep.id));
+    const rest = allEndpoints.filter((/** @type {any} */ ep) => !primaryIds.has(ep.id));
+    const dense = sessionMode && primary.length > FLOW_FULL_CARD_LIMIT;
+
+    /** @type {any[]} */
+    const subagents = [];
+    /** @type {any[]} */
+    const endToSub = [];
+    let subagentTotal = 0;
+    const endpoints = [...primary, ...rest.slice(0, extra)].map((/** @type {any} */ ep) => {
+      const compact = primaryIds.has(ep.id) ? dense : true;
+      if (live.length === 0 || !primaryIds.has(ep.id)) return { ...ep, compact, branches: 0, hiddenBranches: 0 };
+      const branch = flowSubagents(ep, dense);
+      subagentTotal += branch.total;
+      // A card fed by several workspaces has no phase of its own; follow a live route in.
+      const flowPhase = ep.flowPhase
+        ?? allHubToEnd.find((/** @type {any} */ edge) => edge.to === ep.id && edge.active)?.flowPhase ?? 0;
+      for (const row of branch.shown) {
+        const id = String(row.key);
+        subagents.push({
+          id,
+          parentId: ep.id,
+          title: String(row.title || row.sessionId || row.key),
+          client: String(row.client || ''),
+          clientLabel: String(row.clientLabel || ''),
+          projectLabel: String(row.projectLabel || ''),
+          latestModel: String(row.latestModel || ''),
+          modelLabel: String(row.modelLabel || row.latestModel || ''),
+          reasoningEffort: row.reasoningEffort,
+          iconClass: String(row.iconClass || ''),
+          color: String(row.color || ep.color),
+          totalTokens: Math.max(0, n(row.totalTokens)),
+          costUsd: Math.max(0, n(row.costUsd)),
+          unpricedTokens: Math.max(0, n(row.unpricedTokens)),
+          activityState: String(row.activityState || 'idle'),
+          isActive: Boolean(row.isActive),
+          context: row.context || null,
+          deviceId: '',
+          flowPhase,
+          raw: row
+        });
+        endToSub.push({
+          id: `e2s:${ep.id}->${id}`,
+          from: ep.id,
+          to: id,
+          share: ep.totalTokens > 0 ? Math.min(1, Math.max(0, n(row.totalTokens)) / ep.totalTokens) : 0,
+          active: Boolean(row.isActive),
+          liveRate: row.isActive ? 1 : 0,
+          color: String(row.color || ep.color),
+          flowPhase
+        });
+      }
+      return {
+        ...ep, compact, branches: branch.shown.length,
+        hiddenBranches: branch.hidden, hiddenBranchesLive: branch.hiddenLive
+      };
+    });
+    const endpointIds = new Set(endpoints.map((/** @type {any} */ ep) => ep.id));
+
+    const hubToEnd = allHubToEnd.filter((/** @type {any} */ edge) => endpointIds.has(edge.to));
+    const hubIds = new Set(hubToEnd.map((/** @type {any} */ edge) => edge.from));
+    // A workspace can be live through a device whose sessions are not listed here.
+    for (const hub of allHubs) if (hub.activeSessionCount > 0) hubIds.add(hub.id);
+    let hubs = allHubs.filter((/** @type {any} */ hub) => hubIds.has(hub.id));
+    if (!sessionMode || hubs.length === 0) {
+      hubs = allHubs.slice(0, sessionMode ? FLOW_RECENT_LIMIT : FLOW_TOOL_LIMIT + extra);
+    }
+    const shownHubIds = new Set(hubs.map((/** @type {any} */ hub) => hub.id));
+    const routes = new Set(hubToEnd.flatMap((/** @type {any} */ edge) =>
+      (edge.deviceIds || []).map((/** @type {string} */ deviceId) => `${deviceId}->${edge.from}`)));
+    const routeless = !sessionMode || endpoints.length === 0;
+    const devToHub = allDevToHub.filter((/** @type {any} */ edge) => shownHubIds.has(edge.to)
+      && (routeless || edge.active || routes.has(`${edge.from}->${edge.to}`)));
+
+    const deviceIds = new Set([
+      ...devToHub.map((/** @type {any} */ edge) => edge.from),
+      ...endpoints.flatMap((/** @type {any} */ ep) => ep.memberDeviceIds || []),
+      ...allDevices.filter((/** @type {any} */ device) => device.activeSessionCount > 0
+        || device.liveTokPerSec > 0 || device.activeToolColors?.length > 0).map((/** @type {any} */ device) => device.id)
+    ]);
+    let devices = allDevices.filter((/** @type {any} */ device) => deviceIds.has(device.id));
+    if (devices.length === 0) devices = allDevices.slice(0, FLOW_RECENT_LIMIT);
+
+    const totals = {
+      devices: Math.max(devices.length, n(graph?.totals?.devices)),
+      hubs: Math.max(hubs.length, n(graph?.totals?.hubs)),
+      endpoints: Math.max(endpoints.length, n(graph?.totals?.endpoints))
+    };
+    return {
+      ...graph,
+      devices,
+      hubs: hubs.length > FLOW_HUB_CARD_LIMIT && sessionMode
+        ? hubs.map((/** @type {any} */ hub) => ({ ...hub, compact: true })) : hubs,
+      endpoints,
+      subagents,
+      devToHub,
+      hubToEnd: hubToEnd.filter((/** @type {any} */ edge) => shownHubIds.has(edge.from)),
+      endToSub,
+      counts: { ...graph?.counts, devices: devices.length, hubs: hubs.length, endpoints: endpoints.length, subagents: subagentTotal },
+      totals,
+      more: {
+        // Sessions this view leaves out, and how many of those it can still reveal.
+        hidden: totals.endpoints - endpoints.length,
+        revealable: allEndpoints.length - endpoints.length,
+        live: live.length > FLOW_LIVE_LIMIT && extra < live.length - FLOW_LIVE_LIMIT,
+        expanded: endpoints.length > primary.length
+      }
+    };
+  }
+
+  /**
+   * How far each packed branch moves down to sit closest to its session without
+   * reordering or overlapping: branches that would collide share their mean shift.
+   *
+   * @param {number[]} wanted shift that would centre each branch on its session
+   * @param {number} room free space below the packed column
+   */
+  function alignTopologyBranches(wanted, room) {
+    /** @type {{ sum: number, count: number }[]} */
+    const blocks = [];
+    for (const shift of wanted) {
+      let block = { sum: shift, count: 1 };
+      let previous = blocks.at(-1);
+      while (previous && previous.sum / previous.count > block.sum / block.count) {
+        block = { sum: previous.sum + block.sum, count: previous.count + block.count };
+        blocks.pop();
+        previous = blocks.at(-1);
+      }
+      blocks.push(block);
+    }
+    return blocks.flatMap(({ sum, count }) =>
+      Array(count).fill(Math.max(0, Math.min(Math.max(0, room), sum / count))));
+  }
+
   /** @param {any} exact @param {any} history */
   function mergeFixedPeriodAccounting(exact, history) {
     const merged = { ...exact };
@@ -3341,6 +3531,8 @@
     buildWorkspaceList,
     buildLiveVelocityModel,
     buildTopologyGraph,
+    buildTopologyFlowView,
+    alignTopologyBranches,
     isometricHeatmapSvg,
     buildActivityInsights,
     buildDailyLedger,

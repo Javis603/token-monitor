@@ -1053,7 +1053,6 @@ html.native-high-contrast .dash-stage {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  overflow: hidden;
   background: transparent;
   border: none;
 }
@@ -1065,9 +1064,28 @@ html.native-high-contrast .dash-stage {
   display: grid;
   grid-template-columns: minmax(0, 0.95fr) minmax(0, 0.98fr) minmax(0, 1.18fr);
   column-gap: clamp(32px, 4.2vw, 60px);
-  align-items: center;
   width: 100%;
   min-height: 214px;
+}
+
+/* Subagents take a fourth column, only while a shown session has some. */
+.dash-topo-canvas.has-branches {
+  grid-template-columns: minmax(0, 0.82fr) minmax(0, 0.84fr) minmax(0, 1.24fr) minmax(0, 1fr);
+  column-gap: clamp(26px, 3vw, 48px);
+}
+
+/* Sessions keep an even rhythm; layoutTopologyBranches() slides each branch
+   from the top of its own column towards the session it belongs to. */
+.dash-topo-col-list[data-topo-col="subagents"] {
+  row-gap: 12px;
+  margin-block: 0 auto;
+}
+
+.topo-branch {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
 }
 
 .dash-topo-links,
@@ -1086,10 +1104,7 @@ html.native-high-contrast .dash-stage {
   z-index: 2;
   display: flex;
   flex-direction: column;
-  gap: 0;
   min-width: 0;
-  min-height: 0;
-  max-height: 318px;
 }
 
 .dash-topo-col-head {
@@ -1106,33 +1121,22 @@ html.native-high-contrast .dash-stage {
   opacity: 0.72;
 }
 
-.dash-topo-col-scroll {
-  flex: 1 1 auto;
-  min-height: 0;
-  max-height: 292px;
+.dash-topo-col-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  overflow-y: auto;
-  scrollbar-width: none;
-  padding: 6px 8px;
-  margin-inline: -8px;
-}
-.dash-topo-col-scroll::-webkit-scrollbar {
-  display: none;
+  row-gap: 8px;
+  margin-block: auto;
+  padding: 6px 0;
 }
 
-.dash-topo-col-scroll.has-bottom-fade,
 .dash-velocity-models.has-bottom-fade {
   -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent 100%);
   mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent 100%);
 }
-.dash-topo-col-scroll.has-top-fade,
 .dash-velocity-models.has-top-fade {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 100%);
   mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 100%);
 }
-.dash-topo-col-scroll.has-top-fade.has-bottom-fade,
 .dash-velocity-models.has-top-fade.has-bottom-fade {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
   mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
@@ -1254,6 +1258,10 @@ html.native-high-contrast .dash-stage {
   animation-name: topoSweepArrive;
 }
 
+.topo-node--subagent .topo-sweep-gradient {
+  animation-name: topoSweepBranch;
+}
+
 .topo-node:hover,
 .topo-node[data-related="true"] {
   border-color: rgba(var(--line-rgb), 0.22);
@@ -1313,12 +1321,75 @@ html.native-high-contrast .dash-stage {
 }
 
 .dash-topo-canvas[data-focus="true"] .topo-edge:not([data-related="true"]) {
-  opacity: calc(var(--edge-vis, 1) * 0.12);
+  opacity: 0.12;
 }
 
 .dash-topo-canvas[data-focus="true"] .topo-edge[data-related="true"] .topo-edge-base {
   stroke-opacity: 0.86;
   stroke-width: 2.1px;
+}
+
+.dash-topo-canvas[data-focus="true"] .topo-branch-more {
+  opacity: 0.24;
+}
+
+/* A crowded flow keeps every session in view as one-line cards. */
+.topo-node.is-compact {
+  padding-block: 5px;
+}
+
+.topo-node.is-compact > .topo-node-sub,
+.topo-node.is-compact > .topo-mini-bar {
+  display: none;
+}
+
+.topo-node--subagent {
+  padding: 4px 9px;
+  border-radius: 8px;
+}
+
+.topo-node--subagent .topo-node-title,
+.topo-node--subagent .topo-node-val {
+  font-size: calc(10.5px * var(--ui-text-scale, 1));
+}
+
+.topo-node--subagent.is-finished {
+  opacity: 0.56;
+}
+
+.topo-branch-more {
+  padding-inline: 9px;
+  font-size: calc(10px * var(--ui-text-scale, 1));
+  color: var(--readable-muted, var(--muted));
+  font-variant-numeric: tabular-nums;
+  transition: opacity 180ms ease;
+}
+
+.dash-topo-more {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  padding-top: 8px;
+}
+
+.dash-topo-reveal {
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  box-shadow: inset 0 0 0 1px rgba(var(--line-rgb), 0.18);
+  color: var(--readable-muted, var(--muted));
+  font: inherit;
+  font-size: calc(11px * var(--ui-text-scale, 1));
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease;
+}
+
+.dash-topo-reveal:hover {
+  background: rgba(var(--overlay-rgb), 0.06);
+  color: var(--text);
 }
 
 .topo-node-top {
@@ -1368,6 +1439,13 @@ html.native-high-contrast .dash-stage {
   color: var(--readable-muted, var(--muted));
   font-variant-numeric: tabular-nums;
   min-width: 0;
+}
+
+.topo-node-sub-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
 }
 
 .topo-node-sub-text {
@@ -1595,9 +1673,14 @@ html.native-high-contrast .dash-stage {
 .topo-node--endpoint .topo-port--in.is-live {
   animation: topoPortArrive var(--topo-dur) ease-in-out var(--topo-phase-offset) infinite both;
 }
+.topo-node--endpoint .topo-port--out.is-live {
+  animation: topoPortBranchOut var(--topo-dur) ease-in-out var(--topo-phase-offset) infinite both;
+}
+.topo-node--subagent .topo-port--in.is-live {
+  animation: topoPortBranchIn var(--topo-dur) ease-in-out var(--topo-phase-offset) infinite both;
+}
 
 .topo-edge {
-  opacity: var(--edge-vis, 1);
   transition: opacity 180ms ease;
 }
 
@@ -1609,11 +1692,6 @@ html.native-high-contrast .dash-stage {
 .topo-node.has-split-flow .topo-device-edge,
 .topo-node.has-split-flow .topo-port.is-live {
   animation: none;
-}
-
-.topo-edge.is-offscreen {
-  opacity: 0;
-  visibility: hidden;
 }
 
 .topo-edge-base {
@@ -1652,6 +1730,13 @@ html.native-high-contrast .dash-stage {
   88% { transform: translateX(calc(-74% * 9 / 14)); opacity: var(--sweep-peak); }
   96% { transform: translateX(calc(-24% * 9 / 14)); opacity: var(--sweep-peak); }
   100% { transform: translateX(calc(-4% * 9 / 14)); opacity: 0; }
+}
+
+@keyframes topoSweepBranch {
+  0%, 30% { transform: translateX(calc(-92% * 9 / 14)); opacity: 0; }
+  34% { transform: translateX(calc(-74% * 9 / 14)); opacity: var(--sweep-peak); }
+  44% { transform: translateX(calc(-24% * 9 / 14)); opacity: var(--sweep-peak); }
+  50%, 100% { transform: translateX(calc(-4% * 9 / 14)); opacity: 0; }
 }
 
 @keyframes topoWorkspaceSweep {
@@ -1713,6 +1798,36 @@ html.native-high-contrast .dash-stage {
     box-shadow: 0 0 3px 0 color-mix(in srgb, var(--node-accent, var(--success, #34d399)) 28%, transparent);
   }
   84% {
+    transform: translateY(-50%) scale(1.36);
+    background: color-mix(in srgb, var(--node-accent, var(--success, #34d399)) 36%, #ffffff 64%);
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--node-accent, var(--success, #34d399)) 26%, transparent),
+      0 0 10px 1px color-mix(in srgb, var(--node-accent, var(--success, #34d399)) 76%, transparent);
+  }
+}
+
+@keyframes topoPortBranchOut {
+  0%, 2%, 16%, 100% {
+    transform: translateY(-50%) scale(1);
+    background: var(--node-accent, var(--success, #34d399));
+    box-shadow: 0 0 3px 0 color-mix(in srgb, var(--node-accent, var(--success, #34d399)) 28%, transparent);
+  }
+  8% {
+    transform: translateY(-50%) scale(1.36);
+    background: color-mix(in srgb, var(--node-accent, var(--success, #34d399)) 36%, #ffffff 64%);
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--node-accent, var(--success, #34d399)) 26%, transparent),
+      0 0 10px 1px color-mix(in srgb, var(--node-accent, var(--success, #34d399)) 76%, transparent);
+  }
+}
+
+@keyframes topoPortBranchIn {
+  0%, 25%, 38%, 100% {
+    transform: translateY(-50%) scale(1);
+    background: var(--node-accent, var(--success, #34d399));
+    box-shadow: 0 0 3px 0 color-mix(in srgb, var(--node-accent, var(--success, #34d399)) 28%, transparent);
+  }
+  30% {
     transform: translateY(-50%) scale(1.36);
     background: color-mix(in srgb, var(--node-accent, var(--success, #34d399)) 36%, #ffffff 64%);
     box-shadow:
@@ -3206,6 +3321,16 @@ body.flat .dash-drawer {
   pointer-events: none;
 }
 
+/* Four columns next to the quotas card: give the names back what padding takes. */
+@media (max-width: 1100px) {
+  .dash-topo-canvas.has-branches {
+    column-gap: 22px;
+  }
+  .has-branches .topo-node {
+    padding-inline: 8px;
+  }
+}
+
 /* Responsive Stacking at Narrow Widths */
 @media (max-width: 960px) {
   .dash-hero-band,
@@ -3213,7 +3338,8 @@ body.flat .dash-drawer {
   .dash-lower-band {
     grid-template-columns: minmax(0, 1fr);
   }
-  .dash-topo-canvas {
+  .dash-topo-canvas,
+  .dash-topo-canvas.has-branches {
     column-gap: 24px;
   }
   .dash-quotas-viewport {
@@ -3288,6 +3414,7 @@ body.flat .dash-drawer {
   .dash-ledger-row[data-day],
   .dash-legend-row,
   .topo-node[data-topo-kind],
+  .dash-topo-reveal,
   .dash-drawer-back,
   .dash-drawer-member-row
 ):focus-visible {
