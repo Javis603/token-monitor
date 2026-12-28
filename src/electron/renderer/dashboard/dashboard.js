@@ -2905,13 +2905,16 @@ function topologyBranchHtml(ep, subagents, stagger) {
   return `<div class="topo-branch" data-branch-of="${escapeHtml(ep.id)}" data-key="branch:${escapeHtml(ep.id)}">${chips}${more}</div>`;
 }
 
-function topologyMoreHtml(graph) {
-  const { hidden, revealable, live, expanded } = graph.more;
+function topologyMoreHtml(graph, hiddenConversations) {
+  const { revealable, live, expanded } = graph.more;
   const isSessionMode = graph.mode === 'sessions';
+  // Agree with the column head, which leaves automated groups out, unless they are all that is left.
+  const idleOnly = isSessionMode && !live && hiddenConversations !== 0;
+  const hidden = hiddenConversations || graph.more.hidden;
   const button = (action, label) => `<button type="button" class="dash-topo-reveal" data-topo-more="${action}">${escapeHtml(label)}</button>`;
   const buttons = [];
   if (revealable > 0) {
-    buttons.push(button('reveal', t(isSessionMode && !live ? 'dashboard.topology.moreIdle' : 'dashboard.topology.more', { count: hidden })));
+    buttons.push(button('reveal', t(idleOnly ? 'dashboard.topology.moreIdle' : 'dashboard.topology.more', { count: hidden })));
   } else if (hidden > 0 && isSessionMode) {
     buttons.push(button('list', t('dashboard.topology.moreInList', { count: hidden })));
   }
@@ -3075,7 +3078,7 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
     + `<div class="dash-topo-col"><div class="dash-topo-col-head"><span>${escapeHtml(endColTitle)}</span><span>${escapeHtml(endColCount)}</span></div>`
     + `<div class="dash-topo-col-list" data-topo-col="endpoints">${endsHtml || ghostEndpoint}</div></div>`
     + (branched ? `<div class="dash-topo-col"><div class="dash-topo-col-head"><span>${escapeHtml(t('dashboard.topology.colSubagents'))}</span><span>${graph.counts.subagents}</span></div><div class="dash-topo-col-list" data-topo-col="subagents">${branchesHtml}</div></div>` : '')
-    + `</div>${topologyMoreHtml(graph)}`, () => {
+    + `</div>${topologyMoreHtml(graph, summary ? Math.max(0, summary.conversations - shownConversations) : undefined)}`, () => {
     if (!existingCanvas || revealed) return;
     // Start from where the cards are drawn now, then drop any slide still in
     // flight so the new one measures untransformed targets.

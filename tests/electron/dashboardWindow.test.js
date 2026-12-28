@@ -3691,6 +3691,28 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
   context.renderTopology(syntheticOverview, false, { [localDeviceId]: { speed: 150, idle: true } });
   assert.match(topology.innerHTML, /class="topo-live-rate is-rate is-idle">150 tok\/s/);
 
+  // The button counts the conversations the column head counts, not the review groups beside them.
+  const moreButton = (conversations) => {
+    const [endpoint] = overview.topology.endpoints;
+    const idle = { isActive: false, activityState: 'idle', groupKind: '', groupCount: 0 };
+    const review = { ...endpoint, ...idle, id: 'review', groupKind: 'background-review', groupCount: 3 };
+    const others = Array.from({ length: conversations }, (_, i) => ({ ...endpoint, ...idle, id: `idle-${i}` }));
+    const live = { ...endpoint, isActive: true, groupKind: '', groupCount: 0 };
+    const endpoints = [live, ...others, review];
+    const translate = context.t;
+    context.t = (key, values) => (key.startsWith('dashboard.topology.more') ? `${key}:${values.count}` : translate(key, values));
+    context.renderTopology({
+      ...overview,
+      sessionSummary: { ...overview.sessionSummary, conversations: conversations + 1 },
+      topology: { ...overview.topology, endpoints, totals: { ...overview.topology.totals, endpoints: endpoints.length } }
+    });
+    context.t = translate;
+    return /data-topo-more="reveal">([^<]*)</.exec(topology.innerHTML)[1];
+  };
+  assert.equal(moreButton(3), 'dashboard.topology.moreIdle:3');
+  assert.match(topology.innerHTML, /colSessions<\/span><span>1\/4<\/span>/);
+  assert.equal(moreButton(0), 'dashboard.topology.more:1', 'a review group alone is not an idle conversation');
+
   const emptyFlow = {
     hero: { accountingStatus: 'ready', tokens: 0 },
     topology: {
