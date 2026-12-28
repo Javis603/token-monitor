@@ -3,8 +3,8 @@
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const test = require('node:test');
-const { deviceSource, markSent, planUpload } = require('../../src/electron/leaderboard/payload.mts');
 const { leaderboardHistoryState, resolveLeaderboardDevices } = require('../../src/electron/historySource');
+const { buildDay, deviceSource, markSent, planUpload } = require('../../src/electron/leaderboard/payload.mts');
 const { createLeaderboardService } = require('../../src/electron/leaderboard/service.mts');
 const { ORIGIN, createService, load } = require('../helpers/leaderboard');
 
@@ -17,10 +17,13 @@ const historyDay = (date, tokens, model = 'gpt-6.1-sol') => ({
 const deviceHistory = (deviceId, ...daily) => ({ deviceId, displayName: `${deviceId} name`, historyAvailable: true, history: { daily } });
 
 // The App's service talking to the real leaderboard code, with a scripted browser.
-async function createApp(t, { devices, browser, prices = {}, key = '' } = {}) {
+async function createApp(t, { devices, browser, prices = {}, key = '', previous } = {}) {
   // Noon on this computer, so 23 December is today in every time zone.
-  const server = await createService(t, { now: new Date(2026, 11, 23, 12).toISOString() });
-  const store = { key, state: null, devices, deviceId: 'laptop', requests: [], reads: [], lookups: [], finish: finishInBrowser };
+  const server = previous?.server ?? await createService(t, { now: new Date(2026, 11, 23, 12).toISOString() });
+  const store = {
+    key: previous?.store.key ?? key, state: previous?.store.state ?? null,
+    devices, deviceId: 'laptop', requests: [], reads: [], lookups: [], finish: finishInBrowser
+  };
   const timers = new Map();
   let nextTimer = 1;
   async function finishInBrowser(url, user = { id: 1, login: 'ann', name: 'Ann' }) {
@@ -250,12 +253,46 @@ test('signed-out following includes the global headline and loads the selected a
   assert.equal(store.reads.length, 2);
 });
 
-test('only a return refresh asks for an uncached ranking', async (t) => {
+test('opening a profile after deletion cannot join a response captured before deletion', async t => {
+  const { app, server, store } = await createApp(t);
+  const source = deviceSource('desktop');
+  const key = await server.join(3, 'dev', source);
+  const { day } = require('../helpers/leaderboard');
+  await server.upload(key, [{ id: source, days: [day('2026-12-23', { codex: 100 }, { 'gpt-5': 100 })] }]);
+  const captured = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  store.answer = async (url, init) => {
+    store.answer = null;
+    const response = await server.appFetch(url, init);
+    captured.resolve();
+    await release.promise;
+    return response;
+  };
+  const first = app.person(3);
+  await captured.promise;
+  assert.equal((await server.call('DELETE', '/v1/me', { key })).body.deleted, true);
+  const second = app.person(3);
+  release.resolve();
+  await assert.rejects(second, { status: 404, code: 'not_found' });
+  assert.equal((await first).login, 'dev');
+  assert.deepEqual(store.reads, ['/v1/profiles/3', '/v1/profiles/3']);
+});
+
+test('sequential reads use the cache unless explicitly refreshed', async (t) => {
   const { app, store } = await createApp(t);
   const request = { period: 'month', sort: 'tokens' };
   await app.board(request);
   await app.board({ ...request, refresh: true });
   assert.deepEqual(store.reads.map(path => new URL(path, ORIGIN).searchParams.get('refresh')), [null, '1']);
+});
+
+test('invalid JSON rejects a successful board read and preserves HTTP errors', async (t) => {
+  const { app, store } = await createApp(t);
+  const query = { period: 'month', sort: 'tokens' };
+  store.answer = () => new Response('{"rows":');
+  await assert.rejects(app.board(query), SyntaxError);
+  store.answer = () => new Response('Busy', { status: 503, headers: { 'retry-after': '60' } });
+  await assert.rejects(app.board(query), { status: 503, code: 'unavailable', retryAfter: 60 });
 });
 
 test('a list older than the own place is read again from the same ranking', async (t) => {
@@ -269,15 +306,45 @@ test('a list older than the own place is read again from the same ranking', asyn
   // The cache in front of the service still holds the list from before this person joined.
   store.answer = (url) => (url.endsWith('&offset=0') && !url.includes('refresh=1') ? Response.json(old) : null);
   store.reads = [];
-  const board = await app.board({ period: 'month', sort: 'tokens' });
+  const { withNearby } = require('../../src/electron/renderer/leaderboardView');
+  const query = { period: 'month', sort: 'tokens' };
+  const read = async () => withNearby(await app.board(query), app.status().id,
+    () => app.board({ ...query, refresh: true }), refresh => app.board({ ...query, scope: 'near', refresh }));
+  const board = await read();
   assert.deepEqual([board.people, board.rows.map(row => row.login), board.near.map(row => row.login)], [1, ['ann'], ['ann']]);
   assert.equal(store.reads.length, 3);
   assert.ok(board.version > old.version);
   assert.match(store.reads.at(-1), /refresh=1/);
   store.answer = null;
   store.reads = [];
-  await app.board({ period: 'month', sort: 'tokens' });
-  assert.equal(store.reads.length, 2, 'nothing is read twice when both agree');
+  assert.deepEqual((await read()).near, board.near);
+  assert.equal(store.reads.length, 1, 'the first page already contains this person');
+});
+
+test('a Nearby 404 after removal refreshes the older list before confirming absence', async (t) => {
+  const { app, server, store, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 1000))] });
+  await app.join();
+  await runTimer();
+  await server.rebuild();
+  const query = { period: 'month', sort: 'tokens' };
+  const old = await app.board(query);
+  const id = app.status().id;
+  await server.review(id, 'hide');
+  const { withNearby } = require('../../src/electron/renderer/leaderboardView');
+  const read = () => withNearby({ ...old, rows: [] }, id,
+    () => app.board({ ...query, refresh: true }), refresh => app.board({ ...query, scope: 'near', refresh }));
+  store.reads = [];
+  const result = await read();
+  assert.ok(result.version > old.version);
+  assert.equal(result.people, 0);
+  assert.deepEqual(result.near, []);
+  assert.equal(result.nearComplete, true);
+  assert.equal(store.reads.length, 2);
+  assert.match(store.reads.at(-1), /refresh=1/);
+  for (const payload of [{ error: 'not_ranked' }, { error: 'missing', version: old.version }]) {
+    store.answer = () => Response.json(payload, { status: 404 });
+    assert.equal((await read()).nearFailed, true);
+  }
 });
 
 test('a day synced without token types says so, with the cost the App shows', async (t) => {
@@ -462,6 +529,56 @@ test('a stale Hub copy at startup cannot shrink local history and trigger review
   assert.equal(uploads().at(-1).body.sources[0].days[0].tools.codex[0], 8e9);
 });
 
+test('leaderboard groups CC Mirror variants without guessing from product names or changing device history', () => {
+  const ids = ['cc-mirror/kimi-code', 'cc-mirror/codex.test', 'cc-mirror-demo', 'kimi', 'codex',
+    'antigravity-extension', 'private-claude-proxy', 'cc-mirror/'];
+  const day = historyDay('2026-09-01', ids.length * 100);
+  day.perClient = Object.fromEntries(ids.map(id => [id, { tokens: 100, messages: 1, ...PARTS }]));
+  const original = structuredClone(day);
+  const { tools } = buildDay(day, model => model);
+  assert.deepEqual(Object.fromEntries(Object.entries(tools).map(([id, row]) => [id, row[0]])),
+    { claude: 300, kimi: 100, codex: 100, antigravity: 100, other: 200 });
+  assert.deepEqual(day, original);
+});
+
+test('startup replaces a previously uploaded other row when device history still has the tool IDs', async (t) => {
+  const day = historyDay('2026-09-01', 600);
+  const usage = { tokens: 100, messages: 1, cost: 0.1, ...PARTS };
+  const devices = (perClient) => [deviceHistory('laptop', { ...day, perClient }, historyDay('2026-12-23', 200))];
+  // Reproduce the previous payload and saved hashes, including the unchanged day.
+  const previous = await createApp(t, { devices: devices({
+    claude: usage, other: { tokens: 500, messages: 5, cost: 0.5, outputTokens: 50, cacheReadTokens: 250, unclassifiedTokens: 0 }
+  }) });
+  await previous.app.join();
+  await previous.runTimer();
+  const before = (await previous.server.call('GET', '/v1/profiles/1')).body;
+  assert.equal(before.tools.find(row => row.name === 'other').tokens, 500);
+  previous.app.stop();
+  previous.server.advance(300);
+  const { app, store, server, runTimer } = await createApp(t, { previous, devices: devices({
+    claude: usage, 'cc-mirror/private-kimi': usage, 'antigravity-cli': usage,
+    micode: usage, kilocode: usage, 'private-claude-proxy': usage
+  }) });
+  app.start();
+  await runTimer();
+  const uploads = () => store.requests.filter(request => request.path === '/v1/usage');
+  assert.equal(uploads().length, 1);
+  const { days } = uploads()[0].body.sources[0];
+  assert.deepEqual(days.map(row => row.date), [day.date]);
+  assert.deepEqual(days[0].tools.claude, [200, 20, 100, 0, 0, 200000, 2]);
+  assert.deepEqual(Object.keys(days[0].tools), ['antigravity', 'claude', 'kilo', 'mimo', 'other']);
+  assert.deepEqual((await app.preview())[0].daily[0], days[0]);
+  const profile = (await server.call('GET', '/v1/profiles/1')).body;
+  assert.deepEqual(profile.totals, before.totals);
+  await server.rebuild();
+  const { rows } = (await server.call('GET', '/v1/tools?period=all')).body;
+  assert.deepEqual(Object.fromEntries(rows.map(row => [row.name, row.tokens])),
+    { antigravity: 100, claude: 200, codex: 200, kilo: 100, mimo: 100, other: 100 });
+  app.usageChanged();
+  await runTimer();
+  assert.equal(uploads().length, 1);
+});
+
 test('only changed days are sent, at the pace the service asks for', async (t) => {
   const today = historyDay('2026-12-23', 200);
   const { app, store, waits, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-22', 1000), today)] });
@@ -480,6 +597,7 @@ test('only changed days are sent, at the pace the service asks for', async (t) =
   app.usageChanged();
   await runTimer();
   assert.deepEqual(uploads()[1].body.sources[0].days.map(day => day.date), ['2026-12-23']);
+  assert.deepEqual(store.reads.filter(path => /^\/v1\/(board|people)\?/.test(path)), []);
 });
 
 test('opening the board uploads early, but never within a minute of the last upload', async (t) => {
@@ -827,6 +945,17 @@ test('joining without a device that signed in itself does the same', async (t) =
   assert.deepEqual([await status(keys.desktop), await status(keys.tablet), await status(store.key)], [401, 200, 200]);
 });
 
+test('a null upload error still respects Retry-After and a revoked key', async (t) => {
+  const { app, store, waits, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200))] });
+  await app.join();
+  store.answer = url => url.endsWith('/v1/usage') && Response.json(null, { status: 429, headers: { 'retry-after': '120' } });
+  await runTimer();
+  assert.deepEqual([app.status().error, waits()], ['', [120_000]]);
+  store.answer = url => url.endsWith('/v1/usage') && Response.json(null, { status: 401 });
+  await runTimer();
+  assert.deepEqual([app.status().phase, store.key, waits()], ['signed_out', '', []]);
+});
+
 test('failures back off without losing usage, and a revoked key asks for a new sign-in', async (t) => {
   const { app, server, store, waits, runTimer, board } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200))] });
   await app.join();
@@ -980,6 +1109,48 @@ test('leaving deletes the account, and a failed request keeps the App signed in'
   assert.equal((await app.leave()).phase, 'out');
   assert.deepEqual([store.key, store.state, await board()], ['', null, []]);
 });
+
+test('a live sharing change is reflected even if the initial account read failed', async t => {
+  const { app, store } = await createApp(t, { devices: [deviceHistory('laptop')] });
+  store.answer = url => url.endsWith('/v1/me') && new Response('', { status: 503 });
+  await app.join();
+  store.answer = null;
+  assert.equal((await app.setShowLive(true)).showLive, true);
+});
+
+test('live sharing follows the committed setting even when the success body is interrupted', async t => {
+  const { app, store, server } = await createApp(t, { devices: [deviceHistory('laptop')] });
+  await app.join();
+  store.answer = async (url, init) => {
+    const response = await server.appFetch(url, init);
+    assert.ok(response.ok);
+    return new Response('{"showLive":', { status: response.status });
+  };
+  for (const showLive of [true, false]) {
+    assert.equal((await app.setShowLive(showLive)).showLive, showLive);
+    assert.equal((await server.call('GET', '/v1/me', { key: store.key })).body.showLive, showLive);
+  }
+  store.answer = () => new Response('', { status: 503 });
+  await assert.rejects(app.setShowLive(true));
+  assert.equal(app.status().showLive, false);
+});
+
+for (const action of ['leave', 'signOut']) {
+  test(`${action} completes local cleanup after a successful DELETE with an unreadable body`, async t => {
+    const { app, store, server } = await createApp(t, { devices: [deviceHistory('laptop')] });
+    await app.join();
+    store.answer = async (url, init) => {
+      assert.equal(init.method, 'DELETE');
+      const response = await server.appFetch(url, init);
+      assert.ok(response.ok);
+      return new Response('{"ok":', { status: response.status });
+    };
+    const status = await app[action]();
+    assert.equal(status.phase, action === 'leave' ? 'out' : 'signed_out');
+    assert.equal(store.key, '');
+    assert.equal(store.state === null, action === 'leave');
+  });
+}
 
 test('a late answer about an earlier membership leaves the one joined meanwhile alone', async (t) => {
   const { app, server, store } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200))] });
@@ -1168,4 +1339,14 @@ test('signing in with another account under a new Device ID leaves its other com
   await runTimer();
   assert.deepEqual([(await board())[0].tokens, (await server.call('GET', '/v1/me', { key: other })).status], [900, 200]);
   assert.equal(app.status().id, 2);
+});
+
+test('the renderer receives the remaining HTTP lifetime of a cached ranking', async t => {
+  const { app, store } = await createApp(t);
+  store.answer = url => Response.json({ builtAt: 100, version: 1, rows: [] },
+    { headers: { 'cache-control': url.includes('refresh=1') ? 'no-store' : 'public, max-age=60, stale-if-error=0', age: '55' } });
+  const query = { period: 'month', sort: 'tokens' };
+  const { boardFreshFrom } = require('../../src/electron/renderer/leaderboardView');
+  assert.equal(boardFreshFrom(await app.board(query), 45100) + 60000, 50100);
+  assert.equal(boardFreshFrom(await app.board({ ...query, refresh: true }), 45100) + 60000, 60100);
 });

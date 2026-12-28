@@ -27,6 +27,7 @@ function resolveSqlite(deps = {}) {
 
 const titleCache = new Map();
 const recentTurnCache = new Map();
+const retainedTurnsByAnchor = new WeakMap();
 const conversationTurnCache = new Map();
 const STEP_DONE = 3;
 
@@ -204,21 +205,39 @@ function catalogTime(value) {
   return typeof value === 'string' ? Date.parse(value.replace(' ', 'T')) : NaN;
 }
 
+const subagentColumns = ['parent_conversation_id', 'agent_name'];
+
+function isCatalogSubagent(row) {
+  return subagentColumns.some((column) => typeof row[column] === 'string' && row[column].trim());
+}
+
 function readTurn(row) {
-  const inputAt = catalogTime(row.last_user_input_time);
-  if (row.status === 'CASCADE_RUN_STATUS_RUNNING') {
-    return { turnEnded: false, inputAt: inputAt > 0 ? inputAt : 0 };
+  const inputAt = Math.max(0, catalogTime(row.last_user_input_time) || 0);
+  const isSubagent = isCatalogSubagent(row);
+  // Copies of a subagent can disagree on whether there was a user prompt.
+  // Compare their status by catalog modification time and keep inputAt separate.
+  const modifiedAt = isSubagent ? catalogTime(row.last_modified_time) : NaN;
+  const observedAt = modifiedAt > 0 ? modifiedAt : inputAt;
+  const idle = row.status === 'CASCADE_RUN_STATUS_IDLE';
+  if (row.status === 'CASCADE_RUN_STATUS_RUNNING' || (idle && isSubagent && row.not_fully_idle === 1 && observedAt > 0)) {
+    return { turnEnded: false, inputAt, observedAt };
   }
-  // The catalog also contains idle conversations that have never had a local
-  // turn. Antigravity stores a year-1 timestamp when it has no user input.
-  if (row.status === 'CASCADE_RUN_STATUS_IDLE' && row.not_fully_idle === 0 && inputAt > 0) {
-    return { turnEnded: true, inputAt };
+  if (idle && row.not_fully_idle === 0 && observedAt > 0) {
+    return { turnEnded: true, inputAt, observedAt };
   }
   return null;
 }
 
 function rememberTurn(turns, id, turn) {
-  if (turn && turn.inputAt > (turns.get(id)?.inputAt ?? -1)) turns.set(id, turn);
+  if (!turn) return;
+  const previous = turns.get(id);
+  if (!previous) {
+    turns.set(id, turn);
+    return;
+  }
+  // A newer status can lack a prompt timestamp still present in another catalog.
+  const status = turn.observedAt > previous.observedAt ? turn : previous;
+  turns.set(id, { ...status, inputAt: Math.max(previous.inputAt, turn.inputAt) });
 }
 
 function canReadTurns(dbPath) {
@@ -228,39 +247,52 @@ function canReadTurns(dbPath) {
 // Anchored scans only reload today's usage. A resumed conversation can still
 // have all its tokens in earlier days, so query running rows and recent idle updates
 // instead of looking up every historical session on each watch tick.
-function readRecentTurns(home, deps, now) {
+function readRecentTurns(home, deps, now, anchor) {
   const turns = new Map();
   const sqlite = resolveSqlite(deps);
   if (typeof sqlite?.DatabaseSync !== 'function') return turns;
   const since = now - RUNNING_WINDOW_MS;
+  const previousTurns = retainedTurnsByAnchor.get(anchor);
+  const unreadableTurns = new Map();
   for (const dbPath of antigravityConversationSummaryCandidates({ home, env: deps.env, antigravityAcpPaths: deps.antigravityAcpPaths })) {
     if (!canReadTurns(dbPath)) continue;
     const stamp = databaseStamp(dbPath);
-    if (!stamp) continue;
     let cached = recentTurnCache.get(dbPath);
-    if (cached?.stamp !== stamp || cached.since > since) {
+    let readable = Boolean(stamp);
+    if (readable && (cached?.stamp !== stamp || cached.since > since)) {
       let db;
       try {
         db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+        const columns = new Set(db.prepare('PRAGMA table_info(conversation_summaries)').all().map((column) => column.name));
+        const fields = ['conversation_id', 'status', 'not_fully_idle', 'last_user_input_time', 'last_modified_time',
+          ...subagentColumns.filter((column) => columns.has(column))];
         const rows = db.prepare(`
-          SELECT conversation_id, status, not_fully_idle, last_user_input_time, last_modified_time
+          SELECT ${fields.join(', ')}
           FROM conversation_summaries
           WHERE status = 'CASCADE_RUN_STATUS_RUNNING'
             OR julianday(last_user_input_time) >= julianday(?1)
-            OR (status = 'CASCADE_RUN_STATUS_IDLE' AND not_fully_idle = 0
+            OR (status = 'CASCADE_RUN_STATUS_IDLE' AND not_fully_idle IN (0, 1)
               AND julianday(last_modified_time) >= julianday(?1))
         `).all({ '?1': new Date(since).toISOString() });
         cached = { stamp, since, rows };
         recentTurnCache.set(dbPath, cached);
       } catch (_) {
-        // Older schemas and temporarily unreadable catalogs have no reading.
-        continue;
+        readable = false;
       } finally {
         try { db?.close(); } catch (_) { /* A failed read must not fail collection. */ }
       }
     }
-    for (const row of cached.rows) {
+    for (const row of cached?.rows || []) {
       const turn = readTurn(row);
+      if (!readable) {
+        // Keep a recent status only if it was already confirmed for this anchor.
+        const previous = previousTurns?.get(row.conversation_id);
+        if (previous && turn && turn.turnEnded === previous.turnEnded
+          && turn.observedAt === previous.observedAt && turn.observedAt >= since && isCatalogSubagent(row)) {
+          rememberTurn(unreadableTurns, row.conversation_id, { ...turn, inputAt: 0 });
+        }
+        continue;
+      }
       // RUNNING can reach the catalog before either timestamp updates. The
       // displayed state still expires based on the session's activity time.
       if (turn && (!turn.turnEnded || turn.inputAt >= since || catalogTime(row.last_modified_time) >= since)) {
@@ -268,6 +300,11 @@ function readRecentTurns(home, deps, now) {
       }
     }
   }
+  // A cached status fills a gap only when no readable catalog reports a turn.
+  for (const [id, turn] of unreadableTurns) {
+    if (!turns.has(id)) turns.set(id, turn);
+  }
+  if (anchor) retainedTurnsByAnchor.set(anchor, turns);
   return turns;
 }
 
@@ -312,7 +349,7 @@ function readSummaries(dbPath, sqlite, wantedIds) {
     }
 
     const optional = [
-      'parent_conversation_id', 'agent_name', 'status', 'not_fully_idle', 'last_user_input_time'
+      ...subagentColumns, 'status', 'not_fully_idle', 'last_user_input_time', 'last_modified_time'
     ].filter((name) => columns.has(name));
     let stmt = null;
     let parentLinkStmt = null;

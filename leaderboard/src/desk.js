@@ -8,7 +8,7 @@ import { removeFromBoards } from './boards.js';
 import { HttpError } from './http.js';
 import { BASE_STYLE, MARK, escape, htmlResponse } from './pages.js';
 import { loadPrices } from './prices.js';
-import { HIGH_TOTAL_TOKENS, MAX_DAY_OUTPUT, MAX_DAY_TOKENS } from './review.js';
+import { HIGH_TOTAL_TOKENS, MAX_DAY_OUTPUT, MAX_DAY_TOKENS, surgeBaseline } from './review.js';
 import { parseRows } from './upload.js';
 import { addDays, localDay, mergeRows, summarize } from './usage.js';
 
@@ -44,8 +44,7 @@ function explain(reason, days) {
   const { tokens, output } = days.find(day => day.date === detail) || { tokens: 0, output: 0 };
   if (kind === 'output') return [when, output > MAX_DAY_OUTPUT ? `輸出 ${compact(output)}，超過單日上限 ${compact(MAX_DAY_OUTPUT)}` : `輸出佔 ${percent(output, tokens || 1)}，一般遠低於一半`];
   if (kind === 'surge') {
-    const earlier = days.filter(day => day.date < detail).map(day => day.tokens).sort((a, b) => a - b);
-    const usual = earlier[Math.floor(earlier.length / 2)];
+    const usual = surgeBaseline(days, detail);
     return [when, `用了 ${compact(tokens)}${usual ? `，約為平日 ${compact(usual)} 的 ${compact(tokens / usual)} 倍` : ''}`];
   }
   return [when, tokens > MAX_DAY_TOKENS ? `用了 ${compact(tokens)}，超過單日上限 ${compact(MAX_DAY_TOKENS)}` : `曾超過單日上限，之後已更正為 ${compact(tokens)}`];

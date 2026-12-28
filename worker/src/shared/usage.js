@@ -173,15 +173,25 @@ function applyNativeSessionId(target, source) {
 }
 
 const conflictingT3Identities = new WeakSet();
+function t3ThreadIdValue(value) {
+  return typeof value === 'string' && value.length <= 1024 && /^[a-z0-9][a-z0-9:%_.-]*$/i.test(value) ? value : '';
+}
+
+// t3ParentThreadId names the delegating thread on another device. It belongs
+// to t3ThreadId, so either one conflicting discards both.
 function applyT3ThreadId(target, source) {
-  const id = typeof source.t3ThreadId === 'string'
-    && source.t3ThreadId.length <= 1024 && /^[a-z0-9][a-z0-9:%_.-]*$/i.test(source.t3ThreadId)
-    ? source.t3ThreadId : '';
+  const id = t3ThreadIdValue(source.t3ThreadId);
   if (!id || conflictingT3Identities.has(target)) return;
-  if (target.t3ThreadId && target.t3ThreadId !== id) {
+  const parentId = t3ThreadIdValue(source.t3ParentThreadId);
+  if ((target.t3ThreadId && target.t3ThreadId !== id)
+    || (parentId && target.t3ParentThreadId && target.t3ParentThreadId !== parentId)) {
     delete target.t3ThreadId;
+    delete target.t3ParentThreadId;
     conflictingT3Identities.add(target);
-  } else target.t3ThreadId = id;
+    return;
+  }
+  target.t3ThreadId = id;
+  if (parentId && parentId !== id) target.t3ParentThreadId = parentId;
 }
 
 // Object spreads retain this local provenance. JSON and structured clone omit
@@ -2534,6 +2544,8 @@ function deltaValue(base, fresh, anchor, key) {
       delete result.parentClient;
       delete result.t3ParentLink;
       applyParentLink(result, base?.parentSessionId ? base : fresh || {});
+      // Likewise a delegating thread belongs to the App identity it came with.
+      if (base?.t3ThreadId && !base.t3ParentThreadId && fresh?.t3ThreadId !== base.t3ThreadId) delete result.t3ParentThreadId;
       const freshModelAt = timestampMs(fresh?.lastUsedAt);
       const retainedModelAt = timestampMs(base?.lastUsedAt);
       if (freshModelAt < retainedModelAt) {

@@ -412,6 +412,7 @@ test('leaderboard diagnostics only qualify a record from the current collector',
     onRecord(record) { context.lastCollectedDevice = record; }
   }, {
     createUsageRuntime(options) {
+      if (options.invalid) throw new Error('invalid scan settings');
       deliveries.push(options);
       context.latestUsageHost = { getDiagnostics: () => scan, stop() {} };
       return context.latestUsageHost;
@@ -437,6 +438,12 @@ test('leaderboard diagnostics only qualify a record from the current collector',
   deliveries[0].onUpdate(full, 'late');
   assert.equal(state(), 'loading', 'old complete record stays display-only until replacement publishes');
   deliveries[1].onUpdate(full, 'startup');
+  assert.equal(state(), 'ready');
+
+  context.usageConfigForMode = () => ({ invalid: true });
+  assert.throws(() => context.applyUsageRuntimeForMode(), /invalid scan settings/);
+  assert.deepEqual(transitions, ['loading', 'loading'], 'rollback also replaces the collector');
+  deliveries[2].onUpdate(full, 'startup');
   assert.equal(state(), 'ready');
 });
 

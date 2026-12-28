@@ -69,10 +69,12 @@ export type ServiceOptions = {
   clearTimer?: (timer: any) => void;
 };
 
-export type BoardQuery = { period: string; sort: string; scope?: string; offset?: number; refresh?: boolean; following?: number[] };
+export type BoardQuery = {
+  period: string; sort: string; scope?: string; offset?: number; refresh?: boolean; following?: number[];
+};
 export type JoinChoice = { offered: { source: string; local: boolean }[]; excluded?: string[] };
 
-type Account = { status: string; reasons: string[]; showLive: boolean };
+type Account = { status?: string; reasons?: string[]; showLive: boolean };
 /** A request that failed: `status` is missing when the service gave no answer. */
 type Failure = { code?: string; status?: number; retryAfter?: number };
 
@@ -109,7 +111,9 @@ export function createLeaderboardService(options: ServiceOptions) {
   let session = 0;
   let models: { at: number; names: Map<string, string>; keys: Map<string, string> } = { at: 0, names: new Map(), keys: new Map() };
 
-  async function call(path: string, { method = 'GET', body, authorized = true }: { method?: string; body?: object; authorized?: boolean } = {}): Promise<any> {
+  async function call(path: string, { method = 'GET', body, authorized = true, statusOnly = false }: {
+    method?: string; body?: object; authorized?: boolean; statusOnly?: boolean
+  } = {}): Promise<any> {
     const response = await options.fetch(url + path, {
       // This process decides when to read again; a copy kept by Chromium would mix two builds of the board.
       method, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -119,9 +123,21 @@ export function createLeaderboardService(options: ServiceOptions) {
       },
       ...(body ? { body: JSON.stringify(body) } : {})
     });
-    const payload = await response.json().catch(() => ({}));
-    if (response.ok) return payload;
+    if (response.ok) {
+      // A committed change can be acknowledged even if its unused body is interrupted.
+      if (statusOnly) {
+        void response.body?.cancel().catch(() => {});
+        return;
+      }
+      const payload = await response.json();
+      if (payload?.version !== undefined) {
+        payload.cache = { control: response.headers.get('cache-control'), age: response.headers.get('age') };
+      }
+      return payload;
+    }
+    const payload = (await response.json().catch(() => null)) ?? {};
     throw Object.assign(new Error(`Leaderboard ${response.status}`), {
+      publication: payload.error === 'not_ranked' ? { version: payload.version, builtAt: payload.builtAt, people: payload.people } : undefined,
       code: payload.error || 'unavailable', status: response.status, retryAfter: Number(response.headers.get('retry-after')) || 0
     });
   }
@@ -383,34 +399,29 @@ export function createLeaderboardService(options: ServiceOptions) {
       clearTimer(timer);
     },
 
-    /**
-     * One page of the public board. The first page also carries this person's own
-     * row with its neighbours, once they are ranked.
-     */
+    /** One public list. The view requests neighbours only if it needs them. */
     async board({ period, sort, scope = 'all', offset = 0, refresh = false, following = [] }: BoardQuery) {
       const base = { period: String(period), sort: String(sort), ...(refresh ? { refresh: '1' } : {}) };
-      const read = (path: string, query: Record<string, string>) =>
-        call(`${path}?${new URLSearchParams({ ...base, ...query })}`, { authorized: false });
-      const id = key && status().id;
-      const list = (query: Record<string, string> = {}) => read('/v1/board', { offset: String(offset), ...query });
-      const place = (query: Record<string, string> = {}) => read('/v1/board', { near: String(id), ...query })
-        .catch(error => { if (error.status === 404) return null; throw error; });
-      const near = id && !offset ? place() : null;
-      let [page, mine] = await Promise.all([
-        scope === 'near' ? near : scope === 'following' ? read('/v1/people', { ids: following.join(',') }) : list(),
-        near
-      ]);
-      // Pages and neighbourhoods have separate cache entries. A removal
-      // can change their version even when the build time is identical.
-      if (scope === 'all' && page && mine && page.version !== mine.version) {
-        if (page.version < mine.version) page = await list({ refresh: '1' });
-        else mine = await place({ refresh: '1' });
-        if (mine && page.version !== mine.version) mine = null;
+      const read = (path: string, query: Record<string, string>) => {
+        const address = `${path}?${new URLSearchParams({ ...base, ...query })}`;
+        return call(address, { authorized: false });
+      };
+      if (scope === 'following') return read('/v1/people', { ids: following.join(',') });
+      if (scope === 'near') {
+        const id = key && status().id;
+        if (!id) return { rows: [] };
+        return read('/v1/board', { near: String(id) }).catch(error => {
+          const { publication } = error;
+          if (error.status === 404 && Number.isSafeInteger(publication?.version) && publication.version >= 0) {
+            return { ...publication, rows: [] };
+          }
+          throw error;
+        });
       }
-      return { version: page?.version, builtAt: page?.builtAt || mine?.builtAt || 0, rows: page?.rows || [], people: page?.people || mine?.people || 0, tokens: page?.tokens || 0, cost: page?.cost || 0, near: mine?.rows || [] };
+      return read('/v1/board', { offset: String(offset) });
     },
 
-    person: (id: number) => call(`/v1/profiles/${id}`, { authorized: false }),
+    person: (id: number, refresh = false) => call(`/v1/profiles/${id}${refresh ? '?refresh=1' : ''}`, { authorized: false }),
 
     /** Exactly what joining would send for each device, for the person to check first. */
     async preview() {
@@ -525,8 +536,8 @@ export function createLeaderboardService(options: ServiceOptions) {
 
     async setShowLive(showLive: boolean) {
       const startedIn = session;
-      await call('/v1/me', { method: 'PATCH', body: { showLive } });
-      if (session === startedIn && account) account = { ...account, showLive };
+      await call('/v1/me', { method: 'PATCH', body: { showLive }, statusOnly: true });
+      if (session === startedIn) account = { ...account, showLive };
       onChange();
       return status();
     },
@@ -538,7 +549,7 @@ export function createLeaderboardService(options: ServiceOptions) {
     async signOut() {
       const startedIn = session;
       try {
-        await call('/v1/token', { method: 'DELETE' });
+        await call('/v1/token', { method: 'DELETE', statusOnly: true });
       } catch (cause) {
         if ((cause as Failure).status !== 401) throw cause;
       }
@@ -555,7 +566,7 @@ export function createLeaderboardService(options: ServiceOptions) {
     async leave() {
       const startedIn = session;
       try {
-        await call('/v1/me', { method: 'DELETE' });
+        await call('/v1/me', { method: 'DELETE', statusOnly: true });
       } catch (cause) {
         if ((cause as Failure).status !== 401) throw cause;
         if (session !== startedIn) return status();

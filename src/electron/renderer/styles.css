@@ -13036,6 +13036,7 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-foot > p { margin: 0; }
 .leaderboard-line,
 .leaderboard-notice { margin: 6px 0 0; color: var(--readable-muted); font-size: 0.75rem; line-height: 1.55; }
+.leaderboard-cost { font-variant-numeric: tabular-nums; }
 .leaderboard-notice { color: var(--text); }
 .leaderboard-panel {
   position: relative;
@@ -13080,6 +13081,8 @@ button[data-icon=""]::before { content: none; }
   margin-inline: -10px;
   padding-inline: 10px;
   overflow: hidden auto;
+  /* Keep the rank at the same offset when placeholders become real rows. */
+  overflow-anchor: none;
   scrollbar-width: none;
 }
 .leaderboard-list::-webkit-scrollbar { display: none; }
@@ -13157,6 +13160,7 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-more { height: 1px; }
 .leaderboard-empty { margin: 28px 0 12px; color: var(--muted); font-size: 0.75rem; line-height: 1.55; text-align: center; }
 .leaderboard-list .leaderboard-retry { display: block; margin: 0 auto; }
+.leaderboard-list .leaderboard-retry.is-sticky { position: sticky; bottom: 8px; z-index: 1; background: rgb(var(--glass-rgb)); }
 .leaderboard-head { display: flex; align-items: center; justify-content: space-between; min-height: 28px; font-size: 0.75rem; }
 .leaderboard-panel .leaderboard-head .back-home-button { font-size: 0.75rem; }
 .leaderboard-updated { color: var(--muted); font-size: 0.6875rem; }
@@ -13185,8 +13189,7 @@ button[data-icon=""]::before { content: none; }
 :is(.leaderboard-bar, .leaderboard-sent-row) > .dot { justify-self: center; }
 .leaderboard-bar u { height: 5px; overflow: hidden; border-radius: 3px; background: rgba(var(--overlay-rgb), 0.08); }
 .leaderboard-bar u i { display: block; height: 100%; border-radius: 3px; background: color-mix(in srgb, var(--leaderboard-tool) 58%, light-dark(#a0a0a0, var(--text))); }
-.leaderboard-who > span { display: flex; flex-wrap: wrap; gap: 0 10px; }
-.leaderboard-panel .leaderboard-github { display: inline-flex; align-items: center; gap: 5px; padding: 0; color: inherit; font: inherit; }
+.leaderboard-panel .leaderboard-github { display: inline-flex; justify-self: start; align-items: center; gap: 5px; padding: 0; color: inherit; font: inherit; }
 .leaderboard-panel .leaderboard-github:hover { color: var(--text); }
 .leaderboard-github .about-settings-github-mark { width: 12px; height: 12px; }
 .leaderboard-heatmap .heat { cursor: pointer; transition: opacity 0.2s; }

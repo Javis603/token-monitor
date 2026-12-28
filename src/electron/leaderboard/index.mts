@@ -101,7 +101,7 @@ export function connectLeaderboard({ url, userData, fetch: request, ipcMain, ope
       void service.uploadSoon();
     },
     board: (query: BoardQuery) => service?.board(query),
-    person: (id) => isAccountId(id) ? service?.person(id) : undefined,
+    person: (id, refresh) => isAccountId(id) ? service?.person(id, refresh === true) : undefined,
     avatar: (id) => avatar(request, id),
     openProfile: (login) => {
       const profile = githubProfileUrl(login);
