@@ -1473,6 +1473,33 @@ test('dashboard refresh button reuses native stationary spinner markup and invok
   assert.equal(attrs.get('aria-label'), 'refreshButton.label');
 });
 
+test('a summed subagent card lights up with the link that reaches it', () => {
+  const js = read('src/electron/renderer/dashboard/dashboard.js');
+  const source = /function topologyFoldHtml\([\s\S]*?\n\}\n[\s\S]*?function topologySubagentFoldHtml\([\s\S]*?\n\}\n/.exec(js)[0];
+  const foldHtml = new Function('escapeHtml', 'formatCompact', 't', 'displayColor', 'topologySweepHtml', `${source}\nreturn topologySubagentFoldHtml;`)(
+    String, String, (key) => key, String, '');
+  const model = require('../../src/electron/renderer/dashboard/dashboardModel');
+  const row = (key, projectLabel, extra = {}) => ({
+    key, sessionId: key, title: key, client: 'claude', color: '#d97757', projectLabel, totalTokens: 10,
+    activityState: 'running', isActive: true, isNativeLocal: true, ...extra
+  });
+  // The conversation runs in two workspaces, so its own card has no single phase.
+  const view = model.buildTopologyFlowView(model.buildTopologyGraph({
+    fleet: { machines: [{ deviceId: 'mac', name: 'Mac', isLocal: true }] },
+    sessions: [row('a', 'website', {
+      subagentGroup: true,
+      groupRows: [row('a-main', 'website', { groupRole: 'main' }),
+        ...Array.from({ length: 13 }, (_, i) => row(`a-${i}`, i % 2 ? 'docs' : 'website', { groupRole: 'subagent' }))]
+    }), row('b', 'api')]
+  }, { flowMode: 'stagger', workspaceFlowOffsets: new Map() }));
+  const [session] = view.endpoints;
+  const link = view.endToSub.find((edge) => edge.to === 'more:a');
+  assert.equal(session.flowPhase, null);
+  assert.equal(link.flowPhase, -1.5);
+  assert.match(foldHtml(session, true), /data-flow-phase="-1\.5"/);
+  assert.match(foldHtml(session, false), /data-flow-phase="0"/, 'in sync mode every card shares one cycle');
+});
+
 test('new list rows fade in one after another, and Live Flow counts each column on its own', () => {
   const js = read('src/electron/renderer/dashboard/dashboard.js');
   const source = /const LIST_MOVE = [\s\S]*?\n\}\n(?=\nlet statCardMeasureCanvas)/.exec(js)[0];

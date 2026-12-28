@@ -2916,7 +2916,7 @@ function topologySubagentFoldHtml(ep, stagger) {
     `<span class="topo-fold-device device-kind-icon device-kind-${escapeHtml(device.deviceKind)}" role="img" aria-label="${escapeHtml(device.name)}"></span>`).join('');
   return topologyFoldHtml({
     kind: 'subagent', id: `more:${ep.id}`, port: `sub:more:${ep.id}`, action: 'finished', label, tokens: ep.foldedTokens, helpers,
-    live: live > 0 ? { accent: displayColor(ep.color || '#6ab4f0'), phase: stagger ? Number(ep.flowPhase || 0) : 0 } : null
+    live: live > 0 ? { accent: displayColor(ep.color || '#6ab4f0'), phase: stagger ? Number(ep.foldedPhase || 0) : 0 } : null
   });
 }
 

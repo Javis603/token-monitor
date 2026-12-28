@@ -3095,6 +3095,7 @@
         branches: shown.length + (folded.length ? 1 : 0),
         foldedBranches: folded.length,
         foldedLive: foldedLive.length,
+        foldedPhase: flowPhase,
         foldedHelpers: [...new Set(foldedLive.map(helperOf).filter(Boolean))],
         foldedTokens: folded.reduce((/** @type {number} */ sum, /** @type {any} */ row) => sum + Math.max(0, n(row.totalTokens)), 0)
       };
