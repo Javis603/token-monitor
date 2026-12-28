@@ -343,6 +343,21 @@ test('a Windows projects path finds its profile whatever its case', () => {
   assert.deepEqual(targets('linux', 'PROJECTS'), [path.join(profile, 'PROJECTS', 'sessions')]);
 });
 
+for (const [platform, name] of [['darwin', 'projects'], ['win32', 'Projects']]) {
+  test(`a ${platform} profile whose config dir is itself named ${name} keeps its own registry`, async (t) => {
+    const f = fixture(t);
+    f.write({ status: 'busy', pidDomain: platform });
+    const profile = path.join(f.home, 'work', name);
+    fs.mkdirSync(path.join(profile, 'sessions'), { recursive: true });
+    fs.writeFileSync(path.join(profile, 'sessions', '1234.json'), JSON.stringify({
+      ...JSON.parse(fs.readFileSync(path.join(f.root, '1234.json'), 'utf8')), sessionId: 'second-session'
+    }));
+    const options = { ...f.options, platform, customScanPaths: { claude: [profile] } };
+    assert.deepEqual(activity.activityWatchTargets(options).map((row) => row.target), [f.root, path.join(profile, 'sessions')]);
+    assert.ok((await activity.readSessionActivity(null, options)).has('second-session'));
+  });
+}
+
 test('a missing extra profile leaves the primary registry readable', async (t) => {
   const f = fixture(t);
   f.write();
