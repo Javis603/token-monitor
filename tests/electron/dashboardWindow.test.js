@@ -3668,6 +3668,12 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
   assert.match(topology.innerHTML, /data-port="end-out:[^"]+"/);
   assert.match(topology.innerHTML, /class="topo-branch"[^>]*><div class="topo-node topo-node--subagent is-active"[^>]*data-topo-id="claude:child-s".*Child Helper/);
   assert.doesNotMatch(topology.innerHTML, />(low|medium)<\/span>/);
+  assert.doesNotMatch(topology.innerHTML, /topo-remote/);
+  const branch = context.topologyBranchHtml({ id: 'p', hiddenBranches: 0 }, [
+    { id: 'here', parentId: 'p', title: 'Here', isActive: true, remoteDevice: null },
+    { id: 'there', parentId: 'p', title: 'There', isActive: true, remoteDevice: { id: 'pc', name: 'PC', deviceKind: 'desktop' } }
+  ], false);
+  assert.match(branch, /data-topo-id="here".*class="topo-remote".*device-kind-desktop.*>PC<.*data-topo-id="there"/);
   assert.match(topology.innerHTML, /1 background runs/);
   // An automated group reports its run count where conversations show context,
   // and the session column counts conversations only.

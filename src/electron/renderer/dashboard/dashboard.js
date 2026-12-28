@@ -2140,11 +2140,13 @@ function replaySessionStateChanges(container, previousStates) {
 function sessionRowParts(s, overview) {
   const showDevice = overview?.fleet?.isFleetMode && state.selectedDeviceId === 'all';
   const metaParts = [];
-  if (showDevice && (s.deviceName || s.sourceDevice?.name)) {
-    const devIcon = s.deviceKind
-      ? `<span class="dash-session-dev-icon device-kind-icon device-kind-${escapeHtml(s.deviceKind)}" aria-hidden="true"></span>`
+  // A conversation with subagents on other devices still began on one: its main row comes first.
+  const from = (s.subagentGroup && s.groupRows?.[0]) || s;
+  if (showDevice && (from.deviceName || from.sourceDevice?.name)) {
+    const devIcon = from.deviceKind
+      ? `<span class="dash-session-dev-icon device-kind-icon device-kind-${escapeHtml(from.deviceKind)}" aria-hidden="true"></span>`
       : '';
-    metaParts.push(`${devIcon}<span>${escapeHtml(s.deviceName || s.sourceDevice?.name)}</span>`);
+    metaParts.push(`${devIcon}<span>${escapeHtml(from.deviceName || from.sourceDevice?.name)}</span>`);
   }
   if (s.projectLabel) metaParts.push(`<span>${escapeHtml(s.projectLabel)}</span>`);
   const modelText = s.modelLabel || s.latestModel;
@@ -2685,6 +2687,7 @@ function showTopologyTooltip(kind, id, anchorEl) {
     if (node.activeSessionCount > 0) meta.push(t('dashboard.fleet.activeAgents', { count: node.activeSessionCount }));
   } else if (kind === 'subagent') {
     meta.push(t('sessions.subagent'));
+    if (node.remoteDevice) meta.push(node.remoteDevice.name);
     if (node.clientLabel) meta.push(node.clientLabel);
     if (node.projectLabel) meta.push(node.projectLabel);
   } else if (endpoint && graph.mode === 'sessions') {
@@ -2883,7 +2886,8 @@ function topologyNodeMotions(root) {
 
 // One session's subagents. Branches keep the session order, so links never cross.
 function topologyBranchHtml(ep, subagents, stagger) {
-  const chips = subagents.filter((sub) => sub.parentId === ep.id).map((sub) => {
+  const rows = subagents.filter((sub) => sub.parentId === ep.id);
+  const chipsFor = (deviceId) => rows.filter((sub) => (sub.remoteDevice?.id ?? '') === deviceId).map((sub) => {
     const accent = displayColor(sub.color || '#6ab4f0');
     const iconHtml = sub.iconClass
       ? `<span class="dash-session-brand row-icon ${escapeHtml(sub.iconClass)}" aria-hidden="true"></span>`
@@ -2899,10 +2903,16 @@ function topologyBranchHtml(ep, subagents, stagger) {
       + (sub.isActive ? topologySweepHtml : '')
       + `</div>`;
   }).join('');
+  // A subagent on another device says where it runs; the device column says where work began.
+  const helpers = new Map(rows.filter((sub) => sub.remoteDevice).map((sub) => [sub.remoteDevice.id, sub.remoteDevice]));
+  const frames = Array.from(helpers.values(), (device) =>
+    `<div class="topo-remote" data-key="remote:${escapeHtml(device.id)}"><div class="topo-remote-head">`
+    + `<span class="device-kind-icon device-kind-${escapeHtml(device.deviceKind)}" aria-hidden="true"></span><span>${escapeHtml(device.name)}</span></div>`
+    + `${chipsFor(device.id)}</div>`).join('');
   const more = ep.hiddenBranches > 0
     ? `<div class="topo-branch-more">${escapeHtml(t(ep.hiddenBranchesLive ? 'dashboard.topology.moreSubagents' : 'dashboard.topology.moreFinished', { count: ep.hiddenBranches }))}</div>`
     : '';
-  return `<div class="topo-branch" data-branch-of="${escapeHtml(ep.id)}" data-key="branch:${escapeHtml(ep.id)}">${chips}${more}</div>`;
+  return `<div class="topo-branch" data-branch-of="${escapeHtml(ep.id)}" data-key="branch:${escapeHtml(ep.id)}">${chipsFor('')}${frames}${more}</div>`;
 }
 
 function topologyMoreHtml(graph) {
@@ -3739,6 +3749,7 @@ function drawerGroupMembers(session) {
     const title = row.title !== session.projectLabel && row.title;
     const metadata = [
       !commonDay && days[index],
+      row.deviceName !== rows[0].deviceName && row.deviceName,
       row.projectLabel !== session.projectLabel && row.projectLabel,
       !commonModel && model(row)
     ].filter(label => label && label !== title);

@@ -59,12 +59,20 @@ function t3AccountingClient(driver, instanceId, bindings) {
     : (Object.hasOwn(DRIVER_CLIENTS, driver) ? DRIVER_CLIENTS[driver] : null);
 }
 
+// The App identity and the thread another device delegated it from are one fact.
+function copyT3Identity(target, source) {
+  target.t3ThreadId = source.t3ThreadId;
+  if (source.t3ParentThreadId) target.t3ParentThreadId = source.t3ParentThreadId;
+  else delete target.t3ParentThreadId;
+}
+
 function revokeT3SessionLinks(session) {
   delete session.t3ThreadId;
+  delete session.t3ParentThreadId;
   if (!session.t3ParentLink) return;
   delete session.parentSessionId;
   delete session.parentClient;
   delete session.t3ParentLink;
 }
 
-module.exports = { revokeT3SessionLinks, supportsT3SessionClient, nativeAccountingId, readT3IdentityBindings, t3AccountingClient };
+module.exports = { copyT3Identity, revokeT3SessionLinks, supportsT3SessionClient, nativeAccountingId, readT3IdentityBindings, t3AccountingClient };

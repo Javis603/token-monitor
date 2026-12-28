@@ -3152,6 +3152,52 @@ test('buildTopologyFlowView branches subagents off their parent, live ones first
   assert.deepEqual(quiet.subagents, [], 'nothing live keeps three columns');
 });
 
+test('buildTopologyFlowView names a helping device beside its subagent, and on the left only for its own work', () => {
+  const now = Date.now();
+  const session = (client, id, deviceId, extra = {}) => [`${client}:${id}`, {
+    client, sessionId: id, title: id, projectLabel: 'app', latestModel: 'm', models: { m: 100 }, totalTokens: 100,
+    lastUsedAt: new Date(now).toISOString(), turnEnded: false, sourceDevice: { deviceId, name: deviceId }, ...extra
+  }];
+  const flow = (rows) => model.buildTopologyFlowView(model.buildScopedOverview({
+    stats: {
+      localDeviceId: 'mac',
+      devices: ['mac', 'pc'].map((deviceId) => ({ deviceId, displayName: deviceId, platform: deviceId === 'mac' ? 'darwin' : 'win32',
+        periods: { today: { totalTokens: 500, clients: { codex: 500 } } } })),
+      periods: { today: { totalTokens: 1000, sessions: Object.fromEntries(rows) } }
+    },
+    periodKey: 'today', nowMs: now, liveRatesByDevice: { mac: 5, pc: 5 }
+  }).topology);
+  const main = session('claude', 'main', 'mac', { t3ThreadId: 'thread-main' });
+  const helper = session('codex', 'helper', 'pc', { t3ThreadId: 'thread-helper', t3ParentThreadId: 'thread-main' });
+  const local = session('codex', 'local', 'mac', { parentClient: 'claude', parentSessionId: 'main' });
+  const routes = (view) => view.devToHub.map((edge) => `${edge.from}->${edge.to}`).sort();
+
+  const helping = flow([main, helper, local]);
+  assert.deepEqual(helping.devices.map((device) => device.id), ['mac']);
+  assert.deepEqual(routes(helping), ['mac->ws:app']);
+  assert.deepEqual(helping.subagents.map((sub) => [sub.title, sub.remoteDevice?.id]), [['local', undefined], ['helper', 'pc']]);
+  assert.deepEqual(helping.hubToEnd[0].deviceIds, ['mac'], 'hovering a route stays with the device that started it');
+
+  const finished = flow([main, session('codex', 'helper', 'pc', { ...helper[1], turnEnded: true })]);
+  assert.deepEqual(finished.devices.map((device) => device.id), ['mac'], 'a run that just finished does not bring its device back');
+
+  const elsewhere = flow([main, session('codex', 'helper', 'pc', { ...helper[1], projectLabel: 'app-checkout' })]);
+  assert.deepEqual(elsewhere.hubs.map((hub) => hub.id), ['ws:app'], 'no workspace is left without a device');
+
+  const both = flow([main, helper, session('codex', 'own', 'pc', { projectLabel: 'site' })]);
+  assert.deepEqual(both.devices.map((device) => device.id).sort(), ['mac', 'pc']);
+  assert.deepEqual(routes(both), ['mac->ws:app', 'pc->ws:site']);
+  assert.equal(both.devices.find((device) => device.id === 'pc').cardProject, 'site');
+  assert.equal(both.subagents[0].remoteDevice.id, 'pc');
+
+  const shared = flow([main, helper, session('codex', 'own', 'pc')]);
+  assert.deepEqual(routes(shared), ['mac->ws:app', 'pc->ws:app']);
+
+  const orphan = flow([helper]);
+  assert.deepEqual(orphan.devices.map((device) => device.id).includes('pc'), true, 'without its parent the run stands on its own');
+  assert.deepEqual(routes(orphan), ['pc->ws:app']);
+});
+
 test('alignTopologyBranches pulls branches to their sessions without overlap or leaving the column', () => {
   assert.deepEqual(model.alignTopologyBranches([10, 40], 100), [10, 40], 'free branches reach their session');
   assert.deepEqual(model.alignTopologyBranches([30, 10, 60], 100), [20, 20, 60], 'colliding branches meet halfway');

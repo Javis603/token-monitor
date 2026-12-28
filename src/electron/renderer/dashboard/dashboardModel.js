@@ -483,10 +483,11 @@
       for (const session of row.groupRows || [row]) {
         const label = session.projectLabel;
         if (!label) continue;
-        const active = Boolean(session.isActive);
+        // Its own work names the card before work another device handed it.
+        const rank = (session.isActive ? 2 : 0) + (session.raw?.t3ParentThreadId ? 0 : 1);
         const time = n(session.sortTime);
-        if (!project || (active && !project.active) || (active === project.active && time >= project.time)) {
-          project = { label, active, time };
+        if (!project || rank > project.rank || (rank === project.rank && time >= project.time)) {
+          project = { label, rank, time };
         }
       }
     }
@@ -1241,9 +1242,10 @@
       const parentSessionId = String(session.parentSessionId || '').trim();
       const rawParentClient = String(session.parentClient || rawClient).trim();
       const parentClient = canonicalClientKey(rawParentClient);
-      const subagent = Boolean(parentSessionId)
-        && (parentClient !== client || parentSessionId !== rawSessionId)
-        && !backgroundReview;
+      const linked = Boolean(parentSessionId)
+        && (parentClient !== client || parentSessionId !== rawSessionId);
+      const t3ParentThreadId = String(session.t3ParentThreadId || '').trim();
+      const subagent = (linked || Boolean(t3ParentThreadId)) && !backgroundReview;
       const grokBot = client === 'cursor'
         && (Boolean(isGrokBotFn?.(session, key)) || botIdSet.has(rawSessionId));
       const reasoningEffort = sessionLive?.isSessionReasoningEffortClient?.(client)
@@ -1309,6 +1311,7 @@
         clientLabel,
         nativeSessionId: String(session.nativeSessionId || '').trim(),
         t3ThreadId: String(session.t3ThreadId || '').trim(),
+        t3ParentThreadId,
         name: titled ? rawTitle : [clientLabel, modelLabel, reasoningEffort].filter(Boolean).join(' · '),
         titled,
         projectLabel,
@@ -1322,9 +1325,9 @@
         backgroundReview: backgroundReview || undefined,
         subagent: subagent || undefined,
         subagentLabel: subagent ? (labels.subagent || 'Subagent') : undefined,
-        parentKey: subagent ? `session:${rawParentClient}:${parentSessionId}` : undefined,
-        rawParentKey: subagent ? `session:${rawParentClient}:${parentSessionId}` : undefined,
-        canonicalParentKey: subagent ? `session:${parentClient}:${parentSessionId}` : undefined,
+        parentKey: subagent && linked ? `session:${rawParentClient}:${parentSessionId}` : undefined,
+        rawParentKey: subagent && linked ? `session:${rawParentClient}:${parentSessionId}` : undefined,
+        canonicalParentKey: subagent && linked ? `session:${parentClient}:${parentSessionId}` : undefined,
         grokBot: grokBot || undefined,
         activityState,
         running: activityState === 'running' || undefined,
@@ -2288,6 +2291,49 @@
   }
 
   /**
+   * Session members that did not come from another device's delegation.
+   *
+   * @param {any} session
+   * @param {Set<any>} remote
+   */
+  function ownRows(session, remote) {
+    const rows = session.groupRows?.length ? session.groupRows : [session];
+    return rows.filter((/** @type {any} */ row) => !remote.has(row));
+  }
+
+  /**
+   * Finds subagents that ran on a different device from the conversation that
+   * started them, and what is live only because of them. A device, workspace or
+   * `device->workspace` route with live work of its own is never `only`.
+   *
+   * @param {any[]} sessions
+   * @param {(row: any) => string} deviceIdOf
+   * @param {(row: any) => string} hubIdOf
+   */
+  function readDelegation(sessions, deviceIdOf, hubIdOf) {
+    const remote = new Set();
+    const own = new Set();
+    const delegated = new Set();
+    for (const session of sessions) {
+      const rows = session.groupRows?.length ? session.groupRows : [session];
+      const home = new Set(session.subagentGroup === true
+        ? rows.filter((/** @type {any} */ row) => row.groupRole !== 'subagent').map(deviceIdOf).filter(Boolean) : []);
+      for (const row of rows) {
+        const deviceId = deviceIdOf(row);
+        const away = row.groupRole === 'subagent' && home.size > 0 && Boolean(deviceId) && !home.has(deviceId);
+        if (away) remote.add(row);
+        // A just-finished run still shows, so it still explains its device's rate.
+        if (!row.isActive && row.activityState !== 'ended') continue;
+        const hubId = hubIdOf(row);
+        for (const id of [deviceId, hubId, deviceId && hubId && `${deviceId}->${hubId}`]) {
+          if (id) (away ? delegated : own).add(id);
+        }
+      }
+    }
+    return { remote, only: (/** @type {string} */ id) => delegated.has(id) && !own.has(id) };
+  }
+
+  /**
    * Builds a 3-tier Live Neural Flow graph linking Devices -> Workspaces/Tools -> Sessions/Models.
    * Uses workspace/session data when available and falls back to Tools -> Models.
    *
@@ -2459,6 +2505,8 @@
         return key ? `ws:${key}` : '';
       };
 
+      const delegation = readDelegation(sessions, resolveSessionDeviceId, sessionHubKey);
+
       // Rank workspace hubs across all sessions/workspaces in scope by live activity then volume.
       /** @type {Map<string, any>} */
       const candidateHubs = new Map();
@@ -2501,7 +2549,7 @@
               const color = clientColor(client);
               if (!hub.activeToolColors.includes(color)) hub.activeToolColors.push(color);
               const devId = resolveSessionDeviceId(member);
-              if (devId) {
+              if (devId && !delegation.remote.has(member)) {
                 const linkKey = `${devId}->${hubId}`;
                 const colors = linkToolColors.get(linkKey) || new Set();
                 colors.add(color);
@@ -2566,6 +2614,7 @@
       for (const hub of hubs) {
         hub.activeToolColors.sort();
         hub.clientMarks = clientMarks(hub.clients, hub.clientTokens);
+        hub.delegatedOnly = delegation.only(hub.id);
       }
       const visibleHubSet = new Set(hubs.map((h) => h.id));
 
@@ -2583,6 +2632,7 @@
             hubId: memberHubKeys(s).find(/** @param {string} key */ key => visibleHubSet.has(key)) || '',
             deviceId: owners.size === 1 ? memberDeviceIds[0] || '' : '',
             memberDeviceIds,
+            ownDeviceIds: Array.from(new Set(ownRows(s, delegation.remote).map(resolveSessionDeviceId))).filter(Boolean),
             title: String(s.title || s.sessionId || s.key),
             client: String(s.client || ''),
             clientLabel: String(s.clientLabel || ''),
@@ -2669,12 +2719,16 @@
             edge = {
               id: `h2e:${hubId}->${ep.id}`, from: hubId, to: ep.id,
               tokens: 0, share: 0, active: false, state: 'idle', liveRate: 0, color: ep.color,
-              deviceIds: []
+              deviceIds: [], ownDeviceIds: [], delegatedOnly: true
             };
             endpointEdges.set(hubId, edge);
           }
           edge.tokens += tokens;
           if (devId && !edge.deviceIds.includes(devId)) edge.deviceIds.push(devId);
+          if (!delegation.remote.has(member)) {
+            edge.delegatedOnly = false;
+            if (devId && !edge.ownDeviceIds.includes(devId)) edge.ownDeviceIds.push(devId);
+          }
           if (member.isActive) {
             edge.active = true;
             edge.state = member.activityState || ep.activityState;
@@ -2727,7 +2781,9 @@
         // instead of whichever active session the endpoint loop happened to visit last.
         edge.toolColors = edge.active ? [...(linkToolColors.get(`${edge.from}->${edge.to}`) || [])].sort() : [];
         if (edge.toolColors.length) edge.color = edge.toolColors[0];
+        edge.delegatedOnly = delegation.only(`${edge.from}->${edge.to}`);
       }
+      for (const device of devices) device.delegatedOnly = delegation.only(device.id);
 
       const activeEdges = devToHub.filter((e) => e.active).length + hubToEnd.filter((e) => e.active).length;
       const graph = {
@@ -2915,6 +2971,9 @@
    * With nothing live it falls back to the most recent sessions. `idleLimit`
    * reveals that many more sessions in place.
    *
+   * The device column names where a conversation started. A device that only
+   * helps with a delegated task is named beside that subagent instead.
+   *
    * @param {any} graph
    * @param {{ idleLimit?: number }} [options]
    */
@@ -2940,6 +2999,13 @@
     /** @type {any[]} */
     const endToSub = [];
     let subagentTotal = 0;
+    const deviceById = new Map(allDevices.map((/** @type {any} */ device) => [device.id, device]));
+    /** @param {any} ep @param {any} row */
+    const remoteDeviceOf = (ep, row) => {
+      const device = deviceById.get(String(row.sourceDevice?.deviceId || ''));
+      return device && row.sourceDevice.ambiguous !== true && ep.ownDeviceIds?.length && !ep.ownDeviceIds.includes(device.id)
+        ? device : null;
+    };
     const endpoints = [...primary, ...rest.slice(0, extra)].map((/** @type {any} */ ep) => {
       const compact = primaryIds.has(ep.id) ? dense : true;
       if (live.length === 0 || !primaryIds.has(ep.id)) return { ...ep, compact, branches: 0, hiddenBranches: 0 };
@@ -2948,7 +3014,11 @@
       // A card fed by several workspaces has no phase of its own; follow a live route in.
       const flowPhase = ep.flowPhase
         ?? allHubToEnd.find((/** @type {any} */ edge) => edge.to === ep.id && edge.active)?.flowPhase ?? 0;
-      for (const row of branch.shown) {
+      const branchRows = branch.shown.map((/** @type {any} */ row) => ({ row, remote: remoteDeviceOf(ep, row) }));
+      // One frame per device: the parent's own subagents, then each helper's.
+      const helpers = [null, ...new Set(branchRows.map((/** @type {any} */ item) => item.remote).filter(Boolean))];
+      branchRows.sort((/** @type {any} */ a, /** @type {any} */ b) => helpers.indexOf(a.remote) - helpers.indexOf(b.remote));
+      for (const { row, remote } of branchRows) {
         const id = String(row.key);
         subagents.push({
           id,
@@ -2968,7 +3038,7 @@
           activityState: String(row.activityState || 'idle'),
           isActive: Boolean(row.isActive),
           context: row.context || null,
-          deviceId: '',
+          remoteDevice: remote ? { id: remote.id, name: remote.name, deviceKind: remote.deviceKind } : null,
           flowPhase,
           raw: row
         });
@@ -2990,10 +3060,12 @@
     });
     const endpointIds = new Set(endpoints.map((/** @type {any} */ ep) => ep.id));
 
-    const hubToEnd = allHubToEnd.filter((/** @type {any} */ edge) => endpointIds.has(edge.to));
+    const hubToEnd = allHubToEnd
+      .filter((/** @type {any} */ edge) => endpointIds.has(edge.to) && !edge.delegatedOnly)
+      .map((/** @type {any} */ edge) => (edge.ownDeviceIds ? { ...edge, deviceIds: edge.ownDeviceIds } : edge));
     const hubIds = new Set(hubToEnd.map((/** @type {any} */ edge) => edge.from));
     // A workspace can be live through a device whose sessions are not listed here.
-    for (const hub of allHubs) if (hub.activeSessionCount > 0) hubIds.add(hub.id);
+    for (const hub of allHubs) if (hub.activeSessionCount > 0 && !hub.delegatedOnly) hubIds.add(hub.id);
     let hubs = allHubs.filter((/** @type {any} */ hub) => hubIds.has(hub.id));
     if (!sessionMode || hubs.length === 0) {
       hubs = allHubs.slice(0, sessionMode ? FLOW_RECENT_LIMIT : FLOW_TOOL_LIMIT + extra);
@@ -3002,14 +3074,16 @@
     const routes = new Set(hubToEnd.flatMap((/** @type {any} */ edge) =>
       (edge.deviceIds || []).map((/** @type {string} */ deviceId) => `${deviceId}->${edge.from}`)));
     const routeless = !sessionMode || endpoints.length === 0;
-    const devToHub = allDevToHub.filter((/** @type {any} */ edge) => shownHubIds.has(edge.to)
-      && (routeless || edge.active || routes.has(`${edge.from}->${edge.to}`)));
+    const devToHub = allDevToHub
+      .map((/** @type {any} */ edge) => (edge.delegatedOnly ? { ...edge, active: false, liveRate: 0 } : edge))
+      .filter((/** @type {any} */ edge) => shownHubIds.has(edge.to)
+        && (routeless || edge.active || routes.has(`${edge.from}->${edge.to}`)));
 
     const deviceIds = new Set([
       ...devToHub.map((/** @type {any} */ edge) => edge.from),
-      ...endpoints.flatMap((/** @type {any} */ ep) => ep.memberDeviceIds || []),
-      ...allDevices.filter((/** @type {any} */ device) => device.activeSessionCount > 0
-        || device.liveTokPerSec > 0 || device.activeToolColors?.length > 0).map((/** @type {any} */ device) => device.id)
+      ...endpoints.flatMap((/** @type {any} */ ep) => ep.ownDeviceIds || ep.memberDeviceIds || []),
+      ...allDevices.filter((/** @type {any} */ device) => !device.delegatedOnly && (device.activeSessionCount > 0
+        || device.liveTokPerSec > 0 || device.activeToolColors?.length > 0)).map((/** @type {any} */ device) => device.id)
     ]);
     let devices = allDevices.filter((/** @type {any} */ device) => deviceIds.has(device.id));
     if (devices.length === 0) devices = allDevices.slice(0, FLOW_RECENT_LIMIT);

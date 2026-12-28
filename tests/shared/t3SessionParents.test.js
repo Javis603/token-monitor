@@ -1343,3 +1343,52 @@ test('built-in antigravity and kiro drivers group within T3 threads and across d
   assert.equal(ss['kiro:sess_50d40b40-c470-4fd3-8f5d-1a0c1f57cfce'].parentSessionId, '32964522-c967-4d55-9c35-eca7059ff0dd');
   assert.equal(ss['kiro:sess_50d40b40-c470-4fd3-8f5d-1a0c1f57cfce'].parentClient, 'antigravity');
 });
+
+test('work delegated from another device names the thread there without becoming a local link', async t => {
+  const { collectUsageOnce, localTodayKey } = require('../../src/shared/collector');
+  const s = store(t);
+  const delegatedFrom = { environmentId: 'other-environment', threadId: 'remote-thread', title: 'Private title' };
+  const patch = (id, field, value) => s.db.prepare(
+    `UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json, '$.${field}', json(?)) WHERE thread_id = ?`
+  ).run(JSON.stringify(value), id);
+  withTransaction(s.db, () => {
+    s.thread('helper'); s.provider('helper-provider', 'helper', 'helper-native', 'claudeAgent');
+    s.thread('handed-off'); s.provider('handed-off-provider', 'handed-off', 'handed-off-native', 'claudeAgent');
+    s.thread('malformed'); s.provider('malformed-provider', 'malformed', 'malformed-native', 'claudeAgent');
+  });
+  let captured;
+  const options = { clients: 'claude', homeDir: s.home, env: {}, osInfo: {}, allTimeSince: '2024-01-01',
+    historyEnabled: false, limitsEnabled: false, wslScanEnabled: false, nativeRangesEnabled: false,
+    onAnchorComputed: value => { captured = value; },
+    runTokscale: async () => ({ entries: ['helper-native', 'handed-off-native', 'malformed-native'].map(sessionId =>
+      ({ client: 'claude', sessionId, model: 'm', input: 20 })) }) };
+  const full = await collectUsageOnce(options);
+  assert.equal(full.month.sessions['claude:helper-native'].t3ThreadId, 'helper');
+  assert.equal(full.month.sessions['claude:helper-native'].t3ParentThreadId, undefined);
+
+  // The link appears after the anchor was taken, so a watch tick has to carry it into every range.
+  patch('helper', 'delegatedFrom', delegatedFrom);
+  patch('handed-off', 'handoff', delegatedFrom);
+  patch('malformed', 'delegatedFrom', { environmentId: 'other-environment', threadId: { id: 'x' } });
+  const next = await collectUsageOnce({ ...options, todayOnlyAnchor: { dateKey: localTodayKey(),
+    today: full.today, month: full.month, allTime: full.allTime, todayPartitions: captured.todayPartitions,
+    sessionIdentityVersion: captured.sessionIdentityVersion } });
+  for (const period of [next.today, next.month, next.allTime]) {
+    const helper = period.sessions['claude:helper-native'];
+    assert.equal(helper.t3ThreadId, 'helper');
+    assert.equal(helper.t3ParentThreadId, 'remote-thread');
+    assert.equal(helper.parentSessionId, undefined);
+    assert.equal(period.sessions['claude:handed-off-native'].t3ParentThreadId, undefined);
+    assert.equal(period.sessions['claude:malformed-native'].t3ParentThreadId, undefined);
+    assert.equal(period.totalTokens, 60);
+  }
+  assert.doesNotMatch(JSON.stringify(next), /other-environment|Private title/);
+
+  // A local parent is the closer fact.
+  const read = () => readT3SessionRelations(['helper-native'], { homeDir: s.home, env: {} }).get('claude:helper-native');
+  assert.equal(read().remoteParentThreadId, 'remote-thread');
+  s.thread('local-parent');
+  patch('helper', 'lineage', { parentThreadId: 'local-parent', relationshipToParent: 'subagent' });
+  assert.equal(read().threadId, 'helper');
+  assert.equal(read().remoteParentThreadId, undefined);
+});

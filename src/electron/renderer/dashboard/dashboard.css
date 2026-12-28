@@ -1088,6 +1088,37 @@ html.native-high-contrast .dash-stage {
   min-width: 0;
 }
 
+/* Subagents that ran on another device share a frame headed by its name. The
+   negative margins keep the chips aligned with the ones outside it. */
+.topo-remote {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-inline: -6px;
+  padding: 5px;
+  border: 1px dashed rgba(var(--line-rgb), 0.26);
+  border-radius: 12px;
+  background: rgba(var(--overlay-rgb), 0.03);
+}
+
+.topo-remote-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding-inline: 4px;
+  font-size: calc(10px * var(--ui-text-scale, 1));
+  font-weight: 600;
+  color: var(--readable-muted, var(--muted));
+  transition: opacity 180ms ease;
+}
+
+.topo-remote-head > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .dash-topo-links,
 .dash-topo-beams {
   position: absolute;
@@ -1329,7 +1360,8 @@ html.native-high-contrast .dash-stage {
   stroke-width: 2.1px;
 }
 
-.dash-topo-canvas[data-focus="true"] .topo-branch-more {
+.dash-topo-canvas[data-focus="true"] .topo-branch-more,
+.dash-topo-canvas[data-focus="true"] .topo-remote:not(:has(.topo-node[data-related="true"])) .topo-remote-head {
   opacity: 0.24;
 }
 
