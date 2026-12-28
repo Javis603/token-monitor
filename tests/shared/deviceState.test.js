@@ -568,3 +568,80 @@ test('readOnlyPeriods preserves shared accounting periods and row-map/cross-peri
   assert.equal(s5.today.sessions['codex:a'], s5.today.sessions['codex:b']);
   assert.equal(s5.today.sessions['codex:a'], s5.month.sessions['codex:a']);
 });
+
+test('readOnlyPeriods preserves aliases to shared history and indirect back-references to pending containers', () => {
+  const state = createDeviceState({ readOnlyPeriods: true });
+
+  // Shared history descendant aliased in a non-shared field regardless of property order.
+  const x1 = { n: 1 };
+  const r1 = state.updateUsage({
+    updatedAt: '2026-07-21T03:00:00.000Z',
+    debugBefore: x1,
+    today: { totalTokens: 0, sessions: {}, projects: {} },
+    month: { totalTokens: 0, sessions: {}, projects: {} },
+    allTime: { totalTokens: 0, sessions: {}, projects: {} },
+    history: { daily: [], x: x1 },
+    debugAfter: { nested: x1 }
+  }, 'startup');
+  assert.equal(r1.debugBefore, r1.history.x);
+  assert.equal(r1.debugAfter.nested, r1.history.x);
+  const s1 = state.getSnapshot();
+  assert.equal(s1.debugBefore, s1.history.x);
+  assert.equal(s1.debugAfter.nested, s1.history.x);
+
+  const x2 = { n: 1 };
+  const r2 = state.updateUsage({
+    updatedAt: '2026-07-21T03:00:30.000Z',
+    debugBefore: x2,
+    today: { totalTokens: 0, sessions: {}, projects: {} },
+    month: { totalTokens: 0, sessions: {}, projects: {} },
+    allTime: { totalTokens: 0, sessions: {}, projects: {} },
+    history: { daily: [], x: x2 },
+    debugAfter: { nested: x2 }
+  }, 'watch');
+  assert.equal(r2.debugBefore, r2.history.x);
+  assert.equal(r2.debugAfter.nested, r2.history.x);
+  const s2 = state.getSnapshot();
+  assert.equal(s2.debugBefore, s2.history.x);
+  assert.equal(s2.debugAfter.nested, s2.history.x);
+
+  // Indirect back-reference from session row to enclosing period (nativeRanges.day).
+  const mkPeriodBackref = (updatedAt) => {
+    const day = { totalTokens: 10, sessions: {}, projects: {} };
+    day.sessions.a = { client: 'codex', sessionId: 'a', totalTokens: 10, parent: day };
+    return {
+      updatedAt,
+      today: { totalTokens: 10, sessions: {}, projects: {} },
+      month: { totalTokens: 10, sessions: {}, projects: {} },
+      allTime: { totalTokens: 10, sessions: {}, projects: {} },
+      nativeRanges: { day }
+    };
+  };
+  const pState = createDeviceState({ readOnlyPeriods: true });
+  const pr1 = pState.updateUsage(mkPeriodBackref('2026-07-21T03:01:00.000Z'), 'startup');
+  const pr2 = pState.updateUsage(mkPeriodBackref('2026-07-21T03:02:00.000Z'), 'watch');
+  assert.equal(pr1.nativeRanges.day.sessions.a.parent, pr1.nativeRanges.day);
+  assert.equal(pr2.nativeRanges.day.sessions.a.parent, pr2.nativeRanges.day);
+  const ps2 = pState.getSnapshot();
+  assert.equal(ps2.nativeRanges.day.sessions.a.parent, ps2.nativeRanges.day);
+
+  // Indirect back-reference from session row to enclosing period map (nativeRanges).
+  const mkMapBackref = (updatedAt) => {
+    const ranges = {};
+    ranges.day = { totalTokens: 10, sessions: { a: { client: 'codex', sessionId: 'a', totalTokens: 10, parent: ranges } }, projects: {} };
+    return {
+      updatedAt,
+      today: { totalTokens: 10, sessions: {}, projects: {} },
+      month: { totalTokens: 10, sessions: {}, projects: {} },
+      allTime: { totalTokens: 10, sessions: {}, projects: {} },
+      nativeRanges: ranges
+    };
+  };
+  const mState = createDeviceState({ readOnlyPeriods: true });
+  const mr1 = mState.updateUsage(mkMapBackref('2026-07-21T03:03:00.000Z'), 'startup');
+  const mr2 = mState.updateUsage(mkMapBackref('2026-07-21T03:04:00.000Z'), 'watch');
+  assert.equal(mr1.nativeRanges.day.sessions.a.parent, mr1.nativeRanges);
+  assert.equal(mr2.nativeRanges.day.sessions.a.parent, mr2.nativeRanges);
+  const ms2 = mState.getSnapshot();
+  assert.equal(ms2.nativeRanges.day.sessions.a.parent, ms2.nativeRanges);
+});

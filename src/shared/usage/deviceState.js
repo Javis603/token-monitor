@@ -26,8 +26,11 @@ const PARTIAL_USAGE_CARRY_FIELDS = Object.freeze([
   'syncUploadIntervalMs'
 ]);
 
-function cloneValue(value, seen) {
+const PENDING_CONTAINER_CYCLE = Symbol('pendingContainerCycle');
+
+function cloneValue(value, seen, pending) {
   if (value === null || typeof value !== 'object') return value;
+  if (pending?.has(value)) throw PENDING_CONTAINER_CYCLE;
   const map = seen || new Map();
   const existing = map.get(value);
   if (existing !== undefined) return existing;
@@ -37,7 +40,7 @@ function cloneValue(value, seen) {
     map.set(value, copy);
     for (let i = 0; i < len; i += 1) {
       const entry = value[i];
-      copy[i] = entry !== null && typeof entry === 'object' ? cloneValue(entry, map) : entry;
+      copy[i] = entry !== null && typeof entry === 'object' ? cloneValue(entry, map, pending) : entry;
     }
     return copy;
   }
@@ -47,7 +50,7 @@ function cloneValue(value, seen) {
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
     const child = value[key];
-    copy[key] = child !== null && typeof child === 'object' ? cloneValue(child, map) : child;
+    copy[key] = child !== null && typeof child === 'object' ? cloneValue(child, map, pending) : child;
   }
   return copy;
 }
@@ -111,10 +114,12 @@ function mergeUsagePart(previous, incoming, ownsSummary, reuseFrozen = false) {
 // Mark only trees we own and have frozen, never arbitrary caller-frozen input.
 const sharedPeriods = new WeakSet();
 const frozenSubtrees = new WeakSet();
+const frozenNodes = new WeakSet();
 
 function freezeTree(value) {
   if (!value || typeof value !== 'object' || Object.isFrozen(value)) return;
   Object.freeze(value);
+  frozenNodes.add(value);
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i += 1) {
       const entry = value[i];
@@ -143,10 +148,11 @@ const sharedViews = new Set(['nativeRanges', 'nativeSessions', 'nativeProjects',
 // Lazily tracks active ancestors and bidirectional object mappings when
 // recursing into nested objects so flat rows allocate nothing, cycles safely
 // decline reuse, and shared-reference topology matches across the whole graph.
-function sameRowValue(a, b, seen, usedPrev, state) {
+function sameRowValue(a, b, seen, usedPrev, state, pending) {
   if (a === null || typeof a !== 'object' || b === null || typeof b !== 'object') {
     return Object.is(a, b);
   }
+  if (pending?.has(a)) throw PENDING_CONTAINER_CYCLE;
   if (!seen && Object.is(a, b)) return true;
   if (state?.activeA?.has(a) || state?.activeB?.has(b)) return false;
   if (seen?.has(a)) return seen.get(a) === b;
@@ -180,7 +186,7 @@ function sameRowValue(a, b, seen, usedPrev, state) {
         state.activeB.add(b);
         entered = true;
       }
-      if (!sameRowValue(av, bv, seen, usedPrev, state)) {
+      if (!sameRowValue(av, bv, seen, usedPrev, state, pending)) {
         state.activeA.delete(a);
         state.activeB.delete(b);
         return false;
@@ -233,7 +239,7 @@ function sameRowValue(a, b, seen, usedPrev, state) {
       state.activeB.add(b);
       entered = true;
     }
-    if (!sameRowValue(av, bv, seen, usedPrev, state)) {
+    if (!sameRowValue(av, bv, seen, usedPrev, state, pending)) {
       state.activeA.delete(a);
       state.activeB.delete(b);
       return false;
@@ -252,14 +258,15 @@ function sameRowValue(a, b, seen, usedPrev, state) {
 
 // Verify an incoming subtree matches a previously frozen subtree without
 // violating traversal-wide bijection, then commit its object correspondences.
-function tryReuseSubtree(a, b, seen, usedPrev) {
+function tryReuseSubtree(a, b, seen, usedPrev, pending) {
   if (a === null || typeof a !== 'object' || b === null || typeof b !== 'object') {
     return Object.is(a, b);
   }
+  if (pending?.has(a)) throw PENDING_CONTAINER_CYCLE;
   if (seen.has(a)) return seen.get(a) === b;
   if (usedPrev.has(b)) return false;
   const state = { activeA: null, activeB: null, localAtoB: null, localBtoA: null };
-  if (!sameRowValue(a, b, seen, usedPrev, state)) return false;
+  if (!sameRowValue(a, b, seen, usedPrev, state, pending)) return false;
   seen.set(a, b);
   usedPrev.add(b);
   if (state.localAtoB) {
@@ -280,9 +287,12 @@ function isPlainRecord(value) {
 // Reuse deeply-frozen rows from a previous immutable publication when cloning
 // an in-process collector summary for a read-only consumer. Single-pass lazy
 // copy avoids double-walking maps when a single session or day changes.
-function cloneRowMapWithReuse(rows, previousRows, seen, usedPrev) {
-  if (rows && typeof rows === 'object' && seen.has(rows)) return seen.get(rows);
-  if (!isPlainRecord(rows) || !isPlainRecord(previousRows)) return cloneValue(rows, seen);
+function cloneRowMapWithReuse(rows, previousRows, seen, usedPrev, pending) {
+  if (rows && typeof rows === 'object') {
+    if (pending.has(rows)) throw PENDING_CONTAINER_CYCLE;
+    if (seen.has(rows)) return seen.get(rows);
+  }
+  if (!isPlainRecord(rows) || !isPlainRecord(previousRows)) return cloneValue(rows, seen, pending);
   const proto = Object.getPrototypeOf(rows);
   const prevKeys = Object.keys(previousRows);
   const keys = Object.keys(rows);
@@ -290,6 +300,7 @@ function cloneRowMapWithReuse(rows, previousRows, seen, usedPrev) {
     ? null
     : (proto === null ? Object.create(null) : {});
   if (copy) seen.set(rows, copy);
+  else pending.add(rows);
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
     const entry = rows[key];
@@ -301,23 +312,27 @@ function cloneRowMapWithReuse(rows, previousRows, seen, usedPrev) {
       if (entry === rows) {
         if (!copy) {
           copy = proto === null ? Object.create(null) : {};
+          pending.delete(rows);
           seen.set(rows, copy);
           for (let j = 0; j < i; j += 1) copy[keys[j]] = previousRows[keys[j]];
         }
         nextEntry = copy;
+      } else if (pending.has(entry)) {
+        throw PENDING_CONTAINER_CYCLE;
       } else if (seen.has(entry)) {
         nextEntry = seen.get(entry);
         reused = hasPrev && nextEntry === prevEntry;
-      } else if (hasPrev && tryReuseSubtree(entry, prevEntry, seen, usedPrev)) {
+      } else if (hasPrev && tryReuseSubtree(entry, prevEntry, seen, usedPrev, pending)) {
         nextEntry = prevEntry;
         reused = true;
       } else {
         if (!copy) {
           copy = proto === null ? Object.create(null) : {};
+          pending.delete(rows);
           seen.set(rows, copy);
           for (let j = 0; j < i; j += 1) copy[keys[j]] = previousRows[keys[j]];
         }
-        nextEntry = cloneValue(entry, seen);
+        nextEntry = cloneValue(entry, seen, pending);
       }
     } else {
       nextEntry = entry;
@@ -325,12 +340,14 @@ function cloneRowMapWithReuse(rows, previousRows, seen, usedPrev) {
     }
     if (!copy && (!reused || prevKeys[i] !== key)) {
       copy = proto === null ? Object.create(null) : {};
+      pending.delete(rows);
       seen.set(rows, copy);
       for (let j = 0; j < i; j += 1) copy[keys[j]] = previousRows[keys[j]];
     }
     if (copy) copy[key] = nextEntry;
   }
   if (!copy) {
+    pending.delete(rows);
     seen.set(rows, previousRows);
     usedPrev.add(previousRows);
     return previousRows;
@@ -338,9 +355,12 @@ function cloneRowMapWithReuse(rows, previousRows, seen, usedPrev) {
   return copy;
 }
 
-function clonePeriodWithReuse(period, previousPeriod, allowWholeReuse, seen, usedPrev) {
-  if (period && typeof period === 'object' && seen.has(period)) return seen.get(period);
-  if (!isPlainRecord(period) || !isPlainRecord(previousPeriod)) return cloneValue(period, seen);
+function clonePeriodWithReuse(period, previousPeriod, allowWholeReuse, seen, usedPrev, pending) {
+  if (period && typeof period === 'object') {
+    if (pending.has(period)) throw PENDING_CONTAINER_CYCLE;
+    if (seen.has(period)) return seen.get(period);
+  }
+  if (!isPlainRecord(period) || !isPlainRecord(previousPeriod)) return cloneValue(period, seen, pending);
   const proto = Object.getPrototypeOf(period);
   const prevKeys = Object.keys(previousPeriod);
   const keys = Object.keys(period);
@@ -349,6 +369,7 @@ function clonePeriodWithReuse(period, previousPeriod, allowWholeReuse, seen, use
     ? null
     : (proto === null ? Object.create(null) : {});
   if (copy) seen.set(period, copy);
+  else pending.add(period);
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
     const child = period[key];
@@ -359,27 +380,31 @@ function clonePeriodWithReuse(period, previousPeriod, allowWholeReuse, seen, use
     if (child === period) {
       if (!copy) {
         copy = proto === null ? Object.create(null) : {};
+        pending.delete(period);
         seen.set(period, copy);
         for (let j = 0; j < i; j += 1) copy[keys[j]] = previousPeriod[keys[j]];
       }
       nextChild = copy;
     } else if ((key === 'sessions' || key === 'projects') && hasPrev) {
-      nextChild = cloneRowMapWithReuse(child, prevChild, seen, usedPrev);
+      nextChild = cloneRowMapWithReuse(child, prevChild, seen, usedPrev, pending);
       identical = nextChild === prevChild;
     } else if (child !== null && typeof child === 'object') {
-      if (seen.has(child)) {
+      if (pending.has(child)) {
+        throw PENDING_CONTAINER_CYCLE;
+      } else if (seen.has(child)) {
         nextChild = seen.get(child);
         identical = hasPrev && nextChild === prevChild;
-      } else if (hasPrev && tryReuseSubtree(child, prevChild, seen, usedPrev)) {
+      } else if (hasPrev && tryReuseSubtree(child, prevChild, seen, usedPrev, pending)) {
         nextChild = prevChild;
         identical = true;
       } else {
         if (!copy) {
           copy = proto === null ? Object.create(null) : {};
+          pending.delete(period);
           seen.set(period, copy);
           for (let j = 0; j < i; j += 1) copy[keys[j]] = previousPeriod[keys[j]];
         }
-        nextChild = cloneValue(child, seen);
+        nextChild = cloneValue(child, seen, pending);
       }
     } else {
       nextChild = child;
@@ -387,12 +412,14 @@ function clonePeriodWithReuse(period, previousPeriod, allowWholeReuse, seen, use
     }
     if (!copy && (!identical || prevKeys[i] !== key)) {
       copy = proto === null ? Object.create(null) : {};
+      pending.delete(period);
       seen.set(period, copy);
       for (let j = 0; j < i; j += 1) copy[keys[j]] = previousPeriod[keys[j]];
     }
     if (copy) copy[key] = nextChild;
   }
   if (!copy) {
+    pending.delete(period);
     seen.set(period, previousPeriod);
     usedPrev.add(previousPeriod);
     return previousPeriod;
@@ -400,9 +427,12 @@ function clonePeriodWithReuse(period, previousPeriod, allowWholeReuse, seen, use
   return copy;
 }
 
-function clonePeriodMapWithReuse(periodMap, previousMap, seen, usedPrev) {
-  if (periodMap && typeof periodMap === 'object' && seen.has(periodMap)) return seen.get(periodMap);
-  if (!isPlainRecord(periodMap) || !isPlainRecord(previousMap)) return cloneValue(periodMap, seen);
+function clonePeriodMapWithReuse(periodMap, previousMap, seen, usedPrev, pending) {
+  if (periodMap && typeof periodMap === 'object') {
+    if (pending.has(periodMap)) throw PENDING_CONTAINER_CYCLE;
+    if (seen.has(periodMap)) return seen.get(periodMap);
+  }
+  if (!isPlainRecord(periodMap) || !isPlainRecord(previousMap)) return cloneValue(periodMap, seen, pending);
   const proto = Object.getPrototypeOf(periodMap);
   const prevKeys = Object.keys(previousMap);
   const keys = Object.keys(periodMap);
@@ -410,6 +440,7 @@ function clonePeriodMapWithReuse(periodMap, previousMap, seen, usedPrev) {
     ? null
     : (proto === null ? Object.create(null) : {});
   if (copy) seen.set(periodMap, copy);
+  else pending.add(periodMap);
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
     const period = periodMap[key];
@@ -419,28 +450,32 @@ function clonePeriodMapWithReuse(periodMap, previousMap, seen, usedPrev) {
     if (period === periodMap) {
       if (!copy) {
         copy = proto === null ? Object.create(null) : {};
+        pending.delete(periodMap);
         seen.set(periodMap, copy);
         for (let j = 0; j < i; j += 1) copy[keys[j]] = previousMap[keys[j]];
       }
       nextPeriod = copy;
     } else if (hasPrev) {
-      nextPeriod = clonePeriodWithReuse(period, prevPeriod, true, seen, usedPrev);
+      nextPeriod = clonePeriodWithReuse(period, prevPeriod, true, seen, usedPrev, pending);
     } else {
       if (!copy) {
         copy = proto === null ? Object.create(null) : {};
+        pending.delete(periodMap);
         seen.set(periodMap, copy);
         for (let j = 0; j < i; j += 1) copy[keys[j]] = previousMap[keys[j]];
       }
-      nextPeriod = cloneValue(period, seen);
+      nextPeriod = cloneValue(period, seen, pending);
     }
     if (!copy && (!hasPrev || nextPeriod !== prevPeriod || prevKeys[i] !== key)) {
       copy = proto === null ? Object.create(null) : {};
+      pending.delete(periodMap);
       seen.set(periodMap, copy);
       for (let j = 0; j < i; j += 1) copy[keys[j]] = previousMap[keys[j]];
     }
     if (copy) copy[key] = nextPeriod;
   }
   if (!copy) {
+    pending.delete(periodMap);
     seen.set(periodMap, previousMap);
     usedPrev.add(previousMap);
     return previousMap;
@@ -453,44 +488,50 @@ function cloneUsageWithReuse(incoming, previous) {
   const copy = Object.getPrototypeOf(incoming) === null ? Object.create(null) : {};
   const seen = new Map([[incoming, copy]]);
   const usedPrev = new Set();
+  const pending = new Set();
   const keys = Object.keys(incoming);
-  for (let i = 0; i < keys.length; i += 1) {
-    const key = keys[i];
-    const value = incoming[key];
-    if (value === null || typeof value !== 'object') {
-      copy[key] = value;
-      continue;
-    }
-    if (seen.has(value)) {
-      const existing = seen.get(value);
-      if (accountingPeriods.has(key) && Object.isFrozen(existing)) {
-        // An earlier non-accounting key reused a frozen object that is also
-        // referenced as an accounting period requiring mutable Reasonix filtering.
-        return cloneValue(incoming);
-      }
-      copy[key] = existing;
-      continue;
-    }
-    const prevValue = Object.hasOwn(previous, key) ? previous[key] : undefined;
-    if (prevValue && frozenSubtrees.has(prevValue)) {
-      if (accountingPeriods.has(key)) {
-        // Keep the top-level period container mutable for Reasonix filtering
-        // while reusing identical deeply-frozen session and project rows.
-        copy[key] = clonePeriodWithReuse(value, prevValue, false, seen, usedPrev);
+  try {
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i];
+      const value = incoming[key];
+      if (value === null || typeof value !== 'object') {
+        copy[key] = value;
         continue;
       }
-      if (key === 'nativeRanges' || key === 'dailySessionPeriods') {
-        copy[key] = clonePeriodMapWithReuse(value, prevValue, seen, usedPrev);
+      if (seen.has(value)) {
+        const existing = seen.get(value);
+        if (accountingPeriods.has(key) && Object.isFrozen(existing)) {
+          // An earlier non-accounting key reused a frozen object that is also
+          // referenced as an accounting period requiring mutable Reasonix filtering.
+          return cloneValue(incoming);
+        }
+        copy[key] = existing;
         continue;
       }
-      if (sharedViews.has(key) && tryReuseSubtree(value, prevValue, seen, usedPrev)) {
-        copy[key] = prevValue;
-        continue;
+      const prevValue = Object.hasOwn(previous, key) ? previous[key] : undefined;
+      if (prevValue && frozenSubtrees.has(prevValue)) {
+        if (accountingPeriods.has(key)) {
+          // Keep the top-level period container mutable for Reasonix filtering
+          // while reusing identical deeply-frozen session and project rows.
+          copy[key] = clonePeriodWithReuse(value, prevValue, false, seen, usedPrev, pending);
+          continue;
+        }
+        if (key === 'nativeRanges' || key === 'dailySessionPeriods') {
+          copy[key] = clonePeriodMapWithReuse(value, prevValue, seen, usedPrev, pending);
+          continue;
+        }
+        if (sharedViews.has(key) && tryReuseSubtree(value, prevValue, seen, usedPrev, pending)) {
+          copy[key] = prevValue;
+          continue;
+        }
       }
+      copy[key] = cloneValue(value, seen, pending);
     }
-    copy[key] = cloneValue(value, seen);
+    return copy;
+  } catch (error) {
+    if (error === PENDING_CONTAINER_CYCLE) return cloneValue(incoming);
+    throw error;
   }
-  return copy;
 }
 
 // Older renderer snapshots can still be pulled after the next scan. Reuse
@@ -505,11 +546,37 @@ function reuseSessionRows(period, previous) {
   }
 }
 
+function clonePublicationValue(value, seen) {
+  if (value === null || typeof value !== 'object') return value;
+  const existing = seen.get(value);
+  if (existing !== undefined) return existing;
+  if (frozenNodes.has(value)) return value;
+  if (Array.isArray(value)) {
+    const len = value.length;
+    const copy = new Array(len);
+    seen.set(value, copy);
+    for (let i = 0; i < len; i += 1) {
+      const entry = value[i];
+      copy[i] = entry !== null && typeof entry === 'object' ? clonePublicationValue(entry, seen) : entry;
+    }
+    return copy;
+  }
+  const copy = Object.getPrototypeOf(value) === null ? Object.create(null) : {};
+  seen.set(value, copy);
+  const keys = Object.keys(value);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    const child = value[key];
+    copy[key] = child !== null && typeof child === 'object' ? clonePublicationValue(child, seen) : child;
+  }
+  return copy;
+}
+
 function sharePeriods(usage) {
-  // Preserve field order for serialized uploads. Only the three accounting
-  // periods participate in the period normalization cache.
+  // Preserve field order for serialized uploads. Freeze all shared accounting
+  // periods and views first so non-shared fields can preserve aliases to any
+  // frozen descendant regardless of property order, without re-walking trees.
   const copy = { ...usage };
-  let seen;
   const keys = Object.keys(usage);
   for (let i = 0; i < keys.length; i += 1) {
     const name = keys[i];
@@ -521,9 +588,16 @@ function sharePeriods(usage) {
       }
     } else if (sharedViews.has(name)) {
       markFrozenTree(value);
-    } else if (value !== null && typeof value === 'object') {
+    }
+  }
+  let seen;
+  for (let i = 0; i < keys.length; i += 1) {
+    const name = keys[i];
+    if (accountingPeriods.has(name) || sharedViews.has(name)) continue;
+    const value = usage[name];
+    if (value !== null && typeof value === 'object') {
       if (!seen) seen = new Map([[usage, copy]]);
-      copy[name] = cloneValue(value, seen);
+      copy[name] = clonePublicationValue(value, seen);
     }
   }
   return copy;
