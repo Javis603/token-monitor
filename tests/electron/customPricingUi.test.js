@@ -100,6 +100,89 @@ test('pricing editor saves, reopens and removes both cache-write rates', async (
   assert.deepEqual(f.state.settings.customModelPricing, []);
 });
 
+function twoPrices(options) {
+  const f = fixture(options);
+  f.state.settings.customModelPricing = [{ modelId: 'a', inputPerM: 1 }, { modelId: 'b', inputPerM: 2 }];
+  f.render();
+  const row = index => f.get('List').children[index];
+  const edit = index => row(index).children[0].click();
+  const removeButton = index => {
+    const [, actions] = row(index).children;
+    const [, menu] = actions.children;
+    return menu.children.find(item => item['data-slot-action'] === 'remove');
+  };
+  const prices = () => f.state.settings.customModelPricing.map(({ modelId, inputPerM }) => [modelId, inputPerM]);
+  return { ...f, edit, removeButton, prices };
+}
+
+test('saving a local price keeps a deletion made while editing another model', async () => {
+  const f = twoPrices();
+  f.edit(0);
+  f.enter('Input', 3);
+  await f.removeButton(1).click();
+  assert.deepEqual(f.prices(), [['a', 1]]);
+  await f.get('SaveButton').click();
+  assert.deepEqual(f.prices(), [['a', 3]]);
+});
+
+test('a pending deletion blocks a second list write without discarding the draft', async () => {
+  const pending = Promise.withResolvers();
+  const f = twoPrices({ save: () => pending.promise });
+  f.edit(0);
+  f.enter('Input', 3);
+  const deleting = f.removeButton(1).click();
+  assert.equal(f.get('SaveButton').disabled, true);
+  pending.resolve();
+  await deleting;
+  assert.equal(f.get('SaveButton').disabled, false);
+  assert.equal(f.get('Input').value, '3');
+});
+
+test('a delayed save leaves the next draft open and saving it preserves both changes', async () => {
+  const pending = Promise.withResolvers();
+  const f = twoPrices({ save: () => pending.promise });
+  f.edit(0);
+  f.enter('Input', 3);
+  const saving = f.get('SaveButton').click();
+  assert.equal(f.removeButton(1).disabled, true);
+  f.edit(1);
+  f.enter('Input', 4);
+  pending.resolve();
+  await saving;
+  assert.equal(f.get('Form').inert, false);
+  assert.equal(f.get('Input').value, '4');
+  await f.get('SaveButton').click();
+  assert.deepEqual(f.prices(), [['a', 3], ['b', 4]]);
+});
+
+test('a rejected save does not put the previous error on a new price draft', async () => {
+  const pending = Promise.withResolvers();
+  const f = twoPrices({ save: () => pending.promise });
+  f.edit(0);
+  const saving = f.get('SaveButton').click();
+  f.edit(1);
+  f.enter('Input', 4);
+  pending.reject(new Error('disk full'));
+  await saving;
+  assert.equal(f.get('Error').textContent, '');
+  assert.equal(f.get('Input').value, '4');
+  assert.equal(f.get('SaveButton').disabled, false);
+});
+
+test('typing again after submitting a price keeps the newer value editable', async () => {
+  const pending = Promise.withResolvers();
+  const f = twoPrices({ save: () => pending.promise });
+  f.edit(0);
+  f.enter('Input', 3);
+  const saving = f.get('SaveButton').click();
+  f.enter('Input', 5);
+  pending.resolve();
+  await saving;
+  assert.equal(f.get('Form').inert, false);
+  assert.equal(f.get('Input').value, '5');
+  assert.deepEqual(f.prices(), [['a', 3], ['b', 2]]);
+});
+
 test('canceling price edits returns focus to the row or falls back to Add if the row disappears', () => {
   const f = fixture();
   f.state.settings.customModelPricing = [{ modelId: 'a', inputPerM: 3 }];

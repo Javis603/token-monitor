@@ -5,6 +5,7 @@ const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
 const { PERIODS, mergePeriods, normalizeClientName, normalizePeriod } = require('../usage');
 const { isSessionReasoningEffortClient } = require('../sessionLive');
+const { copyT3Identity } = require('../t3/sessionIdentity');
 const {
   archivedSessionInput,
   cloneJson,
@@ -820,7 +821,7 @@ function replayRetainedRows(retainedRows, forkParents, archivedSessions, shareSe
 
 // The decorated identity of a session: titles, projects and links resolved by
 // the full scan. Raw day rows carry only the transcript's own metadata.
-const RANGE_IDENTITY_FIELDS = Object.freeze(['title', 'sessionKind', 'nativeSessionId', 't3ThreadId', 'parentSessionId', 'parentClient']);
+const RANGE_IDENTITY_FIELDS = Object.freeze(['title', 'sessionKind', 'nativeSessionId', 'parentSessionId', 'parentClient']);
 const RANGE_PROJECT_FIELDS = Object.freeze(['projectId', 'projectLabel']);
 
 // An archived session's usage in a native range is the sum of its retained
@@ -849,6 +850,7 @@ function sessionForRange(entry, window, today, key) {
     if ((typeof value === 'string' || typeof value === 'boolean') && (session[field] === undefined || session[field] === '')) session[field] = value;
   }
   for (const field of RANGE_IDENTITY_FIELDS) if (allTime[field]) session[field] = allTime[field];
+  if (allTime.t3ThreadId) copyT3Identity(session, allTime);
   // All Time's project is authoritative, including no project.
   for (const field of RANGE_PROJECT_FIELDS) {
     if (allTime[field]) session[field] = allTime[field];
