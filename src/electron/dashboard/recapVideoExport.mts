@@ -184,6 +184,17 @@ async function moveFile(source: string, target: string): Promise<void> {
   }
 }
 
+async function moveFileNoClobber(source: string, target: string): Promise<'moved' | 'exists'> {
+  try {
+    await fs.copyFile(source, target, fs.constants.COPYFILE_EXCL);
+    await fs.unlink(source).catch(() => {});
+    return 'moved';
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') return 'exists';
+    throw error;
+  }
+}
+
 export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboardWindow>(
   ipcMain: Pick<IpcMain, 'handle'>,
   deps: RecapVideoExportDeps<TWindow>
@@ -361,8 +372,30 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
         : payload?.ext === 'mp4'
           ? 'mp4'
           : (path.extname(job.targetPath).toLowerCase() === '.webm' ? 'webm' : 'mp4');
-      const finalPath = alignVideoTargetExtension(job.targetPath, actualExt);
-      await moveFile(job.tempPath, finalPath);
+      let finalPath = alignVideoTargetExtension(job.targetPath, actualExt);
+      if (finalPath === job.targetPath) {
+        await moveFile(job.tempPath, finalPath);
+      } else {
+        const moved = await moveFileNoClobber(job.tempPath, finalPath);
+        if (moved === 'exists') {
+          if (job.dashboardWindow.isDestroyed()) {
+            await cleanupJob(job, false);
+            job.resolve({ ok: true, canceled: true });
+            return { ok: true };
+          }
+          const confirm = await deps.dialog.showSaveDialog(job.dashboardWindow, {
+            defaultPath: finalPath,
+            filters: [{ name: actualExt === 'webm' ? 'WebM Video' : 'MP4 Video', extensions: [actualExt] }]
+          });
+          if (confirm.canceled || !confirm.filePath) {
+            await cleanupJob(job, false);
+            job.resolve({ ok: true, canceled: true });
+            return { ok: true };
+          }
+          finalPath = confirm.filePath;
+          await moveFile(job.tempPath, finalPath);
+        }
+      }
       await cleanupJob(job, true);
       job.resolve({ ok: true, canceled: false, filePath: finalPath, ext: actualExt });
       return { ok: true };

@@ -436,6 +436,8 @@ test('recapVideoExportIpc wires preload, main, offscreen page, streaming save, a
     let onWindowCreated = null;
     const nextWindow = () => new Promise((resolve) => { onWindowCreated = () => resolve(undefined); });
     let cancelDialog = false;
+    /** @type {Array<any>} */
+    const dialogCalls = [];
     let nextTargetPath = path.join(tmpRoot, 'out.mp4');
 
     controller = registerDashboardRecapVideoIpc(
@@ -447,7 +449,8 @@ test('recapVideoExportIpc wires preload, main, offscreen page, streaming save, a
       {
         getDashboardWindow: () => ({ webContents: dashWebContents, isDestroyed: () => false }),
         dialog: {
-          async showSaveDialog() {
+          async showSaveDialog(_win, opts) {
+            dialogCalls.push(opts);
             if (cancelDialog) return { canceled: true, filePath: '' };
             return { canceled: false, filePath: nextTargetPath };
           }
@@ -559,6 +562,24 @@ test('recapVideoExportIpc wires preload, main, offscreen page, streaming save, a
     assert.equal(win1.isDestroyed(), true);
     assert.equal(displayMediaHandler, null);
 
+    // Fallback when aligned .webm already exists must prompt before overwriting.
+    nextTargetPath = path.join(tmpRoot, 'out.mp4');
+    const waitWinConflict = nextWindow();
+    const conflictPromise = saveVideo({ sender: dashWebContents, senderFrame: dashMainFrame }, validPayload);
+    await waitWinConflict;
+    const winConflict = currentWindow();
+    const conflictWorkerEvent = { sender: winConflict.webContents, senderFrame: winConflict.webContents.mainFrame };
+    const jobConflict = await getJob(conflictWorkerEvent);
+    await sendChunk(conflictWorkerEvent, { id: jobConflict.id, data: new Uint8Array([9, 8, 7]) });
+    cancelDialog = true;
+    const dialogCountBefore = dialogCalls.length;
+    await sendDone(conflictWorkerEvent, { id: jobConflict.id, ext: 'webm' });
+    assert.deepEqual(await conflictPromise, { ok: true, canceled: true });
+    assert.equal(dialogCalls.length, dialogCountBefore + 1);
+    assert.equal(dialogCalls[dialogCalls.length - 1].defaultPath, expectedWebm);
+    assert.deepEqual([...fs.readFileSync(expectedWebm)], [1, 2, 3, 4, 5], 'existing webm must stay intact if replacement is canceled');
+    cancelDialog = false;
+
     // Cancellation path cleans up window and temp file
     nextTargetPath = path.join(tmpRoot, 'canceled.mp4');
     const waitWin2 = nextWindow();
@@ -633,15 +654,17 @@ test('videoExport resolves the formation worker from view.js, applies effective 
       triedMimeTypes.push(this.mimeType);
     }
     start() {
-      if (this.mimeType.startsWith('video/mp4')) {
-        throw new Error('encoder init failed');
-      }
       this.state = 'recording';
+      if (this.mimeType.startsWith('video/mp4')) {
+        // Simulate async encoder init failure that still emits a trailing chunk on stop().
+        setImmediate(() => this.onerror?.(new Error('encoder init failed')));
+      }
     }
     stop() {
       if (this.state === 'inactive') return;
       this.state = 'inactive';
-      this.ondataavailable?.({ data: { size: 3, arrayBuffer: async () => new Uint8Array([7, 8, 9]).buffer } });
+      const bytes = this.mimeType.startsWith('video/mp4') ? [1, 1, 1] : [7, 8, 9];
+      this.ondataavailable?.({ data: { size: bytes.length, arrayBuffer: async () => new Uint8Array(bytes).buffer } });
       this.onstop?.();
     }
   }
@@ -678,11 +701,16 @@ test('videoExport resolves the formation worker from view.js, applies effective 
       listVideoMimeTypes: viewCtx.window.TokenMonitorRecapView.listVideoMimeTypes,
       createRecapController(/** @type {any} */ deps) {
         formattedCost = deps.formatCost(100);
+        /** @type {ReturnType<typeof setTimeout> | null} */
+        let timer = null;
         return {
           startRecordedSnapshot() {
-            setImmediate(() => deps.record.onComplete());
+            if (timer) clearTimeout(timer);
+            timer = setTimeout(() => deps.record.onComplete(), 20);
           },
-          setActive() {}
+          setActive(/** @type {boolean} */ on) {
+            if (!on && timer) { clearTimeout(timer); timer = null; }
+          }
         };
       }
     },
@@ -699,7 +727,9 @@ test('videoExport resolves the formation worker from view.js, applies effective 
     MediaRecorder: FakeMediaRecorder,
     Uint8Array,
     performance: { now: () => 1000 },
-    setTimeout
+    setTimeout,
+    clearTimeout,
+    setImmediate
   });
   vm.runInContext(read('src', 'electron', 'renderer', 'dashboard', 'recap', 'videoExport.js'), exportCtx, { filename: 'videoExport.js' });
   await finished;

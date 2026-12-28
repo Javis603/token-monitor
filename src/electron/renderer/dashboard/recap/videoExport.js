@@ -95,6 +95,7 @@
     recorder = candidate;
 
     let receivedChunk = false;
+    let discarded = false;
     let chunkFailed = false;
     let chunkChain = Promise.resolve();
 
@@ -122,18 +123,20 @@
     });
 
     candidate.ondataavailable = (event) => {
-      if (canceled || chunkFailed || !event.data || event.data.size === 0) return;
+      if (canceled || discarded || chunkFailed || !event.data || event.data.size === 0) return;
       receivedChunk = true;
       const blob = event.data;
       chunkChain = chunkChain.then(async () => {
-        if (canceled || chunkFailed) return;
+        if (canceled || discarded || chunkFailed) return;
         const bytes = new Uint8Array(await blob.arrayBuffer());
+        if (canceled || discarded || chunkFailed) return;
         const res = await bridge.chunk(jobId, bytes);
         if (!res?.ok) {
           chunkFailed = true;
           fail(new Error('recap-video-chunk-failed'));
         }
       }).catch((err) => {
+        if (discarded) return;
         chunkFailed = true;
         fail(err instanceof Error ? err : new Error('recap-video-chunk-failed'));
       });
@@ -150,10 +153,14 @@
 
     candidate.onerror = () => {
       if (canceled) {
+        discarded = true;
+        candidate.ondataavailable = null;
         finish({ retry: false, ext: '' });
         return;
       }
       if (!receivedChunk) {
+        discarded = true;
+        candidate.ondataavailable = null;
         stopPlayback();
         if (candidate.state !== 'inactive') {
           try { candidate.stop(); } catch (_) {}
@@ -192,11 +199,14 @@
 
     const result = await outcome;
     if (result.retry) {
+      discarded = true;
+      candidate.ondataavailable = null;
       stopPlayback();
       if (candidate.state !== 'inactive') {
         try { candidate.stop(); } catch (_) {}
       }
       await Promise.race([stopped, new Promise((r) => setTimeout(r, 200))]);
+      await chunkChain.catch(() => {});
     }
     recorder = null;
     cancelAttempt = null;
