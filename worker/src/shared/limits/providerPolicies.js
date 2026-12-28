@@ -12,6 +12,9 @@
  * freshnessKey?: (row: any) => string, snapshotRank?: (count: number) => number,
  * preserveAccount?: boolean, isPlaceholder?: (row: any) => boolean,
  * preserveStaleAccount?: (row: any) => boolean,
+ * projectReadingAt?: (row: any, now: number) => any,
+ * windowExpiry?: (window: any) => number,
+ * resetBoundaryKind?: (window: any) => string | null,
  * withAccountPlan?: (winner: any, candidates: any[]) => any,
  * canApplyPlanLabel?: (row: any, aggregate: boolean) => boolean,
  * carryObservation?: (winner: any, loser: any, normalizeAliases: (values: unknown, key: string) => string[]) => any,
@@ -28,6 +31,7 @@ const providerPolicies = Object.freeze({
   opencode: require('../providers/opencode/corePolicy'),
   opendesign: require('../providers/opendesign/corePolicy'),
   qoder: require('../providers/qoder/corePolicy'),
-  workbuddy: require('../providers/workbuddy/corePolicy')
+  workbuddy: require('../providers/workbuddy/corePolicy'),
+  zai: require('../providers/zai/corePolicy')
 });
 module.exports = { providerPolicies };

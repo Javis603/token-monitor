@@ -28,6 +28,7 @@ const WORKER_SHARED_MODULES = Object.freeze([
   'providers/opendesign/corePolicy.js',
   'providers/qoder/corePolicy.js',
   'providers/workbuddy/corePolicy.js',
+  'providers/zai/corePolicy.js',
   'providers/workbuddy/identity.js',
   'usage.js',
   'fixedRangeSync.js',

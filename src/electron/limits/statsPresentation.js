@@ -1,6 +1,7 @@
 'use strict';
 
-const { aggregateLimits, projectLimitPlanLabels } = require('../../shared/limits/core');
+const { aggregateLimits, projectLimitPlanLabels, projectLimitProviderAt } = require('../../shared/limits/core');
+const { providerPolicies } = require('../../shared/limits/providerPolicies');
 const { DEFAULT_STALE_AFTER_MS } = require('../../shared/syncUploadInterval');
 const { normalizeAntigravityQuotaSource, antigravityQuotaSourceAllows } = require('../../shared/providers/antigravity/quotaSource');
 
@@ -115,10 +116,10 @@ function projectProviders(providers, options, changedProviders) {
       changedProviders?.add('antigravity');
       return [];
     }
-    const projected = projectLimitProviderForDisplay(provider, options);
+    const projected = projectLimitProviderAt(projectLimitProviderForDisplay(provider, options), options.expiryNowMs);
     if (projected !== provider) {
       changed = true;
-      changedProviders?.add('opencode');
+      changedProviders?.add(normalizeEnumId(provider.provider));
     }
     return [projected];
   });
@@ -127,8 +128,10 @@ function projectProviders(providers, options, changedProviders) {
 
 function projectDeviceForDisplay(device, options, changedProviders) {
   const providers = device?.limits?.providers;
-  if (!Array.isArray(providers) || !isLocalDeviceRecord(device, options)) return device;
-  const visibleProviders = projectProviders(providers, { ...options, localDeviceProvider: true }, changedProviders);
+  if (!Array.isArray(providers)) return device;
+  const visibleProviders = projectProviders(providers, {
+    ...options, localDeviceProvider: isLocalDeviceRecord(device, options)
+  }, changedProviders);
   if (visibleProviders === providers) return device;
   return { ...device, limits: { ...device.limits, providers: visibleProviders } };
 }
@@ -164,10 +167,10 @@ function replaceProviders(currentProviders, aggregateProviders, providerId) {
   return providers;
 }
 
-function projectAggregateProviders(stats, options = {}) {
+function projectAggregateProviders(stats, options, changedProviders) {
   const providers = stats?.limits?.providers;
   if (!Array.isArray(providers)) return stats;
-  const visibleProviders = projectProviders(providers, options);
+  const visibleProviders = projectProviders(providers, options, changedProviders);
   if (visibleProviders === providers) return stats;
   return { ...stats, limits: { ...stats.limits, providers: visibleProviders } };
 }
@@ -177,37 +180,61 @@ function projectQuotaSources(stats, options) {
 
   const changedProviders = new Set();
   const visibleDevices = stats.devices.map(device => projectDeviceForDisplay(device, options, changedProviders));
+  const changedAggregates = new Set();
+  // Source preferences apply to individual devices first. Expiry also applies
+  // to aggregate rows supplied without a matching device observation.
+  const projected = projectAggregateProviders(stats, { ...options, localDeviceProvider: false }, changedAggregates);
+  for (const id of changedAggregates) {
+    if (visibleDevices.some(device => device.limits?.providers?.some(row => row.provider === id))) changedProviders.add(id);
+  }
   // A Hub snapshot can still carry an aggregate from the previous source mode.
   if (stats.limits?.providers?.some(provider => hidesLocalAntigravityReading(provider, options))) {
     changedProviders.add('antigravity');
   }
-  if (changedProviders.size === 0) return stats;
+  if (changedProviders.size === 0) return projected;
 
   const limits = aggregateLimits(
     visibleDevices,
     projectionStaleAfterMs(stats),
     projectionNowMs(stats, options)
   );
-  let providers = stats?.limits?.providers;
+  let providers = projected.limits?.providers;
   for (const providerId of changedProviders) providers = replaceProviders(providers, limits.providers, providerId);
   return {
-    ...stats,
+    ...projected,
     devices: visibleDevices,
     limits: {
-      ...stats.limits,
+      ...projected.limits,
       updatedAt: limits.updatedAt,
       providers
     }
   };
 }
 
+function nextLimitPresentationExpiry(stats) {
+  let earliest = Infinity;
+  for (const limits of [stats?.limits, ...(stats?.devices || []).map(device => device.limits)]) {
+    for (const row of limits?.providers || []) {
+      const expiry = providerPolicies[row.provider]?.windowExpiry;
+      if (!expiry) continue;
+      for (const window of row.windows || []) {
+        const time = expiry(window);
+        if (Number.isFinite(time)) earliest = Math.min(earliest, time);
+      }
+    }
+  }
+  return earliest;
+}
+
 function projectLimitStatsForDisplay(stats, options = {}) {
-  return projectLimitPlanLabels(projectQuotaSources(stats, options), options.accountPresentation);
+  const projected = projectQuotaSources(stats, { ...options, expiryNowMs: options.expiryNowMs ?? Date.now() });
+  return projectLimitPlanLabels(projected, options.accountPresentation);
 }
 
 module.exports = {
   hasLocalQuotaEstimate,
   isLocalDeviceProvider,
+  nextLimitPresentationExpiry,
   projectLimitProviderForDisplay,
   projectLimitStatsForDisplay
 };

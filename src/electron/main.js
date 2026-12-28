@@ -320,7 +320,7 @@ const {
   writeMacWidgetHistoryCache
 } = require('./macWidget/historyStore');
 const { createMacWidgetLaunchServicesRecovery } = require('./macWidget/launchServicesRecovery');
-const { projectLimitStatsForDisplay } = require('./limits/statsPresentation');
+const { nextLimitPresentationExpiry, projectLimitStatsForDisplay } = require('./limits/statsPresentation');
 const { normalizeAntigravityQuotaSource } = require('../shared/providers/antigravity/quotaSource');
 const { DEFAULT_WIDGET_KIND, requestMacWidgetReload, resetMacWidgetReloadThrottle } = require('./macWidget/reloader');
 const { WIDGET_DEMAND_MARKER, WIDGET_DEMAND_PROVISIONAL_MARKER, createMacWidgetDemandState } = require('./macWidget/demand');
@@ -2616,6 +2616,8 @@ function syncProvenanceActive() {
 }
 
 const presentationCache = createStatsPresentationCache();
+let limitPresentationExpiryTimer = null;
+let limitPresentationRevision = 0;
 const { projectSessionDeviceSessions, projectSessionDeviceStats } = require('./sessionDeviceSources');
 
 // Every input besides `stats` belongs in the cache key, or a settings change
@@ -2630,7 +2632,7 @@ function electronPresentationStats(stats) {
   const accountPresentation = settings?.limitAccountPresentation;
   const aliases = settings?.modelAliases;
   const grouping = settings?.modelAliasGrouping;
-  const key = JSON.stringify([limitOptions, accountPresentation?.antigravity?.planLabels, aliases ?? null, grouping ?? null, settings?.sessionTitlesEnabled !== false]);
+  const key = JSON.stringify([limitOptions, accountPresentation?.antigravity?.planLabels, aliases ?? null, grouping ?? null, settings?.sessionTitlesEnabled !== false, limitPresentationRevision]);
   return presentationCache.get(stats, key, () => {
     const sourced = projectSessionDeviceStats(stats, settings?.deviceId);
     return projectModelAliasStats(
@@ -2639,6 +2641,37 @@ function electronPresentationStats(stats) {
       { grouping }
     );
   });
+}
+
+function cancelLimitPresentationExpiry() {
+  if (limitPresentationExpiryTimer !== null) clearTimeout(limitPresentationExpiryTimer);
+  limitPresentationExpiryTimer = null;
+}
+
+function scheduleLimitPresentationExpiry(visibleStats = latestStatsMatchCurrentSource() ? electronPresentationStats(latestStats) : null) {
+  cancelLimitPresentationExpiry();
+  const manualStats = edgeDockHasCurrentManualStats() ? electronPresentationStats(edgeDockManualStats.stats) : null;
+  const expiry = Math.min(nextLimitPresentationExpiry(visibleStats), nextLimitPresentationExpiry(manualStats));
+  if (!Number.isFinite(expiry)) return;
+  const delay = Math.min(2_147_483_647, Math.max(0, expiry - Date.now()));
+  limitPresentationExpiryTimer = setTimeout(() => {
+    limitPresentationExpiryTimer = null;
+    const current = latestStatsMatchCurrentSource() ? latestStats : null;
+    if (!current && !edgeDockHasCurrentManualStats()) return;
+    if (Date.now() < expiry) {
+      scheduleLimitPresentationExpiry();
+      return;
+    }
+    limitPresentationRevision += 1;
+    if (current) refreshLimitStatsPresentation();
+    else {
+      repaintDockSurfaces();
+      scheduleLimitPresentationExpiry();
+    }
+    limitsHistoryController?.refresh();
+    edgeDockController?.notifyHistoryChanged();
+  }, delay);
+  limitPresentationExpiryTimer.unref();
 }
 
 const allTimeSessionsCache = createStatsPresentationCache();
@@ -3890,6 +3923,7 @@ function publishLocalSessionActivity(patch) {
   });
   if (localStats === previous) localStats = latestStats;
   const snapshot = rendererSnapshots.updateActivity(previous, latestStats);
+  const clearedManualStats = edgeDockHasCurrentManualStats();
   edgeDockManualStats = null;
   // Only activity metadata crosses IPC. Accounting freshness, sync uploads,
   // exports, History and rate samples remain on the usage publication lane.
@@ -3900,6 +3934,7 @@ function publishLocalSessionActivity(patch) {
     : displayPatch;
   presentationCache.updateActivity(previous, latestStats, (stats) => applyActivityPatch(stats, visiblePatch));
   const activityStats = electronPresentationStats(latestStats);
+  if (clearedManualStats) scheduleLimitPresentationExpiry(activityStats);
   pluginRuntime?.publishStats(activityStats, latestStats);
   updateEdgeDockCells(activityStats);
   sendPush({ event: 'session-activity', data: { patch: visiblePatch, snapshot } });
@@ -3954,6 +3989,7 @@ function sendPush(payload, options = {}) {
     getSyncContentRuntime().notifyStats(latestStats, { cached: options.cachedHubStats, localOverlay });
     getAccountPresentationSync().notifyStats(latestStats);
     const visibleStats = electronPresentationStats(latestStats);
+    scheduleLimitPresentationExpiry(visibleStats);
     getLimitsHistoryStore().record(currentHubStatsIdentity(), visibleStats.limits);
     limitsHistoryController?.refresh();
     migrateCodexAdditionalLimits(visibleStats);
@@ -5426,7 +5462,8 @@ function syncDockSurfaces(rendererSettings) {
 
 function sendStatsPresentationToRenderer(options = {}) {
   if (!latestStatsMatchCurrentSource()) return false;
-  const wantsMain = Boolean(mainWindow && !mainWindow.isDestroyed() && (options.force === true || mainWindowStatsPushWanted()));
+  const wantsMain = options.dashboardOnly !== true
+    && Boolean(mainWindow && !mainWindow.isDestroyed() && (options.force === true || mainWindowStatsPushWanted()));
   const wantsDashboard = dashboardStatsPushWanted();
   if (!wantsMain && !wantsDashboard) return false;
   return deliverStatsPush(prepareStatsPush({
@@ -5439,6 +5476,7 @@ function sendStatsPresentationToRenderer(options = {}) {
 function refreshLimitStatsPresentation({ dockSynced = false } = {}) {
   if (!latestStats) return;
   const visibleStats = electronPresentationStats(latestStats);
+  scheduleLimitPresentationExpiry(visibleStats);
   migrateCodexAdditionalLimits(visibleStats);
   scheduleMacWidgetSnapshot(visibleStats, captureMacWidgetProducerOwner());
   if (!dockSynced) repaintDockSurfaces();
@@ -5953,6 +5991,7 @@ function startMode() {
   clearLatestHubStatsCache();
   fixedRangeReads.clear();
   edgeDockManualStats = null;
+  cancelLimitPresentationExpiry();
   embeddedHubError = null;
   const source = settings.hubMode;
   sourceLifecycle.select(source === 'client' && !effectiveHubConfig().url ? 'local' : source);
@@ -6050,6 +6089,7 @@ function stopAll() {
   // outlive us.
   terminateUsageHostSubprocesses();
   syncStatsPublication.cancel();
+  cancelLimitPresentationExpiry();
   macWidgetSnapshotController?.stop();
   if (macWidgetDemand) {
     macWidgetDemand.stop();
@@ -6246,6 +6286,7 @@ function refreshManualStats() {
       cacheHubStats?.();
       edgeDockManualStats = { stats, generation, runtime };
       manualStatsRevision += 1;
+      scheduleLimitPresentationExpiry();
       if (stats?.limits && stats.limits !== latestStats?.limits) {
         void getLimitsHistoryStore().record(currentHubStatsIdentity(), electronPresentationStats(stats).limits);
       }
@@ -7350,6 +7391,7 @@ function createDashboardWindow({ playRecap = false } = {}) {
     const refresh = () => {
       refreshPluginVisibility();
       sendDesktopLiveRatesToDashboard();
+      sendStatsPresentationToRenderer({ dashboardOnly: true });
     };
     if (dashboardStatsPushWanted()) {
       refresh();

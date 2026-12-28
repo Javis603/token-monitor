@@ -16,7 +16,7 @@ const {
   probeLimitProvider,
   providerPhysicalBoundMs
 } = require('./collector');
-const { normalizeLimitProvider: builtinNormalizeProvider, normalizeLimitsSummary: builtinNormalizeSummary } = require('./core');
+const { normalizeLimitProvider: builtinNormalizeProvider, normalizeLimitsSummary: builtinNormalizeSummary, projectLimitProviderAt } = require('./core');
 const {
   nextLimitsResetBoundary,
   pruneAttemptedResetBoundaries
@@ -367,7 +367,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
             updatedAt: attempt.at,
             windows: []
           });
-      if (row) rows.push(row);
+      if (row) rows.push(projectLimitProviderAt(row, now()));
     }
     const entry = LIMIT_PROVIDER_REGISTRY.find(entry => entry.id === provider && entry.accountSlots);
     if (entry) {
@@ -475,6 +475,10 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     if (!next) return;
     resetTimer = setTimer(() => {
       resetTimer = null;
+      if (next.grantExpiry && now() < next.refreshAt) {
+        scheduleResetTimer();
+        return;
+      }
       for (const key of next.keys || []) attemptedResetBoundaries.add(key);
       const scopes = new Map((next.scopes || []).map((scope) => {
         const normalized = normalizeRefreshScope(scope);
@@ -484,7 +488,8 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
         if (!canRefreshScheduledScope(scope)) continue;
         void refresh(scope, 'reset-boundary');
       }
-      scheduleResetTimer();
+      if (next.grantExpiry) rebuildSnapshot();
+      else scheduleResetTimer();
     }, next.delayMs);
   }
 

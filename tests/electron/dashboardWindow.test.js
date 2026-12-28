@@ -111,6 +111,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     normalWindowBounds: require('../../src/electron/windowState').normalWindowBounds,
     saveSettings() {},
     updateDesktopLiveRate() {}, dashboardLiveRates: { all: null, devices: {} }, dashboardLiveRatesSent: null,
+    sendStatsPresentationToRenderer() {},
     appWindowIcon: () => ({}), applyWindowsChrome() {}, suppressLinuxSystemContextMenu() {},
     syncWindowsBackdrop(win, { enabled, mode = 'acrylic' }) {
       if (platform === 'win32' && win) backdrops.set(win, enabled ? mode : 'transparent');
@@ -1292,6 +1293,7 @@ test('main forwards live stats:push snapshots to a ready visible dashboard windo
     getSyncContentRuntime: () => ({ notifyStats() {} }),
     getAccountPresentationSync: () => ({ notifyStats() {} }),
     electronPresentationStats: (s) => s,
+    scheduleLimitPresentationExpiry() {},
     getLimitsHistoryStore: () => ({ record() {} }),
     limitsHistoryController: null,
     migrateCodexAdditionalLimits() {},

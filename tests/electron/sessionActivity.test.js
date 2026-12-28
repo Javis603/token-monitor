@@ -66,6 +66,7 @@ test('host and iCloud activity snapshots retain the captured local history for T
       presentationCache: publisher.createStatsPresentationCache(), allTimeSessionsCache: publisher.createStatsPresentationCache(),
       mergedLocalAllTimeSessions, projectModelAliasSessions,
       electronPresentationStats: identity, updateEdgeDockCells: () => {}, sendPush: () => {},
+      edgeDockHasCurrentManualStats: () => false,
       withoutSessionTitles: titles.withoutSessionTitles, pluginRuntime: null, leaderboard: null
     };
     vm.runInNewContext(source.slice(publishStart, publishEnd) + '\n' + source.slice(pullStart, pullEnd), globals);
@@ -179,6 +180,7 @@ function mainActivityHarness(hubMode) {
     sourceLifecycle: { pending: null }, setLatestHubStatsCache() {},
     getAccountPresentationSync: () => ({ notifyStats() {}, refresh: async () => {} }),
     getSyncContentRuntime: () => ({ notifyStats() {} }), electronPresentationStats: identity,
+    edgeDockHasCurrentManualStats: () => false, scheduleLimitPresentationExpiry() {},
     getLimitsHistoryStore: () => ({ record() {} }), limitsHistoryController: null,
     migrateCodexAdditionalLimits() {}, scheduleMacWidgetSnapshot() {}, updateEdgeDockCells() {}, pluginRuntime: null, leaderboard: null,
     syncCodexPresentationActiveAccount() {}, updateTrayDisplay() {}, statsHistoryRevision: () => '',
