@@ -720,29 +720,29 @@ test('the watch process caps its V8 young-generation semi-space', async () => {
     });
   `);
   const coordinator = withoutEnv(() => createWatcherCoordinator({ workerPath: probePath }));
-  let host;
+  let reported = null;
+  let failed = null;
+  const host = coordinator.acquire(
+    { dirs: [root], clients: 'claude' },
+    {
+      onEvent(_event, payload) {
+        reported = JSON.parse(payload);
+      },
+      onError(error) {
+        failed = error;
+      }
+    }
+  );
   try {
-    const reported = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('probe worker timed out')), 10000);
-      timer.unref();
-      host = coordinator.acquire(
-        { dirs: [root], clients: 'claude' },
-        {
-          onEvent(_event, payload) {
-            clearTimeout(timer);
-            resolve(JSON.parse(payload));
-          },
-          onError(error) {
-            clearTimeout(timer);
-            reject(error);
-          }
-        }
-      );
-    });
+    assert.ok(
+      await until(() => reported !== null || failed !== null, 10000),
+      'probe worker timed out'
+    );
+    if (failed) throw failed;
     assert.ok(reported.execArgv.includes('--max-semi-space-size=4'));
     assert.ok(reported.newSpaceBytes > 0 && reported.newSpaceBytes <= 8 * 1024 * 1024);
   } finally {
-    host?.close({ skipClose: true });
+    host.close({ skipClose: true });
     await until(() => !coordinator.inspect().hasWorker, 5000);
     fs.rmSync(root, { recursive: true, force: true });
   }
