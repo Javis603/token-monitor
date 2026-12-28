@@ -3180,6 +3180,27 @@ test('buildTopologyFlowView fills a quiet flow with recent sessions and workspac
   assert.equal(shared.hubToEnd.filter((edge) => edge.to === 'more').length, 3, 'and leads to the folded sessions');
 });
 
+test('buildTopologyFlowView keeps recent sessions when many larger workspaces are older', () => {
+  const row = (key, projectLabel, totalTokens, extra = {}) => ({
+    key, sessionId: key, title: key, client: 'claude', color: '#d97757', projectLabel, totalTokens,
+    activityState: 'idle', isActive: false, isNativeLocal: true, ...extra
+  });
+  const recent = [1, 2, 3, 4].map((i) => row(`new-${i}`, `new-${i}`, 5));
+  // One group whose older rows alone would fill the topology's workspace cap.
+  const reviews = row('reviews', 'review-0', 40, { groupRows: Array.from({ length: 40 }, (_, i) => row(`r${i}`, `review-${i}`, 1)) });
+  const old = Array.from({ length: 60 }, (_, i) => row(`old-${i}`, `old-${i}`, 9000 - i));
+  const flow = (sessions) => model.buildTopologyFlowView(model.buildTopologyGraph({
+    fleet: { machines: [{ deviceId: 'mac', name: 'Mac', isLocal: true }] }, sessions
+  }));
+  const names = (view) => [view.endpoints.map((ep) => ep.id), view.hubs.map((hub) => hub.id.slice(3)).sort()];
+
+  assert.deepEqual(names(flow([reviews, ...recent, ...old])),
+    [['reviews', 'new-1', 'new-2', 'new-3'], ['new-1', 'new-2', 'new-3', 'review-0']]);
+  const live = row('live', 'app', 5, { activityState: 'running', isActive: true });
+  assert.deepEqual(names(flow([live, ...recent, ...old])),
+    [['live', 'new-1', 'new-2', 'new-3'], ['app', 'new-1', 'new-2', 'new-3']]);
+});
+
 test('buildTopologyFlowView shows recent sessions when nothing is live, and never folds live ones', () => {
   const quiet = model.buildTopologyFlowView(flowFixture({ idle: 9 }));
   assert.equal(quiet.endpoints.length, 4);

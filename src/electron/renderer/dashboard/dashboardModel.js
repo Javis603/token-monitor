@@ -2630,7 +2630,15 @@
           || (b.tokens - a.tokens)
           || (b.sessionTokens - a.sessionTokens)
         );
-      const hubs = sortedHubs.slice(0, maxHubs);
+      // A session without a drawn workspace is dropped, so the cap keeps live workspaces and
+      // those of the most recent sessions before large old ones.
+      const keepOrder = new Set([
+        ...sortedHubs.filter((hub) => hub.activeCount > 0 || hub.activeSessionCount > 0).map((hub) => hub.id),
+        ...sessions.map((s) => sessionHubKey(s.groupRows?.[0] || s)).filter(Boolean),
+        ...sortedHubs.map((hub) => hub.id)
+      ]);
+      const keptHubIds = new Set([...keepOrder].slice(0, maxHubs));
+      const hubs = sortedHubs.filter((hub) => keptHubIds.has(hub.id));
       for (const hub of hubs) {
         hub.activeToolColors.sort();
         hub.clientMarks = clientMarks(hub.clients, hub.clientTokens);
