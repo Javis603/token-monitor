@@ -3,6 +3,8 @@ import type { createSampler } from '../../shared/system/sampler.js';
 
 type Row = ReturnType<ReturnType<typeof createSampler>['processList']>[number];
 
+export const unixShell = /^(bash|csh|dash|fish|ksh|nu|sh|tcsh|zsh)$/i;
+
 export async function processTable(rows: Row[], bundleFor: (row: Row) => string | undefined,
   nameFor: (row: Row) => string | undefined | Promise<string | undefined> = () => undefined) {
   const byPid = new Map(rows.map(row=>[row.pid,row]));
@@ -31,7 +33,8 @@ export async function processTable(rows: Row[], bundleFor: (row: Row) => string 
         const parent = byPid.get(root.ppid);
         if (!parent || (parent.start && root.start && parent.start>root.start)) break;
         // An OS launcher or interactive shell is not the application.
-        if (/^(explorer|services|svchost|systemd|bash|dash|fish|sh|zsh|cmd|powershell|pwsh|gnome-shell|plasmashell)$/i.test(parent.name)) break;
+        if (unixShell.test(parent.name) ||
+            /^(explorer|services|svchost|systemd|cmd|powershell|pwsh|gnome-shell|plasmashell)$/i.test(parent.name)) break;
         root = parent;
       }
     }

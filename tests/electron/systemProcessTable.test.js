@@ -36,7 +36,7 @@ test('process groups respect launchers and reject a reused parent PID',async ()=
   assert.deepEqual((await processTable(sampler.processList(),()=>undefined)).rows.map(r=>r.group),[20,21,21,23]);
 });
 
-for (const shell of ['bash','fish','dash']) {
+for (const shell of ['bash','fish','dash','ksh','csh','tcsh','nu']) {
   test(`programs launched by ${shell} keep separate groups with their own helpers`,async ()=>{
     const sampler=createSampler({counters:()=>({}),processes:()=>[
       {pid:10,name:'Terminal'},{pid:11,name:shell,ppid:10},

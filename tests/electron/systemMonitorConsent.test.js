@@ -123,3 +123,22 @@ test('desktop sharing consent applies only to the Hub and device shown by the co
   assert.equal(app.listenerCount('will-quit'), 0);
   assert.deepEqual(pushes.at(-1), { channel: 'system:prefs', payload: null });
 });
+
+test('disabling the monitor cancels a device-only read before the first sample', async () => {
+  const handlers = new Map();
+  const app = new EventEmitter();
+  app.getGPUInfo = async () => ({});
+  const { close } = registerSystemMonitor({
+    settings: () => ({}), hub: () => ({url: null, secret: ''}), device: () => 'local'
+  }, {
+    app,
+    ipcMain: { handle: (name, callback) => handlers.set(name, callback), removeHandler: name => handlers.delete(name) },
+    webContents: { getAllWebContents: () => [] }
+  });
+  const frame = {};
+  const url = pathToFileURL(path.resolve(__dirname, '../../src/electron/renderer/dashboard/dashboard.html')).href;
+  const event = { senderFrame: frame, sender: { mainFrame: frame, getURL: () => url } };
+  const pending = handlers.get('system:read')(event, { deviceInfo: true });
+  close();
+  await assert.rejects(pending, /sampler closed/);
+});

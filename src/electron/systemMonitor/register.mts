@@ -135,6 +135,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
     ipcMain.removeHandler('system:set-share');
     clearTimeout(rankTimeout);
     service.close();
+    sampler.close(); // Device-only reads can start a worker before the service samples.
     appleSensors.close();
     icons.clear();
     // Dock windows receive cells rather than the widget's settings pushes.

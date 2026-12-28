@@ -13,16 +13,23 @@ test('Linux icons reuse the worker desktop index without scanning in main', {ski
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-icon-worker-'));
   const previous = process.env.XDG_DATA_HOME;
   const client = samplerClient();
+  const child = require('node:child_process').spawn('/bin/sleep', ['30']);
+  t.after(() => { child.kill(); });
+  await require('node:events').once(child, 'spawn');
   try {
     process.env.XDG_DATA_HOME = home;
     fs.mkdirSync(path.join(home, 'applications'));
     const entry = path.join(home, 'applications/tm-icon-test.desktop');
-    fs.writeFileSync(entry, '[Desktop Entry]\nType=Application\nName=Example\nIcon=tm-icon-test\nExec=' + process.execPath);
+    fs.writeFileSync(entry, '[Desktop Entry]\nType=Application\nName=Example\nIcon=tm-icon-test\nExec=/bin/sleep');
+    fs.writeFileSync(path.join(home, 'applications/editor.desktop'),
+      '[Desktop Entry]\nType=Application\nName=Editor\nIcon=editor\nExec=' + process.execPath + ' /opt/editor/editor.js');
     await client.rank();
     const {rows: processes} = await client.table();
     const self = processes.find(row => row.pid === process.pid);
-    assert.ok(self && self.start !== undefined);
-    assert.deepEqual(await client.iconKeys([self, {...self,start:self.start - 1}]), ['tm-icon-test', undefined]);
+    const sleeper = processes.find(row => row.pid === child.pid);
+    assert.ok(sleeper && sleeper.start !== undefined && self);
+    assert.deepEqual(await client.iconKeys([sleeper, {...sleeper,start:sleeper.start - 1}, self]),
+      ['tm-icon-test', undefined, undefined]);
     // A second index would no longer find this entry.
     fs.unlinkSync(entry);
     const rows = [{pid: 9999999, name: 'tm-icon-test'}];
@@ -68,6 +75,10 @@ test('desktop index honours data directory precedence and finds hicolor artwork 
     write(path.join(user, 'applications/editor.desktop'), '[Desktop Entry]\nType=Application\nName=Mine\nExec=editor\nIcon=editor');
     write(path.join(system, 'applications/editor.desktop'), '[Desktop Entry]\nType=Application\nName=System\nExec=editor');
     write(path.join(system, 'applications/org.gnome.Nautilus.desktop'), '[Desktop Entry]\nType=Application\nName=Files\nExec=nautilus --new-window');
+    write(path.join(user, 'applications/org.example.node.desktop'),
+      '[Desktop Entry]\nType=Application\nName=Script Editor\nExec=/usr/bin/node /opt/editor/editor.js\nStartupWMClass=Node');
+    write(path.join(user, 'applications/convert.desktop'),
+      '[Desktop Entry]\nType=Application\nName=Convert\nExec=env PYTHONUTF8=1 python3.12 /opt/convert.py');
     const icon = path.join(system, 'icons/hicolor/48x48/apps/editor.png');
     const svg = path.join(system, 'icons/hicolor/scalable/apps/editor.svg');
     write(svg, '<svg/>');
@@ -78,6 +89,9 @@ test('desktop index honours data directory precedence and finds hicolor artwork 
     const index = await desktopIndex({ env, home });
     assert.equal(index.get('editor')?.name, 'Mine');
     assert.equal(index.get('nautilus')?.name, 'Files');
+    assert.equal(index.get('node'), undefined);
+    assert.equal(index.get('python3.12'), undefined);
+    assert.equal(index.get('convert')?.name, 'Convert');
     const exists = t.mock.method(fs, 'existsSync');
     assert.equal(await linuxArtwork('editor', { env, home }), 'data:image/png;base64,' + png);
     assert.equal(await linuxArtwork(svg), 'data:image/svg+xml;base64,PHN2Zy8+');
