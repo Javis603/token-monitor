@@ -368,15 +368,15 @@ test('an off-page rank stays pinned during refresh and a missing block joins the
   assert.ok(pin());
 });
 
-test('failed correction at depth leaves a reachable retry and recovers at the same offset', async t => {
+test('a partial correction at depth leaves a reachable retry and recovers at the same offset', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const page = await openBoard(t, { people: 400, me: 200 });
   await page.scrollOn();
   await page.scrollOn();
-  page.scrollTo(74 * 44);
-  page.respond = ({ scope, refresh, rows }) => {
-    if (refresh) throw new Error('offline');
-    return { version: scope === 'near' ? 4 : 3, rows, people: 400, builtAt: page.time };
+  page.scrollTo(96 * 44);
+  page.respond = ({ scope, refresh, rows, offset }) => {
+    if (refresh && offset === 100) throw new Error('offline');
+    return { version: scope === 'near' || refresh ? 4 : 3, rows, people: 400, builtAt: page.time };
   };
   page.time += 300_000;
   t.mock.timers.tick(300_000);
@@ -402,6 +402,37 @@ test('a viewport spanning two pages refreshes just those blocks, with no mixed v
   assert.deepEqual(page.offsets.slice(5), [150, 200, 150]);
   assert.equal(page.rows().filter(node => node.classList.contains('is-ghost')).length, 150);
   assert.equal(page.panel.querySelector('.leaderboard-list').scrollTop, 44 * 196);
+});
+
+test('a partial viewport failure hides superseded rows and retries at the same position', async t => {
+  const page = await openBoard(t, { people: 400 });
+  await page.scrollOn();
+  await page.scrollOn();
+  page.scrollTo(96 * 44);
+  page.respond = ({ offset, rows }) => {
+    if (offset === 100) throw new Error('offline');
+    return { version: 3, people: 400, rows, builtAt: page.time };
+  };
+  await page.view.refresh();
+  assert.equal(page.rows().filter(row => row.classList.contains('is-ghost')).length, 150);
+  assert.equal(page.panel.querySelector('.leaderboard-list').scrollTop, 96 * 44);
+  page.respond = ({ rows }) => ({ version: 3, people: 400, rows, builtAt: page.time });
+  page.panel.querySelector('.leaderboard-retry').fire('click');
+  await page.settle();
+  assert.deepEqual(page.offsets.slice(3), [50, 100, 50, 100]);
+  assert.match(page.rows()[96].textContent, /dev-97/);
+});
+
+test('a failed batch keeps the highest successful version even when the failure arrives first', async () => {
+  const held = { version: 2, rows: [{ id: 1 }] };
+  await assert.rejects(readBoardPage(held, { offsets: [0, 50] }, async (offset, refresh) => {
+    if (!refresh) return { version: 1 };
+    if (!offset) throw new Error('offline');
+    await new Promise(resolve => setImmediate(resolve));
+    return { version: 3 };
+  }), /offline/);
+  assert.equal(held.version, 3);
+  assert.equal(held.rows, null);
 });
 
 for (const more of [false, true]) {

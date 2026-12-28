@@ -92,7 +92,7 @@ function rankingFixture(fetch, id = 0, signals = AbortSignal) {
       scrollToTop() { state.offset = 0; scrollY = 0; document.dispatchEvent(new Event("scroll")); },
       current: () => lists.get(listKey()) })`
   ].join("\n"), {
-    view: { ...view, visiblePages: () => [state.offset || 0] }, state, byId: () => null, document: Object.assign(new EventTarget(), { hidden: false, defaultView: new EventTarget() }), scrollY: 500, me: () => id,
+    view: { ...view, visiblePages: () => state.offsets ?? [state.offset || 0] }, state, byId: () => null, document: Object.assign(new EventTarget(), { hidden: false, defaultView: new EventTarget() }), scrollY: 500, me: () => id,
     FRESH_MS: 60000, MIX_FRESH_MS: 300000, PAGE_SIZE: 50, SCOPES: ["all", "near", "following"],
     AbortController, AbortSignal: signals, LEADERBOARD_API: "https://example.org", Date, Event, clearTimeout, setTimeout, paintTotals() {}, paintPin() {},
     fetch: (url, options) => url.includes("/tools?") ? Response.json({ rows: [] }) : fetch(new URL(url).searchParams, options?.signal)
@@ -371,6 +371,25 @@ test("an open website list refreshes only the current block and fills gaps on sc
   await settle();
   assert.deepEqual(requests, [0, 50, 100, 150, 200, 250, 250, 0]);
   assert.equal(api.current().version, version);
+});
+
+test("a partial website refresh hides old rows only when another block proves a newer publication", async () => {
+  let version = 2;
+  const api = rankingFixture(query => {
+    if (query.has("refresh") && query.get("offset") === "50") throw new Error("offline");
+    return Response.json({ version, people: 100, rows: [{ id: version }] });
+  });
+  await api.loadList();
+  await api.loadList({ more: true });
+  api.state.offsets = [0, 50];
+  await api.loadList({ force: true });
+  assert.equal(api.painted()[0].id, 2);
+  version++;
+  await api.loadList({ force: true });
+  assert.equal(api.current().failed, "refresh");
+  assert.equal(api.current().version, 3);
+  assert.equal(api.painted().length, 100);
+  assert.ok(api.painted().every(row => row.placeholder && !row.id));
 });
 
 test("a retired website page cannot restore an older list after switching scopes", async () => {

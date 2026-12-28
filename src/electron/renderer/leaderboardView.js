@@ -256,21 +256,34 @@
   async function readBoardPage(held, { more = false, force = false, offsets, visible = offsets }, read) {
     const version = held.version;
     const requested = more ? [held.end] : offsets || [0];
-    const fetchPart = async (/** @type {number} */ offset) => ({ offset, page: await read(offset, force), retried: false });
-    const parts = await Promise.all(requested.map(fetchPart));
-    if (more && !hasRanking(held)) return { board: held, refreshed: force };
+    const block = (/** @type {number} */ offset) => ({ offset, page: /** @type {any} */ (null), retried: false });
+    const parts = requested.map(block);
+    // A successful block can prove the old rows obsolete even if another fails first.
+    const fetchParts = async (/** @type {typeof parts} */ batch) => {
+      const results = await Promise.allSettled(batch.map(async part => {
+        part.page = await read(part.offset, force);
+      }));
+      const failure = results.find(result => result.status === 'rejected');
+      if (failure) throw failure.reason;
+    };
 
     // An append can reveal a new publication. Include only the visible blocks
     // and retry each older block once, even if a retry advances the version.
-    let page = parts[0].page;
-    const allowRetry = !force || (held.version !== version && !hasRanking(held));
+    let page;
     try {
+      await fetchParts(parts);
+      if (more && !hasRanking(held)) return { board: held, refreshed: force };
+      const allowRetry = !force || (held.version !== version && !hasRanking(held));
+      page = parts[0].page;
       for (;;) {
         for (const part of parts) if (part.page.version > page.version) page = part.page;
         if (page.version > held.version && visible) {
-          const missing = visible.filter(offset => offset < page.people && !parts.some(part => part.offset === offset));
+          const { people } = page;
+          const missing = visible.filter(offset => offset < people && !parts.some(part => part.offset === offset));
           if (missing.length) {
-            parts.push(...await Promise.all(missing.map(fetchPart)));
+            const extra = missing.map(block);
+            parts.push(...extra);
+            await fetchParts(extra);
             continue;
           }
         }
@@ -280,13 +293,12 @@
         if (held.version > version && hasRanking(held) && page.version <= held.version) return { board: held, refreshed: true };
         if (!allowRetry || stale.some(part => part.retried)) throw new Error('Older leaderboard version');
         force = true;
-        await Promise.all(stale.map(async part => {
-          part.retried = true;
-          part.page = await read(part.offset, true);
-        }));
+        for (const part of stale) part.retried = true;
+        await fetchParts(stale);
       }
     } catch (error) {
-      if (page.version > held.version) Object.assign(held, retired(held, page.version));
+      const latest = Math.max(...parts.map(part => part.page?.version ?? 0));
+      if (latest > (held.version ?? 0)) Object.assign(held, retired(held, latest));
       throw error;
     }
     if (!offsets || page.people == null) return { board: page, refreshed: force };
@@ -794,7 +806,14 @@
             };
             const result = await withNearby(next, paged ? status.id : null, correctList, neighbours, !refreshed);
             const current = boards.get(key);
-            if (session !== boardSession || !current || result.version < current.version) return;
+            if (session !== boardSession || !current) return;
+            // A partial correction may already have retired the rows at or beyond Nearby's version.
+            if (result.failed && !hasRanking(current) && current.version >= result.version) {
+              current.failed = 'refresh';
+              if (visible() && shown) paint();
+              return;
+            }
+            if (result.version < current.version) return;
             if (result.version > current.version) {
               // A newer visible range replaces the old list. Late page reads lose
               // ownership, while a pending first page can still return newer data.
