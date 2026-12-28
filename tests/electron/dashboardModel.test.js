@@ -3213,6 +3213,86 @@ test('buildTopologyFlowView keeps idle devices and the routes of filled workspac
   assert.deepEqual(routes(own), ['mac->app', 'pc->site'], 'and its own work draws its own route only');
 });
 
+test('buildTopologyFlowView keeps its rules on random flows', () => {
+  let seed = 7;
+  const random = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  const int = (low, high) => low + Math.floor(random() * (high - low + 1));
+  const pick = (list) => list[int(0, list.length - 1)];
+  const now = Date.now();
+  for (let round = 0; round < 600; round += 1) {
+    const deviceIds = Array.from({ length: int(1, 6) }, (_, i) => `d${i}`);
+    const [workspaces, count, live] = [pick([1, 3, 5, 12, 45]), pick([1, 3, 6, 20, 45, 90]), pick([0, 0, 1, 2, 5, 8])];
+    // Often the recent sessions sit in a few workspaces, up to and past the topology's caps.
+    const [focused, hot] = [pick([0, 0, 38, 42, 60]), int(1, 3)];
+    const sessions = {};
+    const add = (id, projectLabel, minutes, extra) => {
+      const deviceId = pick(deviceIds);
+      sessions[`codex:${id}`] = {
+        client: 'codex', sessionId: id, title: id, projectLabel, latestModel: 'm', models: { m: 10 }, totalTokens: int(1, 1e6),
+        turnEnded: minutes > 0, lastUsedAt: new Date(now - minutes * 60_000).toISOString(), sourceDevice: { deviceId, name: deviceId },
+        t3ThreadId: `thread-${id}`, ...extra
+      };
+    };
+    for (let i = 0; i < count; i += 1) {
+      const minutes = i < live ? 0 : 20 + i * 7;
+      const projectLabel = `w${int(0, (i < focused ? hot : workspaces) - 1)}`;
+      add(`s${i}`, projectLabel, minutes);
+      for (let child = random() < 0.15 ? int(1, 4) : 0; child > 0; child -= 1) {
+        add(`s${i}c${child}`, random() < 0.2 ? `w${int(0, workspaces - 1)}` : projectLabel, minutes,
+          random() < 0.4 ? { t3ParentThreadId: `thread-s${i}` } : { parentSessionId: `s${i}`, sourceDevice: sessions[`codex:s${i}`].sourceDevice });
+      }
+    }
+    const { sessions: list, topology } = model.buildScopedOverview({
+      stats: {
+        localDeviceId: 'd0',
+        devices: deviceIds.map((deviceId) => ({ deviceId, displayName: deviceId, periods: { today: { totalTokens: 10 } } })),
+        periods: { today: { totalTokens: 1e6, sessions } }
+      },
+      periodKey: 'today', nowMs: now, liveRatesByDevice: {}
+    });
+    const view = model.buildTopologyFlowView(topology);
+    const at = (rule) => `round ${round}: ${rule}`;
+    const endpointIds = view.endpoints.map((ep) => ep.id);
+    const hubIds = new Set(view.hubs.map((hub) => hub.id));
+    const drawnDevices = new Set(view.devices.map((device) => device.id));
+
+    // The list has live sessions first, then the most recent.
+    assert.deepEqual(endpointIds, list.slice(0, endpointIds.length).map((session) => session.key), at('no recent session is skipped'));
+    assert.ok(endpointIds.length >= Math.min(4, list.length), at('four sessions'));
+
+    const recent = [...new Set(list.map((session) => `ws:${(session.groupRows?.[0] || session).projectLabel}`))];
+    assert.ok(hubIds.size >= Math.min(4, recent.length), at('four workspaces'));
+    const led = new Set(view.hubToEnd.filter((edge) => edge.to !== 'more').map((edge) => edge.from));
+    const filled = view.hubs.filter((hub) => !led.has(hub.id) && !hub.activeSessionCount).map((hub) => recent.indexOf(hub.id));
+    const skipped = recent.findIndex((id) => !hubIds.has(id));
+    assert.ok(skipped < 0 || filled.every((rank) => rank >= 0 && rank < skipped), at('free cards go to the most recent workspaces'));
+
+    for (const edge of view.devToHub) assert.ok(drawnDevices.has(edge.from) && hubIds.has(edge.to), at('device links join drawn cards'));
+    for (const edge of view.hubToEnd) {
+      assert.ok(hubIds.has(edge.from) && (edge.to === 'more' ? view.more.hidden > 0 : endpointIds.includes(edge.to)), at('session links join drawn cards'));
+    }
+    for (const id of hubIds) {
+      assert.ok(view.devToHub.some((edge) => edge.to === id) && view.hubToEnd.some((edge) => edge.from === id), at('every workspace is linked on both sides'));
+    }
+    const eligible = topology.devices.filter((device) => !device.helperOnly);
+    assert.ok(drawnDevices.size >= Math.min(4, eligible.length), at('four devices'));
+  }
+});
+
+test('buildTopologyFlowView links only workspaces that have folded sessions', () => {
+  const row = (key) => ({
+    key, sessionId: key, title: key, client: 'claude', color: '#d97757', projectLabel: 'app', totalTokens: 10,
+    activityState: 'idle', isActive: false, isNativeLocal: true
+  });
+  // A project total can arrive without any of its sessions.
+  const flow = (count) => model.buildTopologyFlowView(model.buildTopologyGraph({
+    fleet: { machines: [{ deviceId: 'mac', name: 'Mac', isLocal: true }] },
+    workspaces: [{ name: 'repo', tokens: 900, deviceIds: ['mac'], clients: ['claude'] }],
+    sessions: Array.from({ length: count }, (_, i) => row(`a${i}`))
+  })).hubToEnd.filter((edge) => edge.to === 'more').map((edge) => edge.from);
+  assert.deepEqual([flow(8), flow(1)], [['ws:app'], []]);
+});
+
 test('buildTopologyFlowView keeps recent sessions when many larger workspaces are older', () => {
   const row = (key, projectLabel, totalTokens, extra = {}) => ({
     key, sessionId: key, title: key, client: 'claude', color: '#d97757', projectLabel, totalTokens,

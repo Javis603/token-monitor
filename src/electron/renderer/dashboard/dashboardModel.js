@@ -2323,8 +2323,8 @@
   /**
    * Finds subagents that ran on a different device from the conversation that
    * started them, and what is live only because of them. A device, workspace or
-   * `device->workspace` route with live work of its own is never `only`. A device
-   * or route is `helperOnly` when all its sessions, live or not, were delegated to it.
+   * `device->workspace` route with live work of its own is never `only`. Any of
+   * them is `helperOnly` when all its sessions, live or not, were delegated to it.
    *
    * @param {any[]} sessions
    * @param {(row: any) => string} deviceIdOf
@@ -2641,9 +2641,10 @@
         );
       // A session without a drawn workspace is dropped, so the cap keeps live workspaces and
       // those of the most recent sessions before large old ones.
+      const recentHubIds = [...new Set(sessions.map((s) => sessionHubKey(s.groupRows?.[0] || s)).filter(Boolean))];
       const keepOrder = new Set([
         ...sortedHubs.filter((hub) => hub.activeCount > 0 || hub.activeSessionCount > 0).map((hub) => hub.id),
-        ...sessions.map((s) => sessionHubKey(s.groupRows?.[0] || s)).filter(Boolean),
+        ...recentHubIds,
         ...sortedHubs.map((hub) => hub.id)
       ]);
       const keptHubIds = new Set([...keepOrder].slice(0, maxHubs));
@@ -2652,6 +2653,9 @@
         hub.activeToolColors.sort();
         hub.clientMarks = clientMarks(hub.clients, hub.clientTokens);
         hub.delegatedOnly = delegation.only(`hub:${hub.id}`);
+        hub.helperOnly = delegation.helperOnly(`hub:${hub.id}`);
+        // Where its latest session ranks, also for sessions past the endpoint cap. -1 has none listed.
+        hub.recentRank = recentHubIds.indexOf(hub.id);
       }
       const visibleHubSet = new Set(hubs.map((h) => h.id));
 
@@ -3135,13 +3139,11 @@
     /** @type {Set<string>} */
     const filledHubIds = new Set();
     if (sessionMode) {
-      // Sessions come most recent first, hubs by tokens, so the sessions name the recent ones.
-      const recentHubIds = allHubToEnd.filter((/** @type {any} */ edge) => edge.current).map((/** @type {any} */ edge) => edge.from);
-      const ownHubIds = new Set(allHubs.filter((/** @type {any} */ hub) => !hub.delegatedOnly).map((/** @type {any} */ hub) => hub.id));
-      for (const id of [...recentHubIds, ...ownHubIds]) {
-        if (hubIds.size + filledHubIds.size >= FLOW_MIN_CARDS) break;
-        if (ownHubIds.has(id) && !hubIds.has(id)) filledHubIds.add(id);
-      }
+      const spare = allHubs.filter((/** @type {any} */ hub) => !hub.delegatedOnly && !hub.helperOnly && !hubIds.has(hub.id));
+      const listed = spare.filter((/** @type {any} */ hub) => hub.recentRank >= 0)
+        .sort((/** @type {any} */ a, /** @type {any} */ b) => a.recentRank - b.recentRank);
+      const unlisted = spare.filter((/** @type {any} */ hub) => hub.recentRank < 0);
+      for (const hub of [...listed, ...unlisted].slice(0, Math.max(0, FLOW_MIN_CARDS - hubIds.size))) filledHubIds.add(hub.id);
     }
     // Tools and models rank separately, so a low-ranked tool can be a shown model's only source.
     const hubs = allHubs.filter((/** @type {any} */ hub, /** @type {number} */ i) => hubIds.has(hub.id)
@@ -3160,7 +3162,7 @@
     }
     // Past the topology's session cap a filled workspace has no edge, though the fold card counts its sessions.
     for (const hub of hubs) {
-      if (!filledHubIds.has(hub.id) || foldEdges.has(hub.id) || hubToEnd.some((/** @type {any} */ edge) => edge.from === hub.id)) continue;
+      if (!filledHubIds.has(hub.id) || hub.recentRank < 0 || foldEdges.has(hub.id) || hubToEnd.some((/** @type {any} */ edge) => edge.from === hub.id)) continue;
       foldEdges.set(hub.id, {
         id: `h2e:${hub.id}->more`, from: hub.id, to: 'more', share: 0, active: false, liveRate: 0, color: hub.color, deviceIds: []
       });
