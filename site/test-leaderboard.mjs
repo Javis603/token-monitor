@@ -76,7 +76,7 @@ test("share fonts ship together on demand with their license", { skip: !process.
   assert.match(await readFile(new URL("Inter-OFL.txt", root), "utf8"), /SIL Open Font License/);
 });
 
-function rankingFixture(fetch, id = 0) {
+function rankingFixture(fetch, id = 0, signals = AbortSignal) {
   const state = { view: "people", scope: "all", period: "month", sort: "tokens" };
   const api = runInNewContext([
     script.slice(script.indexOf("const lists ="), script.indexOf("const asked = new Map()")),
@@ -85,8 +85,8 @@ function rankingFixture(fetch, id = 0) {
   ].join("\n"), {
     view, state, document: { hidden: false }, scrollY: 500, me: () => id,
     FRESH_MS: 60000, MIX_FRESH_MS: 300000, PAGE_SIZE: 50, SCOPES: ["all", "near", "following"],
-    AbortSignal, LEADERBOARD_API: "https://example.org", Date, clearTimeout, setTimeout, paintRows() {}, paintTotals() {}, paintPin() {}, resumeBoard() {},
-    fetch: url => url.includes("/tools?") ? Response.json({ rows: [] }) : fetch(new URL(url).searchParams)
+    AbortSignal: signals, LEADERBOARD_API: "https://example.org", Date, clearTimeout, setTimeout, paintRows() {}, paintTotals() {}, paintPin() {}, resumeBoard() {},
+    fetch: (url, options) => url.includes("/tools?") ? Response.json({ rows: [] }) : fetch(new URL(url).searchParams, options?.signal)
   });
   return { ...api, state };
 }
@@ -172,6 +172,70 @@ test("a visible website list checks later removals after an unchanged expiry des
   assert.equal(api.current().rows[0].id, 2);
 });
 
+for (const stage of ["headers", "body"]) {
+  test(`a scheduled read stalled on ${stage} releases the list and retries with a new deadline`, async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+    const tick = async ms => { t.mock.timers.tick(ms); await settle(); };
+    const signals = [];
+    const api = rankingFixture((query, signal) => {
+      signals.push(signal);
+      if (signals.length === 2) {
+        const stalled = () => new Promise((_, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+        return stage === "headers" ? stalled() : { ok: true, json: stalled };
+      }
+      const version = signals.length === 1 ? 1 : 2;
+      const offset = Number(query.get("offset"));
+      return Response.json({ version, builtAt: Date.now(), people: 100,
+        rows: Array.from({ length: 50 }, (_, i) => ({ id: offset + version + i })) });
+    }, 0, {
+      timeout(ms) {
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(), ms);
+        return controller.signal;
+      }
+    });
+    await api.loadList();
+    await tick(60000);
+    await tick(14999);
+    assert.equal(api.current().loading, true);
+    await tick(1);
+    assert.equal(api.current().loading, false);
+    assert.equal(api.current().failed, true);
+    assert.equal(api.current().rows[0].id, 1);
+    await tick(4999);
+    assert.equal(signals.length, 2);
+    await tick(1);
+    assert.equal(signals.length, 3);
+    assert.equal(signals[1].aborted, true);
+    assert.equal(signals[2].aborted, false);
+    assert.equal(api.current().rows[0].id, 2);
+    assert.equal(api.current().failed, false);
+    await api.loadList({ more: true });
+    assert.equal(signals.length, 4);
+    assert.equal(api.current().rows.length, 100);
+  });
+}
+
+test("a build dated between dispatch and receipt cannot extend the website deadline", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  let reads = 0;
+  const api = rankingFixture(() => {
+    const version = ++reads;
+    const builtAt = Date.now() + 5000;
+    if (version === 1) t.mock.timers.tick(10000);
+    return Response.json({ version, builtAt, people: 1, rows: [{ id: version }] });
+  });
+  await api.loadList();
+  t.mock.timers.tick(49999);
+  await settle();
+  assert.equal(reads, 1);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(api.current().rows[0].id, 2);
+});
+
 test("a returning website read that expires in flight checks once on receipt", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
   const pending = Promise.withResolvers();
@@ -244,7 +308,9 @@ test("a newer Nearby shared by two pages refreshes the loaded depth once without
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const rank = Promise.withResolvers();
   const requests = [];
-  const api = rankingFixture(async query => {
+  const replaySignals = [];
+  const api = rankingFixture(async (query, signal) => {
+    if (query.has("refresh")) replaySignals.push(signal);
     if (query.has("near")) {
       requests.push("near");
       await rank.promise;
@@ -262,6 +328,8 @@ test("a newer Nearby shared by two pages refreshes the loaded depth once without
   rank.resolve();
   await settle();
   assert.deepEqual(requests, [[0, 2], "near", [50, 2], [0, 3], [50, 3]]);
+  assert.ok(replaySignals[0] instanceof AbortSignal);
+  assert.equal(replaySignals[1], replaySignals[0]);
   assert.equal(api.current().rows.length, 100);
   assert.equal(api.current().rows[0].id, 3);
   assert.equal(api.current().rows.at(-1).id, 102);

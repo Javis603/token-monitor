@@ -865,6 +865,25 @@ test('a clock behind the Worker still checks the first App page within a minute'
   assert.deepEqual(page.reads, [['all', false], ['all', false]]);
 });
 
+test('a build dated between dispatch and receipt cannot extend the App deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = Promise.withResolvers();
+  const page = await openBoard(t, { me: 10, respond: async ({ rows }) => {
+    await pending.promise;
+    return { version: 2, builtAt: page.time - 10_000, rows, people: 120 };
+  } });
+  const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
+  await tick(20_000);
+  pending.resolve();
+  await page.settle();
+  page.respond = ({ rows }) => ({ version: 3, builtAt: page.time, rows: rows.slice(1), people: 119 });
+  await tick(39_999);
+  assert.equal(page.reads.length, 1);
+  await tick(1);
+  assert.equal(page.rows()[0].querySelector('.leaderboard-name').textContent, 'dev-2');
+  assert.equal(page.reads.length, 2);
+});
+
 test('a failed App check retries once quickly then backs off to the publication interval', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const page = await openBoard(t, { me: 10 });

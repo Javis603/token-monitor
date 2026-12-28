@@ -160,8 +160,10 @@ const people = new Map();
 const nearby = new Map();
 const pendingNearby = new Map();
 
-async function get(path, options) {
-  const response = await fetch(LEADERBOARD_API + path, options);
+const listDeadline = () => AbortSignal.timeout(15_000);
+
+async function get(path, signal) {
+  const response = await fetch(LEADERBOARD_API + path, { signal });
   if (!response.ok) throw Object.assign(new Error(`Leaderboard returned ${response.status}`), { status: response.status, response });
   return response.json();
 }
@@ -178,30 +180,30 @@ const everyTool = () => ({ ...state, view: "tools" });
 const hasTrend = () => state.view === "people" && view.hasRankTrend(state.period);
 const placeKey = (of = state, id = me()) => `${of.period}|${of.sort}|${id}`;
 
-async function fetchList({ view, period, sort, scope }, offset, refresh, scheduled = false) {
+async function fetchList({ view, period, sort, scope }, offset, refresh, { signal, scheduled }) {
   const fresh = refresh ? "&refresh=1" : "";
-  if (view !== "people") return { ...await get(`/v1/${view}?period=${period}${fresh}`), done: true };
+  if (view !== "people") return { ...await get(`/v1/${view}?period=${period}${fresh}`, signal), done: true };
   const place = `period=${period}&sort=${sort}${fresh}`;
   if (scope === "following") {
     const ids = following();
-    const board = ids.length ? await get(`/v1/people?${place}&ids=${ids.join(",")}`) : { rows: [] };
+    const board = ids.length ? await get(`/v1/people?${place}&ids=${ids.join(",")}`, signal) : { rows: [] };
     return { ...board, done: true };
   }
-  if (scope === "near") return { ...await fetchNearby({ period, sort }, me(), { refresh, full: true, scheduled }), done: true };
-  const board = await get(`/v1/board?${place}&offset=${offset}`);
+  if (scope === "near") return { ...await fetchNearby({ period, sort }, me(), { refresh, full: true, scheduled, signal }), done: true };
+  const board = await get(`/v1/board?${place}&offset=${offset}`, signal);
   // Counted in places, because someone who just left the ranking is missing from the rows.
   const end = offset + PAGE_SIZE;
   return { ...board, end, done: end >= board.people };
 }
 
 /** Not being ranked in this period is an answer, not a failure. */
-async function fetchNearby(of, id, { refresh = false, full = false, version, scheduled = false } = {}) {
+async function fetchNearby(of, id, { refresh = false, full = false, version, scheduled = false, signal } = {}) {
   const key = placeKey(of, id);
   const held = nearby.get(key);
   if (!refresh && !scheduled && held && (!full || held.complete) && (version === undefined || held.version === version) && Date.now() - held.at < FRESH_MS) return held;
   const path = `/v1/board?period=${of.period}&sort=${of.sort}${refresh ? "&refresh=1" : ""}&near=${id}`;
   if (pendingNearby.has(path)) return pendingNearby.get(path);
-  const request = get(path, { signal: AbortSignal.timeout(15_000) })
+  const request = get(path, signal ?? listDeadline())
     .catch(async error => {
       if (error.status !== 404) throw error;
       const { error: code, version, builtAt, people } = await error.response.json();
@@ -260,8 +262,11 @@ async function loadList({ more = false, of = state, force = false, scheduled = f
   lists.set(key, Object.assign(entry, { loading: more ? "more" : true, failed: false }));
   try {
     const id = me();
-    const read = (offset, refresh) => offset ? fetchList(of, offset, refresh)
-      : view.readPublished(bypass => fetchList(of, 0, bypass, scheduled), entry, refresh);
+    // Share one timeout across the first page, version retries and any
+    // replayed pages. Fetch also aborts reads of an unfinished JSON body.
+    const options = { signal: listDeadline(), scheduled };
+    const read = (offset, refresh) => offset ? fetchList(of, offset, refresh, options)
+      : view.readPublished(bypass => fetchList(of, 0, bypass, options), entry, refresh);
     const startedAt = Date.now();
     let next = more ? await view.extendBoard(entry, read) : await read(0, force);
     if (!more && entry.end > PAGE_SIZE && next.version > entry.version && (scheduled || (key === listKey() && readingOn()))) {
@@ -273,7 +278,7 @@ async function loadList({ more = false, of = state, force = false, scheduled = f
       if (of.view === "people") {
         // An in-flight result may finish on another tab. Keep the deadline
         // with its list and only dispatch if that list is visible.
-        const deadline = view.expiryDeadline(next.builtAt, startedAt, now);
+        const deadline = view.expiryDeadline(next.builtAt, startedAt);
         if (deadline) scheduleCheck(key, entry, next.version, Math.max(0, deadline - now), {});
         else clearTimeout(entry.checkTimer);
         if (!more && key === listKey() && readingOn() && next.version === entry.version) {

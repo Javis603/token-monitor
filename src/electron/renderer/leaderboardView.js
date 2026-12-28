@@ -201,12 +201,12 @@
    * Check a visible ranking at the next publication, including a deadline
    * crossed in transit. For clock skew or an already overdue build, use
    * one publication interval from dispatch instead of polling every retry.
-   * @param {number | null} builtAt @param {number} startedAt @param {number} receivedAt
+   * @param {number | null} builtAt @param {number} startedAt
    */
-  function expiryDeadline(builtAt, startedAt, receivedAt) {
+  function expiryDeadline(builtAt, startedAt) {
     if (!builtAt) return 0;
-    const deadline = builtAt + STALE_MS;
-    return builtAt <= receivedAt && deadline > startedAt ? deadline : startedAt + STALE_MS;
+    const deadline = Math.min(builtAt, startedAt) + STALE_MS;
+    return deadline > startedAt ? deadline : startedAt + STALE_MS;
   }
 
   /**
@@ -659,7 +659,7 @@
      * @param {string} key @param {any} board @param {number} startedAt
      */
     function storePublication(key, board, startedAt) {
-      board.expiryAt = expiryDeadline(board.builtAt, startedAt, now());
+      board.expiryAt = expiryDeadline(board.builtAt, startedAt);
       board.expiryRetry = false;
       boards.set(key, board);
       if (key === boardKey()) armExpiry();
