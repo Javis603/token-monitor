@@ -265,8 +265,14 @@ async function loadList({ more = false, of = state, force = false } = {}) {
           return;
         }
         for (const scope of SCOPES) {
-          const other = lists.get(listKey({ ...of, scope }));
-          if (other !== entry) view.invalidateOlder(other, next.version);
+          const siblingKey = listKey({ ...of, scope });
+          const other = lists.get(siblingKey);
+          if (other !== entry && view.invalidateOlder(other, next.version)
+            && siblingKey === listKey() && !document.hidden && !state.user) {
+            if (other.loading === "more") lists.set(siblingKey, { version: next.version, rows: null });
+            paintRows();
+            void loadList();
+          }
         }
         const mine = nearby.get(placeKey(of, id));
         if (mine && (mine.version ?? 0) < next.version) nearby.delete(placeKey(of, id));

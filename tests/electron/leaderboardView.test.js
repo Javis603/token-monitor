@@ -325,26 +325,35 @@ test('a departure during pagination replaces the old prefix even with the same b
   assert.equal(page.panel.querySelector('.leaderboard-more'), null);
 });
 
-test('a changed publication only reloads page one, regardless of reading depth', async () => {
-  for (const end of [100, 200, 400]) {
-    const requests = [];
-    const held = { version: 2, rows: [0, 50], end };
-    const { board: restarted } = await readBoardPage(held, { more: true }, async (offset, refresh) => {
-      requests.push([offset, refresh]);
-      return { version: 3, rows: [offset], people: 500 };
-    });
-    assert.deepEqual(requests, [[end, false], [0, true]]);
-    assert.deepEqual([restarted.rows, restarted.end, restarted.done], [[0], 50, false]);
-    assert.equal(held.rows, null);
+test('a reader can keep scrolling across publications with only the first page bypassing cache', async t => {
+  const page = await openBoard(t, { people: 300 });
+  let version = 2;
+  page.respond = ({ rows }) => ({ version, rows, people: 300, builtAt: page.time });
+  for (let i = 1; i <= 4; i++) {
+    version++;
+    const before = page.reads.length;
+    await page.scrollOn();
+    assert.equal(page.rows().length, (i + 1) * 50);
+    assert.equal(page.panel.querySelector('.leaderboard-list').scrollTop, 500);
+    assert.deepEqual(page.offsets.slice(before), [50 * i, ...Array.from({ length: i }, (_, n) => 50 * n)]);
+    assert.deepEqual(page.reads.slice(before).map(([, force]) => force), [false, true, ...Array(i - 1).fill(false)]);
   }
+});
+
+test('a second version change during a rebuild cannot mix rows from two publications', async () => {
+  const held = { version: 2, rows: [0, 50], end: 100 };
+  const { board } = await readBoardPage(held, { more: true }, async offset => ({
+    version: offset === 50 ? 2 : 3, rows: [offset], people: 500
+  }));
+  assert.deepEqual([board.rows, board.end, board.done], [[0], 50, false]);
 });
 
 test('a deep restart moves away from the pagination sentinel before observing it again', async t => {
   const page = await openBoard(t, { people: 400 });
-  for (let i = 0; i < 3; i++) await page.scrollOn();
+  for (let i = 0; i < 4; i++) await page.scrollOn();
   page.respond = ({ rows }) => ({ version: 3, rows: rows.slice(1), people: 399, builtAt: page.time });
   await page.scrollOn();
-  assert.deepEqual(page.offsets, [0, 50, 100, 150, 200, 0]);
+  assert.deepEqual(page.offsets, [0, 50, 100, 150, 200, 250, 0]);
   assert.equal(page.panel.querySelector('.leaderboard-list').scrollTop, 0);
   assert.equal(page.rows().length, 49);
   assert.match(page.rows()[0].textContent, /dev-2/);
@@ -361,7 +370,7 @@ test('a stale next page gets one retry even if that retry crosses another public
   assert.deepEqual(reads, [[50, false], [50, true]]);
 });
 
-test('a failed restart hides the superseded list and Retry requests only the first page', async t => {
+test('a failed restart keeps the loaded snapshot until the reader retries pagination', async t => {
   const page = await openBoard(t);
   page.respond = ({ offset, rows }) => {
     if (!offset) throw new Error('offline');
@@ -369,11 +378,11 @@ test('a failed restart hides the superseded list and Retry requests only the fir
   };
   await page.scrollOn();
   assert.deepEqual(page.offsets, [0, 50, 0]);
-  assert.equal(page.rows().length, 0);
+  assert.equal(page.rows().length, 50);
   page.respond = ({ rows }) => ({ version: 3, rows: rows.slice(1), people: 119 });
   page.panel.querySelector('.leaderboard-retry').fire('click');
   await page.settle();
-  assert.deepEqual(page.offsets, [0, 50, 0, 0]);
+  assert.deepEqual(page.offsets, [0, 50, 0, 50, 0]);
   assert.match(page.rows()[0].textContent, /dev-2/);
 });
 
@@ -695,6 +704,23 @@ test('refresh during a first-page read queues one uncached request even after a 
     assert.deepEqual(page.reads, [['all', false], ['all', true]]);
     assert.match(page.rows()[0].textContent, /dev-2/);
   }
+});
+
+test('a late Following response refreshes the visible All list and restores pagination', async t => {
+  const page = await openBoard(t, { me: 10 });
+  const pending = Promise.withResolvers();
+  page.respond = async ({ scope, offset, rows }) => {
+    if (scope === 'following') await pending.promise;
+    return { version: 3, builtAt: page.time, people: 119, rows: scope === 'all' && !offset ? rows.slice(1) : rows };
+  };
+  const select = index => page.panel.querySelector('.leaderboard-scopes').children[index].fire('click');
+  select(2);
+  select(0);
+  pending.resolve();
+  await page.settle();
+  assert.match(page.rows()[0].textContent, /dev-2/);
+  await page.scrollOn();
+  assert.equal(page.rows().length, 99);
 });
 
 test('a queued Following refresh failure leaves All pagination usable after reopening', async (t) => {

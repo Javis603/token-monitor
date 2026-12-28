@@ -13,6 +13,7 @@
   const PACES = [[0, 'auto'], [3600, 'hour'], [6 * 3600, 'sixHours'], [24 * 3600, 'day']];
   const SCOPES = ['all', 'near', 'following'];
   const PAGE_SIZE = 50;
+  const MAX_REPLAY_PAGES = 4;
   const FOLLOW_LIMIT = 200;
   // The service rebuilds the people rankings every minute.
   const STALE_MS = 60_000;
@@ -206,14 +207,17 @@
    */
   function invalidateOlder(list, version) {
     if (list && (list.version ?? 0) < version) {
+      const hadRows = Boolean(list.rows);
       // Keep the latest known version, never the rows of an older one.
       Object.assign(list, { version, rows: null, near: [], end: 0, at: 0 });
+      return hadRows;
     }
+    return false;
   }
 
   /**
-   * One uncached retry per load, shared with the rank lookup. Never replay
-   * earlier pages. Only a matching second page can follow a new first page.
+   * One uncached retry per load, shared with the rank lookup. Only an explicit
+   * request for another page can rebuild a short prefix from the shared cache.
    * @param {any} held
    * @param {{more?: boolean, force?: boolean}} options
    * @param {(offset: number, refresh: boolean) => Promise<any>} read
@@ -235,14 +239,19 @@
 
     let first = held;
     if (page.version !== version) {
-      invalidateOlder(held, page.version);
       if (force) throw new Error('Leaderboard version changed');
       force = true;
       first = await read(0, true);
-      if (first.version < held.version) throw new Error('Older leaderboard version');
-      if (offset !== PAGE_SIZE || first.version !== page.version || first.people <= offset) {
-        return { board: { ...first, end: PAGE_SIZE, done: PAGE_SIZE >= first.people }, refreshed: true };
+      if (first.version < page.version || first.version < held.version) throw new Error('Older leaderboard version');
+      const restart = { board: { ...first, end: PAGE_SIZE, done: PAGE_SIZE >= first.people }, refreshed: true };
+      if (offset > MAX_REPLAY_PAGES * PAGE_SIZE || first.version !== page.version || first.people <= offset) return restart;
+      const rows = first.rows.slice();
+      for (let at = PAGE_SIZE; at < offset; at += PAGE_SIZE) {
+        const part = await read(at, false);
+        if (part.version !== first.version) return restart;
+        rows.push(...part.rows);
       }
+      first = { ...first, rows };
     }
     const end = offset + PAGE_SIZE;
     return { board: { ...first, rows: first.rows.concat(page.rows), end, done: end >= first.people }, refreshed: force };
@@ -654,7 +663,13 @@
       boards.set(key, board);
       for (const [other, sibling] of boards) {
         if (other === key || !other.startsWith(`${place}|`)) continue;
-        invalidateOlder(sibling, board.version);
+        const invalidated = invalidateOlder(sibling, board.version);
+        if (invalidated && other === boardKey() && boardVisible()) {
+          // A late response from another tab retired the visible pagination sentinel.
+          if (sibling.loading === 'more') boards.set(other, { version: board.version, rows: null });
+          paint();
+          if (scope !== 'near' || key !== `${place}|all` || !board.nearComplete) void loadBoard();
+        }
         if ((sibling.builtAt || 0) < board.builtAt) sibling.at = 0;
         if (key === `${place}|near` && sibling.nearFailed && sibling.version === board.version) {
           Object.assign(sibling, { near: board.rows, nearFailed: false });

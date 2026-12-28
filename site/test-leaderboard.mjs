@@ -136,6 +136,21 @@ test("returning to All rejects a cached website ranking older than Nearby", asyn
   assert.equal(api.current().version, 3);
 });
 
+test("a late website Nearby response renews the visible All list", async () => {
+  const pending = Promise.withResolvers();
+  let version = 2;
+  const api = rankingFixture(query => query.has("near") ? pending.promise
+    : Response.json({ version, people: 120, builtAt: Date.now(), rows: [{ id: 10, rank: 1 }] }), 10);
+  await api.loadList();
+  const loading = api.loadList({ of: { ...api.state, scope: "near" }, force: true });
+  version++;
+  pending.resolve(Response.json({ version, people: 120, builtAt: Date.now(), rows: [{ id: 10, rank: 1 }] }));
+  await loading;
+  await settle();
+  assert.equal(api.current().version, version);
+  assert.equal(api.current().rows?.length, 1);
+});
+
 test("an inactive list rejects a stale cache hit on return and retries only once", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
   const retry = Promise.withResolvers();
@@ -249,7 +264,7 @@ test("leaving a deep website list open never polls or collapses it", async t => 
   assert.equal(api.current().version, version);
 });
 
-test("a website restart moves back to the top without reloading intervening pages", async () => {
+test("a website reader keeps their place across a publication on page three", async () => {
   const reads = [];
   let version = 1;
   const api = rankingFixture(query => {
@@ -261,8 +276,8 @@ test("a website restart moves back to the top without reloading intervening page
   assert.equal(api.top(), 500);
   version++;
   await api.loadList({ more: true });
-  assert.equal(api.top(), 0);
-  assert.deepEqual(reads, [0, 50, 100, 0]);
+  assert.equal(api.top(), 500);
+  assert.deepEqual(reads, [0, 50, 100, 0, 50]);
   assert.equal(api.current().rows[0].id, 2);
 });
 
