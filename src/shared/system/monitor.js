@@ -33,20 +33,26 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
   const failures = new Set();
   /** @type {NodeJS.Timeout|undefined} */
   let timer;
-  /** @type {(Config & {pending:Set<string>})|undefined} */
+  /** @type {(Config & {pending:Map<string,AbortController>})|undefined} */
   let active;
+  function cancelRequests() {
+    active?.pending.forEach(request => request.abort());
+  }
   function context() {
     const c = config();
     if (!active || c.url !== active.url || c.secret !== active.secret || c.deviceId !== active.deviceId) {
+      cancelRequests();
       // A private copy: consent changes below update it in place.
-      active = {...c, pending:new Set()};
+      active = {...c, pending:new Map()};
       generation++;
       remote = []; history = []; failures.clear();
       lastGet = lastPut = lastSample = lastIoDemand = -Infinity;
       unwatched = false;
     } else if (c.share !== active.share) {
-      // Consent covers publication only. The scope keeps its identity, so
-      // local history, fleet readings and requests in flight stay valid.
+      // A PUT may still be waiting for the desktop proxy. Revocation leaves
+      // fleet reads and local sampling alone.
+      active.pending.get('PUT')?.abort();
+      active.pending.delete('PUT');
       active.share = c.share;
       failures.delete('PUT');
       lastPut = -Infinity;
@@ -57,16 +63,17 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
   /** @param {ReturnType<typeof context>} c @param {'GET'|'PUT'} method @param {object} [body] */
   async function exchange(c, method, body) {
     if (!c.url || !c.secret || c.pending.has(method)) return;
-    c.pending.add(method);
+    const request = new AbortController();
+    c.pending.set(method, request);
     try {
       const response = await transport(c.url.replace(/\/$/,'')+'/api/system', {
-        method, redirect:'error', signal:AbortSignal.timeout(4500),
+        method, redirect:'error', signal:AbortSignal.any([request.signal, AbortSignal.timeout(4500)]),
         headers:{authorization:'Bearer '+c.secret,'content-type':'application/json'},
         body:body && JSON.stringify(body)
       });
       if (!response.ok) throw Error('system sync unavailable');
       const data = await response.json();
-      if (active !== c) return;
+      if (request.signal.aborted) return;
       if (method === 'PUT') unwatched = data.watched === false;
       if (method === 'GET') {
         if (!Array.isArray(data.devices)) throw Error('invalid readings');
@@ -80,9 +87,11 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
         }
       }
       failures.delete(method);
-    // A publication that fails after opting out is no longer an error.
-    } catch { if (active === c && (method !== 'PUT' || c.share)) failures.add(method); }
-    finally { c.pending.delete(method); }
+    } catch {
+      if (!request.signal.aborted) failures.add(method);
+    } finally {
+      if (c.pending.get(method) === request) c.pending.delete(method);
+    }
   }
   /** @param {Config} c @param {boolean} needIo */
   async function take(c, needIo) {
@@ -179,7 +188,7 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
         remote:fleet ? remote.filter(r=>Date.now()-r.at<45000) : [], top:rank && local ? top : {},
         generation, failed:failures.size > 0};
     },
-    close(){ clearInterval(timer); active = undefined; sampler?.close(); sampler = undefined; }
+    close(){ clearInterval(timer); cancelRequests(); active = undefined; sampler?.close(); sampler = undefined; }
   };
 }
 module.exports = {createMonitor,UNWATCHED_PUBLISH_MS};

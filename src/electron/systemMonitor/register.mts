@@ -24,7 +24,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
   // between unwatched publications; a cold sampler has no CPU reading.
   const sampler = samplerClient({idleMs: monitor.UNWATCHED_PUBLISH_MS+5000, onIdle: () => icons.clear()});
   const icons = processIcons(electron, sampler.iconKeys);
-  // Apple sensors have their own worker; Windows and Linux read in the sampler's.
+  // Apple sensors have their own worker.
   const appleSensors = sensorReader();
   const sensors = () => process.platform === 'darwin' ? appleSensors() : sampler.sensors().catch(() => null);
   const readDevice = deviceReader(app, sampler.hardware);

@@ -102,7 +102,7 @@ function workerClient(identityOnly: boolean, idleMs: number, onIdle?: () => void
       try { (worker ?? start()).postMessage({id, method, ...options}); } catch (error) { return reject(error as Error); }
       // New requests reset the idle timer, but must not extend a pending read.
       // Missing artwork or a slow desktop index must not reset counter baselines.
-      const metadata = method === 'iconKeys' || method === 'table' || method === 'hardware';
+      const metadata = identityOnly || method === 'iconKeys' || method === 'table' || method === 'hardware';
       if (metadata) pendingMetadata.set(method,id);
       const deadline = setTimeout(() => {
         if (!metadata) return stop(Error('sampler timed out'));
@@ -138,7 +138,8 @@ export function samplerClient({idleMs = 15000, onIdle}: {idleMs?: number; onIdle
     rank: () => counters.call<ReturnType<Sampler['rank']>>('rank'),
     table,
     hardware: () => identity.call<Awaited<ReturnType<typeof hardware>>>('hardware'),
-    sensors: () => counters.call<HostSensors | null>('sensors'),
+    // Windows PDH and driver sensor queries must not block counter sampling.
+    sensors: () => identity.call<HostSensors | null>('sensors'),
     stopRanking() { counters.stopRanking(); stopIdentity(); },
     close() { counters.stop(); stopIdentity(); }
   };

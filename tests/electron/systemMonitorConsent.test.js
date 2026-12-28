@@ -136,6 +136,46 @@ test('desktop sharing consent applies only to the Hub and device shown by the co
   assert.deepEqual(pushes.at(-1), { channel: 'system:prefs', payload: null });
 });
 
+for (const change of ['revoke', 'rebind', 'close']) {
+  test(`a queued system upload cannot leave after ${change}`, async t => {
+    const { createProxyReadyFetch } = require('../../src/electron/networkProxy');
+    const { createMonitor } = require('../../src/shared/system/monitor');
+    const config = { deviceId: 'local', url: 'https://hub.invalid', secret: 'fixture', share: true };
+    const proxy = Promise.withResolvers();
+    const waiting = Promise.withResolvers();
+    const sent = [];
+    const transport = createProxyReadyFetch(async (url, init) => {
+      sent.push(init.method);
+      return Response.json({ devices: [] });
+    }, () => { waiting.resolve(); return proxy.promise; });
+    const monitor = createMonitor(() => config, transport, () => ({
+      sample: () => ({ total: 100, ram: 50 }), close() {}
+    }));
+    t.after(() => monitor.close());
+    monitor.configure();
+    await waiting.promise;
+    await monitor.snapshot(false, true); // A fleet GET shares the proxy wait.
+    if (change === 'close') monitor.close();
+    else if (change === 'rebind') {
+      config.deviceId = 'other';
+      monitor.currentGeneration();
+    } else {
+      config.share = false;
+      monitor.configure();
+    }
+    proxy.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(sent, change === 'revoke' ? ['GET'] : []);
+    if (change === 'revoke') {
+      assert.equal((await monitor.snapshot()).failed, false);
+      config.share = true;
+      monitor.configure();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(sent, ['GET', 'PUT']);
+    }
+  });
+}
+
 function deviceFixture(t) {
   const handlers = new Map();
   const app = new EventEmitter();

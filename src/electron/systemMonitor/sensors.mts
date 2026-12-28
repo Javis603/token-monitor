@@ -67,9 +67,7 @@ export function sensorReader() {
   return Object.assign(read, { close() { clearTimeout(idle); stop(); } });
 }
 
-// Windows and Linux sensors are counter, D3DKMT and sysfs reads made by the
-// sampler worker. Windows releases its PDH query when the Dashboard stops
-// reading.
+// Windows releases its PDH query when the Dashboard stops reading.
 export function hostSensorReader() {
   const windows = process.platform === 'win32' ? windowsSensors() : null;
   let sample: HostSensors | null = null;

@@ -189,3 +189,26 @@ test('native identity work is lazy and independent of the numeric sampler', {
   assert.ok((await client.sample()).total > 0);
   assert.equal(started.mock.callCount(), 3, 'ending ranking releases only the identity worker');
 });
+
+test('a stalled native sensor read cannot stop the counter worker', {
+  skip: process.platform !== 'darwin' && process.platform !== 'win32'
+}, async t => {
+  const client = samplerClient();
+  const started = t.mock.fn();
+  process.on('worker', started);
+  t.after(() => { process.off('worker', started); client.close(); });
+  await client.sample();
+  await client.hardware();
+  const metadata = started.mock.calls[1].arguments[0];
+  const blocked = t.mock.method(metadata, 'postMessage', () => {});
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sensors = client.sensors();
+  t.mock.timers.tick(10000);
+  t.mock.timers.reset();
+  blocked.mock.restore();
+  await assert.rejects(sensors, /timed out/);
+  assert.equal(blocked.mock.calls[0]?.arguments[0].method, 'sensors');
+  await assert.rejects(client.sensors(), /metadata busy/);
+  assert.ok((await client.sample()).total > 0);
+  assert.equal(started.mock.callCount(), 2, 'neither worker restarted');
+});
