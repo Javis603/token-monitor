@@ -3,7 +3,11 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const { recordConsumption } = require('../../src/shared/providers/deepseek/balanceHistory');
+const { loadBalanceHistory } = require('../../src/shared/providers/deepseek/balanceHistory');
+
+function recordConsumption(observation, deps) {
+  return loadBalanceHistory(observation, deps).record(observation);
+}
 
 function memoryStore(initial = {}) {
   const box = { value: JSON.parse(JSON.stringify(initial)), writes: 0 };
