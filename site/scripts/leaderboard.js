@@ -196,7 +196,16 @@ async function fetchList({ view, period, sort, scope }, offset, refresh, signal,
   }
   if (scope === "near") return { ...await fetchNearby({ period, sort }, id, { refresh, full: true, signal }), done: true };
   const around = includeRank && id ? `&around=${id}` : "";
-  const board = await get(`/v1/board?${place}&offset=${offset}${around}${includeTools ? "&tools=1" : ""}`, signal);
+  const path = `/v1/board?${place}&offset=${offset}${around}`;
+  let board;
+  try {
+    board = await get(path + (includeTools ? "&tools=1" : ""), signal);
+  } catch (error) {
+    // An optional totals query can fail independently. Keep the list deadline
+    // and respect rate limits and the Worker's rebuild interval.
+    if (!includeTools || error.status !== 500 || signal.aborted) throw error;
+    board = await get(path, signal);
+  }
   // Counted in places, because someone who just left the ranking is missing from the rows.
   const end = offset + PAGE_SIZE;
   return { ...board, end, done: end >= board.people };

@@ -1063,6 +1063,70 @@ for (const overlap of [false, true]) test(`a background handoff does not wait an
   assert.deepEqual(store.requests.at(-1).body.sources.map(s => s.id), [deviceSource('desktop')]);
 });
 
+for (const duringUpload of [false, true]) test(`a known handoff respects the upload pace without waiting for background batching (in flight=${duringUpload})`, async t => {
+  const { app, server, store, runTimer, waits } = await createApp(t, { devices: [
+    deviceHistory('laptop', historyDay('2026-12-23', 100)), deviceHistory('desktop', historyDay('2026-12-23', 200))
+  ] });
+  const desktop = await server.join(1, 'ann', deviceSource('desktop'));
+  await app.join();
+  const signOut = async () => {
+    await server.call('DELETE', '/v1/token', { key: desktop });
+    await app.refreshAccount();
+  };
+  if (duringUpload) store.answer = async (url, init) => {
+    if (!url.endsWith('/v1/usage')) return null;
+    store.answer = null;
+    const response = await server.appFetch(url, init);
+    await signOut();
+    return response;
+  };
+  await runTimer();
+  if (!duringUpload) await signOut();
+  app.setPace(3600);
+  assert.deepEqual(waits(), [3600000]);
+  app.setPace(0);
+  assert.deepEqual(waits(), [300000]);
+  await runTimer();
+  assert.ok(store.requests.at(-1).body.sources.some(row => row.id === deviceSource('desktop')));
+  app.usageChanged();
+  assert.deepEqual(waits(), [25 * 60000]);
+});
+
+test('a newer account read still notices a sign-out after a relay check adds the device', async t => {
+  const { app, server, store, runTimer, waits } = await createApp(t, { devices: [
+    deviceHistory('laptop', historyDay('2026-12-23', 100)), deviceHistory('desktop', historyDay('2026-12-23', 200))
+  ] });
+  await server.join(1, 'ann', deviceSource('tablet'));
+  await app.join();
+  await runTimer();
+  const desktop = await server.join(1, 'ann', deviceSource('desktop'));
+  const pending = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  let refresh;
+  store.answer = async (url, init) => {
+    if (!url.endsWith('/v1/me')) return null;
+    const earlier = await server.appFetch(url, init);
+    await server.call('DELETE', '/v1/token', { key: desktop });
+    store.answer = async (path, options) => {
+      store.answer = null;
+      const latest = await server.appFetch(path, options);
+      started.resolve();
+      await pending.promise;
+      return latest;
+    };
+    refresh = app.refreshAccount();
+    await started.promise;
+    return earlier;
+  };
+  app.usageChanged();
+  await runTimer();
+  pending.resolve();
+  await refresh;
+  assert.deepEqual(waits(), [300000]);
+  await runTimer();
+  assert.deepEqual(store.requests.at(-1).body.sources.map(row => row.id), [deviceSource('desktop')]);
+});
+
 test('a manual upload pace also batches idle device checks after its deadline', async t => {
   const { app, server, store, runTimer, waits } = await createApp(t, { devices: [
     deviceHistory('laptop', historyDay('2026-12-23', 100)), deviceHistory('desktop', historyDay('2026-12-23', 200))

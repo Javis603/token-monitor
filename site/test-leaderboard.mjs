@@ -408,6 +408,30 @@ test("the website shares cold pages, bundles the pin on return and supports olde
   }
 });
 
+test("a failed tool bundle retries the ranking alone within its original deadline", async () => {
+  const reads = [];
+  const api = rankingFixture((query, signal) => {
+    reads.push({ query, signal });
+    if (query.has("tools")) return Response.json({ error: "internal" }, { status: 500 });
+    return Response.json({ version: 2, builtAt: Date.now(), people: 1, rows: [{ id: 1 }] });
+  });
+  await api.loadList();
+  assert.deepEqual(reads.map(({ query }) => query.has("tools")), [true, false]);
+  assert.equal(reads[0].signal, reads[1].signal);
+  assert.equal(api.painted()[0].id, 1);
+  assert.equal(api.toolsReads.length, 1);
+});
+
+test("rate limits and ranking rebuilds do not trigger an unbundled board retry", async () => {
+  for (const status of [429, 503]) {
+    let reads = 0;
+    const api = rankingFixture(() => { reads++; return new Response(null, { status }); });
+    await api.loadList();
+    assert.equal(reads, 1);
+    assert.equal(api.current().failed, "refresh");
+  }
+});
+
 test("bundled tools keep their own publication deadline even at the end of a cached ranking", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
   for (const age of [0, 50]) {

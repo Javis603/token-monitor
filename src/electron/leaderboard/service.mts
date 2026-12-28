@@ -109,6 +109,7 @@ export function createLeaderboardService(options: ServiceOptions) {
   // The other devices that upload for themselves. The service ignores what this one sends for them.
   let signedIn: string[] = [];
   let lastRelayCheck = 0;
+  let handoffPending = false;
   // An explicitly excluded device can drop out of sync before the next join attempt.
   const previewedRemotes = new Set<string>();
   // Changes with every join and leave, so an answer meant for an earlier one is dropped.
@@ -208,7 +209,7 @@ export function createLeaderboardService(options: ServiceOptions) {
   function paceAt() {
     if (!member || pressing) return 0;
     const chosen = member.every ? member.lastUploadAt + member.every * 1000 : 0;
-    if (viewing || failures) return chosen;
+    if (viewing || failures || handoffPending) return chosen;
     return Math.max(chosen, Math.max(member.lastUploadAt, lastRelayCheck) + BACKGROUND_MS);
   }
 
@@ -255,6 +256,9 @@ export function createLeaderboardService(options: ServiceOptions) {
         pressing ||= wasPressing;
         return;
       }
+      // This plan accounts for every handoff known before dispatch. A sign-out
+      // discovered while awaiting the reply must still wake the next upload.
+      handoffPending = false;
       let waitMs = DEFAULT_INTERVAL_S * 1000;
       if (plan.sources.length) {
         // If the response is lost, retry even when a day reverts to its previous figures.
@@ -291,13 +295,8 @@ export function createLeaderboardService(options: ServiceOptions) {
           return;
         }
         // The change can be from a device that has signed out since and needs this one again.
-        const others = signedIn;
-        const me = await call('/v1/me');
+        await readAccount(true);
         if (session !== startedIn) return;
-        if (member?.excluded === current.excluded && signedIn === others) {
-          lastRelayCheck = now();
-          followDevices(me);
-        }
       }
       failures = 0;
       error = '';
@@ -347,8 +346,7 @@ export function createLeaderboardService(options: ServiceOptions) {
     const { excluded, sent } = member as Membership;
     const moved = [...excluded, ...leftOut].filter(id => excluded.includes(id) !== leftOut.includes(id));
     const signedOut = signedIn.some(source => !others.includes(source));
-    // Taking over a signed-out device is pending work, not an idle check.
-    if (signedOut) lastRelayCheck = 0;
+    handoffPending ||= signedOut;
     // Stays the same list while nothing changed, so an upload on its way can tell.
     if (signedOut || others.length !== signedIn.length) signedIn = others;
     const stale = [...moved, ...others];
@@ -362,20 +360,36 @@ export function createLeaderboardService(options: ServiceOptions) {
     schedule();
   }
 
+  async function readAccount(relayCheck = false) {
+    const startedIn = session;
+    const excluded = member?.excluded;
+    const current = () => session === startedIn && member && member.excluded === excluded;
+    let others = signedIn;
+    let me = await call('/v1/me');
+    // Never undo a local choice. If ownership changed during the read, ask
+    // once more instead of guessing which snapshot is newer.
+    if (current() && signedIn !== others) {
+      others = signedIn;
+      me = await call('/v1/me');
+    }
+    if (current() && signedIn === others) {
+      if (relayCheck) lastRelayCheck = now();
+      followDevices(me);
+    }
+    return me;
+  }
+
   async function refreshAccount() {
     if (!key || !member) return status();
     const startedIn = session;
     try {
       await followDeviceId();
-      const excluded = member?.excluded;
-      const others = signedIn;
-      const me = await call('/v1/me');
+      if (session !== startedIn) return status();
+      const me = await readAccount();
       if (session !== startedIn) return status();
       // An upload that failed keeps its message until one works.
       if (!failures) error = '';
       account = { status: me.status, reasons: me.reasons, showLive: me.showLive };
-      // Another device may have left one out. An answer from before a choice made here is too old.
-      if (member?.excluded === excluded && signedIn === others) followDevices(me);
       if (member && (me.login !== member.login || me.name !== member.name)) {
         member = { ...member, login: me.login, name: me.name };
         options.writeState(member);
@@ -518,6 +532,7 @@ export function createLeaderboardService(options: ServiceOptions) {
         key = next;
         member = joinedAs;
         lastRelayCheck = 0;
+        handoffPending = false;
         previewedRemotes.clear();
         failures = 0;
         nextAt = 0;
