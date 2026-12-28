@@ -11,7 +11,7 @@ const {
   discoverOrcaOpenCodeDataDirs
 } = require('./providers/antigravity/acpPaths');
 const { tokscaleConfigDir, tokscaleHomeDir } = require('./tokscaleConfig');
-const { claudeSessionRoots, discoverClaudeMirrorProjects } = require('./providers/claude/paths');
+const { claudeSessionRoots } = require('./providers/claude/paths');
 const { hermesProfileWatchDirs, resolveHermesHome } = require('./providers/hermes/profiles');
 const { kimiCodeSessionsHome, kimiWorkSessionsRoots } = require('./providers/kimi/sessionMetadata');
 const { catpawDataSources, nativeWindowsFolders } = require('./providers/catpaw/paths');
@@ -251,11 +251,7 @@ function clientSourceRoots(clientsCsv, options = {}) {
     }
   };
   const claudeRoots = claudeSessionRoots({ homeDir: home });
-  const mirrorProjects = enabled.has('claude')
-    ? options.claudeMirrorProjects ?? discoverClaudeMirrorProjects(options)
-    : [];
   add('claude', ['claude-projects', claudeRoots.projects], ['claude-transcripts', claudeRoots.transcripts],
-    ...mirrorProjects.filter(dir => dir !== claudeRoots.projects).map(dir => ['claude-projects', dir, null, true]),
     ...simpleHostSourceRoots('claude', tokscaleHomeDir({ env, platform, homeDir: home }))
       .map(([id, dir]) => [id, dir, null, true]));
   const codexHome = nonBlankEnvPath('CODEX_HOME', path.join(home, '.codex'));

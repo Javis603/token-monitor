@@ -1159,7 +1159,6 @@ function openWatch(chokidar, config = {}, onEvent) {
   const ignored = activityWatchIgnored(watchIgnoreMatcher(config.clients, {
     customScanPaths: config.customScanPaths,
     antigravityAcpPaths: config.antigravityAcpPaths,
-    claudeMirrorProjects: config.claudeMirrorProjects,
     orcaUserDataDirs: config.orcaUserDataDirs,
     cursorDesktopRoots: config.cursorDesktopRoots,
     homeDir: config.homeDir,

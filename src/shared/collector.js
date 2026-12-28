@@ -101,7 +101,6 @@ const { readT3Activities } = require('./t3/sessionActivity');
 const { revokeT3SessionLinks, supportsT3SessionClient } = require('./t3/sessionIdentity');
 const { createProcessStartBatch } = require('./processStarts');
 const { catpawSourcesFingerprint } = require('./providers/catpaw/paths');
-const { discoverClaudeMirrorProjects } = require('./providers/claude/paths');
 const { readLocalUsageView, resolveLocalUsagePricing } = require('./providers/codex/localUsage');
 const { createLocalUsageSource } = require('./providers/codex/localUsageSource');
 const { hostOsInfo, normalizeOsInfo } = require('./osVersion');
@@ -2236,19 +2235,10 @@ function antigravityAcpScanPaths(normalizedClients, options) {
     : [];
 }
 
-function discoveredScanPaths(normalizedClients, options) {
-  return {
-    antigravityAcpPaths: antigravityAcpScanPaths(normalizedClients, options),
-    claudeMirrorProjects: normalizedClients.split(',').includes('claude') ? discoverClaudeMirrorProjects(options) : []
-  };
-}
-
-function scanSourceFingerprint(normalizedClients, options, paths = discoveredScanPaths(normalizedClients, options)) {
+function scanSourceFingerprint(normalizedClients, options, acpPaths = antigravityAcpScanPaths(normalizedClients, options)) {
   const catpawRevision = catpawSourcesFingerprint(normalizedClients, options);
-  const { antigravityAcpPaths: acpPaths, claudeMirrorProjects } = paths;
   return (catpawRevision ? `|catpaw:${catpawRevision}` : '')
-    + (acpPaths.length ? `|antigravityAcp:${JSON.stringify(acpPaths)}` : '')
-    + (claudeMirrorProjects.length ? `|ccMirror:${JSON.stringify(claudeMirrorProjects)}` : '');
+    + (acpPaths.length ? `|antigravityAcp:${JSON.stringify(acpPaths)}` : '');
 }
 
 function configFingerprint(clientsCsv, allTimeSince, projectsEnabled = true, customScanPaths = null, pricingRevision = pricingFingerprint(), sourceOptions = {}, sourceRevision = scanSourceFingerprint(normalizeClientsCsv(clientsCsv), sourceOptions)) {
@@ -2439,8 +2429,8 @@ function startCollector(options) {
   // later full/history tick instead of losing it at the tick boundary.
   let liveDailyHistoryDays = {};
   let pricingRevision = pricingFingerprint(options);
-  let scanPaths = discoveredScanPaths(normalizedClients, sourceOptions);
-  let sourceRevision = scanSourceFingerprint(normalizedClients, sourceOptions, scanPaths);
+  let antigravityAcpPaths = antigravityAcpScanPaths(normalizedClients, sourceOptions);
+  let sourceRevision = scanSourceFingerprint(normalizedClients, sourceOptions, antigravityAcpPaths);
   let lastFullScanAt = 0;
   let pendingWaiters = [];
   let debounceTimer = null;
@@ -2834,8 +2824,8 @@ function startCollector(options) {
     const tickPricingRevision = pricingFingerprint(options);
     const sessionMetadataFallback = anchor;
     const pricingChanged = tickPricingRevision !== pricingRevision;
-    scanPaths = discoveredScanPaths(normalizedClients, sourceOptions);
-    const tickSourceRevision = scanSourceFingerprint(normalizedClients, sourceOptions, scanPaths);
+    antigravityAcpPaths = antigravityAcpScanPaths(normalizedClients, sourceOptions);
+    const tickSourceRevision = scanSourceFingerprint(normalizedClients, sourceOptions, antigravityAcpPaths);
     const sourcesChanged = tickSourceRevision !== sourceRevision;
     if (pricingChanged || sourcesChanged || timezoneChanged) {
       deferredAnchorWrite = null;
@@ -2954,7 +2944,7 @@ function startCollector(options) {
       const summary = await collectUsageOnce({
         ...options,
         ampSyncManaged: true,
-        antigravityAcpPaths: scanPaths.antigravityAcpPaths,
+        antigravityAcpPaths,
         ...(tickCursorSnapshot ? { cursorSnapshot: tickCursorSnapshot } : {}),
         offlinePricing: true,
         codexDotsVisible,
@@ -3662,7 +3652,7 @@ function startCollector(options) {
     if (!watchEnabled || watchIntervalFallback) return;
     const watchOptions = {
       ...sourceOptions,
-      ...scanPaths,
+      antigravityAcpPaths,
       ...(trackedClients.has('antigravity') || trackedClients.has('opencode')
         ? { orcaUserDataDirs: orcaUserDataDirs(sourceOptions) }
         : {}),
@@ -3716,7 +3706,7 @@ function startCollector(options) {
       ...(source.runtimeFile ? { runtimeFile: path.resolve(canonicalWatchPath(source.dir), path.relative(source.dir, source.runtimeFile)) } : {}) }));
     const dirs = [...new Set([...usageDirs, ...activitySources.map((source) => source.dir)])];
     watchedCodexHomes = JSON.stringify(watchOptions.codexHomes);
-    const directoryKey = JSON.stringify([dirs, scanPaths.claudeMirrorProjects, activitySources, watchOptions.senpiSources, watchedCodexHomes, [...qoderMigrationFiles]]);
+    const directoryKey = JSON.stringify([dirs, activitySources, watchOptions.senpiSources, watchedCodexHomes, [...qoderMigrationFiles]]);
     if (directoryKey === watchedDirectoryKey) return;
     const t3ContextFiles = new Map();
     const t3ContextStamps = new Map();
@@ -3816,7 +3806,7 @@ function startCollector(options) {
           activitySources,
           clients,
           customScanPaths: sourceOptions.customScanPaths,
-          ...scanPaths,
+          antigravityAcpPaths,
           orcaUserDataDirs: watchOptions.orcaUserDataDirs,
           cursorDesktopRoots: sourceSyncRootsByClient.cursor || [],
           homeDir: sourceOptions.homeDir,
@@ -3891,8 +3881,8 @@ function startCollector(options) {
     // retain the hourly reconciliation path for missed events, newly created
     // client directories, WSL-only activity, and cross-day metadata refreshes.
     const calendarChanged = Boolean(anchor && anchor.calendarKey !== collectionCalendarKey(collectionDate(options.now)));
-    const pathsChanged = JSON.stringify(discoveredScanPaths(normalizedClients, sourceOptions)) !== JSON.stringify(scanPaths);
-    const fullScanDue = calendarChanged || pathsChanged || lastFullScanAt === 0 || Date.now() - lastFullScanAt >= FULL_SCAN_INTERVAL_MS;
+    const acpPathsChanged = JSON.stringify(antigravityAcpScanPaths(normalizedClients, sourceOptions)) !== JSON.stringify(antigravityAcpPaths);
+    const fullScanDue = calendarChanged || acpPathsChanged || lastFullScanAt === 0 || Date.now() - lastFullScanAt >= FULL_SCAN_INTERVAL_MS;
     // Smart mode trusts the watcher to say which clients moved. Without one it
     // is plain interval collection, or it would scan nothing but the hourly
     // reconciliation.
