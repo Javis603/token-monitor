@@ -289,7 +289,7 @@ async function loadList({ more = false, of = state, force = false } = {}) {
     }
     Object.assign(entry, next);
   } catch {
-    entry.failed = true;
+    entry.failed = more ? "more" : "refresh";
     if (force && entry.correction) {
       entry.version = entry.correction;
       entry.rows = null;
@@ -592,7 +592,7 @@ function paintRows() {
   paintTotals();
   const signature = `${listKey()}|${locale()}|${me()}|${list?.version}`;
   holder.classList.toggle("is-loading", !list?.rows && !list?.failed);
-  if (!list?.rows) {
+  if (!list?.rows || (list.failed && !list.rows.length)) {
     if (list?.failed) holder.replaceChildren(unavailable(() => void loadList()));
     else if (!holder.childElementCount) holder.replaceChildren(...ghostRows());
     painted = { key: "", rows: 0, at: 0 };
@@ -611,7 +611,8 @@ function paintRows() {
     else if (!appending && isWholeBoard && list.done && list.people < SHORT_BOARD) holder.append(...ghostRows(SHORT_BOARD - list.people, list.people));
     painted = { key: signature, rows: list.rows.length, at: list.at };
     // Watching again right after a failure would ask the service without pause.
-    if (list.failed && !list.done) holder.append(unavailable(() => void loadList({ more: true })));
+    if (list.failed === "refresh") holder.prepend(unavailable(() => void loadList()));
+    else if (list.failed === "more") holder.append(unavailable(() => void loadList({ more: true })));
     else if (!list.done) {
       // One callback can carry both "out of view" and "in view".
       moreObserver = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) void loadList({ more: true }); }, { rootMargin: "1200px" });

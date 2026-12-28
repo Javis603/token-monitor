@@ -278,7 +278,7 @@ for (const stage of ["headers", "body"]) {
     assert.equal(api.current().loading, true);
     await tick(1);
     assert.equal(api.current().loading, false);
-    assert.equal(api.current().failed, true);
+    assert.equal(api.current().failed, "refresh");
     assert.equal(api.current().rows[0].id, 1);
     await tick(60000);
     assert.equal(signals.length, 2);
@@ -293,6 +293,33 @@ for (const stage of ["headers", "body"]) {
     assert.equal(api.current().rows.length, 100);
   });
 }
+
+test("a complete list retries the first page after a failed refresh, while pagination retries its offset", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  const offsets = [];
+  const api = rankingFixture(query => {
+    const offset = Number(query.get("offset"));
+    offsets.push(offset);
+    if (offsets.length === 2 || offsets.length === 4) throw new Error("offline");
+    const version = offsets.length === 1 ? 1 : 2;
+    return Response.json({ version, people: version === 1 ? 50 : 100, builtAt: Date.now(),
+      rows: Array.from({ length: 50 }, (_, i) => ({ id: offset + version + i })) });
+  });
+  await api.loadList();
+  assert.equal(api.current().done, true);
+  t.mock.timers.tick(60000);
+  await api.loadList();
+  assert.equal(api.current().failed, "refresh");
+  assert.equal(api.current().done, true);
+  await api.loadList();
+  assert.equal(api.current().rows[0].id, 2);
+  await api.loadList({ more: true });
+  assert.equal(api.current().failed, "more");
+  await api.loadList({ more: true });
+  assert.deepEqual(offsets, [0, 0, 0, 50, 50]);
+  assert.equal(api.current().rows.length, 100);
+  assert.equal(api.current().failed, false);
+});
 
 test("a newer Nearby shared by two pages corrects the first page once without replaying the rest", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -329,7 +356,7 @@ test("a failed first-page correction cannot restore a superseded website ranking
   }, 120);
   await api.loadList();
   await settle();
-  assert.equal(api.current().failed, true);
+  assert.equal(api.current().failed, "refresh");
   assert.equal(api.current().rows, null);
   await api.loadList();
   assert.equal(api.current().rows, null);
