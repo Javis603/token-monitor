@@ -69,7 +69,11 @@ export type ServiceOptions = {
   clearTimer?: (timer: any) => void;
 };
 
-export type BoardQuery = { period: string; sort: string; scope?: string; offset?: number; refresh?: boolean; following?: number[] };
+export type BoardQuery = {
+  period: string; sort: string; scope?: string; offset?: number; refresh?: boolean; following?: number[];
+  /** A replacement can use Workers Cache without joining a request from before a removal. */
+  sharePending?: boolean;
+};
 export type JoinChoice = { offered: { source: string; local: boolean }[]; excluded?: string[] };
 
 type Account = { status?: string; reasons?: string[]; showLive: boolean };
@@ -411,11 +415,11 @@ export function createLeaderboardService(options: ServiceOptions) {
     },
 
     /** One public list. The view requests neighbours only if it needs them. */
-    async board({ period, sort, scope = 'all', offset = 0, refresh = false, following = [] }: BoardQuery) {
+    async board({ period, sort, scope = 'all', offset = 0, refresh = false, following = [], sharePending = true }: BoardQuery) {
       const base = { period: String(period), sort: String(sort), ...(refresh ? { refresh: '1' } : {}) };
       const read = (path: string, query: Record<string, string>) => {
         const address = `${path}?${new URLSearchParams({ ...base, ...query })}`;
-        return refresh ? call(address, { authorized: false }) : readPublic(address);
+        return refresh || !sharePending ? call(address, { authorized: false }) : readPublic(address);
       };
       if (scope === 'following') return read('/v1/people', { ids: following.join(',') });
       if (scope === 'near') {

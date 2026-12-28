@@ -264,14 +264,15 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
     openProfile: async login => { page.githubLogin = login; },
     person: async id => { page.requested = id; return page.person; },
     signOut: async () => { page.signedOut = true; return { ...await calls.status(), phase: 'signed_out' }; },
-    async board({ offset, following, refresh, scope }) {
+    async board(query) {
+      const { offset, following, refresh, scope } = query;
       page.reads.push([scope, refresh]);
       page.offsets.push(offset);
       page.following = following;
       const start = scope === 'near' ? Math.max(0, me - 4) : offset;
       const end = Math.min(people, scope === 'near' ? me + 3 : offset + 50);
       const rows = Array.from({ length: end - start }, (_, index) => place(start + index)).filter(row => !gone.includes(row.rank));
-      if (page.respond) return page.respond({ offset, refresh, rows, place, scope });
+      if (page.respond) return page.respond({ offset, refresh, rows, place, scope, query });
       return { version: 2, builtAt: page.time - age, rows, people, tokens: 1, cost: 1 };
     }
   };
@@ -1153,6 +1154,7 @@ test('a second upload just after publication keeps the first check and schedules
   await tick(59_999);
   assert.equal(page.reads.length, 2);
   await tick(1);
+  assert.equal(page.reads.length, 3);
   await tick(60_000);
   assert.deepEqual(page.reads, [['all', false], ['all', false], ['all', false]]);
 });
@@ -1189,61 +1191,57 @@ test('a slow manual read of the old publication does not consume the upload chec
   assert.deepEqual(page.reads, [['all', false], ['all', true], ['all', false]]);
 });
 
-test('a post-upload check sharing a pre-publication read recovers after five seconds', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const page = await openBoard(t, { me: 2, age: 50_000 });
-  const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
-  const uploaded = page.time;
-  const pending = Promise.withResolvers();
-  const query = { period: 'month', sort: 'tokens' };
-  let reads = 0;
-  const service = createLeaderboardService({
-    url: 'https://board.example', now: () => page.time, credentials: { read: () => null }, readState: () => null,
-    fetch: async () => {
-      reads++;
-      await pending.promise;
-      return Response.json({ version: 2, builtAt: uploaded - 50_000, people: 120 });
-    }
-  });
-  page.push({ available: true, phase: 'joined', id: 2, status: 'ok', lastUploadAt: uploaded, excluded: [] });
-  await tick(9_000);
-  const otherWindow = service.board(query);
-  page.respond = async ({ rows }) => ({ ...await service.board(query), rows });
-  await tick(6_000);
-  assert.equal(page.reads.length, 2);
-  assert.equal(reads, 1);
-  pending.resolve();
-  await otherWindow;
-  await page.settle();
-  page.respond = ({ rows }) => ({ version: 3, builtAt: uploaded + 10_000, rows: rows.slice(1), people: 119 });
-  await tick(4_999);
-  assert.equal(page.reads.length, 2);
-  await tick(1);
-  assert.match(page.rows()[0].textContent, /dev-2/);
-  await tick(60_000);
-  assert.deepEqual(page.reads, [['all', false], ['all', false], ['all', false]]);
+test('opening a list and scrolling to another page still allow shared requests', async t => {
+  const requests = [];
+  const page = await openBoard(t, { respond: ({ query, rows }) => {
+    requests.push([query.offset, query.sharePending]);
+    return { version: 2, builtAt: 1e6, rows, people: 120 };
+  } });
+  await page.scrollOn();
+  assert.deepEqual(requests, [[0, true], [50, true]]);
 });
 
-test('returning to the window does not postpone a shared upload retry', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const page = await openBoard(t, { me: 2, age: 50_000 });
-  const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
-  const uploaded = page.time;
-  page.push({ available: true, phase: 'joined', id: 2, status: 'ok', lastUploadAt: uploaded, excluded: [] });
-  page.respond = ({ rows }) => ({ version: 2, builtAt: uploaded - 50_000, cache: { dispatchedAt: uploaded + 9_000 }, rows, people: 120 });
-  await tick(15_000);
-  await tick(1_000);
-  page.document.defaultView.dispatchEvent(new Event('focus'));
-  await page.settle();
-  const before = page.reads.length;
-  page.respond = ({ rows }) => ({ version: 3, builtAt: uploaded + 10_000, rows: rows.slice(1), people: 119 });
-  await tick(3_999);
-  assert.equal(page.reads.length, before);
-  await tick(1);
-  assert.match(page.rows()[0].textContent, /dev-2/);
-  await tick(60_000);
-  assert.equal(page.reads.length, before + 1);
-});
+for (const trigger of ['return', 'upload']) {
+  test(`a ranking check on ${trigger} uses the cacheable URL without joining an earlier window's read`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const page = await openBoard(t, { me: 2, age: 50_000 });
+    const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
+    const pending = Promise.withResolvers();
+    const urls = [];
+    const service = createLeaderboardService({
+      url: 'https://board.example', now: () => page.time, credentials: { read: () => null }, readState: () => null,
+      fetch: async url => {
+        urls.push(url);
+        const builtAt = page.time;
+        if (urls.length === 1) {
+          await pending.promise;
+          return Response.json({ version: 2, builtAt, people: 120 });
+        }
+        return Response.json({ version: 3, builtAt, people: 119 });
+      }
+    });
+    if (trigger === 'upload') page.push({ available: true, phase: 'joined', id: 2, status: 'ok', lastUploadAt: page.time, excluded: [] });
+    await tick(9_000);
+    const first = service.board({ period: 'month', sort: 'tokens' });
+    // The Worker removes dev-1 and purges its cache while the first response is in flight.
+    page.respond = async ({ rows, query }) => {
+      const result = await service.board(query);
+      return { ...result, rows: result.version === 3 ? rows.slice(1) : rows };
+    };
+    await tick(6_000);
+    if (trigger === 'return') page.document.defaultView.dispatchEvent(new Event('focus'));
+    await page.settle();
+    assert.equal(urls.length, 2);
+    assert.equal(urls[0], urls[1]);
+    assert.doesNotMatch(urls[1], /refresh=1/);
+    assert.match(page.rows()[0].textContent, /dev-2/);
+    pending.resolve();
+    await first;
+    await tick(60_000);
+    assert.equal(page.reads.length, 2);
+    assert.match(page.rows()[0].textContent, /dev-2/);
+  });
+}
 
 test('one upload only checks once even if publication is delayed', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -1259,13 +1257,17 @@ test('one upload only checks once even if publication is delayed', async t => {
   assert.deepEqual(page.reads, [['all', false], ['all', false]]);
 });
 
-test('a window joining a shared read after its cache deadline refreshes once', async t => {
+test('an overdue ranking that outlives its short HTTP cache window in transit is checked once', async t => {
   const page = await openBoard(t);
-  page.time += 60_000;
-  page.respond = ({ refresh, rows }) => refresh
-    ? { version: 4, rows: rows.slice(1), builtAt: page.time, people: 119 }
-    : { version: 3, rows, builtAt: page.time - 61_000, people: 120,
-      cache: { dispatchedAt: page.time - 2_000, control: 'public, max-age=1' } };
+  const builtAt = page.time;
+  page.time += 90_000;
+  page.respond = ({ refresh, rows }) => {
+    if (refresh) return { version: 4, rows: rows.slice(1), builtAt, people: 119 };
+    const dispatchedAt = page.time;
+    page.time += 1_100;
+    return { version: 3, rows, builtAt, people: 120,
+      cache: { dispatchedAt, control: 'public, max-age=5', age: '4' } };
+  };
   page.document.defaultView.dispatchEvent(new Event('focus'));
   await page.settle();
   assert.deepEqual(page.reads, [['all', false], ['all', false], ['all', true]]);

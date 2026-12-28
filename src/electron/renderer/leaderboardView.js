@@ -523,7 +523,6 @@
     const boardVisible = () => shown && page === 'board' && !float?.open && !document.hidden && (options.isWindowVisible?.() ?? true);
     let pendingUpload = 0;
     let checkedUpload = 0;
-    let uploadRetryAt = 0;
     /** @type {{ parts: any, line: string, rank: number } | null} The open headline; it stays in place so its number can roll. */
     let standing = null;
     let lastRank = 0;
@@ -659,7 +658,6 @@
       boardSession++;
       pendingUpload = 0;
       checkedUpload = 0;
-      uploadRetryAt = 0;
       boards.clear();
       near.clear();
     }
@@ -704,11 +702,9 @@
         else if (!more && held.loading === 'more') held.refreshAfterPage = true;
         return;
       }
-      const upload = afterUpload ? pendingUpload : 0;
       if (afterUpload) {
-        if (upload) checkedUpload = upload;
+        checkedUpload = pendingUpload;
         pendingUpload = 0;
-        uploadRetryAt = 0;
       }
       const startedAt = now();
       const entry = held || { rows: null };
@@ -719,19 +715,12 @@
       boards.set(key, entry);
       try {
         // Keep retries on the original selection if the reader changes tabs.
-        const query = { ...selection, following: following() };
+        const query = { ...selection, following: following(), sharePending: more || (!held && !afterUpload) };
         const get = (/** @type {boolean} */ refresh, target = query.scope, offset = 0) =>
           api.leaderboard('board', { ...query, scope: target, offset, refresh });
         const { board: next, refreshed } = await readBoardPage(entry, { more, force },
           (offset, refresh) => get(refresh, query.scope, offset));
         if (boards.get(key) !== entry) return;
-        // A shared read dispatched by another window may predate publication.
-        // Give it one ordinary retry without polling a delayed build.
-        if (upload && upload === status.lastUploadAt && next.builtAt < upload
-          && next.cache?.dispatchedAt < startedAt) {
-          uploadRetryAt = now() + RETRY_MS;
-          if (key === boardKey() && boardVisible()) scheduleUploadCheck(RETRY_MS);
-        }
         if (entry.rows) entry.failed = false;
         if (next === entry || next.version < entry.version) entry.loading = false;
         else if (more && next.version === previousVersion) {
@@ -766,12 +755,12 @@
           let board = { ...next, near: query.scope === 'near' ? next.rows : local?.rows || [],
             nearComplete: local?.complete, nearPending: joined && query.scope !== 'near' && !local };
           publishBoard(key, place, board, startedAt);
-          // A cached replacement may expire in transit. Reuse the queued refresh
-          // once, without polling a publication already overdue at dispatch.
+          // Even an overdue publication can have a short HTTP cache lifetime.
+          // Correct a deadline crossed in transit once, using the queued refresh.
           const replacement = !more && !refreshed && !afterUpload && held?.rows;
           const expiresAt = board.at + STALE_MS;
           const sent = Math.min(startedAt, board.cache?.dispatchedAt ?? startedAt);
-          const crossedExpiry = board.builtAt + STALE_MS > sent && sent < expiresAt && expiresAt <= now();
+          const crossedExpiry = sent < expiresAt && expiresAt <= now();
           if (replacement && crossedExpiry && key === boardKey() && boardVisible() && !readingOn()) entry.forceAfterLoad = true;
           if (board.nearPending) {
             // A separate rank must not hold up removals or a queued refresh.
@@ -845,22 +834,13 @@
       if (!boardVisible() || readingOn() || board?.loading
         || status.phase !== 'joined' || status.status !== 'ok' || !status.lastUploadAt
         || builtAt >= status.lastUploadAt || now() - status.lastUploadAt >= REFRESH_MS) return;
-      if (checkedUpload === status.lastUploadAt) {
-        // A return to the window resets the periodic timer, not the retry deadline.
-        if (uploadRetryAt) scheduleUploadCheck(Math.max(0, uploadRetryAt - now()));
-        return;
-      }
+      if (checkedUpload === status.lastUploadAt) return;
       // A second batch can arrive in the five-second grace period. Check the
       // first publication on time, then schedule the next from the new board.
       if (pendingUpload <= builtAt || now() - pendingUpload >= STALE_MS + RETRY_MS) pendingUpload = status.lastUploadAt;
       const intervals = Math.floor((pendingUpload - builtAt) / STALE_MS) + 1;
       const untilCheck = builtAt + intervals * STALE_MS + RETRY_MS - now();
-      scheduleUploadCheck(builtAt && untilCheck > 0 ? untilCheck : RANKING_SOON_MS);
-    }
-
-    /** @param {number} delay */
-    function scheduleUploadCheck(delay) {
-      scheduleRefresh(delay, () => {
+      scheduleRefresh(builtAt && untilCheck > 0 ? untilCheck : RANKING_SOON_MS, () => {
         if (!boardVisible()) return;
         void loadBoard({ afterUpload: true });
       });
