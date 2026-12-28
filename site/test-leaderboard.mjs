@@ -81,7 +81,10 @@ function rankingFixture(fetch, id = 0, signals = AbortSignal) {
   const api = runInNewContext([
     script.slice(script.indexOf("const lists ="), script.indexOf("const asked = new Map()")),
     script.slice(script.indexOf("const readingOn ="), script.indexOf("function paintHead")),
-    "({ loadList, fetchNearby, refreshBoard, document, scrollToTop() { scrollY = 0; document.dispatchEvent(new Event('scroll')); }, current: () => lists.get(listKey()) })"
+    `({ loadList, fetchNearby, refreshBoard, document,
+      select(period) { state = { ...state, period }; },
+      scrollToTop() { scrollY = 0; document.dispatchEvent(new Event("scroll")); },
+      current: () => lists.get(listKey()) })`
   ].join("\n"), {
     view, state, document: Object.assign(new EventTarget(), { hidden: false, defaultView: new EventTarget() }), scrollY: 500, me: () => id,
     FRESH_MS: 60000, MIX_FRESH_MS: 300000, PAGE_SIZE: 50, SCOPES: ["all", "near", "following"],
@@ -113,6 +116,53 @@ test("the website refreshes a visible list every five minutes and resumes on ret
   api.document.dispatchEvent(new Event("visibilitychange"));
   await settle();
   assert.equal(reads, 4);
+});
+
+test("returning to All rejects a cached website ranking older than Nearby", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  const reads = [];
+  const api = rankingFixture(query => {
+    const version = query.has("refresh") ? 3 : 2;
+    reads.push(version);
+    return Response.json({ version, people: 120, builtAt: Date.now(), rows: [{ id: 10, rank: 1 }] });
+  }, 10);
+  await api.loadList();
+  api.state.scope = "near";
+  await api.loadList({ force: true });
+  api.state.scope = "all";
+  await api.loadList();
+  assert.deepEqual(reads, [2, 3, 2, 3]);
+  assert.equal(api.current().version, 3);
+});
+
+test("an inactive list keeps the newest pending Nearby correction until the reader returns", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  const retry = Promise.withResolvers();
+  const reads = [];
+  const api = rankingFixture(query => {
+    if (query.has("near") && query.has("refresh")) return retry.promise;
+    if (query.has("near")) {
+      reads.push("near");
+      return Response.json({ version: reads.length === 2 ? 1 : 4, rows: [{ id: 120 }] });
+    }
+    const version = query.has("refresh") ? 4 : 2;
+    reads.push(version);
+    return Response.json({ version, people: 120, builtAt: Date.now(), rows: [{ id: version }] });
+  }, 120);
+  await api.loadList();
+  await settle();
+  await api.loadList({ more: true });
+  api.select("week");
+  await settle();
+  retry.resolve(Response.json({ version: 3, rows: [{ id: 120 }] }));
+  await settle();
+  assert.deepEqual(reads, [2, "near", 2, "near"]);
+  api.select("month");
+  assert.equal(api.current().correction, 4);
+  api.refreshBoard();
+  await settle();
+  assert.deepEqual(reads, [2, "near", 2, "near", 4]);
+  assert.equal(api.current().version, 4);
 });
 
 test("closing a profile dispatches the pending correction before another Nearby read", async t => {
@@ -290,16 +340,22 @@ test("a failed first-page correction cannot restore a superseded website ranking
 
 test("a timed out shared Nearby lookup releases both callers and allows another read", async () => {
   let calls = 0;
-  const controller = new AbortController();
+  const controllers = [];
   const api = rankingFixture((query, signal) => {
+    signal.throwIfAborted();
     if (++calls > 1) return Response.json({ version: 2, rows: [] });
     return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
-  }, 10, { timeout: () => controller.signal });
+  }, 10, { timeout() {
+    const controller = new AbortController();
+    controllers.push(controller);
+    return controller.signal;
+  } });
   const pending = [api.fetchNearby(api.state, 10), api.fetchNearby(api.state, 10)];
-  controller.abort();
+  controllers[0].abort();
   assert.deepEqual((await Promise.allSettled(pending)).map(result => result.status), ["rejected", "rejected"]);
   assert.equal(calls, 1);
   assert.equal((await api.fetchNearby(api.state, 10)).version, 2);
+  assert.equal(controllers.length, 2);
 });
 
 test("a late Nearby caller keeps the original dispatch time for cache and expiry", async t => {

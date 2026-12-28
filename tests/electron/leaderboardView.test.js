@@ -541,6 +541,23 @@ test('a failed rank lookup still allows pagination to recover the reader’s row
   assert.equal(page.headline.querySelector('.leaderboard-retry'), null);
 });
 
+test('a newer Nearby publication prevents a stale All cache hit after switching back', async t => {
+  const page = await openBoard(t, { me: 10 });
+  const select = async index => {
+    page.panel.querySelector('.leaderboard-scopes').children[index].fire('click');
+    await page.settle();
+  };
+  await select(1);
+  page.respond = ({ rows, refresh, scope }) => ({
+    version: refresh ? 3 : 2, builtAt: page.time, people: refresh ? 119 : 120,
+    rows: refresh && scope === 'all' ? rows.slice(1) : rows
+  });
+  await page.view.refresh();
+  await select(0);
+  assert.match(page.rows()[0].textContent, /dev-2/);
+  assert.deepEqual(page.reads.slice(-2), [['all', false], ['all', true]]);
+});
+
 test('Following and Nearby track removals even when the publication time stays fixed', async (t) => {
   const page = await openBoard(t, { me: 10 });
   const select = async index => {
@@ -947,6 +964,26 @@ test('a cached ranking only has the remainder of its minute on return', async (t
   focus();
   await page.settle();
   assert.deepEqual(page.offsets, [0, 0]);
+});
+
+test('a slow manual read of the old publication does not consume the upload check', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 2, age: 50_000 });
+  const pending = Promise.withResolvers();
+  const builtAt = page.time - 50_000;
+  page.push({ available: true, phase: 'joined', id: 2, status: 'ok', lastUploadAt: page.time, excluded: [] });
+  page.respond = async ({ refresh, rows }) => {
+    if (refresh) await pending.promise;
+    return { version: refresh ? 2 : 3, builtAt: refresh ? builtAt : page.time, rows, people: 120 };
+  };
+  const refreshing = page.view.refresh();
+  const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
+  await tick(16_000);
+  pending.resolve();
+  await refreshing;
+  await tick(15_000);
+  await tick(60_000);
+  assert.deepEqual(page.reads, [['all', false], ['all', true], ['all', false]]);
 });
 
 test('one upload only checks once even if publication is delayed', async t => {

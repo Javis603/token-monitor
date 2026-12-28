@@ -212,10 +212,12 @@
   async function readPublished(read, held, force) {
     const version = held?.version;
     let next = await read(force);
-    if (!force && next.version < version && held.version === version) next = await read(true);
-    if (next.version < held?.version) {
+    // Another scope can observe a removal without a new build timestamp.
+    const older = () => next.version < held?.version || next.version < held?.minimumVersion;
+    if (!force && older() && held.version === version) next = await read(true);
+    if (older()) {
       // Nearby can correct the visible page while this request is in flight.
-      if (held.version > version) return held;
+      if (held.version > version && held.version >= (held.minimumVersion ?? 0)) return held;
       throw new Error('Older leaderboard version');
     }
     return next;
@@ -667,6 +669,7 @@
         else if (!more && held.loading === 'more') held.refreshAfterPage = true;
         return;
       }
+      if (afterUpload) checkedUpload = status.lastUploadAt;
       const startedAt = now();
       const entry = held || { rows: null };
       const previousVersion = entry.version;
@@ -720,7 +723,10 @@
             boards.set(key, board);
             for (const [other, sibling] of boards) {
               if (other === key || !other.startsWith(`${place}|`)) continue;
-              if ((sibling.version ?? 0) < board.version || (sibling.builtAt || 0) < board.builtAt) sibling.at = 0;
+              if ((sibling.version ?? 0) < board.version) {
+                sibling.at = 0;
+                sibling.minimumVersion = Math.max(sibling.minimumVersion ?? 0, board.version);
+              } else if ((sibling.builtAt || 0) < board.builtAt) sibling.at = 0;
               else if (query.scope === 'near' && sibling.nearFailed && sibling.version === board.version) {
                 Object.assign(sibling, { near: board.rows, nearFailed: false });
                 if (other === boardKey() && page === 'board') paint();
@@ -817,7 +823,6 @@
       const delay = untilBuild > 0 ? untilBuild + RETRY_MS : RANKING_SOON_MS;
       scheduleRefresh(delay, () => {
         if (!boardVisible()) return;
-        checkedUpload = status.lastUploadAt;
         void loadBoard({ afterUpload: true });
       });
     }

@@ -276,7 +276,10 @@ async function loadList({ more = false, of = state, force = false } = {}) {
         }
         for (const scope of SCOPES) {
           const other = lists.get(listKey({ ...of, scope }));
-          if (other && other !== entry && (other.version ?? 0) < next.version) other.at = 0;
+          if (other && other !== entry && (other.version ?? 0) < next.version) {
+            other.at = 0;
+            other.minimumVersion = Math.max(other.minimumVersion ?? 0, next.version);
+          }
         }
         const mine = nearby.get(placeKey(of, id));
         if (next.version >= entry.correction) delete entry.correction;
@@ -472,13 +475,12 @@ async function findMe(board, force = false) {
       : await fetchNearby(of, id, { version, refresh: force });
     if (!force && mine.version < version) mine = await fetchNearby(of, id, { refresh: true });
     if (id !== me() || (board && lists.get(listKey(of)) !== board)) return;
-    if (mine.version > board?.version && !force && listKey(of) === listKey()) {
-      // Two pages can await the same Nearby promise. Only its first
-      // consumer needs to request the corrected publication.
-      if (nearby.get(placeKey(of, id)) === mine) return;
+    if (mine.version > board?.version && !force) {
+      // Each list owns its correction, even when lists shared a rank lookup.
+      if (mine.version <= (board.correction ?? 0)) return;
       rememberNearby(of, id, mine);
       board.correction = mine.version;
-      correctList();
+      if (listKey(of) === listKey()) correctList();
       return;
     }
     if (board?.version !== undefined && mine.version !== board.version) return;
