@@ -3147,21 +3147,21 @@ test('buildTopologyFlowView keeps live and just-finished sessions on their own r
   assert.deepEqual(view.devices.map((device) => device.id), ['mac', 'pc'], 'a device without sessions still has its card');
   assert.equal(view.devToHub.length, 4);
   assert.equal(view.endpoints.some((ep) => ep.compact), false);
-  assert.deepEqual(view.more, { hidden: 29, revealable: 29, expanded: false });
+  assert.deepEqual(view.more, { hidden: 29, revealable: 29, running: 0, expanded: false, expandable: true });
   assert.equal(graph.endpoints.length, 33, 'the full topology stays intact');
   assert.equal(view.hubToEnd.some((edge) => edge.to === 'more'), false, 'no drawn workspace leads to the folded sessions');
 
   const revealed = model.buildTopologyFlowView(graph, { idleLimit: 12 });
   assert.equal(revealed.endpoints.length, 16);
   assert.equal(revealed.endpoints.filter((ep) => ep.compact).length, 12, 'revealed idle sessions are one-line cards');
-  assert.deepEqual(revealed.more, { hidden: 17, revealable: 17, expanded: true });
+  assert.deepEqual(revealed.more, { hidden: 17, revealable: 17, running: 0, expanded: true, expandable: true });
 });
 
 test('buildTopologyFlowView fills a quiet flow with recent sessions and workspaces', () => {
   const view = model.buildTopologyFlowView(flowFixture({ live: 1, idle: 9 }));
   assert.deepEqual(view.endpoints.map((ep) => ep.id), ['running-0', 'idle-0', 'idle-1', 'idle-2']);
   assert.equal(view.endpoints.some((ep) => ep.compact), false);
-  assert.deepEqual(view.more, { hidden: 6, revealable: 6, expanded: false });
+  assert.deepEqual(view.more, { hidden: 6, revealable: 6, running: 0, expanded: false, expandable: true });
 
   // Four live sessions in one workspace leave room for the ones the fold card holds.
   // The most recent of those come first, however large an older workspace is.
@@ -3276,6 +3276,24 @@ test('buildTopologyFlowView keeps its rules on random flows', () => {
     }
     const eligible = topology.devices.filter((device) => !device.helperOnly);
     assert.ok(drawnDevices.size >= Math.min(4, eligible.length), at('four devices'));
+
+    // Card heights with their gap, as dashboard.css draws them in its 312px frame.
+    const height = (cards, full) => cards.reduce((sum, card) => sum + (card.compact ? 34 : full), 0);
+    const folds = view.more.hidden > 0 ? 41 : 0;
+    assert.ok(height(view.endpoints, 56) + folds <= 281, at('sessions fit the frame'));
+    assert.ok(height(view.hubs, 62) <= 282 && height(view.devices, 62) <= 282, at('workspaces and devices fit the frame'));
+    const branches = view.endpoints.filter((ep) => ep.branches > 0).map((ep) => {
+      const frames = new Set(view.subagents.filter((sub) => sub.parentId === ep.id && sub.remoteDevice).map((sub) => sub.remoteDevice.id)).size;
+      return ep.branches * 29 + frames * 31 + (ep.foldedBranches ? 5 : 0) + 7;
+    });
+    assert.ok(branches.reduce((sum, branch) => sum + branch, 0) <= 292, at('subagents fit the frame'));
+    const running = topology.endpoints.filter((ep) => ep.isActive);
+    assert.ok(running.length > 4 || view.endpoints.every((ep) => !ep.isActive || !ep.compact), at('an idle session never shrinks a running one'));
+    assert.equal(view.more.running, running.filter((ep) => !endpointIds.includes(ep.id)).length, at('folded running sessions are counted'));
+
+    const opened = model.buildTopologyFlowView(topology, { idleLimit: 12 });
+    assert.ok(running.every((ep) => opened.endpoints.some((card) => card.id === ep.id && !card.compact)), at('opened, every running session is drawn in full'));
+    assert.equal(opened.devices.length, eligible.length, at('opened, every device is drawn'));
   }
 });
 
@@ -3314,7 +3332,7 @@ test('buildTopologyFlowView keeps recent sessions when many larger workspaces ar
     [['live', 'new-1', 'new-2', 'new-3'], ['app', 'new-1', 'new-2', 'new-3']]);
 });
 
-test('buildTopologyFlowView shows recent sessions when nothing is live, and never folds live ones', () => {
+test('buildTopologyFlowView shows recent sessions when nothing is live, and counts the live ones it folds', () => {
   const quiet = model.buildTopologyFlowView(flowFixture({ idle: 9 }));
   assert.equal(quiet.endpoints.length, 4);
   assert.equal(quiet.more.hidden, 5);
@@ -3327,19 +3345,41 @@ test('buildTopologyFlowView shows recent sessions when nothing is live, and neve
   assert.deepEqual(quiet.hubToEnd.filter((edge) => edge.to === 'more').map((edge) => [edge.from, edge.active, edge.deviceIds]),
     [['ws:repo-idle', false, ['mac']]], 'folded sessions stay on their workspace route');
 
-  const crowded = model.buildTopologyFlowView(flowFixture({ live: 18, idle: 3 }));
-  assert.equal(crowded.endpoints.length, 18);
-  assert.equal(crowded.more.hidden, 3);
+  const crowd = flowFixture({ live: 18, idle: 3 });
+  const crowded = model.buildTopologyFlowView(crowd);
+  assert.equal(crowded.endpoints.length, 7);
+  assert.deepEqual([crowded.more.hidden, crowded.more.running], [14, 11]);
+  assert.deepEqual(crowded.hubToEnd.filter((edge) => edge.to === 'more').map((edge) => edge.active), [true], 'the fold card is lit by the live work it holds');
+  const opened = model.buildTopologyFlowView(crowd, { idleLimit: 1 });
+  assert.equal(opened.endpoints.filter((ep) => ep.isActive && !ep.compact).length, 18, 'opened, every live session is drawn in full');
 
   const single = model.buildTopologyFlowView(flowFixture({ live: 5, idle: 1 }));
   assert.equal(single.endpoints.length, 6, 'one leftover session is drawn, not folded');
-  assert.deepEqual(single.more, { hidden: 0, revealable: 0, expanded: false });
+  assert.deepEqual(single.more, { hidden: 0, revealable: 0, running: 0, expanded: false, expandable: false });
 
   // Past the topology's own cap the remainder is only in the session list.
   const all = model.buildTopologyFlowView(flowFixture({ idle: 60 }), { idleLimit: 48 });
   assert.equal(all.endpoints.length, 40);
   assert.equal(all.more.revealable, 0);
   assert.equal(all.more.hidden, 20);
+});
+
+test('buildTopologyFlowView shrinks running cards only for other running ones', () => {
+  const cards = (options) => model.buildTopologyFlowView(flowFixture(options)).endpoints.map((ep) => `${ep.id}${ep.compact ? ' small' : ''}`);
+  assert.deepEqual(cards({ live: 3, ended: 4, idle: 5 }), ['running-0', 'running-1', 'running-2', 'ended-0']);
+  assert.deepEqual(cards({ live: 4, ended: 4 }), ['running-0', 'running-1', 'running-2', 'running-3']);
+  assert.deepEqual(cards({ live: 5, ended: 4 }), [0, 1, 2, 3, 4].map((i) => `running-${i} small`));
+
+  // Three running workspaces keep both lines beside two idle ones that a session needs.
+  const row = (key, projectLabel, activityState, extra = {}) => ({
+    key, sessionId: key, title: key, client: 'claude', color: '#d97757', projectLabel, totalTokens: 10,
+    activityState, isActive: activityState === 'running', isNativeLocal: true, ...extra
+  });
+  const view = model.buildTopologyFlowView(model.buildTopologyGraph({
+    fleet: { machines: [{ deviceId: 'mac', name: 'Mac', isLocal: true }] },
+    sessions: [...['a', 'b', 'c'].map((key) => row(key, key, 'running')), row('d', 'd', 'ended'), row('e', 'e', 'idle')]
+  }));
+  assert.deepEqual(view.hubs.map((hub) => [hub.name, Boolean(hub.compact)]), [['a', false], ['b', false], ['c', false], ['d', true], ['e', true]]);
 });
 
 test('buildTopologyFlowView draws only the current workspaces of a group that spans many', () => {
@@ -3421,8 +3461,8 @@ test('buildTopologyFlowView sums up each session once the subagent column would 
   }));
   const running = (count) => Array(count).fill('running');
 
-  const roomy = flow([parent('a', running(8)), parent('b', running(4))]);
-  assert.equal(roomy.subagents.length, 12, 'twelve rows still name every subagent');
+  const roomy = flow([parent('a', running(5)), parent('b', running(4))]);
+  assert.equal(roomy.subagents.length, 9, 'nine rows still name every subagent');
 
   const crowded = flow([parent('a', [...running(8), 'idle', 'idle']), parent('b', running(4)), parent('c', ['running'])]);
   assert.deepEqual(crowded.subagents.map((sub) => sub.id), ['c-0'], 'a lone subagent takes one row either way');
@@ -3435,7 +3475,7 @@ test('buildTopologyFlowView sums up each session once the subagent column would 
   const at = (count, summed) => model.buildTopologyFlowView(model.buildTopologyGraph({
     fleet: { machines: [{ deviceId: 'mac', name: 'Mac', isLocal: true }] }, sessions: [parent('a', running(count))]
   }), { summed }).summed;
-  assert.deepEqual([at(12, false), at(13, false), at(12, true), at(10, true), at(9, true)], [false, true, true, true, false]);
+  assert.deepEqual([at(9, false), at(10, false), at(9, true), at(8, true), at(7, true)], [false, true, true, true, false]);
 });
 
 test('buildTopologyFlowView names a helping device beside its subagent, and on the left only for its own work', () => {
@@ -3502,7 +3542,7 @@ test('buildTopologyFlowView names a helping device beside its subagent, and on t
   assert.deepEqual(routes(orphan), ['pc->ws:app']);
 });
 
-test('buildTopologyFlowView branches every live session however many there are', () => {
+test('buildTopologyFlowView branches every live session once opened', () => {
   const now = Date.now();
   const sessions = Object.fromEntries(Array.from({ length: 17 }, (_, i) => ['parent', 'child'].map((role) => [`codex:${role}-${i}`, {
     client: 'codex', sessionId: `${role}-${i}`, title: `${role} ${i}`, projectLabel: 'app', latestModel: 'm', models: { m: 10 }, totalTokens: 10,
@@ -3512,7 +3552,7 @@ test('buildTopologyFlowView branches every live session however many there are',
     stats: { devices: [{ deviceId: 'mac', displayName: 'Mac', periods: { today: { totalTokens: 340 } } }], localDeviceId: 'mac', periods: { today: { totalTokens: 340, sessions } } },
     periodKey: 'today', nowMs: now
   });
-  const view = model.buildTopologyFlowView(topology);
+  const view = model.buildTopologyFlowView(topology, { idleLimit: 12 });
   assert.equal(view.endpoints.length, 17);
   assert.equal(view.subagents.length, 17);
   assert.equal(view.endToSub.length, 17);
@@ -3526,7 +3566,7 @@ test('buildTopologyFlowView keeps a low-ranked tool that is the only source of a
     models: [{ id: 'common', label: 'Common', tokens: 772 }, { id: 'rare', label: 'Rare', tokens: 91 }]
   }));
   assert.equal(view.mode, 'tools');
-  assert.deepEqual(view.hubs.map((hub) => hub.id), [0, 1, 2, 3, 4, 5, 6, 7, 9].map((i) => `tool:tool-${i}`));
+  assert.deepEqual(view.hubs.map((hub) => hub.id), [0, 1, 2, 9].map((i) => `tool:tool-${i}`));
   assert.ok(view.hubToEnd.some((edge) => edge.from === 'tool:tool-9' && edge.to === 'model:rare'));
 });
 

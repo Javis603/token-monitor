@@ -743,7 +743,7 @@ test('dashboard.js fetches history over IPC and renders both tabs', () => {
   assert.match(js, /topo-node--subagent/);
   assert.doesNotMatch(js, /topo-packet-core/);
   assert.doesNotMatch(js, /<animateMotion/);
-  // The stage grows with the flow; a hidden inner scroller would bury sessions.
+  // The model picks cards that fit; a hidden inner scroller would bury sessions.
   assert.doesNotMatch(css, /\.dash-topo-col(?:-list)?\s*\{[^}]*(?:max-height|overflow)/);
   assert.match(css, /\.has-bottom-fade/);
   assert.match(css, /\.dash-topo-beams/);
@@ -6251,6 +6251,22 @@ test('session focus rings stay inside the scrollable session list', () => {
   const css = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.css');
   assert.match(css, /\.dash-work-list > \.dash-session-row:focus-visible \{ outline-offset: -2px; \}/);
   assert.ok(css.indexOf('.dash-work-list > .dash-session-row:focus-visible') > css.indexOf('.dash-drawer-member-row\n):focus-visible'));
+});
+
+test('one button opens and closes the whole Live Flow', () => {
+  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const button = { hidden: false, dataset: {}, setAttribute: (name, value) => { button[name] = value; },
+    classList: { toggle: (_name, on) => { button.hidden = on; } } };
+  const context = { els: { topologyToggle: button }, t: (key) => key };
+  vm.runInNewContext(js.slice(js.indexOf('function renderTopologyToggle('), js.indexOf('function renderTopology(overview')), context);
+  const show = (more) => {
+    context.renderTopologyToggle(more);
+    return button.hidden ? 'hidden' : [button.dataset.topoMore, button['aria-expanded'], button['aria-label'].split('.').pop()].join(' ');
+  };
+  assert.equal(show({ expanded: false, expandable: true }), 'reveal false showMore');
+  assert.equal(show({ expanded: true, expandable: false }), 'less true showLess', 'an opened flow can always be closed');
+  assert.equal(show({ expanded: false, expandable: false }), 'hidden');
+  assert.equal(show(null), 'hidden', 'and the 2D and 3D views have no use for it');
 });
 
 test('folded Live Flow cards open the parent details or unfold idle sessions in place', () => {
