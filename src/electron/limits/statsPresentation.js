@@ -150,13 +150,18 @@ function projectionStaleAfterMs(stats) {
   return DEFAULT_STALE_AFTER_MS;
 }
 
-function replaceProviders(currentProviders, aggregateProviders, providerId) {
+function replaceProviders(currentProviders, aggregateProviders, providerId, preserveAccounts) {
+  const matchesProvider = row => normalizeEnumId(row?.provider) === providerId;
   const replacements = (aggregateProviders || [])
-    .filter((provider) => normalizeEnumId(provider?.provider) === providerId);
+    .filter(matchesProvider);
+  if (preserveAccounts && currentProviders.some(matchesProvider)) {
+    const byAccount = new Map(replacements.filter(row => row.accountKey).map(row => [row.accountKey, row]));
+    return currentProviders.map(row => matchesProvider(row) ? byAccount.get(row.accountKey) ?? row : row);
+  }
   const providers = [];
   let inserted = false;
-  for (const provider of currentProviders || []) {
-    if (normalizeEnumId(provider?.provider) !== providerId) {
+  for (const provider of currentProviders) {
+    if (!matchesProvider(provider)) {
       providers.push(provider);
       continue;
     }
@@ -198,8 +203,12 @@ function projectQuotaSources(stats, options) {
     projectionStaleAfterMs(stats),
     projectionNowMs(stats, options)
   );
-  let providers = projected.limits?.providers;
-  for (const providerId of changedProviders) providers = replaceProviders(providers, limits.providers, providerId);
+  let providers = projected.limits?.providers ?? [];
+  for (const providerId of changedProviders) {
+    // Legacy Hub aggregates can still reflect an account the local device has switched away from.
+    const preserveAccounts = providerId === 'zai' && options.syncActive === true && !Number.isFinite(stats.staleAfterMs);
+    providers = replaceProviders(providers, limits.providers, providerId, preserveAccounts);
+  }
   return {
     ...projected,
     devices: visibleDevices,

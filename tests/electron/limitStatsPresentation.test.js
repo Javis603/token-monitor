@@ -11,6 +11,7 @@ const {
   projectLimitProviderForDisplay,
   projectLimitStatsForDisplay
 } = require('../../src/electron/limits/statsPresentation');
+const { composeLocalSyncStats } = require('../../src/electron/syncDisplayStats');
 const { homeLimitAccountsForProviders } = require('../../src/electron/renderer/homeOverview');
 const { collectLimitsOnce: collectLimitsOnceRaw } = require('../../src/shared/limits/collector');
 const { aggregateLimits } = require('../../src/shared/limits/core');
@@ -702,6 +703,29 @@ test('the same cached remote quota is reprojected at expiry without a new device
   assert.equal(nextLimitPresentationExpiry(after), Infinity);
   assert.equal(stats.limits.providers[0].windows.length, 2);
 });
+
+for (const [localAccount, expectedRemaining] of [['hub-zcode', 8], ['other-zcode', 4]]) {
+  test(`expiry preserves the legacy Hub account when the local account is ${localAccount}`, () => {
+    const expiry = Date.parse(updatedAt) + 60_000;
+    const daily = { kind: 'daily', label: 'GLM', limitId: 'daily', limit: 10, remaining: 4 };
+    const weekend = {
+      kind: 'billing', label: 'Weekend', limitId: 'weekend', limit: 100, remaining: 52,
+      boundaryKind: 'expiry', resetsAt: new Date(expiry).toISOString()
+    };
+    const hubRow = { provider: 'zai', accountKey: 'hub-zcode', source: 'oauth', status: 'ok', updatedAt, windows: [daily, weekend] };
+    const hubDevice = deviceWithProviders('local', [hubRow]);
+    const local = deviceWithProviders('local', [
+      { ...hubRow, accountKey: localAccount, windows: [{ ...daily, remaining: 8 }] }
+    ]);
+    const hub = { devices: [hubDevice], limits: { updatedAt, providers: [hubRow] } };
+    const stats = composeLocalSyncStats(hub, local, { nowMs: expiry });
+    const display = projectLimitStatsForDisplay(stats, { localDeviceId: 'local', syncActive: true, expiryNowMs: expiry });
+    assert.deepEqual(display.limits.providers.map(row => [row.accountKey, row.windows.map(window => [window.label, window.remaining])]), [
+      ['hub-zcode', [['GLM', expectedRemaining]]]
+    ]);
+    assert.equal(display.devices[0].limits.providers[0].accountKey, localAccount);
+  });
+}
 
 test('a dock-only manual reading schedules its own expiry and repaints without a published snapshot', () => {
   const expiry = Date.parse(updatedAt) + 60_000;
