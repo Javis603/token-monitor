@@ -607,6 +607,11 @@ test('work delegated to another device folds under the conversation that started
   assert.equal(orphan.subagent, true, 'a parent outside the list leaves a labelled row of its own');
   assert.equal(orphan.parentKey, undefined);
   assert.equal(grouped.find(row => row.key === 'session:codex:own').subagent, undefined);
+
+  sessions['codex:orphan-child'] = session('codex', 'orphan-child', 16, pc, { parentSessionId: 'orphan' });
+  const orphanGroup = groupSessionRows(sessionRowsForPeriod({ sessions }, { clientLabels, now })).find(row => row.key.includes('orphan'));
+  assert.equal(orphanGroup.groupRows.length, 2);
+  assert.equal(orphanGroup.subagentLabel, 'Subagent', 'it stays labelled when it has subagents of its own');
 });
 
 test('continuation summaries omit unreported cache and speed rather than inheriting main metrics', () => {

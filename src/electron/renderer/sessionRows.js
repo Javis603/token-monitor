@@ -709,8 +709,12 @@
     }
     // Work delegated from another device names only the App thread it came from,
     // because the parent's session key is known to the device that started it.
-    const parentKeyOf = row => row.parentKey
-      || (row.t3ParentThreadId ? aliases.get(`t3:${row.t3ParentThreadId}`)?.key : undefined);
+    // A thread that is not listed stays a missing parent, like an absent session key.
+    const parentKeyOf = (row) => {
+      if (row.parentKey || !row.t3ParentThreadId) return row.parentKey;
+      const thread = `t3:${row.t3ParentThreadId}`;
+      return aliases.get(thread)?.key ?? thread;
+    };
     const parentLinks = new Map();
     const conflicts = new Set();
     for (const row of byKey.values()) {
