@@ -45,6 +45,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
       this.webContents.isLoading = () => this.loading === true;
       this.webContents.setZoomFactor = value => { this.zoomFactor = value; this.calls.push(['zoom', value]); };
       this.webContents.id = windows.length + 1;
+      this.webContents.mainFrame = {};
       this.webContents.draft = { tab: 'activity', range: 'month' };
       this.webContents.send = (channel, readings) => {
         this.sent.push(channel);
@@ -55,6 +56,20 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     isDestroyed() { return this.destroyed === true; }
     isVisible() { return this.visible === true; }
     isMinimized() { return this.minimized === true; }
+    isMaximized() { return this.maximized === true; }
+    isMaximizable() { return true; }
+    isResizable() { return this.resizable !== false; }
+    maximize() { this.maximized = true; this.emit('maximize'); }
+    unmaximize() {
+      this.maximized = false;
+      if (this.roundOnRestore) { this.bounds.width += 1; this.bounds.height += 1; }
+      this.emit('unmaximize');
+    }
+    getSize() { return [this.bounds.width, this.bounds.height]; }
+    setSize(width, height) {
+      const rounding = this.roundOnRestore ? 1 : 0;
+      Object.assign(this.bounds, { width: width + rounding, height: height + rounding });
+    }
     getBounds() { return { ...this.bounds }; }
     setBounds(bounds) { Object.assign(this.bounds, bounds); this.calls.push('bounds'); }
     setMinimumSize() {}
@@ -93,7 +108,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     dashboardWindow: null, dashboardWindowReady: false, mainWindow: null, lastRendererStatsFingerprint: null,
     idleHeapCollector: null, latestStats: null,
     rendererSnapshots: require('../../src/electron/statsPublisher').createRendererSnapshots({ source: () => 1 }),
-    pendingDashboardWindowBounds: null,
+    pendingDashboardWindowBounds: null, dashboardRestoreSizes: new WeakMap(),
     previewZoomFactor: null,
     clampZoom,
     applyZoomFactor(target = context.mainWindow, zoomFactor = settings.zoomFactor) {
@@ -144,7 +159,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     + main.slice(main.indexOf('function dashboardStatsPushWanted()'), main.indexOf('function statsHistoryRevision('))
     + main.slice(main.indexOf('function sendDesktopLiveRatesToDashboard()'), main.indexOf('function updateDesktopLiveRate('))
     + main.slice(main.indexOf('function discardFailedDashboardWindow('), main.indexOf('async function getDashboardHistory(')), context);
-  vm.runInContext(main.slice(main.indexOf("ipcMain.on('dashboard:ready'"), main.indexOf("ipcMain.on('dashboard:minimize'")), context);
+  vm.runInContext(main.slice(main.indexOf("ipcMain.on('dashboard:ready'"), main.indexOf("ipcMain.on('dashboard:close'")), context);
   const app = new EventEmitter();
   let quits = 0;
   app.quit = () => { quits += 1; };
@@ -169,6 +184,8 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
     applyWindowBehavior: win => context.applyDashboardWindowBehavior(win),
     materialOptions: () => context.nativeMaterialOptions(settings, true),
     ready: win => handlers.get('dashboard:ready')({ sender: win.webContents }),
+    toggleMaximized: (win, frame = win.webContents.mainFrame) =>
+      handlers.get('dashboard:toggleMaximized')({ sender: win.webContents, senderFrame: frame }),
     runTimers(delay) {
       for (const [id, timer] of boundsTimers) {
         if (timer.delay !== delay) continue;
@@ -513,6 +530,49 @@ test('opening a prepared Dashboard restores the same page and closed windows sta
   assert.deepEqual(next.calls, ['load'], 'a late ready event from the old page must not reveal its replacement');
   f.ready(next);
   assert.deepEqual(next.calls, ['load', 'show', 'focus']);
+});
+
+test('Windows Dashboard toggles native maximize from its main frame and reports both states', () => {
+  const fixture = dashboardWindowFixture('win32');
+  const win = fixture.open();
+  const states = [];
+  win.webContents.send = (channel, state) => {
+    if (channel === 'dashboard:maximized') states.push(state);
+  };
+  fixture.ready(win);
+  fixture.toggleMaximized(win, {});
+  fixture.toggleMaximized({ webContents: { mainFrame: {} } });
+  win.setResizable(false);
+  fixture.toggleMaximized(win);
+  assert.deepEqual(states, [false]);
+
+  win.setResizable(true);
+  fixture.toggleMaximized(win);
+  assert.equal(win.isMaximized(), true);
+  win.setResizable(false);
+  fixture.toggleMaximized(win);
+  assert.equal(win.isMaximized(), false);
+  assert.deepEqual(states, [false, true, false]);
+
+  const mac = dashboardWindowFixture('darwin');
+  const macWin = mac.open();
+  mac.toggleMaximized(macWin);
+  assert.equal(macWin.isMaximized(), false);
+});
+
+test('repeated Dashboard restores reuse the intended size when Windows rounds fractional-DPI bounds', () => {
+  const fixture = dashboardWindowFixture('win32');
+  const win = fixture.open();
+  fixture.ready(win);
+  win.roundOnRestore = true;
+  const [width, height] = win.getSize();
+  win.bounds.width += 1;
+  win.bounds.height += 1;
+  for (let toggle = 0; toggle < 4; toggle++) {
+    fixture.toggleMaximized(win);
+    fixture.toggleMaximized(win);
+    assert.deepEqual(win.getSize(), [width + 1, height + 1]);
+  }
 });
 
 test('preload exposes the dashboard IPC surface', () => {
@@ -4883,7 +4943,7 @@ for (const [search, first] of [['', 'render'], ['?recap=play', 'playRecap']]) {
   test(`a Dashboard opened with "${search}" first draws through ${first}`, async () => {
     const drawn = [];
     const boot = dashboardFunction('boot', '\nwindow.tokenMonitor.onSettingsPush', {
-      state: { settings: {} }, document: {}, navigator: { languages: ['en'] }, URLSearchParams,
+      state: { settings: {} }, document: {}, els: {}, navigator: { languages: ['en'] }, URLSearchParams,
       i18n: { resolveLocale: () => 'en' }, compactTokenApi: { normalizeCompactTokenUnits: value => value },
       nativeMaterialRevision: 0, statsSourceGeneration: 0, dashboardReady: false,
       applyAppearance() {}, applyTranslations() {}, populateDashboardSettings() {}, syncDashboardSettings() {},
@@ -4903,6 +4963,7 @@ test('Dashboard preserves pushed settings during both startup reads', async () =
   const boot = dashboardFunction('boot', '\nwindow.tokenMonitor.onSettingsPush', {
     state,
     document: {},
+    els: {},
     navigator: { languages: ['en'] },
     i18n: { resolveLocale: () => 'en' },
     compactTokenApi: { normalizeCompactTokenUnits: value => value },

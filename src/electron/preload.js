@@ -73,6 +73,10 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     ready: () => ipcRenderer.send('dashboard:ready'),
     openAppSettings: () => ipcRenderer.send('dashboard:openAppSettings'),
     minimize: () => ipcRenderer.send('dashboard:minimize'),
+    toggleMaximized: () => ipcRenderer.send('dashboard:toggleMaximized'),
+    onMaximizedChanged: (callback) => {
+      ipcRenderer.on('dashboard:maximized', (_event, maximized) => callback(maximized));
+    },
     close: () => ipcRenderer.send('dashboard:close'),
     copyImage: (dataUrl) => ipcRenderer.invoke('dashboard:copyImage', dataUrl),
     saveImage: (payload) => ipcRenderer.invoke('dashboard:saveImage', payload)
