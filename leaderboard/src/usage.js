@@ -3,7 +3,7 @@
 import catalog from '../../src/shared/clientCatalog.js';
 import { dayKey, addDays } from './dates.js';
 import { HttpError } from './http.js';
-import { priceFor, publicName } from './prices.js';
+import { modelInfo } from './prices.js';
 
 export const OTHER = 'other';
 export const byTokens = (rows) => Object.entries(rows).sort((a, b) => b[1][0] - a[1][0]);
@@ -152,8 +152,7 @@ const CEILING = [15e6, 75e6, 1.5e6, 18.75e6];
 // half of the tokens of unknown type being output, the most review.js finds normal.
 // Without a reported cost it is the plain public price.
 // Returns [micro-USD, tokens left out because no price applies].
-function modelCost(name, [tokens, output, cacheRead, cacheWrite, unclassified, reported]) {
-  const price = priceFor(name);
+function modelCost(price, [tokens, output, cacheRead, cacheWrite, unclassified, reported]) {
   const input = tokens - output - cacheRead - cacheWrite - unclassified;
   const typed = (rates) => (input * rates[0] + output * rates[1] + cacheRead * rates[2] + cacheWrite * rates[3]) / 1e6;
   if (reported) {
@@ -175,16 +174,19 @@ export function boardHighlights(mix) {
 //   c: { tool: [tokens, cost, messages] }, m: { model: [tokens, cost] } }
 export function summarize(days) {
   const totals = [0, 0, 0, 0, 0, 0, 0, 0];
+  const resolved = new Map();
   const c = Object.create(null);
   const m = Object.create(null);
   for (const [tools, models] of days) {
     let dayCost = 0;
     for (const [name, row] of Object.entries(models)) {
-      const [cost, unpriced] = modelCost(name, row);
+      if (!resolved.has(name)) resolved.set(name, modelInfo(name));
+      const model = resolved.get(name);
+      const [cost, unpriced] = modelCost(model.price, row);
       dayCost += cost;
       [row[0], cost, row[1], unpriced, row[2], row[3], row[4]].forEach((value, index) => { totals[index] += value; });
       // Any other name may be private, so it is never listed.
-      addInto(m, publicName(name) || OTHER, [row[0], cost]);
+      addInto(m, model.name || OTHER, [row[0], cost]);
     }
     // The day's cost is split between tools by what they reported.
     const rows = Object.entries(tools);

@@ -8,6 +8,7 @@ import view from "../../src/electron/renderer/leaderboardView.js";
 import catalog from "../../src/shared/clientCatalog.js";
 import compactTokens from "../../src/shared/compactTokens.js";
 import githubProfileUrl from "../../src/shared/githubProfileUrl.js";
+import leaderboardRead from "../../src/shared/leaderboardRead.js";
 import currency from "../../src/shared/currency.js";
 import vendors from "../../src/shared/vendorPresentation.js";
 import { addressOf, pinProfile, profileLogin, validId } from "./leaderboardAddress.js";
@@ -185,7 +186,7 @@ const everyTool = () => ({ ...state, view: "tools" });
 const hasTrend = () => state.view === "people" && view.hasRankTrend(state.period);
 const placeKey = (of = state, id = me()) => `${of.period}|${of.sort}|${id}`;
 
-async function fetchList({ view, period, sort, scope }, offset, refresh, signal, id) {
+async function fetchList({ view, period, sort, scope }, offset, refresh, signal, id, includeRank, includeTools) {
   const fresh = refresh ? "&refresh=1" : "";
   if (view !== "people") return { ...await get(`/v1/${view}?period=${period}${fresh}`, signal), done: true };
   const place = `period=${period}&sort=${sort}${fresh}`;
@@ -195,7 +196,9 @@ async function fetchList({ view, period, sort, scope }, offset, refresh, signal,
     return { ...board, done: true };
   }
   if (scope === "near") return { ...await fetchNearby({ period, sort }, id, { refresh, full: true, signal }), done: true };
-  const board = await get(`/v1/board?${place}&offset=${offset}`, signal);
+  const around = includeRank && id ? `&around=${id}` : "";
+  const extras = around + (includeTools ? "&tools=1" : "");
+  const board = await leaderboardRead.readBoard(`/v1/board?${place}&offset=${offset}`, extras, signal, get);
   // Counted in places, because someone who just left the ranking is missing from the rows.
   const end = offset + PAGE_SIZE;
   return { ...board, end, done: end >= board.people };
@@ -271,10 +274,21 @@ async function loadList({ more = false, of = state, force = false } = {}) {
     // The original read and its one retry share a deadline.
     const signal = listDeadline();
     const startedAt = Date.now();
-    const { board: next, refreshed } = await view.readBoardPage(entry, { more, force, offsets: needed, visible: offsets },
-      (offset, refresh) => fetchList(of, offset, refresh, signal, id));
+    const toolsKey = listKey({ ...of, view: "tools" });
+    const tools = lists.get(toolsKey);
+    const includeTools = offsets && key === listKey() && !more && !fresh && !tools?.loading && (!tools?.rows || startedAt - tools.at >= MIX_FRESH_MS);
+    if (includeTools) entry.loading = "withTools";
+    const { board: next, refreshed } = await view.readBoardPage(entry, { more, force, offsets: needed, visible: offsets, reader: needsRank() ? id : 0 },
+      (offset, refresh, includeRank) => fetchList(of, offset, refresh, signal, id, includeRank && !fresh && needsRank(), includeTools && offset === needed?.[0]));
     force = refreshed;
     if (lists.get(key) !== entry) return;
+    const mix = next.toolMix;
+    if (next !== entry && includeTools && mix?.builtAt && lists.get(toolsKey) === tools && !tools?.loading && mix.builtAt >= (tools?.builtAt ?? 0)) {
+      // Tools publish separately. Map their age at the edge onto the reader's clock.
+      const builtAt = next.servedAt ? startedAt - (next.servedAt - mix.builtAt) - Number(next.cache?.age || 0) * 1000 : mix.builtAt;
+      const at = view.boardFreshFrom({ builtAt }, startedAt, MIX_FRESH_MS);
+      lists.set(toolsKey, { ...mix, at, done: true });
+    }
     if (!more || previousVersion !== next.version) {
       entry.at = next.at ?? view.boardFreshFrom(next, startedAt, freshMs);
       if (of.view === "people") {
@@ -286,12 +300,18 @@ async function loadList({ more = false, of = state, force = false } = {}) {
     }
     // A retired list can still hold an empty page map. Only All is paginated.
     if (!offsets) delete entry.pages;
-    Object.assign(entry, next);
+    // A same-version refresh can omit a neighbourhood whose visibility has changed.
+    Object.assign(entry, next, { around: next.around });
     if (entry.pages && entry.pages.size * PAGE_SIZE < entry.end) checkViewport();
   } catch {
     if (lists.get(key) !== entry) return;
     if (of.view === "people" && entry.version > previousVersion) updateSiblings(of, entry.version);
     entry.failed = more && view.hasRanking(entry) ? "more" : "refresh";
+  }
+  // Older Workers may omit the requested totals. The usual freshness check
+  // also handles a failed ranking read without fetching fresh totals twice.
+  if (entry.loading === "withTools" && !document.hidden && !state.user && key === listKey(everyone())) {
+    void loadList({ of: everyTool() });
   }
   entry.loading = false;
   if (key === listKey()) {
@@ -446,8 +466,12 @@ const { resume: resumeBoard, schedule: scheduleRefresh, stop: stopRefresh, check
 function refreshBoard() {
   if (state.user || document.hidden) return stopRefresh();
   scheduleRefresh();
+  const key = listKey();
   void loadList();
-  for (const of of [everyone(), everyTool()]) if (listKey(of) !== listKey()) void loadList({ of });
+  if (key !== listKey(everyone())) void loadList({ of: everyone() });
+  if (key !== listKey(everyTool()) && lists.get(listKey(everyone()))?.loading !== "withTools") {
+    void loadList({ of: everyTool() });
+  }
 }
 
 function rememberNearby(of, id, mine) {
