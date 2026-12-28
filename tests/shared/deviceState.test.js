@@ -426,3 +426,56 @@ test('readOnlyPeriods handles repeated updates with cyclic history, period metad
   assert.equal(second.today.debugMeta.right, second.today.debugMeta);
   assert.equal(second.today.sessions['codex:c1'].debugRow.self, second.today.sessions['codex:c1'].debugRow);
 });
+
+test('readOnlyPeriods preserves reference topology across history reuse, period self-refs, and publication fields', () => {
+  const state = createDeviceState({ readOnlyPeriods: true });
+  const shared = { n: 1 };
+  const sharedField = { tag: 'same' };
+  const first = state.updateUsage({
+    updatedAt: '2026-07-21T01:00:00.000Z',
+    today: { totalTokens: 10, sessions: {}, projects: {} },
+    month: { totalTokens: 10, sessions: {}, projects: {} },
+    allTime: { totalTokens: 10, sessions: {}, projects: {} },
+    history: { daily: [{ date: '2026-07-21', tokens: 10 }], debug: { left: shared, right: shared } },
+    debugA: sharedField,
+    debugB: sharedField
+  }, 'startup');
+  // Publication-wide seen map preserves sharing across top-level fields.
+  assert.equal(first.debugA, first.debugB);
+  assert.equal(first.history.debug.left, first.history.debug.right);
+
+  // Separate incoming objects must not reuse previously shared history topology,
+  // and period self-references on subsequent updates must preserve today.self === today.
+  const secondToday = { totalTokens: 10, sessions: {}, projects: {} };
+  secondToday.self = secondToday;
+  const second = state.updateUsage({
+    updatedAt: '2026-07-21T01:01:00.000Z',
+    today: secondToday,
+    month: { totalTokens: 10, sessions: {}, projects: {} },
+    allTime: { totalTokens: 10, sessions: {}, projects: {} },
+    history: { daily: [{ date: '2026-07-21', tokens: 10 }], debug: { left: { n: 1 }, right: { n: 1 } } },
+    debugA: sharedField,
+    debugB: sharedField
+  }, 'watch');
+  assert.notEqual(second.history, first.history);
+  assert.notEqual(second.history.debug.left, second.history.debug.right);
+  const snap2 = state.getSnapshot();
+  assert.notEqual(snap2.history.debug.left, snap2.history.debug.right);
+  assert.equal(second.today.self, second.today);
+  assert.equal(snap2.today.self, snap2.today);
+  assert.equal(second.debugA, second.debugB);
+
+  // Reverse transition (separate -> shared) must also decline reuse and preserve sharing.
+  const sharedAgain = { n: 1 };
+  const third = state.updateUsage({
+    updatedAt: '2026-07-21T01:02:00.000Z',
+    today: { totalTokens: 10, sessions: {}, projects: {} },
+    month: { totalTokens: 10, sessions: {}, projects: {} },
+    allTime: { totalTokens: 10, sessions: {}, projects: {} },
+    history: { daily: [{ date: '2026-07-21', tokens: 10 }], debug: { left: sharedAgain, right: sharedAgain } }
+  }, 'watch');
+  assert.notEqual(third.history, second.history);
+  assert.equal(third.history.debug.left, third.history.debug.right);
+  const snap3 = state.getSnapshot();
+  assert.equal(snap3.history.debug.left, snap3.history.debug.right);
+});

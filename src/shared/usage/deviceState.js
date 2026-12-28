@@ -140,32 +140,44 @@ const sharedViews = new Set(['nativeRanges', 'nativeSessions', 'nativeProjects',
 
 // Worker messages are structured clones of plain accounting data. Preserve
 // field order too: both row fingerprints and serialized uploads observe it.
-// Lazily tracks active ancestors and verified pairs when recursing into nested
-// objects so flat rows allocate nothing, cycles safely decline reuse, and
-// shared acyclic graphs stay linear.
-function sameRowValue(a, b, activeA, activeB, verified) {
-  if (Object.is(a, b)) return true;
+// Lazily tracks active ancestors and bidirectional object mappings when
+// recursing into nested objects so flat rows allocate nothing, cycles safely
+// decline reuse, and shared-reference topology must match in both directions.
+function sameRowValue(a, b, activeA, activeB, mapAtoB, mapBtoA) {
+  if (Object.is(a, b)) {
+    if (a && typeof a === 'object' && mapAtoB) {
+      if ((mapAtoB.has(a) && mapAtoB.get(a) !== a) || (mapBtoA.has(a) && mapBtoA.get(a) !== a)) return false;
+      mapAtoB.set(a, a);
+      mapBtoA.set(a, a);
+    }
+    return true;
+  }
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
   if (activeA?.has(a) || activeB?.has(b)) return false;
-  if (verified?.get(a)?.has(b)) return true;
+  if (mapAtoB?.has(a)) return mapAtoB.get(a) === b;
+  if (mapBtoA?.has(b)) return false;
   if (Array.isArray(a)) {
     if (!Array.isArray(b) || a.length !== b.length) return false;
     let entered = false;
     for (let i = 0; i < a.length; i += 1) {
       const av = a[i];
       const bv = b[i];
-      if (Object.is(av, bv)) continue;
-      if (!av || !bv || typeof av !== 'object' || typeof bv !== 'object') {
+      if (av === null || typeof av !== 'object') {
+        if (Object.is(av, bv)) continue;
+        if (entered) { activeA.delete(a); activeB.delete(b); }
+        return false;
+      }
+      if (bv === null || typeof bv !== 'object') {
         if (entered) { activeA.delete(a); activeB.delete(b); }
         return false;
       }
       if (!entered) {
-        if (!activeA) { activeA = new Set(); activeB = new Set(); verified = new Map(); }
+        if (!activeA) { activeA = new Set(); activeB = new Set(); mapAtoB = new Map(); mapBtoA = new Map(); }
         activeA.add(a);
         activeB.add(b);
         entered = true;
       }
-      if (!sameRowValue(av, bv, activeA, activeB, verified)) {
+      if (!sameRowValue(av, bv, activeA, activeB, mapAtoB, mapBtoA)) {
         activeA.delete(a);
         activeB.delete(b);
         return false;
@@ -174,9 +186,10 @@ function sameRowValue(a, b, activeA, activeB, verified) {
     if (entered) {
       activeA.delete(a);
       activeB.delete(b);
-      let pairs = verified.get(a);
-      if (!pairs) { pairs = new Set(); verified.set(a, pairs); }
-      pairs.add(b);
+    }
+    if (mapAtoB) {
+      mapAtoB.set(a, b);
+      mapBtoA.set(b, a);
     }
     return true;
   }
@@ -196,18 +209,22 @@ function sameRowValue(a, b, activeA, activeB, verified) {
     }
     const av = a[key];
     const bv = b[key];
-    if (Object.is(av, bv)) continue;
-    if (!av || !bv || typeof av !== 'object' || typeof bv !== 'object') {
+    if (av === null || typeof av !== 'object') {
+      if (Object.is(av, bv)) continue;
+      if (entered) { activeA.delete(a); activeB.delete(b); }
+      return false;
+    }
+    if (bv === null || typeof bv !== 'object') {
       if (entered) { activeA.delete(a); activeB.delete(b); }
       return false;
     }
     if (!entered) {
-      if (!activeA) { activeA = new Set(); activeB = new Set(); verified = new Map(); }
+      if (!activeA) { activeA = new Set(); activeB = new Set(); mapAtoB = new Map(); mapBtoA = new Map(); }
       activeA.add(a);
       activeB.add(b);
       entered = true;
     }
-    if (!sameRowValue(av, bv, activeA, activeB, verified)) {
+    if (!sameRowValue(av, bv, activeA, activeB, mapAtoB, mapBtoA)) {
       activeA.delete(a);
       activeB.delete(b);
       return false;
@@ -216,9 +233,10 @@ function sameRowValue(a, b, activeA, activeB, verified) {
   if (entered) {
     activeA.delete(a);
     activeB.delete(b);
-    let pairs = verified.get(a);
-    if (!pairs) { pairs = new Set(); verified.set(a, pairs); }
-    pairs.add(b);
+  }
+  if (mapAtoB) {
+    mapAtoB.set(a, b);
+    mapBtoA.set(b, a);
   }
   return true;
 }
@@ -240,16 +258,18 @@ function cloneRowMapWithReuse(rows, previousRows, seen) {
   let copy = proto === Object.getPrototypeOf(previousRows) && keys.length === prevKeys.length
     ? null
     : (proto === null ? Object.create(null) : {});
+  if (copy && seen) seen.set(rows, copy);
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
     const entry = rows[key];
     const prevEntry = Object.hasOwn(previousRows, key) ? previousRows[key] : undefined;
     const reused = prevEntry !== undefined && sameRowValue(entry, prevEntry);
-    const nextEntry = reused ? prevEntry : cloneValue(entry, seen);
     if (!copy && (!reused || prevKeys[i] !== key)) {
       copy = proto === null ? Object.create(null) : {};
+      if (seen) seen.set(rows, copy);
       for (let j = 0; j < i; j += 1) copy[keys[j]] = previousRows[keys[j]];
     }
+    const nextEntry = reused ? prevEntry : cloneValue(entry, seen);
     if (copy) copy[key] = nextEntry;
   }
   return copy || previousRows;
@@ -263,6 +283,7 @@ function clonePeriodWithReuse(period, previousPeriod, allowWholeReuse, seen) {
   let copy = allowWholeReuse && proto === Object.getPrototypeOf(previousPeriod) && keys.length === prevKeys.length
     ? null
     : (proto === null ? Object.create(null) : {});
+  if (copy && seen) seen.set(period, copy);
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
     const child = period[key];
@@ -278,6 +299,11 @@ function clonePeriodWithReuse(period, previousPeriod, allowWholeReuse, seen) {
         nextChild = prevChild;
         identical = true;
       } else {
+        if (!copy) {
+          copy = proto === null ? Object.create(null) : {};
+          if (seen) seen.set(period, copy);
+          for (let j = 0; j < i; j += 1) copy[keys[j]] = previousPeriod[keys[j]];
+        }
         nextChild = cloneValue(child, seen);
       }
     } else {
@@ -286,6 +312,7 @@ function clonePeriodWithReuse(period, previousPeriod, allowWholeReuse, seen) {
     }
     if (!copy && (!identical || prevKeys[i] !== key)) {
       copy = proto === null ? Object.create(null) : {};
+      if (seen) seen.set(period, copy);
       for (let j = 0; j < i; j += 1) copy[keys[j]] = previousPeriod[keys[j]];
     }
     if (copy) copy[key] = nextChild;
@@ -301,13 +328,20 @@ function clonePeriodMapWithReuse(periodMap, previousMap, seen) {
   let copy = proto === Object.getPrototypeOf(previousMap) && keys.length === prevKeys.length
     ? null
     : (proto === null ? Object.create(null) : {});
+  if (copy && seen) seen.set(periodMap, copy);
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
     const period = periodMap[key];
     const prevPeriod = Object.hasOwn(previousMap, key) ? previousMap[key] : undefined;
+    if (prevPeriod === undefined && !copy) {
+      copy = proto === null ? Object.create(null) : {};
+      if (seen) seen.set(periodMap, copy);
+      for (let j = 0; j < i; j += 1) copy[keys[j]] = previousMap[keys[j]];
+    }
     const nextPeriod = prevPeriod !== undefined ? clonePeriodWithReuse(period, prevPeriod, true, seen) : cloneValue(period, seen);
     if (!copy && (nextPeriod !== prevPeriod || prevKeys[i] !== key)) {
       copy = proto === null ? Object.create(null) : {};
+      if (seen) seen.set(periodMap, copy);
       for (let j = 0; j < i; j += 1) copy[keys[j]] = previousMap[keys[j]];
     }
     if (copy) copy[key] = nextPeriod;
@@ -365,6 +399,7 @@ function sharePeriods(usage) {
   // Preserve field order for serialized uploads. Only the three accounting
   // periods participate in the period normalization cache.
   const copy = { ...usage };
+  let seen;
   const keys = Object.keys(usage);
   for (let i = 0; i < keys.length; i += 1) {
     const name = keys[i];
@@ -377,7 +412,8 @@ function sharePeriods(usage) {
     } else if (sharedViews.has(name)) {
       markFrozenTree(value);
     } else if (value !== null && typeof value === 'object') {
-      copy[name] = cloneValue(value);
+      if (!seen) seen = new Map([[usage, copy]]);
+      copy[name] = cloneValue(value, seen);
     }
   }
   return copy;
