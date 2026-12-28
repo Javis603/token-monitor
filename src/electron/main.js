@@ -3710,6 +3710,9 @@ function historyResolverOptions() {
     icloudSync: settings?.hubMode === 'icloud' ? icloudRuntimeHandle : null,
     localDevice: ownsUsageRuntime() ? (lastCollectedDevice || localDevice) : null,
     mode,
+    // Dashboard and fixed ranges use device calendars and period totals.
+    // Session detail travels separately with Stats and on-demand pages.
+    sessions: false,
     secret
   };
 }
@@ -7694,7 +7697,7 @@ app.whenReady().then(() => {
     openExternal: (url) => shell.openExternal(url), getCredentialStore: ensureCredentialStore,
     language: trayMenuLocale,
     localDeviceId: () => settings.deviceId,
-    loadDevices: async () => (await resolveCompleteHistoryWithDevices({ ...historyResolverOptions(), sessions: false })).deviceHistories,
+    loadDevices: async () => (await resolveCompleteHistoryWithDevices(historyResolverOptions())).deviceHistories,
     lookupPrice: lookupModelPricing,
     isOwnPage: (event) => [mainWindow, dashboardWindow].some(win => win && !win.isDestroyed() && event.senderFrame === win.webContents.mainFrame),
     push: (status) => {

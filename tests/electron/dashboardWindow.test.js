@@ -3855,6 +3855,10 @@ test('dashboard Trends and device selector recover to All Devices when selected 
       deviceTrigger,
       deviceMenu,
       empty: makeEl(),
+      stage: makeEl(),
+      loadStatus: makeEl(),
+      loadMessage: makeEl(),
+      retryLoad: makeEl(),
       trendsPane: makeEl(),
       activityPane: makeEl(),
       heatmap: makeEl(),
@@ -4697,6 +4701,101 @@ test('renderWorkPanel updates running group subagent badge in place and rebuilds
   assert.equal(withBadgeRow.subEl.innerHTML, '', 'in-place badge update preserves existing context meter DOM');
 });
 
+
+test('Dashboard device History omits session maps on the remote Hub request', async () => {
+  const main = read('src', 'electron', 'main.js');
+  const urls = [];
+  const context = {
+    effectiveHubConfig: () => ({ url: 'https://hub.example' }),
+    aggregateHistory: () => ({}), embeddedHub: null, mode: 'client', settings: { hubMode: 'client' },
+    ownsUsageRuntime: () => false, projectModelAliasHistory: history => history,
+    fixedPeriodHistoryMeta: () => ({}),
+    fetchFromHub: async url => {
+      urls.push(url);
+      return { ok: true, json: async () => ({ devices: [{ deviceId: 'phone' }] }) };
+    },
+    ...require('../../src/electron/historySource')
+  };
+  vm.runInNewContext(main.slice(main.indexOf('function historyResolverOptions('), main.indexOf('function macWidgetPresentation('))
+    + main.slice(main.indexOf('async function getDashboardHistory('), main.indexOf('// Plugin hosts load')), context);
+  const history = await context.getDashboardHistory({ includeDevices: true });
+  assert.equal(history.deviceHistories[0].deviceId, 'phone');
+  assert.deepEqual(urls, ['https://hub.example/api/devices?sessions=0']);
+});
+
+function dashboardLoadFixture(tokenMonitor) {
+  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const context = {
+    state: { tab: 'activity', stats: null, history: null }, statsSourceGeneration: 0, statsPushSeq: 0,
+    window: { tokenMonitor }, document: { hidden: false }, console: { log() {} },
+    els: { loadStatus: {}, loadMessage: {}, retryLoad: {}, stage: {} },
+    t: key => key, observeStatsRates() {},
+    render() { context.renderDashboardLoadStatus(); }
+  };
+  vm.runInNewContext(js.slice(js.indexOf('function renderDashboardLoadStatus('), js.indexOf('function renderNow('))
+    + js.slice(js.indexOf('let historyRequestSeq'), js.indexOf('async function manualRefresh('))
+    + js.slice(js.indexOf('let refreshRunning = false;'), js.indexOf('async function boot(')), context);
+  return context;
+}
+
+test('Dashboard distinguishes cold Hub timeouts from empty data and recovers each read independently', async () => {
+  const requests = [];
+  const api = {
+    getStats: async options => { requests.push(options); throw new Error('stats timeout'); },
+    getDashboardHistory: async () => { throw new Error('history timeout'); }
+  };
+  const view = dashboardLoadFixture(api);
+  view.render();
+  assert.equal(view.els.stage.hidden, true);
+  assert.equal(view.els.retryLoad.hidden, true);
+  await view.refresh();
+  assert.equal(requests[0]?.streamCache, true);
+  assert.equal(view.els.loadMessage.textContent, 'dashboard.load.failed');
+  assert.equal(view.els.stage.hidden, true);
+  assert.equal(view.els.retryLoad.hidden, false);
+
+  api.getDashboardHistory = async () => ({ daily: [] });
+  await view.refresh();
+  assert.equal(view.els.loadMessage.textContent, 'dashboard.load.statsFailed');
+  assert.equal(view.els.stage.hidden, false);
+  api.getStats = async () => ({ periods: {} });
+  await view.refresh();
+  assert.equal(view.els.loadStatus.hidden, true);
+
+  const previous = view.state.history;
+  api.getDashboardHistory = async () => { throw new Error('offline'); };
+  await view.refresh();
+  assert.equal(view.els.loadMessage.textContent, 'dashboard.load.historyFailed');
+  assert.equal(view.state.history, previous);
+  assert.equal(view.els.stage.hidden, false);
+
+  const stats = view.state.stats;
+  api.getStats = async () => { throw new Error('offline'); };
+  await view.refresh();
+  assert.equal(view.els.loadMessage.textContent, 'dashboard.load.failed');
+  assert.equal(view.state.stats, stats);
+  assert.equal(view.state.history, previous);
+  assert.equal(view.els.stage.hidden, false);
+});
+
+test('a newer push or a Hub switch makes late Dashboard failures irrelevant', async () => {
+  let rejectStats, rejectHistory;
+  const view = dashboardLoadFixture({
+    getStats: () => new Promise((_, reject) => { rejectStats = reject; }),
+    getDashboardHistory: () => new Promise((_, reject) => { rejectHistory = reject; })
+  });
+  const pending = view.refresh();
+  await new Promise(setImmediate);
+  view.statsPushSeq++;
+  view.state.stats = { periods: {} };
+  rejectStats(new Error('old stats'));
+  await new Promise(setImmediate);
+  view.statsSourceGeneration++;
+  rejectHistory(new Error('other Hub'));
+  await pending;
+  view.render();
+  assert.equal(view.els.loadStatus.hidden, true);
+});
 
 test('Dashboard applies Stats without History and fences older successful History responses', async () => {
   const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
