@@ -111,6 +111,7 @@ export function createLeaderboardService(options: ServiceOptions) {
   let signedIn: string[] = [];
   let lastRelayCheck = 0;
   let handoffPending = false;
+  let accountCheckPending = false;
   // An explicitly excluded device can drop out of sync before the next join attempt.
   const previewedRemotes = new Set<string>();
   // Changes with every join and leave, so an answer meant for an earlier one is dropped.
@@ -261,7 +262,7 @@ export function createLeaderboardService(options: ServiceOptions) {
       // discovered while awaiting the reply must still wake the next upload.
       handoffPending = false;
       let waitMs = DEFAULT_INTERVAL_S * 1000;
-      if (plan.sources.length) {
+      if (plan.sources.length && !accountCheckPending) {
         // If the response is lost, retry even when a day reverts to its previous figures.
         member = { ...current, sent: markSent(current.sent, plan.batch.map(change => ({ ...change, hash: UNSURE }))) };
         options.writeState(member);
@@ -286,7 +287,13 @@ export function createLeaderboardService(options: ServiceOptions) {
           pressing = true;
           waitMs = MIN_SPACING_MS;
         }
-      } else if (signedIn.length) {
+      } else if (signedIn.length || accountCheckPending) {
+        // A conflicting answer may have excluded a device. Defer any upload
+        // until we have checked, even if the last self-uploader signed out.
+        if (plan.sources.length) {
+          dirty = true;
+          handoffPending = true;
+        }
         // Early opens can check for new usage many times in one interval.
         // Keep one check pending in case another device signed out meanwhile.
         const checkDevicesAt = Math.max(current.lastUploadAt, lastRelayCheck) + DEFAULT_INTERVAL_S * 1000;
@@ -374,7 +381,8 @@ export function createLeaderboardService(options: ServiceOptions) {
       me = await call('/v1/me');
     }
     if (!current()) return me;
-    if (signedIn === others) {
+    accountCheckPending = signedIn !== others;
+    if (!accountCheckPending) {
       if (relayCheck) lastRelayCheck = now();
       followDevices(me);
     } else {
@@ -540,6 +548,7 @@ export function createLeaderboardService(options: ServiceOptions) {
         member = joinedAs;
         lastRelayCheck = 0;
         handoffPending = false;
+        accountCheckPending = false;
         previewedRemotes.clear();
         failures = 0;
         nextAt = 0;

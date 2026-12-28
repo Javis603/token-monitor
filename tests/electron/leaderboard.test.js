@@ -1161,6 +1161,43 @@ test('two concurrent device additions leave one scheduled check when the retry a
   assert.deepEqual(waits(), [300000], 'the scheduled check discovered the sign-out');
 });
 
+test('a late exclusion after the last self-uploader leaves is checked before another upload', async t => {
+  const tablet = deviceSource('tablet');
+  const { app, server, store, runTimer } = await createApp(t, { devices: [
+    deviceHistory('laptop', historyDay('2026-12-23', 100)), deviceHistory('tablet', historyDay('2026-12-23', 200))
+  ] });
+  await app.join();
+  await runTimer();
+  store.answer = async (url, init) => {
+    store.answer = null;
+    const desktop = await server.join(1, 'ann', deviceSource('desktop'));
+    await app.refreshAccount();
+    store.answer = async (path, options) => {
+      store.answer = null;
+      await server.call('DELETE', '/v1/token', { key: desktop });
+      await app.refreshAccount();
+      const remote = await server.join(1, 'ann', deviceSource('studio'));
+      const response = await server.call('PATCH', '/v1/me', { key: remote, body: { leaveOut: [tablet] } });
+      assert.deepEqual(response.body.leftOut, [tablet]);
+      return server.appFetch(path, options);
+    };
+    return server.appFetch(url, init);
+  };
+  await app.refreshAccount();
+  store.requests = [];
+  store.devices[1] = deviceHistory('tablet', historyDay('2026-12-23', 250));
+  store.devices[0] = deviceHistory('laptop', historyDay('2026-12-23', 150));
+  app.usageChanged();
+  store.offline = true;
+  await runTimer();
+  store.offline = false;
+  await runTimer();
+  assert.deepEqual(app.status().excluded, [tablet]);
+  assert.deepEqual(store.requests, [], 'check ownership before sending usage');
+  await runTimer();
+  assert.deepEqual(store.requests.map(r => r.body.sources.map(s => s.id)), [[deviceSource('laptop')]]);
+});
+
 test('a manual upload pace also batches idle device checks after its deadline', async t => {
   const { app, server, store, runTimer, waits } = await createApp(t, { devices: [
     deviceHistory('laptop', historyDay('2026-12-23', 100)), deviceHistory('desktop', historyDay('2026-12-23', 200))
