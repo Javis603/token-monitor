@@ -55,3 +55,66 @@ test('the next delta uses exactly the acknowledged body even when the input chan
   }
   await upload(next, url, { summary });
 });
+
+test('steady-state delta uploads avoid re-parsing the full body and survive in-flight mutations', async (t) => {
+  const upload = createSyncPayloadUploader();
+  const url = 'https://hub.invalid/api/ingest';
+  const sessions = Object.fromEntries(Array.from({ length: 120 }, (_, i) => [
+    `codex:s-${i}`, { client: 'codex', sessionId: `s-${i}`, totalTokens: 100 + i }
+  ]));
+  const summary = {
+    deviceId: 'delta-mem',
+    today: { totalTokens: 12000, sessions: { ...sessions } },
+    month: { totalTokens: 12000, sessions: { ...sessions } },
+    allTime: { totalTokens: 12000 }
+  };
+  let rev = 0;
+  /** @type {any} */
+  let serverDoc = null;
+  /** @param {string} target @param {{ body: string }} request */
+  const hub = async (target, request) => {
+    rev += 1;
+    if (target.endsWith('/delta')) {
+      const { patch } = JSON.parse(request.body);
+      serverDoc = applyStatsPatch(serverDoc, patch);
+    } else {
+      serverDoc = JSON.parse(request.body);
+    }
+    // Mutate caller input while the delta request is in flight on tick 2.
+    if (rev === 2) summary.today.sessions['codex:s-0'].totalTokens = 999;
+    return Response.json({ ok: true, deviceId: 'delta-mem', upload: { version: 1, revision: `r${rev}` } });
+  };
+
+  await upload(hub, url, { summary });
+  const parseSpy = t.mock.method(JSON, 'parse');
+  summary.today.sessions['codex:s-0'] = { client: 'codex', sessionId: 's-0', totalTokens: 150 };
+  await upload(hub, url, { summary });
+  // Only the small delta envelope (plus mock hub JSON.parse) is parsed, never the full body.
+  const fullBodyLen = serializeSyncPayload(summary).body.length;
+  assert.equal(parseSpy.mock.calls.some(call => String(call.arguments[0]).length >= fullBodyLen / 2), false);
+  assert.equal(serverDoc.today.sessions['codex:s-0'].totalTokens, 150);
+
+  // Tick 3 must diff against the exact acknowledged tick-2 baseline (150 -> 999).
+  await upload(hub, url, { summary });
+  assert.equal(serverDoc.today.sessions['codex:s-0'].totalTokens, 999);
+});
+
+test('delta uploads with exotic toJSON values fall back cleanly to full wire parsing', async () => {
+  const upload = createSyncPayloadUploader();
+  const url = 'https://hub.invalid/api/ingest';
+  /** @type {any} */
+  let serverDoc = null;
+  let rev = 0;
+  /** @param {string} target @param {{ body: string }} request */
+  const hub = async (target, request) => {
+    rev += 1;
+    if (target.endsWith('/delta')) serverDoc = applyStatsPatch(serverDoc, JSON.parse(request.body).patch);
+    else serverDoc = JSON.parse(request.body);
+    return Response.json({ ok: true, deviceId: 'exotic', upload: { version: 1, revision: `r${rev}` } });
+  };
+  const base = { deviceId: 'exotic', updatedAt: new Date('2026-10-31T10:00:00.000Z'), padding: 'x'.repeat(2048) };
+  await upload(hub, url, { summary: base });
+  const next = { ...base, updatedAt: new Date('2026-10-31T10:01:00.000Z') };
+  await upload(hub, url, { summary: next });
+  assert.equal(serverDoc.updatedAt, '2026-10-31T10:01:00.000Z');
+});
