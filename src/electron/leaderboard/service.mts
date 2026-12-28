@@ -218,7 +218,7 @@ export function createLeaderboardService(options: ServiceOptions) {
   function schedule() {
     clearTimer(timer);
     timer = null;
-    if (stopped || !key || !member || member.paused || !dirty) return;
+    if (stopped || !key || !member || member.paused || (!dirty && !accountCheckPending)) return;
     timer = setTimer(upload, Math.max(0, nextAt - now(), paceAt() - now()));
   }
 
@@ -293,6 +293,7 @@ export function createLeaderboardService(options: ServiceOptions) {
         if (plan.sources.length) {
           dirty = true;
           handoffPending = true;
+          pressing ||= wasPressing;
         }
         // Early opens can check for new usage many times in one interval.
         // Keep one check pending in case another device signed out meanwhile.
@@ -377,6 +378,8 @@ export function createLeaderboardService(options: ServiceOptions) {
     // Never undo a local choice. If ownership changed during the read, ask
     // once more instead of guessing which snapshot is newer.
     if (current() && signedIn !== others) {
+      // If the reread fails, the regular timer still needs to verify ownership.
+      accountCheckPending = true;
       others = signedIn;
       me = await call('/v1/me');
     }
@@ -385,10 +388,6 @@ export function createLeaderboardService(options: ServiceOptions) {
     if (!accountCheckPending) {
       if (relayCheck) lastRelayCheck = now();
       followDevices(me);
-    } else {
-      // A second ownership change raced the retry. Use the regular timer.
-      dirty = true;
-      schedule();
     }
     return me;
   }
@@ -416,6 +415,7 @@ export function createLeaderboardService(options: ServiceOptions) {
         error = 'signed_out';
       } else error = failure.code || 'unavailable';
     }
+    if (accountCheckPending) schedule();
     onChange();
     return status();
   }

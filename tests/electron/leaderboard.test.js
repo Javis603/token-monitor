@@ -1139,12 +1139,7 @@ test('a newer account read still notices a sign-out after a relay check adds the
   assert.deepEqual(store.requests.at(-1).body.sources.map(row => row.id), [deviceSource('desktop')]);
 });
 
-test('two concurrent device additions leave one scheduled check when the retry also races', async t => {
-  const { app, server, store, runTimer, waits } = await createApp(t, { devices: [
-    deviceHistory('laptop', historyDay('2026-12-23', 100))
-  ] });
-  await app.join();
-  await runTimer();
+async function raceAccountReads({ app, server, store }) {
   const devices = ['desktop', 'tablet'];
   const interrupt = async (url, init) => {
     store.answer = null;
@@ -1156,9 +1151,62 @@ test('two concurrent device additions leave one scheduled check when the retry a
   };
   store.answer = interrupt;
   await app.refreshAccount();
+}
+
+test('two concurrent device additions leave one scheduled check when the retry also races', async t => {
+  const client = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 100))] });
+  const { app, runTimer, waits } = client;
+  await app.join();
+  await runTimer();
+  await raceAccountReads(client);
   assert.deepEqual(waits(), [25 * 60000]);
   await runTimer();
   assert.deepEqual(waits(), [300000], 'the scheduled check discovered the sign-out');
+});
+
+test('account verification defers unfinished history without imposing the daily pace', async t => {
+  const start = Date.parse('2026-12-23');
+  const days = Array.from({ length: 1200 }, (_, i) => historyDay(new Date(start - i * 86_400_000).toISOString().slice(0, 10), 100));
+  const client = await createApp(t, { devices: [deviceHistory('laptop', ...days)] });
+  const { app, store, waits, runTimer } = client;
+  await app.join();
+  app.setPace(86_400);
+  await runTimer();
+  await raceAccountReads(client);
+  store.reads = [];
+  const uploads = () => store.requests.filter(r => r.path === '/v1/usage');
+  assert.deepEqual(waits(), [61_000]);
+  await runTimer();
+  assert.deepEqual(waits(), [239_000]);
+  await runTimer();
+  assert.deepEqual(store.reads, ['/v1/me']);
+  assert.equal(uploads().length, 1);
+  assert.deepEqual(waits(), [300_000]);
+  await runTimer();
+  assert.equal(uploads().flatMap(r => r.body.sources[0].days).length, days.length);
+  assert.deepEqual(waits(), []);
+});
+
+test('a failed Manage reread keeps the device check pending without new usage', async t => {
+  const { app, server, store, waits, runTimer } = await createApp(t, { devices: [
+    deviceHistory('laptop', historyDay('2026-12-23', 100))
+  ] });
+  await app.join();
+  await runTimer();
+  const tablet = deviceSource('tablet');
+  store.answer = async (url, init) => {
+    store.answer = null;
+    const desktop = await server.join(1, 'ann', deviceSource('desktop'));
+    await app.refreshAccount();
+    await server.call('PATCH', '/v1/me', { key: desktop, body: { leaveOut: [tablet] } });
+    store.answer = () => { throw new TypeError('offline'); };
+    return server.appFetch(url, init);
+  };
+  await app.refreshAccount();
+  store.answer = null;
+  assert.deepEqual(waits(), [25 * 60_000]);
+  await runTimer();
+  assert.deepEqual(app.status().excluded, [tablet]);
 });
 
 test('a late exclusion after the last self-uploader leaves is checked before another upload', async t => {
