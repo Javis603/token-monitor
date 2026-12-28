@@ -801,3 +801,117 @@ for (const kind of ['Node', 'Worker']) test(`${kind} publishes oversized all-tim
   assert.equal((await send(endpoint, { headers })).status, 404);
   assert.equal((await (await send(base + '/api/stats', { headers })).json()).allTimeProjectRevisions[id], undefined);
 });
+
+test('fixedRangeUploads enforces size, title, project, and empty-page guards on incremental page deltas', () => {
+  const { createFixedRangeUploads } = require('../../src/shared/fixedRangeUploads');
+  const { FIXED_RANGE_PAGE_BYTES } = require('../../src/shared/fixedRangeSync');
+  const uploads = createFixedRangeUploads();
+  const observedAt = '2026-11-25T01:00:00.000Z';
+  const nextObservedAt = '2026-11-25T01:05:00.000Z';
+  const day = '2026-11-25';
+  const record = {
+    deviceId: 'delta-guards',
+    updatedAt: observedAt,
+    projectsEnabled: true,
+    periodWindows: { today: { key: day, endsAt: '2026-11-26T00:00:00.000Z' }, timeZone: 'UTC' },
+    nativeRangeWindows: { yesterday: { start: '2026-11-24', end: '2026-11-24' } },
+    nativeRanges: {
+      yesterday: {
+        totalTokens: 20,
+        clients: { claude: 20 },
+        sessions: {
+          'claude:a': { client: 'claude', sessionId: 'a', totalTokens: 10, projectId: 'p1', projectLabel: 'Proj' },
+          'claude:b': { client: 'claude', sessionId: 'b', totalTokens: 10, projectId: 'p1', projectLabel: 'Proj' }
+        }
+      }
+    }
+  };
+  const { ranges, pages } = encodeFixedRangeSnapshot(record, { maxPageBytes: FIXED_RANGE_PAGE_BYTES });
+  const rev1 = '00000000-0000-4000-8000-000000000001';
+  const initial = uploads.accept('delta-guards', {
+    revision: rev1, observedAt, page: 0, totalPages: 1, ranges, rows: pages[0]
+  }, record, false);
+  assert.equal(initial.status, 200);
+  assert.equal(initial.complete, true);
+  const published = initial.snapshot;
+  const nextDevice = { ...record, updatedAt: nextObservedAt };
+
+  // Empty delta reuses previously admitted page array directly.
+  const reused = uploads.accept('delta-guards', {
+    revision: '00000000-0000-4000-8000-000000000002',
+    observedAt: nextObservedAt,
+    page: 0,
+    totalPages: 1,
+    ranges,
+    delta: { baseRevision: rev1, basePage: 0, upsert: [], remove: [] }
+  }, nextDevice, false, published);
+  assert.equal(reused.status, 200);
+  assert.equal(reused.snapshot.pages[0], published.pages[0]);
+
+  // Projects disabled must refuse reusing a base page that still carries project rows.
+  const disabledProjects = uploads.accept('delta-guards', {
+    revision: '00000000-0000-4000-8000-000000000003',
+    observedAt: nextObservedAt,
+    page: 0,
+    totalPages: 1,
+    ranges,
+    delta: { baseRevision: rev1, basePage: 0, upsert: [], remove: [] }
+  }, { ...nextDevice, projectsEnabled: false }, false, published);
+  assert.equal(disabledProjects.status, 400);
+
+  // Oversized un-normalized upsert row must be rejected before stripping.
+  const oversized = uploads.accept('delta-guards', {
+    revision: '00000000-0000-4000-8000-000000000004',
+    observedAt: nextObservedAt,
+    page: 0,
+    totalPages: 1,
+    ranges,
+    delta: {
+      baseRevision: rev1,
+      basePage: 0,
+      upsert: [['yesterday', 'sessions', 'claude:a', {
+        client: 'claude', sessionId: 'a', totalTokens: 10, preview: 'x'.repeat(FIXED_RANGE_PAGE_BYTES)
+      }]],
+      remove: []
+    }
+  }, nextDevice, false, published);
+  assert.equal(oversized.status, 400);
+
+  // Upsert row must still have private text stripped and invalid keys rejected.
+  const stripped = uploads.accept('delta-guards', {
+    revision: '00000000-0000-4000-8000-000000000005',
+    observedAt: nextObservedAt,
+    page: 0,
+    totalPages: 1,
+    ranges,
+    delta: {
+      baseRevision: rev1,
+      basePage: 0,
+      upsert: [['yesterday', 'sessions', 'claude:a', {
+        client: 'claude', sessionId: 'a', totalTokens: 15, title: 'secret', preview: 'private', projectId: 'p1', projectLabel: 'Proj'
+      }]],
+      remove: []
+    }
+  }, nextDevice, false, published);
+  assert.equal(stripped.status, 200);
+  const updatedRow = stripped.snapshot.pages[0].find(row => row[2] === 'claude:a');
+  assert.equal(updatedRow[3].totalTokens, 15);
+  assert.equal(updatedRow[3].title, '');
+  assert.equal(updatedRow[3].preview, undefined);
+
+  // Removing every row from a non-empty page is rejected.
+  const emptied = uploads.accept('delta-guards', {
+    revision: '00000000-0000-4000-8000-000000000006',
+    observedAt: nextObservedAt,
+    page: 0,
+    totalPages: 1,
+    ranges,
+    delta: {
+      baseRevision: rev1,
+      basePage: 0,
+      upsert: [],
+      remove: published.pages[0].map(row => JSON.stringify([row[0], row[1], row[2]]))
+    }
+  }, nextDevice, false, published);
+  assert.equal(emptied.status, 400);
+});
