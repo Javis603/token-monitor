@@ -236,6 +236,17 @@ async function fetchNearby(of, id, { refresh = false, full = false, version, sig
   });
 }
 
+function updateSiblings(of, version) {
+  const key = listKey(of);
+  for (const scope of SCOPES) {
+    const siblingKey = listKey({ ...of, scope });
+    if (siblingKey !== key && view.invalidateOlder(lists, siblingKey, version) && siblingKey === listKey()) {
+      paintRows();
+      if (!document.hidden && !state.user) void loadList();
+    }
+  }
+}
+
 async function loadList({ more = false, of = state, force = false } = {}) {
   const key = listKey(of);
   const held = lists.get(key);
@@ -253,13 +264,13 @@ async function loadList({ more = false, of = state, force = false } = {}) {
     return;
   }
   const entry = held || { rows: null };
+  const previousVersion = entry.version;
   lists.set(key, Object.assign(entry, { loading: more ? "more" : true, failed: false }));
   try {
     const id = me();
     // The original read and its one retry share a deadline.
     const signal = listDeadline();
     const startedAt = Date.now();
-    const previousVersion = entry.version;
     const { board: next, refreshed } = await view.readBoardPage(entry, { more, force, offsets: needed, visible: offsets },
       (offset, refresh) => fetchList(of, offset, refresh, signal, id));
     force = refreshed;
@@ -267,13 +278,7 @@ async function loadList({ more = false, of = state, force = false } = {}) {
     if (!more || previousVersion !== next.version) {
       entry.at = next.at ?? view.boardFreshFrom(next, startedAt, freshMs);
       if (of.view === "people") {
-        for (const scope of SCOPES) {
-          const siblingKey = listKey({ ...of, scope });
-          if (siblingKey !== key && view.invalidateOlder(lists, siblingKey, next.version) && siblingKey === listKey()) {
-            paintRows();
-            if (!document.hidden && !state.user) void loadList();
-          }
-        }
+        updateSiblings(of, next.version);
         const mine = nearby.get(placeKey(of, id));
         if (mine && (mine.version ?? 0) < next.version) mine.at = 0;
         if (of.scope === "near") rememberNearby(of, id, { ...next, at: entry.at });
@@ -285,6 +290,7 @@ async function loadList({ more = false, of = state, force = false } = {}) {
     if (entry.pages && entry.pages.size * PAGE_SIZE < entry.end) checkViewport();
   } catch {
     if (lists.get(key) !== entry) return;
+    if (of.view === "people" && entry.version > previousVersion) updateSiblings(of, entry.version);
     entry.failed = more && view.hasRanking(entry) ? "more" : "refresh";
   }
   entry.loading = false;
@@ -462,7 +468,7 @@ async function findMe(board, force = false) {
   if (held && Date.now() - held.at < FRESH_MS && (version === undefined || held.version === version)) return;
   try {
     const local = of.scope === "all" && board && view.nearbyFromPage(board, id);
-    if (board) board.rankPending = !local;
+    if (board) board.nearPending = !local;
     let mine = local ? { ...local, version, people: board.people, builtAt: board.builtAt, at: board.at }
       : await fetchNearby(of, id, { version, refresh: force });
     if (!force && mine.version < version) {
@@ -477,6 +483,7 @@ async function findMe(board, force = false) {
       rememberNearby(of, id, mine);
       view.invalidateOlder(lists, key, mine.version);
       lists.set(key, { ...lists.get(key), loading: false, failed: force && "refresh" });
+      updateSiblings(of, mine.version);
       if (key === listKey()) {
         // Retire the old DOM now, even if the replacement must wait for visibility.
         paintRows();
@@ -491,8 +498,10 @@ async function findMe(board, force = false) {
       for (const scope of SCOPES) view.invalidateOlder(lists, listKey({ ...of, view: "people", scope }), mine.version);
     }
   } catch { /* An unavailable rank leaves the public list usable. */ }
-  finally { if (board && board.version === version) board.rankPending = false; }
-  paintPin();
+  finally {
+    if (board && board.version === version) board.nearPending = false;
+    if (!board || board === lists.get(listKey())) paintPin();
+  }
 }
 
 function paintHead() {
@@ -538,7 +547,7 @@ const ghost = (kind = "", width = null) => h("i", { class: `lb-ghost ${kind}`, s
 function ghostRows(length = 12, taken = 0) {
   const isPeople = state.view === "people";
   return Array.from({ length }, (_, index) => h("div", { class: `lb-row is-pending${hasTrend() ? "" : " is-plain"}`, "aria-hidden": "true", style: { opacity: 1 - index / (length + 1) } },
-    h("span", { class: "lb-rank" }, String(taken + index + 1)), hasTrend() ? move(0) : null,
+    h("span", { class: "lb-rank" }, taken === null ? "—" : String(taken + index + 1)), hasTrend() ? move(0) : null,
     h("span", { class: "lb-who" }, ghost("is-face"), ghost("", "46%")), hasTrend() ? h("span", { class: "lb-trend" }, ghost()) : null, h("span", { class: "lb-mix" }, ghost()),
     ...SORTS.map(id => h("span", { class: figureClass(id) }, ghost("is-end")))));
 }
@@ -640,7 +649,13 @@ function paintPin() {
   const pin = byId("lbPin");
   const held = nearby.get(placeKey());
   const list = lists.get(listKey());
-  const mismatch = !list?.rankPending && list?.version !== undefined && list.version !== held?.version;
+  const mismatch = list?.version !== undefined && list.version !== held?.version;
+  if (mismatch && list.nearPending && state.view === "people" && state.scope !== "near" && me()) {
+    pin.hidden = false;
+    pin.className = "lb-glass";
+    pin.replaceChildren(...ghostRows(1, null));
+    return;
+  }
   const rows = held?.rows || [];
   const mine = rows.find(isMe);
   pin.hidden = state.view !== "people" || state.scope === "near" || (Boolean(me()) && (mismatch || (!mine && !people.get(me())?.missing)));

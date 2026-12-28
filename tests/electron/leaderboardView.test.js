@@ -340,7 +340,7 @@ test('a new publication replaces the visible block and next page together, witho
   assert.equal(page.panel.querySelector('.leaderboard-list').scrollTop, 238 * 44);
 });
 
-test('an off-page rank stays pinned during refresh and a missing block joins the same rank read', async t => {
+test('the off-page pin keeps its space without mixing publications while a missing block loads', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const page = await openBoard(t, { people: 400, me: 200 });
   await page.scrollOn();
@@ -355,17 +355,19 @@ test('an off-page rank stays pinned during refresh and a missing block joins the
   t.mock.timers.tick(300_000);
   await page.settle();
   const pin = () => page.panel.querySelector('.leaderboard-pin');
-  assert.ok(pin());
+  assert.ok(pin().querySelector('.is-ghost'));
+  assert.doesNotMatch(page.headline.textContent, /leaderboard.gap|notRanked/);
   page.scrollTo(60 * 44);
   page.document.dispatchEvent(new Event('scroll'));
   t.mock.timers.tick(100);
   await page.settle();
   assert.equal(page.reads.filter(([scope]) => scope === 'near').length, 2, 'one per publication');
   assert.match(page.rows()[60].textContent, /dev-61/);
-  assert.ok(pin());
+  assert.ok(pin().querySelector('.is-ghost'));
   pending.resolve();
   await page.settle();
-  assert.ok(pin());
+  assert.match(pin().textContent, /dev-200/);
+  assert.match(page.headline.textContent, /leaderboard.gap/);
 });
 
 test('a partial correction at depth leaves a reachable retry and recovers at the same offset', async t => {
@@ -801,6 +803,29 @@ test('Following and Nearby track removals even when the publication time stays f
   const count = page.reads.length;
   await select(2);
   assert.deepEqual(page.reads.slice(count), [['following', false]]);
+});
+
+test('a failed All correction cannot leave an older Following list reusable', async t => {
+  const rank = Promise.withResolvers();
+  const page = await openBoard(t, { me: 80, respond: ({ scope, rows }) =>
+    scope === 'near' ? rank.promise : { version: 2, rows, people: 120, builtAt: 1e6 } });
+  const select = async index => {
+    page.panel.querySelector('.leaderboard-scopes').children[index].fire('click');
+    await page.settle();
+  };
+  page.respond = ({ scope, refresh, rows }) => {
+    if (scope === 'all' && refresh) throw new Error('offline');
+    return { version: refresh ? 3 : 2, rows: scope === 'following' && refresh ? rows.slice(1) : rows, people: 120, builtAt: page.time };
+  };
+  await select(2);
+  assert.equal(page.rows()[0].querySelector('.leaderboard-name').textContent, 'dev-1');
+  await select(0);
+  rank.resolve({ version: 3, rows: [], people: 120, builtAt: page.time });
+  await page.settle();
+  assert.ok(page.panel.querySelector('.leaderboard-retry'));
+  await select(2);
+  assert.equal(page.rows()[0].querySelector('.leaderboard-name').textContent, 'dev-2');
+  assert.deepEqual(page.reads.filter(([scope]) => scope === 'following').map(([, refresh]) => refresh), [false, false, true]);
 });
 
 test('Following checks a removal by publication version before showing the gap', async (t) => {

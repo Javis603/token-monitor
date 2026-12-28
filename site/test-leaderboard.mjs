@@ -93,7 +93,7 @@ function rankingFixture(fetch, id = 0, signals = AbortSignal) {
       current: () => lists.get(listKey()) })`
   ].join("\n"), {
     view: { ...view, visiblePages: () => state.offsets ?? [state.offset || 0] }, state, byId: () => null, document: Object.assign(new EventTarget(), { hidden: false, defaultView: new EventTarget() }), scrollY: 500, me: () => id,
-    FRESH_MS: 60000, MIX_FRESH_MS: 300000, PAGE_SIZE: 50, SCOPES: ["all", "near", "following"],
+    FRESH_MS: 60000, MIX_FRESH_MS: 300000, PAGE_SIZE: 50, SCOPES: ["all", "near", "following"], following: () => [2, 3],
     AbortController, AbortSignal: signals, LEADERBOARD_API: "https://example.org", Date, Event, clearTimeout, setTimeout, paintTotals() {}, paintPin() {},
     fetch: (url, options) => url.includes("/tools?") ? Response.json({ rows: [] }) : fetch(new URL(url).searchParams, options?.signal)
   });
@@ -610,13 +610,19 @@ test("a failed first-page correction cannot restore a superseded website ranking
     if (query.has("near")) return Response.json({ version: 3, rows: [{ id: 120 }] });
     return Response.json({ version, people: 120, builtAt: Date.now(), rows: [{ id: version }] });
   }, 120);
+  await api.loadList({ of: { ...api.state, scope: "following" } });
   await api.loadList();
   await settle();
   assert.equal(api.current().failed, "refresh");
   assert.equal(api.current().rows, null);
   await api.loadList();
   assert.equal(api.current().rows, null);
+  api.state.scope = "following";
+  assert.equal(api.current().rows, null, "Following also retired the withdrawn account");
   version = 3;
+  await api.loadList();
+  assert.equal(api.current().rows[0].id, 3);
+  api.state.scope = "all";
   await api.loadList();
   assert.equal(api.current().rows[0].id, 3);
 });

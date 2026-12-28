@@ -703,6 +703,11 @@
       board.end ??= PAGE_SIZE;
       board.done ??= key !== `${place}|all` || board.end >= board.people;
       boards.set(key, board);
+      updateSiblings(key, place, board);
+    }
+
+    /** @param {string} key @param {string} place @param {any} board */
+    function updateSiblings(key, place, board) {
       for (const [other, sibling] of boards) {
         if (other === key || !other.startsWith(`${place}|`)) continue;
         const invalidated = invalidateOlder(boards, other, board.version);
@@ -780,7 +785,8 @@
           const nearKey = `${place}|near`;
           const joined = status.phase === 'joined';
           const local = joined && paged ? nearbyFromPage(next, status.id) : null;
-          let board = { ...next, near: query.scope === 'near' ? next.rows : local?.rows || held?.near || [],
+          const sameRank = next.version !== undefined && held?.version === next.version ? held.near : null;
+          let board = { ...next, near: query.scope === 'near' ? next.rows : local?.rows || sameRank || [],
             nearComplete: local?.complete, nearPending: joined && query.scope !== 'near' && !local };
           publishBoard(key, place, board, startedAt);
           if (board.nearPending) {
@@ -806,6 +812,7 @@
               // that owns the visible range now, even if pagination replaced it.
               const removed = invalidateOlder(boards, key, version);
               board = boards.get(key);
+              updateSiblings(key, place, board);
               if (removed && visible() && shown) paint();
               const corrected = await readBoardPage(board, { force: true, offsets: range }, offset => get(true, query.scope, offset));
               return corrected.board;
@@ -816,6 +823,8 @@
             // A partial correction may already have retired the rows at or beyond Nearby's version.
             if (result.failed && !hasRanking(current) && current.version >= result.version) {
               current.failed = 'refresh';
+              if (!current.loading) current.queued = null;
+              if (current.version > result.version) updateSiblings(key, place, current);
               if (visible() && shown) paint();
               return;
             }
@@ -851,6 +860,7 @@
       } catch {
         if (boards.get(key) !== entry) return;
         entry.loading = false;
+        if (entry.version > previousVersion && !hasRanking(entry)) updateSiblings(key, place, entry);
         // Nearby may have repaired this entry while the request was in flight.
         if (!(hasRanking(entry) && entry.version > previousVersion)) entry.failed = more && hasRanking(entry) ? 'more' : 'refresh';
       }
@@ -1045,7 +1055,7 @@
 
     const githubAvatar = () => h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark'));
 
-    /** @param {number} rank */
+    /** @param {number | '—'} rank */
     function emptyRow(rank) {
       const row = h('div', `leaderboard-row is-ghost${wide ? ' is-wide' : ''}${plain()}`,
         h('span', 'leaderboard-rank', String(rank)), ...(wide && !plain() ? [h('span')] : []),
@@ -1112,7 +1122,8 @@
       // Dashboard it sticks there, in the App the list ends above it.
       const mine = scope !== 'near' && board?.rows ? ownRow() : null;
       const listed = mine && board.rows.some(isMe);
-      const pin = mine ? h('div', 'leaderboard-pin', (wide ? wideRow : boardRow)(mine)) : null;
+      const pinnedRow = mine ? (wide ? wideRow : boardRow)(mine) : board?.nearPending ? emptyRow('—') : null;
+      const pin = pinnedRow ? h('div', 'leaderboard-pin', pinnedRow) : null;
       if (pin) pin.hidden = Boolean(listed) && !ownRowAway;
 
       // Tabs already on the page stay there; a stand-in marks their place.
