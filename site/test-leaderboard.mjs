@@ -97,7 +97,7 @@ function rankingFixture(fetch, id = 0, signals = AbortSignal) {
     AbortController, AbortSignal: signals, LEADERBOARD_API: "https://example.org", Date, Event, clearTimeout, setTimeout, paintTotals() {}, paintPin() {},
     fetch: (url, options) => url.includes("/tools?") ? Response.json({ rows: [] }) : fetch(new URL(url).searchParams, options?.signal)
   });
-  return { ...api, state };
+  return { ...api, state, signIn(next) { id = next; } };
 }
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -139,6 +139,40 @@ test("the website refreshes a visible list every five minutes and resumes on ret
   api.document.dispatchEvent(new Event("visibilitychange"));
   await settle();
   assert.equal(reads, 4);
+});
+
+test("a Nearby retry keeps the original account when another tab signs in", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  const ids = [];
+  const api = rankingFixture(query => {
+    const id = Number(query.get("near"));
+    ids.push(id);
+    if (ids.length === 2) api.signIn(20);
+    return Response.json({ version: ids.length === 2 ? 2 : 3, builtAt: Date.now(), people: 120, rows: [{ id }] });
+  }, 10);
+  api.state.scope = "near";
+  await api.loadList();
+  t.mock.timers.tick(60000);
+  await api.loadList();
+  api.signIn(10);
+  await api.loadList();
+  assert.deepEqual(ids, [10, 10, 10]);
+  assert.equal(api.current().rows[0].id, 10);
+});
+
+test("a replaced Nearby list can be reused after All invalidates its previous version", async () => {
+  const api = rankingFixture(query => Response.json({
+    version: query.has("near") ? 1 : 2, builtAt: Date.now(), people: 100,
+    rows: Array.from({ length: 7 }, (_, i) => ({ id: i + 1, rank: i + 1 }))
+  }), 4);
+  api.state.scope = "near";
+  await api.loadList();
+  api.state.scope = "all";
+  await api.loadList();
+  api.state.scope = "near";
+  await api.loadList();
+  assert.equal(api.current().version, 2);
+  assert.ok(view.hasRanking(api.current()));
 });
 
 test("returning to All rejects a cached website ranking older than Nearby", async t => {
@@ -228,6 +262,31 @@ test("an inactive list rejects a stale cache hit on return and retries only once
   await settle();
   assert.deepEqual(reads, [2, "near", 2, "near", 2, 4]);
   assert.equal(api.current().version, 4);
+});
+
+test("a profile’s newer Nearby retires All without a second rank lookup on return", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  const reads = [];
+  let version = 1;
+  const api = rankingFixture(query => {
+    if (!query.has("period")) return Response.json({ id: 2 });
+    const near = query.has("near");
+    reads.push(near ? "near" : "all");
+    return Response.json({ version, people: 200, builtAt: 1000000, rows: [{ id: near ? 120 : 1 }] },
+      { headers: { "cache-control": near && version === 1 ? "max-age=59" : "max-age=60" } });
+  }, 120);
+  await api.loadList();
+  await settle();
+  t.mock.timers.tick(59100);
+  api.state.user = 2;
+  version++;
+  api.document.defaultView.dispatchEvent(new Event("focus"));
+  await settle();
+  api.state.user = null;
+  api.refreshBoard();
+  await settle();
+  assert.deepEqual(reads, ["all", "near", "near", "all"]);
+  assert.equal(api.current().version, 2);
 });
 
 test("closing a profile accepts a corrected shared page without another Nearby read", async t => {

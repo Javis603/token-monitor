@@ -185,7 +185,7 @@ const everyTool = () => ({ ...state, view: "tools" });
 const hasTrend = () => state.view === "people" && view.hasRankTrend(state.period);
 const placeKey = (of = state, id = me()) => `${of.period}|${of.sort}|${id}`;
 
-async function fetchList({ view, period, sort, scope }, offset, refresh, signal) {
+async function fetchList({ view, period, sort, scope }, offset, refresh, signal, id) {
   const fresh = refresh ? "&refresh=1" : "";
   if (view !== "people") return { ...await get(`/v1/${view}?period=${period}${fresh}`, signal), done: true };
   const place = `period=${period}&sort=${sort}${fresh}`;
@@ -194,7 +194,7 @@ async function fetchList({ view, period, sort, scope }, offset, refresh, signal)
     const board = ids.length ? await get(`/v1/people?${place}&ids=${ids.join(",")}`, signal) : { rows: [] };
     return { ...board, done: true };
   }
-  if (scope === "near") return { ...await fetchNearby({ period, sort }, me(), { refresh, full: true }), done: true };
+  if (scope === "near") return { ...await fetchNearby({ period, sort }, id, { refresh, full: true }), done: true };
   const board = await get(`/v1/board?${place}&offset=${offset}`, signal);
   // Counted in places, because someone who just left the ranking is missing from the rows.
   const end = offset + PAGE_SIZE;
@@ -219,7 +219,7 @@ async function readNearby(path) {
 async function fetchNearby(of, id, { refresh = false, full = false, version } = {}) {
   const key = placeKey(of, id);
   const held = nearby.get(key);
-  if (!refresh && held && (!full || held.complete) && (version === undefined || held.version === version) && Date.now() - held.at < FRESH_MS) return held;
+  if (!refresh && held && (!full || held.complete) && (version === undefined || held.version >= version) && Date.now() - held.at < FRESH_MS) return held;
   const path = `/v1/board?period=${of.period}&sort=${of.sort}${refresh ? "&refresh=1" : ""}&near=${id}`;
   // A lookup has one network deadline, shared by all readers of that URL.
   if (!pendingNearby.has(path)) {
@@ -253,7 +253,7 @@ async function loadList({ more = false, of = state, force = false } = {}) {
     const startedAt = Date.now();
     const previousVersion = entry.version;
     const { board: next, refreshed } = await view.readBoardPage(entry, { more, force, offsets: needed, visible: offsets },
-      (offset, refresh) => fetchList(of, offset, refresh, signal));
+      (offset, refresh) => fetchList(of, offset, refresh, signal, id));
     force = refreshed;
     if (lists.get(key) !== entry) return;
     if (!more || previousVersion !== next.version) {
@@ -271,6 +271,8 @@ async function loadList({ more = false, of = state, force = false } = {}) {
         if (of.scope === "near") rememberNearby(of, id, { ...next, at: entry.at });
       }
     }
+    // A retired list can still hold an empty page map. Only All is paginated.
+    if (!offsets) delete entry.pages;
     Object.assign(entry, next);
     if (entry.pages && entry.pages.size * PAGE_SIZE < entry.end) checkViewport();
   } catch {
@@ -477,6 +479,9 @@ async function findMe(board, force = false) {
     if (board && current !== board) return;
     if (board?.version !== undefined && mine.version !== board.version) return;
     rememberNearby(of, id, mine);
+    if (!board && state.user) {
+      for (const scope of SCOPES) view.invalidateOlder(lists, listKey({ ...of, view: "people", scope }), mine.version);
+    }
   } catch { /* An unavailable rank leaves the public list usable. */ }
   finally { if (board && board.version === version) board.rankPending = false; }
   paintPin();

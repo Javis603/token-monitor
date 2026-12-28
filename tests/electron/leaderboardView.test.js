@@ -78,9 +78,10 @@ test('desktop profiles use the numeric ID internally and only open valid GitHub 
     await call('openProfile', login);
   }
   await call('person', 3);
+  await call('person', 3, true);
   await call('openProfile', '12345');
   await call('openProfile', 'New-name');
-  assert.deepEqual(requests, ['https://board.example/v1/profiles/3']);
+  assert.deepEqual(requests, ['https://board.example/v1/profiles/3', 'https://board.example/v1/profiles/3?refresh=1']);
   assert.deepEqual(opened, ['https://github.com/12345', 'https://github.com/New-name']);
 });
 
@@ -266,7 +267,7 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
     setPace: async seconds => { page.pace = seconds; return calls.status(); },
     refresh: () => page.refresh ? page.refresh() : calls.status(),
     openProfile: async login => { page.githubLogin = login; },
-    person: async id => { page.requested = id; return page.person; },
+    person: async (id, refresh) => { page.personRefresh = refresh; page.requested = id; return page.person; },
     signOut: async () => { page.signedOut = true; return { ...await calls.status(), phase: 'signed_out' }; },
     async board(query) {
       const { offset, following, refresh, scope } = query;
@@ -283,7 +284,7 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
   // The calendar arrives as markup, which these elements cannot read.
   const charts = { localDayKey: () => page.today || '2026-12-23', computeHeatmapIntensities: days => days, contribHeatmap: days => days, heatmapSvg: days => days, modelColor: () => '', modelVendorFor: () => '' };
   page.view = createLeaderboardView({
-    document, isWindowVisible: () => !page.windowHidden, api: { leaderboard: (action, query) => calls[action](query), onLeaderboardPush(run) { page.push = run; } }, storage: { getItem: () => page.saved, setItem: (_key, value) => { page.saved = value; } }, charts, counters: { animate() {}, cancel() {} }, domApi,
+    document, isWindowVisible: () => !page.windowHidden, api: { leaderboard: (action, ...args) => calls[action](...args), onLeaderboardPush(run) { page.push = run; } }, storage: { getItem: () => page.saved, setItem: (_key, value) => { page.saved = value; } }, charts, counters: { animate() {}, cancel() {} }, domApi,
     els: { panel, headline, tabs, shell }, translate: (key, { value, rank } = {}) => `${page.language}:${key}${rank ? ` ${value} ${rank}` : ''}`, getLocale: () => page.language,
     formatTokens: value => `${value} short`, formatFullTokens: value => `${value} tokens`, formatCost: value => `$${value}`, toolColor: () => '', toolLabel: id => id, hasToolIcon: () => false, now: () => page.time
   });
@@ -401,6 +402,43 @@ test('a viewport spanning two pages refreshes just those blocks, with no mixed v
   assert.deepEqual(page.offsets.slice(5), [150, 200, 150]);
   assert.equal(page.rows().filter(node => node.classList.contains('is-ghost')).length, 150);
   assert.equal(page.panel.querySelector('.leaderboard-list').scrollTop, 44 * 196);
+});
+
+for (const more of [false, true]) {
+  test(`visible blocks align when publication advances during ${more ? 'prefetch' : 'retry'}`, async () => {
+    const held = { version: 1, rows: [1], end: 150 };
+    const reads = [];
+    const { board } = await readBoardPage(held, { more, offsets: [50, 100] }, async (offset, refresh) => {
+      reads.push([offset, refresh]);
+      const version = refresh ? 3 : (more ? (offset === 100 ? 3 : 2) : offset / 50);
+      return { version, rows: [{ rank: offset + 1, version }], people: 250 };
+    });
+    assert.equal(board.version, 3);
+    assert.deepEqual([...board.pages.keys()].sort((a, b) => a - b), more ? [50, 100, 150] : [50, 100]);
+    for (const block of board.pages.values()) assert.equal(block[0].version, 3);
+    assert.deepEqual(reads.filter(([, forced]) => forced).map(([offset]) => offset).sort((a, b) => a - b),
+      more ? [50, 150] : [50, 100]);
+  });
+}
+
+test('a queued refresh failure cannot pin the previous publication’s rank', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 10 });
+  const wait = Promise.withResolvers();
+  page.respond = async ({ rows, refresh, place }) => {
+    if (refresh) throw new Error('offline');
+    await wait.promise;
+    rows[9] = { ...place(90), rank: 10 };
+    return { version: 3, people: 120, builtAt: page.time, rows };
+  };
+  page.time += 300000;
+  t.mock.timers.tick(300000);
+  await page.view.refresh();
+  wait.resolve();
+  await page.settle();
+  assert.match(page.rows()[9].textContent, /dev-91/);
+  assert.ok(!page.panel.querySelector('.leaderboard-pin'));
+  assert.ok(page.headline.querySelector('.leaderboard-retry'));
 });
 
 test('both stale blocks in a viewport can retry once', async () => {
@@ -669,31 +707,11 @@ test('Following and Nearby track removals even when the publication time stays f
   assert.deepEqual(page.reads.slice(count), [['following', false]]);
 });
 
-test('Following from an older Worker can match a rank by build time and population', async (t) => {
-  const board = { builtAt: 10, people: 80, rows: [] };
-  for (const people of [80, 79]) {
-    const mine = { ...board, version: 3, people, rows: [{ id: 70, rank: 70 }] };
-    const retry = t.mock.fn(async () => board);
-    const result = await withNearby(board, null, retry, async () => mine);
-    assert.equal(retry.mock.callCount(), people === 80 ? 0 : 1);
-    assert.deepEqual(result.near, people === 80 ? mine.rows : []);
-  }
-  const rank = { version: 4, builtAt: 10, people: 80, rows: [{ id: 70, rank: 70 }] };
-  const older = { ...rank, version: 3, builtAt: 9 };
-  const reads = [];
-  const result = await withNearby(board, null, assert.fail, async force => {
-    reads.push(force);
-    return force ? rank : older;
-  });
-  assert.deepEqual(reads, [false, true]);
-  assert.deepEqual(result.near, rank.rows);
-});
-
-test('Following reconciles a legacy Worker removal once before showing the gap', async (t) => {
+test('Following checks a removal by publication version before showing the gap', async (t) => {
   const page = await openBoard(t, { me: 10 });
   page.respond = ({ scope, refresh, rows }) => scope === 'following'
-    ? { builtAt: 1e6, people: refresh ? 119 : 120, rows: refresh ? [] : rows.slice(0, 1) }
-    : { version: 3, builtAt: 1e6, people: 119, rows };
+    ? { version: refresh ? 4 : 3, builtAt: 1e6, people: refresh ? 119 : 120, rows: refresh ? [] : rows.slice(0, 1) }
+    : { version: 4, builtAt: 1e6, people: 119, rows };
   page.panel.querySelector('.leaderboard-scopes').children[2].fire('click');
   await page.settle();
   assert.deepEqual(page.reads.slice(1), [['following', false], ['near', false], ['following', true]]);
@@ -1249,16 +1267,6 @@ test('a slow manual read of the old publication does not consume the upload chec
   assert.deepEqual(page.reads, [['all', false], ['all', true], ['all', false]]);
 });
 
-test('opening a list and scrolling to another page still allow shared requests', async t => {
-  const requests = [];
-  const page = await openBoard(t, { respond: ({ query, rows }) => {
-    requests.push([query.offset, query.sharePending]);
-    return { version: 2, builtAt: 1e6, rows, people: 120 };
-  } });
-  await page.scrollOn();
-  assert.deepEqual(requests, [[0, true], [50, true]]);
-});
-
 for (const trigger of ['return', 'upload']) {
   test(`a ranking check on ${trigger} uses the cacheable URL without joining an earlier window's read`, async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -1322,7 +1330,7 @@ test('a response expiring in transit is stale on return without an immediate cac
     const dispatchedAt = page.time;
     page.time += 1_100;
     return { version: 3, rows, people: 120, builtAt: dispatchedAt - 45_000,
-      cache: { dispatchedAt, control: 'public, max-age=15', age: '14' } };
+      cache: { control: 'public, max-age=15', age: '14' } };
   };
   const focus = () => page.document.defaultView.dispatchEvent(new Event('focus'));
   focus();
@@ -1400,6 +1408,32 @@ test('a missed intersection during a return refresh can still load the next page
   assert.equal(page.rows().length, 120);
 });
 
+test('a background board completing after an upload cannot cancel the open profile check', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 1, age: 50_000 });
+  const pending = Promise.withResolvers();
+  page.respond = async ({ rows }) => {
+    await pending.promise;
+    return { version: 3, builtAt: page.time - 1000, people: 120, rows };
+  };
+  const background = page.view.refresh();
+  page.person = personPage({ id: 1 });
+  page.rows()[0].fire('click');
+  await page.settle();
+  assert.ok(!page.personRefresh);
+  page.requested = null;
+  page.push({ available: true, phase: 'joined', id: 1, status: 'ok', lastUploadAt: page.time, excluded: [] });
+  page.time += 11000;
+  t.mock.timers.tick(11000);
+  pending.resolve();
+  await background;
+  page.time += 4000;
+  t.mock.timers.tick(4000);
+  await page.settle();
+  assert.equal(page.requested, 1);
+  assert.equal(page.personRefresh, true);
+});
+
 test('an upload updates the open personal profile at publication without reading the board', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const page = await openBoard(t, { me: 1, age: 50_000 });
@@ -1412,7 +1446,23 @@ test('an upload updates the open personal profile at publication without reading
   t.mock.timers.tick(15_000);
   await page.settle();
   assert.equal(page.requested, 1);
+  assert.equal(page.personRefresh, true);
   assert.deepEqual(page.offsets, [0]);
+});
+
+test('manual profile refresh bypasses the cache while ordinary focus reuses the profile', async t => {
+  const page = await openBoard(t, { me: 1 });
+  page.person = personPage({ id: 1 });
+  page.rows()[0].fire('click');
+  await page.settle();
+  assert.equal(page.personRefresh, false);
+  page.requested = null;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  assert.equal(page.requested, null);
+  page.view.refresh();
+  await page.settle();
+  assert.equal(page.requested, 1);
+  assert.equal(page.personRefresh, true);
 });
 
 test('a personal profile loading across the upload deadline refreshes once when free', async t => {

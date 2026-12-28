@@ -291,44 +291,6 @@ test('invalid JSON rejects a successful board read and preserves HTTP errors', a
   await assert.rejects(app.board(query), { status: 503, code: 'unavailable', retryAfter: 60 });
 });
 
-test('windows share identical ordinary public reads, including failures', async (t) => {
-  const { app, store } = await createApp(t);
-  const query = { period: 'month', sort: 'tokens' };
-  const force = { ...query, refresh: true };
-  await Promise.all([app.board(query), app.board(query), app.board(force), app.board(force), app.board({ ...query, offset: 50 })]);
-  assert.equal(store.reads.length, 4);
-  store.answer = () => new Response('', { status: 503 });
-  const failed = await Promise.allSettled([app.board(query), app.board(query)]);
-  assert.deepEqual(failed.map(result => result.status), ['rejected', 'rejected']);
-  assert.equal(store.reads.length, 5);
-  store.answer = null;
-  await app.board(query);
-  assert.equal(store.reads.length, 6);
-  assert.doesNotMatch(store.reads.at(-1), /refresh=1/);
-});
-
-test('a second window shares an in-flight read while a manual refresh reads independently', async (t) => {
-  const { app, store } = await createApp(t);
-  const sent = Promise.withResolvers();
-  const old = Promise.withResolvers();
-  const query = { period: 'month', sort: 'tokens' };
-  store.answer = async url => {
-    if (url.includes('refresh=1')) return Response.json({ version: 3, rows: [] });
-    sent.resolve();
-    await old.promise;
-    return Response.json({ version: 2, rows: [{ id: 1 }] });
-  };
-  const first = app.board(query);
-  await sent.promise;
-  const returning = app.board(query);
-  const force = app.board({ ...query, refresh: true });
-  await new Promise(resolve => setImmediate(resolve));
-  old.resolve();
-  assert.deepEqual((await Promise.all([first, returning, force])).map(board => board.version), [2, 2, 3]);
-  await app.board(query);
-  assert.deepEqual(store.reads.map(path => path.includes('refresh=1')), [false, true, false]);
-});
-
 test('a list older than the own place is read again from the same ranking', async (t) => {
   const { app, server, store, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 1000))] });
   await server.rebuild();

@@ -71,8 +71,6 @@ export type ServiceOptions = {
 
 export type BoardQuery = {
   period: string; sort: string; scope?: string; offset?: number; refresh?: boolean; following?: number[];
-  /** A replacement can use Workers Cache without joining a request from before a removal. */
-  sharePending?: boolean;
 };
 export type JoinChoice = { offered: { source: string; local: boolean }[]; excluded?: string[] };
 
@@ -116,7 +114,6 @@ export function createLeaderboardService(options: ServiceOptions) {
   async function call(path: string, { method = 'GET', body, authorized = true, statusOnly = false }: {
     method?: string; body?: object; authorized?: boolean; statusOnly?: boolean
   } = {}): Promise<any> {
-    const dispatchedAt = now();
     const response = await options.fetch(url + path, {
       // This process decides when to read again; a copy kept by Chromium would mix two builds of the board.
       method, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -134,7 +131,7 @@ export function createLeaderboardService(options: ServiceOptions) {
       }
       const payload = await response.json();
       if (payload?.version !== undefined) {
-        payload.cache = { dispatchedAt, control: response.headers.get('cache-control'), age: response.headers.get('age') };
+        payload.cache = { control: response.headers.get('cache-control'), age: response.headers.get('age') };
       }
       return payload;
     }
@@ -145,21 +142,9 @@ export function createLeaderboardService(options: ServiceOptions) {
     });
   }
 
-  // Share only outstanding public reads. A manual refresh or a different
-  // membership must never join work started for an earlier selection.
-  const pendingReads = new Map<string, Promise<any>>();
-  function readPublic(path: string) {
-    const id = `${session}:${path}`;
-    const held = pendingReads.get(id);
-    if (held) return held;
-    const pending = call(path, { authorized: false }).finally(() => pendingReads.delete(id));
-    pendingReads.set(id, pending);
-    return pending;
-  }
-
   async function modelNames() {
     if (now() - models.at > MODEL_NAMES_MS || !models.names.size) {
-      const names = new Map<string, string>(Object.entries((await readPublic('/v1/model-names')).names || {}));
+      const names = new Map<string, string>(Object.entries((await call('/v1/model-names', { authorized: false })).names || {}));
       if (!names.size) throw Object.assign(new Error('Leaderboard model list'), { code: 'unavailable' });
       models = { at: now(), names, keys: new Map() };
     }
@@ -415,11 +400,11 @@ export function createLeaderboardService(options: ServiceOptions) {
     },
 
     /** One public list. The view requests neighbours only if it needs them. */
-    async board({ period, sort, scope = 'all', offset = 0, refresh = false, following = [], sharePending = true }: BoardQuery) {
+    async board({ period, sort, scope = 'all', offset = 0, refresh = false, following = [] }: BoardQuery) {
       const base = { period: String(period), sort: String(sort), ...(refresh ? { refresh: '1' } : {}) };
       const read = (path: string, query: Record<string, string>) => {
         const address = `${path}?${new URLSearchParams({ ...base, ...query })}`;
-        return refresh || !sharePending ? call(address, { authorized: false }) : readPublic(address);
+        return call(address, { authorized: false });
       };
       if (scope === 'following') return read('/v1/people', { ids: following.join(',') });
       if (scope === 'near') {
@@ -436,8 +421,7 @@ export function createLeaderboardService(options: ServiceOptions) {
       return read('/v1/board', { offset: String(offset) });
     },
 
-    // A new profile opening must not join a response captured before deletion.
-    person: (id: number) => call(`/v1/profiles/${id}`, { authorized: false }),
+    person: (id: number, refresh = false) => call(`/v1/profiles/${id}${refresh ? '?refresh=1' : ''}`, { authorized: false }),
 
     /** Exactly what joining would send for each device, for the person to check first. */
     async preview() {

@@ -182,14 +182,12 @@
   }
 
   /**
-   * How long an existing page can satisfy a return without a request. A
-   * shared response ages from the original dispatch, even for a late joiner.
-   * @param {{builtAt?: number | null, cache?: {dispatchedAt?: number, control: string | null, age: string | null}}} board
-   * @param {number} startedAt
+   * Count transit time against the remaining cache lifetime on return.
+   * @param {{builtAt?: number | null, cache?: {control: string | null, age: string | null}}} board
+   * @param {number} sent
    * @param {number} [freshMs]
    */
-  function boardFreshFrom({ builtAt, cache }, startedAt, freshMs = STALE_MS) {
-    const sent = Math.min(startedAt, cache?.dispatchedAt ?? startedAt);
+  function boardFreshFrom({ builtAt, cache }, sent, freshMs = STALE_MS) {
     const published = builtAt && Number.isSafeInteger(builtAt) && builtAt > 0 && builtAt <= sent ? builtAt : sent;
     const at = sent - published >= freshMs ? sent - freshMs + RETRY_MS : published;
     const maxAge = cache?.control?.match(/\bmax-age=(\d+)/i);
@@ -258,45 +256,43 @@
   async function readBoardPage(held, { more = false, force = false, offsets, visible = offsets }, read) {
     const version = held.version;
     const requested = more ? [held.end] : offsets || [0];
-    const fetchPart = async (/** @type {number} */ offset) => ({ offset, page: await read(offset, force) });
+    const fetchPart = async (/** @type {number} */ offset) => ({ offset, page: await read(offset, force), retried: false });
     const parts = await Promise.all(requested.map(fetchPart));
     if (more && !hasRanking(held)) return { board: held, refreshed: force };
-    const newest = Math.max(held.version ?? 0, ...parts.map(part => part.page.version ?? 0));
-    const stale = parts.filter(part => part.page.version < newest);
-    if (stale.length && (!force || (held.version !== version && !hasRanking(held)))) {
-      force = true;
-      await Promise.all(stale.map(async part => { part.page = await read(part.offset, true); }));
-    }
-    // Another scope can advance the publication while the retries are pending.
-    if (parts.some(part => part.page.version < Math.max(newest, held.version ?? 0))) {
-      if (held.version > version && hasRanking(held)) return { board: held, refreshed: true };
-      throw new Error('Older leaderboard version');
-    }
-    let page = parts.reduce((a, b) => a.page.version > b.page.version ? a : b).page;
-    if (!offsets || page.people == null) return { board: page, refreshed: force };
-    // A prefetch can cross a publication boundary. Replace the viewport and
-    // the next page together, without fetching intermediate pages.
-    if (page.version > held.version && visible) {
-      const missing = visible.filter(offset => offset < page.people && !requested.includes(offset));
-      if (missing.length) {
-        try {
-          const blocks = await Promise.all(missing.map(fetchPart));
-          for (const block of blocks) {
-            if (block.page.version < page.version && !force) block.page = await read(block.offset, true);
-            if (block.page.version > page.version) page = block.page;
+
+    // An append can reveal a new publication. Include only the visible blocks
+    // and retry each older block once, even if a retry advances the version.
+    let page = parts[0].page;
+    const allowRetry = !force || (held.version !== version && !hasRanking(held));
+    try {
+      for (;;) {
+        for (const part of parts) if (part.page.version > page.version) page = part.page;
+        if (page.version > held.version && visible) {
+          const missing = visible.filter(offset => offset < page.people && !parts.some(part => part.offset === offset));
+          if (missing.length) {
+            parts.push(...await Promise.all(missing.map(fetchPart)));
+            continue;
           }
-          if (blocks.some(block => block.page.version !== page.version)) throw new Error('Inconsistent viewport');
-          parts.push(...blocks);
-        } catch {
-          if (page.version > held.version) Object.assign(held, retired(held, page.version));
-          throw new Error('Visible ranking unavailable');
         }
+        const target = Math.max(held.version ?? 0, page.version ?? 0);
+        const stale = parts.filter(part => part.page.version < target);
+        if (!stale.length) break;
+        if (held.version > version && hasRanking(held) && page.version <= held.version) return { board: held, refreshed: true };
+        if (!allowRetry || stale.some(part => part.retried)) throw new Error('Older leaderboard version');
+        force = true;
+        await Promise.all(stale.map(async part => {
+          part.retried = true;
+          part.page = await read(part.offset, true);
+        }));
       }
+    } catch (error) {
+      if (page.version > held.version) Object.assign(held, retired(held, page.version));
+      throw error;
     }
-    if (page.version < held.version) throw new Error('Older leaderboard version');
+    if (!offsets || page.people == null) return { board: page, refreshed: force };
     const pages = new Map(held.version === page.version ? held.pages : []);
     for (const part of parts) {
-      if (part.page.version === page.version && (!part.offset || part.offset < page.people)) pages.set(part.offset, part.page.rows);
+      if (!part.offset || part.offset < page.people) pages.set(part.offset, part.page.rows);
     }
     const end = Math.min(Math.max(held.end || 0, ...requested.map(n => n + PAGE_SIZE)), Math.ceil(page.people / PAGE_SIZE) * PAGE_SIZE);
     const rows = pageRows(pages, end, page.people);
@@ -320,17 +316,6 @@
   }
 
   /**
-   * Older /people lists have no version. Between builds only removals
-   * change the population, so a smaller count is newer at the same time.
-   * @param {any} next @param {any} held
-   */
-  function publicationOrder(next, held) {
-    if (next.version !== undefined && held.version !== undefined) return next.version - held.version;
-    if (next.builtAt == null || held.builtAt == null) return NaN;
-    return next.builtAt - held.builtAt || held.people - next.people;
-  }
-
-  /**
    * Match the App's headline to the displayed list. A rank lookup failure
    * leaves the list usable unless Nearby proved it was superseded.
    * @param {any} board
@@ -345,12 +330,11 @@
     let mine;
     try {
       mine = await readNear(false);
-      const order = publicationOrder(mine, board);
-      if (canRetry && order > 0) {
+      if (canRetry && mine.version > board.version) {
         const refreshed = await refreshList();
-        if (publicationOrder(refreshed, board) >= 0) board = refreshed;
-      } else if (canRetry && order < 0) mine = await readNear(true);
-      if (mine.version !== undefined && publicationOrder(mine, board) === 0) {
+        if (refreshed.version >= board.version) board = refreshed;
+      } else if (canRetry && mine.version < board.version) mine = await readNear(true);
+      if (mine.version !== undefined && mine.version === board.version) {
         return { ...board, near: mine.rows, nearComplete: true };
       }
     } catch {
@@ -731,7 +715,7 @@
       const held = boards.get(key);
       if (more && (!held?.rows || held.done)) return;
       const offsets = paged ? (key === boardKey() ? currentPages() : [0]) : undefined;
-      const fresh = !force && !afterUpload && !held?.forceAfterLoad && hasRanking(held) && now() - held.at < STALE_MS
+      const fresh = !force && !afterUpload && held?.queued !== 'force' && hasRanking(held) && now() - held.at < STALE_MS
         && !(held.nearFailed && now() >= held.retryAt);
       const needed = fresh ? offsets?.filter(offset => !held.pages?.has(offset)) : offsets;
       if (!more && key === boardKey() && boardVisible()) scheduleRefresh();
@@ -740,8 +724,8 @@
         return;
       }
       if (held?.loading) {
-        if (force) held.forceAfterLoad = true;
-        else if (!more && held.loading === 'more') held.refreshAfterPage = true;
+        if (force) held.queued = 'force';
+        else if (!more && held.loading === 'more') held.queued ??= 'refresh';
         return;
       }
       if (afterUpload) {
@@ -750,14 +734,14 @@
       }
       const startedAt = now();
       const entry = held || { rows: null };
-      force ||= Boolean(entry.forceAfterLoad);
-      entry.forceAfterLoad = false;
+      force ||= entry.queued === 'force';
+      entry.queued = null;
       const previousVersion = entry.version;
       entry.loading = more ? 'more' : true;
       boards.set(key, entry);
       try {
         // Keep retries on the original selection if the reader changes tabs.
-        const query = { ...selection, following: following(), sharePending: more || (!held && !afterUpload) };
+        const query = { ...selection, following: following() };
         const get = (/** @type {boolean} */ refresh, target = query.scope, offset = 0) =>
           api.leaderboard('board', { ...query, scope: target, offset, refresh });
         const { board: next, refreshed } = await readBoardPage(entry, { more, force, offsets: needed, visible: offsets },
@@ -790,8 +774,8 @@
           if (board.nearPending) {
             // A separate rank must not hold up removals or a queued refresh.
             if (visible() && shown) paint();
-            if (entry.forceAfterLoad) {
-              Object.assign(board, { nearPending: false, nearFailed: true });
+            if (entry.queued === 'force') {
+              Object.assign(board, { near: [], nearPending: false, nearFailed: true });
               return loadBoard({ force: true }, selection);
             }
             const neighbours = (/** @type {boolean} */ bypass) => {
@@ -811,7 +795,7 @@
             const result = await withNearby(next, paged ? status.id : null, correctList, neighbours, !refreshed);
             const current = boards.get(key);
             if (session !== boardSession || !current || result.version < current.version) return;
-            if (publicationOrder(result, current) > 0) {
+            if (result.version > current.version) {
               // A newer visible range replaces the old list. Late page reads lose
               // ownership, while a pending first page can still return newer data.
               if (current !== board && !paged) return;
@@ -819,7 +803,7 @@
               if (!result.rows) Object.assign(board, retired(current, result.version));
               if (current.loading === true) {
                 board = Object.assign(current, board, { failed: result.failed, nearPending: false, nearFailed: result.nearFailed });
-              } else if (current.forceAfterLoad) entry.forceAfterLoad = true;
+              } else if (current.queued === 'force') entry.queued = 'force';
               publishBoard(key, place, board, startedAt);
             } else {
               if (current !== board || !board.nearPending) return;
@@ -843,16 +827,10 @@
         if (!(hasRanking(entry) && entry.version > previousVersion)) entry.failed = more && hasRanking(entry) ? 'more' : 'refresh';
       }
       if (key === boardKey() && page === 'board') paint();
-      if (entry.forceAfterLoad) {
-        entry.forceAfterLoad = false;
-        entry.refreshAfterPage = false;
-        await loadBoard({ force: true }, selection);
-        return;
-      }
-      if (more && held.refreshAfterPage && key === boardKey() && page === 'board') {
-        held.refreshAfterPage = false;
-        resumeBoard();
-      }
+      const queued = entry.queued;
+      entry.queued = null;
+      if (queued === 'force') return loadBoard({ force: true }, selection);
+      if (queued === 'refresh' && key === boardKey() && boardVisible()) resumeBoard();
       lookAgainSoon();
     }
 
@@ -872,16 +850,21 @@
     function lookAgainSoon() {
       const board = boards.get(boardKey());
       const builtAt = board?.builtAt || 0;
-      if ((!boardVisible() && !viewingSelf()) || board?.loading
+      const profile = viewingSelf();
+      // A background list can publish while the open profile still shows
+      // pre-upload figures. Only a read of the visible view counts.
+      const current = profile ? Math.min(person.at || 0, builtAt) : builtAt;
+      if ((!profile && (!boardVisible() || board?.loading))
         || status.phase !== 'joined' || status.status !== 'ok' || !status.lastUploadAt
-        || builtAt >= status.lastUploadAt || now() - status.lastUploadAt >= REFRESH_MS) return;
+        || current >= status.lastUploadAt || now() - status.lastUploadAt >= REFRESH_MS) return;
       if (checkedUpload === status.lastUploadAt) return;
       // A second batch can arrive in the five-second grace period. Check the
       // first publication on time, then schedule the next from the new board.
       if (pendingUpload <= builtAt || now() - pendingUpload >= STALE_MS + RETRY_MS) pendingUpload = status.lastUploadAt;
-      const intervals = Math.floor((pendingUpload - builtAt) / STALE_MS) + 1;
-      const untilCheck = builtAt + intervals * STALE_MS + RETRY_MS - now();
-      scheduleRefresh(builtAt && untilCheck > 0 ? untilCheck : RANKING_SOON_MS, () => {
+      const intervals = Math.max(0, Math.floor((pendingUpload - builtAt) / STALE_MS) + 1);
+      const publication = builtAt ? builtAt + intervals * STALE_MS : pendingUpload + STALE_MS;
+      const delay = publication + RETRY_MS - now();
+      scheduleRefresh(delay > 0 ? delay : RANKING_SOON_MS, () => {
         if (viewingSelf()) refreshPerson({ afterUpload: true });
         else if (boardVisible()) void loadBoard({ afterUpload: true });
       });
@@ -1146,37 +1129,41 @@
       refreshPerson();
     }
 
-    function refreshPerson({ force = false, afterUpload = false } = {}) {
+    async function refreshPerson({ force = false, afterUpload = false } = {}) {
       if (!windowVisible()) return;
       scheduleRefresh();
       const asked = person;
-      if (afterUpload && asked.loading) {
-        asked.afterUpload = true;
+      if (asked.loading) {
+        if (afterUpload) asked.queued = 'upload';
+        else if (force) asked.queued ??= 'force';
+        else if (viewingSelf()) lookAgainSoon();
         return;
       }
       if (afterUpload) {
         checkedUpload = pendingUpload;
         pendingUpload = 0;
       }
+      const refresh = force || afterUpload;
+      const fresh = !refresh && asked.detail && now() - asked.at < STALE_MS;
+      if (!fresh) asked.at = now();
       if (viewingSelf()) lookAgainSoon();
-      if (asked.loading || (!force && !afterUpload && asked.detail && now() - asked.at < STALE_MS)) return;
+      if (fresh) return;
+
       asked.loading = true;
-      const row = asked.row;
-      asked.at = now();
-      api.leaderboard('person', row.id).then((/** @type {any} */ detail) => {
-        if (detail?.id === row.id) Object.assign(asked, { detail, failed: false });
+      try {
+        const detail = await api.leaderboard('person', asked.row.id, refresh);
+        if (detail?.id === asked.row.id) Object.assign(asked, { detail, failed: false });
         else asked.failed = true;
-      }, () => { asked.failed = true; })
-        .then(() => {
-          asked.loading = false;
-          if (person !== asked) return;
-          if (asked.afterUpload && viewingSelf()) {
-            asked.afterUpload = false;
-            refreshPerson({ afterUpload: true });
-          }
-          if (float?.open) paintPerson();
-          else if (page === 'person') paint();
-        });
+      } catch {
+        asked.failed = true;
+      }
+      asked.loading = false;
+      if (person !== asked || (page !== 'person' && !float?.open)) return;
+      if (float?.open) paintPerson();
+      else paint();
+      const queued = asked.queued;
+      asked.queued = null;
+      if (queued) void refreshPerson({ force: true, afterUpload: queued === 'upload' && viewingSelf() });
     }
 
     function openFloat() {
