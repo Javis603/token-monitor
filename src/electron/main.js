@@ -1165,26 +1165,29 @@ let screenUiSuspended = false;
 const pendingDockTrims = new Set();
 
 function supportsMainWindowHibernate() {
-  // Windows uses a separate opt-in for its retained WebContentsView.
+  // Windows releases its retained WebContentsView only for a static tray icon.
   return process.platform === 'darwin' || process.platform === 'linux';
 }
 
 function windowsTrayHibernateEnabled() {
-  return process.platform === 'win32' && settings?.windowsTrayHibernate === true
-    && settings.trayMode && Boolean(tray) && settings.trayContent === 'icon'
+  return process.platform === 'win32' && settings?.trayMode && Boolean(tray) && settings.trayContent === 'icon'
     && !floatingBubbleState.collapsed && !rendererHiddenStatsNeeded();
 }
 
-function windowsTrayHibernateBlocked(win) {
-  if (mainWindowPopoverReveal?.requested || BaseWindow.getAllWindows().some(window => window !== win)) return true;
+function mainWindowHibernateBlocked(win) {
   const contents = win.webContents;
+  if (mainWindowPopoverReveal?.requested || pluginRuntime?.hasPendingRendererLifecycle(contents)) return true;
+  if (process.platform !== 'win32') {
+    return hasDependentAppWindow() || (rendererHiddenStatsNeeded() && !cachedTrayLayoutIcon());
+  }
+  if (BaseWindow.getAllWindows().some(window => window !== win)) return true;
   const pid = contents.getOSProcessId();
   // Closing this owner should actually release the renderer.
-  return pid <= 0 || pluginRuntime?.hasPendingRendererLifecycle(contents)
-    || webContents.getAllWebContents().some(other => other !== contents && other.getOSProcessId() === pid);
+  return pid <= 0 || webContents.getAllWebContents().some(other => other !== contents && other.getOSProcessId() === pid);
 }
 
-async function windowsTrayRendererCanClose(contents) {
+// Only the page knows about open editors and drafts. No answer keeps it alive.
+async function widgetCanHibernate(contents) {
   let deadline;
   try {
     const timeout = new Promise(resolve => {
@@ -1340,36 +1343,31 @@ function scheduleHiddenWindowsTrayHibernate() {
 }
 
 function scheduleMainWindowHibernate(win) {
-  if (win !== mainWindow || mainWindowHibernateTimer || !settings?.trayMode || quitRequested
-    || screenUiSuspended || (!supportsMainWindowHibernate() && !windowsTrayHibernateEnabled())) return;
-  const stillHidden = () => win === mainWindow && !win.isDestroyed() && !win.isVisible()
-    && !quitRequested && settings?.trayMode;
+  const eligible = () => win === mainWindow && settings?.trayMode && !quitRequested
+    && (supportsMainWindowHibernate() || windowsTrayHibernateEnabled());
+  if (mainWindowHibernateTimer || screenUiSuspended || !eligible()) return;
+  const canAttempt = () => eligible() && !win.isDestroyed() && !win.isVisible();
   const retry = () => {
     mainWindowHibernateTimer = setTimeout(attempt, MAIN_WINDOW_HIBERNATE_RETRY_MS);
     mainWindowHibernateTimer.unref();
   };
-  const attempt = () => {
+  const attempt = async () => {
     const timer = mainWindowHibernateTimer;
     mainWindowHibernateTimer = null;
-    if (!stillHidden()) return;
-    if (process.platform === 'win32') {
-      if (!windowsTrayHibernateEnabled()) return;
-      if (windowsTrayHibernateBlocked(win)) return retry();
-      // Keep the timer identity until the renderer replies. A reveal or host
-      // replacement cancels this attempt even if the window hides again.
-      mainWindowHibernateTimer = timer;
-      return windowsTrayRendererCanClose(win.webContents).then(ready => {
-        if (mainWindowHibernateTimer !== timer) return;
-        mainWindowHibernateTimer = null;
-        if (!stillHidden() || !windowsTrayHibernateEnabled()) return;
-        if (!ready || windowsTrayHibernateBlocked(win)) return retry();
-        hibernateMainWindow();
-      });
-    }
-    const needsRenderer = rendererHiddenStatsNeeded();
-    const cached = needsRenderer && cachedTrayLayoutIcon();
-    if ((needsRenderer && !cached) || hasDependentAppWindow()) return retry();
+    if (!canAttempt()) return;
+    // Blockers such as a generated tray icon or dependent window can clear
+    // later; keep retrying instead of dropping the only hibernation attempt.
+    if (mainWindowHibernateBlocked(win)) return retry();
+    // Keep the timer identity until the renderer replies. A reveal or host
+    // replacement cancels this attempt even if the window hides again.
+    mainWindowHibernateTimer = timer;
+    const ready = await widgetCanHibernate(win.webContents);
+    if (mainWindowHibernateTimer !== timer) return;
+    mainWindowHibernateTimer = null;
+    if (!canAttempt()) return;
+    if (!ready || mainWindowHibernateBlocked(win)) return retry();
     // The renderer may still be composing the last stats update.
+    const cached = rendererHiddenStatsNeeded() && cachedTrayLayoutIcon();
     if (cached) {
       providerTrayIcons.custom = cached;
       updateTrayDisplay();

@@ -92,12 +92,12 @@ function save(patch, options) {
   return run;
 }
 
-test('a committed Windows idle-release setting checks the already hidden tray', () => {
-  const run = fixture({ platform: 'win32', initial: { trayMode: true, trayContent: 'icon' } });
-  let enabled;
-  run.context.scheduleHiddenWindowsTrayHibernate = () => { enabled = run.context.settings.windowsTrayHibernate; };
-  run.commit({ windowsTrayHibernate: true });
-  assert.equal(enabled, true);
+test('committing Icon only checks the already hidden Windows tray for idle release', () => {
+  const run = fixture({ platform: 'win32', initial: { trayMode: true, trayContent: 'bars' } });
+  let content;
+  run.context.scheduleHiddenWindowsTrayHibernate = () => { content = run.context.settings.trayContent; };
+  run.commit({ trayContent: 'icon' });
+  assert.equal(content, 'icon');
 });
 
 const push = ['binding', 'project', 'history', 'sync', 'dockHistory', 'main.settings:push', 'dashboard.settings:push'];
