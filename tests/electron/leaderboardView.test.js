@@ -2034,6 +2034,30 @@ test('today and this week leave out the rank line, which only a longer period ha
   }
 });
 
+test('the widget offers every period the Dashboard does and marks the one shown', async (t) => {
+  const renderer = path.join(__dirname, '../../src/electron/renderer');
+  const read = file => fs.readFileSync(path.join(renderer, file), 'utf8');
+  const scopesIn = (file, id) => [...read(file).split(`id="${id}"`)[1].split(/<\/(?:nav|div)>/)[0].matchAll(/data-scope="(\w+)"/g)].map(match => match[1]);
+  const scopes = scopesIn('index.html', 'leaderboardScopeTabs');
+  assert.deepEqual(scopes, ['day', 'week', 'month', 'all']);
+  assert.deepEqual(scopesIn('dashboard/dashboard.html', 'leaderboardPeriods'), scopes);
+  assert.match(read('styles.css'), new RegExp(`\\.leaderboard-scope-tabs \\{ --period-count: ${scopes.length}; \\}`));
+  const page = await openBoard(t);
+  const buttons = scopes.map(scope => Object.assign(page.document.createElement('button'), { dataset: { scope } }));
+  page.tabs.querySelectorAll = () => buttons;
+  let index;
+  page.tabs.style.setProperty = (name, value) => { if (name === '--period-index') index = value; };
+  const periods = [];
+  page.respond = ({ rows, query }) => { periods.push(query.period); return { version: 2, builtAt: page.time, rows, people: 1, tokens: 1, cost: 1 }; };
+  for (const [position, scope] of scopes.entries()) {
+    page.tabs.fire('click', { target: { closest: () => buttons[position] } });
+    await page.settle();
+    assert.equal(index, String(position), scope);
+    assert.deepEqual(buttons.map(button => button.getAttribute('aria-pressed')), scopes.map(other => String(other === scope)));
+  }
+  assert.ok(periods.includes('week'));
+});
+
 test('the headline gives the distance to the place above, or below for first place', async (t) => {
   for (const [me, people, line] of [[1, 1, ''], [1, 3, 'en:leaderboard.lead 1 short 2'], [3, 3, 'en:leaderboard.gap 1 short 2']]) {
     const { headline } = await openBoard(t, { me, people });

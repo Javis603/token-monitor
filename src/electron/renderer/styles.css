@@ -4586,8 +4586,8 @@ input.tm-ui-input:focus,
   background: transparent;
   box-shadow: none;
 }
-.custom-period-tabs { container-type: inline-size; }
-.custom-period-tabs > .tab {
+:is(.custom-period-tabs, .leaderboard-scope-tabs) { container-type: inline-size; }
+:is(.custom-period-tabs, .leaderboard-scope-tabs) > .tab {
   min-width: 0;
   padding-inline: 0;
   white-space: nowrap;
@@ -11306,6 +11306,8 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .shell.leaderboard-mode .title-controls > #periodTabs,
 .shell.leaderboard-mode :is(.live-token-rate, .live-token-rate-card),
 .leaderboard-scope-tabs { display: none; }
+.leaderboard-scope-tabs { --period-count: 4; }
+.shell.leaderboard-mode:not(.leaderboard-subpage) .title-controls { flex-basis: 176px; max-width: calc(100% - 44px); }
 .shell.leaderboard-mode:not(.leaderboard-subpage) .title-controls > .leaderboard-scope-tabs { display: grid; }
 .subscription-scope-tabs { display: none; }
 .shell.subscriptions-mode:not(.plugin-page-mode) .title-controls > .subscription-scope-tabs { display: grid; }
