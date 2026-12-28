@@ -135,6 +135,30 @@ for (const [provider, source, sourceDetail, settingsKey] of [
   });
 }
 
+test('a paused Codex account needs a fresh successful system reading to show connected', async () => {
+  const live = { provider: 'codex', source: 'oauth', sourceDeviceId: 'local', accountKey: 'same-account', status: 'ok' };
+  const readings = [live];
+  const h = harness('codex', {}, { localDeviceId: 'local' }, readings);
+  h.settings.codexManagedAccounts = [{ id: 'saved', accountKey: live.accountKey, enabled: false }];
+  await h.render();
+  assert.equal(headerStatus.codex(h), '1/1');
+
+  for (const [scenario, patch] of [
+    ['stale', { stale: true }], ['rate-limited', { status: 'rateLimited' }],
+    ['unauthorized', { status: 'unauthorized' }], ['unavailable', { status: 'unavailable' }]
+  ]) {
+    readings[0] = { ...live, ...patch };
+    h.owner.refreshReadings();
+    const row = h.document.root.querySelector('.slot-row');
+    assert.equal(row.querySelector('.slot-status').textContent, 'settings.slots.paused', scenario);
+    assert.equal(headerStatus.codex(h), '0/1', scenario);
+  }
+
+  readings[0] = live;
+  h.owner.refreshReadings();
+  assert.equal(headerStatus.codex(h), '1/1');
+});
+
 test('WorkBuddy does not count a failed desktop probe without an account identity', async () => {
   const readings = [{ provider: 'workbuddy', source: 'local', sourceDetail: 'app', status: 'unauthorized',
     accountKey: 'sha256:6ff2121c4f5c0196427ef836a66871994d1208557ff71d282c5ada1964378185' }];

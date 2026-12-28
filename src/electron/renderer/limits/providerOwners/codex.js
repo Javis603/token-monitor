@@ -110,7 +110,8 @@ function codexAccountsWithObservations(saved, localDeviceId) {
     if (account.enabled !== false) return account;
     // Pausing a saved login leaves the independently signed-in system account live.
     const observation = window.TokenMonitorLegacyAccountList.readingFor(account, live);
-    return observation ? { ...account, enabled: true, managedEnabled: false, observation } : account;
+    if (observation?.status !== 'ok' || observation.stale) return account;
+    return { ...account, enabled: true, managedEnabled: false, observation };
   }), ...automatic];
 }
 
