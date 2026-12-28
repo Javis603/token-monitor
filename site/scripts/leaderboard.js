@@ -266,10 +266,7 @@ async function loadList({ more = false, of = state, force = false } = {}) {
         }
         for (const scope of SCOPES) {
           const siblingKey = listKey({ ...of, scope });
-          const other = lists.get(siblingKey);
-          if (other !== entry && view.invalidateOlder(other, next.version)
-            && siblingKey === listKey()) {
-            if (other.loading === "more") lists.set(siblingKey, { version: next.version, rows: null });
+          if (siblingKey !== key && view.invalidateOlder(lists, siblingKey, next.version) && siblingKey === listKey()) {
             paintRows();
             if (!document.hidden && !state.user) void loadList();
           }
@@ -586,7 +583,7 @@ function paintRows() {
   holder.classList.toggle("is-loading", !list?.rows && !list?.failed);
   if (!list?.rows || (list.failed && !list.rows.length)) {
     if (list?.failed) holder.replaceChildren(unavailable(() => void loadList()));
-    else if (list?.version !== undefined || !holder.childElementCount) holder.replaceChildren(...ghostRows());
+    else holder.replaceChildren(...ghostRows());
     painted = { key: "", rows: 0, at: 0 };
   } else {
     const appending = painted.key === signature && painted.at === list.at;

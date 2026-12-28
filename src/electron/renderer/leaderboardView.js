@@ -203,16 +203,17 @@
   }
 
   /** A newer scope invalidates a cached list even when the build time is unchanged.
-   * @param {any} list @param {number} version
+   * @param {Map<string, any>} lists @param {string} key @param {number | undefined} version
    */
-  function invalidateOlder(list, version) {
-    if (list && (list.version ?? 0) < version) {
-      const hadRows = Boolean(list.rows);
-      // Keep the latest known version, never the rows of an older one.
-      Object.assign(list, { version, rows: null, near: [], end: 0, at: 0 });
-      return hadRows;
-    }
-    return false;
+  function invalidateOlder(lists, key, version) {
+    const list = lists.get(key);
+    if (!list || version === undefined || (list.version ?? 0) >= version) return false;
+    const hadRows = Boolean(list.rows);
+    Object.assign(list, { version, rows: null, near: [], end: 0, at: 0 });
+    // Retire pagination even on an inactive tab. A queued manual refresh belongs
+    // to the list, not to the page request that just lost ownership.
+    if (list.loading === 'more') lists.set(key, { version, rows: null, forceAfterLoad: list.forceAfterLoad });
+    return hadRows;
   }
 
   /**
@@ -226,6 +227,7 @@
     const offset = more ? held.end : 0;
     const version = held.version;
     let page = await read(offset, force);
+    if (more && !held.rows) return { board: held, refreshed: force };
     if (!force && page.version < held.version && (!held.rows || held.version === version)) {
       force = true;
       page = await read(offset, true);
@@ -517,6 +519,7 @@
     let boardScroll = 0;
     const boardVisible = () => shown && page === 'board' && !float?.open && !document.hidden && (options.isWindowVisible?.() ?? true);
     let checkedUpload = 0;
+    let uploadRetryAt = 0;
     /** @type {{ parts: any, line: string, rank: number } | null} The open headline; it stays in place so its number can roll. */
     let standing = null;
     let lastRank = 0;
@@ -651,6 +654,7 @@
       // A late correction must not cross a sign-out, even for the same id.
       boardSession++;
       checkedUpload = 0;
+      uploadRetryAt = 0;
       boards.clear();
       near.clear();
     }
@@ -663,10 +667,9 @@
       boards.set(key, board);
       for (const [other, sibling] of boards) {
         if (other === key || !other.startsWith(`${place}|`)) continue;
-        const invalidated = invalidateOlder(sibling, board.version);
+        const invalidated = invalidateOlder(boards, other, board.version);
         if (invalidated && other === boardKey() && page === 'board') {
           // A late response from another tab retired the visible pagination sentinel.
-          if (sibling.loading === 'more') boards.set(other, { version: board.version, rows: null });
           paint();
           if (boardVisible() && (scope !== 'near' || key !== `${place}|all` || !board.nearComplete)) void loadBoard();
         }
@@ -697,9 +700,14 @@
         return;
       }
       const upload = afterUpload && checkedUpload !== status.lastUploadAt ? status.lastUploadAt : 0;
-      if (upload) checkedUpload = upload;
+      if (afterUpload) {
+        checkedUpload = status.lastUploadAt;
+        uploadRetryAt = 0;
+      }
       const startedAt = now();
       const entry = held || { rows: null };
+      force ||= Boolean(entry.forceAfterLoad);
+      entry.forceAfterLoad = false;
       const previousVersion = entry.version;
       entry.loading = more ? 'more' : true;
       boards.set(key, entry);
@@ -714,8 +722,9 @@
         // A shared read dispatched by another window may predate publication.
         // Give it one ordinary retry without polling a delayed build.
         if (upload && upload === status.lastUploadAt && next.builtAt < upload
-          && next.cache?.dispatchedAt < startedAt && key === boardKey() && boardVisible()) {
-          scheduleUploadCheck(RETRY_MS);
+          && next.cache?.dispatchedAt < startedAt) {
+          uploadRetryAt = now() + RETRY_MS;
+          if (key === boardKey() && boardVisible()) scheduleUploadCheck(RETRY_MS);
         }
         if (entry.rows) entry.failed = false;
         if (next === entry || next.version < entry.version) entry.loading = false;
@@ -821,7 +830,12 @@
       const builtAt = board?.builtAt || 0;
       if (!boardVisible() || readingOn() || board?.loading
         || status.phase !== 'joined' || status.status !== 'ok' || !status.lastUploadAt
-        || checkedUpload === status.lastUploadAt || builtAt >= status.lastUploadAt || now() - status.lastUploadAt >= REFRESH_MS) return;
+        || builtAt >= status.lastUploadAt || now() - status.lastUploadAt >= REFRESH_MS) return;
+      if (checkedUpload === status.lastUploadAt) {
+        // A return to the window resets the periodic timer, not the retry deadline.
+        if (uploadRetryAt) scheduleUploadCheck(Math.max(0, uploadRetryAt - now()));
+        return;
+      }
       // The displayed build can be several publication intervals old.
       const intervals = Math.floor((status.lastUploadAt - builtAt) / STALE_MS) + 1;
       const untilBuild = builtAt ? builtAt + intervals * STALE_MS - now() : 0;

@@ -724,6 +724,29 @@ test('a late Following response refreshes the visible All list and restores pagi
   assert.equal(page.rows().length, 99);
 });
 
+test('a late Following result keeps the manual refresh queued during All pagination', async t => {
+  const page = await openBoard(t, { me: 10 });
+  const following = Promise.withResolvers();
+  const more = Promise.withResolvers();
+  page.respond = async ({ scope, offset, refresh, rows }) => {
+    if (scope === 'following') await following.promise;
+    if (offset) await more.promise;
+    return { version: refresh ? 4 : 3, builtAt: page.time, people: 120, rows: refresh ? rows.slice(1) : rows };
+  };
+  const select = index => page.panel.querySelector('.leaderboard-scopes').children[index].fire('click');
+  select(2);
+  select(0);
+  await page.scrollOn();
+  await page.view.refresh();
+  following.resolve();
+  await page.settle();
+  assert.match(page.rows()[0].textContent, /dev-2/);
+  more.resolve();
+  await page.settle();
+  assert.match(page.rows()[0].textContent, /dev-2/);
+  assert.deepEqual(page.reads.filter(([scope]) => scope === 'all'), [['all', false], ['all', false], ['all', true]]);
+});
+
 test('a hidden window retires outdated rows but waits until visible to reload', async t => {
   const page = await openBoard(t, { me: 10 });
   const pending = Promise.withResolvers();
@@ -1099,6 +1122,27 @@ test('a post-upload check sharing a pre-publication read recovers after five sec
   assert.match(page.rows()[0].textContent, /dev-2/);
   await tick(60_000);
   assert.deepEqual(page.reads, [['all', false], ['all', false], ['all', false]]);
+});
+
+test('returning to the window does not postpone a shared upload retry', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 2, age: 50_000 });
+  const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
+  const uploaded = page.time;
+  page.push({ available: true, phase: 'joined', id: 2, status: 'ok', lastUploadAt: uploaded, excluded: [] });
+  page.respond = ({ rows }) => ({ version: 2, builtAt: uploaded - 50_000, cache: { dispatchedAt: uploaded + 9_000 }, rows, people: 120 });
+  await tick(15_000);
+  await tick(1_000);
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  await page.settle();
+  const before = page.reads.length;
+  page.respond = ({ rows }) => ({ version: 3, builtAt: uploaded + 10_000, rows: rows.slice(1), people: 119 });
+  await tick(3_999);
+  assert.equal(page.reads.length, before);
+  await tick(1);
+  assert.match(page.rows()[0].textContent, /dev-2/);
+  await tick(60_000);
+  assert.equal(page.reads.length, before + 1);
 });
 
 test('one upload only checks once even if publication is delayed', async t => {

@@ -291,6 +291,35 @@ test("leaving a deep website list open never polls or collapses it", async t => 
   assert.equal(api.current().version, version);
 });
 
+test("a retired website page cannot restore an older list after switching scopes", async () => {
+  const intermediate = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  let version = 2;
+  const response = v => Response.json({ version: v, builtAt: Date.now(), people: 300, rows: [{ id: v }] });
+  const api = rankingFixture(query => {
+    if (version === 3 && Number(query.get("offset")) === 50) {
+      started.resolve();
+      return intermediate.promise;
+    }
+    return response(version);
+  }, 10);
+  await api.loadList();
+  await api.loadList({ more: true });
+  version = 3;
+  const more = api.loadList({ more: true });
+  await started.promise;
+  version = 4;
+  api.state.scope = "near";
+  await api.loadList({ force: true });
+  intermediate.resolve(response(3));
+  await more;
+  api.state.scope = "all";
+  assert.equal(api.current().version, 4);
+  assert.equal(api.current().rows, null);
+  await api.loadList();
+  assert.equal(api.current().rows[0].id, 4);
+});
+
 test("a website reader keeps their place across a publication on page three", async () => {
   const reads = [];
   let version = 1;
