@@ -389,3 +389,21 @@ test('Dots visibility delegates to the active producer without stopping it', asy
   runtime.stop();
   assert.equal(await runtime.setCodexDotsVisible(true), false);
 });
+
+test('mixed sink and observer share read-only periods only when both explicitly opt in', () => {
+  const observed = [];
+  const sunk = [];
+  const { limitsDeps, runtime, usageOptions } = harness({
+    readOnlyPeriods: true,
+    onRecord: record => observed.push(record),
+    sink: { readOnlyPeriods: true, enqueue: record => sunk.push(record) }
+  });
+  usageOptions.onUpdate({ updatedAt: 't1', today: { totalTokens: 5 }, month: { totalTokens: 5 }, allTime: { totalTokens: 5 } }, 'startup');
+  limitsDeps.onUpdate({ updatedAt: 'l1', providers: [] });
+  assert.equal(observed.length, 2);
+  assert.equal(sunk.length, 2);
+  assert.equal(observed[1].today, observed[0].today);
+  assert.equal(sunk[1].today, sunk[0].today);
+  assert.ok(Object.isFrozen(observed[0].today));
+  runtime.stop();
+});

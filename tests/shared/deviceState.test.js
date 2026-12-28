@@ -280,3 +280,105 @@ test('rejects stale epoch updates and stops publishing synchronously', () => {
   assert.equal(state.updateUsage(usage(), 'late', { epoch: 4 }), null);
   assert.equal(emitted.length, 1);
 });
+
+test('readOnlyPeriods shares history and reuses unchanged frozen rows on in-process updates', () => {
+  const mkSession = (id, tokens, extra = {}) => ({
+    client: 'codex',
+    sessionId: id,
+    totalTokens: tokens,
+    modelTokenComponents: Object.assign(Object.create(null), { 'gpt-5': { totalTokens: tokens } }),
+    ...extra
+  });
+  const mkSummary = (todayTokens, extraSessions = {}) => ({
+    updatedAt: `2026-10-31T10:00:0${todayTokens % 10}.000Z`,
+    today: {
+      totalTokens: todayTokens + 10,
+      sessions: {
+        'codex:active': mkSession('active', todayTokens),
+        'codex:stable': mkSession('stable', 10),
+        ...extraSessions
+      }
+    },
+    month: {
+      totalTokens: todayTokens + 100,
+      sessions: {
+        'codex:active': mkSession('active', todayTokens),
+        'codex:stable': mkSession('stable', 100)
+      }
+    },
+    allTime: {
+      totalTokens: todayTokens + 100,
+      sessions: {
+        'codex:active': mkSession('active', todayTokens),
+        'codex:stable': mkSession('stable', 100)
+      }
+    },
+    dailySessionPeriods: {
+      '2026-10-30': { totalTokens: 50, sessions: { 'codex:past': mkSession('past', 50) } },
+      '2026-10-31': { totalTokens: todayTokens + 10, sessions: { 'codex:active': mkSession('active', todayTokens), 'codex:stable': mkSession('stable', 10) } }
+    },
+    history: {
+      daily: [{ date: '2026-10-30', tokens: 50 }],
+      monthly: [],
+      summary: { activeDays: 1 }
+    }
+  });
+
+  const state = createDeviceState({ readOnlyPeriods: true });
+  const firstInput = mkSummary(10);
+  const first = state.updateUsage(firstInput, 'startup');
+  assert.ok(Object.isFrozen(first.history));
+  assert.ok(Object.isFrozen(first.history.daily[0]));
+  assert.equal(Object.getPrototypeOf(first.today.sessions['codex:stable'].modelTokenComponents), null);
+
+  // Caller mutating the original input cannot reach the published record.
+  firstInput.today.sessions['codex:stable'].totalTokens = 999;
+  firstInput.history.daily[0].tokens = 999;
+  assert.equal(first.today.sessions['codex:stable'].totalTokens, 10);
+  assert.equal(first.history.daily[0].tokens, 50);
+
+  // Limits publish reuses frozen periods, daily ranges, and history directly.
+  const afterLimits = state.updateLimits(limits(), 'limits');
+  assert.equal(afterLimits.today, first.today);
+  assert.equal(afterLimits.history, first.history);
+  assert.equal(afterLimits.dailySessionPeriods, first.dailySessionPeriods);
+
+  // Next in-process usage update reuses unchanged frozen rows and past days,
+  // clones changed rows, and still filters Reasonix synthetic sessions.
+  const secondInput = mkSummary(15, { 'reasonix:synthetic': { client: 'reasonix', sessionId: 'synthetic', totalTokens: 5 } });
+  const second = state.updateUsage(secondInput, 'watch');
+  assert.equal(second.today.sessions['codex:stable'], first.today.sessions['codex:stable']);
+  assert.notEqual(second.today.sessions['codex:active'], first.today.sessions['codex:active']);
+  assert.equal(second.today.sessions['codex:active'].totalTokens, 15);
+  assert.equal(Object.hasOwn(second.today.sessions, 'reasonix:synthetic'), false);
+  assert.equal(second.dailySessionPeriods['2026-10-30'], first.dailySessionPeriods['2026-10-30']);
+  assert.notEqual(second.dailySessionPeriods['2026-10-31'], first.dailySessionPeriods['2026-10-31']);
+  assert.equal(second.dailySessionPeriods['2026-10-31'].sessions['codex:stable'], first.dailySessionPeriods['2026-10-31'].sessions['codex:stable']);
+  assert.equal(second.history, first.history);
+
+  // Property-order and prototype differences prevent false row reuse.
+  const reordered = mkSummary(15);
+  const { totalTokens, ...rest } = reordered.allTime.sessions['codex:stable'];
+  reordered.allTime.sessions['codex:stable'] = { totalTokens, ...rest };
+  reordered.month.sessions['codex:stable'].modelTokenComponents = { 'gpt-5': { totalTokens: 100 } };
+  const third = state.updateUsage(reordered, 'watch');
+  assert.notEqual(third.allTime.sessions['codex:stable'], second.allTime.sessions['codex:stable']);
+  assert.deepEqual(Object.keys(third.allTime.sessions['codex:stable']), Object.keys(reordered.allTime.sessions['codex:stable']));
+  assert.equal(Object.getPrototypeOf(third.month.sessions['codex:stable'].modelTokenComponents), Object.prototype);
+
+  // getSnapshot() remains detached and mutable even when usagePart is frozen.
+  const snapshot = state.getSnapshot();
+  snapshot.history.daily[0].tokens = 1234;
+  snapshot.today.sessions['codex:stable'].totalTokens = 1234;
+  assert.equal(second.history.daily[0].tokens, 50);
+  assert.equal(second.today.sessions['codex:stable'].totalTokens, 10);
+});
+
+test('deviceState defensive cloning handles cyclic metadata without overflowing the stack', () => {
+  const cyclic = { name: 'root' };
+  cyclic.self = cyclic;
+  const state = createDeviceState();
+  const record = state.updateUsage(usage('2026-07-21T01:00:00.000Z', { debugCyclic: cyclic }), 'startup');
+  assert.equal(record.debugCyclic.name, 'root');
+  assert.notEqual(record.debugCyclic, cyclic);
+});

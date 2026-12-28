@@ -11,7 +11,8 @@ const MAX_WAIT_MS = 3000;
  * @param {{
  *   enqueue: (value: RecordValue, revision?: number) => Promise<unknown>,
  *   flush: () => Promise<void>,
- *   stop: () => void
+ *   stop: () => void,
+ *   readOnlyPeriods?: boolean
  * }} sink
  * @param {Pick<typeof globalThis, 'setTimeout' | 'clearTimeout'>} [timers]
  */
@@ -68,6 +69,7 @@ function createLimitsUploadBatcher(sink, timers = globalThis) {
   }
 
   return {
+    ...(sink.readOnlyPeriods === true ? { readOnlyPeriods: true } : {}),
     enqueue,
     async flush() {
       await sendPending();
