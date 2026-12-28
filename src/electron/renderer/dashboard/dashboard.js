@@ -84,6 +84,7 @@ const els = {
   heatmapMetricControl: document.getElementById('dashHeatmapMetricControl'),
   visualBand: document.querySelector('.dash-visual-band'),
   topology: document.getElementById('dashTopology'),
+  topologyToggle: document.getElementById('dashTopologyToggle'),
   skylineStage: document.getElementById('dashSkylineStage'),
   skylineCanvasHost: document.getElementById('dashSkylineCanvasHost'),
   skylineToolLegend: document.getElementById('dashSkylineToolLegend'),
@@ -180,6 +181,7 @@ const state = {
   flowMode: 'sync',
   // What Live Flow draws from overview.topology, and how many idle sessions it reveals.
   flowView: null,
+  flowOpen: false,
   flowIdleLimit: 0,
   flowTooltipWarmUntil: 0,
   workspaceFlowOffsets: new Map(),
@@ -2951,30 +2953,37 @@ function topologyBranchHtml(ep, subagents, stagger) {
 }
 
 function topologyMoreHtml(graph, hiddenConversations) {
-  const { revealable, expanded } = graph.more;
+  const { revealable, running } = graph.more;
   const isSessionMode = graph.mode === 'sessions';
   // Agree with the column head, which leaves automated groups out, unless they are all that is left.
   const idleOnly = isSessionMode && hiddenConversations !== 0;
   const hidden = hiddenConversations || graph.more.hidden;
-  const fold = (action, label) => topologyFoldHtml({ kind: 'endpoint', id: 'more', port: 'end:more', action, label });
-  let html = '';
-  if (revealable > 0) {
-    html = fold('reveal', t(idleOnly ? 'dashboard.topology.moreIdle' : 'dashboard.topology.more', { count: hidden }));
-  } else if (hidden > 0 && isSessionMode) {
-    html = fold('list', t('dashboard.topology.moreInList', { count: hidden }));
+  const fold = (action, label, live = null) => topologyFoldHtml({ kind: 'endpoint', id: 'more', port: 'end:more', action, label, live });
+  if (running > 0) {
+    const edge = graph.hubToEnd.find((link) => link.to === 'more' && link.active);
+    return fold('open', t('dashboard.topology.moreRunning', { count: running }),
+      { accent: displayColor(edge?.color || '#6ab4f0'), phase: Number(edge?.flowPhase || 0) });
   }
-  if (expanded) {
-    // Beside a fold card it is a second control inside that card; alone it is the card.
-    const label = escapeHtml(t('dashboard.topology.showLess'));
-    html += `<button type="button" class="dash-topo-less" data-topo-more="less"${html ? ` aria-label="${label}"` : ''}>${html ? '' : `<span>${label}</span>`}<span class="topo-fold-chevron" aria-hidden="true"></span></button>`;
-  }
-  return html && `<div class="dash-topo-more${expanded ? ' is-expanded' : ''}">${html}</div>`;
+  if (revealable > 0) return fold('reveal', t(idleOnly ? 'dashboard.topology.moreIdle' : 'dashboard.topology.more', { count: hidden }));
+  return hidden > 0 && isSessionMode ? fold('list', t('dashboard.topology.moreInList', { count: hidden })) : '';
+}
+
+// On the edge of the frame: down for what its height holds back, up to close whatever is open.
+function renderTopologyToggle(more) {
+  const button = els.topologyToggle;
+  if (!button) return;
+  const expanded = Boolean(more?.expanded);
+  button.classList.toggle('hidden', !expanded && !more?.squeezed);
+  button.dataset.topoMore = expanded ? 'less' : 'open';
+  button.setAttribute('aria-expanded', String(expanded));
+  button.setAttribute('aria-label', t(expanded ? 'dashboard.topology.showLess' : 'dashboard.topology.showMore'));
 }
 
 function renderTopology(overview, revealed = false, cardRateSamples = {}) {
   if (!els.topology) return;
   if (!overview?.topology?.devices?.length) {
-    state.flowView = null;
+    Object.assign(state, { flowView: null, flowOpen: false, flowIdleLimit: 0 });
+    renderTopologyToggle(null);
     topologyResizeObserver?.disconnect();
     topologyResizeObserver = null;
     destroyTopologyBeams();
@@ -2982,8 +2991,13 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
     return;
   }
 
-  const graph = modelApi.buildTopologyFlowView(overview.topology, { idleLimit: state.flowIdleLimit, summed: state.flowView?.summed });
+  const graph = modelApi.buildTopologyFlowView(overview.topology, {
+    open: state.flowOpen, idleLimit: state.flowIdleLimit, summed: state.flowView?.summed
+  });
   state.flowView = graph;
+  // Once nothing needs the room, new work must not reopen the chart by itself.
+  if (!graph.more.expanded) Object.assign(state, { flowOpen: false, flowIdleLimit: 0 });
+  renderTopologyToggle(graph.more);
   const isSessionMode = graph.mode === 'sessions';
   // The subagent column narrows every card, so totals move under the name.
   const branched = graph.endToSub.length > 0;
@@ -3012,7 +3026,7 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
     const barColor = hasLiveFlow || d.liveTokPerSec > 0
       ? 'rgba(var(--overlay-rgb), 0.56)' : 'rgba(var(--overlay-rgb), 0.34)';
     const borderColor = colors.length ? `linear-gradient(180deg, transparent, ${colors.join(', ')}, transparent)` : '';
-    const cls = ['topo-node', 'topo-node--device', hasLiveFlow ? 'is-active' : '', stagger && d.flowPhase === null ? 'has-split-flow' : '', selected ? 'is-selected' : '', d.stale ? 'is-stale' : ''].filter(Boolean).join(' ');
+    const cls = ['topo-node', 'topo-node--device', hasLiveFlow ? 'is-active' : '', stagger && d.flowPhase === null ? 'has-split-flow' : '', d.compact ? 'is-compact' : '', selected ? 'is-selected' : '', d.stale ? 'is-stale' : ''].filter(Boolean).join(' ');
     const rateDeviceId = d.raw === null ? String(state.stats?.localDeviceId || 'local') : d.id;
     const rateSample = cardRateSamples[rateDeviceId];
     const rate = rateSample?.speed ?? d.liveTokPerSec;
@@ -3025,7 +3039,7 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
     return `<div class="${cls}" data-topo-kind="device" data-topo-id="${escapeHtml(d.id)}" data-key="device:${escapeHtml(d.id)}" data-node-accent="${accent}" data-flow-phase="${stagger ? Number(d.flowPhase || 0) : 0}" tabindex="0" role="button">`
       + `<div class="topo-node-top">`
       + `<span class="topo-node-ident"><span class="device-kind-icon device-kind-${escapeHtml(d.deviceKind)}" aria-hidden="true"></span><span class="topo-node-title">${escapeHtml(d.name)}</span></span>`
-      + (branched ? '' : `<span class="topo-node-val">${total}</span>`)
+      + (branched && !d.compact ? '' : `<span class="topo-node-val">${total}</span>`)
       + `</div>`
       + `<div class="topo-node-sub"><span class="topo-node-sub-text">${subLeft}</span><span>${branched ? total : escapeHtml(subRight)}</span></div>`
       + `<div class="topo-mini-bar"><div class="topo-mini-bar-fill" data-w="${shareScale}" data-c="${barColor}"></div></div>`
@@ -3314,6 +3328,7 @@ function renderActivity(overview, cardRateSamples) {
   const flowRevealed = isFlow && (lastRenderedTab === 'trends' || Boolean(els.topology?.classList.contains('hidden')));
   els.activityCol?.setAttribute('data-stage', state.stageView);
   els.topology?.classList.toggle('hidden', !isFlow);
+  if (!isFlow) renderTopologyToggle(null);
   els.heatmapMetricControl?.classList.toggle('hidden', isFlow);
 
   if (els.stageTitle) {
@@ -6374,7 +6389,7 @@ function previewTopologyNode(ev) {
   }, 350);
 }
 
-// Idle sessions unfold inside the flow a batch at a time.
+// Idle sessions unfold a batch at a time; opening the flow for running ones adds none.
 const TOPOLOGY_IDLE_BATCH = 12;
 
 function handleTopologyMore(more) {
@@ -6390,7 +6405,8 @@ function handleTopologyMore(more) {
     els.workPanel?.closest('.dash-work-col')?.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
     return;
   }
-  state.flowIdleLimit = action === 'less' ? 0 : state.flowIdleLimit + TOPOLOGY_IDLE_BATCH;
+  state.flowOpen = action !== 'less';
+  if (action !== 'open') state.flowIdleLimit = action === 'less' ? 0 : state.flowIdleLimit + TOPOLOGY_IDLE_BATCH;
   state.motion = 'update';
   render();
 }
@@ -6432,6 +6448,7 @@ els.velocityModels?.addEventListener('pointerleave', () => {
   if (activeHover?.kind === 'velocity') hideTooltip();
 });
 
+els.topologyToggle?.addEventListener('click', () => handleTopologyMore(els.topologyToggle));
 els.topology?.addEventListener('click', (ev) => {
   const more = ev.target.closest('[data-topo-more]');
   if (more) {

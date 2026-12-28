@@ -743,7 +743,7 @@ test('dashboard.js fetches history over IPC and renders both tabs', () => {
   assert.match(js, /topo-node--subagent/);
   assert.doesNotMatch(js, /topo-packet-core/);
   assert.doesNotMatch(js, /<animateMotion/);
-  // The stage grows with the flow; a hidden inner scroller would bury sessions.
+  // The model picks cards that fit; a hidden inner scroller would bury sessions.
   assert.doesNotMatch(css, /\.dash-topo-col(?:-list)?\s*\{[^}]*(?:max-height|overflow)/);
   assert.match(css, /\.has-bottom-fade/);
   assert.match(css, /\.dash-topo-beams/);
@@ -6253,12 +6253,38 @@ test('session focus rings stay inside the scrollable session list', () => {
   assert.ok(css.indexOf('.dash-work-list > .dash-session-row:focus-visible') > css.indexOf('.dash-drawer-member-row\n):focus-visible'));
 });
 
+test('the Live Flow arrow opens what the frame holds back and closes everything', () => {
+  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const button = { hidden: false, dataset: {}, setAttribute: (name, value) => { button[name] = value; },
+    classList: { toggle: (_name, on) => { button.hidden = on; } } };
+  const context = { els: { topologyToggle: button }, t: (key) => key };
+  vm.runInNewContext(js.slice(js.indexOf('function renderTopologyToggle('), js.indexOf('function renderTopology(overview')), context);
+  const show = (more) => {
+    context.renderTopologyToggle(more);
+    return button.hidden ? 'hidden' : [button.dataset.topoMore, button['aria-expanded'], button['aria-label'].split('.').pop()].join(' ');
+  };
+  assert.equal(show({ expanded: false, squeezed: true }), 'open false showMore');
+  assert.equal(show({ expanded: true, squeezed: false }), 'less true showLess', 'an opened flow can always be closed');
+  assert.equal(show({ expanded: false, squeezed: false }), 'hidden', 'folded idle sessions have their own card');
+  assert.equal(show(null), 'hidden', 'and the 2D and 3D views have no use for it');
+});
+
+test('an empty Live Flow closes, so later work does not reopen it', () => {
+  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const state = { flowOpen: true, flowIdleLimit: 12, flowView: {} };
+  const context = { state, els: { topology: {} }, topologyResizeObserver: null, t: (key) => key, escapeHtml: (text) => text,
+    renderTopologyToggle() {}, destroyTopologyBeams() {}, patchDashboardMarkup() {} };
+  vm.runInNewContext(js.slice(js.indexOf('function renderTopology(overview'), js.indexOf('\n}\n', js.indexOf('function renderTopology(overview')) + 3), context);
+  context.renderTopology({ topology: { devices: [] } });
+  assert.deepEqual({ ...state }, { flowOpen: false, flowIdleLimit: 0, flowView: null });
+});
+
 test('folded Live Flow cards open the parent details or unfold idle sessions in place', () => {
   const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
   const parent = { key: 'claude:a' };
   const opened = [];
   const context = {
-    state: { flowIdleLimit: 0, flowView: { endpoints: [{ id: 'codex:b', raw: {} }, { id: 'claude:a', raw: parent }] } },
+    state: { flowOpen: false, flowIdleLimit: 0, flowView: { endpoints: [{ id: 'codex:b', raw: {} }, { id: 'claude:a', raw: parent }] } },
     openDrawer: (request) => opened.push(request), render() {}
   };
   vm.runInNewContext(js.slice(js.indexOf('const TOPOLOGY_IDLE_BATCH'), js.indexOf('\nfunction leaveTopologyNode(')), context);
@@ -6267,9 +6293,12 @@ test('folded Live Flow cards open the parent details or unfold idle sessions in 
   assert.equal(opened.length, 1);
   assert.equal(opened[0].session, parent);
   assert.equal(context.state.flowIdleLimit, 0);
+  const flow = () => [context.state.flowOpen, context.state.flowIdleLimit];
+  press('open');
+  assert.deepEqual(flow(), [true, 0], 'opening for running sessions unfolds no idle ones');
   press('reveal', 'more');
-  assert.equal(context.state.flowIdleLimit, 12);
+  assert.deepEqual(flow(), [true, 12]);
   press('less');
-  assert.equal(context.state.flowIdleLimit, 0);
+  assert.deepEqual(flow(), [false, 0]);
   assert.equal(opened.length, 1);
 });
