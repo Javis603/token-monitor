@@ -275,13 +275,15 @@ async function loadList({ more = false, of = state, force = false } = {}) {
     const toolsKey = listKey({ ...of, view: "tools" });
     const tools = lists.get(toolsKey);
     const includeTools = offsets && key === listKey() && !more && !fresh && !tools?.loading && (!tools?.rows || startedAt - tools.at >= MIX_FRESH_MS);
+    if (includeTools) entry.loading = "withTools";
     const { board: next, refreshed } = await view.readBoardPage(entry, { more, force, offsets: needed, visible: offsets, reader: needsRank() ? id : 0 },
       (offset, refresh, includeRank) => fetchList(of, offset, refresh, signal, id, includeRank && !fresh && needsRank(), includeTools && offset === needed?.[0]));
     force = refreshed;
     if (lists.get(key) !== entry) return;
     const mix = next.toolMix;
     if (next !== entry && includeTools && mix?.builtAt && lists.get(toolsKey) === tools && !tools?.loading && mix.builtAt >= (tools?.builtAt ?? 0)) {
-      const at = view.boardFreshFrom({ builtAt: mix.builtAt, cache: next.cache }, startedAt, MIX_FRESH_MS);
+      // The response deadline protects the ranking. Tools publish separately.
+      const at = view.boardFreshFrom(mix, startedAt, MIX_FRESH_MS);
       lists.set(toolsKey, { ...mix, at, done: true });
     }
     if (!more || previousVersion !== next.version) {
@@ -295,12 +297,18 @@ async function loadList({ more = false, of = state, force = false } = {}) {
     }
     // A retired list can still hold an empty page map. Only All is paginated.
     if (!offsets) delete entry.pages;
-    Object.assign(entry, next);
+    // A same-version refresh can omit a neighbourhood whose visibility has changed.
+    Object.assign(entry, next, { around: next.around });
     if (entry.pages && entry.pages.size * PAGE_SIZE < entry.end) checkViewport();
   } catch {
     if (lists.get(key) !== entry) return;
     if (of.view === "people" && entry.version > previousVersion) updateSiblings(of, entry.version);
     entry.failed = more && view.hasRanking(entry) ? "more" : "refresh";
+  }
+  // Older Workers may omit the requested totals. The usual freshness check
+  // also handles a failed ranking read without fetching fresh totals twice.
+  if (entry.loading === "withTools" && !document.hidden && !state.user && key === listKey(everyone())) {
+    void loadList({ of: everyTool() });
   }
   entry.loading = false;
   if (key === listKey()) {
@@ -456,17 +464,11 @@ function refreshBoard() {
   if (state.user || document.hidden) return stopRefresh();
   scheduleRefresh();
   const key = listKey();
-  const current = loadList();
-  if (key !== listKey(everyone())) {
-    void loadList({ of: everyone() });
-    if (key !== listKey(everyTool())) void loadList({ of: everyTool() });
-    return;
+  void loadList();
+  if (key !== listKey(everyone())) void loadList({ of: everyone() });
+  if (key !== listKey(everyTool()) && lists.get(listKey(everyone()))?.loading !== "withTools") {
+    void loadList({ of: everyTool() });
   }
-  // Old Workers omit the bundled tools. Reuse the normal freshness check
-  // after the ranking arrives, including when it failed or was already fresh.
-  void current.then(() => {
-    if (!document.hidden && !state.user && key === listKey() && !lists.get(key)?.loading) void loadList({ of: everyTool() });
-  });
 }
 
 function rememberNearby(of, id, mine) {

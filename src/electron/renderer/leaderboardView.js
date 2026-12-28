@@ -258,14 +258,15 @@
     const requested = more ? [held.end] : offsets || [0];
     const block = (/** @type {number} */ offset) => ({ offset, page: /** @type {any} */ (null), retried: false });
     const parts = requested.map(block);
-    // Keep cold opens on the shared URL. A previous page can tell us
-    // when a return would probably need a second request for the pin.
-    const first = held.pages?.get(0);
-    const offPage = reader && first && !first.some((/** @type {any} */ row) => row.id === reader);
+    // Share the URL when the requested block already covers the reader.
+    // Place 51 (and each later block's first row) needs the previous block for the gap.
+    const previous = held.pages?.get(requested[0]);
+    const onPage = reader && previous?.some((/** @type {any} */ row) =>
+      row.id === reader && (!requested[0] || row.rank !== requested[0] + 1));
     // A successful block can prove the old rows obsolete even if another fails first.
     const fetchParts = async (/** @type {typeof parts} */ batch) => {
       const results = await Promise.allSettled(batch.map(async part => {
-        const includeRank = !more && parts.length === 1 && (force || part.offset > 0 || Boolean(offPage));
+        const includeRank = !more && parts.length === 1 && !onPage && (force || part.offset > 0 || Boolean(reader && previous));
         part.page = await read(part.offset, force, includeRank);
       }));
       const failure = results.find(result => result.status === 'rejected');

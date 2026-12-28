@@ -395,6 +395,22 @@ test('a cold App list stays shared and only a previously off-page reader bundles
   }
 });
 
+test('a reader already in the visible block keeps its shared URL on refresh', async t => {
+  const page = await openBoard(t, { me: 75, people: 200 });
+  await page.scrollOn();
+  page.scrollTo(65 * 44);
+  page.time += 61_000;
+  const reads = [];
+  page.respond = ({ query, rows }) => {
+    reads.push([query.scope, query.offset, query.includeRank]);
+    return { version: 3, builtAt: page.time, rows, people: 200 };
+  };
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  await page.settle();
+  assert.deepEqual(reads, [['all', 50, false]]);
+  assert.match(page.headline.textContent, /leaderboard.gap .* 74$/);
+});
+
 test('one deep refresh replaces the visible block and the off-page pin together', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const page = await openBoard(t, { me: 300, people: 400 });

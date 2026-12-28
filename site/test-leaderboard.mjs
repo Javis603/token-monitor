@@ -408,6 +408,72 @@ test("the website shares cold pages, bundles the pin on return and supports olde
   }
 });
 
+test("bundled tools keep their own publication deadline even at the end of a cached ranking", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  for (const age of [0, 50]) {
+    const reads = [];
+    const builtAt = Date.now() - 10000;
+    const api = rankingFixture(query => {
+      reads.push(query.has("tools"));
+      return Response.json({ version: 1, builtAt: Date.now(), people: 1, rows: [{ id: 1 }],
+        ...(query.has("tools") && { toolMix: { builtAt, rows: [{ name: "codex" }] } }) },
+      { headers: { "cache-control": "public, max-age=50", age: String(age) } });
+    });
+    api.refreshBoard();
+    await settle();
+    assert.equal(api.toolsReads.length, 0);
+    t.mock.timers.tick(61000);
+    api.refreshBoard();
+    await settle();
+    assert.deepEqual(reads, [true, false]);
+    t.mock.timers.tick(229000);
+    api.refreshBoard();
+    await settle();
+    assert.deepEqual(reads, [true, false, true]);
+    api.document.hidden = true;
+    api.document.dispatchEvent(new Event("visibilitychange"));
+  }
+});
+
+test("refreshing during a list-only read still fetches due tool totals", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  const gate = Promise.withResolvers();
+  const api = rankingFixture(async query => {
+    if (!query.has("tools")) await gate.promise;
+    return Response.json({ version: 1, builtAt: Date.now(), people: 1, rows: [{ id: 1 }],
+      ...(query.has("tools") && { toolMix: { builtAt: Date.now() - 230000, rows: [] } }) });
+  });
+  await api.loadList();
+  t.mock.timers.tick(61000);
+  const pending = api.loadList();
+  t.mock.timers.tick(10000);
+  api.refreshBoard();
+  gate.resolve();
+  await pending;
+  await settle();
+  assert.equal(api.toolsReads.length, 1);
+});
+
+test("a same-version response without a neighbourhood cannot renew a previous one", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  const reads = [];
+  const api = rankingFixture(query => {
+    reads.push(query.has("near") ? "near" : query.get("offset"));
+    const me = { id: 111, rank: 111 };
+    const rows = query.has("near") ? [me] : [{ id: Number(query.get("offset")) + 1 }];
+    return Response.json({ version: 1, people: 130, builtAt: 1000000, rows,
+      ...(query.has("around") && { around: { id: 111, version: 1, rows: [{ id: 110 }, me] } }) });
+  }, 111);
+  await api.loadList({ force: true });
+  assert.equal(api.current().around.id, 111);
+  t.mock.timers.tick(61000);
+  api.state.offsets = [0, 50];
+  await api.loadList();
+  await settle();
+  assert.deepEqual(reads, ["0", "0", "50", "near"]);
+  assert.equal(api.current().around, undefined);
+});
+
 test("the website shares the first page and bundles the deep pin without adding it to scroll requests", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
   const queries = [];

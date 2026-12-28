@@ -207,9 +207,9 @@ export function createLeaderboardService(options: ServiceOptions) {
   // Recompute on visibility changes without moving the service or retry deadline.
   function paceAt() {
     if (!member || pressing) return 0;
-    if (member.every) return member.lastUploadAt + member.every * 1000;
-    if (viewing || failures) return 0;
-    return Math.max(member.lastUploadAt, lastRelayCheck) + BACKGROUND_MS;
+    const chosen = member.every ? member.lastUploadAt + member.every * 1000 : 0;
+    if (viewing || failures) return chosen;
+    return Math.max(chosen, Math.max(member.lastUploadAt, lastRelayCheck) + BACKGROUND_MS);
   }
 
   function schedule() {
@@ -293,9 +293,10 @@ export function createLeaderboardService(options: ServiceOptions) {
         // The change can be from a device that has signed out since and needs this one again.
         const me = await call('/v1/me');
         if (session !== startedIn) return;
-        if (member?.excluded === current.excluded) followDevices(me);
-        // Batch subsequent checks only while another device still uploads for itself.
-        lastRelayCheck = signedIn.length ? now() : 0;
+        if (member?.excluded === current.excluded) {
+          lastRelayCheck = now();
+          followDevices(me);
+        }
       }
       failures = 0;
       error = '';
@@ -345,6 +346,8 @@ export function createLeaderboardService(options: ServiceOptions) {
     const { excluded, sent } = member as Membership;
     const moved = [...excluded, ...leftOut].filter(id => excluded.includes(id) !== leftOut.includes(id));
     const signedOut = signedIn.some(source => !others.includes(source));
+    // Taking over a signed-out device is pending work, not an idle check.
+    if (signedOut) lastRelayCheck = 0;
     // Stays the same list while nothing changed, so an upload on its way can tell.
     if (signedOut || others.length !== signedIn.length) signedIn = others;
     const stale = [...moved, ...others];

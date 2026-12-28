@@ -1033,6 +1033,44 @@ test('background relay checks batch too, but returning with local usage can uplo
   assert.deepEqual(waits(), []);
 });
 
+test('a background handoff does not wait another interval when a third device remains signed in', async t => {
+  const { app, server, store, runTimer, waits } = await createApp(t, { devices: [
+    deviceHistory('laptop', historyDay('2026-12-23', 100)), deviceHistory('desktop', historyDay('2026-12-23', 200)),
+    deviceHistory('tablet', historyDay('2026-12-23', 300))
+  ] });
+  const desktop = await server.join(1, 'ann', deviceSource('desktop'));
+  await server.join(1, 'ann', deviceSource('tablet'));
+  await app.join();
+  await runTimer();
+  server.advance(60);
+  await server.call('DELETE', '/v1/token', { key: desktop });
+  store.devices[1] = deviceHistory('desktop', historyDay('2026-12-23', 250));
+  app.usageChanged();
+  assert.deepEqual(waits(), [24 * 60_000]);
+  await runTimer();
+  assert.deepEqual(waits(), [5 * 60_000]);
+  await runTimer();
+  assert.deepEqual(store.requests.at(-1).body.sources.map(s => s.id), [deviceSource('desktop')]);
+});
+
+test('a manual upload pace also batches idle device checks after its deadline', async t => {
+  const { app, server, store, runTimer, waits } = await createApp(t, { devices: [
+    deviceHistory('laptop', historyDay('2026-12-23', 100)), deviceHistory('desktop', historyDay('2026-12-23', 200))
+  ] });
+  await server.join(1, 'ann', deviceSource('desktop'));
+  await app.join();
+  await runTimer();
+  app.setPace(86400);
+  app.usageChanged();
+  assert.deepEqual(waits(), [86_400_000]);
+  await runTimer();
+  assert.equal(store.reads.at(-1), '/v1/me');
+  app.usageChanged();
+  assert.deepEqual(waits(), [25 * 60_000]);
+  app.setViewing(true);
+  assert.deepEqual(waits(), [5 * 60_000]);
+});
+
 test('a synced device sends for itself while it is signed in, and through this App once it signs out', async (t) => {
   const [laptop, desktop] = [deviceHistory('laptop', historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-22', 40), historyDay('2026-12-23', 300))];
   const { app, server, store, runTimer, board } = await createApp(t, { devices: [laptop, desktop] });
@@ -1230,6 +1268,7 @@ test('a chosen pace holds uploads back, but not a device included again or misse
   store.devices = [laptop(500), desktop];
   app.usageChanged();
   server.advance(3600);
+  app.setViewing(true);
   await app.uploadSoon();
   app.usageChanged();
   assert.deepEqual(waits(), [18_000_000], 'opening the board does not skip the pace');
