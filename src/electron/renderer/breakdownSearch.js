@@ -17,7 +17,7 @@
    * change the filter, even if a stats push repaints the controls mid-edit.
    * @param {object} host
    * @param {Controls} host.els
-   * @param {() => {breakdown: string, openSession: unknown, sessionSort: string}} host.getView
+   * @param {() => {breakdown: string, openSession: unknown, sessionSort: string, projectSort?: string, projectSortAvailable?: boolean, projectSortPending?: boolean}} host.getView
    * @param {(key: string, args?: Record<string, string | number>) => string} host.t
    * @param {(change: 'toggle' | 'query') => void} host.onChange
    */
@@ -43,11 +43,19 @@
     function sync() {
       const view = getView();
       const sessions = view.breakdown === 'session' && !view.openSession;
+      const projects = view.breakdown === 'project';
       const models = view.breakdown === 'model';
       const visible = sessions || models;
+      const sortVisible = sessions || (projects && view.projectSortAvailable !== false);
       const open = visible && expanded;
-      sort.classList.toggle('hidden', !sessions);
-      const sortLabel = t(view.sessionSort === 'tokens' ? 'sortMostTokens' : 'sortNewest').replace(/^↕ /, '');
+      const sortMode = projects ? view.projectSort : view.sessionSort;
+      const sortPending = Boolean(projects && sortVisible && view.projectSortPending === true && sortMode === 'recent');
+      sort.classList.toggle('hidden', !sortVisible);
+      sort.classList.toggle('is-pending', sortPending);
+      if (sortPending) sort.setAttribute('aria-busy', 'true');
+      else if (typeof sort.removeAttribute === 'function') sort.removeAttribute('aria-busy');
+      const baseSortLabel = t(sortMode === 'tokens' ? 'sortMostTokens' : 'sortNewest').replace(/^↕ /, '');
+      const sortLabel = sortPending ? `${baseSortLabel}…` : baseSortLabel;
       if (sort.textContent !== sortLabel) sort.textContent = sortLabel;
       toggle.classList.toggle('hidden', !visible);
       toggle.classList.toggle('is-active', open);

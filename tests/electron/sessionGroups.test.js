@@ -259,6 +259,7 @@ test('an unrelated range revision cannot keep a Today group open in Month', () =
     state, currentNativeRangeSnapshot: () => null, sessionRowsForPeriod: () => [],
     currentCalendarLocale: () => 'en-GB', fixedPeriodTodayKey: () => '2026-11-25',
     fixedPeriodRangesApi: { isDerived: () => false, supportsBreakdown: () => true, deviceDayState: () => null },
+    projectRowsApi: require('../../src/electron/renderer/projectRows'),
     window: { tokenMonitor: { getSyncedFixedPeriod() {} } }
   };
   vm.runInNewContext(['syncedFixedPeriodKey', 'syncedFixedPeriodScope', 'needsPagedSessions', 'pagedSessionsPending', 'followOpenSessionToPeriod']
