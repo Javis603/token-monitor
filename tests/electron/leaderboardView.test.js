@@ -423,6 +423,31 @@ test('a partial viewport failure hides superseded rows and retries at the same p
   assert.match(page.rows()[96].textContent, /dev-97/);
 });
 
+test('a late Nearby correction restores both visible blocks at the retained version without Retry', async t => {
+  const rank = Promise.withResolvers();
+  const page = await openBoard(t, { people: 400, me: 200, respond: async ({ scope, rows }) => {
+    if (scope === 'near') await rank.promise;
+    return { version: scope === 'near' ? 3 : 2, rows, people: 400, builtAt: 1e6 };
+  } });
+  await page.scrollOn();
+  await page.scrollOn();
+  page.scrollTo(96 * 44);
+  page.respond = ({ offset, rows }) => {
+    if (offset === 100) throw new Error('offline');
+    return { version: 3, people: 400, rows, builtAt: page.time };
+  };
+  await page.view.refresh();
+  assert.ok(page.panel.querySelector('.leaderboard-retry'));
+  page.respond = ({ rows }) => ({ version: 3, people: 400, rows, builtAt: page.time });
+  rank.resolve();
+  await page.settle();
+  assert.deepEqual(page.offsets.slice(4), [50, 100, 50, 100]);
+  assert.match(page.rows()[96].textContent, /dev-97/);
+  assert.match(page.rows()[100].textContent, /dev-101/);
+  assert.equal(page.panel.querySelector('.leaderboard-retry'), null);
+  assert.ok(page.panel.querySelector('.leaderboard-pin'));
+});
+
 test('a failed batch keeps the highest successful version even when the failure arrives first', async () => {
   const held = { version: 2, rows: [{ id: 1 }] };
   await assert.rejects(readBoardPage(held, { offsets: [0, 50] }, async (offset, refresh) => {

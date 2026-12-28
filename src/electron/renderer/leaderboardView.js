@@ -814,7 +814,9 @@
               return;
             }
             if (result.version < current.version) return;
-            if (result.version > current.version) {
+            // A partial refresh can retain the correction's version but none of its rows.
+            const restoresRows = current === board && result.version === current.version && !hasRanking(current) && hasRanking(result);
+            if (result.version > current.version || restoresRows) {
               // A newer visible range replaces the old list. Late page reads lose
               // ownership, while a pending first page can still return newer data.
               if (current !== board && !paged) return;
