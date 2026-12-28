@@ -178,7 +178,7 @@ const everyTool = () => ({ ...state, view: "tools" });
 const hasTrend = () => state.view === "people" && view.hasRankTrend(state.period);
 const placeKey = (of = state, id = me()) => `${of.period}|${of.sort}|${id}`;
 
-async function fetchList({ view, period, sort, scope }, offset, refresh) {
+async function fetchList({ view, period, sort, scope }, offset, refresh, scheduled = false) {
   const fresh = refresh ? "&refresh=1" : "";
   if (view !== "people") return { ...await get(`/v1/${view}?period=${period}${fresh}`), done: true };
   const place = `period=${period}&sort=${sort}${fresh}`;
@@ -187,7 +187,7 @@ async function fetchList({ view, period, sort, scope }, offset, refresh) {
     const board = ids.length ? await get(`/v1/people?${place}&ids=${ids.join(",")}`) : { rows: [] };
     return { ...board, done: true };
   }
-  if (scope === "near") return { ...await fetchNearby({ period, sort }, me(), { refresh, full: true }), done: true };
+  if (scope === "near") return { ...await fetchNearby({ period, sort }, me(), { refresh, full: true, scheduled }), done: true };
   const board = await get(`/v1/board?${place}&offset=${offset}`);
   // Counted in places, because someone who just left the ranking is missing from the rows.
   const end = offset + PAGE_SIZE;
@@ -195,10 +195,10 @@ async function fetchList({ view, period, sort, scope }, offset, refresh) {
 }
 
 /** Not being ranked in this period is an answer, not a failure. */
-async function fetchNearby(of, id, { refresh = false, full = false, version } = {}) {
+async function fetchNearby(of, id, { refresh = false, full = false, version, scheduled = false } = {}) {
   const key = placeKey(of, id);
   const held = nearby.get(key);
-  if (!refresh && held && (!full || held.complete) && (version === undefined || held.version === version) && Date.now() - held.at < FRESH_MS) return held;
+  if (!refresh && !scheduled && held && (!full || held.complete) && (version === undefined || held.version === version) && Date.now() - held.at < FRESH_MS) return held;
   const path = `/v1/board?period=${of.period}&sort=${of.sort}${refresh ? "&refresh=1" : ""}&near=${id}`;
   if (pendingNearby.has(path)) return pendingNearby.get(path);
   const request = get(path, { signal: AbortSignal.timeout(15_000) })
@@ -261,28 +261,27 @@ async function loadList({ more = false, of = state, force = false, scheduled = f
   try {
     const id = me();
     const read = (offset, refresh) => offset ? fetchList(of, offset, refresh)
-      : view.readPublished(bypass => fetchList(of, 0, bypass), entry, refresh);
+      : view.readPublished(bypass => fetchList(of, 0, bypass, scheduled), entry, refresh);
     const startedAt = Date.now();
     let next = more ? await view.extendBoard(entry, read) : await read(0, force);
-    if (!more && scheduled && entry.end > PAGE_SIZE && next.version > entry.version) {
+    if (!more && entry.end > PAGE_SIZE && next.version > entry.version && (scheduled || (key === listKey() && readingOn()))) {
       next = await view.replayBoard(next, entry.end, read);
     }
-    if (!more && key === listKey() && readingOn() && (!scheduled || next.version === entry.version)) {
-      entry.loading = false;
-      // The last row may have entered view while the refresh blocked pagination.
-      paintRows();
-      if (!state.user) resumeBoard();
-      return;
-    }
     if (!more || entry.version !== next.version) {
-      entry.at = view.boardFreshFrom(next.builtAt, Date.now(), true, freshMs);
+      const now = Date.now();
+      entry.at = view.boardFreshFrom(next.builtAt, now, true, freshMs);
       if (of.view === "people") {
-        clearTimeout(entry.checkTimer);
-        entry.checkTimer = null;
-        if (held?.rows && !more && !force && !scheduled && key === listKey()) {
-          const now = Date.now();
-          const deadline = view.expiryDeadline(next.builtAt, startedAt, now);
-          if (deadline) scheduleCheck(key, entry, next.version, Math.max(0, deadline - now), {});
+        // An in-flight result may finish on another tab. Keep the deadline
+        // with its list and only dispatch if that list is visible.
+        const deadline = view.expiryDeadline(next.builtAt, startedAt, now);
+        if (deadline) scheduleCheck(key, entry, next.version, Math.max(0, deadline - now), {});
+        else clearTimeout(entry.checkTimer);
+        if (!more && key === listKey() && readingOn() && next.version === entry.version) {
+          entry.loading = false;
+          // The last row may have entered view while the refresh blocked pagination.
+          paintRows();
+          if (!state.user) resumeBoard();
+          return;
         }
         for (const scope of SCOPES) {
           const other = lists.get(listKey({ ...of, scope }));
@@ -297,7 +296,7 @@ async function loadList({ more = false, of = state, force = false, scheduled = f
     Object.assign(entry, next);
   } catch {
     entry.failed = true;
-    if (scheduled && !retry) scheduleCheck(key, entry, entry.version, view.RETRY_MS, { force, retry: true });
+    if (scheduled) scheduleCheck(key, entry, entry.version, retry ? FRESH_MS : view.RETRY_MS, { force, retry: true });
   }
   entry.loading = false;
   if (key === listKey()) {

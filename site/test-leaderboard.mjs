@@ -85,7 +85,7 @@ function rankingFixture(fetch, id = 0) {
   ].join("\n"), {
     view, state, document: { hidden: false }, scrollY: 500, me: () => id,
     FRESH_MS: 60000, MIX_FRESH_MS: 300000, PAGE_SIZE: 50, SCOPES: ["all", "near", "following"],
-    AbortSignal, LEADERBOARD_API: "https://example.org", Date, clearTimeout, setTimeout, paintRows() {}, paintTotals() {}, paintPin() {},
+    AbortSignal, LEADERBOARD_API: "https://example.org", Date, clearTimeout, setTimeout, paintRows() {}, paintTotals() {}, paintPin() {}, resumeBoard() {},
     fetch: url => url.includes("/tools?") ? Response.json({ rows: [] }) : fetch(new URL(url).searchParams)
   });
   return { ...api, state };
@@ -93,7 +93,8 @@ function rankingFixture(fetch, id = 0) {
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-test("closing a profile dispatches the pending correction before another Nearby read", async () => {
+test("closing a profile dispatches the pending correction before another Nearby read", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const rank = Promise.withResolvers();
   const requests = [];
   const api = rankingFixture(async query => {
@@ -119,6 +120,58 @@ test("closing a profile dispatches the pending correction before another Nearby 
   assert.equal(api.current().rows[0].id, 3);
 });
 
+test("a return finishing on another selection still checks the visible list after switching back", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  const gate = Promise.withResolvers();
+  let reads = 0;
+  const api = rankingFixture(async () => {
+    const version = ++reads;
+    if (version === 2) await gate.promise;
+    return Response.json({ version, builtAt: Date.now() - 30000, people: 1, rows: [{ id: version }] });
+  });
+  await api.loadList();
+  t.mock.timers.setTime(Date.now() + 60000);
+  const returning = api.loadList();
+  api.state.period = "week";
+  gate.resolve();
+  await returning;
+  api.state.period = "month";
+  api.refreshBoard();
+  t.mock.timers.tick(29999);
+  assert.equal(reads, 2);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(api.current().rows[0].id, 3);
+  api.state.period = "week";
+  t.mock.timers.tick(60000);
+  await settle();
+  assert.equal(reads, 3);
+});
+
+test("a visible website list checks later removals after an unchanged expiry despite clock skew", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  const builtAt = Date.now() + 10000;
+  const requests = [];
+  let version = 1;
+  const api = rankingFixture(query => {
+    const offset = Number(query.get("offset"));
+    requests.push(offset);
+    return Response.json({ version, builtAt, people: 100,
+      rows: Array.from({ length: 50 }, (_, i) => ({ id: version + offset + i })) });
+  });
+  await api.loadList();
+  await api.loadList({ more: true });
+  t.mock.timers.tick(60000);
+  await settle();
+  assert.deepEqual(requests, [0, 50, 0]);
+  version++;
+  t.mock.timers.tick(60000);
+  await settle();
+  assert.deepEqual(requests, [0, 50, 0, 0, 50]);
+  assert.equal(api.current().rows.length, 100);
+  assert.equal(api.current().rows[0].id, 2);
+});
+
 test("a returning website read that expires in flight checks once on receipt", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
   const pending = Promise.withResolvers();
@@ -131,7 +184,7 @@ test("a returning website read that expires in flight checks once on receipt", a
     return Response.json({ version, builtAt, people: 1, rows: [{ id: version }] });
   });
   await api.loadList();
-  t.mock.timers.tick(90000);
+  t.mock.timers.setTime(Date.now() + 90000);
   const returning = api.loadList();
   t.mock.timers.tick(2);
   pending.resolve();
@@ -139,7 +192,7 @@ test("a returning website read that expires in flight checks once on receipt", a
   t.mock.timers.tick(1);
   await settle();
   assert.equal(api.current().rows[0].id, 3);
-  t.mock.timers.tick(120000);
+  t.mock.timers.tick(59000);
   await settle();
   assert.deepEqual(requests, [false, false, false]);
 });
@@ -158,7 +211,7 @@ for (const outcome of ["recover", "offline", "switch", "replace"]) {
         rows: Array.from({ length: 50 }, (_, i) => ({ id: version + offset + i })) });
     });
     await api.loadList();
-    await tick(60000);
+    t.mock.timers.setTime(Date.now() + 60000);
     version = 2;
     await api.loadList();
     await api.loadList({ more: true });
@@ -172,9 +225,13 @@ for (const outcome of ["recover", "offline", "switch", "replace"]) {
     await tick(4999);
     assert.equal(requests.length, outcome === "replace" ? 6 : 4);
     await tick(1);
-    await tick(120000);
+    await tick(outcome === "offline" ? 59999 : 24000);
     const expected = { recover: [0, 50], offline: [0], switch: [], replace: [0, 50] };
     assert.deepEqual(requests, [0, 0, 50, 0, ...expected[outcome]]);
+    if (outcome === "offline") {
+      await tick(1);
+      assert.deepEqual(requests, [0, 0, 50, 0, 0, 0]);
+    }
     if (outcome === "recover" || outcome === "replace") {
       assert.equal(api.current().rows.length, 100);
       assert.equal(api.current().rows[0].id, 3);
@@ -183,7 +240,8 @@ for (const outcome of ["recover", "offline", "switch", "replace"]) {
   });
 }
 
-test("a newer Nearby shared by two pages refreshes the loaded depth once without scrolling up", async () => {
+test("a newer Nearby shared by two pages refreshes the loaded depth once without scrolling up", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const rank = Promise.withResolvers();
   const requests = [];
   const api = rankingFixture(async query => {

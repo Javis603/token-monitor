@@ -198,13 +198,15 @@
   }
 
   /**
-   * If a purge failed, a cached replacement can still predate a removal.
-   * Keep a deadline crossed in transit. A build already overdue when the
-   * request started was not cacheable and needs no immediate second read.
+   * Check a visible ranking at the next publication, including a deadline
+   * crossed in transit. For clock skew or an already overdue build, use
+   * one publication interval from dispatch instead of polling every retry.
    * @param {number | null} builtAt @param {number} startedAt @param {number} receivedAt
    */
   function expiryDeadline(builtAt, startedAt, receivedAt) {
-    return builtAt && builtAt <= receivedAt && builtAt + STALE_MS > startedAt ? builtAt + STALE_MS : 0;
+    if (!builtAt) return 0;
+    const deadline = builtAt + STALE_MS;
+    return builtAt <= receivedAt && deadline > startedAt ? deadline : startedAt + STALE_MS;
   }
 
   /**
@@ -654,15 +656,11 @@
     /**
      * Both a direct read and a complete neighbourhood copied from All can
      * replace the visible ranking. Move the check to the object now on screen.
-     * @param {string} key @param {any} board @param {boolean} check @param {number} startedAt
+     * @param {string} key @param {any} board @param {number} startedAt
      */
-    function storePublication(key, board, check, startedAt) {
-      const previous = boards.get(key);
-      if (check || previous?.expiryAt) {
-        board.expiryAt = previous?.expiryAt && !previous.expiryRetry && previous.builtAt === board.builtAt
-          ? previous.expiryAt : expiryDeadline(board.builtAt, startedAt, now());
-        board.expiryRetry = false;
-      }
+    function storePublication(key, board, startedAt) {
+      board.expiryAt = expiryDeadline(board.builtAt, startedAt, now());
+      board.expiryRetry = false;
       boards.set(key, board);
       if (key === boardKey()) armExpiry();
     }
@@ -673,13 +671,13 @@
       if (!board.loading) {
         board.expiryAt = 0;
         board.refreshAfterPage = false;
-        void loadBoard({ scheduled: true, retryOnFailure: !board.expiryRetry });
+        void loadBoard({ scheduled: true, retryDelay: board.expiryRetry ? STALE_MS : RETRY_MS });
       }
       return true;
     }
 
-    /** @param {{ more?: boolean, force?: boolean, scheduled?: boolean, retryOnFailure?: boolean }} [request] */
-    async function loadBoard({ more = false, force = false, scheduled = false, retryOnFailure = false } = {}, selection = { period, sort, scope }) {
+    /** @param {{ more?: boolean, force?: boolean, scheduled?: boolean, retryDelay?: number }} [request] */
+    async function loadBoard({ more = false, force = false, scheduled = false, retryDelay } = {}, selection = { period, sort, scope }) {
       const place = `${selection.period}|${selection.sort}`;
       const key = `${place}|${selection.scope}`;
       const paged = selection.scope === 'all';
@@ -696,7 +694,6 @@
         return;
       }
       const startedAt = now();
-      const returning = !more && !force && !scheduled && held?.rows && startedAt - held.at >= STALE_MS;
       const entry = held || { rows: null };
       entry.loading = more ? 'more' : true;
       boards.set(key, entry);
@@ -727,6 +724,8 @@
           const keepPages = !more && visible() && readingOn() && next.version === held.version;
           if (keepPages && !held.nearFailed && !force && !entry.forceAfterLoad) {
             held.loading = false;
+            held.at = boardFreshFrom(next.builtAt, now(), true);
+            storePublication(key, held, startedAt);
             paint();
             resumeBoard();
             return;
@@ -748,7 +747,7 @@
             board.at = boardFreshFrom(board.builtAt, now(), true);
             board.end ??= PAGE_SIZE;
             board.done ??= !paged || board.end >= board.people;
-            storePublication(key, board, returning, startedAt);
+            storePublication(key, board, startedAt);
             for (const [other, sibling] of boards) {
               if (other === key || !other.startsWith(`${place}|`)) continue;
               if ((sibling.version ?? 0) < board.version || (sibling.builtAt || 0) < board.builtAt) sibling.at = 0;
@@ -806,7 +805,7 @@
           if (paged && board.nearComplete && !existing?.loading && (existing?.version ?? 0) <= board.version) {
             // Only the publication is shared. All may already be loading another page.
             const { version, builtAt, at, people, near: rows } = board;
-            storePublication(nearKey, { version, builtAt, at, people, rows, near: rows, done: true }, Boolean(board.expiryAt), startedAt);
+            storePublication(nearKey, { version, builtAt, at, people, rows, near: rows, done: true }, startedAt);
             if (nearKey === boardKey() && page === 'board' && shown) paint();
           }
         }
@@ -814,8 +813,8 @@
         if (boards.get(key) !== entry) return;
         entry.loading = false;
         entry.failed = more ? 'more' : 'refresh';
-        if (retryOnFailure) {
-          entry.expiryAt = now() + RETRY_MS;
+        if (retryDelay !== undefined) {
+          entry.expiryAt = now() + retryDelay;
           entry.expiryRetry = true;
           if (key === boardKey()) armExpiry();
         }
@@ -845,14 +844,16 @@
       rankingSoon = undefined;
       const board = boards.get(boardKey());
       const builtAt = board?.builtAt || 0;
-      if (!shown || document.hidden || page !== 'board' || readingOn() || board?.loading
+      if (!shown || document.hidden || page !== 'board' || readingOn() || board?.loading || board?.expiryRetry
         || status.phase !== 'joined' || status.status !== 'ok' || !status.lastUploadAt
         || builtAt >= status.lastUploadAt || now() - status.lastUploadAt >= RANKING_WAIT_MS) return;
       const untilBuild = Math.min(builtAt, now()) + STALE_MS - now();
+      const delay = untilBuild > 0 ? untilBuild + 1000 : RANKING_SOON_MS;
+      if (board?.expiryAt && board.expiryAt <= now() + delay) return;
       rankingSoon = setTimeout(() => {
         rankingSoon = undefined;
         if (shown && !document.hidden && page === 'board' && !readingOn()) void loadBoard({ scheduled: true });
-      }, untilBuild > 0 ? untilBuild + 1000 : RANKING_SOON_MS);
+      }, delay);
     }
 
     function headline() {
