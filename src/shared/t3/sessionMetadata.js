@@ -252,6 +252,7 @@ function readT3SessionRelationResult(nativeIds, deps = {}) {
   const out = new Map();
   const ambiguous = new Set();
   const ambiguousParents = new Set();
+  const ambiguousRemoteParents = new Set();
   // Unreadable ACP bindings leave matching IDs and delegations inconclusive.
   const incompleteNativeIds = new Set();
   const incompleteParentThreads = new Set();
@@ -463,7 +464,7 @@ function readT3SessionRelationResult(nativeIds, deps = {}) {
           if (previous?.parentThreadId && fact.parentThreadId && (previous.parentThreadId !== fact.parentThreadId
             || previous.parentClient !== fact.parentClient || previous.parentNativeId !== fact.parentNativeId)) ambiguousParents.add(key);
           if (previous?.remoteParentThreadId && fact.remoteParentThreadId
-            && previous.remoteParentThreadId !== fact.remoteParentThreadId) ambiguousParents.add(key);
+            && previous.remoteParentThreadId !== fact.remoteParentThreadId) ambiguousRemoteParents.add(key);
           const merged = { ...previous, ...fact };
           if (previous?.titleStore) {
             merged.title = previous.title;
@@ -471,6 +472,7 @@ function readT3SessionRelationResult(nativeIds, deps = {}) {
           }
           if (previous && Object.hasOwn(previous, 'contextUsage')) merged.contextUsage = previous.contextUsage;
           if (ambiguousParents.has(key)) for (const field of ['parentThreadId', 'parentClient', 'parentNativeId', 'remoteParentThreadId']) delete merged[field];
+          if (ambiguousRemoteParents.has(key)) delete merged.remoteParentThreadId;
           out.set(key, merged);
         }
       }

@@ -1452,4 +1452,15 @@ test('stores that disagree on the delegating thread supply none, in either order
   for (const order of [[0, 1], [1, 0], [0, 1, 0]]) {
     assert.deepEqual(read(...order), { threadId: 'helper' });
   }
+
+  const local = store(t);
+  local.thread('main'); local.provider('main-provider', 'main', 'main-native', 'claudeAgent');
+  local.thread('helper', 'main'); local.provider('helper-provider', 'helper', 'helper-native', 'claudeAgent');
+  local.delegation('helper-provider', 'main-provider', 'main');
+  stores.push(local);
+  for (const order of [[0, 1, 2], [2, 0, 1], [0, 2, 1]]) {
+    const fact = read(...order);
+    assert.equal(fact.parentNativeId, 'main-native', 'the local parent does not depend on the remote claims');
+    assert.equal(fact.remoteParentThreadId, undefined);
+  }
 });
