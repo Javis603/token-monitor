@@ -135,6 +135,29 @@ test('long handles keep their full spelling and missing avatars use the initial'
   assert.doesNotMatch(svg, /undefined|NaN/);
 });
 
+test('each tool keeps its percentage beside its name, at one shared name size', async () => {
+  const { cardStats, cardSvg, textWidth } = await load('profileCard.js');
+  for (const [first, second] of [['codex', 'claude'], ['codex', 'dsh'], ['dsh', 'copilot']]) {
+    const detail = {
+      login: 'example', today: '2026-12-27', periods: { tokens: {} }, totals: { tokens: 100, cost: 0 },
+      days: [['2026-12-27', 100, 0, 1, [[first, 60], [second, 40]]]]
+    };
+    const svg = cardSvg(detail, cardStats(detail), { logo: '', icons: {} });
+    const row = Array.from(svg.matchAll(/<text x="([^"]+)" y="371"[^>]*font-size="([^"]+)"[^>]*>([^<]+)</g),
+      ([, x, size, value]) => ({ x: Number(x), size: Number(size), end: Number(x) + textWidth(value, Number(size)) }));
+    assert.equal(row.length, 4);
+    const [name, percent, nextName, nextPercent] = row;
+    assert.equal(name.size, nextName.size);
+    assert.ok(name.size > 20);
+    assert.ok(name.x - 36 >= 479.9, 'clear of the activity summary');
+    assert.ok(Math.abs(nextPercent.end - 1136) < .01, 'aligned with the panels');
+    for (const [label, share] of [[name, percent], [nextName, nextPercent]]) {
+      assert.ok(Math.abs(share.x - label.end - 10) < .01);
+    }
+    assert.ok(nextName.x - 36 - percent.end > 30, 'tools read as separate groups');
+  }
+});
+
 function registerAssets(t) {
   // Match Wrangler's asset module types while running the real renderer in Node.
   const hooks = registerHooks({
