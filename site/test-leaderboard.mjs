@@ -81,7 +81,8 @@ function rankingFixture(fetch, id = 0, signals = AbortSignal) {
   const api = runInNewContext([
     script.slice(script.indexOf("const lists ="), script.indexOf("const asked = new Map()")),
     script.slice(script.indexOf("const readingOn ="), script.indexOf("function paintHead")),
-    `({ loadList, fetchNearby, refreshBoard, document,
+    `function scrollTo({ top }) { scrollY = top; }
+    ({ loadList, fetchNearby, refreshBoard, document, top: () => scrollY,
       select(period) { state = { ...state, period }; },
       scrollToTop() { scrollY = 0; document.dispatchEvent(new Event("scroll")); },
       current: () => lists.get(listKey()) })`
@@ -135,7 +136,7 @@ test("returning to All rejects a cached website ranking older than Nearby", asyn
   assert.equal(api.current().version, 3);
 });
 
-test("an inactive list keeps the newest pending Nearby correction until the reader returns", async t => {
+test("an inactive list rejects a stale cache hit on return and retries only once", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
   const retry = Promise.withResolvers();
   const reads = [];
@@ -158,14 +159,15 @@ test("an inactive list keeps the newest pending Nearby correction until the read
   await settle();
   assert.deepEqual(reads, [2, "near", 2, "near"]);
   api.select("month");
-  assert.equal(api.current().correction, 4);
+  assert.equal(api.current().version, 4);
+  assert.equal(api.current().rows, null);
   api.refreshBoard();
   await settle();
-  assert.deepEqual(reads, [2, "near", 2, "near", 4]);
+  assert.deepEqual(reads, [2, "near", 2, "near", 2, 4]);
   assert.equal(api.current().version, 4);
 });
 
-test("closing a profile dispatches the pending correction before another Nearby read", async t => {
+test("closing a profile accepts a corrected shared page without another Nearby read", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const rank = Promise.withResolvers();
   const requests = [];
@@ -176,8 +178,8 @@ test("closing a profile dispatches the pending correction before another Nearby 
       await rank.promise;
       return Response.json({ version: 3, builtAt: Date.now(), rows: [{ id: 120 }] });
     }
-    const version = query.has("refresh") ? 3 : 2;
-    requests.push(version);
+    const version = requests.length ? 3 : 2;
+    requests.push(query.has("refresh") ? "uncached" : version);
     return Response.json({ version, people: 120, builtAt: Date.now(), rows: [{ id: version }] });
   }, 120);
   await api.loadList();
@@ -245,6 +247,23 @@ test("leaving a deep website list open never polls or collapses it", async t => 
   await settle();
   assert.deepEqual(requests, [0, 50, 100, 150, 200, 250, 0]);
   assert.equal(api.current().version, version);
+});
+
+test("a website restart moves back to the top without reloading intervening pages", async () => {
+  const reads = [];
+  let version = 1;
+  const api = rankingFixture(query => {
+    reads.push(Number(query.get("offset")));
+    return Response.json({ version, people: 400, rows: [{ id: version }] });
+  });
+  await api.loadList();
+  await api.loadList({ more: true });
+  assert.equal(api.top(), 500);
+  version++;
+  await api.loadList({ more: true });
+  assert.equal(api.top(), 0);
+  assert.deepEqual(reads, [0, 50, 100, 0]);
+  assert.equal(api.current().rows[0].id, 2);
 });
 
 for (const stage of ["headers", "body"]) {
@@ -346,6 +365,29 @@ test("a newer Nearby shared by two pages corrects the first page once without re
   assert.deepEqual(requests, [[0, 2], "near", [50, 2], [0, 3]]);
   assert.equal(api.current().rows.length, 50);
   assert.equal(api.current().rows[0].id, 3);
+});
+
+test("an obsolete page cannot delay or undo a newer website ranking", async () => {
+  const rank = Promise.withResolvers();
+  const page = Promise.withResolvers();
+  const reads = [];
+  const api = rankingFixture(query => {
+    if (query.has("near")) return rank.promise;
+    const offset = Number(query.get("offset"));
+    const version = query.has("refresh") ? 3 : 2;
+    reads.push([offset, version]);
+    if (offset) return page.promise;
+    return Response.json({ version, people: 120, builtAt: Date.now(), rows: [{ id: version }] });
+  }, 120);
+  await api.loadList();
+  const more = api.loadList({ more: true });
+  rank.resolve(Response.json({ version: 3, rows: [{ id: 120 }] }));
+  await settle();
+  assert.equal(api.current().rows[0].id, 3);
+  page.resolve(Response.json({ version: 2, rows: [{ id: 51 }] }));
+  await more;
+  assert.deepEqual(reads, [[0, 2], [50, 2], [0, 3]]);
+  assert.deepEqual(api.current().rows.map(row => row.id), [3]);
 });
 
 test("a failed first-page correction cannot restore a superseded website ranking", async () => {

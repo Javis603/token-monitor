@@ -7,7 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { connectLeaderboard, leaderboardUrl } = require('../../src/electron/leaderboard/index.mts');
 const domApi = require('../../src/electron/renderer/domReconcile');
-const { boardFreshFrom, costFormatter, costSummary, createLeaderboardView, dailyMix, extendBoard, figureDays, mixOf, noticeKey, previewDay, rankLine, rankTrend, readPublished, sharingTotals, withNearby } = require('../../src/electron/renderer/leaderboardView');
+const { boardFreshFrom, costFormatter, costSummary, createLeaderboardView, dailyMix, figureDays, mixOf, noticeKey, previewDay, rankLine, rankTrend, readBoardPage, sharingTotals, withNearby } = require('../../src/electron/renderer/leaderboardView');
 const { translate } = require('../../src/electron/renderer/i18n');
 const { Element } = require('../helpers/notchPanel');
 
@@ -325,39 +325,70 @@ test('a departure during pagination replaces the old prefix even with the same b
   assert.equal(page.panel.querySelector('.leaderboard-more'), null);
 });
 
-test('a corrected first page survives a failed replay and never fetches beyond the new population', async () => {
-  const first = { version: 4, people: 95, rows: [1] };
-  const requests = [];
-  const read = async (offset, refresh) => {
-    requests.push([offset, refresh]);
-    return { version: 4, rows: [offset + 1] };
-  };
-  const held = { version: 3, end: 100, rows: [0] };
-  const shortened = await extendBoard(held, async (offset, force) => offset === 50 ? read(offset, force) : first);
-  assert.deepEqual(requests, [[50, false]]);
-  assert.deepEqual([shortened.rows, shortened.end, shortened.done], [[1, 51], 100, true]);
-  const partial = await extendBoard(held, async offset => {
-    if (offset === 50) throw new Error('offline');
-    return first;
-  });
-  assert.deepEqual([partial.rows, partial.end, partial.done], [[1], 50, false]);
+test('a changed publication only reloads page one, regardless of reading depth', async () => {
+  for (const end of [100, 200, 400]) {
+    const requests = [];
+    const held = { version: 2, rows: [0, 50], end };
+    const { board: restarted } = await readBoardPage(held, { more: true }, async (offset, refresh) => {
+      requests.push([offset, refresh]);
+      return { version: 3, rows: [offset], people: 500 };
+    });
+    assert.deepEqual(requests, [[end, false], [0, true]]);
+    assert.deepEqual([restarted.rows, restarted.end, restarted.done], [[0], 50, false]);
+    assert.equal(held.rows, null);
+  }
 });
 
-test('a second change during page recovery discards the partial replay and bounds deep reads', async () => {
-  const requests = [];
+test('a deep restart moves away from the pagination sentinel before observing it again', async t => {
+  const page = await openBoard(t, { people: 400 });
+  for (let i = 0; i < 3; i++) await page.scrollOn();
+  page.respond = ({ rows }) => ({ version: 3, rows: rows.slice(1), people: 399, builtAt: page.time });
+  await page.scrollOn();
+  assert.deepEqual(page.offsets, [0, 50, 100, 150, 200, 0]);
+  assert.equal(page.panel.querySelector('.leaderboard-list').scrollTop, 0);
+  assert.equal(page.rows().length, 49);
+  assert.match(page.rows()[0].textContent, /dev-2/);
+});
+
+test('a stale next page gets one retry even if that retry crosses another publication', async () => {
+  const reads = [];
+  const held = { version: 3, rows: [1], end: 50 };
   const read = async (offset, refresh) => {
-    requests.push([offset, refresh]);
-    return { version: offset === 50 ? 4 : 3, rows: [offset], people: 500 };
+    reads.push([offset, refresh]);
+    return { version: refresh ? 4 : 2, rows: [51], people: 100 };
   };
-  const held = { version: 2, rows: [0, 50], end: 100 };
-  const restarted = await extendBoard(held, read);
-  assert.deepEqual(requests, [[100, false], [0, true], [50, false]]);
-  assert.deepEqual([restarted.rows, restarted.end, restarted.done], [[0], 50, false]);
-  assert.deepEqual(held.rows, [0, 50]);
-  requests.length = 0;
-  const deep = await extendBoard({ ...held, end: 400 }, read);
-  assert.deepEqual(requests, [[400, false], [0, true]]);
-  assert.deepEqual(deep.rows, [0]);
+  await assert.rejects(readBoardPage(held, { more: true }, read), /version changed/);
+  assert.deepEqual(reads, [[50, false], [50, true]]);
+});
+
+test('a failed restart hides the superseded list and Retry requests only the first page', async t => {
+  const page = await openBoard(t);
+  page.respond = ({ offset, rows }) => {
+    if (!offset) throw new Error('offline');
+    return { version: 3, rows, people: 119 };
+  };
+  await page.scrollOn();
+  assert.deepEqual(page.offsets, [0, 50, 0]);
+  assert.equal(page.rows().length, 0);
+  page.respond = ({ rows }) => ({ version: 3, rows: rows.slice(1), people: 119 });
+  page.panel.querySelector('.leaderboard-retry').fire('click');
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50, 0, 0]);
+  assert.match(page.rows()[0].textContent, /dev-2/);
+});
+
+test('a list retry does not start a second correction when the rank is older', async t => {
+  const page = await openBoard(t, { me: 80 });
+  page.time += 60_000;
+  page.respond = ({ scope, refresh, rows }) => ({
+    version: scope === 'all' && refresh ? 3 : 1, rows, people: 120, builtAt: page.time
+  });
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  await page.settle();
+  assert.deepEqual(page.reads.slice(2), [['all', false], ['all', true], ['near', true]]);
+  assert.equal(page.rows().length, 50);
+  assert.ok(page.headline.querySelector('.leaderboard-retry'));
+  assert.doesNotMatch(page.headline.textContent, /notRanked/);
 });
 
 test('following keeps the GitHub id, which stays the same when a login changes', async (t) => {
@@ -472,7 +503,7 @@ test('a removal with unchanged build time cannot roll back a list or mix in an o
   const older = { ...board, version: 2, rows: [{ id: 70, rank: 70 }] };
   const reads = [];
   const read = async force => { reads.push(force); return older; };
-  await assert.rejects(readPublished(read, board, false), /Older leaderboard version/);
+  await assert.rejects(readBoardPage(board, {}, (_, force) => read(force)), /Older leaderboard version/);
   assert.deepEqual(reads, [false, true]);
   reads.length = 0;
   const result = await withNearby(board, 70, assert.fail, read);
@@ -807,7 +838,7 @@ for (const fails of [false, true]) {
   });
 }
 
-test('a delayed removal supersedes an intermediate pagination replay but never a newer list', async (t) => {
+test('a delayed removal supersedes an intermediate page but never a newer list', async (t) => {
   for (const replay of [3, 5]) {
     const rank = Promise.withResolvers();
     let corrected = false;
