@@ -4924,6 +4924,7 @@ function edgeDockAppearance(rendererSettings = settingsForRenderer()) {
     limitsHistoryOpenMode: source.edgeDockHistoryOpenMode,
     edgeDockWarnColors: source.edgeDockWarnColors === true,
     edgeDockRunningIndicatorEnabled: source.edgeDockRunningIndicatorEnabled !== false,
+    edgeDockShowCost: source.edgeDockShowCost !== false,
     // The user's own subscription records, so the card's plan cell can decorate
     // itself exactly as the page's does. They belong here rather than on a cell
     // because a record is not a property of a provider: it binds to one account

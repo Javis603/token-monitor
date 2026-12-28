@@ -17,7 +17,7 @@
       options: ['edgeDockOptions', 'edgeDockComposerRow'],
       cards: [
         { header: 'settings.displayModes.group.placement', ids: ['edgeDockModeLabel', 'edgeDockTriggerRangeRow', 'edgeDockAllDisplaysInput', 'edgeDockSideLabel'] },
-        { header: 'settings.displayModes.group.items', ids: ['edgeDockComposer', 'edgeDockHistoryOpenModeInput', 'edgeDockWarnColorsInput', 'edgeDockRunningIndicatorInput'] },
+        { header: 'settings.displayModes.group.items', ids: ['edgeDockComposer', 'edgeDockHistoryOpenModeInput', 'edgeDockWarnColorsInput', 'edgeDockRunningIndicatorInput', 'edgeDockShowCostInput'] },
         {
           header: 'settings.displayModes.group.sizingAppearance',
           ids: [

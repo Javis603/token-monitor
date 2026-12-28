@@ -373,6 +373,11 @@ function formatCost(value) {
   return currencyApi.formatCurrencyFromUsd(value, appearance().currency || 'USD');
 }
 
+// Usage costs only: account balances and spend limits are quota readings and stay.
+function showsUsageCost() {
+  return appearance().edgeDockShowCost !== false;
+}
+
 // Keep the known subtotal compact; the shared info tooltip explains its omissions.
 function usageCostNode(className, usage) {
   const node = el('span', className);
@@ -705,7 +710,7 @@ function createCardWindowsView(cell = () => state.payload?.cell, forecast = () =
     // What this month's tokens would have cost, which the subscription card
     // compares the plan's price against. It rides the cell because it changes with
     // every stats push, while the appearance is only re-pushed on a settings edit.
-    monthClientCosts: () => cell()?.monthClientCosts,
+    monthClientCosts: () => (showsUsageCost() ? cell()?.monthClientCosts : undefined),
     resetForecast: () => ({ busy: false, forecast: forecast() }),
     // The same row button as the Limits page. Only the card's bridge carries it
     // (a surface without it draws none), and only built-in providers reach the
@@ -1151,6 +1156,9 @@ function runningMarksNode(cell, now = Date.now()) {
 function statCellNode(cell, rollSnapshot) {
   const node = el('div', 'edge-dock-cell edge-dock-cell-stat');
   node.dataset.metric = cell.metric;
+  // Without the cost line the two that remain grow into its space. A sessions
+  // cell still has a third line of its own.
+  if (!showsUsageCost() && cell.metric !== presentation.SESSIONS_METRIC) node.classList.add('is-roomy');
   node.append(el('span', 'edge-dock-stat-label', statShortLabel(cell)));
   if (cell.metric === 'liveRate') {
     node.classList.toggle('is-idle', cell.idle === true);
@@ -1200,8 +1208,11 @@ function statCellNode(cell, rollSnapshot) {
     node.classList.add('is-idle');
     node.append(el('span', 'edge-dock-stat-value', '—'));
   } else {
-    node.append(
-      markRoll(el('span', 'edge-dock-stat-value', formatTokens(cell.totalTokens)), `${cell.id}:value`, cell.totalTokens, formatTokens),
+    const value = markRoll(el('span', 'edge-dock-stat-value', formatTokens(cell.totalTokens)), `${cell.id}:value`, cell.totalTokens, formatTokens);
+    // Six characters are the most the roomy size fits; a clipped figure loses its unit.
+    if (value.textContent.length > 6) value.classList.add('is-long');
+    node.append(value);
+    if (showsUsageCost()) node.append(
       markRoll(el('span', 'edge-dock-stat-cost', formatRailCost(cell.costUsd, cell.unpricedTokens)), `${cell.id}:cost`, cell.costUsd, value => formatRailCost(value, cell.unpricedTokens))
     );
   }
@@ -1736,7 +1747,7 @@ function usageTile(label, usage) {
     el('span', 'edge-dock-usage-label', label),
     el('span', 'edge-dock-usage-tokens', usage ? formatBreakdownTokens(usage.tokens) : '—')
   );
-  if (usage) tile.append(usageCostNode('edge-dock-usage-cost', usage));
+  if (usage && showsUsageCost()) tile.append(usageCostNode('edge-dock-usage-cost', usage));
   return tile;
 }
 
@@ -2153,7 +2164,8 @@ function statCard(cell) {
     compactNode.setAttribute('aria-hidden', 'true');
     totalRow.append(compactNode);
   }
-  total.append(totalRow, usageCostNode('', cell));
+  total.append(totalRow);
+  if (showsUsageCost()) total.append(usageCostNode('', cell));
   card.append(total);
   if (!cell.clients.length && !(cell.models || []).length) {
     card.append(el('div', 'edge-dock-note', t('edgeDock.noUsagePeriod')));

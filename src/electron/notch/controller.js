@@ -334,6 +334,7 @@ function createNotchController({ BrowserWindow, ipcMain, screen, getSettings,
       appearance: { ...appearance, themeColors,
         zoomFactor: zoom(), notchWarnColors: settings().notchWarnColors === true,
         edgeDockWarnColors: settings().notchWarnColors === true,
+        edgeDockShowCost: true,
         edgeDockRunningIndicatorEnabled: settings().notchRunningIndicatorEnabled === true }, style: normalizeNotchStyle(settings().notchStyle), glass: nativeMaterial[surface] === true, liquidGlass: Boolean(glass[surface]) };
     const hasSummary = summaryVisible();
     // Measurement results must not invalidate the request that produced them.

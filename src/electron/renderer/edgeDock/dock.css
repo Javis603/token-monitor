@@ -403,6 +403,13 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
 .edge-dock-rail.is-compact .edge-dock-value { font-size: 11px; }
 .edge-dock-rail.is-compact .edge-dock-cell-stat { gap: 2px; }
 
+/* Two lines in the height of three, while usage costs are hidden. The type only
+   grows at full density: a compressed cell has no width to spare for it. */
+.edge-dock-cell-stat.is-roomy { gap: 8px; }
+.edge-dock-rail.is-compact .edge-dock-cell-stat.is-roomy { gap: 6px; }
+.edge-dock-rail:not(.is-compact) .is-roomy .edge-dock-stat-label { font-size: 10px; }
+.edge-dock-rail:not(.is-compact) .is-roomy .edge-dock-stat-value:not(.is-long) { font-size: 14px; }
+
 /* ---- Detail card --------------------------------------------------------- */
 
 .edge-dock-card {

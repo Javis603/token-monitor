@@ -886,6 +886,12 @@ test('Notch running indicator preference is independent of the side dock', (t) =
   assert.equal(last(f.windows[0]).appearance.edgeDockRunningIndicatorEnabled, false);
 });
 
+test('hiding Edge Dock costs leaves the Notch costs visible', (t) => {
+  const f = fixture(t, { edgeDockShowCost: false });
+  f.controller.setAppearance({ edgeDockShowCost: false });
+  assert.equal(last(f.windows[0]).appearance.edgeDockShowCost, true);
+});
+
 test('Notch warning colours default off and independently reach the shared renderer', (t) => {
   const f = fixture(t, { edgeDockWarnColors: true });
   f.controller.setAppearance({ edgeDockWarnColors: true });

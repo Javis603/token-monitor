@@ -68,6 +68,7 @@ export function normalizeEdgeDockPreferences(current: DockInput, edits?: DockInp
     edgeDockAllDisplays: allDisplays,
     edgeDockRefreshEnabled: parseBoolean(patch.edgeDockRefreshEnabled ?? current.edgeDockRefreshEnabled, false),
     edgeDockRunningIndicatorEnabled: parseBoolean(patch.edgeDockRunningIndicatorEnabled ?? current.edgeDockRunningIndicatorEnabled, true),
+    edgeDockShowCost: parseBoolean(patch.edgeDockShowCost ?? current.edgeDockShowCost, true),
     // The renderer sees the active side only. Per-display positions come
     // from disk or native drag events and must survive unrelated edits.
     edgeDockDisplayPlacements: edits ? current.edgeDockDisplayPlacements : geometry.normalizeEdgeDockDisplayPlacements(current.edgeDockDisplayPlacements),

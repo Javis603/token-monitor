@@ -539,6 +539,7 @@ Object.assign(els, {
   edgeDockWarnColorsInput: document.getElementById('edgeDockWarnColorsInput'),
   edgeDockHistoryOpenModeInput: document.getElementById('edgeDockHistoryOpenModeInput'),
   edgeDockRunningIndicatorInput: document.getElementById('edgeDockRunningIndicatorInput'),
+  edgeDockShowCostInput: document.getElementById('edgeDockShowCostInput'),
   edgeDockMacBackdropRow: document.getElementById('edgeDockMacBackdropRow'),
   edgeDockMacBackdropInput: document.getElementById('edgeDockMacBackdropInput'),
   edgeDockWindowsBackdropRow: document.getElementById('edgeDockWindowsBackdropRow'),
@@ -16942,6 +16943,7 @@ function syncDockControls() {
   if (els.edgeDockWarnColorsInput) els.edgeDockWarnColorsInput.checked = state.settings?.edgeDockWarnColors === true;
   if (els.edgeDockHistoryOpenModeInput) els.edgeDockHistoryOpenModeInput.value = state.settings?.edgeDockHistoryOpenMode ?? 'hover';
   if (els.edgeDockRunningIndicatorInput) els.edgeDockRunningIndicatorInput.checked = state.settings?.edgeDockRunningIndicatorEnabled !== false;
+  if (els.edgeDockShowCostInput) els.edgeDockShowCostInput.checked = state.settings?.edgeDockShowCost !== false;
   syncEdgeDockMacBackdropInput();
   if (els.edgeDockWindowsBackdropInput) {
     els.edgeDockWindowsBackdropInput.value = windowsBackdropApi.normalizeWindowsDockBackdropMode(state.settings?.edgeDockWindowsBackdrop);
@@ -17106,6 +17108,9 @@ els.edgeDockHistoryOpenModeInput?.addEventListener('change', () => {
 });
 els.edgeDockRunningIndicatorInput?.addEventListener('change', () => {
   void saveSettings({ edgeDockRunningIndicatorEnabled: els.edgeDockRunningIndicatorInput.checked });
+});
+els.edgeDockShowCostInput?.addEventListener('change', () => {
+  void saveSettings({ edgeDockShowCost: els.edgeDockShowCostInput.checked });
 });
 els.edgeDockMacBackdropInput?.addEventListener('change', () => {
   void saveSettings({ edgeDockMacBackdrop: macBackdropApi.normalizeEdgeDockBackdropMode(els.edgeDockMacBackdropInput.value) });
