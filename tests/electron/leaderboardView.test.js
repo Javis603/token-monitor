@@ -937,6 +937,32 @@ for (const fails of [false, true]) {
   });
 }
 
+test('a successful Nearby correction clears a previous list error even if Retry fails later', async t => {
+  const initialRank = Promise.withResolvers();
+  const retry = Promise.withResolvers();
+  let refreshes = 0;
+  const page = await openBoard(t, { me: 80, respond: async ({ scope, refresh, rows, offset }) => {
+    if (scope === 'near') {
+      if (!refresh) await initialRank.promise;
+      return { version: refresh ? 4 : 5, builtAt: 1e6, people: 119, rows };
+    }
+    if (refresh && ++refreshes === 2) await retry.promise;
+    if (refreshes < 2) return { version: 2 + refreshes, builtAt: 1e6, people: 120, rows };
+    return { version: 5, builtAt: 1e6, people: 119, rows: offset ? rows : rows.slice(1) };
+  } });
+  await page.view.refresh();
+  assert.equal(page.rows().length, 0);
+  page.panel.querySelector('.leaderboard-retry').fire('click');
+  initialRank.resolve();
+  await page.settle();
+  assert.match(page.rows()[0].textContent, /dev-2/);
+  retry.reject(new Error('offline'));
+  await page.settle();
+  assert.ok(!page.panel.querySelector('.leaderboard-retry'));
+  await page.scrollOn();
+  assert.equal(page.rows().length, 99);
+});
+
 test('a delayed removal supersedes an intermediate page but never a newer list', async (t) => {
   for (const replay of [3, 5]) {
     const rank = Promise.withResolvers();
@@ -1187,6 +1213,7 @@ test('one upload only checks once even if publication is delayed', async t => {
 });
 
 test('a return read that crosses its cache deadline checks once before the next periodic refresh', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const page = await openBoard(t);
   page.time += 60_000;
   const started = page.time;
@@ -1203,6 +1230,11 @@ test('a return read that crosses its cache deadline checks once before the next 
   await page.settle();
   assert.deepEqual(page.reads, [['all', false], ['all', false], ['all', true]]);
   assert.match(page.rows()[0].textContent, /dev-2/);
+  page.respond = ({ rows }) => ({ version: 4, rows: rows.slice(1), builtAt: page.time, people: 119 });
+  page.time += 300_000;
+  t.mock.timers.tick(300_000);
+  await page.settle();
+  assert.deepEqual(page.reads.slice(3), [['all', false]]);
 });
 
 test('an overdue removal appears without a second request and allows a retry after five seconds', async (t) => {

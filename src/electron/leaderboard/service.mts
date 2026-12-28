@@ -121,6 +121,11 @@ export function createLeaderboardService(options: ServiceOptions) {
       ...(body ? { body: JSON.stringify(body) } : {})
     });
     if (response.ok) {
+      // Sign-out and account deletion are final once the server acknowledges them.
+      if (method === 'DELETE') {
+        void response.body?.cancel().catch(() => {});
+        return;
+      }
       const payload = await response.json();
       if (payload?.version !== undefined) {
         payload.cache = { dispatchedAt, control: response.headers.get('cache-control'), age: response.headers.get('age') };

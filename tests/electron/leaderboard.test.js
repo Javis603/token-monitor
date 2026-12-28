@@ -971,6 +971,23 @@ test('leaving deletes the account, and a failed request keeps the App signed in'
   assert.deepEqual([store.key, store.state, await board()], ['', null, []]);
 });
 
+for (const action of ['leave', 'signOut']) {
+  test(`${action} completes local cleanup after a successful DELETE with an unreadable body`, async t => {
+    const { app, store, server } = await createApp(t, { devices: [] });
+    await app.join();
+    store.answer = async (url, init) => {
+      assert.equal(init.method, 'DELETE');
+      const response = await server.appFetch(url, init);
+      assert.ok(response.ok);
+      return new Response('{"ok":', { status: response.status });
+    };
+    const status = await app[action]();
+    assert.equal(status.phase, action === 'leave' ? 'out' : 'signed_out');
+    assert.equal(store.key, '');
+    assert.equal(store.state === null, action === 'leave');
+  });
+}
+
 test('a late answer about an earlier membership leaves the one joined meanwhile alone', async (t) => {
   const { app, server, store } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200))] });
   await app.join();

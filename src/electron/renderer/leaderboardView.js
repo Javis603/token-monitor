@@ -791,8 +791,9 @@
               // ownership, while a pending first page can still return newer data.
               if (current !== board && !paged) return;
               board = { ...result, end: PAGE_SIZE, done: !paged || PAGE_SIZE >= result.people };
-              if (current.loading === true) board = Object.assign(current, board, { nearPending: false, nearFailed: result.nearFailed });
-              else if (current.forceAfterLoad) entry.forceAfterLoad = true;
+              if (current.loading === true) {
+                board = Object.assign(current, board, { failed: result.failed, nearPending: false, nearFailed: result.nearFailed });
+              } else if (current.forceAfterLoad) entry.forceAfterLoad = true;
               publishBoard(key, place, board, startedAt);
             } else {
               if (current !== board || !board.nearPending) return;
