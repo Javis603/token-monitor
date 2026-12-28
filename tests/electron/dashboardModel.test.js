@@ -3146,6 +3146,7 @@ test('buildTopologyFlowView branches subagents off their parent, live ones first
       ['running-0', 'more:running-0', false]]);
   assert.equal(view.endToSub[0].color, '#10a37f', 'the branch takes the colour of the tool it runs on');
   assert.equal(view.endpoints[0].foldedBranches, 2);
+  assert.equal(view.endpoints[0].foldedTokens, 20);
   assert.equal(view.counts.subagents, 5);
 
   const many = model.buildTopologyFlowView(flowFixture({ live: 1, subagents: Array(7).fill('running') }));

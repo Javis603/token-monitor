@@ -3666,7 +3666,7 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
   assert.match(topology.innerHTML, /claude-sonnet-4-5 \+1<\/span> · <span class="dash-session-effort"[^>]*>high<\/span><\/span>/);
   assert.doesNotMatch(topology.innerHTML, /1 subagents/);
   assert.match(topology.innerHTML, /data-port="end-out:[^"]+"/);
-  assert.match(topology.innerHTML, /class="topo-branch"[^>]*><div class="topo-node topo-node--subagent is-active"[^>]*data-topo-id="claude:child-s".*Child Helper/);
+  assert.match(topology.innerHTML, /class="topo-branch"[^>]*><div class="topo-node topo-node--subagent is-active"[^>]*data-topo-id="claude:child-s".*Child Helper<\/span><\/span><span class="topo-node-val">1200<\/span>/);
   assert.doesNotMatch(topology.innerHTML, />(low|medium)<\/span>/);
   assert.doesNotMatch(topology.innerHTML, /topo-remote/);
   const branch = context.topologyBranchHtml({ id: 'p', hiddenBranches: 0 }, [

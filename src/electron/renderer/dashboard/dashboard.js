@@ -2886,13 +2886,16 @@ function topologyNodeMotions(root) {
 }
 
 // The folded rest of a column: its last card, on the same links as the others.
-function topologyFoldHtml({ kind, id, port, action, label }) {
+function topologyFoldHtml({ kind, id, port, action, label, tokens = 0 }) {
   return `<div class="topo-node topo-node--${kind} topo-fold" data-topo-kind="${kind}" data-topo-id="${escapeHtml(id)}" data-key="${kind}:${escapeHtml(id)}" data-topo-more="${action}" tabindex="0" role="button">`
     + `<span class="topo-port topo-port--in" data-port="${escapeHtml(port)}"></span>`
     + `<span class="topo-fold-label">${escapeHtml(label)}</span>`
-    + (action === 'finished' ? '' : '<span class="topo-fold-chevron" aria-hidden="true"></span>')
+    + (action === 'finished' ? topologySubagentTokensHtml(tokens) : '<span class="topo-fold-chevron" aria-hidden="true"></span>')
     + `</div>`;
 }
+
+// A run that has reported no usage yet shows nothing rather than a zero.
+const topologySubagentTokensHtml = (tokens) => (tokens > 0 ? `<span class="topo-node-val">${escapeHtml(formatCompact(tokens))}</span>` : '');
 
 // One session's subagents. Branches keep the session order, so links never cross.
 function topologyBranchHtml(ep, subagents, stagger) {
@@ -2902,13 +2905,14 @@ function topologyBranchHtml(ep, subagents, stagger) {
     const iconHtml = sub.iconClass
       ? `<span class="dash-session-brand row-icon ${escapeHtml(sub.iconClass)}" aria-hidden="true"></span>`
       : `<span class="dash-bd-swatch" data-c="${accent}"></span>`;
-    // The name needs the room: the border and beam already say running, dimming says
-    // finished, and tokens are in the preview.
+    // The name needs the room: the border and beam already say running, and dimming
+    // says finished.
     const stateHtml = sub.activityState === 'waiting' ? sessionStateIconHtml(sub.activityState) : '';
     return `<div class="topo-node topo-node--subagent${sub.isActive ? ' is-active' : ' is-finished'}" data-topo-kind="subagent" data-topo-id="${escapeHtml(sub.id)}" data-key="subagent:${escapeHtml(sub.id)}" data-node-accent="${accent}" data-flow-phase="${stagger ? Number(sub.flowPhase || 0) : 0}" tabindex="0" role="button">`
       + `<span class="topo-port topo-port--in${sub.isActive ? ' is-live' : ''}" data-port="sub:${escapeHtml(sub.id)}"></span>`
       + `<div class="topo-node-top">`
       + `<span class="topo-node-ident">${iconHtml}${stateHtml}<span class="topo-node-title">${escapeHtml(sub.title)}</span></span>`
+      + topologySubagentTokensHtml(sub.totalTokens)
       + `</div>`
       + (sub.isActive ? topologySweepHtml : '')
       + `</div>`;
@@ -2920,7 +2924,7 @@ function topologyBranchHtml(ep, subagents, stagger) {
     + `<span class="device-kind-icon device-kind-${escapeHtml(device.deviceKind)}" aria-hidden="true"></span><span>${escapeHtml(device.name)}</span></div>`
     + `${chipsFor(device.id)}</div>`).join('');
   const more = ep.foldedBranches > 0
-    ? topologyFoldHtml({ kind: 'subagent', id: `more:${ep.id}`, port: `sub:more:${ep.id}`, action: 'finished', label: t('dashboard.topology.moreFinished', { count: ep.foldedBranches }) })
+    ? topologyFoldHtml({ kind: 'subagent', id: `more:${ep.id}`, port: `sub:more:${ep.id}`, action: 'finished', label: t('dashboard.topology.moreFinished', { count: ep.foldedBranches }), tokens: ep.foldedTokens })
     : '';
   return `<div class="topo-branch" data-branch-of="${escapeHtml(ep.id)}" data-key="branch:${escapeHtml(ep.id)}">${chipsFor('')}${frames}${more}</div>`;
 }

@@ -1389,6 +1389,11 @@ html.native-high-contrast .dash-stage {
   font-size: calc(10.5px * var(--ui-text-scale, 1));
 }
 
+.topo-node--subagent .topo-node-val {
+  font-weight: 550;
+  opacity: 0.72;
+}
+
 .topo-node--subagent.is-finished {
   opacity: 0.56;
 }

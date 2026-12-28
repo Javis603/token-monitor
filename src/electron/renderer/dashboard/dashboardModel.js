@@ -2957,7 +2957,13 @@
     // A crowded flow does not open a branch only to say that everything finished.
     const fold = finished.length - room > 1 && (!dense || live.length > 0);
     const shown = [...live, ...(dense && !live.length ? [] : fold ? finished.slice(0, room) : finished)];
-    return { total: rows.length, shown, folded: fold ? rows.length - shown.length : 0 };
+    const folded = fold ? finished.slice(room) : [];
+    return {
+      total: rows.length,
+      shown,
+      folded: folded.length,
+      foldedTokens: folded.reduce((/** @type {number} */ sum, /** @type {any} */ row) => sum + Math.max(0, n(row.totalTokens)), 0)
+    };
   }
 
   /**
@@ -3057,7 +3063,7 @@
           share: 0, active: false, liveRate: 0, color: ep.color, flowPhase
         });
       }
-      return { ...ep, compact, branches: branch.shown.length, foldedBranches: branch.folded };
+      return { ...ep, compact, branches: branch.shown.length, foldedBranches: branch.folded, foldedTokens: branch.foldedTokens };
     });
     const endpointIds = new Set(endpoints.map((/** @type {any} */ ep) => ep.id));
 
