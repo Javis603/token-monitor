@@ -483,6 +483,7 @@ test('startup replaces a previously uploaded other row when device history still
 test('only changed days are sent, at the pace the service asks for', async (t) => {
   const today = historyDay('2026-12-23', 200);
   const { app, store, waits, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-22', 1000), today)] });
+  app.setViewing(true);
   await app.join();
   await runTimer();
   const uploads = () => store.requests.filter(request => request.path === '/v1/usage');
@@ -501,8 +502,59 @@ test('only changed days are sent, at the pace the service asks for', async (t) =
   assert.deepEqual(store.reads.filter(path => /^\/v1\/(board|people)\?/.test(path)), []);
 });
 
+test('automatic uploads batch while hidden, follow visibility and keep the latest day', async t => {
+  const laptop = tokens => deviceHistory('laptop', historyDay('2026-12-23', tokens));
+  const { app, store, server, waits, runTimer } = await createApp(t, { devices: [laptop(200)] });
+  await app.join();
+  await runTimer();
+  const posts = () => store.requests.filter(request => request.path === '/v1/usage');
+  for (let i = 1; i <= 4; i++) {
+    server.advance(300);
+    store.devices = [laptop(200 + 100 * i)];
+    app.usageChanged();
+    await app.uploadSoon(); // A hidden page can be mounted before its window is shown.
+    assert.deepEqual(waits(), [(5 - i) * 300_000]);
+  }
+  assert.equal(posts().length, 1);
+  await runTimer();
+  assert.equal(posts()[1].body.sources[0].days[0].tools.codex[0], 600);
+  assert.ok(!store.reads.some(path => /^\/v1\/(board|people|profiles)/.test(path)));
+
+  store.devices = [laptop(700)];
+  app.usageChanged();
+  app.setViewing(true);
+  assert.deepEqual(waits(), [300_000]);
+  server.advance(90);
+  app.setViewing(false);
+  assert.deepEqual(waits(), [1_410_000]);
+  server.advance(300);
+  app.setViewing(true);
+  assert.deepEqual(waits(), [0]);
+  await runTimer();
+  assert.equal(posts().length, 3);
+  assert.deepEqual(waits(), []);
+});
+
+test('visibility never bypasses a longer server interval or a failed upload retry', async t => {
+  const { app, store, server, waits, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200))] });
+  server.db.sqlite.exec("INSERT INTO meta VALUES ('interval', '2400')");
+  await app.join();
+  await runTimer();
+  store.devices = [deviceHistory('laptop', historyDay('2026-12-23', 500))];
+  app.usageChanged();
+  assert.deepEqual(waits(), [2_400_000]);
+  app.setViewing(true);
+  await app.uploadSoon();
+  assert.deepEqual(waits(), [2_400_000]);
+  store.offline = true;
+  await runTimer();
+  app.setViewing(false);
+  assert.deepEqual(waits(), [30_000]);
+});
+
 test('opening the board uploads early, but never within a minute of the last upload', async (t) => {
   const { app, server, store, waits, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200))] });
+  app.setViewing(true);
   await app.join();
   await runTimer();
   store.devices = [deviceHistory('laptop', historyDay('2026-12-23', 500))];
@@ -933,6 +985,52 @@ test('signing out ends here too when the dead key cannot be removed', async (t) 
   store.locked = true;
   assert.equal((await app.signOut()).phase, 'signed_out');
   assert.equal(server.db.sqlite.prepare('SELECT count(*) AS n FROM keys').get().n, 0);
+});
+
+test('reopening with no new usage shares a device check and still notices a sign-out', async t => {
+  const { app, server, store, runTimer, waits } = await createApp(t, { devices: [
+    deviceHistory('laptop', historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-23', 300))
+  ] });
+  const desktop = await server.join(1, 'ann', deviceSource('desktop'));
+  app.setViewing(true);
+  await app.join();
+  await runTimer();
+  await server.rebuild();
+  store.reads = [];
+  const paired = await app.board({ period: 'month', sort: 'tokens', offset: 200, includeRank: true });
+  assert.deepEqual(paired.rows, []);
+  assert.equal(paired.around.rows[0].id, app.status().id);
+  assert.equal(store.reads.length, 1);
+  server.advance(61);
+  for (let i = 0; i < 20; i++) await app.uploadSoon();
+  assert.equal(store.reads.length, 1);
+  assert.deepEqual(waits(), [239_000]);
+  await server.call('DELETE', '/v1/token', { key: desktop });
+  await runTimer();
+  assert.equal(store.reads.filter(path => path === '/v1/me').length, 1);
+  await runTimer();
+  assert.equal(store.requests.at(-1).body.sources[0].id, deviceSource('desktop'));
+});
+
+test('background relay checks batch too, but returning with local usage can upload immediately', async t => {
+  const { app, server, store, runTimer, waits } = await createApp(t, { devices: [
+    deviceHistory('laptop', historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-23', 300))
+  ] });
+  await server.join(1, 'ann', deviceSource('desktop'));
+  await app.join();
+  await runTimer();
+  store.reads = [];
+  app.usageChanged();
+  await runTimer();
+  assert.deepEqual(store.reads, ['/v1/me']);
+  app.usageChanged();
+  assert.deepEqual(waits(), [1_500_000]);
+  server.advance(90);
+  store.devices[0] = deviceHistory('laptop', historyDay('2026-12-23', 500));
+  app.setViewing(true);
+  await app.uploadSoon();
+  assert.equal(store.requests.at(-1).body.sources[0].days[0].tools.codex[0], 500);
+  assert.deepEqual(waits(), []);
 });
 
 test('a synced device sends for itself while it is signed in, and through this App once it signs out', async (t) => {

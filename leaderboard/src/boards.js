@@ -10,10 +10,11 @@ export const PERIODS = ['day', 'week', 'month', 'all'];
 export const SORTS = ['tokens', 'cost'];
 // Slots in rank_index are in this order. Zero means absent from that ranking.
 export const rankSlot = (sort, period) => SORTS.indexOf(sort) * PERIODS.length + PERIODS.indexOf(period);
-export const BOARD_FORMAT = 'indexed-v1';
+export const BOARD_FORMAT = 'indexed-v2';
 const SCAN_PAGE = 5000;
-// Keep each ranking and the daily trend bindings well below D1's 2 MB per value.
-export const PART_SIZE = 5000;
+// Bound the transfer for a 50-place page without writing a D1 row per page.
+export const PART_SIZE = 1000;
+export const PAGE = 50;
 // Small enough for a page of the longest summaries: D1 answers at most 50 MB at once.
 const MIX_PAGE = 100;
 const MIX_INTERVAL_MINUTES = 5;
@@ -61,9 +62,15 @@ function writeRanking(db, period, sort, now, entries, writes) {
     const column = position => part.map(entry => entry.figures[position]);
     const ids = part.map(entry => entry.id);
     part.forEach((entry, i) => { entry.ranks[slot] = start + i + 1; });
-    writes.push(putBoard(db, `${period}:${start}`, sort, now, {
+    const data = {
       ids, t: column(0), c: column(1), u: column(2), prev: part.map(entry => Number(entry.previous[before]) || 0)
-    }));
+    };
+    // The first page is served most often. Keep its small projection in the
+    // same write as the full part. Identity and visibility stay in accounts.
+    if (start === 0 && part.length > PAGE) {
+      data.front = Object.fromEntries(Object.entries(data).map(([key, values]) => [key, values.slice(0, PAGE)]));
+    }
+    writes.push(putBoard(db, `${period}:${start}`, sort, now, data));
   }
   // Only discard parts left over from a longer ranking, even if rebuilt at the same time.
   writes.push(db.prepare(`DELETE FROM boards WHERE sort = ? AND key GLOB ?
@@ -304,10 +311,12 @@ export function removeFromBoards(db, id) {
           ELSE first_id END
       WHERE first_id = (SELECT max(first_id) FROM rank_index WHERE first_id <= ?1)`).bind(id),
     db.prepare("DELETE FROM rank_index WHERE first_id = ? AND ranks = jsonb('{}')").bind(id),
+    // Discard the projection along with any edit to its part. Readers can
+    // slice the full part until the next scheduled publication.
     db.prepare(`UPDATE boards SET people = people - 1,
         tokens = tokens - json_extract(data, '$.t[' || found.place || ']'),
         cost = cost - json_extract(data, '$.c[' || found.place || ']'),
-        data = json_remove(data, ${columns})
+        data = json_remove(data, '$.front', ${columns})
       FROM (SELECT boards.key AS period, boards.sort AS kind, ids.key AS place FROM boards, json_each(boards.data, '$.ids') AS ids
         WHERE boards.sort IN ('tokens', 'cost') AND ids.value = ?) AS found
       WHERE boards.key = found.period AND boards.sort = found.kind`).bind(id)

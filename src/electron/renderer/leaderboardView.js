@@ -251,17 +251,22 @@
 
   /** Keep the scroll extent, but never reuse identities from another publication.
    * Missing blocks occupy their original places until scrolled into view.
-   * @param {any} held @param {{more?: boolean, force?: boolean, offsets?: number[], visible?: number[]}} options
-   * @param {(offset: number, refresh: boolean) => Promise<any>} read */
-  async function readBoardPage(held, { more = false, force = false, offsets, visible = offsets }, read) {
+   * @param {any} held @param {{more?: boolean, force?: boolean, offsets?: number[], visible?: number[], reader?: number}} options
+   * @param {(offset: number, refresh: boolean, includeRank: boolean) => Promise<any>} read */
+  async function readBoardPage(held, { more = false, force = false, offsets, visible = offsets, reader }, read) {
     const version = held.version;
     const requested = more ? [held.end] : offsets || [0];
     const block = (/** @type {number} */ offset) => ({ offset, page: /** @type {any} */ (null), retried: false });
     const parts = requested.map(block);
+    // Keep cold opens on the shared URL. A previous page can tell us
+    // when a return would probably need a second request for the pin.
+    const first = held.pages?.get(0);
+    const offPage = reader && first && !first.some((/** @type {any} */ row) => row.id === reader);
     // A successful block can prove the old rows obsolete even if another fails first.
     const fetchParts = async (/** @type {typeof parts} */ batch) => {
       const results = await Promise.allSettled(batch.map(async part => {
-        part.page = await read(part.offset, force);
+        const includeRank = !more && parts.length === 1 && (force || part.offset > 0 || Boolean(offPage));
+        part.page = await read(part.offset, force, includeRank);
       }));
       const failure = results.find(result => result.status === 'rejected');
       if (failure) throw failure.reason;
@@ -318,6 +323,8 @@
    * @param {number} id
    */
   function nearbyFromPage(board, id) {
+    const { around } = board;
+    if (around?.id === id && around.version === board.version) return { rows: around.rows, complete: true };
     const mine = board.rows.find((/** @type {any} */ row) => row.id === id);
     if (!mine) return null;
     const first = Math.max(1, mine.rank - 3);
@@ -555,6 +562,14 @@
     let ownRowAway = false;
     let boardScroll = 0;
     const windowVisible = () => shown && !document.hidden && (options.isWindowVisible?.() ?? true);
+    let viewing = false;
+    function syncViewing() {
+      const visible = windowVisible();
+      if (visible === viewing) return;
+      viewing = visible;
+      void api.leaderboard('viewing', visible).catch(() => {});
+    }
+    document.addEventListener('visibilitychange', syncViewing);
     const boardVisible = () => windowVisible() && page === 'board' && !float?.open;
     const viewingSelf = () => windowVisible() && (page === 'person' || float?.open) && isMe(person.row);
     let pendingUpload = 0;
@@ -760,10 +775,10 @@
       try {
         // Keep retries on the original selection if the reader changes tabs.
         const query = { ...selection, following: following() };
-        const get = (/** @type {boolean} */ refresh, target = query.scope, offset = 0) =>
-          api.leaderboard('board', { ...query, scope: target, offset, refresh });
-        const { board: next, refreshed } = await readBoardPage(entry, { more, force, offsets: needed, visible: offsets },
-          (offset, refresh) => get(refresh, query.scope, offset));
+        const get = (/** @type {boolean} */ refresh, target = query.scope, offset = 0, includeRank = false) =>
+          api.leaderboard('board', { ...query, scope: target, offset, refresh, includeRank });
+        const { board: next, refreshed } = await readBoardPage(entry, { more, force, offsets: needed, visible: offsets, reader: status.id },
+          (offset, refresh, includeRank) => get(refresh, query.scope, offset, includeRank && !fresh));
         if (boards.get(key) !== entry) return;
         if (entry.rows) entry.failed = false;
         if (next === entry || next.version < entry.version) entry.loading = false;
@@ -1917,6 +1932,7 @@
         shown = true;
         if (opening || painted !== look()) paint();
         if (opening) {
+          syncViewing();
           void api.leaderboard('opened').catch(() => {});
           if (page === 'board') resumeBoard();
         }
@@ -1924,6 +1940,7 @@
       hide() {
         if (!shown) return;
         shown = false;
+        syncViewing();
         deviceHelp?.dispose();
         deviceHelp = null;
         clearPreview();
@@ -1938,7 +1955,7 @@
         dom.clear(els.headline);
         dom.clear(els.panel);
       },
-      visibilityChanged() { if (windowVisible()) resumeBoard(); else stopRefresh(); },
+      visibilityChanged() { syncViewing(); if (windowVisible()) resumeBoard(); else stopRefresh(); },
       render: paint,
       refresh: () => page === 'person' || float?.open ? refreshPerson({ force: true }) : loadBoard({ force: true }),
       /** From Settings: straight to joining or managing. */

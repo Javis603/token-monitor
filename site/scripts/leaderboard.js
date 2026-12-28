@@ -185,7 +185,7 @@ const everyTool = () => ({ ...state, view: "tools" });
 const hasTrend = () => state.view === "people" && view.hasRankTrend(state.period);
 const placeKey = (of = state, id = me()) => `${of.period}|${of.sort}|${id}`;
 
-async function fetchList({ view, period, sort, scope }, offset, refresh, signal, id) {
+async function fetchList({ view, period, sort, scope }, offset, refresh, signal, id, includeRank, includeTools) {
   const fresh = refresh ? "&refresh=1" : "";
   if (view !== "people") return { ...await get(`/v1/${view}?period=${period}${fresh}`, signal), done: true };
   const place = `period=${period}&sort=${sort}${fresh}`;
@@ -195,7 +195,8 @@ async function fetchList({ view, period, sort, scope }, offset, refresh, signal,
     return { ...board, done: true };
   }
   if (scope === "near") return { ...await fetchNearby({ period, sort }, id, { refresh, full: true, signal }), done: true };
-  const board = await get(`/v1/board?${place}&offset=${offset}`, signal);
+  const around = includeRank && id ? `&around=${id}` : "";
+  const board = await get(`/v1/board?${place}&offset=${offset}${around}${includeTools ? "&tools=1" : ""}`, signal);
   // Counted in places, because someone who just left the ranking is missing from the rows.
   const end = offset + PAGE_SIZE;
   return { ...board, end, done: end >= board.people };
@@ -271,10 +272,18 @@ async function loadList({ more = false, of = state, force = false } = {}) {
     // The original read and its one retry share a deadline.
     const signal = listDeadline();
     const startedAt = Date.now();
-    const { board: next, refreshed } = await view.readBoardPage(entry, { more, force, offsets: needed, visible: offsets },
-      (offset, refresh) => fetchList(of, offset, refresh, signal, id));
+    const toolsKey = listKey({ ...of, view: "tools" });
+    const tools = lists.get(toolsKey);
+    const includeTools = offsets && key === listKey() && !more && !fresh && !tools?.loading && (!tools?.rows || startedAt - tools.at >= MIX_FRESH_MS);
+    const { board: next, refreshed } = await view.readBoardPage(entry, { more, force, offsets: needed, visible: offsets, reader: needsRank() ? id : 0 },
+      (offset, refresh, includeRank) => fetchList(of, offset, refresh, signal, id, includeRank && !fresh && needsRank(), includeTools && offset === needed?.[0]));
     force = refreshed;
     if (lists.get(key) !== entry) return;
+    const mix = next.toolMix;
+    if (next !== entry && includeTools && mix?.builtAt && lists.get(toolsKey) === tools && !tools?.loading && mix.builtAt >= (tools?.builtAt ?? 0)) {
+      const at = view.boardFreshFrom({ builtAt: mix.builtAt, cache: next.cache }, startedAt, MIX_FRESH_MS);
+      lists.set(toolsKey, { ...mix, at, done: true });
+    }
     if (!more || previousVersion !== next.version) {
       entry.at = next.at ?? view.boardFreshFrom(next, startedAt, freshMs);
       if (of.view === "people") {
@@ -446,8 +455,18 @@ const { resume: resumeBoard, schedule: scheduleRefresh, stop: stopRefresh, check
 function refreshBoard() {
   if (state.user || document.hidden) return stopRefresh();
   scheduleRefresh();
-  void loadList();
-  for (const of of [everyone(), everyTool()]) if (listKey(of) !== listKey()) void loadList({ of });
+  const key = listKey();
+  const current = loadList();
+  if (key !== listKey(everyone())) {
+    void loadList({ of: everyone() });
+    if (key !== listKey(everyTool())) void loadList({ of: everyTool() });
+    return;
+  }
+  // Old Workers omit the bundled tools. Reuse the normal freshness check
+  // after the ranking arrives, including when it failed or was already fresh.
+  void current.then(() => {
+    if (!document.hidden && !state.user && key === listKey() && !lists.get(key)?.loading) void loadList({ of: everyTool() });
+  });
 }
 
 function rememberNearby(of, id, mine) {

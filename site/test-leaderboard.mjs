@@ -78,6 +78,7 @@ test("share fonts ship together on demand with their license", { skip: !process.
 
 function rankingFixture(fetch, id = 0, signals = AbortSignal) {
   const state = { view: "people", scope: "all", period: "month", sort: "tokens" };
+  const toolsReads = [];
   const api = runInNewContext([
     script.slice(script.indexOf("const lists ="), script.indexOf("const asked = new Map()")),
     script.slice(script.indexOf("const currentPages ="), script.indexOf("function paintHead")),
@@ -95,9 +96,13 @@ function rankingFixture(fetch, id = 0, signals = AbortSignal) {
     view: { ...view, visiblePages: () => state.offsets ?? [state.offset || 0] }, state, byId: () => null, document: Object.assign(new EventTarget(), { hidden: false, defaultView: new EventTarget() }), scrollY: 500, me: () => id,
     FRESH_MS: 60000, MIX_FRESH_MS: 300000, PAGE_SIZE: 50, SCOPES: ["all", "near", "following"], following: () => [2, 3],
     AbortController, AbortSignal: signals, LEADERBOARD_API: "https://example.org", Date, Event, clearTimeout, setTimeout, paintTotals() {}, paintPin() {},
-    fetch: (url, options) => url.includes("/tools?") ? Response.json({ rows: [] }) : fetch(new URL(url).searchParams, options?.signal)
+    fetch: (url, options) => {
+      if (!url.includes("/tools?")) return fetch(new URL(url).searchParams, options?.signal);
+      toolsReads.push(url);
+      return Response.json({ rows: [] });
+    }
   });
-  return { ...api, state, signIn(next) { id = next; } };
+  return { ...api, state, toolsReads, signIn(next) { id = next; } };
 }
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -371,6 +376,58 @@ test("an open website list refreshes only the current block and fills gaps on sc
   await settle();
   assert.deepEqual(requests, [0, 50, 100, 150, 200, 250, 250, 0]);
   assert.equal(api.current().version, version);
+});
+
+test("the website shares cold pages, bundles the pin on return and supports older Workers", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  for (const bundled of [true, false]) {
+    const queries = [];
+    const api = rankingFixture(query => {
+      queries.push(query);
+      const rows = [{ id: 1, rank: 1 }];
+      const mine = [{ id: 90, rank: 90 }];
+      const toolMix = { builtAt: Date.now(), rows: [{ name: "codex", tokens: 90 }] };
+      return Response.json({ version: 1, builtAt: Date.now(), people: 100, rows: query.has("near") ? mine : rows,
+        ...(bundled && query.has("tools") && { toolMix }),
+        ...(bundled && query.has("around") && { around: { id: 90, version: 1, rows: mine } }) });
+    }, 90);
+    api.refreshBoard();
+    await settle();
+    assert.equal(queries[0].get("tools"), "1");
+    assert.equal(queries[0].has("around"), false);
+    assert.equal(queries.length, 2);
+    assert.equal(api.toolsReads.length, bundled ? 0 : 1);
+    assert.equal(api.current().rows[0].id, 1);
+    t.mock.timers.tick(300000);
+    await settle();
+    assert.equal(queries[2].get("around"), "90");
+    assert.equal(queries.length, bundled ? 3 : 4);
+    assert.equal(api.toolsReads.length, bundled ? 0 : 2);
+    api.document.hidden = true;
+    api.document.dispatchEvent(new Event("visibilitychange"));
+  }
+});
+
+test("the website shares the first page and bundles the deep pin without adding it to scroll requests", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  const queries = [];
+  const api = rankingFixture(query => {
+    queries.push(query);
+    const offset = Number(query.get("offset"));
+    const rows = Array.from({ length: 50 }, (_, i) => ({ id: offset + i + 1, rank: offset + i + 1 }));
+    const version = query.has("around") && offset === 200 ? 2 : 1;
+    const around = version === 2 ? { version, id: 10, rows: [{ id: 10, rank: 9 }] } : undefined;
+    return Response.json({ version, people: 400, builtAt: Date.now(), rows, around });
+  }, 10);
+  await api.loadList();
+  for (let i = 1; i < 5; i++) await api.loadList({ more: true });
+  api.state.offset = 200;
+  t.mock.timers.tick(300000);
+  await api.loadList();
+  await settle();
+  assert.deepEqual(queries.map(q => q.get("around")), [null, null, null, null, null, "10"]);
+  assert.equal(queries.at(-1).get("offset"), "200");
+  assert.equal(api.current().version, 2);
 });
 
 test("a partial website refresh hides old rows only when another block proves a newer publication", async () => {

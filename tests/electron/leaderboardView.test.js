@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { EventEmitter } = require('node:events');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
@@ -35,7 +36,7 @@ function connect(t, url) {
     language: () => 'en', localDeviceId: () => 'laptop', loadDevices: async () => [], isOwnPage: event => event.own
   });
   t.after(() => connection.stop());
-  return { call: (...args) => handler({ own: true }, ...args), fromElsewhere: (...args) => handler({}, ...args), connection, requests, opened, visits: () => visits };
+  return { viewing: (sender, visible) => handler({ own: true, sender }, 'viewing', visible), call: (...args) => handler({ own: true }, ...args), fromElsewhere: (...args) => handler({}, ...args), connection, requests, opened, visits: () => visits };
 }
 
 test('without a service address the App makes no request and reports nothing to show', async (t) => {
@@ -59,6 +60,23 @@ test('only opening an available leaderboard from an App page settles the invitat
   await board.call('opened');
   assert.equal(board.visits(), 1);
   assert.deepEqual(board.requests, []);
+});
+
+test('widget and Dashboard visibility listeners retire independently on hide, reload or crash', async t => {
+  const { viewing } = connect(t, 'https://board.example');
+  const widget = new EventEmitter();
+  const dashboard = new EventEmitter();
+  for (const event of ['did-navigate', 'render-process-gone', 'destroyed']) {
+    await viewing(widget, true);
+    await viewing(widget, true);
+    await viewing(dashboard, true);
+    assert.equal(widget.listenerCount(event), 1);
+    await viewing(widget, false);
+    assert.deepEqual(widget.eventNames(), []);
+    assert.equal(dashboard.listenerCount(event), 1);
+    dashboard.emit(event);
+    assert.deepEqual(dashboard.eventNames(), []);
+  }
 });
 
 test('the renderer channel runs only listed actions and passes on a code, not the error', async (t) => {
@@ -257,11 +275,12 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
   t.after(() => { delete global.IntersectionObserver; });
   const settle = () => new Promise(resolve => { setImmediate(resolve); });
   const place = index => ({ id: index + 1, login: `dev-${index + 1}`, name: '', rank: index + 1, tokens: 1000 - index, cost: 1, trend, tools: [] });
-  const page = { watched, respond, offsets: [], reads: [], saved: null, previews: 0, time: 1e6, language: 'en', document, panel, headline, tabs, settle,
+  const page = { watched, respond, viewing: [], offsets: [], reads: [], saved: null, previews: 0, time: 1e6, language: 'en', document, panel, headline, tabs, settle,
     rows: () => panel.querySelector('.leaderboard-list').children.filter(node => node.classList.contains('leaderboard-row')),
     scrollTo(top) { panel.querySelector('.leaderboard-list').scrollTop = top; },
     async scrollOn() { page.scrollTo(500); watched[0].seen([{ isIntersecting: true }]); await settle(); } };
   const calls = {
+    viewing: async visible => { page.viewing.push(visible); },
     status: async () => ({ available: true, phase: me ? 'joined' : 'out', id: me, login: `dev-${me}`, error: '', status: 'ok', excluded: [] }), opened: async () => {}, avatar: async () => 'data:,', preview: async () => { page.previews += 1; return page.preview ? page.preview() : devices; },
     join: async (choice) => { page.joined = choice; return page.join ? page.join(choice) : calls.status(); },
     setPace: async seconds => { page.pace = seconds; return calls.status(); },
@@ -293,6 +312,22 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
   await settle();
   return page;
 }
+
+test('only changes in actual leaderboard visibility reach the upload scheduler', async t => {
+  const page = await openBoard(t);
+  page.view.show();
+  page.windowHidden = true;
+  page.view.visibilityChanged();
+  page.document.hidden = true;
+  page.document.dispatchEvent(new Event('visibilitychange'));
+  page.windowHidden = false;
+  page.view.visibilityChanged();
+  assert.deepEqual(page.viewing, [true, false]);
+  page.document.hidden = false;
+  page.document.dispatchEvent(new Event('visibilitychange'));
+  page.view.hide();
+  assert.deepEqual(page.viewing, [true, false, true, false]);
+});
 
 test('a longer list keeps its rows and pictures, and does not end where someone left', async (t) => {
   const page = await openBoard(t, { gone: [10, 60] });
@@ -338,6 +373,46 @@ test('a new publication replaces the visible block and next page together, witho
   assert.match(page.rows()[238].textContent, /dev-240/);
   assert.match(page.rows().at(-1).textContent, /dev-300/);
   assert.equal(page.panel.querySelector('.leaderboard-list').scrollTop, 238 * 44);
+});
+
+test('a cold App list stays shared and only a previously off-page reader bundles the pin on return', async t => {
+  for (const me of [10, 80]) {
+    const pins = [];
+    const page = await openBoard(t, { me, respond: ({ query, place, rows }) => {
+      if (query.scope === 'all') pins.push(query.includeRank);
+      const around = query.includeRank ? { id: me, version: 2, rows: [place(me - 2), place(me - 1)] } : undefined;
+      return { version: 2, builtAt: 1e6, people: 120, rows, around };
+    } });
+    assert.deepEqual(page.reads, me > 50 ? [['all', false], ['near', false]] : [['all', false]]);
+    page.reads.length = 0;
+    page.time += 61_000;
+    page.document.defaultView.dispatchEvent(new Event('focus'));
+    await page.settle();
+    assert.deepEqual(pins, [false, me > 50]);
+    assert.deepEqual(page.reads, [['all', false]]);
+    assert.match(page.headline.textContent, new RegExp(`leaderboard.gap .* ${me - 1}$`));
+    page.view.hide();
+  }
+});
+
+test('one deep refresh replaces the visible block and the off-page pin together', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 300, people: 400 });
+  for (let i = 1; i < 5; i++) await page.scrollOn();
+  page.scrollTo(220 * 44);
+  page.reads.length = 0;
+  page.respond = ({ query, place, rows }) => {
+    assert.equal(query.offset, 200);
+    assert.equal(query.includeRank, true);
+    const mine = { ...place(299), login: 'updated' };
+    return { version: 3, builtAt: page.time, rows, people: 400, around: { version: 3, id: 300, rows: [mine] } };
+  };
+  page.time += 300_000;
+  t.mock.timers.tick(300_000);
+  await page.settle();
+  assert.deepEqual(page.reads, [['all', false]]);
+  assert.match(page.panel.querySelector('.leaderboard-pin').textContent, /updated/);
+  assert.match(page.rows()[200].textContent, /dev-201/);
 });
 
 test('the off-page pin keeps its space without mixing publications while a missing block loads', async t => {

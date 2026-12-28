@@ -6,6 +6,8 @@ import type { AllTime, HistoryDay, PublicModel, Sent } from './payload.mts';
 const { resolveModelKey } = leaderboardModel;
 
 const DEFAULT_INTERVAL_S = 300;
+// Batch background changes within the 30-minute live activity window.
+const BACKGROUND_MS = 25 * 60_000;
 const MIN_SPACING_MS = 61_000;
 /** Seconds between uploads a person can choose. 0 follows the service. */
 const PACES = [0, 3600, 6 * 3600, 24 * 3600];
@@ -70,7 +72,7 @@ export type ServiceOptions = {
 };
 
 export type BoardQuery = {
-  period: string; sort: string; scope?: string; offset?: number; refresh?: boolean; following?: number[];
+  period: string; sort: string; scope?: string; offset?: number; refresh?: boolean; includeRank?: boolean; following?: number[];
 };
 export type JoinChoice = { offered: { source: string; local: boolean }[]; excluded?: string[] };
 
@@ -93,6 +95,7 @@ export function createLeaderboardService(options: ServiceOptions) {
   let joining: AbortController | null = null;
   let account: Account | null = null;
   let error = '';
+  let viewing = false;
   let dirty = true;
   let failures = 0;
   let nextAt = 0;
@@ -105,6 +108,7 @@ export function createLeaderboardService(options: ServiceOptions) {
   let stopped = false;
   // The other devices that upload for themselves. The service ignores what this one sends for them.
   let signedIn: string[] = [];
+  let lastRelayCheck = 0;
   // An explicitly excluded device can drop out of sync before the next join attempt.
   const previewedRemotes = new Set<string>();
   // Changes with every join and leave, so an answer meant for an earlier one is dropped.
@@ -200,8 +204,13 @@ export function createLeaderboardService(options: ServiceOptions) {
     try { credentials.remove(); } catch (error) { console.error('Removing the leaderboard key failed:', error); }
   }
 
-  /** When the pace this person chose allows the next upload. */
-  const paceAt = () => (member?.every && !pressing ? member.lastUploadAt + member.every * 1000 : 0);
+  // Recompute on visibility changes without moving the service or retry deadline.
+  function paceAt() {
+    if (!member || pressing) return 0;
+    if (member.every) return member.lastUploadAt + member.every * 1000;
+    if (viewing || failures) return 0;
+    return Math.max(member.lastUploadAt, lastRelayCheck) + BACKGROUND_MS;
+  }
 
   function schedule() {
     clearTimer(timer);
@@ -273,10 +282,20 @@ export function createLeaderboardService(options: ServiceOptions) {
           waitMs = MIN_SPACING_MS;
         }
       } else if (signedIn.length) {
+        // Early opens can check for new usage many times in one interval.
+        // Keep one check pending in case another device signed out meanwhile.
+        const checkDevicesAt = Math.max(current.lastUploadAt, lastRelayCheck) + DEFAULT_INTERVAL_S * 1000;
+        if (now() < checkDevicesAt) {
+          dirty = true;
+          nextAt = checkDevicesAt;
+          return;
+        }
         // The change can be from a device that has signed out since and needs this one again.
         const me = await call('/v1/me');
         if (session !== startedIn) return;
         if (member?.excluded === current.excluded) followDevices(me);
+        // Batch subsequent checks only while another device still uploads for itself.
+        lastRelayCheck = signedIn.length ? now() : 0;
       }
       failures = 0;
       error = '';
@@ -372,6 +391,12 @@ export function createLeaderboardService(options: ServiceOptions) {
     status,
     refreshAccount,
 
+    setViewing(visible: boolean) {
+      if (viewing === visible) return;
+      viewing = visible;
+      schedule();
+    },
+
     /** Usage changed somewhere. Uploads now when the interval allows, else later. */
     usageChanged() {
       // Always measured again: a timer stands still while the computer sleeps.
@@ -381,7 +406,7 @@ export function createLeaderboardService(options: ServiceOptions) {
 
     /** The person is about to look at the board, so do not make them wait. */
     async uploadSoon() {
-      if (!member || member.paused || member.every || failures || stretched) return;
+      if (!viewing || !member || member.paused || member.every || failures || stretched) return;
       nextAt = Math.min(nextAt, member.lastUploadAt + MIN_SPACING_MS);
       dirty = true;
       if (nextAt <= now()) await upload();
@@ -400,7 +425,7 @@ export function createLeaderboardService(options: ServiceOptions) {
     },
 
     /** One public list. The view requests neighbours only if it needs them. */
-    async board({ period, sort, scope = 'all', offset = 0, refresh = false, following = [] }: BoardQuery) {
+    async board({ period, sort, scope = 'all', offset = 0, refresh = false, includeRank = false, following = [] }: BoardQuery) {
       const base = { period: String(period), sort: String(sort), ...(refresh ? { refresh: '1' } : {}) };
       const read = (path: string, query: Record<string, string>) => {
         const address = `${path}?${new URLSearchParams({ ...base, ...query })}`;
@@ -418,7 +443,8 @@ export function createLeaderboardService(options: ServiceOptions) {
           throw error;
         });
       }
-      return read('/v1/board', { offset: String(offset) });
+      const id = includeRank && key && status().id;
+      return read('/v1/board', { offset: String(offset), ...(id ? { around: String(id) } : {}) });
     },
 
     person: (id: number, refresh = false) => call(`/v1/profiles/${id}${refresh ? '?refresh=1' : ''}`, { authorized: false }),
@@ -486,6 +512,7 @@ export function createLeaderboardService(options: ServiceOptions) {
         session += 1;
         key = next;
         member = joinedAs;
+        lastRelayCheck = 0;
         previewedRemotes.clear();
         failures = 0;
         nextAt = 0;
