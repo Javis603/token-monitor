@@ -6032,7 +6032,12 @@ function applyUsageRuntimeForMode() {
     restartDeviceRuntimeForMode();
     return Boolean(deviceRuntimeHandle);
   }
-  return deviceRuntimeHandle.reconfigureUsage(usageConfigForMode()) === true;
+  try {
+    return deviceRuntimeHandle.reconfigureUsage(usageConfigForMode()) === true;
+  } finally {
+    // Even a rollback starts a fresh collector. Publish loading before its first record.
+    leaderboard?.historyChanged();
+  }
 }
 
 function reconfigureUsageRuntimeForMode() {

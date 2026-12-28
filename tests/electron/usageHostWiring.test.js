@@ -299,7 +299,8 @@ test('Electron runtime replacement restores the drained in-process anchor', asyn
 const collectorFunctions = require('espree').parse(main, { ecmaVersion: 'latest' }).body
   .filter(node => node.type === 'FunctionDeclaration' && [
     'electronUsageConfig', 'startLocalCollector', 'startSyncCollector', 'startHostCollector',
-    'startIcloudCollector', 'createDesktopDeviceRuntime', 'activateDeviceRuntime', 'leaderboardHistoryOptions'
+    'startIcloudCollector', 'createDesktopDeviceRuntime', 'activateDeviceRuntime', 'leaderboardHistoryOptions',
+    'applyUsageRuntimeForMode'
   ].includes(node.id.name))
   .map(node => main.slice(node.start, node.end)).join('\n');
 
@@ -428,7 +429,11 @@ test('leaderboard diagnostics only qualify a record from the current collector',
   const full = { historyAvailable: true, history: { summary: { activeDaysComplete: true } } };
   deliveries[0].onUpdate(full, 'manual');
   assert.equal(state(), 'ready');
-  runtime.reconfigureUsage({});
+  const transitions = [];
+  context.usageConfigForMode = () => ({});
+  context.leaderboard = { historyChanged() { transitions.push(state()); } };
+  assert.equal(context.applyUsageRuntimeForMode(), true);
+  assert.deepEqual(transitions, ['loading'], 'notify the open join page before the next record');
   deliveries[0].onUpdate(full, 'late');
   assert.equal(state(), 'loading', 'old complete record stays display-only until replacement publishes');
   deliveries[1].onUpdate(full, 'startup');
