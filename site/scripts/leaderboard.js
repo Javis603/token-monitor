@@ -317,9 +317,9 @@ async function loadList({ more = false, of = state, force = false, scheduled = f
       if (of.view === "people") {
         // An in-flight result may finish on another tab. Keep the deadline
         // with its list and only dispatch if that list is visible.
-        const dispatch = next.dispatchedAt ?? startedAt;
-        const deadline = view.expiryDeadline(next, dispatch);
-        if (deadline) scheduleCheck(key, entry, next.version, Math.max(0, deadline - now), { force: deadline === dispatch });
+        entry.dispatchedAt = next.dispatchedAt ?? startedAt;
+        const deadline = view.expiryDeadline(next, entry.dispatchedAt);
+        if (deadline) scheduleCheck(key, entry, next.version, Math.max(0, deadline - now), { force: deadline === entry.dispatchedAt });
         else clearTimeout(entry.checkTimer);
         if (!more && key === listKey() && readingOn() && next.version === previousVersion) {
           entry.loading = false;
@@ -511,7 +511,10 @@ async function findMe(board, force = false) {
   try {
     const local = of.scope === "all" && board && view.nearbyFromPage(board, id);
     const signal = local ? undefined : listDeadline();
-    let mine = local ? { ...board, ...local } : await fetchNearby(of, id, { version, refresh: force, signal });
+    // Share the publication's lifetime, never the All tab's timer or pending work.
+    let mine = local ? { ...local, version, people: board.people, builtAt: board.builtAt,
+      at: board.at, cache: board.cache, dispatchedAt: board.dispatchedAt }
+      : await fetchNearby(of, id, { version, refresh: force, signal });
     if (!force && mine.version < version) mine = await fetchNearby(of, id, { refresh: true, signal });
     if (id !== me() || (board && lists.get(listKey(of)) !== board)) return;
     if (mine.version > board?.version && !force && listKey(of) === listKey()) {

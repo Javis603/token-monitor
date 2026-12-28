@@ -127,7 +127,7 @@ export function createLeaderboardService(options: ServiceOptions) {
       }
       return payload;
     }
-    const payload = await response.json().catch(() => ({}));
+    const payload = (await response.json().catch(() => null)) ?? {};
     throw Object.assign(new Error(`Leaderboard ${response.status}`), {
       publication: payload.error === 'not_ranked' ? { version: payload.version, builtAt: payload.builtAt, people: payload.people } : undefined,
       code: payload.error || 'unavailable', status: response.status, retryAfter: Number(response.headers.get('retry-after')) || 0

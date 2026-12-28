@@ -805,6 +805,17 @@ test('joining without a device that signed in itself does the same', async (t) =
   assert.deepEqual([await status(keys.desktop), await status(keys.tablet), await status(store.key)], [401, 200, 200]);
 });
 
+test('a null upload error still respects Retry-After and a revoked key', async (t) => {
+  const { app, store, waits, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200))] });
+  await app.join();
+  store.answer = url => url.endsWith('/v1/usage') && Response.json(null, { status: 429, headers: { 'retry-after': '120' } });
+  await runTimer();
+  assert.deepEqual([app.status().error, waits()], ['', [120_000]]);
+  store.answer = url => url.endsWith('/v1/usage') && Response.json(null, { status: 401 });
+  await runTimer();
+  assert.deepEqual([app.status().phase, store.key, waits()], ['signed_out', '', []]);
+});
+
 test('failures back off without losing usage, and a revoked key asks for a new sign-in', async (t) => {
   const { app, server, store, waits, runTimer, board } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200))] });
   await app.join();

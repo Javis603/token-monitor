@@ -438,6 +438,30 @@ for (const age of [-10000, 60000]) {
   });
 }
 
+test("switching to Nearby preserves the public page's remaining second without a duplicate read", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  const reads = [];
+  const api = rankingFixture(query => {
+    reads.push(query.has("near"));
+    const rows = Array.from({ length: 7 }, (_, i) => ({ rank: i + 7, id: i + 7 }));
+    if (reads.length > 1) rows[0].id = 20;
+    return Response.json({ version: reads.length, builtAt: Date.now() - 45000, people: 50, rows },
+      { headers: { "cache-control": "public, max-age=60", age: "55" } });
+  }, 10);
+  await api.loadList();
+  t.mock.timers.tick(4000);
+  api.state.scope = "near";
+  await api.loadList();
+  t.mock.timers.tick(999);
+  await settle();
+  assert.deepEqual(reads, [false]);
+  assert.equal(api.current().rows[0].id, 7);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.deepEqual(reads, [false, true]);
+  assert.equal(api.current().rows[0].id, 20);
+});
+
 test("a slow client clock cannot extend the remaining five seconds of a cached ranking", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
   let version = 1;
