@@ -52,16 +52,32 @@
     stop: ['M4.8 4.8h6.4v6.4H4.8z']
   };
 
-  /** Picks the best supported video container/codec, preferring H.264 MP4. @param {(type: string) => boolean} isSupported */
-  function pickVideoMimeType(isSupported) {
-    for (const mimeType of VIDEO_MIME_CANDIDATES) {
+  const FORMATION_WORKER_URL = (() => {
+    const src = typeof document !== 'undefined' ? /** @type {HTMLScriptElement | null} */ (document.currentScript)?.src : '';
+    if (src) {
+      try { return new URL('formationWorker.js', src).href; } catch {}
+    }
+    return 'recap/formationWorker.js';
+  })();
+
+  /** Lists all supported video container/codec candidates in preference order. @param {(type: string) => boolean} isSupported @param {string} [preferred] */
+  function listVideoMimeTypes(isSupported, preferred = '') {
+    /** @type {string[]} */
+    const out = [];
+    const raw = preferred ? [preferred, ...VIDEO_MIME_CANDIDATES] : VIDEO_MIME_CANDIDATES;
+    for (const mimeType of raw) {
+      if (!mimeType || out.includes(mimeType)) continue;
       try {
-        if (isSupported(mimeType)) {
-          return { mimeType, ext: mimeType.startsWith('video/mp4') ? 'mp4' : 'webm' };
-        }
+        if (isSupported(mimeType)) out.push(mimeType);
       } catch {}
     }
-    return { mimeType: '', ext: 'mp4' };
+    return out;
+  }
+
+  /** Picks the best supported video container/codec, preferring H.264 MP4. @param {(type: string) => boolean} isSupported */
+  function pickVideoMimeType(isSupported) {
+    const first = listVideoMimeTypes(isSupported)[0] || '';
+    return { mimeType: first, ext: first.startsWith('video/webm') ? 'webm' : 'mp4' };
   }
 
   /** Strips cost figures and subscription-return chapter when the user hides cost. @param {any} snap @param {boolean} showCost */
@@ -212,7 +228,7 @@
   function prime() {
     if (primed || typeof Worker === 'undefined') return;
     try {
-      const candidate = new Worker('recap/formationWorker.js');
+      const candidate = new Worker(FORMATION_WORKER_URL);
       primed = candidate;
       const release = () => {
         if (primed !== candidate) return;
@@ -257,7 +273,7 @@
     }
 
     function connect() {
-      const current = primed || new Worker('recap/formationWorker.js');
+      const current = primed || new Worker(FORMATION_WORKER_URL);
       primed = null;
       worker = current;
       current.onerror = current.onmessageerror = () => { if (worker === current) fail(); };
@@ -971,6 +987,7 @@
           showCost,
           locale: st.props?.locale || 'en',
           currency: st.props?.currency || 'USD',
+          currencyRates: st.props?.currencyRates || null,
           compactTokenUnits: st.props?.compactTokenUnits || 'western',
           vendorColors,
           displayFont: style.fontFamily,
@@ -1409,5 +1426,5 @@
     };
   }
 
-  return { createRecapController, prime, legible, weigh, outgrown, sameField, nextBeat, createLookahead, pickVideoMimeType, prepareVideoSnapshot, EXPORT_HOLD };
+  return { createRecapController, prime, legible, weigh, outgrown, sameField, nextBeat, createLookahead, listVideoMimeTypes, pickVideoMimeType, prepareVideoSnapshot, EXPORT_HOLD, FORMATION_WORKER_URL };
 });

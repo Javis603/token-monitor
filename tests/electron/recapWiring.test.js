@@ -20,9 +20,10 @@ const {
   resolveVideoPreset,
   resolveVideoFormat,
   sanitizeRecapVideoFilename,
+  alignVideoTargetExtension,
   registerDashboardRecapVideoIpc
 } = require('../../src/electron/dashboard/recapVideoExport.mts');
-const { pickVideoMimeType, prepareVideoSnapshot } = require('../../src/electron/renderer/dashboard/recap/view');
+const { listVideoMimeTypes, pickVideoMimeType, prepareVideoSnapshot } = require('../../src/electron/renderer/dashboard/recap/view');
 
 const RECAP_RENDERER_FILES = ['model.js', 'formations.js', 'engine.js', 'stage.js', 'story.js', 'card.js', 'view.js'];
 const readRecapRendererSources = () =>
@@ -362,6 +363,15 @@ test('recapVideoExport validates presets, formats, filenames, codec preference, 
   assert.equal(sanitizeRecapVideoFilename('..', 'mp4'), 'token-monitor-recap.mp4');
   assert.equal(sanitizeRecapVideoFilename('', 'mp4'), 'token-monitor-recap.mp4');
 
+  assert.equal(alignVideoTargetExtension('/tmp/recap.mp4', 'mp4'), '/tmp/recap.mp4');
+  assert.equal(alignVideoTargetExtension('/tmp/recap.mp4', 'webm'), '/tmp/recap.webm');
+  assert.equal(alignVideoTargetExtension('/tmp/recap.webm', 'mp4'), '/tmp/recap.mp4');
+  assert.equal(alignVideoTargetExtension('/tmp/recap', 'webm'), '/tmp/recap.webm');
+
+  assert.deepEqual(
+    listVideoMimeTypes((t) => t === 'video/webm;codecs=vp9' || t === 'video/mp4;codecs=avc1.42E01E'),
+    ['video/mp4;codecs=avc1.42E01E', 'video/webm;codecs=vp9']
+  );
   assert.deepEqual(
     pickVideoMimeType((t) => t === 'video/webm;codecs=vp9' || t === 'video/mp4;codecs=avc1.42E01E'),
     { mimeType: 'video/mp4;codecs=avc1.42E01E', ext: 'mp4' }
@@ -497,6 +507,8 @@ test('recapVideoExportIpc wires preload, main, offscreen page, streaming save, a
       light: false,
       hideNames: true,
       showCost: true,
+      currency: 'EUR',
+      currencyRates: { EUR: 2, BAD: -1, ignored: 'x' },
       mimeType: 'video/mp4;codecs=avc1.640028',
       defaultName: 'token-monitor-2026-4x5.mp4'
     };
@@ -529,17 +541,21 @@ test('recapVideoExportIpc wires preload, main, offscreen page, streaming save, a
     const job = await getJob(workerEvent);
     assert.equal(job.ratio, '4:5');
     assert.equal(job.hideNames, true);
+    assert.deepEqual(job.currencyRates, { EUR: 2 });
 
     await sendProgress(workerEvent, { id: job.id, progress: 0.5 });
     assert.ok(progressEvents.some((e) => e.active === true && e.progress === 0.5));
 
     assert.deepEqual(await sendChunk(workerEvent, { id: job.id, data: new Uint8Array([1, 2, 3]) }), { ok: true });
     assert.deepEqual(await sendChunk(workerEvent, { id: job.id, data: new Uint8Array([4, 5]) }), { ok: true });
-    assert.deepEqual(await sendDone(workerEvent, { id: job.id, ext: 'mp4' }), { ok: true });
+    // Simulate encoder fallback from MP4 to WebM: target path extension aligns to .webm.
+    assert.deepEqual(await sendDone(workerEvent, { id: job.id, ext: 'webm' }), { ok: true });
 
     const doneRes = await exportPromise;
-    assert.deepEqual(doneRes, { ok: true, canceled: false, filePath: nextTargetPath, ext: 'mp4' });
-    assert.deepEqual([...fs.readFileSync(nextTargetPath)], [1, 2, 3, 4, 5]);
+    const expectedWebm = path.join(tmpRoot, 'out.webm');
+    assert.deepEqual(doneRes, { ok: true, canceled: false, filePath: expectedWebm, ext: 'webm' });
+    assert.deepEqual([...fs.readFileSync(expectedWebm)], [1, 2, 3, 4, 5]);
+    assert.equal(fs.existsSync(nextTargetPath), false);
     assert.equal(win1.isDestroyed(), true);
     assert.equal(displayMediaHandler, null);
 
@@ -560,4 +576,137 @@ test('recapVideoExportIpc wires preload, main, offscreen page, streaming save, a
     controller?.cancelActive();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('videoExport resolves the formation worker from view.js, applies effective currency rates, and falls back when MP4 init fails', async () => {
+  const vm = require('node:vm');
+  // 1. Worker URL resolves beside view.js regardless of which HTML page loads it.
+  const viewCtx = vm.createContext({
+    URL,
+    window: {
+      TokenMonitorRecapModel: {},
+      TokenMonitorRecapFormations: { DIAL: 1, DISC: 1, beatsOf: () => [], clamp: (/** @type {number} */ v) => v },
+      TokenMonitorRecapStage: {},
+      TokenMonitorRecapStory: {},
+      TokenMonitorRecapCard: {}
+    },
+    document: { currentScript: { src: 'file:///app/dashboard/recap/view.js' } }
+  });
+  vm.runInContext(read('src', 'electron', 'renderer', 'dashboard', 'recap', 'view.js'), viewCtx, { filename: 'view.js' });
+  assert.equal(viewCtx.window.TokenMonitorRecapView.FORMATION_WORKER_URL, 'file:///app/dashboard/recap/formationWorker.js');
+
+  // 2. videoExport applies currencyRatesEffective and retries WebM when MP4 encoder fails to initialize.
+  const currencyCtx = vm.createContext({ window: {} });
+  vm.runInContext(read('src', 'shared', 'currency.js'), currencyCtx, { filename: 'currency.js' });
+  const compactTokensCtx = vm.createContext({ window: {} });
+  vm.runInContext(read('src', 'shared', 'compactTokens.js'), compactTokensCtx, { filename: 'compactTokens.js' });
+  const compactMoneyCtx = vm.createContext({ window: { TokenMonitorCurrency: currencyCtx.window.TokenMonitorCurrency, TokenMonitorCompactTokens: compactTokensCtx.window.TokenMonitorCompactTokens } });
+  vm.runInContext(read('src', 'shared', 'compactMoney.js'), compactMoneyCtx, { filename: 'compactMoney.js' });
+
+  /** @type {string[]} */
+  const triedMimeTypes = [];
+  /** @type {any[]} */
+  const chunksSent = [];
+  /** @type {any} */
+  let doneCall = null;
+  /** @type {any} */
+  let failCall = null;
+  let formattedCost = '';
+  /** @type {() => void} */
+  let settleRun = () => {};
+  const finished = new Promise((resolve) => { settleRun = () => resolve(undefined); });
+
+  class FakeMediaRecorder {
+    static isTypeSupported(/** @type {string} */ t) {
+      return t === 'video/mp4;codecs=avc1.640028' || t === 'video/webm;codecs=vp9';
+    }
+    /** @param {any} _stream @param {{ mimeType: string }} opts */
+    constructor(_stream, opts) {
+      this.mimeType = opts.mimeType;
+      this.state = 'inactive';
+      /** @type {any} */
+      this.ondataavailable = null;
+      /** @type {any} */
+      this.onstop = null;
+      /** @type {any} */
+      this.onerror = null;
+      triedMimeTypes.push(this.mimeType);
+    }
+    start() {
+      if (this.mimeType.startsWith('video/mp4')) {
+        throw new Error('encoder init failed');
+      }
+      this.state = 'recording';
+    }
+    stop() {
+      if (this.state === 'inactive') return;
+      this.state = 'inactive';
+      this.ondataavailable?.({ data: { size: 3, arrayBuffer: async () => new Uint8Array([7, 8, 9]).buffer } });
+      this.onstop?.();
+    }
+  }
+
+  /** @type {any} */
+  const docEl = { dataset: {}, lang: '', style: { setProperty() {} } };
+  const fakeWindow = {
+    tokenMonitorRecapVideo: {
+      async getJob() {
+        return {
+          id: 'job-1',
+          snap: { hasData: true, endDate: '2026-12-28', chapterIds: ['finale'] },
+          width: 1280,
+          height: 720,
+          fps: 30,
+          bitrate: 6_000_000,
+          light: false,
+          hideNames: false,
+          locale: 'en',
+          currency: 'EUR',
+          currencyRates: { EUR: 2 },
+          compactTokenUnits: 'western',
+          vendorColors: {},
+          mimeType: 'video/mp4;codecs=avc1.640028'
+        };
+      },
+      onCancel() {},
+      async progress() { return { ok: true }; },
+      async chunk(/** @type {string} */ _id, /** @type {Uint8Array} */ data) { chunksSent.push([...data]); return { ok: true }; },
+      async done(/** @type {string} */ id, /** @type {string} */ ext) { doneCall = { id, ext }; settleRun(); return { ok: true }; },
+      async fail(/** @type {string} */ id, /** @type {string} */ code) { failCall = { id, code }; settleRun(); return { ok: true }; }
+    },
+    TokenMonitorRecapView: {
+      listVideoMimeTypes: viewCtx.window.TokenMonitorRecapView.listVideoMimeTypes,
+      createRecapController(/** @type {any} */ deps) {
+        formattedCost = deps.formatCost(100);
+        return {
+          startRecordedSnapshot() {
+            setImmediate(() => deps.record.onComplete());
+          },
+          setActive() {}
+        };
+      }
+    },
+    TokenMonitorI18n: { translate: (/** @type {string} */ _l, /** @type {string} */ k) => k },
+    TokenMonitorCurrency: currencyCtx.window.TokenMonitorCurrency,
+    TokenMonitorCompactTokens: compactTokensCtx.window.TokenMonitorCompactTokens,
+    TokenMonitorCompactMoney: compactMoneyCtx.window.TokenMonitorCompactMoney
+  };
+
+  const exportCtx = vm.createContext({
+    window: fakeWindow,
+    document: { documentElement: docEl, getElementById: () => ({}), fonts: { ready: Promise.resolve() } },
+    navigator: { mediaDevices: { getDisplayMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } },
+    MediaRecorder: FakeMediaRecorder,
+    Uint8Array,
+    performance: { now: () => 1000 },
+    setTimeout
+  });
+  vm.runInContext(read('src', 'electron', 'renderer', 'dashboard', 'recap', 'videoExport.js'), exportCtx, { filename: 'videoExport.js' });
+  await finished;
+
+  assert.equal(failCall, null);
+  assert.deepEqual(triedMimeTypes, ['video/mp4;codecs=avc1.640028', 'video/webm;codecs=vp9']);
+  assert.deepEqual(doneCall, { id: 'job-1', ext: 'webm' });
+  assert.deepEqual(chunksSent, [[7, 8, 9]]);
+  assert.equal(formattedCost, '€200', 'effective EUR rate (2.0) must be configured before formatting costs');
 });

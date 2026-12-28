@@ -5001,6 +5001,7 @@ function renderRecap() {
     yearNotes: storedRecapYearNotes()[recapNotesKey(effectiveDeviceId)],
     locale: state.locale,
     currency: state.currency,
+    currencyRates: state.settings?.currencyRatesEffective || null,
     compactTokenUnits: effectiveCompactTokenUnits(),
     formatKey: `${state.currency}:${effectiveCompactTokenUnits()}`,
     lookKey: JSON.stringify([themePresetsApi.themePalette(state.settings, paletteKey), state.settings?.vendorColors, state.settings?.textSize, document.documentElement.style.getPropertyValue('--display-font')])

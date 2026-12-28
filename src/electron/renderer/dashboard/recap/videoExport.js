@@ -19,9 +19,10 @@
   let canceled = false;
   /** @type {MediaRecorder | null} */
   let recorder = null;
+  /** @type {(() => void) | null} */
+  let cancelAttempt = null;
   /** @type {MediaStream | null} */
   let stream = null;
-  let chunkChain = Promise.resolve();
   let lastProgressAt = 0;
   let lastProgressPct = -1;
 
@@ -71,6 +72,137 @@
     }
   }
 
+  /**
+   * Attempts one MediaRecorder codec candidate. If the encoder fails to
+   * initialize (synchronously on construct/start, or asynchronously via
+   * onerror before any chunk is emitted), returns `{ retry: true }` so the
+   * caller can move to the next supported candidate cleanly.
+   * @param {MediaStream} mediaStream
+   * @param {string} mimeType
+   * @param {number} bitrate
+   * @param {string} jobId
+   * @param {(onComplete: () => void) => void} beginPlayback
+   * @param {() => void} stopPlayback
+   */
+  async function attemptCodec(mediaStream, mimeType, bitrate, jobId, beginPlayback, stopPlayback) {
+    /** @type {MediaRecorder} */
+    let candidate;
+    try {
+      candidate = new MediaRecorder(mediaStream, { mimeType, videoBitsPerSecond: bitrate });
+    } catch {
+      return { retry: true, ext: '' };
+    }
+    recorder = candidate;
+
+    let receivedChunk = false;
+    let chunkFailed = false;
+    let chunkChain = Promise.resolve();
+
+    /** @type {(value: { retry: boolean, ext: string }) => void} */
+    let settleAttempt = () => {};
+    /** @type {(err: Error) => void} */
+    let failAttempt = () => {};
+    let settled = false;
+    /** @param {{ retry: boolean, ext: string }} value */
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      settleAttempt(value);
+    };
+    /** @param {Error} err */
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      failAttempt(err);
+    };
+
+    const outcome = new Promise((resolve, reject) => {
+      settleAttempt = resolve;
+      failAttempt = reject;
+    });
+
+    candidate.ondataavailable = (event) => {
+      if (canceled || chunkFailed || !event.data || event.data.size === 0) return;
+      receivedChunk = true;
+      const blob = event.data;
+      chunkChain = chunkChain.then(async () => {
+        if (canceled || chunkFailed) return;
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const res = await bridge.chunk(jobId, bytes);
+        if (!res?.ok) {
+          chunkFailed = true;
+          fail(new Error('recap-video-chunk-failed'));
+        }
+      }).catch((err) => {
+        chunkFailed = true;
+        fail(err instanceof Error ? err : new Error('recap-video-chunk-failed'));
+      });
+    };
+
+    /** @type {() => void} */
+    let resolveStop = () => {};
+    const stopped = new Promise((resolve) => { resolveStop = () => resolve(undefined); });
+    candidate.onstop = () => {
+      resolveStop();
+      if (canceled) finish({ retry: false, ext: '' });
+    };
+    cancelAttempt = () => finish({ retry: false, ext: '' });
+
+    candidate.onerror = () => {
+      if (canceled) {
+        finish({ retry: false, ext: '' });
+        return;
+      }
+      if (!receivedChunk) {
+        stopPlayback();
+        if (candidate.state !== 'inactive') {
+          try { candidate.stop(); } catch (_) {}
+        }
+        finish({ retry: true, ext: '' });
+        return;
+      }
+      fail(new Error('recap-video-recorder-error'));
+    };
+
+    try {
+      candidate.start(250);
+    } catch {
+      recorder = null;
+      return { retry: true, ext: '' };
+    }
+
+    beginPlayback(async () => {
+      if (settled || canceled) return;
+      if (candidate.state !== 'inactive') {
+        try { candidate.stop(); } catch (_) {}
+      }
+      await stopped;
+      await chunkChain;
+      if (canceled || chunkFailed) {
+        finish({ retry: false, ext: '' });
+        return;
+      }
+      if (!receivedChunk) {
+        finish({ retry: true, ext: '' });
+        return;
+      }
+      const ext = mimeType.toLowerCase().startsWith('video/webm') ? 'webm' : 'mp4';
+      finish({ retry: false, ext });
+    });
+
+    const result = await outcome;
+    if (result.retry) {
+      stopPlayback();
+      if (candidate.state !== 'inactive') {
+        try { candidate.stop(); } catch (_) {}
+      }
+      await Promise.race([stopped, new Promise((r) => setTimeout(r, 200))]);
+    }
+    recorder = null;
+    cancelAttempt = null;
+    return result;
+  }
+
   async function main() {
     const job = await bridge.getJob();
     const jobId = job.id;
@@ -81,6 +213,7 @@
       if (recorder && recorder.state !== 'inactive') {
         try { recorder.stop(); } catch (_) {}
       }
+      cancelAttempt?.();
       stopTracks();
     });
 
@@ -92,6 +225,10 @@
       const currency = job.currency || 'USD';
       const units = job.compactTokenUnits || 'western';
       const vendorColors = job.vendorColors || {};
+
+      if (job.currencyRates && currencyApi?.configureRates) {
+        currencyApi.configureRates(job.currencyRates);
+      }
 
       /** @param {string} key @param {Record<string, unknown>} [vars] */
       const t = (key, vars) => (i18nApi?.translate ? i18nApi.translate(locale, key, vars) : key);
@@ -109,14 +246,11 @@
         return currencyApi.formatCurrencyAmount(currencyApi.convertUsd(usd, currency), currency, whole ? 0 : undefined);
       };
 
-      const picked = viewApi.pickVideoMimeType((/** @type {string} */ type) =>
-        typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(type)
+      const candidates = viewApi.listVideoMimeTypes(
+        (/** @type {string} */ type) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(type),
+        job.mimeType
       );
-      const mimeType = (job.mimeType && typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(job.mimeType))
-        ? job.mimeType
-        : picked.mimeType;
-      if (!mimeType) throw new Error('recap-video-unsupported-codec');
-      const ext = mimeType.toLowerCase().startsWith('video/mp4') ? 'mp4' : 'webm';
+      if (!candidates.length) throw new Error('recap-video-unsupported-codec');
 
       stream = await navigator.mediaDevices.getDisplayMedia({
         video: {
@@ -132,15 +266,8 @@
         return;
       }
 
-      /** @type {() => void} */
-      let resolveComplete = () => {};
-      /** @type {(err: Error) => void} */
-      let rejectComplete = () => {};
-      const playbackFinished = new Promise((resolve, reject) => {
-        resolveComplete = () => resolve(undefined);
-        rejectComplete = reject;
-      });
-
+      /** @type {(() => void) | null} */
+      let onPlaybackComplete = null;
       const controller = viewApi.createRecapController({
         container,
         t,
@@ -158,60 +285,44 @@
           onProgress: (/** @type {number} */ p) => {
             if (!canceled) reportProgress(jobId, p);
           },
-          onComplete: () => resolveComplete()
+          onComplete: () => {
+            const cb = onPlaybackComplete;
+            onPlaybackComplete = null;
+            cb?.();
+          }
         }
       });
 
-      let chunkFailed = false;
-      recorder = new MediaRecorder(stream, {
-        mimeType,
-        videoBitsPerSecond: job.bitrate || 10_000_000
-      });
-
-      recorder.ondataavailable = (event) => {
-        if (canceled || chunkFailed || !event.data || event.data.size === 0) return;
-        const blob = event.data;
-        chunkChain = chunkChain.then(async () => {
-          if (canceled || chunkFailed) return;
-          const bytes = new Uint8Array(await blob.arrayBuffer());
-          const res = await bridge.chunk(jobId, bytes);
-          if (!res?.ok) {
-            chunkFailed = true;
-            rejectComplete(new Error('recap-video-chunk-failed'));
+      let recordedExt = '';
+      for (const mimeType of candidates) {
+        if (canceled) break;
+        const result = await attemptCodec(
+          stream,
+          mimeType,
+          job.bitrate || 10_000_000,
+          jobId,
+          (onComplete) => {
+            onPlaybackComplete = onComplete;
+            controller.startRecordedSnapshot(job.snap, { locale });
+            controller.setActive(true);
+          },
+          () => {
+            onPlaybackComplete = null;
+            controller.setActive(false);
           }
-        }).catch((err) => {
-          chunkFailed = true;
-          rejectComplete(err instanceof Error ? err : new Error('recap-video-chunk-failed'));
-        });
-      };
-
-      const recorderStopped = new Promise((resolve, reject) => {
-        if (!recorder) { resolve(undefined); return; }
-        recorder.onstop = () => resolve(undefined);
-        recorder.onerror = () => reject(new Error('recap-video-recorder-error'));
-      });
-
-      recorder.start(250);
-
-      controller.startRecordedSnapshot(job.snap, { locale });
-      controller.setActive(true);
-
-      await playbackFinished;
-      if (canceled) {
-        stopTracks();
-        return;
+        );
+        if (!result.retry) {
+          recordedExt = result.ext;
+          break;
+        }
       }
 
-      if (recorder.state !== 'inactive') {
-        recorder.stop();
-      }
-      await recorderStopped;
       stopTracks();
-      await chunkChain;
-      if (canceled || chunkFailed) return;
+      if (canceled) return;
+      if (!recordedExt) throw new Error('recap-video-unsupported-codec');
 
       reportProgress(jobId, 1);
-      await bridge.done(jobId, ext);
+      await bridge.done(jobId, recordedExt);
     } catch (error) {
       stopTracks();
       if (!canceled) {

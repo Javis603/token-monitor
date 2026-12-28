@@ -74,6 +74,7 @@ export type RecapVideoRequestPayload = {
   showCost?: unknown;
   locale?: unknown;
   currency?: unknown;
+  currencyRates?: unknown;
   compactTokenUnits?: unknown;
   vendorColors?: unknown;
   displayFont?: unknown;
@@ -118,6 +119,31 @@ export function sanitizeRecapVideoFilename(rawDefaultName: unknown, ext: 'mp4' |
   const stripped = rawName.replace(/\.(mp4|webm)$/i, '');
   if (!stripped || stripped === '.' || stripped === '..') return `${DEFAULT_VIDEO_BASENAME}.${ext}`;
   return `${stripped}.${ext}`;
+}
+
+export function alignVideoTargetExtension(targetPath: string, actualExt: 'mp4' | 'webm'): string {
+  const currentExt = path.extname(targetPath).toLowerCase();
+  const desired = `.${actualExt}`;
+  if (currentExt === desired) return targetPath;
+  if (currentExt === '.mp4' || currentExt === '.webm') {
+    return `${targetPath.slice(0, -currentExt.length)}${desired}`;
+  }
+  return `${targetPath}${desired}`;
+}
+
+function sanitizeCurrencyRates(raw: unknown): Record<string, number> | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const out: Record<string, number> = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const code = String(key || '').trim().toUpperCase();
+    const rate = Number(value);
+    if (/^[A-Z]{3}$/.test(code) && Number.isFinite(rate) && rate > 0) {
+      out[code] = rate;
+      count += 1;
+    }
+  }
+  return count > 0 ? out : null;
 }
 
 function assertDashboardSender<TWindow extends RecapVideoDashboardWindow>(
@@ -330,10 +356,15 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
         job.reject(new Error('empty-recap-video'));
         return { ok: false };
       }
-      await moveFile(job.tempPath, job.targetPath);
-      const ext = typeof payload?.ext === 'string' && payload.ext ? payload.ext : path.extname(job.targetPath).slice(1);
+      const actualExt: 'mp4' | 'webm' = payload?.ext === 'webm'
+        ? 'webm'
+        : payload?.ext === 'mp4'
+          ? 'mp4'
+          : (path.extname(job.targetPath).toLowerCase() === '.webm' ? 'webm' : 'mp4');
+      const finalPath = alignVideoTargetExtension(job.targetPath, actualExt);
+      await moveFile(job.tempPath, finalPath);
       await cleanupJob(job, true);
-      job.resolve({ ok: true, canceled: false, filePath: job.targetPath, ext });
+      job.resolve({ ok: true, canceled: false, filePath: finalPath, ext: actualExt });
       return { ok: true };
     } catch {
       await cleanupJob(job, false);
@@ -412,6 +443,7 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
           showCost,
           locale: typeof payload?.locale === 'string' && payload.locale ? payload.locale : 'en',
           currency: typeof payload?.currency === 'string' && payload.currency ? payload.currency : 'USD',
+          currencyRates: sanitizeCurrencyRates(payload?.currencyRates),
           compactTokenUnits: typeof payload?.compactTokenUnits === 'string' && payload.compactTokenUnits ? payload.compactTokenUnits : 'western',
           vendorColors: sanitizeVendorColors(payload?.vendorColors),
           displayFont: typeof payload?.displayFont === 'string' ? payload.displayFont : '',
