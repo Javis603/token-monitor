@@ -2928,6 +2928,7 @@
     const sessionMode = graph?.mode !== 'tools';
 
     const live = sessionMode ? allEndpoints.filter((/** @type {any} */ ep) => ep.isActive || ep.activityState === 'ended') : [];
+    const liveIds = new Set(live.map((/** @type {any} */ ep) => ep.id));
     const primary = live.length > 0
       ? live.slice(0, FLOW_LIVE_LIMIT)
       : allEndpoints.slice(0, sessionMode ? FLOW_RECENT_LIMIT : FLOW_TOOL_LIMIT);
@@ -2942,7 +2943,7 @@
     let subagentTotal = 0;
     const endpoints = [...primary, ...rest.slice(0, extra)].map((/** @type {any} */ ep) => {
       const compact = primaryIds.has(ep.id) ? dense : true;
-      if (live.length === 0 || !primaryIds.has(ep.id)) return { ...ep, compact, branches: 0, hiddenBranches: 0 };
+      if (!liveIds.has(ep.id)) return { ...ep, compact, branches: 0, hiddenBranches: 0 };
       const branch = flowSubagents(ep, dense);
       subagentTotal += branch.total;
       // A card fed by several workspaces has no phase of its own; follow a live route in.
@@ -2995,8 +2996,11 @@
     // A workspace can be live through a device whose sessions are not listed here.
     for (const hub of allHubs) if (hub.activeSessionCount > 0) hubIds.add(hub.id);
     let hubs = allHubs.filter((/** @type {any} */ hub) => hubIds.has(hub.id));
-    if (!sessionMode || hubs.length === 0) {
-      hubs = allHubs.slice(0, sessionMode ? FLOW_RECENT_LIMIT : FLOW_TOOL_LIMIT + extra);
+    if (!sessionMode) {
+      // Tools and models rank separately, so a low-ranked tool can be a shown model's only source.
+      hubs = allHubs.filter((/** @type {any} */ hub, /** @type {number} */ i) => i < FLOW_TOOL_LIMIT + extra || hubIds.has(hub.id));
+    } else if (hubs.length === 0) {
+      hubs = allHubs.slice(0, FLOW_RECENT_LIMIT);
     }
     const shownHubIds = new Set(hubs.map((/** @type {any} */ hub) => hub.id));
     const routes = new Set(hubToEnd.flatMap((/** @type {any} */ edge) =>
