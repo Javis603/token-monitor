@@ -3096,16 +3096,17 @@ test('buildTopologyFlowView keeps live and just-finished sessions on their own r
   assert.deepEqual(view.devices.map((device) => device.id), ['mac']);
   assert.equal(view.devToHub.length, 3);
   assert.equal(view.endpoints.some((ep) => ep.compact), false);
-  assert.deepEqual(view.more, { hidden: 30, revealable: 30, live: false, expanded: false });
+  assert.deepEqual(view.more, { hidden: 30, revealable: 30, expanded: false });
   assert.equal(graph.endpoints.length, 33, 'the full topology stays intact');
+  assert.equal(view.hubToEnd.some((edge) => edge.to === 'more'), false, 'no drawn workspace leads to the folded sessions');
 
   const revealed = model.buildTopologyFlowView(graph, { idleLimit: 12 });
   assert.equal(revealed.endpoints.length, 15);
   assert.equal(revealed.endpoints.filter((ep) => ep.compact).length, 12, 'revealed idle sessions are one-line cards');
-  assert.deepEqual(revealed.more, { hidden: 18, revealable: 18, live: false, expanded: true });
+  assert.deepEqual(revealed.more, { hidden: 18, revealable: 18, expanded: true });
 });
 
-test('buildTopologyFlowView falls back to recent sessions, and tightens then caps a crowded flow', () => {
+test('buildTopologyFlowView falls back to recent sessions, and never folds live ones', () => {
   const quiet = model.buildTopologyFlowView(flowFixture({ idle: 9 }));
   assert.equal(quiet.endpoints.length, 5);
   assert.equal(quiet.more.hidden, 4);
@@ -3115,10 +3116,16 @@ test('buildTopologyFlowView falls back to recent sessions, and tightens then cap
   assert.ok(busy.endpoints.every((ep) => ep.compact));
   assert.equal(busy.more.hidden, 0);
 
+  assert.deepEqual(quiet.hubToEnd.filter((edge) => edge.to === 'more').map((edge) => [edge.from, edge.active, edge.deviceIds]),
+    [['ws:repo-idle', false, ['mac']]], 'folded sessions stay on their workspace route');
+
   const crowded = model.buildTopologyFlowView(flowFixture({ live: 18, idle: 3 }));
-  assert.equal(crowded.endpoints.length, 16);
-  assert.equal(crowded.more.live, true, 'the hidden rows are not all idle');
-  assert.equal(crowded.more.hidden, 5);
+  assert.equal(crowded.endpoints.length, 18);
+  assert.equal(crowded.more.hidden, 3);
+
+  const single = model.buildTopologyFlowView(flowFixture({ live: 2, idle: 1 }));
+  assert.equal(single.endpoints.length, 3, 'one leftover session is drawn, not folded');
+  assert.deepEqual(single.more, { hidden: 0, revealable: 0, expanded: false });
 
   // Past the topology's own cap the remainder is only in the session list.
   const all = model.buildTopologyFlowView(flowFixture({ idle: 60 }), { idleLimit: 48 });
@@ -3135,18 +3142,24 @@ test('buildTopologyFlowView branches subagents off their parent, live ones first
     [['sub-1', true], ['sub-4', true], ['sub-0', false]]);
   assert.ok(view.subagents.every((sub) => sub.parentId === 'running-0'));
   assert.deepEqual(view.endToSub.map((edge) => [edge.from, edge.to, edge.active]),
-    [['running-0', 'sub-1', true], ['running-0', 'sub-4', true], ['running-0', 'sub-0', false]]);
+    [['running-0', 'sub-1', true], ['running-0', 'sub-4', true], ['running-0', 'sub-0', false],
+      ['running-0', 'more:running-0', false]]);
   assert.equal(view.endToSub[0].color, '#10a37f', 'the branch takes the colour of the tool it runs on');
-  assert.equal(view.endpoints[0].hiddenBranches, 2);
-  assert.equal(view.endpoints[0].hiddenBranchesLive, false);
+  assert.equal(view.endpoints[0].foldedBranches, 2);
   assert.equal(view.counts.subagents, 5);
 
   const many = model.buildTopologyFlowView(flowFixture({ live: 1, subagents: Array(7).fill('running') }));
-  assert.equal(many.subagents.length, 5);
-  assert.equal(many.endpoints[0].hiddenBranchesLive, true);
+  assert.equal(many.subagents.length, 7);
+  assert.equal(many.endpoints[0].foldedBranches, 0);
+
+  const single = model.buildTopologyFlowView(flowFixture({ live: 1, subagents: ['running', 'running', 'running', 'idle'] }));
+  assert.equal(single.subagents.length, 4, 'one finished subagent is drawn, not folded');
 
   const dense = model.buildTopologyFlowView(flowFixture({ live: 6, subagents: ['running', 'idle', 'idle'] }));
   assert.deepEqual(dense.subagents.map((sub) => sub.id), ['sub-0'], 'a crowded flow folds finished ones');
+  assert.equal(dense.endpoints[0].foldedBranches, 2);
+  const done = model.buildTopologyFlowView(flowFixture({ live: 6, subagents: ['idle', 'idle'] }));
+  assert.deepEqual(done.endToSub, [], 'and opens no branch for finished ones alone');
 
   const quiet = model.buildTopologyFlowView(flowFixture({ idle: 2, subagents: ['idle'] }));
   assert.deepEqual(quiet.subagents, [], 'nothing live keeps three columns');
@@ -3201,7 +3214,7 @@ test('buildTopologyFlowView names a helping device beside its subagent, and on t
   assert.deepEqual(routes(orphan), ['pc->ws:app']);
 });
 
-test('buildTopologyFlowView branches live sessions revealed past the first batch', () => {
+test('buildTopologyFlowView branches every live session however many there are', () => {
   const now = Date.now();
   const sessions = Object.fromEntries(Array.from({ length: 17 }, (_, i) => ['parent', 'child'].map((role) => [`codex:${role}-${i}`, {
     client: 'codex', sessionId: `${role}-${i}`, title: `${role} ${i}`, projectLabel: 'app', latestModel: 'm', models: { m: 10 }, totalTokens: 10,
@@ -3211,11 +3224,10 @@ test('buildTopologyFlowView branches live sessions revealed past the first batch
     stats: { devices: [{ deviceId: 'mac', displayName: 'Mac', periods: { today: { totalTokens: 340 } } }], localDeviceId: 'mac', periods: { today: { totalTokens: 340, sessions } } },
     periodKey: 'today', nowMs: now
   });
-  assert.equal(model.buildTopologyFlowView(topology).subagents.length, 16);
-  const revealed = model.buildTopologyFlowView(topology, { idleLimit: 12 });
-  assert.equal(revealed.endpoints.length, 17);
-  assert.equal(revealed.subagents.length, 17);
-  assert.equal(revealed.endToSub.length, 17);
+  const view = model.buildTopologyFlowView(topology);
+  assert.equal(view.endpoints.length, 17);
+  assert.equal(view.subagents.length, 17);
+  assert.equal(view.endToSub.length, 17);
 });
 
 test('buildTopologyFlowView keeps a low-ranked tool that is the only source of a shown model', () => {

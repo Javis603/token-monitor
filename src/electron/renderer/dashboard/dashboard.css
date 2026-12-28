@@ -1075,10 +1075,14 @@ html.native-high-contrast .dash-stage {
 }
 
 /* Sessions keep an even rhythm; layoutTopologyBranches() slides each branch
-   from the top of its own column towards the session it belongs to. */
+   from the top of its own column towards the session it belongs to, and takes
+   the column head along with the first one. */
 .dash-topo-col-list[data-topo-col="subagents"] {
   row-gap: 12px;
-  margin-block: 0 auto;
+}
+
+.dash-topo-col--subagents > .dash-topo-col-head {
+  margin-top: 0;
 }
 
 .topo-branch {
@@ -1140,6 +1144,7 @@ html.native-high-contrast .dash-stage {
 
 .dash-topo-col-head {
   flex: none;
+  margin-top: auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1156,7 +1161,7 @@ html.native-high-contrast .dash-stage {
   display: flex;
   flex-direction: column;
   row-gap: 8px;
-  margin-block: auto;
+  margin-bottom: auto;
   padding: 6px 0;
 }
 
@@ -1360,7 +1365,6 @@ html.native-high-contrast .dash-stage {
   stroke-width: 2.1px;
 }
 
-.dash-topo-canvas[data-focus="true"] .topo-branch-more,
 .dash-topo-canvas[data-focus="true"] .topo-remote:not(:has(.topo-node[data-related="true"])) .topo-remote-head {
   opacity: 0.24;
 }
@@ -1389,37 +1393,92 @@ html.native-high-contrast .dash-stage {
   opacity: 0.56;
 }
 
-.topo-branch-more {
-  padding-inline: 9px;
-  font-size: calc(10px * var(--ui-text-scale, 1));
+/* Two edges peeking out below: more cards of the same kind lie under this one. */
+.topo-fold {
+  --dash-card-border: rgba(var(--line-rgb), 0.16);
+  flex: 1 1 auto;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 5px;
+  margin-bottom: 7px;
   color: var(--readable-muted, var(--muted));
+  font-size: calc(11px * var(--ui-text-scale, 1));
+  font-weight: 550;
   font-variant-numeric: tabular-nums;
-  transition: opacity 180ms ease;
+}
+
+.topo-fold::before,
+.topo-fold::after {
+  content: '';
+  position: absolute;
+  height: 4px;
+  border: 1px solid var(--dash-card-border);
+  border-top: 0;
+  border-radius: 0 0 9px 9px;
+  pointer-events: none;
+}
+
+.topo-fold::before {
+  inset-inline: 6px;
+  bottom: -5px;
+}
+
+.topo-fold::after {
+  inset-inline: 13px;
+  bottom: -9px;
+  opacity: 0.6;
+}
+
+.topo-fold:hover {
+  color: var(--text);
+}
+
+.topo-fold.topo-node--subagent {
+  padding-block: 3px;
+  font-size: calc(10px * var(--ui-text-scale, 1));
+}
+
+.topo-fold-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topo-fold-chevron {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-top: -3px;
+  border: solid currentColor;
+  border-width: 0 1.4px 1.4px 0;
+  rotate: 45deg;
+  opacity: 0.8;
 }
 
 .dash-topo-more {
   display: flex;
+  align-items: flex-start;
   justify-content: center;
-  gap: 6px;
-  padding-top: 8px;
+  gap: 8px;
 }
 
-.dash-topo-reveal {
-  padding: 4px 10px;
-  border: 0;
-  border-radius: 8px;
+.dash-topo-less {
+  flex: none;
+  padding: 5px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
   background: none;
-  box-shadow: inset 0 0 0 1px rgba(var(--line-rgb), 0.18);
   color: var(--readable-muted, var(--muted));
   font: inherit;
   font-size: calc(11px * var(--ui-text-scale, 1));
   font-weight: 550;
-  font-variant-numeric: tabular-nums;
   cursor: pointer;
-  transition: background-color 130ms ease, color 130ms ease;
+  transition: background-color 170ms ease, color 170ms ease;
 }
 
-.dash-topo-reveal:hover {
+.dash-topo-less:hover {
   background: rgba(var(--overlay-rgb), 0.06);
   color: var(--text);
 }
@@ -3446,7 +3505,7 @@ body.flat .dash-drawer {
   .dash-ledger-row[data-day],
   .dash-legend-row,
   .topo-node[data-topo-kind],
-  .dash-topo-reveal,
+  .dash-topo-less,
   .dash-drawer-back,
   .dash-drawer-member-row
 ):focus-visible {
