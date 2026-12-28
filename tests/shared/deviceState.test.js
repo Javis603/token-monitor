@@ -374,11 +374,55 @@ test('readOnlyPeriods shares history and reuses unchanged frozen rows on in-proc
   assert.equal(second.today.sessions['codex:stable'].totalTokens, 10);
 });
 
-test('deviceState defensive cloning handles cyclic metadata without overflowing the stack', () => {
+test('deviceState defensive cloning preserves cyclic topology and handles branching cycles', () => {
   const cyclic = { name: 'root' };
   cyclic.self = cyclic;
+  const branching = { name: 'branch' };
+  branching.left = branching;
+  branching.right = branching;
   const state = createDeviceState();
-  const record = state.updateUsage(usage('2026-07-21T01:00:00.000Z', { debugCyclic: cyclic }), 'startup');
+  const record = state.updateUsage(
+    usage('2026-07-21T01:00:00.000Z', { debugCyclic: cyclic, debugBranch: branching }),
+    'startup'
+  );
   assert.equal(record.debugCyclic.name, 'root');
   assert.notEqual(record.debugCyclic, cyclic);
+  assert.equal(record.debugCyclic.self, record.debugCyclic);
+  assert.equal(record.debugBranch.name, 'branch');
+  assert.notEqual(record.debugBranch, branching);
+  assert.equal(record.debugBranch.left, record.debugBranch);
+  assert.equal(record.debugBranch.right, record.debugBranch);
+});
+
+test('readOnlyPeriods handles repeated updates with cyclic history, period metadata, and session rows', () => {
+  const state = createDeviceState({ readOnlyPeriods: true });
+  const mkCyclicSummary = (updatedAt, tokens) => {
+    const historyDebug = { name: 'history-root' };
+    historyDebug.self = historyDebug;
+    const periodDebug = { name: 'period-root' };
+    periodDebug.left = periodDebug;
+    periodDebug.right = periodDebug;
+    const rowDebug = { name: 'row-root' };
+    rowDebug.self = rowDebug;
+    return {
+      updatedAt,
+      today: {
+        totalTokens: tokens,
+        debugMeta: periodDebug,
+        sessions: { 'codex:c1': { client: 'codex', sessionId: 'c1', totalTokens: tokens, debugRow: rowDebug } },
+        projects: {}
+      },
+      month: { totalTokens: tokens, sessions: {}, projects: {} },
+      allTime: { totalTokens: tokens, sessions: {}, projects: {} },
+      history: { daily: [{ date: '2026-07-21', tokens }], debug: historyDebug }
+    };
+  };
+
+  const first = state.updateUsage(mkCyclicSummary('2026-07-21T01:00:00.000Z', 10), 'startup');
+  const second = state.updateUsage(mkCyclicSummary('2026-07-21T01:01:00.000Z', 10), 'watch');
+  assert.equal(first.history.debug.self, first.history.debug);
+  assert.equal(second.history.debug.self, second.history.debug);
+  assert.equal(second.today.debugMeta.left, second.today.debugMeta);
+  assert.equal(second.today.debugMeta.right, second.today.debugMeta);
+  assert.equal(second.today.sessions['codex:c1'].debugRow.self, second.today.sessions['codex:c1'].debugRow);
 });

@@ -26,52 +26,28 @@ const PARTIAL_USAGE_CARRY_FIELDS = Object.freeze([
   'syncUploadIntervalMs'
 ]);
 
-function cloneValueWithSeen(value, seen) {
+function cloneValue(value, seen) {
   if (value === null || typeof value !== 'object') return value;
-  const existing = seen.get(value);
+  const map = seen || new Map();
+  const existing = map.get(value);
   if (existing !== undefined) return existing;
   if (Array.isArray(value)) {
     const len = value.length;
     const copy = new Array(len);
-    seen.set(value, copy);
+    map.set(value, copy);
     for (let i = 0; i < len; i += 1) {
       const entry = value[i];
-      copy[i] = entry !== null && typeof entry === 'object' ? cloneValueWithSeen(entry, seen) : entry;
+      copy[i] = entry !== null && typeof entry === 'object' ? cloneValue(entry, map) : entry;
     }
     return copy;
   }
   const copy = Object.getPrototypeOf(value) === null ? Object.create(null) : {};
-  seen.set(value, copy);
+  map.set(value, copy);
   const keys = Object.keys(value);
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
     const child = value[key];
-    copy[key] = child !== null && typeof child === 'object' ? cloneValueWithSeen(child, seen) : child;
-  }
-  return copy;
-}
-
-// Fast acyclic tree clone for plain accounting snapshots. Falls back to
-// cycle-tracked cloning only past telemetry tree depth so ordinary ticks
-// avoid allocating and rehashing a tens-of-thousands-entry Map.
-function cloneValue(value, depth = 0) {
-  if (value === null || typeof value !== 'object') return value;
-  if (depth > 32) return cloneValueWithSeen(value, new Map());
-  if (Array.isArray(value)) {
-    const len = value.length;
-    const copy = new Array(len);
-    for (let i = 0; i < len; i += 1) {
-      const entry = value[i];
-      copy[i] = entry !== null && typeof entry === 'object' ? cloneValue(entry, depth + 1) : entry;
-    }
-    return copy;
-  }
-  const copy = Object.getPrototypeOf(value) === null ? Object.create(null) : {};
-  const keys = Object.keys(value);
-  for (let i = 0; i < keys.length; i += 1) {
-    const key = keys[i];
-    const child = value[key];
-    copy[key] = child !== null && typeof child === 'object' ? cloneValue(child, depth + 1) : child;
+    copy[key] = child !== null && typeof child === 'object' ? cloneValue(child, map) : child;
   }
   return copy;
 }
@@ -164,13 +140,43 @@ const sharedViews = new Set(['nativeRanges', 'nativeSessions', 'nativeProjects',
 
 // Worker messages are structured clones of plain accounting data. Preserve
 // field order too: both row fingerprints and serialized uploads observe it.
-function sameRowValue(a, b) {
+// Lazily tracks active ancestors and verified pairs when recursing into nested
+// objects so flat rows allocate nothing, cycles safely decline reuse, and
+// shared acyclic graphs stay linear.
+function sameRowValue(a, b, activeA, activeB, verified) {
   if (Object.is(a, b)) return true;
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (activeA?.has(a) || activeB?.has(b)) return false;
+  if (verified?.get(a)?.has(b)) return true;
   if (Array.isArray(a)) {
     if (!Array.isArray(b) || a.length !== b.length) return false;
+    let entered = false;
     for (let i = 0; i < a.length; i += 1) {
-      if (!sameRowValue(a[i], b[i])) return false;
+      const av = a[i];
+      const bv = b[i];
+      if (Object.is(av, bv)) continue;
+      if (!av || !bv || typeof av !== 'object' || typeof bv !== 'object') {
+        if (entered) { activeA.delete(a); activeB.delete(b); }
+        return false;
+      }
+      if (!entered) {
+        if (!activeA) { activeA = new Set(); activeB = new Set(); verified = new Map(); }
+        activeA.add(a);
+        activeB.add(b);
+        entered = true;
+      }
+      if (!sameRowValue(av, bv, activeA, activeB, verified)) {
+        activeA.delete(a);
+        activeB.delete(b);
+        return false;
+      }
+    }
+    if (entered) {
+      activeA.delete(a);
+      activeB.delete(b);
+      let pairs = verified.get(a);
+      if (!pairs) { pairs = new Set(); verified.set(a, pairs); }
+      pairs.add(b);
     }
     return true;
   }
@@ -181,9 +187,38 @@ function sameRowValue(a, b) {
   const keys = Object.keys(a);
   const previous = Object.keys(b);
   if (keys.length !== previous.length) return false;
+  let entered = false;
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
-    if (key !== previous[i] || !sameRowValue(a[key], b[key])) return false;
+    if (key !== previous[i]) {
+      if (entered) { activeA.delete(a); activeB.delete(b); }
+      return false;
+    }
+    const av = a[key];
+    const bv = b[key];
+    if (Object.is(av, bv)) continue;
+    if (!av || !bv || typeof av !== 'object' || typeof bv !== 'object') {
+      if (entered) { activeA.delete(a); activeB.delete(b); }
+      return false;
+    }
+    if (!entered) {
+      if (!activeA) { activeA = new Set(); activeB = new Set(); verified = new Map(); }
+      activeA.add(a);
+      activeB.add(b);
+      entered = true;
+    }
+    if (!sameRowValue(av, bv, activeA, activeB, verified)) {
+      activeA.delete(a);
+      activeB.delete(b);
+      return false;
+    }
+  }
+  if (entered) {
+    activeA.delete(a);
+    activeB.delete(b);
+    let pairs = verified.get(a);
+    if (!pairs) { pairs = new Set(); verified.set(a, pairs); }
+    pairs.add(b);
   }
   return true;
 }
@@ -197,8 +232,8 @@ function isPlainRecord(value) {
 // Reuse deeply-frozen rows from a previous immutable publication when cloning
 // an in-process collector summary for a read-only consumer. Single-pass lazy
 // copy avoids double-walking maps when a single session or day changes.
-function cloneRowMapWithReuse(rows, previousRows) {
-  if (!isPlainRecord(rows) || !isPlainRecord(previousRows)) return cloneValue(rows);
+function cloneRowMapWithReuse(rows, previousRows, seen) {
+  if (!isPlainRecord(rows) || !isPlainRecord(previousRows)) return cloneValue(rows, seen);
   const proto = Object.getPrototypeOf(rows);
   const prevKeys = Object.keys(previousRows);
   const keys = Object.keys(rows);
@@ -210,7 +245,7 @@ function cloneRowMapWithReuse(rows, previousRows) {
     const entry = rows[key];
     const prevEntry = Object.hasOwn(previousRows, key) ? previousRows[key] : undefined;
     const reused = prevEntry !== undefined && sameRowValue(entry, prevEntry);
-    const nextEntry = reused ? prevEntry : cloneValue(entry);
+    const nextEntry = reused ? prevEntry : cloneValue(entry, seen);
     if (!copy && (!reused || prevKeys[i] !== key)) {
       copy = proto === null ? Object.create(null) : {};
       for (let j = 0; j < i; j += 1) copy[keys[j]] = previousRows[keys[j]];
@@ -220,8 +255,8 @@ function cloneRowMapWithReuse(rows, previousRows) {
   return copy || previousRows;
 }
 
-function clonePeriodWithReuse(period, previousPeriod, allowWholeReuse) {
-  if (!isPlainRecord(period) || !isPlainRecord(previousPeriod)) return cloneValue(period);
+function clonePeriodWithReuse(period, previousPeriod, allowWholeReuse, seen) {
+  if (!isPlainRecord(period) || !isPlainRecord(previousPeriod)) return cloneValue(period, seen);
   const proto = Object.getPrototypeOf(period);
   const prevKeys = Object.keys(previousPeriod);
   const keys = Object.keys(period);
@@ -236,14 +271,14 @@ function clonePeriodWithReuse(period, previousPeriod, allowWholeReuse) {
     let nextChild;
     let identical = false;
     if ((key === 'sessions' || key === 'projects') && hasPrev) {
-      nextChild = cloneRowMapWithReuse(child, prevChild);
+      nextChild = cloneRowMapWithReuse(child, prevChild, seen);
       identical = nextChild === prevChild;
     } else if (child !== null && typeof child === 'object') {
       if (hasPrev && sameRowValue(child, prevChild)) {
         nextChild = prevChild;
         identical = true;
       } else {
-        nextChild = cloneValue(child);
+        nextChild = cloneValue(child, seen);
       }
     } else {
       nextChild = child;
@@ -258,8 +293,8 @@ function clonePeriodWithReuse(period, previousPeriod, allowWholeReuse) {
   return copy || previousPeriod;
 }
 
-function clonePeriodMapWithReuse(periodMap, previousMap) {
-  if (!isPlainRecord(periodMap) || !isPlainRecord(previousMap)) return cloneValue(periodMap);
+function clonePeriodMapWithReuse(periodMap, previousMap, seen) {
+  if (!isPlainRecord(periodMap) || !isPlainRecord(previousMap)) return cloneValue(periodMap, seen);
   const proto = Object.getPrototypeOf(periodMap);
   const prevKeys = Object.keys(previousMap);
   const keys = Object.keys(periodMap);
@@ -270,7 +305,7 @@ function clonePeriodMapWithReuse(periodMap, previousMap) {
     const key = keys[i];
     const period = periodMap[key];
     const prevPeriod = Object.hasOwn(previousMap, key) ? previousMap[key] : undefined;
-    const nextPeriod = prevPeriod !== undefined ? clonePeriodWithReuse(period, prevPeriod, true) : cloneValue(period);
+    const nextPeriod = prevPeriod !== undefined ? clonePeriodWithReuse(period, prevPeriod, true, seen) : cloneValue(period, seen);
     if (!copy && (nextPeriod !== prevPeriod || prevKeys[i] !== key)) {
       copy = proto === null ? Object.create(null) : {};
       for (let j = 0; j < i; j += 1) copy[keys[j]] = previousMap[keys[j]];
@@ -283,6 +318,7 @@ function clonePeriodMapWithReuse(periodMap, previousMap) {
 function cloneUsageWithReuse(incoming, previous) {
   if (!isPlainRecord(incoming) || !isPlainRecord(previous)) return cloneValue(incoming);
   const copy = Object.getPrototypeOf(incoming) === null ? Object.create(null) : {};
+  const seen = new Map([[incoming, copy]]);
   const keys = Object.keys(incoming);
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
@@ -296,11 +332,11 @@ function cloneUsageWithReuse(incoming, previous) {
       if (accountingPeriods.has(key)) {
         // Keep the top-level period container mutable for Reasonix filtering
         // while reusing identical deeply-frozen session and project rows.
-        copy[key] = clonePeriodWithReuse(value, prevValue, false);
+        copy[key] = clonePeriodWithReuse(value, prevValue, false, seen);
         continue;
       }
       if (key === 'nativeRanges' || key === 'dailySessionPeriods') {
-        copy[key] = clonePeriodMapWithReuse(value, prevValue);
+        copy[key] = clonePeriodMapWithReuse(value, prevValue, seen);
         continue;
       }
       if (sharedViews.has(key) && sameRowValue(value, prevValue)) {
@@ -308,7 +344,7 @@ function cloneUsageWithReuse(incoming, previous) {
         continue;
       }
     }
-    copy[key] = cloneValue(value);
+    copy[key] = cloneValue(value, seen);
   }
   return copy;
 }
