@@ -54,10 +54,11 @@ export async function desktopIndex({ env = process.env, home = os.homedir() } = 
   const byKey = new Map<string, DesktopEntry>();
   const add = (key: string | undefined, entry: DesktopEntry) => {
     if (!key || byKey.has(key)) return;
-    // A shared runtime identifies neither its script nor the app. Keep
-    // app-specific aliases, but never label every process using that runtime.
+    // A bundled runtime can identify an app by its resolved path. Its bare
+    // name and shared installations cannot distinguish unrelated scripts.
     const program = path.basename(key);
-    if (unixShell.test(program) || /^(node(js)?|python[\d.]*|ruby[\d.]*|perl|java|dotnet|electron)$/i.test(program)) return;
+    const runtime = unixShell.test(program) || /^(node(js)?|python[\d.]*|ruby[\d.]*|perl|java|dotnet|electron)$/i.test(program);
+    if (runtime && (!key.startsWith('/') || /\/(?:s?bin|lib(?:32|64|exec)?)\//.test(key))) return;
     byKey.set(key, entry);
   };
   // Earlier data directories take precedence for the same desktop file ID.

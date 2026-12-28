@@ -65,6 +65,26 @@ test('Exec commands skip env assignments and resolve flatpak commands', () => {
   assert.equal(entryCommand('/usr/bin/flatpak run org.example.App'), undefined);
 });
 
+test('only the exact private executable identifies an app with a runtime name', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-runtime-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(home, 'applications'));
+  const commands = ['/opt/editor/electron', '/opt/chat/electron', '/usr/bin/electron',
+    '/usr/local/bin/node', '/usr/lib/electron/electron', '/opt/alias/node'];
+  for (const [i, command] of commands.entries()) {
+    fs.writeFileSync(path.join(home, 'applications', 'app' + i + '.desktop'),
+      '[Desktop Entry]\nType=Application\nName=App' + i + '\nIcon=icon' + i + '\nExec=' + command);
+  }
+  t.mock.method(fs.promises, 'realpath', (/** @type {string} */ file) =>
+    Promise.resolve(file === '/opt/alias/node' ? '/usr/bin/node' : file));
+  const index = await desktopIndex({ env: { XDG_DATA_HOME: home, XDG_DATA_DIRS: home }, home });
+  assert.equal(index.get('/opt/editor/electron')?.name, 'App0');
+  assert.equal(index.get('/opt/chat/electron')?.icon, 'icon1');
+  for (const key of ['electron', 'node', '/usr/bin/node', ...commands.slice(2)]) {
+    assert.equal(index.has(key), false, key);
+  }
+});
+
 test('desktop index honours data directory precedence and finds hicolor artwork without synchronous probes', async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-linux-apps-'));
   try {

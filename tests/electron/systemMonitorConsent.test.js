@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { EventEmitter } = require('node:events');
+const { EventEmitter, once } = require('node:events');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const test = require('node:test');
@@ -124,7 +124,7 @@ test('desktop sharing consent applies only to the Hub and device shown by the co
   assert.deepEqual(pushes.at(-1), { channel: 'system:prefs', payload: null });
 });
 
-test('disabling the monitor cancels a device-only read before the first sample', async () => {
+function deviceFixture(t) {
   const handlers = new Map();
   const app = new EventEmitter();
   app.getGPUInfo = async () => ({});
@@ -138,7 +138,26 @@ test('disabling the monitor cancels a device-only read before the first sample',
   const frame = {};
   const url = pathToFileURL(path.resolve(__dirname, '../../src/electron/renderer/dashboard/dashboard.html')).href;
   const event = { senderFrame: frame, sender: { mainFrame: frame, getURL: () => url } };
-  const pending = handlers.get('system:read')(event, { deviceInfo: true });
+  t.after(() => app.emit('will-quit'));
+  return { close, read: () => handlers.get('system:read')(event, { deviceInfo: true }) };
+}
+
+test('disabling the monitor cancels a device-only read and stops its worker', async t => {
+  const { read, close } = deviceFixture(t);
+  const started = once(process, 'worker');
+  const pending = read();
+  const [worker] = await started;
+  worker.ref();
+  t.after(() => worker.unref());
+  const exited = once(worker, 'exit', { signal: AbortSignal.timeout(15000) });
   close();
-  await assert.rejects(pending, /sampler closed/);
+  await Promise.all([assert.rejects(pending, /sampler closed/), exited]);
+});
+
+test('disabling the monitor suppresses a late device reply after discovery', async t => {
+  const { read, close } = deviceFixture(t);
+  assert.ok((await read()).memory > 0);
+  const pending = read();
+  close();
+  assert.equal(await pending, null);
 });
