@@ -189,6 +189,7 @@ function summaryWithSessionUsageArchive(summary, now = new Date()) {
     );
   }
   delete visibleSummary.sessionUsageArchiveFullScan;
+  delete visibleSummary.ccMirrorAliases;
   projectDailySessionPeriods(dailySessionPeriods, visibleSummary,
     sessionUsageArchiveEnabled ? sessionUsageArchive : null, { ...archiveOptions, projectsEnabled });
   return projectsEnabled ? applyProjectRollups(visibleSummary) : visibleSummary;

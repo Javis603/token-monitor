@@ -483,3 +483,66 @@ test('watch zero confirmation uses the canonical client and session identity', t
     }
   }
 });
+
+async function mirrorScan(entries) {
+  const { collectUsageOnce } = require('../../src/shared/collector');
+  return collectUsageOnce({
+    clients: 'claude', allTimeSince: '2026-01-01', deviceId: 'fixture', now: LATER,
+    homeDir: '/no/such/home', env: {}, osInfo: {}, projectsEnabled: false, wslScanEnabled: false,
+    codexLocalUsageEnabled: false, historyEnabled: false,
+    sessionMetadataDeps: { sessionMetadataResolvers: new Map() }, lookupModelPricing: async () => null,
+    runTokscale: async () => ({ entries: entries.map(client => ({
+      client, sessionId: 'one', model: 'fixture', input: 100, output: 0, cost: 1
+    })) })
+  });
+}
+
+test('upgrading a misclassified CC Mirror session counts it once, including after SQLite reload', async t => {
+  for (const [legacy, profile] of [['kimi', 'kimi-code'], ['codex', 'codex.test']]) {
+    const { transform, reopen } = setup(t);
+    transform.transform(summary(100, AT, legacy));
+    const scan = await mirrorScan(['cc-mirror/' + profile]);
+    const visible = transform.transform(scan);
+    assert.equal('ccMirrorAliases' in visible, false);
+    const restored = applySessionUsageArchive(summary(null, LATER), reopen().read(LATER), { now: LATER });
+    for (const result of [visible, restored]) {
+      for (const name of ['today', 'month', 'allTime']) {
+        assert.equal(result[name].totalTokens, 100);
+        assert.equal(result[name].costUsd, 1);
+        assert.deepEqual(Object.keys(result[name].sessions), ['claude:one']);
+      }
+    }
+  }
+});
+
+test('same session ID alone does not replace another tool or hide a live peer', async t => {
+  for (const clients of [['claude'], ['cc-mirror/codex.test'], ['cc-mirror/kimi-code', 'kimi']]) {
+    const { transform, reopen } = setup(t);
+    transform.transform(summary(100, AT, 'kimi'));
+    const visible = transform.transform(await mirrorScan(clients));
+    assert.equal(visible.allTime.totalTokens, 200);
+    if (clients.includes('kimi')) {
+      const missingPeer = transform.transform(await mirrorScan(['cc-mirror/kimi-code']));
+      assert.equal(missingPeer.allTime.totalTokens, 200);
+    }
+    const restored = applySessionUsageArchive(summary(null, LATER), reopen().read(LATER), { now: LATER });
+    assert.equal(restored.allTime.totalTokens, 200);
+  }
+});
+
+test('CC Mirror does not supersede a conflicting start time and yields to a returning live peer', async t => {
+  const { transform, reopen } = setup(t);
+  const old = summary(100, AT, 'kimi');
+  old.allTime.sessions['kimi:one'].startedAt = AT.toISOString();
+  transform.transform(old);
+  const scan = await mirrorScan(['cc-mirror/kimi-code']);
+  scan.allTime.sessions['claude:one'].startedAt = LATER.toISOString();
+  assert.equal(transform.transform(scan).allTime.totalTokens, 200);
+  assert.equal(reopen().read(LATER).sessions['kimi:one'].supersededBy, undefined);
+
+  const second = setup(t);
+  second.transform.transform(summary(100, AT, 'kimi'));
+  assert.equal(second.transform.transform(await mirrorScan(['cc-mirror/kimi-code'])).allTime.totalTokens, 100);
+  assert.equal(second.transform.transform(await mirrorScan(['cc-mirror/kimi-code', 'kimi'])).allTime.totalTokens, 200);
+  assert.equal(second.reopen().read(LATER).sessions['kimi:one'].supersededBy, undefined);
+});

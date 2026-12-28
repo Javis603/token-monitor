@@ -300,7 +300,10 @@ function emptyPeriod() {
 }
 
 function normalizeClientName(value) {
-  const raw = normalizeTokscaleClientName(value);
+  return clientFromLabel(normalizeTokscaleClientName(value));
+}
+
+function clientFromLabel(raw) {
   if (!raw) return null;
   if (raw.includes('claude')) return 'claude';
   if (raw.includes('codex')) return 'codex';
@@ -1373,6 +1376,7 @@ function addUsageRowToPeriod(period, row, detectedClient = detectClient(row)) {
   }
   const session = sessionFromRow(row);
   if (session) addSession(period, session);
+  return session;
 }
 
 function fallbackUsagePeriod(json) {
@@ -1395,7 +1399,7 @@ function fallbackUsagePeriod(json) {
 // the public period (month/allTime scans) pass `partitions: false` so they do not
 // allocate a second full set of session rows that is dropped immediately.
 function extractUsageBundleFromTokscale(json, options = {}) {
-  if (options.partitions === false) return { period: extractUsageFromTokscale(json) };
+  if (options.partitions === false) return { period: extractUsageFromTokscale(json, options.ccMirrorAliases) };
   const rows = [];
   collectUsageRows(json, rows);
   if (rows.length === 0 && json && typeof json === 'object') {
@@ -1414,12 +1418,23 @@ function extractUsageBundleFromTokscale(json, options = {}) {
   return { period, byClient };
 }
 
-function extractUsageFromTokscale(json) {
+function extractUsageFromTokscale(json, ccMirrorAliases) {
   const rows = [];
   collectUsageRows(json, rows);
   if (rows.length === 0 && json && typeof json === 'object') return fallbackUsagePeriod(json);
   const period = emptyPeriod();
-  for (const row of rows) addUsageRowToPeriod(period, row);
+  for (const row of rows) {
+    const session = addUsageRowToPeriod(period, row);
+    // Before CC Mirror had an explicit mapping, the product-name matcher
+    // ran on the entire variant. Keep only the former identity, locally.
+    if (ccMirrorAliases && session?.client === 'claude' && typeof row.client === 'string'
+      && row.client.startsWith('cc-mirror/') && normalizeTokscaleClientName(row.client) === 'claude') {
+      const legacy = clientFromLabel(row.client.toLowerCase());
+      if (legacy !== 'claude' && !legacy.startsWith('cc-mirror-')) {
+        ccMirrorAliases.set(sessionKey(legacy, session.sessionId), session.sessionId);
+      }
+    }
+  }
   return period;
 }
 
