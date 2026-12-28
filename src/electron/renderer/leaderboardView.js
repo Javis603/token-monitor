@@ -13,7 +13,6 @@
   const PACES = [[0, 'auto'], [3600, 'hour'], [6 * 3600, 'sixHours'], [24 * 3600, 'day']];
   const SCOPES = ['all', 'near', 'following'];
   const PAGE_SIZE = 50;
-  const MAX_REPLAY_PAGES = 4;
   const FOLLOW_LIMIT = 200;
   // The service rebuilds the people rankings every minute.
   const STALE_MS = 60_000;
@@ -202,6 +201,19 @@
     return Math.min(at, sent + remaining * 1000 - freshMs);
   }
 
+  /** Replace only missing blocks with empty places. In particular, an async
+   * correction must not shrink a long list while its replacement is loading.
+   * @param {Map<number, any[]>} pages @param {number} end @param {number} people */
+  function pageRows(pages, end, people) {
+    const rows = [];
+    for (let offset = 0; offset < end; offset += PAGE_SIZE) {
+      const block = pages.get(offset);
+      if (block) rows.push(...block);
+      else for (let i = offset; i < Math.min(offset + PAGE_SIZE, people); i++) rows.push({ placeholder: true, rank: i + 1 });
+    }
+    return rows;
+  }
+
   /** A newer scope invalidates a cached list even when the build time is unchanged.
    * @param {Map<string, any>} lists @param {string} key @param {number | undefined} version
    */
@@ -209,57 +221,60 @@
     const list = lists.get(key);
     if (!list || version === undefined || (list.version ?? 0) >= version) return false;
     const hadRows = Boolean(list.rows);
-    Object.assign(list, { version, rows: null, near: [], end: 0, at: 0 });
+    const end = list.pages && list.end > PAGE_SIZE ? list.end : 0;
+    const pages = new Map();
+    const rows = end ? pageRows(pages, end, list.people) : null;
+    Object.assign(list, { version, rows, pages, near: [], end, at: 0 });
     // Retire pagination even on an inactive tab. A queued manual refresh belongs
     // to the list, not to the page request that just lost ownership.
-    if (list.loading === 'more') lists.set(key, { version, rows: null, forceAfterLoad: list.forceAfterLoad });
+    if (list.loading === 'more') lists.set(key, { version, rows, pages, end, people: list.people, forceAfterLoad: list.forceAfterLoad });
     return hadRows;
   }
 
-  /**
-   * One uncached retry per load, shared with the rank lookup. Only an explicit
-   * request for another page can rebuild a short prefix from the shared cache.
-   * @param {any} held
-   * @param {{more?: boolean, force?: boolean}} options
-   * @param {(offset: number, refresh: boolean) => Promise<any>} read
-   */
-  async function readBoardPage(held, { more = false, force = false }, read) {
-    const offset = more ? held.end : 0;
-    const version = held.version;
-    let page = await read(offset, force);
-    if (more && !held.rows) return { board: held, refreshed: force };
-    // If another scope advanced the version mid-read, even a manual refresh
-    // may need one retry. Keep any newer rows already supplied by Nearby.
-    const canRetry = held.version === version ? !force : !held.rows;
-    if (page.version < held.version && canRetry) {
-      force = true;
-      page = await read(offset, true);
+  /** First row of each 50-place block, relative to the window or desktop scroller.
+   * @param {HTMLElement | null} list @param {HTMLElement} [root] */
+  function visiblePages(list, root) {
+    if (!list) return [0];
+    const bounds = root ? root.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+    const offsets = [];
+    for (const marker of list.querySelectorAll('[data-page-offset]')) {
+      const { top } = marker.getBoundingClientRect();
+      if (top >= bounds.bottom) break;
+      if (top <= bounds.top) offsets.length = 0;
+      offsets.push(Number(/** @type {HTMLElement} */ (marker).dataset.pageOffset));
     }
-    if (page.version < held.version) {
-      // A concurrent Nearby correction can already have replaced this read.
-      if (held.version > version && held.rows) return { board: held, refreshed: true };
-      throw new Error('Older leaderboard version');
-    }
-    if (!more) return { board: page, refreshed: force };
+    return offsets.length ? offsets : [0];
+  }
 
-    let first = held;
-    if (page.version !== version) {
-      if (force) throw new Error('Leaderboard version changed');
-      force = true;
-      first = await read(0, true);
-      if (first.version < page.version || first.version < held.version) throw new Error('Older leaderboard version');
-      const restart = { board: { ...first, end: PAGE_SIZE, done: PAGE_SIZE >= first.people }, refreshed: true };
-      if (offset > MAX_REPLAY_PAGES * PAGE_SIZE || first.version !== page.version || first.people <= offset) return restart;
-      const rows = first.rows.slice();
-      for (let at = PAGE_SIZE; at < offset; at += PAGE_SIZE) {
-        const part = await read(at, false);
-        if (part.version !== first.version) return restart;
-        rows.push(...part.rows);
+  /** Keep the scroll extent, but never reuse identities from another publication.
+   * Missing blocks occupy their original places until scrolled into view.
+   * @param {any} held @param {{more?: boolean, force?: boolean, offsets?: number[]}} options
+   * @param {(offset: number, refresh: boolean) => Promise<any>} read */
+  async function readBoardPage(held, { more = false, force = false, offsets }, read) {
+    const version = held.version;
+    const requested = more ? [held.end] : offsets || [0];
+    const parts = await Promise.all(requested.map(async offset => ({ offset, page: await read(offset, force) })));
+    if (more && !held.rows) return { board: held, refreshed: force };
+    const newest = Math.max(held.version ?? 0, ...parts.map(part => part.page.version ?? 0));
+    for (const part of parts) {
+      if (part.page.version < newest && (!force || (held.version !== version && !held.rows))) {
+        force = true;
+        part.page = await read(part.offset, true);
       }
-      first = { ...first, rows };
+      if (part.page.version < newest) {
+        if (held.version > version && held.rows) return { board: held, refreshed: true };
+        throw new Error('Older leaderboard version');
+      }
     }
-    const end = offset + PAGE_SIZE;
-    return { board: { ...first, rows: first.rows.concat(page.rows), end, done: end >= first.people }, refreshed: force };
+    const page = parts.reduce((a, b) => a.page.version > b.page.version ? a : b).page;
+    if (!offsets || page.people == null) return { board: page, refreshed: force };
+    const pages = new Map(held.version === page.version ? held.pages : []);
+    for (const part of parts) {
+      if (part.page.version === page.version && (!part.offset || part.offset < page.people)) pages.set(part.offset, part.page.rows);
+    }
+    const end = Math.min(Math.max(held.end || 0, ...requested.map(n => n + PAGE_SIZE)), Math.ceil(page.people / PAGE_SIZE) * PAGE_SIZE);
+    const rows = pageRows(pages, end, page.people);
+    return { board: { ...page, pages, rows, end, done: end >= page.people }, refreshed: force };
   }
 
   /**
@@ -273,7 +288,8 @@
     if (!mine) return null;
     const first = Math.max(1, mine.rank - 3);
     const last = Math.min(board.people, mine.rank + 3);
-    const rows = board.rows.filter((/** @type {any} */ row) => row.rank >= first && row.rank <= last);
+    const rows = board.rows.filter((/** @type {any} */ row) => !row.placeholder && row.rank >= first && row.rank <= last);
+    if (mine.rank > 1 && (mine.rank - 1) % PAGE_SIZE === 0 && !rows.some((/** @type {any} */ row) => row.rank === mine.rank - 1)) return null;
     return { rows, complete: rows.length === last - first + 1 };
   }
 
@@ -409,44 +425,39 @@
 
   /**
    * Tabs become visible, but switching back to an already visible window only gives it focus.
-   * Defer automatic return reads while the reader is further down the list.
    * @param {Document} document
-   * @param {() => boolean} readingOn
    * @param {() => void} refresh
+   * @param {() => void} fillVisible
    */
-  function onLeaderboardReturn(document, readingOn, refresh) {
-    // One timer per visible list. An upload can replace the periodic check.
+  function onLeaderboardReturn(document, refresh, fillVisible) {
     /** @type {ReturnType<typeof setTimeout> | undefined} */
     let timer;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let scrolling;
     function stop() {
       clearTimeout(timer);
       timer = undefined;
-      document.removeEventListener('scroll', resume, true);
+      clearTimeout(scrolling);
     }
     function schedule(delay = REFRESH_MS, run = refresh) {
-      stop();
-      if (document.hidden) return;
-      timer = setTimeout(() => {
-        timer = undefined;
-        if (document.hidden) return;
-        if (readingOn()) resume();
-        else run();
-      }, delay);
+      clearTimeout(timer);
+      if (!document.hidden) timer = setTimeout(() => { if (!document.hidden) run(); }, delay);
     }
     function resume() {
       if (document.hidden) return stop();
-      if (readingOn()) {
-        document.addEventListener('scroll', resume, true);
-        return;
-      }
-      document.removeEventListener('scroll', resume, true);
       refresh();
     }
+    function checkViewport() {
+      clearTimeout(scrolling);
+      if (timer !== undefined && !document.hidden) scrolling = setTimeout(fillVisible, 100);
+    }
+    document.addEventListener('scroll', checkViewport, true);
+    document.defaultView?.addEventListener('resize', checkViewport);
     document.addEventListener('visibilitychange', resume);
     document.defaultView?.addEventListener('focus', resume);
     document.defaultView?.addEventListener('online', resume);
     document.defaultView?.addEventListener('pageshow', event => { if (event.persisted) resume(); });
-    return { resume, schedule, stop };
+    return { resume, schedule, stop, checkViewport };
   }
 
   /**
@@ -520,7 +531,9 @@
     /** Whether this person's row in the App's list is out of sight. */
     let ownRowAway = false;
     let boardScroll = 0;
-    const boardVisible = () => shown && page === 'board' && !float?.open && !document.hidden && (options.isWindowVisible?.() ?? true);
+    const windowVisible = () => shown && !document.hidden && (options.isWindowVisible?.() ?? true);
+    const boardVisible = () => windowVisible() && page === 'board' && !float?.open;
+    const viewingSelf = () => windowVisible() && (page === 'person' || float?.open) && isMe(person.row);
     let pendingUpload = 0;
     let checkedUpload = 0;
     /** @type {{ parts: any, line: string, rank: number } | null} The open headline; it stays in place so its number can roll. */
@@ -691,9 +704,12 @@
       const paged = selection.scope === 'all';
       const held = boards.get(key);
       if (more && (!held?.rows || held.done)) return;
+      const offsets = paged ? (key === boardKey() ? currentPages() : [0]) : undefined;
+      const fresh = !force && !afterUpload && !held?.forceAfterLoad && held?.rows && now() - held.at < STALE_MS
+        && !(held.nearFailed && now() >= held.retryAt);
+      const needed = fresh ? offsets?.filter(offset => !held.pages?.has(offset)) : offsets;
       if (!more && key === boardKey() && boardVisible()) scheduleRefresh();
-      if (!more && !force && !afterUpload && held?.rows && now() - held.at < STALE_MS
-        && !(held.nearFailed && now() >= held.retryAt)) {
+      if (!more && fresh && !needed?.length) {
         if (key === boardKey() && boardVisible()) lookAgainSoon();
         return;
       }
@@ -718,34 +734,24 @@
         const query = { ...selection, following: following(), sharePending: more || (!held && !afterUpload) };
         const get = (/** @type {boolean} */ refresh, target = query.scope, offset = 0) =>
           api.leaderboard('board', { ...query, scope: target, offset, refresh });
-        const { board: next, refreshed } = await readBoardPage(entry, { more, force },
+        const { board: next, refreshed } = await readBoardPage(entry, { more, force, offsets: needed },
           (offset, refresh) => get(refresh, query.scope, offset));
         if (boards.get(key) !== entry) return;
         if (entry.rows) entry.failed = false;
         if (next === entry || next.version < entry.version) entry.loading = false;
         else if (more && next.version === previousVersion) {
           // Keep the rank lookup attached to this publication while adding rows.
-          Object.assign(held, { rows: next.rows, end: next.end, done: next.done, loading: false });
+          Object.assign(held, { rows: next.rows, pages: next.pages, end: next.end, done: next.done, loading: false });
           if (held.nearFailed || held.nearPending) {
             const local = nearbyFromPage(held, status.id);
             if (local) Object.assign(held, { near: local.rows, nearFailed: false, nearPending: false });
           }
         } else {
           const visible = () => key === boardKey() && page === 'board';
-          if (more && next.end === PAGE_SIZE && visible()) scroller().scrollTop = 0;
-          const keepPages = !more && visible() && readingOn() && next.version === previousVersion;
-          if (keepPages && !held.nearFailed && !force && !entry.forceAfterLoad) {
-            held.loading = false;
-            held.at = boardFreshFrom(next, startedAt);
-            paint();
-            resumeBoard();
-            return;
-          }
-          // Preserve DOM identity for unchanged rows, including live fields outside the version.
-          if (keepPages) Object.assign(next, { rows: held.rows, end: held.end, done: held.done });
-          else if (!more && held?.rows) {
+          if (held?.rows) {
             next.rows = next.rows.map((/** @type {any} */ row, /** @type {number} */ i) => {
               const previous = held.rows[i];
+              if (row.placeholder || previous === row) return row;
               return previous?.id === row.id && JSON.stringify(previous) === JSON.stringify(row) ? previous : row;
             });
           }
@@ -761,7 +767,7 @@
           const expiresAt = board.at + STALE_MS;
           const sent = Math.min(startedAt, board.cache?.dispatchedAt ?? startedAt);
           const crossedExpiry = sent < expiresAt && expiresAt <= now();
-          if (replacement && crossedExpiry && key === boardKey() && boardVisible() && !readingOn()) entry.forceAfterLoad = true;
+          if (replacement && crossedExpiry && key === boardKey() && boardVisible()) entry.forceAfterLoad = true;
           if (board.nearPending) {
             // A separate rank must not hold up removals or a queued refresh.
             if (visible() && shown) paint();
@@ -776,14 +782,26 @@
               return get(refreshed || bypass, 'near');
             };
             const session = boardSession;
-            const result = await withNearby(next, paged ? status.id : null, () => get(true), neighbours, !refreshed);
+            const correctList = async () => {
+              const range = paged && visible() ? currentPages() : offsets;
+              if (session !== boardSession) return next;
+              const current = boards.get(key) || next;
+              const corrected = await readBoardPage(current, { force: true, offsets: range }, offset => get(true, query.scope, offset));
+              return corrected.board;
+            };
+            const result = await withNearby(next, paged ? status.id : null, correctList, neighbours, !refreshed);
             const current = boards.get(key);
             if (session !== boardSession || !current || result.version < current.version) return;
             if (publicationOrder(result, current) > 0) {
-              // A newer first page replaces the old list. Late page reads lose
+              // A newer visible range replaces the old list. Late page reads lose
               // ownership, while a pending first page can still return newer data.
               if (current !== board && !paged) return;
-              board = { ...result, end: PAGE_SIZE, done: !paged || PAGE_SIZE >= result.people };
+              board = { ...result };
+              if (!result.rows && current.pages && current.end > PAGE_SIZE) {
+                board.pages = new Map();
+                board.end = current.end;
+                board.rows = pageRows(board.pages, current.end, result.people);
+              }
               if (current.loading === true) {
                 board = Object.assign(current, board, { failed: result.failed, nearPending: false, nearFailed: result.nearFailed });
               } else if (current.forceAfterLoad) entry.forceAfterLoad = true;
@@ -823,15 +841,23 @@
       lookAgainSoon();
     }
 
-    /** Automatic returns wait while someone is reading further down the list. */
-    const readingOn = () => scope === 'all' && boards.get(boardKey())?.end > PAGE_SIZE && scroller().scrollTop > 0;
+    function currentPages() {
+      const list = els.panel.querySelector('.leaderboard-list');
+      return visiblePages(/** @type {HTMLElement | null} */ (list), scroller());
+    }
+
+    function fillVisible() {
+      const board = boards.get(boardKey());
+      if (boardVisible() && scope === 'all' && board?.pages && board.pages.size * PAGE_SIZE < board.end && !board.failed && !board.loading
+        && currentPages().some(offset => !board.pages.has(offset) && offset < board.people)) void loadBoard();
+    }
 
     // An upload changes the account immediately but not the published ranks.
     // Wait for the next build, including when this account is already ranked.
     function lookAgainSoon() {
       const board = boards.get(boardKey());
       const builtAt = board?.builtAt || 0;
-      if (!boardVisible() || readingOn() || board?.loading
+      if ((!boardVisible() && !viewingSelf()) || board?.loading
         || status.phase !== 'joined' || status.status !== 'ok' || !status.lastUploadAt
         || builtAt >= status.lastUploadAt || now() - status.lastUploadAt >= REFRESH_MS) return;
       if (checkedUpload === status.lastUploadAt) return;
@@ -841,8 +867,11 @@
       const intervals = Math.floor((pendingUpload - builtAt) / STALE_MS) + 1;
       const untilCheck = builtAt + intervals * STALE_MS + RETRY_MS - now();
       scheduleRefresh(builtAt && untilCheck > 0 ? untilCheck : RANKING_SOON_MS, () => {
-        if (!boardVisible()) return;
-        void loadBoard({ afterUpload: true });
+        if (viewingSelf()) {
+          checkedUpload = pendingUpload;
+          pendingUpload = 0;
+          refreshPerson(true);
+        } else if (boardVisible()) void loadBoard({ afterUpload: true });
       });
     }
 
@@ -1018,7 +1047,18 @@
       /** @type {HTMLElement[]} */
       const rows = [];
       if (wide && (board?.rows ? board.rows.length || scope === 'all' : !board?.failed)) rows.push(columnHeads());
-      if (board?.rows?.length) for (const row of board.rows) rows.push(rowNode(row));
+      if (board?.rows?.length) {
+        let previous = -1;
+        for (const row of board.rows) {
+          const node = row.placeholder ? h('div', `leaderboard-row is-ghost${wide ? ' is-wide' : ''}`, h('span', 'leaderboard-rank', String(row.rank)), ghost('name')) : rowNode(row);
+          const offset = Math.floor((row.rank - 1) / PAGE_SIZE) * PAGE_SIZE;
+          if (scope === 'all' && offset !== previous) node.dataset.pageOffset = String(offset);
+          else delete node.dataset.pageOffset;
+          previous = offset;
+          rows.push(node);
+        }
+        if (board.pages && board.pages.size * PAGE_SIZE < board.end) checkViewport();
+      }
       if (board?.failed) {
         // Watching again right after a failure would ask the service without pause.
         const retry = board.failed === 'more' ? { more: true } : { force: true };
@@ -1031,10 +1071,9 @@
       if (more) rows.push(end);
       // This person's own row waits at the bottom edge while the list does not show it: in the
       // Dashboard it sticks there, in the App the list ends above it.
-      const mine = scope === 'all' && board?.rows?.length ? ownRow() : null;
+      const mine = scope !== 'near' && board?.rows ? ownRow() : null;
       const listed = mine && board.rows.some(isMe);
-      if (wide && mine && !listed) rows.push(rowNode(mine));
-      const pin = !wide && mine ? h('div', 'leaderboard-pin', boardRow(mine)) : null;
+      const pin = mine ? h('div', 'leaderboard-pin', (wide ? wideRow : boardRow)(mine)) : null;
       if (pin) pin.hidden = Boolean(listed) && !ownRowAway;
 
       // Tabs already on the page stay there; a stand-in marks their place.
@@ -1047,7 +1086,7 @@
       dom.reconcileChildren(list, rows);
       if (more) {
         moreObserver = new IntersectionObserver(entries => {
-          if (entries.some(entry => entry.isIntersecting)) void loadBoard({ more: true });
+          if (boardVisible() && entries.some(entry => entry.isIntersecting)) void loadBoard({ more: true });
         }, { root: scroller(), rootMargin: '400px' });
         moreObserver.observe(dom.resolve(end));
       }
@@ -1059,15 +1098,6 @@
           waiting.hidden = !ownRowAway;
         }, { root: scroller() });
         stuckObserver.observe(own);
-      }
-      const pinned = wide && own;
-      if (pinned) {
-        // Stuck 14px above the edge (dashboard.css), it reaches one pixel past this root.
-        stuckObserver = new IntersectionObserver(entries => {
-          const latest = /** @type {IntersectionObserverEntry} */ (entries.at(-1));
-          pinned.classList.toggle('is-stuck', latest.isIntersecting && latest.intersectionRatio < 1);
-        }, { root: scroller(), rootMargin: '0px 0px -15px', threshold: [0, 0.9, 1] });
-        stuckObserver.observe(pinned);
       }
     }
 
@@ -1087,14 +1117,26 @@
       person = { row, detail: null, failed: false };
       pickedDay = calendarDay = '';
       lit = -1;
-      const asked = person;
       if (wide) openFloat();
       else open('person');
+      refreshPerson();
+    }
+
+    function refreshPerson(force = false) {
+      if (!windowVisible()) return;
+      scheduleRefresh();
+      if (viewingSelf()) lookAgainSoon();
+      const asked = person;
+      if (asked.loading || (!force && asked.detail && now() - asked.at < STALE_MS)) return;
+      asked.loading = true;
+      const row = asked.row;
+      asked.at = now();
       api.leaderboard('person', row.id).then((/** @type {any} */ detail) => {
-        if (detail?.id === row.id) asked.detail = detail;
+        if (detail?.id === row.id) Object.assign(asked, { detail, failed: false });
         else asked.failed = true;
       }, () => { asked.failed = true; })
         .then(() => {
+          asked.loading = false;
           if (person !== asked) return;
           if (float?.open) paintPerson();
           else if (page === 'person') paint();
@@ -1787,10 +1829,10 @@
       const tab = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (event.target).closest('[data-scope]'));
       if (tab && tab.dataset.scope !== period) choose(() => { period = tab.dataset.scope || 'month'; });
     });
-    const { resume: resumeBoard, schedule: scheduleRefresh, stop: stopRefresh } = onLeaderboardReturn(document,
-      () => boardVisible() && readingOn(), () => {
-        if (boardVisible()) void loadBoard();
-      });
+    const { resume: resumeBoard, schedule: scheduleRefresh, stop: stopRefresh, checkViewport } = onLeaderboardReturn(document, () => {
+      if (page === 'person' || float?.open) refreshPerson();
+      else if (boardVisible()) void loadBoard();
+    }, fillVisible);
     api.onLeaderboardPush(accept);
     void api.leaderboard('status').then(accept, () => {});
 
@@ -1822,13 +1864,13 @@
         dom.clear(els.headline);
         dom.clear(els.panel);
       },
-      visibilityChanged() { if (boardVisible()) resumeBoard(); else stopRefresh(); },
+      visibilityChanged() { if (windowVisible()) resumeBoard(); else stopRefresh(); },
       render: paint,
-      refresh: () => loadBoard({ force: true }),
+      refresh: () => page === 'person' || float?.open ? refreshPerson(true) : loadBoard({ force: true }),
       /** From Settings: straight to joining or managing. */
       openAccount() { open(status.phase === 'joined' ? 'manage' : 'join'); }
     };
   }
 
-  return { FOLLOW_LIMIT, boardFreshFrom, nearbyFromPage, readBoardPage, withNearby, costFormatter, costSummary, createLeaderboardView, dailyMix, dayOf, figureDays, followChoice, followedIds, hasRankTrend, invalidateOlder, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
+  return { FOLLOW_LIMIT, visiblePages, boardFreshFrom, nearbyFromPage, readBoardPage, withNearby, costFormatter, costSummary, createLeaderboardView, dailyMix, dayOf, figureDays, followChoice, followedIds, hasRankTrend, invalidateOlder, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
 });

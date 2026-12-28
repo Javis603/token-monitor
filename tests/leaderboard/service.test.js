@@ -469,6 +469,20 @@ test('periods follow each person\'s own date and Monday weeks', async (t) => {
   assert.deepEqual(await tokens('all'), { east: 1110, west: 1100 });
 });
 
+test('the same monthly page selects each person’s tool mix on their side of midnight', async (t) => {
+  const service = await createService(t, { now: '2026-12-31T16:00:00Z' });
+  const east = await service.join(1, 'east', A);
+  const west = await service.join(2, 'west', B);
+  const days = [usage(100, '2026-12-31'), day('2027-01-01', { claude: 800 }, { 'gpt-6.1-sol': 800 })];
+  await service.upload(east, [source(A, ...days)], { offset: 480 });
+  await service.upload(west, [source(B, ...days)], { offset: -480 });
+  const { rows } = await board(service);
+  assert.deepEqual(rows.map(row => [row.login, row.tools]), [
+    ['east', [{ name: 'claude', tokens: 800 }]],
+    ['west', [{ name: 'codex', tokens: 100 }]]
+  ]);
+});
+
 test('tomorrow, as a synced device further east has it, counts for the week and the month', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);
@@ -1217,6 +1231,27 @@ test('a lifetime total above nearly everyone is looked at, once per doubling', a
   assert.equal(await send(70e9, '07'), 'review');
 });
 
+test('a daily upload reads the previous month only when a surge needs its history', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const past = Array.from({ length: 8 }, (_, i) => usage(1000, `2026-11-${20 + i}`));
+  await service.upload(key, [source(A, ...past)]);
+  const batch = service.db.batch;
+  const readMonths = [];
+  service.db.batch = async statements => {
+    const answers = await batch(statements);
+    for (const answer of answers) {
+      for (const row of answer.results) if (row.month) readMonths.push(row.month);
+    }
+    return answers;
+  };
+  service.advance(300);
+  assert.equal((await service.upload(key, [source(A, usage(1000))])).body.status, 'ok');
+  assert.ok(!readMonths.includes('2026-11'));
+  service.advance(300);
+  assert.equal((await service.upload(key, [source(A, usage(6e9))])).body.status, 'review');
+});
+
 test('a sudden jump at the start of a month is compared with the month before', async (t) => {
   const service = await createService(t, { now: '2026-06-01T12:00:00Z' });
   const key = await service.join(1, 'ann', A);
@@ -1776,6 +1811,46 @@ test('rankings update each minute, tool and model totals every five, and upload 
   service.advance(55 * 60 + 3);
   await service.tick();
   assert.equal(interval(), 600);
+  service.advance(3600);
+  await service.tick();
+  assert.equal(interval(), 300, 'an earlier burst does not stretch a quiet hour');
+});
+
+test('pacing starts a new hourly sample when UTC upload counters reset', async (t) => {
+  const service = await createService(t, { now: '2026-12-23T22:00:00Z' });
+  service.env.DAILY_WRITE_BUDGET = '1';
+  const key = await service.join(1, 'ann', A);
+  await service.tick();
+  await service.upload(key, [source(A, usage(100))]);
+  const interval = () => Number(service.db.sqlite.prepare("SELECT value FROM meta WHERE key = 'interval'").get().value);
+  for (const expected of [600, 600, 300]) {
+    service.advance(3600);
+    await service.tick();
+    assert.equal(interval(), expected);
+  }
+});
+
+test('old and new accounts contribute the same lifetime mix after a corrected month', async (t) => {
+  const service = await createService(t);
+  for (const [id, device] of [[1, A], [2, B]]) {
+    const key = await service.join(id, 'person' + id, device);
+    await service.upload(key, [source(device, usage(200, '2026-11-01'), usage(100))]);
+    service.advance(300);
+    await service.upload(key, [source(device, usage(400, '2026-11-01'))]);
+  }
+  const db = service.db.sqlite;
+  assert.equal(db.prepare(`SELECT json_extract(recent, '$.all.c.codex[0]') AS tokens FROM accounts WHERE id = 1`).get().tokens, 500);
+  db.exec(`UPDATE accounts SET recent = json_remove(recent, '$.all') WHERE id = 2`);
+  await service.tick();
+  for (const [period, tokens] of [['month', 100], ['all', 500]]) {
+    const { body } = await service.call('GET', `/v1/board?period=${period}`);
+    assert.deepEqual(body.rows.map(row => row.tools), Array(2).fill([{ name: 'codex', tokens }]));
+    for (const kind of ['tools', 'models']) {
+      const [row] = (await service.call('GET', `/v1/${kind}?period=${period}`)).body.rows;
+      assert.equal(row.tokens, tokens * 2);
+      assert.equal(row.people, 2);
+    }
+  }
 });
 
 test('totals by tool that cannot be counted do not hold up the ranking', async (t) => {
@@ -1787,7 +1862,7 @@ test('totals by tool that cannot be counted do not hold up the ranking', async (
   await service.upload(key, [source(A, usage(200))]);
   const { prepare } = service.db;
   const errors = t.mock.method(console, 'error', () => {});
-  service.db.prepare = (sql) => { if (sql.includes('by_month, recent FROM')) throw new Error('D1 is busy'); return prepare(sql); };
+  service.db.prepare = (sql) => { if (sql.includes(' AS monthly')) throw new Error('D1 is busy'); return prepare(sql); };
   assert.equal((await board(service)).rows[0].tokens, 200);
   service.db.prepare = prepare;
   assert.equal(errors.mock.callCount(), 1);

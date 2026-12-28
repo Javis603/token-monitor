@@ -80,16 +80,19 @@ function rankingFixture(fetch, id = 0, signals = AbortSignal) {
   const state = { view: "people", scope: "all", period: "month", sort: "tokens" };
   const api = runInNewContext([
     script.slice(script.indexOf("const lists ="), script.indexOf("const asked = new Map()")),
-    script.slice(script.indexOf("const readingOn ="), script.indexOf("function paintHead")),
+    script.slice(script.indexOf("const currentPages ="), script.indexOf("function paintHead")),
+    script.slice(script.indexOf("function refreshPerson()"), script.indexOf("const TIPPED")),
+    script.slice(script.indexOf("const asked = new Map()"), script.indexOf("function go(")),
+    "function paintPerson() {}",
     `let paintedRows;
     function paintRows() { paintedRows = lists.get(listKey())?.rows; }
     function scrollTo({ top }) { scrollY = top; }
     ({ loadList, fetchNearby, refreshBoard, document, top: () => scrollY, painted: () => paintedRows,
       select(period) { state = { ...state, period }; },
-      scrollToTop() { scrollY = 0; document.dispatchEvent(new Event("scroll")); },
+      scrollToTop() { state.offset = 0; scrollY = 0; document.dispatchEvent(new Event("scroll")); },
       current: () => lists.get(listKey()) })`
   ].join("\n"), {
-    view, state, document: Object.assign(new EventTarget(), { hidden: false, defaultView: new EventTarget() }), scrollY: 500, me: () => id,
+    view: { ...view, visiblePages: () => [state.offset || 0] }, state, byId: () => null, document: Object.assign(new EventTarget(), { hidden: false, defaultView: new EventTarget() }), scrollY: 500, me: () => id,
     FRESH_MS: 60000, MIX_FRESH_MS: 300000, PAGE_SIZE: 50, SCOPES: ["all", "near", "following"],
     AbortController, AbortSignal: signals, LEADERBOARD_API: "https://example.org", Date, Event, clearTimeout, setTimeout, paintTotals() {}, paintPin() {},
     fetch: (url, options) => url.includes("/tools?") ? Response.json({ rows: [] }) : fetch(new URL(url).searchParams, options?.signal)
@@ -98,6 +101,23 @@ function rankingFixture(fetch, id = 0, signals = AbortSignal) {
 }
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test("a visible personal profile refreshes every five minutes without reading the list or Nearby", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  let reads = 0;
+  const api = rankingFixture(() => { reads++; return Response.json({ id: 10 }); }, 10);
+  api.state.user = 10;
+  api.document.defaultView.dispatchEvent(new Event("focus"));
+  await settle();
+  assert.equal(reads, 1);
+  t.mock.timers.tick(300000);
+  await settle();
+  assert.equal(reads, 2);
+  api.document.hidden = true;
+  api.document.dispatchEvent(new Event("visibilitychange"));
+  t.mock.timers.tick(300000);
+  assert.equal(reads, 2);
+});
 
 test("the website refreshes a visible list every five minutes and resumes on return", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
@@ -202,7 +222,8 @@ test("an inactive list rejects a stale cache hit on return and retries only once
   assert.deepEqual(reads, [2, "near", 2, "near"]);
   api.select("month");
   assert.equal(api.current().version, 4);
-  assert.equal(api.current().rows, null);
+  assert.equal(api.current().rows.length, 100);
+  assert.ok(api.current().rows.every(row => row.placeholder && !row.id));
   api.refreshBoard();
   await settle();
   assert.deepEqual(reads, [2, "near", 2, "near", 2, 4]);
@@ -265,7 +286,7 @@ test("a return finishing on another selection still checks the visible list afte
   assert.equal(reads, 3);
 });
 
-test("leaving a deep website list open never polls or collapses it", async t => {
+test("an open website list refreshes only the current block and fills gaps on scroll", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
   let version = 1;
   const requests = [];
@@ -278,16 +299,18 @@ test("leaving a deep website list open never polls or collapses it", async t => 
   api.refreshBoard();
   await settle();
   for (let i = 1; i < 6; i++) await api.loadList({ more: true });
+  api.state.offset = 250;
   for (let i = 0; i < 5; i++) {
     version++;
     t.mock.timers.tick(60000);
     await settle();
   }
-  assert.deepEqual(requests, [0, 50, 100, 150, 200, 250]);
+  assert.deepEqual(requests, [0, 50, 100, 150, 200, 250, 250]);
   assert.equal(api.current().rows.length, 300);
   api.scrollToTop();
+  t.mock.timers.tick(100);
   await settle();
-  assert.deepEqual(requests, [0, 50, 100, 150, 200, 250, 0]);
+  assert.deepEqual(requests, [0, 50, 100, 150, 200, 250, 250, 0]);
   assert.equal(api.current().version, version);
 });
 
@@ -297,7 +320,7 @@ test("a retired website page cannot restore an older list after switching scopes
   let version = 2;
   const response = v => Response.json({ version: v, builtAt: Date.now(), people: 300, rows: [{ id: v }] });
   const api = rankingFixture(query => {
-    if (version === 3 && Number(query.get("offset")) === 50) {
+    if (version === 3 && Number(query.get("offset")) === 100) {
       started.resolve();
       return intermediate.promise;
     }
@@ -315,7 +338,8 @@ test("a retired website page cannot restore an older list after switching scopes
   await more;
   api.state.scope = "all";
   assert.equal(api.current().version, 4);
-  assert.equal(api.current().rows, null);
+  assert.equal(api.current().rows.length, 100);
+  assert.ok(api.current().rows.every(row => row.placeholder && !row.id));
   await api.loadList();
   assert.equal(api.current().rows[0].id, 4);
 });
@@ -333,8 +357,9 @@ test("a website reader keeps their place across a publication on page three", as
   version++;
   await api.loadList({ more: true });
   assert.equal(api.top(), 500);
-  assert.deepEqual(reads, [0, 50, 100, 0, 50]);
-  assert.equal(api.current().rows[0].id, 2);
+  assert.deepEqual(reads, [0, 50, 100]);
+  assert.equal(api.current().rows.at(-1).id, 2);
+  assert.equal(api.current().rows[0].placeholder, true);
 });
 
 for (const stage of ["headers", "body"]) {
@@ -434,7 +459,8 @@ test("a newer Nearby shared by two pages corrects the first page once without re
   rank.resolve();
   await settle();
   assert.deepEqual(requests, [[0, 2], "near", [50, 2], [0, 3]]);
-  assert.equal(api.current().rows.length, 50);
+  assert.equal(api.current().rows.length, 100);
+  assert.ok(api.current().rows.slice(50).every(row => row.placeholder && !row.id));
   assert.equal(api.current().rows[0].id, 3);
 });
 

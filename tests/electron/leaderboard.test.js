@@ -249,6 +249,31 @@ test('signed-out following includes the global headline and loads the selected a
   assert.equal(store.reads.length, 2);
 });
 
+test('opening a profile after deletion cannot join a response captured before deletion', async t => {
+  const { app, server, store } = await createApp(t);
+  const source = deviceSource('desktop');
+  const key = await server.join(3, 'dev', source);
+  const { day } = require('../helpers/leaderboard');
+  await server.upload(key, [{ id: source, days: [day('2026-12-23', { codex: 100 }, { 'gpt-5': 100 })] }]);
+  const captured = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  store.answer = async (url, init) => {
+    store.answer = null;
+    const response = await server.appFetch(url, init);
+    captured.resolve();
+    await release.promise;
+    return response;
+  };
+  const first = app.person(3);
+  await captured.promise;
+  assert.equal((await server.call('DELETE', '/v1/me', { key })).body.deleted, true);
+  const second = app.person(3);
+  release.resolve();
+  await assert.rejects(second, { status: 404, code: 'not_found' });
+  assert.equal((await first).login, 'dev');
+  assert.deepEqual(store.reads, ['/v1/profiles/3', '/v1/profiles/3']);
+});
+
 test('sequential reads use the cache unless explicitly refreshed', async (t) => {
   const { app, store } = await createApp(t);
   const request = { period: 'month', sort: 'tokens' };

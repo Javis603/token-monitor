@@ -2,7 +2,7 @@
 // never spread an account row into a response.
 import githubProfileUrl from '../../src/shared/githubProfileUrl.js';
 import { HttpError } from './http.js';
-import { BOARD_FORMAT, PART_SIZE, PERIODS, SORTS, rankSlot, trendColumn } from './boards.js';
+import { BOARD_FORMAT, MONTH_MIX, PART_SIZE, PERIODS, SORTS, rankSlot, trendColumn } from './boards.js';
 import { loadPrices } from './prices.js';
 import { parseRows } from './upload.js';
 import { OTHER, addDays, addSummaries, allTimeTypes, byTokens, localDay, mergeRows, streaks, summarize, typesOf, weekStart } from './usage.js';
@@ -17,7 +17,7 @@ const LIVE_MS = 30 * 60_000;
 const HEATMAP_DAYS = 370;
 const USD = 1e6;
 const dollars = (micro) => Math.round(micro / USD * 100) / 100;
-const PERSON = 'id, login, name, status, utc_offset, by_month, recent, show_live, live_at, live_tool, day_key, week_key';
+const PERSON = 'id, login, name, show_live, live_at, live_tool';
 
 // Check the format in the same D1 snapshot as the ranks. Only the scheduled
 // job rebuilds them, so a burst of readers cannot start concurrent scans.
@@ -126,23 +126,26 @@ function identity(account, now) {
   return { id: account.id, login: account.login, name: account.name, ...(live ? { live: account.live_tool } : {}) };
 }
 
-function summaryFor(account, period, now) {
-  const byMonth = JSON.parse(account.by_month);
-  if (period === 'all') return addSummaries(Object.values(byMonth));
-  if (period === 'day' || period === 'week') return JSON.parse(account.recent)[period];
-  return byMonth[localDay(now, account.utc_offset).slice(0, 7)];
-}
+// Only older accounts without an all-time mix need every monthly summary.
+const boardSummary = {
+  day: "json_extract(recent, '$.day') AS mix",
+  week: "json_extract(recent, '$.week') AS mix",
+  month: `${MONTH_MIX} AS mix, trend`,
+  all: "coalesce(json_extract(recent, '$.all'), by_month) AS mix, trend"
+};
 
 async function hydrate(db, rows, { period, sort }, now) {
   if (!rows.length) return [];
-  const ids = rows.map(row => row.id);
-  const { results } = await db.prepare(`SELECT ${PERSON}, trend FROM accounts WHERE status = 'ok' AND id IN (SELECT value FROM json_each(?))`)
-    .bind(JSON.stringify(ids)).all();
+  const args = [JSON.stringify(rows.map(row => row.id))];
+  if (period === 'month') args.push(Math.floor(now / 1000));
+  const { results } = await db.prepare(`SELECT ${PERSON}, ${boardSummary[period]}
+    FROM accounts WHERE status = 'ok' AND id IN (SELECT value FROM json_each(?1))`).bind(...args).all();
   const people = new Map(results.map(row => [row.id, row]));
   return rows.flatMap((row) => {
     const account = people.get(row.id);
     if (!account) return [];
-    const mix = summaryFor(account, period, now) || summarize([]);
+    const summary = JSON.parse(account.mix);
+    const mix = period === 'all' && !summary.c ? addSummaries(Object.values(summary)) : summary || summarize([]);
     return [{
       ...identity(account, now), ...row,
       tools: byTokens(mix.c).slice(0, 4).map(([name, [tokens]]) => ({ name, tokens })),
@@ -249,7 +252,7 @@ export async function githubProfile(id, db) {
 
 export async function getPerson(id, db, now) {
   // Together, so usage that is held back meanwhile does not show.
-  const [{ results: [account] }, usage] = await db.batch([`${PERSON}, trend, all_time, created_at ${BY_ID}`,
+  const [{ results: [account] }, usage] = await db.batch([`${PERSON}, utc_offset, by_month, trend, all_time, created_at ${BY_ID}`,
     `source, month, data FROM usage WHERE account_id = (SELECT id ${BY_ID})`]
     .map(query => db.prepare(`SELECT ${query}`).bind(id)));
   if (!account || account.by_month === '{}') throw new HttpError(404, 'not_found');
@@ -262,7 +265,7 @@ export async function getPerson(id, db, now) {
   // Some days hold messages and no tokens. They count for a period, but are not days of use.
   const recorded = [...merged].map(([date, day]) => [date, summarize([day])]);
   const days = recorded.filter(([, { t }]) => t[0] > 0);
-  const all = summaryFor(account, 'all', now);
+  const all = addSummaries(Object.values(JSON.parse(account.by_month)));
   const peak = days.reduce((best, [date, { t: [value] }]) => value > best.tokens ? { date, tokens: value } : best, { date: null, tokens: 0 });
   const bySort = (list) => Object.fromEntries(SORTS.map(sort => [sort, Object.fromEntries(list(sort))]));
   const periods = bySort(sort => PERIODS.flatMap(period => {

@@ -105,6 +105,7 @@ export const saysLess = (day, held) => unclassifiedIn(day) > unclassifiedIn(held
 
 // Combines every device's version of one day into the day that is ranked.
 function mergeDay(versions) {
+  if (versions.length === 1) return versions[0];
   const tools = Object.create(null);
   const models = Object.create(null);
   // A renamed device uploads the same day under a new id; count its fullest copy once.

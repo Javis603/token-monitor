@@ -436,7 +436,8 @@ export function createLeaderboardService(options: ServiceOptions) {
       return read('/v1/board', { offset: String(offset) });
     },
 
-    person: (id: number) => readPublic(`/v1/profiles/${id}`),
+    // A new profile opening must not join a response captured before deletion.
+    person: (id: number) => call(`/v1/profiles/${id}`, { authorized: false }),
 
     /** Exactly what joining would send for each device, for the person to check first. */
     async preview() {

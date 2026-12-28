@@ -37,10 +37,9 @@ cpu_ms = 5000
 crons = ["* * * * *", "40 19 * * *"]
 
 [vars]
-# Database rows to write per day. The upload interval stretches near 70% of it, which
-# also keeps requests near half of the 10 million a month that the whole account shares.
-# Every App follows a change here without an update.
-DAILY_WRITE_BUDGET = "600000"
+# At three writes per upload, 70% triggers pacing at ~23,300 uploads/day.
+# At ~14 ms CPU/upload that reserves about two thirds of 30M ms for reads and cron.
+DAILY_WRITE_BUDGET = "100000"
 # GitHub account number that may open /review.
 MAINTAINER_ID = "81982673"
 # This service's own address, for the links in Discord messages.

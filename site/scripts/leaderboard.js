@@ -68,7 +68,7 @@ const account = () => {
 const me = () => account()?.id;
 /** By number, here and below: a GitHub name can be given up and taken by someone else. */
 const following = () => view.followedIds(readSaved(FOLLOWING_KEY, []));
-const isMe = (row) => row.id === account()?.id;
+const isMe = (row) => !row.placeholder && row.id === account()?.id;
 
 /** @returns {any} An element; strings become text, never markup. */
 function h(tag, attributes = {}, ...children) {
@@ -231,8 +231,11 @@ async function loadList({ more = false, of = state, force = false } = {}) {
   const key = listKey(of);
   const held = lists.get(key);
   const freshMs = of.view === "people" ? FRESH_MS : MIX_FRESH_MS;
+  const offsets = of.view === "people" && of.scope === "all" ? (key === listKey() ? currentPages() : [0]) : undefined;
+  const fresh = !force && held?.rows && Date.now() - held.at < freshMs;
+  const needed = fresh ? offsets?.filter(offset => !held.pages?.has(offset)) : offsets;
   const needsRank = () => key === listKey() && me() && of.view === "people" && of.scope !== "near";
-  if (more ? !held?.rows || held.done : !force && held?.rows && Date.now() - held.at < freshMs) {
+  if (more ? !held?.rows || held.done : fresh && !needed?.length) {
     if (!more && needsRank() && !held.loading) void findMe(held);
     return;
   }
@@ -248,22 +251,13 @@ async function loadList({ more = false, of = state, force = false } = {}) {
     const signal = listDeadline();
     const startedAt = Date.now();
     const previousVersion = entry.version;
-    const { board: next, refreshed } = await view.readBoardPage(entry, { more, force },
+    const { board: next, refreshed } = await view.readBoardPage(entry, { more, force, offsets: needed },
       (offset, refresh) => fetchList(of, offset, refresh, signal));
     force = refreshed;
     if (lists.get(key) !== entry) return;
     if (!more || previousVersion !== next.version) {
       entry.at = next.at ?? view.boardFreshFrom(next, startedAt, freshMs);
       if (of.view === "people") {
-        // A restart must move the sentinel out of view before observing it again.
-        if (more && next.end === PAGE_SIZE && key === listKey() && !state.user) scrollTo({ top: 0, behavior: "instant" });
-        if (!more && key === listKey() && readingOn() && next.version === previousVersion) {
-          entry.loading = false;
-          // The last row may have entered view while the refresh blocked pagination.
-          paintRows();
-          if (!state.user) resumeBoard();
-          return;
-        }
         for (const scope of SCOPES) {
           const siblingKey = listKey({ ...of, scope });
           if (siblingKey !== key && view.invalidateOlder(lists, siblingKey, next.version) && siblingKey === listKey()) {
@@ -277,6 +271,7 @@ async function loadList({ more = false, of = state, force = false } = {}) {
       }
     }
     Object.assign(entry, next);
+    if (entry.pages && entry.pages.size * PAGE_SIZE < entry.end) checkViewport();
   } catch {
     if (lists.get(key) !== entry) return;
     entry.failed = more && entry.rows ? "more" : "refresh";
@@ -304,7 +299,7 @@ async function fetchPerson(id) {
   const held = people.get(id);
   if (held?.detail && Date.now() - held.at < FRESH_MS) return;
   try {
-    const detail = await get(`/v1/profiles/${id}${held?.detail ? "?refresh=1" : ""}`);
+    const detail = await get(`/v1/profiles/${id}`, listDeadline());
     if (detail.id !== id) throw new Error("Unexpected GitHub account");
     people.set(id, { detail, at: Date.now() });
   } catch (error) {
@@ -418,18 +413,23 @@ function paintBoard() {
   refreshBoard();
 }
 
-const readingOn = () => state.view === "people" && state.scope === "all" && lists.get(listKey())?.end > PAGE_SIZE && scrollY > 0;
+const currentPages = () => view.visiblePages(byId("lbRows"));
 
-const { resume: resumeBoard, schedule: scheduleRefresh, stop: stopRefresh } = view.onLeaderboardReturn(document, () => !state.user && readingOn(), () => {
+function fillVisible() {
+  const list = lists.get(listKey());
+  if (!state.user && !document.hidden && list?.pages && list.pages.size * PAGE_SIZE < list.end && !list.failed && !list.loading
+    && currentPages().some(offset => !list.pages.has(offset) && offset < list.people)) void loadList();
+}
+
+const { resume: resumeBoard, schedule: scheduleRefresh, stop: stopRefresh, checkViewport } = view.onLeaderboardReturn(document, () => {
   if (state.user) refreshPerson();
   else refreshBoard();
-});
+}, fillVisible);
 
 function refreshBoard() {
   if (state.user || document.hidden) return stopRefresh();
   scheduleRefresh();
-  if (readingOn()) resumeBoard();
-  else void loadList();
+  void loadList();
   for (const of of [everyone(), everyTool()]) if (listKey(of) !== listKey()) void loadList({ of });
 }
 
@@ -463,7 +463,8 @@ async function findMe(board, force = false) {
     if (board && mine.version > current?.version) {
       // Replacing the entry also retires any pending page of the old list.
       rememberNearby(of, id, mine);
-      lists.set(key, { version: mine.version, rows: null, failed: force && "refresh" });
+      view.invalidateOlder(lists, key, mine.version);
+      lists.set(key, { ...lists.get(key), loading: false, failed: force && "refresh" });
       if (key === listKey()) {
         // Retire the old DOM now, even if the replacement must wait for visibility.
         paintRows();
@@ -586,9 +587,18 @@ function paintRows() {
     else holder.replaceChildren(...ghostRows());
     painted = { key: "", rows: 0, at: 0 };
   } else {
-    const appending = painted.key === signature && painted.at === list.at;
+    const appending = painted.key === signature && painted.at === list.at && painted.rows < list.rows.length && list.rows[0] === painted.first;
     const most = Math.max(1, ...list.rows.map(row => row.people || 0));
-    const fresh = list.rows.slice(appending ? painted.rows : 0).map((row, index) => (state.view === "people" ? personRow(row) : mixRow(row, index, most)));
+    const start = appending ? painted.rows : 0;
+    const fresh = list.rows.slice(start).map((row, index) => {
+      if (state.view !== "people") return mixRow(row, index, most);
+      const node = row.placeholder
+        ? h("div", { class: "lb-row is-pending", "aria-hidden": "true" }, h("span", { class: "lb-rank" }, count(row.rank)), ghost("is-face"))
+        : personRow(row);
+      const offset = Math.floor((row.rank - 1) / PAGE_SIZE) * PAGE_SIZE;
+      if (state.scope === "all" && (index === 0 || list.rows[start + index - 1].rank <= offset)) node.dataset.pageOffset = String(offset);
+      return node;
+    });
     const focused = !appending && holder.contains(document.activeElement) && document.activeElement.dataset.person;
     if (!appending) holder.replaceChildren();
     holder.querySelector(".lb-empty")?.remove();
@@ -598,13 +608,13 @@ function paintRows() {
     if (!list.rows.length && isWholeBoard) holder.replaceChildren(...ghostRows());
     else if (!list.rows.length) holder.replaceChildren(h("p", { class: "lb-empty" }, app(state.scope === "following" ? "leaderboard.followingEmpty" : "leaderboard.empty")));
     else if (!appending && isWholeBoard && list.done && list.people < SHORT_BOARD) holder.append(...ghostRows(SHORT_BOARD - list.people, list.people));
-    painted = { key: signature, rows: list.rows.length, at: list.at };
+    painted = { key: signature, rows: list.rows.length, at: list.at, first: list.rows[0] };
     // Watching again right after a failure would ask the service without pause.
     if (list.failed === "refresh") holder.prepend(unavailable(() => void loadList()));
     else if (list.failed === "more") holder.append(unavailable(() => void loadList({ more: true })));
     else if (!list.done) {
       // One callback can carry both "out of view" and "in view".
-      moreObserver = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) void loadList({ more: true }); }, { rootMargin: "1200px" });
+      moreObserver = new IntersectionObserver(entries => { if (!document.hidden && !state.user && entries.some(entry => entry.isIntersecting)) void loadList({ more: true }); }, { rootMargin: "1200px" });
       if (list.rows.length) moreObserver.observe(holder.lastElementChild);
     }
   }
@@ -1000,9 +1010,11 @@ function showPerson() {
 }
 
 function refreshPerson() {
+  if (document.hidden) return;
+  scheduleRefresh();
   // The gap compares this profile with the reader's rank for the same period.
   const key = placeKey();
-  if (me() && Date.now() - (nearby.get(key)?.at ?? 0) >= FRESH_MS) {
+  if (me() && me() !== state.user && Date.now() - (nearby.get(key)?.at ?? 0) >= FRESH_MS) {
     void findMe().then(() => { if (state.user && placeKey() === key) paintPerson(); });
   }
   void loadPerson(state.user);
