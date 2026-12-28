@@ -93,6 +93,28 @@ test('Tools, Models and Devices render more than their old hardcoded caps with u
   }
 });
 
+test('Home Tools and Models keep trailing zeros in compact token amounts', () => {
+  const compactTokenApi = require('../../src/shared/compactTokens');
+  const fields = [
+    [60_000_000, '60.0M'],
+    [67_100_000, '67.1M'],
+    [999_999, '1.0M'],
+    [950, '950']
+  ];
+  const render = vm.runInNewContext(`${source('formatCompact', 'updateTotalCompact')}; ${source('homeSplitRow', 'renderHomeModelModule')}; homeSplitRow;`, {
+    document: { createElement: () => new Element() },
+    compactTokenApi, effectiveCompactTokenUnits: () => 'western', currentLocale: () => 'en',
+    formatPercent: String, applyHomeListMark() {}, homeListMarkColor() {}
+  });
+  for (const className of ['home-tool-row', 'home-model-row']) {
+    for (const [value, expected] of fields) {
+      const row = render(className, { key: 'fixture', name: 'Fixture', value, share: 0.25 });
+      assert.equal(row.children[2].textContent, expected);
+      assert.equal(row.children[3].textContent, '25');
+    }
+  }
+});
+
 test('each Home count control saves only its own count and refreshes immediately', async () => {
   for (const id of ['tool', 'model', 'session', 'device']) {
     const state = { settings: { homeModuleCounts: { tool: 10, model: 8, session: 7, device: 6 } } };
