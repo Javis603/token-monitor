@@ -266,7 +266,7 @@ test('invalid JSON rejects a successful board read and preserves HTTP errors', a
   await assert.rejects(app.board(query), { status: 503, code: 'unavailable', retryAfter: 60 });
 });
 
-test('windows batch identical ordinary public reads before dispatch, including failures', async (t) => {
+test('windows share identical ordinary public reads, including failures', async (t) => {
   const { app, store } = await createApp(t);
   const query = { period: 'month', sort: 'tokens' };
   const force = { ...query, refresh: true };
@@ -282,12 +282,11 @@ test('windows batch identical ordinary public reads before dispatch, including f
   assert.doesNotMatch(store.reads.at(-1), /refresh=1/);
 });
 
-test('a returning window avoids an outstanding cache fill from before a removal', async (t) => {
+test('a second window shares an in-flight read while a manual refresh reads independently', async (t) => {
   const { app, store } = await createApp(t);
   const sent = Promise.withResolvers();
   const old = Promise.withResolvers();
   const query = { period: 'month', sort: 'tokens' };
-  // Identical cacheable URLs collapse onto the first snapshot at the edge.
   store.answer = async url => {
     if (url.includes('refresh=1')) return Response.json({ version: 3, rows: [] });
     sent.resolve();
@@ -297,9 +296,10 @@ test('a returning window avoids an outstanding cache fill from before a removal'
   const first = app.board(query);
   await sent.promise;
   const returning = app.board(query);
+  const force = app.board({ ...query, refresh: true });
   await new Promise(resolve => setImmediate(resolve));
   old.resolve();
-  assert.deepEqual((await Promise.all([first, returning])).map(board => board.version), [2, 3]);
+  assert.deepEqual((await Promise.all([first, returning, force])).map(board => board.version), [2, 2, 3]);
   await app.board(query);
   assert.deepEqual(store.reads.map(path => path.includes('refresh=1')), [false, true, false]);
 });
@@ -1164,7 +1164,7 @@ test('the renderer receives the remaining HTTP lifetime of a cached ranking', as
   store.answer = url => Response.json({ builtAt: 100, version: 1, rows: [] },
     { headers: { 'cache-control': url.includes('refresh=1') ? 'no-store' : 'public, max-age=60, stale-if-error=0', age: '55' } });
   const query = { period: 'month', sort: 'tokens' };
-  const { expiryDeadline } = require('../../src/electron/renderer/leaderboardView');
-  assert.equal(expiryDeadline(await app.board(query), 45100), 50100);
-  assert.equal(expiryDeadline(await app.board({ ...query, refresh: true }), 45100), 60100);
+  const { boardFreshFrom } = require('../../src/electron/renderer/leaderboardView');
+  assert.equal(boardFreshFrom(await app.board(query), 45100) + 60000, 50100);
+  assert.equal(boardFreshFrom(await app.board({ ...query, refresh: true }), 45100) + 60000, 60100);
 });

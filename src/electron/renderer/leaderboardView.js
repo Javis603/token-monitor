@@ -187,33 +187,20 @@
   }
 
   /**
-   * An overdue build may still be the latest one. Give the job five
-   * seconds before another focus can retry.
-   * @param {number | null | undefined} builtAt @param {number} receivedAt @param {boolean} refreshed
+   * How long an existing page can satisfy a return without a request. A
+   * shared response ages from the original dispatch, even for a late joiner.
+   * @param {{builtAt?: number | null, cache?: {dispatchedAt?: number, control: string | null, age: string | null}}} board
+   * @param {number} startedAt
    * @param {number} [freshMs]
    */
-  function boardFreshFrom(builtAt, receivedAt, refreshed, freshMs = STALE_MS) {
-    if (!builtAt || !Number.isSafeInteger(builtAt) || builtAt < 0 || builtAt > receivedAt) return receivedAt;
-    return refreshed && receivedAt - builtAt >= freshMs ? receivedAt - freshMs + RETRY_MS : builtAt;
-  }
-
-  /**
-   * The remaining HTTP lifetime also bounds a visible ranking when the
-   * client clock is slow. Count from dispatch so transit never adds time.
-   * @param {{builtAt: number | null, cache?: {control: string | null, age: string | null}}} board
-   * @param {number} startedAt
-   */
-  function expiryDeadline({ builtAt, cache }, startedAt) {
-    if (!builtAt) return 0;
-    const deadline = builtAt + STALE_MS;
+  function boardFreshFrom({ builtAt, cache }, startedAt, freshMs = STALE_MS) {
+    const sent = Math.min(startedAt, cache?.dispatchedAt ?? startedAt);
+    const published = builtAt && Number.isSafeInteger(builtAt) && builtAt > 0 && builtAt <= sent ? builtAt : sent;
+    const at = sent - published >= freshMs ? sent - freshMs + RETRY_MS : published;
     const maxAge = cache?.control?.match(/\bmax-age=(\d+)/i);
-    if (maxAge) {
-      // A cacheable build outside our minute needs an uncached check now.
-      if (builtAt > startedAt || deadline <= startedAt) return startedAt;
-      const remaining = Math.max(0, Number(maxAge[1]) - (Number(cache?.age) || 0));
-      return Math.min(deadline, startedAt + remaining * 1000);
-    }
-    return deadline > startedAt ? Math.min(deadline, startedAt + STALE_MS) : startedAt + STALE_MS;
+    if (!maxAge) return at;
+    const remaining = Math.max(0, Number(maxAge[1]) - (Number(cache?.age) || 0));
+    return Math.min(at, sent + remaining * 1000 - freshMs);
   }
 
   /**
@@ -296,16 +283,13 @@
     return { ...board, near: [], nearComplete: false, nearFailed: true };
   }
 
-  /** @typedef {{ showFirst?: (first: any) => void, remaining?: () => number }} ReplayOptions */
-
   /**
-   * The site and App both page by rank. A cached page can predate the one
-   * already on screen. Deduplicating across versions would silently skip ids.
+   * Only a request for another page can rebuild a short prefix. Reuse the
+   * requested page, and fall back to page one if the publication changes again.
    * @param {{ version: number, rows: any[], end: number }} held
    * @param {(offset: number, refresh: boolean) => Promise<any>} read
-   * @param {ReplayOptions} [options]
    */
-  async function extendBoard(held, read, options) {
+  async function extendBoard(held, read) {
     const offset = held.end;
     let next = await read(offset, false);
     if (next.version < held.version) next = await read(offset, true);
@@ -314,44 +298,19 @@
       return { ...held, rows: held.rows.concat(next.rows), end, done: end >= next.people };
     }
 
-    return replayBoard(await read(0, true), end, read, options, next);
-  }
-
-  /**
-   * Rebuild the loaded depth using one publication. Pagination already
-   * fetched the last page. An expiry or rank correction only has page one.
-   * @param {any} first @param {number} end
-   * @param {(offset: number, refresh: boolean) => Promise<any>} read
-   * @param {ReplayOptions} [options]
-   * @param {any} [last]
-   */
-  async function replayBoard(first, end, read, { showFirst, remaining } = {}, last) {
+    const first = await read(0, true);
     const restart = { ...first, end: PAGE_SIZE, done: PAGE_SIZE >= first.people };
-    if (restart.done || end > (MAX_REPLAY_PAGES + 1) * PAGE_SIZE || (last && last.version !== first.version)) return restart;
+    if (first.version !== next.version || restart.done || offset > MAX_REPLAY_PAGES * PAGE_SIZE) return restart;
     const rows = first.rows.slice();
     let at = PAGE_SIZE;
     for (; at < end && at < first.people; at += PAGE_SIZE) {
-      let part = last && at === end - PAGE_SIZE ? last : null;
-      if (!part) {
-        if (at === PAGE_SIZE) showFirst?.(restart);
-        // Fetch on the site already has an AbortSignal. Electron IPC cannot
-        // cancel a pending call, so abandon its result at the shared deadline.
-        const ms = remaining?.();
-        if (ms !== undefined && ms <= 0) return restart;
-        let timer;
-        try {
-          const request = read(at, true);
-          part = ms === undefined ? await request : await Promise.race([request,
-            new Promise(resolve => { timer = setTimeout(() => resolve(null), ms); })]);
-        } catch {
-          return restart;
-        } finally {
-          clearTimeout(timer);
-        }
+      try {
+        const part = at === offset ? next : await read(at, false);
+        if (part.version !== first.version) return restart;
+        rows.push(...part.rows);
+      } catch {
+        return restart;
       }
-      // Never keep a removed account just because a later page is unavailable.
-      if (part?.version !== first.version) return restart;
-      rows.push(...part.rows);
     }
     return { ...first, rows, end: at, done: at >= first.people };
   }
@@ -445,11 +404,10 @@
    * @param {Document} document
    * @param {() => boolean} readingOn
    * @param {() => void} refresh
-   * @param {() => boolean} recheck Run a missed check before deferring ordinary returns.
    */
-  function onLeaderboardReturn(document, readingOn, refresh, recheck) {
+  function onLeaderboardReturn(document, readingOn, refresh) {
     function resume() {
-      if (document.hidden || recheck()) return;
+      if (document.hidden) return;
       if (readingOn()) {
         document.addEventListener('scroll', resume, true);
         return;
@@ -459,6 +417,7 @@
     }
     document.addEventListener('visibilitychange', resume);
     document.defaultView?.addEventListener('focus', resume);
+    document.defaultView?.addEventListener('online', resume);
     document.defaultView?.addEventListener('pageshow', event => { if (event.persisted) resume(); });
     return resume;
   }
@@ -536,8 +495,7 @@
     let boardScroll = 0;
     /** @type {ReturnType<typeof setTimeout> | undefined} */
     let rankingSoon;
-    /** @type {ReturnType<typeof setTimeout> | undefined} */
-    let expiryCheck;
+    let checkedUpload = 0;
     /** @type {{ parts: any, line: string, rank: number } | null} The open headline; it stays in place so its number can roll. */
     let standing = null;
     let lastRank = 0;
@@ -671,54 +629,18 @@
     function clearBoards() {
       // A late correction must not cross a sign-out, even for the same id.
       boardSession++;
+      checkedUpload = 0;
       boards.clear();
       near.clear();
     }
 
-    // Only the visible selection owns a timer. The deadline belongs to the
-    // cached ranking, so hiding and reopening it cannot restart its minute.
-    function armExpiry() {
-      clearTimeout(expiryCheck);
-      const board = boards.get(boardKey());
-      if (shown && board?.expiryAt) {
-        expiryCheck = setTimeout(() => {
-          if (boards.get(boardKey()) === board) recheckBoard();
-        }, Math.max(0, board.expiryAt - now()));
-      }
-    }
-
-    /**
-     * Both a direct read and a complete neighbourhood copied from All can
-     * replace the visible ranking. Move the check to the object now on screen.
-     * @param {string} key @param {any} board @param {number} startedAt
-     */
-    function storePublication(key, board, startedAt) {
-      board.expiryAt = expiryDeadline(board, startedAt);
-      board.clockCheck = board.expiryAt === startedAt;
-      board.expiryRetry = false;
-      boards.set(key, board);
-      if (key === boardKey()) armExpiry();
-    }
-
-    function recheckBoard() {
-      const board = boards.get(boardKey());
-      if (!board?.expiryAt || board.expiryAt > now() || !shown || document.hidden || page !== 'board') return false;
-      if (!board.loading) {
-        board.expiryAt = 0;
-        board.refreshAfterPage = false;
-        void loadBoard({ scheduled: true, force: board.clockCheck, retryDelay: board.expiryRetry ? STALE_MS : RETRY_MS });
-      }
-      return true;
-    }
-
-    /** @param {{ more?: boolean, force?: boolean, scheduled?: boolean, retryDelay?: number }} [request] */
-    async function loadBoard({ more = false, force = false, scheduled = false, retryDelay } = {}, selection = { period, sort, scope }) {
+    /** @param {{ more?: boolean, force?: boolean, afterUpload?: boolean }} [request] */
+    async function loadBoard({ more = false, force = false, afterUpload = false } = {}, selection = { period, sort, scope }) {
       const place = `${selection.period}|${selection.sort}`;
       const key = `${place}|${selection.scope}`;
       const paged = selection.scope === 'all';
       const held = boards.get(key);
-      if (!more && !force && !scheduled && held?.expiryRetry && held.expiryAt > now()) return;
-      if (!more && !force && !scheduled && held && now() - held.at < STALE_MS
+      if (!more && !force && !afterUpload && held?.rows && now() - held.at < STALE_MS
         && !(held.nearFailed && now() >= held.retryAt)) {
         if (rankingSoon === undefined && status.lastUploadAt > (held.builtAt || 0)) lookAgainSoon();
         return;
@@ -730,6 +652,7 @@
       }
       const startedAt = now();
       const entry = held || { rows: null };
+      const previousVersion = entry.version;
       entry.loading = more ? 'more' : true;
       boards.set(key, entry);
       try {
@@ -739,24 +662,8 @@
           api.leaderboard('board', { ...query, scope: target, offset, refresh });
         /** @param {number} offset @param {boolean} refresh */
         const read = (offset, refresh) => offset ? get(refresh, query.scope, offset) : readPublished(get, held, refresh);
-        const previousVersion = entry.version;
-        const replay = {
-          remaining: () => startedAt + 15_000 - now(),
-          showFirst(/** @type {any} */ first) {
-            if (boards.get(key) !== entry || !(first.version > entry.version)) return;
-            const pendingRows = Math.max(0, entry.rows.length - first.rows.length);
-            const local = status.phase === 'joined' ? nearbyFromPage(first, status.id) : null;
-            Object.assign(entry, first, { pendingRows, failed: false, near: local?.rows || [], nearPending: false, nearFailed: false });
-            if (key === boardKey() && page === 'board') paint();
-          }
-        };
-        let next = more ? await extendBoard(held, read, replay) : await read(0, force);
+        const next = more ? await extendBoard(held, read) : await read(0, force);
         if (boards.get(key) !== entry) return;
-        if (!more && scheduled && paged && held?.end > PAGE_SIZE && next.version > held.version) {
-          next = await replayBoard(next, held.end, read, replay);
-          if (boards.get(key) !== entry) return;
-        }
-        entry.pendingRows = 0;
         if (entry.rows) entry.failed = false;
         if (next === entry || next.version < entry.version) entry.loading = false;
         else if (more && next.version === previousVersion) {
@@ -771,9 +678,7 @@
           const keepPages = !more && visible() && readingOn() && next.version === previousVersion;
           if (keepPages && !held.nearFailed && !force && !entry.forceAfterLoad) {
             held.loading = false;
-            held.cache = next.cache;
-            held.at = boardFreshFrom(next.builtAt, startedAt, true);
-            storePublication(key, held, startedAt);
+            held.at = boardFreshFrom(next, startedAt);
             paint();
             resumeBoard();
             return;
@@ -792,10 +697,10 @@
           let board = { ...next, near: query.scope === 'near' ? next.rows : local?.rows || [],
             nearComplete: local?.complete, nearPending: joined && query.scope !== 'near' && !local };
           const publish = () => {
-            board.at = boardFreshFrom(board.builtAt, startedAt, true);
+            board.at = boardFreshFrom(board, startedAt);
             board.end ??= PAGE_SIZE;
             board.done ??= !paged || board.end >= board.people;
-            storePublication(key, board, startedAt);
+            boards.set(key, board);
             for (const [other, sibling] of boards) {
               if (other === key || !other.startsWith(`${place}|`)) continue;
               if ((sibling.version ?? 0) < board.version || (sibling.builtAt || 0) < board.builtAt) sibling.at = 0;
@@ -852,20 +757,16 @@
           const existing = boards.get(nearKey);
           if (paged && board.nearComplete && !existing?.loading && (existing?.version ?? 0) <= board.version) {
             // Only the publication is shared. All may already be loading another page.
-            const { version, builtAt, cache, at, people, near: rows } = board;
-            storePublication(nearKey, { version, builtAt, cache, at, people, rows, near: rows, done: true }, startedAt);
+            const { version, builtAt, at, people, near: rows } = board;
+            boards.set(nearKey, { version, builtAt, at, people, rows, near: rows, done: true });
             if (nearKey === boardKey() && page === 'board' && shown) paint();
           }
         }
       } catch {
         if (boards.get(key) !== entry) return;
         entry.loading = false;
-        entry.failed = more ? 'more' : 'refresh';
-        if (retryDelay !== undefined) {
-          entry.expiryAt = now() + retryDelay;
-          entry.expiryRetry = true;
-          if (key === boardKey()) armExpiry();
-        }
+        // Nearby may have repaired this entry while the request was in flight.
+        if (!(entry.rows && entry.version > previousVersion)) entry.failed = more ? 'more' : 'refresh';
       }
       if (key === boardKey() && page === 'board') paint();
       if (entry.forceAfterLoad) {
@@ -874,7 +775,6 @@
         await loadBoard({ force: true }, selection);
         return;
       }
-      if (key === boardKey() && recheckBoard()) return;
       if (more && held.refreshAfterPage && key === boardKey() && page === 'board') {
         held.refreshAfterPage = false;
         resumeBoard();
@@ -892,15 +792,17 @@
       rankingSoon = undefined;
       const board = boards.get(boardKey());
       const builtAt = board?.builtAt || 0;
-      if (!shown || document.hidden || page !== 'board' || readingOn() || board?.loading || board?.expiryRetry
+      if (!shown || document.hidden || page !== 'board' || readingOn() || board?.loading
         || status.phase !== 'joined' || status.status !== 'ok' || !status.lastUploadAt
-        || builtAt >= status.lastUploadAt || now() - status.lastUploadAt >= RANKING_WAIT_MS) return;
+        || checkedUpload === status.lastUploadAt || builtAt >= status.lastUploadAt || now() - status.lastUploadAt >= RANKING_WAIT_MS) return;
       const untilBuild = Math.min(builtAt, now()) + STALE_MS - now();
-      const delay = untilBuild > 0 ? untilBuild + 1000 : RANKING_SOON_MS;
-      if (board?.expiryAt && board.expiryAt <= now() + delay) return;
+      // Allow the shared five-second cache for a late publication to expire.
+      const delay = untilBuild > 0 ? untilBuild + RETRY_MS : RANKING_SOON_MS;
       rankingSoon = setTimeout(() => {
         rankingSoon = undefined;
-        if (shown && !document.hidden && page === 'board' && !readingOn()) void loadBoard({ scheduled: true });
+        if (!shown || document.hidden || page !== 'board' || readingOn()) return;
+        checkedUpload = status.lastUploadAt;
+        void loadBoard({ afterUpload: true });
       }, delay);
     }
 
@@ -1048,12 +950,12 @@
     const githubAvatar = () => h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark'));
 
     /** The places of a list that is loading or has nobody yet. @param {boolean} pending @param {boolean} [offered] whether first place is offered to a visitor */
-    function places(pending, offered = false, count = 9, taken = 0) {
+    function places(pending, offered = false) {
       const lead = (/** @type {number} */ rank) => [h('span', `leaderboard-rank${rank <= 3 ? ` is-top-${rank}` : ''}`, String(rank)), ...(wide && !plain() ? [h('span')] : [])];
       const shape = `leaderboard-row${wide ? ' is-wide' : ''}${plain()}`;
       const first = offered ? [button(`${shape} is-open`, t('leaderboard.joinTitle'), () => open('join'), ...lead(1),
         githubAvatar(), h('span', 'leaderboard-name', t('leaderboard.yourName')), h('span', 'cursor-disclosure-icon'))] : [];
-      const rows = Array.from({ length: count - first.length }, (_, index) => h('div', `${shape} is-ghost`, ...lead(taken + index + 1 + first.length), h('span', 'leaderboard-avatar ghost-fill'), h('span', '', ghost('name')),
+      const rows = Array.from({ length: 9 - first.length }, (_, index) => h('div', `${shape} is-ghost`, ...lead(index + 1 + first.length), h('span', 'leaderboard-avatar ghost-fill'), h('span', '', ghost('name')),
         ...(plain() ? [] : [h('span', '', wide ? ghost('name') : '')]), ...(wide ? [h('span', '', ghost('title')), ...SORTS.map(() => h('span', 'leaderboard-figure', ghost('num')))] : [h('span', 'leaderboard-figures', ghost('num'))])));
       const list = h('div', `ghost-list${pending ? ' is-pending' : ''}`, ...rows);
       list.setAttribute('aria-hidden', 'true');
@@ -1085,8 +987,7 @@
       else if (!board.rows.length && scope === 'all') rows.push(...places(false, status.phase !== 'joined'));
       else if (!board.rows.length) rows.push(h('p', 'leaderboard-empty', t(scope === 'following' ? 'leaderboard.followingEmpty' : 'leaderboard.notRanked')));
       const end = h('div', 'leaderboard-more');
-      if (board?.pendingRows) rows.push(...places(true, false, board.pendingRows, PAGE_SIZE));
-      const more = board?.rows?.length && !board.done && !board.failed && !board.pendingRows;
+      const more = board?.rows?.length && !board.done && !board.failed;
       if (more) rows.push(end);
       // This person's own row waits at the bottom edge while the list does not show it: in the
       // Dashboard it sticks there, in the App the list ends above it.
@@ -1136,8 +1037,7 @@
       boardScroll = 0;
       paint();
       if (!wide) scroller().scrollTop = 0;
-      armExpiry();
-      if (!recheckBoard()) void loadBoard();
+      void loadBoard();
     }
 
     // ---- One person ------------------------------------------------------------
@@ -1842,7 +1742,7 @@
     });
     const resumeBoard = onLeaderboardReturn(document, readingOn, () => {
       if (shown && page === 'board') void loadBoard();
-    }, recheckBoard);
+    });
     api.onLeaderboardPush(accept);
     void api.leaderboard('status').then(accept, () => {});
 
@@ -1854,9 +1754,8 @@
         if (opening || painted !== look()) paint();
         if (opening) {
           void api.leaderboard('opened').catch(() => {});
-          armExpiry();
+          if (page === 'board') resumeBoard();
         }
-        if (page === 'board' && !document.hidden && (opening || !readingOn()) && !recheckBoard()) void loadBoard();
       },
       hide() {
         if (!shown) return;
@@ -1865,7 +1764,6 @@
         deviceHelp = null;
         clearPreview();
         clearTimeout(rankingSoon);
-        clearTimeout(expiryCheck);
         rankingSoon = undefined;
         float?.close();
         page = 'board';
@@ -1884,5 +1782,5 @@
     };
   }
 
-  return { FOLLOW_LIMIT, boardFreshFrom, expiryDeadline, RETRY_MS, nearbyFromPage, readPublished, replayBoard, withNearby, costFormatter, costSummary, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, followChoice, followedIds, hasRankTrend, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
+  return { FOLLOW_LIMIT, boardFreshFrom, nearbyFromPage, readPublished, withNearby, costFormatter, costSummary, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, followChoice, followedIds, hasRankTrend, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
 });

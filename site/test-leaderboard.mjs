@@ -140,6 +140,7 @@ test("a return finishing on another selection still checks the visible list afte
   t.mock.timers.tick(29999);
   assert.equal(reads, 2);
   t.mock.timers.tick(1);
+  api.refreshBoard();
   await settle();
   assert.equal(api.current().rows[0].id, 3);
   api.state.period = "week";
@@ -148,32 +149,29 @@ test("a return finishing on another selection still checks the visible list afte
   assert.equal(reads, 3);
 });
 
-test("a visible website list checks later removals after an unchanged expiry despite clock skew", async t => {
+test("leaving a deep website list open never polls or collapses it", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
-  const builtAt = Date.now() + 10000;
-  const requests = [];
   let version = 1;
+  const requests = [];
   const api = rankingFixture(query => {
     const offset = Number(query.get("offset"));
     requests.push(offset);
-    return Response.json({ version, builtAt, people: 100,
-      rows: Array.from({ length: 50 }, (_, i) => ({ id: version + offset + i })) });
+    return Response.json({ version, builtAt: Date.now(), people: 400,
+      rows: Array.from({ length: 50 }, (_, i) => ({ id: offset + i + 1 })) });
   });
   await api.loadList();
-  await api.loadList({ more: true });
-  t.mock.timers.tick(60000);
-  await settle();
-  assert.deepEqual(requests, [0, 50, 0]);
-  version++;
-  t.mock.timers.tick(60000);
-  await settle();
-  assert.deepEqual(requests, [0, 50, 0, 0, 50]);
-  assert.equal(api.current().rows.length, 100);
-  assert.equal(api.current().rows[0].id, 2);
+  for (let i = 1; i < 6; i++) await api.loadList({ more: true });
+  for (let i = 0; i < 5; i++) {
+    version++;
+    t.mock.timers.tick(60000);
+    await settle();
+  }
+  assert.deepEqual(requests, [0, 50, 100, 150, 200, 250]);
+  assert.equal(api.current().rows.length, 300);
 });
 
 for (const stage of ["headers", "body"]) {
-  test(`a scheduled read stalled on ${stage} releases the list and retries with a new deadline`, async t => {
+  test(`a return stalled on ${stage} releases the list for a later retry`, async t => {
     t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
     const tick = async ms => { t.mock.timers.tick(ms); await settle(); };
     const signals = [];
@@ -198,15 +196,16 @@ for (const stage of ["headers", "body"]) {
     });
     await api.loadList();
     await tick(60000);
+    void api.loadList();
     await tick(14999);
     assert.equal(api.current().loading, true);
     await tick(1);
     assert.equal(api.current().loading, false);
     assert.equal(api.current().failed, true);
     assert.equal(api.current().rows[0].id, 1);
-    await tick(4999);
+    await tick(60000);
     assert.equal(signals.length, 2);
-    await tick(1);
+    await api.loadList();
     assert.equal(signals.length, 3);
     assert.equal(signals[1].aborted, true);
     assert.equal(signals[2].aborted, false);
@@ -218,99 +217,12 @@ for (const stage of ["headers", "body"]) {
   });
 }
 
-test("a build dated between dispatch and receipt cannot extend the website deadline", async t => {
-  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
-  let reads = 0;
-  const api = rankingFixture(() => {
-    const version = ++reads;
-    const builtAt = Date.now() + 5000;
-    if (version === 1) t.mock.timers.tick(10000);
-    return Response.json({ version, builtAt, people: 1, rows: [{ id: version }] });
-  });
-  await api.loadList();
-  t.mock.timers.tick(49999);
-  await settle();
-  assert.equal(reads, 1);
-  t.mock.timers.tick(1);
-  await settle();
-  assert.equal(api.current().rows[0].id, 2);
-});
-
-test("a returning website read that expires in flight checks once on receipt", async t => {
-  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
-  const pending = Promise.withResolvers();
-  const requests = [];
-  const api = rankingFixture(async query => {
-    requests.push(query.has("refresh"));
-    const version = requests.length;
-    const builtAt = Date.now() - (version === 2 ? 59999 : 0);
-    if (version === 2) await pending.promise;
-    return Response.json({ version, builtAt, people: 1, rows: [{ id: version }] });
-  });
-  await api.loadList();
-  t.mock.timers.setTime(Date.now() + 90000);
-  const returning = api.loadList();
-  t.mock.timers.tick(2);
-  pending.resolve();
-  await returning;
-  t.mock.timers.tick(1);
-  await settle();
-  assert.equal(api.current().rows[0].id, 3);
-  t.mock.timers.tick(59000);
-  await settle();
-  assert.deepEqual(requests, [false, false, false]);
-});
-
-for (const outcome of ["recover", "offline", "switch", "replace"]) {
-  test(`a fresh replacement checks at expiry and retries once on failure (${outcome})`, async t => {
-    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
-    const tick = async ms => { t.mock.timers.tick(ms); await settle(); };
-    const requests = [];
-    let version = 1;
-    const api = rankingFixture(query => {
-      const offset = Number(query.get("offset"));
-      requests.push(offset);
-      if (requests.length === 4 || outcome === "offline" && requests.length > 4) throw new Error("offline");
-      return Response.json({ version, builtAt: Date.now() - 30000, people: 120,
-        rows: Array.from({ length: 50 }, (_, i) => ({ id: version + offset + i })) });
-    });
-    await api.loadList();
-    t.mock.timers.setTime(Date.now() + 60000);
-    version = 2;
-    await api.loadList();
-    await api.loadList({ more: true });
-    await tick(29999);
-    assert.deepEqual(requests, [0, 0, 50]);
-    await tick(1);
-    assert.equal(api.current().failed, true);
-    version = 3;
-    if (outcome === "switch") api.state.period = "week";
-    if (outcome === "replace") await api.loadList({ force: true, scheduled: true });
-    await tick(4999);
-    assert.equal(requests.length, outcome === "replace" ? 6 : 4);
-    await tick(1);
-    await tick(outcome === "offline" ? 59999 : 24000);
-    const expected = { recover: [0, 50], offline: [0], switch: [], replace: [0, 50] };
-    assert.deepEqual(requests, [0, 0, 50, 0, ...expected[outcome]]);
-    if (outcome === "offline") {
-      await tick(1);
-      assert.deepEqual(requests, [0, 0, 50, 0, 0, 0]);
-    }
-    if (outcome === "recover" || outcome === "replace") {
-      assert.equal(api.current().rows.length, 100);
-      assert.equal(api.current().rows[0].id, 3);
-      assert.equal(api.current().failed, false);
-    }
-  });
-}
-
-test("a newer Nearby shared by two pages refreshes the loaded depth once without scrolling up", async t => {
+test("a newer Nearby shared by two pages corrects the first page once without replaying the rest", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const rank = Promise.withResolvers();
   const requests = [];
-  const replaySignals = [];
-  const api = rankingFixture(async (query, signal) => {
-    if (query.has("refresh")) replaySignals.push(signal);
+
+  const api = rankingFixture(async query => {
     if (query.has("near")) {
       requests.push("near");
       await rank.promise;
@@ -327,74 +239,39 @@ test("a newer Nearby shared by two pages refreshes the loaded depth once without
   assert.equal(api.current().rows[0].id, 2);
   rank.resolve();
   await settle();
-  assert.deepEqual(requests, [[0, 2], "near", [50, 2], [0, 3], [50, 3]]);
-  assert.ok(replaySignals[0] instanceof AbortSignal);
-  assert.equal(replaySignals[1], replaySignals[0]);
-  assert.equal(api.current().rows.length, 100);
-  assert.equal(api.current().rows[0].id, 3);
-  assert.equal(api.current().rows.at(-1).id, 102);
-});
-
-test("website shows the corrected first page while older pages are being replaced", async t => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const replay = Promise.withResolvers();
-  let version = 1;
-  const api = rankingFixture(async query => {
-    const offset = Number(query.get("offset"));
-    if (offset && version === 2) await replay.promise;
-    return Response.json({ version, people: 100, builtAt: Date.now(),
-      rows: Array.from({ length: 50 }, (_, i) => ({ id: offset + version + i })) });
-  });
-  await api.loadList();
-  await api.loadList({ more: true });
-  version++;
-  const check = api.loadList({ scheduled: true });
-  await settle();
-  assert.equal(api.current().rows[0].id, 2);
+  assert.deepEqual(requests, [[0, 2], "near", [50, 2], [0, 3]]);
   assert.equal(api.current().rows.length, 50);
-  replay.resolve();
-  await check;
-  assert.equal(api.current().rows.length, 100);
-  assert.equal(api.current().rows.at(-1).id, 101);
+  assert.equal(api.current().rows[0].id, 3);
 });
 
-for (const firstLeaves of [true, false]) {
-  test(`shared Nearby waits for the remaining caller when the ${firstLeaves ? "first" : "joining"} caller times out`, async () => {
-    const pending = Promise.withResolvers();
-    const signals = [];
-    const api = rankingFixture((query, signal) => {
-      signals.push(signal);
-      return pending.promise;
-    }, 10);
-    const first = new AbortController();
-    const second = new AbortController();
-    const requests = [first, second].map(({ signal }) => api.fetchNearby(api.state, 10, { refresh: true, signal }));
-    const expired = firstLeaves ? 0 : 1;
-    let rejected = false;
-    const observed = requests[expired].catch(error => { rejected = error.name === "AbortError"; });
-    (firstLeaves ? first : second).abort();
-    await settle();
-    assert.equal(signals.length, 1);
-    assert.equal(signals[0].aborted, false);
-    assert.equal(rejected, true);
-    pending.resolve(Response.json({ version: 2, rows: [{ id: 10 }] }));
-    await observed;
-    assert.equal((await requests[1 - expired]).version, 2);
-  });
-}
+test("a failed first-page correction cannot restore a superseded website ranking", async () => {
+  let version = 2;
+  const api = rankingFixture(query => {
+    if (query.has("near")) return Response.json({ version: 3, rows: [{ id: 120 }] });
+    return Response.json({ version, people: 120, builtAt: Date.now(), rows: [{ id: version }] });
+  }, 120);
+  await api.loadList();
+  await settle();
+  assert.equal(api.current().failed, true);
+  assert.equal(api.current().rows, null);
+  await api.loadList();
+  assert.equal(api.current().rows, null);
+  version = 3;
+  await api.loadList();
+  assert.equal(api.current().rows[0].id, 3);
+});
 
-test("Nearby aborts an abandoned transport and starts a new one for the next caller", async () => {
-  let transport;
+test("a timed out shared Nearby lookup releases both callers and allows another read", async () => {
+  let calls = 0;
+  const controller = new AbortController();
   const api = rankingFixture((query, signal) => {
-    if (transport) return Response.json({ version: 2, rows: [] });
-    transport = signal;
+    if (++calls > 1) return Response.json({ version: 2, rows: [] });
     return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
-  }, 10);
-  const caller = new AbortController();
-  const request = api.fetchNearby(api.state, 10, { signal: caller.signal });
-  caller.abort();
-  await assert.rejects(request, { name: "AbortError" });
-  assert.ok(transport.aborted);
+  }, 10, { timeout: () => controller.signal });
+  const pending = [api.fetchNearby(api.state, 10), api.fetchNearby(api.state, 10)];
+  controller.abort();
+  assert.deepEqual((await Promise.allSettled(pending)).map(result => result.status), ["rejected", "rejected"]);
+  assert.equal(calls, 1);
   assert.equal((await api.fetchNearby(api.state, 10)).version, 2);
 });
 
@@ -413,30 +290,10 @@ test("a late Nearby caller keeps the original dispatch time for cache and expiry
   assert.equal(calls, 1);
   assert.equal(api.current().at, 1000000);
   t.mock.timers.tick(48000);
-  await settle();
+  await api.loadList();
   assert.equal(calls, 2);
   assert.equal(api.current().version, 2);
 });
-
-for (const age of [-10000, 60000]) {
-  test(`a cacheable website ranking outside the local publication window rechecks uncached (age ${age})`, async t => {
-    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
-    const reads = [];
-    const api = rankingFixture(query => {
-      const refresh = query.has("refresh");
-      reads.push(refresh);
-      return Response.json({ version: refresh ? 3 : 2, builtAt: Date.now() - age, people: 1,
-        rows: [{ id: refresh ? 2 : 1 }] }, { headers: { "cache-control": refresh ? "no-store" : "public, max-age=8, stale-if-error=0" } });
-    });
-    await api.loadList();
-    t.mock.timers.tick(1);
-    await settle();
-    t.mock.timers.tick(1000);
-    await settle();
-    assert.deepEqual(reads, [false, true]);
-    assert.equal(api.current().rows[0].id, 2);
-  });
-}
 
 test("switching to Nearby preserves the public page's remaining second without a duplicate read", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
@@ -457,7 +314,7 @@ test("switching to Nearby preserves the public page's remaining second without a
   assert.deepEqual(reads, [false]);
   assert.equal(api.current().rows[0].id, 7);
   t.mock.timers.tick(1);
-  await settle();
+  await api.loadList();
   assert.deepEqual(reads, [false, true]);
   assert.equal(api.current().rows[0].id, 20);
 });
@@ -473,6 +330,6 @@ test("a slow client clock cannot extend the remaining five seconds of a cached r
   await settle();
   assert.equal(api.current().rows[0].id, 1);
   t.mock.timers.tick(1);
-  await settle();
+  await api.loadList();
   assert.equal(api.current().rows[0].id, 2);
 });

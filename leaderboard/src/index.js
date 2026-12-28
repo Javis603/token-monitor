@@ -18,8 +18,10 @@ function publicCache(started, builtAt, interval = 60_000) {
   // A ranking read just before the next publication must not start a new
   // minute in cache. Never revalidate a previous ranking in the background.
   if (builtAt !== undefined) {
-    const fresh = Math.min(remaining, Math.floor((builtAt + interval - now) / 1000));
-    if (!builtAt || fresh <= 0) return {};
+    if (!builtAt) return {};
+    // Keep simultaneous readers off D1 while the next build is late.
+    const seconds = Math.floor((builtAt + interval - now) / 1000);
+    const fresh = Math.min(remaining, seconds > 0 ? seconds : 5);
     return { 'cache-control': `public, max-age=${fresh}, stale-if-error=0`, 'cache-tag': PUBLIC_TAG };
   }
   const fresh = Math.min(30, remaining);

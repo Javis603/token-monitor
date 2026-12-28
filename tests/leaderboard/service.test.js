@@ -1537,7 +1537,7 @@ test('public answers are kept no longer than a ranking and cleared when someone 
   assert.deepEqual(service.cacheCalls, [{ tags: [answer.headers.get('cache-tag')] }]);
 });
 
-test('rankings expire at the publication boundary and always within the removal budget', async (t) => {
+test('rankings cache briefly during late builds and stay within the removal budget', async (t) => {
   const service = await createService(t);
   const header = async path => (await service.call('GET', '/v1/' + path)).headers.get('cache-control');
   assert.equal(await header('board'), 'no-store');
@@ -1552,12 +1552,16 @@ test('rankings expire at the publication boundary and always within the removal 
   service.interrupt('after', () => service.advance(4));
   assert.equal(await header('board'), 'public, max-age=1, stale-if-error=0');
   service.advance(1);
-  assert.equal(await header('board'), 'no-store');
+  assert.equal(await header('board'), 'public, max-age=5, stale-if-error=0');
   assert.equal(await header('tools'), 'public, max-age=60, stale-if-error=0');
   service.advance(234);
   assert.equal(await header('models'), 'public, max-age=6, stale-if-error=0');
   service.advance(6);
-  assert.equal(await header('tools'), 'no-store');
+  assert.equal(await header('tools'), 'public, max-age=5, stale-if-error=0');
+  service.interrupt('after', () => service.advance(59));
+  assert.equal(await header('board'), 'public, max-age=1, stale-if-error=0');
+  service.interrupt('after', () => service.advance(60));
+  assert.equal(await header('board'), 'no-store');
 });
 
 test('explicit return refreshes cannot cache a ranking from just before a rebuild', async (t) => {

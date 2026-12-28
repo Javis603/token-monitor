@@ -1,4 +1,3 @@
-import { setImmediate as nextTurn } from 'node:timers/promises';
 import leaderboardModel from '../../shared/leaderboardModel.js';
 import { signIn } from './login.mts';
 import { UNSURE, allTimeTypes, buildDay, deviceSource, markSent, markUnsure, modelUsage, planUpload } from './payload.mts';
@@ -111,6 +110,7 @@ export function createLeaderboardService(options: ServiceOptions) {
   let models: { at: number; names: Map<string, string>; keys: Map<string, string> } = { at: 0, names: new Map(), keys: new Map() };
 
   async function call(path: string, { method = 'GET', body, authorized = true }: { method?: string; body?: object; authorized?: boolean } = {}): Promise<any> {
+    const dispatchedAt = now();
     const response = await options.fetch(url + path, {
       // This process decides when to read again; a copy kept by Chromium would mix two builds of the board.
       method, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -123,7 +123,7 @@ export function createLeaderboardService(options: ServiceOptions) {
     if (response.ok) {
       const payload = await response.json();
       if (payload?.version !== undefined) {
-        payload.cache = { control: response.headers.get('cache-control'), age: response.headers.get('age') };
+        payload.cache = { dispatchedAt, control: response.headers.get('cache-control'), age: response.headers.get('age') };
       }
       return payload;
     }
@@ -134,25 +134,15 @@ export function createLeaderboardService(options: ServiceOptions) {
     });
   }
 
-  // Batch until dispatch. A second window arriving later must also avoid
-  // collapsing onto the first window's outstanding cache fill at the edge.
-  const queuedReads = new Map<string, Promise<any>>();
-  const activeRankings = new Set<string>();
-  function readPublic(path: string, ranking = false) {
-    if (activeRankings.has(path)) return call(`${path}&refresh=1`, { authorized: false });
-    const held = queuedReads.get(path);
+  // Share only outstanding public reads. A manual refresh or a different
+  // membership must never join work started for an earlier selection.
+  const pendingReads = new Map<string, Promise<any>>();
+  function readPublic(path: string) {
+    const id = `${session}:${path}`;
+    const held = pendingReads.get(id);
     if (held) return held;
-    const pending = nextTurn().then(async () => {
-      queuedReads.delete(path);
-      if (!ranking) return call(path, { authorized: false });
-      activeRankings.add(path);
-      try {
-        return await call(path, { authorized: false });
-      } finally {
-        activeRankings.delete(path);
-      }
-    });
-    queuedReads.set(path, pending);
+    const pending = call(path, { authorized: false }).finally(() => pendingReads.delete(id));
+    pendingReads.set(id, pending);
     return pending;
   }
 
@@ -418,7 +408,7 @@ export function createLeaderboardService(options: ServiceOptions) {
       const base = { period: String(period), sort: String(sort), ...(refresh ? { refresh: '1' } : {}) };
       const read = (path: string, query: Record<string, string>) => {
         const address = `${path}?${new URLSearchParams({ ...base, ...query })}`;
-        return refresh ? call(address, { authorized: false }) : readPublic(address, true);
+        return refresh ? call(address, { authorized: false }) : readPublic(address);
       };
       if (scope === 'following') return read('/v1/people', { ids: following.join(',') });
       if (scope === 'near') {
