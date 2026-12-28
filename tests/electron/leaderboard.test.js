@@ -406,7 +406,6 @@ test('a successful empty local scan lets a viewer sign in and upload only the sy
   for (const options of [
     source,
     { ...source, historyScan: { ...scan, lastHistoryFailureCode: 'history-graph-failed' } },
-    { ...source, historyScan: scan, localDevice: { ...localDevice, allTime: { totalTokens: 1 } } },
     { ...source, historyScan: scan, localDevice: { ...localDevice, history: { summary: { activeDaysComplete: false } } } }
   ]) {
     assert.equal(leaderboardHistoryState(options, 'laptop'), 'loading');
@@ -414,14 +413,19 @@ test('a successful empty local scan lets a viewer sign in and upload only the sy
   }
   const ready = { ...source, historyScan: scan };
   assert.equal(leaderboardHistoryState(ready, 'laptop'), 'ready');
-  const { app, store, runTimer } = await createApp(t, { devices: await resolveLeaderboardDevices(ready, 'laptop') });
+  const devices = await resolveLeaderboardDevices(ready, 'laptop');
+  assert.deepEqual(devices.map(row => row.deviceId), ['laptop', 'agent']);
+  // WSL can contribute to All Time without contributing any daily history.
+  const wsl = { ...ready, localDevice: { ...localDevice, allTime: { totalTokens: 1000 } } };
+  assert.equal(leaderboardHistoryState(wsl, 'laptop'), 'ready');
+  const { app, store, runTimer } = await createApp(t, { devices: await resolveLeaderboardDevices(wsl, 'laptop') });
   const offered = await app.preview();
   assert.deepEqual(offered.map(row => [row.local, row.tokens]), [[true, 0], [false, 500]]);
   await app.join({ offered });
   await runTimer();
   const uploads = store.requests.filter(request => request.path === '/v1/usage');
   assert.deepEqual(uploads.map(request => request.body.sources.map(row => row.id)), [[deviceSource('agent')]]);
-  assert.equal(localDevice.history, undefined);
+  assert.equal(wsl.localDevice.history, undefined);
 });
 
 test('a stale Hub copy at startup cannot shrink local history and trigger review on recovery', async (t) => {

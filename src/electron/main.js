@@ -3719,6 +3719,8 @@ function historyResolverOptions() {
 
 function leaderboardHistoryOptions() {
   const options = historyResolverOptions();
+  // Display and archive consumers retain the previous collector's record across restarts.
+  if (!deviceRuntimeHandle?.hasCurrentUsage()) return { ...options, localDevice: null };
   if (options.localDevice && options.localDevice === lastCollectedDevice && options.localDevice.history === undefined) {
     return { ...options, historyScan: latestUsageHost?.getDiagnostics() };
   }

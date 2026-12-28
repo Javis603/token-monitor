@@ -299,7 +299,7 @@ test('Electron runtime replacement restores the drained in-process anchor', asyn
 const collectorFunctions = require('espree').parse(main, { ecmaVersion: 'latest' }).body
   .filter(node => node.type === 'FunctionDeclaration' && [
     'electronUsageConfig', 'startLocalCollector', 'startSyncCollector', 'startHostCollector',
-    'startIcloudCollector', 'createDesktopDeviceRuntime', 'activateDeviceRuntime'
+    'startIcloudCollector', 'createDesktopDeviceRuntime', 'activateDeviceRuntime', 'leaderboardHistoryOptions'
   ].includes(node.id.name))
   .map(node => main.slice(node.start, node.end)).join('\n');
 
@@ -395,6 +395,45 @@ for (const [mode, start, label] of [
     else assert.equal(events.at(-1), `[${label}] test: failure`);
   });
 }
+
+test('leaderboard diagnostics only qualify a record from the current collector', t => {
+  const { leaderboardHistoryState } = require('../../src/electron/historySource');
+  const deliveries = [];
+  const scan = { lastHistorySuccessAt: '2026-12-23T00:00:00Z', lastHistoryFailureCode: null };
+  const context = {
+    lastCollectedDevice: { deviceId: 'fixture', historyAvailable: true },
+    historyResolverOptions: () => ({ mode: 'local', localDevice: context.lastCollectedDevice })
+  };
+  vm.runInNewContext(collectorFunctions, context);
+  const state = () => leaderboardHistoryState(context.leaderboardHistoryOptions(), 'fixture');
+  const runtime = createDeviceRuntime({
+    envelope: { deviceId: 'fixture' },
+    onRecord(record) { context.lastCollectedDevice = record; }
+  }, {
+    createUsageRuntime(options) {
+      deliveries.push(options);
+      context.latestUsageHost = { getDiagnostics: () => scan, stop() {} };
+      return context.latestUsageHost;
+    },
+    createLimitsRuntime: () => ({ stop() {} })
+  });
+  t.after(() => runtime.stop());
+  context.deviceRuntimeHandle = runtime;
+  assert.equal(state(), 'loading', 'new diagnostics cannot qualify a retained empty record');
+  deliveries[0].onUpdate({ historyAvailable: true }, 'startup');
+  assert.equal(state(), 'ready');
+  scan.lastHistoryFailureCode = 'history-graph-failed';
+  assert.equal(state(), 'loading');
+  scan.lastHistoryFailureCode = null;
+  const full = { historyAvailable: true, history: { summary: { activeDaysComplete: true } } };
+  deliveries[0].onUpdate(full, 'manual');
+  assert.equal(state(), 'ready');
+  runtime.reconfigureUsage({});
+  deliveries[0].onUpdate(full, 'late');
+  assert.equal(state(), 'loading', 'old complete record stays display-only until replacement publishes');
+  deliveries[1].onUpdate(full, 'startup');
+  assert.equal(state(), 'ready');
+});
 
 test('the desktop collector delivers its device record to the configured destination', async () => {
   for (const [mode, start] of [['client', 'startSyncCollector'], ['host', 'startHostCollector'], ['icloud', 'startIcloudCollector']]) {

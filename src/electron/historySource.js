@@ -199,9 +199,8 @@ function leaderboardLocalDevice({ localDevice: local, historyScan }, localDevice
   if (local?.deviceId !== localDeviceId || local.historyAvailable !== true) return null;
   if (local.history?.summary?.activeDaysComplete === true) return local;
   // Successful empty scans omit history to preserve the last synced snapshot.
-  // Show this computer for consent without inventing any days to upload.
-  if (local.history === undefined && local.allTime?.totalTokens === 0
-    && historyScan?.lastHistorySuccessAt && historyScan.lastHistoryFailureCode === null) {
+  // All Time can include WSL usage with no corresponding days to upload.
+  if (local.history === undefined && historyScan?.lastHistorySuccessAt && historyScan.lastHistoryFailureCode === null) {
     return { ...local, history: { daily: [] } };
   }
   return null;
