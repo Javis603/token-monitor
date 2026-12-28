@@ -702,7 +702,7 @@ test('dashboard.js fetches history over IPC and renders both tabs', () => {
   assert.match(html, /<script src="\.\.\/accountIdentity\.js"><\/script>/);
   assert.match(html, /<script src="dashboardModel\.js"><\/script>/);
   assert.match(html, /<script src="activitySkyline3d\.js"><\/script>/);
-  assert.match(html, /<script src="activitySkyline3d\.js"><\/script>\s*<script src="topologyBeams\.js"><\/script>\s*<script src="dashboard\.js">/);
+  assert.match(html, /<script src="activitySkyline3d\.js"><\/script>\s*<script src="topologyBeams\.js"><\/script>\s*<script src="topologyMotion\.js"><\/script>\s*<script src="dashboard\.js">/);
   assert.match(js, /TokenMonitorContentBlur/);
   const skylineJs = read('src', 'electron', 'renderer', 'dashboard', 'activitySkyline3d.js');
   assert.match(html, /id="dashDeviceMenu"[^>]*popover="manual"/);
@@ -1471,6 +1471,50 @@ test('dashboard refresh button reuses native stationary spinner markup and invok
   timerFn();
   assert.equal(classes.has('is-refreshed'), false);
   assert.equal(attrs.get('aria-label'), 'refreshButton.label');
+});
+
+test('a summed subagent card lights up with the link that reaches it', () => {
+  const js = read('src/electron/renderer/dashboard/dashboard.js');
+  const source = /function topologyFoldHtml\([\s\S]*?\n\}\n[\s\S]*?function topologySubagentFoldHtml\([\s\S]*?\n\}\n/.exec(js)[0];
+  const foldHtml = new Function('escapeHtml', 'formatCompact', 't', 'displayColor', 'topologySweepHtml', `${source}\nreturn topologySubagentFoldHtml;`)(
+    String, String, (key) => key, String, '');
+  const model = require('../../src/electron/renderer/dashboard/dashboardModel');
+  const row = (key, projectLabel, extra = {}) => ({
+    key, sessionId: key, title: key, client: 'claude', color: '#d97757', projectLabel, totalTokens: 10,
+    activityState: 'running', isActive: true, isNativeLocal: true, ...extra
+  });
+  // The conversation runs in two workspaces, so its own card has no single phase.
+  const view = model.buildTopologyFlowView(model.buildTopologyGraph({
+    fleet: { machines: [{ deviceId: 'mac', name: 'Mac', isLocal: true }] },
+    sessions: [row('a', 'website', {
+      subagentGroup: true,
+      groupRows: [row('a-main', 'website', { groupRole: 'main' }),
+        ...Array.from({ length: 13 }, (_, i) => row(`a-${i}`, i % 2 ? 'docs' : 'website', { groupRole: 'subagent' }))]
+    }), row('b', 'api')]
+  }, { flowMode: 'stagger', workspaceFlowOffsets: new Map() }));
+  const [session] = view.endpoints;
+  const link = view.endToSub.find((edge) => edge.to === 'more:a');
+  assert.equal(session.flowPhase, null);
+  assert.equal(link.flowPhase, -1.5);
+  assert.match(foldHtml(session, true), /data-flow-phase="-1\.5"/);
+  assert.match(foldHtml(session, false), /data-flow-phase="0"/, 'in sync mode every card shares one cycle');
+});
+
+test('new list rows fade in one after another, and Live Flow counts each column on its own', () => {
+  const js = read('src/electron/renderer/dashboard/dashboard.js');
+  const source = /const LIST_MOVE = [\s\S]*?\n\}\n(?=\nlet statCardMeasureCanvas)/.exec(js)[0];
+  const animateListSnapshot = new Function('prefersReducedMotion', 'document', 'state', `${source}\nreturn animateListSnapshot;`)(
+    () => false, { hidden: false }, { motion: 'data' });
+  const delays = (options) => {
+    const played = [];
+    const row = (parentElement) => ({ parentElement, animate: (_frames, timing) => played.push(timing.delay) });
+    const [tools, models] = [{}, {}];
+    const rows = [row(tools), row(tools), row(models), row(models)];
+    animateListSnapshot({ querySelectorAll: () => rows }, '.row', () => 'new', null, { rowTops: new Map() }, options);
+    return played;
+  };
+  assert.deepEqual(delays(), [0, 8, 16, 24]);
+  assert.deepEqual(delays({ perColumn: true, enterDelay: 80, staggerMs: 24 }), [80, 104, 80, 104]);
 });
 
 test('dashboard hero removes redundant streak, aligns borderless active status, and stabilizes switching controls', () => {
@@ -3578,6 +3622,7 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
     dashboardReady: true,
     lastWorkStructureSig: '',
     patchDashboardMarkup(element, html) { element.innerHTML = html; return true; },
+    topologyMotion: { capture() {}, play() {}, dropLeaving() {}, isRunning: () => false },
     topologyResizeObserver: null,
     topologyLayoutFrame: 0,
     heatmapMotionGeneration: 0,
@@ -3703,20 +3748,20 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
     const idle = { isActive: false, activityState: 'idle', groupKind: '', groupCount: 0 };
     const review = { ...endpoint, ...idle, id: 'review', groupKind: 'background-review', groupCount: 3 };
     const others = Array.from({ length: conversations }, (_, i) => ({ ...endpoint, ...idle, id: `idle-${i}` }));
-    const live = { ...endpoint, isActive: true, groupKind: '', groupCount: 0 };
-    const endpoints = [live, ...others, review, { ...review, id: 'review-2' }];
+    const live = Array.from({ length: 4 }, (_, i) => ({ ...endpoint, id: `live-${i}`, isActive: true, groupKind: '', groupCount: 0 }));
+    const endpoints = [...live, ...others, review, { ...review, id: 'review-2' }];
     const translate = context.t;
     context.t = (key, values) => (key.startsWith('dashboard.topology.more') ? `${key}:${values.count}` : translate(key, values));
     context.renderTopology({
       ...overview,
-      sessionSummary: { ...overview.sessionSummary, conversations: conversations + 1 },
+      sessionSummary: { ...overview.sessionSummary, conversations: conversations + 4 },
       topology: { ...overview.topology, endpoints, totals: { ...overview.topology.totals, endpoints: endpoints.length } }
     });
     context.t = translate;
     return /data-topo-col="endpoints">.*data-topo-more="reveal"[^>]*>.*?topo-fold-label">([^<]*)</.exec(topology.innerHTML)[1];
   };
   assert.equal(moreButton(3), 'dashboard.topology.moreIdle:3');
-  assert.match(topology.innerHTML, /colSessions<\/span><span>1\/4<\/span>/);
+  assert.match(topology.innerHTML, /colSessions<\/span><span>4\/7<\/span>/);
   assert.equal(moreButton(0), 'dashboard.topology.more:2', 'review groups alone are not idle conversations');
 
   const emptyFlow = {

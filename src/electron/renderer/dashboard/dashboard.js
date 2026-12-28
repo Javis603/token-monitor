@@ -31,6 +31,7 @@ const readAllTimeProjects = window.TokenMonitorProjectRows?.createPagedProjectRe
 
 const skylineApi = window.TokenMonitorActivitySkyline3D;
 const topologyBeamsApi = window.TokenMonitorTopologyBeams;
+const topologyMotionApi = window.TokenMonitorTopologyMotion;
 const recapViewApi = window.TokenMonitorRecapView;
 const rendererDom = window.TokenMonitorDomReconcile.create();
 
@@ -232,6 +233,7 @@ let topologyLayoutFrame = 0;
 let topologyResizeObserver = null;
 let topologyBeams = null;
 let topologyBeamsWereReduced = false;
+let topologyMotion = null;
 const topologyBeamEdgeEls = new Map();
 let skylineController = null;
 let skylineResizeObserver = null;
@@ -1309,9 +1311,11 @@ function captureListSnapshot(container, rowSelector, keyFn, barSelector) {
   return { scrollTop: container.scrollTop || 0, rowTops, barScales };
 }
 
-function animateListSnapshot(container, rowSelector, keyFn, barSelector, snapshot, { staggerMs = 8 } = {}) {
+const LIST_MOVE = { duration: 300, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' };
+
+function animateListSnapshot(container, rowSelector, keyFn, barSelector, snapshot, { staggerMs = 8, enterDelay = 0, move = LIST_MOVE, perColumn = false } = {}) {
   if (!container || prefersReducedMotion() || document.hidden || state.motion === 'none') return;
-  let enterIndex = 0;
+  const entered = new Map();
   container.querySelectorAll(rowSelector).forEach((row) => {
     const key = keyFn(row);
     const oldTop = key ? snapshot?.rowTops?.get(key) : undefined;
@@ -1320,14 +1324,17 @@ function animateListSnapshot(container, rowSelector, keyFn, barSelector, snapsho
       if (Math.abs(dy) >= 0.5) {
         row.animate?.(
           [{ transform: `translateY(${dy}px)` }, { transform: 'none' }],
-          { duration: 300, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'backwards' }
+          { ...move, fill: 'backwards' }
         );
       }
     } else {
+      const list = perColumn ? row.parentElement : container;
+      const enterIndex = entered.get(list) ?? 0;
+      entered.set(list, enterIndex + 1);
       // No end keyframe: the fade lands on the row's own CSS opacity (stale, focus dimming).
       row.animate?.(
         [{ opacity: 0, offset: 0 }],
-        { duration: 160, delay: Math.min(enterIndex++, 6) * staggerMs, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'backwards' }
+        { duration: 160, delay: enterDelay + Math.min(enterIndex, 6) * staggerMs, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'backwards' }
       );
     }
     if (barSelector) {
@@ -2876,7 +2883,8 @@ function layoutTopologyBeams(canvas, rect, edgeSpecs, svg, stagger, reduced) {
 const topologySweepHtml = '<span class="topo-sweep-border" aria-hidden="true"><span class="topo-sweep-gradient"></span></span>'
   + '<span class="topo-sweep-sheen" aria-hidden="true"><span class="topo-sweep-gradient"></span></span>';
 
-const TOPOLOGY_NODE_SELECTOR = '.topo-node[data-key]';
+// Cards, the frames around delegated ones, and the column heads all slide.
+const TOPOLOGY_NODE_SELECTOR = ':is(.topo-node, .topo-remote, .dash-topo-col-head)[data-key]';
 const topologyNodeKey = (node) => node.dataset.key;
 
 // Only the card slides and fades are script animations; the sweep, pulses and bars are CSS.
@@ -2886,16 +2894,31 @@ function topologyNodeMotions(root) {
 }
 
 // The folded rest of a column: its last card, on the same links as the others.
-function topologyFoldHtml({ kind, id, port, action, label, tokens = 0 }) {
-  return `<div class="topo-node topo-node--${kind} topo-fold" data-topo-kind="${kind}" data-topo-id="${escapeHtml(id)}" data-key="${kind}:${escapeHtml(id)}" data-topo-more="${action}" tabindex="0" role="button">`
-    + `<span class="topo-port topo-port--in" data-port="${escapeHtml(port)}"></span>`
-    + `<span class="topo-fold-label">${escapeHtml(label)}</span>`
+function topologyFoldHtml({ kind, id, port, action, label, tokens = 0, helpers = '', live = null }) {
+  return `<div class="topo-node topo-node--${kind} topo-fold${live ? ' is-active' : ''}"${live ? ` data-node-accent="${live.accent}" data-flow-phase="${live.phase}"` : ''} data-topo-kind="${kind}" data-topo-id="${escapeHtml(id)}" data-key="${kind}:${escapeHtml(id)}" data-topo-more="${action}" tabindex="0" role="button">`
+    + `<span class="topo-port topo-port--in${live ? ' is-live' : ''}" data-port="${escapeHtml(port)}"></span>`
+    + `<span class="topo-fold-label">${escapeHtml(label)}</span>${helpers}`
     + (action === 'finished' ? topologySubagentTokensHtml(tokens) : '<span class="topo-fold-chevron" aria-hidden="true"></span>')
+    + (live ? topologySweepHtml : '')
     + `</div>`;
 }
 
 // A run that has reported no usage yet shows nothing rather than a zero.
 const topologySubagentTokensHtml = (tokens) => (tokens > 0 ? `<span class="topo-node-val">${escapeHtml(formatCompact(tokens))}</span>` : '');
+
+// What a session's branch leaves out: its finished subagents, or in a crowded flow all of them.
+function topologySubagentFoldHtml(ep, stagger) {
+  const { foldedBranches: total, foldedLive: live } = ep;
+  const label = live > 0
+    ? t('dashboard.fleet.activeAgents', { count: live < total ? `${live}/${total}` : total })
+    : t('dashboard.topology.moreFinished', { count: total });
+  const helpers = ep.foldedHelpers.map((device) =>
+    `<span class="topo-fold-device device-kind-icon device-kind-${escapeHtml(device.deviceKind)}" role="img" aria-label="${escapeHtml(device.name)}"></span>`).join('');
+  return topologyFoldHtml({
+    kind: 'subagent', id: `more:${ep.id}`, port: `sub:more:${ep.id}`, action: 'finished', label, tokens: ep.foldedTokens, helpers,
+    live: live > 0 ? { accent: displayColor(ep.color || '#6ab4f0'), phase: stagger ? Number(ep.foldedPhase || 0) : 0 } : null
+  });
+}
 
 // One session's subagents. Branches keep the session order, so links never cross.
 function topologyBranchHtml(ep, subagents, stagger) {
@@ -2920,12 +2943,10 @@ function topologyBranchHtml(ep, subagents, stagger) {
   // A subagent on another device says where it runs; the device column says where work began.
   const helpers = new Map(rows.filter((sub) => sub.remoteDevice).map((sub) => [sub.remoteDevice.id, sub.remoteDevice]));
   const frames = Array.from(helpers.values(), (device) =>
-    `<div class="topo-remote" data-key="remote:${escapeHtml(device.id)}"><div class="topo-remote-head">`
+    `<div class="topo-remote" data-key="remote:${escapeHtml(ep.id)}:${escapeHtml(device.id)}"><div class="topo-remote-head">`
     + `<span class="device-kind-icon device-kind-${escapeHtml(device.deviceKind)}" aria-hidden="true"></span><span>${escapeHtml(device.name)}</span></div>`
     + `${chipsFor(device.id)}</div>`).join('');
-  const more = ep.foldedBranches > 0
-    ? topologyFoldHtml({ kind: 'subagent', id: `more:${ep.id}`, port: `sub:more:${ep.id}`, action: 'finished', label: t('dashboard.topology.moreFinished', { count: ep.foldedBranches }), tokens: ep.foldedTokens })
-    : '';
+  const more = ep.foldedBranches > 0 ? topologySubagentFoldHtml(ep, stagger) : '';
   return `<div class="topo-branch" data-branch-of="${escapeHtml(ep.id)}" data-key="branch:${escapeHtml(ep.id)}">${chipsFor('')}${frames}${more}</div>`;
 }
 
@@ -2942,8 +2963,12 @@ function topologyMoreHtml(graph, hiddenConversations) {
   } else if (hidden > 0 && isSessionMode) {
     html = fold('list', t('dashboard.topology.moreInList', { count: hidden }));
   }
-  if (expanded) html += `<button type="button" class="dash-topo-less" data-topo-more="less">${escapeHtml(t('dashboard.topology.showLess'))}</button>`;
-  return html && `<div class="dash-topo-more">${html}</div>`;
+  if (expanded) {
+    // Beside a fold card it is a second control inside that card; alone it is the card.
+    const label = escapeHtml(t('dashboard.topology.showLess'));
+    html += `<button type="button" class="dash-topo-less" data-topo-more="less"${html ? ` aria-label="${label}"` : ''}>${html ? '' : `<span>${label}</span>`}<span class="topo-fold-chevron" aria-hidden="true"></span></button>`;
+  }
+  return html && `<div class="dash-topo-more${expanded ? ' is-expanded' : ''}">${html}</div>`;
 }
 
 function renderTopology(overview, revealed = false, cardRateSamples = {}) {
@@ -2957,11 +2982,11 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
     return;
   }
 
-  const graph = modelApi.buildTopologyFlowView(overview.topology, { idleLimit: state.flowIdleLimit });
+  const graph = modelApi.buildTopologyFlowView(overview.topology, { idleLimit: state.flowIdleLimit, summed: state.flowView?.summed });
   state.flowView = graph;
   const isSessionMode = graph.mode === 'sessions';
   // The subagent column narrows every card, so totals move under the name.
-  const branched = graph.subagents.length > 0;
+  const branched = graph.endToSub.length > 0;
   const flowMode = graph.flowMode === 'stagger' || (!graph.flowMode && state.flowMode === 'stagger') ? 'stagger' : 'sync';
   const stagger = flowMode === 'stagger';
   const maxHubTokens = graph.hubs.reduce((mx, h) => Math.max(mx, h.tokens), 0) || 1;
@@ -3094,19 +3119,25 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
   // Cards slide to a new rank and fade in like the session list (FLIP), and the
   // links follow the moving ports for the length of that motion.
   let motionSnapshot = null;
+  let sizes = null;
+  topologyMotion ??= topologyMotionApi.create({
+    root: els.topology, enabled: () => !prefersReducedMotion() && !document.hidden && state.motion !== 'none'
+  });
   const changed = patchDashboardMarkup(els.topology, `<div class="dash-topo-canvas${branched ? ' has-branches' : ''}" data-flow-mode="${flowMode}">`
     + `<svg class="dash-topo-links" data-dom-island aria-hidden="true"></svg>`
     + `<canvas class="dash-topo-beams" data-dom-island aria-hidden="true"></canvas>`
-    + `<div class="dash-topo-col"><div class="dash-topo-col-head"><span>${escapeHtml(t('dashboard.topology.colDevices'))}</span><span>${partCount(graph.counts.devices, graph.totals.devices)}</span></div><div class="dash-topo-col-list" data-topo-col="devices">${devicesHtml}</div></div>`
-    + `<div class="dash-topo-col"><div class="dash-topo-col-head"><span>${escapeHtml(hubColTitle)}</span><span>${partCount(graph.counts.hubs, graph.totals.hubs)}</span></div><div class="dash-topo-col-list" data-topo-col="hubs">${hubsHtml || ghostHub}</div></div>`
-    + `<div class="dash-topo-col"><div class="dash-topo-col-head"><span>${escapeHtml(endColTitle)}</span><span>${escapeHtml(endColCount)}</span></div>`
+    + `<div class="dash-topo-col"><div class="dash-topo-col-head" data-key="head:devices"><span>${escapeHtml(t('dashboard.topology.colDevices'))}</span><span>${partCount(graph.counts.devices, graph.totals.devices)}</span></div><div class="dash-topo-col-list" data-topo-col="devices">${devicesHtml}</div></div>`
+    + `<div class="dash-topo-col"><div class="dash-topo-col-head" data-key="head:hubs"><span>${escapeHtml(hubColTitle)}</span><span>${partCount(graph.counts.hubs, graph.totals.hubs)}</span></div><div class="dash-topo-col-list" data-topo-col="hubs">${hubsHtml || ghostHub}</div></div>`
+    + `<div class="dash-topo-col"><div class="dash-topo-col-head" data-key="head:endpoints"><span>${escapeHtml(endColTitle)}</span><span>${escapeHtml(endColCount)}</span></div>`
     + `<div class="dash-topo-col-list" data-topo-col="endpoints">${endsHtml || ghostEndpoint}${topologyMoreHtml(graph, summary ? Math.max(0, summary.conversations - shownConversations) : undefined)}</div></div>`
-    + (branched ? `<div class="dash-topo-col dash-topo-col--subagents"><div class="dash-topo-col-head"><span>${escapeHtml(t('dashboard.topology.colSubagents'))}</span><span>${graph.counts.subagents}</span></div><div class="dash-topo-col-list" data-topo-col="subagents">${branchesHtml}</div></div>` : '')
+    + (branched ? `<div class="dash-topo-col dash-topo-col--subagents"><div class="dash-topo-col-head" data-key="head:subagents"><span>${escapeHtml(t('dashboard.topology.colSubagents'))}</span><span>${graph.counts.subagents}</span></div><div class="dash-topo-col-list" data-topo-col="subagents">${branchesHtml}</div></div>` : '')
     + `</div>`, () => {
     if (!existingCanvas || revealed) return;
     // Start from where the cards are drawn now, then drop any slide still in
     // flight so the new one measures untransformed targets.
+    topologyMotion.dropLeaving();
     motionSnapshot = captureListSnapshot(els.topology, TOPOLOGY_NODE_SELECTOR, topologyNodeKey);
+    sizes = topologyMotion.capture();
     for (const animation of topologyNodeMotions(els.topology)) {
       if (animation.effect?.getKeyframes?.().some((frame) => frame.transform)) animation.cancel();
     }
@@ -3116,8 +3147,15 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
     applySwatchColors(els.topology);
     layoutTopologyBranches(els.topology);
   }
+  if (sizes) {
+    topologyMotion.play(sizes);
+    layoutTopologyBranches(els.topology);
+  }
   if (motionSnapshot?.rowTops?.size) {
-    animateListSnapshot(els.topology, TOPOLOGY_NODE_SELECTOR, topologyNodeKey, null, motionSnapshot);
+    animateListSnapshot(els.topology, TOPOLOGY_NODE_SELECTOR, topologyNodeKey, null, motionSnapshot, {
+      // New cards follow the fold card down instead of showing through it.
+      staggerMs: 24, perColumn: true, enterDelay: topologyMotionApi.ENTER_DELAY, move: topologyMotionApi.GLIDE
+    });
   }
   const canvas = els.topology.querySelector('.dash-topo-canvas');
   if ((changed || revealed) && canvas && !prefersReducedMotion()) syncTopologyAnimationClock(canvas);
@@ -3135,7 +3173,8 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
     layoutTopologyLinks(graph);
     // Ports are measured with their card's transform, so re-laying out each
     // frame keeps the links attached while the cards slide.
-    if (canvas?.isConnected && topologyNodeMotions(canvas).some((animation) => animation.playState === 'running')) {
+    if (canvas?.isConnected && (topologyMotion.isRunning()
+      || topologyNodeMotions(canvas).some((animation) => animation.playState === 'running'))) {
       topologyLayoutFrame = requestAnimationFrame(layoutFrame);
     }
   };

@@ -293,6 +293,7 @@
   "tests/electron/toolDetails.test.js",
   "tests/electron/toolTrackingToggle.test.js",
   "tests/electron/topologyBeams.test.js",
+  "tests/electron/topologyMotion.test.js",
   "tests/electron/totalTokenCompact.test.js",
   "tests/electron/tray.test.js",
   "tests/electron/trayBars.test.js",
