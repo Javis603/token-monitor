@@ -60,6 +60,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
     }
   }
   let closed = false;
+  let rankReads = 0;
   let rankTimeout: NodeJS.Timeout | undefined;
   ipcMain.handle('system:set-share',(event,value,expectedTarget) => {
     if (event.senderFrame !== event.sender.mainFrame || page(event.sender.getURL()) !== widget || typeof value !== 'boolean') return null;
@@ -85,40 +86,47 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
     const rank = request?.rank === true;
     if (rank) {
       clearTimeout(rankTimeout);
-      rankTimeout = setTimeout(()=>service.stopRanking(),4000);
+      rankReads++;
     }
-    const needIo = request?.needIo !== false;
-    const snapshot = await service.snapshot(rank,request?.fleet === true,Number(request?.since)||0,needIo);
-    if (closed) return null;
-    let details;
-    if (rank && snapshot.local && source===dashboard) {
-      // A sampler ranking is shared for three seconds. Only the local Dashboard
-      // needs names and group membership, and only once per new sample.
-      // Without a current ranking, or when the table read fails, the Dashboard
-      // keeps its rows and history rather than recording an empty sample.
-      const ranked = Object.keys(snapshot.top).length > 0;
-      let table = ranked ? tables.get(snapshot.top) : undefined;
-      if (ranked && !table) {
-        table = await sampler.table().catch(() => undefined);
-        if (table) tables.set(snapshot.top,table);
+    try {
+      const needIo = request?.needIo !== false;
+      const snapshot = await service.snapshot(rank,request?.fleet === true,Number(request?.since)||0,needIo);
+      if (closed) return null;
+      let details;
+      if (rank && snapshot.local && source===dashboard) {
+        // A sampler ranking is shared for three seconds. Only the local Dashboard
+        // needs names and group membership, and only once per new sample.
+        // Without a current ranking, or when the table read fails, the Dashboard
+        // keeps its rows and history rather than recording an empty sample.
+        const ranked = Object.keys(snapshot.top).length > 0;
+        let table = ranked ? tables.get(snapshot.top) : undefined;
+        if (ranked && !table) {
+          table = await sampler.table().catch(() => undefined);
+          if (table) tables.set(snapshot.top,table);
+        }
+        if (closed) return null;
+        const ids = new Set(Array.isArray(request.icons) ? request.icons.slice(0,12) : []);
+        const readings = await sensors();
+        if (closed) return null;
+        details = {sensors:readings,top:{},revision:table?.revision,
+          icons:table ? await icons.decorate(table.rows.filter(r=>ids.has(r.pid))) : [],
+          processes:!table || request.revision===table.revision ? undefined : table.rows};
+      } else {
+        const field = request?.field;
+        const top = rank && ['cpu','ram','read'].includes(field)
+          ? {[field]:await icons.decorate(snapshot.top[field] || [])} : {};
+        details = {top};
       }
       if (closed) return null;
-      const ids = new Set(Array.isArray(request.icons) ? request.icons.slice(0,12) : []);
-      const readings = await sensors();
-      if (closed) return null;
-      details = {sensors:readings,top:{},revision:table?.revision,
-        icons:table ? await icons.decorate(table.rows.filter(r=>ids.has(r.pid))) : [],
-        processes:!table || request.revision===table.revision ? undefined : table.rows};
-    } else {
-      const field = request?.field;
-      const top = rank && ['cpu','ram','read'].includes(field)
-        ? {[field]:await icons.decorate(snapshot.top[field] || [])} : {};
-      details = {top};
+      // Sampling, table and sensor reads can outlive a change of Hub or device.
+      if (snapshot.generation !== service.currentGeneration()) throw Error('system binding changed');
+      return {...snapshot,...details};
+    } finally {
+      // A slow Dashboard table can outlive a concurrent Dock read.
+      if (rank && --rankReads === 0 && !closed) {
+        rankTimeout = setTimeout(() => service.stopRanking(), 4000).unref();
+      }
     }
-    if (closed) return null;
-    // Sampling, table and sensor reads can outlive a change of Hub or device.
-    if (snapshot.generation !== service.currentGeneration()) throw Error('system binding changed');
-    return {...snapshot,...details};
   });
   function close() {
     closed = true;

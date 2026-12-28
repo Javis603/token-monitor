@@ -134,8 +134,8 @@ export async function linuxAdapters(): Promise<Adapter[]> {
     let driver = '';
     try { driver = path.basename(fs.realpathSync(device + '/driver')); } catch { /* No bound driver. */ }
     const known = pciName(vendor, model, database);
-    adapters.push({ id, name: known.name ?? ((known.vendor ?? vendor + ':' + model) + (driver ? ' (' + driver + ')' : '')),
-      memory: Number(text(device + '/mem_info_vram_total')) || undefined });
+    // The sampler reads VRAM only while the GPU is awake.
+    adapters.push({ id, name: known.name ?? ((known.vendor ?? vendor + ':' + model) + (driver ? ' (' + driver + ')' : '')) });
   }
   return adapters;
 }

@@ -35,17 +35,14 @@ export function iconQueue(apps: PlatformApps) {
       loading = false;
       return;
     }
-    try {
-      const image = await apps.artwork(key);
-      if (queue !== pending) return;
+    const image = await apps.artwork(key).catch(() => '');
+    if (queue === pending) {
       if (icons.size>=64) icons.delete(icons.keys().next().value || '');
       icons.set(key,image);
-    } catch { /* Keep the renderer fallback if the app has disappeared. */ }
-    finally {
-      queue.delete(key);
-      if (pending.size) setTimeout(loadNext, 34);
-      else loading = false;
     }
+    queue.delete(key);
+    if (pending.size) setTimeout(loadNext, 34);
+    else loading = false;
   }
   // '' is a definitive miss, so the Dashboard moves on to other rows;
   // undefined means the artwork is still loading.

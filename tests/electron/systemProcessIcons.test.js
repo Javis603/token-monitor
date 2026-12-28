@@ -41,6 +41,7 @@ test('clearing process icons drops queued work without starting a second loader'
         await once(first, 'done');
         return 'old-icon';
       }
+      if (key === '3') throw Error('unavailable');
       return 'icon-' + key;
     }
   });
@@ -58,8 +59,9 @@ test('clearing process icons drops queued work without starting a second loader'
   await settle();
   t.mock.timers.runAll();
   await settle();
-  assert.deepEqual(calls, ['1', '1', '3']);
-  assert.deepEqual(await icons.decorate([{ pid: 1 }, { pid: 3 }]), [{ pid: 1, icon: 'icon-1' }, { pid: 3, icon: 'icon-3' }]);
+  assert.deepEqual(await icons.decorate([{ pid: 1 }, { pid: 3 }]), [{ pid: 1, icon: 'icon-1' }, { pid: 3, icon: '' }]);
+  await settle();
+  assert.deepEqual(calls, ['1', '1', '3'], 'failed artwork is cached as a miss');
   icons.clear();
 });
 

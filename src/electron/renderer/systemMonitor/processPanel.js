@@ -321,7 +321,7 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
         // memory. Linux reports VRAM alone, so only guess where both exist.
         const dedicated=!(adapter.integrated ?? (reading?.shared!==undefined && !((adapter.memory ?? 0)>=512*2**20)));
         const used=dedicated?reading?.dedicated:reading?.shared;
-        const total=dedicated?adapter.memory:adapter.shared ?? reading?.total;
+        const total=dedicated ? (adapter.memory ?? reading?.total) : adapter.shared;
         const memory=Number.isFinite(used) && total>0
           ? t(dedicated?'gpuMemory':'sharedGpuMemory')+' '+fmt('ram',used)+' / '+fmt('ram',total) : '';
         const idle=Number.isFinite(reading?.busy)?t('idle')+' '+(100-Math.round(reading.busy))+'%':'';
