@@ -105,16 +105,114 @@ test('delta uploads with exotic toJSON values fall back cleanly to full wire par
   /** @type {any} */
   let serverDoc = null;
   let rev = 0;
+  /** @type {{ target: string, patch?: any[] }[]} */
+  const requests = [];
   /** @param {string} target @param {{ body: string }} request */
   const hub = async (target, request) => {
     rev += 1;
-    if (target.endsWith('/delta')) serverDoc = applyStatsPatch(serverDoc, JSON.parse(request.body).patch);
-    else serverDoc = JSON.parse(request.body);
+    if (target.endsWith('/delta')) {
+      const parsed = JSON.parse(request.body);
+      requests.push({ target, patch: parsed.patch });
+      serverDoc = applyStatsPatch(serverDoc, parsed.patch);
+    } else {
+      requests.push({ target });
+      serverDoc = JSON.parse(request.body);
+    }
     return Response.json({ ok: true, deviceId: 'exotic', upload: { version: 1, revision: `r${rev}` } });
   };
   const base = { deviceId: 'exotic', updatedAt: new Date('2026-10-31T10:00:00.000Z'), padding: 'x'.repeat(2048) };
   await upload(hub, url, { summary: base });
   const next = { ...base, updatedAt: new Date('2026-10-31T10:01:00.000Z') };
   await upload(hub, url, { summary: next });
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].target.endsWith('/delta'), true);
+  assert.deepEqual(requests[1].patch, [
+    { op: 'replace', path: '/updatedAt', value: '2026-10-31T10:01:00.000Z' }
+  ]);
   assert.equal(serverDoc.updatedAt, '2026-10-31T10:01:00.000Z');
+});
+
+test('legacy Hub responses without delta capability skip full-body JSON.parse', async (t) => {
+  const upload = createSyncPayloadUploader();
+  const url = 'https://hub.invalid/api/ingest';
+  const summary = {
+    deviceId: 'legacy-hub',
+    updatedAt: '2026-10-31T10:00:00.000Z',
+    today: { totalTokens: 100, sessions: Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`codex:s-${i}`, { client: 'codex', sessionId: `s-${i}`, totalTokens: 10 + i }])) },
+    history: { daily: [{ date: '2026-10-31', tokens: 100, cost: 0 }] }
+  };
+  const fullBodyLen = serializeSyncPayload(summary).body.length;
+  const parseSpy = t.mock.method(JSON, 'parse');
+  const legacyHub = async () => Response.json({ ok: true, deviceId: 'legacy-hub' });
+
+  await upload(legacyHub, url, { summary });
+  await upload(legacyHub, url, { summary: { ...summary, updatedAt: '2026-10-31T10:01:00.000Z' } });
+  assert.equal(parseSpy.mock.calls.some(call => String(call.arguments[0]).length >= fullBodyLen / 2), false);
+});
+
+test('413 reduced retry diffs against the frozen pre-drain snapshot when caller mutates during drain', async () => {
+  const upload = createSyncPayloadUploader();
+  const url = 'https://hub.invalid/api/ingest';
+  /** @type {any} */
+  let serverDoc = null;
+  let rev = 0;
+  let sent413 = false;
+  let retryTarget = '';
+  /** @param {string} tag @param {number} count */
+  const makeThroughput = (tag, count) => Object.fromEntries(Array.from({ length: count }, (_, i) => [
+    `model-${tag}-${i}`, { tokensPerSecond: 10 + i, sampleCount: 3 }
+  ]));
+  const sharedSessions = () => Object.fromEntries(Array.from({ length: 150 }, (_, i) => [
+    `codex:s-${i}`, { client: 'codex', sessionId: `s-${i}`, totalTokens: 100 + i }
+  ]));
+  /** @param {string} tag @param {number} dailyTokens @param {number} modelCount */
+  const makeSummary = (tag, dailyTokens, modelCount) => ({
+    deviceId: 'retry-snap',
+    updatedAt: `2026-10-31T10:00:0${tag === 'a' ? '0' : '1'}.000Z`,
+    today: { totalTokens: 100, sessions: sharedSessions(), modelThroughput: makeThroughput(tag, modelCount) },
+    history: {
+      daily: [{ date: '2026-10-31', tokens: dailyTokens, cost: 0 }]
+    }
+  });
+
+  // Establish a delta baseline first.
+  const firstSummary = makeSummary('a', 100, 2);
+  /** @param {string} target @param {{ body: string }} request */
+  const initialHub = async (target, request) => {
+    rev += 1;
+    serverDoc = JSON.parse(request.body);
+    return Response.json({ ok: true, deviceId: 'retry-snap', upload: { version: 1, revision: `r${rev}` } });
+  };
+  await upload(initialHub, url, { summary: firstSummary });
+
+  // Second upload adds a large modelThroughput map (and updates history.daily[0]) so the
+  // initial attempt's delta is larger than the full body and posts directly to /api/ingest
+  // without clearing deltaBaseline. On 413, omitting modelThroughput makes the reduced
+  // retry take /delta; mutating history.daily during drain must not leak into that delta.
+  const secondSummary = makeSummary('b', 200, 600);
+  /** @param {string} target @param {{ body: string }} request */
+  const retryHub = async (target, request) => {
+    if (!sent413) {
+      sent413 = true;
+      assert.equal(target.endsWith('/delta'), false);
+      return /** @type {any} */ ({
+        status: 413,
+        ok: false,
+        async arrayBuffer() {
+          secondSummary.history.daily[0].tokens = 999999;
+          return new ArrayBuffer(0);
+        }
+      });
+    }
+    retryTarget = target;
+    rev += 1;
+    if (target.endsWith('/delta')) serverDoc = applyStatsPatch(serverDoc, JSON.parse(request.body).patch);
+    else serverDoc = JSON.parse(request.body);
+    return Response.json({ ok: true, deviceId: 'retry-snap', upload: { version: 1, revision: `r${rev}` } });
+  };
+
+  await upload(retryHub, url, { summary: secondSummary });
+  assert.equal(sent413, true);
+  assert.equal(retryTarget.endsWith('/delta'), true);
+  assert.equal(serverDoc.history.daily[0].tokens, 200);
 });

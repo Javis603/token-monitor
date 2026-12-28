@@ -433,7 +433,10 @@ async function postSyncPayload(fetchFn, url, { headers = {}, summary, logger, sy
   if (canRetryReduced) {
     try { await response.arrayBuffer(); } catch (_) { /* best-effort drain before retry */ }
     serialized = retrySerialized;
-    onSerialized?.(serialized);
+    // Do not expose live payload references after awaiting response drain:
+    // caller-owned nested data may have mutated, so any retry delta must diff
+    // against the frozen wire snapshot in serialized.body.
+    onSerialized?.(null);
     if (typeof logger === 'function') {
       logger('hub rejected the payload; retrying once within the legacy 1 MiB budget without model timing detail, additive History components or all-time projects');
     }
@@ -547,15 +550,22 @@ function createSyncPayloadUploader({ now = Date.now } = {}) {
           return;
         }
         const previousHistory = deltaBaseline?.payload?.history;
-        const nextPayload = nextBaselinePayload ?? sentPayload ?? JSON.parse(sentBody);
-        deltaBaseline = ack.upload?.version === 1 && typeof ack.upload.revision === 'string'
-          && ack.upload.revision.length > 0 && ack.upload.revision.length <= 128
-          ? { revision: ack.upload.revision, payload: nextPayload } : null;
+        const supportsDelta = ack.upload?.version === 1 && typeof ack.upload.revision === 'string'
+          && ack.upload.revision.length > 0 && ack.upload.revision.length <= 128;
+        const nextPayload = supportsDelta
+          ? (nextBaselinePayload ?? sentPayload ?? JSON.parse(sentBody))
+          : nextBaselinePayload;
+        deltaBaseline = supportsDelta
+          ? { revision: ack.upload.revision, payload: nextPayload }
+          : null;
         if (hasOwn(upload.payload, 'history')) {
           const sameHistory = Boolean(acknowledged?.key) && previousHistory !== undefined
             && nextPayload?.history === previousHistory;
+          const historyForKey = nextPayload && hasOwn(nextPayload, 'history')
+            ? nextPayload.history
+            : upload.payload.history;
           acknowledged = {
-            key: sameHistory ? acknowledged.key : historyKey(upload.payload.history),
+            key: sameHistory ? acknowledged.key : historyKey(historyForKey),
             at: startedAt
           };
         }
