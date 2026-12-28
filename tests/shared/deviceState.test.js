@@ -479,3 +479,92 @@ test('readOnlyPeriods preserves reference topology across history reuse, period 
   const snap3 = state.getSnapshot();
   assert.equal(snap3.history.debug.left, snap3.history.debug.right);
 });
+
+test('readOnlyPeriods preserves shared accounting periods and row-map/cross-period reference topology', () => {
+  const state = createDeviceState({ readOnlyPeriods: true });
+
+  // Shared accounting period (today === month) across repeated updates.
+  const mkSharedPeriod = () => ({
+    totalTokens: 20,
+    sessions: {
+      'codex:a': { client: 'codex', sessionId: 'a', totalTokens: 10 },
+      'codex:b': { client: 'codex', sessionId: 'b', totalTokens: 10 }
+    },
+    projects: {}
+  });
+  const p1 = mkSharedPeriod();
+  const r1 = state.updateUsage({
+    updatedAt: '2026-07-21T02:00:00.000Z',
+    today: p1,
+    month: p1,
+    allTime: { totalTokens: 20, sessions: {}, projects: {} }
+  }, 'startup');
+  assert.equal(r1.today, r1.month);
+  const s1 = state.getSnapshot();
+  assert.equal(s1.today, s1.month);
+
+  const p2 = mkSharedPeriod();
+  const r2 = state.updateUsage({
+    updatedAt: '2026-07-21T02:01:00.000Z',
+    today: p2,
+    month: p2,
+    allTime: { totalTokens: 20, sessions: {}, projects: {} }
+  }, 'watch');
+  assert.equal(r2.today, r2.month);
+  const s2 = state.getSnapshot();
+  assert.equal(s2.today, s2.month);
+
+  // Row-map & cross-period transitions: shared -> separate -> shared.
+  const sharedRow = { client: 'codex', sessionId: 'a', totalTokens: 10 };
+  const r3 = state.updateUsage({
+    updatedAt: '2026-07-21T02:02:00.000Z',
+    today: { totalTokens: 20, sessions: { 'codex:a': sharedRow, 'codex:b': sharedRow }, projects: {} },
+    month: { totalTokens: 20, sessions: { 'codex:a': sharedRow }, projects: {} },
+    allTime: { totalTokens: 20, sessions: {}, projects: {} }
+  }, 'watch');
+  assert.equal(r3.today.sessions['codex:a'], r3.today.sessions['codex:b']);
+  assert.equal(r3.today.sessions['codex:a'], r3.month.sessions['codex:a']);
+  const s3 = state.getSnapshot();
+  assert.equal(s3.today.sessions['codex:a'], s3.today.sessions['codex:b']);
+  assert.equal(s3.today.sessions['codex:a'], s3.month.sessions['codex:a']);
+
+  // Separate equal incoming rows must not collapse onto the previously shared row.
+  const r4 = state.updateUsage({
+    updatedAt: '2026-07-21T02:03:00.000Z',
+    today: {
+      totalTokens: 20,
+      sessions: {
+        'codex:a': { client: 'codex', sessionId: 'a', totalTokens: 10 },
+        'codex:b': { client: 'codex', sessionId: 'a', totalTokens: 10 }
+      },
+      projects: {}
+    },
+    month: {
+      totalTokens: 20,
+      sessions: {
+        'codex:a': { client: 'codex', sessionId: 'a', totalTokens: 10 }
+      },
+      projects: {}
+    },
+    allTime: { totalTokens: 20, sessions: {}, projects: {} }
+  }, 'watch');
+  assert.notEqual(r4.today.sessions['codex:a'], r4.today.sessions['codex:b']);
+  assert.notEqual(r4.today.sessions['codex:a'], r4.month.sessions['codex:a']);
+  const s4 = state.getSnapshot();
+  assert.notEqual(s4.today.sessions['codex:a'], s4.today.sessions['codex:b']);
+  assert.notEqual(s4.today.sessions['codex:a'], s4.month.sessions['codex:a']);
+
+  // Reverse transition (separate -> shared) must preserve shared identity again.
+  const sharedAgain = { client: 'codex', sessionId: 'a', totalTokens: 10 };
+  const r5 = state.updateUsage({
+    updatedAt: '2026-07-21T02:04:00.000Z',
+    today: { totalTokens: 20, sessions: { 'codex:a': sharedAgain, 'codex:b': sharedAgain }, projects: {} },
+    month: { totalTokens: 20, sessions: { 'codex:a': sharedAgain }, projects: {} },
+    allTime: { totalTokens: 20, sessions: {}, projects: {} }
+  }, 'watch');
+  assert.equal(r5.today.sessions['codex:a'], r5.today.sessions['codex:b']);
+  assert.equal(r5.today.sessions['codex:a'], r5.month.sessions['codex:a']);
+  const s5 = state.getSnapshot();
+  assert.equal(s5.today.sessions['codex:a'], s5.today.sessions['codex:b']);
+  assert.equal(s5.today.sessions['codex:a'], s5.month.sessions['codex:a']);
+});

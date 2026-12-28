@@ -142,20 +142,17 @@ const sharedViews = new Set(['nativeRanges', 'nativeSessions', 'nativeProjects',
 // field order too: both row fingerprints and serialized uploads observe it.
 // Lazily tracks active ancestors and bidirectional object mappings when
 // recursing into nested objects so flat rows allocate nothing, cycles safely
-// decline reuse, and shared-reference topology must match in both directions.
-function sameRowValue(a, b, activeA, activeB, mapAtoB, mapBtoA) {
-  if (Object.is(a, b)) {
-    if (a && typeof a === 'object' && mapAtoB) {
-      if ((mapAtoB.has(a) && mapAtoB.get(a) !== a) || (mapBtoA.has(a) && mapBtoA.get(a) !== a)) return false;
-      mapAtoB.set(a, a);
-      mapBtoA.set(a, a);
-    }
-    return true;
+// decline reuse, and shared-reference topology matches across the whole graph.
+function sameRowValue(a, b, seen, usedPrev, state) {
+  if (a === null || typeof a !== 'object' || b === null || typeof b !== 'object') {
+    return Object.is(a, b);
   }
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
-  if (activeA?.has(a) || activeB?.has(b)) return false;
-  if (mapAtoB?.has(a)) return mapAtoB.get(a) === b;
-  if (mapBtoA?.has(b)) return false;
+  if (!seen && Object.is(a, b)) return true;
+  if (state?.activeA?.has(a) || state?.activeB?.has(b)) return false;
+  if (seen?.has(a)) return seen.get(a) === b;
+  if (usedPrev?.has(b)) return false;
+  if (state?.localAtoB?.has(a)) return state.localAtoB.get(a) === b;
+  if (state?.localBtoA?.has(b)) return false;
   if (Array.isArray(a)) {
     if (!Array.isArray(b) || a.length !== b.length) return false;
     let entered = false;
@@ -164,32 +161,38 @@ function sameRowValue(a, b, activeA, activeB, mapAtoB, mapBtoA) {
       const bv = b[i];
       if (av === null || typeof av !== 'object') {
         if (Object.is(av, bv)) continue;
-        if (entered) { activeA.delete(a); activeB.delete(b); }
+        if (entered) { state.activeA.delete(a); state.activeB.delete(b); }
         return false;
       }
       if (bv === null || typeof bv !== 'object') {
-        if (entered) { activeA.delete(a); activeB.delete(b); }
+        if (entered) { state.activeA.delete(a); state.activeB.delete(b); }
         return false;
       }
       if (!entered) {
-        if (!activeA) { activeA = new Set(); activeB = new Set(); mapAtoB = new Map(); mapBtoA = new Map(); }
-        activeA.add(a);
-        activeB.add(b);
+        if (!state) state = { activeA: null, activeB: null, localAtoB: null, localBtoA: null };
+        if (!state.activeA) {
+          state.activeA = new Set();
+          state.activeB = new Set();
+          state.localAtoB = new Map();
+          state.localBtoA = new Map();
+        }
+        state.activeA.add(a);
+        state.activeB.add(b);
         entered = true;
       }
-      if (!sameRowValue(av, bv, activeA, activeB, mapAtoB, mapBtoA)) {
-        activeA.delete(a);
-        activeB.delete(b);
+      if (!sameRowValue(av, bv, seen, usedPrev, state)) {
+        state.activeA.delete(a);
+        state.activeB.delete(b);
         return false;
       }
     }
     if (entered) {
-      activeA.delete(a);
-      activeB.delete(b);
+      state.activeA.delete(a);
+      state.activeB.delete(b);
     }
-    if (mapAtoB) {
-      mapAtoB.set(a, b);
-      mapBtoA.set(b, a);
+    if (state?.localAtoB) {
+      state.localAtoB.set(a, b);
+      state.localBtoA.set(b, a);
     }
     return true;
   }
@@ -204,39 +207,66 @@ function sameRowValue(a, b, activeA, activeB, mapAtoB, mapBtoA) {
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
     if (key !== previous[i]) {
-      if (entered) { activeA.delete(a); activeB.delete(b); }
+      if (entered) { state.activeA.delete(a); state.activeB.delete(b); }
       return false;
     }
     const av = a[key];
     const bv = b[key];
     if (av === null || typeof av !== 'object') {
       if (Object.is(av, bv)) continue;
-      if (entered) { activeA.delete(a); activeB.delete(b); }
+      if (entered) { state.activeA.delete(a); state.activeB.delete(b); }
       return false;
     }
     if (bv === null || typeof bv !== 'object') {
-      if (entered) { activeA.delete(a); activeB.delete(b); }
+      if (entered) { state.activeA.delete(a); state.activeB.delete(b); }
       return false;
     }
     if (!entered) {
-      if (!activeA) { activeA = new Set(); activeB = new Set(); mapAtoB = new Map(); mapBtoA = new Map(); }
-      activeA.add(a);
-      activeB.add(b);
+      if (!state) state = { activeA: null, activeB: null, localAtoB: null, localBtoA: null };
+      if (!state.activeA) {
+        state.activeA = new Set();
+        state.activeB = new Set();
+        state.localAtoB = new Map();
+        state.localBtoA = new Map();
+      }
+      state.activeA.add(a);
+      state.activeB.add(b);
       entered = true;
     }
-    if (!sameRowValue(av, bv, activeA, activeB, mapAtoB, mapBtoA)) {
-      activeA.delete(a);
-      activeB.delete(b);
+    if (!sameRowValue(av, bv, seen, usedPrev, state)) {
+      state.activeA.delete(a);
+      state.activeB.delete(b);
       return false;
     }
   }
   if (entered) {
-    activeA.delete(a);
-    activeB.delete(b);
+    state.activeA.delete(a);
+    state.activeB.delete(b);
   }
-  if (mapAtoB) {
-    mapAtoB.set(a, b);
-    mapBtoA.set(b, a);
+  if (state?.localAtoB) {
+    state.localAtoB.set(a, b);
+    state.localBtoA.set(b, a);
+  }
+  return true;
+}
+
+// Verify an incoming subtree matches a previously frozen subtree without
+// violating traversal-wide bijection, then commit its object correspondences.
+function tryReuseSubtree(a, b, seen, usedPrev) {
+  if (a === null || typeof a !== 'object' || b === null || typeof b !== 'object') {
+    return Object.is(a, b);
+  }
+  if (seen.has(a)) return seen.get(a) === b;
+  if (usedPrev.has(b)) return false;
+  const state = { activeA: null, activeB: null, localAtoB: null, localBtoA: null };
+  if (!sameRowValue(a, b, seen, usedPrev, state)) return false;
+  seen.set(a, b);
+  usedPrev.add(b);
+  if (state.localAtoB) {
+    for (const [src, dst] of state.localAtoB) {
+      seen.set(src, dst);
+      usedPrev.add(dst);
+    }
   }
   return true;
 }
@@ -250,40 +280,75 @@ function isPlainRecord(value) {
 // Reuse deeply-frozen rows from a previous immutable publication when cloning
 // an in-process collector summary for a read-only consumer. Single-pass lazy
 // copy avoids double-walking maps when a single session or day changes.
-function cloneRowMapWithReuse(rows, previousRows, seen) {
+function cloneRowMapWithReuse(rows, previousRows, seen, usedPrev) {
+  if (rows && typeof rows === 'object' && seen.has(rows)) return seen.get(rows);
   if (!isPlainRecord(rows) || !isPlainRecord(previousRows)) return cloneValue(rows, seen);
   const proto = Object.getPrototypeOf(rows);
   const prevKeys = Object.keys(previousRows);
   const keys = Object.keys(rows);
-  let copy = proto === Object.getPrototypeOf(previousRows) && keys.length === prevKeys.length
+  let copy = !usedPrev.has(previousRows) && proto === Object.getPrototypeOf(previousRows) && keys.length === prevKeys.length
     ? null
     : (proto === null ? Object.create(null) : {});
-  if (copy && seen) seen.set(rows, copy);
+  if (copy) seen.set(rows, copy);
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
     const entry = rows[key];
-    const prevEntry = Object.hasOwn(previousRows, key) ? previousRows[key] : undefined;
-    const reused = prevEntry !== undefined && sameRowValue(entry, prevEntry);
+    const hasPrev = Object.hasOwn(previousRows, key);
+    const prevEntry = hasPrev ? previousRows[key] : undefined;
+    let nextEntry;
+    let reused = false;
+    if (entry !== null && typeof entry === 'object') {
+      if (entry === rows) {
+        if (!copy) {
+          copy = proto === null ? Object.create(null) : {};
+          seen.set(rows, copy);
+          for (let j = 0; j < i; j += 1) copy[keys[j]] = previousRows[keys[j]];
+        }
+        nextEntry = copy;
+      } else if (seen.has(entry)) {
+        nextEntry = seen.get(entry);
+        reused = hasPrev && nextEntry === prevEntry;
+      } else if (hasPrev && tryReuseSubtree(entry, prevEntry, seen, usedPrev)) {
+        nextEntry = prevEntry;
+        reused = true;
+      } else {
+        if (!copy) {
+          copy = proto === null ? Object.create(null) : {};
+          seen.set(rows, copy);
+          for (let j = 0; j < i; j += 1) copy[keys[j]] = previousRows[keys[j]];
+        }
+        nextEntry = cloneValue(entry, seen);
+      }
+    } else {
+      nextEntry = entry;
+      reused = hasPrev && Object.is(entry, prevEntry);
+    }
     if (!copy && (!reused || prevKeys[i] !== key)) {
       copy = proto === null ? Object.create(null) : {};
-      if (seen) seen.set(rows, copy);
+      seen.set(rows, copy);
       for (let j = 0; j < i; j += 1) copy[keys[j]] = previousRows[keys[j]];
     }
-    const nextEntry = reused ? prevEntry : cloneValue(entry, seen);
     if (copy) copy[key] = nextEntry;
   }
-  return copy || previousRows;
+  if (!copy) {
+    seen.set(rows, previousRows);
+    usedPrev.add(previousRows);
+    return previousRows;
+  }
+  return copy;
 }
 
-function clonePeriodWithReuse(period, previousPeriod, allowWholeReuse, seen) {
+function clonePeriodWithReuse(period, previousPeriod, allowWholeReuse, seen, usedPrev) {
+  if (period && typeof period === 'object' && seen.has(period)) return seen.get(period);
   if (!isPlainRecord(period) || !isPlainRecord(previousPeriod)) return cloneValue(period, seen);
   const proto = Object.getPrototypeOf(period);
   const prevKeys = Object.keys(previousPeriod);
   const keys = Object.keys(period);
-  let copy = allowWholeReuse && proto === Object.getPrototypeOf(previousPeriod) && keys.length === prevKeys.length
+  let copy = allowWholeReuse && !usedPrev.has(previousPeriod)
+    && proto === Object.getPrototypeOf(previousPeriod) && keys.length === prevKeys.length
     ? null
     : (proto === null ? Object.create(null) : {});
-  if (copy && seen) seen.set(period, copy);
+  if (copy) seen.set(period, copy);
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
     const child = period[key];
@@ -291,17 +356,27 @@ function clonePeriodWithReuse(period, previousPeriod, allowWholeReuse, seen) {
     const prevChild = hasPrev ? previousPeriod[key] : undefined;
     let nextChild;
     let identical = false;
-    if ((key === 'sessions' || key === 'projects') && hasPrev) {
-      nextChild = cloneRowMapWithReuse(child, prevChild, seen);
+    if (child === period) {
+      if (!copy) {
+        copy = proto === null ? Object.create(null) : {};
+        seen.set(period, copy);
+        for (let j = 0; j < i; j += 1) copy[keys[j]] = previousPeriod[keys[j]];
+      }
+      nextChild = copy;
+    } else if ((key === 'sessions' || key === 'projects') && hasPrev) {
+      nextChild = cloneRowMapWithReuse(child, prevChild, seen, usedPrev);
       identical = nextChild === prevChild;
     } else if (child !== null && typeof child === 'object') {
-      if (hasPrev && sameRowValue(child, prevChild)) {
+      if (seen.has(child)) {
+        nextChild = seen.get(child);
+        identical = hasPrev && nextChild === prevChild;
+      } else if (hasPrev && tryReuseSubtree(child, prevChild, seen, usedPrev)) {
         nextChild = prevChild;
         identical = true;
       } else {
         if (!copy) {
           copy = proto === null ? Object.create(null) : {};
-          if (seen) seen.set(period, copy);
+          seen.set(period, copy);
           for (let j = 0; j < i; j += 1) copy[keys[j]] = previousPeriod[keys[j]];
         }
         nextChild = cloneValue(child, seen);
@@ -312,47 +387,72 @@ function clonePeriodWithReuse(period, previousPeriod, allowWholeReuse, seen) {
     }
     if (!copy && (!identical || prevKeys[i] !== key)) {
       copy = proto === null ? Object.create(null) : {};
-      if (seen) seen.set(period, copy);
+      seen.set(period, copy);
       for (let j = 0; j < i; j += 1) copy[keys[j]] = previousPeriod[keys[j]];
     }
     if (copy) copy[key] = nextChild;
   }
-  return copy || previousPeriod;
+  if (!copy) {
+    seen.set(period, previousPeriod);
+    usedPrev.add(previousPeriod);
+    return previousPeriod;
+  }
+  return copy;
 }
 
-function clonePeriodMapWithReuse(periodMap, previousMap, seen) {
+function clonePeriodMapWithReuse(periodMap, previousMap, seen, usedPrev) {
+  if (periodMap && typeof periodMap === 'object' && seen.has(periodMap)) return seen.get(periodMap);
   if (!isPlainRecord(periodMap) || !isPlainRecord(previousMap)) return cloneValue(periodMap, seen);
   const proto = Object.getPrototypeOf(periodMap);
   const prevKeys = Object.keys(previousMap);
   const keys = Object.keys(periodMap);
-  let copy = proto === Object.getPrototypeOf(previousMap) && keys.length === prevKeys.length
+  let copy = !usedPrev.has(previousMap) && proto === Object.getPrototypeOf(previousMap) && keys.length === prevKeys.length
     ? null
     : (proto === null ? Object.create(null) : {});
-  if (copy && seen) seen.set(periodMap, copy);
+  if (copy) seen.set(periodMap, copy);
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
     const period = periodMap[key];
-    const prevPeriod = Object.hasOwn(previousMap, key) ? previousMap[key] : undefined;
-    if (prevPeriod === undefined && !copy) {
-      copy = proto === null ? Object.create(null) : {};
-      if (seen) seen.set(periodMap, copy);
-      for (let j = 0; j < i; j += 1) copy[keys[j]] = previousMap[keys[j]];
+    const hasPrev = Object.hasOwn(previousMap, key);
+    const prevPeriod = hasPrev ? previousMap[key] : undefined;
+    let nextPeriod;
+    if (period === periodMap) {
+      if (!copy) {
+        copy = proto === null ? Object.create(null) : {};
+        seen.set(periodMap, copy);
+        for (let j = 0; j < i; j += 1) copy[keys[j]] = previousMap[keys[j]];
+      }
+      nextPeriod = copy;
+    } else if (hasPrev) {
+      nextPeriod = clonePeriodWithReuse(period, prevPeriod, true, seen, usedPrev);
+    } else {
+      if (!copy) {
+        copy = proto === null ? Object.create(null) : {};
+        seen.set(periodMap, copy);
+        for (let j = 0; j < i; j += 1) copy[keys[j]] = previousMap[keys[j]];
+      }
+      nextPeriod = cloneValue(period, seen);
     }
-    const nextPeriod = prevPeriod !== undefined ? clonePeriodWithReuse(period, prevPeriod, true, seen) : cloneValue(period, seen);
-    if (!copy && (nextPeriod !== prevPeriod || prevKeys[i] !== key)) {
+    if (!copy && (!hasPrev || nextPeriod !== prevPeriod || prevKeys[i] !== key)) {
       copy = proto === null ? Object.create(null) : {};
-      if (seen) seen.set(periodMap, copy);
+      seen.set(periodMap, copy);
       for (let j = 0; j < i; j += 1) copy[keys[j]] = previousMap[keys[j]];
     }
     if (copy) copy[key] = nextPeriod;
   }
-  return copy || previousMap;
+  if (!copy) {
+    seen.set(periodMap, previousMap);
+    usedPrev.add(previousMap);
+    return previousMap;
+  }
+  return copy;
 }
 
 function cloneUsageWithReuse(incoming, previous) {
   if (!isPlainRecord(incoming) || !isPlainRecord(previous)) return cloneValue(incoming);
   const copy = Object.getPrototypeOf(incoming) === null ? Object.create(null) : {};
   const seen = new Map([[incoming, copy]]);
+  const usedPrev = new Set();
   const keys = Object.keys(incoming);
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
@@ -361,19 +461,29 @@ function cloneUsageWithReuse(incoming, previous) {
       copy[key] = value;
       continue;
     }
+    if (seen.has(value)) {
+      const existing = seen.get(value);
+      if (accountingPeriods.has(key) && Object.isFrozen(existing)) {
+        // An earlier non-accounting key reused a frozen object that is also
+        // referenced as an accounting period requiring mutable Reasonix filtering.
+        return cloneValue(incoming);
+      }
+      copy[key] = existing;
+      continue;
+    }
     const prevValue = Object.hasOwn(previous, key) ? previous[key] : undefined;
     if (prevValue && frozenSubtrees.has(prevValue)) {
       if (accountingPeriods.has(key)) {
         // Keep the top-level period container mutable for Reasonix filtering
         // while reusing identical deeply-frozen session and project rows.
-        copy[key] = clonePeriodWithReuse(value, prevValue, false, seen);
+        copy[key] = clonePeriodWithReuse(value, prevValue, false, seen, usedPrev);
         continue;
       }
       if (key === 'nativeRanges' || key === 'dailySessionPeriods') {
-        copy[key] = clonePeriodMapWithReuse(value, prevValue, seen);
+        copy[key] = clonePeriodMapWithReuse(value, prevValue, seen, usedPrev);
         continue;
       }
-      if (sharedViews.has(key) && sameRowValue(value, prevValue)) {
+      if (sharedViews.has(key) && tryReuseSubtree(value, prevValue, seen, usedPrev)) {
         copy[key] = prevValue;
         continue;
       }
