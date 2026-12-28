@@ -2140,11 +2140,13 @@ function replaySessionStateChanges(container, previousStates) {
 function sessionRowParts(s, overview) {
   const showDevice = overview?.fleet?.isFleetMode && state.selectedDeviceId === 'all';
   const metaParts = [];
-  if (showDevice && (s.deviceName || s.sourceDevice?.name)) {
-    const devIcon = s.deviceKind
-      ? `<span class="dash-session-dev-icon device-kind-icon device-kind-${escapeHtml(s.deviceKind)}" aria-hidden="true"></span>`
+  // A conversation with subagents on other devices still began on one: its main row comes first.
+  const from = (s.subagentGroup && s.groupRows?.[0]) || s;
+  if (showDevice && (from.deviceName || from.sourceDevice?.name)) {
+    const devIcon = from.deviceKind
+      ? `<span class="dash-session-dev-icon device-kind-icon device-kind-${escapeHtml(from.deviceKind)}" aria-hidden="true"></span>`
       : '';
-    metaParts.push(`${devIcon}<span>${escapeHtml(s.deviceName || s.sourceDevice?.name)}</span>`);
+    metaParts.push(`${devIcon}<span>${escapeHtml(from.deviceName || from.sourceDevice?.name)}</span>`);
   }
   if (s.projectLabel) metaParts.push(`<span>${escapeHtml(s.projectLabel)}</span>`);
   const modelText = s.modelLabel || s.latestModel;
@@ -2685,6 +2687,7 @@ function showTopologyTooltip(kind, id, anchorEl) {
     if (node.activeSessionCount > 0) meta.push(t('dashboard.fleet.activeAgents', { count: node.activeSessionCount }));
   } else if (kind === 'subagent') {
     meta.push(t('sessions.subagent'));
+    if (node.remoteDevice) meta.push(node.remoteDevice.name);
     if (node.clientLabel) meta.push(node.clientLabel);
     if (node.projectLabel) meta.push(node.projectLabel);
   } else if (endpoint && graph.mode === 'sessions') {
@@ -2883,36 +2886,47 @@ function topologyNodeMotions(root) {
 }
 
 // The folded rest of a column: its last card, on the same links as the others.
-function topologyFoldHtml({ kind, id, port, action, label }) {
+function topologyFoldHtml({ kind, id, port, action, label, tokens = 0 }) {
   return `<div class="topo-node topo-node--${kind} topo-fold" data-topo-kind="${kind}" data-topo-id="${escapeHtml(id)}" data-key="${kind}:${escapeHtml(id)}" data-topo-more="${action}" tabindex="0" role="button">`
     + `<span class="topo-port topo-port--in" data-port="${escapeHtml(port)}"></span>`
     + `<span class="topo-fold-label">${escapeHtml(label)}</span>`
-    + (action === 'finished' ? '' : '<span class="topo-fold-chevron" aria-hidden="true"></span>')
+    + (action === 'finished' ? topologySubagentTokensHtml(tokens) : '<span class="topo-fold-chevron" aria-hidden="true"></span>')
     + `</div>`;
 }
 
+// A run that has reported no usage yet shows nothing rather than a zero.
+const topologySubagentTokensHtml = (tokens) => (tokens > 0 ? `<span class="topo-node-val">${escapeHtml(formatCompact(tokens))}</span>` : '');
+
 // One session's subagents. Branches keep the session order, so links never cross.
 function topologyBranchHtml(ep, subagents, stagger) {
-  const chips = subagents.filter((sub) => sub.parentId === ep.id).map((sub) => {
+  const rows = subagents.filter((sub) => sub.parentId === ep.id);
+  const chipsFor = (deviceId) => rows.filter((sub) => (sub.remoteDevice?.id ?? '') === deviceId).map((sub) => {
     const accent = displayColor(sub.color || '#6ab4f0');
     const iconHtml = sub.iconClass
       ? `<span class="dash-session-brand row-icon ${escapeHtml(sub.iconClass)}" aria-hidden="true"></span>`
       : `<span class="dash-bd-swatch" data-c="${accent}"></span>`;
-    // The name needs the room: the border and beam already say running, dimming says
-    // finished, and tokens are in the preview.
+    // The name needs the room: the border and beam already say running, and dimming
+    // says finished.
     const stateHtml = sub.activityState === 'waiting' ? sessionStateIconHtml(sub.activityState) : '';
     return `<div class="topo-node topo-node--subagent${sub.isActive ? ' is-active' : ' is-finished'}" data-topo-kind="subagent" data-topo-id="${escapeHtml(sub.id)}" data-key="subagent:${escapeHtml(sub.id)}" data-node-accent="${accent}" data-flow-phase="${stagger ? Number(sub.flowPhase || 0) : 0}" tabindex="0" role="button">`
       + `<span class="topo-port topo-port--in${sub.isActive ? ' is-live' : ''}" data-port="sub:${escapeHtml(sub.id)}"></span>`
       + `<div class="topo-node-top">`
       + `<span class="topo-node-ident">${iconHtml}${stateHtml}<span class="topo-node-title">${escapeHtml(sub.title)}</span></span>`
+      + topologySubagentTokensHtml(sub.totalTokens)
       + `</div>`
       + (sub.isActive ? topologySweepHtml : '')
       + `</div>`;
   }).join('');
+  // A subagent on another device says where it runs; the device column says where work began.
+  const helpers = new Map(rows.filter((sub) => sub.remoteDevice).map((sub) => [sub.remoteDevice.id, sub.remoteDevice]));
+  const frames = Array.from(helpers.values(), (device) =>
+    `<div class="topo-remote" data-key="remote:${escapeHtml(device.id)}"><div class="topo-remote-head">`
+    + `<span class="device-kind-icon device-kind-${escapeHtml(device.deviceKind)}" aria-hidden="true"></span><span>${escapeHtml(device.name)}</span></div>`
+    + `${chipsFor(device.id)}</div>`).join('');
   const more = ep.foldedBranches > 0
-    ? topologyFoldHtml({ kind: 'subagent', id: `more:${ep.id}`, port: `sub:more:${ep.id}`, action: 'finished', label: t('dashboard.topology.moreFinished', { count: ep.foldedBranches }) })
+    ? topologyFoldHtml({ kind: 'subagent', id: `more:${ep.id}`, port: `sub:more:${ep.id}`, action: 'finished', label: t('dashboard.topology.moreFinished', { count: ep.foldedBranches }), tokens: ep.foldedTokens })
     : '';
-  return `<div class="topo-branch" data-branch-of="${escapeHtml(ep.id)}" data-key="branch:${escapeHtml(ep.id)}">${chips}${more}</div>`;
+  return `<div class="topo-branch" data-branch-of="${escapeHtml(ep.id)}" data-key="branch:${escapeHtml(ep.id)}">${chipsFor('')}${frames}${more}</div>`;
 }
 
 function topologyMoreHtml(graph, hiddenConversations) {
@@ -3752,6 +3766,7 @@ function drawerGroupMembers(session) {
     const title = row.title !== session.projectLabel && row.title;
     const metadata = [
       !commonDay && days[index],
+      row.deviceName !== rows[0].deviceName && row.deviceName,
       row.projectLabel !== session.projectLabel && row.projectLabel,
       !commonModel && model(row)
     ].filter(label => label && label !== title);
