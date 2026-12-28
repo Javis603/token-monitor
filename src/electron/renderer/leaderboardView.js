@@ -1306,7 +1306,10 @@
       const preview = sharingPreview(rows);
       const content = [head(t(sentFrom === 'join' ? 'leaderboard.joinTitle' : 'leaderboard.manage'), '', sentFrom), h('h2', '', t('leaderboard.sentExact'))];
       const privacy = h('div', 'leaderboard-scope-lists', section(t('leaderboard.sentTitle'), '', marked('sent', 'Usage', 'Names', 'Profile')), section(t('leaderboard.keptTitle'), '', marked('kept', 'Text', 'Places', 'Names')));
-      if (!preview) return fill(els.panel, ...content, devices || failure ? h('p', 'leaderboard-line', t(failure || 'leaderboard.noSharedDays')) : ghost('name'), privacy);
+      if (!preview) {
+        const empty = sentFrom === 'join' && !rows.length ? 'periodRange.loading' : 'leaderboard.noSharedDays';
+        return fill(els.panel, ...content, devices || failure ? h('p', 'leaderboard-line', t(failure || empty)) : ghost('name'), privacy);
+      }
 
       const { dates, today, dateLabel, range, count, tokens, cost } = preview;
       const summary = h('div', 'leaderboard-share-summary',
@@ -1482,7 +1485,7 @@
       page = next;
       confirming = '';
       if (!back) {
-        failure = '';
+        if (next !== 'sent') failure = '';
         if (next === 'board' || next === 'join' || next === 'manage') clearPreview();
         if (next === 'join' || next === 'manage') void loadDevices();
       }

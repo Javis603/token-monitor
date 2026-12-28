@@ -76,16 +76,17 @@ export function connectLeaderboard({ url, userData, fetch: request, ipcMain, ope
     },
     readState: () => readState(file),
     writeState: (state) => (state ? credentialStore.writePrivateJsonAtomic(file, state) : fs.rmSync(file, { force: true })),
-    onChange: () => push(currentStatus())
+    onChange: pushStatus
   }) : null;
-  const currentStatus = () => (service ? { available: true, ...service.status(), history: historyState() } : { available: false });
+  const currentStatus = (history = service && historyState()) => (service ? { available: true, ...service.status(), history } : { available: false });
   let lastHistory = service && historyState();
+  function pushStatus(history = historyState()) {
+    lastHistory = history;
+    push(currentStatus(history));
+  }
   function historyChanged() {
-    if (!service) return;
-    const next = historyState();
-    if (lastHistory === next) return;
-    lastHistory = next;
-    push(currentStatus());
+    const next = service && historyState();
+    if (next && next !== lastHistory) pushStatus(next);
   }
 
   // The renderer's arguments are checked here or where the service takes them.

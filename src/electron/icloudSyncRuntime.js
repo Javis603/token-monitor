@@ -347,7 +347,7 @@ function createIcloudSyncRuntime(options = {}) {
     if (stopPromise) await stopPromise;
     if (active) return publicStatus();
     needsTeardown = true;
-    if (options.deviceId && options.retiredDeviceIds?.length) {
+    if (options.deviceId && options.retiredDeviceIds?.some((id) => id !== options.deviceId)) {
       pendingHandoff = {
         newId: options.deviceId,
         retiredIds: new Set(options.retiredDeviceIds.filter((id) => id !== options.deviceId))

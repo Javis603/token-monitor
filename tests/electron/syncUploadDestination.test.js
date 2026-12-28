@@ -219,7 +219,7 @@ for (const failure of ['cleanup', 'preferences', 'bind']) test(`host ${failure} 
   const originalState = { identity: 'old', enabled: { sessionTitles: true }, pendingTitleCleanup: [] };
   const sandbox = vm.createContext({
     settings: { hubMode: 'host', hubHostPort: 17321, hubHostSecret: '', syncContentState: originalState },
-    embeddedHub: null, embeddedHubError: null, createSourceLifecycle: require('../../src/electron/sourceLifecycle.mts').createSourceLifecycle,
+    embeddedHub: null, embeddedHubError: null, leaderboard: null, createSourceLifecycle: require('../../src/electron/sourceLifecycle.mts').createSourceLifecycle,
     startIcloudCollector() {}, getAccountPresentationSync: () => ({ refresh() {} }), hubModeGeneration: 0,
     console: { log: () => {} }, normalizeHubPort: value => value, URL,
     normalizeSyncContentState: value => structuredClone(value), generateHubSecret: () => 'generated-secret',

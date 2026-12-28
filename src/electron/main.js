@@ -3309,6 +3309,7 @@ function activateDeviceRuntime(runtime, usageOptions) {
   usageRuntimeReconciler.setActiveKey(usageConfigFingerprint(usageOptions));
   drainPendingLimitInvalidations(runtime);
   drainPendingUsageClientRefreshes(runtime);
+  leaderboard?.historyChanged();
 }
 
 async function stopIcloudRuntime() {
@@ -5958,6 +5959,8 @@ function startMode() {
   embeddedHubError = null;
   const source = settings.hubMode;
   sourceLifecycle.select(source === 'client' && !effectiveHubConfig().url ? 'local' : source);
+  // The old collector has stopped. A rename can skip both startup previews.
+  leaderboard?.historyChanged();
 }
 
 // Reconciled on every mode change, because switching into a hub adopts a

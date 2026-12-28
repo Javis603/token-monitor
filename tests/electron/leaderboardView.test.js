@@ -658,18 +658,20 @@ test('the management preview drops a selected day when its device is left out', 
 
 test('a completed scan refreshes a waiting join page once without signing in', async (t) => {
   const page = await openBoard(t, { devices: [] });
-  let history = 'loading';
+  let history = 'ready';
   const { connection, call, requests } = connect(t, 'https://board.example', {
     historyState: () => history, push: page.push
   });
   page.push((await call('status')).value);
+  // A membership notification can be the first broadcast after a device rename.
+  history = 'loading';
+  await call('join', { offered: [] });
   page.view.openAccount();
   await page.settle();
   const primary = () => page.panel.querySelector('.leaderboard-primary');
   assert.equal(primary().disabled, true);
   assert.equal(primary().getAttribute('aria-busy'), 'true');
   assert.match(primary().textContent, /periodRange.loading/);
-  connection.usageChanged();
   assert.equal(page.previews, 1);
   page.preview = () => [{ source: 'laptop', local: true, name: 'Laptop', included: true, tokens: 0, cost: 0, daily: [], modelNames: {} }];
   history = 'ready';
@@ -715,7 +717,12 @@ test('disabled history explains the setting, and a stalled scan offers retry wit
   page.push({ ...status, history: 'loading' });
   await page.settle();
   assert.match(page.panel.textContent, /periodRange.loading/);
+  page.panel.querySelector('.leaderboard-more').fire('click');
+  assert.match(page.panel.textContent, /periodRange.loading/);
+  page.panel.querySelector('.back-home-button').fire('click');
   t.mock.timers.tick(60_000);
+  page.panel.querySelector('.leaderboard-more').fire('click');
+  page.panel.querySelector('.back-home-button').fire('click');
   assert.match(page.panel.textContent, /leaderboard.retry/);
   assert.equal(page.previews, 2);
   page.view.hide();
