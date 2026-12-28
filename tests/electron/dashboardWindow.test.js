@@ -732,10 +732,7 @@ test('dashboard.js fetches history over IPC and renders both tabs', () => {
   assert.match(js, /maskLimitAccountEmails/);
   assert.match(js, /function animateMetricText/);
   assert.match(js, /data-dom-island aria-hidden="true"/);
-  assert.match(js, /function syncTopologyScrollFades/);
-  assert.match(js, /dash-topo-col-scroll/);
-  assert.match(js, /--edge-vis/);
-  assert.match(js, /is-offscreen/);
+  assert.match(js, /dash-topo-col-list/);
   assert.doesNotMatch(js, /topologyExpanded|topo-more-btn|topo-collapse-btn/);
   assert.match(js, /class="dash-topo-beams" data-dom-island/);
   assert.match(js, /createTopologyBeamRenderer/);
@@ -743,11 +740,12 @@ test('dashboard.js fetches history over IPC and renders both tabs', () => {
   assert.match(js, /topo-node--device/);
   assert.match(js, /topo-node--hub/);
   assert.match(js, /topo-node--endpoint/);
+  assert.match(js, /topo-node--subagent/);
   assert.doesNotMatch(js, /topo-packet-core/);
   assert.doesNotMatch(js, /<animateMotion/);
-  assert.match(css, /\.dash-topo-col-scroll\b/);
+  // The stage grows with the flow; a hidden inner scroller would bury sessions.
+  assert.doesNotMatch(css, /\.dash-topo-col(?:-list)?\s*\{[^}]*(?:max-height|overflow)/);
   assert.match(css, /\.has-bottom-fade/);
-  assert.match(css, /\.topo-edge\.is-offscreen/);
   assert.match(css, /\.dash-topo-beams/);
   assert.doesNotMatch(css, /topo-edge-aura|topoBeamTravel/);
   assert.match(css, /mask-composite:\s*exclude/);
@@ -3664,7 +3662,11 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
   assert.doesNotMatch(workPanel.innerHTML, /Child Helper/, 'child session stays folded under parent row');
 
   context.renderTopology(overview);
-  assert.match(topology.innerHTML, /claude-sonnet-4-5 \+1<\/span> · <span class="dash-session-effort"[^>]*>high<\/span><span[^>]*> · 1 subagents/);
+  // The drawn branch replaces the "N subagents" text on the parent card.
+  assert.match(topology.innerHTML, /claude-sonnet-4-5 \+1<\/span> · <span class="dash-session-effort"[^>]*>high<\/span><\/span>/);
+  assert.doesNotMatch(topology.innerHTML, /1 subagents/);
+  assert.match(topology.innerHTML, /data-port="end-out:[^"]+"/);
+  assert.match(topology.innerHTML, /class="topo-branch"[^>]*><div class="topo-node topo-node--subagent is-active"[^>]*data-topo-id="claude:child-s".*Child Helper/);
   assert.doesNotMatch(topology.innerHTML, />(low|medium)<\/span>/);
   assert.match(topology.innerHTML, /1 background runs/);
   // An automated group reports its run count where conversations show context,
@@ -3672,7 +3674,7 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
   assert.match(topology.innerHTML, /<span class="topo-node-runs">1 background runs<\/span>/);
   assert.doesNotMatch(topology.innerHTML, /gpt-6\.2-sol · 1 background runs/);
   assert.equal(overview.sessionSummary.conversations, 1);
-  assert.match(topology.innerHTML, /<span>1<\/span><\/div><div class="dash-topo-col-scroll" data-topo-col="endpoints">/);
+  assert.match(topology.innerHTML, /colSessions<\/span><span>1<\/span><\/div>.*colSubagents<\/span><span>1<\/span><\/div><div class="dash-topo-col-list" data-topo-col="subagents">/);
   const device = overview.topology.devices[0];
   device.cardProject = 'Token Monitor';
   context.renderTopology(overview, false, { [device.id]: { speed: 150, idle: false } });
@@ -3688,6 +3690,28 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
   const localDeviceId = context.state.stats.localDeviceId;
   context.renderTopology(syntheticOverview, false, { [localDeviceId]: { speed: 150, idle: true } });
   assert.match(topology.innerHTML, /class="topo-live-rate is-rate is-idle">150 tok\/s/);
+
+  // The fold counts the conversations the column head counts, not the review groups beside them.
+  const moreButton = (conversations) => {
+    const [endpoint] = overview.topology.endpoints;
+    const idle = { isActive: false, activityState: 'idle', groupKind: '', groupCount: 0 };
+    const review = { ...endpoint, ...idle, id: 'review', groupKind: 'background-review', groupCount: 3 };
+    const others = Array.from({ length: conversations }, (_, i) => ({ ...endpoint, ...idle, id: `idle-${i}` }));
+    const live = { ...endpoint, isActive: true, groupKind: '', groupCount: 0 };
+    const endpoints = [live, ...others, review, { ...review, id: 'review-2' }];
+    const translate = context.t;
+    context.t = (key, values) => (key.startsWith('dashboard.topology.more') ? `${key}:${values.count}` : translate(key, values));
+    context.renderTopology({
+      ...overview,
+      sessionSummary: { ...overview.sessionSummary, conversations: conversations + 1 },
+      topology: { ...overview.topology, endpoints, totals: { ...overview.topology.totals, endpoints: endpoints.length } }
+    });
+    context.t = translate;
+    return /data-topo-col="endpoints">.*data-topo-more="reveal"[^>]*>.*?topo-fold-label">([^<]*)</.exec(topology.innerHTML)[1];
+  };
+  assert.equal(moreButton(3), 'dashboard.topology.moreIdle:3');
+  assert.match(topology.innerHTML, /colSessions<\/span><span>1\/4<\/span>/);
+  assert.equal(moreButton(0), 'dashboard.topology.more:2', 'review groups alone are not idle conversations');
 
   const emptyFlow = {
     hero: { accountingStatus: 'ready', tokens: 0 },
@@ -5393,6 +5417,13 @@ test('Live Flow highlights only the device paths leading to each workspace contr
     ['a-group', 'b-group', 'mac-a', 'pc-b']);
   assert.deepEqual([...lineage(graph, 'device', 'mac').relatedEdges].sort(),
     ['a-group', 'b-other', 'mac-a', 'mac-b']);
+
+  graph.endToSub = [{ id: 'group-s1', from: 'group', to: 's1' }, { id: 'group-s2', from: 'group', to: 's2' }];
+  assert.deepEqual([...lineage(graph, 'endpoint', 'group').relatedNodes].filter((key) => key.startsWith('subagent:')),
+    ['subagent:s1', 'subagent:s2']);
+  const branch = lineage(graph, 'subagent', 's2');
+  assert.ok(branch.relatedNodes.has('endpoint:group') && branch.relatedNodes.has('device:pc'));
+  assert.equal(branch.relatedNodes.has('subagent:s1'), false, 'siblings stay out of the route');
 });
 
 test('Work Panel refreshes renamed device labels and preserves its row for metrics-only pushes', () => {
@@ -5935,7 +5966,7 @@ test('Live Flow uses workspace device shares, then tool shares when attribution 
   const topology = { mode: 'sessions', hubs: [{ raw, name: 'Repo', id: 'ws', tokens: 100, cost: 5 }] };
   const tooltip = {};
   const context = {
-    state: { overview: { fleet: { machines }, topology } }, els: { tooltip }, activeHover: null,
+    state: { overview: { fleet: { machines } }, flowView: topology }, els: { tooltip }, activeHover: null,
     t: String, displayColor: String, escapeHtml: String, formatCompact: String, formatCost: String,
     shareText: n => (n * 100) + '%', applySwatchColors() {}, positionTooltip() {}
   };
@@ -5953,7 +5984,7 @@ test('Live Flow previews use the group owner, not the first identifiable member'
   const group = { id: 'group', memberDeviceIds: ['a'], deviceId: '', totalTokens: 300, raw: { groupRows: [{}, {}] } };
   const topology = { mode: 'sessions', devices: [{ id: 'a', name: 'Mac' }], endpoints: [group] };
   const show = dashboardFunction('showTopologyTooltip', '\nfunction syncScrollFades(', {
-    state: { overview: { topology } }, els: { tooltip }, activeHover: null, t: String,
+    state: { overview: {}, flowView: topology }, els: { tooltip }, activeHover: null, t: String,
     formatCompact: String, formatCost: String, escapeHtml: String, flowSessionDetails: () => '', positionTooltip() {}
   });
   show('endpoint', group.id, {});
@@ -6169,4 +6200,25 @@ test('session focus rings stay inside the scrollable session list', () => {
   const css = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.css');
   assert.match(css, /\.dash-work-list > \.dash-session-row:focus-visible \{ outline-offset: -2px; \}/);
   assert.ok(css.indexOf('.dash-work-list > .dash-session-row:focus-visible') > css.indexOf('.dash-drawer-member-row\n):focus-visible'));
+});
+
+test('folded Live Flow cards open the parent details or unfold idle sessions in place', () => {
+  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const parent = { key: 'claude:a' };
+  const opened = [];
+  const context = {
+    state: { flowIdleLimit: 0, flowView: { endpoints: [{ id: 'codex:b', raw: {} }, { id: 'claude:a', raw: parent }] } },
+    openDrawer: (request) => opened.push(request), render() {}
+  };
+  vm.runInNewContext(js.slice(js.indexOf('const TOPOLOGY_IDLE_BATCH'), js.indexOf('\nfunction leaveTopologyNode(')), context);
+  const press = (topoMore, topoId) => context.handleTopologyMore({ dataset: { topoMore, topoId } });
+  press('finished', 'more:claude:a');
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].session, parent);
+  assert.equal(context.state.flowIdleLimit, 0);
+  press('reveal', 'more');
+  assert.equal(context.state.flowIdleLimit, 12);
+  press('less');
+  assert.equal(context.state.flowIdleLimit, 0);
+  assert.equal(opened.length, 1);
 });
