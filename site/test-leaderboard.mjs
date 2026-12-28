@@ -81,11 +81,11 @@ function rankingFixture(fetch, id = 0, signals = AbortSignal) {
   const api = runInNewContext([
     script.slice(script.indexOf("const lists ="), script.indexOf("const asked = new Map()")),
     script.slice(script.indexOf("const readingOn ="), script.indexOf("function paintHead")),
-    "({ loadList, refreshBoard, current: () => lists.get(listKey()) })"
+    "({ loadList, fetchNearby, refreshBoard, current: () => lists.get(listKey()) })"
   ].join("\n"), {
     view, state, document: { hidden: false }, scrollY: 500, me: () => id,
     FRESH_MS: 60000, MIX_FRESH_MS: 300000, PAGE_SIZE: 50, SCOPES: ["all", "near", "following"],
-    AbortSignal: signals, LEADERBOARD_API: "https://example.org", Date, clearTimeout, setTimeout, paintRows() {}, paintTotals() {}, paintPin() {}, resumeBoard() {},
+    AbortController, AbortSignal: signals, LEADERBOARD_API: "https://example.org", Date, clearTimeout, setTimeout, paintRows() {}, paintTotals() {}, paintPin() {}, resumeBoard() {},
     fetch: (url, options) => url.includes("/tools?") ? Response.json({ rows: [] }) : fetch(new URL(url).searchParams, options?.signal)
   });
   return { ...api, state };
@@ -334,3 +334,106 @@ test("a newer Nearby shared by two pages refreshes the loaded depth once without
   assert.equal(api.current().rows[0].id, 3);
   assert.equal(api.current().rows.at(-1).id, 102);
 });
+
+test("website shows the corrected first page while older pages are being replaced", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const replay = Promise.withResolvers();
+  let version = 1;
+  const api = rankingFixture(async query => {
+    const offset = Number(query.get("offset"));
+    if (offset && version === 2) await replay.promise;
+    return Response.json({ version, people: 100, builtAt: Date.now(),
+      rows: Array.from({ length: 50 }, (_, i) => ({ id: offset + version + i })) });
+  });
+  await api.loadList();
+  await api.loadList({ more: true });
+  version++;
+  const check = api.loadList({ scheduled: true });
+  await settle();
+  assert.equal(api.current().rows[0].id, 2);
+  assert.equal(api.current().rows.length, 50);
+  replay.resolve();
+  await check;
+  assert.equal(api.current().rows.length, 100);
+  assert.equal(api.current().rows.at(-1).id, 101);
+});
+
+for (const firstLeaves of [true, false]) {
+  test(`shared Nearby waits for the remaining caller when the ${firstLeaves ? "first" : "joining"} caller times out`, async () => {
+    const pending = Promise.withResolvers();
+    const signals = [];
+    const api = rankingFixture((query, signal) => {
+      signals.push(signal);
+      return pending.promise;
+    }, 10);
+    const first = new AbortController();
+    const second = new AbortController();
+    const requests = [first, second].map(({ signal }) => api.fetchNearby(api.state, 10, { refresh: true, signal }));
+    const expired = firstLeaves ? 0 : 1;
+    let rejected = false;
+    const observed = requests[expired].catch(error => { rejected = error.name === "AbortError"; });
+    (firstLeaves ? first : second).abort();
+    await settle();
+    assert.equal(signals.length, 1);
+    assert.equal(signals[0].aborted, false);
+    assert.equal(rejected, true);
+    pending.resolve(Response.json({ version: 2, rows: [{ id: 10 }] }));
+    await observed;
+    assert.equal((await requests[1 - expired]).version, 2);
+  });
+}
+
+test("Nearby aborts an abandoned transport and starts a new one for the next caller", async () => {
+  let transport;
+  const api = rankingFixture((query, signal) => {
+    if (transport) return Response.json({ version: 2, rows: [] });
+    transport = signal;
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+  }, 10);
+  const caller = new AbortController();
+  const request = api.fetchNearby(api.state, 10, { signal: caller.signal });
+  caller.abort();
+  await assert.rejects(request, { name: "AbortError" });
+  assert.ok(transport.aborted);
+  assert.equal((await api.fetchNearby(api.state, 10)).version, 2);
+});
+
+test("a late Nearby caller keeps the original dispatch time for cache and expiry", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  const pending = Promise.withResolvers();
+  let calls = 0;
+  const api = rankingFixture(() => ++calls === 1 ? pending.promise : Response.json({ version: 2, rows: [{ id: 10 }] }), 10);
+  const first = api.fetchNearby(api.state, 10);
+  t.mock.timers.tick(10000);
+  api.state.scope = "near";
+  const later = api.loadList();
+  t.mock.timers.tick(2000);
+  pending.resolve(Response.json({ builtAt: Date.now() + 10000, version: 1, rows: [{ id: 10 }] }));
+  await Promise.all([first, later]);
+  assert.equal(calls, 1);
+  assert.equal(api.current().at, 1000000);
+  t.mock.timers.tick(48000);
+  await settle();
+  assert.equal(calls, 2);
+  assert.equal(api.current().version, 2);
+});
+
+for (const age of [-10000, 60000]) {
+  test(`a cacheable website ranking outside the local publication window rechecks uncached (age ${age})`, async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+    const reads = [];
+    const api = rankingFixture(query => {
+      const refresh = query.has("refresh");
+      reads.push(refresh);
+      return Response.json({ version: refresh ? 3 : 2, builtAt: Date.now() - age, people: 1,
+        rows: [{ id: refresh ? 2 : 1 }] }, { headers: { "cache-control": refresh ? "no-store" : "public, max-age=8, stale-if-error=0" } });
+    });
+    await api.loadList();
+    t.mock.timers.tick(1);
+    await settle();
+    t.mock.timers.tick(1000);
+    await settle();
+    assert.deepEqual(reads, [false, true]);
+    assert.equal(api.current().rows[0].id, 2);
+  });
+}

@@ -1579,3 +1579,49 @@ test('another language or currency repaints an open page', async (t) => {
   assert.match(page.panel.textContent, /ja:leaderboard\.scope\.all/);
   assert.doesNotMatch(page.panel.textContent, /en:/);
 });
+
+test('the App shows the corrected prefix immediately and stops stalled replay 15s from dispatch', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 10, age: 30_000 });
+  const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
+  await page.scrollOn();
+  const first = Promise.withResolvers();
+  const replay = Promise.withResolvers();
+  page.respond = async ({ rows, offset }) => {
+    await (offset ? replay : first).promise;
+    return { version: 3, builtAt: page.time, people: 120, rows: rows.filter(row => ![1, 64].includes(row.id)) };
+  };
+  await tick(30_000);
+  await tick(10_000);
+  first.resolve();
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50, 0, 50]);
+  assert.equal(page.rows().length, 49);
+  assert.match(page.rows()[0].textContent, /dev-2/);
+  await tick(4999);
+  assert.equal(page.panel.querySelector('.leaderboard-more'), null);
+  await tick(1);
+  assert.ok(page.panel.querySelector('.leaderboard-more'));
+  replay.resolve();
+  await page.settle();
+  assert.equal(page.rows().length, 49);
+  assert.deepEqual(page.offsets, [0, 50, 0, 50]);
+  await page.scrollOn();
+  assert.equal(page.rows().length, 98);
+  assert.deepEqual(page.offsets, [0, 50, 0, 50, 50]);
+});
+
+test('the App bypasses a cached publication still served at its local expiry', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 50, age: 50_000 });
+  const builtAt = page.time - 50_000;
+  page.respond = ({ rows, refresh }) => ({ version: refresh ? 3 : 2, builtAt, cacheable: !refresh,
+    rows: refresh ? rows.slice(1) : rows, people: 120 });
+  page.time += 10_000;
+  t.mock.timers.tick(10_000);
+  await page.settle();
+  t.mock.timers.tick(1);
+  await page.settle();
+  assert.deepEqual(page.reads, [['all', false], ['all', false], ['all', true]]);
+  assert.equal(page.rows()[0].querySelector('.leaderboard-name').textContent, 'dev-2');
+});

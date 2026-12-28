@@ -210,6 +210,16 @@
   }
 
   /**
+   * The Worker never caches an overdue publication. If a shared response
+   * falls outside our minute, recheck it uncached before trusting the clock.
+   * @param {any} board @param {number} startedAt
+   */
+  function needsClockCheck(board, startedAt) {
+    return Boolean(board.cacheable && board.builtAt &&
+      (board.builtAt > startedAt || board.builtAt + STALE_MS <= startedAt));
+  }
+
+  /**
    * Only retry a rollback. The Worker already stops caching overdue builds,
    * and a removal can advance the version without changing the build time.
    * @param {(refresh: boolean) => Promise<any>} read
@@ -283,13 +293,16 @@
     return { ...board, near: [], nearComplete: false, nearFailed: true };
   }
 
+  /** @typedef {{ showFirst?: (first: any) => void, remaining?: () => number }} ReplayOptions */
+
   /**
    * The site and App both page by rank. A cached page can predate the one
    * already on screen. Deduplicating across versions would silently skip ids.
    * @param {{ version: number, rows: any[], end: number }} held
    * @param {(offset: number, refresh: boolean) => Promise<any>} read
+   * @param {ReplayOptions} [options]
    */
-  async function extendBoard(held, read) {
+  async function extendBoard(held, read, options) {
     const offset = held.end;
     let next = await read(offset, false);
     if (next.version < held.version) next = await read(offset, true);
@@ -298,7 +311,7 @@
       return { ...held, rows: held.rows.concat(next.rows), end, done: end >= next.people };
     }
 
-    return replayBoard(await read(0, true), end, read, next);
+    return replayBoard(await read(0, true), end, read, options, next);
   }
 
   /**
@@ -306,15 +319,33 @@
    * fetched the last page. An expiry or rank correction only has page one.
    * @param {any} first @param {number} end
    * @param {(offset: number, refresh: boolean) => Promise<any>} read
+   * @param {ReplayOptions} [options]
    * @param {any} [last]
    */
-  async function replayBoard(first, end, read, last) {
+  async function replayBoard(first, end, read, { showFirst, remaining } = {}, last) {
     const restart = { ...first, end: PAGE_SIZE, done: PAGE_SIZE >= first.people };
     if (restart.done || end > (MAX_REPLAY_PAGES + 1) * PAGE_SIZE || (last && last.version !== first.version)) return restart;
     const rows = first.rows.slice();
     let at = PAGE_SIZE;
     for (; at < end && at < first.people; at += PAGE_SIZE) {
-      const part = last && at === end - PAGE_SIZE ? last : await read(at, true).catch(() => null);
+      let part = last && at === end - PAGE_SIZE ? last : null;
+      if (!part) {
+        if (at === PAGE_SIZE) showFirst?.(restart);
+        // Fetch on the site already has an AbortSignal. Electron IPC cannot
+        // cancel a pending call, so abandon its result at the shared deadline.
+        const ms = remaining?.();
+        if (ms !== undefined && ms <= 0) return restart;
+        let timer;
+        try {
+          const request = read(at, true);
+          part = ms === undefined ? await request : await Promise.race([request,
+            new Promise(resolve => { timer = setTimeout(() => resolve(null), ms); })]);
+        } catch {
+          return restart;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
       // Never keep a removed account just because a later page is unavailable.
       if (part?.version !== first.version) return restart;
       rows.push(...part.rows);
@@ -659,7 +690,8 @@
      * @param {string} key @param {any} board @param {number} startedAt
      */
     function storePublication(key, board, startedAt) {
-      board.expiryAt = expiryDeadline(board.builtAt, startedAt);
+      board.clockCheck = needsClockCheck(board, startedAt);
+      board.expiryAt = board.clockCheck ? startedAt : expiryDeadline(board.builtAt, startedAt);
       board.expiryRetry = false;
       boards.set(key, board);
       if (key === boardKey()) armExpiry();
@@ -671,7 +703,7 @@
       if (!board.loading) {
         board.expiryAt = 0;
         board.refreshAfterPage = false;
-        void loadBoard({ scheduled: true, retryDelay: board.expiryRetry ? STALE_MS : RETRY_MS });
+        void loadBoard({ scheduled: true, force: board.clockCheck, retryDelay: board.expiryRetry ? STALE_MS : RETRY_MS });
       }
       return true;
     }
@@ -704,15 +736,27 @@
           api.leaderboard('board', { ...query, scope: target, offset, refresh });
         /** @param {number} offset @param {boolean} refresh */
         const read = (offset, refresh) => offset ? get(refresh, query.scope, offset) : readPublished(get, held, refresh);
-        let next = more ? await extendBoard(held, read) : await read(0, force);
+        const previousVersion = entry.version;
+        const replay = {
+          remaining: () => startedAt + 15_000 - now(),
+          showFirst(/** @type {any} */ first) {
+            if (boards.get(key) !== entry || !(first.version > entry.version)) return;
+            const pendingRows = Math.max(0, entry.rows.length - first.rows.length);
+            const local = status.phase === 'joined' ? nearbyFromPage(first, status.id) : null;
+            Object.assign(entry, first, { pendingRows, failed: false, near: local?.rows || [], nearPending: false, nearFailed: false });
+            if (key === boardKey() && page === 'board') paint();
+          }
+        };
+        let next = more ? await extendBoard(held, read, replay) : await read(0, force);
         if (boards.get(key) !== entry) return;
         if (!more && scheduled && paged && held?.end > PAGE_SIZE && next.version > held.version) {
-          next = await replayBoard(next, held.end, read);
+          next = await replayBoard(next, held.end, read, replay);
           if (boards.get(key) !== entry) return;
         }
+        entry.pendingRows = 0;
         entry.failed = false;
         if (next === entry || next.version < entry.version) entry.loading = false;
-        else if (more && next.version === held.version) {
+        else if (more && next.version === previousVersion) {
           // Keep the rank lookup attached to this publication while adding rows.
           Object.assign(held, { rows: next.rows, end: next.end, done: next.done, loading: false });
           if (held.nearFailed || held.nearPending) {
@@ -721,10 +765,11 @@
           }
         } else {
           const visible = () => key === boardKey() && page === 'board';
-          const keepPages = !more && visible() && readingOn() && next.version === held.version;
+          const keepPages = !more && visible() && readingOn() && next.version === previousVersion;
           if (keepPages && !held.nearFailed && !force && !entry.forceAfterLoad) {
             held.loading = false;
-            held.at = boardFreshFrom(next.builtAt, now(), true);
+            held.cacheable = next.cacheable;
+            held.at = boardFreshFrom(next.builtAt, startedAt, true);
             storePublication(key, held, startedAt);
             paint();
             resumeBoard();
@@ -744,7 +789,7 @@
           let board = { ...next, near: query.scope === 'near' ? next.rows : local?.rows || [],
             nearComplete: local?.complete, nearPending: joined && query.scope !== 'near' && !local };
           const publish = () => {
-            board.at = boardFreshFrom(board.builtAt, now(), true);
+            board.at = boardFreshFrom(board.builtAt, startedAt, true);
             board.end ??= PAGE_SIZE;
             board.done ??= !paged || board.end >= board.people;
             storePublication(key, board, startedAt);
@@ -804,8 +849,8 @@
           const existing = boards.get(nearKey);
           if (paged && board.nearComplete && !existing?.loading && (existing?.version ?? 0) <= board.version) {
             // Only the publication is shared. All may already be loading another page.
-            const { version, builtAt, at, people, near: rows } = board;
-            storePublication(nearKey, { version, builtAt, at, people, rows, near: rows, done: true }, startedAt);
+            const { version, builtAt, cacheable, at, people, near: rows } = board;
+            storePublication(nearKey, { version, builtAt, cacheable, at, people, rows, near: rows, done: true }, startedAt);
             if (nearKey === boardKey() && page === 'board' && shown) paint();
           }
         }
@@ -1000,12 +1045,12 @@
     const githubAvatar = () => h('span', 'leaderboard-avatar', h('span', 'about-settings-github-mark'));
 
     /** The places of a list that is loading or has nobody yet. @param {boolean} pending @param {boolean} [offered] whether first place is offered to a visitor */
-    function places(pending, offered = false) {
+    function places(pending, offered = false, count = 9, taken = 0) {
       const lead = (/** @type {number} */ rank) => [h('span', `leaderboard-rank${rank <= 3 ? ` is-top-${rank}` : ''}`, String(rank)), ...(wide && !plain() ? [h('span')] : [])];
       const shape = `leaderboard-row${wide ? ' is-wide' : ''}${plain()}`;
       const first = offered ? [button(`${shape} is-open`, t('leaderboard.joinTitle'), () => open('join'), ...lead(1),
         githubAvatar(), h('span', 'leaderboard-name', t('leaderboard.yourName')), h('span', 'cursor-disclosure-icon'))] : [];
-      const rows = Array.from({ length: 9 - first.length }, (_, index) => h('div', `${shape} is-ghost`, ...lead(index + 1 + first.length), h('span', 'leaderboard-avatar ghost-fill'), h('span', '', ghost('name')),
+      const rows = Array.from({ length: count - first.length }, (_, index) => h('div', `${shape} is-ghost`, ...lead(taken + index + 1 + first.length), h('span', 'leaderboard-avatar ghost-fill'), h('span', '', ghost('name')),
         ...(plain() ? [] : [h('span', '', wide ? ghost('name') : '')]), ...(wide ? [h('span', '', ghost('title')), ...SORTS.map(() => h('span', 'leaderboard-figure', ghost('num')))] : [h('span', 'leaderboard-figures', ghost('num'))])));
       const list = h('div', `ghost-list${pending ? ' is-pending' : ''}`, ...rows);
       list.setAttribute('aria-hidden', 'true');
@@ -1037,7 +1082,8 @@
       else if (!board.rows.length && scope === 'all') rows.push(...places(false, status.phase !== 'joined'));
       else if (!board.rows.length) rows.push(h('p', 'leaderboard-empty', t(scope === 'following' ? 'leaderboard.followingEmpty' : 'leaderboard.notRanked')));
       const end = h('div', 'leaderboard-more');
-      const more = board?.rows?.length && !board.done && !board.failed;
+      if (board?.pendingRows) rows.push(...places(true, false, board.pendingRows, PAGE_SIZE));
+      const more = board?.rows?.length && !board.done && !board.failed && !board.pendingRows;
       if (more) rows.push(end);
       // This person's own row waits at the bottom edge while the list does not show it: in the
       // Dashboard it sticks there, in the App the list ends above it.
@@ -1835,5 +1881,5 @@
     };
   }
 
-  return { FOLLOW_LIMIT, boardFreshFrom, expiryDeadline, RETRY_MS, nearbyFromPage, readPublished, replayBoard, withNearby, costFormatter, costSummary, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, followChoice, followedIds, hasRankTrend, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
+  return { FOLLOW_LIMIT, boardFreshFrom, expiryDeadline, needsClockCheck, RETRY_MS, nearbyFromPage, readPublished, replayBoard, withNearby, costFormatter, costSummary, createLeaderboardView, dailyMix, dayOf, extendBoard, figureDays, followChoice, followedIds, hasRankTrend, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
 });

@@ -1138,3 +1138,12 @@ test('signing in with another account under a new Device ID leaves its other com
   assert.deepEqual([(await board())[0].tokens, (await server.call('GET', '/v1/me', { key: other })).status], [900, 200]);
   assert.equal(app.status().id, 2);
 });
+
+test('the renderer can distinguish cacheable rankings from uncached overdue builds', async t => {
+  const { app, store } = await createApp(t);
+  store.answer = url => Response.json({ builtAt: 100, version: 1, rows: [] },
+    { headers: { 'cache-control': url.includes('refresh=1') ? 'no-store' : 'public, max-age=8, stale-if-error=0' } });
+  const query = { period: 'month', sort: 'tokens' };
+  assert.equal((await app.board(query)).cacheable, true);
+  assert.ok(!(await app.board({ ...query, refresh: true })).cacheable);
+});

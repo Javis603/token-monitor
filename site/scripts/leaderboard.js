@@ -165,7 +165,9 @@ const listDeadline = () => AbortSignal.timeout(15_000);
 async function get(path, signal) {
   const response = await fetch(LEADERBOARD_API + path, { signal });
   if (!response.ok) throw Object.assign(new Error(`Leaderboard returned ${response.status}`), { status: response.status, response });
-  return response.json();
+  const result = await response.json();
+  if (result?.version !== undefined) result.cacheable = Boolean(response.headers?.get("cache-control")?.includes("max-age="));
+  return result;
 }
 
 const listKey = (of = state) => {
@@ -197,25 +199,51 @@ async function fetchList({ view, period, sort, scope }, offset, refresh, { signa
 }
 
 /** Not being ranked in this period is an answer, not a failure. */
-async function fetchNearby(of, id, { refresh = false, full = false, version, scheduled = false, signal } = {}) {
+async function readNearby(path, refresh, signal) {
+  const dispatchedAt = Date.now();
+  let board;
+  try {
+    board = await get(path, signal);
+  } catch (error) {
+    if (error.status !== 404) throw error;
+    const { error: code, version, builtAt, people } = await error.response.json();
+    if (code !== "not_ranked" || !Number.isSafeInteger(version) || version < 0) throw error;
+    board = { version, builtAt, people, rows: [] };
+  }
+  return { ...board, complete: true, dispatchedAt, at: view.boardFreshFrom(board.builtAt, dispatchedAt, refresh) };
+}
+
+async function fetchNearby(of, id, { refresh = false, full = false, version, scheduled = false, signal = listDeadline() } = {}) {
+  signal.throwIfAborted();
   const key = placeKey(of, id);
   const held = nearby.get(key);
   if (!refresh && !scheduled && held && (!full || held.complete) && (version === undefined || held.version === version) && Date.now() - held.at < FRESH_MS) return held;
   const path = `/v1/board?period=${of.period}&sort=${of.sort}${refresh ? "&refresh=1" : ""}&near=${id}`;
-  if (pendingNearby.has(path)) return pendingNearby.get(path);
-  const request = get(path, signal ?? listDeadline())
-    .catch(async error => {
-      if (error.status !== 404) throw error;
-      const { error: code, version, builtAt, people } = await error.response.json();
-      if (code !== "not_ranked" || !Number.isSafeInteger(version) || version < 0) throw error;
-      return { version, builtAt, people, rows: [] };
-    })
-    .then(board => ({ ...board, complete: true, at: view.boardFreshFrom(board.builtAt, Date.now(), refresh) }));
-  pendingNearby.set(path, request);
+  // Each consumer has its own deadline. Only the last one leaving can
+  // cancel a transport that another tab or a version retry still needs.
+  let shared = pendingNearby.get(path);
+  if (!shared) {
+    const controller = new AbortController();
+    const request = readNearby(path, refresh, controller.signal).finally(() => {
+      if (pendingNearby.get(path) === shared) pendingNearby.delete(path);
+    });
+    shared = { controller, request, waiting: 0 };
+    pendingNearby.set(path, shared);
+  }
+  shared.waiting++;
+  let abort;
+  const timeout = new Promise((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+  });
   try {
-    return await request;
+    return await Promise.race([shared.request, timeout]);
   } finally {
-    pendingNearby.delete(path);
+    signal.removeEventListener("abort", abort);
+    if (--shared.waiting === 0 && pendingNearby.get(path) === shared) {
+      pendingNearby.delete(path);
+      shared.controller.abort();
+    }
   }
 }
 
@@ -268,20 +296,31 @@ async function loadList({ more = false, of = state, force = false, scheduled = f
     const read = (offset, refresh) => offset ? fetchList(of, offset, refresh, options)
       : view.readPublished(bypass => fetchList(of, 0, bypass, options), entry, refresh);
     const startedAt = Date.now();
-    let next = more ? await view.extendBoard(entry, read) : await read(0, force);
+    const previousVersion = entry.version;
+    const replay = {
+      showFirst(first) {
+        if (!(first.version > entry.version)) return;
+        entry.pendingRows = Math.max(0, entry.rows.length - first.rows.length);
+        Object.assign(entry, first);
+        if (key === listKey()) paintRows();
+      }
+    };
+    let next = more ? await view.extendBoard(entry, read, replay) : await read(0, force);
     if (!more && entry.end > PAGE_SIZE && next.version > entry.version && (scheduled || (key === listKey() && readingOn()))) {
-      next = await view.replayBoard(next, entry.end, read);
+      next = await view.replayBoard(next, entry.end, read, replay);
     }
-    if (!more || entry.version !== next.version) {
+    if (!more || previousVersion !== next.version) {
       const now = Date.now();
-      entry.at = view.boardFreshFrom(next.builtAt, now, true, freshMs);
+      entry.at = next.at ?? view.boardFreshFrom(next.builtAt, startedAt, true, freshMs);
       if (of.view === "people") {
         // An in-flight result may finish on another tab. Keep the deadline
         // with its list and only dispatch if that list is visible.
-        const deadline = view.expiryDeadline(next.builtAt, startedAt);
-        if (deadline) scheduleCheck(key, entry, next.version, Math.max(0, deadline - now), {});
+        const dispatch = next.dispatchedAt ?? startedAt;
+        const deadline = view.expiryDeadline(next.builtAt, dispatch);
+        if (view.needsClockCheck(next, dispatch)) scheduleCheck(key, entry, next.version, 0, { force: true });
+        else if (deadline) scheduleCheck(key, entry, next.version, Math.max(0, deadline - now), {});
         else clearTimeout(entry.checkTimer);
-        if (!more && key === listKey() && readingOn() && next.version === entry.version) {
+        if (!more && key === listKey() && readingOn() && next.version === previousVersion) {
           entry.loading = false;
           // The last row may have entered view while the refresh blocked pagination.
           paintRows();
@@ -293,7 +332,7 @@ async function loadList({ more = false, of = state, force = false, scheduled = f
           if (other && other !== entry && (other.version ?? 0) < next.version) other.at = 0;
         }
         const mine = nearby.get(placeKey(of, id));
-        if (next.version > entry.version && (!entry.recheck?.force || next.version >= mine?.version)) entry.recheck = null;
+        if (next.version > previousVersion && (!entry.recheck?.force || next.version >= mine?.version)) entry.recheck = null;
         if (mine && (mine.version ?? 0) < next.version) nearby.delete(placeKey(of, id));
         if (of.scope === "near") rememberNearby(of, id, { ...next, at: entry.at });
       }
@@ -303,6 +342,7 @@ async function loadList({ more = false, of = state, force = false, scheduled = f
     entry.failed = true;
     if (scheduled) scheduleCheck(key, entry, entry.version, retry ? FRESH_MS : view.RETRY_MS, { force, retry: true });
   }
+  entry.pendingRows = 0;
   entry.loading = false;
   if (key === listKey()) {
     // A personal lookup must never delay publishing a removal or observing the next page.
@@ -469,8 +509,9 @@ async function findMe(board, force = false) {
   if (held && Date.now() - held.at < FRESH_MS && (version === undefined || held.version === version)) return;
   try {
     const local = of.scope === "all" && board && view.nearbyFromPage(board, id);
-    let mine = local ? { ...board, ...local } : await fetchNearby(of, id, { version, refresh: force });
-    if (!force && mine.version < version) mine = await fetchNearby(of, id, { refresh: true });
+    const signal = local ? undefined : listDeadline();
+    let mine = local ? { ...board, ...local } : await fetchNearby(of, id, { version, refresh: force, signal });
+    if (!force && mine.version < version) mine = await fetchNearby(of, id, { refresh: true, signal });
     if (id !== me() || (board && lists.get(listKey(of)) !== board)) return;
     if (mine.version > board?.version && !force && listKey(of) === listKey()) {
       // Two pages can await the same Nearby promise. Only its first
@@ -588,7 +629,7 @@ function paintRows() {
   moreObserver?.disconnect();
   ownObserver?.disconnect();
   paintTotals();
-  const signature = `${listKey()}|${locale()}|${me()}|${list?.version}`;
+  const signature = `${listKey()}|${locale()}|${me()}|${list?.version}|${list?.pendingRows || 0}`;
   holder.classList.toggle("is-loading", !list?.rows && !list?.failed);
   if (!list?.rows) {
     if (list?.failed) holder.replaceChildren(unavailable(() => void loadList()));
@@ -609,7 +650,9 @@ function paintRows() {
     else if (!appending && isWholeBoard && list.done && list.people < SHORT_BOARD) holder.append(...ghostRows(SHORT_BOARD - list.people, list.people));
     painted = { key: signature, rows: list.rows.length, at: list.at };
     // Watching again right after a failure would ask the service without pause.
-    if (list.failed && !list.done) holder.append(unavailable(() => void loadList({ more: true })));
+    if (list.pendingRows) {
+      if (!appending) holder.append(...ghostRows(list.pendingRows, PAGE_SIZE));
+    } else if (list.failed && !list.done) holder.append(unavailable(() => void loadList({ more: true })));
     else if (!list.done) {
       // One callback can carry both "out of view" and "in view".
       moreObserver = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) void loadList({ more: true }); }, { rootMargin: "1200px" });
