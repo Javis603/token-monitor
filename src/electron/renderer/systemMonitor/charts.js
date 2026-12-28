@@ -142,7 +142,7 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
       wrap.append(el('span','sm-max',fmt(field,max)));
     }
     for (const k of /** @type {string[]} */ ([field,second].filter(Boolean))) {
-      const ink = k===field?color:'#ee91c9';
+      const ink = k===field?color:'var(--sm-secondary)';
       /** @type {[number,number][][]} */
       const segments = [];
       /** @type {SystemReading|null|undefined} */

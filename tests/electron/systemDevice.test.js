@@ -17,14 +17,14 @@ test('device summary selects the active GPU without driver or OS details', () =>
 });
 
 test('missing sensor channels and disabled CPU energy do not become zero watts', () => {
-  const {sensorValues} = require('../../src/electron/systemMonitor/sensors.mts');
+  const {sensorValues} = require('../../src/electron/systemMonitor/appleSensors.mts');
   const values = sensorValues(new Float64Array([4,6,8,60,NaN,0,1.4]));
   assert.deepEqual(values, {fast:4, efficient:6, gpuCores:8, fastGHz:null, efficientGHz:null, cpuTemp:60,
     gpuTemp:null, cpuPower:null, gpuPower:1.4});
 });
 
 test('Windows release adds the edition and full build that reg.exe reports', () => {
-  const { windowsRelease, windowsBuild } = require('../../src/electron/systemMonitor/device.mts');
+  const { windowsRelease } = require('../../src/electron/systemMonitor/device.mts');
   const output = [
     'HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion',
     '    ProductName    REG_SZ    Windows 10 Pro',
@@ -32,11 +32,12 @@ test('Windows release adds the edition and full build that reg.exe reports', () 
     '    UBR    REG_DWORD    0x1c76',
     '    DisplayVersion    REG_SZ    26H2'
   ].join('\r\n');
-  assert.deepEqual(windowsRelease(output, 'Windows 11'), ['Pro']);
-  assert.equal(windowsBuild(output), '26300.7286');
-  assert.deepEqual(windowsRelease('    ProductName    REG_SZ    Windows Server 2022 Datacenter', 'Windows Server 2022'), ['Datacenter']);
-  assert.deepEqual(windowsRelease('', 'Windows 11'), []);
-  assert.equal(windowsBuild('    CurrentBuildNumber    REG_SZ    22631'), '22631');
+  assert.deepEqual(windowsRelease(output, 'Windows 11', '26H2'), {system:'Windows 11 Pro 26H2', build:'26300.7286'});
+  const server = '    ProductName    REG_SZ    Windows Server 2022 Datacenter';
+  assert.equal(windowsRelease(server, 'Windows Server 2022', '').system, 'Windows Server 2022 Datacenter');
+  assert.equal(windowsRelease(output, 'Windows 11 Pro', '').system, 'Windows 11 Pro');
+  assert.deepEqual(windowsRelease('', 'Windows 11', ''), {system:'Windows 11', build:undefined});
+  assert.equal(windowsRelease('    CurrentBuildNumber    REG_SZ    22631', 'Windows 11', '').build, '22631');
 });
 
 test('Linux GPUs are named from the PCI ID database', () => {

@@ -1,19 +1,8 @@
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { stopWorker } from './stopWorker.mts';
+import type { sensorValues } from './appleSensors.mts';
 import type { HostSensors } from './hostSensors.mts';
-
-export function sensorValues(values: Float64Array) {
-  const [fast, efficient, gpu, cpuTemp, gpuTemp, cpuPower, gpuPower, fastGHz, efficientGHz] = values;
-  return {
-    fast: fast || null, efficient: efficient || null, gpuCores: gpu || null,
-    fastGHz: fastGHz > 0 ? fastGHz : null, efficientGHz: efficientGHz > 0 ? efficientGHz : null,
-    cpuTemp: Number.isFinite(cpuTemp) ? cpuTemp : null,
-    gpuTemp: Number.isFinite(gpuTemp) ? gpuTemp : null,
-    cpuPower: cpuPower > 0 ? cpuPower : null,
-    gpuPower: Number.isFinite(gpuPower) ? gpuPower : null
-  };
-}
 
 const stopping = new Map<Worker, () => Promise<void>>();
 
@@ -25,7 +14,6 @@ export function sensorReader() {
   if (!apple && process.platform !== 'win32' && process.platform !== 'linux') {
     return Object.assign(() => null, { close() {} });
   }
-  const script = apple ? 'appleSensorsWorker.js' : 'hostSensorsWorker.js';
   let sample: ReturnType<typeof sensorValues> | HostSensors | null = null;
   let started = -Infinity;
   let busy = false;
@@ -47,15 +35,15 @@ export function sensorReader() {
       started = now;
       if (!worker) {
         let owned: Worker;
-        try { owned = new Worker(path.join(import.meta.dirname, script)); } catch {
+        try { owned = new Worker(path.join(import.meta.dirname, 'hostSensorsWorker.js')); } catch {
           busy = false; // The OS refused a thread; the next read tries again.
           return sample;
         }
         worker = owned;
         owned.unref();
-        owned.on('message', (values: Float64Array | HostSensors | null) => {
+        owned.on('message', (values: typeof sample) => {
           if (worker !== owned) return;
-          sample = values instanceof Float64Array ? sensorValues(values) : values;
+          sample = values;
           if (values === null) started = performance.now() + 60000; // Back off after a native query failure.
           busy = false;
         });

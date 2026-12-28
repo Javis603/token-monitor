@@ -1,7 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { EventEmitter, once } = require('node:events');
+const { EventEmitter } = require('node:events');
+const { observeSampler } = require('../helpers/systemWorker');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const test = require('node:test');
@@ -30,15 +31,6 @@ test('the default desktop does not load the monitor and toggling it owns a singl
   sync();
   assert.deepEqual(calls, ['./systemMonitor/register.mts', 'electron', 'sync', 'close']);
 });
-
-// Linux shares one worker for counters and device discovery. Each test must
-// finish shutting down its own worker before the next registration starts.
-async function observeSampler(t) {
-  const [worker] = await once(process, 'worker');
-  worker.ref();
-  t.after(() => worker.unref());
-  return { exited: once(worker, 'exit', { signal: AbortSignal.timeout(15000) }) };
-}
 
 test('desktop sharing consent applies only to the Hub and device shown by the control', async t => {
   const handlers = new Map();

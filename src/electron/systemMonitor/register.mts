@@ -31,11 +31,15 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
   function page(url: string) {
     try { return fileURLToPath(url); } catch { return ''; }
   }
-  const target = (url:string,id:string) => createHash('sha256').update(JSON.stringify([url,id])).digest('hex');
+  let target: {url: string; deviceId: string; hash: string} | undefined;
   function config() {
     const {url,secret} = deps.hub();
     const deviceId = deps.device();
-    const shareTarget = secret && url ? target(url,deviceId) : null;
+    if (!secret || !url) target = undefined;
+    else if (target?.url !== url || target.deviceId !== deviceId) {
+      target = {url, deviceId, hash: createHash('sha256').update(JSON.stringify([url, deviceId])).digest('hex')};
+    }
+    const shareTarget = target?.hash ?? null;
     const savedTarget = deps.settings().systemShareTarget;
     return {url,secret,deviceId,shareTarget,hasSavedApproval:Boolean(savedTarget),share:shareTarget!==null && savedTarget===shareTarget};
   }

@@ -34,7 +34,8 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
   const {identity,fields,create}=/** @type {typeof import('./processHistory')} */ (/** @type {any} */ (window).SystemProcessHistory);
   const history=create();
   /** @type {Record<Field,string>} */
-  const colors={cpu:'#71dfbd',gpu:'#7fbaff',ram:'#b69afa',read:'#ffb072',write:'#ee91c9'};
+  const colors={cpu:metrics.sysCpu[2],gpu:metrics.sysGpu[2],ram:metrics.sysRam[2],
+    read:metrics.sysDisk[2],write:'var(--sm-secondary)'};
   // Windows reports per-process I/O, not disk activity, and Task Manager
   // shows process CPU as a share of the whole machine. Name both as it does.
   const windowsHost=/^Win/.test(navigator.platform);

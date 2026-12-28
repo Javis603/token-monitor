@@ -93,7 +93,7 @@ test('sensor and expanded chart updates preserve the process list until the next
   vm.runInContext(source('processPanel.js'),context);
   const panel=context.window.createProcessPanel({
     el,button:()=>el('button'),processName:()=>el('span'),t:String,fmt:String,label:String,
-    metrics:{sysCpu:['','cpu'],sysGpu:['','gpu'],sysRam:['','ram']},
+    metrics:{sysCpu:['','cpu','green'],sysGpu:['','gpu','blue'],sysRam:['','ram','purple'],sysDisk:['','read','orange']},
     icon:()=>el('svg'),readDevice:async()=>({gpu:'GPU',uptime:1}),
     focus:()=>el('div','detail'),selectMetric(){}
   });
@@ -102,6 +102,7 @@ test('sensor and expanded chart updates preserve the process list until the next
   const root=panel.view(local,1);
   await new Promise(resolve=>setImmediate(resolve));
   const first=()=>root.querySelector('.sm-results').firstChild;
+  assert.equal(root.querySelector('.sm-table').style.getPropertyValue('--rank'),'green');
   const original=first();
   panel.update({local,sensors:{gpuPower:2}});
   panel.view(local,1);

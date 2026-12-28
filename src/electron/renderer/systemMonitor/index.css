@@ -1,5 +1,6 @@
 /* Scoped to the native Dashboard tab and the compact desktop surfaces. */
 #systemPane, system-meter {
+  --sm-secondary: #ee91c9;
   --sm-line: color-mix(in srgb,currentColor 10%,transparent);
   --sm-fill: color-mix(in srgb,currentColor 4%,transparent);
   color: var(--text);
@@ -125,7 +126,7 @@ system-meter .sm-peer { gap:6px; }
 .sm-mini .sm-trace { inset-inline:calc(-100% * 5 / 95); }
 .sm-dot { position:absolute; border-radius:50%; translate:-50% -50%; }
 #systemPane .sm-detail .sm-title small { color:var(--ink); margin-left:auto; font-weight:500; }
-#systemPane .sm-detail .sm-title small+small { color:#ee91c9; margin-left:8px; }
+#systemPane .sm-detail .sm-title small+small { color:var(--sm-secondary); margin-left:8px; }
 #systemPane .sm-detail .sm-plot { display:flex; flex-direction:column; flex:1; min-height:165px; }
 #systemPane .sm-detail .sm-stage { flex:1; }
 #systemPane .sm-detail .sm-stage svg { position:absolute; inset:0; height:100%; }

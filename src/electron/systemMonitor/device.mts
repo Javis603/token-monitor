@@ -32,8 +32,7 @@ export async function systemRelease(platform = process.platform) {
   try {
     if (platform === 'win32') {
       const {stdout} = await run('reg.exe', ['query', 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'], {timeout: 2000, windowsHide: true});
-      return {system: [name, ...windowsRelease(stdout, name), version].filter(Boolean).join(' '),
-        build: windowsBuild(stdout)};
+      return windowsRelease(stdout, name, version);
     }
     if (platform === 'darwin') {
       const {stdout} = await run('/usr/sbin/sysctl', ['-n', 'kern.osversion'], {timeout: 2000});
@@ -44,27 +43,20 @@ export async function systemRelease(platform = process.platform) {
     kernel: platform === 'linux' ? 'Linux ' + os.release() : undefined};
 }
 
-function registry(output: string) {
+export function windowsRelease(output: string, name: string, version: string) {
   const values: Record<string, string> = {};
   for (const line of output.split(/\r?\n/)) {
     const match = line.match(/^\s*(\S+)\s+REG_\w+\s+(.*?)\s*$/);
     if (match) values[match[1].toLowerCase()] = match[2];
   }
-  return values;
-}
-
-// ProductName still says "Windows 10 Pro" on Windows 11; keep only the edition.
-export function windowsRelease(output: string, name: string) {
-  const edition = registry(output).productname?.replace(/^(Microsoft\s+)?Windows(\s+Server)?\s+[\d.]+\s*/i, '').trim();
-  return edition && !name.endsWith(edition) ? [edition] : [];
-}
-
-export function windowsBuild(output: string) {
-  const values = registry(output);
+  // ProductName can still say Windows 10 Pro on Windows 11. Keep only the edition.
+  const edition = values.productname?.replace(/^(Microsoft\s+)?Windows(\s+Server)?\s+[\d.]+\s*/i, '').trim();
+  const system = [name, edition && !name.endsWith(edition) ? edition : '', version].filter(Boolean).join(' ');
   const ubr = values.ubr ? Number.parseInt(values.ubr, 16) : NaN;
-  return values.currentbuildnumber
+  const build = values.currentbuildnumber
     ? values.currentbuildnumber + (Number.isFinite(ubr) ? '.' + ubr : '')
     : undefined;
+  return { system, build };
 }
 
 async function adapters(platform = process.platform): Promise<Adapter[] | undefined> {

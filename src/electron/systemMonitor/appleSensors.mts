@@ -5,6 +5,18 @@ const require = createRequire(import.meta.url);
 const fourcc = (text: string) => text.split('').reduce((value, char) => value * 256 + char.charCodeAt(0), 0) >>> 0;
 const UTF8 = 0x08000100;
 
+export function sensorValues(values: Float64Array) {
+  const [fast, efficient, gpu, cpuTemp, gpuTemp, cpuPower, gpuPower, fastGHz, efficientGHz] = values;
+  return {
+    fast: fast || null, efficient: efficient || null, gpuCores: gpu || null,
+    fastGHz: fastGHz > 0 ? fastGHz : null, efficientGHz: efficientGHz > 0 ? efficientGHz : null,
+    cpuTemp: Number.isFinite(cpuTemp) ? cpuTemp : null,
+    gpuTemp: Number.isFinite(gpuTemp) ? gpuTemp : null,
+    cpuPower: cpuPower > 0 ? cpuPower : null,
+    gpuPower: Number.isFinite(gpuPower) ? gpuPower : null
+  };
+}
+
 // Apple Silicon temperature, power and frequency. These are undocumented Darwin
 // interfaces (the same ones Stats and macmon read); every reading is optional.
 // Only sensor keys are read. Owned CoreFoundation values are released here.
@@ -224,15 +236,17 @@ export function appleSensors() {
   let cores: number[] | undefined;
   // Fills [performance cores, efficiency cores, GPU cores, CPU °C, GPU °C,
   // CPU W, GPU W, performance GHz, efficiency GHz]; NaN marks an unavailable value.
-  const reading = (out: Float64Array) => {
+  function readSensors() {
+    const out = new Float64Array(9).fill(NaN);
     cores ??= [sysctlInt('hw.perflevel0.physicalcpu'), sysctlInt('hw.perflevel1.physicalcpu'), gpuCores()];
     out.set(cores, 0);
     temperatures(out);
     power(out);
     frequencies(out);
-  };
+    return sensorValues(out);
+  }
   // The worker ends with the Dashboard, but the process lives on.
-  function dispose() {
+  function close() {
     for (const source of [energy, states?.source]) {
       if (!source) continue;
       for (const owned of [source.previous, source.channels, source.subscription]) if (owned) release(owned);
@@ -240,5 +254,5 @@ export function appleSensors() {
     for (const owned of keys.values()) if (owned) release(owned);
     keys.clear();
   }
-  return Object.assign(reading, {dispose});
+  return { read: readSensors, close };
 }
