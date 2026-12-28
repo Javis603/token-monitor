@@ -195,15 +195,22 @@ async function resolveCompleteHistoryWithDevices(options = {}) {
   };
 }
 
-function hasLocalHistory(local, localDeviceId) {
-  return local?.deviceId === localDeviceId && local.historyAvailable === true
-    && local.history?.summary?.activeDaysComplete === true;
+function leaderboardLocalDevice({ localDevice: local, historyScan }, localDeviceId) {
+  if (local?.deviceId !== localDeviceId || local.historyAvailable !== true) return null;
+  if (local.history?.summary?.activeDaysComplete === true) return local;
+  // Successful empty scans omit history to preserve the last synced snapshot.
+  // Show this computer for consent without inventing any days to upload.
+  if (local.history === undefined && local.allTime?.totalTokens === 0
+    && historyScan?.lastHistorySuccessAt && historyScan.lastHistoryFailureCode === null) {
+    return { ...local, history: { daily: [] } };
+  }
+  return null;
 }
 
 // A hint for the join screen. Never fetch the Hub or build a preview on a stats push.
 function leaderboardHistoryState(options, localDeviceId) {
   if (options.historyEnabled === false) return 'disabled';
-  if (!hasLocalHistory(options.localDevice, localDeviceId)) return 'loading';
+  if (!leaderboardLocalDevice(options, localDeviceId)) return 'loading';
   const source = completeHistorySource(options);
   if (source === 'icloud' && !options.icloudSync.getDevices({ omitPendingHandoff: true })
     .some(row => row.deviceId === localDeviceId)) return 'loading';
@@ -222,10 +229,10 @@ async function resolveLeaderboardDevices(options, localDeviceId) {
   // Respect iCloud's visibility decision even when a local scan has finished.
   if (source === 'icloud' && !devices.some(row => row.deviceId === localDeviceId)) return devices;
   const peers = devices.filter(row => row.deviceId !== localDeviceId);
-  const local = options.localDevice;
   // Only the local collector can vouch for completeness. A peer can lose its
   // lifetime totals to the sync size limit while its daily rows remain usable.
-  if (!hasLocalHistory(local, localDeviceId)) return peers;
+  const local = leaderboardLocalDevice(options, localDeviceId);
+  if (!local) return peers;
   return [...parseDeviceHistories([local]), ...peers];
 }
 

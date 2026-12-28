@@ -3717,6 +3717,14 @@ function historyResolverOptions() {
   };
 }
 
+function leaderboardHistoryOptions() {
+  const options = historyResolverOptions();
+  if (options.localDevice && options.localDevice === lastCollectedDevice && options.localDevice.history === undefined) {
+    return { ...options, historyScan: latestUsageHost?.getDiagnostics() };
+  }
+  return options;
+}
+
 function getCompleteHistory() {
   return resolveCompleteHistory(historyResolverOptions());
 }
@@ -7699,8 +7707,8 @@ app.whenReady().then(() => {
     openExternal: (url) => shell.openExternal(url), getCredentialStore: ensureCredentialStore,
     language: trayMenuLocale,
     localDeviceId: () => settings.deviceId,
-    historyState: () => leaderboardHistoryState(historyResolverOptions(), settings.deviceId),
-    loadDevices: () => resolveLeaderboardDevices(historyResolverOptions(), settings.deviceId),
+    historyState: () => leaderboardHistoryState(leaderboardHistoryOptions(), settings.deviceId),
+    loadDevices: () => resolveLeaderboardDevices(leaderboardHistoryOptions(), settings.deviceId),
     lookupPrice: lookupModelPricing,
     isOwnPage: (event) => [mainWindow, dashboardWindow].some(win => win && !win.isDestroyed() && event.senderFrame === win.webContents.mainFrame),
     push: (status) => {
