@@ -194,7 +194,7 @@ async function fetchList({ view, period, sort, scope }, offset, refresh, signal,
     const board = ids.length ? await get(`/v1/people?${place}&ids=${ids.join(",")}`, signal) : { rows: [] };
     return { ...board, done: true };
   }
-  if (scope === "near") return { ...await fetchNearby({ period, sort }, id, { refresh, full: true }), done: true };
+  if (scope === "near") return { ...await fetchNearby({ period, sort }, id, { refresh, full: true, signal }), done: true };
   const board = await get(`/v1/board?${place}&offset=${offset}`, signal);
   // Counted in places, because someone who just left the ranking is missing from the rows.
   const end = offset + PAGE_SIZE;
@@ -216,7 +216,8 @@ async function readNearby(path) {
   return { ...board, complete: true, at: view.boardFreshFrom(board, dispatchedAt) };
 }
 
-async function fetchNearby(of, id, { refresh = false, full = false, version } = {}) {
+async function fetchNearby(of, id, { refresh = false, full = false, version, signal } = {}) {
+  signal?.throwIfAborted();
   const key = placeKey(of, id);
   const held = nearby.get(key);
   if (!refresh && held && (!full || held.complete) && (version === undefined || held.version >= version) && Date.now() - held.at < FRESH_MS) return held;
@@ -225,7 +226,14 @@ async function fetchNearby(of, id, { refresh = false, full = false, version } = 
   if (!pendingNearby.has(path)) {
     pendingNearby.set(path, readNearby(path).finally(() => pendingNearby.delete(path)));
   }
-  return pendingNearby.get(path);
+  const pending = pendingNearby.get(path);
+  if (!signal) return pending;
+  // The list's retry can run out of time while another reader still needs the lookup.
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    pending.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
 }
 
 async function loadList({ more = false, of = state, force = false } = {}) {

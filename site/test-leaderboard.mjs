@@ -423,6 +423,49 @@ test("a website reader keeps their place across a publication on page three", as
   assert.equal(api.current().rows[0].placeholder, true);
 });
 
+const timedSignals = {
+  timeout(ms) {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), ms);
+    return controller.signal;
+  }
+};
+
+test("a Nearby retry respects the list deadline without cancelling another reader", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  const delayed = Promise.withResolvers();
+  const retry = Promise.withResolvers();
+  const board = version => Response.json({ version, builtAt: Date.now(), people: 100, rows: [{ id: 10, rank: 10 }] });
+  let calls = 0;
+  const api = rankingFixture((query, signal) => {
+    if (++calls === 1) return board(3);
+    if (!query.has("refresh")) return delayed.promise;
+    signal.addEventListener("abort", () => retry.reject(signal.reason), { once: true });
+    return retry.promise;
+  }, 10, timedSignals);
+  api.state.scope = "near";
+  await api.loadList();
+  t.mock.timers.tick(60000);
+  const reading = api.loadList();
+  t.mock.timers.tick(14000);
+  delayed.resolve(board(2));
+  await settle();
+  assert.equal(calls, 3);
+  const other = api.fetchNearby(api.state, 10, { refresh: true });
+  t.mock.timers.tick(999);
+  await settle();
+  assert.equal(api.current().loading, true);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(api.current().loading, false);
+  assert.equal(api.current().failed, "refresh");
+  retry.resolve(board(4));
+  assert.equal((await other).version, 4);
+  await reading;
+  assert.equal(calls, 3);
+  assert.equal(api.current().version, 3);
+});
+
 for (const stage of ["headers", "body"]) {
   test(`a return stalled on ${stage} releases the list for a later retry`, async t => {
     t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
@@ -440,13 +483,7 @@ for (const stage of ["headers", "body"]) {
       const offset = Number(query.get("offset"));
       return Response.json({ version, builtAt: Date.now(), people: 100,
         rows: Array.from({ length: 50 }, (_, i) => ({ id: offset + version + i })) });
-    }, 0, {
-      timeout(ms) {
-        const controller = new AbortController();
-        setTimeout(() => controller.abort(), ms);
-        return controller.signal;
-      }
-    });
+    }, 0, timedSignals);
     await api.loadList();
     await tick(60000);
     void api.loadList();
