@@ -11,9 +11,19 @@ import { handleUpload } from './upload.js';
 
 // A read started before a deletion can finish after the purge. Count the read
 // against the minute promised on leaving, including background revalidation.
-function publicCache(started) {
-  const remaining = 60 - Math.ceil((Date.now() - started) / 1000);
+function publicCache(started, builtAt, interval = 60_000) {
+  const now = Date.now();
+  const remaining = 60 - Math.ceil((now - started) / 1000);
   if (remaining <= 0) return {};
+  // A ranking read just before the next publication must not start a new
+  // minute in cache. Never revalidate a previous ranking in the background.
+  if (builtAt !== undefined) {
+    if (!builtAt) return {};
+    // Keep simultaneous readers off D1 while the next build is late.
+    const seconds = Math.floor((builtAt + interval - now) / 1000);
+    const fresh = Math.min(remaining, seconds > 0 ? seconds : 5);
+    return { 'cache-control': `public, max-age=${fresh}, stale-if-error=0`, 'cache-tag': PUBLIC_TAG };
+  }
   const fresh = Math.min(30, remaining);
   // Workers Cache can otherwise serve stale data indefinitely on a failed fill.
   const stale = remaining - fresh;
@@ -29,7 +39,8 @@ const publicRead = (handler) => async ({ url, env, now, part }) => {
   const result = await handler(url, env.LEADERBOARD, now, part);
   // Two readers can return on either side of a rebuild in the same minute.
   // Explicit refreshes keep json()'s no-store default.
-  const headers = url.searchParams.get('refresh') === '1' ? {} : publicCache(now);
+  const interval = part === 'tools' || part === 'models' ? 300_000 : 60_000;
+  const headers = url.searchParams.get('refresh') === '1' ? {} : publicCache(now, result.builtAt, interval);
   if (handler === getBoard && result.builtAt !== null) headers['x-board-format'] = BOARD_FORMAT;
   return json(200, result, headers);
 };
