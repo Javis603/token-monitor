@@ -2997,32 +2997,58 @@
   const FLOW_NODE_HEIGHT = 62;
   const FLOW_NODE_LINE_HEIGHT = 34;
   const FLOW_FINISHED_SUBAGENT_ROWS = 3;
-  // The subagent column in rows. Summed up past the first, named again only below the
-  // second, so one subagent starting or finishing does not flip it back and forth.
-  const FLOW_SUBAGENT_ROOM = 9.75;
-  const FLOW_SUBAGENT_RETURN = 7.75;
+  // The subagent column in px, gaps included, as dashboard.css draws it at the standard
+  // text size. It gives way past the room, and takes a step back only below the return,
+  // so one subagent starting or finishing does not flip it back and forth.
+  const FLOW_SUBAGENT_ROOM = 284;
+  const FLOW_SUBAGENT_RETURN = 230;
+  const FLOW_SUBAGENT_HEIGHT = 45;
+  const FLOW_SUBAGENT_LINE_HEIGHT = 29;
+  const FLOW_SUBAGENT_FRAME_HEIGHT = 31;
+  const FLOW_SUBAGENT_FOLD_HEIGHT = 34;
+  const FLOW_SUBAGENT_BRANCH_GAP = 7;
   // An opened flow has the room, but a list of dozens would bury the sessions.
   const FLOW_OPEN_SUBAGENTS = 12;
+  // How the column gives way, finished subagents first: they fold, the running ones take
+  // one line, a device's frame becomes an icon, and last a session's subagents share a card.
+  const FLOW_SUBAGENT_STEPS = [
+    { finished: true, compact: false, framed: true, summed: false },
+    { finished: false, compact: false, framed: true, summed: false },
+    { finished: false, compact: true, framed: true, summed: false },
+    { finished: false, compact: true, framed: false, summed: false },
+    { finished: false, compact: true, framed: false, summed: true }
+  ];
 
   /**
-   * Every live subagent, then finished ones in the few rows left over. A crowded
-   * flow has no such rows. Folding just one would save nothing, so it is shown.
+   * One session's subagents: the running ones, then finished ones in the few rows left
+   * over. Folding just one would save nothing, so it is shown.
    *
-   * @param {any} endpoint
-   * @param {boolean} dense
+   * @param {any[]} rows
+   * @param {number} liveRoom
+   * @param {number} finishedRoom
    */
-  function flowSubagents(endpoint, dense) {
-    const rows = endpoint.raw?.subagentGroup === true && Array.isArray(endpoint.raw.groupRows)
-      ? endpoint.raw.groupRows.filter((/** @type {any} */ row) => row.groupRole === 'subagent')
-      : [];
-    const live = rows.filter((/** @type {any} */ row) => row.isActive);
-    const finished = rows.filter((/** @type {any} */ row) => !row.isActive);
-    const room = dense ? 0 : Math.max(0, FLOW_FINISHED_SUBAGENT_ROWS - live.length);
-    // A crowded flow does not open a branch only to say that everything finished.
-    const fold = finished.length - room > 1 && (!dense || live.length > 0);
-    const shown = [...live, ...(dense && !live.length ? [] : fold ? finished.slice(0, room) : finished)];
-    const folded = fold ? finished.slice(room) : [];
-    return { rows, shown, folded, drawn: shown.length + (folded.length ? 1 : 0) };
+  function flowSubagents(rows, liveRoom, finishedRoom) {
+    const live = rows.filter((row) => row.isActive);
+    const finished = rows.filter((row) => !row.isActive);
+    const named = live.length - liveRoom === 1 ? live.length : liveRoom;
+    const spare = Math.min(finishedRoom, Math.max(0, FLOW_FINISHED_SUBAGENT_ROWS - live.length));
+    const folded = [...live.slice(named), ...finished.slice(spare)];
+    return folded.length === 1 ? { shown: [...live, ...finished], folded: [] }
+      : { shown: [...live.slice(0, named), ...finished.slice(0, spare)], folded };
+  }
+
+  /**
+   * The same in a closed flow, at one of FLOW_SUBAGENT_STEPS. Once finished subagents
+   * give way, a session with nothing else to show has no branch.
+   *
+   * @param {any[]} rows
+   * @param {{ finished: boolean, summed: boolean }} step
+   */
+  function closedFlowSubagents(rows, step) {
+    const live = rows.filter((row) => row.isActive);
+    if (step.summed) return live.length > 1 ? { shown: [], folded: rows } : { shown: live, folded: [] };
+    if (!step.finished && live.length === 0) return { shown: [], folded: [] };
+    return flowSubagents(rows, Infinity, step.finished ? Infinity : 0);
   }
 
   /**
@@ -3048,15 +3074,15 @@
    * `open` lifts what the frame's height holds back: every running session and every
    * device is drawn, and in full, and up to twelve subagents are named. `idleLimit`
    * adds that many more sessions in one line, which outgrows the frame, so it opens
-   * the flow too. Neither ever shrinks a card.
+   * the flow too. Neither ever shrinks a card, and it stays open until it is closed.
    *
-   * Subagents branch off their parent. Finished ones fold into `more:<session>`, and
-   * when the column would outgrow the frame, that card holds all of them. Device
-   * routes lead to where a conversation started. A device that has only helped with
-   * delegated tasks is named beside those subagents instead.
+   * Subagents branch off their parent and give way to the frame in steps. What a branch
+   * leaves out folds into `more:<session>`. Device routes lead to where a conversation
+   * started. A device that has only helped with delegated tasks is named beside those
+   * subagents instead.
    *
    * @param {any} graph
-   * @param {{ open?: boolean, idleLimit?: number, summed?: boolean }} [options] `summed` is the last view's own value
+   * @param {{ open?: boolean, idleLimit?: number, subagentStep?: number }} [options] `subagentStep` is the last view's own value
    */
   function buildTopologyFlowView(graph, options = {}) {
     const allDevices = graph?.devices || [];
@@ -3089,32 +3115,52 @@
     const deviceById = new Map(allDevices.map((/** @type {any} */ device) => [device.id, device]));
     /** @param {any} ep @param {any} row */
     const helperOf = (ep, row) => deviceById.get(ep.remoteDeviceIds?.get(row.key)) || null;
-    let subagentRows = 0;
-    let subagentCards = 0;
-    /** @type {Map<string, ReturnType<typeof flowSubagents>>} */
-    const branchById = new Map();
-    for (const ep of shownEndpoints) {
-      if (!liveIds.has(ep.id)) continue;
-      const branch = flowSubagents(ep, dense);
-      branchById.set(ep.id, branch);
-      if (!branch.drawn) continue;
-      // A device frame's head takes a row; the gap after a branch and the edges of a fold card, a quarter.
-      const frames = new Set(branch.shown.map((/** @type {any} */ row) => helperOf(ep, row)?.id).filter(Boolean)).size;
-      subagentCards += branch.drawn;
-      subagentRows += branch.drawn + frames + (branch.folded.length ? 0.5 : 0.25);
+    const branching = shownEndpoints.filter((ep) => liveIds.has(ep.id)).map((/** @type {any} */ ep) => ({
+      ep,
+      rows: ep.raw?.subagentGroup === true && Array.isArray(ep.raw.groupRows)
+        ? ep.raw.groupRows.filter((/** @type {any} */ row) => row.groupRole === 'subagent') : []
+    }));
+    /** @type {Map<string, { shown: any[], folded: any[] }>} */
+    let branchById = new Map();
+    let subagentStep = 0;
+    if (open) {
+      // Every session's running subagents come before anyone's finished ones.
+      let room = FLOW_OPEN_SUBAGENTS;
+      const liveRooms = branching.map(({ rows }) => {
+        const live = rows.filter((/** @type {any} */ row) => row.isActive).length;
+        const named = Math.min(live, room);
+        room -= named;
+        return named;
+      });
+      branching.forEach(({ ep, rows }, i) => {
+        const branch = flowSubagents(rows, liveRooms[i], room);
+        room = Math.max(0, room - branch.shown.filter((row) => !row.isActive).length);
+        branchById.set(ep.id, branch);
+      });
+    } else {
+      // One-line sessions do not get two-line subagents.
+      const first = dense ? FLOW_SUBAGENT_STEPS.findIndex((step) => step.compact) : 0;
+      for (subagentStep = first; subagentStep < FLOW_SUBAGENT_STEPS.length; subagentStep += 1) {
+        const step = FLOW_SUBAGENT_STEPS[subagentStep];
+        branchById = new Map(branching.map(({ ep, rows }) => [ep.id, closedFlowSubagents(rows, step)]));
+        let height = 0;
+        for (const { ep } of branching) {
+          const { shown, folded } = /** @type {{ shown: any[], folded: any[] }} */ (branchById.get(ep.id));
+          if (!shown.length && !folded.length) continue;
+          const frames = step.framed ? new Set(shown.map((row) => helperOf(ep, row)?.id).filter(Boolean)).size : 0;
+          height += shown.reduce((sum, row) => sum + (row.isActive && !step.compact ? FLOW_SUBAGENT_HEIGHT : FLOW_SUBAGENT_LINE_HEIGHT), 0)
+            + frames * FLOW_SUBAGENT_FRAME_HEIGHT + (folded.length ? FLOW_SUBAGENT_FOLD_HEIGHT : 0) + FLOW_SUBAGENT_BRANCH_GAP;
+        }
+        if (step.summed || height <= (subagentStep < n(options.subagentStep) ? FLOW_SUBAGENT_RETURN : FLOW_SUBAGENT_ROOM)) break;
+      }
     }
-    const summed = open ? subagentCards > FLOW_OPEN_SUBAGENTS
-      : subagentRows > (options.summed ? FLOW_SUBAGENT_RETURN : FLOW_SUBAGENT_ROOM);
+    const { compact: lineSubagents, framed } = FLOW_SUBAGENT_STEPS[subagentStep];
     const endpoints = shownEndpoints.map((/** @type {any} */ ep) => {
       const compact = dense || !primaryIds.has(ep.id);
       if (!liveIds.has(ep.id)) return { ...ep, compact, branches: 0, foldedBranches: 0 };
-      const branch = /** @type {ReturnType<typeof flowSubagents>} */ (branchById.get(ep.id));
-      // A session with one row gains nothing from a summary, so it keeps the name,
-      // unless that row also needs a device's frame.
-      const framed = branch.shown.some((/** @type {any} */ row) => helperOf(ep, row));
-      const { shown, folded } = summed && (branch.drawn > 1 || framed) ? { shown: [], folded: branch.rows } : branch;
+      const { shown, folded } = /** @type {{ shown: any[], folded: any[] }} */ (branchById.get(ep.id));
       const foldedLive = folded.filter((/** @type {any} */ row) => row.isActive);
-      subagentTotal += branch.rows.length;
+      subagentTotal += branching.find((item) => item.ep === ep)?.rows.length ?? 0;
       // A card fed by several workspaces has no phase of its own; follow a live route in.
       const flowPhase = ep.flowPhase
         ?? allHubToEnd.find((/** @type {any} */ edge) => edge.to === ep.id && edge.active)?.flowPhase ?? 0;
@@ -3141,7 +3187,9 @@
           unpricedTokens: Math.max(0, n(row.unpricedTokens)),
           activityState: String(row.activityState || 'idle'),
           isActive: Boolean(row.isActive),
+          compact: lineSubagents || !row.isActive,
           context: row.context || null,
+          framed,
           remoteDevice: remote ? { id: remote.id, name: remote.name, deviceKind: remote.deviceKind } : null,
           flowPhase,
           raw: row
@@ -3272,7 +3320,7 @@
       devToHub,
       hubToEnd: [...hubToEnd.filter((/** @type {any} */ edge) => shownHubIds.has(edge.from)), ...foldEdges.values()],
       endToSub,
-      summed,
+      subagentStep,
       counts: { ...graph?.counts, devices: devices.length, hubs: hubs.length, endpoints: endpoints.length, subagents: subagentTotal },
       totals,
       more: {
@@ -3280,14 +3328,11 @@
         hidden: totals.endpoints - endpoints.length,
         revealable: allEndpoints.length - endpoints.length,
         running: running.filter((/** @type {any} */ ep) => !endpointIds.has(ep.id)).length,
-        // Whether being open still draws anything the frame would not.
-        expanded: open && (running.length > FLOW_FULL_CARDS || rest.length > 1 && requested > 0
-          || devices.length > FLOW_FULL_CARDS || hubs.length > FLOW_FULL_CARDS
-          || (!summed && subagentRows > FLOW_SUBAGENT_ROOM)),
+        expanded: open,
         // Whether the frame's height holds anything back. Folded idle sessions do not count.
         squeezed: dense || [...deviceCards, ...hubCards].some((card) => card.compact) || wanted.some((id) => !shownHubIds.has(id))
           || (!sessionMode && hubs.length < allHubs.length)
-          || (!open && summed && subagentCards <= FLOW_OPEN_SUBAGENTS)
+          || subagentStep > 0
           || quietDevices.length > filledDeviceIds.size || wantedDevices.some((id) => !deviceIds.has(id))
       }
     };

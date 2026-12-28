@@ -2905,17 +2905,20 @@ function topologyFoldHtml({ kind, id, port, action, label, tokens = 0, helpers =
     + `</div>`;
 }
 
+// Where a subagent runs, when there is no room for that device's frame.
+const topologyHelperIconHtml = (device) =>
+  `<span class="topo-fold-device device-kind-icon device-kind-${escapeHtml(device.deviceKind)}" role="img" aria-label="${escapeHtml(device.name)}"></span>`;
+
 // A run that has reported no usage yet shows nothing rather than a zero.
 const topologySubagentTokensHtml = (tokens) => (tokens > 0 ? `<span class="topo-node-val">${escapeHtml(formatCompact(tokens))}</span>` : '');
 
-// What a session's branch leaves out: its finished subagents, or in a crowded flow all of them.
+// What a session's branch leaves out: finished subagents, those past the ones named, or all of them.
 function topologySubagentFoldHtml(ep, stagger) {
   const { foldedBranches: total, foldedLive: live } = ep;
-  const label = live > 0
-    ? t('dashboard.fleet.activeAgents', { count: live < total ? `${live}/${total}` : total })
+  const label = live > 0 && ep.branches > 1 ? t('dashboard.topology.moreRunning', { count: live })
+    : live > 0 ? t('dashboard.fleet.activeAgents', { count: live < total ? `${live}/${total}` : total })
     : t('dashboard.topology.moreFinished', { count: total });
-  const helpers = ep.foldedHelpers.map((device) =>
-    `<span class="topo-fold-device device-kind-icon device-kind-${escapeHtml(device.deviceKind)}" role="img" aria-label="${escapeHtml(device.name)}"></span>`).join('');
+  const helpers = ep.foldedHelpers.map(topologyHelperIconHtml).join('');
   return topologyFoldHtml({
     kind: 'subagent', id: `more:${ep.id}`, port: `sub:more:${ep.id}`, action: 'finished', label, tokens: ep.foldedTokens, helpers,
     live: live > 0 ? { accent: displayColor(ep.color || '#6ab4f0'), phase: stagger ? Number(ep.foldedPhase || 0) : 0 } : null
@@ -2925,7 +2928,8 @@ function topologySubagentFoldHtml(ep, stagger) {
 // One session's subagents. Branches keep the session order, so links never cross.
 function topologyBranchHtml(ep, subagents, stagger) {
   const rows = subagents.filter((sub) => sub.parentId === ep.id);
-  const chipsFor = (deviceId) => rows.filter((sub) => (sub.remoteDevice?.id ?? '') === deviceId).map((sub) => {
+  const frameOf = (sub) => (sub.framed ? sub.remoteDevice : null);
+  const chipsFor = (deviceId) => rows.filter((sub) => (frameOf(sub)?.id ?? '') === deviceId).map((sub) => {
     const accent = displayColor(sub.color || '#6ab4f0');
     const iconHtml = sub.iconClass
       ? `<span class="dash-session-brand row-icon ${escapeHtml(sub.iconClass)}" aria-hidden="true"></span>`
@@ -2933,17 +2937,20 @@ function topologyBranchHtml(ep, subagents, stagger) {
     // The name needs the room: the border and beam already say running, and dimming
     // says finished.
     const stateHtml = sub.activityState === 'waiting' ? sessionStateIconHtml(sub.activityState) : '';
-    return `<div class="topo-node topo-node--subagent${sub.isActive ? ' is-active' : ' is-finished'}" data-topo-kind="subagent" data-topo-id="${escapeHtml(sub.id)}" data-key="subagent:${escapeHtml(sub.id)}" data-node-accent="${accent}" data-flow-phase="${stagger ? Number(sub.flowPhase || 0) : 0}" tabindex="0" role="button">`
+    const tokensHtml = topologySubagentTokensHtml(sub.totalTokens);
+    return `<div class="topo-node topo-node--subagent${sub.isActive ? ' is-active' : ' is-finished'}${sub.compact ? ' is-compact' : ''}" data-topo-kind="subagent" data-topo-id="${escapeHtml(sub.id)}" data-key="subagent:${escapeHtml(sub.id)}" data-node-accent="${accent}" data-flow-phase="${stagger ? Number(sub.flowPhase || 0) : 0}" tabindex="0" role="button">`
       + `<span class="topo-port topo-port--in${sub.isActive ? ' is-live' : ''}" data-port="sub:${escapeHtml(sub.id)}"></span>`
       + `<div class="topo-node-top">`
       + `<span class="topo-node-ident">${iconHtml}${stateHtml}<span class="topo-node-title">${escapeHtml(sub.title)}</span></span>`
-      + topologySubagentTokensHtml(sub.totalTokens)
+      + (sub.remoteDevice && !frameOf(sub) ? topologyHelperIconHtml(sub.remoteDevice) : '')
+      + (sub.compact ? tokensHtml : '')
       + `</div>`
+      + (sub.compact ? '' : `<div class="topo-node-sub">${topologyEndpointSubHtml(sub, true)}${tokensHtml}</div>`)
       + (sub.isActive ? topologySweepHtml : '')
       + `</div>`;
   }).join('');
   // A subagent on another device says where it runs; the device column says where work began.
-  const helpers = new Map(rows.filter((sub) => sub.remoteDevice).map((sub) => [sub.remoteDevice.id, sub.remoteDevice]));
+  const helpers = new Map(rows.filter(frameOf).map((sub) => [sub.remoteDevice.id, sub.remoteDevice]));
   const frames = Array.from(helpers.values(), (device) =>
     `<div class="topo-remote" data-key="remote:${escapeHtml(ep.id)}:${escapeHtml(device.id)}"><div class="topo-remote-head">`
     + `<span class="device-kind-icon device-kind-${escapeHtml(device.deviceKind)}" aria-hidden="true"></span><span>${escapeHtml(device.name)}</span></div>`
@@ -2992,11 +2999,9 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
   }
 
   const graph = modelApi.buildTopologyFlowView(overview.topology, {
-    open: state.flowOpen, idleLimit: state.flowIdleLimit, summed: state.flowView?.summed
+    open: state.flowOpen, idleLimit: state.flowIdleLimit, subagentStep: state.flowView?.subagentStep
   });
   state.flowView = graph;
-  // Once nothing needs the room, new work must not reopen the chart by itself.
-  if (!graph.more.expanded) Object.assign(state, { flowOpen: false, flowIdleLimit: 0 });
   renderTopologyToggle(graph.more);
   const isSessionMode = graph.mode === 'sessions';
   // The subagent column narrows every card, so totals move under the name.
