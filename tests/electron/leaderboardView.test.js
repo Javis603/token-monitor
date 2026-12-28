@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { connectLeaderboard, leaderboardUrl } = require('../../src/electron/leaderboard/index.mts');
+const { createLeaderboardService } = require('../../src/electron/leaderboard/service.mts');
 const domApi = require('../../src/electron/renderer/domReconcile');
 const { boardFreshFrom, costFormatter, costSummary, createLeaderboardView, dailyMix, figureDays, mixOf, noticeKey, previewDay, rankLine, rankTrend, readBoardPage, sharingTotals, withNearby } = require('../../src/electron/renderer/leaderboardView');
 const { translate } = require('../../src/electron/renderer/i18n');
@@ -1041,6 +1042,41 @@ test('a slow manual read of the old publication does not consume the upload chec
   await tick(15_000);
   await tick(60_000);
   assert.deepEqual(page.reads, [['all', false], ['all', true], ['all', false]]);
+});
+
+test('a post-upload check sharing a pre-publication read recovers after five seconds', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 2, age: 50_000 });
+  const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
+  const uploaded = page.time;
+  const pending = Promise.withResolvers();
+  const query = { period: 'month', sort: 'tokens' };
+  let reads = 0;
+  const service = createLeaderboardService({
+    url: 'https://board.example', now: () => page.time, credentials: { read: () => null }, readState: () => null,
+    fetch: async () => {
+      reads++;
+      await pending.promise;
+      return Response.json({ version: 2, builtAt: uploaded - 50_000, people: 120 });
+    }
+  });
+  page.push({ available: true, phase: 'joined', id: 2, status: 'ok', lastUploadAt: uploaded, excluded: [] });
+  await tick(9_000);
+  const otherWindow = service.board(query);
+  page.respond = async ({ rows }) => ({ ...await service.board(query), rows });
+  await tick(6_000);
+  assert.equal(page.reads.length, 2);
+  assert.equal(reads, 1);
+  pending.resolve();
+  await otherWindow;
+  await page.settle();
+  page.respond = ({ rows }) => ({ version: 3, builtAt: uploaded + 10_000, rows: rows.slice(1), people: 119 });
+  await tick(4_999);
+  assert.equal(page.reads.length, 2);
+  await tick(1);
+  assert.match(page.rows()[0].textContent, /dev-2/);
+  await tick(60_000);
+  assert.deepEqual(page.reads, [['all', false], ['all', false], ['all', false]]);
 });
 
 test('one upload only checks once even if publication is delayed', async t => {

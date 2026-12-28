@@ -696,7 +696,8 @@
         else if (!more && held.loading === 'more') held.refreshAfterPage = true;
         return;
       }
-      if (afterUpload) checkedUpload = status.lastUploadAt;
+      const upload = afterUpload && checkedUpload !== status.lastUploadAt ? status.lastUploadAt : 0;
+      if (upload) checkedUpload = upload;
       const startedAt = now();
       const entry = held || { rows: null };
       const previousVersion = entry.version;
@@ -710,6 +711,12 @@
         const { board: next, refreshed } = await readBoardPage(entry, { more, force },
           (offset, refresh) => get(refresh, query.scope, offset));
         if (boards.get(key) !== entry) return;
+        // A shared read dispatched by another window may predate publication.
+        // Give it one ordinary retry without polling a delayed build.
+        if (upload && upload === status.lastUploadAt && next.builtAt < upload
+          && next.cache?.dispatchedAt < startedAt && key === boardKey() && boardVisible()) {
+          scheduleUploadCheck(RETRY_MS);
+        }
         if (entry.rows) entry.failed = false;
         if (next === entry || next.version < entry.version) entry.loading = false;
         else if (more && next.version === previousVersion) {
@@ -819,7 +826,11 @@
       const intervals = Math.floor((status.lastUploadAt - builtAt) / STALE_MS) + 1;
       const untilBuild = builtAt ? builtAt + intervals * STALE_MS - now() : 0;
       // Allow the shared five-second cache for a late publication to expire.
-      const delay = untilBuild > 0 ? untilBuild + RETRY_MS : RANKING_SOON_MS;
+      scheduleUploadCheck(untilBuild > 0 ? untilBuild + RETRY_MS : RANKING_SOON_MS);
+    }
+
+    /** @param {number} delay */
+    function scheduleUploadCheck(delay) {
       scheduleRefresh(delay, () => {
         if (!boardVisible()) return;
         void loadBoard({ afterUpload: true });
