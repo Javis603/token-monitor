@@ -10,6 +10,28 @@ const { applySessionMetadata, projectIdentity } = require('../../src/shared/sess
 const { resolveSessionFile } = require('../../src/shared/sessionFiles');
 const { readSessionDetail } = require('../../src/shared/sessionDetail');
 
+let sqlite = null;
+try { sqlite = require('node:sqlite'); } catch (_) { sqlite = null; }
+
+function makeWorkbuddyDb(home, rows, rootName = '.workbuddy') {
+  assert.ok(sqlite?.DatabaseSync, 'node:sqlite is required for the WorkBuddy db fixture');
+  const dbPath = path.join(home, rootName, 'workbuddy.db');
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const db = new sqlite.DatabaseSync(dbPath);
+  try {
+    db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, custom_title TEXT)');
+    const insert = db.prepare('INSERT INTO sessions (id, title, custom_title) VALUES (?, ?, ?)');
+    for (const row of rows) insert.run(row.id, row.title ?? null, row.customTitle ?? null);
+  } finally {
+    db.close();
+  }
+  return dbPath;
+}
+
+function dbDeps() {
+  return { sqlite, workbuddyDbTitleCache: new Map() };
+}
+
 const tmpDirs = [];
 test.after(() => {
   for (const dir of tmpDirs) fs.rmSync(dir, { recursive: true, force: true });
@@ -148,6 +170,58 @@ for (const cached of [false, true]) {
     }
   });
 }
+
+test('falls back to the workbuddy.db title when the transcript has no title record', () => {
+  const home = makeHome('.workbuddy');
+  // Newer builds write the title only into workbuddy.db: the transcript
+  // carries messages but no ai-title/custom-title record at all.
+  fs.writeFileSync(resolveSessionFile('workbuddy', SESSION, home), [
+    JSON.stringify({ type: 'message', role: 'user', timestamp: 1776418025188, sessionId: SESSION, content: [{ type: 'input_text', text: '你好' }] })
+  ].join('\n') + '\n');
+  makeWorkbuddyDb(home, [
+    { id: SESSION, title: '数据库里的标题' },
+    { id: 'db-only-session', title: '生成标题', customTitle: '手改标题' }
+  ]);
+  const sessions = {
+    [`workbuddy:${SESSION}`]: { client: 'workbuddy', sessionId: SESSION },
+    'workbuddy:db-only-session': { client: 'workbuddy', sessionId: 'db-only-session' }
+  };
+  applySessionMetadata({ today: { sessions } }, home, dbDeps());
+  assert.equal(sessions[`workbuddy:${SESSION}`].title, '数据库里的标题');
+  // A database-only session (no transcript) still surfaces its custom title.
+  assert.equal(sessions['workbuddy:db-only-session'].title, '手改标题');
+});
+
+test('a transcript title still outranks a generated workbuddy.db title', () => {
+  const home = makeHome('.workbuddy');
+  makeWorkbuddyDb(home, [{ id: SESSION, title: '数据库里的标题' }]);
+  const sessions = { [`workbuddy:${SESSION}`]: { client: 'workbuddy', sessionId: SESSION } };
+  applySessionMetadata({ today: { sessions } }, home, dbDeps());
+  assert.equal(sessions[`workbuddy:${SESSION}`].title, '手改的标题');
+});
+
+test('workbuddy.db custom title overrides a stale transcript title', () => {
+  const home = makeHome('.workbuddy');
+  makeWorkbuddyDb(home, [{
+    id: SESSION,
+    title: 'workbuddy-gpt-resposes-proxy',
+    customTitle: 'workbuddy-gpt-resposes-proxy'
+  }]);
+  const sessions = { [`workbuddy:${SESSION}`]: { client: 'workbuddy', sessionId: SESSION } };
+  applySessionMetadata({ today: { sessions } }, home, dbDeps());
+  assert.equal(sessions[`workbuddy:${SESSION}`].title, 'workbuddy-gpt-resposes-proxy');
+});
+
+test('a current database row with blank titles does not fall through to the older home', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'workbuddy-'));
+  tmpDirs.push(home);
+  const sessionId = 'database-only-session';
+  makeWorkbuddyDb(home, [{ id: sessionId, title: '旧标题', customTitle: '旧自定义标题' }]);
+  makeWorkbuddyDb(home, [{ id: sessionId }], '.workbuddy-ai');
+  const sessions = { [`workbuddy:${sessionId}`]: { client: 'workbuddy', sessionId } };
+  applySessionMetadata({ today: { sessions } }, home, dbDeps());
+  assert.equal(sessions[`workbuddy:${sessionId}`].title, undefined);
+});
 
 test('parses a workbuddy transcript into the shared detail shape', () => {
   const home = makeHome('.workbuddy');
