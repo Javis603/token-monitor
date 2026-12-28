@@ -13037,25 +13037,7 @@ button[data-icon=""]::before { content: none; }
 .leaderboard-foot > p { margin: 0; }
 .leaderboard-line,
 .leaderboard-notice { margin: 6px 0 0; color: var(--readable-muted); font-size: 0.75rem; line-height: 1.55; }
-.leaderboard-cost { position: relative; font-variant-numeric: tabular-nums; }
-.leaderboard-cost:is(:hover, :focus-visible)::after {
-  content: attr(data-tip);
-  position: absolute;
-  z-index: 1;
-  bottom: calc(100% + 5px);
-  left: 50%;
-  transform: translateX(-50%);
-  padding: 5px 9px;
-  border: 1px solid rgba(var(--line-rgb), 0.22);
-  border-radius: 7px;
-  background: rgb(var(--glass-rgb));
-  color: var(--text);
-  font: 500 0.75rem/1.4 var(--font, system-ui);
-  white-space: nowrap;
-  pointer-events: none;
-}
-.leaderboard-line .leaderboard-cost::after { left: 100%; }
-.leaderboard-totals .leaderboard-cost::after { top: calc(100% + 1.5rem); bottom: auto; }
+.leaderboard-cost { font-variant-numeric: tabular-nums; }
 .leaderboard-notice { color: var(--text); }
 .leaderboard-panel {
   position: relative;

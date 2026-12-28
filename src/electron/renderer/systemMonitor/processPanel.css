@@ -1,5 +1,5 @@
 .sm-list-frame { flex:1; min-height:0; --row:40px; }
-.sm-results { overflow:auto; height:round(down,100%,var(--row)); scrollbar-width:thin; scroll-snap-type:y proximity; }
+.sm-results { overflow:auto; height:round(down,100%,var(--row)); scroll-snap-type:y proximity; }
 .sm-results > button { box-sizing:border-box; height:var(--row); scroll-snap-align:start; }
 .sm-find { padding:6px 9px; background:var(--sm-fill); border:1px solid var(--sm-line); color:inherit; border-radius:8px; font:inherit; min-width:0; flex:1; }
 .sm-find:focus { outline:1px solid var(--accent); }
@@ -30,7 +30,7 @@
 .sm-inspector strong {font-size:21px;color:var(--ink);letter-spacing:-.03em;white-space:nowrap}
 #systemPane .sm-inspector .sm-option {padding:5px 7px;overflow:hidden;text-overflow:ellipsis}
 .sm-inspector .sm-between b {color:var(--text)}
-.sm-members {overflow-y:auto;min-height:0;scrollbar-width:thin}
+.sm-members {overflow-y:auto;min-height:0}
 #systemPane .sm-member {width:100%;border:0;background:none;font-size:12px}
 .sm-app-chart {position:relative;flex:0 0 30%}
 .sm-app-chart svg {display:block;width:100%;height:calc(100% - 20px)}

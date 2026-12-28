@@ -136,10 +136,7 @@
     const span = document.createElement('span');
     span.className = 'leaderboard-cost';
     span.textContent = label(short);
-    span.setAttribute('data-tip', full);
-    span.setAttribute('data-focus', 'summary-cost');
     span.setAttribute('role', 'group');
-    span.setAttribute('tabindex', '0');
     span.setAttribute('aria-label', label(full));
     return span;
   }
@@ -667,7 +664,7 @@
     /** @param {number | undefined} places */
     function move(places) {
       if (!places) return null;
-      return h('span', `leaderboard-move ${places > 0 ? 'is-up' : ''}`, `${places > 0 ? '▲' : '▼'}${Math.abs(places)}`);
+      return h('span', `leaderboard-move ${places > 0 ? 'is-up' : ''}`, h('span', '', places > 0 ? '▲' : '▼'), String(Math.abs(places)));
     }
 
     /** Without the columns that say how ranks moved. */

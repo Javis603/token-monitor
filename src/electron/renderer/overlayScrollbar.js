@@ -11,22 +11,29 @@
   }
 })(typeof window !== 'undefined' ? window : null, function createApi() {
   const SELECTS = '.select-control-popup, .select-control-list';
+  const PLUGIN_TABLE = '.tm-ui-table';
+  const LEADERBOARD = '.leaderboard-json';
   const SURFACES = {
     widget: [
-      SELECTS, '.view-switcher-menu', '.live-token-rate-card-body', '.settings-help-popover',
+      SELECTS, PLUGIN_TABLE, LEADERBOARD, 'textarea', '.sync-content-dialog',
+      '.view-switcher-menu', '.live-token-rate-card-body', '.settings-help-popover',
       '.app-update-popover', '.app-update-popover-body', '.tray-composer-popover',
       '.tray-composer-picker-list', '.appearance-color-picker', '.vendor-color-list',
       '.codex-login-output', '#diagnosticReportText', '.plugin-catalog-dialog-body',
+      '.plugin-catalog-readme pre', '.plugin-catalog-readme table',
+      '.plugin-page-actions .plugin-header-actions', '.plugin-author-settings .plugin-author-editor',
       '.plugin-menu', '.plugin-log-lines', '.plugin-main-content',
       '.notch-limits-composer .edge-dock-composer-rail'
     ].join(', '),
     dashboard: [
-      SELECTS, '.leaderboard-float', '.dash-device-menu', '.dash-trend-filter-options', '.dash-ledger',
-      '.dash-drawer-body', '.dash-settings'
+      SELECTS, PLUGIN_TABLE, LEADERBOARD, '.leaderboard-float', '.settings-help-popover',
+      '.dash-device-menu', '.dash-trend-filter-options', '.dash-ledger', '.dash-work-list',
+      '.dash-drawer-titles', '.dash-drawer-body', '.dash-settings',
+      '.sm-results', '.sm-members', '.sm-device', '.sm-fleet-sort'
     ].join(', '),
-    notch: '.notch-active-list, .notch-recent-list',
+    notch: `${PLUGIN_TABLE}, .notch-active-list, .notch-recent-list, system-meter .sm-fleet`,
     spend: '#spendTooltip .limit-detail-tooltip',
-    plugin: `${SELECTS}, #pageContent`,
+    plugin: `${SELECTS}, ${PLUGIN_TABLE}, #pageContent, .page-rich-viewport`,
     onboarding: SELECTS
   };
   const TOP_LAYER = '[popover]:popover-open, dialog[open]';
@@ -232,13 +239,16 @@
       if (clip.right <= clip.left || clip.bottom <= clip.top) return;
       const vertical = /^(auto|scroll|overlay)$/.test(style.overflowY) && element.scrollHeight > element.clientHeight + 1;
       const horizontal = /^(auto|scroll|overlay)$/.test(style.overflowX) && element.scrollWidth > element.clientWidth + 1;
+      // Keep the bottom corner available for the native textarea resize grip.
+      const resizable = element.tagName === 'TEXTAREA' && style.resize !== 'none';
       const tracks = AXES.flatMap(axis => {
         const y = axis === 'y';
         if (y ? !vertical : !horizontal) return [];
         const edge = (y ? box.right : box.bottom) - TRACK_INSET;
         if (edge > (y ? clip.right : clip.bottom)) return [];
         const start = (y ? clip.top : clip.left) + END_GAP;
-        const end = (y ? clip.bottom : clip.right) - END_GAP - ((y ? horizontal : vertical) ? TRACK_WIDTH : 0);
+        const corner = resizable || (y ? horizontal : vertical);
+        const end = (y ? clip.bottom : clip.right) - END_GAP - (corner ? TRACK_WIDTH : 0);
         const client = y ? element.clientHeight : element.clientWidth;
         const content = y ? element.scrollHeight : element.scrollWidth;
         const offsetBase = !y && style.direction === 'rtl' ? content - client : 0;
@@ -446,6 +456,10 @@
         event.stopPropagation();
         clickTarget = undefined;
       }
+    }, capture);
+    // Editing a textarea changes scrollHeight without resizing it or mutating its DOM.
+    win.addEventListener('input', event => {
+      if (event.target instanceof win.HTMLElement && scrollers.has(event.target)) schedule();
     }, capture);
     win.addEventListener('scroll', event => {
       const scroller = scrollers.get(/** @type {HTMLElement} */ (event.target));

@@ -203,11 +203,13 @@ Launch the app to start tracking this device locally, with no hub setup required
 - **Network proxy** — route AI Tool Limits, account requests, and desktop Hub sync through a proxy set in Settings → General
 - **Codex reset forecast** — an optional third-party forecast below Codex limits, showing the expected reset time, the reset type (Regular or Banked), and when the window last reset
 - **Preserve deleted session usage** — many tools prune old sessions (Claude Code drops transcripts after 30 days by default), losing that history. When enabled, Token Monitor archives observed daily tool/model usage locally so the heatmap and trends survive even after the source files are gone (see [Session data retention](#session-data-retention) below)
-- **Usage Trends & Dashboard** — a dedicated three-tab dashboard (**Overview**, **Trends**, and **Subscriptions**) with Live Neural Flow, interactive 3D Activity Skyline, 2D heatmap, streaks, and stacked per-tool/per-model history (bar and K-line views) across all your devices
+- **Usage Trends & Dashboard** — Live Neural Flow, interactive 3D Activity Skyline, 2D heatmap, streaks, and stacked per-tool/per-model history (bar and K-line views) across all your devices
 - **Usage ranges** — switch between Day, **Yesterday**, This week, Last 7 days, Last 30 days, Month, and Total
 - **Optional Status view** — official provider status pages, with manual or interval re-checks
 - **Data export** — export usage as tool-agnostic CSV + JSON, manually or auto-written to a folder, for spreadsheets, Obsidian, Grafana, or scripts; see [docs/export.md](docs/export.md)
 - **Subscriptions** — track recurring plans, top-ups, and custom services across the widget **Subscriptions** view, Home module, and **Dashboard → Subscriptions** tab — with renewal timelines, billing calendar, and API value & payback multiples
+- **Yearly Recap** — an animated look back at your usage, top tools, and models, with a shareable PNG card
+- **[Community leaderboard](https://javis-ai.com/token-monitor/leaderboard/)** — compare token usage and costs across community members and see each person’s usage trends, top tools, and models
 
 ### Multi-device & deployment
 
@@ -506,7 +508,7 @@ See the [configuration reference](docs/configuration.md) for every setting and a
 
 ## Privacy
 
-Token Monitor processes usage logs locally and sends no analytics or telemetry to the project maintainer. Network access occurs only for documented or user-enabled features. See the [privacy policy](docs/privacy.md) for the data used by updates, provider integrations, Discord Rich Presence, optional multi-device sync, and the opt-in community leaderboard.
+Token Monitor processes usage logs locally and sends no analytics or telemetry to the project maintainer. Network access occurs only for documented or user-enabled features. See the [privacy policy](docs/privacy.md) for the data used by updates, provider integrations, Discord Rich Presence, optional multi-device sync, and the community leaderboard.
 
 ## Star History
 
