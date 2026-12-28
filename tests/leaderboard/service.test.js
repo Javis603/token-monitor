@@ -1114,7 +1114,8 @@ test('nearby rankings require the target to stay visible between rebuilds', asyn
   service.advance(300);
   assert.equal((await service.upload(ann, [source(A, usage(600e9))])).body.status, 'review');
   const held = await nearby(1);
-  assert.deepEqual([held.status, held.body.error], [404, 'not_ranked']);
+  assert.equal(held.status, 404);
+  assert.deepEqual(held.body, { error: 'not_ranked' }, 'the published ranking still contains the hidden target');
   assert.equal(held.headers.get('cache-control'), 'no-store');
   assert.deepEqual((await nearby(2)).body.rows.map(row => row.id), [2]);
 });
@@ -1822,6 +1823,31 @@ test('rankings update each minute, tool and model totals every five, and upload 
   service.advance(3600);
   await service.tick();
   assert.equal(interval(), 300, 'an earlier burst does not stretch a quiet hour');
+});
+
+test('pacing ignores incomparable samples after deletion or a Worker rollback', async (t) => {
+  const service = await createService(t);
+  const db = service.db.sqlite;
+  service.env.DAILY_WRITE_BUDGET = '100';
+  const ann = await service.join(1, 'ann', A);
+  const bob = await service.join(2, 'bob', B);
+  const nextHour = async () => {
+    service.advance(3600);
+    await service.tick();
+    return Number(db.prepare("SELECT value FROM meta WHERE key = 'interval'").get().value);
+  };
+  await service.tick();
+  await service.upload(ann, [source(A, usage(100))]);
+  assert.equal(await nextHour(), 600);
+  await service.call('DELETE', '/v1/me', { key: ann });
+  await service.upload(bob, [source(B, usage(100))]);
+  assert.equal(await nextHour(), 600, 'deletion offset a real upload');
+  // An older Worker updates hourly_at without recording a matching counter.
+  await service.upload(bob, [source(B, usage(200))]);
+  service.advance(3600);
+  db.prepare("UPDATE meta SET value = ? WHERE key = 'hourly_at'").run(String(Date.now()));
+  assert.equal(await nextHour(), 600, 'do not charge an older upload to the last hour');
+  assert.equal(await nextHour(), 300);
 });
 
 test('pacing starts a new hourly sample when UTC upload counters reset', async (t) => {

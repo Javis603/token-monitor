@@ -248,14 +248,18 @@ export async function rebuildBoards(env, now) {
 
   // Step at most hourly so one busy moment does not jump to the longest interval.
   if (hourly) {
-    // Daily counters reset at UTC midnight. Keep the pace until two samples are comparable.
+    // Older Workers update hourly_at alone. Daily counters reset at UTC midnight.
+    const previous = meta.hourly_sample && JSON.parse(meta.hourly_sample);
+    const removals = Number(meta.removals) || 0;
     let interval = Number(meta.interval) || DEFAULT_INTERVAL;
-    if (meta.hourly_uploads != null && localDay(lastHour, 0) === utcDay) {
-      interval = chooseInterval(interval, uploadsToday - Number(meta.hourly_uploads),
+    if (previous?.at === lastHour && localDay(lastHour, 0) === utcDay) {
+      const next = chooseInterval(interval, uploadsToday - previous.uploads,
         (now - lastHour) / DAY_MS, Number(env.DAILY_WRITE_BUDGET) || 600_000);
+      // Deletions can only lower the delta. It can still prove a busy hour, never a quiet one.
+      if (next > interval || previous.removals === removals) interval = next;
     }
     writes.push(putMeta(db, 'interval', interval), putMeta(db, 'hourly_at', now),
-      putMeta(db, 'hourly_uploads', uploadsToday));
+      putMeta(db, 'hourly_sample', JSON.stringify({ at: now, uploads: uploadsToday, removals })));
   }
 
   const daily = meta.trend_day !== utcDay;

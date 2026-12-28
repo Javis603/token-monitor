@@ -206,8 +206,10 @@ export async function getBoard(url, db, now) {
   }) : selectRows(parts, { first: offset, end: offset + PAGE });
   const rows = await hydrate(db, selected, { period, sort }, now);
   const publication = { builtAt: parts[0].built_at, version, people: sum(parts, 'n') };
-  // An upload can put the target in review while its rank is still published.
-  if (near && !rows.some(row => row.id === near)) throw new HttpError(404, 'not_ranked', publication);
+  if (near && !rows.some(row => row.id === near)) {
+    // A visibility change can hide a published rank. Only certify absence in the snapshot itself.
+    throw new HttpError(404, 'not_ranked', parts[0].target === null ? publication : {});
+  }
   return {
     period, sort, ...publication,
     tokens: sum(parts, 'tokens'), cost: dollars(sum(parts, 'cost')), rows
