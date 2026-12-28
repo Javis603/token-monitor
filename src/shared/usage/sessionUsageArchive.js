@@ -197,9 +197,6 @@ function normalizeSessionUsageArchive(value) {
       const fork = sessionKey('antigravity', rawEntry.supersededBy.slice('antigravity:'.length));
       if (fork) entry.supersededBy = fork;
     }
-    if (entry.client !== 'claude' && rawEntry.supersededBy === `claude:${entry.sessionId}`) {
-      entry.supersededBy = rawEntry.supersededBy;
-    }
     const key = `${entry.client}:${entry.sessionId}`;
     const previous = normalized.sessions[key];
     if (!previous) normalized.sessions[key] = entry;
@@ -344,24 +341,6 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
     ? (options.canonicalSummary === true
       ? deviceRecord.periods?.today || deviceRecord.today || {}
       : periodFor(deviceRecord, 'today')) : null;
-  // A matching ID across products alone is not evidence. Require the raw
-  // mirror scan to predict this exact legacy key, and retain any live peer.
-  if (fullScan && deviceRecord.ccMirrorAliases instanceof Map) {
-    for (const [key, id] of deviceRecord.ccMirrorAliases) {
-      const entry = archive.sessions[key];
-      const replacement = `claude:${id}`;
-      // Link only on the first Claude capture. If both identities were
-      // already archived, losing a real peer later must not hide its history.
-      if (!entry || entry.supersededBy || archive.sessions[replacement]
-        || liveKeys.has(key) || !liveKeys.has(replacement)
-        || Date.parse(entry.capturedAt) > captureTime) continue;
-      const prior = entry.periods.allTime;
-      const current = allTime.sessions[replacement];
-      if (!current || (prior?.startedAt && current.startedAt && prior.startedAt !== current.startedAt)) continue;
-      entry.supersededBy = replacement;
-      changedKeys.add(key);
-    }
-  }
   // Resolve forks before capture, so a watch tick can save the parent's earlier
   // days once Today belongs to the fork.
   for (const [id, fork] of antigravityForkParents(archive, deviceRecord, options)) {
@@ -438,8 +417,7 @@ function updateSessionUsageArchive(existingArchive, deviceRecord, capturedAt = n
         if (entry.supersededBy?.startsWith('omp:')) delete entry.supersededBy;
         changedKeys.add(archiveKey);
       }
-      if (hasUsage && entry.supersededBy && (entry.client === 'antigravity' || entry.supersededBy.startsWith('claude:'))
-        && (fullScan || periodName === 'today')) {
+      if (hasUsage && entry.client === 'antigravity' && entry.supersededBy && (fullScan || periodName === 'today')) {
         delete entry.supersededBy;
         changedKeys.add(archiveKey);
       }

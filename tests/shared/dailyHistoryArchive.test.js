@@ -988,23 +988,6 @@ test('durable archive does not merge a day it never observed', () => {
   assert.equal(Object.keys(day.observations).length, 2);
 });
 
-test('retained CC Mirror rows and a new Claude scan count the same usage once', () => {
-  const date = '2026-07-18';
-  const saved = { days: { [date]: { observations: [
-    { client: 'claude', modelId: 'opus', tokens: 10, messages: 1 },
-    { client: 'cc-mirror/kimi-code', modelId: 'opus', tokens: 20, messages: 2 }
-  ] } } };
-  const restored = historyFrom(graphFromDailyHistoryArchive([], saved));
-  assert.equal(restored.daily[0].perClient.claude.tokens, 30);
-  const archive = captureDailyHistoryArchive(saved, graph(date, [
-    client('claude', 'opus', 10, 1, 1),
-    client('cc-mirror/kimi-code', 'opus', 20, 2, 2)
-  ]));
-  const [day] = historyFrom(graphFromDailyHistoryArchive([], archive)).daily;
-  assert.deepEqual(day.perClient, { claude: { tokens: 30, cost: 3, messages: 3, unclassifiedTokens: 0 } });
-  assert.equal(day.tokens, day.perModel.opus.tokens);
-});
-
 test('durable archive canonicalizes antigravity-cli into antigravity before identity and reconstruction', () => {
   const archive = captureDailyHistoryArchive({}, graph('2026-07-18', [
     client('antigravity', 'gemini-3.8-flash', 10, 1, 1),

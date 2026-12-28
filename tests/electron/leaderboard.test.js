@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const test = require('node:test');
-const { deviceSource, markSent, planUpload } = require('../../src/electron/leaderboard/payload.mts');
+const { buildDay, deviceSource, markSent, planUpload } = require('../../src/electron/leaderboard/payload.mts');
 const { createLeaderboardService } = require('../../src/electron/leaderboard/service.mts');
 const { ORIGIN, createService, load } = require('../helpers/leaderboard');
 
@@ -364,6 +364,18 @@ test('an internal model name goes out as the public model only when that explain
   assert.deepEqual(days.find(({ date }) => date === day.date).models, daily[1].models);
   assert.deepEqual(Object.keys(days.find(({ date }) => date === synced.date).models), ['gemini-4-neon']);
   assert.deepEqual(store.lookups, ['gemini-4-neon-control', 'acme-review', 'acme-llm', 'acme-bot'], 'once per unknown name with a cost');
+});
+
+test('leaderboard groups CC Mirror variants without guessing from product names or changing device history', () => {
+  const ids = ['cc-mirror/kimi-code', 'cc-mirror/codex.test', 'cc-mirror-demo', 'kimi', 'codex',
+    'antigravity-extension', 'private-claude-proxy', 'cc-mirror/'];
+  const day = historyDay('2026-09-01', ids.length * 100);
+  day.perClient = Object.fromEntries(ids.map(id => [id, { tokens: 100, messages: 1, ...PARTS }]));
+  const original = structuredClone(day);
+  const { tools } = buildDay(day, model => model);
+  assert.deepEqual(Object.fromEntries(Object.entries(tools).map(([id, row]) => [id, row[0]])),
+    { claude: 300, kimi: 100, codex: 100, antigravity: 100, other: 200 });
+  assert.deepEqual(day, original);
 });
 
 test('startup replaces a previously uploaded other row when device history still has the tool IDs', async (t) => {

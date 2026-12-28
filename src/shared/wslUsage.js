@@ -173,7 +173,7 @@ async function collectWslUsage(options = {}, deps = {}) {
       const periods = {
         today: extractUsageFromTokscale(todayJson),
         month: extractUsageFromTokscale(monthJson),
-        allTime: extractUsageFromTokscale(allTimeJson, options.ccMirrorAliases)
+        allTime: extractUsageFromTokscale(allTimeJson)
       };
       if (typeof decoratePeriods === 'function') decoratePeriods(periods, home);
       bundle.today = mergePeriods(bundle.today, periods.today);

@@ -50,11 +50,10 @@ test('configFingerprint normalizes clients and includes allTimeSince and project
   const b = configFingerprint('claude,codex', '2024-01-01');
   // whitespace-normalised to the same value
   assert.equal(a, b, 'whitespace should be normalized');
-  assert.match(a, /^claude,codex\|2024-01-01\|projects:on\|ccMirror:1\|pricing:[0-9a-f]{64}$/);
+  assert.match(a, /^claude,codex\|2024-01-01\|projects:on\|pricing:[0-9a-f]{64}$/);
 
   const c = configFingerprint('claude', '2024-01-01');
   assert.notEqual(a, c, 'different clients should differ');
-  assert.doesNotMatch(configFingerprint('codex', '2024-01-01'), /ccMirror/);
 
   const d = configFingerprint('claude,codex', '2024-06-01');
   assert.notEqual(a, d, 'different allTimeSince should differ');
@@ -81,14 +80,14 @@ test('configFingerprint handles undefined and empty clients', () => {
   assert.equal(b, `|2024-01-01|projects:on|pricing:${pricingFingerprint()}`, 'empty clients should produce same as undefined');
 
   const c = configFingerprint('claude', undefined);
-  assert.match(c, /\|undefined\|projects:on\|ccMirror:1\|pricing:[0-9a-f]{64}$/, 'undefined allTimeSince produces string "undefined"');
+  assert.match(c, /\|undefined\|projects:on\|pricing:[0-9a-f]{64}$/, 'undefined allTimeSince produces string "undefined"');
 });
 
 test('configFingerprint invalidates the anchor when a custom scan path changes', () => {
   const scanPath = process.platform === 'win32' ? 'C:\\tmp\\claude-alt' : '/tmp/claude-alt';
   const other = process.platform === 'win32' ? 'C:\\tmp\\claude-other' : '/tmp/claude-other';
   const none = configFingerprint('claude', '2024-01-01', true);
-  // Empty custom paths do not invalidate an otherwise current anchor.
+  // No custom paths keeps the legacy fingerprint, so existing anchors stay valid on upgrade.
   assert.equal(configFingerprint('claude', '2024-01-01', true, {}), none);
   assert.equal(configFingerprint('claude', '2024-01-01', true, null), none);
   assert.equal(configFingerprint('claude', '2024-01-01', true, { claude: [] }), none);

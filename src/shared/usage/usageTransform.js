@@ -160,7 +160,6 @@ function createUsageTransform(options = {}) {
           shareSessions: live
         }), archive, archiveOptions);
     delete visibleSummary.sessionUsageArchiveFullScan;
-    delete visibleSummary.ccMirrorAliases;
     projectDailySessionPeriods(days, visibleSummary,
       settings.sessionUsageArchiveEnabled === false ? null : archive,
       { ...archiveOptions, projectsEnabled: settings.projectsEnabled });

@@ -297,10 +297,7 @@ function emptyPeriod() {
 }
 
 function normalizeClientName(value) {
-  return clientFromLabel(normalizeTokscaleClientName(value));
-}
-
-function clientFromLabel(raw) {
+  const raw = normalizeTokscaleClientName(value);
   if (!raw) return null;
   if (raw.includes('claude')) return 'claude';
   if (raw.includes('codex')) return 'codex';
@@ -1168,13 +1165,13 @@ function normalizePeriod(input, options = {}) {
             + asNumber(period.clientCacheWrites[key])
             + asNumber(period.clientOutputs[key])
         );
-        // Explicit counts belong to each alias. The inferred remainder
-        // already includes every alias folded into this client so far.
-        const remaining = period.clients[key] - known;
-        const unclassified = hasOwn(input, 'clientUnclassifiedTokens')
-          ? Math.min(remaining, (period.clientUnclassifiedTokens[key] || 0)
-            + Math.max(0, Math.round(asNumber(input.clientUnclassifiedTokens?.[client]))))
-          : (period.capabilities.tokenComponents ? 0 : remaining);
+        const hasExplicitUnclassified = hasOwn(input, 'clientUnclassifiedTokens');
+        const unclassified = Math.min(
+          period.clients[key] - known,
+          Math.max(0, Math.round(asNumber(hasExplicitUnclassified
+            ? input.clientUnclassifiedTokens?.[client]
+            : (period.capabilities.tokenComponents ? 0 : period.clients[key] - known))))
+        );
         if (unclassified > 0) period.clientUnclassifiedTokens[key] = unclassified;
       }
     }
@@ -1373,7 +1370,6 @@ function addUsageRowToPeriod(period, row, detectedClient = detectClient(row)) {
   }
   const session = sessionFromRow(row);
   if (session) addSession(period, session);
-  return session;
 }
 
 function fallbackUsagePeriod(json) {
@@ -1396,7 +1392,7 @@ function fallbackUsagePeriod(json) {
 // the public period (month/allTime scans) pass `partitions: false` so they do not
 // allocate a second full set of session rows that is dropped immediately.
 function extractUsageBundleFromTokscale(json, options = {}) {
-  if (options.partitions === false) return { period: extractUsageFromTokscale(json, options.ccMirrorAliases) };
+  if (options.partitions === false) return { period: extractUsageFromTokscale(json) };
   const rows = [];
   collectUsageRows(json, rows);
   if (rows.length === 0 && json && typeof json === 'object') {
@@ -1415,23 +1411,12 @@ function extractUsageBundleFromTokscale(json, options = {}) {
   return { period, byClient };
 }
 
-function extractUsageFromTokscale(json, ccMirrorAliases) {
+function extractUsageFromTokscale(json) {
   const rows = [];
   collectUsageRows(json, rows);
   if (rows.length === 0 && json && typeof json === 'object') return fallbackUsagePeriod(json);
   const period = emptyPeriod();
-  for (const row of rows) {
-    const session = addUsageRowToPeriod(period, row);
-    // Before CC Mirror had an explicit mapping, the product-name matcher
-    // ran on the entire variant. Keep only the former identity, locally.
-    if (ccMirrorAliases && session?.client === 'claude' && typeof row.client === 'string'
-      && row.client.startsWith('cc-mirror/') && normalizeTokscaleClientName(row.client) === 'claude') {
-      const legacy = clientFromLabel(row.client.toLowerCase());
-      if (legacy !== 'claude' && !legacy.startsWith('cc-mirror-')) {
-        ccMirrorAliases.set(sessionKey(legacy, session.sessionId), session.sessionId);
-      }
-    }
-  }
+  for (const row of rows) addUsageRowToPeriod(period, row);
   return period;
 }
 

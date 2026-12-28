@@ -1099,11 +1099,10 @@ async function collectUsageOnce(options) {
   const cursorSnapshot = options.cursorSnapshot;
   const withoutCursor = (value) => normalizeClientsCsv(value).split(',').filter(client => client !== 'cursor').join(',');
   const cursorReports = new WeakMap();
-  const ccMirrorAliases = new Map();
-  const extractScanBundle = (json, { partitions = true, ccMirrorAliases } = {}) => {
+  const extractScanBundle = (json, { partitions = true } = {}) => {
     const cursor = cursorReports.get(json);
-    if (!cursor) return extractUsageBundleFromTokscale(json, { partitions, ccMirrorAliases });
-    const native = extractUsageBundleFromTokscale(json.native, { partitions, ccMirrorAliases });
+    if (!cursor) return extractUsageBundleFromTokscale(json, { partitions });
+    const native = extractUsageBundleFromTokscale(json.native, { partitions });
     const remote = extractUsageBundleFromTokscale(cursor, { partitions });
     if (!partitions) return { period: mergePeriods(native.period, remote.period) };
     const byClient = { ...native.byClient };
@@ -1425,7 +1424,7 @@ async function collectUsageOnce(options) {
         month = extractScanBundle(windowed.month, { partitions: false }).period;
         if (typeof options.onProgress === 'function') decorateLocalPeriods({ today, month });
         emitProgress({ today, month });
-        allTime = extractScanBundle(windowed.allTime, { partitions: false, ccMirrorAliases }).period;
+        allTime = extractScanBundle(windowed.allTime, { partitions: false }).period;
         if (windowed.daysComplete) {
           nativeDays = {};
           for (const [key, json] of Object.entries(windowed.days)) {
@@ -1449,7 +1448,7 @@ async function collectUsageOnce(options) {
         emitProgress({ today, month });
         const allTimeJson = await runTokscaleFn({ clients: normalizedClients, flags: ['--since', allTimeSince], commandTimeoutMs: allTimeTimeoutMs, signal: options.signal });
         throwIfAborted(options.signal);
-        allTime = extractScanBundle(allTimeJson, { partitions: false, ccMirrorAliases }).period;
+        allTime = extractScanBundle(allTimeJson, { partitions: false }).period;
       }
     }
     if (antigravityScanned && trackedClientSet.has('antigravity') && options.onAnchorComputed) {
@@ -1614,7 +1613,6 @@ async function collectUsageOnce(options) {
       const wslResult = await collectWsl({
         clients: normalizedClients,
         trackedClients: normalizedClients,
-        ccMirrorAliases,
         allTimeSince,
         commandTimeoutMs,
         allTimeTimeoutMs,
@@ -1631,7 +1629,6 @@ async function collectUsageOnce(options) {
       const wslResult = await collectWsl({
         clients: normalizedClients,
         trackedClients: normalizedClients,
-        ccMirrorAliases,
         allTimeSince,
         commandTimeoutMs,
         allTimeTimeoutMs,
@@ -1779,7 +1776,6 @@ async function collectUsageOnce(options) {
     historyAvailable: options.historyEnabled !== false,
     // Private archive hint: these three report requests finished this tick.
     sessionUsageArchiveFullScan: !anchorUsed,
-    ...(!anchorUsed && ccMirrorAliases.size ? { ccMirrorAliases } : {}),
     today,
     month,
     allTime,
@@ -2255,11 +2251,9 @@ function configFingerprint(clientsCsv, allTimeSince, projectsEnabled = true, cus
   // common case.
   const qoderPart = normalizeClientsCsv(clientsCsv).split(',').includes('qoder')
     ? `|qoder:${clientSourceRoots('qoder', sourceOptions).qoder[0].dir}` : '';
-  // A pre-fix anchor may still contain CC Mirror usage under another client.
-  const claudePart = normalizeClientsCsv(clientsCsv).split(',').includes('claude') ? '|ccMirror:1' : '';
   const scanKey = customScanPathsFingerprint(customScanPaths);
   const scanPart = scanKey ? `|scan:${scanKey}` : '';
-  return `${normalizeClientsCsv(clientsCsv)}|${allTimeSince}|projects:${projectsEnabled !== false ? 'on' : 'off'}${claudePart}${qoderCnProjectsPart}${qoderPart}${scanPart}${sourceRevision}|pricing:${pricingRevision}`;
+  return `${normalizeClientsCsv(clientsCsv)}|${allTimeSince}|projects:${projectsEnabled !== false ? 'on' : 'off'}${qoderCnProjectsPart}${qoderPart}${scanPart}${sourceRevision}|pricing:${pricingRevision}`;
 }
 
 // The one place that decides whether a persisted anchor may be reused, shared by

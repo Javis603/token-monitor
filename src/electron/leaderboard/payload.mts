@@ -99,7 +99,10 @@ export function buildDay(day: HistoryDay, publicModel: PublicModel): Day {
   // Per-device History can retain older IDs even after the Hub has folded
   // them in its aggregate. Only catalog IDs may leave this device.
   for (const [rawTool, value] of Object.entries(day.perClient || {})) {
-    const tool = normalizeTokscaleClientName(rawTool);
+    const id = normalizeTokscaleClientName(rawTool);
+    // Tokscale uses cc-mirror/<variant> and older snapshots used a dash.
+    // The private variant name can mention an unrelated tool.
+    const tool = id && /^cc-mirror[/-][a-z0-9][a-z0-9._-]*$/.test(id) ? 'claude' : id;
     const next = [...row(value), count(value.messages)];
     if (next[0] || next[6]) add(tools, tool && TOOLS.has(tool) ? tool : OTHER, next);
   }

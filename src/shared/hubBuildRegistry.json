@@ -721,10 +721,6 @@
       {
         "revision": 180,
         "buildId": "sha256:df3773b1ebe2c48a724155302bf9dd9652efe38c845454f238c3523b97b2c7bb"
-      },
-      {
-        "revision": 181,
-        "buildId": "sha256:23fb76be7352e0c8bcf83a62d63548fd6bb6b821f2aa8efe54f543debf5b9a0d"
       }
     ],
     "node-hub": [

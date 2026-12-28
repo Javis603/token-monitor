@@ -19,8 +19,6 @@ Claude has independent local-usage/session and account-limits planes. A Claude C
 
 Aggregate tokens and costs come from tokscale. Its source cache preserves observed compacted Claude history even after the original transcript disappears; deleting the transcript alone does not remove that retained usage. Clearing the corresponding Tokscale cache removes its retained copy. The local adapter in `src/shared/providers/claude/sessionMetadata.js` enriches sessions from `CLAUDE_CONFIG_DIR` or `~/.claude`, checking `projects/` before `transcripts/`.
 
-Tokscale's Claude scan also returns `cc-mirror/<variant>`. The variant is a user-defined profile name and can mention another product. Map it to `claude` before matching product names, including when reading older device history for the leaderboard. On the first full scan of a Claude session, its raw CC Mirror variant can identify the former archive key. Link that observation to its replacement only when the former client is absent, the two identities were not already archived together and known start times agree. A shared session ID alone does not prove overlap. Keep variant names out of the archive hint and strip the hint before publication.
-
 Cold scans of transcripts over 2 MiB read widening tail windows and stop once `tailStateIsComplete()` returns true; only titles are then searched for in the earlier part. Any new field the metadata scanner tracks must also be checked there, or a cold read of a large file can silently omit it.
 
 ### Title precedence
