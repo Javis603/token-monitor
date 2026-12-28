@@ -899,7 +899,7 @@ test('fixedRangeUploads enforces size, title, project, and empty-page guards on 
   assert.equal(updatedRow[3].title, '');
   assert.equal(updatedRow[3].preview, undefined);
 
-  // Removing every row from a non-empty page is rejected.
+  // Removing every row from a non-empty page is rejected when totalPages > 0.
   const emptied = uploads.accept('delta-guards', {
     revision: '00000000-0000-4000-8000-000000000006',
     observedAt: nextObservedAt,
@@ -914,4 +914,59 @@ test('fixedRangeUploads enforces size, title, project, and empty-page guards on 
     }
   }, nextDevice, false, published);
   assert.equal(emptied.status, 400);
+
+  // Removing the final rows with a valid zero-page publication index succeeds.
+  const { ranges: emptyRanges } = encodeFixedRangeSnapshot({
+    ...record,
+    nativeRanges: { yesterday: { totalTokens: 0 } }
+  }, {});
+  const emptiedZeroPages = uploads.accept('delta-guards', {
+    revision: '00000000-0000-4000-8000-000000000007',
+    observedAt: nextObservedAt,
+    page: 0,
+    totalPages: 0,
+    ranges: emptyRanges,
+    delta: {
+      baseRevision: rev1,
+      basePage: 0,
+      upsert: [],
+      remove: published.pages[0].map(row => JSON.stringify([row[0], row[1], row[2]]))
+    }
+  }, nextDevice, false, published);
+  assert.equal(emptiedZeroPages.status, 200);
+  assert.equal(emptiedZeroPages.complete, true);
+  assert.deepEqual(emptiedZeroPages.snapshot.pages, []);
+
+  // Oversized stored normalized base rows are rejected on empty and removal-only deltas.
+  const oversizedBaseRows = [
+    ...published.pages[0],
+    ['yesterday', 'sessions', 'claude:huge', {
+      client: 'claude', sessionId: 'huge', totalTokens: 1, title: 'x'.repeat(FIXED_RANGE_PAGE_BYTES)
+    }]
+  ];
+  const oversizedPublished = { ...published, pages: [oversizedBaseRows] };
+  const oversizedEmptyDelta = uploads.accept('delta-guards', {
+    revision: '00000000-0000-4000-8000-000000000008',
+    observedAt: nextObservedAt,
+    page: 0,
+    totalPages: 1,
+    ranges,
+    delta: { baseRevision: rev1, basePage: 0, upsert: [], remove: [] }
+  }, nextDevice, false, oversizedPublished);
+  assert.equal(oversizedEmptyDelta.status, 400);
+
+  const oversizedRemoveDelta = uploads.accept('delta-guards', {
+    revision: '00000000-0000-4000-8000-000000000009',
+    observedAt: nextObservedAt,
+    page: 0,
+    totalPages: 1,
+    ranges,
+    delta: {
+      baseRevision: rev1,
+      basePage: 0,
+      upsert: [],
+      remove: [JSON.stringify([published.pages[0][0][0], published.pages[0][0][1], published.pages[0][0][2]])]
+    }
+  }, nextDevice, false, oversizedPublished);
+  assert.equal(oversizedRemoveDelta.status, 400);
 });

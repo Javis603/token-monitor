@@ -90,7 +90,9 @@ function canReuseAdmittedBaseRows(baseRows, projectsEnabled) {
  */
 function admitFixedRangePageDelta(delta, baseRows, { preserveSessionTitles, projectsEnabled }) {
   if (!Array.isArray(delta.upsert) || !Array.isArray(delta.remove)) return null;
-  if (!delta.upsert.length && !delta.remove.length) return baseRows;
+  if (!delta.upsert.length && !delta.remove.length) {
+    return encoder.encode(JSON.stringify(baseRows)).byteLength <= FIXED_RANGE_PAGE_BYTES ? baseRows : null;
+  }
   const rows = new Map(baseRows.map(row => [fixedRangeRowKey(row), row]));
   for (const key of delta.remove) {
     if (typeof key !== 'string' || !rows.delete(key)) return null;
@@ -108,9 +110,9 @@ function admitFixedRangePageDelta(delta, baseRows, { preserveSessionTitles, proj
     upserts.push([key, detail]);
   }
   const combined = [...rows.values()].sort(compareFixedRangeRows);
-  if (!combined.length) return null;
+  if (!combined.length) return [];
+  if (encoder.encode(JSON.stringify(combined)).byteLength > FIXED_RANGE_PAGE_BYTES) return null;
   if (upserts.length) {
-    if (encoder.encode(JSON.stringify(combined)).byteLength > FIXED_RANGE_PAGE_BYTES) return null;
     for (const [key, rawRow] of upserts) {
       const admitted = admitFixedRangeRow(rawRow, { preserveSessionTitles, projectsEnabled });
       if (!admitted) return null;
@@ -242,7 +244,9 @@ function createFixedRangeUploads() {
     }
     const admitPage = (/** @type {number} */ totalPages) => {
       if (admittedDeltaPage !== undefined) {
-        return totalPages === 0 ? (admittedDeltaPage.length === 0 ? [] : null) : admittedDeltaPage;
+        return totalPages === 0
+          ? (admittedDeltaPage.length === 0 ? [] : null)
+          : (admittedDeltaPage.length > 0 ? admittedDeltaPage : null);
       }
       if (totalPages === 0) return Array.isArray(rowsInput) && rowsInput.length === 0 ? [] : null;
       return admitFixedRangePage(rowsInput, { projectsEnabled, preserveSessionTitles });
