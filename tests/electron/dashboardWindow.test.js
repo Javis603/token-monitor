@@ -3963,6 +3963,7 @@ test('dashboard Trends and device selector recover to All Devices when selected 
       tooltip: { matches: () => false, classList: { contains: () => true } }
     },
     modelApi: dashboardModel,
+    heightMotion: { capture() {} },
     charts,
     deviceRateTracker: { getSample: () => null },
     rateHistory: { getSamples: () => [] },
@@ -5681,13 +5682,19 @@ test('Live Flow configures sync/stagger flowMode and applies workspace-gradient 
   assert.match(html, /<select id="dashFlowMode">[\s\S]*?<option value="sync"[^>]*>[\s\S]*?<option value="stagger"[^>]*>/);
 });
 
-test('returning to Live Flow requests clock sync even when its topology is retained', () => {
+function activityRenderFixture() {
   let hidden = true;
   const reveals = [];
+  const card = () => ({ classList: { toggle() {}, contains: () => false } });
   const context = {
+    heightMotion: { capture() {} },
+    window: { matchMedia: () => ({ matches: false }), TokenMonitorSubscriptionUi: { reveal() {} } },
+    topologyMotion: null,
+    topologyMotionApi: require('../../src/electron/renderer/dashboard/topologyMotion'),
     state: { stageView: 'flow', settings: { dashboardShowVelocity: false, dashboardShowQuotas: false } },
     lastRenderedTab: 'activity',
     els: {
+      heroBand: card(), visualBand: card(), velocity: card(), quotasCard: card(), lowerCards: [],
       topology: { classList: {
         contains: () => hidden,
         toggle(_name, value) { hidden = value; }
@@ -5707,12 +5714,57 @@ test('returning to Live Flow requests clock sync even when its topology is retai
       reveals.push(revealed);
     }
   };
-  const renderActivity = dashboardFunction('renderActivity', '\nfunction drawerStatGrid(', context);
+  return { context, reveals, renderActivity: dashboardFunction('renderActivity', '\nfunction drawerStatGrid(', context) };
+}
+
+test('returning to Live Flow requests clock sync even when its topology is retained', () => {
+  const { context, reveals, renderActivity } = activityRenderFixture();
   renderActivity({});
   renderActivity({});
   context.lastRenderedTab = 'trends';
   renderActivity({});
   assert.deepEqual(reveals, [true, false, true]);
+});
+
+test('Dashboard stage switches glide from the visible height, including a quick reversal', () => {
+  const { context, renderActivity } = activityRenderFixture();
+  const heights = { flow: 637, '2d': 212, '3d': 383 };
+  const played = [];
+  let drawn = null;
+  context.els.activityCol = {
+    dataset: {},
+    setAttribute(_key, value) { this.dataset.stage = value; },
+    getBoundingClientRect() { return { height: drawn ?? heights[this.dataset.stage] }; },
+    animate(frames, options) {
+      played.push({ frames, options });
+      return { cancel() { drawn = null; } };
+    }
+  };
+  Object.assign(context, {
+    document: { hidden: false }, prefersReducedMotion: () => false,
+    renderTopologyToggle() {}, todayKey: () => '2026-12-01', modelApi: {},
+    ensureSkylineController: () => null, renderHeatLegend() {}, setHeatmapMarkup() {}, animateHeatmapEntry() {}
+  });
+  context.els.heatmap = { classList: { add() {}, remove() {}, contains: () => false } };
+  context.charts.computeHeatmapIntensities = () => [];
+  context.charts.contribHeatmap = () => ({ cells: [] });
+  context.state.motion = 'update';
+  const show = stage => { context.state.stageView = stage; renderActivity({}); };
+  show('flow');
+  show('2d');
+  drawn = 420;
+  show('flow');
+  show('flow');
+  show('3d');
+  context.prefersReducedMotion = () => true;
+  show('flow');
+  assert.deepEqual(played.map(({ frames }) => Array.from(frames, f => f.height)), [
+    ['637px', '212px'], ['420px', '637px'], ['637px', '383px']
+  ]);
+  for (const { frames, options } of played) {
+    assert.equal(options, context.topologyMotionApi.GLIDE);
+    assert.ok(frames.every(f => f.minHeight === '0px' && f.overflowY === 'clip'));
+  }
 });
 
 test('re-enabling motion while Live Flow stays mounted resyncs card sweeps even with unchanged rails', () => {

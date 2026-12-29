@@ -1056,6 +1056,7 @@ html.native-high-contrast .dash-stage {
   flex-direction: column;
   /* While the frame still grows towards its content, only the bottom waits outside. */
   justify-content: safe center;
+  overflow-y: clip;
   background: transparent;
   border: none;
 }
@@ -3504,8 +3505,13 @@ body.flat .dash-drawer {
 
 /* Responsive Stacking at Narrow Widths */
 @media (max-width: 960px) {
+  /* A grid track stops shrinking at zero, leaving the 14px gap to snap
+     shut. Flex lets the folding card take that gap with it. */
   .dash-hero-band,
-  .dash-visual-band,
+  .dash-visual-band {
+    display: flex;
+    flex-direction: column;
+  }
   .dash-lower-band {
     grid-template-columns: minmax(0, 1fr);
   }
