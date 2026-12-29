@@ -123,7 +123,6 @@ async function store(db, key, upload, now) {
   const oldBefore = addDays(today, -OLD_DAY);
   let growth = 0;
   for (const [source, days] of sources) {
-    const known = new Set(rows.filter(row => row.source === source).map(row => row.month));
     for (const [date, day] of days) {
       const month = date.slice(0, 7);
       const dayOfMonth = date.slice(8);
@@ -137,7 +136,7 @@ async function store(db, key, upload, now) {
       changedRows.add(row);
       changedDates.add(date);
       growth += tokensOf(day) - tokensOf(before);
-      if (known.has(month) && date < oldBefore) {
+      if (before && date < oldBefore) {
         rewritten.before += tokensOf(before);
         rewritten.after += tokensOf(day);
       }

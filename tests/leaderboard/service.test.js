@@ -1402,6 +1402,44 @@ test('a surge must exceed both 5B and 20 times the median of preceding active da
   assert.equal(await send(usage(6e9 + 10)), 'review');
 });
 
+test('backfilling missing days in a known month counts usage without a rewrite hold', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const days = Array.from({ length: 25 }, (_, i) => usage(2.26e9, `2026-11-${String(i + 1).padStart(2, '0')}`));
+  await service.upload(key, [source(A, usage(2e9, '2026-11-30'))]);
+  service.advance(300);
+  const result = await service.upload(key, [source(A, ...days)]);
+  assert.equal(result.body.status, 'ok');
+  assert.equal((await board(service, 'period=all')).rows[0].tokens, 58.5e9);
+
+  // The newly stored days are now subject to the same checks as any other day.
+  service.advance(300);
+  await service.upload(key, [source(A, usage(9e9, days[0].date), usage(4e9, '2026-11-26'))]);
+  assert.deepEqual((await service.call('GET', '/v1/me', { key })).body.reasons, [`rewrite:${TODAY}:1`]);
+});
+
+test('a missing day in an existing month can still trigger a surge review', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const past = Array.from({ length: 7 }, (_, i) => usage(1e8, `2026-11-0${i + 1}`));
+  await service.upload(key, [source(A, ...past)]);
+  service.advance(300);
+  await service.upload(key, [source(A, usage(9e9, '2026-11-08'))]);
+  assert.deepEqual((await service.call('GET', '/v1/me', { key })).body.reasons, ['surge:2026-11-08:1']);
+});
+
+test('restoring a large drop on existing days still requires review', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const send = async tokens => service.upload(key, [source(A, usage(tokens, '2026-11-01'))]);
+  await send(38.05e9);
+  service.advance(300);
+  assert.equal((await send(1e9)).body.status, 'ok');
+  service.advance(300);
+  await send(38.08e9);
+  assert.deepEqual((await service.call('GET', '/v1/me', { key })).body.reasons, [`rewrite:${TODAY}:4`]);
+});
+
 test('a sudden jump and rewritten old days are both held for review', async (t) => {
   const service = await createService(t);
   const normal = Array.from({ length: 10 }, (_, index) => usage(1e8, `2026-12-${String(index + 1).padStart(2, '0')}`));
@@ -1417,7 +1455,7 @@ test('a sudden jump and rewritten old days are both held for review', async (t) 
   await service.upload(bob, [source(B, ...normal.map(item => usage(1e9, item.date)))]);
   assert.deepEqual((await service.call('GET', '/v1/me', { key: bob })).body.reasons, [`rewrite:${TODAY}:1`]);
   assert.match((await service.review(1)).opened.text, /用了 9B，約為平日 100M 的 90 倍/);
-  assert.match((await service.review(2)).opened.text, /舊紀錄增加超過一倍/);
+  assert.match((await service.review(2)).opened.text, /這次上傳改動了超過 7 天的舊紀錄，這些紀錄的合計用量超過原來的兩倍/);
 });
 
 test('leaving removes every stored trace', async (t) => {

@@ -66,6 +66,8 @@ The checks in `src/review.js` hold back accounts with unusual usage. Open `<serv
 
 The surge check and the review page compare each day with the median of up to 30 previous days with positive token usage. At least seven such days are required. A surge must exceed both 5 billion tokens and 20 times that median. The page uses the latest records, which may include corrections made after the review began.
 
+The rewrite check compares the combined usage of records changed by one upload that are more than seven days old and already stored for the same device and date. Filling in missing days still counts toward usage and the other review checks.
+
 Approving clears the reasons on the page. A new unusual day can hold the account again, and so can an approved one that doubles.
 
 For a Discord message when someone is held back, create a webhook in a private channel (**Edit Channel > Integrations > Webhooks**) and store its address with `npx wrangler secret put DISCORD_WEBHOOK_URL`. Anyone with that address can post in the channel, so it never goes in the code. If it leaks, delete the webhook in Discord and store a new one.
