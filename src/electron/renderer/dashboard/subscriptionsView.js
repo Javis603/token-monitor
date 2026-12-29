@@ -760,7 +760,6 @@
       // The picked day's highlight is a state change and lands at once.
       const listKey = viewState.calendarDay && byDay.has(viewState.calendarDay) ? viewState.calendarDay : '';
       const previous = { month: view.calendarMonthShown, list: view.calendarListKey, card: view.calendarCardEl };
-      const fromHeight = previous.card?.isConnected ? previous.card.getBoundingClientRect().height : 0;
       // A redraw that shows the same list keeps where it was scrolled to.
       const scrollTop = previous.list === listKey ? previous.card?.querySelector('.dash-subs-calendar-list')?.scrollTop || 0 : 0;
       if (scrollTop) queueMicrotask(() => { body.scrollTop = scrollTop; });
@@ -778,15 +777,6 @@
         if (previous.list !== listKey) {
           for (const node of [listHead, body]) node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
         }
-        // Measured once the card is in place, before it paints.
-        queueMicrotask(() => {
-          if (!card.isConnected || !fromHeight) return;
-          const toHeight = card.getBoundingClientRect().height;
-          if (Math.abs(toHeight - fromHeight) < 1) return;
-          card.style.overflow = 'hidden';
-          card.animate([{ height: `${fromHeight}px` }, { height: `${toHeight}px` }], { duration: 250, easing: 'cubic-bezier(0.4, 0, 0.2, 1)' })
-            .finished.catch(() => {}).finally(() => { card.style.overflow = ''; });
-        });
       }
       return card;
     }
@@ -1039,6 +1029,7 @@
       // Most controls are rebuilt, and pushes redraw the pane every few seconds
       // while tokens are being used; the keyboard stays where it was.
       const focus = focusedControl(container);
+      const settle = !entry && view.top ? deps.heightMotion?.capture(view.calendarCardEl) : null;
       if (entry && view.chart) {
         view.chart.drawn = false;
         view.chartMotion = true;
@@ -1151,6 +1142,7 @@
       placeChildren(container, [...nodes, view.top, view.catalog]);
       restoreFocus(container, focus);
       drawChart({ animate: view.chartMotion });
+      settle?.(view.calendarCardEl);
       view.chartMotion = false;
     }
 

@@ -88,7 +88,14 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     minimize: () => ipcRenderer.send('dashboard:minimize'),
     close: () => ipcRenderer.send('dashboard:close'),
     copyImage: (dataUrl) => ipcRenderer.invoke('dashboard:copyImage', dataUrl),
-    saveImage: (payload) => ipcRenderer.invoke('dashboard:saveImage', payload)
+    saveImage: (payload) => ipcRenderer.invoke('dashboard:saveImage', payload),
+    saveVideo: (payload) => ipcRenderer.invoke('dashboard:saveVideo', payload),
+    cancelVideo: () => ipcRenderer.invoke('dashboard:cancelVideo'),
+    onVideoProgress: (callback) => {
+      const listener = (_event, payload) => { try { callback(payload); } catch (_) {} };
+      ipcRenderer.on('dashboard:videoProgress', listener);
+      return () => ipcRenderer.removeListener('dashboard:videoProgress', listener);
+    }
   },
   widgetInvite: {
     due: () => ipcRenderer.invoke('widgetInvite:due'),
