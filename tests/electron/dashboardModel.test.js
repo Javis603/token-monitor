@@ -3391,6 +3391,19 @@ test('Live Flow keeps a conversation in place under a new usage row, and its two
   assert.equal(hubs(900, 10), 'a app b', 'usage does not swap workspaces of one session');
 });
 
+test('Live Flow keeps a continuing subagent and two rows of one conversation in place', () => {
+  const child = { in: 'repo-p', parentSessionId: 'p' };
+  const thread = { ...child, t3ThreadId: 'thread-x' };
+  let draw = flowDrawer();
+  assert.equal(draw([['p', 'running', 5], ['y', 'running', 1, child], ['x', 'running', 9, thread]]).subagents, 'y x');
+  assert.equal(draw([['p', 'running', 5], ['y', 'running', 1, child], ['x2', 'running', 9, thread]]).subagents, 'y x2');
+  // Rows of one thread that name different parents stay cards of their own.
+  const rows = (m, n) => [['m', 'running', m, { t3ThreadId: 't', parentSessionId: 'gone-1' }], ['n', 'running', n, { t3ThreadId: 't', parentSessionId: 'gone-2' }]];
+  draw = flowDrawer();
+  assert.equal(draw(rows(1, 9)).sessions, 'm n');
+  assert.equal(draw(rows(9, 1)).sessions, 'm n');
+});
+
 test('without sessions, Live Flow puts producing devices first, whatever their speed', () => {
   const devices = (a, b) => model.buildTopologyFlowView(model.buildTopologyGraph({
     sessions: [],

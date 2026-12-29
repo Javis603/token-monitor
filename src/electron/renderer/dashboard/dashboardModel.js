@@ -3060,6 +3060,9 @@
   /** @param {any} ep */
   const flowSubagentRows = (ep) => flowGroupRows(ep).filter((/** @type {any} */ row) => row.groupRole === 'subagent');
 
+  /** @param {any} row */
+  const flowSubagentPlaceKey = (row) => String(row.conversationId || row.key);
+
   /**
    * What a session's place is kept under: its conversation. Its own id changes with its
    * first subagent, and one conversation can go on under a new usage row.
@@ -3083,7 +3086,7 @@
   function flowPlaces(places, endpoints) {
     const cards = endpoints.flatMap((ep) => [
       { key: flowPlaceKey(ep), isActive: ep.isActive },
-      ...flowSubagentRows(ep).map((/** @type {any} */ row) => ({ key: String(row.key), isActive: row.isActive }))
+      ...flowSubagentRows(ep).map((/** @type {any} */ row) => ({ key: flowSubagentPlaceKey(row), isActive: row.isActive }))
     ]);
     const listed = new Set(cards.map((card) => card.key));
     const running = new Set(cards.filter((card) => card.isActive).map((card) => card.key));
@@ -3092,7 +3095,8 @@
   }
 
   /**
-   * Running rows by their place, then the others as they came.
+   * Running rows by their place, then the others as they came. Usage must not swap two rows
+   * of one conversation either.
    *
    * @param {any[]} rows
    * @param {string[]} places
@@ -3102,7 +3106,8 @@
     const placeByKey = new Map(places.map((key, index) => [key, index]));
     return rows
       .map((row) => ({ row, place: (row.isActive ? placeByKey.get(keyOf(row)) : undefined) ?? places.length }))
-      .sort((a, b) => a.place - b.place)
+      .sort((a, b) => a.place - b.place
+        || (a.place < places.length ? String(a.row.id ?? a.row.key).localeCompare(String(b.row.id ?? b.row.key)) : 0))
       .map(({ row }) => row);
   }
 
@@ -3207,7 +3212,7 @@
     const helperOf = (ep, row) => deviceById.get(ep.remoteDeviceIds?.get(row.key)) || null;
     const branching = shownEndpoints.filter((ep) => liveIds.has(ep.id)).map((/** @type {any} */ ep) => ({
       ep,
-      rows: inFlowPlace(flowSubagentRows(ep), places, (row) => String(row.key))
+      rows: inFlowPlace(flowSubagentRows(ep), places, flowSubagentPlaceKey)
     }));
     /** @type {Map<string, { shown: any[], folded: any[] }>} */
     let branchById = new Map();
