@@ -3354,8 +3354,8 @@ test('buildTopologyFlowView keeps its rules on random flows', () => {
 // Draws the same flow over and over, handing each view's places to the next as the Dashboard does.
 function flowDrawer(deviceIds = ['mac', 'pc']) {
   const now = Date.now();
-  let places;
-  return (rows, tokPerSec = {}) => {
+  let previous;
+  return (rows, tokPerSec = {}, { sessionsPending, ...options } = {}) => {
     const sessions = Object.fromEntries(rows.map(([id, state, secondsAgo, { on = 'mac', in: projectLabel = `repo-${id}`, ...extra } = {}]) => [`codex:${id}`, {
       client: 'codex', sessionId: id, title: id, projectLabel, latestModel: 'm', models: { m: 10 }, totalTokens: 10,
       turnEnded: state === 'ended', waitingForInput: state === 'waiting',
@@ -3368,10 +3368,11 @@ function flowDrawer(deviceIds = ['mac', 'pc']) {
         devices: deviceIds.map((deviceId) => ({ deviceId, displayName: deviceId, periods: { today: { totalTokens: 10 } } })),
         periods: { today: { totalTokens: 1000, sessions } }
       },
-      periodKey: 'today', nowMs: now, liveRatesByDevice: tokPerSec
+      periodKey: 'today', nowMs: now, liveRatesByDevice: tokPerSec, sessionsPending,
+      topology: { endedPlaces: previous?.endedPlaces }
     });
-    const view = model.buildTopologyFlowView(topology, { places });
-    places = view.places;
+    const view = model.buildTopologyFlowView(topology, { ...options, places: previous?.places });
+    previous = view;
     return {
       sessions: view.endpoints.map((ep) => ep.title).join(' '),
       hubs: view.hubs.map((hub) => hub.id.replace(/^ws:(repo-)?/, '')).join(' '),
@@ -3395,6 +3396,76 @@ test('Live Flow cards move only when a session starts or stops', () => {
   assert.equal(draw([['a', 'running', 0], ['b', 'running', 9, pc], ['c', 'running', 5, pc]]).sessions, 'c a b', 'and going on with it is a new start');
   assert.equal(draw([['b', 'running', 9, pc], ['c', 'running', 5, pc]]).sessions, 'c b');
   assert.equal(draw([['a', 'running', 0], ['b', 'running', 9, pc], ['c', 'running', 5, pc]]).sessions, 'c a b', 'one a filter left out has not stopped');
+});
+
+test('Live Flow keeps ended sessions in place through late usage and subagent updates', () => {
+  const draw = flowDrawer();
+  const ended = (id, age, extra) => [id, 'ended', age, extra];
+  const child = age => ended('helper', age, { parentSessionId: 'c', in: 'repo-c' });
+  const rows = [ended('a', 5), ended('b', 10, { on: 'pc' }), ended('c', 20), ended('d', 25)];
+  const first = draw([...rows, child(30)]);
+  assert.equal(first.sessions, 'a b c d');
+  assert.deepEqual(draw([...rows, child(1)]), first, 'a late child update must not move its parent, workspace or device');
+  assert.deepEqual(draw([ended('d', 0), ...rows.slice(0, 3), child(1)]), first, 'a second late update cannot promote another card');
+  assert.deepEqual(draw([...rows, child(30)]), first, 'a refresh with the original usage keeps the same order');
+  assert.equal(draw([['b', 'running', 2], rows[0], rows[2], rows[3]]).sessions, 'b a c d');
+  assert.equal(draw([rows[0], ended('b', 1), rows[2], rows[3]]).sessions, 'b a c d', 'a fresh finish leads the ended sessions');
+  assert.equal(draw([rows[0], ['b', 'idle', 1], rows[2], rows[3]]).sessions, 'a c d b', 'idle drops below ended');
+});
+
+test('Live Flow follows ended cards through identity updates, regrouping and partial sync', () => {
+  const draw = flowDrawer();
+  const a = ['a', 'ended', 10];
+  const b = ['b', 'ended', 20];
+  const c = ['c', 'ended', 30];
+  const thread = { t3ThreadId: 'thread-b', on: 'pc' };
+  const newer = ['b', 'ended', 2, thread];
+  const child = ['x', 'ended', 1, { parentSessionId: 'b', on: 'mac' }];
+  assert.equal(draw([a, b, c]).sessions, 'a b c');
+  assert.equal(draw([a, newer, c, child]).sessions, 'a b c', 'late thread and child links keep the same main row');
+  assert.equal(draw([a, ['b2', 'ended', 1, thread], c]).sessions, 'a b2 c', 'a new row can represent the same conversation');
+  assert.equal(draw([a], {}, { sessionsPending: true }).sessions, 'a', 'missing rows are not displayed');
+  assert.equal(draw([a, newer, ['c', 'ended', 0, { nativeSessionId: 'native-c' }]]).sessions, 'a b c');
+});
+
+test('Live Flow keeps the ended order before workspace and session caps and across fold changes', () => {
+  for (const shared of [false, true]) {
+    const draw = flowDrawer();
+    const rows = Array.from({ length: 45 }, (_, i) => [String(i), 'ended', i + 10, shared ? { in: 'one' } : {}]);
+    const first = draw(rows);
+    assert.equal(first.sessions, '0 1 2 3');
+    rows[44][2] = 1;
+    assert.deepEqual(draw(rows), first);
+    assert.equal(draw(rows, {}, { open: true, idleLimit: 4 }).sessions, '0 1 2 3 4 5 6 7');
+    assert.deepEqual(draw(rows), first);
+  }
+});
+
+test('Live Flow does not give a surviving ended card the place of a removed sibling in the same thread', () => {
+  const draw = flowDrawer();
+  const row = (id, age) => [id, 'ended', age, { t3ThreadId: 't', parentSessionId: 'gone-' + id }];
+  const a = ['a', 'ended', 5];
+  assert.equal(draw([row('m', 1), a, row('n', 10)]).sessions, 'm a n');
+  assert.equal(draw([a, row('n', 2)]).sessions, 'a n');
+});
+
+test('Live Flow remembers new and temporarily missing cards across consecutive partial pages', () => {
+  const draw = flowDrawer();
+  const page = (ids, sessionsPending = false) => draw(
+    ids.split('').map((id, i) => [id, 'ended', i + 1]), {}, { sessionsPending }
+  ).sessions;
+  assert.equal(page('ab'), 'a b');
+  assert.equal(page('ca', true), 'c a');
+  assert.equal(page('ac', true), 'c a');
+  assert.equal(page('abc'), 'c a b');
+});
+
+test('Live Flow restores filtered ended sessions by recency without promoting them as new starts', () => {
+  const draw = flowDrawer();
+  const rows = [['a', 'ended', 5], ['b', 'ended', 10, { on: 'pc' }], ['c', 'ended', 20]];
+  assert.equal(draw(rows).sessions, 'a b c');
+  assert.equal(draw([rows[0], rows[2]]).sessions, 'a c');
+  assert.equal(draw(rows).sessions, 'a b c');
 });
 
 test('Live Flow keeps a session in place when it gets subagents, and them in theirs', () => {
