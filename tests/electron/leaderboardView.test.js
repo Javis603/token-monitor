@@ -2088,6 +2088,59 @@ test('retry after a stalled scan refreshes the preview without signing in', asyn
   assert.equal(page.joined, undefined);
 });
 
+test('reopening Join during Retry receives readiness even if the old scan rejects later', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t);
+  const scan = Promise.withResolvers();
+  page.scan = () => scan.promise;
+  const push = history => page.push({ phase: 'out', history, excluded: [], error: '' });
+  push('loading');
+  page.view.openAccount();
+  await page.settle();
+  t.mock.timers.tick(60_000);
+  page.panel.querySelector('.leaderboard-primary').fire('click');
+  page.panel.querySelector('.back-home-button').fire('click');
+  page.view.openAccount();
+  await page.settle();
+  page.preview = () => [{ source: 'laptop', local: true, name: 'Laptop', included: true, tokens: 0, cost: 0, daily: [], modelNames: {} }];
+  push('ready');
+  scan.reject(new Error('old scan failed'));
+  await page.settle();
+  assert.match(page.panel.textContent, /Laptop/);
+  assert.doesNotMatch(page.panel.textContent, /errorUnavailable/);
+  assert.equal(page.panel.querySelector('.leaderboard-primary').disabled, false);
+  assert.equal(page.joined, undefined);
+});
+
+test('a readiness change replaces a failed preview with the disabled history notice', async t => {
+  const page = await openBoard(t);
+  page.preview = async () => { throw new Error('offline'); };
+  page.view.openAccount();
+  await page.settle();
+  assert.match(page.panel.textContent, /errorUnavailable/);
+  page.preview = () => [];
+  page.push({ phase: 'out', history: 'disabled', excluded: [], error: '' });
+  await page.settle();
+  assert.match(page.panel.textContent, /leaderboard.noHistory/);
+});
+
+test('cancelling sign-in retains retry after a history timeout during authorization', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t);
+  const push = (phase, history) => page.push({ phase, history, excluded: [], error: '' });
+  push('out', 'ready');
+  page.preview = () => [{ source: 'laptop', local: true, name: 'Laptop', included: true, tokens: 0, cost: 0, daily: [], modelNames: {} }];
+  page.view.openAccount();
+  await page.settle();
+  push('joining', 'ready');
+  page.preview = () => [];
+  push('joining', 'loading');
+  await page.settle();
+  t.mock.timers.tick(60_000);
+  push('out', 'loading');
+  assert.match(page.panel.querySelector('.leaderboard-primary').textContent, /leaderboard.retry/);
+});
+
 test('joining waits for the devices the page shows, and a failed list is only read again', async (t) => {
   const device = (source, included = true) => ({ source, local: source === 'laptop', name: source, included, tokens: 0, cost: 0, daily: [], modelNames: {} });
   const page = await openBoard(t);

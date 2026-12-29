@@ -437,7 +437,18 @@ test('leaderboard diagnostics only qualify a record from the current collector',
   assert.deepEqual(transitions, ['loading'], 'notify the open join page before the next record');
   deliveries[0].onUpdate(full, 'late');
   assert.equal(state(), 'loading', 'old complete record stays display-only until replacement publishes');
-  deliveries[1].onUpdate(full, 'startup');
+  scan.lastHistoryFailureCode = 'history-graph-failed';
+  deliveries[1].onUpdate({ historyAvailable: true }, 'startup');
+  assert.equal(state(), 'loading', 'a failed replacement must not inherit the previous complete history');
+  assert.equal(context.lastCollectedDevice.history.summary.activeDaysComplete, true, 'display retains the snapshot');
+  scan.lastHistoryFailureCode = null;
+  deliveries[1].onUpdate({ historyAvailable: true }, 'manual');
+  assert.equal(state(), 'ready');
+  assert.equal(context.leaderboardHistoryOptions().localDevice.history, undefined, 'empty scan cannot offer old days');
+  deliveries[1].onUpdate(full, 'manual');
+  assert.equal(context.leaderboardHistoryOptions().localDevice.history.summary.activeDaysComplete, true);
+  deliveries[1].onUpdate({ historyAvailable: true }, 'watch');
+  assert.equal(context.leaderboardHistoryOptions().localDevice.history.summary.activeDaysComplete, true);
   assert.equal(state(), 'ready');
 
   context.usageConfigForMode = () => ({ invalid: true });

@@ -3721,10 +3721,14 @@ function leaderboardHistoryOptions() {
   const options = historyResolverOptions();
   // Display and archive consumers retain the previous collector's record across restarts.
   if (!deviceRuntimeHandle?.hasCurrentUsage()) return { ...options, localDevice: null };
-  if (options.localDevice && options.localDevice === lastCollectedDevice && options.localDevice.history === undefined) {
-    return { ...options, historyScan: latestUsageHost?.getDiagnostics() };
-  }
-  return options;
+  if (deviceRuntimeHandle.hasCurrentHistory()) return options;
+  // A successful empty scan may qualify this computer, never the previous collector's days.
+  if (!options.localDevice || options.localDevice !== lastCollectedDevice) return { ...options, localDevice: null };
+  return {
+    ...options,
+    localDevice: { ...options.localDevice, history: undefined },
+    historyScan: latestUsageHost?.getDiagnostics()
+  };
 }
 
 function getCompleteHistory() {

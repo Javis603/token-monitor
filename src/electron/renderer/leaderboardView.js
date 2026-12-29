@@ -1756,7 +1756,7 @@
     async function retryPreview() {
       const asked = previews;
       if (status.history === 'loading') {
-        const result = await api.scanFullUsage();
+        const result = await api.scanFullUsage().catch(() => 'failed');
         if (asked !== previews) return;
         if (result !== 'done' && status.history === 'loading') {
           failure = 'periodRange.historyUnavailable';
@@ -1940,7 +1940,9 @@
       if (changed && (status.available || boards.get(boardKey())?.rows)) {
         clearBoards();
       }
-      if (changed) failure = '';
+      const previewSettled = devices !== null || Boolean(failure);
+      // Cancelling OAuth must not erase a scan timeout on the waiting join page.
+      if (changed && !(page === 'join' && status.phase === 'joining' && !devices?.length)) failure = '';
       const uploaded = next.lastUploadAt !== status.lastUploadAt;
       const historyChanged = next.history !== status.history;
       status = next;
@@ -1952,9 +1954,8 @@
         if (!joined && scope === 'near') scope = 'all';
         open('board');
       }
-      if (historyChanged && shown && from === 'join' && !joined && devices && (!busy || devices.length)) {
-        // Drop stale rows immediately but keep the relay choices. A manual retry
-        // with no rows already reads the preview when its scan finishes.
+      if (historyChanged && shown && from === 'join' && !joined && previewSettled) {
+        // Refresh failed and empty previews too. An in-flight read checks history on return.
         devices = null;
         failure = '';
         void loadDevices();
