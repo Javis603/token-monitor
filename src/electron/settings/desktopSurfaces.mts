@@ -77,7 +77,7 @@ function withoutBottomEdge(saved: DockInput): DockInput {
 
 export function normalizeEdgeDockPreferences(saved: DockInput, edits?: DockInput, platform: string = process.platform) {
   const current = edits || platform === 'darwin' ? saved : withoutBottomEdge(saved);
-  const patch = edits ?? {};
+  const patch = edits?.edgeDockSide === 'bottom' && platform !== 'darwin' ? { ...edits, edgeDockSide: 'right' } : edits ?? {};
   const allDisplays = parseBoolean(patch.edgeDockAllDisplays ?? current.edgeDockAllDisplays, false);
   const savedSide = current.edgeDockAllDisplaysSide;
   // A null single-screen choice keeps the side but re-docks the window.

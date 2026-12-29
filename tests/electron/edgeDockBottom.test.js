@@ -147,6 +147,18 @@ test('a bottom edge saved on a Mac loads as the right edge elsewhere', () => {
   }
 });
 
+test('an edit cannot save a bottom edge outside macOS', () => {
+  const saved = normalizeEdgeDockPreferences({ edgeDockSide: 'left', edgeDockOffset: 0.6 }, undefined, 'win32');
+  for (const platform of ['win32', 'linux']) {
+    const single = normalizeEdgeDockPreferences(saved, { edgeDockSide: 'bottom' }, platform);
+    assert.deepEqual([single.edgeDockSide, single.edgeDockOffset], ['right', 0.6]);
+    const all = normalizeEdgeDockPreferences(saved, { edgeDockAllDisplays: true, edgeDockSide: 'bottom' }, platform);
+    assert.deepEqual([all.edgeDockSide, all.edgeDockAllDisplaysSide], ['left', 'right']);
+  }
+  const mac = normalizeEdgeDockPreferences(saved, { edgeDockAllDisplays: true, edgeDockSide: 'bottom' }, 'darwin');
+  assert.equal(mac.edgeDockAllDisplaysSide, 'bottom');
+});
+
 test('dragging into the bottom strip docks there, and only where it is offered', () => {
   const drop = (pointer, options = {}) => edgeDockPlacementForDrop({ workArea, displayBounds, pointer, grabOffsetX: 32, grabOffsetY: 60, cellKinds: kinds, bottomEdge: true, ...options });
   const placed = drop({ x: 700, y: 870 });
@@ -170,11 +182,12 @@ test('bottom silhouettes are the right-edge ones with the axes swapped', () => {
 });
 
 test('changing axis resets the offset; changing side or re-docking keeps it', () => {
-  const right = normalizeEdgeDockPreferences({ edgeDockSide: 'right', edgeDockOffset: 0.6 });
-  const bottom = normalizeEdgeDockPreferences(right, { edgeDockSide: 'bottom' });
+  const edit = (current, patch) => normalizeEdgeDockPreferences(current, patch, 'darwin');
+  const right = edit({ edgeDockSide: 'right', edgeDockOffset: 0.6 });
+  const bottom = edit(right, { edgeDockSide: 'bottom' });
   assert.deepEqual([bottom.edgeDockSide, bottom.edgeDockOffset], ['bottom', 1]);
-  assert.equal(normalizeEdgeDockPreferences({ ...bottom, edgeDockOffset: 0.8 }, { edgeDockSide: 'bottom' }).edgeDockOffset, 0.8);
-  assert.equal(normalizeEdgeDockPreferences(bottom, { edgeDockSide: 'left' }).edgeDockOffset, 0.3);
-  assert.equal(normalizeEdgeDockPreferences(right, { edgeDockSide: 'left' }).edgeDockOffset, 0.6);
+  assert.equal(edit({ ...bottom, edgeDockOffset: 0.8 }, { edgeDockSide: 'bottom' }).edgeDockOffset, 0.8);
+  assert.equal(edit(bottom, { edgeDockSide: 'left' }).edgeDockOffset, 0.3);
+  assert.equal(edit(right, { edgeDockSide: 'left' }).edgeDockOffset, 0.6);
   assert.deepEqual(edgeDockMenuPatch(right, { edgeDockSide: 'bottom' }), { edgeDockSide: 'bottom', edgeDockFloatingX: null, edgeDockOffset: 1 });
 });
