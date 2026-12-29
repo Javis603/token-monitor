@@ -7,6 +7,8 @@ import { createLeaderboardService, type BoardQuery, type JoinChoice, type Member
 
 const STATE_FILE = 'leaderboard.json';
 const MAX_AVATAR_BYTES = 256 * 1024;
+const MAX_AVATARS = 100;
+const AVATAR_TTL_MS = 60 * 60_000;
 
 type Host = Pick<ServiceOptions, 'url' | 'fetch' | 'openExternal' | 'language' | 'localDeviceId' | 'loadDevices' | 'lookupPrice'> & {
   userData: string;
@@ -42,13 +44,37 @@ function isAccountId(id: unknown): id is number {
 }
 
 /** A GitHub picture as a data URL: the renderer may not load remote images. */
-async function avatar(request: typeof fetch, id: unknown): Promise<string> {
-  if (!isAccountId(id)) return '';
+async function avatar(request: typeof fetch, id: number): Promise<string> {
   const response = await request(`https://avatars.githubusercontent.com/u/${id}?s=80&v=4`, { signal: AbortSignal.timeout(15_000) });
   const type = (response.headers.get('content-type') || '').split(';')[0];
   if (!response.ok || !/^image\/(?:png|jpeg|gif|webp)$/.test(type)) return '';
   const bytes = Buffer.from(await response.arrayBuffer());
-  return bytes.length <= MAX_AVATAR_BYTES ? `data:${type};base64,${bytes.toString('base64')}` : '';
+  return bytes.length > 0 && bytes.length <= MAX_AVATAR_BYTES ? `data:${type};base64,${bytes.toString('base64')}` : '';
+}
+
+/** Share pending downloads and two pages of recent pictures across desktop windows. */
+function sharedAvatars(request: typeof fetch) {
+  const pictures = new Map<number, { expires: number; source: Promise<string> }>();
+  return async (id: unknown) => {
+    if (!isAccountId(id)) return '';
+    const now = Date.now();
+    const held = pictures.get(id);
+    if (held) pictures.delete(id);
+    if (held && held.expires > now) {
+      pictures.set(id, held);
+      return held.source;
+    }
+    const source = avatar(request, id);
+    pictures.set(id, { expires: now + AVATAR_TTL_MS, source });
+    if (pictures.size > MAX_AVATARS) pictures.delete(pictures.keys().next().value!);
+    let result;
+    try {
+      result = await source;
+      return result;
+    } finally {
+      if (!result && pictures.get(id)?.source === source) pictures.delete(id);
+    }
+  };
 }
 
 function readState(file: string): Membership | null {
@@ -102,7 +128,7 @@ export function connectLeaderboard({ url, userData, fetch: request, ipcMain, ope
     },
     board: (query: BoardQuery) => service?.board(query),
     person: (id, refresh) => isAccountId(id) ? service?.person(id, refresh === true) : undefined,
-    avatar: (id) => avatar(request, id),
+    avatar: sharedAvatars(request),
     openProfile: (login) => {
       const profile = githubProfileUrl(login);
       if (service && profile) return openExternal(profile);

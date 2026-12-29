@@ -252,21 +252,38 @@
   /** Keep the scroll extent, but never reuse identities from another publication.
    * Missing blocks occupy their original places until scrolled into view.
    * @param {any} held @param {{more?: boolean, force?: boolean, offsets?: number[], visible?: number[], reader?: number}} options
-   * @param {(offset: number, refresh: boolean, includeRank: boolean) => Promise<any>} read */
+   * @param {(offset: number, refresh: boolean, includeRank: boolean, limit?: number) => Promise<any>} read */
   async function readBoardPage(held, { more = false, force = false, offsets, visible = offsets, reader }, read) {
     const version = held.version;
     const requested = more ? [held.end] : offsets || [0];
     const block = (/** @type {number} */ offset) => ({ offset, page: /** @type {any} */ (null), retried: false });
     const parts = requested.map(block);
-    // Share the URL when the requested block already covers the reader.
-    // Place 51 (and each later block's first row) needs the previous block for the gap.
-    const previous = held.pages?.get(requested[0]);
-    const onPage = reader && previous?.some((/** @type {any} */ row) =>
-      row.id === reader && (!requested[0] || row.rank !== requested[0] + 1));
+    // The first row of a block needs the preceding block for the gap.
+    const onPage = reader && requested.some(offset => held.pages?.get(offset)?.some((/** @type {any} */ row) =>
+      row.id === reader && (!offset || row.rank !== offset + 1 || requested.includes(offset - PAGE_SIZE))));
+    // Keep the popular first two blocks shareable when they straddle the
+    // viewport. Deeper reads and forced refreshes can carry the pin once.
+    const singleReturn = reader && parts.length === 1 && held.pages?.has(0);
+    const pin = !more && !onPage ? parts.at(-1) : undefined;
     // A successful block can prove the old rows obsolete even if another fails first.
     const fetchParts = async (/** @type {typeof parts} */ batch) => {
+      // A deep viewport often straddles two blocks. Read them from one
+      // publication. Split by rank because moderation can leave holes.
+      const [first, second] = batch;
+      if (!more && batch.length === 2 && first.offset > 0 && second.offset === first.offset + PAGE_SIZE) {
+        const both = await read(first.offset, force, second === pin, 2 * PAGE_SIZE);
+        first.page = both;
+        if (both.limit === 2 * PAGE_SIZE) {
+          first.page = { ...both, rows: both.rows.filter((/** @type {any} */ row) => row.rank <= second.offset) };
+          second.page = { ...both, rows: both.rows.filter((/** @type {any} */ row) => row.rank > second.offset) };
+        } else {
+          // An older Worker or the plain-page retry only returned one block.
+          second.page = await read(second.offset, force, false);
+        }
+        return;
+      }
       const results = await Promise.allSettled(batch.map(async part => {
-        const includeRank = !more && parts.length === 1 && !onPage && (force || part.offset > 0 || Boolean(reader && previous));
+        const includeRank = part === pin && (force || requested[0] > 0 || Boolean(singleReturn));
         part.page = await read(part.offset, force, includeRank);
       }));
       const failure = results.find(result => result.status === 'rejected');
@@ -308,6 +325,10 @@
       throw error;
     }
     if (!offsets || page.people == null) return { board: page, refreshed: force };
+    // All accepted blocks now belong to the same publication.
+    // Use the final first block, including any tool totals and their cache age after a retry.
+    page = parts[0].page;
+    if (pin?.page.around && pin.page !== page) page = { ...page, around: pin.page.around };
     const pages = new Map(held.version === page.version ? held.pages : []);
     for (const part of parts) {
       if (!part.offset || part.offset < page.people) pages.set(part.offset, part.page.rows);
@@ -778,10 +799,10 @@
       try {
         // Keep retries on the original selection if the reader changes tabs.
         const query = { ...selection, following: following() };
-        const get = (/** @type {boolean} */ refresh, target = query.scope, offset = 0, includeRank = false) =>
-          api.leaderboard('board', { ...query, scope: target, offset, refresh, includeRank });
+        const get = (/** @type {boolean} */ refresh, target = query.scope, offset = 0, includeRank = false, limit = PAGE_SIZE) =>
+          api.leaderboard('board', { ...query, scope: target, offset, refresh, includeRank, ...(limit > PAGE_SIZE && { limit }) });
         const { board: next, refreshed } = await readBoardPage(entry, { more, force, offsets: needed, visible: offsets, reader: status.id },
-          (offset, refresh, includeRank) => get(refresh, query.scope, offset, includeRank && !fresh));
+          (offset, refresh, includeRank, limit) => get(refresh, query.scope, offset, includeRank && !fresh, limit));
         if (boards.get(key) !== entry) return;
         if (entry.rows) entry.failed = false;
         if (next === entry || next.version < entry.version) entry.loading = false;
@@ -833,7 +854,7 @@
               board = boards.get(key);
               updateSiblings(key, place, board);
               if (removed && visible() && shown) paint();
-              const corrected = await readBoardPage(board, { force: true, offsets: range }, offset => get(true, query.scope, offset));
+              const corrected = await readBoardPage(board, { force: true, offsets: range }, (offset, _refresh, _rank, limit) => get(true, query.scope, offset, false, limit));
               return corrected.board;
             };
             const result = await withNearby(next, paged ? status.id : null, correctList, neighbours, !refreshed);

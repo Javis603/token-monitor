@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import leaderboardModel from '../../shared/leaderboardModel.js';
 import leaderboardRead from '../../shared/leaderboardRead.js';
 import { signIn } from './login.mts';
@@ -73,7 +74,7 @@ export type ServiceOptions = {
 };
 
 export type BoardQuery = {
-  period: string; sort: string; scope?: string; offset?: number; refresh?: boolean; includeRank?: boolean; following?: number[];
+  period: string; sort: string; scope?: string; offset?: number; limit?: number; refresh?: boolean; includeRank?: boolean; following?: number[];
 };
 export type JoinChoice = { offered: { source: string; local: boolean }[]; excluded?: string[] };
 
@@ -116,6 +117,9 @@ export function createLeaderboardService(options: ServiceOptions) {
   const previewedRemotes = new Set<string>();
   // Changes with every join and leave, so an answer meant for an earlier one is dropped.
   let session = 0;
+  // Share only identical board reads waiting for dispatch in this event-loop turn.
+  // Never join a read that may have captured a pre-removal publication.
+  const queuedBoards = new Map<string, Promise<any>>();
   let models: { at: number; names: Map<string, string>; keys: Map<string, string> } = { at: 0, names: new Map(), keys: new Map() };
 
   async function call(path: string, { method = 'GET', body, authorized = true, statusOnly = false, signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS) }: {
@@ -458,12 +462,21 @@ export function createLeaderboardService(options: ServiceOptions) {
     },
 
     /** One public list. The view requests neighbours only if it needs them. */
-    async board({ period, sort, scope = 'all', offset = 0, refresh = false, includeRank = false, following = [] }: BoardQuery) {
+    async board({ period, sort, scope = 'all', offset = 0, limit, refresh = false, includeRank = false, following = [] }: BoardQuery) {
       const base = { period: String(period), sort: String(sort), ...(refresh ? { refresh: '1' } : {}) };
       const read = (path: string, query: Record<string, string>, extras = '') => {
         const address = `${path}?${new URLSearchParams({ ...base, ...query })}`;
-        return leaderboardRead.readBoard(address, extras, AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        const load = () => leaderboardRead.readBoard(address, extras, AbortSignal.timeout(REQUEST_TIMEOUT_MS),
           (url, signal) => call(url, { authorized: false, signal }));
+        const request = session + ':' + address + extras;
+        const queued = queuedBoards.get(request);
+        if (queued) return queued;
+        const work = nextTurn().then(() => {
+          queuedBoards.delete(request);
+          return load();
+        });
+        queuedBoards.set(request, work);
+        return work;
       };
       if (scope === 'following') return read('/v1/people', { ids: following.join(',') });
       if (scope === 'near') {
@@ -478,7 +491,8 @@ export function createLeaderboardService(options: ServiceOptions) {
         });
       }
       const id = includeRank && key && status().id;
-      return read('/v1/board', { offset: String(offset) }, id ? `&around=${id}` : '');
+      const extras = (id ? `&around=${id}` : '') + (limit === 100 ? '&limit=100' : '');
+      return read('/v1/board', { offset: String(offset) }, extras);
     },
 
     person: (id: number, refresh = false) => call(`/v1/profiles/${id}${refresh ? '?refresh=1' : ''}`, { authorized: false }),

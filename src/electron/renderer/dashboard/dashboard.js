@@ -2915,12 +2915,15 @@ const topologySubagentTokensHtml = (tokens) => (tokens > 0 ? `<span class="topo-
 // What a session's branch leaves out: finished subagents, those past the ones named, or all of them.
 function topologySubagentFoldHtml(ep, stagger) {
   const { foldedBranches: total, foldedLive: live } = ep;
-  const label = live > 0 && ep.branches > 1 ? t('dashboard.topology.moreRunning', { count: live })
+  const partial = live > 0 && ep.branches > 1;
+  const label = partial ? t('dashboard.topology.moreRunning', { count: live })
     : live > 0 ? t('dashboard.fleet.activeAgents', { count: live < total ? `${live}/${total}` : total })
     : t('dashboard.topology.moreFinished', { count: total });
   const helpers = ep.foldedHelpers.map(topologyHelperIconHtml).join('');
   return topologyFoldHtml({
-    kind: 'subagent', id: `more:${ep.id}`, port: `sub:more:${ep.id}`, action: 'finished', label, tokens: ep.foldedTokens, helpers,
+    kind: 'subagent', id: `more:${ep.id}`, port: `sub:more:${ep.id}`, action: 'finished', label, helpers,
+    // The total covers the finished ones too, so it does not belong beside a count of the running ones.
+    tokens: partial ? 0 : ep.foldedTokens,
     live: live > 0 ? { accent: displayColor(ep.color || '#6ab4f0'), phase: stagger ? Number(ep.foldedPhase || 0) : 0 } : null
   });
 }

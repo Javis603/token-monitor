@@ -1680,3 +1680,27 @@ test('the renderer receives the remaining HTTP lifetime of a cached ranking', as
   assert.equal(boardFreshFrom(await app.board(query), 45100) + 60000, 50100);
   assert.equal(boardFreshFrom(await app.board({ ...query, refresh: true }), 45100) + 60000, 60100);
 });
+
+test('only identical HTTP board reads queued before dispatch share one request', async () => {
+  const reads = [];
+  const first = Promise.withResolvers();
+  const app = createLeaderboardService({
+    url: 'https://board.example', credentials: { read: () => 'desktop' }, readState: () => null,
+    fetch: async url => {
+      reads.push(url);
+      if (reads.length === 1) return first.promise;
+      return Response.json({ version: 2 });
+    }
+  });
+  const query = { period: 'month', sort: 'tokens' };
+  const widget = app.board(query), dashboard = app.board(query);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads.length, 1);
+  const newer = await Promise.all([app.board(query), app.board({ ...query, refresh: true }),
+    app.board({ ...query, offset: 200 }), app.person(1)]);
+  assert.equal(reads.length, 5);
+  assert.equal(newer[0].version, 2);
+  first.resolve(Response.json({ version: 1 }));
+  for (const page of [widget, dashboard]) assert.equal((await page).version, 1);
+  app.stop();
+});

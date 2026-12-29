@@ -499,6 +499,25 @@ test('periods follow each person\'s own date and Monday weeks', async (t) => {
   assert.deepEqual(await tokens('all'), { east: 1110, west: 1100 });
 });
 
+test('publication keeps all three figures aligned across periods and hourly samples', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  // Distinct values reveal any shift in the positional D1 scan, including its optional last columns.
+  service.db.sqlite.exec(`UPDATE accounts SET
+    day_t = 101, day_c = 1000000, day_u = 11, week_t = 202, week_c = 2000000, week_u = 22,
+    month_t = 303, month_c = 3000000, month_u = 33, all_t = 404, all_c = 4000000, all_u = 44`);
+  for (let tick = 0; tick < 2; tick++) {
+    await service.rebuild();
+    for (const [i, period] of ['day', 'week', 'month', 'all'].entries()) {
+      const { rows: [row] } = (await service.call('GET', `/v1/board?period=${period}`)).body;
+      const n = i + 1;
+      assert.deepEqual([row.tokens, row.cost, row.unpricedTokens], [101 * n, n, 11 * n], period);
+    }
+    service.advance(60);
+  }
+});
+
 test('the same monthly page selects each person’s tool mix on their side of midnight', async (t) => {
   const service = await createService(t, { now: '2026-12-31T16:00:00Z' });
   const east = await service.join(1, 'east', A);
@@ -617,10 +636,23 @@ test('pages, neighbours, follows and daily ranks stay global across ranking part
   assert.deepEqual(boundaries(), [1, size + 1, 2 * size + 1]);
   assert.deepEqual((await page('offset=' + (size - 2))).rows.map(row => row.id),
     Array.from({ length: 50 }, (_, i) => size - 1 + i));
+  const wide = await page(`offset=${size - 50}&limit=100&around=${size}`);
+  assert.equal(wide.limit, 100);
+  assert.deepEqual(wide.rows, [...(await page('offset=' + (size - 50))).rows, ...(await page('offset=' + size)).rows]);
+  assert.equal((await page('offset=0&limit=100')).rows.length, 100);
+  assert.equal((await page('offset=0&limit=101')).rows.length, 50);
   const batch = t.mock.method(service.db, 'batch');
   const nearby = await page('near=' + size);
   const snapshot = await batch.mock.calls[0].result;
+  const combined = await page(`offset=0&around=${size}&tools=1`);
+  const bundled = await batch.mock.calls[1].result;
   batch.mock.restore();
+  // Only the tool chart adds a statement. Page and pin share the ranking scan.
+  assert.equal(bundled.length, snapshot.length + 1);
+  assert.deepEqual(combined.rows, first.rows);
+  assert.deepEqual(combined.around.rows, nearby.rows);
+  assert.deepEqual(wide.around.rows, nearby.rows);
+  assert.deepEqual(combined.toolMix, first.toolMix);
   // Crossing two parts should still transfer only seven places.
   assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) < 4096);
   assert.deepEqual((await page('near=1')).rows.map(row => row.id), [1, 2, 3, 4]);
@@ -1952,14 +1984,16 @@ test('list highlights match legacy accounts and trim only the list trend', async
   await service.upload(key, [source(A, usage(100))]);
   await service.rebuild();
   const db = service.db.sqlite;
-  const trend = Array.from({ length: 30 }, (_, i) => `2026-11-${String(i + 1).padStart(2, '0')},${i % 2 ? i : 0},0,0,0`);
-  db.prepare('UPDATE accounts SET trend = ?').run(trend.join(';'));
+  const trend = Array.from({ length: 30 }, (_, i) => `2026-11-${String(i + 1).padStart(2, '0')},${i % 2 ? i : 0},0,0,${i + 101}`);
+  db.prepare('UPDATE accounts SET trend = ?').run('11-01,12,34,56,78;' + trend.join(';'));
   const history = (await service.call('GET', '/v1/profiles/1')).body.trend.tokens.month;
   assert.equal(history.length, 16);
   const list = async period => (await service.call('GET', '/v1/board?period=' + period)).body.rows[0];
   const periods = ['day', 'week', 'month', 'all'];
   const rows = await Promise.all(periods.map(list));
   assert.deepEqual(rows[2].trend, history.slice(-14).map(([, rank]) => rank));
+  const byCost = await board(service, 'period=all&sort=cost');
+  assert.deepEqual(byCost.rows[0].trend, [...Array.from({ length: 13 }, (_, i) => 118 + i), 1]);
   assert.equal(db.prepare("SELECT json_extract(recent, '$.board.all.model') AS model FROM accounts").get().model, 'gpt-6.1-sol');
   db.exec("UPDATE accounts SET recent = json_remove(recent, '$.board')");
   assert.deepEqual(await Promise.all(periods.map(list)), rows);
