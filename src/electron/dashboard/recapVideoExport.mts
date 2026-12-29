@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type {
@@ -185,6 +186,7 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
     session: Pick<Session, 'setDisplayMediaRequestHandler'>;
     defaultName: unknown;
     jobData: Record<string, unknown>;
+    writingTempPath: string;
     finalizing: boolean;
     canceled: boolean;
     settled: boolean;
@@ -227,6 +229,15 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
     job.window = null;
   }
 
+  function unlinkTempSync(job: ActiveJob): void {
+    if (!job.writingTempPath) return;
+    const tmp = job.writingTempPath;
+    job.writingTempPath = '';
+    try {
+      fsSync.unlinkSync(tmp);
+    } catch {}
+  }
+
   function cleanupJob(job: ActiveJob): void {
     if (job.timer) {
       clearTimeout(job.timer);
@@ -236,6 +247,7 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
       job.dashboardWindow.removeListener?.('closed', job.onDashboardClosed);
     } catch {}
     releaseExportWindow(job);
+    unlinkTempSync(job);
     if (active === job) active = null;
     sendProgress(job.dashboardWindow, false, 0);
   }
@@ -313,9 +325,9 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
 
     const actualExt: 'mp4' | 'webm' = payload?.ext === 'webm' ? 'webm' : 'mp4';
     const filterName = actualExt === 'webm' ? 'WebM Video' : 'MP4 Video';
-    const defaultPath = path.join(deps.getDownloadsPath(), sanitizeRecapVideoFilename(job.defaultName, actualExt));
 
     try {
+      const defaultPath = path.join(deps.getDownloadsPath(), sanitizeRecapVideoFilename(job.defaultName, actualExt));
       const result = await deps.dialog.showSaveDialog(job.dashboardWindow, {
         defaultPath,
         filters: [{ name: filterName, extensions: [actualExt] }]
@@ -325,8 +337,23 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
         settleCancel(job);
         return { ok: true };
       }
+      const dataBuffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      if (deps.writeFile) {
+        await writeFile(result.filePath, dataBuffer);
+        if (job.canceled || job.settled) return { ok: false };
+      } else {
+        // Write to a sibling temp file first so quitting mid-write never truncates the destination.
+        const siblingTemp = path.join(path.dirname(result.filePath), `.token-monitor-recap-${job.id}.tmp`);
+        job.writingTempPath = siblingTemp;
+        await fs.writeFile(siblingTemp, dataBuffer, { mode: 0o600 });
+        if (job.canceled || job.settled) {
+          unlinkTempSync(job);
+          return { ok: false };
+        }
+        await fs.rename(siblingTemp, result.filePath);
+        job.writingTempPath = '';
+      }
       job.settled = true;
-      await writeFile(result.filePath, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
       cleanupJob(job);
       job.resolve({ ok: true, canceled: false, filePath: result.filePath, ext: actualExt });
       return { ok: true };
@@ -402,6 +429,7 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
           textScale: Number.isFinite(Number(payload?.textScale)) ? Math.max(0.75, Math.min(1.5, Number(payload?.textScale))) : 1,
           mimeType: format.mimeType
         },
+        writingTempPath: '',
         finalizing: false,
         canceled: false,
         settled: false,

@@ -445,6 +445,7 @@ test('recapVideoExportIpc wires preload, main, offscreen page, save dialog, and 
   /** @type {((opts: any) => Promise<any>) | null} */
   let customDialog = null;
   let cancelDialog = false;
+  let failDownloadsPathOnce = false;
   let nextTargetPath = '/tmp/out.webm';
 
   const controller = registerDashboardRecapVideoIpc(
@@ -467,7 +468,13 @@ test('recapVideoExportIpc wires preload, main, offscreen page, save dialog, and 
           return { canceled: false, filePath: nextTargetPath };
         }
       },
-      getDownloadsPath: () => '/tmp/downloads',
+      getDownloadsPath: () => {
+        if (failDownloadsPathOnce) {
+          failDownloadsPathOnce = false;
+          throw new Error('downloads-unavailable');
+        }
+        return '/tmp/downloads';
+      },
       getSession: () => ({
         setDisplayMediaRequestHandler(handler) {
           displayMediaHandler = handler;
@@ -583,6 +590,17 @@ test('recapVideoExportIpc wires preload, main, offscreen page, save dialog, and 
     assert.deepEqual(await donePromise, { ok: false });
     assert.deepEqual(await midCancelPromise, { ok: true, canceled: true });
     assert.equal(writtenFiles.length, 1);
+
+    // Failure in getDownloadsPath during finalization rejects cleanly and unlocks subsequent exports.
+    failDownloadsPathOnce = true;
+    const dlFailPromise = saveVideo({ sender: dashWebContents, senderFrame: dashMainFrame }, validPayload);
+    const winDl = currentWindow();
+    const jobDl = await getJob({ sender: winDl.webContents, senderFrame: winDl.webContents.mainFrame });
+    assert.deepEqual(
+      await sendDone({ sender: winDl.webContents, senderFrame: winDl.webContents.mainFrame }, { id: jobDl.id, ext: 'mp4', data: new Uint8Array([1]) }),
+      { ok: false }
+    );
+    await assert.rejects(() => dlFailPromise, /recap-video-save-failed/);
 
     // Canceling mid-recording destroys the offscreen window immediately.
     const cancelRecPromise = saveVideo({ sender: dashWebContents, senderFrame: dashMainFrame }, validPayload);
@@ -801,4 +819,65 @@ test('videoExport resolves the formation worker from view.js, applies effective 
 
   assert.equal(truncDone, null);
   assert.deepEqual(truncFail, { id: 'job-trunc', code: 'recap-video-stopped-unexpectedly' });
+
+  // 4. Blob read rejection in concatChunks reports failure cleanly instead of hanging.
+  /** @type {any} */
+  let readFail = null;
+  /** @type {() => void} */
+  let settleReadFail = () => {};
+  const readFailFinished = new Promise((resolve) => { settleReadFail = () => resolve(undefined); });
+
+  class FailingBlobRecorder {
+    static isTypeSupported(/** @type {string} */ t) {
+      return t === 'video/webm;codecs=vp9';
+    }
+    /** @param {any} _stream @param {{ mimeType: string }} opts */
+    constructor(_stream, opts) {
+      this.mimeType = opts.mimeType;
+      this.state = 'inactive';
+      /** @type {any} */
+      this.ondataavailable = null;
+      /** @type {any} */
+      this.onstop = null;
+      /** @type {any} */
+      this.onerror = null;
+    }
+    start() { this.state = 'recording'; }
+    stop() {
+      if (this.state === 'inactive') return;
+      this.state = 'inactive';
+      this.ondataavailable?.({ data: { size: 4, arrayBuffer: async () => { throw new Error('blob-read-boom'); } } });
+      this.onstop?.();
+    }
+  }
+
+  const readFailCtx = vm.createContext({
+    window: {
+      ...fakeWindow,
+      tokenMonitorRecapVideo: {
+        ...fakeWindow.tokenMonitorRecapVideo,
+        async getJob() {
+          return {
+            ...(await fakeWindow.tokenMonitorRecapVideo.getJob()),
+            id: 'job-blob-fail',
+            mimeType: 'video/webm;codecs=vp9'
+          };
+        },
+        async done() { return { ok: true }; },
+        async fail(/** @type {string} */ id, /** @type {string} */ code) { readFail = { id, code }; settleReadFail(); return { ok: true }; }
+      }
+    },
+    document: { documentElement: docEl, getElementById: () => ({}), fonts: { ready: Promise.resolve() } },
+    navigator: { mediaDevices: { getDisplayMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } },
+    MediaRecorder: FailingBlobRecorder,
+    Uint8Array,
+    performance: { now: () => 1000 },
+    setTimeout,
+    clearTimeout,
+    setImmediate
+  });
+  vm.runInContext(read('src', 'electron', 'renderer', 'dashboard', 'recap', 'videoExport.js'), readFailCtx, { filename: 'videoExport.js' });
+  await readFailFinished;
+
+  assert.deepEqual(readFail, { id: 'job-blob-fail', code: 'recap-video-read-failed' });
 });

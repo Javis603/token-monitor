@@ -211,24 +211,28 @@
     }
 
     beginPlayback(async () => {
-      if (settled || canceled) return;
-      requestStop();
-      await stopped;
-      if (settled || canceled || discarded) {
-        finish({ retry: false, ext: '', bytes: null });
-        return;
+      try {
+        if (settled || canceled) return;
+        requestStop();
+        await stopped;
+        if (settled || canceled || discarded) {
+          finish({ retry: false, ext: '', bytes: null });
+          return;
+        }
+        if (chunks.length === 0) {
+          finish({ retry: true, ext: '', bytes: null });
+          return;
+        }
+        const bytes = await concatChunks(chunks);
+        if (settled || canceled || discarded) {
+          finish({ retry: false, ext: '', bytes: null });
+          return;
+        }
+        const ext = mimeType.toLowerCase().startsWith('video/webm') ? 'webm' : 'mp4';
+        finish({ retry: false, ext, bytes });
+      } catch {
+        fail(new Error('recap-video-read-failed'));
       }
-      if (chunks.length === 0) {
-        finish({ retry: true, ext: '', bytes: null });
-        return;
-      }
-      const bytes = await concatChunks(chunks);
-      if (settled || canceled || discarded) {
-        finish({ retry: false, ext: '', bytes: null });
-        return;
-      }
-      const ext = mimeType.toLowerCase().startsWith('video/webm') ? 'webm' : 'mp4';
-      finish({ retry: false, ext, bytes });
     });
 
     const result = await outcome;

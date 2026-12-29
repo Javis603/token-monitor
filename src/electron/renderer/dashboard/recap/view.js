@@ -937,12 +937,16 @@
             : t('dashboard.recap.exportVideo');
         }
       }
-      if (ui.videoStatus && st.videoError) {
-        ui.videoStatus.classList.remove('is-spoken');
-        ui.videoStatus.textContent = st.videoError;
+      if (ui.videoStatus) {
+        if (st.videoError) {
+          ui.videoStatus.classList.remove('is-spoken');
+          ui.videoStatus.textContent = st.videoError;
+        } else if (!ui.videoStatus.classList.contains('is-spoken')) {
+          ui.videoStatus.textContent = '';
+        }
       }
       if (ui.barVideoError) {
-        const showBarError = Boolean(st.videoError) && chapter() !== 'finale';
+        const showBarError = Boolean(st.videoError) && !ui.videoStatus?.isConnected;
         ui.barVideoError.textContent = showBarError ? st.videoError : '';
         ui.barVideoError.classList.toggle('is-off', !showBarError);
       }
@@ -1076,7 +1080,7 @@
           track.append(node);
         });
         if (deps.saveVideo) {
-          const showBarError = Boolean(st.videoError) && chapter() !== 'finale';
+          const showBarError = Boolean(st.videoError) && !ui.videoStatus?.isConnected;
           const barErr = el('span', `recap-status recap-bar-status${showBarError ? '' : ' is-off'}`, showBarError ? st.videoError : '');
           barErr.setAttribute('role', 'status');
           ui.barVideoError = barErr;
