@@ -68,15 +68,44 @@ test('a session uses the HTTP upload, account, revocation and rate-limit rules o
   assert.equal(closed, 1008);
 });
 
-test('socket frames cannot choose paths, change identity or modify account settings', async () => {
+test('only ranking paths are allowed alongside private account checks and uploads', async () => {
   const { DesktopSessions } = await load('index.js');
   const session = new DesktopSessions({}, {});
   for (const [frame, expected] of [
     [new Uint8Array(2), 1008], ['usage ' + 'x'.repeat(192 * 1024 + 1), 1009],
-    ['me {}', 1008], ['/v1/board', 1008], ['DELETE /v1/token', 1008], ['{"key":"other"}', 1008]
+    ['me {}', 1008], ['/v1/me', 1008], ['/v1/profiles/1/../../me', 1008], ['/v1/board/../me', 1008],
+    ['/v1/board?x=' + 'x'.repeat(8192), 1009], ['//example.com/v1/board', 1008], ['/v1/token', 1008], ['DELETE /v1/token', 1008], ['{"key":"other"}', 1008]
   ]) {
     let code;
     await session.webSocketMessage({ close(value) { code = value; } }, frame);
     assert.equal(code, expected);
   }
+});
+
+test('ranking messages match the HTTP publications, cache policy, errors and network limit', async t => {
+  const { DesktopSessions } = await load('index.js');
+  const service = await createService(t);
+  const key = await service.join(1, 'Ann', device('a'));
+  await service.call('POST', '/v1/usage', { key, body: {
+    offset: 480, sources: [{ id: device('a'), days: [day('2026-12-23', { codex: 1000 }, { 'gpt-6.1-sol': 1000 })] }]
+  } });
+  await service.rebuild();
+  const session = new DesktopSessions({}, service.env);
+  const read = async path => {
+    let reply;
+    await session.webSocketMessage({
+      readyState: 1, deserializeAttachment: () => ({ network: 'net', hash: 'revoked' }),
+      send(value) { reply = JSON.parse(value); }
+    }, path);
+    return reply;
+  };
+  for (const path of ['/v1/board?around=1', '/v1/board?near=2', '/v1/people?ids=1', '/v1/profiles/1?refresh=1']) {
+    const http = await service.call('GET', path);
+    const reply = await read(path);
+    assert.equal(reply.status, path.includes('near=2') ? 404 : 200);
+    assert.deepEqual(JSON.parse(reply.text), http.body);
+    assert.equal(reply.control, http.headers.get('cache-control'));
+  }
+  service.env.LIMITER = { limit: async ({ key }) => ({ success: key !== 'net' }) };
+  assert.equal((await read('/v1/board')).status, 429);
 });

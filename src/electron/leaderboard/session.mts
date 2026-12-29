@@ -3,8 +3,8 @@ import type { WebSocket } from 'undici';
 
 export const cancelledUpload = Symbol('local session change');
 
-// One outstanding private operation. A concurrent account check uses HTTP,
-// so it cannot hold up an upload or cancel one by timing out.
+// Keep one operation on the socket. Overlapping work uses HTTP so a slow
+// ranking cannot block an upload, cancel it or take its reply.
 export function createDesktopSession(url: string, direct: () => Promise<boolean>) {
   const endpoint = url.replace(/^http/, 'ws') + '/v1/session';
   let socket: WebSocket | undefined;
@@ -22,10 +22,11 @@ export function createDesktopSession(url: string, direct: () => Promise<boolean>
     old?.close();
   }
 
-  function request(key: string, body: string | undefined, signal: AbortSignal, current: () => boolean) {
-    // Only an upload opens a socket. A cold account check stays a single HTTP read.
-    if (interrupt || (!body && !socket) || Date.now() < retryAt || signal.aborted
-      || (body && Buffer.byteLength(body) > 192 * 1024)) return;
+  function request(key: string, frame: string, signal: AbortSignal, current: () => boolean) {
+    // A cold account check stays a single HTTP read.
+    const upload = frame.startsWith('usage ');
+    if (interrupt || (frame === 'me' && !socket) || Date.now() < retryAt || signal.aborted
+      || Buffer.byteLength(frame) > (upload ? 192 * 1024 + 6 : 8192)) return;
 
     return new Promise<Response | undefined>((resolve, reject) => {
       let sent = false;
@@ -40,7 +41,7 @@ export function createDesktopSession(url: string, direct: () => Promise<boolean>
       function interrupted(local: boolean) {
         finish();
         // An unacknowledged upload may have committed. Never repeat it over HTTP.
-        if (body && sent) reject(local ? cancelledUpload : new Error('Upload reply lost'));
+        if (upload && sent) reject(local ? cancelledUpload : new Error('Upload reply lost'));
         else resolve(undefined);
       }
       function fail() {
@@ -53,21 +54,28 @@ export function createDesktopSession(url: string, direct: () => Promise<boolean>
         ws.onmessage = event => {
           if (interrupt !== interrupted) return;
           try {
-            const { status, text, retry } = JSON.parse(String(event.data));
+            const { status, text, retry, control } = JSON.parse(String(event.data));
             if (!Number.isInteger(status) || typeof text !== 'string') return fail();
-            const response = new Response(text, { status, headers: retry ? { 'retry-after': retry } : {} });
+            const headers = new Headers();
+            if (retry) headers.set('retry-after', retry);
+            if (control) headers.set('cache-control', control);
+            const response = new Response(text, { status, headers });
             finish();
             resolve(response);
           } catch { fail(); }
         };
         clearTimeout(timer);
-        timer = setTimeout(fail, body ? 10_000 : 7500);
+        timer = setTimeout(fail, upload ? 10_000 : frame === 'me' ? 7500 : 2000);
         lastUsed = Date.now();
         sent = true;
-        try { ws.send(body ? 'usage ' + body : 'me'); } catch { fail(); }
+        try { ws.send(frame); } catch { fail(); }
       }
       interrupt = interrupted;
       signal.addEventListener('abort', cancel, { once: true });
+      // A cold public read goes straight to HTTP. Reserve the socket while
+      // routing and opening it, without ever sending this read a second time.
+      const warmup = !socket && !upload;
+      if (warmup) resolve(undefined);
       direct().then(allowed => {
         if (interrupt !== interrupted) return;
         if (!allowed || !current()) return cancel();
@@ -79,6 +87,7 @@ export function createDesktopSession(url: string, direct: () => Promise<boolean>
         ws.onopen = () => {
           if (socket !== ws) return;
           ws.onopen = null;
+          lastUsed = Date.now();
           // Intermediaries can drop idle sockets after 60s. Protocol pings
           // keep the connection alive without waking the hibernating object.
           heartbeat = setInterval(() => {
@@ -88,7 +97,8 @@ export function createDesktopSession(url: string, direct: () => Promise<boolean>
             else undici.ping(ws);
           }, 45_000);
           heartbeat.unref();
-          send(ws);
+          if (warmup) finish();
+          else send(ws);
         };
       }).catch(fail);
     });

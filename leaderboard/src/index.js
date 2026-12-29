@@ -125,8 +125,10 @@ async function answer(request, env, ctx, connection) {
   }
 }
 
-// One hibernating object per account. A socket belongs to one device and
-// supports exactly two operations. Paths and headers never come from frames.
+// One hibernating object per account. Only the App's public ranking GETs
+// may carry a path. Never let a frame select a private route or method.
+const PUBLIC_RANKING = /^\/v1\/(?:board|people|profiles\/[1-9]\d*)(?:\?[!-~]*)?$/;
+
 export class DesktopSessions {
   constructor(ctx, env) {
     this.ctx = ctx;
@@ -141,14 +143,21 @@ export class DesktopSessions {
   }
 
   async webSocketMessage(socket, frame) {
-    if (typeof frame !== 'string' || (frame !== 'me' && !frame.startsWith('usage '))) return socket.close(1008, 'invalid operation');
-    if (frame.length > 192 * 1024 + 6) return socket.close(1009, 'upload too large');
-    const request = frame === 'me' ? new Request('https://desktop.invalid/v1/me')
-      : new Request('https://desktop.invalid/v1/usage', { method: 'POST', body: frame.slice(6) });
-    const response = await answer(request, this.env, this.ctx, socket.deserializeAttachment());
+    if (typeof frame !== 'string') return socket.close(1008, 'invalid operation');
+    const upload = frame.startsWith('usage ');
+    if (frame.length > (upload ? 192 * 1024 + 6 : 8192)) return socket.close(1009, 'operation too large');
+    const publicRead = PUBLIC_RANKING.test(frame);
+    if (!publicRead && frame !== 'me' && !upload) return socket.close(1008, 'invalid operation');
+    const path = publicRead ? frame : upload ? '/v1/usage' : '/v1/me';
+    const request = new Request('https://desktop.invalid' + path, upload ? { method: 'POST', body: frame.slice(6) } : undefined);
+    const { network, hash } = socket.deserializeAttachment();
+    const response = await answer(request, this.env, this.ctx, publicRead ? { network } : { network, hash });
     const text = await response.text();
     if (socket.readyState !== 1) return;
-    socket.send(JSON.stringify({ status: response.status, text, retry: response.headers.get('retry-after') }));
+    socket.send(JSON.stringify({
+      status: response.status, text, retry: response.headers.get('retry-after'),
+      control: publicRead ? response.headers.get('cache-control') : undefined
+    }));
     if (response.status === 401) socket.close(1008, 'signed out');
   }
 

@@ -39,12 +39,12 @@ test('a stuck handshake falls back before sending, with no reconnect on the next
   const session = createDesktopSession(origin, async () => true);
   t.after(session.disconnect);
   const signal = new AbortController().signal;
-  const attempt = session.request(key, '{}', signal, () => true);
+  const attempt = session.request(key, 'usage {}', signal, () => true);
   await nextTurn();
   t.mock.timers.tick(2000);
   assert.equal(await attempt, undefined);
   assert.equal(sockets[0].sent.length, 0);
-  assert.equal(await session.request(key, '{}', signal, () => true), undefined);
+  assert.equal(await session.request(key, 'usage {}', signal, () => true), undefined);
   assert.equal(sockets.length, 1);
 });
 
@@ -81,12 +81,12 @@ test('leaving out a device while the upload waits for routing cancels both trans
   assert.deepEqual(requests, [['GET', '/v1/model-names'], ['PATCH', '/v1/me']]);
 });
 
-test('only a direct, small upload opens a socket and overlapping reads use HTTP', async t => {
+test('cold account checks, large uploads, proxy routes and overlapping work use HTTP', async t => {
   const sockets = connections(t);
   let direct = false;
   const session = createDesktopSession(origin, async () => direct);
   t.after(session.disconnect);
-  const request = body => session.request(key, body, new AbortController().signal, () => true);
+  const request = body => session.request(key, body ? 'usage ' + body : 'me', new AbortController().signal, () => true);
   assert.equal(await request('{}'), undefined);
   direct = true;
   assert.equal(await request(), undefined);
@@ -120,7 +120,7 @@ test('protocol pings span background uploads and stop on a quiet device', async 
   const sockets = connections(t);
   const session = createDesktopSession(origin, async () => true);
   t.after(session.disconnect);
-  const upload = session.request(key, '{}', new AbortController().signal, () => true);
+  const upload = session.request(key, 'usage {}', new AbortController().signal, () => true);
   await nextTurn();
   sockets[0].reply();
   await upload;
@@ -137,7 +137,7 @@ test('a lost upload reply is never replayed over HTTP', async t => {
   const sockets = connections(t);
   const session = createDesktopSession(origin, async () => true);
   t.after(session.disconnect);
-  const upload = () => session.request(key, '{}', new AbortController().signal, () => true);
+  const upload = () => session.request(key, 'usage {}', new AbortController().signal, () => true);
   const pending = upload();
   await nextTurn();
   sockets[0].close();
@@ -184,6 +184,7 @@ test('a slow public page cannot cancel an upload and stays readable after sign-o
     fetch: async url => url.includes('/v1/board') ? page.promise : Response.json({ names: { sample: 'sample' } })
   });
   const pending = upload();
+  await nextTurn();
   const reading = app.board({ period: 'month', sort: 'tokens' });
   await nextTurn();
   sockets[0].reply({ text: '{"leftOut":[],"signedIn":[]}' });
@@ -208,4 +209,100 @@ test('a plain public page failure makes just one HTTP request behind a proxy', a
   await assert.rejects(app.board({ period: 'month', sort: 'tokens', offset: 200 }), { status: 500 });
   assert.equal(reads, 1);
   assert.equal(sockets.length, 0);
+});
+
+const query = { period: 'month', sort: 'tokens' };
+const firstPage = '/v1/board?period=month&sort=tokens&offset=0';
+
+test('desktop reads share a connection, preserve freshness and do not cache completed pages', async t => {
+  const route = Promise.withResolvers();
+  let reads = 0;
+  const { app, sockets } = fixture(t, {
+    socketDirect: () => route.promise,
+    fetch: async url => {
+      assert.equal(url, origin + firstPage);
+      reads++;
+      return Response.json({ rows: [] });
+    }
+  });
+  // Do not wait for proxy resolution or the handshake. Do not replay the page.
+  await app.board(query);
+  assert.equal(reads, 1);
+  route.resolve(true);
+  await nextTurn();
+  assert.deepEqual(sockets[0].sent, []);
+  const first = app.board(query);
+  const dashboard = app.board(query);
+  await nextTurn();
+  const [socket] = sockets;
+  assert.deepEqual(socket.sent, [firstPage + '&around=2']);
+  const result = { version: 5, rows: [], around: { id: 2, version: 5, rows: [{ rank: 60 }] } };
+  socket.reply({ text: JSON.stringify(result), control: 'public, max-age=7' });
+  assert.deepEqual(await first, await dashboard);
+  assert.equal((await first).cache.control, 'public, max-age=7');
+  assert.equal((await first).around.rows[0].rank, 60);
+  const repeated = app.board(query);
+  await nextTurn();
+  assert.equal(socket.sent[1], socket.sent[0]);
+  socket.reply({ text: '{"version":6,"rows":[]}' });
+  assert.equal((await repeated).version, 6);
+  const following = app.board({ ...query, scope: 'following', following: [9, 2] });
+  await nextTurn();
+  assert.match(socket.sent[2], /^\/v1\/people\?.*ids=9%2C2$/);
+  socket.reply();
+  await following;
+  const profile = app.person(9, true);
+  await nextTurn();
+  assert.equal(socket.sent[3], '/v1/profiles/9?refresh=1');
+  socket.reply();
+  await profile;
+  assert.equal(sockets.length, 1);
+  assert.equal(reads, 1);
+});
+
+test('a timed out ranking falls back to the shared page while an independent upload completes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const posted = Promise.withResolvers();
+  const requests = [];
+  const { app, sockets, upload } = fixture(t, {
+    fetch: async (url, init) => {
+      requests.push(url.slice(origin.length));
+      if (url.endsWith('/v1/usage')) return posted.promise;
+      if (url.endsWith('/v1/model-names')) return Response.json({ names: { sample: 'sample' } });
+      assert.equal(init.headers.authorization, undefined);
+      return Response.json({ rows: [{ rank: 1 }] });
+    }
+  });
+  await app.person(2);
+  const page = app.board(query);
+  await nextTurn();
+  const pending = upload();
+  await nextTurn();
+  assert.deepEqual(sockets[0].sent, [firstPage + '&around=2']);
+  t.mock.timers.tick(2000);
+  assert.equal((await page).rows[0].rank, 1);
+  posted.resolve(Response.json({ leftOut: [], signedIn: [] }));
+  await pending;
+  assert.ok(app.status().lastUploadAt);
+  assert.deepEqual(requests, ['/v1/profiles/2', '/v1/model-names', '/v1/usage', firstPage]);
+});
+
+test('failed optional rank or logout during a socket read gets one plain HTTP page', async t => {
+  const reads = [];
+  const { app, sockets } = fixture(t, { fetch: async (url, init) => {
+    if (init.method === 'DELETE' || url.endsWith('/v1/profiles/2')) return Response.json({});
+    reads.push(url.slice(origin.length));
+    assert.equal(init.headers.authorization, undefined);
+    return Response.json({ rows: [{ rank: 1 }] });
+  } });
+  await app.person(2);
+  const first = app.board(query);
+  await nextTurn();
+  sockets[0].reply({ status: 500 });
+  assert.equal((await first).rows[0].rank, 1);
+  const second = app.board(query);
+  await nextTurn();
+  await app.signOut();
+  assert.equal((await second).rows[0].rank, 1);
+  assert.deepEqual(reads, [firstPage, firstPage]);
 });

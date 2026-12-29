@@ -126,13 +126,20 @@ export function createLeaderboardService(options: ServiceOptions) {
   const queuedBoards = new Map<string, Promise<any>>();
   let models: { at: number; names: Map<string, string>; keys: Map<string, string> } = { at: 0, names: new Map(), keys: new Map() };
 
-  async function call(path: string, { method = 'GET', body, authorized = true, statusOnly = false, signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS) }: {
-    method?: string; body?: object; authorized?: boolean; statusOnly?: boolean; signal?: AbortSignal
+  async function call(path: string, { method = 'GET', body, authorized = true, statusOnly = false, signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS), socketRead }: {
+    method?: string; body?: object; authorized?: boolean; statusOnly?: boolean; signal?: AbortSignal; socketRead?: string
   } = {}): Promise<any> {
     const serialized = body ? JSON.stringify(body) : undefined;
     let reply;
-    if (desktop && key && member && !member.paused && !stopped &&
-      ((path === '/v1/me' && method === 'GET') || (path === '/v1/usage' && method === 'POST'))) {
+    const connection = key && member && !member.paused && !stopped ? desktop : undefined;
+    if (connection && socketRead) {
+      const owner = key;
+      reply = await connection.request(key, socketRead, signal, () => owner === key && !member?.paused && !stopped);
+      if (stopped || signal.aborted) throw new Error('Leaderboard read cancelled');
+      // Only the socket asked for the extra rank. A failed bundle gets one
+      // ordinary page read, with the original shared HTTP cache key.
+      if (socketRead !== path && reply?.status === 500) reply = undefined;
+    } else if (connection && member && ((path === '/v1/me' && method === 'GET') || (path === '/v1/usage' && method === 'POST'))) {
       // A handoff or change of sharing choices can happen during the handshake.
       // Check again just before sending on either transport.
       const owner = key;
@@ -140,7 +147,7 @@ export function createLeaderboardService(options: ServiceOptions) {
       const others = signedIn;
       const current = () => key === owner && !stopped && !signal.aborted && (!body || (
         member?.source === source && !member.paused && member.excluded === excluded && signedIn === others && !accountCheckPending));
-      reply = await desktop.request(key, serialized, signal, current);
+      reply = await connection.request(key, serialized ? 'usage ' + serialized : 'me', signal, current);
       if (!reply && !current()) throw replan;
     }
     const response = reply ?? await options.fetch(url + path, {
@@ -495,10 +502,10 @@ export function createLeaderboardService(options: ServiceOptions) {
     /** One public list. The view requests neighbours only if it needs them. */
     async board({ period, sort, scope = 'all', offset = 0, limit, refresh = false, includeRank = false, following = [] }: BoardQuery) {
       const base = { period: String(period), sort: String(sort), ...(refresh ? { refresh: '1' } : {}) };
-      const read = (path: string, query: Record<string, string>, extras = '') => {
+      const read = (path: string, query: Record<string, string>, extras = '', socketRank = 0) => {
         const address = `${path}?${new URLSearchParams({ ...base, ...query })}`;
         const load = () => leaderboardRead.readBoard(address, extras, AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-          (url, signal) => call(url, { authorized: false, signal }));
+          (url, signal) => call(url, { authorized: false, signal, socketRead: socketRank ? url + '&around=' + socketRank : url }));
         const request = session + ':' + address + extras;
         const queued = queuedBoards.get(request);
         if (queued) return queued;
@@ -523,10 +530,16 @@ export function createLeaderboardService(options: ServiceOptions) {
       }
       const id = includeRank && key && status().id;
       const extras = (id ? `&around=${id}` : '') + (limit === 100 ? '&limit=100' : '');
-      return read('/v1/board', { offset: String(offset) }, extras);
+      // HTTP shares the plain first page across readers. On the socket the
+      // same snapshot can include an off-page rank without a second trip.
+      const socketRank = desktop && !extras && offset === 0 && !refresh && key ? status().id : 0;
+      return read('/v1/board', { offset: String(offset) }, extras, socketRank);
     },
 
-    person: (id: number, refresh = false) => call(`/v1/profiles/${id}${refresh ? '?refresh=1' : ''}`, { authorized: false }),
+    person(id: number, refresh = false) {
+      const path = `/v1/profiles/${id}${refresh ? '?refresh=1' : ''}`;
+      return call(path, { authorized: false, socketRead: path });
+    },
 
     /** Exactly what joining would send for each device, for the person to check first. */
     async preview() {
