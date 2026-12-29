@@ -129,6 +129,14 @@ export function createLeaderboardService(options: ServiceOptions) {
   let latestVersion = 0;
   let models: { at: number; names: Map<string, string>; keys: Map<string, string> } = { at: 0, names: new Map(), keys: new Map() };
 
+  // Even a "not ranked" reply can supersede the edge page before its TTL.
+  function observePublication(version: number) {
+    if (version > latestVersion) {
+      latestVersion = version;
+      sharedFront = undefined;
+    }
+  }
+
   async function call(path: string, { method = 'GET', body, authorized = true, statusOnly = false, signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS), socketRead }: {
     method?: string; body?: object; authorized?: boolean; statusOnly?: boolean; signal?: AbortSignal; socketRead?: string
   } = {}): Promise<any> {
@@ -178,11 +186,7 @@ export function createLeaderboardService(options: ServiceOptions) {
         const control = response.headers.get('cache-control');
         const age = response.headers.get('age');
         payload.cache = { control, age };
-        // An early publication can supersede an edge entry before its TTL.
-        if (payload.version > latestVersion) {
-          latestVersion = payload.version;
-          sharedFront = undefined;
-        }
+        observePublication(payload.version);
         if (front && !reply && payload.version === latestVersion) {
           const maxAge = control?.match(/\bmax-age=(\d+)/i);
           sharedFront = maxAge ? { path, until: sent + (Number(maxAge[1]) - Number(age)) * 1000 } : undefined;
@@ -542,6 +546,7 @@ export function createLeaderboardService(options: ServiceOptions) {
         return read('/v1/board', { near: String(id) }).catch(error => {
           const { publication } = error;
           if (error.status === 404 && Number.isSafeInteger(publication?.version) && publication.version >= 0) {
+            observePublication(publication.version);
             return { ...publication, rows: [] };
           }
           throw error;

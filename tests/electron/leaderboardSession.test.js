@@ -306,6 +306,33 @@ test('a newer page cancels an unexpired first-page cache hint', async t => {
   assert.equal((await home).version, 130);
 });
 
+test('an unranked reply retires the shared first page only for a newer publication', async t => {
+  const { app, sockets } = fixture(t, {
+    fetch: async url => url.endsWith(firstPage)
+      ? Response.json({ version: 129, rows: [] }, { headers: { 'cache-control': 'public, max-age=60' } })
+      : Response.json({ error: 'not_ranked', version: 129 }, { status: 404 })
+  });
+  const near = { ...query, scope: 'near', refresh: true };
+  await app.board(query);
+  assert.equal((await app.board(near)).version, 129);
+  await nextTurn();
+  const [socket] = sockets;
+  const repeated = app.board(query);
+  await nextTurn();
+  assert.deepEqual(socket.sent, []);
+  assert.equal((await repeated).version, 129);
+
+  const updated = app.board(near);
+  await nextTurn();
+  socket.reply({ status: 404, text: '{"error":"not_ranked","version":130}' });
+  assert.equal((await updated).version, 130);
+  const home = app.board(query);
+  await nextTurn();
+  assert.equal(socket.sent[1], firstPage + '&around=2');
+  socket.reply({ text: '{"version":130,"rows":[]}' });
+  assert.equal((await home).version, 130);
+});
+
 test('rank, deeper pages and explicit refreshes still share an open session', async t => {
   const route = Promise.withResolvers();
   const { app, sockets } = fixture(t, {
