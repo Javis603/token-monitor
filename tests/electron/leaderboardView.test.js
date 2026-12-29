@@ -20,7 +20,7 @@ test('the App uses the public service unless it is given another address or none
   for (const value of ['', 'board.example', 'http://board.example', 'file:///tmp/x']) assert.equal(leaderboardUrl(value), '');
 });
 
-function connect(t, url) {
+function connect(t, url, fetchResponse) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-leaderboard-'));
   t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
   let handler;
@@ -30,7 +30,11 @@ function connect(t, url) {
   const connection = connectLeaderboard({
     onOpened: () => { visits += 1; },
     url, userData, push() {}, openExternal: async target => { opened.push(target); },
-    fetch: async (target) => { requests.push(target); throw new TypeError('fetch failed'); },
+    fetch: async (target) => {
+      requests.push(target);
+      if (fetchResponse) return fetchResponse(target);
+      throw new TypeError('fetch failed');
+    },
     ipcMain: { handle: (_channel, run) => { handler = run; } },
     getCredentialStore: () => ({ readLeaderboardKey: () => '', writeLeaderboardKey() {} }),
     language: () => 'en', localDeviceId: () => 'laptop', loadDevices: async () => [], isOwnPage: event => event.own
@@ -85,6 +89,47 @@ test('the renderer channel runs only listed actions and passes on a code, not th
   assert.deepEqual(await fromElsewhere('status'), { ok: false, code: 'unknown' }, 'only for the pages that show the leaderboard');
   assert.deepEqual(await call('constructor'), { ok: false, code: 'unknown' });
   assert.deepEqual(await call('preview'), { ok: false, code: 'unavailable' });
+});
+
+const pictureResponse = () => new Response('image', { headers: { 'content-type': 'image/png' } });
+
+test('desktop windows share pending and recent GitHub pictures by numeric account', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const pending = Promise.withResolvers();
+  const { call, requests } = connect(t, 'https://board.example', async () => {
+    await pending.promise;
+    return pictureResponse();
+  });
+  await call('avatar', '7');
+  const first = call('avatar', 7);
+  const otherWindow = call('avatar', 7);
+  assert.deepEqual(requests, ['https://avatars.githubusercontent.com/u/7?s=80&v=4']);
+  pending.resolve();
+  const picture = await first;
+  assert.equal(picture.value, 'data:image/png;base64,aW1hZ2U=');
+  assert.deepEqual(await otherWindow, picture);
+  assert.deepEqual(await call('avatar', 7), picture);
+  assert.equal(requests.length, 1);
+  t.mock.timers.tick(60 * 60_000);
+  assert.deepEqual(await call('avatar', 7), picture);
+  assert.equal(requests.length, 2);
+});
+
+test('an invalid picture or a failed download can be retried and the picture cache is bounded', async t => {
+  let attempts = 0;
+  const { call, requests } = connect(t, 'https://board.example', () => {
+    if (++attempts === 1) throw new TypeError('offline');
+    if (attempts === 2) return new Response('not an image');
+    return pictureResponse();
+  });
+  assert.deepEqual(await call('avatar', 1), { ok: false, code: 'unavailable' });
+  assert.equal((await call('avatar', 1)).value, '');
+  assert.match((await call('avatar', 1)).value, /^data:image\/png/);
+  for (let id = 2; id <= 101; id++) await call('avatar', id);
+  await call('avatar', 101);
+  assert.equal(requests.length, 103);
+  await call('avatar', 1);
+  assert.equal(requests.length, 104);
 });
 
 test('desktop profiles use the numeric ID internally and only open valid GitHub logins externally', async (t) => {
@@ -267,21 +312,38 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
   };
   const [panel, headline, tabs, shell] = ['main', 'header', 'nav', 'div'].map(document.createElement);
   const watched = [];
+  const avatars = new Map();
   global.IntersectionObserver = class {
     constructor(seen) { this.seen = seen; }
-    observe() { watched.push(this); }
-    disconnect() { watched.splice(0); }
+    observe(node) {
+      if (node.classList.contains('leaderboard-avatar')) avatars.set(node, this);
+      else watched.push(this);
+    }
+    unobserve(node) { avatars.delete(node); }
+    disconnect() {
+      for (const [node, observer] of avatars) if (observer === this) avatars.delete(node);
+      const i = watched.indexOf(this);
+      if (i >= 0) watched.splice(i, 1);
+    }
   };
   t.after(() => { delete global.IntersectionObserver; });
   const settle = () => new Promise(resolve => { setImmediate(resolve); });
   const place = index => ({ id: index + 1, login: `dev-${index + 1}`, name: '', rank: index + 1, tokens: 1000 - index, cost: 1, trend, tools: [] });
-  const page = { watched, respond, viewing: [], offsets: [], reads: [], saved: null, previews: 0, time: 1e6, language: 'en', document, panel, headline, tabs, settle,
+  const page = { watched, avatars, pictures: [], respond, viewing: [], offsets: [], reads: [], saved: null, previews: 0, time: 1e6, language: 'en', document, panel, headline, tabs, settle,
+    async showAvatar(row) {
+      const target = row.querySelector('.leaderboard-avatar');
+      const observer = avatars.get(target);
+      observer.seen([{ target, isIntersecting: true }], observer);
+      await settle();
+    },
     rows: () => panel.querySelector('.leaderboard-list').children.filter(node => node.classList.contains('leaderboard-row')),
     scrollTo(top) { panel.querySelector('.leaderboard-list').scrollTop = top; },
     async scrollOn() { page.scrollTo(500); watched[0].seen([{ isIntersecting: true }]); await settle(); } };
   const calls = {
     viewing: async visible => { page.viewing.push(visible); },
-    status: async () => ({ available: true, phase: me ? 'joined' : 'out', id: me, login: `dev-${me}`, error: '', status: 'ok', excluded: [] }), opened: async () => {}, avatar: async () => 'data:,', preview: async () => { page.previews += 1; return page.preview ? page.preview() : devices; },
+    status: async () => ({ available: true, phase: me ? 'joined' : 'out', id: me, login: `dev-${me}`, error: '', status: 'ok', excluded: [] }), opened: async () => {},
+    avatar: async id => { page.pictures.push(id); return 'data:,'; },
+    preview: async () => { page.previews += 1; return page.preview ? page.preview() : devices; },
     join: async (choice) => { page.joined = choice; return page.join ? page.join(choice) : calls.status(); },
     setPace: async seconds => { page.pace = seconds; return calls.status(); },
     refresh: () => page.refresh ? page.refresh() : calls.status(),
@@ -329,9 +391,24 @@ test('only changes in actual leaderboard visibility reach the upload scheduler',
   assert.deepEqual(page.viewing, [true, false, true, false]);
 });
 
+test('only nearby pictures load, including the pinned rank after reopening', async t => {
+  const page = await openBoard(t, { me: 80 });
+  assert.deepEqual(page.pictures, []);
+  await page.showAvatar(page.rows()[0]);
+  assert.deepEqual(page.pictures, [1]);
+  page.view.hide();
+  assert.equal(page.avatars.size, 0);
+  page.view.show();
+  await page.settle();
+  await page.showAvatar(page.panel.querySelector('.leaderboard-pin'));
+  await page.showAvatar(page.rows()[20]);
+  assert.deepEqual(page.pictures, [1, 80, 21]);
+});
+
 test('a longer list keeps its rows and pictures, and does not end where someone left', async (t) => {
   const page = await openBoard(t, { gone: [10, 60] });
   const [first] = page.rows();
+  await page.showAvatar(first);
   const picture = first.querySelector('img');
   assert.ok(picture);
   await page.scrollOn();
@@ -723,6 +800,8 @@ test('the profile request and follow button stay with the id on the selected row
   page.rows()[2].fire('click');
   await page.settle();
   assert.equal(page.requested, 3);
+  assert.deepEqual(page.pictures, [3], 'the profile picture loads once without scrolling');
+  assert.ok(page.panel.querySelector('.leaderboard-identity img'));
   assert.equal(page.panel.querySelector('.leaderboard-who').textContent, 'Alex@renamed');
   page.panel.querySelector('.leaderboard-github').fire('click');
   assert.equal(page.githubLogin, 'renamed');
