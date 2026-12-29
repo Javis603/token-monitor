@@ -1592,6 +1592,16 @@
       joinChoices.clear();
     }
 
+    // Offer another manual attempt without polling or ignoring a later readiness push.
+    function scheduleHistoryRetry() {
+      const asked = previews;
+      historyWait = setTimeout(() => {
+        if (asked !== previews) return;
+        failure = 'periodRange.historyUnavailable';
+        paint();
+      }, 60_000);
+    }
+
     /** Only the newest answer counts, including when reviewing a changed list. @returns {Promise<void>} */
     async function loadDevices() {
       clearTimeout(historyWait);
@@ -1626,12 +1636,7 @@
       else if (!devices.length && status.history === 'disabled') failure = 'leaderboard.noHistory';
       else if (!devices.length && joining && status.history === 'loading') {
         failure = '';
-        // A stalled scan must not leave the person waiting forever. This only
-        // offers a manual retry, and a later readiness push still works.
-        historyWait = setTimeout(() => {
-          failure = 'periodRange.historyUnavailable';
-          paint();
-        }, 60_000);
+        scheduleHistoryRetry();
       } else if (!devices.length) failure = 'periodRange.historyUnavailable';
       if (!busy) paint();
     }
@@ -1755,12 +1760,14 @@
 
     async function retryPreview() {
       // The empty preview already disables Join. A scan must not lock a later visit.
-      const asked = previews;
+      const asked = ++previews;
       failure = '';
       paint();
       if (status.history === 'loading') {
+        scheduleHistoryRetry();
         const result = await api.scanFullUsage().catch(() => 'failed');
         if (asked !== previews) return;
+        clearTimeout(historyWait);
         if (result !== 'done' && status.history === 'loading') {
           failure = 'periodRange.historyUnavailable';
           paint();
