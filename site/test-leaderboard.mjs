@@ -96,7 +96,7 @@ function rankingFixture(fetch, id = 0, signals = AbortSignal) {
   ].join("\n"), {
     view: { ...view, visiblePages: () => state.offsets ?? [state.offset || 0] }, state, byId: () => null, document: Object.assign(new EventTarget(), { hidden: false, defaultView: new EventTarget() }), scrollY: 500, me: () => id,
     FRESH_MS: 60000, MIX_FRESH_MS: 300000, PAGE_SIZE: 50, SCOPES: ["all", "near", "following"], following: () => [2, 3],
-    leaderboardRead, AbortController, AbortSignal: signals, LEADERBOARD_API: "https://example.org", Date, Event, clearTimeout, setTimeout, paintTotals() {}, paintPin() {},
+    leaderboardRead, AbortController, AbortSignal: signals, LEADERBOARD_API: "https://example.org", Date, Event, clearTimeout, setTimeout, paintTotals() {}, paintPin() {}, paintAccount() {},
     fetch: (url, options) => {
       if (!url.includes("/tools?")) return fetch(new URL(url).searchParams, options?.signal);
       toolsReads.push(url);
@@ -434,6 +434,24 @@ test("the totals above Following can share one read even before opening All", as
   }
 });
 
+test("a retried first block keeps its bundled tool totals when the second block was newer", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  const reads = [];
+  const api = rankingFixture(query => {
+    const offset = Number(query.get("offset"));
+    const version = offset || query.has("refresh") ? 2 : 1;
+    reads.push([offset, version, query.has("tools")]);
+    return Response.json({ version, builtAt: Date.now(), people: 100, rows: [{ id: offset + 1, rank: offset + 1 }],
+      ...(query.has("tools") && { servedAt: Date.now(), toolMix: { builtAt: Date.now(), rows: [] } }) });
+  });
+  api.state.offsets = [0, 50];
+  await api.loadList();
+  await settle();
+  assert.deepEqual(reads, [[0, 1, true], [50, 2, false], [0, 2, true]]);
+  assert.equal(api.current().version, 2);
+  assert.equal(api.toolsReads.length, 0);
+});
+
 test("Nearby and Following refresh their own totals without reading All again", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
   for (const scope of ["near", "following"]) {
@@ -464,6 +482,38 @@ test("Nearby and Following refresh their own totals without reading All again", 
     api.document.hidden = true;
     api.document.dispatchEvent(new Event("visibilitychange"));
   }
+});
+
+test("a pending Nearby refresh that loses its totals falls back to All once", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  const pending = Promise.withResolvers();
+  const reads = [];
+  let version = 1;
+  const api = rankingFixture(query => {
+    if (!query.has("period")) return Response.json({ id: 2 });
+    const near = query.has("near");
+    reads.push(near ? "near" : "all");
+    if (near && version === 2) return pending.promise;
+    return Response.json({ version, builtAt: Date.now(), people: 1, tokens: version * 10, cost: 1,
+      rows: [{ id: 2, rank: 1 }], toolMix: { builtAt: Date.now(), rows: [] } });
+  }, 2);
+  api.state.scope = "near";
+  api.refreshBoard();
+  await settle();
+  t.mock.timers.tick(61000);
+  version++;
+  const reading = api.loadList();
+  api.refreshBoard();
+  await settle();
+  assert.deepEqual(reads, ["near", "all", "near"]);
+  pending.resolve(Response.json({ error: "not_ranked", version, builtAt: Date.now(), people: 1 }, { status: 404 }));
+  await reading;
+  await settle();
+  assert.deepEqual(reads, ["near", "all", "near", "all"]);
+  assert.equal(api.totals().tokens, 20);
+  assert.deepEqual(Array.from(api.current().rows), []);
+  api.document.hidden = true;
+  api.document.dispatchEvent(new Event("visibilitychange"));
 });
 
 test("a failed or incomplete scope refresh falls back to the public totals", async t => {

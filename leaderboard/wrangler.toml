@@ -1,5 +1,5 @@
 name = "token-monitor-leaderboard"
-main = "src/worker.js"
+main = "src/index.js"
 compatibility_date = "2026-12-17"
 keep_vars = true
 routes = [
@@ -20,14 +20,6 @@ enabled = true
 [observability.logs]
 enabled = true
 invocation_logs = false
-
-[[durable_objects.bindings]]
-name = "RANKINGS"
-class_name = "RankingRoom"
-
-[[migrations]]
-tag = "v1"
-new_sqlite_classes = ["RankingRoom"]
 
 [[d1_databases]]
 binding = "LEADERBOARD"

@@ -107,19 +107,9 @@ Website links use `/token-monitor/u/<GitHub login>`. A direct visit resolves the
 
 An upload is `{ offset, sources: [{ id, allTime?, days: [{ date, tools, models }] }] }`. `offset` is minutes east of UTC and `id` is a 32-digit hash, never a device name. Row layouts are at the top of `src/usage.js`.
 
-## Optional desktop WebSocket
-
-Both ends default to HTTP. The Worker declares the SQLite-backed `RankingRoom` Durable Object in its first Wrangler migration. Set the Worker variable `RANKING_SOCKET=1` to run the existing minute build in that object and enable authenticated upgrades at `/v1/socket`. Check that the board version advances before starting a desktop with `TOKEN_MONITOR_LEADERBOARD_SOCKET=1`. Unset the desktop flag to return to HTTP. Removing the Worker variable restores the ordinary minute job and disables new upgrades. Neither path changes D1's ranking format.
-
-All reads stay on HTTP. Public pages keep their edge cache. The main process can share identical board reads queued by the widget and Dashboard in the same turn. A request made after dispatch starts a new read.
-
-The first eligible upload opens one shared connection. The socket checks the desktop key at upgrade and again on every upload. Only the network address and a pending publication notice survive hibernation. Protocol pings keep the connection alive. Pausing uploads or detecting a proxy closes the direct connection.
-
-The desktop allows two connection attempts in a burst and restores one every 12 hours. It stores the time the allowance will be full in local membership state so restarting the App does not reset it. Reusing a connection costs no attempts. When none are available, the next upload uses HTTP on schedule. Proxied routes, large history uploads and connection failures before dispatch also use HTTP. A lost reply after dispatch follows the existing retry schedule.
-
-A changed upload from a visible view requests one notification after publication. The room restores pending notifications from attached sockets on the first publication after waking. Subsequent publications check only waiting sockets. The visible view then refreshes its current page or profile. Its timer still works if the notification is lost or the upload used HTTP. Opening and hiding a view require no subscription messages. The website stays on HTTP.
-
 ## App side
+
+The main process shares identical board reads queued by the widget and Dashboard in the same turn. A request made after dispatch starts a new read.
 
 The widget and Dashboard each keep their own device choices while the join page is open. Before opening GitHub and again before exchanging the sign-in code, the App checks the device list in the window where the person clicked Join. A change refreshes the preview and requires another click. If an excluded device stops syncing, it stays excluded when it returns, even after sign-in. New devices are included by default. Cancelling or timing out ends either check without waiting for the Hub to respond.
 

@@ -326,6 +326,8 @@
     }
     if (!offsets || page.people == null) return { board: page, refreshed: force };
     // All accepted blocks now belong to the same publication.
+    // Use the final first block, including any tool totals and their cache age after a retry.
+    page = parts[0].page;
     if (pin?.page.around && pin.page !== page) page = { ...page, around: pin.page.around };
     const pages = new Map(held.version === page.version ? held.pages : []);
     for (const part of parts) {
@@ -1929,11 +1931,6 @@
       }
       if (changed && boardVisible()) resumeBoard();
       if (uploaded || changed || noticeChanged) lookAgainSoon();
-      // A committed publication can beat the normal post-upload timer.
-      if (next.published && pendingUpload) {
-        if (viewingSelf()) void refreshPerson({ afterUpload: true });
-        else if (boardVisible() && !boards.get(boardKey())?.loading) void loadBoard({ afterUpload: true, force: true });
-      }
       // The board displays a publication and the status notice. Upload
       // timestamps and device choices only appear on the account pages.
       if (changed || noticeChanged || page !== 'board') paint();

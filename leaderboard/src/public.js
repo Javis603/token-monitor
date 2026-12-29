@@ -153,28 +153,39 @@ async function hydrate(db, rows, { period, sort }, now) {
   const { results } = await db.prepare(`SELECT ${PERSON}, ${boardSummary[period]}
     FROM accounts WHERE status = 'ok' AND id IN (SELECT value FROM json_each(?1))`).bind(...args).all();
   const people = new Map(results.map(row => [row.id, row]));
-  return rows.flatMap((row) => {
+  const column = trendColumn(sort, period);
+  const visible = [];
+  for (const row of rows) {
     const account = people.get(row.id);
-    if (!account) return [];
+    if (!account) continue;
     const summary = JSON.parse(account.mix);
     const { tools, model } = summary?.tools ? summary : boardHighlights(
       period === 'all' && !summary.c ? addSummaries(Object.values(summary)) : summary || summarize([]));
-    return [{
+    visible.push({
       ...identity(account, now), ...row, tools, model,
-      ...(PERIODS.indexOf(period) >= 2 ? { trend: trendOf(account.trend, sort, period, row.rank, now, 14).map(([, rank]) => rank) } : {})
-    }];
-  });
+      ...(column ? { trend: trendOf(account.trend, column, row.rank) } : {})
+    });
+  }
+  return visible;
 }
 
-// How each day ended, then the rank right now, so a line starts the day after joining.
-// The oldest entry may be cut short.
-function trendOf(text, sort, period, rank, now, limit = Infinity) {
-  const column = trendColumn(sort, period);
-  const entries = text.split(';');
-  const points = rank ? [[localDay(now, 0), rank]] : [];
-  for (let i = entries.length - 1; i >= 0 && points.length < limit; i--) {
-    const entry = entries[i].split(',');
-    if (entry[0].length === 10 && Number(entry[column]) > 0) points.push([entry[0], Number(entry[column])]);
+// List sparklines only need the last 14 ranks. Profiles keep the dated series.
+// Start at the newest end so a short line doesn't split the entire history.
+function trendOf(text, column, rank, today) {
+  const points = [];
+  if (rank) points.push(today ? [today, rank] : rank);
+  for (let end = text.length; end > 0 && (today || points.length < 14);) {
+    const separator = text.lastIndexOf(';', end - 1);
+    const entry = text.slice(separator + 1, end);
+    // Read just the requested rank after the YYYY-MM-DD field.
+    if (entry.indexOf(',') === 10) {
+      let start = 11;
+      for (let i = 1; start && i < column; i++) start = entry.indexOf(',', start) + 1;
+      const next = entry.indexOf(',', start);
+      const value = start && Number(entry.slice(start, next < 0 ? undefined : next));
+      if (value > 0) points.push(today ? [entry.slice(0, 10), value] : value);
+    }
+    end = separator;
   }
   return points.reverse();
 }
@@ -313,7 +324,8 @@ export async function getPerson(id, db, now) {
   const rows = parseRows(usage.results);
   const merged = mergeRows(rows);
   // Some days hold messages and no tokens. They count for a period, but are not days of use.
-  const recorded = [...merged].map(([date, day]) => [date, summarize([day])]);
+  const resolved = new Map();
+  const recorded = [...merged].map(([date, day]) => [date, summarize([day], resolved)]);
   const days = recorded.filter(([, { t }]) => t[0] > 0);
   const all = addSummaries(Object.values(JSON.parse(account.by_month)));
   const peak = days.reduce((best, [date, { t: [value] }]) => value > best.tokens ? { date, tokens: value } : best, { date: null, tokens: 0 });
@@ -337,6 +349,6 @@ export async function getPerson(id, db, now) {
     activeDays: days.length, streak: streaks(days.map(([date]) => date), today), peak,
     // [date, tokens, cost, messages, tools, models, types], with tools and models as [name, tokens, cost]
     days: days.filter(([date]) => date > since).map(([date, { t, c, m }]) => [date, t[0], fine(t[1]), t[7], short(c), short(m), summaryTypes(t)]),
-    trend: bySort(sort => ['month', 'all'].map(period => [period, trendOf(account.trend, sort, period, periods[sort][period]?.rank, now)]))
+    trend: bySort(sort => ['month', 'all'].map(period => [period, trendOf(account.trend, trendColumn(sort, period), periods[sort][period]?.rank, localDay(now, 0))]))
   };
 }

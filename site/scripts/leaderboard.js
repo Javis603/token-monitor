@@ -267,6 +267,7 @@ async function loadList({ more = false, of = state, force = false } = {}) {
     return;
   }
   const entry = held || { rows: null };
+  const reusedTotals = key === listKey() && scopeTotals();
   const previousVersion = entry.version;
   lists.set(key, Object.assign(entry, { loading: more ? "more" : true, failed: false }));
   try {
@@ -315,6 +316,8 @@ async function loadList({ more = false, of = state, force = false } = {}) {
   }
   entry.loading = false;
   if (key === listKey()) {
+    // Only the read that replaced the totals knows whether All is needed.
+    if (reusedTotals && !document.hidden && !state.user && !scopeTotals()) void loadList({ of: everyone() });
     // A personal lookup must never delay publishing a removal or observing the next page.
     if (!entry.failed && needsRank()) void findMe(entry, force);
     paintRows();
@@ -477,12 +480,8 @@ function refreshBoard() {
   scheduleRefresh();
   const key = listKey();
   const reuse = scopeTotals();
-  const reading = loadList();
-  if (reuse) {
-    void reading.then(() => {
-      if (key === listKey() && !document.hidden && !state.user && !scopeTotals()) void loadList({ of: everyone() });
-    });
-  } else if (key !== listKey(everyone())) void loadList({ of: everyone() });
+  void loadList();
+  if (!reuse && key !== listKey(everyone())) void loadList({ of: everyone() });
   if (key !== listKey(everyTool()) && lists.get(listKey(everyone()))?.loading !== "withTools") {
     void loadList({ of: everyTool() });
   }

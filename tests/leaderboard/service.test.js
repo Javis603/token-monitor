@@ -18,31 +18,6 @@ async function board(service, query = 'period=month') {
   return (await service.call('GET', `/v1/board?${query}`)).body;
 }
 
-test('a desktop socket needs a current key and does not forward the credential to the room', async t => {
-  const service = await createService(t);
-  const key = await service.join(1, 'ann', A);
-  const headers = { upgrade: 'websocket', 'cf-connecting-ip': '192.0.2.1' };
-  const open = key => service.call('GET', '/v1/socket', { key, headers });
-  assert.equal((await open(key)).status, 404);
-  let connections = 0;
-  service.env.RANKINGS = { getByName: name => ({
-    fetch(request) {
-      assert.equal(name, 'public');
-      assert.equal(request.headers.has('authorization'), false);
-      assert.equal(request.headers.get('cf-connecting-ip'), '192.0.2.1');
-      connections++;
-      return Response.json({});
-    }
-  }) };
-  assert.equal((await open(key)).status, 404);
-  service.env.RANKING_SOCKET = '1';
-  assert.equal((await open('bad')).status, 401);
-  assert.equal((await open(key)).status, 200);
-  await service.call('DELETE', '/v1/token', { key });
-  assert.equal((await open(key)).status, 401);
-  assert.equal(connections, 1);
-});
-
 test('sending the same day again replaces it and an unchanged upload writes nothing', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'Ann', A);
@@ -2009,14 +1984,16 @@ test('list highlights match legacy accounts and trim only the list trend', async
   await service.upload(key, [source(A, usage(100))]);
   await service.rebuild();
   const db = service.db.sqlite;
-  const trend = Array.from({ length: 30 }, (_, i) => `2026-11-${String(i + 1).padStart(2, '0')},${i % 2 ? i : 0},0,0,0`);
-  db.prepare('UPDATE accounts SET trend = ?').run(trend.join(';'));
+  const trend = Array.from({ length: 30 }, (_, i) => `2026-11-${String(i + 1).padStart(2, '0')},${i % 2 ? i : 0},0,0,${i + 101}`);
+  db.prepare('UPDATE accounts SET trend = ?').run('11-01,12,34,56,78;' + trend.join(';'));
   const history = (await service.call('GET', '/v1/profiles/1')).body.trend.tokens.month;
   assert.equal(history.length, 16);
   const list = async period => (await service.call('GET', '/v1/board?period=' + period)).body.rows[0];
   const periods = ['day', 'week', 'month', 'all'];
   const rows = await Promise.all(periods.map(list));
   assert.deepEqual(rows[2].trend, history.slice(-14).map(([, rank]) => rank));
+  const byCost = await board(service, 'period=all&sort=cost');
+  assert.deepEqual(byCost.rows[0].trend, [...Array.from({ length: 13 }, (_, i) => 118 + i), 1]);
   assert.equal(db.prepare("SELECT json_extract(recent, '$.board.all.model') AS model FROM accounts").get().model, 'gpt-6.1-sol');
   db.exec("UPDATE accounts SET recent = json_remove(recent, '$.board')");
   assert.deepEqual(await Promise.all(periods.map(list)), rows);

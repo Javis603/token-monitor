@@ -7687,15 +7687,8 @@ app.whenReady().then(() => {
   });
 
   desktopSubscriptions.registerIpc(ipcMain);
-  const rankingUrl = leaderboardUrl(process.env.TOKEN_MONITOR_LEADERBOARD_URL);
   leaderboard = connectLeaderboard({
-    url: rankingUrl,
-    // Undici does not use Chromium's proxy session. Keep proxied traffic on HTTP.
-    socketDirect: process.env.TOKEN_MONITOR_LEADERBOARD_SOCKET === '1' ? async () => {
-      if (networkProxySource(settings || {}, process.env) !== 'system') return false;
-      await sessionProxy.ensureReady();
-      return await session.defaultSession.resolveProxy(rankingUrl.replace(/^http/, 'ws') + '/v1/socket') === 'DIRECT';
-    } : undefined,
+    url: leaderboardUrl(process.env.TOKEN_MONITOR_LEADERBOARD_URL),
     onOpened: widgetInvites.leaderboardSeen,
     userData: app.getPath('userData'), fetch: electronLimitsFetch(), ipcMain,
     openExternal: (url) => shell.openExternal(url), getCredentialStore: ensureCredentialStore,
@@ -8074,9 +8067,8 @@ app.whenReady().then(() => {
     // provider's interval.
     const proxySettingChanged = JSON.stringify([settings.proxyUrl || '', settings.noProxy || '']) !== previousProxyKey;
     void sessionProxy.apply().then((sessionChanged) => {
-      if (!proxySettingChanged && !sessionChanged) return null;
-      leaderboard?.disconnect();
-      return queueLimitInvalidation({ all: true }, 'settings-change');
+      if (proxySettingChanged || sessionChanged) return queueLimitInvalidation({ all: true }, 'settings-change');
+      return null;
     }).catch((error) => console.log(`[limits-runtime] proxy refresh failed: ${error.message}`));
     if (settings.automaticAppUpdates && !previousAutomaticAppUpdates) {
       runAppUpdateCheck({ bypassCooldown: true }).catch(() => {});
@@ -9068,7 +9060,6 @@ app.on('render-process-gone', (_event, contents, details) => {
 // then keep performQuit synchronous through to the exit. No preventDefault:
 // taking the quit over would cancel an OS-initiated logout or restart on macOS.
 app.on('before-quit', () => {
-  leaderboard?.disconnect();
   quitRequested = true;
   widgetInvites.flushPending();
   cancelMainWindowHibernate();

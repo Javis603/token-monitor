@@ -1441,29 +1441,6 @@ test('a visible first page checks every five minutes and stops on tray hide or l
   assert.equal(page.reads.length, 4);
 });
 
-test('a publication signal brings the upload check forward once and leaves hidden views alone', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const page = await openBoard(t, { me: 2 });
-  const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
-  await tick(10_000);
-  const upload = { available: true, phase: 'joined', id: 2, status: 'ok', lastUploadAt: page.time, excluded: [] };
-  page.push(upload);
-  await tick(2_000);
-  assert.equal(page.reads.length, 1);
-  page.push({ ...upload, published: true });
-  await page.settle();
-  assert.equal(page.reads.length, 2);
-  assert.deepEqual(page.reads.at(-1), ['all', true]);
-  page.push({ ...upload, published: true });
-  await tick(70_000);
-  assert.equal(page.reads.length, 2, 'the timer and a duplicate signal do not repeat the read');
-  page.push({ ...upload, lastUploadAt: page.time });
-  page.view.hide();
-  page.push({ ...upload, lastUploadAt: page.time, published: true });
-  await tick(300_000);
-  assert.equal(page.reads.length, 2);
-});
-
 test('an upload just before the periodic check replaces it with a single post-publication read', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const page = await openBoard(t, { me: 2 });

@@ -8,7 +8,7 @@ import { createLeaderboardService, type BoardQuery, type JoinChoice, type Member
 const STATE_FILE = 'leaderboard.json';
 const MAX_AVATAR_BYTES = 256 * 1024;
 
-type Host = Pick<ServiceOptions, 'url' | 'socketDirect' | 'fetch' | 'openExternal' | 'language' | 'localDeviceId' | 'loadDevices' | 'lookupPrice'> & {
+type Host = Pick<ServiceOptions, 'url' | 'fetch' | 'openExternal' | 'language' | 'localDeviceId' | 'loadDevices' | 'lookupPrice'> & {
   userData: string;
   ipcMain: Pick<IpcMain, 'handle'>;
   getCredentialStore: () => { readLeaderboardKey(): string; writeLeaderboardKey(key: string): unknown };
@@ -61,10 +61,10 @@ function readState(file: string): Membership | null {
 }
 
 /** Connects the leaderboard service to the desktop App and its renderer channels. */
-export function connectLeaderboard({ url, userData, socketDirect, fetch: request, ipcMain, openExternal, getCredentialStore, language, localDeviceId, loadDevices, lookupPrice, isOwnPage, push, onOpened }: Host) {
+export function connectLeaderboard({ url, userData, fetch: request, ipcMain, openExternal, getCredentialStore, language, localDeviceId, loadDevices, lookupPrice, isOwnPage, push, onOpened }: Host) {
   const file = path.join(userData, STATE_FILE);
   const service = url ? createLeaderboardService({
-    url, socketDirect, fetch: request, openExternal, language, localDeviceId, loadDevices, lookupPrice,
+    url, fetch: request, openExternal, language, localDeviceId, loadDevices, lookupPrice,
     credentials: {
       read: () => {
         // A damaged store is reported by its owner; here it only means signing in again.
@@ -75,7 +75,7 @@ export function connectLeaderboard({ url, userData, socketDirect, fetch: request
     },
     readState: () => readState(file),
     writeState: (state) => (state ? credentialStore.writePrivateJsonAtomic(file, state) : fs.rmSync(file, { force: true })),
-    onChange: published => push(published ? { ...currentStatus(), published } : currentStatus())
+    onChange: () => push(currentStatus())
   }) : null;
   const currentStatus = () => (service ? { available: true, ...service.status() } : { available: false });
 
@@ -139,7 +139,6 @@ export function connectLeaderboard({ url, userData, socketDirect, fetch: request
   return {
     canInvite: () => service?.status().phase === 'out',
     usageChanged: () => service?.usageChanged(),
-    disconnect: () => service?.disconnect(),
     stop: () => service?.stop()
   };
 }

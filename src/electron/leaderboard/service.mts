@@ -1,7 +1,6 @@
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import leaderboardModel from '../../shared/leaderboardModel.js';
 import leaderboardRead from '../../shared/leaderboardRead.js';
-import { createChannel } from './channel.mts';
 import { signIn } from './login.mts';
 import { UNSURE, allTimeTypes, buildDay, deviceSource, markSent, markUnsure, modelUsage, planUpload } from './payload.mts';
 import type { AllTime, HistoryDay, PublicModel, Sent } from './payload.mts';
@@ -19,9 +18,6 @@ const STARTUP_SPREAD_MS = 2 * 60_000;
 const RETRY_BASE_MS = 60_000;
 const RETRY_MAX_MS = 6 * 60 * 60_000;
 const MODEL_NAMES_MS = 24 * 60 * 60_000;
-// Two cold opens cover initial connection and one early reconnect. Restore
-// one every 12 hours, independently of the foreground/background upload pace.
-const SOCKET_REFILL_MS = 12 * 60 * 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 /** How far a matched model's price may be from what the App charged. */
 const PRICE_TOLERANCE = 0.25;
@@ -37,7 +33,6 @@ export type Membership = {
   paused: boolean;
   sent: Sent;
   lastUploadAt: number;
-  socketFullAt?: number;
   every?: number;
 };
 
@@ -71,8 +66,7 @@ export type ServiceOptions = {
   localDeviceId: () => string;
   loadDevices: () => Promise<DeviceHistory[]>;
   lookupPrice: (model: string) => Promise<PriceMatch | null>;
-  socketDirect?: () => Promise<boolean>;
-  onChange?: (published?: boolean) => void;
+  onChange?: () => void;
   now?: () => number;
   random?: () => number;
   setTimer?: (run: () => Promise<void>, ms: number) => any;
@@ -123,22 +117,6 @@ export function createLeaderboardService(options: ServiceOptions) {
   const previewedRemotes = new Set<string>();
   // Changes with every join and leave, so an answer meant for an earlier one is dropped.
   let session = 0;
-  const channel = options.socketDirect && createChannel(url, {
-    direct: options.socketDirect,
-    reserveOpen() {
-      if (!member || member.paused || stopped) return false;
-      const time = now();
-      const fullAt = member.socketFullAt ?? 0;
-      // A clock change or damaged timestamp must not disable sockets forever.
-      const next = Number.isSafeInteger(fullAt) && fullAt <= time + 2 * SOCKET_REFILL_MS
-        ? Math.max(time, fullAt) : time;
-      if (next > time + SOCKET_REFILL_MS) return false;
-      member = { ...member, socketFullAt: next + SOCKET_REFILL_MS };
-      options.writeState(member);
-      return true;
-    },
-    published: () => { if (viewing && !stopped && key) onChange(true); }
-  });
   // Share only identical board reads waiting for dispatch in this event-loop turn.
   // Never join a read that may have captured a pre-removal publication.
   const queuedBoards = new Map<string, Promise<any>>();
@@ -147,21 +125,14 @@ export function createLeaderboardService(options: ServiceOptions) {
   async function call(path: string, { method = 'GET', body, authorized = true, statusOnly = false, signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS) }: {
     method?: string; body?: object; authorized?: boolean; statusOnly?: boolean; signal?: AbortSignal
   } = {}): Promise<any> {
-    const startedIn = session;
-    const serialized = body ? JSON.stringify(body) : undefined;
-    let reply;
-    if (channel && key && !stopped && method === 'POST' && path === '/v1/usage' && serialized) {
-      reply = await channel.upload({ key, body: serialized, notify: viewing, signal });
-      if (session !== startedIn || !key || stopped || member?.paused) throw new Error('Leaderboard session ended');
-    }
-    const response = reply ?? await options.fetch(url + path, {
+    const response = await options.fetch(url + path, {
       // This process decides when to read again; a copy kept by Chromium would mix two builds of the board.
       method, cache: 'no-store', redirect: 'error', signal,
       headers: {
         ...(authorized ? { authorization: `Bearer ${key}` } : {}),
         ...(body ? { 'content-type': 'application/json' } : {})
       },
-      ...(body ? { body: serialized } : {})
+      ...(body ? { body: JSON.stringify(body) } : {})
     });
     if (response.ok) {
       // A committed change can be acknowledged even if its unused body is interrupted.
@@ -233,7 +204,6 @@ export function createLeaderboardService(options: ServiceOptions) {
   }
 
   function forget() {
-    channel?.disconnect();
     key = '';
     account = null;
     signedIn = [];
@@ -281,9 +251,7 @@ export function createLeaderboardService(options: ServiceOptions) {
     try {
       await followDeviceId();
       const rows = await devices();
-      if (stopped) return;
       const publicModel = await publicModels(rows);
-      if (stopped) return;
       const plan = planUpload({
         devices: rows.filter(({ source, local }) => !signedIn.includes(source) && (local || !current.excluded.includes(source))),
         sent: current.sent, publicModel
@@ -356,7 +324,6 @@ export function createLeaderboardService(options: ServiceOptions) {
         error = 'signed_out';
         return;
       }
-      if (!failure.status && (member?.paused || stopped)) return;
       failures += 1;
       const backoff = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (failures - 1));
       nextAt = now() + Math.max((failure.retryAfter || 0) * 1000, backoff * (0.5 + random() / 2));
@@ -488,10 +455,7 @@ export function createLeaderboardService(options: ServiceOptions) {
       schedule();
     },
 
-    disconnect: () => channel?.disconnect(),
-
     stop() {
-      channel?.disconnect();
       stopped = true;
       joining?.abort();
       clearTimer(timer);
@@ -594,7 +558,6 @@ export function createLeaderboardService(options: ServiceOptions) {
         options.writeState(joinedAs);
         credentials.write(next);
         session += 1;
-        channel?.disconnect();
         key = next;
         member = joinedAs;
         lastRelayCheck = 0;
@@ -629,7 +592,6 @@ export function createLeaderboardService(options: ServiceOptions) {
 
     setPaused(paused: boolean) {
       if (!member) return status();
-      if (paused) channel?.disconnect();
       member = { ...member, paused };
       options.writeState(member);
       dirty = true;

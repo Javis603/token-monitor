@@ -31,19 +31,20 @@ export const parseRows = (results) => results.map(row => ({ ...row, data: JSON.p
 // cover the current month and week, any later day, and every month listed in `months`.
 export function accountFigures(byMonth, merged, months, today) {
   const next = { ...byMonth };
+  const resolved = new Map();
   for (const month of months) {
     const days = [...merged].filter(([date]) => date.startsWith(month)).map(([, day]) => day);
-    if (days.length) next[month] = { ...summarize(days), d: days.length };
+    if (days.length) next[month] = { ...summarize(days, resolved), d: days.length };
     else delete next[month];
   }
   const monday = weekStart(today);
   const month = today.slice(0, 7);
-  const day = summarize(merged.has(today) ? [merged.get(today)] : []);
+  const day = summarize(merged.has(today) ? [merged.get(today)] : [], resolved);
   // A synced device further east may be in tomorrow. That counts already, like in the month,
   // and `ahead` has the figures worked out again once the date changes here.
   const ahead = [...merged.keys()].some(date => date > today);
   const nextMonday = addDays(monday, 7);
-  const week = summarize([...merged].filter(([date]) => date >= monday && date < nextMonday).map(([, value]) => value));
+  const week = summarize([...merged].filter(([date]) => date >= monday && date < nextMonday).map(([, value]) => value), resolved);
   const all = addSummaries(Object.values(next));
   const current = next[month] || summarize([]);
   // Key the month by local date so a rollover cannot serve last month's tools.
