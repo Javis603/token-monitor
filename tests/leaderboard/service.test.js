@@ -1187,6 +1187,23 @@ test('tokens and cost each have their own ranks, moves and history', async (t) =
   assert.equal((await service.call('GET', '/v1/board?sort=output')).status, 400);
 });
 
+test('a page, its pinned rank and followed rows read identities in the same snapshot as places', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  await service.rebuild();
+  const rename = name => service.db.sqlite.prepare('UPDATE accounts SET name = ? WHERE id = 1').run(name);
+  rename('First');
+  service.interrupt('after', () => rename('Second'));
+  const { body } = await service.call('GET', '/v1/board?around=1');
+  assert.equal(body.rows[0].name, 'First');
+  assert.equal(body.around.rows[0].name, 'First');
+  service.interrupt('after', () => rename('Third'));
+  const following = await service.call('GET', '/v1/people?ids=1');
+  assert.equal(following.body.rows[0].name, 'Second');
+  assert.equal((await board(service)).rows[0].name, 'Third');
+});
+
 test('nearby rankings require the target to stay visible between rebuilds', async (t) => {
   const service = await createService(t);
   const ann = await service.join(1, 'ann', A);

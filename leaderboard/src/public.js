@@ -2,8 +2,8 @@
 // never spread an account row into a response.
 import githubProfileUrl from '../../src/shared/githubProfileUrl.js';
 import { HttpError } from './http.js';
-import { BOARD_FORMAT, MONTH_MIX, PAGE, PART_SIZE, PERIODS, SORTS, rankSlot, trendColumn } from './boards.js';
-import { loadPrices } from './prices.js';
+import { BOARD_FORMAT, monthMix, PAGE, PART_SIZE, PERIODS, SORTS, rankSlot, trendColumn } from './boards.js';
+import { priceQuery } from './prices.js';
 import { parseRows } from './upload.js';
 import { addDays, addSummaries, allTimeTypes, boardHighlights, byTokens, localDay, mergeRows, streaks, summarize, typesOf, weekStart } from './usage.js';
 
@@ -61,29 +61,40 @@ function indexedQuery(db, period, sort, ids, select, ...args) {
     .bind(`${period}:*`, sort, JSON.stringify(ids), rankSlot(sort, period), period, BOARD_FORMAT, ...args);
 }
 
-// A Nearby read needs at most seven places, even when a part has 1,000.
-// Filter the offsets against each part so removals and part boundaries work
-// exactly like a contiguous page. For 50 places, parsing the part once is faster.
-const NEAR_ROWS = Array.from({ length: NEAR * 2 + 1 }, (_, i) => {
-  const slot = `(target + ${i} - ${NEAR} - p.start)`;
-  const paths = ['ids', 't', 'c', 'u', 'prev'].map(name => `'$.${name}[' || ${slot} || ']'`);
-  return `CASE WHEN ${slot} BETWEEN 0 AND p.n - 1 THEN json_extract(b.data, ${paths.join(', ')}) END`;
-}).join(', ');
+// Select only the requested places and join their public account fields in
+// the same D1 snapshot. The two ranges can overlap or straddle removals.
+const offsets = (size) => JSON.stringify(Array.from({ length: size }, (_, i) => i));
+const neighbours = offsets(NEAR * 2 + 1);
+const figurePaths = ['t', 'c', 'u', 'prev'].map(name => `'$.${name}[' || (pos - start) || ']'`).join(', ');
 
-function boardQuery(db, period, sort, offset, id, limit) {
-  // Page and pin share the same part positions and totals. Only fetch the
-  // JSON for parts that overlap the page or the seven neighbouring places.
-  const start = id ? '?7' : '?3';
-  const data = offset === 0 && limit === PAGE ? "coalesce(json_extract(b.data, '$.front'), b.data)" : 'b.data';
-  const page = `CASE WHEN p.start + p.n > ${start} AND p.start < ${start} + ${limit}
-    THEN (SELECT ${data} FROM boards b WHERE b.key = p.key AND b.sort = ?2) END AS data`;
-  if (id) return indexedQuery(db, period, sort, [id], `SELECT p.*, ${page}, target,
-      CASE WHEN target + ${NEAR} >= p.start AND target - ${NEAR} < p.start + p.n
-        THEN (SELECT json_array(${NEAR_ROWS}) FROM boards b WHERE b.key = p.key AND b.sort = ?2) END AS nearby
-    FROM positions p
-    CROSS JOIN (SELECT (SELECT start + place FROM locations JOIN positions USING (key)) AS target) ORDER BY p.start`, offset);
-  return db.prepare(`SELECT p.*, ${page} FROM (${POSITIONS}) p ORDER BY p.start`)
-    .bind(`${period}:*`, sort, offset);
+function boardQuery(db, period, sort, offset, id, limit, now) {
+  // A pin in the same part can be outside the first 50 positions.
+  const data = !id && offset === 0 && limit === PAGE
+    ? "coalesce(jsonb_extract(b.data, '$.front'), jsonb(b.data))" : 'jsonb(b.data)';
+  return indexedQuery(db, period, sort, id ? [id] : [], `,
+    ranges AS (
+      SELECT CAST(?7 AS INTEGER) AS first, ?8 AS size, 0 AS pin WHERE ?7 IS NOT NULL
+      UNION ALL
+      SELECT start + place - ${NEAR}, ${NEAR * 2 + 1}, 1 FROM locations JOIN positions USING (key)
+    ), parts AS MATERIALIZED (
+      SELECT start, n, first, pin, ${data} AS data
+      FROM positions p JOIN ranges ON first < start + n AND first + size > start
+      JOIN boards b ON b.key = p.key AND b.sort = ?2
+    ), requested AS (
+      SELECT parts.*, first + delta.value AS pos FROM parts
+      CROSS JOIN json_each(CASE WHEN pin THEN ?9 ELSE ?10 END) delta
+    )
+    SELECT pos + 1 AS rank, pin, json_extract(data, ${figurePaths}) AS stats, ${PERSON}, ${boardSummary(period, '?11')}
+    FROM requested LEFT JOIN accounts ON accounts.id = json_extract(data, '$.ids[' || (pos - start) || ']')
+      AND accounts.status = 'ok'
+    WHERE pos >= start AND pos < start + n
+    ORDER BY rank`, offset, limit, neighbours, offsets(limit),
+    ...(period === 'month' ? [Math.floor(now / 1000)] : []));
+}
+
+function totalsQuery(db, period, sort) {
+  return db.prepare('SELECT sum(people) AS people, sum(tokens) AS tokens, sum(cost) AS cost FROM boards WHERE key GLOB ? AND sort = ?')
+    .bind(period + ':*', sort);
 }
 
 function followedParts(db, period, sort, ids) {
@@ -105,22 +116,17 @@ const figures = (rank, [t, c, u, prev]) => ({
   rank, tokens: t, cost: dollars(c), unpricedTokens: u, ...(prev ? { move: prev - rank } : {})
 });
 
-function selectRows(parts, { first = 0, end = Infinity, followed }) {
+function followedRows(parts, followed) {
   const rows = [];
   for (const { start, data } of parts) {
-    if (!data) continue;
     const part = JSON.parse(data);
-    const from = Math.max(0, first - start);
-    const to = Math.min(part.ids.length, end - start);
-    for (let i = from; i < to; i++) {
-      if (followed && !followed.has(part.ids[i])) continue;
+    for (let i = 0; i < part.ids.length; i++) {
+      if (!followed.has(part.ids[i])) continue;
       rows.push({ id: part.ids[i], ...figures(start + i + 1, [part.t[i], part.c[i], part.u[i], part.prev[i]]) });
     }
   }
   return rows;
 }
-
-const sum = (parts, key) => parts.reduce((total, part) => total + part[key], 0);
 
 function checkPeriod(value) {
   if (PERIODS.includes(value)) return value;
@@ -132,41 +138,34 @@ function checkSort(value) {
   throw new HttpError(400, 'invalid_sort');
 }
 
-
 function identity(account, now) {
   const live = Boolean(account.show_live) && now - account.live_at < LIVE_MS;
   return { id: account.id, login: account.login, name: account.name, ...(live ? { live: account.live_tool } : {}) };
 }
 
 // Older accounts get the compact list fields on their next update.
-const boardSummary = {
+const boardSummary = (period, seconds) => ({
   day: "coalesce(json_extract(recent, '$.board.day'), json_extract(recent, '$.day')) AS mix",
   week: "coalesce(json_extract(recent, '$.board.week'), json_extract(recent, '$.week')) AS mix",
-  month: `coalesce(json_extract(recent, strftime('$.board."%Y-%m"', ?2 + utc_offset * 60, 'unixepoch')), ${MONTH_MIX}) AS mix, trend`,
+  month: `coalesce(json_extract(recent, strftime('$.board."%Y-%m"', ${seconds} + utc_offset * 60, 'unixepoch')), ${monthMix(seconds)}) AS mix, trend`,
   all: "coalesce(json_extract(recent, '$.board.all'), json_extract(recent, '$.all'), by_month) AS mix, trend"
-};
+})[period];
 
-async function hydrate(db, rows, { period, sort }, now) {
-  if (!rows.length) return [];
-  const args = [JSON.stringify(rows.map(row => row.id))];
-  if (period === 'month') args.push(Math.floor(now / 1000));
-  const { results } = await db.prepare(`SELECT ${PERSON}, ${boardSummary[period]}
-    FROM accounts WHERE status = 'ok' AND id IN (SELECT value FROM json_each(?1))`).bind(...args).all();
-  const people = new Map(results.map(row => [row.id, row]));
+function accountsQuery(db, period, ids, now) {
+  return db.prepare(`SELECT ${PERSON}, ${boardSummary(period, '?2')}
+    FROM accounts WHERE status = 'ok' AND id IN (SELECT value FROM json_each(?1))`)
+    .bind(JSON.stringify(ids), ...(period === 'month' ? [Math.floor(now / 1000)] : []));
+}
+
+function publicRow(account, row, period, sort, now) {
+  const summary = JSON.parse(account.mix);
+  const { tools, model } = summary?.tools ? summary : boardHighlights(
+    period === 'all' && !summary.c ? addSummaries(Object.values(summary)) : summary || summarize([]));
   const column = trendColumn(sort, period);
-  const visible = [];
-  for (const row of rows) {
-    const account = people.get(row.id);
-    if (!account) continue;
-    const summary = JSON.parse(account.mix);
-    const { tools, model } = summary?.tools ? summary : boardHighlights(
-      period === 'all' && !summary.c ? addSummaries(Object.values(summary)) : summary || summarize([]));
-    visible.push({
-      ...identity(account, now), ...row, tools, model,
-      ...(column ? { trend: trendOf(account.trend, column, row.rank) } : {})
-    });
-  }
-  return visible;
+  return {
+    ...identity(account, now), ...row, tools, model,
+    ...(column ? { trend: trendOf(account.trend, column, row.rank) } : {})
+  };
 }
 
 // List sparklines only need the last 14 ranks. Profiles keep the dated series.
@@ -206,14 +205,6 @@ function usageOf({ t, c, m }, [input, output, cacheRead, cacheWrite, unclassifie
 
 const BY_ID = "FROM accounts WHERE id = ? AND status = 'ok'";
 
-function nearbyRows(parts) {
-  return parts.flatMap(part => {
-    if (!part.nearby) return [];
-    const start = Math.max(part.start, part.target - NEAR);
-    return JSON.parse(part.nearby).filter(Boolean).map(([id, ...stats], i) => ({ id, ...figures(start + i + 1, stats) }));
-  });
-}
-
 export async function getBoard(url, db, now) {
   const period = checkPeriod(url.searchParams.get('period') || 'month');
   const sort = checkSort(url.searchParams.get('sort') || 'tokens');
@@ -226,35 +217,27 @@ export async function getBoard(url, db, now) {
   // A viewport can span two adjacent blocks. Keep the public default at 50
   // and never interpolate an untrusted limit into the query.
   const limit = !near && url.searchParams.get('limit') === String(2 * PAGE) ? 2 * PAGE : PAGE;
-  const queries = [boardQuery(db, period, sort, near ? null : offset, id, limit)];
-  const tools = url.searchParams.get('tools') === '1';
-  if (tools) queries.push(mixQuery(db, period, 'tools'));
-  const { version, boards } = await readRankings(db, queries);
-  const mix = tools ? mixResult(period, boards.pop()[0]) : undefined;
-  const [parts] = boards;
-  const extra = !near && id;
-  if (!parts.length) return { period, sort, builtAt: null, version: 0, people: 0, rows: [] };
-  const selected = near ? nearbyRows(parts) : selectRows(parts, { first: offset, end: offset + limit });
-  // One visibility check for the page and its optional pin. Split by ID
-  // after filtering, since hidden accounts can leave gaps in either list.
-  const neighbours = extra ? nearbyRows(parts) : [];
-  const visible = await hydrate(db, neighbours.length ? selected.concat(neighbours) : selected, { period, sort }, now);
-  const byId = extra && new Map(visible.map(row => [row.id, row]));
-  const project = list => list.map(row => byId.get(row.id)).filter(Boolean);
-  const rows = extra ? project(selected) : visible;
-  const publication = { builtAt: parts[0].built_at, version, people: sum(parts, 'n') };
-  if (near && !rows.some(row => row.id === id)) {
-    // A visibility change can hide a published rank. Only certify absence in the snapshot itself.
-    throw new HttpError(404, 'not_ranked', parts[0].target === null ? publication : {});
+  const queries = [boardQuery(db, period, sort, near ? null : offset, id, limit, now), totalsQuery(db, period, sort)];
+  if (url.searchParams.get('tools') === '1') queries.push(mixQuery(db, period, 'tools'));
+  const { builtAt, version, boards: [ranked, [all], tools] } = await readRankings(db, queries);
+  if (all.people === null) return { period, sort, builtAt: null, version: 0, people: 0, rows: [] };
+  const rows = [];
+  const nearby = [];
+  for (const account of ranked) {
+    if (account.id === null) continue;
+    const row = publicRow(account, figures(account.rank, JSON.parse(account.stats)), period, sort, now);
+    (account.pin ? nearby : rows).push(row);
   }
-  let around;
-  if (extra) {
-    const nearby = project(neighbours);
-    if (parts[0].target === null || nearby.some(row => row.id === id)) around = { id, version, rows: nearby };
-  }
+  const publication = { builtAt, version, people: all.people };
+  const visible = nearby.some(row => row.id === id);
+  // A hidden target still has published places but cannot certify absence.
+  const absent = !ranked.some(row => row.pin);
+  if (near && !visible) throw new HttpError(404, 'not_ranked', absent ? publication : {});
+  const around = !near && id && (absent || visible) ? { id, version, rows: nearby } : null;
   return {
-    period, sort, ...publication, ...(limit > PAGE && { limit }), ...(around && { around }), ...(mix && { toolMix: mix, servedAt: Date.now() }),
-    tokens: sum(parts, 'tokens'), cost: dollars(sum(parts, 'cost')), rows
+    period, sort, ...publication, ...(limit > PAGE && { limit }), ...(around && { around }),
+    ...(tools && { toolMix: mixResult(period, tools[0]), servedAt: Date.now() }),
+    tokens: all.tokens, cost: dollars(all.cost), rows: near ? nearby : rows
   };
 }
 
@@ -269,13 +252,13 @@ export async function getPeople(url, db, now) {
   const bulk = ids.length > INDEXED_FOLLOWS;
   const query = bulk ? followedParts(db, period, sort, ids) : peopleQuery(db, period, sort, ids);
   // The headline describes the whole ranking, even when this reader has no nearby rank.
-  const totals = db.prepare('SELECT sum(people) AS people, sum(tokens) AS tokens, sum(cost) AS cost FROM boards WHERE key GLOB ? AND sort = ?')
-    .bind(period + ':*', sort);
-  const { builtAt, version, boards: [results, [all]] } = await readRankings(db, [query, totals]);
-  const rows = bulk ? selectRows(results, { followed: wanted })
+  const { builtAt, version, boards: [results, [all], accounts] } = await readRankings(db,
+    [query, totalsQuery(db, period, sort), accountsQuery(db, period, ids, now)]);
+  const people = new Map(accounts.map(row => [row.id, row]));
+  const rows = bulk ? followedRows(results, wanted)
     : results.map(row => ({ id: row.id, ...figures(row.rank, JSON.parse(row.stats)) }));
   return { period, sort, builtAt, version, people: all.people ?? 0, tokens: all.tokens ?? 0, cost: dollars(all.cost ?? 0),
-    rows: await hydrate(db, rows, { period, sort }, now) };
+    rows: rows.filter(row => people.has(row.id)).map(row => publicRow(people.get(row.id), row, period, sort, now)) };
 }
 
 export async function search(url, db) {
@@ -317,9 +300,10 @@ export async function getPerson(id, db, now) {
     `source, month, data FROM usage WHERE account_id = (SELECT id ${BY_ID})`]
     .map(query => db.prepare(`SELECT ${query}`).bind(id)));
   if (!account || account.by_month === '{}') throw new HttpError(404, 'not_found');
-  const { boards } = await readRankings(db, SORTS.flatMap(sort => PERIODS.map(period =>
-    peopleQuery(db, period, sort, [account.id]))));
-  await loadPrices(db);
+  const prices = priceQuery(db);
+  const rankings = SORTS.flatMap(sort => PERIODS.map(period => peopleQuery(db, period, sort, [account.id])));
+  const { boards: [catalogue, ...boards] } = await readRankings(db, [prices.statement, ...rankings]);
+  prices.apply(catalogue[0]);
   const today = localDay(now, account.utc_offset);
   const rows = parseRows(usage.results);
   const merged = mergeRows(rows);

@@ -82,8 +82,9 @@ export async function exchangeCode(request, env, now) {
  * The upload key a request carries. Its first use shows that the App received it. Only then the
  * choices made while signing in take effect, so a sign-in that broke off changes nothing.
  */
-export async function requireKey(request, db, now) {
-  const key = await db.prepare('SELECT hash, account_id, source, choice FROM keys WHERE hash = ?').bind(await sha256(bearer(request))).first();
+export async function requireKey(request, db, now, sessionHash) {
+  const hash = sessionHash ?? await sha256(bearer(request));
+  const key = await db.prepare('SELECT hash, account_id, source, choice FROM keys WHERE hash = ?').bind(hash).first();
   if (!key) throw new HttpError(401, 'signed_out');
   if (key.choice) await startUsing(db, key, now);
   return key;

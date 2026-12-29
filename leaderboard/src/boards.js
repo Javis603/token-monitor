@@ -136,9 +136,9 @@ export function chooseInterval(current, uploads, elapsedDays, budget) {
   return INTERVALS[step];
 }
 
-// ?2 is the request or publication time in Unix seconds. Each account rolls
+// The bound value is the request or publication time in Unix seconds. Each account rolls
 // over at local midnight even if no device has uploaded in the new month.
-export const MONTH_MIX = `json_extract(by_month, strftime('$."%Y-%m"', ?2 + utc_offset * 60, 'unixepoch'))`;
+export const monthMix = seconds => `json_extract(by_month, strftime('$."%Y-%m"', ${seconds} + utc_offset * 60, 'unixepoch'))`;
 
 // Tools and models people use, per period. Read the larger summaries in small pages.
 async function buildMixes(db, now, calendar) {
@@ -162,7 +162,7 @@ async function buildMixes(db, now, calendar) {
   await scan(db, `status, utc_offset, day_key, week_key,
     json_extract(recent, '$.day.c', '$.day.m', '$.week.c', '$.week.m', '$.all') AS recent,
     CASE WHEN json_type(recent, '$.all') IS NULL THEN by_month
-      ELSE ${MONTH_MIX} END AS monthly`, MIX_PAGE, ([, status, offset, dayKey, weekKey, recentText, monthlyText]) => {
+      ELSE ${monthMix('?2')} END AS monthly`, MIX_PAGE, ([, status, offset, dayKey, weekKey, recentText, monthlyText]) => {
     if (status !== 'ok') return;
     const [dayTools, dayModels, weekTools, weekModels, all] = JSON.parse(recentText);
     const monthly = JSON.parse(monthlyText);

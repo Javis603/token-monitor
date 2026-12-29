@@ -21,6 +21,14 @@ enabled = true
 enabled = true
 invocation_logs = false
 
+[[durable_objects.bindings]]
+name = "SESSIONS"
+class_name = "DesktopSessions"
+
+[[migrations]]
+tag = "desktop-v1"
+new_sqlite_classes = ["DesktopSessions"]
+
 [[d1_databases]]
 binding = "LEADERBOARD"
 database_name = "token-monitor-leaderboard"
