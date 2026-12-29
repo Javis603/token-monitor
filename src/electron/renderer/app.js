@@ -5298,6 +5298,7 @@ function renderLimits() {
   const rows = orderedProviders;
   if (rows.length === 0) {
     rendererDom.reconcileChildren(els.limitsPanel, []);
+    if (typeof dismissLimitsHistory === 'function' && (limitsHistoryOpen || pendingLimitsHistoryOpen)) dismissLimitsHistory();
     return;
   }
   for (const { id, label } of rows) {
@@ -5322,6 +5323,10 @@ function renderLimits() {
   rememberLimitRowShapes(nodes);
   rendererDom.reconcileChildren(els.limitsPanel, nodes);
   animateLimitResets(resetMotionSnapshot);
+  if (typeof dismissLimitsHistory === 'function' && limitsHistoryOpen && limitsHistoryActiveKey
+    && !Array.from(els.limitsPanel.querySelectorAll?.('[data-limit-history]') || []).some(row => row.dataset.limitHistory === limitsHistoryActiveKey)) {
+    dismissLimitsHistory();
+  }
 }
 
 function serviceStatusLabel(status) {
@@ -6453,6 +6458,7 @@ function openSettingsPanel(section) {
   if (!els.settingsPanel) return;
   if (state.viewSwitcherOpen) setViewSwitcherOpen(false);
   hideHomeTrendTooltip();
+  if (typeof dismissLimitsHistory === 'function' && (limitsHistoryOpen || pendingLimitsHistoryOpen)) dismissLimitsHistory();
   els.settingsPanel.classList.remove('hidden');
   els.shell.classList.add('settings-open');
   syncPluginLimitsDemand();
@@ -8871,6 +8877,7 @@ function renderAppContent({ fromSearch = false } = {}) {
   // Leaving Home only CSS-hides the panel, so its charts may not see pointerleave.
   if (state.breakdown !== 'home') { hideHomeActivityTooltip(); hideHomeTrendTooltip(); }
   if (state.breakdown !== 'trends') hideTrendTooltip();
+  if (state.breakdown !== 'limits' && typeof dismissLimitsHistory === 'function' && (limitsHistoryOpen || pendingLimitsHistoryOpen)) dismissLimitsHistory();
   if (state.breakdown === 'status') ensureServiceStatusTicker(); else stopServiceStatusTicker();
   if (state.breakdown === 'home') {
     els.breakdown.classList.add('hidden');
@@ -17263,6 +17270,12 @@ els.floatingBubbleTab.addEventListener('mouseenter', handleFloatingBubbleHoverEn
 els.floatingBubbleTab.addEventListener('mouseleave', handleFloatingBubbleHoverLeave);
 document.documentElement.addEventListener('mouseleave', handleDocumentHoverLeave);
 document.documentElement.addEventListener('mouseleave', hideTrendTooltip);
+document.documentElement.addEventListener('mouseleave', () => {
+  if (limitsHistoryOpen && limitsHistoryActiveKey) window.tokenMonitor?.limits?.leaveHistory?.(limitsHistoryActiveKey);
+});
+els.limitsPanel?.addEventListener('scroll', () => {
+  if (limitsHistoryOpen || pendingLimitsHistoryOpen) dismissLimitsHistory();
+}, { passive: true });
 window.addEventListener('blur', handleTrendsWindowBlur);
 window.addEventListener('blur', hideHomeTrendTooltip);
 window.addEventListener('resize', hideHomeTrendTooltip);

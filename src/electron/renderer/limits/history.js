@@ -65,6 +65,7 @@
   document.addEventListener('keydown', event => { if (event.key === 'Escape') bridge.close(); });
   $('history').addEventListener('pointerenter', () => bridge.enter());
   $('history').addEventListener('pointerleave', () => bridge.leave());
+  document.documentElement.addEventListener('mouseleave', () => bridge.leave());
   document.addEventListener('pointermove', () => bridge.pointer());
   bridge.onRender(next => {
     const accountChanged = payload?.key !== next.key || payload?.source !== next.source;

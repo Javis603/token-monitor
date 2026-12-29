@@ -1180,21 +1180,25 @@
         void deps.history.open(key, { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, interactive).catch(() => {});
       };
       let hoverTimer = null;
+      const scheduleHoverOpen = () => {
+        clearTimeout(hoverTimer);
+        hoverTimer = setTimeout(() => openHistory(false), 160);
+      };
       row.addEventListener('pointerenter', () => {
         deps.history.enter(key);
         if (settings()?.limitsHistoryOpenMode === 'click' || row.querySelector('.codex-reset-forecast:hover')) return;
         if (deps.history.switchImmediately !== false && deps.history.activeKey?.()) openHistory(false);
-        else hoverTimer = setTimeout(() => openHistory(false), 160);
+        else scheduleHoverOpen();
       });
       if (id === 'codex') row.addEventListener('pointerover', event => {
         const forecast = event.target.closest('.codex-reset-forecast');
         const fromForecast = event.relatedTarget?.closest?.('.codex-reset-forecast');
         if (forecast) clearTimeout(hoverTimer);
         else if (fromForecast && row.contains(fromForecast) && settings()?.limitsHistoryOpenMode !== 'click') {
-          hoverTimer = setTimeout(() => openHistory(false), 160);
+          scheduleHoverOpen();
         }
       });
-      windowOwners[id]?.bindHistoryHover?.(row, () => clearTimeout(hoverTimer), () => { hoverTimer = setTimeout(() => openHistory(false), 160); });
+      windowOwners[id]?.bindHistoryHover?.(row, () => clearTimeout(hoverTimer), scheduleHoverOpen);
       row.addEventListener('pointerleave', () => { clearTimeout(hoverTimer); deps.history.leave(key); });
       row.dataset.limitHistory = key;
       row.classList.toggle('is-history-active', deps.history.activeKey?.() === key);
