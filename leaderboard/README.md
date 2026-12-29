@@ -42,6 +42,8 @@ After that, the **Deploy leaderboard** workflow runs on every merge to `main` th
 
 The pre-launch migration `0005_full_history.sql` drops `accounts.starts`, discards unused upload keys and signs out every device on accounts with a saved or pending history limit. Uploaded usage stays. Deploy the full-history Worker immediately after migration. Until it is live, account reads and uploads that require the removed column can fail. Do not roll back to a Worker that reads that column.
 
+The first deployment with `SESSIONS` applies the `desktop-v1` SQLite Durable Object migration. Test an authenticated upload and account read before enabling desktop sessions. For an App rollback, unset `TOKEN_MONITOR_LEADERBOARD_SESSIONS` and restart. To disable upgrades service-wide, remove the binding and redeploy while retaining the class export and migration history. Existing clients fall back to HTTP on the next failed handshake. D1 remains authoritative.
+
 ### Ranking format changes and rollback
 
 Change `BOARD_FORMAT` whenever a reader would misinterpret a previous publication. The minute job rebuilds all rankings and the personal rank index from account figures and stamps `meta.board_format` in the same D1 batch. While the stored format differs, ranking requests return an uncached 503 with a 60-second retry delay. The deploy check waits for the new format. If it fails, check the scheduled job and D1 errors before retrying.
@@ -91,6 +93,7 @@ To take a new price at once, run `npm run update:prices`, read the change and de
 | `GET /signin` | Website | GitHub sign-in, then back to `SITE_URL` with the account number, username and display name. No key, nothing stored |
 | `POST /v1/token` | App | Swap that code and the PKCE verifier for an upload key. `leaveOut` and `include` list the devices to leave out and to count again. These choices take effect on first use of the key |
 | `DELETE /v1/token` | App, upload key | Sign out this device. Its days stay |
+| `GET /v1/session` | App, upload key | Optional WebSocket upgrade. Only `me` and `usage ` followed by the normal upload JSON are accepted. Each reply contains the HTTP status, response text and optional retry interval |
 | `POST /v1/usage` | App, upload key | Send changed days |
 | `GET, PATCH, DELETE /v1/me` | App, upload key | Status, live setting, devices to leave out or include, a new `source` for this device, leave |
 | `GET /account` | Browser | Sign out devices or erase data without the App |
@@ -110,6 +113,10 @@ Website links use `/token-monitor/u/<GitHub login>`. A direct visit resolves the
 An upload is `{ offset, sources: [{ id, allTime?, days: [{ date, tools, models }] }] }`. `offset` is minutes east of UTC and `id` is a 32-digit hash, never a device name. Row layouts are at the top of `src/usage.js`.
 
 ## App side
+
+Set `TOKEN_MONITOR_LEADERBOARD_SESSIONS=1` to try a private connection. A direct upload of at most 192 KiB can open one WebSocket for the desktop process. Account checks can reuse it. Concurrent operations, large uploads, proxy routes and all public reads keep using HTTP. An upload sent without an acknowledgement stays pending for the normal scheduler. A failed handshake can fall back before the upload is sent.
+
+Cloudflare assigns one hibernating Durable Object per account with an APAC hint near D1. Only hashes of the device key and rate-limit network travel in the socket attachment. Each operation checks the current key and applies the usual limits. The App uses Undici for protocol pings every 45 seconds on direct connections. It releases the socket after 30 minutes without private work, or on pause, account change, proxy settings change or quit.
 
 The main process shares identical board reads queued by the widget and Dashboard in the same turn. A request made after dispatch starts a new read.
 

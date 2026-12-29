@@ -2,6 +2,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import leaderboardModel from '../../shared/leaderboardModel.js';
 import leaderboardRead from '../../shared/leaderboardRead.js';
 import { signIn } from './login.mts';
+import { cancelledUpload, createDesktopSession } from './session.mts';
 import { UNSURE, allTimeTypes, buildDay, deviceSource, markSent, markUnsure, modelUsage, planUpload } from './payload.mts';
 import type { AllTime, HistoryDay, PublicModel, Sent } from './payload.mts';
 
@@ -58,6 +59,7 @@ type PriceMatch = {
 export type ServiceOptions = {
   url: string;
   fetch: typeof fetch;
+  socketDirect?: () => Promise<boolean>;
   openExternal: (url: string) => Promise<unknown> | void;
   language: () => string;
   credentials: { read: () => string; write: (key: string) => void; remove: () => void };
@@ -117,6 +119,8 @@ export function createLeaderboardService(options: ServiceOptions) {
   const previewedRemotes = new Set<string>();
   // Changes with every join and leave, so an answer meant for an earlier one is dropped.
   let session = 0;
+  const desktop = options.socketDirect && createDesktopSession(url, options.socketDirect);
+  const replan = Symbol('upload choices changed');
   // Share only identical board reads waiting for dispatch in this event-loop turn.
   // Never join a read that may have captured a pre-removal publication.
   const queuedBoards = new Map<string, Promise<any>>();
@@ -125,14 +129,28 @@ export function createLeaderboardService(options: ServiceOptions) {
   async function call(path: string, { method = 'GET', body, authorized = true, statusOnly = false, signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS) }: {
     method?: string; body?: object; authorized?: boolean; statusOnly?: boolean; signal?: AbortSignal
   } = {}): Promise<any> {
-    const response = await options.fetch(url + path, {
+    const serialized = body ? JSON.stringify(body) : undefined;
+    let reply;
+    if (desktop && key && member && !member.paused && !stopped &&
+      ((path === '/v1/me' && method === 'GET') || (path === '/v1/usage' && method === 'POST'))) {
+      // A handoff or change of sharing choices can happen during the handshake.
+      // Check again just before sending on either transport.
+      const owner = key;
+      const { source, excluded } = member;
+      const others = signedIn;
+      const current = () => key === owner && !stopped && !signal.aborted && (!body || (
+        member?.source === source && !member.paused && member.excluded === excluded && signedIn === others && !accountCheckPending));
+      reply = await desktop.request(key, serialized, signal, current);
+      if (!reply && !current()) throw replan;
+    }
+    const response = reply ?? await options.fetch(url + path, {
       // This process decides when to read again; a copy kept by Chromium would mix two builds of the board.
       method, cache: 'no-store', redirect: 'error', signal,
       headers: {
         ...(authorized ? { authorization: `Bearer ${key}` } : {}),
         ...(body ? { 'content-type': 'application/json' } : {})
       },
-      ...(body ? { body: JSON.stringify(body) } : {})
+      ...(serialized ? { body: serialized } : {})
     });
     if (response.ok) {
       // A committed change can be acknowledged even if its unused body is interrupted.
@@ -204,6 +222,7 @@ export function createLeaderboardService(options: ServiceOptions) {
   }
 
   function forget() {
+    desktop?.disconnect();
     key = '';
     account = null;
     signedIn = [];
@@ -251,7 +270,9 @@ export function createLeaderboardService(options: ServiceOptions) {
     try {
       await followDeviceId();
       const rows = await devices();
+      if (stopped) return;
       const publicModel = await publicModels(rows);
+      if (stopped) return;
       const plan = planUpload({
         devices: rows.filter(({ source, local }) => !signedIn.includes(source) && (local || !current.excluded.includes(source))),
         sent: current.sent, publicModel
@@ -319,6 +340,13 @@ export function createLeaderboardService(options: ServiceOptions) {
       if (session !== startedIn) return;
       dirty = true;
       pressing ||= wasPressing;
+      if (cause === replan) return;
+      if (cause === cancelledUpload) {
+        // Local pause or proxy change. Keep the batch unconfirmed and respect
+        // the normal minimum spacing without reporting a server outage.
+        nextAt = now() + MIN_SPACING_MS;
+        return;
+      }
       if (failure.status === 401) {
         forget();
         error = 'signed_out';
@@ -455,8 +483,11 @@ export function createLeaderboardService(options: ServiceOptions) {
       schedule();
     },
 
+    disconnect() { desktop?.disconnect(); },
+
     stop() {
       stopped = true;
+      desktop?.disconnect();
       joining?.abort();
       clearTimer(timer);
     },
@@ -560,6 +591,7 @@ export function createLeaderboardService(options: ServiceOptions) {
         if (key) credentials.remove();
         options.writeState(joinedAs);
         credentials.write(next);
+        desktop?.disconnect();
         session += 1;
         key = next;
         member = joinedAs;
@@ -595,6 +627,7 @@ export function createLeaderboardService(options: ServiceOptions) {
 
     setPaused(paused: boolean) {
       if (!member) return status();
+      if (paused) desktop?.disconnect();
       member = { ...member, paused };
       options.writeState(member);
       dirty = true;

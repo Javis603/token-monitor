@@ -3,7 +3,7 @@ import { handleMe } from './account.js';
 import { accountPage, exchangeCode, gitHubCallback, joinedPage, loginPage, requireKey, signOut, webSignIn } from './auth.js';
 import { BOARD_FORMAT, PUBLIC_TAG, rebuildBoards } from './boards.js';
 import { deskPage } from './desk.js';
-import { HttpError, errorResponse, json, networkOf } from './http.js';
+import { HttpError, bearer, errorResponse, json, networkOf, sha256 } from './http.js';
 import { reportHeld } from './notify.js';
 import { loadPrices, modelNames, updatePrices } from './prices.js';
 import { getBoard, getMix, getPeople, getPerson, githubProfile, search } from './public.js';
@@ -36,7 +36,7 @@ function publicCache(started, builtAt, interval = 60_000, toolsBuiltAt) {
 // The daily one of the two schedules in wrangler.toml.
 const PRICE_CRON = '40 19 * * *';
 
-const signedIn = (handler) => async (call) => json(200, await handler(call, await requireKey(call.request, call.env.LEADERBOARD, call.now)));
+const signedIn = (handler) => async (call) => json(200, await handler(call, await requireKey(call.request, call.env.LEADERBOARD, call.now, call.sessionHash)));
 const publicRead = (handler) => async ({ url, env, now, part }) => {
   const result = await handler(url, env.LEADERBOARD, now, part);
   // Two readers can return on either side of a rebuild in the same minute.
@@ -81,12 +81,26 @@ const ROUTES = [
   })]
 ];
 
-async function route(request, env, ctx, now) {
+async function route(request, env, ctx, now, network, sessionHash) {
   if (request.method === 'OPTIONS') return json(200, {});
   const url = new URL(request.url);
   if (env.SITE_URL && url.origin === new URL(env.SITE_URL).origin) {
     if (request.method !== 'GET' && request.method !== 'HEAD') throw new HttpError(405, 'method_not_allowed', { allow: 'GET, HEAD' });
     return profilePage(url, env, now, () => publicCache(now), request.method);
+  }
+  if (url.pathname === '/v1/session' && request.method === 'GET' && env.SESSIONS
+    && request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
+    // An upgrade must not activate a pending device choice. Only private
+    // operations use requireKey, which also checks for revocation on every call.
+    const key = bearer(request);
+    if (!key || key.length > 256) throw new HttpError(401, 'signed_out');
+    const hash = await sha256(key);
+    const owner = await env.LEADERBOARD.prepare('SELECT account_id FROM keys WHERE hash = ?').bind(hash).first();
+    if (!owner) throw new HttpError(401, 'signed_out');
+    const session = env.SESSIONS.getByName(String(owner.account_id), { locationHint: 'apac' });
+    return session.fetch('https://desktop.invalid/', {
+      headers: { upgrade: 'websocket', 'x-key-hash': hash, 'x-network': network }
+    });
   }
   // Non-website handlers (including sign-in) continue to handle HEAD as GET.
   if (request.method === 'HEAD') request = new Request(request, { method: 'GET' });
@@ -95,22 +109,51 @@ async function route(request, env, ctx, now) {
   if (!methods.split(' ').includes(request.method)) {
     throw new HttpError(405, 'method_not_allowed', { allow: methods.replace('GET', 'GET HEAD').replaceAll(' ', ', ') });
   }
-  return handle({ request, env, ctx, now, url, part: address.exec(url.pathname)[1] });
+  return handle({ request, env, ctx, now, url, sessionHash, part: address.exec(url.pathname)[1] });
 }
 
-// Slows floods before they reach the database. Absent in tests.
-async function withinLimit(request, env) {
-  if (!env.LIMITER) return true;
-  const { success } = await env.LIMITER.limit({ key: networkOf(request) });
-  return success;
-}
-
-async function answer(request, env, ctx) {
+async function answer(request, env, ctx, connection) {
   try {
-    if (!await withinLimit(request, env)) throw new HttpError(429, 'too_often', { retryAfter: 60 });
-    return await route(request, env, ctx, Date.now());
+    // Share the rate-limit key without retaining an IP in the socket attachment.
+    const network = connection?.network ?? await sha256(networkOf(request));
+    if (env.LIMITER && !(await env.LIMITER.limit({ key: network })).success) {
+      throw new HttpError(429, 'too_often', { retryAfter: 60 });
+    }
+    return await route(request, env, ctx, Date.now(), network, connection?.hash);
   } catch (error) {
     return errorResponse(error);
+  }
+}
+
+// One hibernating object per account. A socket belongs to one device and
+// supports exactly two operations. Paths and headers never come from frames.
+export class DesktopSessions {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+  }
+
+  fetch(request) {
+    const [client, server] = Object.values(new globalThis.WebSocketPair());
+    this.ctx.acceptWebSocket(server);
+    server.serializeAttachment({ hash: request.headers.get('x-key-hash'), network: request.headers.get('x-network') });
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(socket, frame) {
+    if (typeof frame !== 'string' || (frame !== 'me' && !frame.startsWith('usage '))) return socket.close(1008, 'invalid operation');
+    if (frame.length > 192 * 1024 + 6) return socket.close(1009, 'upload too large');
+    const request = frame === 'me' ? new Request('https://desktop.invalid/v1/me')
+      : new Request('https://desktop.invalid/v1/usage', { method: 'POST', body: frame.slice(6) });
+    const response = await answer(request, this.env, this.ctx, socket.deserializeAttachment());
+    const text = await response.text();
+    if (socket.readyState !== 1) return;
+    socket.send(JSON.stringify({ status: response.status, text, retry: response.headers.get('retry-after') }));
+    if (response.status === 401) socket.close(1008, 'signed out');
+  }
+
+  webSocketClose(socket, code) {
+    if (code !== 1006) socket.close();
   }
 }
 

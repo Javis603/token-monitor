@@ -10,7 +10,7 @@ const MAX_AVATAR_BYTES = 256 * 1024;
 const MAX_AVATARS = 100;
 const AVATAR_TTL_MS = 60 * 60_000;
 
-type Host = Pick<ServiceOptions, 'url' | 'fetch' | 'openExternal' | 'language' | 'localDeviceId' | 'loadDevices' | 'lookupPrice'> & {
+type Host = Pick<ServiceOptions, 'url' | 'socketDirect' | 'fetch' | 'openExternal' | 'language' | 'localDeviceId' | 'loadDevices' | 'lookupPrice'> & {
   userData: string;
   ipcMain: Pick<IpcMain, 'handle'>;
   getCredentialStore: () => { readLeaderboardKey(): string; writeLeaderboardKey(key: string): unknown };
@@ -88,10 +88,10 @@ function readState(file: string): Membership | null {
 }
 
 /** Connects the leaderboard service to the desktop App and its renderer channels. */
-export function connectLeaderboard({ url, userData, fetch: request, ipcMain, openExternal, getCredentialStore, language, localDeviceId, loadDevices, historyState, lookupPrice, isOwnPage, push, onOpened }: Host) {
+export function connectLeaderboard({ url, socketDirect, userData, fetch: request, ipcMain, openExternal, getCredentialStore, language, localDeviceId, loadDevices, historyState, lookupPrice, isOwnPage, push, onOpened }: Host) {
   const file = path.join(userData, STATE_FILE);
   const service = url ? createLeaderboardService({
-    url, fetch: request, openExternal, language, localDeviceId, loadDevices, lookupPrice,
+    url, socketDirect, fetch: request, openExternal, language, localDeviceId, loadDevices, lookupPrice,
     credentials: {
       read: () => {
         // A damaged store is reported by its owner; here it only means signing in again.
@@ -179,6 +179,7 @@ export function connectLeaderboard({ url, userData, fetch: request, ipcMain, ope
       historyChanged();
       service?.usageChanged();
     },
+    disconnect: () => service?.disconnect(),
     stop: () => service?.stop()
   };
 }
