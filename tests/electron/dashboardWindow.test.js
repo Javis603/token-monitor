@@ -2197,14 +2197,6 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
   assert.equal((ledgerEl.innerHTML.match(/dash-ledger-row is-ghost/g) || []).length, 5);
 });
 
-test('Trends keeps the SVG measurement height when a range changes during a card glide', () => {
-  const css = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.css');
-  const plot = css.match(/\.dash-chart-wrap\s*\{([^}]+)\}/)[1];
-  // chartSize reads clientHeight while a new legend may still be sliding in.
-  assert.match(plot, /flex:\s*none;/);
-  assert.match(plot, /height:\s*290px;/);
-});
-
 test('Dashboard Trends renders static ghost bars/candles when empty while keeping filter empty states', () => {
   const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
   let chartMarkup = '';

@@ -28,8 +28,8 @@
   function create({ root, frame, enabled }) {
     /** @type {Animation[]} */
     let glides = [];
-    /** @type {{ animation: Animation, to: number } | null} */
-    let frameGlide = null;
+    /** @type {ReturnType<typeof heights.glide>} */
+    let frameGlide;
     /** @type {HTMLElement[]} */
     let leaving = [];
 
@@ -45,38 +45,24 @@
     function captureHeight() {
       const height = frame.getBoundingClientRect().height;
       frameGlide?.animation.cancel();
-      frameGlide = null;
+      frameGlide = undefined;
       for (const glide of glides) glide.cancel();
       glides = [];
       return height;
     }
 
-    /** @param {number} from @param {number} to */
-    function glideFrame(from, to) {
-      const animation = heights.glide(frame, from, to);
-      frameGlide = animation ? { animation, to } : null;
-    }
-
     /** @param {number} from */
     function playHeight(from) {
-      if (enabled()) glideFrame(from, frame.getBoundingClientRect().height);
+      if (enabled()) frameGlide = heights.glide(frame, from, frame.getBoundingClientRect().height);
     }
 
     // A resize redraw suppresses new motion, but can change the destination
     // of a running switch. Only replace that glide if its target moved.
     function reconcileHeight() {
       if (frameGlide?.animation.playState !== 'running') return;
-      const { animation, to } = frameGlide;
-      const effect = /** @type {KeyframeEffect} */ (animation.effect);
       const drawn = frame.getBoundingClientRect().height;
-      effect.target = null;
-      const next = frame.getBoundingClientRect().height;
-      if (next === to) {
-        effect.target = frame;
-        return;
-      }
-      animation.cancel();
-      glideFrame(drawn, next);
+      const detached = heights.detach(frameGlide);
+      frameGlide = heights.glide(frame, drawn, frame.getBoundingClientRect().height, detached);
     }
 
     /**

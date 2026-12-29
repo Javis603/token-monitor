@@ -18,7 +18,7 @@ function element(classes, { height = 0, children = [] } = {}) {
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: el.height }),
     remove() { el.connected = false; },
     animate(frames, options) {
-      const animation = { frames, options, playState: 'running', finished: new Promise(() => {}), cancel() { this.playState = 'idle'; } };
+      const animation = { frames, options, effect: { target: el }, playState: 'running', finished: new Promise(() => {}), cancel() { this.playState = 'idle'; } };
       el.played.push(animation);
       return animation;
     }
@@ -112,7 +112,6 @@ test('Dashboard heights keep a running glide across redraws and reverse from the
   assert.equal(glide.options.duration, 360);
   assert.equal(glide.options.easing, 'cubic-bezier(0.4, 0, 0.2, 1)');
 
-  glide.effect = { target: card };
   card.offsetHeight = 310;
   const redraw = motion.capture(card);
   const replacement = element('replacement');
@@ -126,6 +125,25 @@ test('Dashboard heights keep a running glide across redraws and reverse from the
   reverse();
   assert.equal(glide.playState, 'idle');
   assert.deepEqual(replacement.played[0].frames.map(frame => frame.height), ['280px', '460px']);
+});
+
+test('a grid redraw measures both cards before resuming either height animation', () => {
+  const motion = require('../../src/electron/renderer/dashboard/heightMotion').create(() => true);
+  const cards = [element('left'), element('right')];
+  for (const card of cards) card.offsetHeight = 300;
+  const settle = motion.capture(...cards);
+  for (const card of cards) card.offsetHeight = 500;
+  settle();
+  const effects = cards.map(card => card.played[0].effect);
+  for (const card of cards) {
+    // A still-animated neighbour would stretch the entire row.
+    Object.defineProperty(card, 'offsetHeight', { get: () => effects.some(e => e.target) ? 380 : 500 });
+  }
+  motion.capture(...cards)();
+  cards.forEach((card, i) => {
+    assert.equal(card.played.length, 1);
+    assert.equal(effects[i].target, card);
+  });
 });
 
 test('Dashboard height changes skip hidden cards and avoid measuring with reduced motion', () => {
