@@ -3321,6 +3321,86 @@ test('buildTopologyFlowView keeps its rules on random flows', () => {
   }
 });
 
+// Draws the same flow over and over, handing each view's places to the next as the Dashboard does.
+function flowDrawer(deviceIds = ['mac', 'pc']) {
+  let now = Date.now();
+  let places;
+  const draw = (rows, { tokPerSec = {}, after = 3 } = {}) => {
+    now += after * 1000;
+    const sessions = Object.fromEntries(rows.map(([id, state, secondsAgo, { on = 'mac', in: projectLabel = `repo-${id}`, ...extra } = {}]) => [`codex:${id}`, {
+      client: 'codex', sessionId: id, title: id, projectLabel, latestModel: 'm', models: { m: 10 }, totalTokens: 10,
+      turnEnded: state === 'ended', waitingForInput: state === 'waiting',
+      lastUsedAt: new Date(now - (state === 'idle' ? 3_600_000 : 0) - secondsAgo * 1000).toISOString(),
+      sourceDevice: { deviceId: on, name: on }, ...extra
+    }]));
+    const { topology } = model.buildScopedOverview({
+      stats: {
+        localDeviceId: 'mac',
+        devices: deviceIds.map((deviceId) => ({ deviceId, displayName: deviceId, periods: { today: { totalTokens: 10 } } })),
+        periods: { today: { totalTokens: 1000, sessions } }
+      },
+      periodKey: 'today', nowMs: now, liveRatesByDevice: tokPerSec
+    });
+    const view = model.buildTopologyFlowView(topology, { places, nowMs: now });
+    places = view.places;
+    draw.expiresIn = (view.nextPlaceExpiryAt - now) / 1000;
+    return {
+      sessions: view.endpoints.map((ep) => ep.title).join(' '),
+      hubs: view.hubs.map((hub) => hub.id.replace(/^ws:(repo-)?/, '')).join(' '),
+      devices: view.devices.map((device) => device.id).join(' '),
+      subagents: view.subagents.map((sub) => sub.title).join(' ')
+    };
+  };
+  return draw;
+}
+
+test('Live Flow cards move only when a session starts or stops', () => {
+  const draw = flowDrawer();
+  const pc = { on: 'pc' };
+  assert.deepEqual(draw([['a', 'running', 5], ['b', 'running', 9, pc]]), { sessions: 'a b', hubs: 'a b', devices: 'mac pc', subagents: '' }, 'the first draw goes by recent use');
+  const still = draw([['a', 'running', 30], ['b', 'running', 0, pc]], { tokPerSec: { pc: 900, mac: 1 } });
+  assert.deepEqual(still, { sessions: 'a b', hubs: 'a b', devices: 'mac pc', subagents: '' }, 'usage and speed move nothing');
+  assert.equal(draw([['a', 'waiting', 30], ['b', 'running', 0, pc]]).sessions, 'a b', 'waiting for an answer keeps the place');
+  assert.deepEqual(draw([['a', 'running', 30], ['b', 'running', 0, pc], ['c', 'running', 20, pc]]),
+    { sessions: 'c a b', hubs: 'c a b', devices: 'pc mac', subagents: '' }, 'a new start goes on top, with its workspace and device');
+  const finished = [['a', 'running', 30], ['b', 'running', 9, pc], ['c', 'ended', 0, pc]];
+  assert.deepEqual(draw(finished), { sessions: 'c a b', hubs: 'c a b', devices: 'pc mac', subagents: '' }, 'one that just stopped stays put');
+  assert.equal(draw.expiresIn, 10);
+  assert.equal(draw([['a', 'running', 30], ['b', 'running', 9, pc], ['c', 'running', 0, pc]], { after: 9 }).sessions, 'c a b', 'in case it goes on by itself');
+  assert.equal(draw.expiresIn, Infinity);
+  draw([['a', 'ended', 0], ['b', 'running', 9, pc], ['c', 'running', 5, pc]]);
+  assert.equal(draw([['a', 'ended', 9], ['b', 'running', 9, pc], ['c', 'running', 5, pc]], { after: 9 }).sessions, 'c a b');
+  assert.deepEqual(draw([['a', 'ended', 10], ['b', 'running', 9, pc], ['c', 'running', 5, pc]], { after: 1 }),
+    { sessions: 'c b a', hubs: 'c b a', devices: 'pc mac', subagents: '' }, 'after ten seconds it drops below the running ones');
+  assert.equal(draw([['a', 'running', 0], ['b', 'running', 9, pc], ['c', 'running', 5, pc]]).sessions, 'a c b', 'and going on with it is a new start');
+  draw([['a', 'running', 9], ['b', 'ended', 0, pc], ['c', 'running', 5, pc]]);
+  assert.equal(draw([['a', 'running', 9], ['b', 'running', 0, pc], ['c', 'running', 5, pc]], { after: 60 }).sessions, 'b a c', 'also when nothing was drawn in between');
+  assert.equal(draw([['b', 'running', 9, pc], ['c', 'running', 5, pc]], { after: 60 }).sessions, 'b c');
+  assert.equal(draw([['a', 'running', 0], ['b', 'running', 9, pc], ['c', 'running', 5, pc]]).sessions, 'b a c', 'one a filter left out has not stopped');
+});
+
+test('a Live Flow session that just stopped keeps the room it had', () => {
+  const rows = (last) => [...['a', 'b', 'c', 'd', 'e'].map((id, i) => [id, id === 'e' ? last : 'running', i]), ['f', 'idle', 0], ['g', 'idle', 1]];
+  const draw = flowDrawer();
+  assert.equal(draw(rows('running')).sessions, 'a b c d e');
+  assert.equal(draw(rows('ended')).sessions, 'a b c d e', 'five one-line cards do not turn into four and back');
+  assert.equal(draw(rows('ended'), { after: 10 }).sessions, 'a b c d');
+});
+
+test('Live Flow keeps a session in place when it gets subagents, and them in theirs', () => {
+  const draw = flowDrawer();
+  const child = { in: 'repo-b', parentSessionId: 'b' };
+  assert.equal(draw([['a', 'running', 5], ['b', 'running', 9]]).sessions, 'a b');
+  assert.deepEqual(draw([['a', 'running', 5], ['b', 'running', 9], ['x', 'running', 0, child]]),
+    { sessions: 'a b', hubs: 'a b', devices: 'mac pc', subagents: 'x' }, 'its first subagent does not make it a new start');
+  assert.equal(draw([['a', 'running', 5], ['b', 'running', 9], ['x', 'running', 8, child], ['y', 'running', 9, child]]).subagents, 'y x');
+  assert.equal(draw([['a', 'running', 5], ['b', 'running', 9], ['x', 'running', 0, child], ['y', 'running', 9, child]]).subagents, 'y x', 'usage moves no subagent');
+  const finished = [['a', 'running', 5], ['b', 'running', 9], ['x', 'running', 9, child], ['y', 'ended', 0, child]];
+  assert.equal(draw(finished).subagents, 'y x');
+  assert.equal(draw(finished, { after: 10 }).subagents, 'x y', 'a finished one drops too');
+  assert.equal(draw([['a', 'running', 5], ['b', 'running', 0]]).sessions, 'a b', 'nor does losing them');
+});
+
 test('buildTopologyFlowView links only workspaces that have folded sessions', () => {
   const row = (key) => ({
     key, sessionId: key, title: key, client: 'claude', color: '#d97757', projectLabel: 'app', totalTokens: 10,

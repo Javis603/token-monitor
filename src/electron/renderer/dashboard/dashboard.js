@@ -2999,7 +2999,7 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
   }
 
   const graph = modelApi.buildTopologyFlowView(overview.topology, {
-    open: state.flowOpen, idleLimit: state.flowIdleLimit, subagentStep: state.flowView?.subagentStep
+    open: state.flowOpen, idleLimit: state.flowIdleLimit, subagentStep: state.flowView?.subagentStep, places: state.flowView?.places
   });
   state.flowView = graph;
   renderTopologyToggle(graph.more);
@@ -5404,6 +5404,8 @@ function scheduleRateExpiry() {
   collect(state.overview?.nextFixedPeriodExpiryAt);
   collect(deviceRateTracker?.nextExpiryAt?.());
   collect(rateHistory?.nextExpiryAt?.());
+  const flowExpiryAt = state.tab === 'activity' && state.stageView === 'flow' ? state.flowView?.nextPlaceExpiryAt : undefined;
+  collect(flowExpiryAt);
   if (typeof sessionLiveApi !== 'undefined' && sessionLiveApi?.nextSessionStatusChangeAt) {
     const rows = [...(state.overview?.sessions || []), ...(state.overview?.liveSessions || [])];
     collect(sessionLiveApi.nextSessionStatusChangeAt(rows.flatMap(row => (row.groupRows || [row]).map(member => member.raw))));
@@ -5419,7 +5421,8 @@ function scheduleRateExpiry() {
   rateExpiryTimer = setTimeout(() => {
     rateExpiryTimer = null;
     if (typeof document !== 'undefined' && document.hidden) return;
-    state.motion = 'none';
+    // A Live Flow card giving its place up slides there as it does on an update.
+    state.motion = earliest === flowExpiryAt ? 'update' : 'none';
     render();
   }, delayMs);
   rateExpiryTimer?.unref?.();
