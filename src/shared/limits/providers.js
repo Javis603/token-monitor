@@ -65,6 +65,7 @@
     { id: 'gemini', label: 'Gemini' },
     { id: 'typesafe', label: 'TypeSafe' },
     { id: 'openrouter', portableAccountKey: true, label: 'OpenRouter' },
+    { id: 'trustedrouter', portableAccountKey: true, label: 'TrustedRouter' },
     // Keys come from AK/SK and region; distinct keys preserve the Coding/Agent plan split.
     { id: 'volcengine', portableAccountKey: true, label: 'Volcengine' },
     { id: 'ollama', label: 'Ollama' },

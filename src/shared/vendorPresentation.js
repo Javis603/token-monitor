@@ -83,6 +83,7 @@
     // Not tracked clients: model vendors and limits providers. A vendor shares
     // the colour of the client it names (moonshot/kimi, zai/zaiteam, xai/grok).
     { id: 'openrouter', label: 'OpenRouter', color: '#6566F1' },
+    { id: 'trustedrouter', label: 'TrustedRouter', color: '#46705C', widgetColor: '#6F9E88' },
     { id: 'deepseek', label: 'DeepSeek', color: '#4d6bfe' },
     { id: 'ernie', label: 'ERNIE', color: '#167ADF' },
     { id: 'longcat', label: 'LongCat', color: '#29E154' },
