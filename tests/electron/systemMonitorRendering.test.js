@@ -16,10 +16,13 @@ class Node extends Element {
   clientHeight = 34;
   /** @type {number[]} */
   times = [];
+  cancelled = 0;
+  getAnimations() { return []; }
   animate() {
     const times = this.times;
     return {
       paused: false,
+      cancel:()=>{ this.cancelled++; },
       pause(){ this.paused=true; },
       set currentTime(/** @type {number} */ t){ times.push(t); }
     };
@@ -43,11 +46,15 @@ function chartTiles(t, moving=()=>true) {
   vm.runInContext(source('charts.js'),context);
   const row={at:60000,deviceId:'local',cpu:90,gpu:25};
   const {graph}=context.window.createSystemCharts({
-    el,svg:()=>el('svg'),moving,metrics:{cpu:['','cpu'],gpu:['','gpu']},
+    el,svg:(/** @type {string} */ tag,/** @type {Record<string,string>} */ attrs)=>{
+      const node=el(tag);
+      for (const [k,v] of Object.entries(attrs)) node.setAttribute(k,v);
+      return node;
+    },moving,metrics:{cpu:['','cpu'],gpu:['','gpu']},
     history:()=>[{at:0},{at:59000,cpu:5,gpu:25},row],
     state:{snapshot:{localDeviceId:'local'},minutes:1}
   });
-  return {fast:graph('cpu',row,true), slow:graph('gpu',row,true)};
+  return {fast:graph('cpu',row,true), slow:graph('gpu',row,true),graph,row};
 }
 
 test('a fast marker stays with its trace without driving other tiles at its rate', t=>{
@@ -67,6 +74,33 @@ test('a fast marker stays with its trace without driving other tiles at its rate
   const count=trace.length;
   t.mock.timers.tick(1000);
   assert.equal(trace.length,count);
+});
+
+test('tile refresh preserves paths across gaps and drops missing markers and old motion', t=>{
+  const {fast,graph,row}=chartTiles(t);
+  const card=el('button');
+  card.append(fast);
+  const trace=fast.querySelector('.sm-trace');
+  const line=trace.querySelectorAll('path')[1];
+  const start=line.getAttribute('d');
+  t.mock.timers.tick(1000);
+  const previous=trace.times.length;
+  row.at+=1000;
+  row.cpu=NaN;
+  assert.equal(graph('cpu',row,true,card),fast);
+  assert.equal(trace.cancelled,1);
+  assert.equal(fast.querySelector('.sm-dot-lane'),null);
+  assert.notEqual(line.getAttribute('d'),start);
+  t.mock.timers.tick(1);
+  assert.equal(trace.times.length,previous+1);
+  row.at+=5000;
+  row.cpu=40;
+  t.mock.timers.tick(5000);
+  graph('cpu',row,true,card);
+  assert.equal(fast.querySelector('.sm-trace'),trace);
+  assert.equal(trace.querySelectorAll('path')[1],line);
+  assert.equal(line.getAttribute('d').split('M').length,3,'gap starts a new subpath');
+  assert.ok(fast.querySelector('.sm-dot-lane'));
 });
 
 test('detached plots stop immediately and connected plots finish once at the local deadline', t=>{

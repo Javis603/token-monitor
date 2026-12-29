@@ -352,6 +352,31 @@ test('a paused Dashboard clears the former Hub and rejects a late reading before
   assert.equal(pause().getAttribute('aria-label'), 'system.pause');
 });
 
+test('Dashboard refresh keeps local tile nodes and updates values when sensors disappear', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pane = new FixtureElement('section', null);
+  let cpu = 10;
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead() {
+      const local = { deviceId: 'local', at: Date.now(), cpu, ram: 1, total: 4, rx: 100, tx: cpu };
+      return { generation: 1, localDeviceId: 'local', local, history: [], remote: [], sensors: cpu === 10 ? { cpuTemp: 55 } : null };
+    }
+  }, pane);
+  monitor.dashboard(true, 'all', []);
+  await settle();
+  const tile = pane.querySelector('.sm-tile');
+  const value = tile.querySelector('.sm-value');
+  assert.match(tile.textContent, /55 °C/);
+  cpu = 20;
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(pane.querySelector('.sm-value'), value);
+  assert.match(value.textContent, /20%/);
+  assert.doesNotMatch(tile.textContent, /55 °C/);
+  assert.match(pane.querySelectorAll('.sm-tile')[3].textContent, /20 B\/s/);
+});
+
 test('a scheduled local reply stays off the paused Dashboard until Resume', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const pane = new FixtureElement('section', null);

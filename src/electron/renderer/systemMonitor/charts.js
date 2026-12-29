@@ -32,8 +32,8 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
   // even with a steps() easing, yet a plot only moves a few pixels a second.
   // Keep each trace and its markers on the same clock. A fast marker in
   // one tile must not advance every other plot at the same rate.
-  /** @type {Set<{layer:HTMLElement, animations:Animation[], start:number, frame:number, interval:number, duration:number, rate:()=>number}>} */
-  const driven = new Set();
+  /** @type {Map<HTMLElement,{animations:Animation[], start:number, frame:number, interval:number, duration:number, rate:()=>number}>} */
+  const driven = new Map();
   /** @type {ReturnType<typeof setTimeout>|undefined} */
   let ticking;
   function advance() {
@@ -41,8 +41,8 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
     if (!moving()) { driven.clear(); return; }
     const now = performance.now();
     let interval = Infinity;
-    for (const plot of driven) {
-      if (!plot.layer.isConnected) { driven.delete(plot); continue; }
+    for (const [layer,plot] of driven) {
+      if (!layer.isConnected) { driven.delete(layer); continue; }
       if (!plot.interval) plot.interval=1000/plot.rate();
       const elapsed = now-plot.start;
       interval = Math.min(interval,plot.interval);
@@ -51,11 +51,11 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
       if (frame===plot.frame && elapsed<plot.duration) continue;
       plot.frame = frame;
       for (const animation of plot.animations) animation.currentTime=Math.min(elapsed,plot.duration);
-      if (elapsed>=plot.duration) driven.delete(plot);
+      if (elapsed>=plot.duration) driven.delete(layer);
     }
     if (driven.size) ticking = setTimeout(advance,Math.ceil(interval));
   }
-  // The plot is replaced with each reading. Keep the cursor's horizontal
+  // The detail plot is replaced with each reading. Keep the cursor's horizontal
   // position so a stationary pointer still sees a readable tooltip.
   /** @type {{key:string, pos:number}|undefined} */
   let cursor;
@@ -82,7 +82,8 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
   function graph(key,row,mini=false,owner=null) {
     const [,field,color,,second] = metrics[key];
     const {snapshot,minutes,paused} = state;
-    const wrap = el('div',mini?'sm-plot sm-mini':'sm-plot');
+    const existing = /** @type {HTMLElement|null|undefined} */ (mini ? owner?.querySelector('.sm-mini') : null);
+    const wrap = existing || el('div',mini?'sm-plot sm-mini':'sm-plot');
     const local = row.deviceId===snapshot?.localDeviceId;
     const range = minutes*60000;
     const gap = local?3500:18500;
@@ -102,14 +103,28 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
     const max = field==='ram' ? row.total : second ? Math.max(1,...data.flatMap(p=>[p[field]||0,p[second]||0]))*1.15 : 100;
     const width = mini?105:560, height = mini?36:150;
     const attrs = {viewBox:'0 0 '+width+' '+height,preserveAspectRatio:'none'};
-    const chart = svg('svg',attrs);
-    const viewport = el('div','sm-viewport');
-    const layer = el('div','sm-trace');
-    const trace = svg('svg',attrs);
-    /** @type {HTMLElement[]} */
-    const lanes = [];
-    layer.append(trace);
-    viewport.append(layer);
+    const stage = wrap.querySelector('.sm-stage') || el('div','sm-stage');
+    const layer = /** @type {HTMLElement} */ (stage.querySelector('.sm-trace') || el('div','sm-trace'));
+    const trace = layer.querySelector('svg') || svg('svg',attrs);
+    if (existing) {
+      // Retire the previous sample's motion, including finished fill-forwards effects.
+      const previous=driven.get(layer)?.animations ?? stage.getAnimations({subtree:true});
+      for (const animation of previous) animation.cancel();
+      driven.delete(layer);
+    } else {
+      const viewport = el('div','sm-viewport');
+      layer.append(trace);
+      viewport.append(layer);
+      stage.append(svg('svg',attrs),viewport);
+    }
+    const lanes = /** @type {HTMLElement[]} */ ([...stage.querySelectorAll('.sm-dot-lane')]);
+    let laneCount=0, pathCount=0;
+    /** @param {string} d @param {Record<string,string|number>} style */
+    function path(d,style) {
+      const node=trace.children[pathCount++];
+      if (node) node.setAttribute('d',d);
+      else trace.append(svg('path',{d,...style}));
+    }
     const x = (/** @type {SystemReading} */ p) => width-5-(end-p.at)*(width-10)/span;
     const y = (/** @type {number} */ n) => height-5-n/max*(height-10);
     const shift = -(width-10)*duration/span;
@@ -137,6 +152,7 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
       animations.push(scroll);
     }
     if (!mini) {
+      const chart=stage.children[0];
       for (let i=0;i<=4;i++) chart.append(svg('path',{d:'M0 '+y(max*i/4)+'H'+width,
         stroke:'currentColor',opacity:0.13,'stroke-dasharray':'4 5'}));
       wrap.append(el('span','sm-max',fmt(field,max)));
@@ -155,29 +171,26 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
       }
       const live = Number.isFinite(row[k]);
       if (live && delay) segments.at(-1)?.push([width-5-shift,y(row[k])]);
-      for (const points of segments) {
-        const d = 'M'+points.map(([a,b])=>a.toFixed(2)+' '+b.toFixed(2)).join('L');
-        if (!second) trace.append(svg('path',{d:d+'V'+height+'H'+points[0][0]+'Z',fill:ink,opacity:0.09}));
-        trace.append(svg('path',{d,stroke:ink,'stroke-linejoin':'round','stroke-linecap':'round',
-          'stroke-width':mini?1.4:2,fill:'none','vector-effect':'non-scaling-stroke'}));
-      }
-      if (!live) continue;
-      if (!delay) {
-        // A round cap stays circular in CSS pixels even when the plot's X and Y
-        // scales differ. Keep the endpoint in the same coordinates as the trace.
-        trace.append(svg('path',{d:'M'+x(row)+' '+y(row[k])+'h0',
-          stroke:ink,'stroke-linecap':'round','stroke-width':mini?4:7,'vector-effect':'non-scaling-stroke'}));
-        continue;
-      }
+      // One subpath per continuous segment keeps gaps without replacing nodes.
+      const lines=segments.map(points=>'M'+points.map(([a,b])=>a.toFixed(2)+' '+b.toFixed(2)).join('L'));
+      if (!second) path(lines.map((d,i)=>d+'V'+height+'H'+segments[i][0][0]+'Z').join(''),{fill:ink,opacity:0.09});
+      path(lines.join(''),{stroke:ink,'stroke-linejoin':'round','stroke-linecap':'round',
+        'stroke-width':mini?1.4:2,fill:'none','vector-effect':'non-scaling-stroke'});
+      // A round cap stays circular in CSS pixels even with unequal X/Y scales.
+      path(live && !delay?'M'+x(row)+' '+y(row[k])+'h0':'',
+        {stroke:ink,'stroke-linecap':'round','stroke-width':mini?4:7,'vector-effect':'non-scaling-stroke'});
+      if (!live || !delay) continue;
       // Animating an SVG child repaints its whole <svg> on the main thread
       // every step. A full-height HTML lane moved by a transform stays on the
       // compositor; translateY(%) resolves against the lane, i.e. the plot.
-      const lane = el('div','sm-dot-lane');
-      const marker = el('span','sm-dot');
+      const lane = lanes[laneCount++] || el('div','sm-dot-lane');
+      const marker = /** @type {HTMLElement} */ (lane.querySelector('.sm-dot') || el('span','sm-dot'));
       marker.style.cssText = 'left:'+((width-5)/width*100)+'%;top:'+(y(row[k])/height*100)+'%;background:'+ink+
         ';width:'+(mini?4:7)+'px;height:'+(mini?4:7)+'px';
-      lane.append(marker);
-      lanes.push(lane);
+      if (!lane.parentNode) {
+        lane.append(marker);
+        stage.append(lane);
+      }
       const shiftY = (/** @type {number} */ units) => 'translateY('+(units/height*100)+'%)';
       const points = data.slice(-3);
       /** @type {Keyframe[]} */
@@ -207,9 +220,8 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
         }
       }
     }
-    const stage = el('div','sm-stage');
-    stage.append(chart,viewport,...lanes);
-    wrap.append(stage);
+    for (const lane of lanes.slice(laneCount)) lane.remove();
+    if (!existing) wrap.append(stage);
     if (scroll) {
       for (const animation of animations) animation.pause();
       const speed=(width-10)/width*1000/span;
@@ -220,8 +232,8 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
         return mini ? Math.min(10,Math.max(2,Math.ceil(pixels))) :
           Math.min(30,Math.max(2,Math.ceil(pixels*devicePixelRatio)));
       };
-      const plot={layer,animations,start:performance.now(),frame:-1,interval:0,duration,rate};
-      driven.add(plot);
+      const plot={animations,start:performance.now(),frame:-1,interval:0,duration,rate};
+      driven.set(layer,plot);
       clearTimeout(ticking);
       ticking=setTimeout(advance);
     }

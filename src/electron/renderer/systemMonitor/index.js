@@ -120,15 +120,19 @@
     el,svg,t,fmt,metrics,moving,history,
     state: { get snapshot(){return snapshot;},get minutes(){return minutes;},get paused(){return paused;} }
   });
-  /** @param {string} key @param {SystemReading} row */
-  function value(key,row) {
+  /** @param {string} key @param {SystemReading} row @param {HTMLElement} [line] */
+  function value(key,row,line=el('div','sm-value')) {
     const [,field,color,,second='',a='',b=''] = metrics[key];
-    const line = el('div','sm-value');
-    if (second) line.append(el('small','',t(a)));
-    line.append(el('strong','',fmt(field,row[field])));
-    if (second) line.append(el('small','',t(b)),el('span','',fmt(second,row[second])));
-    else if (field==='ram') line.append(el('small','','/ '+fmt(field,row.total)));
-    line.style.setProperty('--ink',color);
+    if (!line.firstChild) {
+      if (second) line.append(el('small','',t(a)));
+      line.append(el('strong',''));
+      if (second) line.append(el('small','',t(b)),el('span',''));
+      else if (field==='ram') line.append(el('small',''));
+      line.style.setProperty('--ink',color);
+    }
+    setText(child(line,'strong'),fmt(field,row[field]));
+    if (second) setText(child(line,'span'),fmt(second,row[second]));
+    else if (field==='ram') setText(child(line,'small'),'/ '+fmt(field,row.total));
     return line;
   }
   /** @param {string} key @param {SystemReading} row */
@@ -360,28 +364,34 @@
     }
     return line;
   }
-  /** @param {string} key @param {SystemReading} row */
-  function tile(key,row) {
+  /** @param {string} key @param {SystemReading} row @param {HTMLButtonElement} [existing] */
+  function tile(key,row,existing) {
     const active = detail===key && (panel.whole() || row.deviceId!==snapshot?.localDeviceId);
-    const card = button('sm-card sm-tile'+(active?' on':''),'',()=>{
+    const card = existing || button('sm-card sm-tile','',()=>{
       panel.select(key);
       paint();refresh();
     });
-    card.dataset.key=key;
+    const [,field,color,,other='',a='',b=''] = metrics[key];
+    if (!existing) {
+      card.dataset.key=key;
+      card.style.setProperty('--ink',color);
+      const heading=title(key);
+      heading.append(el('small',''));
+      card.append(heading,value(key,row));
+    } else value(key,row,child(card,'.sm-value'));
+    card.classList.toggle('on',active);
     card.setAttribute('aria-pressed',String(active));
-    card.style.setProperty('--ink',metrics[key][2]);
-    const [,field,,,other='',a='',b=''] = metrics[key];
-    const heading = title(key);
     const sensors=snapshot && row.deviceId===snapshot.localDeviceId && snapshot.sensors;
     const temp=sensors && sensors[field+'Temp'];
-    if (Number.isFinite(temp)) {
-      heading.append(el('small','sm-temp',Math.round(temp)+' °C'));
-    } else if (a) {
-      heading.append(el('small','sm-dim',t(b)+' '+fmt(other,row[other])));
-    } else if (field==='ram' && row.total && Number.isFinite(row.ram)) {
-      heading.append(el('small','sm-dim',Math.round(100*row.ram/row.total)+'%'));
-    }
-    card.append(heading,value(key,row),graph(key,row,true));
+    const note=child(card,'.sm-title small');
+    note.className=Number.isFinite(temp)?'sm-temp':'sm-dim';
+    let text='';
+    if (Number.isFinite(temp)) text=Math.round(temp)+' °C';
+    else if (a) text=t(b)+' '+fmt(other,row[other]);
+    else if (field==='ram' && row.total && Number.isFinite(row.ram)) text=Math.round(100*row.ram/row.total)+'%';
+    setText(note,text);
+    const plot=graph(key,row,true,card);
+    if (!existing) card.append(plot);
     return card;
   }
   /** @param {string} key @param {SystemReading} row @param {Element|null} [owner] */
@@ -427,7 +437,7 @@
     header.append(togglePause,pauseTip);
   }
   function dashboardView() {
-    if (!pane || !snapshot) return;
+    if (!pane || !snapshot || pane.querySelector(':active:is(button,input)')) return;
     const header = el('div','sm-toolbar');
     const body = el('div','sm-body');
     const name = el('div','sm-heading');
@@ -469,25 +479,29 @@
       header.append(range);
     }
     appendPauseControl(header);
+    if (!id && snapshot.failed) header.insertBefore(el('small','sm-dim',t('syncError')),header.lastChild);
+    const shape = JSON.stringify([id,detail,minutes,paused,all,compare,document.documentElement.lang,
+      row?.deviceId, snapshot.failed]);
+    const previous = pane.dataset.shape===shape ? pane.querySelector('.sm-body') : null;
     if (!id) body.append(fleet(false));
     else if (!row) body.append(el('p','sm-dim',t('unavailable')));
     else {
-      const grid = el('div','sm-grid sm-side');
-      for (const k of keys) grid.append(tile(k,row));
-      body.append(grid);
+      if (previous) {
+        for (const card of /** @type {NodeListOf<HTMLButtonElement>} */ (previous.querySelectorAll('.sm-tile'))) {
+          tile(/** @type {string} */ (card.dataset.key),row,card);
+        }
+      } else {
+        const grid = el('div','sm-grid sm-side');
+        for (const k of keys) grid.append(tile(k,row));
+        body.append(grid);
+      }
       if (id!==localId) body.append(focus(detail,row));
+      else {
+        const workbench=panel.view(row,minutes);
+        if (!previous || !pane.contains(workbench)) body.append(workbench);
+      }
     }
-    if (!id && snapshot.failed) header.insertBefore(el('small','sm-dim',t('syncError')),header.lastChild);
-    if (pane.querySelector(':active:is(button,input)')) return;
-    const localPanel=row && id===localId;
-    const shape = JSON.stringify([id,detail,minutes,paused,all,compare,document.documentElement.lang,
-      row?.deviceId, snapshot.failed]);
-    if (localPanel) {
-      const workbench=panel.view(row,minutes);
-      if (pane.dataset.shape!==shape || !pane.contains(workbench)) body.append(workbench);
-    }
-    const previous = pane.querySelector('.sm-body');
-    if (pane.dataset.shape !== shape || !previous) {
+    if (!previous) {
       pane.dataset.shape = shape;
       pane.replaceChildren(header,body);
     } else {
@@ -506,6 +520,11 @@
           if (refocus) /** @type {HTMLElement|null} */ (name.querySelector('.sm-session-trigger'))?.focus();
         }
       }
+      if (id) {
+        const focusPanel=body.querySelector('.sm-focus');
+        if (focusPanel) previous.querySelector('.sm-focus')?.replaceWith(focusPanel);
+        return;
+      }
       // Keep the toolbar and card buttons mounted across samples. Pointer and
       // keyboard activation must survive a new reading during a press.
       const oldCards = /** @type {NodeListOf<HTMLButtonElement>} */ (previous.querySelectorAll('button.sm-card'));
@@ -523,13 +542,9 @@
         const old = oldCards[i];
         old.onclick = card.onclick;
         old.className = card.className;
-        const pressed = card.getAttribute('aria-pressed');
-        if (pressed!==null) old.setAttribute('aria-pressed',pressed);
         old.disabled = card.disabled;
         old.replaceChildren(...card.childNodes);
       });
-      const focusPanel=body.querySelector('.sm-focus');
-      if (focusPanel) previous.querySelector('.sm-focus')?.replaceWith(focusPanel);
     }
   }
   // Home reuses its own rows and meters; only
