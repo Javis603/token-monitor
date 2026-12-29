@@ -7707,6 +7707,8 @@ app.whenReady().then(() => {
   });
 
   desktopSubscriptions.registerIpc(ipcMain);
+  const isLeaderboardPage = event => [mainWindow, dashboardWindow].some(win =>
+    win && !win.isDestroyed() && event.senderFrame === win.webContents.mainFrame);
   leaderboard = connectLeaderboard({
     url: leaderboardUrl(process.env.TOKEN_MONITOR_LEADERBOARD_URL),
     onOpened: widgetInvites.leaderboardSeen,
@@ -7717,7 +7719,7 @@ app.whenReady().then(() => {
     historyState: () => leaderboardHistoryState(leaderboardHistoryOptions(), settings.deviceId),
     loadDevices: () => resolveLeaderboardDevices(leaderboardHistoryOptions(), settings.deviceId),
     lookupPrice: lookupModelPricing,
-    isOwnPage: (event) => [mainWindow, dashboardWindow].some(win => win && !win.isDestroyed() && event.senderFrame === win.webContents.mainFrame),
+    isOwnPage: isLeaderboardPage,
     push: (status) => {
       sendMainWindowEvent('leaderboard:push', status);
       if (dashboardWindow && !dashboardWindow.isDestroyed()) sendWhenRendererReady(dashboardWindow.webContents, 'leaderboard:push', status);
@@ -8329,7 +8331,7 @@ app.whenReady().then(() => {
     return true;
   });
   ipcMain.handle('usage:fullScan', (event) => {
-    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return 'unavailable';
+    if (!isLeaderboardPage(event)) return 'unavailable';
     return scanFullUsage();
   });
   ipcMain.handle('stats:get', async (event, options) => {

@@ -35,6 +35,7 @@ function fixture(options = {}) {
     }
   }));
   const dependencies = {
+    onStatus: options.onStatus,
     resolveIdentity: identityQueue.resolveIdentity,
     getContext: () => context, getState: () => saved, saveState: value => {
       if (failedWrites.includes('preferences') || (failedWrites.includes('consent') && value.enabled.sessionTitles)) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
@@ -425,6 +426,26 @@ test('a stale first-enable choice never overwrites shared or newly edited local 
   f.values.modelAliases.modelAliasGrouping = 'duplicates';
   assert.equal((await f.runtime.configure({ ...next, enabled: true, source: 'server' })).error, 'conflict');
   assert.equal(f.values.modelAliases.modelAliasGrouping, 'duplicates');
+});
+
+test('a price edit opened before the settings push cannot overwrite the preceding save', async () => {
+  let displayed;
+  const f = fixture({ onStatus: status => { displayed = status; } });
+  const preview = await f.runtime.preview('customPricing');
+  await f.runtime.configure({ ...preview, enabled: true, source: 'local' });
+  const previous = displayed.revisions.customPricing;
+  const updated = [{ modelId: 'a', inputPerM: 3 }];
+  await f.runtime.publishPatch({ customModelPricing: updated }, displayed);
+
+  // The renderer still shows the old list until main applies the settings.
+  const draftBase = displayed;
+  const draft = [...f.values.customPricing, { modelId: 'b', inputPerM: 4 }];
+  f.values.customPricing = updated;
+  displayed = f.runtime.status();
+  assert.equal(displayed.revisions.customPricing, previous + 1);
+  await assert.rejects(f.runtime.publishPatch({ customModelPricing: draft }, draftBase), { code: 'conflict' });
+  assert.equal(displayed.error, 'conflict');
+  assert.deepEqual(f.docs.customPricing.value, updated);
 });
 
 test('shared edits keep the renderer edit revision and refuse offline forks', async () => {

@@ -1251,8 +1251,11 @@
         ? sessionLive?.normalizeReasoningEffort?.(session.reasoningEffort)
         : null;
 
+      const nativeSessionId = String(session.nativeSessionId || '').trim();
+      const t3ThreadId = String(session.t3ThreadId || '').trim();
       const rawEntry = {
         key,
+        conversationId: sessionRowsApi?.sessionConversationIdentity?.({ key, client, nativeSessionId, t3ThreadId }) || key,
         sessionId,
         client,
         clientLabel,
@@ -1308,8 +1311,8 @@
         kind: 'session',
         client,
         clientLabel,
-        nativeSessionId: String(session.nativeSessionId || '').trim(),
-        t3ThreadId: String(session.t3ThreadId || '').trim(),
+        nativeSessionId,
+        t3ThreadId,
         t3ParentThreadId,
         name: titled ? rawTitle : [clientLabel, modelLabel, reasoningEffort].filter(Boolean).join(' · '),
         titled,
@@ -2323,7 +2326,9 @@
   /**
    * Finds subagents that ran on a different device from the conversation that
    * started them, and what is live only because of them. A device, workspace or
-   * `device->workspace` route with live work of its own is never `only`.
+   * `device->workspace` route with live work of its own is never `only`. Any of
+   * them is `helperOnly` when all its sessions, live or not, were delegated to it, and
+   * `subagentOnly` when all of them are subagents, wherever they ran.
    *
    * @param {any[]} sessions
    * @param {(row: any) => string} deviceIdOf
@@ -2333,6 +2338,9 @@
     const remote = new Set();
     const own = new Set();
     const delegated = new Set();
+    const started = new Set();
+    const helped = new Set();
+    const main = new Set();
     for (const session of sessions) {
       const rows = session.groupRows?.length ? session.groupRows : [session];
       const home = new Set(session.subagentGroup === true
@@ -2341,16 +2349,24 @@
         const deviceId = deviceIdOf(row);
         const away = row.groupRole === 'subagent' && home.size > 0 && Boolean(deviceId) && !home.has(deviceId);
         if (away) remote.add(row);
-        // A just-finished run still shows, so it still explains its device's rate.
-        if (!row.isActive && row.activityState !== 'ended') continue;
         const hubId = hubIdOf(row);
+        // A just-finished run still shows, so it still explains its device's rate.
+        const live = row.isActive || row.activityState === 'ended';
         // Device ids are free text, so each kind of key is kept apart.
         for (const key of [deviceId && `device:${deviceId}`, hubId && `hub:${hubId}`, deviceId && hubId && `route:${deviceId}->${hubId}`]) {
-          if (key) (away ? delegated : own).add(key);
+          if (!key) continue;
+          (away ? helped : started).add(key);
+          if (row.groupRole !== 'subagent') main.add(key);
+          if (live) (away ? delegated : own).add(key);
         }
       }
     }
-    return { remote, only: (/** @type {string} */ key) => delegated.has(key) && !own.has(key) };
+    return {
+      remote,
+      only: (/** @type {string} */ key) => delegated.has(key) && !own.has(key),
+      helperOnly: (/** @type {string} */ key) => helped.has(key) && !started.has(key),
+      subagentOnly: (/** @type {string} */ key) => (helped.has(key) || started.has(key)) && !main.has(key)
+    };
   }
 
   /**
@@ -2405,7 +2421,7 @@
       .slice()
       .sort((/** @type {any} */ a, /** @type {any} */ b) =>
         (n(b?.activeSessionCount) - n(a?.activeSessionCount))
-        || (n(b?.liveTokPerSec) - n(a?.liveTokPerSec))
+        || (Number(n(b?.liveTokPerSec) > 0) - Number(n(a?.liveTokPerSec) > 0))
         || (n(b?.tokens) - n(a?.tokens))
         || String(a?.name || '').localeCompare(String(b?.name || ''))
       )
@@ -2630,11 +2646,24 @@
           || (b.tokens - a.tokens)
           || (b.sessionTokens - a.sessionTokens)
         );
-      const hubs = sortedHubs.slice(0, maxHubs);
+      // A session without a drawn workspace is dropped, so the cap keeps live workspaces and
+      // those of the most recent sessions before large old ones.
+      const recentHubIds = [...new Set(sessions.map((s) => sessionHubKey(s.groupRows?.[0] || s)).filter(Boolean))];
+      const keepOrder = new Set([
+        ...sortedHubs.filter((hub) => hub.activeCount > 0 || hub.activeSessionCount > 0).map((hub) => hub.id),
+        ...recentHubIds,
+        ...sortedHubs.map((hub) => hub.id)
+      ]);
+      const keptHubIds = new Set([...keepOrder].slice(0, maxHubs));
+      const hubs = sortedHubs.filter((hub) => keptHubIds.has(hub.id));
       for (const hub of hubs) {
         hub.activeToolColors.sort();
         hub.clientMarks = clientMarks(hub.clients, hub.clientTokens);
         hub.delegatedOnly = delegation.only(`hub:${hub.id}`);
+        hub.helperOnly = delegation.helperOnly(`hub:${hub.id}`);
+        // Where its latest session ranks, also for sessions past the endpoint cap. -1 has none listed.
+        hub.recentRank = recentHubIds.indexOf(hub.id);
+        hub.subagentOnly = hub.recentRank < 0 && delegation.subagentOnly(`hub:${hub.id}`);
       }
       const visibleHubSet = new Set(hubs.map((h) => h.id));
 
@@ -2725,7 +2754,8 @@
       for (const ep of endpoints) {
         const seenDeviceEdges = new Set();
         const endpointEdges = new Map();
-        for (const member of ep.raw.groupRows?.length ? ep.raw.groupRows : [ep.raw]) {
+        const members = ep.raw.groupRows?.length ? ep.raw.groupRows : [ep.raw];
+        for (const member of members) {
           const hubId = sessionHubKey(member);
           if (!visibleHubSet.has(hubId)) continue;
           const devId = resolveSessionDeviceId(member);
@@ -2741,11 +2771,13 @@
             edge = {
               id: `h2e:${hubId}->${ep.id}`, from: hubId, to: ep.id,
               tokens: 0, share: 0, active: false, state: 'idle', liveRate: 0, color: ep.color,
-              deviceIds: [], ownDeviceIds: [], delegatedOnly: true
+              deviceIds: [], ownDeviceIds: [], delegatedOnly: true, current: false
             };
             endpointEdges.set(hubId, edge);
           }
           edge.tokens += tokens;
+          // The first row stands for the group. Older ones only say where it once ran.
+          if (member === members[0] || member.isActive || member.activityState === 'ended') edge.current = true;
           if (devId && !edge.deviceIds.includes(devId)) edge.deviceIds.push(devId);
           if (!delegation.remote.has(member)) {
             edge.delegatedOnly = false;
@@ -2804,8 +2836,12 @@
         edge.toolColors = edge.active ? [...(linkToolColors.get(`${edge.from}->${edge.to}`) || [])].sort() : [];
         if (edge.toolColors.length) edge.color = edge.toolColors[0];
         edge.delegatedOnly = delegation.only(`route:${edge.from}->${edge.to}`);
+        edge.helperOnly = delegation.helperOnly(`route:${edge.from}->${edge.to}`);
       }
-      for (const device of devices) device.delegatedOnly = delegation.only(`device:${device.id}`);
+      for (const device of devices) {
+        device.delegatedOnly = delegation.only(`device:${device.id}`);
+        device.helperOnly = delegation.helperOnly(`device:${device.id}`);
+      }
 
       const activeEdges = devToHub.filter((e) => e.active).length + hubToEnd.filter((e) => e.active).length;
       const graph = {
@@ -2953,71 +2989,218 @@
     return flowMode === 'stagger' ? assignTopologyFlowPhases(graph) : graph;
   }
 
-  // Live Flow shows everything that is moving and grows with it, so its columns never
-  // scroll. Only the open-ended rest, idle sessions and finished subagents, is folded.
-  const FLOW_RECENT_LIMIT = 5;
-  const FLOW_TOOL_LIMIT = 8;
-  const FLOW_FULL_CARD_LIMIT = 5;
-  const FLOW_HUB_CARD_LIMIT = 7;
+  // Live Flow fits a frame of one height (`.dash-topo-wrap`), so work that starts or
+  // ends never moves the page. A column has room for four two-line cards, or for
+  // seven one-line ones, above its fold card. Only opening the flow makes it taller.
+  const FLOW_FULL_CARDS = 4;
+  const FLOW_SESSION_LIMIT = 7;
+  // The workspace and device columns have no fold card, so four two-line cards leave
+  // room for a one-line one. Heights are in px, with the gap, at the standard text size.
+  const FLOW_NODE_LIMIT = 8;
+  const FLOW_NODE_HEIGHT = 62;
+  const FLOW_NODE_LINE_HEIGHT = 34;
   const FLOW_FINISHED_SUBAGENT_ROWS = 3;
+  // The subagent column in px, gaps included, as dashboard.css draws it at the standard
+  // text size. It gives way past the room, and takes a step back only below the return,
+  // so one subagent starting or finishing does not flip it back and forth.
+  const FLOW_SUBAGENT_ROOM = 284;
+  const FLOW_SUBAGENT_RETURN = 230;
+  const FLOW_SUBAGENT_HEIGHT = 45;
+  const FLOW_SUBAGENT_LINE_HEIGHT = 29;
+  const FLOW_SUBAGENT_FRAME_HEIGHT = 31;
+  const FLOW_SUBAGENT_FOLD_HEIGHT = 34;
+  const FLOW_SUBAGENT_BRANCH_GAP = 7;
+  // An opened flow has the room, but a list of dozens would bury the sessions. Past these,
+  // a session's subagents fold, except a lone one: its card is no taller than a fold card.
+  const FLOW_OPEN_SUBAGENTS = 12;
+  // How the column gives way, finished subagents first: they fold, the running ones take
+  // one line, a device's frame becomes an icon, and last a session's subagents share a card.
+  const FLOW_SUBAGENT_STEPS = [
+    { finished: true, compact: false, framed: true, summed: false },
+    { finished: false, compact: false, framed: true, summed: false },
+    { finished: false, compact: true, framed: true, summed: false },
+    { finished: false, compact: true, framed: false, summed: false },
+    { finished: false, compact: true, framed: false, summed: true }
+  ];
 
   /**
-   * Every live subagent, then finished ones in the few rows left over. A crowded
-   * flow has no such rows. Folding just one would save nothing, so it is shown.
+   * One session's subagents: the running ones, then finished ones in the few rows left
+   * over. Folding just one would save nothing, so it is shown.
    *
-   * @param {any} endpoint
-   * @param {boolean} dense
+   * @param {any[]} rows
+   * @param {number} liveRoom
+   * @param {number} finishedRoom
    */
-  function flowSubagents(endpoint, dense) {
-    const rows = endpoint.raw?.subagentGroup === true && Array.isArray(endpoint.raw.groupRows)
-      ? endpoint.raw.groupRows.filter((/** @type {any} */ row) => row.groupRole === 'subagent')
-      : [];
-    const live = rows.filter((/** @type {any} */ row) => row.isActive);
-    const finished = rows.filter((/** @type {any} */ row) => !row.isActive);
-    const room = dense ? 0 : Math.max(0, FLOW_FINISHED_SUBAGENT_ROWS - live.length);
-    // A crowded flow does not open a branch only to say that everything finished.
-    const fold = finished.length - room > 1 && (!dense || live.length > 0);
-    const shown = [...live, ...(dense && !live.length ? [] : fold ? finished.slice(0, room) : finished)];
-    const folded = fold ? finished.slice(room) : [];
-    return {
-      total: rows.length,
-      shown,
-      folded: folded.length,
-      foldedTokens: folded.reduce((/** @type {number} */ sum, /** @type {any} */ row) => sum + Math.max(0, n(row.totalTokens)), 0)
-    };
+  function flowSubagents(rows, liveRoom, finishedRoom) {
+    const live = rows.filter((row) => row.isActive);
+    const finished = rows.filter((row) => !row.isActive);
+    const named = live.length - liveRoom === 1 ? live.length : liveRoom;
+    const spare = Math.min(finishedRoom, Math.max(0, FLOW_FINISHED_SUBAGENT_ROWS - live.length));
+    const folded = [...live.slice(named), ...finished.slice(spare)];
+    return folded.length === 1 ? { shown: [...live, ...finished], folded: [] }
+      : { shown: [...live.slice(0, named), ...finished.slice(0, spare)], folded };
   }
 
   /**
-   * Narrows the full topology to what Live Flow draws: live and just-finished
-   * sessions on their own routes, with subagents branching off their parent.
-   * With nothing live it falls back to the most recent sessions. `idleLimit`
-   * reveals that many more sessions in place. The rest folds into one card, linked
-   * as `more`, and each session's finished subagents into `more:<session>`.
+   * The same in a closed flow, at one of FLOW_SUBAGENT_STEPS. Once finished subagents
+   * give way, a session with nothing else to show has no branch.
    *
-   * The device column names where a conversation started. A device that only
-   * helps with a delegated task is named beside that subagent instead.
+   * @param {any[]} rows
+   * @param {{ finished: boolean, summed: boolean }} step
+   */
+  function closedFlowSubagents(rows, step) {
+    const live = rows.filter((row) => row.isActive);
+    if (step.summed) return live.length > 1 ? { shown: [], folded: rows } : { shown: live, folded: [] };
+    if (!step.finished && live.length === 0) return { shown: [], folded: [] };
+    return flowSubagents(rows, Infinity, step.finished ? Infinity : 0);
+  }
+
+  /** @param {any} ep */
+  const flowGroupRows = (ep) => (ep.raw?.subagentGroup === true && Array.isArray(ep.raw.groupRows) ? ep.raw.groupRows : []);
+  /** @param {any} ep */
+  const flowSubagentRows = (ep) => flowGroupRows(ep).filter((/** @type {any} */ row) => row.groupRole === 'subagent');
+
+  /** @param {any} row */
+  const flowSubagentPlaceKey = (row) => String(row.conversationId || row.key);
+
+  /**
+   * What a session's place is kept under: its conversation. Its own id changes with its
+   * first subagent, and one conversation can go on under a new usage row.
+   *
+   * @param {any} ep
+   * @returns {string}
+   */
+  function flowPlaceKey(ep) {
+    return String((flowGroupRows(ep)[0] || ep.raw)?.conversationId || ep.id);
+  }
+
+  /**
+   * The running sessions and subagents, newest start first. `places` is the last draw's
+   * own result: whatever still runs keeps its place, however much usage it reports, and
+   * whatever started since goes on top. Stopping gives the place up. One that is not
+   * listed at all, such as under another device's filter, has not stopped.
+   *
+   * @param {string[]} places
+   * @param {any[]} endpoints
+   */
+  function flowPlaces(places, endpoints) {
+    const cards = endpoints.flatMap((ep) => [
+      { key: flowPlaceKey(ep), isActive: ep.isActive },
+      ...flowSubagentRows(ep).map((/** @type {any} */ row) => ({ key: flowSubagentPlaceKey(row), isActive: row.isActive }))
+    ]);
+    const listed = new Set(cards.map((card) => card.key));
+    const running = new Set(cards.filter((card) => card.isActive).map((card) => card.key));
+    const known = new Set(places);
+    return [...[...running].filter((key) => !known.has(key)), ...places.filter((key) => running.has(key) || !listed.has(key))];
+  }
+
+  /**
+   * Running rows by their place, then the others as they came. Usage must not swap two rows
+   * of one conversation either.
+   *
+   * @param {any[]} rows
+   * @param {string[]} places
+   * @param {(row: any) => string} keyOf
+   */
+  function inFlowPlace(rows, places, keyOf) {
+    const placeByKey = new Map(places.map((key, index) => [key, index]));
+    return rows
+      .map((row) => ({ row, place: (row.isActive ? placeByKey.get(keyOf(row)) : undefined) ?? places.length }))
+      .sort((a, b) => a.place - b.place
+        || (a.place < places.length ? String(a.row.id ?? a.row.key).localeCompare(String(b.row.id ?? b.row.key)) : 0))
+      .map(({ row }) => row);
+  }
+
+  /**
+   * Workspaces or devices in the order of the sessions they lead to, so they move only
+   * when a session does and links cross less. Active ones without a running session of
+   * their own come next, then the rest.
+   *
+   * @param {any[]} nodes
+   * @param {any[]} endpoints
+   * @param {any[]} hubToEnd
+   * @param {(edge: any) => string[]} nodeIdsOf
+   */
+  function inSessionOrder(nodes, endpoints, hubToEnd, nodeIdsOf) {
+    const rankByEnd = new Map(endpoints.map((ep, index) => [ep.id, index]));
+    /** @type {Map<string, number>} */
+    const running = new Map();
+    /** @type {Map<string, number>} */
+    const recent = new Map();
+    for (const edge of hubToEnd) {
+      const rank = rankByEnd.get(edge.to);
+      if (rank === undefined || !edge.current || edge.delegatedOnly) continue;
+      const ranks = edge.active ? running : recent;
+      for (const id of nodeIdsOf(edge)) ranks.set(id, Math.min(rank, ranks.get(id) ?? rank));
+    }
+    const past = endpoints.length;
+    /** @param {any} node */
+    const rankOf = (node) => running.get(node.id)
+      ?? (node.activeSessionCount > 0 ? past : past + 1 + (recent.get(node.id) ?? past));
+    // Several can lead to one running session, and usage must not swap those either.
+    return nodes.slice().sort((a, b) => rankOf(a) - rankOf(b)
+      || (rankOf(a) <= past ? String(a.id).localeCompare(String(b.id)) : 0));
+  }
+
+  /**
+   * One line per card once a column holds more than four: the idle ones first, and
+   * the running ones too when that alone does not make them fit the frame.
+   *
+   * @param {any[]} nodes
+   */
+  function compactFlowNodes(nodes) {
+    if (nodes.length <= FLOW_FULL_CARDS) return nodes;
+    const active = nodes.filter((node) => node.activeSessionCount > 0).length;
+    const height = active * FLOW_NODE_HEIGHT + (nodes.length - active) * FLOW_NODE_LINE_HEIGHT;
+    const dense = height > FLOW_FULL_CARDS * FLOW_NODE_HEIGHT + FLOW_NODE_LINE_HEIGHT;
+    return nodes.map((node) => ({ ...node, compact: dense || !(node.activeSessionCount > 0) }));
+  }
+
+  /**
+   * Narrows the full topology to what fits Live Flow's frame: what is running, then
+   * the most recent sessions and workspaces and the idle devices, up to four cards.
+   * Only more than four running ones shrink to one line, never an idle card beside
+   * them. The rest folds into one card, linked as `more`.
+   *
+   * `open` lifts what the frame's height holds back: every running session and every
+   * device is drawn, and in full, and twelve subagents are named. `idleLimit`
+   * adds that many more sessions in one line, which outgrows the frame, so it opens
+   * the flow too. Neither ever shrinks a card, and it stays open until it is closed.
+   *
+   * Subagents branch off their parent and give way to the frame in steps. What a branch
+   * leaves out folds into `more:<session>`. Device routes lead to where a conversation
+   * started. A device that has only helped with delegated tasks is named beside those
+   * subagents instead.
+   *
+   * Cards move only when work starts or stops, see `flowPlaces`.
    *
    * @param {any} graph
-   * @param {{ idleLimit?: number }} [options]
+   * @param {{ open?: boolean, idleLimit?: number, subagentStep?: number, places?: string[] }} [options] `subagentStep` and `places` are the last view's own values
    */
   function buildTopologyFlowView(graph, options = {}) {
-    const allDevices = graph?.devices || [];
-    const allHubs = graph?.hubs || [];
-    const allEndpoints = graph?.endpoints || [];
     const allDevToHub = graph?.devToHub || [];
     const allHubToEnd = graph?.hubToEnd || [];
     const requested = Math.max(0, Math.floor(n(options.idleLimit)));
     const sessionMode = graph?.mode !== 'tools';
+    const places = sessionMode ? flowPlaces(options.places || [], graph?.endpoints || []) : options.places || [];
+    const allEndpoints = sessionMode ? inFlowPlace(graph?.endpoints || [], places, flowPlaceKey) : graph?.endpoints || [];
+    const allHubs = sessionMode ? inSessionOrder(graph?.hubs || [], allEndpoints, allHubToEnd, (edge) => [edge.from]) : graph?.hubs || [];
+    const allDevices = sessionMode
+      ? inSessionOrder(graph?.devices || [], allEndpoints, allHubToEnd, (edge) => edge.ownDeviceIds || []) : graph?.devices || [];
 
-    const live = sessionMode ? allEndpoints.filter((/** @type {any} */ ep) => ep.isActive || ep.activityState === 'ended') : [];
-    const liveIds = new Set(live.map((/** @type {any} */ ep) => ep.id));
-    const primary = live.length > 0
-      ? live
-      : allEndpoints.slice(0, sessionMode ? FLOW_RECENT_LIMIT : FLOW_TOOL_LIMIT);
-    const primaryIds = new Set(primary.map((/** @type {any} */ ep) => ep.id));
+    const open = options.open === true || requested > 0;
+
+    const liveIds = new Set(allEndpoints.filter((/** @type {any} */ ep) => sessionMode && (ep.isActive || ep.activityState === 'ended'))
+      .map((/** @type {any} */ ep) => ep.id));
+    const running = allEndpoints.filter((/** @type {any} */ ep) => ep.isActive);
+    const primaryIds = new Set((open ? running : running.slice(0, FLOW_SESSION_LIMIT)).map((/** @type {any} */ ep) => ep.id));
+    for (const ep of allEndpoints) if (primaryIds.size < FLOW_FULL_CARDS) primaryIds.add(ep.id);
+    const primary = allEndpoints.filter((/** @type {any} */ ep) => primaryIds.has(ep.id));
     const rest = allEndpoints.filter((/** @type {any} */ ep) => !primaryIds.has(ep.id));
-    const extra = rest.length - requested === 1 ? rest.length : requested;
-    const dense = sessionMode && primary.length > FLOW_FULL_CARD_LIMIT;
+    // Folding a lone session saves nothing, except a running one: its subagents need room too.
+    const extra = rest.length - requested === 1 && !rest[requested].isActive ? rest.length : requested;
+    const shownEndpoints = [...primary, ...rest.slice(0, extra)];
+    const dense = !open && running.length > FLOW_FULL_CARDS;
 
     /** @type {any[]} */
     const subagents = [];
@@ -3025,15 +3208,57 @@
     const endToSub = [];
     let subagentTotal = 0;
     const deviceById = new Map(allDevices.map((/** @type {any} */ device) => [device.id, device]));
-    const endpoints = [...primary, ...rest.slice(0, extra)].map((/** @type {any} */ ep) => {
-      const compact = primaryIds.has(ep.id) ? dense : true;
+    /** @param {any} ep @param {any} row */
+    const helperOf = (ep, row) => deviceById.get(ep.remoteDeviceIds?.get(row.key)) || null;
+    const branching = shownEndpoints.filter((ep) => liveIds.has(ep.id)).map((/** @type {any} */ ep) => ({
+      ep,
+      rows: inFlowPlace(flowSubagentRows(ep), places, flowSubagentPlaceKey)
+    }));
+    /** @type {Map<string, { shown: any[], folded: any[] }>} */
+    let branchById = new Map();
+    let subagentStep = 0;
+    if (open) {
+      // Every session's running subagents come before anyone's finished ones.
+      let room = FLOW_OPEN_SUBAGENTS;
+      const liveRooms = branching.map(({ rows }) => {
+        const live = rows.filter((/** @type {any} */ row) => row.isActive).length;
+        const named = Math.min(live, room);
+        room -= named;
+        return named;
+      });
+      branching.forEach(({ ep, rows }, i) => {
+        const branch = flowSubagents(rows, liveRooms[i], room);
+        room = Math.max(0, room - branch.shown.filter((row) => !row.isActive).length);
+        branchById.set(ep.id, branch);
+      });
+    } else {
+      // One-line sessions do not get two-line subagents.
+      const first = dense ? FLOW_SUBAGENT_STEPS.findIndex((step) => step.compact) : 0;
+      for (subagentStep = first; subagentStep < FLOW_SUBAGENT_STEPS.length; subagentStep += 1) {
+        const step = FLOW_SUBAGENT_STEPS[subagentStep];
+        branchById = new Map(branching.map(({ ep, rows }) => [ep.id, closedFlowSubagents(rows, step)]));
+        let height = 0;
+        for (const { ep } of branching) {
+          const { shown, folded } = /** @type {{ shown: any[], folded: any[] }} */ (branchById.get(ep.id));
+          if (!shown.length && !folded.length) continue;
+          const frames = step.framed ? new Set(shown.map((row) => helperOf(ep, row)?.id).filter(Boolean)).size : 0;
+          height += shown.reduce((sum, row) => sum + (row.isActive && !step.compact ? FLOW_SUBAGENT_HEIGHT : FLOW_SUBAGENT_LINE_HEIGHT), 0)
+            + frames * FLOW_SUBAGENT_FRAME_HEIGHT + (folded.length ? FLOW_SUBAGENT_FOLD_HEIGHT : 0) + FLOW_SUBAGENT_BRANCH_GAP;
+        }
+        if (step.summed || height <= (subagentStep < n(options.subagentStep) ? FLOW_SUBAGENT_RETURN : FLOW_SUBAGENT_ROOM)) break;
+      }
+    }
+    const { compact: lineSubagents, framed } = FLOW_SUBAGENT_STEPS[subagentStep];
+    const endpoints = shownEndpoints.map((/** @type {any} */ ep) => {
+      const compact = dense || !primaryIds.has(ep.id);
       if (!liveIds.has(ep.id)) return { ...ep, compact, branches: 0, foldedBranches: 0 };
-      const branch = flowSubagents(ep, dense);
-      subagentTotal += branch.total;
+      const { shown, folded } = /** @type {{ shown: any[], folded: any[] }} */ (branchById.get(ep.id));
+      const foldedLive = folded.filter((/** @type {any} */ row) => row.isActive);
+      subagentTotal += branching.find((item) => item.ep === ep)?.rows.length ?? 0;
       // A card fed by several workspaces has no phase of its own; follow a live route in.
       const flowPhase = ep.flowPhase
         ?? allHubToEnd.find((/** @type {any} */ edge) => edge.to === ep.id && edge.active)?.flowPhase ?? 0;
-      const branchRows = branch.shown.map((/** @type {any} */ row) => ({ row, remote: deviceById.get(ep.remoteDeviceIds?.get(row.key)) || null }));
+      const branchRows = shown.map((/** @type {any} */ row) => ({ row, remote: helperOf(ep, row) }));
       // One frame per device: the parent's own subagents, then each helper's.
       const helpers = [null, ...new Set(branchRows.map((/** @type {any} */ item) => item.remote).filter(Boolean))];
       branchRows.sort((/** @type {any} */ a, /** @type {any} */ b) => helpers.indexOf(a.remote) - helpers.indexOf(b.remote));
@@ -3056,7 +3281,9 @@
           unpricedTokens: Math.max(0, n(row.unpricedTokens)),
           activityState: String(row.activityState || 'idle'),
           isActive: Boolean(row.isActive),
+          compact: lineSubagents || !row.isActive,
           context: row.context || null,
+          framed,
           remoteDevice: remote ? { id: remote.id, name: remote.name, deviceKind: remote.deviceKind } : null,
           flowPhase,
           raw: row
@@ -3072,29 +3299,52 @@
           flowPhase
         });
       }
-      if (branch.folded > 0) {
+      if (folded.length > 0) {
         endToSub.push({
           id: `e2s:${ep.id}->more`, from: ep.id, to: `more:${ep.id}`,
-          share: 0, active: false, liveRate: 0, color: ep.color, flowPhase
+          share: 0, active: foldedLive.length > 0, liveRate: foldedLive.length > 0 ? 1 : 0, color: ep.color, flowPhase
         });
       }
-      return { ...ep, compact, branches: branch.shown.length, foldedBranches: branch.folded, foldedTokens: branch.foldedTokens };
+      return {
+        ...ep,
+        compact,
+        branches: shown.length + (folded.length ? 1 : 0),
+        foldedBranches: folded.length,
+        foldedLive: foldedLive.length,
+        foldedPhase: flowPhase,
+        foldedHelpers: [...new Set(foldedLive.map((/** @type {any} */ row) => helperOf(ep, row)).filter(Boolean))],
+        foldedTokens: folded.reduce((/** @type {number} */ sum, /** @type {any} */ row) => sum + Math.max(0, n(row.totalTokens)), 0)
+      };
     });
     const endpointIds = new Set(endpoints.map((/** @type {any} */ ep) => ep.id));
 
     const hubToEnd = allHubToEnd
       .filter((/** @type {any} */ edge) => endpointIds.has(edge.to) && !edge.delegatedOnly)
       .map((/** @type {any} */ edge) => (edge.ownDeviceIds ? { ...edge, deviceIds: edge.ownDeviceIds } : edge));
-    const hubIds = new Set(hubToEnd.map((/** @type {any} */ edge) => edge.from));
-    // A workspace can be live through a device whose sessions are not listed here.
-    for (const hub of allHubs) if (hub.activeSessionCount > 0 && !hub.delegatedOnly) hubIds.add(hub.id);
-    let hubs = allHubs.filter((/** @type {any} */ hub) => hubIds.has(hub.id));
-    if (!sessionMode) {
-      // Tools and models rank separately, so a low-ranked tool can be a shown model's only source.
-      hubs = allHubs.filter((/** @type {any} */ hub, /** @type {number} */ i) => i < FLOW_TOOL_LIMIT + extra || hubIds.has(hub.id));
-    } else if (hubs.length === 0) {
-      hubs = allHubs.filter((/** @type {any} */ hub) => !hub.delegatedOnly).slice(0, FLOW_RECENT_LIMIT);
+    // Every session keeps a link to a workspace, whatever else has to go.
+    const hubIds = new Set(endpoints.flatMap((/** @type {any} */ ep) => {
+      const edges = hubToEnd.filter((/** @type {any} */ edge) => edge.to === ep.id);
+      const main = edges.find((/** @type {any} */ edge) => edge.active) || edges.find((/** @type {any} */ edge) => edge.current) || edges[0];
+      return main ? [main.from] : [];
+    }));
+    // A group such as automatic reviews spans every workspace it ever ran in.
+    // Only its current ones earn a card; the others link to it if already drawn.
+    // A workspace can also be live through a device whose sessions are not listed here.
+    const wanted = [
+      ...allHubs.filter((/** @type {any} */ hub) => hub.activeSessionCount > 0 && !hub.delegatedOnly).map((/** @type {any} */ hub) => hub.id),
+      ...hubToEnd.filter((/** @type {any} */ edge) => sessionMode ? edge.current : open).map((/** @type {any} */ edge) => edge.from)
+    ];
+    for (const id of wanted) if (open || hubIds.size < FLOW_NODE_LIMIT) hubIds.add(id);
+    // A workspace that only subagents worked in has no session to link to.
+    const spareHubs = allHubs.filter((/** @type {any} */ hub) => !hub.delegatedOnly && !hub.helperOnly && !hub.subagentOnly && !hubIds.has(hub.id));
+    if (sessionMode) {
+      const rank = (/** @type {any} */ hub) => (hub.recentRank < 0 ? Infinity : hub.recentRank);
+      spareHubs.sort((/** @type {any} */ a, /** @type {any} */ b) => (rank(a) === rank(b) ? 0 : rank(a) - rank(b)));
     }
+    // Tools have no fold card of their own, so opening the flow draws them all.
+    const hubFloor = !sessionMode && open ? Infinity : FLOW_FULL_CARDS;
+    const filledHubIds = new Set(spareHubs.slice(0, Math.max(0, hubFloor - hubIds.size)).map((/** @type {any} */ hub) => hub.id));
+    const hubs = allHubs.filter((/** @type {any} */ hub) => hubIds.has(hub.id) || filledHubIds.has(hub.id));
     const shownHubIds = new Set(hubs.map((/** @type {any} */ hub) => hub.id));
     /** @type {Map<string, any>} */
     const foldEdges = new Map();
@@ -3105,24 +3355,50 @@
         color: edge.color, deviceIds: []
       };
       fold.deviceIds = [...new Set([...fold.deviceIds, ...(edge.ownDeviceIds || edge.deviceIds || [])])];
+      if (edge.active && !fold.active) Object.assign(fold, { active: true, liveRate: edge.liveRate, color: edge.color, flowPhase: edge.flowPhase });
       foldEdges.set(edge.from, fold);
+    }
+    // Past the topology's session cap a filled workspace has no edge, though the fold card counts its sessions.
+    for (const hub of hubs) {
+      if (!filledHubIds.has(hub.id) || hub.recentRank < 0 || foldEdges.has(hub.id) || hubToEnd.some((/** @type {any} */ edge) => edge.from === hub.id)) continue;
+      foldEdges.set(hub.id, {
+        id: `h2e:${hub.id}->more`, from: hub.id, to: 'more', share: 0, active: false, liveRate: 0, color: hub.color, deviceIds: []
+      });
     }
     const routes = new Set(hubToEnd.flatMap((/** @type {any} */ edge) =>
       (edge.deviceIds || []).map((/** @type {string} */ deviceId) => `${deviceId}->${edge.from}`)));
     const routeless = !sessionMode || endpoints.length === 0;
-    const devToHub = allDevToHub
+    const devRoutes = allDevToHub
       .map((/** @type {any} */ edge) => (edge.delegatedOnly ? { ...edge, active: false, liveRate: 0 } : edge))
-      .filter((/** @type {any} */ edge) => shownHubIds.has(edge.to)
-        && (routeless || edge.active || routes.has(`${edge.from}->${edge.to}`)));
+      .filter((/** @type {any} */ edge) => shownHubIds.has(edge.to));
+    /** @param {any} edge */
+    const isCurrentRoute = (edge) => routeless || edge.active || routes.has(`${edge.from}->${edge.to}`)
+      || (filledHubIds.has(edge.to) && !edge.helperOnly);
 
-    const deviceIds = new Set([
-      ...devToHub.map((/** @type {any} */ edge) => edge.from),
-      ...endpoints.flatMap((/** @type {any} */ ep) => ep.ownDeviceIds || ep.memberDeviceIds || []),
+    // Likewise every workspace keeps a device.
+    const deviceIds = new Set(hubs.flatMap((/** @type {any} */ hub) => {
+      const edges = devRoutes.filter((/** @type {any} */ edge) => edge.to === hub.id && isCurrentRoute(edge));
+      const main = edges.find((/** @type {any} */ edge) => edge.active) || edges[0];
+      return main ? [main.from] : [];
+    }));
+    const wantedDevices = [
       ...allDevices.filter((/** @type {any} */ device) => !device.delegatedOnly && (device.activeSessionCount > 0
-        || device.liveTokPerSec > 0 || device.activeToolColors?.length > 0)).map((/** @type {any} */ device) => device.id)
-    ]);
-    let devices = allDevices.filter((/** @type {any} */ device) => deviceIds.has(device.id));
-    if (devices.length === 0) devices = allDevices.slice(0, FLOW_RECENT_LIMIT);
+        || device.liveTokPerSec > 0 || device.activeToolColors?.length > 0)).map((/** @type {any} */ device) => device.id),
+      ...endpoints.flatMap((/** @type {any} */ ep) => ep.ownDeviceIds || ep.memberDeviceIds || []),
+      ...devRoutes.filter(isCurrentRoute).map((/** @type {any} */ edge) => edge.from)
+    ];
+    for (const id of wantedDevices) if (open || deviceIds.size < FLOW_NODE_LIMIT) deviceIds.add(id);
+    // Quiet devices fill the column like the other two, on whatever routes are drawn.
+    const quietDevices = allDevices.filter((/** @type {any} */ device) => !deviceIds.has(device.id) && !device.helperOnly);
+    const filledDeviceIds = new Set(quietDevices.slice(0, open ? Infinity : Math.max(0, FLOW_FULL_CARDS - deviceIds.size))
+      .map((/** @type {any} */ device) => device.id));
+    let devices = allDevices.filter((/** @type {any} */ device) => deviceIds.has(device.id) || filledDeviceIds.has(device.id));
+    if (devices.length === 0) devices = allDevices.slice(0, FLOW_FULL_CARDS);
+    const shownDeviceIds = new Set(devices.map((/** @type {any} */ device) => device.id));
+    const devToHub = devRoutes.filter((/** @type {any} */ edge) => shownDeviceIds.has(edge.from)
+      && (isCurrentRoute(edge) || (filledDeviceIds.has(edge.from) && !edge.helperOnly)));
+
+    const [deviceCards, hubCards] = open ? [devices, hubs] : [compactFlowNodes(devices), compactFlowNodes(hubs)];
 
     const totals = {
       devices: Math.max(devices.length, n(graph?.totals?.devices)),
@@ -3131,21 +3407,28 @@
     };
     return {
       ...graph,
-      devices,
-      hubs: hubs.length > FLOW_HUB_CARD_LIMIT && sessionMode
-        ? hubs.map((/** @type {any} */ hub) => ({ ...hub, compact: true })) : hubs,
+      devices: deviceCards,
+      hubs: hubCards,
       endpoints,
       subagents,
       devToHub,
       hubToEnd: [...hubToEnd.filter((/** @type {any} */ edge) => shownHubIds.has(edge.from)), ...foldEdges.values()],
       endToSub,
+      subagentStep,
+      places,
       counts: { ...graph?.counts, devices: devices.length, hubs: hubs.length, endpoints: endpoints.length, subagents: subagentTotal },
       totals,
       more: {
         // Sessions this view leaves out, and how many of those it can still reveal.
         hidden: totals.endpoints - endpoints.length,
         revealable: allEndpoints.length - endpoints.length,
-        expanded: requested > 0 && endpoints.length > primary.length
+        running: running.filter((/** @type {any} */ ep) => !endpointIds.has(ep.id)).length,
+        expanded: open,
+        // Whether the frame's height holds anything back. Folded idle sessions do not count.
+        squeezed: dense || [...deviceCards, ...hubCards].some((card) => card.compact) || wanted.some((id) => !shownHubIds.has(id))
+          || (!sessionMode && hubs.length < allHubs.length)
+          || subagentStep > 0
+          || quietDevices.length > filledDeviceIds.size || wantedDevices.some((id) => !deviceIds.has(id))
       }
     };
   }

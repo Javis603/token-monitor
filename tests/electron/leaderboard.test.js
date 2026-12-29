@@ -582,6 +582,7 @@ test('startup replaces a previously uploaded other row when device history still
 test('only changed days are sent, at the pace the service asks for', async (t) => {
   const today = historyDay('2026-12-23', 200);
   const { app, store, waits, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-22', 1000), today)] });
+  app.setViewing(true);
   await app.join();
   await runTimer();
   const uploads = () => store.requests.filter(request => request.path === '/v1/usage');
@@ -600,8 +601,59 @@ test('only changed days are sent, at the pace the service asks for', async (t) =
   assert.deepEqual(store.reads.filter(path => /^\/v1\/(board|people)\?/.test(path)), []);
 });
 
+test('automatic uploads batch while hidden, follow visibility and keep the latest day', async t => {
+  const laptop = tokens => deviceHistory('laptop', historyDay('2026-12-23', tokens));
+  const { app, store, server, waits, runTimer } = await createApp(t, { devices: [laptop(200)] });
+  await app.join();
+  await runTimer();
+  const posts = () => store.requests.filter(request => request.path === '/v1/usage');
+  for (let i = 1; i <= 4; i++) {
+    server.advance(300);
+    store.devices = [laptop(200 + 100 * i)];
+    app.usageChanged();
+    await app.uploadSoon(); // A hidden page can be mounted before its window is shown.
+    assert.deepEqual(waits(), [(5 - i) * 300_000]);
+  }
+  assert.equal(posts().length, 1);
+  await runTimer();
+  assert.equal(posts()[1].body.sources[0].days[0].tools.codex[0], 600);
+  assert.ok(!store.reads.some(path => /^\/v1\/(board|people|profiles)/.test(path)));
+
+  store.devices = [laptop(700)];
+  app.usageChanged();
+  app.setViewing(true);
+  assert.deepEqual(waits(), [300_000]);
+  server.advance(90);
+  app.setViewing(false);
+  assert.deepEqual(waits(), [1_410_000]);
+  server.advance(300);
+  app.setViewing(true);
+  assert.deepEqual(waits(), [0]);
+  await runTimer();
+  assert.equal(posts().length, 3);
+  assert.deepEqual(waits(), []);
+});
+
+test('visibility never bypasses a longer server interval or a failed upload retry', async t => {
+  const { app, store, server, waits, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200))] });
+  server.db.sqlite.exec("INSERT INTO meta VALUES ('interval', '2400')");
+  await app.join();
+  await runTimer();
+  store.devices = [deviceHistory('laptop', historyDay('2026-12-23', 500))];
+  app.usageChanged();
+  assert.deepEqual(waits(), [2_400_000]);
+  app.setViewing(true);
+  await app.uploadSoon();
+  assert.deepEqual(waits(), [2_400_000]);
+  store.offline = true;
+  await runTimer();
+  app.setViewing(false);
+  assert.deepEqual(waits(), [30_000]);
+});
+
 test('opening the board uploads early, but never within a minute of the last upload', async (t) => {
   const { app, server, store, waits, runTimer } = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 200))] });
+  app.setViewing(true);
   await app.join();
   await runTimer();
   store.devices = [deviceHistory('laptop', historyDay('2026-12-23', 500))];
@@ -1034,6 +1086,283 @@ test('signing out ends here too when the dead key cannot be removed', async (t) 
   assert.equal(server.db.sqlite.prepare('SELECT count(*) AS n FROM keys').get().n, 0);
 });
 
+test('an App refresh can still read the visible page if the bundled rank lookup fails', async t => {
+  const { app, store } = await createApp(t, { devices: [deviceHistory('laptop')] });
+  await app.join();
+  store.reads = [];
+  store.answer = url => url.includes('around=') ? Response.json({ error: 'internal' }, { status: 500 })
+    : Response.json({ version: 3, people: 300, rows: [{ id: 201 }] });
+  const page = await app.board({ period: 'month', sort: 'tokens', offset: 200, refresh: true, includeRank: true });
+  assert.equal(page.rows[0].id, 201);
+  const path = '/v1/board?period=month&sort=tokens&refresh=1&offset=200';
+  assert.deepEqual(store.reads, [path + '&around=1', path]);
+});
+
+test('reopening with no new usage shares a device check and still notices a sign-out', async t => {
+  const { app, server, store, runTimer, waits } = await createApp(t, { devices: [
+    deviceHistory('laptop', historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-23', 300))
+  ] });
+  const desktop = await server.join(1, 'ann', deviceSource('desktop'));
+  app.setViewing(true);
+  await app.join();
+  await runTimer();
+  await server.rebuild();
+  store.reads = [];
+  const paired = await app.board({ period: 'month', sort: 'tokens', offset: 200, includeRank: true });
+  assert.deepEqual(paired.rows, []);
+  assert.equal(paired.around.rows[0].id, app.status().id);
+  assert.equal(store.reads.length, 1);
+  server.advance(61);
+  for (let i = 0; i < 20; i++) await app.uploadSoon();
+  assert.equal(store.reads.length, 1);
+  assert.deepEqual(waits(), [239_000]);
+  await server.call('DELETE', '/v1/token', { key: desktop });
+  await runTimer();
+  assert.equal(store.reads.filter(path => path === '/v1/me').length, 1);
+  await runTimer();
+  assert.equal(store.requests.at(-1).body.sources[0].id, deviceSource('desktop'));
+});
+
+test('background relay checks batch too, but returning with local usage can upload immediately', async t => {
+  const { app, server, store, runTimer, waits } = await createApp(t, { devices: [
+    deviceHistory('laptop', historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-23', 300))
+  ] });
+  await server.join(1, 'ann', deviceSource('desktop'));
+  await app.join();
+  await runTimer();
+  store.reads = [];
+  app.usageChanged();
+  await runTimer();
+  assert.deepEqual(store.reads, ['/v1/me']);
+  app.usageChanged();
+  assert.deepEqual(waits(), [1_500_000]);
+  server.advance(90);
+  store.devices[0] = deviceHistory('laptop', historyDay('2026-12-23', 500));
+  app.setViewing(true);
+  await app.uploadSoon();
+  assert.equal(store.requests.at(-1).body.sources[0].days[0].tools.codex[0], 500);
+  assert.deepEqual(waits(), []);
+});
+
+for (const overlap of [false, true]) test(`a background handoff does not wait another interval with a third device signed in (overlap=${overlap})`, async t => {
+  const { app, server, store, runTimer, waits } = await createApp(t, { devices: [
+    deviceHistory('laptop', historyDay('2026-12-23', 100)), deviceHistory('desktop', historyDay('2026-12-23', 200)),
+    deviceHistory('tablet', historyDay('2026-12-23', 300))
+  ] });
+  const desktop = await server.join(1, 'ann', deviceSource('desktop'));
+  await server.join(1, 'ann', deviceSource('tablet'));
+  await app.join();
+  await runTimer();
+  server.advance(60);
+  const signOut = () => server.call('DELETE', '/v1/token', { key: desktop });
+  if (overlap) {
+    store.answer = async (url, init) => {
+      if (!url.endsWith('/v1/me')) return null;
+      store.answer = null;
+      const earlier = await server.appFetch(url, init);
+      await signOut();
+      await app.refreshAccount();
+      return earlier;
+    };
+  } else await signOut();
+  store.devices[1] = deviceHistory('desktop', historyDay('2026-12-23', 250));
+  app.usageChanged();
+  assert.deepEqual(waits(), [24 * 60_000]);
+  await runTimer();
+  assert.deepEqual(waits(), [5 * 60_000]);
+  await runTimer();
+  assert.deepEqual(store.requests.at(-1).body.sources.map(s => s.id), [deviceSource('desktop')]);
+});
+
+for (const duringUpload of [false, true]) test(`a known handoff respects the upload pace without waiting for background batching (in flight=${duringUpload})`, async t => {
+  const { app, server, store, runTimer, waits } = await createApp(t, { devices: [
+    deviceHistory('laptop', historyDay('2026-12-23', 100)), deviceHistory('desktop', historyDay('2026-12-23', 200))
+  ] });
+  const desktop = await server.join(1, 'ann', deviceSource('desktop'));
+  await app.join();
+  const signOut = async () => {
+    await server.call('DELETE', '/v1/token', { key: desktop });
+    await app.refreshAccount();
+  };
+  if (duringUpload) store.answer = async (url, init) => {
+    if (!url.endsWith('/v1/usage')) return null;
+    store.answer = null;
+    const response = await server.appFetch(url, init);
+    await signOut();
+    return response;
+  };
+  await runTimer();
+  if (!duringUpload) await signOut();
+  app.setPace(3600);
+  assert.deepEqual(waits(), [3600000]);
+  app.setPace(0);
+  assert.deepEqual(waits(), [300000]);
+  await runTimer();
+  assert.ok(store.requests.at(-1).body.sources.some(row => row.id === deviceSource('desktop')));
+  app.usageChanged();
+  assert.deepEqual(waits(), [25 * 60000]);
+});
+
+test('a newer account read still notices a sign-out after a relay check adds the device', async t => {
+  const { app, server, store, runTimer, waits } = await createApp(t, { devices: [
+    deviceHistory('laptop', historyDay('2026-12-23', 100)), deviceHistory('desktop', historyDay('2026-12-23', 200))
+  ] });
+  await server.join(1, 'ann', deviceSource('tablet'));
+  await app.join();
+  await runTimer();
+  const desktop = await server.join(1, 'ann', deviceSource('desktop'));
+  const pending = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  let refresh;
+  store.answer = async (url, init) => {
+    if (!url.endsWith('/v1/me')) return null;
+    const earlier = await server.appFetch(url, init);
+    await server.call('DELETE', '/v1/token', { key: desktop });
+    store.answer = async (path, options) => {
+      store.answer = null;
+      const latest = await server.appFetch(path, options);
+      started.resolve();
+      await pending.promise;
+      return latest;
+    };
+    refresh = app.refreshAccount();
+    await started.promise;
+    return earlier;
+  };
+  app.usageChanged();
+  await runTimer();
+  pending.resolve();
+  await refresh;
+  assert.deepEqual(waits(), [300000]);
+  await runTimer();
+  assert.deepEqual(store.requests.at(-1).body.sources.map(row => row.id), [deviceSource('desktop')]);
+});
+
+async function raceAccountReads({ app, server, store }) {
+  const devices = ['desktop', 'tablet'];
+  const interrupt = async (url, init) => {
+    store.answer = null;
+    const key = await server.join(1, 'ann', deviceSource(devices.shift()));
+    await app.refreshAccount();
+    if (devices.length) store.answer = interrupt;
+    else await server.call('DELETE', '/v1/token', { key });
+    return server.appFetch(url, init);
+  };
+  store.answer = interrupt;
+  await app.refreshAccount();
+}
+
+test('two concurrent device additions leave one scheduled check when the retry also races', async t => {
+  const client = await createApp(t, { devices: [deviceHistory('laptop', historyDay('2026-12-23', 100))] });
+  const { app, runTimer, waits } = client;
+  await app.join();
+  await runTimer();
+  await raceAccountReads(client);
+  assert.deepEqual(waits(), [25 * 60000]);
+  await runTimer();
+  assert.deepEqual(waits(), [300000], 'the scheduled check discovered the sign-out');
+});
+
+test('account verification defers unfinished history without imposing the daily pace', async t => {
+  const start = Date.parse('2026-12-23');
+  const days = Array.from({ length: 1200 }, (_, i) => historyDay(new Date(start - i * 86_400_000).toISOString().slice(0, 10), 100));
+  const client = await createApp(t, { devices: [deviceHistory('laptop', ...days)] });
+  const { app, store, waits, runTimer } = client;
+  await app.join();
+  app.setPace(86_400);
+  await runTimer();
+  await raceAccountReads(client);
+  store.reads = [];
+  const uploads = () => store.requests.filter(r => r.path === '/v1/usage');
+  assert.deepEqual(waits(), [61_000]);
+  await runTimer();
+  assert.deepEqual(waits(), [239_000]);
+  await runTimer();
+  assert.deepEqual(store.reads, ['/v1/me']);
+  assert.equal(uploads().length, 1);
+  assert.deepEqual(waits(), [300_000]);
+  await runTimer();
+  assert.equal(uploads().flatMap(r => r.body.sources[0].days).length, days.length);
+  assert.deepEqual(waits(), []);
+});
+
+test('a failed Manage reread keeps the device check pending without new usage', async t => {
+  const { app, server, store, waits, runTimer } = await createApp(t, { devices: [
+    deviceHistory('laptop', historyDay('2026-12-23', 100))
+  ] });
+  await app.join();
+  await runTimer();
+  const tablet = deviceSource('tablet');
+  store.answer = async (url, init) => {
+    store.answer = null;
+    const desktop = await server.join(1, 'ann', deviceSource('desktop'));
+    await app.refreshAccount();
+    await server.call('PATCH', '/v1/me', { key: desktop, body: { leaveOut: [tablet] } });
+    store.answer = () => { throw new TypeError('offline'); };
+    return server.appFetch(url, init);
+  };
+  await app.refreshAccount();
+  store.answer = null;
+  assert.deepEqual(waits(), [25 * 60_000]);
+  await runTimer();
+  assert.deepEqual(app.status().excluded, [tablet]);
+});
+
+test('a late exclusion after the last self-uploader leaves is checked before another upload', async t => {
+  const tablet = deviceSource('tablet');
+  const { app, server, store, runTimer } = await createApp(t, { devices: [
+    deviceHistory('laptop', historyDay('2026-12-23', 100)), deviceHistory('tablet', historyDay('2026-12-23', 200))
+  ] });
+  await app.join();
+  await runTimer();
+  store.answer = async (url, init) => {
+    store.answer = null;
+    const desktop = await server.join(1, 'ann', deviceSource('desktop'));
+    await app.refreshAccount();
+    store.answer = async (path, options) => {
+      store.answer = null;
+      await server.call('DELETE', '/v1/token', { key: desktop });
+      await app.refreshAccount();
+      const remote = await server.join(1, 'ann', deviceSource('studio'));
+      const response = await server.call('PATCH', '/v1/me', { key: remote, body: { leaveOut: [tablet] } });
+      assert.deepEqual(response.body.leftOut, [tablet]);
+      return server.appFetch(path, options);
+    };
+    return server.appFetch(url, init);
+  };
+  await app.refreshAccount();
+  store.requests = [];
+  store.devices[1] = deviceHistory('tablet', historyDay('2026-12-23', 250));
+  store.devices[0] = deviceHistory('laptop', historyDay('2026-12-23', 150));
+  app.usageChanged();
+  store.offline = true;
+  await runTimer();
+  store.offline = false;
+  await runTimer();
+  assert.deepEqual(app.status().excluded, [tablet]);
+  assert.deepEqual(store.requests, [], 'check ownership before sending usage');
+  await runTimer();
+  assert.deepEqual(store.requests.map(r => r.body.sources.map(s => s.id)), [[deviceSource('laptop')]]);
+});
+
+test('a manual upload pace also batches idle device checks after its deadline', async t => {
+  const { app, server, store, runTimer, waits } = await createApp(t, { devices: [
+    deviceHistory('laptop', historyDay('2026-12-23', 100)), deviceHistory('desktop', historyDay('2026-12-23', 200))
+  ] });
+  await server.join(1, 'ann', deviceSource('desktop'));
+  await app.join();
+  await runTimer();
+  app.setPace(86400);
+  app.usageChanged();
+  assert.deepEqual(waits(), [86_400_000]);
+  await runTimer();
+  assert.equal(store.reads.at(-1), '/v1/me');
+  app.usageChanged();
+  assert.deepEqual(waits(), [25 * 60_000]);
+  app.setViewing(true);
+  assert.deepEqual(waits(), [5 * 60_000]);
+});
+
 test('a synced device sends for itself while it is signed in, and through this App once it signs out', async (t) => {
   const [laptop, desktop] = [deviceHistory('laptop', historyDay('2026-12-23', 200)), deviceHistory('desktop', historyDay('2026-12-22', 40), historyDay('2026-12-23', 300))];
   const { app, server, store, runTimer, board } = await createApp(t, { devices: [laptop, desktop] });
@@ -1231,6 +1560,7 @@ test('a chosen pace holds uploads back, but not a device included again or misse
   store.devices = [laptop(500), desktop];
   app.usageChanged();
   server.advance(3600);
+  app.setViewing(true);
   await app.uploadSoon();
   app.usageChanged();
   assert.deepEqual(waits(), [18_000_000], 'opening the board does not skip the pace');

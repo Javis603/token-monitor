@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { IpcMain, IpcMainInvokeEvent } from 'electron';
+import type { IpcMain, IpcMainInvokeEvent, WebContents } from 'electron';
 import githubProfileUrl from '../../shared/githubProfileUrl.js';
 import credentialStore from '../../shared/credentialStore.js';
 import { createLeaderboardService, type BoardQuery, type JoinChoice, type Membership, type ServiceOptions } from './service.mts';
@@ -116,9 +116,30 @@ export function connectLeaderboard({ url, userData, fetch: request, ipcMain, ope
     signOut: async () => { await service?.signOut(); return currentStatus(); },
     leave: async () => { await service?.leave(); return currentStatus(); }
   };
+  // The widget and Dashboard can be visible together. A lost renderer cannot send a final hide.
+  const viewers = new Map<WebContents, () => void>();
+  function setViewing(sender: WebContents, visible: boolean) {
+    if (!visible) return viewers.get(sender)?.();
+    if (viewers.has(sender)) return;
+    const hide = () => {
+      viewers.delete(sender);
+      sender.off('destroyed', hide);
+      sender.off('render-process-gone', hide);
+      sender.off('did-navigate', hide);
+      service?.setViewing(viewers.size > 0);
+    };
+    viewers.set(sender, hide);
+    sender.once('destroyed', hide);
+    sender.once('render-process-gone', hide);
+    sender.once('did-navigate', hide);
+    service?.setViewing(true);
+  }
+
   ipcMain.handle('leaderboard:call', async (event, action, ...args) => {
-    if (!isOwnPage(event) || !Object.hasOwn(actions, action)) return { ok: false, code: 'unknown' };
+    if (!isOwnPage(event)) return { ok: false, code: 'unknown' };
     try {
+      if (action === 'viewing') return { ok: true, value: setViewing(event.sender, args[0] === true) };
+      if (!Object.hasOwn(actions, action)) return { ok: false, code: 'unknown' };
       return { ok: true, value: await actions[action](...args) };
     } catch (error) {
       return { ok: false, code: (error as { code?: string })?.code || 'unavailable' };
