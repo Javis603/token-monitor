@@ -34,7 +34,7 @@ test('Windows device details use one asynchronous registry query for the release
     '    DisplayVersion    REG_SZ    26H2'
   ].join('\r\n');
   const run = t.mock.fn(async () => ({stdout: output}));
-  assert.deepEqual(await systemRelease('win32', run), {system:'Windows 11 Pro 26H2', build:'26300.7286'});
+  assert.deepEqual(await systemRelease('win32', run), {system:'Windows 11 Pro 26H2', build:'26300.7286', retry:false});
   assert.equal(run.mock.callCount(), 1);
   assert.equal(host.mock.callCount(), 0);
 });
@@ -48,11 +48,11 @@ test('Windows device details keep Server editions and fall back to the OS build 
     '    CurrentBuildNumber    REG_SZ    20348'
   ].join('\r\n');
   assert.deepEqual(await systemRelease('win32', async () => ({stdout})),
-    {system:'Windows Server 2022 Datacenter 21H2', build:'20348'});
+    {system:'Windows Server 2022 Datacenter 21H2', build:'20348', retry:false});
   const generic = '    ProductName    REG_SZ    Windows\r\n    DisplayVersion    REG_SZ    24H2';
   assert.equal((await systemRelease('win32', async () => ({stdout: generic}))).system, 'Windows 24H2');
   const unavailable = t.mock.fn(async () => { throw Error('registry unavailable'); });
-  assert.deepEqual(await systemRelease('win32', unavailable), {system:'Windows build 26100', build:undefined});
+  assert.deepEqual(await systemRelease('win32', unavailable), {system:'Windows build 26100', build:undefined, retry:true});
   assert.equal(unavailable.mock.callCount(), 1);
 });
 
@@ -65,6 +65,46 @@ test('Linux device details read the distribution asynchronously with the vendor 
   const info = await systemRelease('linux');
   assert.equal(info.system, 'Test Linux 42');
   assert.deepEqual(files.mock.calls.map(call => call.arguments[0]), ['/etc/os-release', '/usr/lib/os-release']);
+});
+
+test('a transient release failure retries on demand without rediscovering hardware or waking the GPU', async t => {
+  const { deviceReader, systemRelease } = require('../../src/electron/systemMonitor/device.mts');
+  const getGPUInfo = t.mock.fn(async () => ({}));
+  const hardware = t.mock.fn(async () => ({
+    cpu: 'Test', threads: 4, memory: 1024, arch: 'x64', gpus: undefined
+  }));
+  let unavailable = true;
+  const query = t.mock.fn(async () => {
+    if (unavailable) throw Error('registry unavailable');
+    return {stdout: ' ProductName REG_SZ Windows 11 Pro\n DisplayVersion REG_SZ 24H2'};
+  });
+  const read = deviceReader({getGPUInfo}, {hardware, release: () => systemRelease('win32', query)});
+  const fallback = await read();
+  assert.match(fallback.system, /^Windows\b/);
+  assert.equal('retry' in fallback, false);
+  assert.equal(query.mock.callCount(), 1);
+  unavailable = false;
+  const [first, second] = await Promise.all([read(), read()]);
+  assert.equal(first.system, 'Windows 11 Pro 24H2');
+  assert.equal(second.system, first.system);
+  assert.equal((await read()).system, first.system);
+  assert.equal(query.mock.callCount(), 2);
+  assert.equal(hardware.mock.callCount(), 1);
+  assert.equal(getGPUInfo.mock.callCount(), 1);
+});
+
+test('Linux retries missing release files but accepts a kernel version on a rolling distro', async t => {
+  const { systemRelease } = require('../../src/electron/systemMonitor/device.mts');
+  let missing = true;
+  t.mock.method(require('node:fs/promises'), 'readFile', async () => {
+    if (missing) throw Error('unavailable');
+    return 'NAME="Arch Linux"';
+  });
+  assert.equal((await systemRelease('linux')).retry, true);
+  missing = false;
+  const info = await systemRelease('linux');
+  assert.equal(info.retry, false);
+  assert.match(info.system, /^Arch Linux kernel /);
 });
 
 test('Linux GPUs are named from the PCI ID database', () => {

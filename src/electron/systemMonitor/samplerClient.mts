@@ -5,7 +5,7 @@ import { openMacHost } from '../../shared/system/mac.js';
 import type { createSampler } from '../../shared/system/sampler.js';
 import type { processTable } from './processTable.mts';
 import type { ProcessIdentity } from './appNames.mts';
-import type { hardware } from './device.mts';
+import type { hardware, systemRelease } from './device.mts';
 
 type Sampler = ReturnType<typeof createSampler>;
 type Options = {
@@ -101,7 +101,7 @@ function workerClient(identityOnly: boolean, idleMs: number, onIdle?: () => void
       try { (worker ?? start()).postMessage({id, method, ...options}); } catch (error) { return reject(error as Error); }
       // New requests reset the idle timer, but must not extend a pending read.
       // Missing artwork or a slow desktop index must not reset counter baselines.
-      const metadata = method === 'iconKeys' || method === 'table' || method === 'hardware';
+      const metadata = method === 'iconKeys' || method === 'table' || method === 'hardware' || method === 'release';
       if (metadata) pendingMetadata.set(method,id);
       const deadline = setTimeout(() => {
         if (!metadata) return stop(Error('sampler timed out'));
@@ -136,6 +136,7 @@ export function samplerClient({idleMs = 15000, onIdle}: {idleMs?: number; onIdle
     iconKeys: (rows: ProcessIdentity[]) => identity.call<(string|undefined)[]>('iconKeys', {rows:rows.map(({pid,name,start})=>({pid,name,start}))}),
     rank: () => counters.call<ReturnType<Sampler['rank']>>('rank'),
     table,
+    release: () => identity.call<Awaited<ReturnType<typeof systemRelease>>>('release'),
     hardware: () => identity.call<Awaited<ReturnType<typeof hardware>>>('hardware'),
     stopRanking() { counters.stopRanking(); stopIdentity(); },
     close() { counters.stop(); stopIdentity(); }

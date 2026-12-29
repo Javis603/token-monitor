@@ -25,7 +25,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
   const sampler = samplerClient({idleMs: monitor.UNWATCHED_PUBLISH_MS+5000, onIdle: () => icons.clear()});
   const icons = processIcons(electron, sampler.iconKeys);
   const sensors = sensorReader();
-  const readDevice = deviceReader(app, sampler.hardware);
+  const readDevice = deviceReader(app, sampler);
   const tables = new WeakMap<object,Awaited<ReturnType<typeof sampler.table>>>();
   const allowed = new Set([dashboard,widget,path.join(root,'edgeDock','index.html')]);
   function page(url: string) {

@@ -30,6 +30,7 @@ async function run({method, needIo, rows, list}) {
     return top;
   }
   if (method === 'processList') return processList();
+  if (method === 'release') return require('./device.mts').systemRelease();
   if (method === 'hardware') return require('./device.mts').hardware();
   // Reuse the process table's desktop index for both Dashboard and Dock icons.
   if (method === 'iconKeys' && rows) {

@@ -5,8 +5,7 @@ import { statfs } from 'node:fs/promises';
 import osVersion from '../../shared/osVersion.js';
 import { linuxAdapters, windowsAdapters, type Adapter } from './gpuAdapters.mts';
 
-type ReleaseCommand = (file: string, args: string[], options: { timeout: number; windowsHide?: boolean }) => Promise<{ stdout: string }>;
-const run: ReleaseCommand = promisify(execFile);
+const run: osVersion.ReleaseCommand = promisify(execFile);
 
 type Graphics = {
   machineModelName?: string;
@@ -28,19 +27,23 @@ export function graphicsDetails(info: Graphics) {
 // Keep the Dashboard's extra release details out of the shared hostOsInfo contract.
 export async function systemRelease(platform = process.platform, command = run) {
   if (platform === 'win32') {
-    const { name, version, edition, build } = await osVersion.readWindowsOsInfo(command);
+    const { name, version, edition, build, retry } = await osVersion.readWindowsOsInfo(command);
     const system = [name, edition && !name.endsWith(edition) ? edition : '', version].filter(Boolean).join(' ');
-    return { system, build };
+    return { system, build, retry };
   }
-  const {name, version} = platform === 'linux' ? await osVersion.readLinuxOsInfo() : osVersion.hostOsInfo();
+  if (platform === 'linux') {
+    const { name, version, retry } = await osVersion.readLinuxOsInfo();
+    return { system: [name, version].filter(Boolean).join(' '), kernel: 'Linux ' + os.release(), retry };
+  }
+  const { name, version } = osVersion.hostOsInfo();
+  const system = [name, version].filter(Boolean).join(' ');
+  if (platform !== 'darwin') return { system };
   try {
-    if (platform === 'darwin') {
-      const {stdout} = await command('/usr/sbin/sysctl', ['-n', 'kern.osversion'], {timeout: 2000});
-      return {system: [name, version].filter(Boolean).join(' '), build: stdout.trim() || undefined};
-    }
-  } catch { /* Fall back to the product name alone. */ }
-  return {system: [name, version].filter(Boolean).join(' '),
-    kernel: platform === 'linux' ? 'Linux ' + os.release() : undefined};
+    const {stdout} = await command('/usr/sbin/sysctl', ['-n', 'kern.osversion'], {timeout: 2000});
+    return { system, build: stdout.trim() || undefined };
+  } catch {
+    return { system, retry: true };
+  }
 }
 
 async function adapters(platform = process.platform): Promise<Adapter[] | undefined> {
@@ -53,27 +56,34 @@ async function adapters(platform = process.platform): Promise<Adapter[] | undefi
 // Native adapter queries, OS detection and CPU discovery run in the worker.
 export async function hardware() {
   const cpus = os.cpus();
-  const [release, gpus] = await Promise.all([systemRelease(), adapters()]);
-  return { ...release, gpus: gpus?.length ? gpus : undefined, cpu: cpus[0]?.model.trim(), threads: cpus.length,
+  const gpus = await adapters();
+  return { gpus: gpus?.length ? gpus : undefined, cpu: cpus[0]?.model.trim(), threads: cpus.length,
     arch: os.machine(), memory: os.totalmem() };
 }
 
 // Read only on local Dashboard demand. Never attach these fields to Hub data.
-export function deviceReader(app: Electron.App, discover: typeof hardware) {
+export function deviceReader(app: Pick<Electron.App, 'getGPUInfo'>, sampler: {
+  hardware: typeof hardware;
+  release: () => ReturnType<typeof systemRelease>;
+}) {
   async function details() {
-    const info = await discover();
+    const info = await sampler.hardware();
     // Complete GPU info briefly wakes a sleeping discrete GPU on hybrid
     // laptops. It is only needed where the adapter list is unavailable.
     const graphics = info.gpus ? {} : await app.getGPUInfo('complete').catch(() => ({}));
     return { ...graphicsDetails(graphics as Graphics), ...info };
   }
   let fixed: ReturnType<typeof details> | undefined;
+  let release: ReturnType<typeof systemRelease> | undefined;
   return async () => {
     fixed ??= details().catch(error => { fixed = undefined; throw error; });
-    const info = await fixed;
+    release ??= sampler.release().catch(error => { release = undefined; throw error; });
+    const [info, {retry, ...osInfo}] = await Promise.all([fixed, release]);
+    // A fallback is usable now. Retry only the OS lookup on the next Dashboard read.
+    if (retry) release = undefined;
     const disk = await statfs(os.homedir()).catch(() => null);
     return {
-      ...info, uptime: os.uptime(),
+      ...info, ...osInfo, uptime: os.uptime(),
       storage: disk && disk.blocks > 0 ? {
         total: disk.blocks * disk.bsize, free: disk.bavail * disk.bsize
       } : null
