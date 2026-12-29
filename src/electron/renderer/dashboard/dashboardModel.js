@@ -3605,11 +3605,14 @@
     /** @param {any} session */
     const main = (session) => session.subagentGroup ? session.groupRows[0] : session;
     const previousKeys = new Set(previous.map((place) => place.key));
+    const pendingConversations = pending ? new Set(previous.map((place) => place.conversationId).filter(Boolean)) : null;
     const byKey = new Map();
     const byConversation = new Map();
     for (const session of sessions) {
       const row = main(session);
-      if (session.activityState !== 'ended' && !(pending && previousKeys.has(row.key))) continue;
+      // A replacement run can restart the conversation while its old row is missing.
+      const replacesMissing = pending && (previousKeys.has(row.key) || pendingConversations?.has(row.conversationId));
+      if (session.activityState !== 'ended' && !replacesMissing) continue;
       byKey.set(row.key, session);
       // Rows of a split thread can have separate cards. An exact match owns its slot.
       if (row.conversationId && !previousKeys.has(row.key)) byConversation.set(row.conversationId, session);

@@ -5035,7 +5035,7 @@ function renderNow() {
     syncedPagesLoaded: isSyncedSessionPagesLoaded(),
     sessionsPending: hasPendingSyncedOwnership(),
     rateMode: state.rateMode,
-    topology: { workspaceFlowOffsets: state.workspaceFlowOffsets, endedPlaces: state.flowView?.endedPlaces },
+    topology: { workspaceFlowOffsets: state.workspaceFlowOffsets, endedPlaces: state.overview?.topology?.endedPlaces },
     sessionLabels: {
       subagent: t('sessions.subagent'),
       subagentCount: (count) => t('sessions.subagentCount', { count }),

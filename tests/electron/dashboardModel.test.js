@@ -3460,6 +3460,16 @@ test('Live Flow remembers new and temporarily missing cards across consecutive p
   assert.equal(page('abc'), 'c a b');
 });
 
+test('Live Flow releases an ended place when a replacement run starts during partial sync', () => {
+  const draw = flowDrawer();
+  const a = ['a', 'ended', 10];
+  const c = ['c', 'ended', 30];
+  const thread = { t3ThreadId: 'thread-b' };
+  assert.equal(draw([a, ['b', 'ended', 20, thread], c]).sessions, 'a b c');
+  assert.equal(draw([a, ['b2', 'running', 2, thread], c], {}, { sessionsPending: true }).sessions, 'b2 a c');
+  assert.equal(draw([a, ['b2', 'ended', 1, thread], c]).sessions, 'b2 a c');
+});
+
 test('Live Flow restores filtered ended sessions by recency without promoting them as new starts', () => {
   const draw = flowDrawer();
   const rows = [['a', 'ended', 5], ['b', 'ended', 10, { on: 'pc' }], ['c', 'ended', 20]];
