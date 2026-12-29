@@ -84,6 +84,21 @@
       "node_modules/@koromix/koffi-*/**/*.node"
     ],
     "dmg": {
+      "background": "assets/dmg-background.png",
+      "iconSize": 98,
+      "contents": [
+        {
+          "x": 148,
+          "y": 129,
+          "type": "file"
+        },
+        {
+          "x": 412,
+          "y": 129,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ],
       "format": "ULFO",
       "writeUpdateInfo": false
     },
