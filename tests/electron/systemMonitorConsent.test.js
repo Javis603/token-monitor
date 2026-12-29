@@ -207,14 +207,24 @@ test('disabling the monitor cancels a device-only read and stops its worker', as
 });
 
 test('disabling the monitor suppresses a late device reply after discovery', async t => {
+  // A missing OS release would trigger a fresh worker request instead of a cached read.
+  const { Worker } = require('node:worker_threads');
+  const post = Worker.prototype.postMessage;
+  t.mock.method(Worker.prototype, 'postMessage', function (message, ...args) {
+    if (message?.method === 'release') {
+      return queueMicrotask(() => this.emit('message', { id: message.id, result: { system: 'Test OS' } }));
+    }
+    return post.call(this, message, ...args);
+  });
   const { read, close } = dashboardFixture(t);
   const started = observeSampler(t);
-  assert.ok((await read()).memory > 0);
+  const first = await read();
   const { exited } = await started;
   const pending = read();
   close();
-  assert.equal(await pending, null);
-  await exited;
+  const reply = await pending.finally(() => exited);
+  assert.ok(first.memory > 0);
+  assert.equal(reply, null);
 });
 
 test('a stalled sensor read leaves Dashboard counters and process details available', {
