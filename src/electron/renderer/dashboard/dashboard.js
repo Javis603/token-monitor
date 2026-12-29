@@ -4950,6 +4950,9 @@ function renderRecap() {
     vendorColor: (id) => (Object.hasOwn(charts.clientColors, id) ? charts.clientColors[id] : charts.clientColors.default),
     copyImage: window.tokenMonitor.dashboard?.copyImage,
     saveImage: window.tokenMonitor.dashboard?.saveImage,
+    saveVideo: window.tokenMonitor.dashboard?.saveVideo,
+    cancelVideo: window.tokenMonitor.dashboard?.cancelVideo,
+    onVideoProgress: window.tokenMonitor.dashboard?.onVideoProgress,
     reduceMotion: prefersReducedMotion
   });
   const { effectiveDeviceId, history } = scopedRecapHistory();
@@ -4997,6 +5000,9 @@ function renderRecap() {
     values,
     yearNotes: storedRecapYearNotes()[recapNotesKey(effectiveDeviceId)],
     locale: state.locale,
+    currency: state.currency,
+    currencyRates: state.settings?.currencyRatesEffective || null,
+    compactTokenUnits: effectiveCompactTokenUnits(),
     formatKey: `${state.currency}:${effectiveCompactTokenUnits()}`,
     lookKey: JSON.stringify([themePresetsApi.themePalette(state.settings, paletteKey), state.settings?.vendorColors, state.settings?.textSize, document.documentElement.style.getPropertyValue('--display-font')])
   });

@@ -743,6 +743,8 @@ function setCodexManagedAccountEnabled(...args) { return codexAccountService().s
 
 
 const { registerDashboardRecapIpc } = require('./dashboard/recapExportIpc.mts');
+const { registerDashboardRecapVideoIpc } = require('./dashboard/recapVideoExport.mts');
+let recapVideoExporter = null;
 const { normalizeRecapYear, recapSeasonYear } = require('./dashboard/recapInvite.mts');
 const { createWidgetInvites, registerWidgetInviteIpc } = require('./widgetInvites.mts');
 const { registerProviderAccountIpc } = require('./limits/providerAccountIpc.mts');
@@ -6152,6 +6154,7 @@ const updateInstallQuit = createUpdateInstallQuitGuard({
 function performQuit() {
   if (quitInProgress) return;
   quitInProgress = true;
+  if (typeof recapVideoExporter !== 'undefined') recapVideoExporter?.cancelActive();
   try {
     stopAll();
   } catch (error) {
@@ -8918,6 +8921,26 @@ app.whenReady().then(() => {
     getDownloadsPath: () => app.getPath('downloads'),
     writeFile: (filePath, data) => fs.promises.writeFile(filePath, data)
   });
+  recapVideoExporter = registerDashboardRecapVideoIpc(ipcMain, {
+    getDashboardWindow: () => dashboardWindow,
+    dialog,
+    getDownloadsPath: () => app.getPath('downloads'),
+    getSession: (partition) => {
+      const part = session.fromPartition(partition);
+      part.webRequest.onHeadersReceived((details, callback) => {
+        callback({
+          responseHeaders: {
+            ...details.responseHeaders,
+            'Content-Security-Policy': [contentSecurityPolicyForRequest(details)]
+          }
+        });
+      });
+      return part;
+    },
+    createWindow: (options) => new BrowserWindow(options),
+    videoHtmlPath: path.join(__dirname, 'renderer', 'dashboard', 'recap', 'videoExport.html'),
+    videoPreloadPath: path.join(__dirname, 'dashboard', 'recapVideoPreload.js')
+  });
   registerWidgetInviteIpc(ipcMain, widgetInvites);
   ipcMain.handle('stats:fixedPeriod', (_event, ...args) => getSyncedFixedPeriod(...args));
   ipcMain.on('dashboard:ready', (event) => {
@@ -9089,6 +9112,7 @@ app.on('render-process-gone', (_event, contents, details) => {
 // taking the quit over would cancel an OS-initiated logout or restart on macOS.
 app.on('before-quit', () => {
   quitRequested = true;
+  if (typeof recapVideoExporter !== 'undefined') recapVideoExporter?.cancelActive();
   widgetInvites.flushPending();
   cancelMainWindowHibernate();
   idleHeapCollector?.stop();
