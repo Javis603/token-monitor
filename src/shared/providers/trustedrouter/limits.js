@@ -4,6 +4,7 @@
 const { createOutboundFetch } = require('../../outboundFetch');
 const { hashKey } = require('../../hashKey');
 const { normalizeLimitProvider } = require('../../limits/core');
+const { runWithProbeDeadline } = require('../../probeDeadline');
 const {
   cleanSecret,
   errorWithStatus,
@@ -98,9 +99,13 @@ function creditsWindow(data) {
 
 /** @param {string} apiKey @param {Record<string, any>} deps */
 async function requestCredits(apiKey, deps) {
-  const timeout = AbortSignal.timeout(Number(deps.trustedrouterCreditsTimeoutMs || TRUSTEDROUTER_CREDITS_TIMEOUT_MS));
-  const signal = deps.signal ? AbortSignal.any([deps.signal, timeout]) : timeout;
-  return requestData(TRUSTEDROUTER_CREDITS_URL, apiKey, { ...deps, signal });
+  return runWithProbeDeadline(
+    (/** @type {{ signal: AbortSignal }} */ { signal }) => requestData(TRUSTEDROUTER_CREDITS_URL, apiKey, { ...deps, signal }),
+    {
+      signal: deps.signal,
+      deadlineMs: Number(deps.trustedrouterCreditsTimeoutMs || TRUSTEDROUTER_CREDITS_TIMEOUT_MS)
+    }
+  );
 }
 
 /** @param {Record<string, any>} [options] @param {Record<string, any>} [deps] */
@@ -122,7 +127,10 @@ async function fetchTrustedRouterLimits(options = {}, deps = {}) {
   // Only a management key may read the account's credits. The key's own
   // reading stands when they cannot be read.
   const credits = key.management === true
-    ? creditsWindow(await requestCredits(apiKey, deps).catch(() => null))
+    ? creditsWindow(await requestCredits(apiKey, deps).catch((error) => {
+      deps.noteLimitFailure?.(error, { source: 'api', stage: 'credits' });
+      return null;
+    }))
     : null;
   return normalizeLimitProvider({
     ...base,

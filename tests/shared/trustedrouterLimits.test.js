@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { hashKey } = require('../../src/shared/hashKey');
+const { limitFailureDetail } = require('../../src/shared/limits/failureDetail');
 const {
   TRUSTEDROUTER_CREDITS_URL,
   TRUSTEDROUTER_KEY_URL,
@@ -98,8 +99,7 @@ test('the key reading survives credits that cannot be read', async () => {
 });
 
 test('the key reading survives credits that never answer', async () => {
-  // Keeps the event loop alive: the timeout's own timer does not.
-  const alive = setTimeout(() => {}, 5_000);
+  const failures = [];
   const fetch = (url, { signal }) => (url === TRUSTEDROUTER_KEY_URL
     ? Promise.resolve({ ok: true, status: 200, headers: { get: () => null },
       json: async () => ({ data: { management: true, limit: 20, limit_remaining: 5 } }) })
@@ -107,10 +107,16 @@ test('the key reading survives credits that never answer', async () => {
       signal.addEventListener('abort', () => reject(signal.reason), { once: true });
     }));
   const provider = await fetchTrustedRouterLimits({ trustedrouterApiKey: API_KEY },
-    { env: {}, fetch, now: () => NOW, trustedrouterCreditsTimeoutMs: 20 });
-  clearTimeout(alive);
+    {
+      env: {},
+      fetch,
+      now: () => NOW,
+      trustedrouterCreditsTimeoutMs: 20,
+      noteLimitFailure: (error, meta) => failures.push(limitFailureDetail(error, meta))
+    });
   assert.equal(provider.status, 'ok');
   assert.deepEqual(provider.windows.map(({ label }) => label), ['API key limit']);
+  assert.deepEqual(failures, [{ source: 'api', stage: 'credits', kind: 'timeout' }]);
 });
 
 test('failures of the key endpoint keep the account and name the reason', async () => {
