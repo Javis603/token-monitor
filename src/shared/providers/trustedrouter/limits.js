@@ -17,6 +17,10 @@ const TRUSTEDROUTER_KEY_URL = 'https://api.trustedrouter.com/v1/key';
 // Account endpoints are served by the website's host, not by the API's.
 const TRUSTEDROUTER_CREDITS_URL = 'https://trustedrouter.com/v1/credits';
 
+// The credits are an extra: a stalled read must not use up the whole check's
+// deadline and lose the key's own reading.
+const TRUSTEDROUTER_CREDITS_TIMEOUT_MS = 6_000;
+
 // A key can carry a cap per UTC period next to its all-time `limit`.
 const PERIOD_LIMITS = Object.freeze([
   { period: 'daily', kind: 'session', label: 'Daily limit' },
@@ -92,6 +96,13 @@ function creditsWindow(data) {
   };
 }
 
+/** @param {string} apiKey @param {Record<string, any>} deps */
+async function requestCredits(apiKey, deps) {
+  const timeout = AbortSignal.timeout(Number(deps.trustedrouterCreditsTimeoutMs || TRUSTEDROUTER_CREDITS_TIMEOUT_MS));
+  const signal = deps.signal ? AbortSignal.any([deps.signal, timeout]) : timeout;
+  return requestData(TRUSTEDROUTER_CREDITS_URL, apiKey, { ...deps, signal });
+}
+
 /** @param {Record<string, any>} [options] @param {Record<string, any>} [deps] */
 async function fetchTrustedRouterLimits(options = {}, deps = {}) {
   const apiKey = trustedrouterToken(deps.env || process.env, options.trustedrouterApiKey);
@@ -111,7 +122,7 @@ async function fetchTrustedRouterLimits(options = {}, deps = {}) {
   // Only a management key may read the account's credits. The key's own
   // reading stands when they cannot be read.
   const credits = key.management === true
-    ? creditsWindow(await requestData(TRUSTEDROUTER_CREDITS_URL, apiKey, deps).catch(() => null))
+    ? creditsWindow(await requestCredits(apiKey, deps).catch(() => null))
     : null;
   return normalizeLimitProvider({
     ...base,

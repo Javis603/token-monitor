@@ -97,6 +97,22 @@ test('the key reading survives credits that cannot be read', async () => {
   }
 });
 
+test('the key reading survives credits that never answer', async () => {
+  // Keeps the event loop alive: the timeout's own timer does not.
+  const alive = setTimeout(() => {}, 5_000);
+  const fetch = (url, { signal }) => (url === TRUSTEDROUTER_KEY_URL
+    ? Promise.resolve({ ok: true, status: 200, headers: { get: () => null },
+      json: async () => ({ data: { management: true, limit: 20, limit_remaining: 5 } }) })
+    : new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }));
+  const provider = await fetchTrustedRouterLimits({ trustedrouterApiKey: API_KEY },
+    { env: {}, fetch, now: () => NOW, trustedrouterCreditsTimeoutMs: 20 });
+  clearTimeout(alive);
+  assert.equal(provider.status, 'ok');
+  assert.deepEqual(provider.windows.map(({ label }) => label), ['API key limit']);
+});
+
 test('failures of the key endpoint keep the account and name the reason', async () => {
   for (const [answer, status] of [
     [[401, {}], 'unauthorized'], [[429, {}], 'sourceRateLimited'], [[503, {}], 'unavailable'],
