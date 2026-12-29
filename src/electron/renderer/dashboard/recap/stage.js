@@ -129,9 +129,9 @@
   /**
    * `onFrame` places the words and returns the room they need; `onDrawn` runs
    * once the frame is out and may change the formation.
-   * @param {{ canvas: HTMLCanvasElement, reduceMotion: () => boolean, onFrame: (view: any) => any[], onDrawn: () => void, busy?: () => boolean, fixedQuality?: boolean, edgePadding?: [number, number] }} options
+   * @param {{ canvas: HTMLCanvasElement, reduceMotion: () => boolean, onFrame: (view: any) => any[], onDrawn: () => void, busy?: () => boolean, edgePadding?: [number, number] }} options
    */
-  function createStage({ canvas, reduceMotion, onFrame, onDrawn, busy = () => false, fixedQuality = false, edgePadding = [HEADER, BAR] }) {
+  function createStage({ canvas, reduceMotion, onFrame, onDrawn, busy = () => false, edgePadding = [HEADER, BAR] }) {
     /** @type {any} */
     let engine = null;
     // The GPU has dropped the picture and may yet give it back.
@@ -248,7 +248,7 @@
       draw();
       // Sustained slow frames trade detail for motion, never the other way round.
       // One long gap is a window that was covered; most of them long is a slow machine.
-      if (!fixedQuality && speed <= SMEAR_FROM) costs.push(elapsed);
+      if (speed <= SMEAR_FROM) costs.push(elapsed);
       if (costs.length >= 45 || (costs.length >= 6 && costs.reduce((sum, v) => sum + v, 0) > 1)) {
         const sorted = costs.sort((a, b) => a - b);
         if (sorted[Math.floor(sorted.length * 0.6)] > 0.027 && !engine.thin?.() && quality > (engine.kind === 'gpu' ? 0.5 : 0.8)) quality *= 0.8;

@@ -380,7 +380,6 @@
       onFrame,
       onDrawn,
       busy: () => st.playing,
-      fixedQuality: Boolean(record),
       edgePadding: record ? [16, 16] : undefined
     });
 
@@ -1168,8 +1167,7 @@
         }, `recap-sender ${opts.className || ''}`);
         if (opts.iconOnly) {
           node.setAttribute('aria-label', t(label));
-          const idle = el('span', 'recap-sent');
-          idle.className = 'recap-icon-idle';
+          const idle = el('span', 'recap-icon-idle');
           idle.append(icon(opts.iconOnly));
           const after = el('span', 'recap-sent');
           after.append(icon('check'));

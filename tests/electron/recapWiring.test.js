@@ -3,6 +3,7 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
@@ -440,13 +441,13 @@ test('recapVideoExportIpc wires preload, main, offscreen page, save dialog, and 
   const currentWindow = () => /** @type {any} */ (lastWindow);
   /** @type {Array<any>} */
   const dialogCalls = [];
-  /** @type {Array<[string, number[]]>} */
-  const writtenFiles = [];
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-recap-video-'));
+  const listTempFiles = () => fs.readdirSync(tmpDir).filter((name) => name.startsWith('.token-monitor-recap-'));
   /** @type {((opts: any) => Promise<any>) | null} */
   let customDialog = null;
   let cancelDialog = false;
   let failDownloadsPathOnce = false;
-  let nextTargetPath = '/tmp/out.webm';
+  let nextTargetPath = path.join(tmpDir, 'out.webm');
 
   const controller = registerDashboardRecapVideoIpc(
     {
@@ -503,10 +504,7 @@ test('recapVideoExportIpc wires preload, main, offscreen page, save dialog, and 
         return /** @type {any} */ (win);
       },
       videoHtmlPath: '/fake/videoExport.html',
-      videoPreloadPath: '/fake/recapVideoPreload.js',
-      writeFile: async (fp, buf) => {
-        writtenFiles.push([fp, [...buf]]);
-      }
+      videoPreloadPath: '/fake/recapVideoPreload.js'
     }
   );
 
@@ -562,9 +560,55 @@ test('recapVideoExportIpc wires preload, main, offscreen page, save dialog, and 
     assert.deepEqual(doneRes, { ok: true, canceled: false, filePath: nextTargetPath, ext: 'webm' });
     assert.equal(dialogCalls[0].defaultPath, path.join('/tmp/downloads', 'token-monitor-2026-4x5.webm'));
     assert.deepEqual(dialogCalls[0].filters, [{ name: 'WebM Video', extensions: ['webm'] }]);
-    assert.deepEqual(writtenFiles, [[nextTargetPath, [1, 2, 3, 4, 5]]]);
+    assert.deepEqual([...fs.readFileSync(nextTargetPath)], [1, 2, 3, 4, 5]);
+    assert.deepEqual(listTempFiles(), []);
+    if (process.platform !== 'win32') {
+      const refPath = path.join(tmpDir, 'ref-umask.bin');
+      fs.writeFileSync(refPath, Buffer.from([0]));
+      assert.equal(fs.statSync(nextTargetPath).mode & 0o777, fs.statSync(refPath).mode & 0o777);
+      fs.unlinkSync(refPath);
+    }
     assert.equal(win1.isDestroyed(), true);
     assert.equal(displayMediaHandler, null);
+
+    // Overwriting an existing file replaces it atomically, keeps normal permissions, and leaves no temp file.
+    const overwritePromise = saveVideo({ sender: dashWebContents, senderFrame: dashMainFrame }, validPayload);
+    const winOw = currentWindow();
+    const jobOw = await getJob({ sender: winOw.webContents, senderFrame: winOw.webContents.mainFrame });
+    assert.deepEqual(
+      await sendDone({ sender: winOw.webContents, senderFrame: winOw.webContents.mainFrame }, { id: jobOw.id, ext: 'webm', data: new Uint8Array([6, 7, 8]) }),
+      { ok: true }
+    );
+    assert.deepEqual(await overwritePromise, { ok: true, canceled: false, filePath: nextTargetPath, ext: 'webm' });
+    assert.deepEqual([...fs.readFileSync(nextTargetPath)], [6, 7, 8]);
+    assert.deepEqual(listTempFiles(), []);
+
+    // Failed write (missing parent dir) and failed rename (target is a directory) reject cleanly and leave no temp file.
+    nextTargetPath = path.join(tmpDir, 'missing-parent', 'nope.mp4');
+    const writeFailPromise = saveVideo({ sender: dashWebContents, senderFrame: dashMainFrame }, validPayload);
+    const winWf = currentWindow();
+    const jobWf = await getJob({ sender: winWf.webContents, senderFrame: winWf.webContents.mainFrame });
+    assert.deepEqual(
+      await sendDone({ sender: winWf.webContents, senderFrame: winWf.webContents.mainFrame }, { id: jobWf.id, ext: 'mp4', data: new Uint8Array([2, 2]) }),
+      { ok: false }
+    );
+    await assert.rejects(() => writeFailPromise, /recap-video-save-failed/);
+    assert.deepEqual(listTempFiles(), []);
+
+    const dirConflictPath = path.join(tmpDir, 'dir-conflict.mp4');
+    fs.mkdirSync(dirConflictPath);
+    nextTargetPath = dirConflictPath;
+    const renameFailPromise = saveVideo({ sender: dashWebContents, senderFrame: dashMainFrame }, validPayload);
+    const winRf = currentWindow();
+    const jobRf = await getJob({ sender: winRf.webContents, senderFrame: winRf.webContents.mainFrame });
+    assert.deepEqual(
+      await sendDone({ sender: winRf.webContents, senderFrame: winRf.webContents.mainFrame }, { id: jobRf.id, ext: 'mp4', data: new Uint8Array([3, 3]) }),
+      { ok: false }
+    );
+    await assert.rejects(() => renameFailPromise, /recap-video-save-failed/);
+    assert.deepEqual(listTempFiles(), []);
+    assert.deepEqual([...fs.readFileSync(path.join(tmpDir, 'out.webm'))], [6, 7, 8]);
+    nextTargetPath = path.join(tmpDir, 'out.webm');
 
     // Canceling save dialog leaves disk untouched.
     cancelDialog = true;
@@ -573,10 +617,12 @@ test('recapVideoExportIpc wires preload, main, offscreen page, save dialog, and 
     const job2 = await getJob({ sender: win2.webContents, senderFrame: win2.webContents.mainFrame });
     await sendDone({ sender: win2.webContents, senderFrame: win2.webContents.mainFrame }, { id: job2.id, ext: 'mp4', data: new Uint8Array([9, 9]) });
     assert.deepEqual(await cancelDialogPromise, { ok: true, canceled: true });
-    assert.equal(writtenFiles.length, 1);
+    assert.deepEqual([...fs.readFileSync(nextTargetPath)], [6, 7, 8]);
+    assert.deepEqual(listTempFiles(), []);
     cancelDialog = false;
 
     // Canceling via IPC while save dialog is open prevents writing even if the dialog later confirms.
+    const midCancelPath = path.join(tmpDir, 'should-not-write.mp4');
     const midCancelPromise = saveVideo({ sender: dashWebContents, senderFrame: dashMainFrame }, validPayload);
     const win3 = currentWindow();
     const job3 = await getJob({ sender: win3.webContents, senderFrame: win3.webContents.mainFrame });
@@ -586,10 +632,11 @@ test('recapVideoExportIpc wires preload, main, offscreen page, save dialog, and 
     const donePromise = sendDone({ sender: win3.webContents, senderFrame: win3.webContents.mainFrame }, { id: job3.id, ext: 'mp4', data: new Uint8Array([4, 4]) });
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(await cancelVideo({ sender: dashWebContents, senderFrame: dashMainFrame }), { ok: true, canceled: true });
-    releaseDialog({ canceled: false, filePath: '/tmp/should-not-write.mp4' });
+    releaseDialog({ canceled: false, filePath: midCancelPath });
     assert.deepEqual(await donePromise, { ok: false });
     assert.deepEqual(await midCancelPromise, { ok: true, canceled: true });
-    assert.equal(writtenFiles.length, 1);
+    assert.equal(fs.existsSync(midCancelPath), false);
+    assert.deepEqual(listTempFiles(), []);
 
     // Failure in getDownloadsPath during finalization rejects cleanly and unlocks subsequent exports.
     failDownloadsPathOnce = true;
@@ -612,6 +659,7 @@ test('recapVideoExportIpc wires preload, main, offscreen page, save dialog, and 
     assert.equal(displayMediaHandler, null);
   } finally {
     controller.cancelActive();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
@@ -748,6 +796,7 @@ test('videoExport resolves the formation worker from view.js, applies effective 
   await finished;
 
   assert.equal(failCall, null);
+  assert.equal(docEl.dataset.reduceMotion, 'off');
   assert.deepEqual(triedMimeTypes, ['video/mp4;codecs=avc1.640028', 'video/webm;codecs=vp9']);
   assert.deepEqual(doneCall, { id: 'job-1', ext: 'webm', bytes: [7, 8, 9] });
   assert.equal(formattedCost, '€200', 'effective EUR rate (2.0) must be configured before formatting costs');

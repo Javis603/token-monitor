@@ -58,6 +58,7 @@
     const root = document.documentElement;
     const light = job.light === true;
     root.dataset.recapSurface = light ? 'light' : 'dark';
+    root.dataset.reduceMotion = 'off';
     root.lang = job.locale || 'en';
     root.style.setProperty('--ui-text-scale', String(job.textScale || 1));
     if (job.displayFont) root.style.setProperty('--display-font', job.displayFont);

@@ -91,7 +91,6 @@ export type RecapVideoExportDeps<TWindow extends RecapVideoDashboardWindow = Rec
   createWindow: (options: BrowserWindowConstructorOptions) => RecapVideoExportWindow;
   videoHtmlPath: string;
   videoPreloadPath: string;
-  writeFile?: (filePath: string, data: Buffer) => Promise<void>;
   timeoutMs?: number;
   fps?: number;
   bitrate?: number;
@@ -174,7 +173,6 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
   ipcMain: Pick<IpcMain, 'handle'>,
   deps: RecapVideoExportDeps<TWindow>
 ): { cancelActive: () => void } {
-  const writeFile = deps.writeFile ?? ((filePath: string, data: Buffer) => fs.writeFile(filePath, data));
   const timeoutMs = deps.timeoutMs ?? DEFAULT_VIDEO_TIMEOUT_MS;
   const fps = deps.fps ?? VIDEO_FPS;
   const bitrate = deps.bitrate ?? VIDEO_BITRATE;
@@ -341,36 +339,31 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
         return { ok: true };
       }
       const dataBuffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      if (deps.writeFile) {
-        if (job.canceled || job.settled) return { ok: false };
-        job.settled = true;
-        await writeFile(result.filePath, dataBuffer);
-      } else {
-        // Write to a sibling temp file first so quitting mid-write never truncates the destination.
-        const siblingTemp = path.join(path.dirname(result.filePath), `.token-monitor-recap-${job.id}.tmp`);
-        job.writingTempPath = siblingTemp;
-        try {
-          await fs.writeFile(siblingTemp, dataBuffer, { mode: 0o600 });
-        } catch (writeErr) {
-          try { fsSync.unlinkSync(siblingTemp); } catch {}
-          job.writingTempPath = '';
-          throw writeErr;
-        }
-        if (job.canceled || job.settled) {
-          try { fsSync.unlinkSync(siblingTemp); } catch {}
-          job.writingTempPath = '';
-          return { ok: false };
-        }
-        // Non-cancellable commit point: rename replaces destination atomically and cannot race with cancel.
-        job.settled = true;
-        await fs.rename(siblingTemp, result.filePath);
+      // Write to a sibling temp file first so quitting mid-write never truncates the destination.
+      const siblingTemp = path.join(path.dirname(result.filePath), `.token-monitor-recap-${job.id}.tmp`);
+      job.writingTempPath = siblingTemp;
+      try {
+        await fs.writeFile(siblingTemp, dataBuffer);
+      } catch (writeErr) {
+        try { fsSync.unlinkSync(siblingTemp); } catch {}
         job.writingTempPath = '';
+        throw writeErr;
       }
+      if (job.canceled || job.settled) {
+        try { fsSync.unlinkSync(siblingTemp); } catch {}
+        job.writingTempPath = '';
+        return { ok: false };
+      }
+      // Non-cancellable commit point: rename replaces destination atomically and cannot race with cancel.
+      job.settled = true;
+      await fs.rename(siblingTemp, result.filePath);
+      job.writingTempPath = '';
       cleanupJob(job);
       job.resolve({ ok: true, canceled: false, filePath: result.filePath, ext: actualExt });
       return { ok: true };
-    } catch {
+    } catch (err) {
       if (job.canceled) return { ok: false };
+      console.warn('[recap-video] save failed:', err instanceof Error ? err.message : String(err));
       job.settled = true;
       cleanupJob(job);
       job.reject(new Error('recap-video-save-failed'));
