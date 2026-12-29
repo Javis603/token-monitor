@@ -3158,7 +3158,7 @@
   /**
    * Narrows the full topology to what fits Live Flow's frame: what is running, then
    * the most recent sessions and workspaces and the idle devices, up to four cards.
-   * Only more than four running ones shrink to one line, never an idle card beside
+   * Only more running ones than fit shrink to one line, never an idle card beside
    * them. The rest folds into one card, linked as `more`.
    *
    * `open` lifts what the frame's height holds back: every running session and every
@@ -3199,7 +3199,9 @@
     // Folding a lone session saves nothing, except a running one: its subagents need room too.
     const extra = rest.length - requested === 1 && !rest[requested].isActive ? rest.length : requested;
     const shownEndpoints = [...primary, ...rest.slice(0, extra)];
-    const dense = !open && running.length > FLOW_FULL_CARDS;
+    // The fold card's room fits a fifth one in full when there is nothing to fold.
+    const fullCards = Math.max(allEndpoints.length, n(graph?.totals?.endpoints)) > FLOW_FULL_CARDS + 1 ? FLOW_FULL_CARDS : FLOW_FULL_CARDS + 1;
+    const dense = !open && running.length > fullCards;
 
     /** @type {any[]} */
     const subagents = [];

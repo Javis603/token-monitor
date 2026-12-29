@@ -3295,7 +3295,8 @@ test('buildTopologyFlowView keeps its rules on random flows', () => {
     assert.ok(column <= 287, at('subagents fit the frame'));
     assert.ok(view.endpoints.every((ep) => !ep.foldedLive) || column + 29 > 284, at('no name folds while there is room for it'));
     const running = topology.endpoints.filter((ep) => ep.isActive);
-    assert.ok(running.length > 4 || view.endpoints.every((ep) => !ep.isActive || !ep.compact), at('an idle session never shrinks a running one'));
+    const full = view.more.hidden > 0 || view.endpoints.length > 5 ? 4 : 5;
+    assert.ok(running.length > full || view.endpoints.every((ep) => !ep.isActive || !ep.compact), at('an idle session never shrinks a running one'));
     assert.equal(view.more.running, running.filter((ep) => !endpointIds.includes(ep.id)).length, at('folded running sessions are counted'));
 
     const cards = (flow) => ['devices', 'hubs', 'endpoints'].map((column) => flow[column].map((card) => `${card.id}${card.compact ? ' small' : ''}`));
@@ -3477,6 +3478,8 @@ test('buildTopologyFlowView shows recent sessions when nothing is live, and coun
   assert.deepEqual(opened.endpoints.map((ep) => [ep.isActive, ep.compact]), Array(18).fill([true, false]), 'opened, it draws every running session in full and no idle one');
   assert.deepEqual([crowded.more.squeezed, opened.more.expanded, opened.more.hidden], [true, true, 3]);
 
+  const five = model.buildTopologyFlowView(flowFixture({ live: 5 }));
+  assert.ok(five.endpoints.every((ep) => !ep.compact), 'without a fold card the fifth fits in full too');
   const single = model.buildTopologyFlowView(flowFixture({ live: 5, idle: 1 }));
   assert.equal(single.endpoints.length, 6, 'one leftover session is drawn, not folded');
   assert.deepEqual(single.more, { hidden: 0, revealable: 0, running: 0, expanded: false, squeezed: true });
