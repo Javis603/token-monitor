@@ -33,6 +33,16 @@ test('Home defaults to hiding System and respects saved visibility independently
   }
 });
 
+test('Home only counts available modules when rejecting an empty layout', () => {
+  const seven = 'limits,tool,model,session,device,trends,subscriptions';
+  const saved = readViewPreferences({ hiddenHomeModules: 'tool,device' }, defaults).preferences;
+  assert.equal(normalizeViewPatch({ hiddenHomeModules: seven }, saved).hiddenHomeModules, '');
+  assert.equal(readViewPreferences({ hiddenHomeModules: seven + ',system,plugin:demo/panel' }, defaults)
+    .preferences.hiddenHomeModules, 'system,plugin:demo/panel');
+  assert.equal(normalizeViewPatch({ hiddenHomeModules: seven }, { ...defaults, systemMonitorEnabled: true }).hiddenHomeModules, seven);
+  assert.equal(readViewPreferences({ hiddenHomeModules: seven, systemMonitorEnabled: true }, defaults).preferences.hiddenHomeModules, seven);
+});
+
 test('client aliases migrate across ordering, hiding and pinning without changing tracking', () => {
   const raw = Object.freeze({
     clients: 'codex', secret: 'fixture', clientDisplayOrder: 'kilocode,devin-cli,micode,other',
