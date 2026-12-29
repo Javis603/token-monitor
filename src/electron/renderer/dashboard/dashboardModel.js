@@ -1257,6 +1257,7 @@
         && (parentClient !== client || parentSessionId !== rawSessionId);
       const t3ParentThreadId = String(session.t3ParentThreadId || '').trim();
       const subagent = (linked || Boolean(t3ParentThreadId)) && !backgroundReview;
+      const rawParentKey = subagent && linked ? `session:${rawParentClient}:${parentSessionId}` : undefined;
       const grokBot = client === 'cursor'
         && (Boolean(isGrokBotFn?.(session, key)) || botIdSet.has(rawSessionId));
       const reasoningEffort = sessionLive?.isSessionReasoningEffortClient?.(client)
@@ -1268,6 +1269,7 @@
       const rawEntry = {
         key,
         conversationId: sessionRowsApi?.sessionConversationIdentity?.({ key, client, nativeSessionId, t3ThreadId }) || key,
+        parentKey: rawParentKey ?? (t3ParentThreadId ? `t3:${t3ParentThreadId}` : undefined),
         sessionId,
         client,
         clientLabel,
@@ -1339,8 +1341,8 @@
         backgroundReview: backgroundReview || undefined,
         subagent: subagent || undefined,
         subagentLabel: subagent ? (labels.subagent || 'Subagent') : undefined,
-        parentKey: subagent && linked ? `session:${rawParentClient}:${parentSessionId}` : undefined,
-        rawParentKey: subagent && linked ? `session:${rawParentClient}:${parentSessionId}` : undefined,
+        parentKey: rawParentKey,
+        rawParentKey,
         canonicalParentKey: subagent && linked ? `session:${parentClient}:${parentSessionId}` : undefined,
         grokBot: grokBot || undefined,
         activityState,
@@ -3604,19 +3606,33 @@
   function orderEndedFlowSessions(sessions, previous = [], pending = false) {
     /** @param {any} session */
     const main = (session) => session.subagentGroup ? session.groupRows[0] : session;
-    const previousKeys = new Set(previous.map((place) => place.key));
-    const pendingConversations = pending ? new Set(previous.map((place) => place.conversationId).filter(Boolean)) : null;
+    // The same thread can have separate cards under different missing parents.
+    /** @param {any} row */
+    const conversationKey = (row) => row.parentKey ? JSON.stringify([row.conversationId, row.parentKey]) : row.conversationId;
+    const previousKeys = new Set();
+    const previousConversations = new Set();
+    const ambiguous = new Set();
+    for (const { key, conversationId } of previous) {
+      previousKeys.add(key);
+      if (!conversationId) continue;
+      if (previousConversations.has(conversationId)) ambiguous.add(conversationId);
+      previousConversations.add(conversationId);
+    }
     const byKey = new Map();
     const byConversation = new Map();
     for (const session of sessions) {
       const row = main(session);
       // A replacement run can restart the conversation while its old row is missing.
-      const replacesMissing = pending && (previousKeys.has(row.key) || pendingConversations?.has(row.conversationId));
+      const replacesMissing = pending && (previousKeys.has(row.key) || previousConversations.has(conversationKey(row)));
       if (session.activityState !== 'ended' && !replacesMissing) continue;
       byKey.set(row.key, session);
-      // Rows of a split thread can have separate cards. An exact match owns its slot.
-      if (row.conversationId && !previousKeys.has(row.key)) byConversation.set(row.conversationId, session);
+      if (!row.conversationId || previousKeys.has(row.key)) continue;
+      const id = conversationKey(row);
+      if (byConversation.has(id)) ambiguous.add(id);
+      byConversation.set(id, session);
     }
+    // A fallback must identify one prior slot and one replacement.
+    for (const id of ambiguous) byConversation.delete(id);
 
     // Missing rows on a partial sync page keep their places beside the next
     // known card. Only identities survive the gap, never the old card data.
@@ -3643,8 +3659,8 @@
     for (const session of ordered) {
       if (session.activityState !== 'ended') continue;
       if (before.has(session)) endedPlaces.push(...before.get(session));
-      const { key, conversationId } = main(session);
-      endedPlaces.push({ key, conversationId });
+      const row = main(session);
+      endedPlaces.push({ key: row.key, conversationId: conversationKey(row) });
     }
     return { ordered, endedPlaces: endedPlaces.concat(missing) };
   }

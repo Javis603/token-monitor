@@ -3449,6 +3449,22 @@ test('Live Flow does not give a surviving ended card the place of a removed sibl
   assert.equal(draw([a, row('n', 2)]).sessions, 'a n');
 });
 
+test('Live Flow matches replacement rows to the right parent of a split thread across partial sync', () => {
+  const draw = flowDrawer();
+  const row = (id, parent, age) => [id, 'ended', age, { t3ThreadId: 't', parentSessionId: parent }];
+  const a = ['a', 'ended', 5];
+  assert.equal(draw([row('m', 'gone-m', 1), a, row('n', 'gone-n', 10)]).sessions, 'm a n');
+  const next = row('n2', 'gone-n', 10);
+  assert.equal(draw([a, next], {}, { sessionsPending: true }).sessions, 'a n2');
+  assert.equal(draw([a, next]).sessions, 'a n2');
+  assert.equal(draw([a, row('n3', 'gone-n', 2)]).sessions, 'a n3', 'a late update follows the matching parent');
+
+  const ambiguous = flowDrawer();
+  const sibling = row('s', 'gone-s', 20);
+  assert.equal(ambiguous([row('m', 'gone-n', 1), a, next, sibling]).sessions, 'm a n2 s');
+  assert.equal(ambiguous([a, row('n3', 'gone-n', 10), sibling]).sessions, 'a n3 s', 'two possible prior slots leave the replacement at its recency rank');
+});
+
 test('Live Flow remembers new and temporarily missing cards across consecutive partial pages', () => {
   const draw = flowDrawer();
   const page = (ids, sessionsPending = false) => draw(
