@@ -83,7 +83,7 @@ function renderer(tokenMonitor, pane = null, share = null) {
     },
     matchMedia: () => ({ addEventListener() {} }),
     queueMicrotask() {},
-    setTimeout: pane ? setTimeout : () => {},
+    setTimeout: pane || share ? setTimeout : () => {},
     clearTimeout
   });
   vm.runInContext(source, context);
@@ -137,6 +137,24 @@ test('only Settings reads initial consent and a late read cannot replace a pushe
   share.fire('change');
   assert.equal(target, 'current');
   assert.equal(reads, 1);
+});
+
+test('Settings retries a failed consent read without restarting the monitor', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const share = Object.assign(new FixtureElement('input', null), { checked:false, disabled:true });
+  let reads = 0;
+  renderer({
+    onSystemPrefs() {},
+    async systemRead() {
+      if (++reads === 1) throw Error('IPC unavailable');
+      return { generation: 1, shareTarget: 'current', share: true };
+    }
+  }, null, share);
+  await settle();
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(share.checked, true);
+  assert.equal(share.disabled, false);
 });
 
 test('visible Home requests GPU and disk I/O even when it is the only reading surface', () => {
@@ -203,14 +221,45 @@ test('Fleet defers reordering during a press and restores focus to the same devi
   assert.equal(cards()[1].dataset.key, 'peer');
 });
 
-test('a failed local read clears Home and Dock values until the next sample', async () => {
-  let calls = 0;
+test('Dashboard keeps keyboard focus through sort, range and remote time changes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const doc = { activeElement: null };
+  const pane = new SystemElement('section', doc);
+  let at = Date.now() - 5000;
   const monitor = renderer({
     onSystemPrefs() {},
-    async systemRead(/** @type {{prefs?: boolean}} */ request) {
-      if (request.prefs) return { generation: 1 };
-      if (++calls === 2) throw Error('system reading unavailable');
-      const local = { deviceId: 'local', at: Date.now(), cpu: calls * 10, ram: 1, total: 4 };
+    async systemRead() {
+      const remote = [{ deviceId: 'peer', at, cpu: 20, ram: 1, total: 4 }];
+      return { generation: 1, localDeviceId: 'local', local: null, history: [], remote };
+    }
+  }, pane);
+  monitor.dashboard(true, 'all', []);
+  await settle();
+  const option = () => pane.querySelectorAll('.sm-range .sm-option')[1];
+  option().focus();
+  option().onclick();
+  assert.ok(doc.activeElement === option(), 'sort');
+  pane.querySelector('.sm-peer').onclick();
+  await settle();
+  option().focus();
+  option().onclick();
+  assert.ok(doc.activeElement === option(), 'range');
+  const back = () => pane.querySelector('.sm-heading .sm-option');
+  back().focus();
+  at += 3000;
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.ok(doc.activeElement === back(), 'Back');
+});
+
+test('a failed local read clears Home and Dock values until the next sample', async () => {
+  const readings = [null, 10, null, 30];
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead() {
+      const cpu = readings.shift();
+      if (cpu == null) throw Error('system reading unavailable');
+      const local = { deviceId: 'local', at: Date.now(), cpu, ram: 1, total: 4 };
       return { generation: 1, localDeviceId: 'local', local, history: [], remote: [] };
     }
   });
@@ -219,7 +268,7 @@ test('a failed local read clears Home and Dock values until the next sample', as
   const rail = monitor.meter('rail', 'sysCpu', () => new FixtureElement('svg', null));
   home.connectedCallback();
   rail.connectedCallback();
-  for (const value of ['10%', '—', '30%']) {
+  for (const value of ['—', '10%', '—', '30%']) {
     monitor.visibility(false);
     await settle();
     assert.equal(rail.lastChild.textContent, value);

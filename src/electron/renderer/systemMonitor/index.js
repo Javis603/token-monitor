@@ -51,7 +51,6 @@
   const histories = new Map();
   /** @type {Set<HTMLElement>} */
   const meters = new Set();
-  // Set by the first reading; nothing paints before it.
   /** @type {SystemSnapshot|undefined} */
   let snapshot;
   let generation = 0;
@@ -72,11 +71,12 @@
     if (text != null) node.textContent = String(text);
     return node;
   };
-  /** @param {string} cls @param {string} text @param {() => void} click */
-  function button(cls,text,click) {
+  /** @param {string} cls @param {string} text @param {() => void} click @param {string} [focusKey] */
+  function button(cls,text,click,focusKey) {
     const node = el('button',cls,text);
     node.type = 'button';
     node.onclick = click;
+    if (focusKey) node.dataset.focus=focusKey;
     return node;
   }
   /** @param {string} tag @param {Record<string,string|number|boolean>} [attrs] */
@@ -250,6 +250,7 @@
     const disclosure=el('div','sm-sessions');
     const trigger=el('button','sm-session-trigger');
     trigger.type='button';
+    trigger.dataset.focus='sessions';
     const panel=el('div','settings-help-popover sm-session-list');
     panel.setAttribute('popover','auto');
     panel.setAttribute('role','dialog');
@@ -277,7 +278,7 @@
       const tab=button('sm-option'+(active?' on':''),(key==='ai'?'tok/s':label(key))+(active?' ↓':''),()=>{
         compare=field;
         paint();
-      });
+      },'compare:'+field);
       tab.setAttribute('aria-pressed',String(active));
       sort.append(tab);
     }
@@ -310,7 +311,7 @@
   }
   /** @param {string} id @param {SystemReading|undefined} row @param {Machine|undefined} machine @param {string} status */
   function peerCard(id,row,machine,status) {
-    const card=button('sm-card sm-peer','',()=>{selected=id;paint();refresh();});
+    const card=button('sm-card sm-peer','',()=>{selected=id;paint();refresh();},'device:'+id);
     card.dataset.key=id;
     card.disabled=!row;
     const head=el('div','sm-peer-head');
@@ -381,7 +382,7 @@
     const card = existing || button('sm-card sm-tile','',()=>{
       panel.select(key);
       paint();refresh();
-    });
+    },'tile:'+key);
     const [,field,color,,other='',a='',b=''] = metrics[key];
     if (!existing) {
       card.dataset.key=key;
@@ -431,13 +432,11 @@
   /** @param {HTMLElement} header */
   function appendPauseControl(header) {
     const togglePause=button('icon-button sm-pause'+(paused?' is-paused':''),'',()=>{
-      const focused=document.activeElement===togglePause;
       paused=!paused;
       paint();
       if (!snapshot) pane?.replaceChildren(el('p','sm-dim',t('waiting')));
-      if (focused) /** @type {HTMLElement|null} */ (pane?.querySelector('.sm-pause'))?.focus();
       refresh();
-    });
+    },'pause');
     const pauseLabel=t(paused?'resume':'pause');
     togglePause.setAttribute('aria-label',pauseLabel);
     const pauseTip=el('div','tm-ui tm-ui-tooltip',pauseLabel);
@@ -459,7 +458,7 @@
     const row = devices().find(p=>p.deviceId===id);
     if (all && selected) name.append(button('sm-option','‹ '+t('fleet'),()=>{
       selected=''; panel.reset(); paint(); refresh();
-    }));
+    },'fleet'));
     name.append(icon('sysFleet'),el('b','',id?deviceName(id):t('fleet')));
     if (!id) {
       const reporting = devices();
@@ -486,13 +485,13 @@
     if (!id) header.append(fleetSort());
     if (row) {
       const range = el('div','sm-range');
-      for (const m of [1,5,15]) range.append(button('sm-option '+(m===minutes?'on':''),m+' min',()=>{minutes=m;paint();}));
+      for (const m of [1,5,15]) range.append(button('sm-option '+(m===minutes?'on':''),m+' min',()=>{minutes=m;paint();},'range:'+m));
       header.append(range);
     }
     appendPauseControl(header);
     if (!id && snapshot.failed) header.insertBefore(el('small','sm-dim',t('syncError')),header.lastChild);
     const shape = JSON.stringify([id,detail,minutes,paused,all,compare,document.documentElement.lang,
-      row?.deviceId, snapshot.failed]);
+      row?.deviceId, !id && snapshot.failed]);
     const previous = pane.dataset.shape===shape ? pane.querySelector('.sm-body') : null;
     if (!id) body.append(fleet(false));
     else if (!row) body.append(el('p','sm-dim',t('unavailable')));
@@ -526,9 +525,7 @@
           if (activity) oldName?.querySelector('.sm-activity')?.replaceWith(activity);
           if (openSessions.textContent!==nextSessions.textContent) openSessions.replaceChildren(...nextSessions.childNodes);
         } else {
-          const refocus = Boolean(oldName?.querySelector('.sm-session-trigger:focus'));
           oldName?.replaceWith(name);
-          if (refocus) /** @type {HTMLElement|null} */ (name.querySelector('.sm-session-trigger'))?.focus();
         }
       }
       if (id) {
@@ -544,9 +541,7 @@
       // keeps keyboard focus on the same device.
       const order = (/** @type {NodeListOf<HTMLButtonElement>} */ cards)=>[...cards].map(card=>card.dataset.key).join('\n');
       if (order(oldCards)!==order(nextCards)) {
-        const focused = previous.contains(document.activeElement) ? /** @type {HTMLElement|null} */ (document.activeElement)?.dataset?.key : undefined;
         previous.replaceWith(body);
-        if (focused) [...nextCards].find(card=>card.dataset.key===focused)?.focus();
         return;
       }
       nextCards.forEach((card,i)=>{
@@ -692,7 +687,17 @@
   const shown = (/** @type {HTMLElement} */ node) => node.checkVisibility() && !node.closest('.shell.settings-open');
   function paint() {
     if (!snapshot) return;
-    if (enabled) dashboardView();
+    if (enabled && pane) {
+      // A refresh can replace the heading, reorder Fleet cards or rebuild the entire view.
+      const focused = pane.contains(document.activeElement) ? /** @type {HTMLElement} */ (document.activeElement) : null;
+      dashboardView();
+      if (focused && !pane.contains(document.activeElement)) {
+        const key = focused.dataset.focus;
+        const next = pane.contains(focused) ? focused : key &&
+          [...pane.querySelectorAll('[data-focus]')].find(node=>node.getAttribute('data-focus')===key);
+        if (next) /** @type {HTMLElement} */ (next).focus({preventScroll:true});
+      }
+    }
     for (const node of meters) if (shown(node)) paintMeter(node);
   }
   function clearSnapshot() {
@@ -812,7 +817,7 @@
   }
   class SystemMeter extends HTMLElement {
     connectedCallback() {
-      if (snapshot) paintMeter(this);
+      paintMeter(this);
       if (this.closest('.edge-dock-card[aria-hidden="true"]')) return;
       meters.add(this);
       if (!busy && (!timer || this.getAttribute('mode')==='bubble')) queueMicrotask(refresh);
@@ -824,10 +829,19 @@
   function start() {
     if (active) return;
     active = true;
-    const started = session;
-    if (shareControl) api.systemRead({prefs:true}).then(p => {
-      if (started === session && p) preferences(p);
-    }).catch(()=>{});
+    if (!shareControl) return;
+    // Retry a transient IPC failure once. A push or a restart supersedes both reads.
+    const initial = prefs;
+    async function readPrefs(retry=true) {
+      if (!active || prefs!==initial) return;
+      try {
+        const p = await api.systemRead({prefs:true});
+        if (active && prefs===initial && p) preferences(p);
+      } catch {
+        if (retry && active && prefs===initial) setTimeout(()=>readPrefs(false),1000);
+      }
+    }
+    void readPrefs();
   }
   function stop() {
     if (!active) return;

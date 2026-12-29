@@ -82,7 +82,7 @@ function linux() {
         try { target = fs.readlinkSync('/proc/'+id+'/fd/'+fd); } catch { continue; }
         if (!target.startsWith('/dev/dri/')) continue;
         const info = parseDrmFdinfo(read('/proc/'+id+'/fdinfo/'+fd));
-        if (!info) continue;
+        if (!info) { pending = true; continue; }
         // A non-PCI adapter has no drm-pdev; its card and render nodes share
         // one sysfs device.
         const adapter = info.device || nodeDevice(target), client = info.device ? info.client : adapter+info.client;
@@ -100,7 +100,7 @@ function linux() {
           else pending = true;
         }
       }
-      // A client first seen this round has no baseline yet.
+      // Missing counters and new clients without a baseline are not measured idle time.
       if (!pending || engines.size) usage.set(+id, Math.min(100, Math.max(0, ...engines.values())));
     }
     clients = next;

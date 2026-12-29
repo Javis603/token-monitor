@@ -191,6 +191,26 @@ test('DRM fdinfo engines become per-process busy shares', () => {
   assert.equal(parseDrmFdinfo('pos: 0\nflags: 02\n'),undefined);
 });
 
+test('Linux distinguishes missing DRM counters from idle and shared clients', t => {
+  const { linux } = require('../../src/shared/system/linux');
+  t.mock.method(require('koffi'), 'load', () => ({ func: () => () => 100 }));
+  const reader = linux();
+  let cycles = 0;
+  t.mock.method(fs, 'readdirSync', (/** @type {string} */ dir) => dir === '/proc' ? ['1','2','3','4'] : ['5']);
+  t.mock.method(fs, 'readlinkSync', () => '/dev/dri/renderD128');
+  t.mock.method(fs, 'readFileSync', (/** @type {string} */ file) => {
+    if (file.endsWith('/stat')) return '1 (app) S 0';
+    if (!file.includes('/fdinfo/')) return '';
+    const pid = file.split('/')[2];
+    if (pid === '1') return 'drm-client-id: 1';
+    const client = pid === '4' ? 4 : 2;
+    return 'drm-pdev: gpu0\ndrm-client-id: '+client+'\ndrm-cycles-render: '+(client===4?0:cycles)+'\ndrm-total-cycles-render: '+(cycles*2);
+  });
+  reader.processes();
+  cycles = 10;
+  assert.deepEqual(reader.processes().map(row => row.rates.gpu), [undefined,50,0,0]);
+});
+
 test('Hub bounds live data, clears stale samples and never retains process fields',()=>{
   const store = createReadings();
   assert.equal(store.put({...data,top:[{name:'private'}],at:-1},0),true);
