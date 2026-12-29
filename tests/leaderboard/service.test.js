@@ -518,6 +518,19 @@ test('publication keeps all three figures aligned across periods and hourly samp
   }
 });
 
+test('token ties use account id and cost ties use tokens then account id', async t => {
+  const service = await createService(t);
+  for (const id of [4, 3, 2, 1]) {
+    const key = await service.join(id, `user${id}`, A);
+    await service.upload(key, [source(A, usage(id === 1 ? 100 : 200))]);
+  }
+  service.db.sqlite.exec('UPDATE accounts SET month_c = CASE id WHEN 2 THEN 0 ELSE 1000000 END');
+  await service.rebuild();
+  const order = async sort => (await service.call('GET', `/v1/board?period=month&sort=${sort}`)).body.rows.map(row => row.id);
+  assert.deepEqual(await order('tokens'), [2, 3, 4, 1]);
+  assert.deepEqual(await order('cost'), [3, 4, 1]);
+});
+
 test('the same monthly page selects each person’s tool mix on their side of midnight', async (t) => {
   const service = await createService(t, { now: '2026-12-31T16:00:00Z' });
   const east = await service.join(1, 'east', A);
