@@ -2069,7 +2069,7 @@ function topologyEndpointSubHtml(ep, isSessionMode) {
   // An automated group's run count takes the right-hand slot instead, and drawn
   // subagents already show what the count would say.
   const countLabel = automated || ep.branches > 0 ? '' : sessionGroupBadgeLabel(ep);
-  const rawModel = ep.modelLabel || ep.latestModel;
+  const rawModel = ep.mainModelLabel ?? (ep.modelLabel || ep.latestModel);
   const modelOrClient = automated
     ? (rawModel && rawModel !== ep.title ? rawModel : '')
     : (rawModel && rawModel !== ep.title ? rawModel : (ep.clientLabel || ''));
@@ -3099,15 +3099,12 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
       : `<span class="dash-bd-swatch" data-c="${accent}"></span>`;
     const stateHtml = isSessionMode ? sessionStateIconHtml(ep.activityState) : '';
     const subLeft = topologyEndpointSubHtml(ep, isSessionMode);
-    // The right-hand slot reports the row's current state: context for a
-    // conversation, the run count for an automated group, cost otherwise.
+    // Keep context in the hover details so the model and effort have room.
     const total = escapeHtml(formatCompact(ep.totalTokens));
     const totalBelow = branched && !ep.compact;
-    const rightMeta = ep.context
-      ? `<span class="home-session-context"${ep.context.tone ? ` data-tone="${escapeHtml(ep.context.tone)}"` : ''}><span class="home-session-context-meter"><span class="home-session-context-fill" data-w="${Math.max(0, Math.min(1, Number(ep.context.displayPercent || 0) / 100)).toFixed(3)}"></span></span><span class="home-session-context-value">${ep.context.displayPercent}%</span></span>`
-      : isSessionMode && isAutomatedSessionGroup(ep)
-        ? `<span class="topo-node-runs">${escapeHtml(sessionGroupBadgeLabel(ep))}</span>`
-        : totalBelow ? '' : `<span>${escapeHtml(formatCost(ep.costUsd, ep.unpricedTokens))}</span>`;
+    const rightMeta = isSessionMode && isAutomatedSessionGroup(ep)
+      ? `<span class="topo-node-runs">${escapeHtml(sessionGroupBadgeLabel(ep))}</span>`
+      : totalBelow ? '' : `<span>${escapeHtml(formatCost(ep.costUsd, ep.unpricedTokens))}</span>`;
     return `<div class="${epCls}" data-topo-kind="endpoint" data-topo-id="${escapeHtml(ep.id)}" data-key="endpoint:${escapeHtml(ep.id)}" data-node-accent="${accent}" data-flow-phase="${stagger ? Number(ep.flowPhase || 0) : 0}" tabindex="0" role="button">`
       + (!isSessionMode || ep.hubId ? `<span class="topo-port topo-port--in${ep.isActive ? ' is-live' : ''}" data-port="end:${escapeHtml(ep.id)}"></span>` : '')
       + `<div class="topo-node-top">`

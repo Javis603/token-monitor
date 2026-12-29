@@ -3549,6 +3549,7 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
                 latestModel: 'claude-sonnet-4-5',
                 models: { 'claude-sonnet-4-5': 3000 },
                 reasoningEffort: 'high',
+                contextTokens: 94000, contextWindow: 100000,
                 totalTokens: 3000,
                 inputTokens: 600, cacheReadTokens: 2000, cacheWriteTokens: 100, outputTokens: 300,
                 costUsd: 1.5,
@@ -3705,10 +3706,17 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
   assert.match(workPanel.innerHTML, /claude-sonnet-4-5 \+1<\/span><span class="dash-meta-dot"[^>]*>·<\/span><span class="dash-session-effort"[^>]*>high<\/span>/);
   assert.doesNotMatch(workPanel.innerHTML, />(low|medium)<\/span>/);
   assert.doesNotMatch(workPanel.innerHTML, /Child Helper/, 'child session stays folded under parent row');
+  assert.match(workPanel.innerHTML, /home-session-context-meter.*>94%<\/span>/);
 
   context.renderTopology(overview);
+  assert.doesNotMatch(topology.innerHTML, /home-session-context|94%/);
+  const parent = context.state.flowView.endpoints.find(ep => ep.title === 'Main Task');
+  assert.match(context.flowSessionDetails(parent), /dashboard\.sessions\.context.*home-session-context-meter.*>94%<\/span>/);
+  assert.match(context.flowSessionDetails(parent), /claude-sonnet-4-5 \+1 · high/);
+  assert.equal(parent.totalTokens, 4200);
   // The drawn branch replaces the "N subagents" text on the parent card.
-  assert.match(topology.innerHTML, /claude-sonnet-4-5 \+1<\/span> · <span class="dash-session-effort"[^>]*>high<\/span><\/span>/);
+  assert.match(topology.innerHTML, /claude-sonnet-4-5<\/span> · <span class="dash-session-effort"[^>]*>high<\/span><\/span>/);
+  assert.match(topology.innerHTML, /claude-haiku-4-5<\/span> · <span class="dash-session-effort"[^>]*>low<\/span>/);
   assert.doesNotMatch(topology.innerHTML, /1 subagents/);
   assert.match(topology.innerHTML, /data-port="end-out:[^"]+"/);
   assert.match(topology.innerHTML, /class="topo-branch"[^>]*><div class="topo-node topo-node--subagent is-active"[^>]*data-topo-id="claude:child-s".*Child Helper<\/span><\/span><\/div><div class="topo-node-sub">.*<span class="topo-node-val">1200<\/span><\/div>/);
@@ -3723,8 +3731,7 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
   assert.match(branchOf(false), /data-topo-id="there".*There.*device-kind-desktop" role="img" aria-label="PC"/, 'without room for the frame its icon names the device');
   assert.match(branchOf(true), /data-topo-id="here".*class="topo-remote".*device-kind-desktop.*>PC<.*data-topo-id="there"/);
   assert.match(topology.innerHTML, /1 background runs/);
-  // An automated group reports its run count where conversations show context,
-  // and the session column counts conversations only.
+  // An automated group reports its run count, and the session column counts conversations only.
   assert.match(topology.innerHTML, /<span class="topo-node-runs">1 background runs<\/span>/);
   assert.doesNotMatch(topology.innerHTML, /gpt-6\.2-sol · 1 background runs/);
   assert.equal(overview.sessionSummary.conversations, 1);
