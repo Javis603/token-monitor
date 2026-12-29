@@ -1,12 +1,20 @@
+// @ts-check
 'use strict';
 
 const assert = require('node:assert/strict');
+const { spawn: realSpawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { EventEmitter } = require('node:events');
 const vm = require('node:vm');
+
+/** @typedef {import('../../src/electron/linuxDisplayServer').ProcessEnvLike} ProcessEnvLike */
+/** @typedef {import('../../src/electron/linuxDisplayServer').PosixFcntl} PosixFcntl */
+/** @typedef {import('../../src/electron/linuxDisplayServer').RestoreFds} RestoreFds */
+/** @typedef {import('../../src/electron/linuxDisplayServer').DisplayServerOptions} DisplayServerOptions */
+/** @typedef {import('../../src/electron/linuxDisplayServer').RelaunchSpawnOptions} RelaunchSpawnOptions */
 
 const {
   shouldUseXWayland,
@@ -42,6 +50,16 @@ test('shouldUseXWayland never overrides an explicit --ozone-platform launch swit
   assert.equal(shouldUseXWayland({ platform: 'linux', env: waylandSession, argv: ['--ozone-platform', 'auto'] }), false);
 });
 
+/**
+ * @param {{
+ *   packaged?: boolean,
+ *   platform?: NodeJS.Platform,
+ *   env?: ProcessEnvLike,
+ *   argv?: string[],
+ *   spawnError?: Error,
+ *   isolateAppImageFds?: () => RestoreFds | null | undefined
+ * }} [options]
+ */
 function launchFixture({
   packaged = false,
   platform = 'linux',
@@ -50,10 +68,12 @@ function launchFixture({
   spawnError,
   isolateAppImageFds = () => () => {}
 } = {}) {
-  const child = new EventEmitter();
+  /** @type {Array<unknown[]>} */
   const calls = [];
-  child.unref = () => calls.push(['unref']);
-  const app = { isPackaged: packaged, exit: (code) => calls.push(['exit', code]) };
+  const child = Object.assign(new EventEmitter(), {
+    unref: () => { calls.push(['unref']); }
+  });
+  const app = { isPackaged: packaged, exit: (/** @type {number} */ code) => { calls.push(['exit', code]); } };
   startWithXWayland({
     app, platform, env, argv, execPath: '/runtime/electron',
     start: () => calls.push(['start']), warn: (message) => calls.push(['warn', message]),
@@ -117,18 +137,20 @@ test('native Wayland resizes preserve saved coordinates in the actual persistenc
   const source = main.slice(main.indexOf('function persistWindowBounds('), main.indexOf('function collapseFloatingBubble('))
     + main.slice(main.indexOf('function persistBoundsSoon()'), main.indexOf('function applyZoomFactor'));
   for (const positionable of [false, true]) {
+    /** @type {(() => void) | undefined} */
     let pending;
     let saves = 0;
     const settings = { windowBounds: { x: 330, y: 148, width: 480, height: 620 } };
     const context = {
       settings, mainWindow: { isDestroyed: () => false, getBounds: () => ({ x: 0, y: 0, width: 500, height: 640 }) },
       shouldPersistWindowBounds: () => true, stopPersistBoundsTimer: () => {},
-      setTimeout: (fn) => { pending = fn; }, persistBoundsTimer: null,
+      setTimeout: (/** @type {() => void} */ fn) => { pending = fn; }, persistBoundsTimer: null,
       canPositionWindow: () => positionable, floatingBubbleState: { collapsed: false },
-      keepIntendedSize: require('../../src/electron/windowState').keepIntendedSize, restoredBounds: saved => saved,
+      keepIntendedSize: require('../../src/electron/windowState').keepIntendedSize, restoredBounds: (/** @type {unknown} */ saved) => saved,
       saveSettings: () => { saves++; }
     };
     vm.runInNewContext(source + '\npersistBoundsSoon();', context);
+    assert.ok(pending);
     pending();
     assert.deepEqual(JSON.parse(JSON.stringify(settings.windowBounds)), { x: positionable ? 0 : 330, y: positionable ? 0 : 148, width: 500, height: 640 });
     assert.equal(saves, 1);
@@ -178,12 +200,14 @@ test('suppressLinuxSystemContextMenu cancels system-context-menu on Linux X11 an
 });
 
 test('suppressLinuxSystemContextMenu skips non-Linux, native Wayland, and unusable windows', () => {
-  for (const options of [
+  /** @type {DisplayServerOptions[]} */
+  const skipCases = [
     { platform: 'win32', env: { DISPLAY: ':0' }, argv: [] },
     { platform: 'darwin', env: { DISPLAY: ':0' }, argv: [] },
     { platform: 'linux', env: waylandSession, argv: [] },
     { platform: 'linux', env: { DISPLAY: ':0' }, argv: ['--ozone-platform=wayland'] }
-  ]) {
+  ];
+  for (const options of skipCases) {
     const win = new EventEmitter();
     let prevented = 0;
     assert.equal(suppressLinuxSystemContextMenu(win, options), false);
@@ -193,8 +217,7 @@ test('suppressLinuxSystemContextMenu skips non-Linux, native Wayland, and unusab
   }
 
   assert.equal(suppressLinuxSystemContextMenu(null, { platform: 'linux', env: { DISPLAY: ':0' }, argv: [] }), false);
-  const destroyed = new EventEmitter();
-  destroyed.isDestroyed = () => true;
+  const destroyed = Object.assign(new EventEmitter(), { isDestroyed: () => true });
   assert.equal(suppressLinuxSystemContextMenu(destroyed, { platform: 'linux', env: { DISPLAY: ':0' }, argv: [] }), false);
 });
 
@@ -223,6 +246,7 @@ test('sanitizeAppImageEnv strips mount variables and stale APPDIR path entries',
   };
   const snapshot = { ...input };
   const cleaned = sanitizeAppImageEnv(input);
+  assert.ok(cleaned);
   assert.deepEqual(input, snapshot);
   assert.equal('APPDIR' in cleaned, false);
   assert.equal('ARGV0' in cleaned, false);
@@ -242,12 +266,14 @@ test('sanitizeAppImageEnv refuses to strip root path entries when APPDIR is /', 
     PATH: '/usr/bin:/bin',
     LD_LIBRARY_PATH: '/lib'
   });
+  assert.ok(cleaned);
   assert.equal('APPDIR' in cleaned, false);
   assert.equal(cleaned.PATH, '/usr/bin:/bin');
   assert.equal(cleaned.LD_LIBRARY_PATH, '/lib');
 });
 
 test('packaged AppImage relaunch isolates fds before spawn and scrubs env', () => {
+  /** @type {string[]} */
   const order = [];
   let restoreCalls = 0;
   const env = {
@@ -258,9 +284,10 @@ test('packaged AppImage relaunch isolates fds before spawn and scrubs env', () =
     OWD: '/home/user',
     PATH: '/tmp/.mount_token1/usr/bin:/usr/bin'
   };
-  const child = new EventEmitter();
-  child.unref = () => order.push('unref');
-  const app = { isPackaged: true, exit: (code) => order.push(`exit:${code}`) };
+  const child = Object.assign(new EventEmitter(), {
+    unref: () => { order.push('unref'); }
+  });
+  const app = { isPackaged: true, exit: (/** @type {number} */ code) => { order.push(`exit:${code}`); } };
   startWithXWayland({
     app,
     platform: 'linux',
@@ -275,6 +302,7 @@ test('packaged AppImage relaunch isolates fds before spawn and scrubs env', () =
     },
     spawn: (_exec, _args, options) => {
       order.push('spawn');
+      assert.ok(options.env);
       assert.equal('APPDIR' in options.env, false);
       assert.equal('ARGV0' in options.env, false);
       assert.equal('OWD' in options.env, false);
@@ -290,6 +318,7 @@ test('packaged AppImage relaunch isolates fds before spawn and scrubs env', () =
 
 test('packaged AppImage relaunch restores fds on sync throw and async error before fallback', () => {
   for (const mode of ['sync', 'async']) {
+    /** @type {string[]} */
     const order = [];
     const { child } = launchFixture({
       packaged: true,
@@ -339,11 +368,13 @@ test('markInheritedFdsCloseOnExec skips stdio, sets FD_CLOEXEC only when unset, 
     [7, 0],
     [8, 0]
   ]);
+  /** @type {Array<Array<string | number | undefined>>} */
   const calls = [];
+  /** @type {PosixFcntl} */
   const fcntl = (fd, cmd, type, value) => {
     calls.push(cmd === F_GETFD ? [fd, 'GET'] : [fd, 'SET', type, value]);
     if (cmd === F_GETFD) return fdFlags.get(fd) ?? -1;
-    if (fd === 8) return -1;
+    if (fd === 8 || typeof value !== 'number') return -1;
     fdFlags.set(fd, value);
     return 0;
   };
@@ -402,6 +433,7 @@ test('AppImage relaunch closes inherited non-CLOEXEC pipes and scrubs env on Lin
   const FD_CLOEXEC = 1;
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-linux-display-'));
+  /** @type {number[]} */
   const spawnedPids = [];
   t.after(() => {
     for (const pid of spawnedPids) {
@@ -410,7 +442,6 @@ test('AppImage relaunch closes inherited non-CLOEXEC pipes and scrubs env on Lin
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  const shQuote = (value) => `'${value.replace(/'/g, "'\\''")}'`;
   const helperScriptPath = path.join(tmpDir, 'helper.js');
   fs.writeFileSync(helperScriptPath, [
     "'use strict';",
@@ -422,6 +453,7 @@ test('AppImage relaunch closes inherited non-CLOEXEC pipes and scrubs env on Lin
     '}',
     'const report = {',
     '  pid: process.pid,',
+    '  argv: process.argv.slice(2),',
     '  targets,',
     '  env: {',
     '    APPDIR: process.env.APPDIR,',
@@ -437,12 +469,12 @@ test('AppImage relaunch closes inherited non-CLOEXEC pipes and scrubs env on Lin
     "fs.renameSync(`${reportPath}.tmp`, reportPath);",
     'setInterval(() => {}, 10000);'
   ].join('\n'));
-  const helperPath = path.join(tmpDir, 'fake-appimage');
-  fs.writeFileSync(helperPath, [
-    '#!/bin/sh',
-    `exec ${shQuote(process.execPath)} ${shQuote(helperScriptPath)} "$@"`
-  ].join('\n') + '\n', { mode: 0o755 });
 
+  /**
+   * @param {string} name
+   * @param {() => RestoreFds | null | undefined} [isolateAppImageFds]
+   * @returns {Promise<{ report: { pid: number, argv: string[], targets: string[], env: ProcessEnvLike }, readTarget: string, written: number, err: number }>}
+   */
   async function runScenario(name, isolateAppImageFds) {
     const fds = new Int32Array(2);
     assert.equal(pipe(fds), 0);
@@ -457,32 +489,40 @@ test('AppImage relaunch closes inherited non-CLOEXEC pipes and scrubs env on Lin
     const readTarget = fs.readlinkSync(`/proc/self/fd/${readPipe}`);
     const reportPath = path.join(tmpDir, `${name}.json`);
     const fakeMount = path.join(tmpDir, 'mount_old');
+    // Build the child env explicitly instead of spreading process.env so
+    // timezone-manifest checks do not record an env:TZ read while still
+    // forwarding the preload probe settings to the spawned Node process.
+    /** @type {ProcessEnvLike} */
     const env = {
-      ...process.env,
       ...waylandSession,
-      APPIMAGE: helperPath,
+      APPIMAGE: process.execPath,
       APPDIR: fakeMount,
-      ARGV0: helperPath,
+      ARGV0: process.execPath,
       OWD: tmpDir,
       PATH: `${fakeMount}/usr/bin:${process.env.PATH || '/usr/bin'}`,
       LD_LIBRARY_PATH: `${fakeMount}/usr/lib`,
       XDG_DATA_DIRS: `${fakeMount}/usr/share:/usr/share`,
       GSETTINGS_SCHEMA_DIR: `${fakeMount}/usr/share/glib-2.0/schemas`
     };
+    for (const key of ['NODE_OPTIONS', 'TZ_PROBE_DIR', 'TZ_PROBE_OWNER']) {
+      if (process.env[key] !== undefined) env[key] = process.env[key];
+    }
 
+    /** @type {import('node:child_process').ChildProcess | undefined} */
     let childRef;
-    const realSpawn = require('node:child_process').spawn;
+    /** @type {number | null} */
     let exitedWith = null;
+    /** @type {Parameters<typeof startWithXWayland>[0]} */
     const launchOptions = {
       app: { isPackaged: true, exit: (code) => { exitedWith = code; } },
       platform: 'linux',
       env,
-      argv: ['electron', reportPath],
+      argv: ['electron', helperScriptPath, reportPath],
       execPath: `${fakeMount}/electron`,
       start: () => { throw new Error('unexpected fallback start'); },
       warn: (msg) => { throw new Error(msg); },
-      spawn: (...args) => {
-        childRef = realSpawn(...args);
+      spawn: (/** @type {string} */ command, /** @type {string[]} */ args, /** @type {RelaunchSpawnOptions} */ options) => {
+        childRef = realSpawn(command, args, options);
         if (childRef.pid) spawnedPids.push(childRef.pid);
         return childRef;
       }
@@ -519,6 +559,7 @@ test('AppImage relaunch closes inherited non-CLOEXEC pipes and scrubs env on Lin
   assert.equal(leaked.written, 1);
 
   const fixed = await runScenario('fixed');
+  assert.equal(fixed.report.argv.includes('--ozone-platform=x11'), true);
   assert.equal(fixed.report.targets.includes(fixed.readTarget), false);
   assert.equal(fixed.written, -1);
   assert.equal(fixed.err, os.constants.errno.EPIPE);
@@ -527,6 +568,7 @@ test('AppImage relaunch closes inherited non-CLOEXEC pipes and scrubs env on Lin
   assert.equal('OWD' in fixed.report.env, false);
   assert.equal('LD_LIBRARY_PATH' in fixed.report.env, false);
   assert.equal('GSETTINGS_SCHEMA_DIR' in fixed.report.env, false);
+  assert.ok(fixed.report.env.PATH);
   assert.equal(fixed.report.env.PATH.includes('mount_old'), false);
   assert.equal(fixed.report.env.XDG_DATA_DIRS, '/usr/share');
 });
