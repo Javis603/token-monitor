@@ -409,6 +409,10 @@
   font-style: normal;
   font-size: inherit;
 }
+.recap-bar-status {
+  align-self: center;
+  white-space: nowrap;
+}
 
 :root[data-recap-surface="dark"] {
   color-scheme: dark;

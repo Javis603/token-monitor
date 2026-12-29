@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import type {
   BrowserWindow as ElectronBrowserWindow,
@@ -91,7 +90,7 @@ export type RecapVideoExportDeps<TWindow extends RecapVideoDashboardWindow = Rec
   createWindow: (options: BrowserWindowConstructorOptions) => RecapVideoExportWindow;
   videoHtmlPath: string;
   videoPreloadPath: string;
-  tempDir?: () => string;
+  writeFile?: (filePath: string, data: Buffer) => Promise<void>;
   timeoutMs?: number;
   fps?: number;
   bitrate?: number;
@@ -121,16 +120,6 @@ export function sanitizeRecapVideoFilename(rawDefaultName: unknown, ext: 'mp4' |
   return `${stripped}.${ext}`;
 }
 
-export function alignVideoTargetExtension(targetPath: string, actualExt: 'mp4' | 'webm'): string {
-  const currentExt = path.extname(targetPath).toLowerCase();
-  const desired = `.${actualExt}`;
-  if (currentExt === desired) return targetPath;
-  if (currentExt === '.mp4' || currentExt === '.webm') {
-    return `${targetPath.slice(0, -currentExt.length)}${desired}`;
-  }
-  return `${targetPath}${desired}`;
-}
-
 function sanitizeCurrencyRates(raw: unknown): Record<string, number> | null {
   if (!raw || typeof raw !== 'object') return null;
   const out: Record<string, number> = {};
@@ -144,6 +133,24 @@ function sanitizeCurrencyRates(raw: unknown): Record<string, number> | null {
     }
   }
   return count > 0 ? out : null;
+}
+
+function sanitizeVendorColors(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object') return {};
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof key === 'string' && typeof value === 'string' && value.length <= 64) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+function toBytes(raw: unknown): Uint8Array | null {
+  if (raw instanceof Uint8Array) return raw;
+  if (ArrayBuffer.isView(raw)) return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+  if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+  return null;
 }
 
 function assertDashboardSender<TWindow extends RecapVideoDashboardWindow>(
@@ -162,59 +169,23 @@ function assertDashboardSender<TWindow extends RecapVideoDashboardWindow>(
   return dashboardWindow;
 }
 
-function sanitizeVendorColors(raw: unknown): Record<string, string> {
-  if (!raw || typeof raw !== 'object') return {};
-  const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (typeof key === 'string' && typeof value === 'string' && value.length <= 64) {
-      out[key] = value;
-    }
-  }
-  return out;
-}
-
-async function moveFile(source: string, target: string): Promise<void> {
-  try {
-    await fs.rename(source, target);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException)?.code;
-    if (code !== 'EXDEV') throw error;
-    await fs.copyFile(source, target);
-    await fs.unlink(source).catch(() => {});
-  }
-}
-
-async function moveFileNoClobber(source: string, target: string): Promise<'moved' | 'exists'> {
-  try {
-    await fs.copyFile(source, target, fs.constants.COPYFILE_EXCL);
-    await fs.unlink(source).catch(() => {});
-    return 'moved';
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') return 'exists';
-    throw error;
-  }
-}
-
 export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboardWindow>(
   ipcMain: Pick<IpcMain, 'handle'>,
   deps: RecapVideoExportDeps<TWindow>
 ): { cancelActive: () => void } {
+  const writeFile = deps.writeFile ?? ((filePath: string, data: Buffer) => fs.writeFile(filePath, data));
   const timeoutMs = deps.timeoutMs ?? DEFAULT_VIDEO_TIMEOUT_MS;
   const fps = deps.fps ?? VIDEO_FPS;
   const bitrate = deps.bitrate ?? VIDEO_BITRATE;
-  const tempDir = deps.tempDir ?? (() => os.tmpdir());
 
   type ActiveJob = {
     id: string;
     dashboardWindow: TWindow;
     window: RecapVideoExportWindow | null;
     session: Pick<Session, 'setDisplayMediaRequestHandler'>;
+    defaultName: unknown;
     jobData: Record<string, unknown>;
-    tempPath: string;
-    targetPath: string;
-    fileHandle: fs.FileHandle | null;
-    totalBytes: number;
-    writeChain: Promise<void>;
+    finalizing: boolean;
     canceled: boolean;
     settled: boolean;
     timer: ReturnType<typeof setTimeout> | null;
@@ -244,14 +215,7 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
     );
   }
 
-  async function cleanupJob(job: ActiveJob, keepTarget: boolean): Promise<void> {
-    if (job.timer) {
-      clearTimeout(job.timer);
-      job.timer = null;
-    }
-    try {
-      job.dashboardWindow.removeListener?.('closed', job.onDashboardClosed);
-    } catch {}
+  function releaseExportWindow(job: ActiveJob): void {
     try {
       job.session.setDisplayMediaRequestHandler(null);
     } catch {}
@@ -261,20 +225,23 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
       } catch {}
     }
     job.window = null;
-    if (job.fileHandle) {
-      const handle = job.fileHandle;
-      job.fileHandle = null;
-      await handle.close().catch(() => {});
+  }
+
+  function cleanupJob(job: ActiveJob): void {
+    if (job.timer) {
+      clearTimeout(job.timer);
+      job.timer = null;
     }
-    if (!keepTarget) {
-      await fs.unlink(job.tempPath).catch(() => {});
-    }
+    try {
+      job.dashboardWindow.removeListener?.('closed', job.onDashboardClosed);
+    } catch {}
+    releaseExportWindow(job);
     if (active === job) active = null;
     sendProgress(job.dashboardWindow, false, 0);
   }
 
-  function settleCancel(job: ActiveJob): void {
-    if (job.settled) return;
+  function settleCancel(job: ActiveJob): boolean {
+    if (job.settled) return false;
     job.canceled = true;
     job.settled = true;
     if (job.window && !job.window.isDestroyed()) {
@@ -282,17 +249,16 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
         job.window.webContents.send('recapVideo:cancel', { id: job.id });
       } catch {}
     }
-    void cleanupJob(job, false).finally(() => {
-      job.resolve({ ok: true, canceled: true });
-    });
+    cleanupJob(job);
+    job.resolve({ ok: true, canceled: true });
+    return true;
   }
 
   function settleFail(job: ActiveJob, code: string): void {
     if (job.settled) return;
     job.settled = true;
-    void cleanupJob(job, false).finally(() => {
-      job.reject(new Error(code || 'recap-video-failed'));
-    });
+    cleanupJob(job);
+    job.reject(new Error(code || 'recap-video-failed'));
   }
 
   ipcMain.handle('recapVideo:getJob', async (event) => {
@@ -309,98 +275,65 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
   });
 
   ipcMain.handle('recapVideo:progress', async (event, payload: { id?: unknown; progress?: unknown } | undefined) => {
-    if (!active || !isJobSender(event, payload?.id) || active.settled) return { ok: false };
+    if (!active || !isJobSender(event, payload?.id) || active.finalizing || active.settled || active.canceled) {
+      return { ok: false };
+    }
     const value = Number(payload?.progress);
     const clamped = Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
     sendProgress(active.dashboardWindow, true, clamped);
     return { ok: true };
   });
 
-  ipcMain.handle('recapVideo:chunk', async (event, payload: { id?: unknown; data?: unknown } | undefined) => {
+  ipcMain.handle('recapVideo:done', async (event, payload: { id?: unknown; ext?: unknown; data?: unknown } | undefined) => {
     const job = active;
-    if (!job || !isJobSender(event, payload?.id) || job.settled || job.canceled) {
+    if (!job || !isJobSender(event, payload?.id) || job.finalizing || job.settled || job.canceled) {
       return { ok: false };
     }
-    const raw = payload?.data;
-    const chunk = raw instanceof Uint8Array
-      ? raw
-      : ArrayBuffer.isView(raw)
-        ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
-        : raw instanceof ArrayBuffer
-          ? new Uint8Array(raw)
-          : null;
-    if (!chunk || chunk.byteLength === 0) return { ok: true };
-    if (job.totalBytes + chunk.byteLength > MAX_RECAP_VIDEO_BYTES) {
+    const bytes = toBytes(payload?.data);
+    if (!bytes || bytes.byteLength <= 0) {
+      settleFail(job, 'empty-recap-video');
+      return { ok: false };
+    }
+    if (bytes.byteLength > MAX_RECAP_VIDEO_BYTES) {
       settleFail(job, 'recap-video-too-large');
       return { ok: false };
     }
-    job.totalBytes += chunk.byteLength;
-    const copy = Buffer.from(chunk);
-    job.writeChain = job.writeChain.then(async () => {
-      if (job.settled || job.canceled || !job.fileHandle) return;
-      await job.fileHandle.write(copy);
-    });
-    try {
-      await job.writeChain;
-      return { ok: true };
-    } catch {
-      settleFail(job, 'recap-video-write-failed');
-      return { ok: false };
-    }
-  });
 
-  ipcMain.handle('recapVideo:done', async (event, payload: { id?: unknown; ext?: unknown } | undefined) => {
-    const job = active;
-    if (!job || !isJobSender(event, payload?.id) || job.settled || job.canceled) {
-      return { ok: false };
+    job.finalizing = true;
+    if (job.timer) {
+      clearTimeout(job.timer);
+      job.timer = null;
     }
-    job.settled = true;
+    releaseExportWindow(job);
+
+    if (job.dashboardWindow.isDestroyed()) {
+      settleCancel(job);
+      return { ok: true };
+    }
+
+    const actualExt: 'mp4' | 'webm' = payload?.ext === 'webm' ? 'webm' : 'mp4';
+    const filterName = actualExt === 'webm' ? 'WebM Video' : 'MP4 Video';
+    const defaultPath = path.join(deps.getDownloadsPath(), sanitizeRecapVideoFilename(job.defaultName, actualExt));
+
     try {
-      await job.writeChain;
-      if (job.fileHandle) {
-        const handle = job.fileHandle;
-        job.fileHandle = null;
-        await handle.close();
+      const result = await deps.dialog.showSaveDialog(job.dashboardWindow, {
+        defaultPath,
+        filters: [{ name: filterName, extensions: [actualExt] }]
+      });
+      if (job.canceled || job.settled) return { ok: false };
+      if (result.canceled || !result.filePath) {
+        settleCancel(job);
+        return { ok: true };
       }
-      if (job.totalBytes <= 0) {
-        await cleanupJob(job, false);
-        job.reject(new Error('empty-recap-video'));
-        return { ok: false };
-      }
-      const actualExt: 'mp4' | 'webm' = payload?.ext === 'webm'
-        ? 'webm'
-        : payload?.ext === 'mp4'
-          ? 'mp4'
-          : (path.extname(job.targetPath).toLowerCase() === '.webm' ? 'webm' : 'mp4');
-      let finalPath = alignVideoTargetExtension(job.targetPath, actualExt);
-      if (finalPath === job.targetPath) {
-        await moveFile(job.tempPath, finalPath);
-      } else {
-        const moved = await moveFileNoClobber(job.tempPath, finalPath);
-        if (moved === 'exists') {
-          if (job.dashboardWindow.isDestroyed()) {
-            await cleanupJob(job, false);
-            job.resolve({ ok: true, canceled: true });
-            return { ok: true };
-          }
-          const confirm = await deps.dialog.showSaveDialog(job.dashboardWindow, {
-            defaultPath: finalPath,
-            filters: [{ name: actualExt === 'webm' ? 'WebM Video' : 'MP4 Video', extensions: [actualExt] }]
-          });
-          if (confirm.canceled || !confirm.filePath) {
-            await cleanupJob(job, false);
-            job.resolve({ ok: true, canceled: true });
-            return { ok: true };
-          }
-          finalPath = confirm.filePath;
-          await moveFile(job.tempPath, finalPath);
-        }
-      }
-      await cleanupJob(job, true);
-      job.resolve({ ok: true, canceled: false, filePath: finalPath, ext: actualExt });
+      job.settled = true;
+      await writeFile(result.filePath, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+      cleanupJob(job);
+      job.resolve({ ok: true, canceled: false, filePath: result.filePath, ext: actualExt });
       return { ok: true };
     } catch {
-      await cleanupJob(job, false);
+      if (job.canceled) return { ok: false };
+      job.settled = true;
+      cleanupJob(job);
       job.reject(new Error('recap-video-save-failed'));
       return { ok: false };
     }
@@ -408,16 +341,15 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
 
   ipcMain.handle('recapVideo:fail', async (event, payload: { id?: unknown; code?: unknown } | undefined) => {
     const job = active;
-    if (!job || !isJobSender(event, payload?.id) || job.settled) return { ok: false };
+    if (!job || !isJobSender(event, payload?.id) || job.finalizing || job.settled) return { ok: false };
     settleFail(job, typeof payload?.code === 'string' ? payload.code : 'recap-video-failed');
     return { ok: true };
   });
 
   ipcMain.handle('dashboard:cancelVideo', async (event) => {
     assertDashboardSender(event, deps.getDashboardWindow);
-    if (!active) return { ok: true, canceled: false };
-    settleCancel(active);
-    return { ok: true, canceled: true };
+    if (!active || active.settled) return { ok: true, canceled: false };
+    return { ok: true, canceled: settleCancel(active) };
   });
 
   ipcMain.handle('dashboard:saveVideo', async (event, payload: RecapVideoRequestPayload | undefined) => {
@@ -434,22 +366,7 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
     const light = payload?.light === true;
     const hideNames = payload?.hideNames === true;
     const showCost = payload?.showCost !== false;
-    const defaultFilename = sanitizeRecapVideoFilename(payload?.defaultName, format.ext);
-    const defaultPath = path.join(deps.getDownloadsPath(), defaultFilename);
-
-    const dialogResult = await deps.dialog.showSaveDialog(dashboardWindow, {
-      defaultPath,
-      filters: [{ name: format.filterName, extensions: [format.ext] }]
-    });
-    if (dialogResult.canceled || !dialogResult.filePath) {
-      return { ok: true, canceled: true };
-    }
-    if (active) throw new Error('recap-video-in-progress');
-    if (dashboardWindow.isDestroyed()) return { ok: true, canceled: true };
-
     const jobId = crypto.randomBytes(12).toString('hex');
-    const tempPath = path.join(tempDir(), `token-monitor-recap-${jobId}.${format.ext}`);
-    const fileHandle = await fs.open(tempPath, 'w');
     const exportSession = deps.getSession(RECAP_VIDEO_PARTITION);
 
     return new Promise((resolve, reject) => {
@@ -462,6 +379,7 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
         dashboardWindow,
         window: null,
         session: exportSession,
+        defaultName: payload?.defaultName,
         jobData: {
           id: jobId,
           snap,
@@ -471,6 +389,7 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
           zoom: preset.zoom,
           fps,
           bitrate,
+          maxBytes: MAX_RECAP_VIDEO_BYTES,
           light,
           hideNames,
           showCost,
@@ -483,11 +402,7 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
           textScale: Number.isFinite(Number(payload?.textScale)) ? Math.max(0.75, Math.min(1.5, Number(payload?.textScale))) : 1,
           mimeType: format.mimeType
         },
-        tempPath,
-        targetPath: dialogResult.filePath,
-        fileHandle,
-        totalBytes: 0,
-        writeChain: Promise.resolve(),
+        finalizing: false,
         canceled: false,
         settled: false,
         timer: null,
@@ -501,7 +416,7 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
       dashboardWindow.once?.('closed', onDashboardClosed);
 
       job.timer = setTimeout(() => {
-        if (active === job && !job.settled) settleFail(job, 'recap-video-timeout');
+        if (active === job && !job.finalizing && !job.settled) settleFail(job, 'recap-video-timeout');
       }, timeoutMs);
       job.timer.unref?.();
 
@@ -532,10 +447,10 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
           (navEvent as { preventDefault?: () => void })?.preventDefault?.();
         });
         exportWin.webContents.on('render-process-gone', () => {
-          if (active === job && !job.settled) settleFail(job, 'recap-video-renderer-gone');
+          if (active === job && !job.finalizing && !job.settled) settleFail(job, 'recap-video-renderer-gone');
         });
         exportWin.on('closed', () => {
-          if (active === job && !job.settled) settleFail(job, 'recap-video-window-closed');
+          if (active === job && !job.finalizing && !job.settled) settleFail(job, 'recap-video-window-closed');
         });
         exportSession.setDisplayMediaRequestHandler((request, callback) => {
           if (
@@ -550,10 +465,10 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
           }
         });
         void exportWin.loadFile(deps.videoHtmlPath).then(() => {
-          if (active !== job || job.settled || !job.window || job.window.isDestroyed()) return;
+          if (active !== job || job.finalizing || job.settled || !job.window || job.window.isDestroyed()) return;
           job.window.webContents.setZoomFactor(preset.zoom);
         }).catch(() => {
-          if (active === job && !job.settled) settleFail(job, 'recap-video-load-failed');
+          if (active === job && !job.finalizing && !job.settled) settleFail(job, 'recap-video-load-failed');
         });
       } catch {
         settleFail(job, 'recap-video-init-failed');

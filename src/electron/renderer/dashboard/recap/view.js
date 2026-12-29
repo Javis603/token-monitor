@@ -82,9 +82,9 @@
 
   /** Strips cost figures and subscription-return chapter when the user hides cost. @param {any} snap @param {boolean} showCost */
   function prepareVideoSnapshot(snap, showCost) {
-    if (!snap || showCost || !snap.cost) return snap;
+    if (!snap || showCost) return snap;
     const chapters = Array.isArray(snap.chapterIds) ? snap.chapterIds.filter((/** @type {string} */ id) => id !== 'value') : [];
-    return { ...snap, cost: null, chapterIds: chapters.length ? chapters : snap.chapterIds };
+    return { ...snap, cost: null, value: null, chapterIds: chapters.length ? chapters : snap.chapterIds };
   }
 
   /** @param {string} tag @param {string} [className] @param {string} [text] */
@@ -941,6 +941,11 @@
         ui.videoStatus.classList.remove('is-spoken');
         ui.videoStatus.textContent = st.videoError;
       }
+      if (ui.barVideoError) {
+        const showBarError = Boolean(st.videoError) && chapter() !== 'finale';
+        ui.barVideoError.textContent = showBarError ? st.videoError : '';
+        ui.barVideoError.classList.toggle('is-off', !showBarError);
+      }
       if (ui.barVideoPct) ui.barVideoPct.textContent = `${pct}%`;
       if (ui.barVideoBtn) {
         ui.barVideoBtn.classList.toggle('is-recording-busy', st.videoExporting);
@@ -971,6 +976,7 @@
       const exportSnap = prepareVideoSnapshot(st.snap, showCost);
 
       clearTimeout(ui.videoDoneTimer);
+      clearTimeout(ui.videoErrorTimer);
       st.videoExporting = true;
       st.videoProgress = 0;
       st.videoDone = false;
@@ -1013,6 +1019,11 @@
         st.videoProgress = 0;
         st.videoDone = false;
         st.videoError = t('dashboard.recap.exportVideoFailed');
+        ui.videoErrorTimer = window.setTimeout(() => {
+          st.videoError = '';
+          drawBar();
+          syncVideoUi();
+        }, 5000);
       }
       drawBar();
       syncVideoUi();
@@ -1029,8 +1040,8 @@
       // A reveal or a second beat usually leaves every control untouched.
       const last = snap.hasData && st.index === snap.chapterIds.length - 1 && st.beat >= beats().length - 1;
       const prior = ui.controls;
-      if (prior?.snap === snap && prior.index === st.index && prior.playing === st.playing && prior.hideNames === st.hideNames && prior.last === last && prior.videoExporting === st.videoExporting) return;
-      ui.controls = { snap, index: st.index, playing: st.playing, hideNames: st.hideNames, last, videoExporting: st.videoExporting };
+      if (prior?.snap === snap && prior.index === st.index && prior.playing === st.playing && prior.hideNames === st.hideNames && prior.last === last && prior.videoExporting === st.videoExporting && prior.videoError === st.videoError) return;
+      ui.controls = { snap, index: st.index, playing: st.playing, hideNames: st.hideNames, last, videoExporting: st.videoExporting, videoError: st.videoError };
       const focused = /** @type {HTMLElement | null} */ (ui.bar.contains(document.activeElement) ? document.activeElement : null)?.dataset.key;
       const left = el('div', 'recap-bar-side');
       if (snap.availableRanges.length > 1) {
@@ -1054,6 +1065,7 @@
       const right = el('div', 'recap-bar-side is-end');
       ui.barVideoBtn = null;
       ui.barVideoPct = null;
+      ui.barVideoError = null;
       if (snap.hasData) {
         snap.chapterIds.forEach((/** @type {string} */ id, /** @type {number} */ i) => {
           const node = /** @type {HTMLButtonElement} */ (el('button', `recap-stop${i === st.index ? ' is-on' : ''}${i < st.index ? ' is-past' : ''}`));
@@ -1064,6 +1076,11 @@
           track.append(node);
         });
         if (deps.saveVideo) {
+          const showBarError = Boolean(st.videoError) && chapter() !== 'finale';
+          const barErr = el('span', `recap-status recap-bar-status${showBarError ? '' : ' is-off'}`, showBarError ? st.videoError : '');
+          barErr.setAttribute('role', 'status');
+          ui.barVideoError = barErr;
+          right.append(barErr);
           const videoSeg = el('div', 'seg');
           const videoBtn = st.videoExporting
             ? tool('stop', t('dashboard.recap.cancelVideo'), cancelVideoExport)

@@ -20,7 +20,6 @@ const {
   resolveVideoPreset,
   resolveVideoFormat,
   sanitizeRecapVideoFilename,
-  alignVideoTargetExtension,
   registerDashboardRecapVideoIpc
 } = require('../../src/electron/dashboard/recapVideoExport.mts');
 const { listVideoMimeTypes, pickVideoMimeType, prepareVideoSnapshot } = require('../../src/electron/renderer/dashboard/recap/view');
@@ -363,11 +362,6 @@ test('recapVideoExport validates presets, formats, filenames, codec preference, 
   assert.equal(sanitizeRecapVideoFilename('..', 'mp4'), 'token-monitor-recap.mp4');
   assert.equal(sanitizeRecapVideoFilename('', 'mp4'), 'token-monitor-recap.mp4');
 
-  assert.equal(alignVideoTargetExtension('/tmp/recap.mp4', 'mp4'), '/tmp/recap.mp4');
-  assert.equal(alignVideoTargetExtension('/tmp/recap.mp4', 'webm'), '/tmp/recap.webm');
-  assert.equal(alignVideoTargetExtension('/tmp/recap.webm', 'mp4'), '/tmp/recap.mp4');
-  assert.equal(alignVideoTargetExtension('/tmp/recap', 'webm'), '/tmp/recap.webm');
-
   assert.deepEqual(
     listVideoMimeTypes((t) => t === 'video/webm;codecs=vp9' || t === 'video/mp4;codecs=avc1.42E01E'),
     ['video/mp4;codecs=avc1.42E01E', 'video/webm;codecs=vp9']
@@ -386,6 +380,7 @@ test('recapVideoExport validates presets, formats, filenames, codec preference, 
     hasData: true,
     rangeId: '2026',
     cost: { total: 123 },
+    value: { multiple: 2, paidUsd: 10, usageUsd: 20 },
     chapterIds: ['open', 'year', 'value', 'finale']
   };
   assert.equal(prepareVideoSnapshot(sampleSnap, true), sampleSnap);
@@ -393,12 +388,26 @@ test('recapVideoExport validates presets, formats, filenames, codec preference, 
     hasData: true,
     rangeId: '2026',
     cost: null,
+    value: null,
     chapterIds: ['open', 'year', 'finale']
+  });
+  const unpricedWithValue = {
+    hasData: true,
+    rangeId: '2026',
+    cost: null,
+    value: { multiple: 2, paidUsd: 10, usageUsd: 20 },
+    chapterIds: ['open', 'value', 'finale']
+  };
+  assert.deepEqual(prepareVideoSnapshot(unpricedWithValue, false), {
+    hasData: true,
+    rangeId: '2026',
+    cost: null,
+    value: null,
+    chapterIds: ['open', 'finale']
   });
 });
 
-test('recapVideoExportIpc wires preload, main, offscreen page, streaming save, and cancellation cleanly', async () => {
-  const os = require('node:os');
+test('recapVideoExportIpc wires preload, main, offscreen page, save dialog, and cancellation cleanly', async () => {
   const main = read('src', 'electron', 'main.js');
   const preload = read('src', 'electron', 'preload.js');
   const videoHtml = read('src', 'electron', 'renderer', 'dashboard', 'recap', 'videoExport.html');
@@ -409,100 +418,98 @@ test('recapVideoExportIpc wires preload, main, offscreen page, streaming save, a
   assert.match(main, /require\('\.\/dashboard\/recapVideoExport\.mts'\)/);
   assert.match(main, /registerDashboardRecapVideoIpc\(ipcMain,/);
   assert.match(main, /recapVideoExporter\?\.cancelActive\(\)/);
+  assert.match(videoHtml, /vendorPresentation\.js"><\/script>\s*<script src="\.\.\/\.\.\/rowIconMasks\.js"><\/script>/);
   assert.doesNotMatch(videoHtml, /\sstyle=/i);
   assert.doesNotMatch(videoJs, /\sstyle=/i);
 
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-recap-video-test-'));
-  /** @type {{ cancelActive: () => void } | null} */
-  let controller = null;
-  try {
-    /** @type {Map<string, (event: any, arg?: any) => Promise<any>>} */
-    const handlers = new Map();
-    const dashMainFrame = {};
-    /** @type {any[]} */
-    const progressEvents = [];
-    const dashWebContents = {
-      mainFrame: dashMainFrame,
-      send(/** @type {string} */ channel, /** @type {any} */ data) {
-        if (channel === 'dashboard:videoProgress') progressEvents.push(data);
-      }
-    };
-    /** @type {any} */
-    let displayMediaHandler = null;
-    /** @type {any} */
-    let lastWindow = null;
-    const currentWindow = () => /** @type {any} */ (lastWindow);
-    /** @type {(() => void) | null} */
-    let onWindowCreated = null;
-    const nextWindow = () => new Promise((resolve) => { onWindowCreated = () => resolve(undefined); });
-    let cancelDialog = false;
-    /** @type {Array<any>} */
-    const dialogCalls = [];
-    let nextTargetPath = path.join(tmpRoot, 'out.mp4');
+  /** @type {Map<string, (event: any, arg?: any) => Promise<any>>} */
+  const handlers = new Map();
+  const dashMainFrame = {};
+  /** @type {any[]} */
+  const progressEvents = [];
+  const dashWebContents = {
+    mainFrame: dashMainFrame,
+    send(/** @type {string} */ channel, /** @type {any} */ data) {
+      if (channel === 'dashboard:videoProgress') progressEvents.push(data);
+    }
+  };
+  /** @type {any} */
+  let displayMediaHandler = null;
+  /** @type {any} */
+  let lastWindow = null;
+  const currentWindow = () => /** @type {any} */ (lastWindow);
+  /** @type {Array<any>} */
+  const dialogCalls = [];
+  /** @type {Array<[string, number[]]>} */
+  const writtenFiles = [];
+  /** @type {((opts: any) => Promise<any>) | null} */
+  let customDialog = null;
+  let cancelDialog = false;
+  let nextTargetPath = '/tmp/out.webm';
 
-    controller = registerDashboardRecapVideoIpc(
-      {
-        handle(channel, listener) {
-          handlers.set(channel, listener);
+  const controller = registerDashboardRecapVideoIpc(
+    {
+      handle(channel, listener) {
+        handlers.set(channel, listener);
+      }
+    },
+    {
+      getDashboardWindow: () => ({ webContents: dashWebContents, isDestroyed: () => false }),
+      dialog: {
+        async showSaveDialog(_win, opts) {
+          dialogCalls.push(opts);
+          if (customDialog) {
+            const fn = customDialog;
+            customDialog = null;
+            return fn(opts);
+          }
+          if (cancelDialog) return { canceled: true, filePath: '' };
+          return { canceled: false, filePath: nextTargetPath };
         }
       },
-      {
-        getDashboardWindow: () => ({ webContents: dashWebContents, isDestroyed: () => false }),
-        dialog: {
-          async showSaveDialog(_win, opts) {
-            dialogCalls.push(opts);
-            if (cancelDialog) return { canceled: true, filePath: '' };
-            return { canceled: false, filePath: nextTargetPath };
+      getDownloadsPath: () => '/tmp/downloads',
+      getSession: () => ({
+        setDisplayMediaRequestHandler(handler) {
+          displayMediaHandler = handler;
+        }
+      }),
+      createWindow(options) {
+        const workerMainFrame = {};
+        let destroyed = false;
+        const win = {
+          options,
+          isDestroyed: () => destroyed,
+          destroy() { destroyed = true; },
+          setContentSize() {},
+          on() {},
+          async loadFile() {},
+          webContents: {
+            mainFrame: workerMainFrame,
+            setFrameRate() {},
+            setZoomFactor() {},
+            setWindowOpenHandler() {},
+            send() {},
+            on() {}
           }
-        },
-        getDownloadsPath: () => tmpRoot,
-        getSession: () => ({
-          setDisplayMediaRequestHandler(handler) {
-            displayMediaHandler = handler;
-          }
-        }),
-        createWindow(options) {
-          const workerMainFrame = {};
-          let destroyed = false;
-          /** @type {any[]} */
-          const sent = [];
-          const win = {
-            options,
-            sent,
-            destroyed: () => destroyed,
-            isDestroyed: () => destroyed,
-            destroy() { destroyed = true; },
-            setContentSize() {},
-            on() {},
-            async loadFile() {},
-            webContents: {
-              mainFrame: workerMainFrame,
-              setFrameRate() {},
-              setZoomFactor() {},
-              setWindowOpenHandler() {},
-              send(/** @type {string} */ channel, /** @type {any} */ data) { sent.push([channel, data]); },
-              on() {}
-            }
-          };
-          lastWindow = win;
-          const notify = onWindowCreated;
-          onWindowCreated = null;
-          notify?.();
-          return /** @type {any} */ (win);
-        },
-        videoHtmlPath: '/fake/videoExport.html',
-        videoPreloadPath: '/fake/recapVideoPreload.js',
-        tempDir: () => tmpRoot
+        };
+        lastWindow = win;
+        return /** @type {any} */ (win);
+      },
+      videoHtmlPath: '/fake/videoExport.html',
+      videoPreloadPath: '/fake/recapVideoPreload.js',
+      writeFile: async (fp, buf) => {
+        writtenFiles.push([fp, [...buf]]);
       }
-    );
+    }
+  );
 
+  try {
     const saveVideo = handlers.get('dashboard:saveVideo');
     const cancelVideo = handlers.get('dashboard:cancelVideo');
     const getJob = handlers.get('recapVideo:getJob');
-    const sendChunk = handlers.get('recapVideo:chunk');
     const sendProgress = handlers.get('recapVideo:progress');
     const sendDone = handlers.get('recapVideo:done');
-    assert.ok(saveVideo && cancelVideo && getJob && sendChunk && sendProgress && sendDone);
+    assert.ok(saveVideo && cancelVideo && getJob && sendProgress && sendDone);
 
     const validPayload = {
       snap: { hasData: true, rangeId: '2026', chapterIds: ['open', 'year', 'finale'] },
@@ -519,25 +526,18 @@ test('recapVideoExportIpc wires preload, main, offscreen page, streaming save, a
     await assert.rejects(() => saveVideo({ sender: {}, senderFrame: dashMainFrame }, validPayload), /unauthorized-dashboard-sender/);
     await assert.rejects(() => saveVideo({ sender: dashWebContents, senderFrame: dashMainFrame }, { snap: { hasData: false } }), /invalid-recap-video-payload/);
 
-    cancelDialog = true;
-    assert.deepEqual(await saveVideo({ sender: dashWebContents, senderFrame: dashMainFrame }, validPayload), { ok: true, canceled: true });
-    assert.equal(lastWindow, null);
-    cancelDialog = false;
-
-    // Happy path: stream two chunks and finish
-    const waitWin1 = nextWindow();
+    // Happy path: record offscreen, release window, then open save dialog with exact final extension (.webm).
     const exportPromise = saveVideo({ sender: dashWebContents, senderFrame: dashMainFrame }, validPayload);
-    await waitWin1;
     const win1 = currentWindow();
     assert.ok(win1);
     assert.equal(win1.options.width, 1080);
     assert.equal(win1.options.height, 1350);
     assert.equal(typeof displayMediaHandler, 'function');
 
-    // Concurrent export rejected
+    // Concurrent export rejected immediately (synchronous ownership).
     await assert.rejects(() => saveVideo({ sender: dashWebContents, senderFrame: dashMainFrame }, validPayload), /recap-video-in-progress/);
 
-    // Unauthorized worker rejected
+    // Unauthorized worker rejected.
     await assert.rejects(() => getJob({ sender: {}, senderFrame: win1.webContents.mainFrame }), /unauthorized-video-worker/);
 
     const workerEvent = { sender: win1.webContents, senderFrame: win1.webContents.mainFrame };
@@ -549,53 +549,51 @@ test('recapVideoExportIpc wires preload, main, offscreen page, streaming save, a
     await sendProgress(workerEvent, { id: job.id, progress: 0.5 });
     assert.ok(progressEvents.some((e) => e.active === true && e.progress === 0.5));
 
-    assert.deepEqual(await sendChunk(workerEvent, { id: job.id, data: new Uint8Array([1, 2, 3]) }), { ok: true });
-    assert.deepEqual(await sendChunk(workerEvent, { id: job.id, data: new Uint8Array([4, 5]) }), { ok: true });
-    // Simulate encoder fallback from MP4 to WebM: target path extension aligns to .webm.
-    assert.deepEqual(await sendDone(workerEvent, { id: job.id, ext: 'webm' }), { ok: true });
+    assert.deepEqual(await sendDone(workerEvent, { id: job.id, ext: 'webm', data: new Uint8Array([1, 2, 3, 4, 5]) }), { ok: true });
 
     const doneRes = await exportPromise;
-    const expectedWebm = path.join(tmpRoot, 'out.webm');
-    assert.deepEqual(doneRes, { ok: true, canceled: false, filePath: expectedWebm, ext: 'webm' });
-    assert.deepEqual([...fs.readFileSync(expectedWebm)], [1, 2, 3, 4, 5]);
-    assert.equal(fs.existsSync(nextTargetPath), false);
+    assert.deepEqual(doneRes, { ok: true, canceled: false, filePath: nextTargetPath, ext: 'webm' });
+    assert.equal(dialogCalls[0].defaultPath, path.join('/tmp/downloads', 'token-monitor-2026-4x5.webm'));
+    assert.deepEqual(dialogCalls[0].filters, [{ name: 'WebM Video', extensions: ['webm'] }]);
+    assert.deepEqual(writtenFiles, [[nextTargetPath, [1, 2, 3, 4, 5]]]);
     assert.equal(win1.isDestroyed(), true);
     assert.equal(displayMediaHandler, null);
 
-    // Fallback when aligned .webm already exists must prompt before overwriting.
-    nextTargetPath = path.join(tmpRoot, 'out.mp4');
-    const waitWinConflict = nextWindow();
-    const conflictPromise = saveVideo({ sender: dashWebContents, senderFrame: dashMainFrame }, validPayload);
-    await waitWinConflict;
-    const winConflict = currentWindow();
-    const conflictWorkerEvent = { sender: winConflict.webContents, senderFrame: winConflict.webContents.mainFrame };
-    const jobConflict = await getJob(conflictWorkerEvent);
-    await sendChunk(conflictWorkerEvent, { id: jobConflict.id, data: new Uint8Array([9, 8, 7]) });
+    // Canceling save dialog leaves disk untouched.
     cancelDialog = true;
-    const dialogCountBefore = dialogCalls.length;
-    await sendDone(conflictWorkerEvent, { id: jobConflict.id, ext: 'webm' });
-    assert.deepEqual(await conflictPromise, { ok: true, canceled: true });
-    assert.equal(dialogCalls.length, dialogCountBefore + 1);
-    assert.equal(dialogCalls[dialogCalls.length - 1].defaultPath, expectedWebm);
-    assert.deepEqual([...fs.readFileSync(expectedWebm)], [1, 2, 3, 4, 5], 'existing webm must stay intact if replacement is canceled');
-    cancelDialog = false;
-
-    // Cancellation path cleans up window and temp file
-    nextTargetPath = path.join(tmpRoot, 'canceled.mp4');
-    const waitWin2 = nextWindow();
-    const cancelPromise = saveVideo({ sender: dashWebContents, senderFrame: dashMainFrame }, validPayload);
-    await waitWin2;
+    const cancelDialogPromise = saveVideo({ sender: dashWebContents, senderFrame: dashMainFrame }, validPayload);
     const win2 = currentWindow();
     const job2 = await getJob({ sender: win2.webContents, senderFrame: win2.webContents.mainFrame });
-    await sendChunk({ sender: win2.webContents, senderFrame: win2.webContents.mainFrame }, { id: job2.id, data: new Uint8Array([9, 9]) });
-    await cancelVideo({ sender: dashWebContents, senderFrame: dashMainFrame });
-    assert.deepEqual(await cancelPromise, { ok: true, canceled: true });
-    assert.equal(fs.existsSync(nextTargetPath), false);
-    assert.equal(win2.isDestroyed(), true);
+    await sendDone({ sender: win2.webContents, senderFrame: win2.webContents.mainFrame }, { id: job2.id, ext: 'mp4', data: new Uint8Array([9, 9]) });
+    assert.deepEqual(await cancelDialogPromise, { ok: true, canceled: true });
+    assert.equal(writtenFiles.length, 1);
+    cancelDialog = false;
+
+    // Canceling via IPC while save dialog is open prevents writing even if the dialog later confirms.
+    const midCancelPromise = saveVideo({ sender: dashWebContents, senderFrame: dashMainFrame }, validPayload);
+    const win3 = currentWindow();
+    const job3 = await getJob({ sender: win3.webContents, senderFrame: win3.webContents.mainFrame });
+    /** @type {(res: any) => void} */
+    let releaseDialog = () => {};
+    customDialog = () => new Promise((resolve) => { releaseDialog = resolve; });
+    const donePromise = sendDone({ sender: win3.webContents, senderFrame: win3.webContents.mainFrame }, { id: job3.id, ext: 'mp4', data: new Uint8Array([4, 4]) });
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(await cancelVideo({ sender: dashWebContents, senderFrame: dashMainFrame }), { ok: true, canceled: true });
+    releaseDialog({ canceled: false, filePath: '/tmp/should-not-write.mp4' });
+    assert.deepEqual(await donePromise, { ok: false });
+    assert.deepEqual(await midCancelPromise, { ok: true, canceled: true });
+    assert.equal(writtenFiles.length, 1);
+
+    // Canceling mid-recording destroys the offscreen window immediately.
+    const cancelRecPromise = saveVideo({ sender: dashWebContents, senderFrame: dashMainFrame }, validPayload);
+    const win4 = currentWindow();
+    assert.equal(win4.isDestroyed(), false);
+    assert.deepEqual(await cancelVideo({ sender: dashWebContents, senderFrame: dashMainFrame }), { ok: true, canceled: true });
+    assert.deepEqual(await cancelRecPromise, { ok: true, canceled: true });
+    assert.equal(win4.isDestroyed(), true);
     assert.equal(displayMediaHandler, null);
   } finally {
-    controller?.cancelActive();
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    controller.cancelActive();
   }
 });
 
@@ -626,8 +624,6 @@ test('videoExport resolves the formation worker from view.js, applies effective 
 
   /** @type {string[]} */
   const triedMimeTypes = [];
-  /** @type {any[]} */
-  const chunksSent = [];
   /** @type {any} */
   let doneCall = null;
   /** @type {any} */
@@ -693,8 +689,7 @@ test('videoExport resolves the formation worker from view.js, applies effective 
       },
       onCancel() {},
       async progress() { return { ok: true }; },
-      async chunk(/** @type {string} */ _id, /** @type {Uint8Array} */ data) { chunksSent.push([...data]); return { ok: true }; },
-      async done(/** @type {string} */ id, /** @type {string} */ ext) { doneCall = { id, ext }; settleRun(); return { ok: true }; },
+      async done(/** @type {string} */ id, /** @type {string} */ ext, /** @type {Uint8Array} */ data) { doneCall = { id, ext, bytes: [...data] }; settleRun(); return { ok: true }; },
       async fail(/** @type {string} */ id, /** @type {string} */ code) { failCall = { id, code }; settleRun(); return { ok: true }; }
     },
     TokenMonitorRecapView: {
@@ -736,7 +731,74 @@ test('videoExport resolves the formation worker from view.js, applies effective 
 
   assert.equal(failCall, null);
   assert.deepEqual(triedMimeTypes, ['video/mp4;codecs=avc1.640028', 'video/webm;codecs=vp9']);
-  assert.deepEqual(doneCall, { id: 'job-1', ext: 'webm' });
-  assert.deepEqual(chunksSent, [[7, 8, 9]]);
+  assert.deepEqual(doneCall, { id: 'job-1', ext: 'webm', bytes: [7, 8, 9] });
   assert.equal(formattedCost, '€200', 'effective EUR rate (2.0) must be configured before formatting costs');
+
+  // 3. Unexpected mid-recording stop fails instead of emitting a truncated successful export.
+  /** @type {any} */
+  let truncDone = null;
+  /** @type {any} */
+  let truncFail = null;
+  /** @type {() => void} */
+  let settleTrunc = () => {};
+  const truncFinished = new Promise((resolve) => { settleTrunc = () => resolve(undefined); });
+
+  class PrematureStopRecorder {
+    static isTypeSupported(/** @type {string} */ t) {
+      return t === 'video/webm;codecs=vp9';
+    }
+    /** @param {any} _stream @param {{ mimeType: string }} opts */
+    constructor(_stream, opts) {
+      this.mimeType = opts.mimeType;
+      this.state = 'inactive';
+      /** @type {any} */
+      this.ondataavailable = null;
+      /** @type {any} */
+      this.onstop = null;
+      /** @type {any} */
+      this.onerror = null;
+    }
+    start() {
+      this.state = 'recording';
+      setImmediate(() => {
+        this.ondataavailable?.({ data: { size: 2, arrayBuffer: async () => new Uint8Array([1, 2]).buffer } });
+        this.state = 'inactive';
+        this.onstop?.();
+      });
+    }
+    stop() {
+      this.state = 'inactive';
+    }
+  }
+
+  const truncCtx = vm.createContext({
+    window: {
+      ...fakeWindow,
+      tokenMonitorRecapVideo: {
+        ...fakeWindow.tokenMonitorRecapVideo,
+        async getJob() {
+          return {
+            ...(await fakeWindow.tokenMonitorRecapVideo.getJob()),
+            id: 'job-trunc',
+            mimeType: 'video/webm;codecs=vp9'
+          };
+        },
+        async done(/** @type {string} */ id, /** @type {string} */ ext, /** @type {Uint8Array} */ data) { truncDone = { id, ext, bytes: [...data] }; settleTrunc(); return { ok: true }; },
+        async fail(/** @type {string} */ id, /** @type {string} */ code) { truncFail = { id, code }; settleTrunc(); return { ok: true }; }
+      }
+    },
+    document: { documentElement: docEl, getElementById: () => ({}), fonts: { ready: Promise.resolve() } },
+    navigator: { mediaDevices: { getDisplayMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } },
+    MediaRecorder: PrematureStopRecorder,
+    Uint8Array,
+    performance: { now: () => 1000 },
+    setTimeout,
+    clearTimeout,
+    setImmediate
+  });
+  vm.runInContext(read('src', 'electron', 'renderer', 'dashboard', 'recap', 'videoExport.js'), truncCtx, { filename: 'videoExport.js' });
+  await truncFinished;
+
+  assert.equal(truncDone, null);
+  assert.deepEqual(truncFail, { id: 'job-trunc', code: 'recap-video-stopped-unexpectedly' });
 });

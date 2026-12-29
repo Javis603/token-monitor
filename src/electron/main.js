@@ -6154,6 +6154,7 @@ const updateInstallQuit = createUpdateInstallQuitGuard({
 function performQuit() {
   if (quitInProgress) return;
   quitInProgress = true;
+  if (typeof recapVideoExporter !== 'undefined') recapVideoExporter?.cancelActive();
   try {
     stopAll();
   } catch (error) {
