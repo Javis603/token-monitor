@@ -1118,6 +1118,18 @@
     });
   }
 
+  /** @param {any[]} members */
+  function sessionModelTotals(members) {
+    /** @type {Record<string, number>} */
+    const models = {};
+    for (const member of members) {
+      for (const [model, tokens] of Object.entries(member.models || {})) {
+        models[model] = (models[model] || 0) + Math.max(0, n(tokens));
+      }
+    }
+    return models;
+  }
+
   /**
    * Builds live and recent sessions for the selected period & device scope.
    *
@@ -1380,13 +1392,7 @@
         const mainMember = members[0];
         if (!mainMember) return null;
         const isSubagentGroup = grouped.subagentGroup === true;
-        /** @type {Record<string, number>} */
-        const aggModels = {};
-        for (const member of members) {
-          for (const [mKey, mVal] of Object.entries(member.models || {})) {
-            aggModels[mKey] = (aggModels[mKey] || 0) + Math.max(0, n(mVal));
-          }
-        }
+        const aggModels = sessionModelTotals(members);
         const groupModelLabel = String(
           grouped.modelLabel
           || (sessionRowsApi?.sessionModelLabel ? sessionRowsApi.sessionModelLabel({
@@ -2690,6 +2696,12 @@
             projectLabel: String(s.projectLabel || ''),
             latestModel: String(s.latestModel || ''),
             modelLabel: String(s.modelLabel || s.latestModel || ''),
+            // The card follows every run of the main conversation, even when
+            // branches fold. The hover label and token total cover the group.
+            mainModelLabel: s.subagentGroup ? sessionRowsApi.sessionModelLabel({
+              latestModel: s.latestModel,
+              models: sessionModelTotals(s.groupRows.filter((/** @type {any} */ row) => row.groupRole === 'main'))
+            }) : undefined,
             reasoningEffort: s.reasoningEffort,
             iconClass: String(s.iconClass || ''),
             color: String(s.color || '#6ab4f0'),
