@@ -31,7 +31,7 @@ export function surgeBaseline(days, date) {
 const dailyTotals = merged => [...merged].map(([date, day]) => ({ date, tokens: dayTokens(day) }));
 
 // merged: Map(date -> day) for the loaded months. changed: dates this upload altered.
-// total: the account's lifetime tokens. rewritten: { before, after } tokens of days over a week old on known devices.
+// total: the account's lifetime tokens. rewritten: { before, after } tokens for changed device days over a week old that already had a record.
 export async function reviewReasons({ merged, changed, rewritten, today, total, missingMonths, readMonth }) {
   const reasons = [];
   const history = dailyTotals(merged);
