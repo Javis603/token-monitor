@@ -574,6 +574,8 @@
     let failure = '';
     let confirming = /** @type {'' | 'signOut' | 'leave'} */ ('');
     let busy = false;
+    /** @type {Map<number, Promise<string>>} */
+    const pictures = new Map();
     /** @type {IntersectionObserver | null} */
     let moreObserver = null;
     /** @type {IntersectionObserver | null} */
@@ -657,40 +659,20 @@
       return svg;
     }
 
-    // A retained face owns its image. The main process shares the bytes across windows.
-    const requestedFaces = new WeakSet();
-    /** @param {Element} face @param {number} id */
-    async function loadAvatar(face, id) {
-      if (requestedFaces.has(face)) return;
-      requestedFaces.add(face);
-      const source = await api.leaderboard('avatar', id).catch(() => '');
-      if (!source) {
-        requestedFaces.delete(face);
-        return;
-      }
-      const image = document.createElement('img');
-      image.src = source;
-      image.alt = '';
-      face.replaceChildren(image);
-    }
-
-    // Include a couple of rows beyond the scrollport and the separate pinned row.
-    const avatarObserver = new IntersectionObserver((entries, observer) => {
-      for (const { target, isIntersecting } of entries) {
-        if (!isIntersecting || !els.panel.contains(target)) continue;
-        observer.unobserve(target);
-        void loadAvatar(target.children[0], data(target));
-      }
-    }, { rootMargin: '110px 0px', scrollMargin: '110px 0px' });
-
     /** @param {any} who @param {string} [size] */
     function avatar(who, size = '') {
       const face = h('span', '', (who.name || who.login || '?').slice(0, 1).toUpperCase());
       face.dataset.domIsland = `face-${who.id}`;
       const node = h('span', `leaderboard-avatar ${size}`, face);
       node.setAttribute('aria-hidden', 'true');
-      if (size) queueMicrotask(() => void loadAvatar(dom.resolve(face), who.id));
-      else data(node, who.id);
+      if (!pictures.has(who.id)) pictures.set(who.id, api.leaderboard('avatar', who.id).catch(() => ''));
+      void pictures.get(who.id)?.then(source => {
+        if (!source) return pictures.delete(who.id);
+        const image = document.createElement('img');
+        image.src = source;
+        image.alt = '';
+        face.replaceChildren(image);
+      });
       if (who.live) node.append(h('i', 'leaderboard-live'));
       return node;
     }
@@ -1190,9 +1172,6 @@
       fill(els.panel, h('div', 'leaderboard-tools', scopes, wide ? periods : order), holder, ...(pin ? [pin] : []));
       const list = dom.resolve(holder);
       dom.reconcileChildren(list, rows);
-      for (const node of els.panel.querySelectorAll('.leaderboard-avatar')) {
-        if (data(node) && !requestedFaces.has(node.children[0])) avatarObserver.observe(node);
-      }
       if (more) {
         moreObserver = new IntersectionObserver(entries => {
           if (boardVisible() && entries.some(entry => entry.isIntersecting)) void loadBoard({ more: true });
@@ -1873,7 +1852,6 @@
 
     function paint() {
       if (!shown) return;
-      avatarObserver.disconnect();
       moreObserver?.disconnect();
       moreObserver = null;
       stuckObserver?.disconnect();
@@ -1992,7 +1970,6 @@
         float?.close();
         page = 'board';
         boardScroll = 0;
-        avatarObserver.disconnect();
         moreObserver?.disconnect();
         stuckObserver?.disconnect();
         els.shell.classList.remove('leaderboard-subpage');

@@ -312,30 +312,15 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
   };
   const [panel, headline, tabs, shell] = ['main', 'header', 'nav', 'div'].map(document.createElement);
   const watched = [];
-  const avatars = new Map();
   global.IntersectionObserver = class {
     constructor(seen) { this.seen = seen; }
-    observe(node) {
-      if (node.classList.contains('leaderboard-avatar')) avatars.set(node, this);
-      else watched.push(this);
-    }
-    unobserve(node) { avatars.delete(node); }
-    disconnect() {
-      for (const [node, observer] of avatars) if (observer === this) avatars.delete(node);
-      const i = watched.indexOf(this);
-      if (i >= 0) watched.splice(i, 1);
-    }
+    observe() { watched.push(this); }
+    disconnect() { watched.splice(0); }
   };
   t.after(() => { delete global.IntersectionObserver; });
   const settle = () => new Promise(resolve => { setImmediate(resolve); });
   const place = index => ({ id: index + 1, login: `dev-${index + 1}`, name: '', rank: index + 1, tokens: 1000 - index, cost: 1, trend, tools: [] });
-  const page = { watched, avatars, pictures: [], respond, viewing: [], offsets: [], reads: [], saved: null, previews: 0, time: 1e6, language: 'en', document, panel, headline, tabs, settle,
-    async showAvatar(row) {
-      const target = row.querySelector('.leaderboard-avatar');
-      const observer = avatars.get(target);
-      observer.seen([{ target, isIntersecting: true }], observer);
-      await settle();
-    },
+  const page = { watched, pictures: [], respond, viewing: [], offsets: [], reads: [], saved: null, previews: 0, time: 1e6, language: 'en', document, panel, headline, tabs, settle,
     rows: () => panel.querySelector('.leaderboard-list').children.filter(node => node.classList.contains('leaderboard-row')),
     scrollTo(top) { panel.querySelector('.leaderboard-list').scrollTop = top; },
     async scrollOn() { page.scrollTo(500); watched[0].seen([{ isIntersecting: true }]); await settle(); } };
@@ -391,24 +376,21 @@ test('only changes in actual leaderboard visibility reach the upload scheduler',
   assert.deepEqual(page.viewing, [true, false, true, false]);
 });
 
-test('only nearby pictures load, including the pinned rank after reopening', async t => {
+test('each ranking page loads all its pictures before scrolling and reuses the pinned picture', async t => {
   const page = await openBoard(t, { me: 80 });
-  assert.deepEqual(page.pictures, []);
-  await page.showAvatar(page.rows()[0]);
-  assert.deepEqual(page.pictures, [1]);
-  page.view.hide();
-  assert.equal(page.avatars.size, 0);
-  page.view.show();
-  await page.settle();
-  await page.showAvatar(page.panel.querySelector('.leaderboard-pin'));
-  await page.showAvatar(page.rows()[20]);
-  assert.deepEqual(page.pictures, [1, 80, 21]);
+  assert.equal(page.rows().length, 50);
+  assert.ok(page.rows().every(row => row.querySelector('img')));
+  assert.ok(page.panel.querySelector('.leaderboard-pin img'));
+  assert.equal(page.pictures.length, 51);
+  await page.scrollOn();
+  assert.equal(page.rows().length, 100);
+  assert.ok(page.rows().every(row => row.querySelector('img')));
+  assert.deepEqual(page.pictures.toSorted((a, b) => a - b), Array.from({ length: 100 }, (_, i) => i + 1));
 });
 
 test('a longer list keeps its rows and pictures, and does not end where someone left', async (t) => {
   const page = await openBoard(t, { gone: [10, 60] });
   const [first] = page.rows();
-  await page.showAvatar(first);
   const picture = first.querySelector('img');
   assert.ok(picture);
   await page.scrollOn();
@@ -800,7 +782,7 @@ test('the profile request and follow button stay with the id on the selected row
   page.rows()[2].fire('click');
   await page.settle();
   assert.equal(page.requested, 3);
-  assert.deepEqual(page.pictures, [3], 'the profile picture loads once without scrolling');
+  assert.equal(page.pictures.filter(id => id === 3).length, 1, 'the profile reuses the row picture');
   assert.ok(page.panel.querySelector('.leaderboard-identity img'));
   assert.equal(page.panel.querySelector('.leaderboard-who').textContent, 'Alex@renamed');
   page.panel.querySelector('.leaderboard-github').fire('click');
