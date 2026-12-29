@@ -2104,12 +2104,22 @@ test('reopening Join during Retry receives readiness even if the old scan reject
   await page.settle();
   page.preview = () => [{ source: 'laptop', local: true, name: 'Laptop', included: true, tokens: 0, cost: 0, daily: [], modelNames: {} }];
   push('ready');
+  await page.settle();
+  const primary = () => page.panel.querySelector('.leaderboard-primary');
+  assert.match(page.panel.textContent, /Laptop/);
+  assert.equal(primary().disabled, false, 'the old scan is still pending');
+  assert.equal(page.joined, undefined);
+  const signIn = Promise.withResolvers();
+  page.join = () => signIn.promise;
+  primary().fire('click');
+  assert.equal(primary().disabled, true);
   scan.reject(new Error('old scan failed'));
   await page.settle();
-  assert.match(page.panel.textContent, /Laptop/);
+  assert.equal(primary().disabled, true, 'the old retry cannot release the new sign-in');
   assert.doesNotMatch(page.panel.textContent, /errorUnavailable/);
-  assert.equal(page.panel.querySelector('.leaderboard-primary').disabled, false);
-  assert.equal(page.joined, undefined);
+  signIn.resolve();
+  await page.settle();
+  assert.equal(primary().disabled, false);
 });
 
 test('a readiness change replaces a failed preview with the disabled history notice', async t => {

@@ -1754,12 +1754,16 @@
     }
 
     async function retryPreview() {
+      // The empty preview already disables Join. A scan must not lock a later visit.
       const asked = previews;
+      failure = '';
+      paint();
       if (status.history === 'loading') {
         const result = await api.scanFullUsage().catch(() => 'failed');
         if (asked !== previews) return;
         if (result !== 'done' && status.history === 'loading') {
           failure = 'periodRange.historyUnavailable';
+          paint();
           return;
         }
       }
@@ -1800,7 +1804,7 @@
         join.setAttribute('aria-busy', 'true');
         join.disabled = true;
       } else if (empty && failure !== 'leaderboard.noHistory') {
-        join = button('leaderboard-primary', t('leaderboard.retry'), () => void run(retryPreview));
+        join = button('leaderboard-primary', t('leaderboard.retry'), () => void retryPreview());
         join.disabled = busy;
       } else {
         join = button('leaderboard-primary', label, joinWithPreview, h('span', 'about-settings-github-mark'), label);
