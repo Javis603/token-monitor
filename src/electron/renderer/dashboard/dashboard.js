@@ -56,6 +56,8 @@ const els = {
   subscriptionsPane: document.getElementById('subscriptionsPane'),
   leaderboardPane: document.getElementById('leaderboardPane'),
   recapPane: document.getElementById('recapPane'),
+  heroBand: document.getElementById('dashHero'),
+  lowerCards: document.querySelectorAll('.dash-lower-band > .dash-glass-card'),
   heroActive: document.getElementById('dashHeroActive'),
   heroTokens: document.getElementById('dashHeroTokens'),
   heroApprox: document.getElementById('dashHeroApprox'),
@@ -139,6 +141,7 @@ contentBlurApi?.create?.({
   root: els.shell || els.body
 });
 
+const heightMotion = window.TokenMonitorDashboardHeightMotion.create(() => !document.hidden && !prefersReducedMotion(), els.stage);
 const PERIODS = ['today', 'yesterday', 'week', 'last7', 'last30', 'month', 'allTime'];
 const dashboardSettings = {
   popover: document.getElementById('dashSettings'),
@@ -726,10 +729,6 @@ function syncDashboardSettings(settings) {
     button.setAttribute('aria-pressed', String(selected));
     button.disabled = dashboardSettings.follow.checked || (selected && visible.length === 1);
   }
-  els.velocity?.classList.toggle('hidden', !dashboardSettings.velocity.checked);
-  els.quotasCard?.classList.toggle('hidden', !dashboardSettings.quotas.checked);
-  els.velocity?.parentElement?.classList.toggle('dash-band-single', !dashboardSettings.velocity.checked);
-  els.visualBand?.classList.toggle('dash-band-single', !dashboardSettings.quotas.checked);
 }
 
 function populateDashboardSettings() {
@@ -3139,9 +3138,6 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
   // links follow the moving ports for the length of that motion.
   let motionSnapshot = null;
   let sizes = null;
-  topologyMotion ??= topologyMotionApi.create({
-    root: els.topology, enabled: () => !prefersReducedMotion() && !document.hidden && state.motion !== 'none'
-  });
   const changed = patchDashboardMarkup(els.topology, `<div class="dash-topo-canvas${branched ? ' has-branches' : ''}" data-flow-mode="${flowMode}">`
     + `<svg class="dash-topo-links" data-dom-island aria-hidden="true"></svg>`
     + `<canvas class="dash-topo-beams" data-dom-island aria-hidden="true"></canvas>`
@@ -3189,6 +3185,7 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
   if (topologyLayoutFrame) cancelAnimationFrame(topologyLayoutFrame);
   const layoutFrame = () => {
     topologyLayoutFrame = 0;
+    if (state.stageView !== 'flow') return;
     layoutTopologyLinks(graph);
     // Ports are measured with their card's transform, so re-laying out each
     // frame keeps the links attached while the cards slide.
@@ -3329,6 +3326,39 @@ function setHeatmapMarkup(markup) {
 }
 
 function renderActivity(overview, cardRateSamples) {
+  const velocity = state.settings.dashboardShowVelocity !== false;
+  const quotas = state.settings.dashboardShowQuotas !== false;
+  const previous = els.activityCol?.dataset.stage;
+  const updating = previous && lastRenderedTab === 'activity';
+  // Stacked cards fold away with their row gap. Side-by-side cards resize
+  // together, so measure the entire row when its column count changes.
+  const stacked = window.matchMedia('(max-width: 960px)').matches;
+  const layout = [stacked ? els.heroBand.firstElementChild : els.heroBand, els.cards, ...els.lowerCards];
+  const hadQuotas = !els.visualBand.classList.contains('dash-band-single');
+  if (stacked && quotas && hadQuotas) layout.push(els.quotasCard);
+  if (!stacked && quotas !== hadQuotas) layout.push(els.visualBand);
+  const settle = updating ? heightMotion.capture(...layout) : null;
+  const fold = { animate: stacked && Boolean(settle), timing: heightMotion.timing };
+  window.TokenMonitorSubscriptionUi.reveal(els.velocity, velocity, fold);
+  window.TokenMonitorSubscriptionUi.reveal(els.quotasCard, quotas, fold);
+  els.heroBand.classList.toggle('dash-band-single', !velocity);
+  els.visualBand.classList.toggle('dash-band-single', !quotas);
+
+  topologyMotion ??= topologyMotionApi.create({
+    root: els.topology, frame: els.activityCol,
+    enabled: () => !prefersReducedMotion() && !document.hidden && state.motion !== 'none'
+  });
+  const switching = updating && previous !== state.stageView;
+  const height = switching ? topologyMotion.captureHeight() : 0;
+  renderActivityStage(overview, cardRateSamples);
+  if (height) topologyMotion.playHeight(height);
+  // Live Flow measures its own cards before their individual animations start.
+  else if (updating && state.stageView !== 'flow') topologyMotion.reconcileHeight();
+  renderActivitySummary(overview);
+  settle?.();
+}
+
+function renderActivityStage(overview, cardRateSamples) {
   const isFlow = state.stageView === 'flow';
   const flowRevealed = isFlow && (lastRenderedTab === 'trends' || Boolean(els.topology?.classList.contains('hidden')));
   els.activityCol?.setAttribute('data-stage', state.stageView);
@@ -3528,7 +3558,9 @@ function renderActivity(overview, cardRateSamples) {
       animateHeatmapEntry();
     }
   }
+}
 
+function renderActivitySummary(overview) {
   const summary = overview?.scopedHistory?.summary || {};
   const cards = charts.statsCards(summary);
   const LABELS = {
@@ -4816,6 +4848,7 @@ function getDashboardSubscriptions() {
     // The spend chart draws with the Trends chart's builders and moves the way
     // it does between ranges; the tooltip is the Dashboard's own.
     charts,
+    heightMotion,
     chartMotion: {
       patch: patchDashboardMarkup,
       capture: captureGeometry,
@@ -5077,6 +5110,7 @@ function renderNow() {
     if (typeof recapController !== 'undefined') recapController?.setActive?.(false);
     heatmapMotionGeneration += 1;
     els.heatmap.classList.remove('is-motion-pending');
+    const settle = lastRenderedTab === 'trends' ? heightMotion.capture(els.chart.parentElement) : null;
     const history = trendHistory();
     const selection = state.trendSelection[state.stackBy];
     renderTrendFilter(history);
@@ -5088,6 +5122,7 @@ function renderNow() {
       ? overview.dailyLedger
       : modelApi.buildDailyLedger(projected, state.stackBy);
     renderDailyLedger({ dailyLedger }, state.stackBy, selection);
+    settle?.();
   } else if (state.tab === 'recap') {
     heatmapMotionGeneration += 1;
     els.heatmap.classList.remove('is-motion-pending');

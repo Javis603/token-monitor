@@ -484,8 +484,8 @@
     return button.classList.contains('is-record') ? 1 : 0;
   }
 
-  // Shows or hides a block by easing its height on the accordion timing used
-  // across the app (250 ms, standard curve), instead of cutting. The `.hidden`
+  // The Dashboard supplies its card timing. Other callers use the standard
+  // accordion timing (250 ms, standard curve). The `.hidden`
   // class stays the source of truth; a reversal mid-way starts from where the
   // block is. Inside a flex or grid column the parent's gap opens with it.
   //
@@ -496,7 +496,8 @@
   // on screen when asked, before rows are moved out of it. A block being shown
   // loses `.hidden` at once, so it can take focus straight away.
   const reveals = new WeakMap();
-  function reveal(node, show, { animate = true } = {}) {
+  const accordionTiming = { duration: 250, easing: 'cubic-bezier(0.4, 0, 0.2, 1)' };
+  function reveal(node, show, { animate = true, timing = accordionTiming } = {}) {
     const running = reveals.get(node);
     const visible = running ? running.show : !node.classList.contains('hidden');
     if (visible === show) return;
@@ -518,7 +519,7 @@
       ? { height: `${node.getBoundingClientRect().height}px`, opacity: style.opacity, marginTop: style.marginTop, marginBottom: style.marginBottom, paddingTop: style.paddingTop, paddingBottom: style.paddingBottom, borderTopWidth: style.borderTopWidth, borderBottomWidth: style.borderBottomWidth }
       : null;
     running?.animation.cancel();
-    const entry = { show, from, wasVisible: !node.classList.contains('hidden'), animation: null };
+    const entry = { show, from, timing, wasVisible: !node.classList.contains('hidden'), animation: null };
     if (show) node.classList.remove('hidden');
     reveals.set(node, entry);
     queueMicrotask(() => playReveal(node, entry, window));
@@ -558,8 +559,7 @@
     const closed = { ...frame, ...closedBox, height: '0px', opacity: 0, marginTop: `${margin - gapAbove}px`, marginBottom: `${marginBottom - gapBelow}px` };
     const open = { ...frame, ...openBox, height: `${node.getBoundingClientRect().height}px`, opacity: 1, marginTop: `${margin}px`, marginBottom: `${marginBottom}px` };
     const animation = node.animate([{ ...(show ? closed : open), ...from }, show ? open : closed], {
-      duration: 250,
-      easing: 'cubic-bezier(0.4, 0, 0.2, 1)',
+      ...entry.timing,
       fill: 'forwards'
     });
     entry.animation = animation;
