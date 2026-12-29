@@ -186,7 +186,7 @@ const everyTool = () => ({ ...state, view: "tools" });
 const hasTrend = () => state.view === "people" && view.hasRankTrend(state.period);
 const placeKey = (of = state, id = me()) => `${of.period}|${of.sort}|${id}`;
 
-async function fetchList({ view, period, sort, scope }, offset, refresh, signal, id, includeRank, includeTools) {
+async function fetchList({ view, period, sort, scope }, offset, refresh, signal, id, includeRank, includeTools, limit) {
   const fresh = refresh ? "&refresh=1" : "";
   if (view !== "people") return { ...await get(`/v1/${view}?period=${period}${fresh}`, signal), done: true };
   const place = `period=${period}&sort=${sort}${fresh}`;
@@ -197,7 +197,7 @@ async function fetchList({ view, period, sort, scope }, offset, refresh, signal,
   }
   if (scope === "near") return { ...await fetchNearby({ period, sort }, id, { refresh, full: true, signal }), done: true };
   const around = includeRank && id ? `&around=${id}` : "";
-  const extras = around + (includeTools ? "&tools=1" : "");
+  const extras = around + (includeTools ? "&tools=1" : "") + (limit ? `&limit=${limit}` : "");
   const board = await leaderboardRead.readBoard(`/v1/board?${place}&offset=${offset}`, extras, signal, get);
   // Counted in places, because someone who just left the ranking is missing from the rows.
   const end = offset + PAGE_SIZE;
@@ -276,10 +276,10 @@ async function loadList({ more = false, of = state, force = false } = {}) {
     const startedAt = Date.now();
     const toolsKey = listKey({ ...of, view: "tools" });
     const tools = lists.get(toolsKey);
-    const includeTools = offsets && key === listKey() && !more && !fresh && !tools?.loading && (!tools?.rows || startedAt - tools.at >= MIX_FRESH_MS);
+    const includeTools = offsets && !more && !fresh && !tools?.loading && (!tools?.rows || startedAt - tools.at >= MIX_FRESH_MS);
     if (includeTools) entry.loading = "withTools";
     const { board: next, refreshed } = await view.readBoardPage(entry, { more, force, offsets: needed, visible: offsets, reader: needsRank() ? id : 0 },
-      (offset, refresh, includeRank) => fetchList(of, offset, refresh, signal, id, includeRank && !fresh && needsRank(), includeTools && offset === needed?.[0]));
+      (offset, refresh, includeRank, limit) => fetchList(of, offset, refresh, signal, id, includeRank && !fresh && needsRank(), includeTools && offset === needed?.[0], limit));
     force = refreshed;
     if (lists.get(key) !== entry) return;
     const mix = next.toolMix;
@@ -300,8 +300,8 @@ async function loadList({ more = false, of = state, force = false } = {}) {
     }
     // A retired list can still hold an empty page map. Only All is paginated.
     if (!offsets) delete entry.pages;
-    // A same-version refresh can omit a neighbourhood whose visibility has changed.
-    Object.assign(entry, next, { around: next.around });
+    // A refresh can omit a neighbourhood or return a rank miss without totals.
+    Object.assign(entry, next, { around: next.around, tokens: next.tokens, cost: next.cost });
     if (entry.pages && entry.pages.size * PAGE_SIZE < entry.end) checkViewport();
   } catch {
     if (lists.get(key) !== entry) return;
@@ -463,12 +463,26 @@ const { resume: resumeBoard, schedule: scheduleRefresh, stop: stopRefresh, check
   else refreshBoard();
 }, fillVisible);
 
+// Nearby and Following also carry the totals for the entire publication.
+// Never use their rows as an All page.
+function scopeTotals() {
+  if (state.view !== "people" || state.scope === "all") return;
+  const list = lists.get(listKey());
+  if (view.hasRanking(list) && !list.failed && list.version != null
+    && list.people != null && list.tokens != null && list.cost != null) return list;
+}
+
 function refreshBoard() {
   if (state.user || document.hidden) return stopRefresh();
   scheduleRefresh();
   const key = listKey();
-  void loadList();
-  if (key !== listKey(everyone())) void loadList({ of: everyone() });
+  const reuse = scopeTotals();
+  const reading = loadList();
+  if (reuse) {
+    void reading.then(() => {
+      if (key === listKey() && !document.hidden && !state.user && !scopeTotals()) void loadList({ of: everyone() });
+    });
+  } else if (key !== listKey(everyone())) void loadList({ of: everyone() });
   if (key !== listKey(everyTool()) && lists.get(listKey(everyone()))?.loading !== "withTools") {
     void loadList({ of: everyTool() });
   }
@@ -581,7 +595,7 @@ const unavailable = (retry) => h("div", { class: "lb-empty" }, h("p", {}, app("l
 /** What everyone used in this period. The last totals stay until the next ones arrive. */
 function paintTotals() {
   paintTools();
-  const ranking = lists.get(listKey(everyone()));
+  const ranking = scopeTotals() || lists.get(listKey(everyone()));
   if (ranking?.rows && !view.hasRanking(ranking)) return;
   const holder = byId("lbTotals");
   holder.classList.toggle("is-loading", !ranking?.rows && !ranking?.failed);

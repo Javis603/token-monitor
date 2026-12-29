@@ -3,7 +3,7 @@ import { handleMe } from './account.js';
 import { accountPage, exchangeCode, gitHubCallback, joinedPage, loginPage, requireKey, signOut, webSignIn } from './auth.js';
 import { BOARD_FORMAT, PUBLIC_TAG, rebuildBoards } from './boards.js';
 import { deskPage } from './desk.js';
-import { HttpError, errorResponse, json, networkOf } from './http.js';
+import { HttpError, bearer, errorResponse, json, networkOf, sha256 } from './http.js';
 import { reportHeld } from './notify.js';
 import { loadPrices, modelNames, updatePrices } from './prices.js';
 import { getBoard, getMix, getPeople, getPerson, githubProfile, search } from './public.js';
@@ -105,9 +105,25 @@ async function withinLimit(request, env) {
   return success;
 }
 
-async function answer(request, env, ctx) {
+// Keep cron and the upgrade route on the same rollout switch.
+const socketsEnabled = env => env.RANKINGS && env.RANKING_SOCKET === '1';
+
+export async function answer(request, env, ctx) {
   try {
     if (!await withinLimit(request, env)) throw new HttpError(429, 'too_often', { retryAfter: 60 });
+    if (socketsEnabled(env) && request.method === 'GET' && request.headers.get('upgrade')?.toLowerCase() === 'websocket'
+      && new URL(request.url).pathname === '/v1/socket'
+      && (!env.SITE_URL || new URL(request.url).origin !== new URL(env.SITE_URL).origin)) {
+      // Only accept a desktop with a current key. Upgrading must not activate
+      // pending device choices. Each private call rechecks the key as usual.
+      const key = bearer(request);
+      if (!key || !await env.LEADERBOARD.prepare('SELECT 1 FROM keys WHERE hash = ?').bind(await sha256(key)).first()) {
+        throw new HttpError(401, 'signed_out');
+      }
+      const headers = new Headers(request.headers);
+      headers.delete('authorization');
+      return env.RANKINGS.getByName('public').fetch(new Request(request, { headers }));
+    }
     return await route(request, env, ctx, Date.now());
   } catch (error) {
     return errorResponse(error);
@@ -124,7 +140,7 @@ export default {
       ctx.waitUntil(updatePrices(env.LEADERBOARD, Date.now()));
       return;
     }
-    ctx.waitUntil(rebuildBoards(env, Date.now()));
+    ctx.waitUntil(socketsEnabled(env) ? env.RANKINGS.getByName('public').publish() : rebuildBoards(env, Date.now()));
     ctx.waitUntil(reportHeld(env));
   }
 };

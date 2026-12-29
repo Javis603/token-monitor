@@ -431,6 +431,28 @@ test('one deep refresh replaces the visible block and the off-page pin together'
   assert.match(page.rows()[200].textContent, /dev-201/);
 });
 
+test('a two-block refresh only bundles a rank missing from both visible blocks', async t => {
+  for (const me of [51, 101, 125, 300]) {
+    const page = await openBoard(t, { me, people: 400 });
+    await page.scrollOn();
+    await page.scrollOn();
+    page.scrollTo(96 * 44);
+    const requests = [];
+    page.respond = ({ query, place }) => {
+      requests.push([query.scope, query.offset, query.includeRank, query.limit]);
+      const rows = Array.from({ length: query.limit }, (_, i) => place(query.offset + i));
+      const around = query.includeRank ? { id: me, version: 3, rows: [place(me - 2), place(me - 1)] } : undefined;
+      return { version: 3, people: 400, builtAt: page.time, rows, around, limit: query.limit };
+    };
+    await page.view.refresh();
+    assert.deepEqual(requests, [['all', 50, me === 51 || me === 300, 100]]);
+    assert.match(page.rows()[149].textContent, /dev-150/);
+    assert.match(page.headline.textContent, new RegExp(`leaderboard.gap .* ${me - 1}$`));
+    assert.equal(page.panel.querySelector('.leaderboard-list').scrollTop, 96 * 44);
+    page.view.hide();
+  }
+});
+
 test('the off-page pin keeps its space without mixing publications while a missing block loads', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const page = await openBoard(t, { people: 400, me: 200 });
@@ -1419,6 +1441,29 @@ test('a visible first page checks every five minutes and stops on tray hide or l
   assert.equal(page.reads.length, 4);
 });
 
+test('a publication signal brings the upload check forward once and leaves hidden views alone', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 2 });
+  const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
+  await tick(10_000);
+  const upload = { available: true, phase: 'joined', id: 2, status: 'ok', lastUploadAt: page.time, excluded: [] };
+  page.push(upload);
+  await tick(2_000);
+  assert.equal(page.reads.length, 1);
+  page.push({ ...upload, published: true });
+  await page.settle();
+  assert.equal(page.reads.length, 2);
+  assert.deepEqual(page.reads.at(-1), ['all', true]);
+  page.push({ ...upload, published: true });
+  await tick(70_000);
+  assert.equal(page.reads.length, 2, 'the timer and a duplicate signal do not repeat the read');
+  page.push({ ...upload, lastUploadAt: page.time });
+  page.view.hide();
+  page.push({ ...upload, lastUploadAt: page.time, published: true });
+  await tick(300_000);
+  assert.equal(page.reads.length, 2);
+});
+
 test('an upload just before the periodic check replaces it with a single post-publication read', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const page = await openBoard(t, { me: 2 });
@@ -1554,6 +1599,8 @@ for (const trigger of ['return', 'upload']) {
     if (trigger === 'upload') page.push({ available: true, phase: 'joined', id: 2, status: 'ok', lastUploadAt: page.time, excluded: [] });
     await tick(9_000);
     const first = service.board({ period: 'month', sort: 'tokens' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(urls.length, 1);
     // The Worker removes dev-1 and purges its cache while the first response is in flight.
     page.respond = async ({ rows, query }) => {
       const result = await service.board(query);

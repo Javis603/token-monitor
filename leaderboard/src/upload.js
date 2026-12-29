@@ -80,7 +80,7 @@ async function store(db, key, upload, now) {
   const readMonths = selected => db.prepare(`SELECT source, month, data FROM usage
     WHERE account_id = ? AND month IN (SELECT value FROM json_each(?))`).bind(key.account_id, JSON.stringify([...selected]));
   const catalogue = priceQuery(db);
-  const [accounts, keys, prices, { results }, { results: devices }] = await db.batch([
+  const [accounts, keys, prices, { results }, { results: [storage] }] = await db.batch([
     db.prepare(`SELECT id, rev, price_rev, status, reasons, cleared, by_month, all_time, upload_log, uploads_day, uploads_n, show_live, left_out,
       (SELECT value FROM meta WHERE key = 'interval') AS interval
       FROM accounts WHERE id = ?`).bind(key.account_id),
@@ -88,7 +88,10 @@ async function store(db, key, upload, now) {
     db.prepare("SELECT hash, source FROM keys WHERE account_id = ? AND choice = ''").bind(key.account_id),
     catalogue.statement,
     readMonths(months),
-    db.prepare('SELECT source, sum(length(data)) AS chars FROM usage WHERE account_id = ? GROUP BY source').bind(key.account_id)
+    // Validated usage JSON is ASCII. Count bytes from SQLite's record headers
+    // and deduplicate only device IDs, without sorting historical payloads.
+    db.prepare(`SELECT total(octet_length(data)) AS chars, json_group_array(DISTINCT source) AS devices
+      FROM usage WHERE account_id = ?`).bind(key.account_id)
   ]);
   const account = accounts.results[0];
   const own = keys.results.find(row => row.hash === key.hash)?.source;
@@ -148,9 +151,11 @@ async function store(db, key, upload, now) {
   log.push([now, tag, changedDates.size, growth]);
 
   const written = [...changedRows].map(({ source, month, data }) => ({ source, month, text: JSON.stringify(data) }));
-  const stored = devices.reduce((sum, device) => sum + device.chars, 0) + written.reduce((sum, row) => sum + row.text.length, 0)
+  const stored = storage.chars + written.reduce((sum, row) => sum + row.text.length, 0)
     - results.reduce((sum, row) => sum + (written.some(next => next.source === row.source && next.month === row.month) ? row.data.length : 0), 0);
-  if (stored > MAX_STORED_CHARS || new Set([...devices, ...written].map(row => row.source)).size > MAX_SOURCES) {
+  const devices = new Set(JSON.parse(storage.devices));
+  for (const row of written) devices.add(row.source);
+  if (stored > MAX_STORED_CHARS || devices.size > MAX_SOURCES) {
     throw new HttpError(413, 'account_full');
   }
 

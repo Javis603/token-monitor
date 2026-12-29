@@ -56,9 +56,9 @@ const LOCATIONS = `wanted AS MATERIALIZED (
     FROM slots JOIN boards USING (key) WHERE sort = ?2
   )`;
 
-function indexedQuery(db, period, sort, ids, select) {
+function indexedQuery(db, period, sort, ids, select, ...args) {
   return db.prepare(`SELECT * FROM (WITH positions AS (${POSITIONS}), ${LOCATIONS} ${select})`)
-    .bind(`${period}:*`, sort, JSON.stringify(ids), rankSlot(sort, period), period, BOARD_FORMAT);
+    .bind(`${period}:*`, sort, JSON.stringify(ids), rankSlot(sort, period), period, BOARD_FORMAT, ...args);
 }
 
 // A Nearby read needs at most seven places, even when a part has 1,000.
@@ -70,14 +70,19 @@ const NEAR_ROWS = Array.from({ length: NEAR * 2 + 1 }, (_, i) => {
   return `CASE WHEN ${slot} BETWEEN 0 AND p.n - 1 THEN json_extract(b.data, ${paths.join(', ')}) END`;
 }).join(', ');
 
-function boardQuery(db, period, sort, offset, near) {
-  if (near) return indexedQuery(db, period, sort, [near], `SELECT p.*, target,
-      json_array(${NEAR_ROWS}) AS nearby
-    FROM positions p JOIN boards b ON b.key = p.key AND b.sort = ?2
-    CROSS JOIN (SELECT (SELECT start + place FROM locations JOIN positions USING (key)) AS target) ORDER BY p.start`);
-  const data = offset === 0 ? "coalesce(json_extract(b.data, '$.front'), b.data)" : 'b.data';
-  return db.prepare(`SELECT p.*, CASE WHEN p.start + p.n > ?3 AND p.start < ?3 + ${PAGE} THEN ${data} END AS data
-    FROM (${POSITIONS}) p JOIN boards b ON b.key = p.key AND b.sort = ?2 ORDER BY p.start`)
+function boardQuery(db, period, sort, offset, id, limit) {
+  // Page and pin share the same part positions and totals. Only fetch the
+  // JSON for parts that overlap the page or the seven neighbouring places.
+  const start = id ? '?7' : '?3';
+  const data = offset === 0 && limit === PAGE ? "coalesce(json_extract(b.data, '$.front'), b.data)" : 'b.data';
+  const page = `CASE WHEN p.start + p.n > ${start} AND p.start < ${start} + ${limit}
+    THEN (SELECT ${data} FROM boards b WHERE b.key = p.key AND b.sort = ?2) END AS data`;
+  if (id) return indexedQuery(db, period, sort, [id], `SELECT p.*, ${page}, target,
+      CASE WHEN target + ${NEAR} >= p.start AND target - ${NEAR} < p.start + p.n
+        THEN (SELECT json_array(${NEAR_ROWS}) FROM boards b WHERE b.key = p.key AND b.sort = ?2) END AS nearby
+    FROM positions p
+    CROSS JOIN (SELECT (SELECT start + place FROM locations JOIN positions USING (key)) AS target) ORDER BY p.start`, offset);
+  return db.prepare(`SELECT p.*, ${page} FROM (${POSITIONS}) p ORDER BY p.start`)
     .bind(`${period}:*`, sort, offset);
 }
 
@@ -192,6 +197,7 @@ const BY_ID = "FROM accounts WHERE id = ? AND status = 'ok'";
 
 function nearbyRows(parts) {
   return parts.flatMap(part => {
+    if (!part.nearby) return [];
     const start = Math.max(part.start, part.target - NEAR);
     return JSON.parse(part.nearby).filter(Boolean).map(([id, ...stats], i) => ({ id, ...figures(start + i + 1, stats) }));
   });
@@ -206,18 +212,21 @@ export async function getBoard(url, db, now) {
   const value = url.searchParams.get(near ? 'near' : 'around');
   const id = value === null ? null : Number(value);
   if (value !== null && (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(id))) throw new HttpError(400, 'invalid_near');
-  const queries = [boardQuery(db, period, sort, offset, near ? id : null)];
-  if (!near && id) queries.push(boardQuery(db, period, sort, offset, id));
+  // A viewport can span two adjacent blocks. Keep the public default at 50
+  // and never interpolate an untrusted limit into the query.
+  const limit = !near && url.searchParams.get('limit') === String(2 * PAGE) ? 2 * PAGE : PAGE;
+  const queries = [boardQuery(db, period, sort, near ? null : offset, id, limit)];
   const tools = url.searchParams.get('tools') === '1';
   if (tools) queries.push(mixQuery(db, period, 'tools'));
   const { version, boards } = await readRankings(db, queries);
   const mix = tools ? mixResult(period, boards.pop()[0]) : undefined;
-  const [parts, extra] = boards;
+  const [parts] = boards;
+  const extra = !near && id;
   if (!parts.length) return { period, sort, builtAt: null, version: 0, people: 0, rows: [] };
-  const selected = near ? nearbyRows(parts) : selectRows(parts, { first: offset, end: offset + PAGE });
+  const selected = near ? nearbyRows(parts) : selectRows(parts, { first: offset, end: offset + limit });
   // One visibility check for the page and its optional pin. Split by ID
   // after filtering, since hidden accounts can leave gaps in either list.
-  const neighbours = extra ? nearbyRows(extra) : [];
+  const neighbours = extra ? nearbyRows(parts) : [];
   const visible = await hydrate(db, neighbours.length ? selected.concat(neighbours) : selected, { period, sort }, now);
   const byId = extra && new Map(visible.map(row => [row.id, row]));
   const project = list => list.map(row => byId.get(row.id)).filter(Boolean);
@@ -230,10 +239,10 @@ export async function getBoard(url, db, now) {
   let around;
   if (extra) {
     const nearby = project(neighbours);
-    if (extra[0].target === null || nearby.some(row => row.id === id)) around = { id, version, rows: nearby };
+    if (parts[0].target === null || nearby.some(row => row.id === id)) around = { id, version, rows: nearby };
   }
   return {
-    period, sort, ...publication, ...(around && { around }), ...(mix && { toolMix: mix, servedAt: Date.now() }),
+    period, sort, ...publication, ...(limit > PAGE && { limit }), ...(around && { around }), ...(mix && { toolMix: mix, servedAt: Date.now() }),
     tokens: sum(parts, 'tokens'), cost: dollars(sum(parts, 'cost')), rows
   };
 }
