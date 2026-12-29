@@ -23,8 +23,9 @@ test('missing sensor channels and disabled CPU energy do not become zero watts',
     gpuTemp:null, cpuPower:null, gpuPower:1.4});
 });
 
-test('Windows release adds the edition and full build that reg.exe reports', () => {
-  const { windowsRelease } = require('../../src/electron/systemMonitor/device.mts');
+test('Windows device details use one asynchronous registry query for the release and full build', async t => {
+  const { systemRelease } = require('../../src/electron/systemMonitor/device.mts');
+  const host = t.mock.method(require('../../src/shared/osVersion'), 'hostOsInfo', () => ({}));
   const output = [
     'HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion',
     '    ProductName    REG_SZ    Windows 10 Pro',
@@ -32,12 +33,27 @@ test('Windows release adds the edition and full build that reg.exe reports', () 
     '    UBR    REG_DWORD    0x1c76',
     '    DisplayVersion    REG_SZ    26H2'
   ].join('\r\n');
-  assert.deepEqual(windowsRelease(output, 'Windows 11', '26H2'), {system:'Windows 11 Pro 26H2', build:'26300.7286'});
-  const server = '    ProductName    REG_SZ    Windows Server 2022 Datacenter';
-  assert.equal(windowsRelease(server, 'Windows Server 2022', '').system, 'Windows Server 2022 Datacenter');
-  assert.equal(windowsRelease(output, 'Windows 11 Pro', '').system, 'Windows 11 Pro');
-  assert.deepEqual(windowsRelease('', 'Windows 11', ''), {system:'Windows 11', build:undefined});
-  assert.equal(windowsRelease('    CurrentBuildNumber    REG_SZ    22631', 'Windows 11', '').build, '22631');
+  const run = t.mock.fn(async () => ({stdout: output}));
+  assert.deepEqual(await systemRelease('win32', run), {system:'Windows 11 Pro 26H2', build:'26300.7286'});
+  assert.equal(run.mock.callCount(), 1);
+  assert.equal(host.mock.callCount(), 0);
+});
+
+test('Windows device details keep Server editions and fall back to the OS build on query failure', async t => {
+  const { systemRelease } = require('../../src/electron/systemMonitor/device.mts');
+  t.mock.method(require('node:os'), 'release', () => '10.0.26100');
+  const stdout = [
+    '    ProductName    REG_SZ    Windows Server 2022 Datacenter',
+    '    DisplayVersion    REG_SZ    21H2',
+    '    CurrentBuildNumber    REG_SZ    20348'
+  ].join('\r\n');
+  assert.deepEqual(await systemRelease('win32', async () => ({stdout})),
+    {system:'Windows Server 2022 Datacenter 21H2', build:'20348'});
+  const generic = '    ProductName    REG_SZ    Windows\r\n    DisplayVersion    REG_SZ    24H2';
+  assert.equal((await systemRelease('win32', async () => ({stdout: generic}))).system, 'Windows 24H2');
+  const unavailable = t.mock.fn(async () => { throw Error('registry unavailable'); });
+  assert.deepEqual(await systemRelease('win32', unavailable), {system:'Windows build 26100', build:undefined});
+  assert.equal(unavailable.mock.callCount(), 1);
 });
 
 test('Linux device details read the distribution asynchronously with the vendor fallback', async t => {

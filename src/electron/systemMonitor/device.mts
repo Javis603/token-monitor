@@ -5,7 +5,8 @@ import { statfs } from 'node:fs/promises';
 import osVersion from '../../shared/osVersion.js';
 import { linuxAdapters, windowsAdapters, type Adapter } from './gpuAdapters.mts';
 
-const run = promisify(execFile);
+type ReleaseCommand = (file: string, args: string[], options: { timeout: number; windowsHide?: boolean }) => Promise<{ stdout: string }>;
+const run: ReleaseCommand = promisify(execFile);
 
 type Graphics = {
   machineModelName?: string;
@@ -24,39 +25,22 @@ export function graphicsDetails(info: Graphics) {
   return { model, gpu };
 }
 
-// What the OS's own About page shows: edition and build on Windows, the build
-// on macOS, the kernel on Linux. hostOsInfo() is a shared contract, so its
-// name and version are only extended here.
-export async function systemRelease(platform = process.platform) {
+// Keep the Dashboard's extra release details out of the shared hostOsInfo contract.
+export async function systemRelease(platform = process.platform, command = run) {
+  if (platform === 'win32') {
+    const { name, version, edition, build } = await osVersion.readWindowsOsInfo(command);
+    const system = [name, edition && !name.endsWith(edition) ? edition : '', version].filter(Boolean).join(' ');
+    return { system, build };
+  }
   const {name, version} = platform === 'linux' ? await osVersion.readLinuxOsInfo() : osVersion.hostOsInfo();
   try {
-    if (platform === 'win32') {
-      const {stdout} = await run('reg.exe', ['query', 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'], {timeout: 2000, windowsHide: true});
-      return windowsRelease(stdout, name, version);
-    }
     if (platform === 'darwin') {
-      const {stdout} = await run('/usr/sbin/sysctl', ['-n', 'kern.osversion'], {timeout: 2000});
+      const {stdout} = await command('/usr/sbin/sysctl', ['-n', 'kern.osversion'], {timeout: 2000});
       return {system: [name, version].filter(Boolean).join(' '), build: stdout.trim() || undefined};
     }
   } catch { /* Fall back to the product name alone. */ }
   return {system: [name, version].filter(Boolean).join(' '),
     kernel: platform === 'linux' ? 'Linux ' + os.release() : undefined};
-}
-
-export function windowsRelease(output: string, name: string, version: string) {
-  const values: Record<string, string> = {};
-  for (const line of output.split(/\r?\n/)) {
-    const match = line.match(/^\s*(\S+)\s+REG_\w+\s+(.*?)\s*$/);
-    if (match) values[match[1].toLowerCase()] = match[2];
-  }
-  // ProductName can still say Windows 10 Pro on Windows 11. Keep only the edition.
-  const edition = values.productname?.replace(/^(Microsoft\s+)?Windows(\s+Server)?\s+[\d.]+\s*/i, '').trim();
-  const system = [name, edition && !name.endsWith(edition) ? edition : '', version].filter(Boolean).join(' ');
-  const ubr = values.ubr ? Number.parseInt(values.ubr, 16) : NaN;
-  const build = values.currentbuildnumber
-    ? values.currentbuildnumber + (Number.isFinite(ubr) ? '.' + ubr : '')
-    : undefined;
-  return { system, build };
 }
 
 async function adapters(platform = process.platform): Promise<Adapter[] | undefined> {

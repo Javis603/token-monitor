@@ -7,7 +7,7 @@ const os = require('node:os');
 const LINUX_RELEASE_FILES = ['/etc/os-release', '/usr/lib/os-release'];
 const MAX_OS_NAME_LENGTH = 64;
 const MAX_OS_VERSION_LENGTH = 128;
-const WINDOWS_CURRENT_VERSION_KEY = 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion';
+const WINDOWS_VERSION_ARGS = ['query', 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'];
 
 function normalizeOsName(value) {
   return String(value || '').trim().slice(0, MAX_OS_NAME_LENGTH);
@@ -57,13 +57,31 @@ function detectWindowsInfo(options) {
   const run = options.execFileSync || execFileSync;
   let values = Object.create(null);
   try {
-    values = registryValues(run('reg.exe', ['query', WINDOWS_CURRENT_VERSION_KEY], commandOptions()));
+    values = registryValues(run('reg.exe', WINDOWS_VERSION_ARGS, commandOptions()));
   } catch (_) {}
 
-  let release = '';
+  return windowsOsInfo(values, options);
+}
+
+async function readWindowsOsInfo(run) {
+  let values = Object.create(null);
   try {
-    release = normalizeOsVersion((options.release || os.release)());
+    const { stdout } = await run('reg.exe', WINDOWS_VERSION_ARGS, { timeout: 2000, windowsHide: true });
+    values = registryValues(stdout);
   } catch (_) {}
+
+  const { name, version } = windowsOsInfo(values);
+  // ProductName can still say Windows 10 Pro on Windows 11. Keep only the edition.
+  const edition = values.productname?.replace(/^(Microsoft\s+)?Windows(\s+Server)?\s+[\d.]+\s*/i, '').trim();
+  const ubr = Number.parseInt(values.ubr, 16);
+  const build = values.currentbuildnumber
+    ? values.currentbuildnumber + (Number.isFinite(ubr) ? '.' + ubr : '')
+    : undefined;
+  return { name, version, edition, build };
+}
+
+function windowsOsInfo(values, options = {}) {
+  const release = systemRelease(options);
   const releaseBuild = release.split('.')[2];
   const build = Number.parseInt(values.currentbuildnumber || values.currentbuild || releaseBuild, 10);
   const name = windowsProductName(values.productname, Number.isFinite(build) ? build : 0);
@@ -176,4 +194,4 @@ function hostOsInfo() {
   return cachedHostOsInfo;
 }
 
-module.exports = { detectOsInfo, hostOsInfo, readLinuxOsInfo, normalizeOsInfo, normalizeOsName, normalizeOsVersion };
+module.exports = { detectOsInfo, hostOsInfo, readLinuxOsInfo, readWindowsOsInfo, normalizeOsInfo, normalizeOsName, normalizeOsVersion };
