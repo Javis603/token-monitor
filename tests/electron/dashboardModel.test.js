@@ -1757,6 +1757,31 @@ test('Dashboard keeps reasoning effort on sessions and their Live Flow endpoints
   }
 });
 
+test('Live Flow counts models across main runs independently of visible subagent branches', () => {
+  const nowMs = Date.now();
+  const run = (sessionId, latestModel, extra) => ({
+    client: 'codex', sessionId, title: sessionId, projectLabel: 'Repo',
+    latestModel, models: { [latestModel]: 100 }, totalTokens: 100, ...extra
+  });
+  for (const idle of [false, true]) {
+    const time = nowMs - (idle ? 3_600_000 : 0);
+    const lastUsedAt = new Date(time).toISOString();
+    const sessions = {
+      'codex:old': run('old', 'earlier', { t3ThreadId: 'thread', lastUsedAt: new Date(time - 30000).toISOString() }),
+      'codex:main': run('main', 'current', { t3ThreadId: 'thread', lastUsedAt }),
+      'codex:child': run('child', 'helper', { parentSessionId: 'main', lastUsedAt, models: { helper: 90, earlier: 10 } })
+    };
+    const { topology } = model.buildScopedOverview({
+      nowMs, periodKey: 'today', stats: { localDeviceId: 'mac', periods: { today: { totalTokens: 300, sessions } } }
+    });
+    const [card] = model.buildTopologyFlowView(topology).endpoints;
+    assert.equal(card.branches, idle ? 0 : 1);
+    assert.equal(card.mainModelLabel, 'current +1');
+    assert.equal(card.modelLabel, 'current +2');
+    assert.equal(card.totalTokens, 300);
+  }
+});
+
 test('buildSessionList folds subagents, background reviews, and Grok Bot runs while preserving Fleet and Topology parity', () => {
   const now = Date.now();
   const nowIso = new Date(now).toISOString();

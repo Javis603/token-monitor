@@ -40,7 +40,7 @@ function explain(reason, days) {
   const [kind, detail] = reason.split(':');
   if (kind === 'total') return ['累計', `超過 ${compact(HIGH_TOTAL_TOKENS * Number(detail))}，只有極少數人會達到`];
   const when = shortDate(detail);
-  if (kind === 'rewrite') return [when, '這天的上傳令一星期前的舊紀錄增加超過一倍'];
+  if (kind === 'rewrite') return [when, '這次上傳改動了超過 7 天的舊紀錄，這些紀錄的合計用量超過原來的兩倍'];
   const { tokens, output } = days.find(day => day.date === detail) || { tokens: 0, output: 0 };
   if (kind === 'output') return [when, output > MAX_DAY_OUTPUT ? `輸出 ${compact(output)}，超過單日上限 ${compact(MAX_DAY_OUTPUT)}` : `輸出佔 ${percent(output, tokens || 1)}，一般遠低於一半`];
   if (kind === 'surge') {

@@ -300,7 +300,7 @@ const { createLocalArchivedSessionCounter } = require('./localArchivedSessionCou
 const { MIMO_PLATFORM_CONSOLE_URL } = require('../shared/providers/mimo/limits');
 
 const { deviceHistoryRevision, historyPreview, historyRevision } = require('../shared/history');
-const { completeHistorySource, resolveCompleteHistory, resolveCompleteHistoryWithDevices } = require('./historySource');
+const { completeHistorySource, resolveCompleteHistory, resolveCompleteHistoryWithDevices, resolveLeaderboardDevices, leaderboardHistoryState } = require('./historySource');
 const { fixedPeriodHistoryMeta } = require('./fixedPeriodHistory');
 const { readSessionDetailForPlatform, runSessionDetailWorker } = require('../shared/sessionDetailResolver');
 const { startDiscordRpc, stopDiscordRpc, updateDiscordRpc } = require('./discordRpc');
@@ -3309,6 +3309,7 @@ function activateDeviceRuntime(runtime, usageOptions) {
   usageRuntimeReconciler.setActiveKey(usageConfigFingerprint(usageOptions));
   drainPendingLimitInvalidations(runtime);
   drainPendingUsageClientRefreshes(runtime);
+  leaderboard?.historyChanged();
 }
 
 async function stopIcloudRuntime() {
@@ -3501,6 +3502,7 @@ function startSyncCollector() {
         syncUploadIntervalMs: syncUploadIntervalMs()
       };
       lastCollectedDevice = localDisplayRecord(visibleSummary);
+      leaderboard?.historyChanged();
       requestSyncDisplayStats({
         reason: 'local',
         at: new Date().toISOString(),
@@ -3567,6 +3569,7 @@ function startHostCollector() {
     enqueue(summary, revision, deferUpload) {
       seedInitialLimitProviders(summary);
       lastCollectedDevice = localDisplayRecord(summary);
+      leaderboard?.historyChanged();
       if (!embeddedHub) return;
       return uploads.enqueue(summary, revision, deferUpload);
     },
@@ -3711,6 +3714,20 @@ function historyResolverOptions() {
     localDevice: ownsUsageRuntime() ? (lastCollectedDevice || localDevice) : null,
     mode,
     secret
+  };
+}
+
+function leaderboardHistoryOptions() {
+  const options = historyResolverOptions();
+  // Display and archive consumers retain the previous collector's record across restarts.
+  if (!deviceRuntimeHandle?.hasCurrentUsage()) return { ...options, localDevice: null };
+  if (deviceRuntimeHandle.hasCurrentHistory()) return options;
+  // A successful empty scan may qualify this computer, never the previous collector's days.
+  if (!options.localDevice || options.localDevice !== lastCollectedDevice) return { ...options, localDevice: null };
+  return {
+    ...options,
+    localDevice: { ...options.localDevice, history: undefined },
+    historyScan: latestUsageHost?.getDiagnostics()
   };
 }
 
@@ -5975,6 +5992,8 @@ function startMode() {
   embeddedHubError = null;
   const source = settings.hubMode;
   sourceLifecycle.select(source === 'client' && !effectiveHubConfig().url ? 'local' : source);
+  // The old collector has stopped. A rename can skip both startup previews.
+  leaderboard?.historyChanged();
 }
 
 // Reconciled on every mode change, because switching into a hub adopts a
@@ -6036,7 +6055,12 @@ function applyUsageRuntimeForMode() {
     restartDeviceRuntimeForMode();
     return Boolean(deviceRuntimeHandle);
   }
-  return deviceRuntimeHandle.reconfigureUsage(usageConfigForMode()) === true;
+  try {
+    return deviceRuntimeHandle.reconfigureUsage(usageConfigForMode()) === true;
+  } finally {
+    // Even a rollback starts a fresh collector. Publish loading before its first record.
+    leaderboard?.historyChanged();
+  }
 }
 
 function reconfigureUsageRuntimeForMode() {
@@ -7714,6 +7738,8 @@ app.whenReady().then(() => {
   });
 
   desktopSubscriptions.registerIpc(ipcMain);
+  const isLeaderboardPage = event => [mainWindow, dashboardWindow].some(win =>
+    win && !win.isDestroyed() && event.senderFrame === win.webContents.mainFrame);
   leaderboard = connectLeaderboard({
     url: leaderboardUrl(process.env.TOKEN_MONITOR_LEADERBOARD_URL),
     onOpened: widgetInvites.leaderboardSeen,
@@ -7721,9 +7747,10 @@ app.whenReady().then(() => {
     openExternal: (url) => shell.openExternal(url), getCredentialStore: ensureCredentialStore,
     language: trayMenuLocale,
     localDeviceId: () => settings.deviceId,
-    loadDevices: async () => (await resolveCompleteHistoryWithDevices({ ...historyResolverOptions(), sessions: false })).deviceHistories,
+    historyState: () => leaderboardHistoryState(leaderboardHistoryOptions(), settings.deviceId),
+    loadDevices: () => resolveLeaderboardDevices(leaderboardHistoryOptions(), settings.deviceId),
     lookupPrice: lookupModelPricing,
-    isOwnPage: (event) => [mainWindow, dashboardWindow].some(win => win && !win.isDestroyed() && event.senderFrame === win.webContents.mainFrame),
+    isOwnPage: isLeaderboardPage,
     push: (status) => {
       sendMainWindowEvent('leaderboard:push', status);
       if (dashboardWindow && !dashboardWindow.isDestroyed()) sendWhenRendererReady(dashboardWindow.webContents, 'leaderboard:push', status);
@@ -8131,6 +8158,7 @@ app.whenReady().then(() => {
     if (widgetHistorySourceChanged && !runtimeChange.modeStructural) {
       refreshMacWidgetHistorySource();
     }
+    if (widgetHistorySourceChanged) leaderboard?.historyChanged();
     const limitInvalidations = settingsLimitInvalidationPlan(runtimeChange, limitContext.ensureLimitProvider);
     if (runtimeChange.modeStructural || (receiverPermissionChanged && settings.hubMode === 'host')) {
       for (const { scope, reason, options } of limitInvalidations) {
@@ -8341,7 +8369,7 @@ app.whenReady().then(() => {
     return true;
   });
   ipcMain.handle('usage:fullScan', (event) => {
-    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return 'unavailable';
+    if (!isLeaderboardPage(event)) return 'unavailable';
     return scanFullUsage();
   });
   ipcMain.handle('stats:get', async (event, options) => {

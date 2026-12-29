@@ -31,19 +31,20 @@ export const parseRows = (results) => results.map(row => ({ ...row, data: JSON.p
 // cover the current month and week, any later day, and every month listed in `months`.
 export function accountFigures(byMonth, merged, months, today) {
   const next = { ...byMonth };
+  const resolved = new Map();
   for (const month of months) {
     const days = [...merged].filter(([date]) => date.startsWith(month)).map(([, day]) => day);
-    if (days.length) next[month] = { ...summarize(days), d: days.length };
+    if (days.length) next[month] = { ...summarize(days, resolved), d: days.length };
     else delete next[month];
   }
   const monday = weekStart(today);
   const month = today.slice(0, 7);
-  const day = summarize(merged.has(today) ? [merged.get(today)] : []);
+  const day = summarize(merged.has(today) ? [merged.get(today)] : [], resolved);
   // A synced device further east may be in tomorrow. That counts already, like in the month,
   // and `ahead` has the figures worked out again once the date changes here.
   const ahead = [...merged.keys()].some(date => date > today);
   const nextMonday = addDays(monday, 7);
-  const week = summarize([...merged].filter(([date]) => date >= monday && date < nextMonday).map(([, value]) => value));
+  const week = summarize([...merged].filter(([date]) => date >= monday && date < nextMonday).map(([, value]) => value), resolved);
   const all = addSummaries(Object.values(next));
   const current = next[month] || summarize([]);
   // Key the month by local date so a rollover cannot serve last month's tools.
@@ -80,7 +81,7 @@ async function store(db, key, upload, now) {
   const readMonths = selected => db.prepare(`SELECT source, month, data FROM usage
     WHERE account_id = ? AND month IN (SELECT value FROM json_each(?))`).bind(key.account_id, JSON.stringify([...selected]));
   const catalogue = priceQuery(db);
-  const [accounts, keys, prices, { results }, { results: devices }] = await db.batch([
+  const [accounts, keys, prices, { results }, { results: [storage] }] = await db.batch([
     db.prepare(`SELECT id, rev, price_rev, status, reasons, cleared, by_month, all_time, upload_log, uploads_day, uploads_n, show_live, left_out,
       (SELECT value FROM meta WHERE key = 'interval') AS interval
       FROM accounts WHERE id = ?`).bind(key.account_id),
@@ -88,7 +89,10 @@ async function store(db, key, upload, now) {
     db.prepare("SELECT hash, source FROM keys WHERE account_id = ? AND choice = ''").bind(key.account_id),
     catalogue.statement,
     readMonths(months),
-    db.prepare('SELECT source, sum(length(data)) AS chars FROM usage WHERE account_id = ? GROUP BY source').bind(key.account_id)
+    // Validated usage JSON is ASCII. Count bytes from SQLite's record headers
+    // and deduplicate only device IDs, without sorting historical payloads.
+    db.prepare(`SELECT total(octet_length(data)) AS chars, json_group_array(DISTINCT source) AS devices
+      FROM usage WHERE account_id = ?`).bind(key.account_id)
   ]);
   const account = accounts.results[0];
   const own = keys.results.find(row => row.hash === key.hash)?.source;
@@ -119,7 +123,6 @@ async function store(db, key, upload, now) {
   const oldBefore = addDays(today, -OLD_DAY);
   let growth = 0;
   for (const [source, days] of sources) {
-    const known = new Set(rows.filter(row => row.source === source).map(row => row.month));
     for (const [date, day] of days) {
       const month = date.slice(0, 7);
       const dayOfMonth = date.slice(8);
@@ -133,7 +136,7 @@ async function store(db, key, upload, now) {
       changedRows.add(row);
       changedDates.add(date);
       growth += tokensOf(day) - tokensOf(before);
-      if (known.has(month) && date < oldBefore) {
+      if (before && date < oldBefore) {
         rewritten.before += tokensOf(before);
         rewritten.after += tokensOf(day);
       }
@@ -148,9 +151,11 @@ async function store(db, key, upload, now) {
   log.push([now, tag, changedDates.size, growth]);
 
   const written = [...changedRows].map(({ source, month, data }) => ({ source, month, text: JSON.stringify(data) }));
-  const stored = devices.reduce((sum, device) => sum + device.chars, 0) + written.reduce((sum, row) => sum + row.text.length, 0)
+  const stored = storage.chars + written.reduce((sum, row) => sum + row.text.length, 0)
     - results.reduce((sum, row) => sum + (written.some(next => next.source === row.source && next.month === row.month) ? row.data.length : 0), 0);
-  if (stored > MAX_STORED_CHARS || new Set([...devices, ...written].map(row => row.source)).size > MAX_SOURCES) {
+  const devices = new Set(JSON.parse(storage.devices));
+  for (const row of written) devices.add(row.source);
+  if (stored > MAX_STORED_CHARS || devices.size > MAX_SOURCES) {
     throw new HttpError(413, 'account_full');
   }
 

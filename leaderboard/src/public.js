@@ -56,9 +56,9 @@ const LOCATIONS = `wanted AS MATERIALIZED (
     FROM slots JOIN boards USING (key) WHERE sort = ?2
   )`;
 
-function indexedQuery(db, period, sort, ids, select) {
+function indexedQuery(db, period, sort, ids, select, ...args) {
   return db.prepare(`SELECT * FROM (WITH positions AS (${POSITIONS}), ${LOCATIONS} ${select})`)
-    .bind(`${period}:*`, sort, JSON.stringify(ids), rankSlot(sort, period), period, BOARD_FORMAT);
+    .bind(`${period}:*`, sort, JSON.stringify(ids), rankSlot(sort, period), period, BOARD_FORMAT, ...args);
 }
 
 // A Nearby read needs at most seven places, even when a part has 1,000.
@@ -70,14 +70,19 @@ const NEAR_ROWS = Array.from({ length: NEAR * 2 + 1 }, (_, i) => {
   return `CASE WHEN ${slot} BETWEEN 0 AND p.n - 1 THEN json_extract(b.data, ${paths.join(', ')}) END`;
 }).join(', ');
 
-function boardQuery(db, period, sort, offset, near) {
-  if (near) return indexedQuery(db, period, sort, [near], `SELECT p.*, target,
-      json_array(${NEAR_ROWS}) AS nearby
-    FROM positions p JOIN boards b ON b.key = p.key AND b.sort = ?2
-    CROSS JOIN (SELECT (SELECT start + place FROM locations JOIN positions USING (key)) AS target) ORDER BY p.start`);
-  const data = offset === 0 ? "coalesce(json_extract(b.data, '$.front'), b.data)" : 'b.data';
-  return db.prepare(`SELECT p.*, CASE WHEN p.start + p.n > ?3 AND p.start < ?3 + ${PAGE} THEN ${data} END AS data
-    FROM (${POSITIONS}) p JOIN boards b ON b.key = p.key AND b.sort = ?2 ORDER BY p.start`)
+function boardQuery(db, period, sort, offset, id, limit) {
+  // Page and pin share the same part positions and totals. Only fetch the
+  // JSON for parts that overlap the page or the seven neighbouring places.
+  const start = id ? '?7' : '?3';
+  const data = offset === 0 && limit === PAGE ? "coalesce(json_extract(b.data, '$.front'), b.data)" : 'b.data';
+  const page = `CASE WHEN p.start + p.n > ${start} AND p.start < ${start} + ${limit}
+    THEN (SELECT ${data} FROM boards b WHERE b.key = p.key AND b.sort = ?2) END AS data`;
+  if (id) return indexedQuery(db, period, sort, [id], `SELECT p.*, ${page}, target,
+      CASE WHEN target + ${NEAR} >= p.start AND target - ${NEAR} < p.start + p.n
+        THEN (SELECT json_array(${NEAR_ROWS}) FROM boards b WHERE b.key = p.key AND b.sort = ?2) END AS nearby
+    FROM positions p
+    CROSS JOIN (SELECT (SELECT start + place FROM locations JOIN positions USING (key)) AS target) ORDER BY p.start`, offset);
+  return db.prepare(`SELECT p.*, ${page} FROM (${POSITIONS}) p ORDER BY p.start`)
     .bind(`${period}:*`, sort, offset);
 }
 
@@ -148,28 +153,39 @@ async function hydrate(db, rows, { period, sort }, now) {
   const { results } = await db.prepare(`SELECT ${PERSON}, ${boardSummary[period]}
     FROM accounts WHERE status = 'ok' AND id IN (SELECT value FROM json_each(?1))`).bind(...args).all();
   const people = new Map(results.map(row => [row.id, row]));
-  return rows.flatMap((row) => {
+  const column = trendColumn(sort, period);
+  const visible = [];
+  for (const row of rows) {
     const account = people.get(row.id);
-    if (!account) return [];
+    if (!account) continue;
     const summary = JSON.parse(account.mix);
     const { tools, model } = summary?.tools ? summary : boardHighlights(
       period === 'all' && !summary.c ? addSummaries(Object.values(summary)) : summary || summarize([]));
-    return [{
+    visible.push({
       ...identity(account, now), ...row, tools, model,
-      ...(PERIODS.indexOf(period) >= 2 ? { trend: trendOf(account.trend, sort, period, row.rank, now, 14).map(([, rank]) => rank) } : {})
-    }];
-  });
+      ...(column ? { trend: trendOf(account.trend, column, row.rank) } : {})
+    });
+  }
+  return visible;
 }
 
-// How each day ended, then the rank right now, so a line starts the day after joining.
-// The oldest entry may be cut short.
-function trendOf(text, sort, period, rank, now, limit = Infinity) {
-  const column = trendColumn(sort, period);
-  const entries = text.split(';');
-  const points = rank ? [[localDay(now, 0), rank]] : [];
-  for (let i = entries.length - 1; i >= 0 && points.length < limit; i--) {
-    const entry = entries[i].split(',');
-    if (entry[0].length === 10 && Number(entry[column]) > 0) points.push([entry[0], Number(entry[column])]);
+// List sparklines only need the last 14 ranks. Profiles keep the dated series.
+// Start at the newest end so a short line doesn't split the entire history.
+function trendOf(text, column, rank, today) {
+  const points = [];
+  if (rank) points.push(today ? [today, rank] : rank);
+  for (let end = text.length; end > 0 && (today || points.length < 14);) {
+    const separator = text.lastIndexOf(';', end - 1);
+    const entry = text.slice(separator + 1, end);
+    // Read just the requested rank after the YYYY-MM-DD field.
+    if (entry.indexOf(',') === 10) {
+      let start = 11;
+      for (let i = 1; start && i < column; i++) start = entry.indexOf(',', start) + 1;
+      const next = entry.indexOf(',', start);
+      const value = start && Number(entry.slice(start, next < 0 ? undefined : next));
+      if (value > 0) points.push(today ? [entry.slice(0, 10), value] : value);
+    }
+    end = separator;
   }
   return points.reverse();
 }
@@ -192,6 +208,7 @@ const BY_ID = "FROM accounts WHERE id = ? AND status = 'ok'";
 
 function nearbyRows(parts) {
   return parts.flatMap(part => {
+    if (!part.nearby) return [];
     const start = Math.max(part.start, part.target - NEAR);
     return JSON.parse(part.nearby).filter(Boolean).map(([id, ...stats], i) => ({ id, ...figures(start + i + 1, stats) }));
   });
@@ -206,18 +223,21 @@ export async function getBoard(url, db, now) {
   const value = url.searchParams.get(near ? 'near' : 'around');
   const id = value === null ? null : Number(value);
   if (value !== null && (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(id))) throw new HttpError(400, 'invalid_near');
-  const queries = [boardQuery(db, period, sort, offset, near ? id : null)];
-  if (!near && id) queries.push(boardQuery(db, period, sort, offset, id));
+  // A viewport can span two adjacent blocks. Keep the public default at 50
+  // and never interpolate an untrusted limit into the query.
+  const limit = !near && url.searchParams.get('limit') === String(2 * PAGE) ? 2 * PAGE : PAGE;
+  const queries = [boardQuery(db, period, sort, near ? null : offset, id, limit)];
   const tools = url.searchParams.get('tools') === '1';
   if (tools) queries.push(mixQuery(db, period, 'tools'));
   const { version, boards } = await readRankings(db, queries);
   const mix = tools ? mixResult(period, boards.pop()[0]) : undefined;
-  const [parts, extra] = boards;
+  const [parts] = boards;
+  const extra = !near && id;
   if (!parts.length) return { period, sort, builtAt: null, version: 0, people: 0, rows: [] };
-  const selected = near ? nearbyRows(parts) : selectRows(parts, { first: offset, end: offset + PAGE });
+  const selected = near ? nearbyRows(parts) : selectRows(parts, { first: offset, end: offset + limit });
   // One visibility check for the page and its optional pin. Split by ID
   // after filtering, since hidden accounts can leave gaps in either list.
-  const neighbours = extra ? nearbyRows(extra) : [];
+  const neighbours = extra ? nearbyRows(parts) : [];
   const visible = await hydrate(db, neighbours.length ? selected.concat(neighbours) : selected, { period, sort }, now);
   const byId = extra && new Map(visible.map(row => [row.id, row]));
   const project = list => list.map(row => byId.get(row.id)).filter(Boolean);
@@ -230,10 +250,10 @@ export async function getBoard(url, db, now) {
   let around;
   if (extra) {
     const nearby = project(neighbours);
-    if (extra[0].target === null || nearby.some(row => row.id === id)) around = { id, version, rows: nearby };
+    if (parts[0].target === null || nearby.some(row => row.id === id)) around = { id, version, rows: nearby };
   }
   return {
-    period, sort, ...publication, ...(around && { around }), ...(mix && { toolMix: mix, servedAt: Date.now() }),
+    period, sort, ...publication, ...(limit > PAGE && { limit }), ...(around && { around }), ...(mix && { toolMix: mix, servedAt: Date.now() }),
     tokens: sum(parts, 'tokens'), cost: dollars(sum(parts, 'cost')), rows
   };
 }
@@ -304,7 +324,8 @@ export async function getPerson(id, db, now) {
   const rows = parseRows(usage.results);
   const merged = mergeRows(rows);
   // Some days hold messages and no tokens. They count for a period, but are not days of use.
-  const recorded = [...merged].map(([date, day]) => [date, summarize([day])]);
+  const resolved = new Map();
+  const recorded = [...merged].map(([date, day]) => [date, summarize([day], resolved)]);
   const days = recorded.filter(([, { t }]) => t[0] > 0);
   const all = addSummaries(Object.values(JSON.parse(account.by_month)));
   const peak = days.reduce((best, [date, { t: [value] }]) => value > best.tokens ? { date, tokens: value } : best, { date: null, tokens: 0 });
@@ -328,6 +349,6 @@ export async function getPerson(id, db, now) {
     activeDays: days.length, streak: streaks(days.map(([date]) => date), today), peak,
     // [date, tokens, cost, messages, tools, models, types], with tools and models as [name, tokens, cost]
     days: days.filter(([date]) => date > since).map(([date, { t, c, m }]) => [date, t[0], fine(t[1]), t[7], short(c), short(m), summaryTypes(t)]),
-    trend: bySort(sort => ['month', 'all'].map(period => [period, trendOf(account.trend, sort, period, periods[sort][period]?.rank, now)]))
+    trend: bySort(sort => ['month', 'all'].map(period => [period, trendOf(account.trend, trendColumn(sort, period), periods[sort][period]?.rank, localDay(now, 0))]))
   };
 }
