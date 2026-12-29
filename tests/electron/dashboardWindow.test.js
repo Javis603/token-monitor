@@ -450,20 +450,22 @@ test('macOS Dashboard can override inherited glass or use a solid background', (
   assert.equal(f.materialOptions().enabled, false);
 });
 
-test('macOS Dashboard restores its transparent canvas before reveal and after reload', () => {
-  const f = dashboardWindowFixture('darwin');
-  const win = f.open();
-  assert.equal(win.loadedFile, path.join(rootDir, 'src', 'electron', 'renderer', 'dashboard', 'dashboard.html'));
-  assert.ok(fs.existsSync(win.loadedFile));
-  f.ready({ webContents: {} });
-  assert.deepEqual(win.calls, ['load']);
-  f.ready(win);
-  assert.deepEqual(win.calls, ['load', ['background', '#00000000'], 'show', 'focus']);
-  win.calls.length = 0;
-  f.crash(win);
-  f.ready(win);
-  assert.deepEqual(win.calls, ['reload', ['background', '#00000000'], 'show', 'focus']);
-});
+for (const platform of ['darwin', 'linux']) {
+  test(`${platform} Dashboard restores its transparent canvas before reveal and after reload`, () => {
+    const f = dashboardWindowFixture(platform);
+    const win = f.open();
+    assert.equal(win.loadedFile, path.join(rootDir, 'src', 'electron', 'renderer', 'dashboard', 'dashboard.html'));
+    assert.ok(fs.existsSync(win.loadedFile));
+    f.ready({ webContents: {} });
+    assert.deepEqual(win.calls, ['load']);
+    f.ready(win);
+    assert.deepEqual(win.calls, ['load', ['background', '#00000000'], 'show', 'focus']);
+    win.calls.length = 0;
+    f.crash(win);
+    f.ready(win);
+    assert.deepEqual(win.calls, ['reload', ['background', '#00000000'], 'show', 'focus']);
+  });
+}
 
 test('a shared renderer crash reloads the existing Dashboard and a repeat crash is bounded', () => {
   const f = dashboardWindowFixture();

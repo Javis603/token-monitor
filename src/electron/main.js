@@ -7083,10 +7083,11 @@ function createWindow(boundsOverride, options = {}) {
   }
   const widgetContents = win.webContents;
   if (!options.previousWindow) widgetContents.on('did-finish-load', () => {
-    // A window rebuilt after hibernation can share a renderer with the dock or
-    // notch, which leaves an opaque canvas over the native material (as with
-    // the Dashboard). Restore transparency on every completed load.
-    if (process.platform === 'darwin') win.setBackgroundColor('#00000000');
+    // A window rebuilt after hibernation can share a renderer with another
+    // surviving surface (dock, notch, or a cached quota-history card), which
+    // leaves an opaque canvas over the transparent window or native material.
+    // Restore transparency on every completed load.
+    if (process.platform === 'darwin' || process.platform === 'linux') win.setBackgroundColor('#00000000');
     if (widgetContents === mainWindow?.webContents) {
       lastRendererStatsFingerprint = null;
       if (settings?.showLiveTokenRate === true) sendDesktopLiveRateToWidget();
@@ -8923,9 +8924,9 @@ app.whenReady().then(() => {
   ipcMain.on('dashboard:ready', (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win !== dashboardWindow || win.isDestroyed()) return;
-    // A shared renderer can retain an opaque canvas over the native material.
-    // Restore transparency after load, before revealing the prepared Dashboard.
-    if (process.platform === 'darwin') win.setBackgroundColor('#00000000');
+    // A shared renderer can retain an opaque canvas over the transparent window
+    // or native material. Restore transparency after load, before revealing.
+    if (process.platform === 'darwin' || process.platform === 'linux') win.setBackgroundColor('#00000000');
     const bounds = dashboardWindowReady ? null : restoredDashboardBounds();
     dashboardWindowReady = true;
     dashboardLiveRatesSent = null;
