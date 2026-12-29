@@ -1257,6 +1257,7 @@
         && (parentClient !== client || parentSessionId !== rawSessionId);
       const t3ParentThreadId = String(session.t3ParentThreadId || '').trim();
       const subagent = (linked || Boolean(t3ParentThreadId)) && !backgroundReview;
+      const rawParentKey = subagent && linked ? `session:${rawParentClient}:${parentSessionId}` : undefined;
       const grokBot = client === 'cursor'
         && (Boolean(isGrokBotFn?.(session, key)) || botIdSet.has(rawSessionId));
       const reasoningEffort = sessionLive?.isSessionReasoningEffortClient?.(client)
@@ -1268,6 +1269,7 @@
       const rawEntry = {
         key,
         conversationId: sessionRowsApi?.sessionConversationIdentity?.({ key, client, nativeSessionId, t3ThreadId }) || key,
+        parentKey: rawParentKey ?? (t3ParentThreadId ? `t3:${t3ParentThreadId}` : undefined),
         sessionId,
         client,
         clientLabel,
@@ -1339,8 +1341,8 @@
         backgroundReview: backgroundReview || undefined,
         subagent: subagent || undefined,
         subagentLabel: subagent ? (labels.subagent || 'Subagent') : undefined,
-        parentKey: subagent && linked ? `session:${rawParentClient}:${parentSessionId}` : undefined,
-        rawParentKey: subagent && linked ? `session:${rawParentClient}:${parentSessionId}` : undefined,
+        parentKey: rawParentKey,
+        rawParentKey,
         canonicalParentKey: subagent && linked ? `session:${parentClient}:${parentSessionId}` : undefined,
         grokBot: grokBot || undefined,
         activityState,
@@ -3590,6 +3592,79 @@
       });
   }
 
+  /** @typedef {{ key: string, conversationId?: string }} EndedPlace */
+
+  /**
+   * Keep ended cards in order before the graph caps workspaces and sessions.
+   * Match the main row when thread metadata arrives late, or the conversation
+   * when a different run represents it. Newly visible cards enter by recency.
+   *
+   * @param {any[]} sessions
+   * @param {EndedPlace[]} [previous]
+   * @param {boolean} [pending]
+   */
+  function orderEndedFlowSessions(sessions, previous = [], pending = false) {
+    /** @param {any} session */
+    const main = (session) => session.subagentGroup ? session.groupRows[0] : session;
+    // The same thread can have separate cards under different missing parents.
+    /** @param {any} row */
+    const conversationKey = (row) => row.parentKey ? JSON.stringify([row.conversationId, row.parentKey]) : row.conversationId;
+    const previousKeys = new Set();
+    const previousConversations = new Set();
+    const ambiguous = new Set();
+    for (const { key, conversationId } of previous) {
+      previousKeys.add(key);
+      if (!conversationId) continue;
+      if (previousConversations.has(conversationId)) ambiguous.add(conversationId);
+      previousConversations.add(conversationId);
+    }
+    const byKey = new Map();
+    const byConversation = new Map();
+    for (const session of sessions) {
+      const row = main(session);
+      // A replacement run can restart the conversation while its old row is missing.
+      const replacesMissing = pending && (previousKeys.has(row.key) || previousConversations.has(conversationKey(row)));
+      if (session.activityState !== 'ended' && !replacesMissing) continue;
+      byKey.set(row.key, session);
+      if (!row.conversationId || previousKeys.has(row.key)) continue;
+      const id = conversationKey(row);
+      if (byConversation.has(id)) ambiguous.add(id);
+      byConversation.set(id, session);
+    }
+    // A fallback must identify one prior slot and one replacement.
+    for (const id of ambiguous) byConversation.delete(id);
+
+    // Missing rows on a partial sync page keep their places beside the next
+    // known card. Only identities survive the gap, never the old card data.
+    const retained = new Set();
+    const before = new Map();
+    /** @type {EndedPlace[]} */
+    let missing = [];
+    for (const place of previous) {
+      const session = byKey.get(place.key) ?? byConversation.get(place.conversationId);
+      if (!session && pending) missing.push(place);
+      if (session?.activityState !== 'ended' || retained.has(session)) continue;
+      retained.add(session);
+      if (missing.length) {
+        before.set(session, missing);
+        missing = [];
+      }
+    }
+
+    // Refill only the slots of continuously ended cards, in their prior order.
+    const priorOrder = retained.values();
+    const ordered = retained.size > 1 ? sessions.map((s) => retained.has(s) ? priorOrder.next().value : s) : sessions;
+    /** @type {EndedPlace[]} */
+    const endedPlaces = [];
+    for (const session of ordered) {
+      if (session.activityState !== 'ended') continue;
+      if (before.has(session)) endedPlaces.push(...before.get(session));
+      const row = main(session);
+      endedPlaces.push({ key: row.key, conversationId: conversationKey(row) });
+    }
+    return { ordered, endedPlaces: endedPlaces.concat(missing) };
+  }
+
   /**
    * Builds the full overview projection for the selected machine & period.
    *
@@ -3610,7 +3685,7 @@
    *   sessionsPending?: boolean,
    *   rateMode?: 'speed' | 'burn',
    *   sessionLabels?: any,
-   *   topology?: { maxDevices?: number, maxHubs?: number, maxEndpoints?: number, flowMode?: 'sync' | 'stagger', workspaceFlowOffsets?: Map<string, number> },
+   *   topology?: { maxDevices?: number, maxHubs?: number, maxEndpoints?: number, flowMode?: 'sync' | 'stagger', workspaceFlowOffsets?: Map<string, number>, endedPlaces?: EndedPlace[] },
    *   nowMs?: number
    * }} options
    */
@@ -3935,10 +4010,9 @@
       || (!options.topology?.flowMode && settings.dashboardFlowMode === 'stagger')
       ? 'stagger'
       : 'sync';
-    return {
-      ...baseOverview,
-      topology: buildTopologyGraph(baseOverview, { ...options.topology, flowMode })
-    };
+    const { ordered, endedPlaces } = orderEndedFlowSessions(sessions, options.topology?.endedPlaces, options.sessionsPending);
+    const topology = buildTopologyGraph({ ...baseOverview, sessions: ordered }, { ...options.topology, flowMode });
+    return { ...baseOverview, topology: { ...topology, endedPlaces } };
   }
 
   return {
