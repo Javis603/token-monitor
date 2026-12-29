@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { EventEmitter } = require('node:events');
@@ -10,6 +11,8 @@ const vm = require('node:vm');
 const {
   shouldUseXWayland,
   startWithXWayland,
+  sanitizeAppImageEnv,
+  markInheritedFdsCloseOnExec,
   canPositionWindow,
   suppressLinuxSystemContextMenu
 } = require('../../src/electron/linuxDisplayServer');
@@ -39,14 +42,22 @@ test('shouldUseXWayland never overrides an explicit --ozone-platform launch swit
   assert.equal(shouldUseXWayland({ platform: 'linux', env: waylandSession, argv: ['--ozone-platform', 'auto'] }), false);
 });
 
-function launchFixture({ packaged = false, env = waylandSession, argv = ['electron', '.'], spawnError } = {}) {
+function launchFixture({
+  packaged = false,
+  platform = 'linux',
+  env = waylandSession,
+  argv = ['electron', '.'],
+  spawnError,
+  isolateAppImageFds = () => () => {}
+} = {}) {
   const child = new EventEmitter();
   const calls = [];
   child.unref = () => calls.push(['unref']);
   const app = { isPackaged: packaged, exit: (code) => calls.push(['exit', code]) };
   startWithXWayland({
-    app, platform: 'linux', env, argv, execPath: '/runtime/electron',
+    app, platform, env, argv, execPath: '/runtime/electron',
     start: () => calls.push(['start']), warn: (message) => calls.push(['warn', message]),
+    isolateAppImageFds,
     spawn: (...args) => { calls.push(['spawn', ...args]); if (spawnError) throw spawnError; return child; }
   });
   return { child, calls };
@@ -193,4 +204,329 @@ test('mainWindow and dashboardWindow install Linux X11 system context menu suppr
   const createDashboardSection = main.slice(main.indexOf('function createDashboardWindow('), main.indexOf('async function getDashboardHistory('));
   assert.match(createWindowSection, /suppressLinuxSystemContextMenu\(win\)/);
   assert.match(createDashboardSection, /suppressLinuxSystemContextMenu\(win\)/);
+});
+
+test('sanitizeAppImageEnv strips mount variables and stale APPDIR path entries', () => {
+  assert.equal(sanitizeAppImageEnv({ ...waylandSession, PATH: '/usr/bin' }), undefined);
+
+  const input = {
+    ...waylandSession,
+    APPIMAGE: '/app/Token Monitor.AppImage',
+    APPIMAGE_EXTRACT_AND_RUN: '1',
+    APPDIR: '/tmp/.mount_token1/',
+    ARGV0: '/app/Token Monitor.AppImage',
+    OWD: '/home/user',
+    PATH: '/tmp/.mount_token1/usr/bin:/tmp/.mount_token1:/tmp/.mount_token12/bin:/usr/bin',
+    LD_LIBRARY_PATH: '/tmp/.mount_token1/usr/lib:/tmp/.mount_token1/lib/',
+    XDG_DATA_DIRS: '/tmp/.mount_token1/usr/share/:/usr/share',
+    GSETTINGS_SCHEMA_DIR: '/tmp/.mount_token1/usr/share/glib-2.0/schemas'
+  };
+  const snapshot = { ...input };
+  const cleaned = sanitizeAppImageEnv(input);
+  assert.deepEqual(input, snapshot);
+  assert.equal('APPDIR' in cleaned, false);
+  assert.equal('ARGV0' in cleaned, false);
+  assert.equal('OWD' in cleaned, false);
+  assert.equal('LD_LIBRARY_PATH' in cleaned, false);
+  assert.equal('GSETTINGS_SCHEMA_DIR' in cleaned, false);
+  assert.equal(cleaned.APPIMAGE, '/app/Token Monitor.AppImage');
+  assert.equal(cleaned.APPIMAGE_EXTRACT_AND_RUN, '1');
+  assert.equal(cleaned.PATH, '/tmp/.mount_token12/bin:/usr/bin');
+  assert.equal(cleaned.XDG_DATA_DIRS, '/usr/share');
+});
+
+test('sanitizeAppImageEnv refuses to strip root path entries when APPDIR is /', () => {
+  const cleaned = sanitizeAppImageEnv({
+    ...waylandSession,
+    APPDIR: '/',
+    PATH: '/usr/bin:/bin',
+    LD_LIBRARY_PATH: '/lib'
+  });
+  assert.equal('APPDIR' in cleaned, false);
+  assert.equal(cleaned.PATH, '/usr/bin:/bin');
+  assert.equal(cleaned.LD_LIBRARY_PATH, '/lib');
+});
+
+test('packaged AppImage relaunch isolates fds before spawn and scrubs env', () => {
+  const order = [];
+  let restoreCalls = 0;
+  const env = {
+    ...waylandSession,
+    APPIMAGE: '/app/Token Monitor.AppImage',
+    APPDIR: '/tmp/.mount_token1',
+    ARGV0: '/app/Token Monitor.AppImage',
+    OWD: '/home/user',
+    PATH: '/tmp/.mount_token1/usr/bin:/usr/bin'
+  };
+  const child = new EventEmitter();
+  child.unref = () => order.push('unref');
+  const app = { isPackaged: true, exit: (code) => order.push(`exit:${code}`) };
+  startWithXWayland({
+    app,
+    platform: 'linux',
+    env,
+    argv: ['electron', '.'],
+    execPath: '/tmp/.mount_token1/token-monitor',
+    start: () => order.push('start'),
+    warn: () => order.push('warn'),
+    isolateAppImageFds: () => {
+      order.push('isolate');
+      return () => { restoreCalls += 1; order.push('restore'); };
+    },
+    spawn: (_exec, _args, options) => {
+      order.push('spawn');
+      assert.equal('APPDIR' in options.env, false);
+      assert.equal('ARGV0' in options.env, false);
+      assert.equal('OWD' in options.env, false);
+      assert.equal(options.env.PATH, '/usr/bin');
+      return child;
+    }
+  });
+  assert.deepEqual(order, ['isolate', 'spawn']);
+  child.emit('spawn');
+  assert.deepEqual(order, ['isolate', 'spawn', 'unref', 'exit:0']);
+  assert.equal(restoreCalls, 0);
+});
+
+test('packaged AppImage relaunch restores fds on sync throw and async error before fallback', () => {
+  for (const mode of ['sync', 'async']) {
+    const order = [];
+    const { child } = launchFixture({
+      packaged: true,
+      env: { ...waylandSession, APPIMAGE: '/app/Token Monitor.AppImage' },
+      spawnError: mode === 'sync' ? new Error('EACCES') : undefined,
+      isolateAppImageFds: () => {
+        order.push('isolate');
+        return () => order.push('restore');
+      }
+    });
+    if (mode === 'async') {
+      assert.deepEqual(order, ['isolate']);
+      child.emit('error', new Error('ENOENT'));
+      assert.equal(child.listenerCount('error'), 0);
+    }
+    assert.deepEqual(order, ['isolate', 'restore']);
+  }
+});
+
+test('startWithXWayland does not isolate fds for dev or non-AppImage launches', () => {
+  for (const options of [
+    { packaged: false, env: { ...waylandSession, APPIMAGE: '/app/Token Monitor.AppImage' } },
+    { packaged: true, env: waylandSession }
+  ]) {
+    let called = 0;
+    launchFixture({
+      ...options,
+      isolateAppImageFds: () => {
+        called += 1;
+        return () => {};
+      }
+    });
+    assert.equal(called, 0);
+  }
+});
+
+test('markInheritedFdsCloseOnExec skips stdio, sets FD_CLOEXEC only when unset, and restores idempotently', () => {
+  const F_GETFD = 1;
+  const FD_CLOEXEC = 1;
+  const fdFlags = new Map([
+    [0, 0],
+    [1, 0],
+    [2, 0],
+    [3, 0],
+    [4, FD_CLOEXEC],
+    [5, -1],
+    [7, 0],
+    [8, 0]
+  ]);
+  const calls = [];
+  const fcntl = (fd, cmd, type, value) => {
+    calls.push(cmd === F_GETFD ? [fd, 'GET'] : [fd, 'SET', type, value]);
+    if (cmd === F_GETFD) return fdFlags.get(fd) ?? -1;
+    if (fd === 8) return -1;
+    fdFlags.set(fd, value);
+    return 0;
+  };
+  const restore = markInheritedFdsCloseOnExec({
+    readdirSync: () => ['0', '1', '2', '3', '4', '5', '7', '8', 'not-an-fd'],
+    loadFcntl: () => fcntl
+  });
+  assert.equal(fdFlags.get(0), 0);
+  assert.equal(fdFlags.get(3), FD_CLOEXEC);
+  assert.equal(fdFlags.get(4), FD_CLOEXEC);
+  assert.equal(fdFlags.get(7), FD_CLOEXEC);
+  assert.equal(fdFlags.get(8), 0);
+  assert.deepEqual(calls, [
+    [3, 'GET'],
+    [3, 'SET', 'int', FD_CLOEXEC],
+    [4, 'GET'],
+    [5, 'GET'],
+    [7, 'GET'],
+    [7, 'SET', 'int', FD_CLOEXEC],
+    [8, 'GET'],
+    [8, 'SET', 'int', FD_CLOEXEC]
+  ]);
+
+  calls.length = 0;
+  restore();
+  restore();
+  assert.equal(fdFlags.get(3), 0);
+  assert.equal(fdFlags.get(7), 0);
+  assert.deepEqual(calls, [
+    [3, 'SET', 'int', 0],
+    [7, 'SET', 'int', 0]
+  ]);
+});
+
+test('markInheritedFdsCloseOnExec degrades to a no-op when fcntl or /proc/self/fd is unavailable', () => {
+  const cases = [
+    { loadFcntl: () => null, readdirSync: () => { throw new Error('should not read'); } },
+    { loadFcntl: () => { throw new Error('no koffi'); }, readdirSync: () => { throw new Error('should not read'); } },
+    { loadFcntl: () => () => 0, readdirSync: () => { throw new Error('ENOENT'); } }
+  ];
+  for (const deps of cases) {
+    const restore = markInheritedFdsCloseOnExec(deps);
+    assert.doesNotThrow(restore);
+  }
+});
+
+test('AppImage relaunch closes inherited non-CLOEXEC pipes and scrubs env on Linux', { skip: process.platform !== 'linux' }, async (t) => {
+  const koffi = require('koffi');
+  const libc = koffi.load(null);
+  const pipe = libc.func('int pipe(_Out_ int *fds)');
+  const closeFd = libc.func('int close(int fd)');
+  const writeFd = libc.func('intptr_t write(int fd, const uint8_t *buf, size_t count)');
+  const fcntl = libc.func('int fcntl(int fd, int cmd, ...)');
+  const F_GETFD = 1;
+  const F_SETFD = 2;
+  const FD_CLOEXEC = 1;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-linux-display-'));
+  const spawnedPids = [];
+  t.after(() => {
+    for (const pid of spawnedPids) {
+      try { process.kill(pid, 'SIGTERM'); } catch { /* already exited */ }
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const shQuote = (value) => `'${value.replace(/'/g, "'\\''")}'`;
+  const helperScriptPath = path.join(tmpDir, 'helper.js');
+  fs.writeFileSync(helperScriptPath, [
+    "'use strict';",
+    "const fs = require('node:fs');",
+    'const reportPath = process.argv[2];',
+    'const targets = [];',
+    "for (const entry of fs.readdirSync('/proc/self/fd')) {",
+    '  try { targets.push(fs.readlinkSync(`/proc/self/fd/${entry}`)); } catch {}',
+    '}',
+    'const report = {',
+    '  pid: process.pid,',
+    '  targets,',
+    '  env: {',
+    '    APPDIR: process.env.APPDIR,',
+    '    ARGV0: process.env.ARGV0,',
+    '    OWD: process.env.OWD,',
+    '    PATH: process.env.PATH,',
+    '    LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH,',
+    '    XDG_DATA_DIRS: process.env.XDG_DATA_DIRS,',
+    '    GSETTINGS_SCHEMA_DIR: process.env.GSETTINGS_SCHEMA_DIR',
+    '  }',
+    '};',
+    "fs.writeFileSync(`${reportPath}.tmp`, JSON.stringify(report));",
+    "fs.renameSync(`${reportPath}.tmp`, reportPath);",
+    'setInterval(() => {}, 10000);'
+  ].join('\n'));
+  const helperPath = path.join(tmpDir, 'fake-appimage');
+  fs.writeFileSync(helperPath, [
+    '#!/bin/sh',
+    `exec ${shQuote(process.execPath)} ${shQuote(helperScriptPath)} "$@"`
+  ].join('\n') + '\n', { mode: 0o755 });
+
+  async function runScenario(name, isolateAppImageFds) {
+    const fds = new Int32Array(2);
+    assert.equal(pipe(fds), 0);
+    const [readPipe, writePipe] = fds;
+    let readClosed = false;
+    // Ensure the read end starts without FD_CLOEXEC, matching AppImage's keepalive_pipe.
+    const readFlags = fcntl(readPipe, F_GETFD);
+    assert.ok(readFlags >= 0);
+    if ((readFlags & FD_CLOEXEC) !== 0) {
+      assert.equal(fcntl(readPipe, F_SETFD, 'int', readFlags & ~FD_CLOEXEC), 0);
+    }
+    const readTarget = fs.readlinkSync(`/proc/self/fd/${readPipe}`);
+    const reportPath = path.join(tmpDir, `${name}.json`);
+    const fakeMount = path.join(tmpDir, 'mount_old');
+    const env = {
+      ...process.env,
+      ...waylandSession,
+      APPIMAGE: helperPath,
+      APPDIR: fakeMount,
+      ARGV0: helperPath,
+      OWD: tmpDir,
+      PATH: `${fakeMount}/usr/bin:${process.env.PATH || '/usr/bin'}`,
+      LD_LIBRARY_PATH: `${fakeMount}/usr/lib`,
+      XDG_DATA_DIRS: `${fakeMount}/usr/share:/usr/share`,
+      GSETTINGS_SCHEMA_DIR: `${fakeMount}/usr/share/glib-2.0/schemas`
+    };
+
+    let childRef;
+    const realSpawn = require('node:child_process').spawn;
+    let exitedWith = null;
+    const launchOptions = {
+      app: { isPackaged: true, exit: (code) => { exitedWith = code; } },
+      platform: 'linux',
+      env,
+      argv: ['electron', reportPath],
+      execPath: `${fakeMount}/electron`,
+      start: () => { throw new Error('unexpected fallback start'); },
+      warn: (msg) => { throw new Error(msg); },
+      spawn: (...args) => {
+        childRef = realSpawn(...args);
+        if (childRef.pid) spawnedPids.push(childRef.pid);
+        return childRef;
+      }
+    };
+    if (isolateAppImageFds !== undefined) launchOptions.isolateAppImageFds = isolateAppImageFds;
+    startWithXWayland(launchOptions);
+
+    try {
+      const deadline = Date.now() + 5000;
+      while (!fs.existsSync(reportPath) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.equal(fs.existsSync(reportPath), true, `${name} helper did not write report`);
+      assert.equal(exitedWith, 0);
+      const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+
+      // Once the parent closes its read end, writing succeeds iff the child leaked readPipe.
+      readClosed = true;
+      assert.equal(closeFd(readPipe), 0);
+      const written = writeFd(writePipe, Buffer.from('x'), 1);
+      const err = written < 0 ? koffi.errno() : 0;
+      return { report, readTarget, written, err };
+    } finally {
+      if (childRef?.pid) {
+        try { process.kill(childRef.pid, 'SIGTERM'); } catch { /* already exited */ }
+      }
+      if (!readClosed) closeFd(readPipe);
+      closeFd(writePipe);
+    }
+  }
+
+  const leaked = await runScenario('unfixed', () => () => {});
+  assert.equal(leaked.report.targets.includes(leaked.readTarget), true);
+  assert.equal(leaked.written, 1);
+
+  const fixed = await runScenario('fixed');
+  assert.equal(fixed.report.targets.includes(fixed.readTarget), false);
+  assert.equal(fixed.written, -1);
+  assert.equal(fixed.err, os.constants.errno.EPIPE);
+  assert.equal('APPDIR' in fixed.report.env, false);
+  assert.equal('ARGV0' in fixed.report.env, false);
+  assert.equal('OWD' in fixed.report.env, false);
+  assert.equal('LD_LIBRARY_PATH' in fixed.report.env, false);
+  assert.equal('GSETTINGS_SCHEMA_DIR' in fixed.report.env, false);
+  assert.equal(fixed.report.env.PATH.includes('mount_old'), false);
+  assert.equal(fixed.report.env.XDG_DATA_DIRS, '/usr/share');
 });
