@@ -124,6 +124,9 @@ export function createLeaderboardService(options: ServiceOptions) {
   // Share only identical board reads waiting for dispatch in this event-loop turn.
   // Never join a read that may have captured a pre-removal publication.
   const queuedBoards = new Map<string, Promise<any>>();
+  // Only a routing hint for the last plain first page. Never keep the rows.
+  let sharedFront: { path: string; until: number } | undefined;
+  let latestVersion = 0;
   let models: { at: number; names: Map<string, string>; keys: Map<string, string> } = { at: 0, names: new Map(), keys: new Map() };
 
   async function call(path: string, { method = 'GET', body, authorized = true, statusOnly = false, signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS), socketRead }: {
@@ -132,13 +135,18 @@ export function createLeaderboardService(options: ServiceOptions) {
     const serialized = body ? JSON.stringify(body) : undefined;
     let reply;
     const connection = key && member && !member.paused && !stopped ? desktop : undefined;
-    if (connection && socketRead) {
+    // Only the ordinary first page has a socket-only rank. Avoid opening a
+    // connection for it, and prefer the edge on a quick return to the same URL.
+    const front = socketRead !== undefined && socketRead !== path;
+    const sent = now();
+    const preferHttp = front && (!connection?.ready || (sharedFront?.path === path && sent < sharedFront.until));
+    if (connection && socketRead && !preferHttp) {
       const owner = key;
       reply = await connection.request(key, socketRead, signal, () => owner === key && !member?.paused && !stopped);
       if (stopped || signal.aborted) throw new Error('Leaderboard read cancelled');
       // Only the socket asked for the extra rank. A failed bundle gets one
       // ordinary page read, with the original shared HTTP cache key.
-      if (socketRead !== path && reply?.status === 500) reply = undefined;
+      if (front && reply?.status === 500) reply = undefined;
     } else if (connection && member && ((path === '/v1/me' && method === 'GET') || (path === '/v1/usage' && method === 'POST'))) {
       // A handoff or change of sharing choices can happen during the handshake.
       // Check again just before sending on either transport.
@@ -167,7 +175,18 @@ export function createLeaderboardService(options: ServiceOptions) {
       }
       const payload = await response.json();
       if (payload?.version !== undefined) {
-        payload.cache = { control: response.headers.get('cache-control'), age: response.headers.get('age') };
+        const control = response.headers.get('cache-control');
+        const age = response.headers.get('age');
+        payload.cache = { control, age };
+        // An early publication can supersede an edge entry before its TTL.
+        if (payload.version > latestVersion) {
+          latestVersion = payload.version;
+          sharedFront = undefined;
+        }
+        if (front && !reply && payload.version === latestVersion) {
+          const maxAge = control?.match(/\bmax-age=(\d+)/i);
+          sharedFront = maxAge ? { path, until: sent + (Number(maxAge[1]) - Number(age)) * 1000 } : undefined;
+        }
       }
       return payload;
     }

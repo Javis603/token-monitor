@@ -250,50 +250,104 @@ test('a plain public page failure makes just one HTTP request behind a proxy', a
 const query = { period: 'month', sort: 'tokens' };
 const firstPage = '/v1/board?period=month&sort=tokens&offset=0';
 
-test('desktop reads share a connection, preserve freshness and do not cache completed pages', async t => {
+test('a quick return uses shared HTTP until the first page expires, even with a warm session', async t => {
+  const reads = [];
+  let time = Date.now();
+  const { app, sockets } = fixture(t, {
+    now: () => time,
+    fetch: async (url, init) => {
+      assert.equal(init.headers.authorization, undefined);
+      reads.push(url.slice(origin.length));
+      time += 200;
+      if (url.endsWith('/v1/profiles/2')) return Response.json({});
+      return Response.json({ version: reads.length, rows: [] }, { headers: { 'cache-control': 'public, max-age=7', age: '2' } });
+    }
+  });
+  const [first, dashboard] = await Promise.all([app.board(query), app.board(query)]);
+  assert.equal(first.version, 1);
+  assert.deepEqual(first, dashboard);
+  assert.deepEqual(first.cache, { control: 'public, max-age=7', age: '2' });
+  assert.equal(sockets.length, 0);
+
+  await app.person(2);
+  await nextTurn();
+  const repeated = app.board(query);
+  await nextTurn();
+  assert.deepEqual(sockets[0].sent, []);
+  assert.equal((await repeated).version, 3);
+  assert.deepEqual(reads, [firstPage, '/v1/profiles/2', firstPage]);
+
+  const other = app.board({ ...query, sort: 'cost' });
+  await nextTurn();
+  assert.equal(sockets[0].sent[0], firstPage.replace('tokens', 'cost') + '&around=2');
+  sockets[0].reply();
+  await other;
+
+  time += 4800; // Two seconds of Age and 200 ms in transit already count.
+  const expired = app.board(query);
+  await nextTurn();
+  assert.equal(sockets[0].sent[1], firstPage + '&around=2');
+  sockets[0].reply();
+  await expired;
+});
+
+test('a newer page cancels an unexpired first-page cache hint', async t => {
+  const { app, sockets } = fixture(t, {
+    fetch: async url => Response.json({ version: url.endsWith(firstPage) ? 129 : 130, rows: [] },
+      { headers: { 'cache-control': 'public, max-age=60', age: '36' } })
+  });
+  assert.equal((await app.board(query)).version, 129);
+  assert.equal((await app.board({ ...query, offset: 200, refresh: true })).version, 130);
+  await nextTurn();
+  const home = app.board(query);
+  await nextTurn();
+  assert.deepEqual(sockets[0].sent, [firstPage + '&around=2']);
+  sockets[0].reply({ text: '{"version":130,"rows":[]}' });
+  assert.equal((await home).version, 130);
+});
+
+test('rank, deeper pages and explicit refreshes still share an open session', async t => {
   const route = Promise.withResolvers();
-  let reads = 0;
   const { app, sockets } = fixture(t, {
     socketDirect: () => route.promise,
     fetch: async url => {
-      assert.equal(url, origin + firstPage);
-      reads++;
-      return Response.json({ rows: [] });
+      assert.equal(url, origin + '/v1/profiles/2');
+      return Response.json({});
     }
   });
-  // Do not wait for proxy resolution or the handshake. Do not replay the page.
-  await app.board(query);
-  assert.equal(reads, 1);
+  // Do not wait for proxy resolution or replay the cold read.
+  await app.person(2);
   route.resolve(true);
   await nextTurn();
-  assert.deepEqual(sockets[0].sent, []);
-  const first = app.board(query);
-  const dashboard = app.board(query);
-  await nextTurn();
   const [socket] = sockets;
-  assert.deepEqual(socket.sent, [firstPage + '&around=2']);
+  assert.deepEqual(socket.sent, []);
+  const rank = app.board({ ...query, includeRank: true });
+  await nextTurn();
+  assert.equal(socket.sent[0], firstPage + '&around=2');
   const result = { version: 5, rows: [], around: { id: 2, version: 5, rows: [{ rank: 60 }] } };
   socket.reply({ text: JSON.stringify(result), control: 'public, max-age=7' });
-  assert.deepEqual(await first, await dashboard);
-  assert.equal((await first).cache.control, 'public, max-age=7');
-  assert.equal((await first).around.rows[0].rank, 60);
-  const repeated = app.board(query);
-  await nextTurn();
-  assert.equal(socket.sent[1], socket.sent[0]);
-  socket.reply({ text: '{"version":6,"rows":[]}' });
-  assert.equal((await repeated).version, 6);
-  const following = app.board({ ...query, scope: 'following', following: [9, 2] });
-  await nextTurn();
-  assert.match(socket.sent[2], /^\/v1\/people\?.*ids=9%2C2$/);
-  socket.reply();
-  await following;
+  const page = await rank;
+  assert.equal(page.cache.control, 'public, max-age=7');
+  assert.equal(page.around.rows[0].rank, 60);
+  for (const [options, expected] of [
+    [{ offset: 200 }, '/v1/board?period=month&sort=tokens&offset=200'],
+    [{ refresh: true }, '/v1/board?period=month&sort=tokens&refresh=1&offset=0'],
+    [{ limit: 100 }, firstPage + '&limit=100'],
+    [{ scope: 'near' }, '/v1/board?period=month&sort=tokens&near=2'],
+    [{ scope: 'following', following: [9, 2] }, '/v1/people?period=month&sort=tokens&ids=9%2C2']
+  ]) {
+    const read = app.board({ ...query, ...options });
+    await nextTurn();
+    assert.equal(socket.sent.at(-1), expected);
+    socket.reply();
+    await read;
+  }
   const profile = app.person(9, true);
   await nextTurn();
-  assert.equal(socket.sent[3], '/v1/profiles/9?refresh=1');
+  assert.equal(socket.sent.at(-1), '/v1/profiles/9?refresh=1');
   socket.reply();
   await profile;
   assert.equal(sockets.length, 1);
-  assert.equal(reads, 1);
 });
 
 test('a timed out ranking falls back to the shared page while an independent upload completes', async t => {
@@ -338,6 +392,7 @@ test('failed optional rank or logout during a socket read gets one plain HTTP pa
   assert.equal((await first).rows[0].rank, 1);
   const second = app.board(query);
   await nextTurn();
+  assert.deepEqual(sockets[0].sent, [firstPage + '&around=2', firstPage + '&around=2']);
   await app.signOut();
   assert.equal((await second).rows[0].rank, 1);
   assert.deepEqual(reads, [firstPage, firstPage]);

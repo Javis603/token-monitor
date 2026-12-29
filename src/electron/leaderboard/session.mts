@@ -108,5 +108,5 @@ export function createDesktopSession(url: string, direct: () => Promise<boolean>
     });
   }
 
-  return { request, disconnect };
+  return { request, disconnect, get ready() { return socket?.readyState === 1 && !interrupt; } };
 }
