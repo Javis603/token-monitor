@@ -48,7 +48,6 @@
   const ICONS = {
     prev: ['M10 3.5 5.5 8l4.5 4.5'], next: ['M6 3.5 10.5 8 6 12.5'], play: ['M5.5 3.8v8.4L12 8z'], pause: ['M6 4v8', 'M10 4v8'], replay: ['M12.5 8a4.5 4.5 0 1 1-1.6-3.4', 'M11.2 2.2v2.6H8.6'], check: ['M3.4 8.4l3 3 6.2-6.6'],
     copy: ['M5.5 6.5A1.2 1.2 0 0 1 6.7 5.3h5.6a1.2 1.2 0 0 1 1.2 1.2v5.6a1.2 1.2 0 0 1-1.2 1.2H6.7a1.2 1.2 0 0 1-1.2-1.2z', 'M10.5 5.3V3.9A1.2 1.2 0 0 0 9.3 2.7H3.7A1.2 1.2 0 0 0 2.5 3.9v5.6a1.2 1.2 0 0 0 1.2 1.2h1.8'],
-    video: ['M2.2 5a1.5 1.5 0 0 1 1.5-1.5h5.8A1.5 1.5 0 0 1 11 5v6a1.5 1.5 0 0 1-1.5 1.5H3.7A1.5 1.5 0 0 1 2.2 11z', 'M11 6.8 14 5.1v5.8L11 9.2'],
     stop: ['M4.8 4.8h6.4v6.4H4.8z']
   };
 
@@ -345,7 +344,7 @@
     /** @type {any} */
     const st = {
       snap: null, field: null, fmt: null, key: '', rangeId: '', index: 0, beat: 0, seen: new Set(), guess: null, hideNames: Boolean(record?.hideNames), playing: false, fromStart: false,
-      dwell: 0, wait: 0, light: false, palette: null, glyph: null, shape: null, told: null, ratio: '4:5', ratioPicked: false, cardLight: null, cardCost: true, active: false, last: null, lastTime: 0, still: reduceMotion(),
+      dwell: 0, wait: 0, light: false, palette: null, glyph: null, shape: null, told: null, ratio: '4:5', cardLight: null, cardCost: true, active: false, last: null, lastTime: 0, still: reduceMotion(),
       videoExporting: false, videoProgress: 0, videoDone: false, videoError: '', recordMaxProgress: 0
     };
     /** @type {any} */
@@ -939,10 +938,12 @@
       }
       if (ui.videoStatus) {
         if (st.videoError) {
+          ui.videoStatus.dataset.source = 'video';
           ui.videoStatus.classList.remove('is-spoken');
           ui.videoStatus.textContent = st.videoError;
-        } else if (!ui.videoStatus.classList.contains('is-spoken')) {
+        } else if (ui.videoStatus.dataset.source === 'video' && !ui.videoStatus.classList.contains('is-spoken')) {
           ui.videoStatus.textContent = '';
+          delete ui.videoStatus.dataset.source;
         }
       }
       if (ui.barVideoError) {
@@ -951,10 +952,6 @@
         ui.barVideoError.classList.toggle('is-off', !showBarError);
       }
       if (ui.barVideoPct) ui.barVideoPct.textContent = `${pct}%`;
-      if (ui.barVideoBtn) {
-        ui.barVideoBtn.classList.toggle('is-recording-busy', st.videoExporting);
-        ui.barVideoBtn.setAttribute('aria-label', st.videoExporting ? t('dashboard.recap.cancelVideo') : t('dashboard.recap.exportVideo'));
-      }
     }
 
     if (!record && typeof deps.onVideoProgress === 'function') {
@@ -969,7 +966,7 @@
     /** @param {{ ratio?: string, light?: boolean, showCost?: boolean }} [opts] */
     async function triggerVideoExport(opts = {}) {
       if (!deps.saveVideo || !st.snap?.hasData || st.videoExporting) return;
-      const ratio = opts.ratio || (st.ratioPicked ? st.ratio : (window.innerWidth / Math.max(1, window.innerHeight) > 1.2 ? '16:9' : '4:5'));
+      const ratio = opts.ratio || st.ratio;
       const light = opts.light ?? (st.cardLight ?? st.light);
       const showCost = opts.showCost ?? st.cardCost;
       const style = getComputedStyle(ui.root);
@@ -1010,6 +1007,7 @@
         if (!result?.canceled) {
           st.videoDone = true;
           if (ui.videoStatus) {
+            ui.videoStatus.dataset.source = 'video';
             ui.videoStatus.classList.add('is-spoken');
             ui.videoStatus.textContent = t('dashboard.recap.saved');
           }
@@ -1043,9 +1041,10 @@
       const { snap } = st;
       // A reveal or a second beat usually leaves every control untouched.
       const last = snap.hasData && st.index === snap.chapterIds.length - 1 && st.beat >= beats().length - 1;
+      const cardVisible = Boolean(ui.videoStatus?.isConnected);
       const prior = ui.controls;
-      if (prior?.snap === snap && prior.index === st.index && prior.playing === st.playing && prior.hideNames === st.hideNames && prior.last === last && prior.videoExporting === st.videoExporting && prior.videoError === st.videoError) return;
-      ui.controls = { snap, index: st.index, playing: st.playing, hideNames: st.hideNames, last, videoExporting: st.videoExporting, videoError: st.videoError };
+      if (prior?.snap === snap && prior.index === st.index && prior.playing === st.playing && prior.hideNames === st.hideNames && prior.last === last && prior.videoExporting === st.videoExporting && prior.videoError === st.videoError && prior.cardVisible === cardVisible) return;
+      ui.controls = { snap, index: st.index, playing: st.playing, hideNames: st.hideNames, last, videoExporting: st.videoExporting, videoError: st.videoError, cardVisible };
       const focused = /** @type {HTMLElement | null} */ (ui.bar.contains(document.activeElement) ? document.activeElement : null)?.dataset.key;
       const left = el('div', 'recap-bar-side');
       if (snap.availableRanges.length > 1) {
@@ -1079,25 +1078,24 @@
           node.addEventListener('click', () => { st.playing = false; if (i === st.index) show(); else go(i); });
           track.append(node);
         });
-        if (deps.saveVideo) {
-          const showBarError = Boolean(st.videoError) && !ui.videoStatus?.isConnected;
-          const barErr = el('span', `recap-status recap-bar-status${showBarError ? '' : ' is-off'}`, showBarError ? st.videoError : '');
-          barErr.setAttribute('role', 'status');
-          ui.barVideoError = barErr;
-          right.append(barErr);
-          const videoSeg = el('div', 'seg');
-          const videoBtn = st.videoExporting
-            ? tool('stop', t('dashboard.recap.cancelVideo'), cancelVideoExport)
-            : tool('video', t('dashboard.recap.exportVideo'), () => { void triggerVideoExport(); });
+        if (deps.saveVideo && !cardVisible) {
+          if (st.videoError) {
+            const barErr = el('span', 'recap-status recap-bar-status', st.videoError);
+            barErr.setAttribute('role', 'status');
+            ui.barVideoError = barErr;
+            right.append(barErr);
+          }
           if (st.videoExporting) {
+            const videoSeg = el('div', 'seg');
+            const videoBtn = tool('stop', t('dashboard.recap.cancelVideo'), cancelVideoExport);
             videoBtn.classList.add('is-recording-busy');
             const pctNode = el('em', 'recap-tool-pct', `${Math.round(clamp(st.videoProgress) * 100)}%`);
             videoBtn.append(pctNode);
             ui.barVideoPct = pctNode;
+            ui.barVideoBtn = videoBtn;
+            videoSeg.append(videoBtn);
+            right.append(videoSeg);
           }
-          ui.barVideoBtn = videoBtn;
-          videoSeg.append(videoBtn);
-          right.append(videoSeg);
         }
         const seg = el('div', 'seg');
         const end = st.index === snap.chapterIds.length - 1;
@@ -1128,7 +1126,7 @@
       };
       const picks = el('div', 'recap-export-picks');
       picks.append(
-        choice(t('dashboard.recap.card'), RATIOS.map((id) => ({ id, text: id })), st.ratio, (id) => { st.ratio = id; st.ratioPicked = true; redraw(); }),
+        choice(t('dashboard.recap.card'), RATIOS.map((id) => ({ id, text: id })), st.ratio, (id) => { st.ratio = id; redraw(); }),
         choice(t('dashboard.recap.card'), [{ id: 'dark', text: t('dashboard.recap.card.dark') }, { id: 'light', text: t('dashboard.recap.card.light') }], cardLight() ? 'light' : 'dark', (id) => { st.cardLight = id === 'light'; redraw(); })
       );
       if (st.snap.cost) {
@@ -1161,6 +1159,7 @@
             failed = true;
           }
           // Success shows in the button; the line beside it then only speaks to a screen reader.
+          status.dataset.source = 'png';
           status.classList.toggle('is-spoken', !failed);
           status.textContent = answer;
           if (failed || !answer) return;
