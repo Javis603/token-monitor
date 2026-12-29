@@ -14,6 +14,27 @@ read_when:
 
 With two or more visible accounts, each row is titled with its account name. A sole visible account uses `soleAccountTitle()` in `src/shared/limits/accountScope.js`: the user's rename, then the profile name for the Custom adapter only, otherwise "Third-party APIs". New API and Sub2API profile names such as "work" do not identify the service, so they stay behind the provider name until renamed. Hiding accounts on a surface down to one applies the same rule. Home and Dashboard prefix the provider name when provider names are shown or tool icons are hidden, as they do for several accounts. The macOS widget receives the title through the existing `displayName`, with email renames always masked.
 
+## Custom balance example
+
+When an API reports both wallet funds and outstanding holds, map **Remaining balance** to the amount already available. For example, this [Kunavo balance response](https://kunavo.com/docs/usage#balance) has $5 in the wallet and $3.52 on hold.
+
+```json
+{ "balance_usd": 5, "reserved_usd": 3.52, "available_usd": 1.48 }
+```
+
+Choose the **Custom** preset in **Third-party API Accounts**. Enter the key only in the API key field. A regular key can authorize paid requests, so verify the destination before saving.
+
+| Field | Value |
+| --- | --- |
+| Base URL | `https://api.kunavo.com` |
+| Endpoint path | `/v1/balance` |
+| Authentication | Bearer token |
+| Remaining balance | `available_usd` |
+| Currency | `USD` |
+| Divisor | `1` |
+
+Leave **Used amount** and **Total quota** blank. The example should show $1.48. Mapping the gross balance would overstate it, and subtracting the hold again would understate it. Separate key, group or account spending limits can still block a request. This mapping only displays the wallet.
+
 ## New API access tokens
 
 Account mode authenticates with a named New API access token (`nap_` followed by 43 base62 characters) created under Security & Access; named tokens expire after 30 days by default, with a selectable expiry. Upstream `v1.0.0-rc.41` removed the single dashboard token and the `/api/user/token*` endpoints; the legacy `users.access_token` stays valid for 30 days after an instance first boots that version, then answers 401 `ACCESS_TOKEN_LEGACY_RETIRED`. Existing profiles must be updated with a new token before that deadline. The separate model API key used by token mode is unaffected.
