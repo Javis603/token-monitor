@@ -197,7 +197,8 @@ const state = {
   settings: {},
   stats: null,
   history: null,
-  statsFailed: false,
+  failedStatsRequestSeq: 0,
+  lastStreamPushSeq: 0,
   failedHistoryRequestSeq: 0,
   chartModel: null,
   chartKind: 'bars',
@@ -4550,7 +4551,7 @@ function resetDashboardSource() {
   statsSourceGeneration += 1;
   state.overview = null;
   state.history = null;
-  state.statsFailed = false;
+  state.failedStatsRequestSeq = 0;
   state.failedHistoryRequestSeq = 0;
   localSessionActivity = null;
   syncedSessionPagesByPeriod.clear();
@@ -4594,7 +4595,6 @@ function applyIncomingStats(nextStats, { expectedPushSeq = null, fromPush = fals
   const withAllTime = allTimeSessions ? allTimeSessions.attach(nextStats) : nextStats;
   const withPages = attachSyncedSessionPages(withAllTime);
   state.stats = applyLocalSessionActivity(withPages);
-  state.statsFailed = false;
   observeStatsRates(state.stats);
   allTimeSessions?.ensure?.();
   ensureSyncedSessionPages();
@@ -4840,14 +4840,15 @@ function renderRecap() {
 function renderDashboardLoadStatus() {
   const usageTab = ['activity', 'trends', 'recap'].includes(state.tab);
   const waiting = usageTab && !state.stats && !state.history;
+  const statsFailed = state.failedStatsRequestSeq > 0;
   const historyFailed = state.failedHistoryRequestSeq > 0;
-  const failed = state.statsFailed || historyFailed;
+  const failed = statsFailed || historyFailed;
   els.stage.hidden = waiting;
   els.loadStatus.hidden = !usageTab || (!waiting && !failed);
   if (els.loadStatus.hidden) return;
   els.retryLoad.hidden = !failed;
-  const key = state.statsFailed && historyFailed ? 'dashboard.load.failed'
-    : state.statsFailed ? 'dashboard.load.statsFailed'
+  const key = statsFailed && historyFailed ? 'dashboard.load.failed'
+    : statsFailed ? 'dashboard.load.statsFailed'
       : historyFailed ? 'dashboard.load.historyFailed' : 'refreshButton.refreshing';
   const message = t(key);
   if (els.loadMessage.textContent !== message) els.loadMessage.textContent = message;
@@ -5465,6 +5466,7 @@ async function pullDashboardData({ manual = false } = {}) {
   let statsError;
   const readStats = async () => {
     const requestSeq = ++statsRequestSeq;
+    const streamAtStart = state.lastStreamPushSeq;
     try {
       if (typeof window.tokenMonitor.getStats !== 'function') return;
       stats = await window.tokenMonitor.getStats(manual
@@ -5481,19 +5483,22 @@ async function pullDashboardData({ manual = false } = {}) {
         }
       } else {
         state.stats = stats;
-        state.statsFailed = false;
         observeStatsRates(stats);
         statsAccepted = true;
       }
-      if (statsAccepted) {
+      // Main can push the same snapshot before the read returns. Only the
+      // response identifies which request succeeded, even if already displayed.
+      const recovered = state.failedStatsRequestSeq > 0 && requestSeq >= state.failedStatsRequestSeq
+        && sourceIsCurrent() && (statsAccepted || !isStaleStatsSnapshot(stats));
+      if (recovered) state.failedStatsRequestSeq = 0;
+      if (statsAccepted || recovered) {
         state.motion = state.overview ? 'update' : 'entry';
         render();
       }
     } catch (error) {
       statsError = error;
-      // A later push or manual refresh can already have replaced this read.
-      if (sourceIsCurrent() && requestSeq === statsRequestSeq && (pullPushSeq == null || pullPushSeq === statsPushSeq)) {
-        state.statsFailed = true;
+      if (sourceIsCurrent() && requestSeq === statsRequestSeq && streamAtStart === state.lastStreamPushSeq) {
+        state.failedStatsRequestSeq = requestSeq;
         render();
       }
     }
@@ -5874,10 +5879,13 @@ window.tokenMonitor.onStatsPush?.((payload) => {
     return;
   }
   if (payload.data?.stats) {
-    if (!['local', 'presentation', 'read'].includes(payload.data?.reason)) {
-      state.streamConnected = true;
-    }
+    const streamUpdate = !['local', 'presentation', 'read'].includes(payload.data.reason);
+    if (streamUpdate) state.streamConnected = true;
     if (applyIncomingStats(payload.data.stats, { fromPush: true, mode: payload.data?.mode || '' })) {
+      if (streamUpdate) {
+        state.lastStreamPushSeq = statsPushSeq;
+        state.failedStatsRequestSeq = 0;
+      }
       state.motion = 'update';
       render();
     }

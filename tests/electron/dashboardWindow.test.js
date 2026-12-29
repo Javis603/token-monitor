@@ -4727,14 +4727,19 @@ function dashboardLoadFixture(tokenMonitor) {
   const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
   const context = {
     state: { tab: 'activity', stats: null, history: null }, statsSourceGeneration: 0, statsPushSeq: 0,
+    latestAcceptedSnapshot: null, latestBaseStats: null, allTimeSessions: null,
+    attachSyncedSessionPages: stats => stats, applyLocalSessionActivity: stats => stats, ensureSyncedSessionPages() {},
     window: { tokenMonitor }, document: { hidden: false }, console: { log() {} },
     els: { loadStatus: {}, loadMessage: {}, retryLoad: {}, stage: {} },
     t: key => key, observeStatsRates() {},
     render() { context.renderDashboardLoadStatus(); }
   };
-  vm.runInNewContext(js.slice(js.indexOf('function renderDashboardLoadStatus('), js.indexOf('function renderNow('))
+  tokenMonitor.onStatsPush = handler => { context.pushStats = (stats, reason) => handler({ event: 'stats', data: { stats, reason } }); };
+  vm.runInNewContext(js.slice(js.indexOf('function isStaleStatsSnapshot('), js.indexOf('function closeRolledOverAccountingDrawer('))
+    + js.slice(js.indexOf('function renderDashboardLoadStatus('), js.indexOf('function renderNow('))
     + js.slice(js.indexOf('let historyRequestSeq'), js.indexOf('async function manualRefresh('))
-    + js.slice(js.indexOf('let refreshRunning = false;'), js.indexOf('async function boot(')), context);
+    + js.slice(js.indexOf('let refreshRunning = false;'), js.indexOf('async function boot('))
+    + js.slice(js.indexOf('window.tokenMonitor.onStatsPush?.'), js.indexOf('\nreducedMotionMedia?.addEventListener')), context);
   return context;
 }
 
@@ -4807,6 +4812,67 @@ test('an older Dashboard History success fills in data without dismissing a newe
   assert.equal(view.els.loadStatus.hidden, true);
 });
 
+test('an older Dashboard Stats success fills in data without dismissing a newer manual failure', async () => {
+  const background = Promise.withResolvers();
+  const api = {
+    getStats: () => background.promise,
+    getDashboardHistory: async () => ({ daily: [] })
+  };
+  const view = dashboardLoadFixture(api);
+  await view.refresh();
+  api.getStats = async () => { throw new Error('manual timeout'); };
+  await assert.rejects(view.pullDashboardData({ manual: true }), /manual timeout/);
+
+  const older = { snapshot: { source: 1, id: 1 } };
+  background.resolve(older);
+  await new Promise(setImmediate);
+  assert.equal(view.state.stats, older);
+  assert.equal(view.els.loadStatus.hidden, false);
+  assert.equal(view.els.loadMessage.textContent, 'dashboard.load.statsFailed');
+  assert.equal(view.els.retryLoad.hidden, false);
+
+  // Main may publish the retry's snapshot before returning the same stamp over IPC.
+  const retry = { snapshot: { source: 1, id: 2 } };
+  const pending = Promise.withResolvers();
+  api.getStats = () => pending.promise;
+  const refresh = view.pullDashboardData({ manual: true });
+  view.pushStats(retry, 'read');
+  assert.equal(view.els.loadStatus.hidden, false);
+  pending.resolve(retry);
+  await refresh;
+  assert.equal(view.state.stats, retry);
+  assert.equal(view.els.loadStatus.hidden, true);
+});
+
+for (const timing of ['before', 'after']) {
+  test(`a Dashboard read push ${timing} a newer Stats failure preserves Retry until a fresh stream update`, async () => {
+    const background = Promise.withResolvers();
+    const manual = Promise.withResolvers();
+    const view = dashboardLoadFixture({
+      getStats: options => options.force ? manual.promise : background.promise,
+      getDashboardHistory: async () => ({ daily: [] })
+    });
+    await view.refresh();
+    const refresh = view.pullDashboardData({ manual: true });
+    const older = { snapshot: { source: 1, id: 2 } };
+    if (timing === 'before') view.pushStats(older, 'read');
+    manual.reject(new Error('manual timeout'));
+    await assert.rejects(refresh, /manual timeout/);
+    if (timing === 'after') view.pushStats(older, 'read');
+    background.resolve(older);
+    await new Promise(setImmediate);
+    assert.equal(view.state.stats, older);
+    assert.equal(view.els.loadStatus.hidden, false);
+    assert.equal(view.els.loadMessage.textContent, 'dashboard.load.statsFailed');
+    assert.equal(view.els.retryLoad.hidden, false);
+
+    view.pushStats({ snapshot: { source: 1, id: 1 } }, 'hub');
+    assert.equal(view.els.loadStatus.hidden, false);
+    view.pushStats({ snapshot: { source: 1, id: 3 } }, 'hub');
+    assert.equal(view.els.loadStatus.hidden, true);
+  });
+}
+
 test('a newer push or a Hub switch makes late Dashboard failures irrelevant', async () => {
   let rejectStats, rejectHistory;
   const view = dashboardLoadFixture({
@@ -4815,8 +4881,7 @@ test('a newer push or a Hub switch makes late Dashboard failures irrelevant', as
   });
   const pending = view.refresh();
   await new Promise(setImmediate);
-  view.statsPushSeq++;
-  view.state.stats = { periods: {} };
+  view.pushStats({ periods: {} }, 'hub');
   rejectStats(new Error('old stats'));
   await new Promise(setImmediate);
   view.statsSourceGeneration++;
