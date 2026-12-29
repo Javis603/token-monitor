@@ -5127,25 +5127,6 @@ test('Local Dashboard repaints Yesterday at local midnight without a Stats push'
   assert.equal(context.drawerRequestToken, 2);
 });
 
-test('a stopped Live Flow card gives its place up on time without an update', () => {
-  let timer = null;
-  const motions = [];
-  const state = { tab: 'activity', stageView: 'flow', flowView: { nextPlaceExpiryAt: 11_000 }, overview: {}, motion: 'none' };
-  const schedule = dashboardFunction('scheduleRateExpiry', '\nfunction observeStatsRates', {
-    state, Date: { now: () => 1000 }, document: { hidden: false }, rateExpiryTimer: null,
-    deviceRateTracker: null, rateHistory: null, deviceRateTrackers: new Map(), render: () => motions.push(state.motion),
-    clearTimeout() { timer = null; }, setTimeout(callback, delay) { timer = { callback, delay }; return timer; }
-  });
-  schedule();
-  assert.equal(timer.delay, 10_020);
-  timer.callback();
-  assert.deepEqual(motions, ['update'], 'and slides there');
-  timer = null;
-  state.tab = 'trends';
-  schedule();
-  assert.equal(timer, null, 'a hidden flow has nothing to redraw');
-});
-
 test('native accounting rollover closes only drawers affected by the displayed period', () => {
   let closed = 0;
   const state = { drawer: { kind: 'workspace' } };
