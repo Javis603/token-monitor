@@ -28,6 +28,8 @@
   function create({ root, frame, enabled }) {
     /** @type {Animation[]} */
     let glides = [];
+    /** @type {{ animation: Animation, to: number } | null} */
+    let frameGlide = null;
     /** @type {HTMLElement[]} */
     let leaving = [];
 
@@ -42,16 +44,39 @@
     // same outer card, starting from its drawn height before cancelling either.
     function captureHeight() {
       const height = frame.getBoundingClientRect().height;
+      frameGlide?.animation.cancel();
+      frameGlide = null;
       for (const glide of glides) glide.cancel();
       glides = [];
       return height;
     }
 
+    /** @param {number} from @param {number} to */
+    function glideFrame(from, to) {
+      const animation = heights.glide(frame, from, to);
+      frameGlide = animation ? { animation, to } : null;
+    }
+
     /** @param {number} from */
     function playHeight(from) {
-      if (!enabled()) return;
-      const animation = heights.glide(frame, from, frame.getBoundingClientRect().height);
-      if (animation) glides.push(animation);
+      if (enabled()) glideFrame(from, frame.getBoundingClientRect().height);
+    }
+
+    // A resize redraw suppresses new motion, but can change the destination
+    // of a running switch. Only replace that glide if its target moved.
+    function reconcileHeight() {
+      if (frameGlide?.animation.playState !== 'running') return;
+      const { animation, to } = frameGlide;
+      const effect = /** @type {KeyframeEffect} */ (animation.effect);
+      const drawn = frame.getBoundingClientRect().height;
+      effect.target = null;
+      const next = frame.getBoundingClientRect().height;
+      if (next === to) {
+        effect.target = frame;
+        return;
+      }
+      animation.cancel();
+      glideFrame(drawn, next);
     }
 
     /**
@@ -112,7 +137,8 @@
       }
     }
 
-    return { capture, play, captureHeight, playHeight, dropLeaving, isRunning: () => glides.some((glide) => glide.playState === 'running') };
+    const isRunning = () => frameGlide?.animation.playState === 'running' || glides.some((glide) => glide.playState === 'running');
+    return { capture, play, captureHeight, playHeight, reconcileHeight, dropLeaving, isRunning };
   }
 
   return { create, GLIDE, ENTER_DELAY: ENTER_COLUMN.delay };

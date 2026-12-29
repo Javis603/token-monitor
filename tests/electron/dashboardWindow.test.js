@@ -2197,6 +2197,14 @@ test('renderQuotas renders expired plan status without meter, hover refresh hand
   assert.equal((ledgerEl.innerHTML.match(/dash-ledger-row is-ghost/g) || []).length, 5);
 });
 
+test('Trends keeps the SVG measurement height when a range changes during a card glide', () => {
+  const css = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.css');
+  const plot = css.match(/\.dash-chart-wrap\s*\{([^}]+)\}/)[1];
+  // chartSize reads clientHeight while a new legend may still be sliding in.
+  assert.match(plot, /flex:\s*none;/);
+  assert.match(plot, /height:\s*290px;/);
+});
+
 test('Dashboard Trends renders static ghost bars/candles when empty while keeping filter empty states', () => {
   const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
   let chartMarkup = '';
@@ -5734,10 +5742,17 @@ test('Dashboard stage switches glide from the visible height, including a quick 
   context.els.activityCol = {
     dataset: {},
     setAttribute(_key, value) { this.dataset.stage = value; },
-    getBoundingClientRect() { return { height: drawn ?? heights[this.dataset.stage] }; },
+    getBoundingClientRect() {
+      const visible = played.at(-1)?.effect.target === this ? drawn : null;
+      return { height: visible ?? heights[this.dataset.stage] };
+    },
     animate(frames, options) {
-      played.push({ frames, options });
-      return { cancel() { drawn = null; } };
+      const animation = {
+        frames, options, playState: 'running', effect: { target: this },
+        cancel() { this.playState = 'idle'; drawn = null; }
+      };
+      played.push(animation);
+      return animation;
     }
   };
   Object.assign(context, {
@@ -5753,13 +5768,23 @@ test('Dashboard stage switches glide from the visible height, including a quick 
   show('flow');
   show('2d');
   drawn = 420;
+  context.state.motion = 'none'; // A resize redraw doesn't start new entry motion.
+  show('2d');
+  assert.equal(played.length, 1, 'unchanged destination keeps its clock');
+  assert.equal(played[0].effect.target, context.els.activityCol);
+  heights['2d'] = 280;
+  show('2d');
+  assert.equal(played[0].playState, 'idle');
+  assert.equal(played.length, 2);
+  drawn = 330;
+  context.state.motion = 'update';
   show('flow');
   show('flow');
   show('3d');
   context.prefersReducedMotion = () => true;
   show('flow');
   assert.deepEqual(played.map(({ frames }) => Array.from(frames, f => f.height)), [
-    ['637px', '212px'], ['420px', '637px'], ['637px', '383px']
+    ['637px', '212px'], ['420px', '280px'], ['330px', '637px'], ['637px', '383px']
   ]);
   for (const { frames, options } of played) {
     assert.equal(options, context.topologyMotionApi.GLIDE);

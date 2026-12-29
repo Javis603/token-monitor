@@ -2921,7 +2921,8 @@ html.native-liquid-glass .dash-skyline-reset-btn {
 .dash-trend-filter-actions { display: flex; justify-content: space-between; gap: 6px; }
 .dash-trend-filter-empty { display: grid; place-items: center; height: 100%; color: var(--readable-muted, var(--muted)); }
 
-.dash-chart-wrap { height: 290px; min-height: 220px; }
+/* Keep chartSize() stable if the range changes while the card reveals its legend. */
+.dash-chart-wrap { flex: none; height: 290px; min-height: 220px; }
 .dash-chart { width: 100%; height: 100%; display: block; }
 .axis-base { stroke: rgba(var(--line-rgb), 0.18); stroke-width: 1; }
 .grid-line { stroke: rgba(var(--line-rgb), 0.07); stroke-width: 1; }

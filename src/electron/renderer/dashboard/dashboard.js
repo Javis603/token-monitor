@@ -3352,6 +3352,8 @@ function renderActivity(overview, cardRateSamples) {
   const height = switching ? topologyMotion.captureHeight() : 0;
   renderActivityStage(overview, cardRateSamples);
   if (height) topologyMotion.playHeight(height);
+  // Live Flow measures its own cards before their individual animations start.
+  else if (updating && state.stageView !== 'flow') topologyMotion.reconcileHeight();
   renderActivitySummary(overview);
   settle?.();
 }
