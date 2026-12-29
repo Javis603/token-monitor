@@ -28,6 +28,7 @@ function createD1() {
       runSync: run,
       run: async () => run(),
       all: async () => run(),
+      raw: async () => run().results.map(Object.values),
       first: async () => run().results[0] ?? null
     };
   };
