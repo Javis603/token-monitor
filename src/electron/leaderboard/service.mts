@@ -500,6 +500,9 @@ export function createLeaderboardService(options: ServiceOptions) {
     /** Exactly what joining would send for each device, for the person to check first. */
     async preview() {
       const rows = await devices();
+      // Every sign-in shares this computer. Only signed-in members can
+      // manage other devices while its local history is still loading.
+      if (!(key && member) && !rows.some(row => row.local)) return [];
       const publicModel = await publicModels(rows);
       const { names } = models;
       return rows.map(({ source, local, name, days, period }) => {
@@ -537,7 +540,7 @@ export function createLeaderboardService(options: ServiceOptions) {
       onChange();
       const checkDevices = async () => {
         const current = await devices();
-        if (source !== deviceSource(options.localDeviceId()) || current.length !== shown.size
+        if (shown.get(source) !== true || source !== deviceSource(options.localDeviceId()) || current.length !== shown.size
           || current.some(row => shown.get(row.source) !== row.local)
           || excluded.some(id => id === source || (!shown.has(id) && !previewedRemotes.has(id)))) {
           throw Object.assign(new Error('Leaderboard devices changed'), { code: 'devices_changed' });

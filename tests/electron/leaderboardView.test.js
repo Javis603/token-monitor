@@ -20,7 +20,7 @@ test('the App uses the public service unless it is given another address or none
   for (const value of ['', 'board.example', 'http://board.example', 'file:///tmp/x']) assert.equal(leaderboardUrl(value), '');
 });
 
-function connect(t, url, fetchResponse) {
+function connect(t, url, { fetchResponse, historyState = () => 'ready', push = () => {} } = {}) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-leaderboard-'));
   t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
   let handler;
@@ -29,7 +29,7 @@ function connect(t, url, fetchResponse) {
   let visits = 0;
   const connection = connectLeaderboard({
     onOpened: () => { visits += 1; },
-    url, userData, push() {}, openExternal: async target => { opened.push(target); },
+    url, userData, push, historyState, openExternal: async target => { opened.push(target); },
     fetch: async (target) => {
       requests.push(target);
       if (fetchResponse) return fetchResponse(target);
@@ -37,7 +37,8 @@ function connect(t, url, fetchResponse) {
     },
     ipcMain: { handle: (_channel, run) => { handler = run; } },
     getCredentialStore: () => ({ readLeaderboardKey: () => '', writeLeaderboardKey() {} }),
-    language: () => 'en', localDeviceId: () => 'laptop', loadDevices: async () => [], isOwnPage: event => event.own
+    language: () => 'en', localDeviceId: () => 'laptop', isOwnPage: event => event.own,
+    loadDevices: async () => [{ deviceId: 'laptop', historyAvailable: true, history: { daily: [] } }]
   });
   t.after(() => connection.stop());
   return { viewing: (sender, visible) => handler({ own: true, sender }, 'viewing', visible), call: (...args) => handler({ own: true }, ...args), fromElsewhere: (...args) => handler({}, ...args), connection, requests, opened, visits: () => visits };
@@ -96,10 +97,10 @@ const pictureResponse = () => new Response('image', { headers: { 'content-type':
 test('desktop windows share pending and recent GitHub pictures by numeric account', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1000 });
   const pending = Promise.withResolvers();
-  const { call, requests } = connect(t, 'https://board.example', async () => {
+  const { call, requests } = connect(t, 'https://board.example', { fetchResponse: async () => {
     await pending.promise;
     return pictureResponse();
-  });
+  } });
   await call('avatar', '7');
   const first = call('avatar', 7);
   const otherWindow = call('avatar', 7);
@@ -117,11 +118,11 @@ test('desktop windows share pending and recent GitHub pictures by numeric accoun
 
 test('an invalid picture or a failed download can be retried and the picture cache is bounded', async t => {
   let attempts = 0;
-  const { call, requests } = connect(t, 'https://board.example', () => {
+  const { call, requests } = connect(t, 'https://board.example', { fetchResponse: () => {
     if (++attempts === 1) throw new TypeError('offline');
     if (attempts === 2) return new Response('not an image');
     return pictureResponse();
-  });
+  } });
   assert.deepEqual(await call('avatar', 1), { ok: false, code: 'unavailable' });
   assert.equal((await call('avatar', 1)).value, '');
   assert.match((await call('avatar', 1)).value, /^data:image\/png/);
@@ -350,7 +351,7 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
   // The calendar arrives as markup, which these elements cannot read.
   const charts = { localDayKey: () => page.today || '2026-12-23', computeHeatmapIntensities: days => days, contribHeatmap: days => days, heatmapSvg: days => days, modelColor: () => '', modelVendorFor: () => '' };
   page.view = createLeaderboardView({
-    document, isWindowVisible: () => !page.windowHidden, api: { leaderboard: (action, ...args) => calls[action](...args), onLeaderboardPush(run) { page.push = run; } }, storage: { getItem: () => page.saved, setItem: (_key, value) => { page.saved = value; } }, charts, counters: { animate() {}, cancel() {} }, domApi,
+    document, isWindowVisible: () => !page.windowHidden, api: { scanFullUsage: () => page.scan(), leaderboard: (action, ...args) => calls[action](...args), onLeaderboardPush(run) { page.push = run; } }, storage: { getItem: () => page.saved, setItem: (_key, value) => { page.saved = value; } }, charts, counters: { animate() {}, cancel() {} }, domApi,
     els: { panel, headline, tabs, shell }, translate: (key, { value, rank } = {}) => `${page.language}:${key}${rank ? ` ${value} ${rank}` : ''}`, getLocale: () => page.language,
     formatTokens: value => `${value} short`, formatFullTokens: value => `${value} tokens`, formatCost: value => `$${value}`, toolColor: () => '', toolLabel: id => id, hasToolIcon: () => false, now: () => page.time
   });
@@ -2042,8 +2043,210 @@ test('the management preview drops a selected day when its device is left out', 
   assert.equal(page.panel.querySelector('.leaderboard-share-summary'), null);
 });
 
+test('a completed scan refreshes a waiting join page once without signing in', async (t) => {
+  const page = await openBoard(t, { devices: [] });
+  let history = 'ready';
+  const { connection, call, requests } = connect(t, 'https://board.example', {
+    historyState: () => history, push: page.push
+  });
+  page.push((await call('status')).value);
+  // A membership notification can be the first broadcast after a device rename.
+  history = 'loading';
+  await call('join', { offered: [] });
+  page.view.openAccount();
+  await page.settle();
+  const primary = () => page.panel.querySelector('.leaderboard-primary');
+  assert.equal(primary().disabled, true);
+  assert.equal(primary().getAttribute('aria-busy'), 'true');
+  assert.match(primary().textContent, /periodRange.loading/);
+  assert.equal(page.previews, 1);
+  page.preview = () => [{ source: 'laptop', local: true, name: 'Laptop', included: true, tokens: 0, cost: 0, daily: [], modelNames: {} }];
+  history = 'ready';
+  connection.usageChanged();
+  connection.usageChanged();
+  await page.settle();
+  assert.equal(page.previews, 2);
+  assert.deepEqual(requests, []);
+  assert.equal(page.joined, undefined);
+  assert.match(page.panel.textContent, /Laptop/);
+  assert.equal(primary().disabled, false);
+  assert.equal(primary().getAttribute('aria-busy'), undefined);
+  primary().fire('click');
+  await page.settle();
+  assert.deepEqual(page.joined.offered, [{ source: 'laptop', local: true }]);
+});
+
+test('a ready notification during a slow preview is not lost on sign-in', async (t) => {
+  const page = await openBoard(t);
+  const first = Promise.withResolvers();
+  const status = { phase: 'signed_out', excluded: [], error: '' };
+  page.push({ ...status, history: 'loading' });
+  page.preview = () => first.promise;
+  page.view.openAccount();
+  page.push({ ...status, history: 'ready' });
+  page.preview = () => [{ source: 'laptop', local: true, name: 'Laptop', included: true, tokens: 0, cost: 0, daily: [], modelNames: {} }];
+  first.resolve([]);
+  await page.settle();
+  assert.equal(page.previews, 2);
+  assert.match(page.panel.querySelector('.leaderboard-primary').textContent, /signInAgain/);
+  assert.equal(page.joined, undefined);
+});
+
+test('disabled history explains the setting, and a stalled scan offers retry without polling', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t);
+  const status = { phase: 'out', excluded: [], error: '' };
+  page.push({ ...status, history: 'disabled' });
+  page.view.openAccount();
+  await page.settle();
+  assert.match(page.panel.textContent, /leaderboard.noHistory/);
+  assert.equal(page.panel.querySelector('.leaderboard-primary').disabled, true);
+  page.push({ ...status, history: 'loading' });
+  await page.settle();
+  assert.match(page.panel.textContent, /periodRange.loading/);
+  page.panel.querySelector('.leaderboard-more').fire('click');
+  assert.match(page.panel.textContent, /periodRange.loading/);
+  page.panel.querySelector('.back-home-button').fire('click');
+  t.mock.timers.tick(60_000);
+  page.panel.querySelector('.leaderboard-more').fire('click');
+  page.panel.querySelector('.back-home-button').fire('click');
+  assert.match(page.panel.textContent, /leaderboard.retry/);
+  assert.equal(page.previews, 2);
+  page.view.hide();
+  page.push({ ...status, history: 'ready' });
+  assert.equal(page.previews, 2);
+});
+
+test('restarting collection invalidates an open join preview until local history returns', async t => {
+  const local = { source: 'laptop', local: true, name: 'Laptop', included: true, tokens: 10, cost: 0, daily: [], modelNames: {} };
+  const peer = { ...local, source: 'desktop', name: 'Desktop', local: false };
+  const page = await openBoard(t, { devices: [local, peer] });
+  const push = history => page.push({ phase: 'out', history, excluded: [], error: '' });
+  push('ready');
+  page.view.openAccount();
+  await page.settle();
+  const primary = () => page.panel.querySelector('.leaderboard-primary');
+  const toggle = page.panel.querySelector('.settings-switch');
+  toggle.checked = false;
+  toggle.fire('change');
+  page.preview = () => [];
+  push('loading');
+  assert.equal(primary().disabled, true);
+  await page.settle();
+  assert.doesNotMatch(page.panel.textContent, /Laptop/);
+  page.preview = () => [{ ...local, name: 'New Laptop' }, { ...peer, included: true }];
+  push('ready');
+  await page.settle();
+  assert.match(page.panel.textContent, /New Laptop/);
+  assert.equal(page.panel.querySelector('.settings-switch').checked, false);
+  assert.equal(primary().disabled, false);
+  assert.equal(page.joined, undefined);
+});
+
+test('retry after a stalled scan refreshes the preview without signing in', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { devices: [] });
+  page.push({ phase: 'out', history: 'loading', excluded: [], error: '' });
+  page.view.openAccount();
+  await page.settle();
+  t.mock.timers.tick(60_000);
+  const primary = () => page.panel.querySelector('.leaderboard-primary');
+  assert.match(primary().textContent, /leaderboard.retry/);
+  page.preview = () => [{ source: 'laptop', local: true, name: 'Laptop', included: true, tokens: 0, cost: 0, daily: [], modelNames: {} }];
+  page.scan = async () => 'historyFailed';
+  primary().fire('click');
+  await page.settle();
+  assert.match(primary().textContent, /leaderboard.retry/);
+  assert.equal(page.previews, 1);
+  const stalled = Promise.withResolvers();
+  page.scan = t.mock.fn(() => stalled.promise);
+  primary().fire('click');
+  assert.equal(primary().disabled, true);
+  t.mock.timers.tick(60_000);
+  assert.match(primary().textContent, /leaderboard.retry/);
+  assert.equal(primary().disabled, false);
+  assert.equal(page.scan.mock.callCount(), 1);
+  assert.equal(page.previews, 1);
+  const scan = Promise.withResolvers();
+  page.scan = () => scan.promise;
+  primary().fire('click');
+  stalled.resolve('historyFailed');
+  await page.settle();
+  assert.equal(primary().disabled, true);
+  page.push({ phase: 'out', history: 'ready', excluded: [], error: '' });
+  scan.resolve('done');
+  await page.settle();
+  assert.equal(page.previews, 2);
+  assert.match(page.panel.textContent, /Laptop/);
+  assert.equal(primary().disabled, false);
+  assert.equal(page.joined, undefined);
+});
+
+test('reopening Join during Retry receives readiness even if the old scan rejects later', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t);
+  const scan = Promise.withResolvers();
+  page.scan = () => scan.promise;
+  const push = history => page.push({ phase: 'out', history, excluded: [], error: '' });
+  push('loading');
+  page.view.openAccount();
+  await page.settle();
+  t.mock.timers.tick(60_000);
+  page.panel.querySelector('.leaderboard-primary').fire('click');
+  page.panel.querySelector('.back-home-button').fire('click');
+  page.view.openAccount();
+  await page.settle();
+  page.preview = () => [{ source: 'laptop', local: true, name: 'Laptop', included: true, tokens: 0, cost: 0, daily: [], modelNames: {} }];
+  push('ready');
+  await page.settle();
+  const primary = () => page.panel.querySelector('.leaderboard-primary');
+  assert.match(page.panel.textContent, /Laptop/);
+  assert.equal(primary().disabled, false, 'the old scan is still pending');
+  assert.equal(page.joined, undefined);
+  const signIn = Promise.withResolvers();
+  page.join = () => signIn.promise;
+  primary().fire('click');
+  assert.equal(primary().disabled, true);
+  scan.reject(new Error('old scan failed'));
+  await page.settle();
+  assert.equal(primary().disabled, true, 'the old retry cannot release the new sign-in');
+  assert.doesNotMatch(page.panel.textContent, /errorUnavailable/);
+  signIn.resolve();
+  await page.settle();
+  assert.equal(primary().disabled, false);
+});
+
+test('a readiness change replaces a failed preview with the disabled history notice', async t => {
+  const page = await openBoard(t);
+  page.preview = async () => { throw new Error('offline'); };
+  page.view.openAccount();
+  await page.settle();
+  assert.match(page.panel.textContent, /errorUnavailable/);
+  page.preview = () => [];
+  page.push({ phase: 'out', history: 'disabled', excluded: [], error: '' });
+  await page.settle();
+  assert.match(page.panel.textContent, /leaderboard.noHistory/);
+});
+
+test('cancelling sign-in retains retry after a history timeout during authorization', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t);
+  const push = (phase, history) => page.push({ phase, history, excluded: [], error: '' });
+  push('out', 'ready');
+  page.preview = () => [{ source: 'laptop', local: true, name: 'Laptop', included: true, tokens: 0, cost: 0, daily: [], modelNames: {} }];
+  page.view.openAccount();
+  await page.settle();
+  push('joining', 'ready');
+  page.preview = () => [];
+  push('joining', 'loading');
+  await page.settle();
+  t.mock.timers.tick(60_000);
+  push('out', 'loading');
+  assert.match(page.panel.querySelector('.leaderboard-primary').textContent, /leaderboard.retry/);
+});
+
 test('joining waits for the devices the page shows, and a failed list is only read again', async (t) => {
-  const device = (source, included = true) => ({ source, local: false, name: source, included, tokens: 0, cost: 0, daily: [], modelNames: {} });
+  const device = (source, included = true) => ({ source, local: source === 'laptop', name: source, included, tokens: 0, cost: 0, daily: [], modelNames: {} });
   const page = await openBoard(t);
   const join = () => page.panel.querySelector('.leaderboard-primary');
   const answers = [];
@@ -2054,7 +2257,7 @@ test('joining waits for the devices the page shows, and a failed list is only re
   await page.settle();
   assert.deepEqual([join().disabled, join().textContent], [false, 'en:leaderboard.retry']);
   join().fire('click');
-  answers[1].resolve([device('desktop')]);
+  answers[1].resolve([device('laptop'), device('desktop')]);
   await page.settle();
   assert.equal(page.joined, undefined, 'the list is new, so it is shown before anyone joins with it');
 
@@ -2063,18 +2266,18 @@ test('joining waits for the devices the page shows, and a failed list is only re
   assert.equal(join().disabled, true, 'an earlier list may be out of date');
   page.panel.querySelector('.back-home-button').fire('click');
   page.view.openAccount();
-  answers[3].resolve([device('desktop')]);
+  answers[3].resolve([device('laptop'), device('desktop')]);
   await page.settle();
   const [desktop] = page.panel.querySelectorAll('.settings-switch');
   desktop.checked = false;
   desktop.fire('change');
-  answers[2].resolve([device('desktop')]);
+  answers[2].resolve([device('laptop'), device('desktop')]);
   await page.settle();
   page.panel.querySelector('.leaderboard-more').fire('click');
   page.panel.querySelector('.back-home-button').fire('click');
   join().fire('click');
   await page.settle();
-  assert.deepEqual(page.joined, { offered: [{ source: 'desktop', local: false }], excluded: ['desktop'] }, 'neither a late answer nor a look at what is sent undoes a choice');
+  assert.deepEqual(page.joined, { offered: [{ source: 'laptop', local: true }, { source: 'desktop', local: false }], excluded: ['desktop'] }, 'neither a late answer nor a look at what is sent undoes a choice');
 });
 
 test('a changed device list refreshes the join preview and keeps switches until another explicit click', async (t) => {
@@ -2142,7 +2345,8 @@ test('join choices follow a missing device until this preview is closed', async 
 
 test('a failed join preview refresh keeps exclusions for the next device check', async (t) => {
   const desktop = { source: 'desktop', name: 'Desktop', local: false, included: true, tokens: 0, cost: 0, daily: [], modelNames: {} };
-  const page = await openBoard(t, { devices: [desktop] });
+  const laptop = { ...desktop, source: 'laptop', name: 'Laptop', local: true };
+  const page = await openBoard(t, { devices: [laptop, desktop] });
   page.view.openAccount();
   await page.settle();
   const toggle = page.panel.querySelector('.settings-switch');
@@ -2154,7 +2358,7 @@ test('a failed join preview refresh keeps exclusions for the next device check',
   await page.settle();
   assert.match(page.panel.textContent, /leaderboard.errorUnavailable/);
   assert.equal(page.panel.querySelector('.settings-switch').checked, false);
-  page.preview = () => [{ ...desktop, included: true }, { ...desktop, source: 'new', included: true }];
+  page.preview = () => [laptop, { ...desktop, included: true }, { ...desktop, source: 'new', included: true }];
   page.panel.querySelector('.leaderboard-primary').fire('click');
   await page.settle();
   assert.deepEqual(page.panel.querySelectorAll('.settings-switch').map(node => node.checked), [false, true]);

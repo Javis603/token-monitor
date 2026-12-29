@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const test = require('node:test');
+const { leaderboardHistoryState, resolveLeaderboardDevices } = require('../../src/electron/historySource');
 const { buildDay, deviceSource, markSent, planUpload } = require('../../src/electron/leaderboard/payload.mts');
 const { createLeaderboardService } = require('../../src/electron/leaderboard/service.mts');
 const { ORIGIN, createService, load } = require('../helpers/leaderboard');
@@ -377,7 +378,7 @@ test('a synced device sends its all-time token types only when its days lack the
 });
 
 test('the browser is told to start again when the service refuses the code', async (t) => {
-  const { app, store } = await createApp(t, { devices: [] });
+  const { app, store } = await createApp(t, { devices: [deviceHistory('laptop')] });
   store.answer = (url) => (url.endsWith('/v1/token') ? Response.json({ error: 'expired' }, { status: 400 }) : null);
   const status = await app.join();
   assert.deepEqual([status.phase, status.error, (await store.page).location], ['out', 'rejected', `${ORIGIN}/login?lang=ja`]);
@@ -428,6 +429,104 @@ test('an internal model name goes out as the public model only when that explain
   assert.deepEqual(days.find(({ date }) => date === day.date).models, daily[1].models);
   assert.deepEqual(Object.keys(days.find(({ date }) => date === synced.date).models), ['gemini-4-neon']);
   assert.deepEqual(store.lookups, ['gemini-4-neon-control', 'acme-review', 'acme-llm', 'acme-bot'], 'once per unknown name with a cost');
+});
+
+test('joining requires this computer in the preview even when a peer is ready', async (t) => {
+  const peer = deviceHistory('desktop', historyDay('2026-12-23', 300));
+  const { app, store, board, runTimer } = await createApp(t, { devices: [peer] });
+  assert.deepEqual(await app.preview(), []);
+  await assert.rejects(app.join(), { code: 'devices_changed' });
+  assert.deepEqual([store.page, store.key, store.requests], [undefined, '', []]);
+
+  store.devices.push(deviceHistory('laptop', historyDay('2026-12-23', 1000)));
+  const offered = await app.preview();
+  assert.deepEqual(offered.map(row => row.tokens), [300, 1000]);
+  await app.join({ offered });
+  await runTimer();
+  assert.equal((await board())[0].tokens, 1300);
+});
+
+test('a peer-only management preview cannot be reused to sign in again', async (t) => {
+  const local = deviceHistory('laptop');
+  const peer = deviceHistory('desktop');
+  const { app, store } = await createApp(t, { devices: [local, peer] });
+  await app.join();
+  store.devices = [peer];
+  const offered = await app.preview();
+  assert.deepEqual(offered.map(row => row.source), [deviceSource('desktop')]);
+  await app.signOut();
+  const previousPage = store.page;
+  await assert.rejects(app.join({ offered }), { code: 'devices_changed' });
+  assert.equal(store.page, previousPage, 'blocked before choosing any GitHub account');
+  assert.deepEqual(await app.preview(), []);
+
+  store.devices = [local, peer];
+  assert.equal((await app.join({ offered: await app.preview() })).phase, 'joined');
+});
+
+test('a successful empty local scan lets a viewer sign in and upload only the synced agent', async (t) => {
+  const localDevice = { deviceId: 'laptop', historyAvailable: true, allTime: { totalTokens: 0 } };
+  const agent = deviceHistory('agent', historyDay('2026-12-23', 500));
+  const stale = deviceHistory('laptop', historyDay('2026-12-01', 900));
+  const source = { localDevice, hubMode: 'host', embeddedHub: { hub: { getDevices: () => [stale, agent] } } };
+  const scan = { lastHistorySuccessAt: '2026-12-23T12:00:00Z', lastHistoryFailureCode: null };
+  for (const options of [
+    source,
+    { ...source, historyScan: { ...scan, lastHistoryFailureCode: 'history-graph-failed' } },
+    { ...source, historyScan: scan, localDevice: { ...localDevice, history: { summary: { activeDaysComplete: false } } } }
+  ]) {
+    assert.equal(leaderboardHistoryState(options, 'laptop'), 'loading');
+    assert.deepEqual((await resolveLeaderboardDevices(options, 'laptop')).map(row => row.deviceId), ['agent']);
+  }
+  const ready = { ...source, historyScan: scan };
+  assert.equal(leaderboardHistoryState(ready, 'laptop'), 'ready');
+  const devices = await resolveLeaderboardDevices(ready, 'laptop');
+  assert.deepEqual(devices.map(row => row.deviceId), ['laptop', 'agent']);
+  // WSL can contribute to All Time without contributing any daily history.
+  const wsl = { ...ready, localDevice: { ...localDevice, allTime: { totalTokens: 1000 } } };
+  assert.equal(leaderboardHistoryState(wsl, 'laptop'), 'ready');
+  const { app, store, runTimer } = await createApp(t, { devices: await resolveLeaderboardDevices(wsl, 'laptop') });
+  const offered = await app.preview();
+  assert.deepEqual(offered.map(row => [row.local, row.tokens]), [[true, 0], [false, 500]]);
+  await app.join({ offered });
+  await runTimer();
+  const uploads = store.requests.filter(request => request.path === '/v1/usage');
+  assert.deepEqual(uploads.map(request => request.body.sources.map(row => row.id)), [[deviceSource('agent')]]);
+  assert.equal(wsl.localDevice.history, undefined);
+});
+
+test('a stale Hub copy at startup cannot shrink local history and trigger review on recovery', async (t) => {
+  const laptop = tokens => deviceHistory('laptop', historyDay('2026-12-01', tokens));
+  const full = laptop(9e9);
+  full.history.summary = { activeDaysComplete: true };
+  const desktop = deviceHistory('desktop', historyDay('2026-12-23', 100));
+  const hub = [laptop(1e9), desktop];
+  const load = localDevice => resolveLeaderboardDevices({
+    mode: 'sync', hubMode: 'client', hubUrl: 'https://hub.example', localDevice,
+    fetchImpl: async () => ({ ok: true, json: async () => hub })
+  }, 'laptop');
+  const { app, store, runTimer } = await createApp(t, { devices: await load(full) });
+  const uploads = () => store.requests.filter(request => request.path === '/v1/usage');
+  await app.join();
+  await runTimer();
+  assert.equal(uploads().length, 1);
+
+  // The Hub answers before this computer finishes scanning. A peer has new usage.
+  desktop.history.daily[0] = historyDay('2026-12-23', 300);
+  store.devices = await load(null);
+  app.usageChanged();
+  await runTimer();
+  store.devices = await load(full);
+  app.usageChanged();
+  await runTimer();
+  assert.deepEqual((await app.refreshAccount()).reasons, []);
+  assert.deepEqual(uploads().slice(1).map(({ body }) => body.sources.map(row => row.id)), [[deviceSource('desktop')]]);
+
+  // A real downward correction after a successful scan still replaces the day.
+  full.history.daily[0] = historyDay('2026-12-01', 8e9);
+  app.usageChanged();
+  await runTimer();
+  assert.equal(uploads().at(-1).body.sources[0].days[0].tools.codex[0], 8e9);
 });
 
 test('leaderboard groups CC Mirror variants without guessing from product names or changing device history', () => {
@@ -988,7 +1087,7 @@ test('signing out ends here too when the dead key cannot be removed', async (t) 
 });
 
 test('an App refresh can still read the visible page if the bundled rank lookup fails', async t => {
-  const { app, store } = await createApp(t, { devices: [] });
+  const { app, store } = await createApp(t, { devices: [deviceHistory('laptop')] });
   await app.join();
   store.reads = [];
   store.answer = url => url.includes('around=') ? Response.json({ error: 'internal' }, { status: 500 })
@@ -1341,7 +1440,7 @@ test('leaving deletes the account, and a failed request keeps the App signed in'
 });
 
 test('a live sharing change is reflected even if the initial account read failed', async t => {
-  const { app, store } = await createApp(t, { devices: [] });
+  const { app, store } = await createApp(t, { devices: [deviceHistory('laptop')] });
   store.answer = url => url.endsWith('/v1/me') && new Response('', { status: 503 });
   await app.join();
   store.answer = null;
@@ -1349,7 +1448,7 @@ test('a live sharing change is reflected even if the initial account read failed
 });
 
 test('live sharing follows the committed setting even when the success body is interrupted', async t => {
-  const { app, store, server } = await createApp(t, { devices: [] });
+  const { app, store, server } = await createApp(t, { devices: [deviceHistory('laptop')] });
   await app.join();
   store.answer = async (url, init) => {
     const response = await server.appFetch(url, init);
@@ -1367,7 +1466,7 @@ test('live sharing follows the committed setting even when the success body is i
 
 for (const action of ['leave', 'signOut']) {
   test(`${action} completes local cleanup after a successful DELETE with an unreadable body`, async t => {
-    const { app, store, server } = await createApp(t, { devices: [] });
+    const { app, store, server } = await createApp(t, { devices: [deviceHistory('laptop')] });
     await app.join();
     store.answer = async (url, init) => {
       assert.equal(init.method, 'DELETE');
@@ -1436,7 +1535,7 @@ test('a device whose clock is ahead does not stop the other days', async (t) => 
 
 test('sign-in ignores callbacks with another state and can be cancelled', async (t) => {
   const answers = [];
-  const { app, store } = await createApp(t, { devices: [], browser: async (url, state) => {
+  const { app, store } = await createApp(t, { devices: [deviceHistory('laptop')], browser: async (url, state) => {
     const { searchParams } = new URL(url);
     state.port = searchParams.get('port');
     for (const path of ['//', '/callback?code=stolen&state=guess']) answers.push((await get(`http://127.0.0.1:${state.port}${path}`)).status);

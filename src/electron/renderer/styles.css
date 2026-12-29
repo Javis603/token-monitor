@@ -13283,6 +13283,12 @@ label.leaderboard-option > input { pointer-events: auto; }
   cursor: pointer;
 }
 .leaderboard-primary:hover { opacity: 0.9; }
+.leaderboard-primary .refresh-button-spinner { display: block; }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion="on"]) .leaderboard-primary .refresh-button-spinner::before {
+    animation: action-spinner-spin 900ms steps(8) infinite;
+  }
+}
 .leaderboard-primary:disabled,
 .leaderboard-retry:disabled { cursor: default; opacity: 0.5; }
 .leaderboard-join,

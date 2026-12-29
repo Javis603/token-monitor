@@ -571,6 +571,8 @@
     /** @type {{dispose: () => void} | null} */
     let deviceHelp = null;
     let previews = 0;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let historyWait;
     let failure = '';
     let confirming = /** @type {'' | 'signOut' | 'leave'} */ ('');
     let busy = false;
@@ -1605,14 +1607,27 @@
 
     // Release the daily rows when leaving the preview flow, including any still in flight.
     function clearPreview() {
+      clearTimeout(historyWait);
       previews += 1;
       devices = null;
       joinChoices.clear();
     }
 
-    /** Only the newest answer counts, including when reviewing a changed list. */
+    // Offer another manual attempt without polling or ignoring a later readiness push.
+    function scheduleHistoryRetry() {
+      const asked = previews;
+      historyWait = setTimeout(() => {
+        if (asked !== previews) return;
+        failure = 'periodRange.historyUnavailable';
+        paint();
+      }, 60_000);
+    }
+
+    /** Only the newest answer counts, including when reviewing a changed list. @returns {Promise<void>} */
     async function loadDevices() {
+      clearTimeout(historyWait);
       const asked = ++previews;
+      const history = status.history;
       const refreshing = devices?.length;
       // Another computer can change which devices are included.
       if (page === 'manage') {
@@ -1622,6 +1637,9 @@
       }
       const next = await api.leaderboard('preview').catch(() => null);
       if (asked !== previews) return;
+      const joining = page === 'join' || (page === 'sent' && sentFrom === 'join');
+      // A slow Hub read may have captured the local record before the scan finished.
+      if (joining && history !== status.history) return loadDevices();
       if (refreshing && !next) {
         // Keep the switches for the next attempt, which checks the list again.
         failure = 'leaderboard.errorUnavailable';
@@ -1632,10 +1650,15 @@
           if (row.local) joinChoices.delete(row.source);
           else row.included = joinChoices.get(row.source) ?? row.included;
         }
-        if (refreshing) failure = 'leaderboard.devicesChanged';
+        failure = refreshing ? 'leaderboard.devicesChanged' : '';
       }
       devices = next;
-      if (!devices?.length) failure = devices ? 'leaderboard.noHistory' : 'leaderboard.errorUnavailable';
+      if (!devices) failure = 'leaderboard.errorUnavailable';
+      else if (!devices.length && status.history === 'disabled') failure = 'leaderboard.noHistory';
+      else if (!devices.length && joining && status.history === 'loading') {
+        failure = '';
+        scheduleHistoryRetry();
+      } else if (!devices.length) failure = 'periodRange.historyUnavailable';
       if (!busy) paint();
     }
 
@@ -1725,7 +1748,10 @@
       const preview = sharingPreview(rows);
       const content = [head(t(sentFrom === 'join' ? 'leaderboard.joinTitle' : 'leaderboard.manage'), '', sentFrom), h('h2', '', t('leaderboard.sentExact'))];
       const privacy = h('div', 'leaderboard-scope-lists', section(t('leaderboard.sentTitle'), '', marked('sent', 'Usage', 'Names', 'Profile')), section(t('leaderboard.keptTitle'), '', marked('kept', 'Text', 'Places', 'Names')));
-      if (!preview) return fill(els.panel, ...content, devices || failure ? h('p', 'leaderboard-line', t(failure || 'leaderboard.noSharedDays')) : ghost('name'), privacy);
+      if (!preview) {
+        const empty = sentFrom === 'join' && !rows.length ? 'periodRange.loading' : 'leaderboard.noSharedDays';
+        return fill(els.panel, ...content, devices || failure ? h('p', 'leaderboard-line', t(failure || empty)) : ghost('name'), privacy);
+      }
 
       const { dates, today, dateLabel, range, count, tokens, cost } = preview;
       const summary = h('div', 'leaderboard-share-summary',
@@ -1751,6 +1777,25 @@
         h('h3', 'leaderboard-json-title', t('leaderboard.sent', { date: dateLabel(date) })),
         code, h('p', 'leaderboard-line', t('leaderboard.sentOrder', { fields: new Intl.ListFormat(getLocale()).format(fields) })),
         ...(body.sources.some(source => source.allTime) ? [h('p', 'leaderboard-line', t('leaderboard.sentAllTime'))] : []));
+    }
+
+    async function retryPreview() {
+      // The empty preview already disables Join. A scan must not lock a later visit.
+      const asked = ++previews;
+      failure = '';
+      paint();
+      if (status.history === 'loading') {
+        scheduleHistoryRetry();
+        const result = await api.scanFullUsage().catch(() => 'failed');
+        if (asked !== previews) return;
+        clearTimeout(historyWait);
+        if (result !== 'done' && status.history === 'loading') {
+          failure = 'periodRange.historyUnavailable';
+          paint();
+          return;
+        }
+      }
+      await loadDevices();
     }
 
     function joinWithPreview() {
@@ -1779,15 +1824,24 @@
       }
       const label = t(status.phase === 'signed_out' ? 'leaderboard.signInAgain' : 'leaderboard.join');
       // Nobody joins with devices this page did not show first.
-      const retry = !devices?.length && failure;
-      const join = retry
-        ? button('leaderboard-primary', t('leaderboard.retry'), () => void run(loadDevices))
-        : button('leaderboard-primary', label, joinWithPreview, h('span', 'about-settings-github-mark'), label);
-      join.disabled = busy || (!devices?.length && !retry);
+      const empty = !devices?.some(device => device.local);
+      let join;
+      if (empty && !failure) {
+        const loading = t('periodRange.loading');
+        join = button('leaderboard-primary', loading, joinWithPreview, h('span', 'refresh-button-spinner'), loading);
+        join.setAttribute('aria-busy', 'true');
+        join.disabled = true;
+      } else if (empty && failure !== 'leaderboard.noHistory') {
+        join = button('leaderboard-primary', t('leaderboard.retry'), () => void retryPreview());
+        join.disabled = busy;
+      } else {
+        join = button('leaderboard-primary', label, joinWithPreview, h('span', 'about-settings-github-mark'), label);
+        join.disabled = busy || empty;
+      }
       fill(els.panel, head(t('views.leaderboard')), h('h2', '', t('leaderboard.joinTitle')),
-        ...(retry ? [] : [joinPreview()]),
+        ...(empty ? [] : [joinPreview()]),
         ...[message()].filter(node => node !== null), marked('sent', 'Short'), marked('kept', 'Short'), sentLink(),
-        ...(retry ? [] : [section(t('leaderboard.devices'), '', ...deviceRows(true))]),
+        ...(empty ? [] : [section(t('leaderboard.devices'), '', ...deviceRows(true))]),
         join);
     }
 
@@ -1892,7 +1946,7 @@
       if (page !== 'board') stopRefresh();
       confirming = '';
       if (!back) {
-        failure = '';
+        if (next !== 'sent') failure = '';
         if (next === 'board' || next === 'join' || next === 'manage') clearPreview();
         if (next === 'join' || next === 'manage') void loadDevices();
       }
@@ -1918,8 +1972,11 @@
       if (changed && (status.available || boards.get(boardKey())?.rows)) {
         clearBoards();
       }
-      if (changed) failure = '';
+      const previewSettled = devices !== null || Boolean(failure);
+      // Cancelling OAuth must not erase a scan timeout on the waiting join page.
+      if (changed && !(page === 'join' && status.phase === 'joining' && !devices?.length)) failure = '';
       const uploaded = next.lastUploadAt !== status.lastUploadAt;
+      const historyChanged = next.history !== status.history;
       status = next;
       // Another computer can leave a device out while this page is open. Before joining, the switches are choices made here.
       if (joined) for (const device of devices || []) device.included = device.local || !status.excluded.includes(device.source);
@@ -1928,6 +1985,12 @@
       if (changed && ((joined && from === 'join') || (!joined && from === 'manage'))) {
         if (!joined && scope === 'near') scope = 'all';
         open('board');
+      }
+      if (historyChanged && shown && from === 'join' && !joined && previewSettled) {
+        // Refresh failed and empty previews too. An in-flight read checks history on return.
+        devices = null;
+        failure = '';
+        void loadDevices();
       }
       if (changed && boardVisible()) resumeBoard();
       if (uploaded || changed || noticeChanged) lookAgainSoon();
