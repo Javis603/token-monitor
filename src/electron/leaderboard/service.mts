@@ -1,4 +1,5 @@
 import leaderboardModel from '../../shared/leaderboardModel.js';
+import leaderboardRead from '../../shared/leaderboardRead.js';
 import { signIn } from './login.mts';
 import { UNSURE, allTimeTypes, buildDay, deviceSource, markSent, markUnsure, modelUsage, planUpload } from './payload.mts';
 import type { AllTime, HistoryDay, PublicModel, Sent } from './payload.mts';
@@ -6,6 +7,8 @@ import type { AllTime, HistoryDay, PublicModel, Sent } from './payload.mts';
 const { resolveModelKey } = leaderboardModel;
 
 const DEFAULT_INTERVAL_S = 300;
+// Batch background changes within the 30-minute live activity window.
+const BACKGROUND_MS = 25 * 60_000;
 const MIN_SPACING_MS = 61_000;
 /** Seconds between uploads a person can choose. 0 follows the service. */
 const PACES = [0, 3600, 6 * 3600, 24 * 3600];
@@ -69,10 +72,12 @@ export type ServiceOptions = {
   clearTimer?: (timer: any) => void;
 };
 
-export type BoardQuery = { period: string; sort: string; scope?: string; offset?: number; refresh?: boolean; following?: number[] };
+export type BoardQuery = {
+  period: string; sort: string; scope?: string; offset?: number; refresh?: boolean; includeRank?: boolean; following?: number[];
+};
 export type JoinChoice = { offered: { source: string; local: boolean }[]; excluded?: string[] };
 
-type Account = { status: string; reasons: string[]; showLive: boolean };
+type Account = { status?: string; reasons?: string[]; showLive: boolean };
 /** A request that failed: `status` is missing when the service gave no answer. */
 type Failure = { code?: string; status?: number; retryAfter?: number };
 
@@ -91,6 +96,7 @@ export function createLeaderboardService(options: ServiceOptions) {
   let joining: AbortController | null = null;
   let account: Account | null = null;
   let error = '';
+  let viewing = false;
   let dirty = true;
   let failures = 0;
   let nextAt = 0;
@@ -103,25 +109,42 @@ export function createLeaderboardService(options: ServiceOptions) {
   let stopped = false;
   // The other devices that upload for themselves. The service ignores what this one sends for them.
   let signedIn: string[] = [];
+  let lastRelayCheck = 0;
+  let handoffPending = false;
+  let accountCheckPending = false;
   // An explicitly excluded device can drop out of sync before the next join attempt.
   const previewedRemotes = new Set<string>();
   // Changes with every join and leave, so an answer meant for an earlier one is dropped.
   let session = 0;
   let models: { at: number; names: Map<string, string>; keys: Map<string, string> } = { at: 0, names: new Map(), keys: new Map() };
 
-  async function call(path: string, { method = 'GET', body, authorized = true }: { method?: string; body?: object; authorized?: boolean } = {}): Promise<any> {
+  async function call(path: string, { method = 'GET', body, authorized = true, statusOnly = false, signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS) }: {
+    method?: string; body?: object; authorized?: boolean; statusOnly?: boolean; signal?: AbortSignal
+  } = {}): Promise<any> {
     const response = await options.fetch(url + path, {
       // This process decides when to read again; a copy kept by Chromium would mix two builds of the board.
-      method, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      method, cache: 'no-store', redirect: 'error', signal,
       headers: {
         ...(authorized ? { authorization: `Bearer ${key}` } : {}),
         ...(body ? { 'content-type': 'application/json' } : {})
       },
       ...(body ? { body: JSON.stringify(body) } : {})
     });
-    const payload = await response.json().catch(() => ({}));
-    if (response.ok) return payload;
+    if (response.ok) {
+      // A committed change can be acknowledged even if its unused body is interrupted.
+      if (statusOnly) {
+        void response.body?.cancel().catch(() => {});
+        return;
+      }
+      const payload = await response.json();
+      if (payload?.version !== undefined) {
+        payload.cache = { control: response.headers.get('cache-control'), age: response.headers.get('age') };
+      }
+      return payload;
+    }
+    const payload = (await response.json().catch(() => null)) ?? {};
     throw Object.assign(new Error(`Leaderboard ${response.status}`), {
+      publication: payload.error === 'not_ranked' ? { version: payload.version, builtAt: payload.builtAt, people: payload.people } : undefined,
       code: payload.error || 'unavailable', status: response.status, retryAfter: Number(response.headers.get('retry-after')) || 0
     });
   }
@@ -184,13 +207,18 @@ export function createLeaderboardService(options: ServiceOptions) {
     try { credentials.remove(); } catch (error) { console.error('Removing the leaderboard key failed:', error); }
   }
 
-  /** When the pace this person chose allows the next upload. */
-  const paceAt = () => (member?.every && !pressing ? member.lastUploadAt + member.every * 1000 : 0);
+  // Recompute on visibility changes without moving the service or retry deadline.
+  function paceAt() {
+    if (!member || pressing) return 0;
+    const chosen = member.every ? member.lastUploadAt + member.every * 1000 : 0;
+    if (viewing || failures || handoffPending) return chosen;
+    return Math.max(chosen, Math.max(member.lastUploadAt, lastRelayCheck) + BACKGROUND_MS);
+  }
 
   function schedule() {
     clearTimer(timer);
     timer = null;
-    if (stopped || !key || !member || member.paused || !dirty) return;
+    if (stopped || !key || !member || member.paused || (!dirty && !accountCheckPending)) return;
     timer = setTimer(upload, Math.max(0, nextAt - now(), paceAt() - now()));
   }
 
@@ -230,8 +258,11 @@ export function createLeaderboardService(options: ServiceOptions) {
         pressing ||= wasPressing;
         return;
       }
+      // This plan accounts for every handoff known before dispatch. A sign-out
+      // discovered while awaiting the reply must still wake the next upload.
+      handoffPending = false;
       let waitMs = DEFAULT_INTERVAL_S * 1000;
-      if (plan.sources.length) {
+      if (plan.sources.length && !accountCheckPending) {
         // If the response is lost, retry even when a day reverts to its previous figures.
         member = { ...current, sent: markSent(current.sent, plan.batch.map(change => ({ ...change, hash: UNSURE }))) };
         options.writeState(member);
@@ -256,11 +287,25 @@ export function createLeaderboardService(options: ServiceOptions) {
           pressing = true;
           waitMs = MIN_SPACING_MS;
         }
-      } else if (signedIn.length) {
+      } else if (signedIn.length || accountCheckPending) {
+        // A conflicting answer may have excluded a device. Defer any upload
+        // until we have checked, even if the last self-uploader signed out.
+        if (plan.sources.length) {
+          dirty = true;
+          handoffPending = true;
+          pressing ||= wasPressing;
+        }
+        // Early opens can check for new usage many times in one interval.
+        // Keep one check pending in case another device signed out meanwhile.
+        const checkDevicesAt = Math.max(current.lastUploadAt, lastRelayCheck) + DEFAULT_INTERVAL_S * 1000;
+        if (now() < checkDevicesAt) {
+          dirty = true;
+          nextAt = checkDevicesAt;
+          return;
+        }
         // The change can be from a device that has signed out since and needs this one again.
-        const me = await call('/v1/me');
+        await readAccount(true);
         if (session !== startedIn) return;
-        if (member?.excluded === current.excluded) followDevices(me);
       }
       failures = 0;
       error = '';
@@ -310,6 +355,7 @@ export function createLeaderboardService(options: ServiceOptions) {
     const { excluded, sent } = member as Membership;
     const moved = [...excluded, ...leftOut].filter(id => excluded.includes(id) !== leftOut.includes(id));
     const signedOut = signedIn.some(source => !others.includes(source));
+    handoffPending ||= signedOut;
     // Stays the same list while nothing changed, so an upload on its way can tell.
     if (signedOut || others.length !== signedIn.length) signedIn = others;
     const stale = [...moved, ...others];
@@ -323,19 +369,40 @@ export function createLeaderboardService(options: ServiceOptions) {
     schedule();
   }
 
+  async function readAccount(relayCheck = false) {
+    const startedIn = session;
+    const excluded = member?.excluded;
+    const current = () => session === startedIn && member && member.excluded === excluded;
+    let others = signedIn;
+    let me = await call('/v1/me');
+    // Never undo a local choice. If ownership changed during the read, ask
+    // once more instead of guessing which snapshot is newer.
+    if (current() && signedIn !== others) {
+      // If the reread fails, the regular timer still needs to verify ownership.
+      accountCheckPending = true;
+      others = signedIn;
+      me = await call('/v1/me');
+    }
+    if (!current()) return me;
+    accountCheckPending = signedIn !== others;
+    if (!accountCheckPending) {
+      if (relayCheck) lastRelayCheck = now();
+      followDevices(me);
+    }
+    return me;
+  }
+
   async function refreshAccount() {
     if (!key || !member) return status();
     const startedIn = session;
     try {
       await followDeviceId();
-      const excluded = member?.excluded;
-      const me = await call('/v1/me');
+      if (session !== startedIn) return status();
+      const me = await readAccount();
       if (session !== startedIn) return status();
       // An upload that failed keeps its message until one works.
       if (!failures) error = '';
       account = { status: me.status, reasons: me.reasons, showLive: me.showLive };
-      // Another device may have left one out. An answer from before a choice made here is too old.
-      if (member?.excluded === excluded) followDevices(me);
       if (member && (me.login !== member.login || me.name !== member.name)) {
         member = { ...member, login: me.login, name: me.name };
         options.writeState(member);
@@ -348,6 +415,7 @@ export function createLeaderboardService(options: ServiceOptions) {
         error = 'signed_out';
       } else error = failure.code || 'unavailable';
     }
+    if (accountCheckPending) schedule();
     onChange();
     return status();
   }
@@ -355,6 +423,12 @@ export function createLeaderboardService(options: ServiceOptions) {
   return {
     status,
     refreshAccount,
+
+    setViewing(visible: boolean) {
+      if (viewing === visible) return;
+      viewing = visible;
+      schedule();
+    },
 
     /** Usage changed somewhere. Uploads now when the interval allows, else later. */
     usageChanged() {
@@ -365,7 +439,7 @@ export function createLeaderboardService(options: ServiceOptions) {
 
     /** The person is about to look at the board, so do not make them wait. */
     async uploadSoon() {
-      if (!member || member.paused || member.every || failures || stretched) return;
+      if (!viewing || !member || member.paused || member.every || failures || stretched) return;
       nextAt = Math.min(nextAt, member.lastUploadAt + MIN_SPACING_MS);
       dirty = true;
       if (nextAt <= now()) await upload();
@@ -383,34 +457,31 @@ export function createLeaderboardService(options: ServiceOptions) {
       clearTimer(timer);
     },
 
-    /**
-     * One page of the public board. The first page also carries this person's own
-     * row with its neighbours, once they are ranked.
-     */
-    async board({ period, sort, scope = 'all', offset = 0, refresh = false, following = [] }: BoardQuery) {
+    /** One public list. The view requests neighbours only if it needs them. */
+    async board({ period, sort, scope = 'all', offset = 0, refresh = false, includeRank = false, following = [] }: BoardQuery) {
       const base = { period: String(period), sort: String(sort), ...(refresh ? { refresh: '1' } : {}) };
-      const read = (path: string, query: Record<string, string>) =>
-        call(`${path}?${new URLSearchParams({ ...base, ...query })}`, { authorized: false });
-      const id = key && status().id;
-      const list = (query: Record<string, string> = {}) => read('/v1/board', { offset: String(offset), ...query });
-      const place = (query: Record<string, string> = {}) => read('/v1/board', { near: String(id), ...query })
-        .catch(error => { if (error.status === 404) return null; throw error; });
-      const near = id && !offset ? place() : null;
-      let [page, mine] = await Promise.all([
-        scope === 'near' ? near : scope === 'following' ? read('/v1/people', { ids: following.join(',') }) : list(),
-        near
-      ]);
-      // Pages and neighbourhoods have separate cache entries. A removal
-      // can change their version even when the build time is identical.
-      if (scope === 'all' && page && mine && page.version !== mine.version) {
-        if (page.version < mine.version) page = await list({ refresh: '1' });
-        else mine = await place({ refresh: '1' });
-        if (mine && page.version !== mine.version) mine = null;
+      const read = (path: string, query: Record<string, string>, extras = '') => {
+        const address = `${path}?${new URLSearchParams({ ...base, ...query })}`;
+        return leaderboardRead.readBoard(address, extras, AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          (url, signal) => call(url, { authorized: false, signal }));
+      };
+      if (scope === 'following') return read('/v1/people', { ids: following.join(',') });
+      if (scope === 'near') {
+        const id = key && status().id;
+        if (!id) return { rows: [] };
+        return read('/v1/board', { near: String(id) }).catch(error => {
+          const { publication } = error;
+          if (error.status === 404 && Number.isSafeInteger(publication?.version) && publication.version >= 0) {
+            return { ...publication, rows: [] };
+          }
+          throw error;
+        });
       }
-      return { version: page?.version, builtAt: page?.builtAt || mine?.builtAt || 0, rows: page?.rows || [], people: page?.people || mine?.people || 0, tokens: page?.tokens || 0, cost: page?.cost || 0, near: mine?.rows || [] };
+      const id = includeRank && key && status().id;
+      return read('/v1/board', { offset: String(offset) }, id ? `&around=${id}` : '');
     },
 
-    person: (id: number) => call(`/v1/profiles/${id}`, { authorized: false }),
+    person: (id: number, refresh = false) => call(`/v1/profiles/${id}${refresh ? '?refresh=1' : ''}`, { authorized: false }),
 
     /** Exactly what joining would send for each device, for the person to check first. */
     async preview() {
@@ -475,6 +546,9 @@ export function createLeaderboardService(options: ServiceOptions) {
         session += 1;
         key = next;
         member = joinedAs;
+        lastRelayCheck = 0;
+        handoffPending = false;
+        accountCheckPending = false;
         previewedRemotes.clear();
         failures = 0;
         nextAt = 0;
@@ -522,8 +596,8 @@ export function createLeaderboardService(options: ServiceOptions) {
 
     async setShowLive(showLive: boolean) {
       const startedIn = session;
-      await call('/v1/me', { method: 'PATCH', body: { showLive } });
-      if (session === startedIn && account) account = { ...account, showLive };
+      await call('/v1/me', { method: 'PATCH', body: { showLive }, statusOnly: true });
+      if (session === startedIn) account = { ...account, showLive };
       onChange();
       return status();
     },
@@ -535,7 +609,7 @@ export function createLeaderboardService(options: ServiceOptions) {
     async signOut() {
       const startedIn = session;
       try {
-        await call('/v1/token', { method: 'DELETE' });
+        await call('/v1/token', { method: 'DELETE', statusOnly: true });
       } catch (cause) {
         if ((cause as Failure).status !== 401) throw cause;
       }
@@ -552,7 +626,7 @@ export function createLeaderboardService(options: ServiceOptions) {
     async leave() {
       const startedIn = session;
       try {
-        await call('/v1/me', { method: 'DELETE' });
+        await call('/v1/me', { method: 'DELETE', statusOnly: true });
       } catch (cause) {
         if ((cause as Failure).status !== 401) throw cause;
         if (session !== startedIn) return status();

@@ -1047,12 +1047,15 @@ html.native-high-contrast .dash-stage {
 .dash-topo-wrap {
   position: relative;
   flex: 1 1 auto;
-  min-height: 296px;
+  /* One height for every flow, the 3D stage's: dashboardModel.js picks the cards that
+     fit. Larger text needs more, and a card is never cut off to keep to it. */
+  min-height: calc(172px + 140px * var(--ui-text-scale, 1));
   border-radius: 0;
   padding: 4px 2px 2px;
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  /* While the frame still grows towards its content, only the bottom waits outside. */
+  justify-content: safe center;
   background: transparent;
   border: none;
 }
@@ -1064,6 +1067,7 @@ html.native-high-contrast .dash-stage {
   display: grid;
   grid-template-columns: minmax(0, 0.95fr) minmax(0, 0.98fr) minmax(0, 1.18fr);
   column-gap: clamp(32px, 4.2vw, 60px);
+  flex: none;
   width: 100%;
   min-height: 214px;
 }
@@ -1072,6 +1076,31 @@ html.native-high-contrast .dash-stage {
 .dash-topo-canvas.has-branches {
   grid-template-columns: minmax(0, 0.82fr) minmax(0, 0.84fr) minmax(0, 1.24fr) minmax(0, 1fr);
   column-gap: clamp(26px, 3vw, 48px);
+}
+
+/* Taken out of the flow by topologyMotion.js, only to fade away. */
+.dash-topo-wrap > .is-leaving {
+  position: absolute;
+  margin: 0;
+  pointer-events: none;
+}
+
+/* What appears inside a card or between two of them fades in; sizes glide in script. */
+.topo-edge,
+.topo-remote,
+.topo-node-sub,
+.topo-node-val,
+.topo-mini-bar {
+  animation: topoAppear 200ms ease-out;
+}
+
+.dash-topo-wrap > .is-leaving,
+.dash-topo-wrap > .is-leaving * {
+  animation: none;
+}
+
+@keyframes topoAppear {
+  from { opacity: 0; }
 }
 
 /* Sessions keep an even rhythm; layoutTopologyBranches() slides each branch
@@ -1160,7 +1189,7 @@ html.native-high-contrast .dash-stage {
 .dash-topo-col-list {
   display: flex;
   flex-direction: column;
-  row-gap: 8px;
+  row-gap: 6px;
   margin-bottom: auto;
   padding: 6px 0;
 }
@@ -1384,6 +1413,10 @@ html.native-high-contrast .dash-stage {
   border-radius: 8px;
 }
 
+.topo-node--subagent.is-compact {
+  padding-block: 4px;
+}
+
 .topo-node--subagent .topo-node-title,
 .topo-node--subagent .topo-node-val {
   font-size: calc(10.5px * var(--ui-text-scale, 1));
@@ -1392,6 +1425,17 @@ html.native-high-contrast .dash-stage {
 .topo-node--subagent .topo-node-val {
   font-weight: 550;
   opacity: 0.72;
+}
+
+.topo-node--subagent > .topo-node-sub > .topo-node-val {
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  opacity: 1;
+}
+
+.topo-node--subagent .topo-fold-device {
+  margin-inline-start: auto;
 }
 
 .topo-node--subagent.is-finished {
@@ -1445,7 +1489,19 @@ html.native-high-contrast .dash-stage {
   font-size: calc(10px * var(--ui-text-scale, 1));
 }
 
+/* Holding live subagents, it reads as a running card. */
+.topo-fold.is-active {
+  --dash-card-border: color-mix(in srgb, var(--node-accent) 30%, rgba(var(--line-rgb), 0.12));
+  color: var(--text);
+}
+
+.topo-fold-device {
+  flex: none;
+  opacity: 0.72;
+}
+
 .topo-fold-label {
+  flex: 1 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1462,28 +1518,47 @@ html.native-high-contrast .dash-stage {
   opacity: 0.8;
 }
 
-.dash-topo-more {
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  gap: 8px;
-}
-
-.dash-topo-less {
+/* On the frame's bottom edge, the one that moves. It lies in the card's own padding,
+   so it takes no room from the flow. */
+.dash-topo-toggle {
+  position: relative;
+  z-index: 3;
+  display: grid;
   flex: none;
-  padding: 5px 10px;
-  border: 1px solid transparent;
-  border-radius: 10px;
+  place-items: center;
+  align-self: center;
+  width: 56px;
+  height: 18px;
+  margin: -4px 0 -14px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
   background: none;
   color: var(--readable-muted, var(--muted));
-  font: inherit;
-  font-size: calc(11px * var(--ui-text-scale, 1));
-  font-weight: 550;
   cursor: pointer;
   transition: background-color 170ms ease, color 170ms ease;
 }
 
-.dash-topo-less:hover {
+.dash-topo-toggle::before {
+  content: '';
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+  -webkit-mask: url("../icons/actions/chevron-down.svg") center / contain no-repeat;
+  mask: url("../icons/actions/chevron-down.svg") center / contain no-repeat;
+  opacity: 0.45;
+  transition: rotate 360ms cubic-bezier(0.4, 0, 0.2, 1), opacity 170ms ease;
+}
+
+.dash-topo-toggle:is(:hover, :focus-visible)::before {
+  opacity: 1;
+}
+
+.dash-topo-toggle[aria-expanded="true"]::before {
+  rotate: 180deg;
+}
+
+.dash-topo-toggle:hover {
   background: rgba(var(--overlay-rgb), 0.06);
   color: var(--text);
 }
@@ -3510,7 +3585,7 @@ body.flat .dash-drawer {
   .dash-ledger-row[data-day],
   .dash-legend-row,
   .topo-node[data-topo-kind],
-  .dash-topo-less,
+  .dash-topo-toggle,
   .dash-drawer-back,
   .dash-drawer-member-row
 ):focus-visible {
@@ -3960,7 +4035,7 @@ body.flat .dash-drawer {
 .dash-leaderboard .leaderboard-scopes { margin-left: 0; }
 .dash-leaderboard .leaderboard-rise { max-width: none; height: 62px; margin: 6px 0 0 28px; }
 .dash-leaderboard .leaderboard-label .leaderboard-link { margin-left: auto; border: 0; background: transparent; font: inherit; cursor: pointer; }
-.dash-leaderboard .leaderboard-list { display: block; padding: 0; overflow: visible; }
+.dash-leaderboard .leaderboard-list { display: block; flex: none; padding: 0; overflow: visible; }
 .dash-leaderboard .leaderboard-row.is-wide {
   grid-template-columns: 1.875rem 1.5rem 32px minmax(150px, 1.3fr) minmax(90px, 0.8fr) minmax(150px, 1.7fr) repeat(2, minmax(126px, 0.5fr));
   column-gap: 12px;
@@ -3978,9 +4053,26 @@ body.flat .dash-drawer {
 .dash-leaderboard .leaderboard-column { padding: 4px 0; color: inherit; font-size: inherit; text-align: right; }
 .dash-leaderboard .leaderboard-column:hover,
 .dash-leaderboard .leaderboard-column[aria-pressed="true"] { color: var(--text); }
-.dash-leaderboard .leaderboard-row.is-wide.is-me { position: sticky; z-index: 1; bottom: 14px; margin: 0; width: 100%; border-radius: 10px; background: rgba(var(--overlay-rgb), 0.085); }
-/* Solid while rows pass beneath: the window is transparent, so a blur leaves their text readable. */
-.dash-leaderboard .leaderboard-row.is-wide.is-me.is-stuck { background: linear-gradient(rgba(var(--overlay-rgb), 0.085) 0 0), rgb(var(--glass-rgb)); }
+.dash-leaderboard .leaderboard-pin { position: sticky; z-index: 1; bottom: 14px; margin: 0 -10px; }
+.dash-leaderboard .leaderboard-list:has(+ .leaderboard-pin:not([hidden])) .leaderboard-retry.is-sticky { bottom: 76px; }
+.dash-leaderboard .leaderboard-pin > .leaderboard-row.is-wide { border-radius: 10px; }
+/* The pinned row is as clear as the App's, so the list ends at its top edge (52px row + 14px
+   offset) instead of showing through. A mask, as clip-path would hide the end of the list
+   from the observers that load more rows. */
+@keyframes leaderboard-list-end {
+  from { mask-size: 100% 0; }
+  to { mask-size: 100% 100%; }
+}
+.dash-leaderboard .leaderboard-list:has(+ .leaderboard-pin:not([hidden])) {
+  mask: linear-gradient(#000 0 0) top / 100% 100% no-repeat;
+  view-timeline: --leaderboard-list block;
+  view-timeline-inset: 0 66px;
+  animation: leaderboard-list-end linear both;
+  animation-timeline: --leaderboard-list;
+  animation-range: entry-crossing 0% entry-crossing 100%;
+}
+/* Inside the row: the mask cuts anything past the list's sides. */
+.dash-leaderboard .leaderboard-list > .leaderboard-row:focus-visible { outline-offset: -2px; }
 .dash-leaderboard .is-wide .leaderboard-avatar { width: 32px; height: 32px; }
 .dash-leaderboard .leaderboard-row .leaderboard-move {
   display: flex;

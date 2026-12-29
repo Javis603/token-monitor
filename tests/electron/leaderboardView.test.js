@@ -2,12 +2,14 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { EventEmitter } = require('node:events');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { connectLeaderboard, leaderboardUrl } = require('../../src/electron/leaderboard/index.mts');
+const { createLeaderboardService } = require('../../src/electron/leaderboard/service.mts');
 const domApi = require('../../src/electron/renderer/domReconcile');
-const { boardFreshFrom, costFormatter, costSummary, createLeaderboardView, dailyMix, extendBoard, figureDays, mixOf, noticeKey, previewDay, rankLine, rankTrend, sharingTotals } = require('../../src/electron/renderer/leaderboardView');
+const { boardFreshFrom, costFormatter, costSummary, createLeaderboardView, dailyMix, figureDays, mixOf, noticeKey, previewDay, rankLine, rankTrend, readBoardPage, sharingTotals, withNearby } = require('../../src/electron/renderer/leaderboardView');
 const { translate } = require('../../src/electron/renderer/i18n');
 const { Element } = require('../helpers/notchPanel');
 
@@ -34,7 +36,7 @@ function connect(t, url) {
     language: () => 'en', localDeviceId: () => 'laptop', loadDevices: async () => [], isOwnPage: event => event.own
   });
   t.after(() => connection.stop());
-  return { call: (...args) => handler({ own: true }, ...args), fromElsewhere: (...args) => handler({}, ...args), connection, requests, opened, visits: () => visits };
+  return { viewing: (sender, visible) => handler({ own: true, sender }, 'viewing', visible), call: (...args) => handler({ own: true }, ...args), fromElsewhere: (...args) => handler({}, ...args), connection, requests, opened, visits: () => visits };
 }
 
 test('without a service address the App makes no request and reports nothing to show', async (t) => {
@@ -60,6 +62,23 @@ test('only opening an available leaderboard from an App page settles the invitat
   assert.deepEqual(board.requests, []);
 });
 
+test('widget and Dashboard visibility listeners retire independently on hide, reload or crash', async t => {
+  const { viewing } = connect(t, 'https://board.example');
+  const widget = new EventEmitter();
+  const dashboard = new EventEmitter();
+  for (const event of ['did-navigate', 'render-process-gone', 'destroyed']) {
+    await viewing(widget, true);
+    await viewing(widget, true);
+    await viewing(dashboard, true);
+    assert.equal(widget.listenerCount(event), 1);
+    await viewing(widget, false);
+    assert.deepEqual(widget.eventNames(), []);
+    assert.equal(dashboard.listenerCount(event), 1);
+    dashboard.emit(event);
+    assert.deepEqual(dashboard.eventNames(), []);
+  }
+});
+
 test('the renderer channel runs only listed actions and passes on a code, not the error', async (t) => {
   const { call, fromElsewhere } = connect(t, 'https://board.example');
   assert.equal((await call('status')).value.phase, 'out');
@@ -77,9 +96,10 @@ test('desktop profiles use the numeric ID internally and only open valid GitHub 
     await call('openProfile', login);
   }
   await call('person', 3);
+  await call('person', 3, true);
   await call('openProfile', '12345');
   await call('openProfile', 'New-name');
-  assert.deepEqual(requests, ['https://board.example/v1/profiles/3']);
+  assert.deepEqual(requests, ['https://board.example/v1/profiles/3', 'https://board.example/v1/profiles/3?refresh=1']);
   assert.deepEqual(opened, ['https://github.com/12345', 'https://github.com/New-name']);
 });
 
@@ -216,11 +236,15 @@ test('the rank line puts the best rank on top and needs two points', () => {
 });
 
 /** The page over a ranking of `people` places; those in `gone` left since it was built. `me` is this person's place. */
-async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = [], devices = [] } = {}) {
+async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = [], devices = [], respond } = {}) {
   const document = Object.assign(new EventTarget(), { activeElement: null, hidden: false, defaultView: new EventTarget() });
   document.createElementNS = (_space, tag) => document.createElement(tag);
   document.createElement = tag => {
     const node = new Element(tag, document);
+    node.getBoundingClientRect = () => {
+      const top = (Number(node.dataset.pageOffset) || 0) * 44 - (node.dataset.pageOffset ? panel.querySelector('.leaderboard-list').scrollTop || 0 : 0);
+      return { top, bottom: top + 400 };
+    };
     node.matches = selector => selector === ':popover-open' && node.open;
     node.showPopover = () => { node.open = true; };
     node.hidePopover = () => { node.open = false; };
@@ -251,37 +275,59 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
   t.after(() => { delete global.IntersectionObserver; });
   const settle = () => new Promise(resolve => { setImmediate(resolve); });
   const place = index => ({ id: index + 1, login: `dev-${index + 1}`, name: '', rank: index + 1, tokens: 1000 - index, cost: 1, trend, tools: [] });
-  const page = { watched, offsets: [], saved: null, previews: 0, time: 1e6, language: 'en', document, panel, headline, tabs, settle,
+  const page = { watched, respond, viewing: [], offsets: [], reads: [], saved: null, previews: 0, time: 1e6, language: 'en', document, panel, headline, tabs, settle,
     rows: () => panel.querySelector('.leaderboard-list').children.filter(node => node.classList.contains('leaderboard-row')),
     scrollTo(top) { panel.querySelector('.leaderboard-list').scrollTop = top; },
     async scrollOn() { page.scrollTo(500); watched[0].seen([{ isIntersecting: true }]); await settle(); } };
   const calls = {
+    viewing: async visible => { page.viewing.push(visible); },
     status: async () => ({ available: true, phase: me ? 'joined' : 'out', id: me, login: `dev-${me}`, error: '', status: 'ok', excluded: [] }), opened: async () => {}, avatar: async () => 'data:,', preview: async () => { page.previews += 1; return page.preview ? page.preview() : devices; },
     join: async (choice) => { page.joined = choice; return page.join ? page.join(choice) : calls.status(); },
     setPace: async seconds => { page.pace = seconds; return calls.status(); },
     refresh: () => page.refresh ? page.refresh() : calls.status(),
     openProfile: async login => { page.githubLogin = login; },
-    person: async id => { page.requested = id; return page.person; },
+    person: async (id, refresh) => { page.personRefresh = refresh; page.requested = id; return page.person; },
     signOut: async () => { page.signedOut = true; return { ...await calls.status(), phase: 'signed_out' }; },
-    async board({ offset, following, refresh }) {
+    async board(query) {
+      const { offset, following, refresh, scope } = query;
+      page.reads.push([scope, refresh]);
       page.offsets.push(offset);
       page.following = following;
-      const rows = Array.from({ length: Math.min(50, people - offset) }, (_, index) => place(offset + index)).filter(row => !gone.includes(row.rank));
-      if (page.respond) return page.respond({ offset, refresh, rows, place });
-      return { version: 2, builtAt: page.time - age, rows, people, tokens: 1, cost: 1, near: rows.filter(row => me && Math.abs(row.rank - me) < 3) };
+      const start = scope === 'near' ? Math.max(0, me - 4) : offset;
+      const end = Math.min(people, scope === 'near' ? me + 3 : offset + 50);
+      const rows = Array.from({ length: end - start }, (_, index) => place(start + index)).filter(row => !gone.includes(row.rank));
+      if (page.respond) return page.respond({ offset, refresh, rows, place, scope, query });
+      return { version: 2, builtAt: page.time - age, rows, people, tokens: 1, cost: 1 };
     }
   };
   // The calendar arrives as markup, which these elements cannot read.
   const charts = { localDayKey: () => page.today || '2026-12-23', computeHeatmapIntensities: days => days, contribHeatmap: days => days, heatmapSvg: days => days, modelColor: () => '', modelVendorFor: () => '' };
   page.view = createLeaderboardView({
-    document, api: { leaderboard: (action, query) => calls[action](query), onLeaderboardPush(run) { page.push = run; } }, storage: { getItem: () => page.saved, setItem: (_key, value) => { page.saved = value; } }, charts, counters: { animate() {}, cancel() {} }, domApi,
+    document, isWindowVisible: () => !page.windowHidden, api: { leaderboard: (action, ...args) => calls[action](...args), onLeaderboardPush(run) { page.push = run; } }, storage: { getItem: () => page.saved, setItem: (_key, value) => { page.saved = value; } }, charts, counters: { animate() {}, cancel() {} }, domApi,
     els: { panel, headline, tabs, shell }, translate: (key, { value, rank } = {}) => `${page.language}:${key}${rank ? ` ${value} ${rank}` : ''}`, getLocale: () => page.language,
     formatTokens: value => `${value} short`, formatFullTokens: value => `${value} tokens`, formatCost: value => `$${value}`, toolColor: () => '', toolLabel: id => id, hasToolIcon: () => false, now: () => page.time
   });
+  t.after(() => page.view.hide());
   page.view.show();
   await settle();
   return page;
 }
+
+test('only changes in actual leaderboard visibility reach the upload scheduler', async t => {
+  const page = await openBoard(t);
+  page.view.show();
+  page.windowHidden = true;
+  page.view.visibilityChanged();
+  page.document.hidden = true;
+  page.document.dispatchEvent(new Event('visibilitychange'));
+  page.windowHidden = false;
+  page.view.visibilityChanged();
+  assert.deepEqual(page.viewing, [true, false]);
+  page.document.hidden = false;
+  page.document.dispatchEvent(new Event('visibilitychange'));
+  page.view.hide();
+  assert.deepEqual(page.viewing, [true, false, true, false]);
+});
 
 test('a longer list keeps its rows and pictures, and does not end where someone left', async (t) => {
   const page = await openBoard(t, { gone: [10, 60] });
@@ -308,34 +354,328 @@ test('a stale second page cannot drop the person who moved into 51st place', asy
   assert.match(page.rows().at(-1).textContent, /dev-51/);
 });
 
-test('a departure during pagination replaces the old prefix even with the same build time', async (t) => {
-  const page = await openBoard(t, { people: 52 });
-  page.respond = ({ offset, place }) => ({
-    version: 3, builtAt: 1, people: 51, near: [], tokens: 1, cost: 1,
-    rows: Array.from({ length: Math.min(50, 51 - offset) }, (_, i) => ({ ...place(offset + i + 1), rank: offset + i + 1 }))
-  });
-  await page.scrollOn();
-  assert.equal(page.rows().length, 51);
-  assert.match(page.rows()[0].textContent, /dev-2/);
-  assert.match(page.rows().at(-1).textContent, /dev-52/);
-  assert.equal(page.panel.querySelector('.leaderboard-more'), null);
+test('a new publication replaces the visible block and next page together, without replaying earlier pages', async t => {
+  const page = await openBoard(t, { people: 400 });
+  for (let i = 1; i < 5; i++) await page.scrollOn();
+  const pending = Promise.withResolvers();
+  page.scrollTo(238 * 44);
+  page.time += 61_000;
+  page.respond = async ({ offset, rows }) => {
+    if (offset === 200) await pending.promise;
+    return { version: 3, rows: rows.filter(row => row.id !== 239), people: 399, builtAt: page.time };
+  };
+  page.watched[0].seen([{ isIntersecting: true }]);
+  await page.settle();
+  assert.match(page.rows()[238].textContent, /dev-239/);
+  pending.resolve();
+  await page.settle();
+  assert.deepEqual(page.offsets.slice(5), [250, 200]);
+  assert.match(page.rows()[238].textContent, /dev-240/);
+  assert.match(page.rows().at(-1).textContent, /dev-300/);
+  assert.equal(page.panel.querySelector('.leaderboard-list').scrollTop, 238 * 44);
 });
 
-test('a second change during page recovery discards the partial replay and bounds deep reads', async () => {
-  const requests = [];
-  const read = async (offset, refresh) => {
-    requests.push([offset, refresh]);
-    return { version: offset === 50 ? 4 : 3, rows: [offset], people: 500 };
+test('a cold App list stays shared and only a previously off-page reader bundles the pin on return', async t => {
+  for (const me of [10, 80]) {
+    const pins = [];
+    const page = await openBoard(t, { me, respond: ({ query, place, rows }) => {
+      if (query.scope === 'all') pins.push(query.includeRank);
+      const around = query.includeRank ? { id: me, version: 2, rows: [place(me - 2), place(me - 1)] } : undefined;
+      return { version: 2, builtAt: 1e6, people: 120, rows, around };
+    } });
+    assert.deepEqual(page.reads, me > 50 ? [['all', false], ['near', false]] : [['all', false]]);
+    page.reads.length = 0;
+    page.time += 61_000;
+    page.document.defaultView.dispatchEvent(new Event('focus'));
+    await page.settle();
+    assert.deepEqual(pins, [false, me > 50]);
+    assert.deepEqual(page.reads, [['all', false]]);
+    assert.match(page.headline.textContent, new RegExp(`leaderboard.gap .* ${me - 1}$`));
+    page.view.hide();
+  }
+});
+
+test('a reader already in the visible block keeps its shared URL on refresh', async t => {
+  const page = await openBoard(t, { me: 75, people: 200 });
+  await page.scrollOn();
+  page.scrollTo(65 * 44);
+  page.time += 61_000;
+  const reads = [];
+  page.respond = ({ query, rows }) => {
+    reads.push([query.scope, query.offset, query.includeRank]);
+    return { version: 3, builtAt: page.time, rows, people: 200 };
   };
-  const held = { version: 2, rows: [0, 50], end: 100 };
-  const restarted = await extendBoard(held, read);
-  assert.deepEqual(requests, [[100, false], [0, true], [50, true]]);
-  assert.deepEqual([restarted.rows, restarted.end, restarted.done], [[0], 50, false]);
-  assert.deepEqual(held.rows, [0, 50]);
-  requests.length = 0;
-  const deep = await extendBoard({ ...held, end: 400 }, read);
-  assert.deepEqual(requests, [[400, false], [0, true]]);
-  assert.deepEqual(deep.rows, [0]);
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  await page.settle();
+  assert.deepEqual(reads, [['all', 50, false]]);
+  assert.match(page.headline.textContent, /leaderboard.gap .* 74$/);
+});
+
+test('one deep refresh replaces the visible block and the off-page pin together', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 300, people: 400 });
+  for (let i = 1; i < 5; i++) await page.scrollOn();
+  page.scrollTo(220 * 44);
+  page.reads.length = 0;
+  page.respond = ({ query, place, rows }) => {
+    assert.equal(query.offset, 200);
+    assert.equal(query.includeRank, true);
+    const mine = { ...place(299), login: 'updated' };
+    return { version: 3, builtAt: page.time, rows, people: 400, around: { version: 3, id: 300, rows: [mine] } };
+  };
+  page.time += 300_000;
+  t.mock.timers.tick(300_000);
+  await page.settle();
+  assert.deepEqual(page.reads, [['all', false]]);
+  assert.match(page.panel.querySelector('.leaderboard-pin').textContent, /updated/);
+  assert.match(page.rows()[200].textContent, /dev-201/);
+});
+
+test('the off-page pin keeps its space without mixing publications while a missing block loads', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { people: 400, me: 200 });
+  await page.scrollOn();
+  await page.scrollOn();
+  page.scrollTo(110 * 44);
+  const pending = Promise.withResolvers();
+  page.respond = async ({ scope, rows }) => {
+    if (scope === 'near') await pending.promise;
+    return { version: 3, rows, people: 400, builtAt: page.time };
+  };
+  page.time += 300_000;
+  t.mock.timers.tick(300_000);
+  await page.settle();
+  const pin = () => page.panel.querySelector('.leaderboard-pin');
+  assert.ok(pin().querySelector('.is-ghost'));
+  assert.doesNotMatch(page.headline.textContent, /leaderboard.gap|notRanked/);
+  page.scrollTo(60 * 44);
+  page.document.dispatchEvent(new Event('scroll'));
+  t.mock.timers.tick(100);
+  await page.settle();
+  assert.equal(page.reads.filter(([scope]) => scope === 'near').length, 2, 'one per publication');
+  assert.match(page.rows()[60].textContent, /dev-61/);
+  assert.ok(pin().querySelector('.is-ghost'));
+  pending.resolve();
+  await page.settle();
+  assert.match(pin().textContent, /dev-200/);
+  assert.match(page.headline.textContent, /leaderboard.gap/);
+});
+
+test('a partial correction at depth leaves a reachable retry and recovers at the same offset', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { people: 400, me: 200 });
+  await page.scrollOn();
+  await page.scrollOn();
+  page.scrollTo(96 * 44);
+  page.respond = ({ scope, refresh, rows, offset }) => {
+    if (refresh && offset === 100) throw new Error('offline');
+    return { version: scope === 'near' || refresh ? 4 : 3, rows, people: 400, builtAt: page.time };
+  };
+  page.time += 300_000;
+  t.mock.timers.tick(300_000);
+  await page.settle();
+  const retry = page.panel.querySelector('.leaderboard-retry');
+  assert.ok(retry.classList.contains('is-sticky'));
+  assert.equal(page.rows().filter(row => row.classList.contains('is-ghost')).length, 150);
+  page.respond = ({ rows }) => ({ version: 4, rows, people: 400, builtAt: page.time });
+  retry.fire('click');
+  await page.settle();
+  assert.match(page.rows()[74].textContent, /dev-75/);
+  assert.equal(page.panel.querySelector('.leaderboard-retry'), null);
+});
+
+test('a viewport spanning two pages refreshes just those blocks, with no mixed versions', async t => {
+  const page = await openBoard(t, { people: 400 });
+  for (let i = 0; i < 4; i++) await page.scrollOn();
+  page.scrollTo(44 * 196);
+  page.respond = ({ rows, offset, refresh }) => ({ version: offset === 150 && !refresh ? 2 : 3, rows, people: 400, builtAt: page.time });
+  page.time += 60_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  await page.settle();
+  assert.deepEqual(page.offsets.slice(5), [150, 200, 150]);
+  assert.equal(page.rows().filter(node => node.classList.contains('is-ghost')).length, 150);
+  assert.equal(page.panel.querySelector('.leaderboard-list').scrollTop, 44 * 196);
+});
+
+test('a shorter ranking fills its new last page when the visible page disappears', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { people: 120 });
+  await page.scrollOn();
+  await page.scrollOn();
+  page.scrollTo(105 * 44);
+  page.respond = ({ rows }) => ({ version: 3, people: 50, builtAt: page.time, rows: rows.filter(row => row.rank <= 50) });
+  await page.view.refresh();
+  t.mock.timers.tick(100);
+  await page.settle();
+  assert.deepEqual(page.offsets, [0, 50, 100, 100, 0]);
+  assert.equal(page.rows().length, 50);
+  assert.match(page.rows()[49].textContent, /dev-50/);
+});
+
+test('a shorter Nearby correction fills only the last visible block', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { people: 120, me: 10 });
+  await page.scrollOn();
+  await page.scrollOn();
+  page.scrollTo(105 * 44);
+  page.respond = ({ rows, refresh, scope, offset }) => {
+    const newer = refresh || scope === 'near' || offset === 50;
+    const people = newer ? 75 : 120;
+    return { version: newer ? 4 : 3, people, builtAt: page.time, rows: rows.filter(row => row.rank <= people) };
+  };
+  page.time += 300_000;
+  t.mock.timers.tick(300_000);
+  await page.settle();
+  t.mock.timers.tick(100);
+  await page.settle();
+  assert.deepEqual(page.offsets.slice(3), [100, 0, 100, 50]);
+  assert.equal(page.rows().length, 75);
+  assert.match(page.rows()[74].textContent, /dev-75/);
+  assert.ok(page.panel.querySelector('.leaderboard-pin'));
+});
+
+test('a partial viewport failure hides superseded rows and retries at the same position', async t => {
+  const page = await openBoard(t, { people: 400 });
+  await page.scrollOn();
+  await page.scrollOn();
+  page.scrollTo(96 * 44);
+  page.respond = ({ offset, rows }) => {
+    if (offset === 100) throw new Error('offline');
+    return { version: 3, people: 400, rows, builtAt: page.time };
+  };
+  await page.view.refresh();
+  assert.equal(page.rows().filter(row => row.classList.contains('is-ghost')).length, 150);
+  assert.equal(page.panel.querySelector('.leaderboard-list').scrollTop, 96 * 44);
+  page.respond = ({ rows }) => ({ version: 3, people: 400, rows, builtAt: page.time });
+  page.panel.querySelector('.leaderboard-retry').fire('click');
+  await page.settle();
+  assert.deepEqual(page.offsets.slice(3), [50, 100, 50, 100]);
+  assert.match(page.rows()[96].textContent, /dev-97/);
+});
+
+test('a late Nearby correction restores both visible blocks at the retained version without Retry', async t => {
+  const rank = Promise.withResolvers();
+  const page = await openBoard(t, { people: 400, me: 200, respond: async ({ scope, rows, refresh }) => {
+    const delayed = scope === 'near' && !refresh;
+    if (delayed) await rank.promise;
+    return { version: delayed ? 3 : 2, rows, people: 400, builtAt: 1e6 };
+  } });
+  // Replace the original entry while its rank lookup is still pending.
+  await page.view.refresh();
+  await page.scrollOn();
+  await page.scrollOn();
+  page.scrollTo(96 * 44);
+  page.respond = ({ offset, rows }) => {
+    if (offset === 100) throw new Error('offline');
+    return { version: 3, people: 400, rows, builtAt: page.time };
+  };
+  await page.view.refresh();
+  assert.ok(page.panel.querySelector('.leaderboard-retry'));
+  page.respond = ({ rows }) => ({ version: 3, people: 400, rows, builtAt: page.time });
+  rank.resolve();
+  await page.settle();
+  assert.deepEqual(page.offsets.slice(6), [50, 100, 50, 100]);
+  assert.match(page.rows()[96].textContent, /dev-97/);
+  assert.match(page.rows()[100].textContent, /dev-101/);
+  assert.equal(page.panel.querySelector('.leaderboard-retry'), null);
+  assert.ok(page.panel.querySelector('.leaderboard-pin'));
+});
+
+test('a failed batch keeps the highest successful version even when the failure arrives first', async () => {
+  const held = { version: 2, rows: [{ id: 1 }] };
+  await assert.rejects(readBoardPage(held, { offsets: [0, 50] }, async (offset, refresh) => {
+    if (!refresh) return { version: 1 };
+    if (!offset) throw new Error('offline');
+    await new Promise(resolve => setImmediate(resolve));
+    return { version: 3 };
+  }), /offline/);
+  assert.equal(held.version, 3);
+  assert.equal(held.rows, null);
+});
+
+for (const more of [false, true]) {
+  test(`visible blocks align when publication advances during ${more ? 'prefetch' : 'retry'}`, async () => {
+    const held = { version: 1, rows: [1], end: 150 };
+    const reads = [];
+    const { board } = await readBoardPage(held, { more, offsets: [50, 100] }, async (offset, refresh) => {
+      reads.push([offset, refresh]);
+      const version = refresh ? 3 : (more ? (offset === 100 ? 3 : 2) : offset / 50);
+      return { version, rows: [{ rank: offset + 1, version }], people: 250 };
+    });
+    assert.equal(board.version, 3);
+    assert.deepEqual([...board.pages.keys()].sort((a, b) => a - b), more ? [50, 100, 150] : [50, 100]);
+    for (const block of board.pages.values()) assert.equal(block[0].version, 3);
+    assert.deepEqual(reads.filter(([, forced]) => forced).map(([offset]) => offset).sort((a, b) => a - b),
+      more ? [50, 150] : [50, 100]);
+  });
+}
+
+test('a queued refresh failure cannot pin the previous publication’s rank', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 10 });
+  const wait = Promise.withResolvers();
+  page.respond = async ({ rows, refresh, place }) => {
+    if (refresh) throw new Error('offline');
+    await wait.promise;
+    rows[9] = { ...place(90), rank: 10 };
+    return { version: 3, people: 120, builtAt: page.time, rows };
+  };
+  page.time += 300000;
+  t.mock.timers.tick(300000);
+  await page.view.refresh();
+  wait.resolve();
+  await page.settle();
+  assert.match(page.rows()[9].textContent, /dev-91/);
+  assert.ok(!page.panel.querySelector('.leaderboard-pin'));
+  assert.ok(page.headline.querySelector('.leaderboard-retry'));
+});
+
+test('both stale blocks in a viewport can retry once', async () => {
+  const reads = [];
+  const { board } = await readBoardPage({ version: 3 }, { offsets: [150, 200] }, async (offset, refresh) => {
+    reads.push([offset, refresh]);
+    return { version: refresh ? 3 : 2, rows: [{ rank: offset + 1 }], people: 300 };
+  });
+  assert.deepEqual(reads, [[150, false], [200, false], [150, true], [200, true]]);
+  assert.deepEqual([...board.pages.keys()], [150, 200]);
+});
+
+test('a retry cannot restore rows invalidated while it was in flight', async () => {
+  const held = { version: 3 };
+  const pending = Promise.withResolvers();
+  const reading = readBoardPage(held, { offsets: [0] }, async (_, refresh) =>
+    refresh ? pending.promise : { version: 2 });
+  await new Promise(resolve => setImmediate(resolve));
+  held.version = 4;
+  pending.resolve({ version: 3, rows: [{ id: 1 }], people: 1 });
+  await assert.rejects(reading, /Older leaderboard version/);
+});
+
+test('a stale next page gets one retry at the same offset across publications', async () => {
+  const reads = [];
+  const held = { version: 3, rows: [1], end: 50 };
+  const read = async (offset, refresh) => {
+    reads.push([offset, refresh]);
+    return { version: refresh ? 4 : 2, rows: [{ id: offset + 1 }], people: 100 };
+  };
+  const { board } = await readBoardPage(held, { more: true, offsets: [0] }, read);
+  assert.equal(board.rows.at(-1).id, 51);
+  assert.equal(board.rows[0].id, 1);
+  assert.deepEqual(reads, [[50, false], [50, true], [0, true]]);
+});
+
+test('a list retry does not start a second correction when the rank is older', async t => {
+  const page = await openBoard(t, { me: 80 });
+  page.time += 60_000;
+  page.respond = ({ scope, refresh, rows }) => ({
+    version: scope === 'all' && refresh ? 3 : 1, rows, people: 120, builtAt: page.time
+  });
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  await page.settle();
+  assert.deepEqual(page.reads.slice(2), [['all', false], ['all', true], ['near', true]]);
+  assert.equal(page.rows().length, 50);
+  assert.ok(page.headline.querySelector('.leaderboard-retry'));
+  assert.doesNotMatch(page.headline.textContent, /notRanked/);
 });
 
 test('following keeps the GitHub id, which stays the same when a login changes', async (t) => {
@@ -348,6 +688,7 @@ test('following keeps the GitHub id, which stays the same when a login changes',
     assert.equal(page.saved, saved);
     await press('.back-home-button');
     page.time += 3_600_000;
+    page.view.hide();
     page.view.show();
     await page.settle();
     assert.deepEqual(page.following, JSON.parse(saved));
@@ -431,17 +772,732 @@ test('returning to a visible leaderboard refreshes once after a minute, without 
 
 test('missing, invalid or future build times cannot extend freshness beyond receipt', () => {
   for (const builtAt of [null, undefined, 0, -1, 1.5, '123', NaN, 100_001]) {
-    assert.equal(boardFreshFrom(builtAt, 100_000, false), 100_000);
+    assert.equal(boardFreshFrom({ builtAt }, 100_000), 100_000);
   }
-  assert.equal(boardFreshFrom(41_000, 100_000, true), 41_000);
+  assert.equal(boardFreshFrom({ builtAt: 41_000 }, 100_000), 41_000);
 });
 
 test('a refreshed tool or model list keeps its five-minute lifetime and retries an overdue build after five seconds', () => {
   const lifetime = 5 * 60_000;
   const builtAt = 100_000;
-  assert.equal(boardFreshFrom(builtAt, builtAt + lifetime - 1, true, lifetime), builtAt);
+  assert.equal(boardFreshFrom({ builtAt }, builtAt + lifetime - 1, lifetime), builtAt);
   const now = builtAt + lifetime;
-  assert.equal(boardFreshFrom(builtAt, now, true, lifetime) + lifetime, now + 5_000);
+  assert.equal(boardFreshFrom({ builtAt }, now, lifetime) + lifetime, now + 5_000);
+});
+
+test('a removal with unchanged build time cannot roll back a list or mix in an older rank', async () => {
+  const board = { version: 3, builtAt: 10, rows: [], people: 80 };
+  const older = { ...board, version: 2, rows: [{ id: 70, rank: 70 }] };
+  const reads = [];
+  const read = async force => { reads.push(force); return older; };
+  await assert.rejects(readBoardPage(board, {}, (_, force) => read(force)), /Older leaderboard version/);
+  assert.deepEqual(reads, [false, true]);
+  reads.length = 0;
+  const result = await withNearby(board, 70, assert.fail, read);
+  assert.deepEqual(reads, [false, true]);
+  assert.deepEqual(result.near, []);
+  assert.equal(result.nearComplete, false);
+});
+
+test('a refresh older than the public page cannot bring a removed row back', async () => {
+  const board = { version: 3, rows: [], people: 80 };
+  const result = await withNearby(board, 70,
+    async () => ({ ...board, version: 2, rows: [{ id: 1, rank: 1 }] }),
+    async () => ({ ...board, version: 4, rows: [{ id: 70, rank: 69 }] }));
+  assert.equal(result.version, 4);
+  assert.equal(result.rows, null);
+  assert.equal(result.failed, 'refresh');
+  assert.deepEqual(result.near, []);
+});
+
+test('a failed correction hides the superseded page until a retry reaches the Nearby version', async t => {
+  let attempts = 0;
+  const page = await openBoard(t, { me: 80, respond: ({ rows, scope, refresh }) => {
+    if (scope === 'near') return { version: 3, builtAt: 1e6, people: 119, rows };
+    if (refresh && ++attempts === 1) throw new Error('offline');
+    if (attempts < 3) return { version: 2, builtAt: 1e6, people: 120, rows };
+    return { version: 3, builtAt: 1e6, people: 119, rows: rows.slice(1) };
+  } });
+  assert.deepEqual(page.reads, [['all', false], ['near', false], ['all', true]]);
+  for (let i = 0; i < 2; i++) {
+    assert.equal(page.rows().length, 0);
+    assert.doesNotMatch(page.headline.textContent, /notRanked/);
+    page.panel.querySelector('.leaderboard-retry').fire('click');
+    await page.settle();
+  }
+  assert.equal(page.rows()[0].querySelector('.leaderboard-name').textContent, 'dev-2');
+  assert.equal(page.panel.querySelector('.leaderboard-retry'), null);
+  assert.ok(page.panel.querySelector('.leaderboard-pin'));
+});
+
+test('an unresolved rank can retry without requesting page two or claiming the reader is unranked', async (t) => {
+  for (const mode of ['older', 'offline', 'unversioned']) {
+    const page = await openBoard(t, { me: 80, respond: ({ rows, scope }) => {
+      if (scope === 'near' && mode === 'offline') throw new Error('offline');
+      if (scope === 'near' && mode === 'unversioned') return { rows: [] };
+      return { version: scope === 'near' ? 1 : 2, builtAt: 1e6, rows, people: 120 };
+    } });
+    assert.doesNotMatch(page.headline.textContent, /notRanked/);
+    page.respond = null;
+    page.headline.querySelector('.leaderboard-retry').fire('click');
+    await page.settle();
+    assert.equal(page.reads.at(-1)[0], 'near');
+    assert.ok(page.offsets.every(offset => offset === 0));
+    assert.ok(page.panel.querySelector('.leaderboard-pin'));
+  }
+});
+
+test('a failed rank lookup still allows pagination to recover the reader’s row', async (t) => {
+  const page = await openBoard(t, { me: 80, respond: ({ rows, scope }) => {
+    if (scope === 'near') throw new Error('offline');
+    return { version: 2, builtAt: 1e6, rows, people: 120 };
+  } });
+  await page.scrollOn();
+  assert.deepEqual(page.offsets, [0, 0, 50]);
+  assert.equal(page.rows().length, 100);
+  assert.ok(page.panel.querySelector('.leaderboard-pin'));
+  assert.equal(page.headline.querySelector('.leaderboard-retry'), null);
+});
+
+test('a newer Nearby publication prevents a stale All cache hit after switching back', async t => {
+  const page = await openBoard(t, { me: 10 });
+  const select = async index => {
+    page.panel.querySelector('.leaderboard-scopes').children[index].fire('click');
+    await page.settle();
+  };
+  await select(1);
+  page.respond = ({ rows, refresh, scope }) => ({
+    version: refresh ? 3 : 2, builtAt: page.time, people: refresh ? 119 : 120,
+    rows: refresh && scope === 'all' ? rows.slice(1) : rows
+  });
+  await page.view.refresh();
+  await select(0);
+  assert.match(page.rows()[0].textContent, /dev-2/);
+  assert.deepEqual(page.reads.slice(-2), [['all', false], ['all', true]]);
+});
+
+test('Following and Nearby track removals even when the publication time stays fixed', async (t) => {
+  const page = await openBoard(t, { me: 10 });
+  const select = async index => {
+    page.panel.querySelector('.leaderboard-scopes').children[index].fire('click');
+    await page.settle();
+  };
+  let version = 3;
+  page.respond = ({ rows, scope }) => ({
+    rows: scope === 'following' ? [] : rows, people: 120, builtAt: 1e6, version
+  });
+  await select(2);
+  assert.deepEqual(page.reads.slice(1), [['following', false], ['near', false]]);
+  version++;
+  await select(0);
+  await page.view.refresh();
+  const count = page.reads.length;
+  await select(2);
+  assert.deepEqual(page.reads.slice(count), [['following', false]]);
+});
+
+test('a failed All correction cannot leave an older Following list reusable', async t => {
+  const rank = Promise.withResolvers();
+  const page = await openBoard(t, { me: 80, respond: ({ scope, rows }) =>
+    scope === 'near' ? rank.promise : { version: 2, rows, people: 120, builtAt: 1e6 } });
+  const select = async index => {
+    page.panel.querySelector('.leaderboard-scopes').children[index].fire('click');
+    await page.settle();
+  };
+  page.respond = ({ scope, refresh, rows }) => {
+    if (scope === 'all' && refresh) throw new Error('offline');
+    return { version: refresh ? 3 : 2, rows: scope === 'following' && refresh ? rows.slice(1) : rows, people: 120, builtAt: page.time };
+  };
+  await select(2);
+  assert.equal(page.rows()[0].querySelector('.leaderboard-name').textContent, 'dev-1');
+  await select(0);
+  rank.resolve({ version: 3, rows: [], people: 120, builtAt: page.time });
+  await page.settle();
+  assert.ok(page.panel.querySelector('.leaderboard-retry'));
+  await select(2);
+  assert.equal(page.rows()[0].querySelector('.leaderboard-name').textContent, 'dev-2');
+  assert.deepEqual(page.reads.filter(([scope]) => scope === 'following').map(([, refresh]) => refresh), [false, false, true]);
+});
+
+test('Following checks a removal by publication version before showing the gap', async (t) => {
+  const page = await openBoard(t, { me: 10 });
+  page.respond = ({ scope, refresh, rows }) => scope === 'following'
+    ? { version: refresh ? 4 : 3, builtAt: 1e6, people: refresh ? 119 : 120, rows: refresh ? [] : rows.slice(0, 1) }
+    : { version: 4, builtAt: 1e6, people: 119, rows };
+  page.panel.querySelector('.leaderboard-scopes').children[2].fire('click');
+  await page.settle();
+  assert.deepEqual(page.reads.slice(1), [['following', false], ['near', false], ['following', true]]);
+  assert.equal(page.rows().length, 0);
+  assert.match(page.headline.textContent, /gap/);
+});
+
+test('the first page supplies the headline and Nearby only fetches missing neighbours', async (t) => {
+  for (const me of [1, 47, 48, 49, 50, 51]) {
+    const page = await openBoard(t, { me });
+    assert.deepEqual(page.reads, me > 50 ? [['all', false], ['near', false]] : [['all', false]]);
+    assert.ok(page.panel.querySelector('.leaderboard-pin'));
+    page.panel.querySelector('.leaderboard-scopes').children[1].fire('click');
+    await page.settle();
+    assert.equal(page.rows().length, me === 1 ? 4 : 7);
+    assert.equal(page.reads.length, me > 47 ? 2 : 1);
+  }
+});
+
+test('a newly ranked reader at the page edge replaces an unranked Nearby result', async (t) => {
+  const page = await openBoard(t, { me: 50, respond: () => ({ rows: [] }) });
+  const select = async index => {
+    page.panel.querySelector('.leaderboard-scopes').children[index].fire('click');
+    await page.settle();
+  };
+  await select(1);
+  assert.equal(page.rows().length, 0);
+  page.respond = null;
+  await select(0);
+  await page.view.refresh();
+  await select(1);
+  assert.equal(page.rows().length, 7);
+});
+
+test('a return shares the public URL, a manual refresh bypasses it', async (t) => {
+  const page = await openBoard(t, { me: 52 });
+  page.time += 60_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  await page.settle();
+  await page.view.refresh();
+  assert.deepEqual(page.reads, [['all', false], ['near', false], ['all', false], ['near', false], ['all', true], ['near', true]]);
+});
+
+test('refresh during a first-page read queues one uncached request even after a failure', async (t) => {
+  for (const fail of [false, true]) {
+    const pending = Promise.withResolvers();
+    const page = await openBoard(t, { respond: async ({ refresh, rows }) => {
+      if (!refresh) {
+        await pending.promise;
+        if (fail) throw new Error('offline');
+      }
+      return { version: refresh ? 3 : 2, builtAt: 1e6, people: 120, rows: refresh ? rows.slice(1) : rows };
+    } });
+    void page.view.refresh();
+    void page.view.refresh();
+    assert.equal(page.reads.length, 1);
+    pending.resolve();
+    await page.settle();
+    assert.deepEqual(page.reads, [['all', false], ['all', true]]);
+    assert.match(page.rows()[0].textContent, /dev-2/);
+  }
+});
+
+test('a late Following response refreshes the visible All list and restores pagination', async t => {
+  const page = await openBoard(t, { me: 10 });
+  const pending = Promise.withResolvers();
+  page.respond = async ({ scope, offset, rows }) => {
+    if (scope === 'following') await pending.promise;
+    return { version: 3, builtAt: page.time, people: 119, rows: scope === 'all' && !offset ? rows.slice(1) : rows };
+  };
+  const select = index => page.panel.querySelector('.leaderboard-scopes').children[index].fire('click');
+  select(2);
+  select(0);
+  pending.resolve();
+  await page.settle();
+  assert.match(page.rows()[0].textContent, /dev-2/);
+  await page.scrollOn();
+  assert.equal(page.rows().length, 99);
+});
+
+test('a forced read overtaken by Following recovers only if its response is older', async t => {
+  for (const responseVersion of [2, 3]) {
+    const page = await openBoard(t, { me: 10 });
+    const following = Promise.withResolvers();
+    const pending = Promise.withResolvers();
+    let refreshes = 0;
+    page.respond = async ({ scope, rows, refresh }) => {
+      if (scope === 'following') await following.promise;
+      if (scope === 'all' && refresh && ++refreshes === 1) await pending.promise;
+      const version = scope === 'all' && refreshes === 1 ? responseVersion : 3;
+      return { version, rows: version === 3 ? rows.slice(1) : rows, people: 120, builtAt: page.time };
+    };
+    const select = index => page.panel.querySelector('.leaderboard-scopes').children[index].fire('click');
+    select(2);
+    select(0);
+    const refreshing = page.view.refresh();
+    following.resolve();
+    await page.settle();
+    assert.equal(page.rows().length, 0);
+    pending.resolve();
+    await refreshing;
+    assert.equal(refreshes, responseVersion === 2 ? 2 : 1);
+    assert.match(page.rows()[0].textContent, /dev-2/);
+    assert.equal(page.panel.querySelector('.leaderboard-retry'), null);
+  }
+});
+
+test('a late Following result keeps the manual refresh queued during All pagination', async t => {
+  const page = await openBoard(t, { me: 10 });
+  const following = Promise.withResolvers();
+  const more = Promise.withResolvers();
+  page.respond = async ({ scope, offset, refresh, rows }) => {
+    if (scope === 'following') await following.promise;
+    if (offset) await more.promise;
+    return { version: refresh ? 4 : 3, builtAt: page.time, people: 120, rows: refresh ? rows.slice(1) : rows };
+  };
+  const select = index => page.panel.querySelector('.leaderboard-scopes').children[index].fire('click');
+  select(2);
+  select(0);
+  await page.scrollOn();
+  await page.view.refresh();
+  following.resolve();
+  await page.settle();
+  assert.match(page.rows()[0].textContent, /dev-2/);
+  more.resolve();
+  await page.settle();
+  assert.match(page.rows()[0].textContent, /dev-2/);
+  assert.deepEqual(page.reads.filter(([scope]) => scope === 'all'), [['all', false], ['all', false], ['all', true]]);
+});
+
+test('a hidden window retires outdated rows but waits until visible to reload', async t => {
+  const page = await openBoard(t, { me: 10 });
+  const pending = Promise.withResolvers();
+  page.respond = async ({ scope, rows }) => {
+    if (scope === 'following') await pending.promise;
+    return { version: 3, builtAt: page.time, people: 119, rows: rows.slice(1) };
+  };
+  const select = index => page.panel.querySelector('.leaderboard-scopes').children[index].fire('click');
+  select(2);
+  select(0);
+  page.windowHidden = true;
+  page.view.visibilityChanged();
+  pending.resolve();
+  await page.settle();
+  assert.equal(page.reads.filter(([scope]) => scope === 'all').length, 1);
+  page.windowHidden = false;
+  page.view.visibilityChanged();
+  assert.equal(page.rows().length, 0);
+  await page.settle();
+  assert.match(page.rows()[0].textContent, /dev-2/);
+});
+
+test('a queued Following refresh failure leaves All pagination usable after reopening', async (t) => {
+  const page = await openBoard(t, { me: 10 });
+  const pending = Promise.withResolvers();
+  page.respond = async ({ scope, refresh, rows }) => {
+    if (scope === 'following') {
+      if (refresh) throw new Error('offline');
+      await pending.promise;
+    }
+    return { version: 2, builtAt: 1e6, people: 120, rows: scope === 'following' ? [] : rows };
+  };
+  const select = index => page.panel.querySelector('.leaderboard-scopes').children[index].fire('click');
+  select(2);
+  void page.view.refresh();
+  select(0);
+  await page.scrollOn();
+  pending.resolve();
+  await page.settle();
+  assert.deepEqual(page.reads.at(-1), ['following', true]);
+  page.view.hide();
+  page.view.show();
+  await page.settle();
+  assert.equal(page.rows().length, 100);
+  assert.doesNotMatch(page.panel.textContent, /errorUnavailable/);
+  assert.ok(page.panel.querySelector('.leaderboard-more'));
+  await page.scrollOn();
+  assert.equal(page.rows().length, 120);
+  select(2);
+  assert.match(page.panel.textContent, /errorUnavailable/);
+  page.respond = null;
+  const beforeRetry = page.reads.length;
+  page.panel.querySelector('.leaderboard-retry').fire('click');
+  await page.settle();
+  assert.deepEqual(page.reads[beforeRetry], ['following', true]);
+  assert.doesNotMatch(page.panel.textContent, /errorUnavailable/);
+});
+
+test('a retired Nearby refresh cannot turn a failed All rank into not ranked', async t => {
+  const page = await openBoard(t, { me: 80 });
+  const pending = Promise.withResolvers();
+  const select = index => page.panel.querySelector('.leaderboard-scopes').children[index].fire('click');
+  select(1);
+  page.respond = () => pending.promise;
+  const refreshing = page.view.refresh();
+  select(0);
+  page.respond = ({ scope, rows }) => {
+    if (scope === 'near') throw new Error('offline');
+    return { version: 3, builtAt: page.time, people: 120, rows };
+  };
+  await page.view.refresh();
+  assert.ok(page.headline.querySelector('.leaderboard-retry'));
+  pending.reject(new Error('offline'));
+  await refreshing;
+  assert.doesNotMatch(page.headline.textContent, /notRanked/);
+  assert.ok(page.headline.querySelector('.leaderboard-retry'));
+});
+
+test('a late Nearby success repaints the failed rank after switching back to All', async (t) => {
+  const pending = Promise.withResolvers();
+  const page = await openBoard(t, { me: 80, respond: ({ scope, rows }) => {
+    if (scope === 'near') throw new Error('offline');
+    return { version: 2, builtAt: 1e6, people: 120, rows };
+  } });
+  page.respond = ({ rows }) => pending.promise.then(() => ({ version: 2, builtAt: 1e6, people: 120, rows }));
+  const select = index => page.panel.querySelector('.leaderboard-scopes').children[index].fire('click');
+  select(1);
+  select(0);
+  assert.ok(page.headline.querySelector('.leaderboard-retry'));
+  pending.resolve();
+  await page.settle();
+  assert.equal(page.headline.querySelector('.leaderboard-retry'), null);
+  assert.ok(page.panel.querySelector('.leaderboard-pin'));
+  assert.match(page.headline.textContent, /gap/);
+});
+
+test('the public rows appear before a slow off-page rank and stay usable on failure', async (t) => {
+  const pending = Promise.withResolvers();
+  const page = await openBoard(t, { me: 80, respond: ({ rows, scope }) =>
+    scope === 'near' ? pending.promise : { version: 2, builtAt: 1e6, rows, people: 120 } });
+  assert.equal(page.rows().length, 50);
+  assert.doesNotMatch(page.headline.textContent, /notRanked/);
+  pending.reject(new Error('offline'));
+  await page.settle();
+  page.view.show();
+  assert.equal(page.reads.length, 2);
+  assert.equal(page.rows().length, 50);
+  page.time += 5000;
+  page.respond = null;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  await page.settle();
+  assert.ok(page.panel.querySelector('.leaderboard-pin'));
+});
+
+test('a slow rank refresh cannot delay a removal or overwrite newly appended rows', async (t) => {
+  const page = await openBoard(t, { me: 110 });
+  const pending = Promise.withResolvers();
+  page.respond = ({ scope, rows }) => scope === 'near' ? pending.promise
+    : { version: 3, builtAt: 1e6, people: 120, rows: rows.filter(row => row.id !== 1) };
+  const refreshing = page.view.refresh();
+  await page.settle();
+  assert.match(page.rows()[0].textContent, /dev-2/);
+  await page.scrollOn();
+  assert.equal(page.rows().length, 99);
+  pending.resolve({ version: 3, rows: [] });
+  await refreshing;
+  assert.equal(page.rows().length, 99);
+});
+
+test('finding the reader on page two cannot preserve removed accounts from an older ranking', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const removed of [1, 64]) {
+    const rank = Promise.withResolvers();
+    const corrected = Promise.withResolvers();
+    const page = await openBoard(t, { me: 80, respond: async ({ scope, rows, refresh }) => {
+      if (scope === 'near') {
+        await rank.promise;
+        return { version: 3, builtAt: 1e6, people: 120, rows };
+      }
+      if (refresh) await corrected.promise;
+      return { version: refresh ? 3 : 2, builtAt: 1e6, people: 120,
+        rows: refresh ? rows.filter(row => row.id !== removed) : rows };
+    } });
+    await page.scrollOn();
+    assert.equal(page.rows().length, 100);
+    const logins = () => page.rows().map(row => row.querySelector('.leaderboard-name')?.textContent).filter(Boolean);
+    assert.ok(logins().includes(`dev-${removed}`));
+    rank.resolve();
+    await page.settle();
+    assert.equal(logins().length, 0);
+    assert.equal(page.rows().length, 100);
+    assert.doesNotMatch(page.headline.textContent, /notRanked/);
+    t.mock.timers.tick(100);
+    await page.settle();
+    assert.deepEqual(page.offsets, [0, 0, 50, 0]);
+    corrected.resolve();
+    await page.settle();
+    assert.equal(logins().length, removed === 1 ? 49 : 50);
+    assert.ok(!logins().includes(`dev-${removed}`));
+    if (removed === 64) {
+      page.scrollTo(2400);
+      page.document.dispatchEvent(new Event('scroll'));
+      t.mock.timers.tick(100);
+      await page.settle();
+    }
+    assert.ok(!logins().includes(`dev-${removed}`));
+    assert.ok(logins().includes(`dev-${removed + 1}`));
+    assert.ok(page.panel.querySelector('.leaderboard-pin'));
+  }
+});
+
+for (const fails of [false, true]) {
+  test(`a late refresh ${fails ? 'failure' : 'result'} leaves a corrected ranking usable`, async (t) => {
+    const rank = Promise.withResolvers();
+    const delayed = Promise.withResolvers();
+    let refreshes = 0;
+    const page = await openBoard(t, { me: 80, respond: async ({ scope, refresh, rows }) => {
+      if (scope === 'near') {
+        await rank.promise;
+        return { version: 4, builtAt: 1e6, people: 119, rows };
+      }
+      if (!refresh) return { version: 2, builtAt: 1e6, people: 120, rows };
+      if (++refreshes === 1) {
+        await delayed.promise;
+        if (fails) throw new Error('offline');
+        return { version: 3, builtAt: 1e6, people: 120, rows };
+      }
+      return { version: 4, builtAt: 1e6, people: 119, rows: rows.slice(1) };
+    } });
+    const refreshing = page.view.refresh();
+    rank.resolve();
+    await page.settle();
+    assert.equal(page.rows()[0].querySelector('.leaderboard-name').textContent, 'dev-2');
+    delayed.resolve();
+    await refreshing;
+    assert.doesNotMatch(page.panel.textContent, /errorUnavailable/);
+    assert.ok(page.panel.querySelector('.leaderboard-more'));
+    assert.equal(page.rows()[0].querySelector('.leaderboard-name').textContent, 'dev-2');
+    assert.equal(refreshes, 2);
+  });
+}
+
+test('a manual refresh corrects All once when Nearby sees a newer publication', async t => {
+  const page = await openBoard(t, { me: 80 });
+  const before = page.reads.length;
+  let first = true;
+  page.respond = ({ scope, rows }) => {
+    if (first) {
+      first = false;
+      return { version: 3, builtAt: page.time, people: 120, rows };
+    }
+    return { version: 4, builtAt: page.time, people: 119, rows: scope === 'near' ? rows : rows.slice(1) };
+  };
+  await page.view.refresh();
+  assert.deepEqual(page.reads.slice(before), [['all', true], ['near', true], ['all', true]]);
+  assert.match(page.rows()[0].textContent, /dev-2/);
+  assert.ok(page.panel.querySelector('.leaderboard-pin'));
+  assert.equal(page.panel.querySelector('.leaderboard-retry'), null);
+});
+
+test('a successful Nearby correction clears a previous list error even if Retry fails later', async t => {
+  const initialRank = Promise.withResolvers();
+  const retry = Promise.withResolvers();
+  let refreshes = 0;
+  const page = await openBoard(t, { me: 80, respond: async ({ scope, refresh, rows, offset }) => {
+    if (scope === 'near') {
+      if (!refresh) await initialRank.promise;
+      return { version: refresh ? 4 : 5, builtAt: 1e6, people: 119, rows };
+    }
+    if (refresh && ++refreshes === 2) throw new Error('correction failed');
+    if (refresh && refreshes === 3) await retry.promise;
+    if (refreshes < 2) return { version: 2 + refreshes, builtAt: 1e6, people: 120, rows };
+    return { version: 5, builtAt: 1e6, people: 119, rows: offset ? rows : rows.slice(1) };
+  } });
+  await page.view.refresh();
+  assert.equal(page.rows().length, 0);
+  page.panel.querySelector('.leaderboard-retry').fire('click');
+  initialRank.resolve();
+  await page.settle();
+  assert.match(page.rows()[0].textContent, /dev-2/);
+  retry.reject(new Error('offline'));
+  await page.settle();
+  assert.ok(!page.panel.querySelector('.leaderboard-retry'));
+  await page.scrollOn();
+  assert.equal(page.rows().length, 99);
+});
+
+test('a failed correction cannot cache an empty neighbourhood as complete for the next publication', async t => {
+  const initialRank = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  let refreshes = 0;
+  const page = await openBoard(t, { me: 80, respond: async ({ scope, refresh, rows }) => {
+    if (scope === 'near' && !refresh) await initialRank.promise;
+    if (scope === 'all' && refresh) {
+      if (++refreshes === 2) await pending.promise;
+      if (refreshes > 1) throw new Error('offline');
+    }
+    const version = refreshes === 0 ? 2 : refreshes === 1 ? 4 : 5;
+    return { version, builtAt: 1e6, rows, people: 120 };
+  } });
+  await page.view.refresh();
+  const refreshing = page.view.refresh();
+  initialRank.resolve();
+  await page.settle();
+  assert.equal(page.rows().length, 0);
+  pending.resolve();
+  await refreshing;
+  const before = page.reads.length;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  await page.settle();
+  assert.deepEqual(page.reads.slice(before), [['all', false], ['near', false]]);
+  assert.match(page.headline.textContent, /leaderboard.gap/);
+});
+
+test('a delayed removal supersedes an intermediate page but never a newer list', async (t) => {
+  for (const replay of [3, 5]) {
+    const rank = Promise.withResolvers();
+    let corrected = false;
+    const page = await openBoard(t, { me: 80, respond: async ({ scope, offset, refresh, rows }) => {
+      const board = { builtAt: 1e6, people: 120, rows };
+      if (scope === 'near') {
+        await rank.promise;
+        return { ...board, version: 4 };
+      }
+      if (refresh && corrected) return { ...board, version: 4, rows: rows.slice(1) };
+      return { ...board, version: offset || refresh ? replay : 2 };
+    } });
+    await page.scrollOn();
+    assert.equal(page.rows().length, 100);
+    const first = () => page.rows()[0].querySelector('.leaderboard-name')?.textContent;
+    assert.equal(first(), 'dev-1');
+    corrected = true;
+    const before = page.reads.length;
+    rank.resolve();
+    await page.settle();
+    assert.equal(page.reads.length - before, replay === 3 ? 1 : 0);
+    assert.equal(first(), replay === 3 ? 'dev-2' : 'dev-1');
+    assert.equal(page.rows().length, replay === 3 ? 99 : 100);
+    assert.equal(page.rows().filter(node => node.classList.contains('is-ghost')).length, replay === 3 ? 50 : 0);
+    assert.ok(page.panel.querySelector('.leaderboard-pin'));
+  }
+});
+
+test('an outstanding removal correction cannot restore a previous account’s rank', async (t) => {
+  const correction = Promise.withResolvers();
+  const page = await openBoard(t, { me: 80, respond: async ({ scope, refresh, rows }) => {
+    if (refresh) await correction.promise;
+    return { version: refresh || scope === 'near' ? 4 : 2, builtAt: 1e6, people: 120, rows };
+  } });
+  assert.deepEqual(page.reads.at(-1), ['all', true]);
+  page.respond = null;
+  page.push({ phase: 'signed_out', available: true, id: 0, status: 'ok', excluded: [] });
+  await page.settle();
+  page.push({ phase: 'joined', available: true, id: 10, status: 'ok', excluded: [] });
+  await page.settle();
+  correction.resolve();
+  await page.settle();
+  assert.equal(page.panel.querySelector('.leaderboard-pin')?.querySelector('.leaderboard-name').textContent, 'dev-10');
+});
+
+test('Nearby can refresh after its rank arrived during an All page request', async (t) => {
+  const rank = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const page = await openBoard(t, { me: 110, respond: async ({ scope, offset, rows }) => {
+    if (scope === 'near') await rank.promise;
+    if (offset) await second.promise;
+    return { version: 2, builtAt: 1e6, people: 120, rows };
+  } });
+  await page.scrollOn();
+  rank.resolve();
+  await page.settle();
+  second.resolve();
+  await page.settle();
+  page.panel.querySelector('.leaderboard-scopes').children[1].fire('click');
+  await page.settle();
+  assert.equal(page.rows().length, 7);
+  await page.view.refresh();
+  assert.deepEqual(page.reads.at(-1), ['near', true]);
+});
+
+test('a visible first page checks every five minutes and stops on tray hide or leaving the board', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 2 });
+  const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
+  await tick(299_999);
+  assert.equal(page.reads.length, 1);
+  await tick(1);
+  await tick(300_000);
+  assert.deepEqual(page.reads, [['all', false], ['all', false], ['all', false]]);
+  page.windowHidden = true;
+  page.view.visibilityChanged();
+  const upload = () => page.push({ available: true, phase: 'joined', id: 2, status: 'ok', lastUploadAt: page.time, excluded: [] });
+  upload();
+  await tick(600_000);
+  assert.equal(page.reads.length, 3);
+  page.windowHidden = false;
+  page.view.visibilityChanged();
+  await page.settle();
+  assert.equal(page.reads.length, 4);
+  page.view.hide();
+  upload();
+  await tick(600_000);
+  assert.equal(page.reads.length, 4);
+});
+
+test('an upload just before the periodic check replaces it with a single post-publication read', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 2 });
+  const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
+  await tick(290_000);
+  page.push({ available: true, phase: 'joined', id: 2, status: 'ok', lastUploadAt: page.time, excluded: [] });
+  await tick(14_999);
+  assert.equal(page.reads.length, 1);
+  await tick(1);
+  assert.deepEqual(page.reads, [['all', false], ['all', false]]);
+  await tick(299_999);
+  assert.equal(page.reads.length, 2);
+  await tick(1);
+  assert.equal(page.reads.length, 3);
+});
+
+for (const depth of [5, 6]) {
+  test(`idle page ${depth} refreshes in place with the reader's figures and fills gaps on return`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const page = await openBoard(t, { people: 400, me: 10 });
+    for (let i = 1; i < depth; i++) await page.scrollOn();
+    const offset = (depth - 1) * 50;
+    page.scrollTo(offset * 44 + 100);
+    page.respond = ({ rows }) => ({ version: 3, builtAt: page.time, people: 400,
+      rows: rows.map(row => ({ ...row, tokens: 4321, cost: 42 })) });
+    page.time += 300_000;
+    t.mock.timers.tick(300_000);
+    await page.settle();
+    assert.deepEqual(page.offsets.slice(depth), [offset, 0]);
+    assert.deepEqual(page.reads.slice(depth), [['all', false], ['near', false]]);
+    assert.equal(page.rows().length, depth * 50);
+    assert.match(page.panel.querySelector('.leaderboard-pin').textContent, /4321.*42/);
+    assert.equal(page.panel.querySelector('.leaderboard-list').scrollTop, offset * 44 + 100);
+    page.scrollTo(0);
+    page.document.dispatchEvent(new Event('scroll'));
+    t.mock.timers.tick(100);
+    await page.settle();
+    assert.deepEqual(page.offsets.slice(depth), [offset, 0, 0]);
+    assert.match(page.rows()[0].textContent, /dev-1/);
+  });
+}
+
+test('an upload waits for the next publication even for an existing rank and stops when hidden', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 2, age: 50_000 });
+  const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
+  const uploaded = () => page.push({ available: true, phase: 'joined', id: 2, status: 'ok', lastUploadAt: page.time, excluded: [] });
+  uploaded();
+  await tick(14_999);
+  assert.equal(page.reads.length, 1);
+  page.respond = ({ rows }) => ({ version: 3, builtAt: page.time, rows, people: 120 });
+  await tick(1);
+  assert.deepEqual(page.reads, [['all', false], ['all', false]]);
+  page.document.hidden = true;
+  await tick(70_000);
+  uploaded();
+  await tick(15_000);
+  assert.equal(page.reads.length, 2);
+});
+
+test('a second upload just after publication keeps the first check and schedules its own', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 2, age: 1_000 });
+  const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
+  const upload = () => page.push({ available: true, phase: 'joined', id: 2, status: 'ok', lastUploadAt: page.time, excluded: [] });
+  page.respond = ({ rows }) => ({ version: page.reads.length + 1, builtAt: page.time - 5_000, rows, people: 120 });
+  upload();
+  await tick(61_000);
+  upload();
+  await tick(2_999);
+  assert.equal(page.reads.length, 1);
+  await tick(1);
+  assert.equal(page.reads.length, 2);
+  await tick(59_999);
+  assert.equal(page.reads.length, 2);
+  await tick(1);
+  assert.equal(page.reads.length, 3);
+  await tick(60_000);
+  assert.deepEqual(page.reads, [['all', false], ['all', false], ['all', false]]);
 });
 
 test('a cached ranking only has the remainder of its minute on return', async (t) => {
@@ -456,36 +1512,134 @@ test('a cached ranking only has the remainder of its minute on return', async (t
   assert.deepEqual(page.offsets, [0, 0]);
 });
 
-test('an overdue build refreshes on return without repeating the same uncached request on focus', async (t) => {
-  const page = await openBoard(t, { age: 90_000 });
+test('a slow manual read of the old publication does not consume the upload check', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 2, age: 50_000 });
+  const pending = Promise.withResolvers();
+  const builtAt = page.time - 50_000;
+  page.push({ available: true, phase: 'joined', id: 2, status: 'ok', lastUploadAt: page.time, excluded: [] });
+  page.respond = async ({ refresh, rows }) => {
+    if (refresh) await pending.promise;
+    return { version: refresh ? 2 : 3, builtAt: refresh ? builtAt : page.time, rows, people: 120 };
+  };
+  const refreshing = page.view.refresh();
+  const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
+  await tick(16_000);
+  pending.resolve();
+  await refreshing;
+  await tick(15_000);
+  await tick(60_000);
+  assert.deepEqual(page.reads, [['all', false], ['all', true], ['all', false]]);
+});
+
+for (const trigger of ['return', 'upload']) {
+  test(`a ranking check on ${trigger} uses the cacheable URL without joining an earlier window's read`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const page = await openBoard(t, { me: 2, age: 50_000 });
+    const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
+    const pending = Promise.withResolvers();
+    const urls = [];
+    const service = createLeaderboardService({
+      url: 'https://board.example', now: () => page.time, credentials: { read: () => null }, readState: () => null,
+      fetch: async url => {
+        urls.push(url);
+        const builtAt = page.time;
+        if (urls.length === 1) {
+          await pending.promise;
+          return Response.json({ version: 2, builtAt, people: 120 });
+        }
+        return Response.json({ version: 3, builtAt, people: 119 });
+      }
+    });
+    if (trigger === 'upload') page.push({ available: true, phase: 'joined', id: 2, status: 'ok', lastUploadAt: page.time, excluded: [] });
+    await tick(9_000);
+    const first = service.board({ period: 'month', sort: 'tokens' });
+    // The Worker removes dev-1 and purges its cache while the first response is in flight.
+    page.respond = async ({ rows, query }) => {
+      const result = await service.board(query);
+      return { ...result, rows: result.version === 3 ? rows.slice(1) : rows };
+    };
+    await tick(6_000);
+    if (trigger === 'return') page.document.defaultView.dispatchEvent(new Event('focus'));
+    await page.settle();
+    assert.equal(urls.length, 2);
+    assert.equal(urls[0], urls[1]);
+    assert.doesNotMatch(urls[1], /refresh=1/);
+    assert.match(page.rows()[0].textContent, /dev-2/);
+    pending.resolve();
+    await first;
+    await tick(60_000);
+    assert.equal(page.reads.length, 2);
+    assert.match(page.rows()[0].textContent, /dev-2/);
+  });
+}
+
+test('one upload only checks once even if publication is delayed', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 1, age: 50_000 });
+  const builtAt = page.time - 50_000;
+  page.respond = ({ rows }) => ({ version: 2, rows, people: 120, builtAt });
+  page.push({ available: true, phase: 'joined', id: 1, status: 'ok', lastUploadAt: page.time, excluded: [] });
+  for (let i = 0; i < 10; i++) {
+    page.time += 15_000;
+    t.mock.timers.tick(15_000);
+    await page.settle();
+  }
+  assert.deepEqual(page.reads, [['all', false], ['all', false]]);
+});
+
+test('a response expiring in transit is stale on return without an immediate cache bypass', async t => {
+  const page = await openBoard(t);
+  page.time += 60_000;
+  page.respond = ({ rows }) => {
+    const dispatchedAt = page.time;
+    page.time += 1_100;
+    return { version: 3, rows, people: 120, builtAt: dispatchedAt - 45_000,
+      cache: { control: 'public, max-age=15', age: '14' } };
+  };
   const focus = () => page.document.defaultView.dispatchEvent(new Event('focus'));
   focus();
   await page.settle();
+  assert.deepEqual(page.reads, [['all', false], ['all', false]]);
+  page.respond = ({ rows }) => ({ version: 4, rows: rows.slice(1), people: 119, builtAt: page.time });
   focus();
   await page.settle();
-  assert.deepEqual(page.offsets, [0, 0]);
+  assert.deepEqual(page.reads.slice(2), [['all', false]]);
+  assert.match(page.rows()[0].textContent, /dev-2/);
+});
+
+test('an overdue removal appears without a second request and allows a retry after five seconds', async (t) => {
+  const page = await openBoard(t);
+  const builtAt = page.time;
+  page.reads.length = 0;
+  page.time += 90_000;
+  page.respond = ({ rows }) => ({ version: 3, builtAt, rows: rows.slice(1), people: 119 });
+  const focus = () => page.document.defaultView.dispatchEvent(new Event('focus'));
+  focus();
+  await page.settle();
+  assert.match(page.rows()[0].textContent, /dev-2/);
+  focus();
+  await page.settle();
+  assert.deepEqual(page.reads, [['all', false]]);
   page.time += 5_000;
   focus();
   await page.settle();
-  assert.deepEqual(page.offsets, [0, 0, 0]);
+  assert.deepEqual(page.reads, [['all', false], ['all', false]]);
 });
 
-test('a refresh waits while someone is further down a long list', async (t) => {
+test('an expired long list rechecks the current block on focus', async t => {
   const page = await openBoard(t);
   await page.scrollOn();
+  page.scrollTo(2400);
   page.time += 3_600_000;
   page.document.defaultView.dispatchEvent(new Event('focus'));
   page.view.show();
   await page.settle();
   assert.equal(page.rows().length, 100);
-  page.scrollTo(0);
-  page.document.dispatchEvent(new Event('scroll'));
-  await page.settle();
-  assert.deepEqual(page.offsets, [0, 50, 0]);
-  assert.equal(page.rows().length, 50);
+  assert.deepEqual(page.offsets, [0, 50, 50]);
 });
 
-test('scrolling down during a return request keeps the expanded list until the next scroll to the top', async (t) => {
+test('scrolling down during an expiry read keeps the validated pages', async (t) => {
   const page = await openBoard(t);
   await page.scrollOn();
   page.scrollTo(0);
@@ -494,11 +1648,12 @@ test('scrolling down during a return request keeps the expanded list until the n
   page.scrollTo(500);
   await page.settle();
   assert.equal(page.rows().length, 100);
+  assert.deepEqual(page.offsets, [0, 50, 0]);
   page.scrollTo(0);
   page.document.dispatchEvent(new Event('scroll'));
   await page.settle();
-  assert.deepEqual(page.offsets, [0, 50, 0, 0]);
-  assert.equal(page.rows().length, 50);
+  assert.deepEqual(page.offsets, [0, 50, 0]);
+  assert.equal(page.rows().length, 100);
 });
 
 test('a missed intersection during a return refresh can still load the next page', async (t) => {
@@ -518,34 +1673,144 @@ test('a missed intersection during a return refresh can still load the next page
   assert.equal(page.rows().length, 120);
 });
 
-test('returning while a profile is open refreshes the long list on scrolling back to the top', async (t) => {
+test('a background board completing after an upload cannot cancel the open profile check', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 1, age: 50_000 });
+  const pending = Promise.withResolvers();
+  page.respond = async ({ rows }) => {
+    await pending.promise;
+    return { version: 3, builtAt: page.time - 1000, people: 120, rows };
+  };
+  const background = page.view.refresh();
+  page.person = personPage({ id: 1 });
+  page.rows()[0].fire('click');
+  await page.settle();
+  assert.ok(!page.personRefresh);
+  page.requested = null;
+  page.push({ available: true, phase: 'joined', id: 1, status: 'ok', lastUploadAt: page.time, excluded: [] });
+  page.time += 11000;
+  t.mock.timers.tick(11000);
+  pending.resolve();
+  await background;
+  page.time += 4000;
+  t.mock.timers.tick(4000);
+  await page.settle();
+  assert.equal(page.requested, 1);
+  assert.equal(page.personRefresh, true);
+});
+
+test('an upload updates the open personal profile at publication without reading the board', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 1, age: 50_000 });
+  page.person = personPage({ id: 1 });
+  page.rows()[0].fire('click');
+  await page.settle();
+  page.requested = null;
+  page.push({ available: true, phase: 'joined', id: 1, status: 'ok', lastUploadAt: page.time, excluded: [] });
+  page.time += 15_000;
+  t.mock.timers.tick(15_000);
+  await page.settle();
+  assert.equal(page.requested, 1);
+  assert.equal(page.personRefresh, true);
+  assert.deepEqual(page.offsets, [0]);
+});
+
+test('manual profile refresh bypasses the cache while ordinary focus reuses the profile', async t => {
+  const page = await openBoard(t, { me: 1 });
+  page.person = personPage({ id: 1 });
+  page.rows()[0].fire('click');
+  await page.settle();
+  assert.equal(page.personRefresh, false);
+  page.requested = null;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  assert.equal(page.requested, null);
+  page.view.refresh();
+  await page.settle();
+  assert.equal(page.requested, 1);
+  assert.equal(page.personRefresh, true);
+});
+
+test('an offline profile keeps its details and retries immediately when back online', async t => {
+  const page = await openBoard(t);
+  page.person = personPage({ name: 'Original' });
+  page.rows()[0].fire('click');
+  await page.settle();
+  page.time += 60_000;
+  page.person = Promise.reject({ code: 'unavailable' });
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  await page.settle();
+  assert.match(page.panel.textContent, /Original/);
+  assert.doesNotMatch(page.panel.textContent, /errorUnavailable/);
+  page.person = personPage({ name: 'Updated' });
+  page.document.defaultView.dispatchEvent(new Event('online'));
+  await page.settle();
+  assert.match(page.panel.textContent, /Updated/);
+});
+
+test('a missing profile no longer shows the old details or the original ranking row', async t => {
+  const page = await openBoard(t);
+  page.person = personPage({ name: 'Original' });
+  page.rows()[0].fire('click');
+  await page.settle();
+  assert.match(page.panel.textContent, /Original/);
+  page.person = Promise.reject({ code: 'not_found' });
+  await page.view.refresh();
+  assert.match(page.panel.textContent, /leaderboard.hidden/);
+  assert.doesNotMatch(page.panel.textContent, /Original|dev-1/);
+  assert.equal(page.panel.querySelector('.leaderboard-facts'), null);
+  assert.ok(page.panel.querySelector('.back-home-button'));
+});
+
+test('a personal profile loading across the upload deadline refreshes once when free', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 1, age: 50_000 });
+  const pending = Promise.withResolvers();
+  page.person = pending.promise;
+  page.rows()[0].fire('click');
+  assert.equal(page.requested, 1);
+  page.requested = null;
+  page.push({ available: true, phase: 'joined', id: 1, status: 'ok', lastUploadAt: page.time, excluded: [] });
+  page.time += 15_000;
+  t.mock.timers.tick(15_000);
+  assert.equal(page.requested, null);
+  page.person = personPage({ id: 1 });
+  pending.resolve(page.person);
+  await page.settle();
+  assert.equal(page.requested, 1);
+  assert.deepEqual(page.offsets, [0]);
+});
+
+test('an open profile refreshes instead of the board and closes at the same rank', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const page = await openBoard(t);
   await page.scrollOn();
+  page.scrollTo(2250);
   page.person = personPage({ id: 53, login: 'dev-53' });
   page.rows()[52].fire('click');
   await page.settle();
-  page.time += 60_000;
-  page.document.defaultView.dispatchEvent(new Event('focus'));
+  page.requested = null;
+  page.time += 300_000;
+  t.mock.timers.tick(300_000);
+  await page.settle();
+  assert.equal(page.requested, 53);
+  assert.deepEqual(page.offsets, [0, 50]);
   page.panel.querySelector('.back-home-button').fire('click');
   await page.settle();
-  assert.deepEqual(page.offsets, [0, 50]);
-  page.scrollTo(0);
-  page.document.dispatchEvent(new Event('scroll'));
-  await page.settle();
-  assert.deepEqual(page.offsets, [0, 50, 0]);
+  assert.deepEqual(page.offsets, [0, 50, 50]);
+  assert.equal(page.panel.querySelector('.leaderboard-list').scrollTop, 2250);
 });
 
 test('a return to the top during pagination refreshes once after the page arrives', async (t) => {
   const page = await openBoard(t);
   await page.scrollOn();
   page.time += 60_000;
-  page.document.defaultView.dispatchEvent(new Event('focus'));
   page.watched[0].seen([{ isIntersecting: true }]);
+  page.document.defaultView.dispatchEvent(new Event('focus'));
   page.scrollTo(0);
   page.document.dispatchEvent(new Event('scroll'));
   await page.settle();
   assert.deepEqual(page.offsets, [0, 50, 100, 0]);
-  assert.equal(page.rows().length, 50);
+  assert.equal(page.rows().length, 120);
 });
 
 test('the upload preview lets the person inspect any shared date without changing the choice', async (t) => {
@@ -860,6 +2125,30 @@ test('today and this week leave out the rank line, which only a longer period ha
   }
 });
 
+test('the widget offers every period the Dashboard does and marks the one shown', async (t) => {
+  const renderer = path.join(__dirname, '../../src/electron/renderer');
+  const read = file => fs.readFileSync(path.join(renderer, file), 'utf8');
+  const scopesIn = (file, id) => [...read(file).split(`id="${id}"`)[1].split(/<\/(?:nav|div)>/)[0].matchAll(/data-scope="(\w+)"/g)].map(match => match[1]);
+  const scopes = scopesIn('index.html', 'leaderboardScopeTabs');
+  assert.deepEqual(scopes, ['day', 'week', 'month', 'all']);
+  assert.deepEqual(scopesIn('dashboard/dashboard.html', 'leaderboardPeriods'), scopes);
+  assert.match(read('styles.css'), new RegExp(`\\.leaderboard-scope-tabs \\{ --period-count: ${scopes.length}; \\}`));
+  const page = await openBoard(t);
+  const buttons = scopes.map(scope => Object.assign(page.document.createElement('button'), { dataset: { scope } }));
+  page.tabs.querySelectorAll = () => buttons;
+  let index;
+  page.tabs.style.setProperty = (name, value) => { if (name === '--period-index') index = value; };
+  const periods = [];
+  page.respond = ({ rows, query }) => { periods.push(query.period); return { version: 2, builtAt: page.time, rows, people: 1, tokens: 1, cost: 1 }; };
+  for (const [position, scope] of scopes.entries()) {
+    page.tabs.fire('click', { target: { closest: () => buttons[position] } });
+    await page.settle();
+    assert.equal(index, String(position), scope);
+    assert.deepEqual(buttons.map(button => button.getAttribute('aria-pressed')), scopes.map(other => String(other === scope)));
+  }
+  assert.ok(periods.includes('week'));
+});
+
 test('the headline gives the distance to the place above, or below for first place', async (t) => {
   for (const [me, people, line] of [[1, 1, ''], [1, 3, 'en:leaderboard.lead 1 short 2'], [3, 3, 'en:leaderboard.gap 1 short 2']]) {
     const { headline } = await openBoard(t, { me, people });
@@ -881,6 +2170,7 @@ test('a person sees their own row below the list while the list does not show it
   assert.equal(pin().hidden, true);
   assert.equal((await openBoard(t)).panel.querySelector('.leaderboard-pin'), null, 'nobody signed in');
   page.push({ available: true, phase: 'joined', id: 2, login: 'dev-3', error: '', status: 'ok', excluded: [] });
+  await page.settle();
   assert.match(page.panel.querySelector('.is-me').textContent, /dev-2/, 'known by number, as someone else can take the old name');
 });
 

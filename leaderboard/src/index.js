@@ -11,7 +11,7 @@ import { handleUpload } from './upload.js';
 
 // A read started before a deletion can finish after the purge. Count the read
 // against the minute promised on leaving, including background revalidation.
-function publicCache(started, builtAt, interval = 60_000) {
+function publicCache(started, builtAt, interval = 60_000, toolsBuiltAt) {
   const now = Date.now();
   const remaining = 60 - Math.ceil((now - started) / 1000);
   if (remaining <= 0) return {};
@@ -20,7 +20,9 @@ function publicCache(started, builtAt, interval = 60_000) {
   if (builtAt !== undefined) {
     if (!builtAt) return {};
     // Keep simultaneous readers off D1 while the next build is late.
-    const seconds = Math.floor((builtAt + interval - now) / 1000);
+    // Bundled tools must expire at their own publication boundary too.
+    const deadline = Math.min(builtAt + interval, toolsBuiltAt ? toolsBuiltAt + 300_000 : Infinity);
+    const seconds = Math.floor((deadline - now) / 1000);
     const fresh = Math.min(remaining, seconds > 0 ? seconds : 5);
     return { 'cache-control': `public, max-age=${fresh}, stale-if-error=0`, 'cache-tag': PUBLIC_TAG };
   }
@@ -40,7 +42,7 @@ const publicRead = (handler) => async ({ url, env, now, part }) => {
   // Two readers can return on either side of a rebuild in the same minute.
   // Explicit refreshes keep json()'s no-store default.
   const interval = part === 'tools' || part === 'models' ? 300_000 : 60_000;
-  const headers = url.searchParams.get('refresh') === '1' ? {} : publicCache(now, result.builtAt, interval);
+  const headers = url.searchParams.get('refresh') === '1' ? {} : publicCache(now, result.builtAt, interval, result.toolMix?.builtAt);
   if (handler === getBoard && result.builtAt !== null) headers['x-board-format'] = BOARD_FORMAT;
   return json(200, result, headers);
 };

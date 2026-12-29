@@ -301,3 +301,264 @@ test('wslStatus disabled when wslScanEnabled is false (no scan run)', async () =
   assert.equal(called, 0);
   assert.deepEqual(summary.wslStatus, { state: 'disabled', detected: [], withData: [] });
 });
+
+function residentWsl(t, options) {
+  const runtime = startCollector({
+    clients: 'codex,gemini', platform: 'win32', allTimeSince: '2025-01-01', intervalMs: 3600000,
+    wslScanEnabled: true, watchEnabled: false, historyEnabled: false, limitsEnabled: false,
+    anchorPersistenceEnabled: false, sessionActivityPolling: false, projectsEnabled: false,
+    probeWslState: () => 'ok', ...options
+  });
+  t.after(async () => { runtime.stop(); await runtime.whenIdle(); });
+  return runtime;
+}
+
+test('slow WSL does not block native publication or Live deltas and merges once when ready', { timeout: 6000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const gate = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const first = Promise.withResolvers();
+  const merged = Promise.withResolvers();
+  const summaries = [];
+  let scans = 0, tokens = 10;
+  const runtime = residentWsl(t, {
+    runTokscale: async ({ flags }) => ({ entries: [{ client: 'codex', model: 'm', sessionId: 'local',
+      input: tokens + (flags.includes('--today') ? 0 : flags.includes('--month') ? 100 : 200) }] }),
+    collectWslUsage: async () => { scans++; started.resolve(); await gate.promise; return { bundle: bundleWith(9), detected: ['gemini'] }; },
+    onUpdate: summary => {
+      summaries.push(summary);
+      first.resolve();
+      if (summary.today.clients.gemini) merged.resolve();
+    }
+  });
+  try {
+    await started.promise;
+    t.mock.timers.tick(1000);
+    await first.promise;
+    assert.equal(summaries[0].sessionUsageArchiveFullScan, false);
+    assert.equal(summaries[0].today.totalTokens, 10, 'native usage reaches publication before WSL finishes');
+    tokens = 17;
+    await runtime.tick('watch:codex', { todayOnly: true, targetClients: ['codex'] });
+    await runtime.tick('manual', { todayOnly: true, refreshWsl: true });
+    const latest = summaries.at(-1);
+    assert.deepEqual([latest.today.totalTokens, latest.month.totalTokens, latest.allTime.totalTokens], [17, 117, 217]);
+    assert.equal(scans, 1);
+  } finally {
+    gate.resolve();
+  }
+  await merged.promise;
+  await runtime.whenIdle();
+  const final = summaries.at(-1);
+  assert.deepEqual([final.today.totalTokens, final.month.totalTokens, final.allTime.totalTokens], [26, 126, 226]);
+  assert.equal(final.wslStatus.state, 'active');
+  assert.equal(final.sessionUsageArchiveFullScan, true);
+  assert.equal(scans, 1);
+  assert.equal(summaries.length, 4);
+});
+
+test('a slow refresh retains the same-day WSL bundle and cannot cross midnight', { timeout: 10000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const summaries = [];
+  let now = new Date(2026, 11, 25, 12), scans = 0, oldSignal;
+  const runtime = residentWsl(t, {
+    now: () => now,
+    runTokscale: async () => ({ entries: [] }),
+    collectWslUsage: async ({ signal }) => {
+      if (++scans === 2) {
+        oldSignal = signal;
+        started.resolve();
+        await release.promise;
+        return { bundle: bundleWith(99), detected: ['gemini'] };
+      }
+      return { bundle: bundleWith(scans === 1 ? 9 : 3), detected: ['gemini'] };
+    },
+    onUpdate: summary => summaries.push(summary)
+  });
+  try {
+    await runtime.whenIdle();
+    const manual = runtime.tick('manual', { todayOnly: true, refreshWsl: true });
+    await started.promise;
+    t.mock.timers.tick(1000);
+    await manual;
+    assert.equal(summaries.at(-1).today.totalTokens, 9);
+    assert.equal(summaries.at(-1).wslStatus.state, 'active');
+    now = new Date(2026, 11, 26, 12);
+    const next = runtime.tick('watch:codex', { todayOnly: true });
+    await new Promise(resolve => oldSignal.addEventListener('abort', resolve, { once: true }));
+    assert.equal(scans, 2, 'replacement waits for the superseded scan to exit');
+    release.resolve();
+    await next;
+    assert.deepEqual(summaries.map(summary => summary.today.totalTokens), [9, 9, 3]);
+    assert.equal(scans, 3);
+  } finally { release.resolve(); }
+});
+
+test('shutdown aborts and drains deferred WSL work without a late publication', { timeout: 10000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const summaries = [];
+  const runtime = residentWsl(t, {
+    runTokscale: async () => ({ entries: [] }),
+    collectWslUsage: async ({ signal }) => {
+      started.resolve(signal);
+      await release.promise;
+      return { bundle: bundleWith(9), detected: ['gemini'] };
+    },
+    onUpdate: summary => summaries.push(summary)
+  });
+  try {
+    const signal = await started.promise;
+    t.mock.timers.tick(1000);
+    await runtime.whenIdle();
+    runtime.stop();
+    assert.ok(signal.aborted);
+    let drained = false;
+    const idle = runtime.whenIdle().then(() => { drained = true; });
+    await new Promise(setImmediate);
+    assert.equal(drained, false);
+    release.resolve();
+    await idle;
+    assert.equal(summaries.length, 1);
+  } finally { release.resolve(); }
+});
+
+test('awaited anchored WSL refresh survives the next watch tick', async t => {
+  let scans = 0, latest;
+  const runtime = residentWsl(t, {
+    awaitWslScan: true,
+    runTokscale: windowsTokscale,
+    collectWslUsage: async () => ({
+      bundle: bundleWith(++scans * 9), detected: scans === 1 ? [] : ['gemini']
+    }),
+    onUpdate: summary => { latest = summary; }
+  });
+  await runtime.whenIdle();
+  assert.equal(latest.today.clients.gemini, 9);
+  await runtime.tick('manual', { todayOnly: true, refreshWsl: true });
+  assert.equal(latest.today.clients.gemini, 18);
+  await runtime.tick('watch', { todayOnly: true });
+  assert.equal(scans, 2);
+  assert.equal(latest.today.clients.gemini, 18);
+  assert.deepEqual(latest.wslStatus.detected, ['gemini']);
+});
+
+test('Smart interval retries a ready WSL result after a failed publication tick', { timeout: 6000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const started = Promise.withResolvers(), gate = Promise.withResolvers(), failed = Promise.withResolvers();
+  let failNext = false, scans = 0, latest;
+  const runtime = residentWsl(t, {
+    intervalMs: 5000, intervalRequiresActivity: true, watchTriggersCollection: false,
+    runTokscale: async () => {
+      if (failNext) {
+        failNext = false;
+        failed.resolve();
+        throw new Error('transient native scan failure');
+      }
+      return windowsTokscale();
+    },
+    collectWslUsage: async () => {
+      scans++;
+      started.resolve();
+      await gate.promise;
+      return { bundle: bundleWith(9), detected: ['gemini'] };
+    },
+    onUpdate: summary => { latest = summary; }
+  });
+  await started.promise;
+  t.mock.timers.tick(1000);
+  await runtime.whenIdle();
+  failNext = true;
+  gate.resolve();
+  await failed.promise;
+  await runtime.whenIdle();
+  assert.equal(latest.today.clients.gemini, undefined);
+  t.mock.timers.tick(5000);
+  await runtime.whenIdle();
+  assert.equal(latest.today.clients.gemini, 9);
+  assert.equal(scans, 1);
+});
+
+test('discarding a ready WSL tick preserves its result and full reconciliation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const started = Promise.withResolvers(), gate = Promise.withResolvers();
+  let scans = 0, replacement, latest;
+  const runtime = residentWsl(t, {
+    runTokscale: windowsTokscale,
+    collectWslUsage: async () => {
+      scans++;
+      started.resolve();
+      await gate.promise;
+      return { bundle: bundleWith(9), detected: ['gemini'] };
+    },
+    probeWslState: () => {
+      replacement ||= runtime.setCodexDotsVisible(false);
+      return 'ok';
+    },
+    onUpdate: summary => { latest = summary; }
+  });
+  await started.promise;
+  t.mock.timers.tick(1000);
+  await runtime.whenIdle();
+  gate.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  await runtime.whenIdle();
+  assert.ok(replacement);
+  await replacement;
+  assert.equal(latest.today.clients.gemini, 9);
+  assert.equal(latest.sessionUsageArchiveFullScan, true);
+  assert.equal(scans, 1);
+});
+
+test('restart reconciles a pending WSL checkpoint once before resuming Today scans', async t => {
+  const fs = require('node:fs'), path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'tm-wsl-restart-'));
+  const original = process.env.TOKEN_MONITOR_SHARED_DIR;
+  process.env.TOKEN_MONITOR_SHARED_DIR = dir;
+  t.after(() => {
+    if (original === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = original;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const started = Promise.withResolvers();
+  const options = { anchorPersistenceEnabled: true, runTokscale: windowsTokscale };
+  const first = residentWsl(t, {
+    ...options,
+    collectWslUsage: ({ signal }) => new Promise((resolve, reject) => {
+      started.resolve();
+      signal.addEventListener('abort', () => reject(signal.reason));
+    })
+  });
+  await started.promise;
+  t.mock.timers.tick(1000);
+  await first.whenIdle();
+  first.stop();
+  await first.whenIdle();
+  const checkpoint = () => JSON.parse(fs.readFileSync(path.join(dir, 'collector-anchor.json'), 'utf8'));
+  const pending = checkpoint();
+  const failed = residentWsl(t, {
+    ...options,
+    collectWslUsage: async () => ({ bundle: bundleWith(9), detected: ['gemini'] }),
+    onUpdate: () => { throw new Error('publication failed'); }
+  });
+  await failed.whenIdle();
+  failed.stop();
+  await failed.whenIdle();
+  assert.equal(checkpoint().wslCoverageIncomplete, true);
+  for (const full of [true, false]) {
+    let latest;
+    const runtime = residentWsl(t, {
+      ...options,
+      collectWslUsage: async () => ({ bundle: bundleWith(9), detected: ['gemini'] }),
+      onUpdate: summary => { latest = summary; }
+    });
+    await runtime.whenIdle();
+    runtime.stop();
+    await runtime.whenIdle();
+    assert.equal(latest.sessionUsageArchiveFullScan, full);
+    assert.equal(latest.today.clients.gemini, 9);
+    assert.ok(!checkpoint().wslCoverageIncomplete);
+  }
+  assert.equal(pending.wslCoverageIncomplete, true);
+});

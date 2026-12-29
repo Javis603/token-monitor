@@ -167,6 +167,7 @@ span.lb-mix { display: flex; gap: 2px; padding: 0 6px; }
 .lb-profile .lb-ghost.is-face { width: 76px; height: 76px; }
 .lb-standing strong .lb-ghost { margin-block: 0.21em; }
 .lb-empty { display: grid; justify-items: center; gap: 16px; padding: 72px 0; color: var(--ink-mute); text-align: center; }
+#lbRows > .lb-row ~ .lb-empty { position: sticky; bottom: 80px; padding: 12px; background: var(--bg); }
 #lbPin { position: sticky; z-index: 4; bottom: 14px; margin: 14px -14px 0; padding: 0 13px; border-radius: 16px; transition: opacity 0.18s, visibility 0.18s; }
 #lbPin.is-away { opacity: 0; visibility: hidden; }
 #lbPin .lb-row { margin: 0; padding: 0; background: none; }

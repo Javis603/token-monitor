@@ -2,12 +2,11 @@
 // never spread an account row into a response.
 import githubProfileUrl from '../../src/shared/githubProfileUrl.js';
 import { HttpError } from './http.js';
-import { BOARD_FORMAT, MONTH_MIX, PART_SIZE, PERIODS, SORTS, rankSlot, trendColumn } from './boards.js';
+import { BOARD_FORMAT, MONTH_MIX, PAGE, PART_SIZE, PERIODS, SORTS, rankSlot, trendColumn } from './boards.js';
 import { loadPrices } from './prices.js';
 import { parseRows } from './upload.js';
 import { addDays, addSummaries, allTimeTypes, boardHighlights, byTokens, localDay, mergeRows, streaks, summarize, typesOf, weekStart } from './usage.js';
 
-const PAGE = 50;
 const MOST_FOLLOWED = 200;
 // For long lists, parse each matching part once instead of seeking and
 // extracting the same JSON columns for every id (see benchmark-leaderboard).
@@ -62,7 +61,7 @@ function indexedQuery(db, period, sort, ids, select) {
     .bind(`${period}:*`, sort, JSON.stringify(ids), rankSlot(sort, period), period, BOARD_FORMAT);
 }
 
-// A Nearby read needs at most seven places, even when a part has 5,000.
+// A Nearby read needs at most seven places, even when a part has 1,000.
 // Filter the offsets against each part so removals and part boundaries work
 // exactly like a contiguous page. For 50 places, parsing the part once is faster.
 const NEAR_ROWS = Array.from({ length: NEAR * 2 + 1 }, (_, i) => {
@@ -76,7 +75,8 @@ function boardQuery(db, period, sort, offset, near) {
       json_array(${NEAR_ROWS}) AS nearby
     FROM positions p JOIN boards b ON b.key = p.key AND b.sort = ?2
     CROSS JOIN (SELECT (SELECT start + place FROM locations JOIN positions USING (key)) AS target) ORDER BY p.start`);
-  return db.prepare(`SELECT p.*, CASE WHEN p.start + p.n > ?3 AND p.start < ?3 + ${PAGE} THEN b.data END AS data
+  const data = offset === 0 ? "coalesce(json_extract(b.data, '$.front'), b.data)" : 'b.data';
+  return db.prepare(`SELECT p.*, CASE WHEN p.start + p.n > ?3 AND p.start < ?3 + ${PAGE} THEN ${data} END AS data
     FROM (${POSITIONS}) p JOIN boards b ON b.key = p.key AND b.sort = ?2 ORDER BY p.start`)
     .bind(`${period}:*`, sort, offset);
 }
@@ -190,28 +190,50 @@ function usageOf({ t, c, m }, [input, output, cacheRead, cacheWrite, unclassifie
 
 const BY_ID = "FROM accounts WHERE id = ? AND status = 'ok'";
 
+function nearbyRows(parts) {
+  return parts.flatMap(part => {
+    const start = Math.max(part.start, part.target - NEAR);
+    return JSON.parse(part.nearby).filter(Boolean).map(([id, ...stats], i) => ({ id, ...figures(start + i + 1, stats) }));
+  });
+}
+
 export async function getBoard(url, db, now) {
   const period = checkPeriod(url.searchParams.get('period') || 'month');
   const sort = checkSort(url.searchParams.get('sort') || 'tokens');
   const offset = Number(url.searchParams.get('offset') || 0);
   if (!Number.isSafeInteger(offset) || offset < 0) throw new HttpError(400, 'invalid_offset');
-  const value = url.searchParams.get('near');
-  const near = value === null ? null : Number(value);
-  if (value !== null && (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(near))) throw new HttpError(400, 'invalid_near');
-  const { version, boards: [parts] } = await readRankings(db, [boardQuery(db, period, sort, offset, near)]);
+  const near = url.searchParams.has('near');
+  const value = url.searchParams.get(near ? 'near' : 'around');
+  const id = value === null ? null : Number(value);
+  if (value !== null && (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(id))) throw new HttpError(400, 'invalid_near');
+  const queries = [boardQuery(db, period, sort, offset, near ? id : null)];
+  if (!near && id) queries.push(boardQuery(db, period, sort, offset, id));
+  const tools = url.searchParams.get('tools') === '1';
+  if (tools) queries.push(mixQuery(db, period, 'tools'));
+  const { version, boards } = await readRankings(db, queries);
+  const mix = tools ? mixResult(period, boards.pop()[0]) : undefined;
+  const [parts, extra] = boards;
   if (!parts.length) return { period, sort, builtAt: null, version: 0, people: 0, rows: [] };
-  const selected = near ? parts.flatMap(part => {
-    const start = Math.max(part.start, part.target - NEAR);
-    return JSON.parse(part.nearby).filter(Boolean).map(([id, ...stats], i) => ({ id, ...figures(start + i + 1, stats) }));
-  }) : selectRows(parts, { first: offset, end: offset + PAGE });
-  const rows = await hydrate(db, selected, { period, sort }, now);
+  const selected = near ? nearbyRows(parts) : selectRows(parts, { first: offset, end: offset + PAGE });
+  // One visibility check for the page and its optional pin. Split by ID
+  // after filtering, since hidden accounts can leave gaps in either list.
+  const neighbours = extra ? nearbyRows(extra) : [];
+  const visible = await hydrate(db, neighbours.length ? selected.concat(neighbours) : selected, { period, sort }, now);
+  const byId = extra && new Map(visible.map(row => [row.id, row]));
+  const project = list => list.map(row => byId.get(row.id)).filter(Boolean);
+  const rows = extra ? project(selected) : visible;
   const publication = { builtAt: parts[0].built_at, version, people: sum(parts, 'n') };
-  if (near && !rows.some(row => row.id === near)) {
+  if (near && !rows.some(row => row.id === id)) {
     // A visibility change can hide a published rank. Only certify absence in the snapshot itself.
     throw new HttpError(404, 'not_ranked', parts[0].target === null ? publication : {});
   }
+  let around;
+  if (extra) {
+    const nearby = project(neighbours);
+    if (extra[0].target === null || nearby.some(row => row.id === id)) around = { id, version, rows: nearby };
+  }
   return {
-    period, sort, ...publication,
+    period, sort, ...publication, ...(around && { around }), ...(mix && { toolMix: mix, servedAt: Date.now() }),
     tokens: sum(parts, 'tokens'), cost: dollars(sum(parts, 'cost')), rows
   };
 }
@@ -246,9 +268,16 @@ export async function search(url, db) {
   return { rows: results.map(({ id, login, name }) => ({ id, login, name })) };
 }
 
+function mixQuery(db, period, kind) {
+  return db.prepare('SELECT built_at, data FROM boards WHERE key = ? AND sort = ?').bind(period, kind);
+}
+
 export async function getMix(url, db, kind) {
   const period = checkPeriod(url.searchParams.get('period') || 'month');
-  const row = await db.prepare('SELECT built_at, data FROM boards WHERE key = ? AND sort = ?').bind(period, kind).first();
+  return mixResult(period, await mixQuery(db, period, kind).first());
+}
+
+function mixResult(period, row) {
   return { period, builtAt: row?.built_at ?? null,
     rows: row ? JSON.parse(row.data).map(item => ({ ...item, cost: dollars(item.cost) })) : [] };
 }

@@ -49,6 +49,22 @@ test('devices add up, and a signed-in device outranks a relayed copy of itself',
   assert.equal(rows[0].tokens, 1800);
 });
 
+test('only eligible relays read older usage months', async t => {
+  const service = await createService(t);
+  const relay = await service.join(1, 'ann', A);
+  const own = await service.join(1, 'ann', B);
+  const past = usage(500, '2026-09-20');
+  await service.upload(own, [source(B, past)]);
+  const batch = t.mock.method(service.db, 'batch');
+  const change = [source(B, usage(600, '2026-09-21'))];
+  assert.equal((await service.upload(relay, change)).body.changedDays, 0);
+  const snapshot = await batch.mock.calls[0].result;
+  assert.ok(!snapshot.some(({ results }) => results.some(row => row.month === '2026-09')));
+  await service.call('DELETE', '/v1/token', { key: own });
+  assert.equal((await service.upload(relay, change)).body.changedDays, 1);
+  assert.equal((await board(service, 'period=all')).rows[0].tokens, 1100);
+});
+
 test('signing out one device keeps its days, and another device can send for it again', async (t) => {
   const service = await createService(t);
   const relay = await service.join(1, 'ann', A);
@@ -211,6 +227,20 @@ test('a device that takes the Device ID of another one replaces it, also when co
   assert.equal((await service.upload(first, [source(A, usage(200))])).status, 401);
   await service.rebuild();
   assert.equal((await board(service)).rows[0].tokens, 300);
+});
+
+test('a rename after authentication does not prefetch history for the old Device ID', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100, '2026-09-20'))]);
+  service.interrupt('before', async () => {
+    await service.call('PATCH', '/v1/me', { key, body: { source: B } });
+  });
+  const batch = t.mock.method(service.db, 'batch');
+  const result = await service.upload(key, [source(A, usage(200, '2026-09-20'))]);
+  assert.equal(result.body.changedDays, 0);
+  const snapshot = await batch.mock.calls[0].result;
+  assert.ok(!snapshot.some(({ results }) => results.some(row => row.month === '2026-09')));
 });
 
 test('an upload under way while its device gets a new Device ID adds nothing under the old one', async (t) => {
@@ -574,6 +604,16 @@ test('pages, neighbours, follows and daily ranks stay global across ranking part
   await service.rebuild();
   const boundaries = () => sqlite.prepare('SELECT first_id FROM rank_index ORDER BY first_id').all().map(row => row.first_id);
   assert.equal(parts(), 3);
+  const front = () => JSON.parse(sqlite.prepare("SELECT data FROM boards WHERE key='month:0' AND sort='tokens'").get().data).front;
+  assert.equal(front().ids.length, 50);
+  const first = await page('offset=0&tools=1');
+  assert.deepEqual(first.toolMix, await get('tools?period=month'));
+  assert.deepEqual(first.rows, (await page('offset=0')).rows);
+  assert.equal(first.rows.length, 50);
+  assert.equal((await page('offset=50')).rows[0].id, 51);
+  sqlite.prepare("UPDATE accounts SET status='review' WHERE id=2").run();
+  assert.equal((await page('offset=0')).rows.some(row => row.id === 2), false);
+  sqlite.prepare("UPDATE accounts SET status='ok' WHERE id=2").run();
   assert.deepEqual(boundaries(), [1, size + 1, 2 * size + 1]);
   assert.deepEqual((await page('offset=' + (size - 2))).rows.map(row => row.id),
     Array.from({ length: 50 }, (_, i) => size - 1 + i));
@@ -581,12 +621,21 @@ test('pages, neighbours, follows and daily ranks stay global across ranking part
   const nearby = await page('near=' + size);
   const snapshot = await batch.mock.calls[0].result;
   batch.mock.restore();
-  // Crossing two 5,000-place parts should still transfer only seven places.
+  // Crossing two parts should still transfer only seven places.
   assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) < 4096);
   assert.deepEqual((await page('near=1')).rows.map(row => row.id), [1, 2, 3, 4]);
   assert.deepEqual((await page('near=' + count)).rows.map(row => row.id), [count - 3, count - 2, count - 1, count]);
   assert.deepEqual(nearby.rows.map(row => row.rank),
     Array.from({ length: 7 }, (_, i) => size - 3 + i));
+  for (const offset of [0, size - 2, size + 1]) {
+    const paired = await page(`offset=${offset}&around=${size}`);
+    assert.deepEqual(paired.rows, (await page('offset=' + offset)).rows);
+    assert.deepEqual(paired.around, { id: size, version: paired.version, rows: nearby.rows });
+  }
+  assert.deepEqual((await page('around=' + (count + 1))).around.rows, []);
+  sqlite.prepare("UPDATE accounts SET status = 'review' WHERE id = ?").run(size);
+  assert.equal((await page('around=' + size)).around, undefined, 'an unpublished removal cannot certify absence');
+  sqlite.prepare("UPDATE accounts SET status = 'ok' WHERE id = ?").run(size);
   const followed = await get(`people?ids=${count},${size},1,${size}`);
   assert.deepEqual(followed.rows.map(row => row.rank), [1, size, count]);
   assert.deepEqual(followed.rows.at(-1).trend, [count, count]);
@@ -594,8 +643,13 @@ test('pages, neighbours, follows and daily ranks stay global across ranking part
   assert.equal((await profile()).rank, count);
   const { month_c: cost } = sqlite.prepare('SELECT month_c FROM accounts WHERE id = 1').get();
   assert.equal((await service.call('DELETE', '/v1/me', { key })).body.deleted, true);
+  assert.equal(front(), undefined, 'leaving discards the first page projection in the same batch');
+  assert.deepEqual((await page('offset=0&tools=1')).rows.map(row => row.id), Array.from({ length: 50 }, (_, i) => i + 2));
   await service.review(size + 1, 'hide');
   assert.deepEqual(boundaries(), [2, size + 2, 2 * size + 1]);
+  const paired = await page(`offset=${size - 3}&around=${size}`);
+  assert.deepEqual(paired.around.rows, (await page('near=' + size)).rows);
+  assert.ok(!paired.rows.some(row => row.id === size + 1));
   const remaining = await get(`people?ids=1,${size + 1},${size + 2},${count}`);
   assert.deepEqual(remaining.rows.map(row => [row.id, row.rank]), [[size + 2, size], [count, count - 2]]);
   // Compare the full 200-id request with short indexed reads after two parts shrank.
@@ -1600,6 +1654,12 @@ test('rankings cache briefly during late builds and stay within the removal budg
   assert.equal(await header('tools'), 'public, max-age=60, stale-if-error=0');
   service.advance(234);
   assert.equal(await header('models'), 'public, max-age=6, stale-if-error=0');
+  await service.rebuild();
+  assert.equal(await header('board'), 'public, max-age=60, stale-if-error=0');
+  assert.equal(await header('board?tools=1'), 'public, max-age=6, stale-if-error=0');
+  const bundled = (await service.call('GET', '/v1/board?tools=1')).body;
+  assert.equal(bundled.servedAt - bundled.toolMix.builtAt, 294000);
+  assert.equal(await header('board?tools=1&refresh=1'), 'no-store');
   service.advance(6);
   assert.equal(await header('tools'), 'public, max-age=5, stale-if-error=0');
   service.interrupt('after', () => service.advance(59));
@@ -1950,7 +2010,8 @@ test('totals by tool that cannot be counted do not hold up the ranking', async (
 test('an upload that ends after its account was deleted is not reported as stored', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);
-  service.interrupt('after', () => service.interrupt('after', () => service.call('DELETE', '/v1/me', { key })));
+  // Delete between the upload's read snapshot and its conditional write.
+  service.interrupt('after', () => service.call('DELETE', '/v1/me', { key }));
   assert.equal((await service.upload(key, [source(A, usage(100))])).status, 401);
   assert.equal(service.db.sqlite.prepare('SELECT count(*) AS n FROM usage').get().n, 0);
 });
