@@ -539,6 +539,12 @@ test('recapVideoExportIpc wires preload, main, offscreen page, save dialog, and 
     assert.equal(win1.options.height, 1350);
     assert.equal(typeof displayMediaHandler, 'function');
 
+    // Display-media requests from any other frame are denied via Electron's documented callback(null).
+    /** @type {any[]} */
+    const deniedCalls = [];
+    displayMediaHandler({ frame: {} }, (/** @type {any} */ streams) => deniedCalls.push(streams));
+    assert.deepEqual(deniedCalls, [null]);
+
     // Concurrent export rejected immediately (synchronous ownership).
     await assert.rejects(() => saveVideo({ sender: dashWebContents, senderFrame: dashMainFrame }, validPayload), /recap-video-in-progress/);
 
@@ -582,6 +588,26 @@ test('recapVideoExportIpc wires preload, main, offscreen page, save dialog, and 
     assert.deepEqual(await overwritePromise, { ok: true, canceled: false, filePath: nextTargetPath, ext: 'webm' });
     assert.deepEqual([...fs.readFileSync(nextTargetPath)], [6, 7, 8]);
     assert.deepEqual(listTempFiles(), []);
+
+    // Overwriting an existing private (0600) file preserves its restrictive mode on POSIX.
+    if (process.platform !== 'win32') {
+      const privatePath = path.join(tmpDir, 'private.mp4');
+      fs.writeFileSync(privatePath, Buffer.from([0]), { mode: 0o600 });
+      fs.chmodSync(privatePath, 0o600);
+      nextTargetPath = privatePath;
+      const privatePromise = saveVideo({ sender: dashWebContents, senderFrame: dashMainFrame }, validPayload);
+      const winPriv = currentWindow();
+      const jobPriv = await getJob({ sender: winPriv.webContents, senderFrame: winPriv.webContents.mainFrame });
+      assert.deepEqual(
+        await sendDone({ sender: winPriv.webContents, senderFrame: winPriv.webContents.mainFrame }, { id: jobPriv.id, ext: 'mp4', data: new Uint8Array([9, 8, 7]) }),
+        { ok: true }
+      );
+      assert.deepEqual(await privatePromise, { ok: true, canceled: false, filePath: privatePath, ext: 'mp4' });
+      assert.deepEqual([...fs.readFileSync(privatePath)], [9, 8, 7]);
+      assert.equal(fs.statSync(privatePath).mode & 0o777, 0o600);
+      assert.deepEqual(listTempFiles(), []);
+      nextTargetPath = path.join(tmpDir, 'out.webm');
+    }
 
     // Failed write (missing parent dir) and failed rename (target is a directory) reject cleanly and leave no temp file.
     nextTargetPath = path.join(tmpDir, 'missing-parent', 'nope.mp4');
@@ -695,6 +721,7 @@ test('videoExport resolves the formation worker from view.js, applies effective 
   /** @type {any} */
   let failCall = null;
   let formattedCost = '';
+  let recordFps = 0;
   /** @type {() => void} */
   let settleRun = () => {};
   const finished = new Promise((resolve) => { settleRun = () => resolve(undefined); });
@@ -762,6 +789,7 @@ test('videoExport resolves the formation worker from view.js, applies effective 
       listVideoMimeTypes: viewCtx.window.TokenMonitorRecapView.listVideoMimeTypes,
       createRecapController(/** @type {any} */ deps) {
         formattedCost = deps.formatCost(100);
+        recordFps = deps.record?.fps || 0;
         /** @type {ReturnType<typeof setTimeout> | null} */
         let timer = null;
         return {
@@ -797,6 +825,7 @@ test('videoExport resolves the formation worker from view.js, applies effective 
 
   assert.equal(failCall, null);
   assert.equal(docEl.dataset.reduceMotion, 'off');
+  assert.equal(recordFps, 30);
   assert.deepEqual(triedMimeTypes, ['video/mp4;codecs=avc1.640028', 'video/webm;codecs=vp9']);
   assert.deepEqual(doneCall, { id: 'job-1', ext: 'webm', bytes: [7, 8, 9] });
   assert.equal(formattedCost, '€200', 'effective EUR rate (2.0) must be configured before formatting costs');

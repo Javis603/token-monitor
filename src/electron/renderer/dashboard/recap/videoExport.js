@@ -329,6 +329,7 @@
         reduceMotion: () => false,
         record: {
           hideNames: job.hideNames === true,
+          fps: job.fps,
           onProgress: (/** @type {number} */ p) => {
             if (!canceled) reportProgress(jobId, p);
           },

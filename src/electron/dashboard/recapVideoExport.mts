@@ -339,11 +339,17 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
         return { ok: true };
       }
       const dataBuffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      // Preserve an existing regular file's permissions on atomic overwrite; new files follow the OS umask.
+      let existingMode: number | undefined;
+      try {
+        const existing = await fs.lstat(result.filePath);
+        if (existing.isFile()) existingMode = existing.mode & 0o777;
+      } catch {}
       // Write to a sibling temp file first so quitting mid-write never truncates the destination.
       const siblingTemp = path.join(path.dirname(result.filePath), `.token-monitor-recap-${job.id}.tmp`);
       job.writingTempPath = siblingTemp;
       try {
-        await fs.writeFile(siblingTemp, dataBuffer);
+        await fs.writeFile(siblingTemp, dataBuffer, existingMode !== undefined ? { mode: existingMode } : undefined);
       } catch (writeErr) {
         try { fsSync.unlinkSync(siblingTemp); } catch {}
         job.writingTempPath = '';
@@ -495,7 +501,7 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
           ) {
             callback({ video: job.window.webContents.mainFrame as never });
           } else {
-            callback({});
+            callback(null as never);
           }
         });
         void exportWin.loadFile(deps.videoHtmlPath).then(() => {

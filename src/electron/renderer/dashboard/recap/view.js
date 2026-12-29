@@ -380,7 +380,8 @@
       onFrame,
       onDrawn,
       busy: () => st.playing,
-      edgePadding: record ? [16, 16] : undefined
+      edgePadding: record ? [16, 16] : undefined,
+      targetFps: record ? record.fps || 30 : undefined
     });
 
     const chapter = () => st.snap?.chapterIds[st.index] || 'open';

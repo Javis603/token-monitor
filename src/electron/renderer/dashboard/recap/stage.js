@@ -129,9 +129,12 @@
   /**
    * `onFrame` places the words and returns the room they need; `onDrawn` runs
    * once the frame is out and may change the formation.
-   * @param {{ canvas: HTMLCanvasElement, reduceMotion: () => boolean, onFrame: (view: any) => any[], onDrawn: () => void, busy?: () => boolean, edgePadding?: [number, number] }} options
+   * @param {{ canvas: HTMLCanvasElement, reduceMotion: () => boolean, onFrame: (view: any) => any[], onDrawn: () => void, busy?: () => boolean, edgePadding?: [number, number], targetFps?: number }} options
    */
-  function createStage({ canvas, reduceMotion, onFrame, onDrawn, busy = () => false, edgePadding = [HEADER, BAR] }) {
+  function createStage({ canvas, reduceMotion, onFrame, onDrawn, busy = () => false, edgePadding = [HEADER, BAR], targetFps }) {
+    const slowFrame = typeof targetFps === 'number' && Number.isFinite(targetFps) && targetFps > 0
+      ? Math.max(0.027, 1.35 / targetFps)
+      : 0.027;
     /** @type {any} */
     let engine = null;
     // The GPU has dropped the picture and may yet give it back.
@@ -251,7 +254,7 @@
       if (speed <= SMEAR_FROM) costs.push(elapsed);
       if (costs.length >= 45 || (costs.length >= 6 && costs.reduce((sum, v) => sum + v, 0) > 1)) {
         const sorted = costs.sort((a, b) => a - b);
-        if (sorted[Math.floor(sorted.length * 0.6)] > 0.027 && !engine.thin?.() && quality > (engine.kind === 'gpu' ? 0.5 : 0.8)) quality *= 0.8;
+        if (sorted[Math.floor(sorted.length * 0.6)] > slowFrame && !engine.thin?.() && quality > (engine.kind === 'gpu' ? 0.5 : 0.8)) quality *= 0.8;
         costs = [];
       }
       const moving = busy() || calm > 0 || rush !== null || quiet.some((v, i) => Math.abs(v - quietTo[i]) > 0.004) || spin.held || Math.abs(spin.vy) + Math.abs(spin.vp) > 0.004
