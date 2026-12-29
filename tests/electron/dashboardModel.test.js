@@ -3293,7 +3293,8 @@ test('buildTopologyFlowView keeps its rules on random flows', () => {
     });
     const column = branches.reduce((sum, branch) => sum + branch, 0);
     assert.ok(column <= 287, at('subagents fit the frame'));
-    assert.ok(view.endpoints.every((ep) => !ep.foldedLive) || column + 29 > 284, at('no name folds while there is room for it'));
+    const cheapest = Math.min(...view.endpoints.filter((ep) => ep.foldedLive).map((ep) => Math.min(29, ep.foldedLive * 29 - 34)));
+    assert.ok(column + cheapest > 284, at('no name folds while there is room for it'));
     const running = topology.endpoints.filter((ep) => ep.isActive);
     const full = view.more.hidden > 0 || view.endpoints.length > 5 ? 4 : 5;
     assert.ok(running.length > full || view.endpoints.every((ep) => !ep.isActive || !ep.compact), at('an idle session never shrinks a running one'));
@@ -3599,6 +3600,9 @@ test('buildTopologyFlowView makes the subagent column give way to the frame in s
   assert.equal(crowded.counts.subagents, 15);
   const lopsided = flow([parent('a', running(12)), parent('b', ['running'])]);
   assert.deepEqual(lopsided.endpoints.map((ep) => [ep.branches, ep.foldedLive]), [[8, 5], [1, 0]], 'the longest list folds first');
+
+  const undone = flow([parent('a', running(6)), parent('b', running(5))]);
+  assert.deepEqual(undone.endpoints.map((ep) => [ep.branches, ep.foldedLive]), [[4, 3], [5, 0]], 'a fold that no longer saves the room goes');
 
   // Running subagents keep both lines while they fit, and finished ones give way first.
   const states = (view) => view.subagents.map((sub) => `${sub.id}${sub.compact ? ' small' : ''}`);

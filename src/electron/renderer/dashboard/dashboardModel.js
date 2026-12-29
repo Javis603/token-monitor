@@ -3267,6 +3267,13 @@
         most.named = most.next;
         most.next -= 1;
       }
+      // Folding another session can leave room to undo a fold of two, whose card goes with it.
+      for (const { id, rows } of foldable) {
+        const branch = /** @type {{ shown: any[], folded: any[] }} */ (branchById.get(id));
+        if (!branch.folded.some((row) => row.isActive)) continue;
+        branchById.set(id, closedFlowSubagents(rows, 'left out'));
+        if (columnHeight() > FLOW_SUBAGENT_ROOM) branchById.set(id, branch);
+      }
     }
     const endpoints = shownEndpoints.map((/** @type {any} */ ep) => {
       const compact = dense || !primaryIds.has(ep.id);
