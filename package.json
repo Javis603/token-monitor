@@ -88,13 +88,13 @@
       "iconSize": 98,
       "contents": [
         {
-          "x": 148,
-          "y": 129,
+          "x": 140,
+          "y": 144,
           "type": "file"
         },
         {
-          "x": 412,
-          "y": 129,
+          "x": 400,
+          "y": 144,
           "type": "link",
           "path": "/Applications"
         }
