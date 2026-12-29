@@ -432,6 +432,7 @@ const {
   applyWindowSizeLimits,
   applyFloatingBubbleBounds,
   floatingBubbleLayoutBounds,
+  floatingBubbleContentSize,
   restoreFloatingBubbleWindow
 } = require('./floatingBubble.mts');
 const { applyWindowsChrome } = require('./windowsChrome');
@@ -1571,6 +1572,14 @@ function collapseFloatingBubble(plan) {
   return true;
 }
 
+function bubbleSizeForDisplay(display, measured = floatingBubbleState.measuredSize) {
+  if (!measured) return floatingBubbleState.contentSize;
+  const area = display.workArea;
+  const size = floatingBubbleContentSize(measured, mainWindow.webContents.getZoomFactor(), area);
+  if (size) size.height = Math.min(size.height, area.height - collapsedMargin().y * 2);
+  return size;
+}
+
 function maybeCollapseFloatingBubble(bounds) {
   // The display comes from where the window actually sits, but the bounds the
   // plan remembers as "expanded" must be the normal ones: collapsing a
@@ -1578,17 +1587,19 @@ function maybeCollapseFloatingBubble(bounds) {
   const display = displayForBounds(bounds);
   if (!display) return false;
   const collapsedArea = collapsedAreaForDisplay(display);
+  const size = bubbleSizeForDisplay(display);
   const plan = floatingBubbleCollapsePlan(intendedWindowBounds(expandedBoundsForCollapse(mainWindow, bounds)), display.workArea, settings, {
     collapsed: floatingBubbleState.collapsed,
     suppressNextCollapse: floatingBubbleState.suppressNextCollapse,
     collapsedArea,
     collapsedMargin: collapsedMargin(),
     collapsedBounds: settings?.floatingBubbleBounds || floatingBubbleState.collapsedBounds,
-    handleWidth: floatingBubbleState.contentSize?.width,
-    handleHeight: floatingBubbleState.contentSize?.height
+    handleWidth: size?.width,
+    handleHeight: size?.height
   });
   floatingBubbleState.suppressNextCollapse = false;
   if (!plan) return false;
+  floatingBubbleState.contentSize = size;
   return collapseFloatingBubble(plan);
 }
 
@@ -1701,7 +1712,8 @@ function finishWindowsBubbleDrag(win, initialSize) {
   const display = displayForBounds(dropped);
   if (!display) return;
   const area = collapsedAreaForDisplay(display);
-  const size = floatingBubbleState.contentSize;
+  const size = bubbleSizeForDisplay(display);
+  floatingBubbleState.contentSize = size;
   const resized = size && (size.width !== initialSize?.width || size.height !== initialSize?.height);
   const target = moveFloatingBubbleBounds({ ...dropped, ...size }, area, {}, collapsedMargin());
   if (resized) applyCollapsedFloatingBubbleLimits(target);
@@ -8184,33 +8196,30 @@ app.whenReady().then(() => {
     floatingBubbleState.suppressNextCollapse = false;
     return maybeCollapseFloatingBubble(bounds);
   });
-  ipcMain.handle('floatingBubble:setCollapsedSize', (_event, size) => {
-    if (!size || !canUseFloatingBubble(settings)) return false;
-    const width = Math.round(Number(size.width));
-    const height = Math.round(Number(size.height));
-    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return false;
-    floatingBubbleState.contentSize = { width, height }; // used by the next collapse
-    if (draggingBubbleWindow) return true;
-    if (!floatingBubbleState.collapsed || !mainWindow || mainWindow.isDestroyed()) return true;
+  ipcMain.handle('floatingBubble:setCollapsedSize', (event, size) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents ||
+        !floatingBubbleState.collapsed || !canUseFloatingBubble(settings)) return false;
     const current = mainWindow.getBounds();
-    if (current.width === width && current.height === height) return true;
     const display = displayForBounds(current);
-    if (!display) return true;
-    const collapsedArea = collapsedAreaForDisplay(display);
-    // Keep the docked edge fixed while resizing: collapsedFloatingBubbleBounds re-clamps the
-    // current x/y against the new size (right-docked snaps flush to the edge).
-    const target = collapsedFloatingBubbleBounds(current, collapsedArea, {
-      margin: collapsedMargin(),
-      collapsedBounds: current,
-      handleWidth: width,
-      handleHeight: height
+    if (!display) return false;
+    const measured = size && bubbleSizeForDisplay(display, size);
+    if (!measured) return false;
+    floatingBubbleState.measuredSize = size;
+    floatingBubbleState.contentSize = measured;
+    const { width, height } = measured;
+    if (draggingBubbleWindow) return true;
+    // Compare intended dimensions, not enclosing DIP bounds on fractional displays.
+    const previous = floatingBubbleState.collapsedBounds;
+    if (previous?.width === width && previous.height === height) return true;
+    const area = collapsedAreaForDisplay(display);
+    const target = collapsedFloatingBubbleBounds(current, area, {
+      margin: collapsedMargin(), collapsedBounds: current, handleWidth: width, handleHeight: height
     });
-    if (!target) return true;
+    if (!target) return false;
     applyCollapsedFloatingBubbleLimits(target);
-    mainWindow.setBounds(target);
-    floatingBubbleState.collapsedBounds = target;
-    settings.floatingBubbleBounds = target;
-    saveSettings();
+    applyFloatingBubbleBounds(mainWindow, target);
+    updateBubblePosition(target, area);
+    persistWindowBounds(target, 'floatingBubbleBounds');
     return true;
   });
   ipcMain.handle('floatingBubble:dragWindows', async (event, offset) => {
@@ -8244,7 +8253,6 @@ app.whenReady().then(() => {
   ipcMain.handle('floatingBubble:move', (_event, delta) => {
     if (!mainWindow || mainWindow.isDestroyed() || !floatingBubbleState.collapsed) return false;
     const current = mainWindow.getBounds();
-    const layoutBounds = floatingBubbleLayoutBounds(current, floatingBubbleState.contentSize, floatingBubbleState.collapsedBounds);
     const hasDragOffset = delta && (
       Object.hasOwn(delta, 'offsetX') ||
       Object.hasOwn(delta, 'offsetY') ||
@@ -8259,10 +8267,16 @@ app.whenReady().then(() => {
     if (!display) return false;
     const collapsedArea = collapsedAreaForDisplay(display);
     const margin = collapsedMargin();
+    const size = bubbleSizeForDisplay(display);
+    const layoutBounds = floatingBubbleLayoutBounds(current, size, floatingBubbleState.collapsedBounds);
     const target = cursor
       ? dragFloatingBubbleBounds(layoutBounds, collapsedArea, cursor, delta, margin)
       : moveFloatingBubbleBounds(layoutBounds, collapsedArea, delta, margin);
     if (!target) return false;
+    if (size && (size.width !== floatingBubbleState.contentSize?.width || size.height !== floatingBubbleState.contentSize?.height)) {
+      floatingBubbleState.contentSize = size;
+      applyCollapsedFloatingBubbleLimits(target);
+    }
     updateBubblePosition(target, collapsedArea);
     applyFloatingBubbleBounds(mainWindow, target);
     persistBoundsSoon();
