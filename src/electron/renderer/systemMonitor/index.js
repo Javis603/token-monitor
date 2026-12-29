@@ -9,7 +9,7 @@
    * @typedef {import('./charts').SystemEl} SystemEl
    * @typedef {Parameters<typeof import('../liveRateCard').describe>[0]} LiveRateOptions
    * @typedef {NonNullable<LiveRateOptions['sample']>} LiveRateSample
-   * @typedef {{generation:number, share?:boolean, shareTarget?:string|null, hasSavedApproval?:boolean}} Prefs
+   * @typedef {{generation:number, share?:boolean, shareTarget?:string|null, hasSavedApproval?:boolean, insecureHub?:boolean}} Prefs
    * A device from the Dashboard's device list, with its live AI activity.
    * @typedef {{deviceId:string, name?:string, deviceKind?:string, platformLabel?:string, isLocal?:boolean,
    *   stale?:boolean, activeSessionCount?:number, liveTokPerSec?:number}} Machine
@@ -481,7 +481,7 @@
     appendPauseControl(header);
     if (!id && snapshot.failed) header.insertBefore(el('small','sm-dim',t('syncError')),header.lastChild);
     const shape = JSON.stringify([id,detail,minutes,paused,all,compare,document.documentElement.lang,
-      row?.deviceId, snapshot.failed]);
+      row?.deviceId, snapshot.failed, snapshot.insecureHub]);
     const previous = pane.dataset.shape===shape ? pane.querySelector('.sm-body') : null;
     if (!id) body.append(fleet(false));
     else if (!row) body.append(el('p','sm-dim',t('unavailable')));
@@ -504,6 +504,11 @@
     if (!previous) {
       pane.dataset.shape = shape;
       pane.replaceChildren(header,body);
+      if (snapshot.insecureHub) {
+        const warning=el('div','sm-http-warning',t('httpWarning'));
+        warning.setAttribute('role','status');
+        pane.insertBefore(warning,body);
+      }
     } else {
       const oldName = pane.querySelector('.sm-heading');
       if (oldName?.textContent!==name.textContent) {
@@ -758,6 +763,7 @@
     }
   }
   const shareControl = /** @type {HTMLInputElement|null} */ (document.getElementById('monitor-share'));
+  const httpWarning = document.getElementById('monitor-http-warning');
   const revokeShare = /** @type {HTMLButtonElement|null} */ (document.getElementById('monitor-share-revoke'));
   // Only the widget displays consent. Read once, then follow main's preference pushes.
   /** @type {Prefs} */
@@ -765,6 +771,7 @@
   let savingShare = false;
   function syncControls() {
     if (!shareControl) return;
+    if (httpWarning) httpWarning.hidden = !prefs.insecureHub;
     shareControl.checked = Boolean(prefs.share);
     shareControl.disabled = savingShare || !prefs.shareTarget;
     if (revokeShare) {

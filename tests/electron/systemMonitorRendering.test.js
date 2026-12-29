@@ -45,17 +45,36 @@ function chartTiles(t, moving=()=>true) {
   const context=vm.createContext({window:{},Date,performance:{now:Date.now},setTimeout,clearTimeout,devicePixelRatio:2});
   vm.runInContext(source('charts.js'),context);
   const row={at:60000,deviceId:'local',cpu:90,gpu:25};
+  const peer={...row,deviceId:'peer'};
   const {graph}=context.window.createSystemCharts({
-    el,svg:(/** @type {string} */ tag,/** @type {Record<string,string>} */ attrs)=>{
+    el,t:(/** @type {string} */ key)=>key,fmt:String,svg:(/** @type {string} */ tag,/** @type {Record<string,string>} */ attrs)=>{
       const node=el(tag);
       for (const [k,v] of Object.entries(attrs)) node.setAttribute(k,v);
       return node;
     },moving,metrics:{cpu:['','cpu'],gpu:['','gpu']},
-    history:()=>[{at:0},{at:59000,cpu:5,gpu:25},row],
+    history:(/** @type {string} */ id)=>id==='local' ? [{at:0},{at:59000,cpu:5,gpu:25},row] : [peer],
     state:{snapshot:{localDeviceId:'local'},minutes:1}
   });
-  return {fast:graph('cpu',row,true), slow:graph('gpu',row,true),graph,row};
+  return {fast:graph('cpu',row,true), slow:graph('gpu',row,true),graph,row,peer};
 }
+
+test('a remote reading ages on the live axis even after motion stops or is disabled', t=>{
+  let moving=true;
+  const {graph,peer}=chartTiles(t,()=>moving);
+  const endpoint=()=>{
+    const plot=graph('cpu',peer);
+    assert.equal(plot.querySelector('.sm-axis').children[1].textContent,'now');
+    const d=plot.querySelector('.sm-trace').querySelectorAll('path').at(-1).getAttribute('d');
+    return Number(d.slice(1).split(' ')[0]);
+  };
+  t.mock.timers.tick(18000);
+  const before=endpoint();
+  t.mock.timers.tick(1000);
+  assert.ok(endpoint()<before,'the last reading must not jump back to Now at 18.5 seconds');
+  moving=false;
+  t.mock.timers.tick(11000);
+  assert.equal(endpoint(),280,'a 30-second-old point is halfway along a one-minute plot');
+});
 
 test('a fast marker stays with its trace without driving other tiles at its rate', t=>{
   let moving=true;

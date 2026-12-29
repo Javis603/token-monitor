@@ -55,7 +55,8 @@ function renderer(tokenMonitor, pane = null, share = null) {
       hidden: false,
       get activeElement() { return pane?.ownerDocument?.activeElement; },
       documentElement: { lang: 'en' },
-      getElementById: (/** @type {string} */ id) => id === 'systemPane' ? pane : id === 'monitor-share' ? share : null,
+      getElementById: (/** @type {string} */ id) => id === 'systemPane' ? pane : id === 'monitor-share' ? share :
+        id === 'monitor-http-warning' ? share?.parentNode?.querySelector('.hub-warning') : null,
       querySelectorAll: () => [],
       createElement: (/** @type {string} */ tag) => tag === 'system-meter' ? new SystemMeter() : new SystemElement(tag, pane?.ownerDocument),
       createElementNS: (/** @type {string} */ _ns, /** @type {string} */ tag) => new FixtureElement(tag, null),
@@ -137,6 +138,38 @@ test('only Settings reads initial consent and a late read cannot replace a pushe
   share.fire('change');
   assert.equal(target, 'current');
   assert.equal(reads, 1);
+});
+
+test('Settings and a read-only Dashboard warn about HTTP and clear the warning on rebind', async () => {
+  const pane = new FixtureElement('section', null);
+  const row = new FixtureElement('div', null);
+  const share = new FixtureElement('input', null);
+  const warning = Object.assign(new FixtureElement('span', null), { className: 'hub-warning', hidden: true });
+  row.append(share, warning);
+  const events = new EventEmitter();
+  let prefs = { generation: 1, insecureHub: true, share: false };
+  const api = {
+    onSystemPrefs: events.on.bind(events, 'prefs'),
+    async systemRead(/** @type {{prefs?: boolean}} */ request) {
+      return request.prefs ? prefs : { ...prefs, localDeviceId: 'local', local: null, history: [], remote: [] };
+    }
+  };
+  const settings = renderer(api, null, share);
+  const monitor = renderer(api, pane);
+  try {
+    monitor.dashboard(true, 'all', []);
+    await settle();
+    assert.equal(warning.hidden, false);
+    assert.match(pane.textContent, /system\.httpWarning/);
+    prefs = { ...prefs, generation: 2, insecureHub: false };
+    events.emit('prefs', prefs);
+    await settle();
+    assert.equal(warning.hidden, true);
+    assert.doesNotMatch(pane.textContent, /system\.httpWarning/);
+  } finally {
+    monitor.stop();
+    settings.stop();
+  }
 });
 
 test('visible Home requests GPU and disk I/O even when it is the only reading surface', () => {

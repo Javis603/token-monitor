@@ -120,6 +120,17 @@ test('desktop sharing consent applies only to the Hub and device shown by the co
   hub.url = previousUrl;
   assert.equal((await prefs()).share, false, 'reconnecting does not resume revoked sharing');
 
+  for (const [url, warn] of [
+    ['http://192.168.1.5:17321', true], ['http://127.example.org', true], ['http://[fd00::1]', true],
+    ['https://second.invalid', false], ['http://localhost:17321', false], ['http://127.0.0.2', false],
+    ['http://[::1]', false], ['http://[::ffff:127.0.0.1]', false]
+  ]) {
+    hub.url = url;
+    syncBinding();
+    assert.equal(pushes.at(-1).payload.insecureHub, warn, url);
+    assert.equal((await prefs()).insecureHub, warn, url);
+  }
+
   const { exited } = await started;
   close();
   await exited;

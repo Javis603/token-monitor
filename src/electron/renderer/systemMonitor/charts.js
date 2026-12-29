@@ -8,7 +8,7 @@
  * @typedef {{pid:number, name:string, icon?:string, value:number}} SystemTask
  * @typedef {{local:SystemReading|null, localDeviceId:string, remote:SystemReading[], history:SystemReading[],
  *   top:Record<string,SystemTask[]>, sensors?:Record<string,any>|null, generation:number,
- *   failed:boolean, processes?:any[], revision?:number,
+ *   failed:boolean, insecureHub?:boolean, processes?:any[], revision?:number,
  *   icons?:{pid:number, name:string, start?:number, icon?:string}[]}} SystemSnapshot
  * Label, reading field, colour and icon path, then a rate's second field and
  * the captions of both directions.
@@ -90,7 +90,8 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
     const age = Math.max(0,Date.now()-row.at);
     const duration = moving()?Math.max(0,gap-age):0;
     const delay = local && duration ? 1000 : 0;
-    const end = row.at+(duration?age:0)-delay;
+    // A live axis keeps advancing after the animation ends and with reduced motion.
+    const end = paused ? row.at : row.at+age-delay;
     const list = history(row.deviceId);
     // Expand the miniature timeline as real history arrives. Keep the labelled
     // detail chart on the requested time scale, including gaps.
