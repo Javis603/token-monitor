@@ -1,6 +1,6 @@
 /* Scoped to the native Dashboard tab and the compact desktop surfaces. */
 #systemPane, system-meter {
-  --sm-secondary: #ee91c9;
+  --sm-secondary: light-dark(#a13978, #ee91c9);
   --sm-line: color-mix(in srgb,currentColor 10%,transparent);
   --sm-fill: color-mix(in srgb,currentColor 4%,transparent);
   color: var(--text);
@@ -9,7 +9,6 @@
 }
 system-meter[hidden], #systemPane.hidden { display:none!important; }
 #systemPane { gap:16px; font-size:13px; }
-.sm-http-warning { font-size:12px; color:var(--orange); }
 #systemPane button { font:inherit; color:inherit; cursor:pointer; text-align:start; }
 #systemPane button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .sm-toolbar,.sm-heading,.sm-between,.sm-title,.sm-axis,.sm-range,.sm-value {
@@ -34,7 +33,7 @@ system-meter[hidden], #systemPane.hidden { display:none!important; }
 .sm-value strong { font-weight:550; font-size:clamp(22px,2.35vw,36px); letter-spacing:-.04em; }
 .sm-value span { font-weight:550; font-size:1.15em; }
 .sm-value small:first-child { color:var(--ink); }
-.sm-value strong+small:not(:last-child) { color:#e992c7; margin-left:10px; }
+.sm-value strong+small:not(:last-child) { color:var(--sm-secondary); margin-left:10px; }
 .sm-plot { width:100%; position:relative; margin-top:auto; }
 .sm-plot svg { display:block; width:100%; height:clamp(85px,15vh,160px); overflow:visible; }
 .sm-axis { margin-top:7px; font-size:10px; }
@@ -68,7 +67,7 @@ system-meter .sm-process { gap:5px; }
 system-meter .sm-process img,system-meter .sm-process-fallback { width:15px; height:15px; font-size:9px; border-radius:4px; }
 .sm-rank { min-height:42px; align-content:center; }
 .sm-fleet { display:grid; gap:12px; flex:1; min-width:0; grid-template-columns:minmax(0,1fr); }
-.sm-online { color:#67cba8; }
+.sm-online { color:light-dark(var(--success), #67cba8); }
 #systemPane .sm-peer:disabled { cursor:default; color:var(--muted); background:transparent; opacity:1; padding-block:13px; }
 
 .sm-peer { grid-template-columns:minmax(0,1fr); }
@@ -116,9 +115,6 @@ system-meter .sm-peer { gap:6px; }
 .sm-peer .sm-between { gap:10px; min-width:0; }
 .sm-peer .sm-between b { font-size:15px; }
 .sm-fleet .sm-peer { align-content:start; }
-@media (prefers-color-scheme:light) {
-  #systemPane .sm-title svg, #systemPane .sm-plot svg, #systemPane .sm-dot, #systemPane .sm-value small { filter:brightness(.72); }
-}
 .sm-stage { position:relative; }
 .sm-viewport,.sm-trace,.sm-dot-lane { position:absolute; inset:0; pointer-events:none; }
 .sm-viewport { overflow:hidden; inset-inline:calc(100% * 5 / 560); }
@@ -132,7 +128,7 @@ system-meter .sm-peer { gap:6px; }
 #systemPane .sm-detail .sm-stage { flex:1; }
 #systemPane .sm-detail .sm-stage svg { position:absolute; inset:0; height:100%; }
 .sm-activity { display:flex; align-items:center; gap:10px; font-size:12px; white-space:nowrap; color:var(--muted); min-width:0; }
-.sm-activity b { color:#71dfbd; }
+.sm-activity b { color:light-dark(var(--success), #71dfbd); }
 .sm-activity-count { display:inline-flex; align-items:center; gap:4px; }
 .sm-activity-count::before,
 .sm-pause::before {

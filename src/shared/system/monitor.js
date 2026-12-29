@@ -21,9 +21,9 @@ function createMonitor(config, transport = fetch, factory = createSampler) {
   let sampling;
   /** @type {Promise<void>|undefined} */
   let ranked;
-  /** @type {Array<Record<string,any>>} */
+  /** @type {Array<ReturnType<SyncSampler['sample']> & {deviceId:string, at:number}>} */
   let history = [];
-  /** @type {Array<Record<string,any>>} */
+  /** @type {Array<NonNullable<ReturnType<typeof reading>> & {at:number}>} */
   let remote = [];
   let lastSample = -Infinity, lastRank = -Infinity, lastGet = -Infinity, lastPut = -Infinity;
   let lastIoDemand = -Infinity, lastSampleHadIo = false;

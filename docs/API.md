@@ -26,7 +26,7 @@ During Node Hub shutdown, new requests are rejected with `503`, `{ "error": "hub
 
 ## `PUT /api/system` and `GET /api/system`
 
-Both routes require a configured Hub secret. A Node Hub without a secret returns 403. A Worker without a secret returns 503. Desktop users can opt in to sharing in Sync settings for the current Hub URL and device ID. The sharing control and System tab warn when the authenticated Hub uses HTTP outside loopback, including when the desktop only reads fleet data. Headless agents can set `TOKEN_MONITOR_SYSTEM=1` with an authenticated Hub. One-shot and dry-run agents never publish readings.
+Both routes require a configured Hub secret. A Node Hub without a secret returns 403. A Worker without a secret returns 503. Desktop users can opt in to sharing in Sync settings for the current Hub URL and device ID. Headless agents can set `TOKEN_MONITOR_SYSTEM=1` with an authenticated Hub. One-shot and dry-run agents never publish readings.
 
 The shared Hub secret grants access to read and publish live readings for any device ID. The Hub accepts the ID supplied by the publisher without verifying device ownership. A viewer can fetch the entire live list even when it has local sharing turned off. Use HTTPS or an encrypted tunnel for both GET and PUT on untrusted networks. Plain HTTP exposes the Hub secret and readings in either direction. A plain HTTP GET can expose readings that other devices published over HTTPS.
 

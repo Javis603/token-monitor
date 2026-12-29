@@ -1,6 +1,8 @@
+// @ts-check
 // Loaded only by an enabled surface. The module cache shares one load per window.
 import './charts.js';
 
+/** @param {string} name */
 function stylesheet(name) {
   const link = document.createElement('link');
   link.rel = 'stylesheet';

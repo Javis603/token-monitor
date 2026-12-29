@@ -2,6 +2,7 @@
 'use strict';
 
 /**
+ * @typedef {import('./charts').DeviceInfo} DeviceInfo
  * @typedef {import('./charts').SystemEl} SystemEl
  * @typedef {import('./charts').SystemSvg} SystemSvg
  * @typedef {import('./charts').SystemFormat} SystemFormat
@@ -18,7 +19,7 @@
  *   t:(key:string) => string, fmt:SystemFormat, processName:(task:{pid:number, name:string, icon?:string}) => HTMLElement,
  *   focus:(row:SystemReading) => HTMLElement, selectMetric:(key:string) => void, chartTip:SystemChartTip,
  *   icon:(key:string) => SVGElement, label:(key:string) => string, metrics:Record<string,SystemMetric>,
- *   readDevice:() => Promise<any>}} host
+ *   readDevice:() => Promise<DeviceInfo|null>}} host
  */
 function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,chartTip,icon,label,metrics,readDevice}) {
   /** @typedef {'cpu'|'gpu'|'ram'|'read'|'write'} Field */
@@ -28,10 +29,9 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
    *   app?:string, members?:Row[], root?:string}} Row
    */
   /** @typedef {{at:number, value:number}} Point */
-  /** @typedef {Awaited<ReturnType<ReturnType<typeof import('../../systemMonitor/device.mts').deviceReader>>>} DeviceInfo */
   /** @typedef {import('../../systemMonitor/gpuAdapters.mts').Adapter} Adapter */
   /** @typedef {import('../../systemMonitor/hostSensors.mts').HostSensors['gpus'][number]} AdapterSensors */
-  const {identity,fields,create}=/** @type {typeof import('./processHistory')} */ (/** @type {any} */ (window).SystemProcessHistory);
+  const {identity,fields,create}=/** @type {typeof window & {SystemProcessHistory:typeof import('./processHistory')}} */ (window).SystemProcessHistory;
   const history=create();
   /** @type {Record<Field,string>} */
   const colors={cpu:metrics.sysCpu[2],gpu:metrics.sysGpu[2],ram:metrics.sysRam[2],
@@ -236,7 +236,7 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
   let device;
   /** @type {Promise<void>|null|undefined} */
   let pending;
-  /** @type {Record<string,any>|null|undefined} */
+  /** @type {SystemSnapshot['sensors']} */
   let sensors;
   /** @type {(() => void)|null|undefined} */
   let updateMeters;
@@ -298,9 +298,9 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
       const field=metrics[key][1];
       return ()=>{
         if (!row) return;
-        const watts=sensors?.[field+'Power'];
-        const power=Number.isFinite(watts)?watts.toFixed(1)+' W':'';
-        const idle=Number.isFinite(row[field])?t('idle')+' '+(100-Math.round(row[field]))+'%':'';
+        const watts=field==='cpu'?sensors?.cpuPower:sensors?.gpuPower;
+        const power=watts!=null && Number.isFinite(watts)?watts.toFixed(1)+' W':'';
+        const idle=Number.isFinite(row[field])?t('idle')+' '+(100-Math.round(Number(row[field])))+'%':'';
         const clocks=field==='cpu' && sensors?.fastGHz && sensors.efficientGHz
           ? sensors.fast+' × '+sensors.fastGHz.toFixed(2)+' GHz · '+sensors.efficient+' × '+sensors.efficientGHz.toFixed(2)+' GHz'
           : field==='cpu' && sensors?.cpuGHz ? cores+' · '+sensors.cpuGHz.toFixed(2)+' GHz' : cores;
@@ -323,9 +323,9 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
         const dedicated=!(adapter.integrated ?? (reading?.shared!==undefined && !((adapter.memory ?? 0)>=512*2**20)));
         const used=dedicated?reading?.dedicated:reading?.shared;
         const total=dedicated ? (adapter.memory ?? reading?.total) : adapter.shared;
-        const memory=Number.isFinite(used) && total>0
+        const memory=Number.isFinite(used) && total!=null && total>0
           ? t(dedicated?'gpuMemory':'sharedGpuMemory')+' '+fmt('ram',used)+' / '+fmt('ram',total) : '';
-        const idle=Number.isFinite(reading?.busy)?t('idle')+' '+(100-Math.round(reading.busy))+'%':'';
+        const idle=Number.isFinite(reading?.busy)?t('idle')+' '+(100-Math.round(Number(reading?.busy)))+'%':'';
         // A sleeping discrete GPU keeps a stale temperature, so say it sleeps.
         /** @type {AdapterSensors|undefined} */
         const sensor=sensors?.gpus?.find((/** @type {AdapterSensors} */ g)=>g.id===adapter.id);
@@ -468,4 +468,4 @@ function createProcessPanel({el,button,svg,t,fmt,processName,focus,selectMetric,
     }
   };
 }
-/** @type {any} */ (window).createProcessPanel = createProcessPanel;
+Object.assign(window, {createProcessPanel});

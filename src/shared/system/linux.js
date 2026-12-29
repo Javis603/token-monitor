@@ -36,6 +36,24 @@ function engineBusy(now, before, ms) {
     : now.ns !== undefined && before.ns !== undefined && ms > 0 ? (now.ns-before.ns)/(ms*1e6) : undefined;
   return share === undefined || share < 0 ? undefined : Math.min(100, 100*share/now.capacity);
 }
+// Count the underlying links, not both the links and the traffic carried
+// over a VPN, VLAN or bond. Containers may expose only virtual interfaces.
+/** @param {string} text */
+function networkTotals(text) {
+  const links = text.split('\n').slice(2).map(line => line.trim().split(':'))
+    .filter(([name, data]) => data && name !== 'lo' && !/^(veth|docker|br-|virbr)/.test(name));
+  if (!links.length) return {};
+  const devices = links.length > 1 ? links.filter(([name]) => fs.existsSync('/sys/class/net/'+name+'/device')) : links;
+  const base = devices.length ? devices : links.filter(([name]) => !/^(wg|tun|tap|tailscale|bond)\d+$|\.\d+$/.test(name));
+  let rx = 0, tx = 0;
+  for (const [,data] of base.length ? base : links) {
+    const values = data.trim().split(/\s+/);
+    rx += +values[0];
+    tx += +values[8];
+  }
+  return {rx,tx};
+}
+
 function linux() {
   /** @type {Map<string,Engine>} */
   let clients = new Map();
@@ -94,15 +112,7 @@ function linux() {
   function counters() {
     const available = read('/proc/meminfo').match(/MemAvailable:\s+(\d+)/);
     const ram = available ? require('node:os').totalmem()-Number(available[1])*1024 : undefined;
-    let rx=0, tx=0, found=false;
-    for (const line of read('/proc/net/dev').split('\n').slice(2)) {
-      const [name,data] = line.trim().split(':');
-      if (!data || name === 'lo' || /^(veth|docker|br-|virbr)/.test(name)) continue;
-      const values = data.trim().split(/\s+/);
-      found = true;
-      rx += +values[0]; tx += +values[8];
-    }
-    return found ? {ram,rx,tx} : {ram};
+    return {ram, ...networkTotals(read('/proc/net/dev'))};
   }
   function io() {
     let readBytes=0, write=0, disks=0;
@@ -150,4 +160,4 @@ function linux() {
   // Ranking restarts from a fresh baseline, as the sampler's task rates do.
   return { counters, processes, io, stopRanking() { clients = new Map(); } };
 }
-module.exports = { linux, parseDrmFdinfo, engineBusy };
+module.exports = { linux, parseDrmFdinfo, engineBusy, networkTotals };

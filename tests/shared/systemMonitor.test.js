@@ -1,3 +1,5 @@
+// @ts-check
+/// <reference lib="es2024.promise" />
 'use strict';
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -8,7 +10,22 @@ const { createSampler,rate } = require('../../src/shared/system/sampler');
 const { createReadings,reading } = require('../../src/shared/system/readings');
 const { createMonitor } = require('../../src/shared/system/monitor');
 
+/** @typedef {ReturnType<typeof createSampler>} Sampler */
 const data = {deviceId:'test',total:100,ram:33,cpu:0,gpu:null,rx:123,tx:23,read:0,write:1};
+test('Linux network totals count each link once, including inside virtual-only guests', t => {
+  const { networkTotals } = require('../../src/shared/system/linux');
+  const devices = new Set(['/sys/class/net/eth0/device','/sys/class/net/eth1/device']);
+  t.mock.method(fs,'existsSync', (/** @type {string} */ file) => devices.has(file));
+  const counters = (/** @type {Record<string,number>} */ interfaces) => networkTotals('header\nheader\n' +
+    Object.entries(interfaces).map(([name,n]) => ` ${name}: ${n} 0 0 0 0 0 0 0 ${n*2} 0 0 0 0 0 0 0`).join('\n'));
+  assert.deepEqual(counters({eth0:10000000,wg0:9600000}), {rx:10000000,tx:20000000});
+  assert.deepEqual(counters({eth0:3,eth1:5,bond0:8,'bond0.1':4,tailscale0:2}), {rx:8,tx:16});
+  devices.clear();
+  assert.deepEqual(counters({lo:1,eth0:5,tun0:3}), {rx:5,tx:10});
+  assert.deepEqual(counters({wg0:2}), {rx:2,tx:4});
+  assert.deepEqual(counters({lo:1,veth1:2}), {});
+});
+
 test('monitor deltas, unavailable hardware and reused PIDs', () => {
   let n=0;
   const sampler = createSampler({
@@ -90,7 +107,7 @@ test('CPU-only history leaves a gap between full readings without losing disk ba
   now=2000;
   await monitor.snapshot();
   now=3000;
-  assert.equal((await monitor.snapshot(false,false,0,false)).local.read,2000);
+  assert.equal((await monitor.snapshot(false,false,0,false)).local?.read,2000);
   now=4000;
   await monitor.snapshot(false,false,0,false);
   now=5000;
@@ -103,6 +120,7 @@ test('CPU-only history leaves a gap between full readings without losing disk ba
     assert.deepEqual([row.gpu,row.gpus,row.read,row.write],[null,undefined,null,null]);
   }
   assert.equal(reads,3);
+  assert.ok(local);
   assert.deepEqual([local.gpu,local.read,local.write],[90,2000,1000]);
 });
 test('per-process GPU comes from OS rates or cumulative GPU time', () => {
@@ -192,10 +210,11 @@ test('Hub bounds live data, clears stale samples and never retains process field
 });
 test('several surfaces share a sample, rankings are on demand and publication requires consent',async()=>{
   let ranks=0, reads=0;
+  /** @type {RequestInit[]} */
   const requests=[];
   const config={deviceId:data.deviceId,share:false,url:'https://example.invalid',secret:'test'};
   const monitor=createMonitor(()=>({...config}),async(url,options)=>{
-    requests.push({url,...options}); return Response.json({ok:true});
+    requests.push({...options}); return Response.json({ok:true});
   },()=>({sample(){reads++;return {...data,pid:42};},rank(){ranks++;return {};},stopRanking(){},close(){}}));
   monitor.configure();
   await Promise.all([monitor.snapshot(),monitor.snapshot()]);
@@ -208,26 +227,29 @@ test('several surfaces share a sample, rankings are on demand and publication re
   monitor.configure();
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(requests.length,1);
+  assert.ok(typeof requests[0].body === 'string');
   assert.deepEqual(JSON.parse(requests[0].body),data);
   assert.equal(requests[0].redirect,'error');
   monitor.close();
 });
 test('a full reader refreshes a cached compact sample and keeps I/O active across staggered polls',async t=>{
   let now=0, ioReads=0;
+  /** @type {boolean[]} */
   const demand=[];
   t.mock.method(performance,'now',()=>now);
   const sampler=createSampler({counters:()=>({ram:30}),io:()=>({gpu:30,read:++ioReads*100,write:0})});
   const monitor=createMonitor(()=>({deviceId:'local',share:false}),fetch,
-    ()=>({...sampler,sample(at,needIo){demand.push(needIo);return sampler.sample(at,needIo);}}));
+    ()=>({...sampler,sample(at,needIo=true){demand.push(needIo);return sampler.sample(at,needIo);}}));
   t.after(()=>monitor.close());
-  assert.equal((await monitor.snapshot(false,false,0,false)).local.gpu,null);
+  assert.equal((await monitor.snapshot(false,false,0,false)).local?.gpu,null);
   for (let tick=0;tick<5;tick++) {
     now=tick*1000;
     await monitor.snapshot(false,false,0,false);
     now+=100;
     const {local}=await monitor.snapshot();
+    assert.ok(local);
     assert.equal(local.gpu,30);
-    if (tick>=2) assert.ok(local.read>0);
+    if (tick>=2) assert.ok(local.read!=null && local.read>0);
   }
   assert.deepEqual(demand,[false,true,true,true,true,true]);
   now+=3000;
@@ -236,14 +258,17 @@ test('a full reader refreshes a cached compact sample and keeps I/O active acros
 });
 test('concurrent full readers and publication upgrade an in-flight compact sample once',async t=>{
   const config={deviceId:data.deviceId,share:false,url:'https://example.invalid',secret:'test'};
+  /** @type {boolean[]} */
   const demand=[];
+  /** @type {unknown[]} */
   const published=[];
-  let finish;
-  const compact=new Promise(resolve=>{finish=resolve;});
+  /** @type {PromiseWithResolvers<ReturnType<Sampler['sample']>>} */
+  const {promise:compact,resolve:finish}=Promise.withResolvers();
   const monitor=createMonitor(()=>({...config}),async(_url,options)=>{
+    assert.ok(typeof options?.body === 'string');
     published.push(JSON.parse(options.body));
     return Response.json({ok:true});
-  },()=>({sample(_at,needIo){
+  },()=>({sample(_at,needIo=true){
     demand.push(needIo);
     return needIo ? {...data,gpu:42} : compact;
   },rank(){return {};},stopRanking(){},close(){}}));
@@ -255,15 +280,16 @@ test('concurrent full readers and publication upgrade an in-flight compact sampl
   assert.deepEqual(demand,[false]);
   finish(data);
   await first;
-  assert.deepEqual((await full).map(result=>result.local.gpu),[42,42]);
+  assert.deepEqual((await full).map(result=>result.local?.gpu),[42,42]);
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(demand,[false,true]);
   assert.deepEqual(published,[{...data,gpu:42}]);
 });
 test('full readers share an in-flight full sample even when it takes longer than the poll interval',async t=>{
-  let now=0, reads=0, finish;
+  let now=0, reads=0;
   t.mock.method(performance,'now',()=>now);
-  const full=new Promise(resolve=>{finish=resolve;});
+  /** @type {PromiseWithResolvers<ReturnType<Sampler['sample']>>} */
+  const {promise:full,resolve:finish}=Promise.withResolvers();
   const monitor=createMonitor(()=>({deviceId:data.deviceId,share:false}),fetch,
     ()=>({sample(){reads++;return full;},rank(){return {};},stopRanking(){},close(){}}));
   t.after(()=>monitor.close());
@@ -274,8 +300,9 @@ test('full readers share an in-flight full sample even when it takes longer than
   assert.equal(reads,1);
 });
 test('concurrent snapshots replace an in-flight sample from the previous scope',async t=>{
-  let deviceId='old', reads=0, finish;
-  const previous=new Promise(resolve=>{finish=resolve;});
+  let deviceId='old', reads=0;
+  /** @type {PromiseWithResolvers<ReturnType<Sampler['sample']>>} */
+  const {promise:previous,resolve:finish}=Promise.withResolvers();
   const monitor=createMonitor(()=>({deviceId,share:false}),fetch,
     ()=>({sample:()=>++reads===1 ? previous : {...data,cpu:42},rank(){return {};},stopRanking(){},close(){}}));
   t.after(()=>monitor.close());
@@ -287,6 +314,7 @@ test('concurrent snapshots replace an in-flight sample from the previous scope',
   await old;
   const [first,second]=await current;
   assert.equal(reads,2,'both current callers share one replacement');
+  assert.ok(first.local);
   assert.equal(first.local.deviceId,'new');
   assert.equal(first.local.cpu,42);
   assert.deepEqual(first.history,[first.local]);
@@ -323,7 +351,7 @@ test('publication starts when a saved consent becomes active without a preferenc
   const requests=[];
   const config={deviceId:data.deviceId,share:false,url:'https://example.invalid',secret:'test'};
   const monitor=createMonitor(()=>({...config}),async(url,options)=>{
-    requests.push({url,...options}); return Response.json({ok:true});
+    requests.push({...options}); return Response.json({ok:true});
   },()=>({sample(){return {...data};},rank(){return {};},stopRanking(){},close(){}}));
   monitor.configure();
   t.mock.timers.tick(10000);
@@ -339,10 +367,13 @@ test('publication slows to every 30 s while the Hub reports no fleet reader',asy
   t.mock.timers.enable({apis:['setInterval']});
   let now=0;
   t.mock.method(performance,'now',()=>now);
+  /** @type {boolean|undefined} */
   let watched;
+  /** @type {string[]} */
   const requests=[];
   const config={deviceId:data.deviceId,share:true,url:'https://example.invalid',secret:'test'};
   const monitor=createMonitor(()=>({...config}),async(url,options)=>{
+    assert.ok(options?.method);
     requests.push(options.method);
     return Response.json(watched===undefined?{ok:true}:{ok:true,watched});
   },()=>({sample(){return {...data};},rank(){return {};},stopRanking(){},close(){}}));
@@ -384,10 +415,12 @@ test('a failed sampler is replaced and a sample from the previous Hub is discard
   monitor.close();
 });
 test('a failed reading is not reported as current and a ranking finished after stopRanking is dropped',async()=>{
-  let fail=false, finish=()=>{};
+  let fail=false;
+  /** @type {PromiseWithResolvers<ReturnType<Sampler['rank']>>} */
+  const {promise:ranking,resolve:finish}=Promise.withResolvers();
   const monitor=createMonitor(()=>({deviceId:'local',url:null,share:false}),fetch,
     ()=>({sample(){if (fail) throw Error('gone'); return {...data};},
-      rank:()=>new Promise(resolve=>{finish=resolve;}),stopRanking(){},close(){}}));
+      rank:()=>ranking,stopRanking(){},close(){}}));
   assert.ok((await monitor.snapshot()).local);
   fail=true;
   await new Promise(resolve=>setTimeout(resolve,900));
@@ -397,7 +430,7 @@ test('a failed reading is not reported as current and a ranking finished after s
   const ranked=monitor.snapshot(true);
   await new Promise(resolve=>setImmediate(resolve));
   monitor.stopRanking();
-  finish({cpu:[{name:'late',pid:1,value:1}]});
+  finish({cpu:[{name:'late',pid:1,start:undefined,value:1}]});
   assert.deepEqual((await ranked).top,{});
   monitor.close();
 });
@@ -406,10 +439,12 @@ test('Node Hub isolates authenticated live readings from stats',async(t)=>{
   const hub=require('../../src/hub/server').createHub({secret:'test',host:'127.0.0.1',port:0,dataFile:path.join(dir,'hub.json')});
   t.after(async()=>{await hub.stop();fs.rmSync(dir,{recursive:true,force:true});});
   await hub.start();
-  const base='http://127.0.0.1:'+hub.server.address().port+'/api/';
+  const address=hub.server.address();
+  assert.ok(address && typeof address!=='string');
+  const base='http://127.0.0.1:'+address.port+'/api/';
   const headers={authorization:'Bearer test'};
   assert.equal((await fetch(base+'system')).status,401);
-  const put=body=>fetch(base+'system',{headers,method:'PUT',body:JSON.stringify(body)});
+  const put=(/** @type {object} */ body)=>fetch(base+'system',{headers,method:'PUT',body:JSON.stringify(body)});
   assert.equal((await put({})).status,400);
   assert.equal((await put({...data,extra:'x'.repeat(5000)})).status,413);
   const first=await put({...data,name:'private'});
@@ -449,15 +484,17 @@ test('fleet can refresh and return remote readings during a local sampler failur
 });
 
 test('requests to the previous Hub cannot block or overwrite the new Hub',async t=>{
-  let url='https://first.invalid', finish;
-  const request=new Promise(resolve=>{finish=resolve;});
+  let url='https://first.invalid';
+  const {promise:request,resolve:finish}=Promise.withResolvers();
+  /** @type {string[]} */
   const methods=[];
   const monitor=createMonitor(()=>({deviceId:'local',url,secret:'test',share:true}),
-    async(endpoint,{method})=>{
+    async(endpoint,options)=>{
+      assert.ok(typeof endpoint==='string' && options?.method);
       if (endpoint.startsWith('https://first.invalid/')) await request;
-      else methods.push(method);
+      else methods.push(options.method);
       return Response.json({devices:[{...data,deviceId:new URL(endpoint).hostname,ageMs:0}]});
-    },()=>({sample:()=>data,close(){}}));
+    },()=>({sample:()=>data,rank:()=>({}),stopRanking(){},close(){}}));
   t.after(()=>monitor.close());
   monitor.configure();
   const first=await monitor.snapshot(false,true);
@@ -468,7 +505,7 @@ test('requests to the previous Hub cannot block or overwrite the new Hub',async 
   assert.notEqual(first.generation,second.generation);
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(methods.sort(),['GET','PUT']);
-  finish();
+  finish(undefined);
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual((await monitor.snapshot(false,true)).remote.map(row=>row.deviceId),['second.invalid']);
 });

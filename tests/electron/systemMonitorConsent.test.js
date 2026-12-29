@@ -1,3 +1,5 @@
+// @ts-check
+/// <reference lib="es2024.promise" />
 'use strict';
 
 const assert = require('node:assert/strict');
@@ -13,10 +15,11 @@ test('the default desktop does not load the monitor and toggling it owns a singl
   const settings = createDefaultSettings({ env: {}, platform: 'darwin', getDefaultDeviceId: () => 'local' });
   assert.equal(settings.systemMonitorEnabled, false);
   const main = require('node:fs').readFileSync(path.resolve(__dirname, '../../src/electron/main.js'), 'utf8');
+  /** @type {string[]} */
   const calls = [];
   const sync = require('node:vm').runInNewContext(main.slice(main.indexOf('let systemMonitor ='), main.indexOf('function pushSettingsToRenderer()')) + 'syncSystemBinding', {
     settings, dashboardWindow: null, fetchFromHub() {},
-    require(id) {
+    require(/** @type {string} */ id) {
       calls.push(id);
       return { registerSystemMonitor: () => ({ syncBinding: () => calls.push('sync'), close: () => calls.push('close') }) };
     }
@@ -32,37 +35,50 @@ test('the default desktop does not load the monitor and toggling it owns a singl
   assert.deepEqual(calls, ['./systemMonitor/register.mts', 'electron', 'sync', 'close']);
 });
 
-test('desktop sharing consent applies only to the Hub and device shown by the control', async t => {
+// Keep the Electron test double at the IPC boundary.
+function electronFixture() {
   const handlers = new Map();
-  const app = new EventEmitter();
+  const app = Object.assign(new EventEmitter(), { getGPUInfo: async () => ({}) });
+  /** @type {{channel:string,payload:{generation:number}|null}[]} */
+  const pushes = [];
+  const electron = /** @type {typeof import('electron')} */ (/** @type {unknown} */ ({
+    app,
+    ipcMain: {
+      handle: (/** @type {string} */ name, /** @type {Function} */ callback) => handlers.set(name, callback),
+      removeHandler: (/** @type {string} */ name) => handlers.delete(name)
+    },
+    webContents: { getAllWebContents: () => [{
+      isDestroyed: () => false,
+      getURL: () => pathToFileURL(path.resolve(__dirname, '../../src/electron/renderer/edgeDock/index.html')).href,
+      send: (/** @type {string} */ channel, /** @type {typeof pushes[number]['payload']} */ payload) => pushes.push({channel,payload})
+    }] }
+  }));
+  return { app, handlers, pushes, electron };
+}
+
+test('desktop sharing consent applies only to the Hub and device shown by the control', async t => {
+  const { app, handlers, pushes, electron } = electronFixture();
+  /** @type {{systemShareTarget?: string|null}} */
   const settings = {};
+  /** @type {{url:string|null,secret:string}} */
   const hub = { url: 'https://first.invalid', secret: 'fixture' };
   let deviceId = 'first-device';
   let persist = false;
   let saves = 0;
   let publications = 0;
-  const pushes = [];
-  const dock = {
-    isDestroyed: () => false,
-    getURL: () => pathToFileURL(path.resolve(__dirname, '../../src/electron/renderer/edgeDock/index.html')).href,
-    send: (channel, payload) => pushes.push({ channel, payload })
-  };
   const { syncBinding, close } = registerSystemMonitor({
     settings: () => settings,
     save: () => { saves++; return persist; },
     hub: () => hub,
     device: () => deviceId,
     transport: async () => { publications++; return Response.json({ watched: false }); }
-  }, {
-    app,
-    ipcMain: { handle: (name, callback) => handlers.set(name, callback), removeHandler: name => handlers.delete(name) },
-    webContents: { getAllWebContents: () => [dock] }
-  });
+  }, electron);
   t.after(() => app.emit('will-quit'));
   const frame = {};
   const event = { senderFrame: frame, sender: { mainFrame: frame, getURL: () =>
     pathToFileURL(path.resolve(__dirname, '../../src/electron/renderer/index.html')).href } };
   const prefs = () => handlers.get('system:read')(event, { prefs: true });
+  /** @param {boolean} share @param {string|null} target */
   const setShare = (share, target) => handlers.get('system:set-share')(event, share, target);
 
   const original = await prefs();
@@ -82,7 +98,7 @@ test('desktop sharing consent applies only to the Hub and device shown by the co
   const deviceGeneration = (await prefs()).generation;
   assert.ok(deviceGeneration > hubGeneration);
   syncBinding();
-  assert.equal(pushes.at(-1).payload.generation, deviceGeneration, 'an intervening read does not consume the change');
+  assert.equal(pushes.at(-1)?.payload?.generation, deviceGeneration, 'an intervening read does not consume the change');
   const switchedDevice = setShare(true, switchedHub.shareTarget);
   assert.equal(switchedDevice.share, false);
   assert.notEqual(switchedDevice.shareTarget, switchedHub.shareTarget);
@@ -100,7 +116,7 @@ test('desktop sharing consent applies only to the Hub and device shown by the co
 
   const secretGeneration = (await prefs()).generation;
   assert.ok(secretGeneration > deviceGeneration);
-  assert.equal(pushes.at(-1).payload.generation, secretGeneration);
+  assert.equal(pushes.at(-1)?.payload?.generation, secretGeneration);
   persist = true;
   assert.equal(setShare(true, switchedDevice.shareTarget).share, true);
   assert.equal(settings.systemShareTarget, switchedDevice.shareTarget);
@@ -120,17 +136,6 @@ test('desktop sharing consent applies only to the Hub and device shown by the co
   hub.url = previousUrl;
   assert.equal((await prefs()).share, false, 'reconnecting does not resume revoked sharing');
 
-  for (const [url, warn] of [
-    ['http://192.168.1.5:17321', true], ['http://127.example.org', true], ['http://[fd00::1]', true],
-    ['https://second.invalid', false], ['http://localhost:17321', false], ['http://127.0.0.2', false],
-    ['http://[::1]', false], ['http://[::ffff:127.0.0.1]', false]
-  ]) {
-    hub.url = url;
-    syncBinding();
-    assert.equal(pushes.at(-1).payload.insecureHub, warn, url);
-    assert.equal((await prefs()).insecureHub, warn, url);
-  }
-
   const { exited } = await started;
   close();
   await exited;
@@ -146,14 +151,14 @@ for (const change of ['revoke', 'rebind', 'close']) {
     const config = { deviceId: 'local', url: 'https://hub.invalid', secret: 'fixture', share: true };
     const proxy = Promise.withResolvers();
     const waiting = Promise.withResolvers();
+    /** @type {string[]} */
     const sent = [];
-    const transport = createProxyReadyFetch(async (url, init) => {
+    const transport = createProxyReadyFetch(async (/** @type {string} */ url, /** @type {{method:string}} */ init) => {
       sent.push(init.method);
       return Response.json({ devices: [] });
-    }, () => { waiting.resolve(); return proxy.promise; });
-    const monitor = createMonitor(() => config, transport, () => ({
-      sample: () => ({ total: 100, ram: 50 }), close() {}
-    }));
+    }, () => { waiting.resolve(undefined); return proxy.promise; });
+    const { createSampler } = require('../../src/shared/system/sampler');
+    const monitor = createMonitor(() => config, transport, () => createSampler({ counters: () => ({ram:50}) }));
     t.after(() => monitor.close());
     monitor.configure();
     await waiting.promise;
@@ -166,7 +171,7 @@ for (const change of ['revoke', 'rebind', 'close']) {
       config.share = false;
       monitor.configure();
     }
-    proxy.resolve();
+    proxy.resolve(undefined);
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(sent, change === 'revoke' ? ['GET'] : []);
     if (change === 'revoke') {
@@ -179,22 +184,18 @@ for (const change of ['revoke', 'rebind', 'close']) {
   });
 }
 
+/** @param {import('node:test').TestContext} t */
 function dashboardFixture(t) {
-  const handlers = new Map();
-  const app = new EventEmitter();
-  app.getGPUInfo = async () => ({});
+  const { app, handlers, electron } = electronFixture();
   const { close } = registerSystemMonitor({
-    settings: () => ({}), hub: () => ({url: null, secret: ''}), device: () => 'local'
-  }, {
-    app,
-    ipcMain: { handle: (name, callback) => handlers.set(name, callback), removeHandler: name => handlers.delete(name) },
-    webContents: { getAllWebContents: () => [] }
-  });
+    settings: () => ({}), hub: () => ({url: null, secret: ''}), device: () => 'local',
+    save: () => false, transport: async () => assert.fail('unexpected network request')
+  }, electron);
   const frame = {};
   const url = pathToFileURL(path.resolve(__dirname, '../../src/electron/renderer/dashboard/dashboard.html')).href;
   const event = { senderFrame: frame, sender: { mainFrame: frame, getURL: () => url } };
   t.after(() => app.emit('will-quit'));
-  return { close, read: (request = { deviceInfo: true }) => handlers.get('system:read')(event, request) };
+  return { close, read: (/** @type {{deviceInfo?:boolean,rank?:boolean}} */ request = { deviceInfo: true }) => handlers.get('system:read')(event, request) };
 }
 
 test('disabling the monitor cancels a device-only read and stops its worker', async t => {
@@ -210,11 +211,11 @@ test('disabling the monitor suppresses a late device reply after discovery', asy
   // A missing OS release would trigger a fresh worker request instead of a cached read.
   const { Worker } = require('node:worker_threads');
   const post = Worker.prototype.postMessage;
-  t.mock.method(Worker.prototype, 'postMessage', function (message, ...args) {
+  t.mock.method(Worker.prototype, 'postMessage', /** @this {import('node:worker_threads').Worker} @param {{method:string,id:number}|null} message */ function (message) {
     if (message?.method === 'release') {
       return queueMicrotask(() => this.emit('message', { id: message.id, result: { system: 'Test OS' } }));
     }
-    return post.call(this, message, ...args);
+    return post.call(this, message);
   });
   const { read, close } = dashboardFixture(t);
   const started = observeSampler(t);
@@ -235,13 +236,13 @@ test('a stalled sensor read leaves Dashboard counters and process details availa
   const post = Worker.prototype.postMessage;
   const otherWorkers = new Set();
   let sensor;
-  t.mock.method(Worker.prototype, 'postMessage', function (message, ...args) {
+  t.mock.method(Worker.prototype, 'postMessage', /** @this {import('node:worker_threads').Worker} @param {{method:string,id:number}|null} message */ function (message) {
     if (message === null) {
       sensor = this;
       return; // Leave the sensor request unanswered.
     }
     if (message?.method) otherWorkers.add(this);
-    return post.call(this, message, ...args);
+    return post.call(this, message);
   });
   const snapshot = await read({ rank: true });
   assert.ok(sensor && !otherWorkers.has(sensor), 'sensors have their own worker');

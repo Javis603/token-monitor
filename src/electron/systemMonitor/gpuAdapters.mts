@@ -7,7 +7,7 @@ const require = createRequire(import.meta.url);
 export type Adapter = { id: string; name: string; integrated?: boolean; memory?: number; shared?: number };
 
 type Query = (type: number, size: number, init?: (data: Buffer) => void) => Buffer | undefined;
-let d3dkmt: { koffi: any; enumerate: (args: Buffer) => number; query: (args: Buffer) => number; close: (args: Buffer) => number } | undefined;
+let d3dkmt: { koffi: typeof import('koffi'); enumerate: (args: Buffer) => number; query: (args: Buffer) => number; close: (args: Buffer) => number } | undefined;
 
 // Visit each adapter D3DKMT reports with its LUID string, matching the PDH
 // instances the sampler reads. Handles are closed before returning.

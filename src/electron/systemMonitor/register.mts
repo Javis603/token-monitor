@@ -1,25 +1,11 @@
 import { sensorReader } from './sensors.mts';
 import { deviceReader } from './device.mts';
 import path from 'node:path';
-import { BlockList, isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import monitor from '../../shared/system/monitor.js';
 import { processIcons } from './processIcons.mts';
 import { samplerClient } from './samplerClient.mts';
-
-// LAN and link-local addresses can bypass the proxy but still cross a network.
-const loopback = new BlockList();
-loopback.addSubnet('127.0.0.0', 8, 'ipv4');
-loopback.addAddress('::1', 'ipv6');
-function insecureHttpHub(url: string) {
-  const parsed = URL.parse(url);
-  if (parsed?.protocol !== 'http:') return false;
-  const host = parsed.hostname.replace(/^\[|\]$|\.$/g, '');
-  if (host === 'localhost' || host.endsWith('.localhost')) return false;
-  const family = isIP(host);
-  return !family || !loopback.check(host, family === 6 ? 'ipv6' : 'ipv4');
-}
 
 type Host = {
   settings(): { systemShareTarget?: string | null };
@@ -45,13 +31,13 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
   function page(url: string) {
     try { return fileURLToPath(url); } catch { return ''; }
   }
-  let target: {url: string; deviceId: string; hash: string; insecureHub: boolean} | undefined;
+  let target: {url: string; deviceId: string; hash: string} | undefined;
   function config() {
     const {url,secret} = deps.hub();
     const deviceId = deps.device();
     if (!secret || !url) target = undefined;
     else if (target?.url !== url || target.deviceId !== deviceId) {
-      target = {url, deviceId, insecureHub: insecureHttpHub(url), hash: createHash('sha256').update(JSON.stringify([url, deviceId])).digest('hex')};
+      target = {url, deviceId, hash: createHash('sha256').update(JSON.stringify([url, deviceId])).digest('hex')};
     }
     const shareTarget = target?.hash ?? null;
     const savedTarget = deps.settings().systemShareTarget;
@@ -61,7 +47,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
   service.configure();
   let publishedGeneration = service.currentGeneration();
   function prefs({share,shareTarget,hasSavedApproval} = config(), generation = service.currentGeneration()) {
-    return {share,shareTarget,hasSavedApproval,generation,insecureHub:target?.insecureHub ?? false};
+    return {share,shareTarget,hasSavedApproval,generation};
   }
   function publishPrefs(generation: number) {
     const saved = prefs(config(),generation);
@@ -138,7 +124,7 @@ export function registerSystemMonitor(deps: Host, electron: typeof import('elect
       if (closed) return null;
       // Sampling, table and icon reads can outlive a change of Hub or device.
       if (snapshot.generation !== service.currentGeneration()) throw Error('system binding changed');
-      return {...snapshot,...details,insecureHub:target?.insecureHub ?? false};
+      return {...snapshot,...details};
     } finally {
       // A slow Dashboard table can outlive a concurrent Dock read.
       if (rank && --rankReads === 0 && !closed) {

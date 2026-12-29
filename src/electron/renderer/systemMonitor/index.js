@@ -6,17 +6,24 @@
    * @typedef {import('./charts').SystemReading} SystemReading
    * @typedef {import('./charts').SystemSnapshot} SystemSnapshot
    * @typedef {import('./charts').SystemMetric} SystemMetric
+   * @typedef {import('./charts').SystemField} SystemField
    * @typedef {import('./charts').SystemEl} SystemEl
    * @typedef {Parameters<typeof import('../liveRateCard').describe>[0]} LiveRateOptions
    * @typedef {NonNullable<LiveRateOptions['sample']>} LiveRateSample
-   * @typedef {{generation:number, share?:boolean, shareTarget?:string|null, hasSavedApproval?:boolean, insecureHub?:boolean}} Prefs
+   * @typedef {{generation:number, share?:boolean, shareTarget?:string|null, hasSavedApproval?:boolean}} Prefs
    * A device from the Dashboard's device list, with its live AI activity.
    * @typedef {{deviceId:string, name?:string, deviceKind?:string, platformLabel?:string, isLocal?:boolean,
    *   stale?:boolean, activeSessionCount?:number, liveTokPerSec?:number}} Machine
    */
   /** @type {any} */
   const host = window;
-  /** @type {{systemRead(request:object): Promise<any>, systemSetShare(value:boolean, expectedTarget:string|null): Promise<Prefs|null>, onSystemPrefs(listener:(prefs:Prefs) => void): void}} */
+  /** @type {{
+   *   systemRead(request:{prefs:true}): Promise<Prefs|null>,
+   *   systemRead(request:{deviceInfo:true}): Promise<import('./charts').DeviceInfo|null>,
+   *   systemRead(request:{rank:boolean,field?:string,needIo:boolean,fleet:boolean,since?:number,revision?:number,icons?:number[]}): Promise<SystemSnapshot|null>,
+   *   systemSetShare(value:boolean, expectedTarget:string|null): Promise<Prefs|null>,
+   *   onSystemPrefs(listener:(prefs:Prefs|null) => void): void
+   * }} */
   const api = host.tokenMonitorEdgeDock || host.tokenMonitor;
   const pane = document.getElementById('systemPane');
   /** @type {LiveRateOptions['t']} */
@@ -26,17 +33,20 @@
   /** @type {typeof import('../liveRateCard')} */
   const rateCard = host.TokenMonitorLiveRateCard;
   // Phosphor Bold paths use a 256-unit viewBox. See icons/THIRD_PARTY_NOTICES.md.
+  // The Dock ring also parses its hex color to build a translucent track.
+  /** @param {string} light @param {string} dark */
+  const ink = (light,dark) => pane ? 'light-dark('+light+', '+dark+')' : dark;
   /** @type {Record<string,SystemMetric>} */
   const metrics = {
-    sysCpu:['CPU','cpu','#71dfbd','M156 88h-56a12 12 0 0 0-12 12v56a12 12 0 0 0 12 12h56a12 12 0 0 0 12-12v-56a12 12 0 0 0-12-12m-12 56h-32v-32h32Zm88-4h-12v-24h12a12 12 0 0 0 0-24h-12V56a20 20 0 0 0-20-20h-36V24a12 12 0 0 0-24 0v12h-24V24a12 12 0 0 0-24 0v12H56a20 20 0 0 0-20 20v36H24a12 12 0 0 0 0 24h12v24H24a12 12 0 0 0 0 24h12v36a20 20 0 0 0 20 20h36v12a12 12 0 0 0 24 0v-12h24v12a12 12 0 0 0 24 0v-12h36a20 20 0 0 0 20-20v-36h12a12 12 0 0 0 0-24m-36 56H60V60h136Z'],
-    sysRam:['memory','ram','#b69afa','M232 52H24A20 20 0 0 0 4 72v128a12 12 0 0 0 24 0v-12h20v12a12 12 0 0 0 24 0v-12h20v12a12 12 0 0 0 24 0v-12h24v12a12 12 0 0 0 24 0v-12h20v12a12 12 0 0 0 24 0v-12h20v12a12 12 0 0 0 24 0V72a20 20 0 0 0-20-20M28 76h200v88H28Zm92 64v-40a12 12 0 0 0-12-12H56a12 12 0 0 0-12 12v40a12 12 0 0 0 12 12h52a12 12 0 0 0 12-12m-24-12H68v-16h28Zm52 24h52a12 12 0 0 0 12-12v-40a12 12 0 0 0-12-12h-52a12 12 0 0 0-12 12v40a12 12 0 0 0 12 12m12-40h28v16h-28Z'],
-    sysGpu:['GPU','gpu','#7fbaff','M232 44H16A12 12 0 0 0 4 56v152a12 12 0 0 0 24 0v-12h16v12a12 12 0 0 0 24 0v-12h16v12a12 12 0 0 0 24 0v-12h16v12a12 12 0 0 0 24 0v-12h84a20 20 0 0 0 20-20V64a20 20 0 0 0-20-20m-4 128H28V68h200Zm-52-12a40 40 0 1 0-40-40a40 40 0 0 0 40 40m0-56a16 16 0 1 1-16 16a16 16 0 0 1 16-16m-96 56a40 40 0 1 0-40-40a40 40 0 0 0 40 40m0-56a16 16 0 1 1-16 16a16 16 0 0 1 16-16'],
-    sysNet:['network','rx','#5cd4eb','M120.49 167.51a12 12 0 0 1 0 17l-32 32a12 12 0 0 1-17 0l-32-32a12 12 0 1 1 17-17L68 179V48a12 12 0 0 1 24 0v131l11.51-11.52a12 12 0 0 1 16.98.03m96-96l-32-32a12 12 0 0 0-17 0l-32 32a12 12 0 0 0 17 17L164 77v131a12 12 0 0 0 24 0V77l11.51 11.52a12 12 0 0 0 17-17Z','tx','down','up'],
-    sysDisk:['disk','read','#ffb072','M224 60H32a20 20 0 0 0-20 20v96a20 20 0 0 0 20 20h192a20 20 0 0 0 20-20V80a20 20 0 0 0-20-20m-4 112H36V84h184Zm-56-44a16 16 0 1 1 16 16a16 16 0 0 1-16-16','write','read','write'],
-    sysFleet:['fleet','','#93dece','M224 72h-12v-8a28 28 0 0 0-28-28H40a28 28 0 0 0-28 28v88a28 28 0 0 0 28 28h96v12a28 28 0 0 0 28 28h60a28 28 0 0 0 28-28v-92a28 28 0 0 0-28-28M40 156a4 4 0 0 1-4-4V64a4 4 0 0 1 4-4h144a4 4 0 0 1 4 4v8h-24a28 28 0 0 0-28 28v56Zm188 36a4 4 0 0 1-4 4h-60a4 4 0 0 1-4-4v-92a4 4 0 0 1 4-4h60a4 4 0 0 1 4 4Zm-104 16a12 12 0 0 1-12 12H88a12 12 0 0 1 0-24h24a12 12 0 0 1 12 12m88-84a12 12 0 0 1-12 12h-12a12 12 0 0 1 0-24h12a12 12 0 0 1 12 12']
+    sysCpu:['CPU','cpu',ink('#147960','#71dfbd'),'M156 88h-56a12 12 0 0 0-12 12v56a12 12 0 0 0 12 12h56a12 12 0 0 0 12-12v-56a12 12 0 0 0-12-12m-12 56h-32v-32h32Zm88-4h-12v-24h12a12 12 0 0 0 0-24h-12V56a20 20 0 0 0-20-20h-36V24a12 12 0 0 0-24 0v12h-24V24a12 12 0 0 0-24 0v12H56a20 20 0 0 0-20 20v36H24a12 12 0 0 0 0 24h12v24H24a12 12 0 0 0 0 24h12v36a20 20 0 0 0 20 20h36v12a12 12 0 0 0 24 0v-12h24v12a12 12 0 0 0 24 0v-12h36a20 20 0 0 0 20-20v-36h12a12 12 0 0 0 0-24m-36 56H60V60h136Z'],
+    sysRam:['memory','ram',ink('#7550b3','#b69afa'),'M232 52H24A20 20 0 0 0 4 72v128a12 12 0 0 0 24 0v-12h20v12a12 12 0 0 0 24 0v-12h20v12a12 12 0 0 0 24 0v-12h24v12a12 12 0 0 0 24 0v-12h20v12a12 12 0 0 0 24 0v-12h20v12a12 12 0 0 0 24 0V72a20 20 0 0 0-20-20M28 76h200v88H28Zm92 64v-40a12 12 0 0 0-12-12H56a12 12 0 0 0-12 12v40a12 12 0 0 0 12 12h52a12 12 0 0 0 12-12m-24-12H68v-16h28Zm52 24h52a12 12 0 0 0 12-12v-40a12 12 0 0 0-12-12h-52a12 12 0 0 0-12 12v40a12 12 0 0 0 12 12m12-40h28v16h-28Z'],
+    sysGpu:['GPU','gpu',ink('#2767ab','#7fbaff'),'M232 44H16A12 12 0 0 0 4 56v152a12 12 0 0 0 24 0v-12h16v12a12 12 0 0 0 24 0v-12h16v12a12 12 0 0 0 24 0v-12h16v12a12 12 0 0 0 24 0v-12h84a20 20 0 0 0 20-20V64a20 20 0 0 0-20-20m-4 128H28V68h200Zm-52-12a40 40 0 1 0-40-40a40 40 0 0 0 40 40m0-56a16 16 0 1 1-16 16a16 16 0 0 1 16-16m-96 56a40 40 0 1 0-40-40a40 40 0 0 0 40 40m0-56a16 16 0 1 1-16 16a16 16 0 0 1 16-16'],
+    sysNet:['network','rx',ink('#006e87','#5cd4eb'),'M120.49 167.51a12 12 0 0 1 0 17l-32 32a12 12 0 0 1-17 0l-32-32a12 12 0 1 1 17-17L68 179V48a12 12 0 0 1 24 0v131l11.51-11.52a12 12 0 0 1 16.98.03m96-96l-32-32a12 12 0 0 0-17 0l-32 32a12 12 0 0 0 17 17L164 77v131a12 12 0 0 0 24 0V77l11.51 11.52a12 12 0 0 0 17-17Z','tx','down','up'],
+    sysDisk:['disk','read',ink('#a04b0e','#ffb072'),'M224 60H32a20 20 0 0 0-20 20v96a20 20 0 0 0 20 20h192a20 20 0 0 0 20-20V80a20 20 0 0 0-20-20m-4 112H36V84h184Zm-56-44a16 16 0 1 1 16 16a16 16 0 0 1-16-16','write','read','write'],
   };
-  const keys = Object.keys(metrics).filter(key=>key!=='sysFleet');
-  const label = (/** @type {string} */ key) => ['sysCpu','sysGpu'].includes(key) ? metrics[key][0] : t(metrics[key][0]);
+  const fleetIcon = [ink('#216e62','#93dece'),'M224 72h-12v-8a28 28 0 0 0-28-28H40a28 28 0 0 0-28 28v88a28 28 0 0 0 28 28h96v12a28 28 0 0 0 28 28h60a28 28 0 0 0 28-28v-92a28 28 0 0 0-28-28M40 156a4 4 0 0 1-4-4V64a4 4 0 0 1 4-4h144a4 4 0 0 1 4 4v8h-24a28 28 0 0 0-28 28v56Zm188 36a4 4 0 0 1-4 4h-60a4 4 0 0 1-4-4v-92a4 4 0 0 1 4-4h60a4 4 0 0 1 4 4Zm-104 16a12 12 0 0 1-12 12H88a12 12 0 0 1 0-24h24a12 12 0 0 1 12 12m88-84a12 12 0 0 1-12 12h-12a12 12 0 0 1 0-24h12a12 12 0 0 1 12 12']
+  const keys = Object.keys(metrics);
+  const label = (/** @type {string} */ key) => ['sysCpu','sysGpu'].includes(key) ? metrics[key][0] : t(key==='sysFleet'?'fleet':metrics[key][0]);
   /** @type {Map<string,SystemReading[]>} */
   const histories = new Map();
   /** @type {Set<HTMLElement>} */
@@ -77,7 +87,7 @@
   }
   /** @param {string} key */
   function icon(key,monochrome=false) {
-    const [, ,color,d] = metrics[key];
+    const [color,d] = key==='sysFleet'?fleetIcon:[metrics[key][2],metrics[key][3]];
     const node = svg('svg',{viewBox:'0 0 256 256',width:18,height:18,'aria-hidden':true});
     node.append(svg('path',{d,fill:monochrome?'currentColor':color}));
     return node;
@@ -140,9 +150,9 @@
     const [,field,,,second='',a='',b=''] = metrics[key];
     const bar = el('div','sm-stats');
     const data = history(row.deviceId).filter(x=>row.at-x.at<=minutes*60000);
-    /** @param {string} name @param {string} k */
+    /** @param {string} name @param {SystemField} k */
     function stat(name,k,peak=false) {
-      const nums = data.map(p=>p[k]).filter(Number.isFinite);
+      const nums = data.map(p=>p[k]).filter(/** @returns {n is number} */ n=>Number.isFinite(n));
       const n = nums.length ? (peak?Math.max(...nums):nums.reduce((a,b)=>a+b,0)/nums.length) : null;
       const item = el('div','',name);
       item.append(el('b','',fmt(k,n)));
@@ -181,6 +191,7 @@
     name.ariaLabel = task.name+' · PID '+task.pid;
     return name;
   }
+  /** @type {SystemField|'ai'} */
   let compare = 'cpu';
   const panel = pane && host.createProcessPanel({
     el, button, svg, t, fmt, processName, chartTip, icon, label, metrics,
@@ -189,8 +200,8 @@
     focus:(/** @type {SystemReading} */ row)=>focus(detail,row)
   });
   const percentOf = (/** @type {string} */ key,/** @type {SystemReading} */ row) => key==='sysRam' ? row.ram/row.total*100 : row[metrics[key][1]];
-  const clampPercent = (/** @type {number} */ n) => Number.isFinite(n) ? Math.min(100,Math.max(0,n)) : 0;
-  /** @param {string} key @param {number} percent */
+  const clampPercent = (/** @type {number|null|undefined} */ n) => n!=null && Number.isFinite(n) ? Math.min(100,Math.max(0,n)) : 0;
+  /** @param {string} key @param {number|null} percent */
   function usageBar(key,percent) {
     const rail=el('div','sm-track');
     const bar=el('div','');
@@ -281,7 +292,7 @@
       const n=row[field];
       item.append(title(key));
       if (other) {
-        for (const [caption,value] of [[primary,n],[secondary,row[other]]]) {
+        for (const [caption,value] of /** @type {const} */ ([[primary,n],[secondary,row[other]]])) {
           const line=el('div','sm-io');
           line.append(el('small','sm-dim',t(caption)),el('b','',fmt(field,value)));
           item.append(line);
@@ -382,12 +393,12 @@
     card.classList.toggle('on',active);
     card.setAttribute('aria-pressed',String(active));
     const sensors=snapshot && row.deviceId===snapshot.localDeviceId && snapshot.sensors;
-    const temp=sensors && sensors[field+'Temp'];
+    const temp=sensors ? (field==='cpu'?sensors.cpuTemp:field==='gpu'?sensors.gpuTemp:null) : null;
     const note=child(card,'.sm-title small');
     note.className=Number.isFinite(temp)?'sm-temp':'sm-dim';
     let text='';
-    if (Number.isFinite(temp)) text=Math.round(temp)+' °C';
-    else if (a) text=t(b)+' '+fmt(other,row[other]);
+    if (temp!=null && Number.isFinite(temp)) text=Math.round(temp)+' °C';
+    else if (a && other) text=t(b)+' '+fmt(other,row[other]);
     else if (field==='ram' && row.total && Number.isFinite(row.ram)) text=Math.round(100*row.ram/row.total)+'%';
     setText(note,text);
     const plot=graph(key,row,true,card);
@@ -481,7 +492,7 @@
     appendPauseControl(header);
     if (!id && snapshot.failed) header.insertBefore(el('small','sm-dim',t('syncError')),header.lastChild);
     const shape = JSON.stringify([id,detail,minutes,paused,all,compare,document.documentElement.lang,
-      row?.deviceId, snapshot.failed, snapshot.insecureHub]);
+      row?.deviceId, snapshot.failed]);
     const previous = pane.dataset.shape===shape ? pane.querySelector('.sm-body') : null;
     if (!id) body.append(fleet(false));
     else if (!row) body.append(el('p','sm-dim',t('unavailable')));
@@ -504,11 +515,6 @@
     if (!previous) {
       pane.dataset.shape = shape;
       pane.replaceChildren(header,body);
-      if (snapshot.insecureHub) {
-        const warning=el('div','sm-http-warning',t('httpWarning'));
-        warning.setAttribute('role','status');
-        pane.insertBefore(warning,body);
-      }
     } else {
       const oldName = pane.querySelector('.sm-heading');
       if (oldName?.textContent!==name.textContent) {
@@ -600,7 +606,7 @@
   /** @param {ParentNode} node @param {SystemReading} row */
   function paintRates(node,row) {
     for (const value of /** @type {NodeListOf<HTMLElement>} */ (node.querySelectorAll('[data-field]'))) {
-      const field = /** @type {string} */ (value.dataset.field);
+      const field = /** @type {SystemField} */ (value.dataset.field);
       setText(value,fmt(field,row[field]));
     }
   }
@@ -672,7 +678,7 @@
     }
     const [,field,,,,a] = metrics[key];
     const n = row?.[field];
-    const fraction = row && (field==='ram'?n/row.total*100:a?n/Math.max(1,...history(row.deviceId).map(p=>p[field]))*100:n);
+    const fraction = row && n!=null ? (field==='ram'?n/row.total*100:a?n/Math.max(1,...history(row.deviceId).map(p=>p[field] ?? 0))*100:n) : null;
     node.ariaLabel = label(key)+(a?' · '+t(a):'');
     const arc = /** @type {SVGElement|null} */ (node.querySelector('.edge-dock-ring-fill'));
     if (arc) {
@@ -742,8 +748,10 @@
         return mode==='home' || (mode==='bubble' && key==='sysFleet')
           || ['sysGpu','sysNet','sysDisk'].includes(key || '');
       });
-      /** @type {SystemSnapshot|null} */
-      const next = await api.systemRead({rank,field,needIo,...(enabled && rank?panel.request():{}),fleet:enabled||visible.some(n=>n.dataset.key==='sysFleet'),since:snapshot?.local?.at});
+      /** @type {{revision?:number, icons?:number[]}} */
+      const processRequest = enabled && rank ? panel.request() : {};
+      const next = await api.systemRead({rank,field,needIo,...processRequest,
+        fleet:enabled||visible.some(n=>n.dataset.key==='sysFleet'),since:snapshot?.local?.at});
       if (started === session && next && acceptGeneration(next.generation)) {
         if (enabled && rank && next.local) panel.update(next);
         snapshot=next;
@@ -763,7 +771,6 @@
     }
   }
   const shareControl = /** @type {HTMLInputElement|null} */ (document.getElementById('monitor-share'));
-  const httpWarning = document.getElementById('monitor-http-warning');
   const revokeShare = /** @type {HTMLButtonElement|null} */ (document.getElementById('monitor-share-revoke'));
   // Only the widget displays consent. Read once, then follow main's preference pushes.
   /** @type {Prefs} */
@@ -771,7 +778,6 @@
   let savingShare = false;
   function syncControls() {
     if (!shareControl) return;
-    if (httpWarning) httpWarning.hidden = !prefs.insecureHub;
     shareControl.checked = Boolean(prefs.share);
     shareControl.disabled = savingShare || !prefs.shareTarget;
     if (revokeShare) {

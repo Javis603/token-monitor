@@ -4,15 +4,20 @@
 // Shared by the System monitor views.
 /**
  * A reading arrives over IPC or from the Hub; any measured field may be missing.
- * @typedef {{deviceId:string, at:number, total:number, ram:number, [field:string]:any}} SystemReading
+ * @typedef {ReturnType<typeof import('../../../shared/system/sampler').createSampler>} Sampler
+ * @typedef {ReturnType<Sampler['sample']> & {deviceId:string, at:number}} SystemReading
+ * @typedef {'cpu'|'ram'|'gpu'|'rx'|'tx'|'read'|'write'} SystemField
+ * @typedef {Awaited<ReturnType<ReturnType<typeof import('../../systemMonitor/device.mts').deviceReader>>>} DeviceInfo
+ * @typedef {Partial<ReturnType<typeof import('../../systemMonitor/appleSensors.mts').sensorValues> & import('../../systemMonitor/hostSensors.mts').HostSensors>} Sensors
+ * @typedef {Awaited<ReturnType<typeof import('../../systemMonitor/processTable.mts').processTable>>['rows']} Processes
  * @typedef {{pid:number, name:string, icon?:string, value:number}} SystemTask
  * @typedef {{local:SystemReading|null, localDeviceId:string, remote:SystemReading[], history:SystemReading[],
- *   top:Record<string,SystemTask[]>, sensors?:Record<string,any>|null, generation:number,
- *   failed:boolean, insecureHub?:boolean, processes?:any[], revision?:number,
+ *   top:Record<string,SystemTask[]>, sensors?:Sensors|null, generation:number,
+ *   failed:boolean, processes?:Processes, revision?:number,
  *   icons?:{pid:number, name:string, start?:number, icon?:string}[]}} SystemSnapshot
  * Label, reading field, colour and icon path, then a rate's second field and
  * the captions of both directions.
- * @typedef {[label:string, field:string, color:string, path:string, second?:string, primary?:string, secondary?:string]} SystemMetric
+ * @typedef {[label:string, field:SystemField, color:string, path:string, second?:SystemField, primary?:string, secondary?:string]} SystemMetric
  * @typedef {<K extends keyof HTMLElementTagNameMap>(tag:K, cls:string, text?:string|number|null) => HTMLElementTagNameMap[K]} SystemEl
  * @typedef {(tag:string, attrs?:Record<string,string|number|boolean>) => SVGElement} SystemSvg
  * @typedef {(key:string, n:number|null|undefined, short?:boolean) => string} SystemFormat
@@ -127,7 +132,7 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
       else trace.append(svg('path',{d,...style}));
     }
     const x = (/** @type {SystemReading} */ p) => width-5-(end-p.at)*(width-10)/span;
-    const y = (/** @type {number} */ n) => height-5-n/max*(height-10);
+    const y = (/** @type {number|null} */ n) => height-5-Number(n)/max*(height-10);
     const shift = -(width-10)*duration/span;
     /** @param {number} ms */
     function motion(ms) {
@@ -158,7 +163,7 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
         stroke:'currentColor',opacity:0.13,'stroke-dasharray':'4 5'}));
       wrap.append(el('span','sm-max',fmt(field,max)));
     }
-    for (const k of /** @type {string[]} */ ([field,second].filter(Boolean))) {
+    for (const k of second ? [field,second] : [field]) {
       const ink = k===field?color:'var(--sm-secondary)';
       /** @type {[number,number][][]} */
       const segments = [];
@@ -253,4 +258,4 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
   }
   return {graph, chartTip};
 }
-/** @type {any} */ (window).createSystemCharts = createSystemCharts;
+Object.assign(window, {createSystemCharts});
