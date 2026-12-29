@@ -3379,6 +3379,31 @@ test('Live Flow keeps a session in place when it gets subagents, and them in the
   assert.equal(draw([['a', 'running', 5], ['b', 'running', 0]]).sessions, 'a b', 'nor does losing them');
 });
 
+test('Live Flow keeps a conversation in place under a new usage row, and its two workspaces in theirs', () => {
+  const draw = flowDrawer();
+  const thread = { in: 'repo-b', t3ThreadId: 'thread-b' };
+  const child = { in: 'app', parentSessionId: 'b1' };
+  assert.equal(draw([['a', 'running', 5], ['b1', 'running', 9, thread]]).sessions, 'a b1');
+  assert.equal(draw([['a', 'running', 5], ['b1', 'idle', 9, thread], ['b2', 'running', 0, thread]]).sessions, 'a b2');
+  assert.equal(draw([['a', 'running', 5], ['b2', 'running', 0, thread]]).sessions, 'a b2');
+  const hubs = (repo, app) => draw([['a', 'running', 5], ['b1', 'running', 9, { ...thread, totalTokens: repo }], ['x', 'running', 9, { ...child, totalTokens: app }]]).hubs;
+  assert.equal(hubs(10, 900), 'a app b');
+  assert.equal(hubs(900, 10), 'a app b', 'usage does not swap workspaces of one session');
+});
+
+test('without sessions, Live Flow puts producing devices first, whatever their speed', () => {
+  const devices = (a, b) => model.buildTopologyFlowView(model.buildTopologyGraph({
+    sessions: [],
+    fleet: { machines: [
+      { deviceId: 'idle', name: 'Idle', tokens: 1000 },
+      { deviceId: 'a', name: 'A', tokens: 20, liveTokPerSec: a },
+      { deviceId: 'b', name: 'B', tokens: 10, liveTokPerSec: b }
+    ] }
+  })).devices.map((device) => device.id).join(' ');
+  assert.equal(devices(5, 900), 'a b idle');
+  assert.equal(devices(900, 5), 'a b idle');
+});
+
 test('buildTopologyFlowView links only workspaces that have folded sessions', () => {
   const row = (key) => ({
     key, sessionId: key, title: key, client: 'claude', color: '#d97757', projectLabel: 'app', totalTokens: 10,

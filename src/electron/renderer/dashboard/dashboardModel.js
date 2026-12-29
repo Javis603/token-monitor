@@ -1251,8 +1251,11 @@
         ? sessionLive?.normalizeReasoningEffort?.(session.reasoningEffort)
         : null;
 
+      const nativeSessionId = String(session.nativeSessionId || '').trim();
+      const t3ThreadId = String(session.t3ThreadId || '').trim();
       const rawEntry = {
         key,
+        conversationId: sessionRowsApi?.sessionConversationIdentity?.({ key, client, nativeSessionId, t3ThreadId }) || key,
         sessionId,
         client,
         clientLabel,
@@ -1308,8 +1311,8 @@
         kind: 'session',
         client,
         clientLabel,
-        nativeSessionId: String(session.nativeSessionId || '').trim(),
-        t3ThreadId: String(session.t3ThreadId || '').trim(),
+        nativeSessionId,
+        t3ThreadId,
         t3ParentThreadId,
         name: titled ? rawTitle : [clientLabel, modelLabel, reasoningEffort].filter(Boolean).join(' · '),
         titled,
@@ -2418,6 +2421,7 @@
       .slice()
       .sort((/** @type {any} */ a, /** @type {any} */ b) =>
         (n(b?.activeSessionCount) - n(a?.activeSessionCount))
+        || (Number(n(b?.liveTokPerSec) > 0) - Number(n(a?.liveTokPerSec) > 0))
         || (n(b?.tokens) - n(a?.tokens))
         || String(a?.name || '').localeCompare(String(b?.name || ''))
       )
@@ -3057,15 +3061,14 @@
   const flowSubagentRows = (ep) => flowGroupRows(ep).filter((/** @type {any} */ row) => row.groupRole === 'subagent');
 
   /**
-   * What a session's place is kept under. Its own id changes with its first subagent, so
-   * a group goes by the rows of its main conversation.
+   * What a session's place is kept under: its conversation. Its own id changes with its
+   * first subagent, and one conversation can go on under a new usage row.
    *
    * @param {any} ep
-   * @returns {string[]}
+   * @returns {string}
    */
-  function flowPlaceKeys(ep) {
-    const main = flowGroupRows(ep).filter((/** @type {any} */ row) => row.groupRole !== 'subagent');
-    return main.length ? main.map((/** @type {any} */ row) => String(row.key)) : [ep.id];
+  function flowPlaceKey(ep) {
+    return String((flowGroupRows(ep)[0] || ep.raw)?.conversationId || ep.id);
   }
 
   /**
@@ -3079,21 +3082,13 @@
    */
   function flowPlaces(places, endpoints) {
     const cards = endpoints.flatMap((ep) => [
-      { keys: flowPlaceKeys(ep), isActive: ep.isActive },
-      ...flowSubagentRows(ep).map((/** @type {any} */ row) => ({ keys: [String(row.key)], isActive: row.isActive }))
+      { key: flowPlaceKey(ep), isActive: ep.isActive },
+      ...flowSubagentRows(ep).map((/** @type {any} */ row) => ({ key: String(row.key), isActive: row.isActive }))
     ]);
-    const stopped = new Set(cards.flatMap((card) => (card.isActive ? [] : card.keys)));
-    const kept = places.filter((key) => !stopped.has(key));
-    /** @type {string[]} */
-    const started = [];
-    for (const { keys, isActive } of cards) {
-      if (!isActive) continue;
-      const at = kept.findIndex((/** @type {string} */ key) => keys.includes(key));
-      const added = keys.filter((/** @type {string} */ key) => !kept.includes(key));
-      if (at < 0) started.push(...added);
-      else kept.splice(at + 1, 0, ...added);
-    }
-    return [...started, ...kept];
+    const listed = new Set(cards.map((card) => card.key));
+    const running = new Set(cards.filter((card) => card.isActive).map((card) => card.key));
+    const known = new Set(places);
+    return [...[...running].filter((key) => !known.has(key)), ...places.filter((key) => running.has(key) || !listed.has(key))];
   }
 
   /**
@@ -3101,14 +3096,14 @@
    *
    * @param {any[]} rows
    * @param {string[]} places
-   * @param {(row: any) => string[]} keysOf
+   * @param {(row: any) => string} keyOf
    */
-  function inFlowPlace(rows, places, keysOf) {
-    return rows.map((row) => {
-      const keys = keysOf(row);
-      const at = places.findIndex((/** @type {string} */ key) => keys.includes(key));
-      return { row, at: at < 0 ? places.length : at };
-    }).sort((a, b) => a.at - b.at).map(({ row }) => row);
+  function inFlowPlace(rows, places, keyOf) {
+    const placeByKey = new Map(places.map((key, index) => [key, index]));
+    return rows
+      .map((row) => ({ row, place: (row.isActive ? placeByKey.get(keyOf(row)) : undefined) ?? places.length }))
+      .sort((a, b) => a.place - b.place)
+      .map(({ row }) => row);
   }
 
   /**
@@ -3137,7 +3132,9 @@
     /** @param {any} node */
     const rankOf = (node) => running.get(node.id)
       ?? (node.activeSessionCount > 0 ? past : past + 1 + (recent.get(node.id) ?? past));
-    return nodes.slice().sort((a, b) => rankOf(a) - rankOf(b));
+    // Several can lead to one running session, and usage must not swap those either.
+    return nodes.slice().sort((a, b) => rankOf(a) - rankOf(b)
+      || (rankOf(a) <= past ? String(a.id).localeCompare(String(b.id)) : 0));
   }
 
   /**
@@ -3181,7 +3178,7 @@
     const requested = Math.max(0, Math.floor(n(options.idleLimit)));
     const sessionMode = graph?.mode !== 'tools';
     const places = sessionMode ? flowPlaces(options.places || [], graph?.endpoints || []) : options.places || [];
-    const allEndpoints = sessionMode ? inFlowPlace(graph?.endpoints || [], places, flowPlaceKeys) : graph?.endpoints || [];
+    const allEndpoints = sessionMode ? inFlowPlace(graph?.endpoints || [], places, flowPlaceKey) : graph?.endpoints || [];
     const allHubs = sessionMode ? inSessionOrder(graph?.hubs || [], allEndpoints, allHubToEnd, (edge) => [edge.from]) : graph?.hubs || [];
     const allDevices = sessionMode
       ? inSessionOrder(graph?.devices || [], allEndpoints, allHubToEnd, (edge) => edge.ownDeviceIds || []) : graph?.devices || [];
@@ -3210,7 +3207,7 @@
     const helperOf = (ep, row) => deviceById.get(ep.remoteDeviceIds?.get(row.key)) || null;
     const branching = shownEndpoints.filter((ep) => liveIds.has(ep.id)).map((/** @type {any} */ ep) => ({
       ep,
-      rows: inFlowPlace(flowSubagentRows(ep), places, (row) => [String(row.key)])
+      rows: inFlowPlace(flowSubagentRows(ep), places, (row) => String(row.key))
     }));
     /** @type {Map<string, { shown: any[], folded: any[] }>} */
     let branchById = new Map();
