@@ -125,12 +125,48 @@ test('protocol pings span background uploads and stop on a quiet device', async 
   sockets[0].reply();
   await upload;
   t.mock.timers.tick(45_000);
+  await nextTurn();
   assert.equal(ping.mock.callCount(), 1);
   t.mock.timers.tick(25 * 60_000);
   assert.equal(sockets[0].readyState, 1);
   t.mock.timers.tick(5 * 60_000);
   assert.equal(sockets[0].readyState, 3);
   assert.equal(sockets[0].sent.length, 1);
+});
+
+test('idle pings respect system route changes and ignore checks for a replaced socket', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'] });
+  const ping = t.mock.method(undici, 'ping', () => {});
+  const sockets = connections(t);
+  let route = async () => true;
+  const session = createDesktopSession(origin, () => route());
+  t.after(session.disconnect);
+  async function open() {
+    route = async () => true;
+    await session.request(key, '/v1/board', new AbortController().signal, () => true);
+    await nextTurn();
+  }
+
+  await open();
+  const pending = Promise.withResolvers();
+  route = () => pending.promise;
+  t.mock.timers.tick(45_000);
+  session.disconnect();
+  await open();
+  pending.resolve(false);
+  await nextTurn();
+  assert.equal(sockets[1].readyState, 1);
+
+  route = async () => false;
+  t.mock.timers.tick(45_000);
+  await nextTurn();
+  assert.equal(sockets[1].readyState, 3);
+  await open();
+  route = async () => { throw new Error('PAC unavailable'); };
+  t.mock.timers.tick(45_000);
+  await nextTurn();
+  assert.equal(sockets[2].readyState, 3);
+  assert.equal(ping.mock.callCount(), 0);
 });
 
 test('a lost upload reply is never replayed over HTTP', async t => {

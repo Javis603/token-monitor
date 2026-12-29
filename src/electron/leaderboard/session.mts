@@ -90,11 +90,15 @@ export function createDesktopSession(url: string, direct: () => Promise<boolean>
           lastUsed = Date.now();
           // Intermediaries can drop idle sockets after 60s. Protocol pings
           // keep the connection alive without waking the hibernating object.
-          heartbeat = setInterval(() => {
+          heartbeat = setInterval(async () => {
             // Cover a background upload interval, then let quiet devices go idle.
-            if (socket !== ws || ws.readyState !== ws.OPEN) return;
-            if (Date.now() - lastUsed >= 30 * 60_000 && !interrupt) disconnect();
-            else undici.ping(ws);
+            if (socket !== ws || ws.readyState !== ws.OPEN || interrupt) return;
+            if (Date.now() - lastUsed >= 30 * 60_000) return disconnect();
+            // OS proxy settings can change without an App settings event.
+            const allowed = await direct().catch(() => false);
+            if (socket !== ws || ws.readyState !== ws.OPEN || interrupt) return;
+            if (!allowed) return disconnect();
+            undici.ping(ws);
           }, 45_000);
           heartbeat.unref();
           if (warmup) finish();
