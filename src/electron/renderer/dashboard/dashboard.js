@@ -2999,7 +2999,7 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
   }
 
   const graph = modelApi.buildTopologyFlowView(overview.topology, {
-    open: state.flowOpen, idleLimit: state.flowIdleLimit, subagentStep: state.flowView?.subagentStep
+    open: state.flowOpen, idleLimit: state.flowIdleLimit, subagentStep: state.flowView?.subagentStep, places: state.flowView?.places
   });
   state.flowView = graph;
   renderTopologyToggle(graph.more);

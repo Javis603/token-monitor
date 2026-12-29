@@ -1251,8 +1251,11 @@
         ? sessionLive?.normalizeReasoningEffort?.(session.reasoningEffort)
         : null;
 
+      const nativeSessionId = String(session.nativeSessionId || '').trim();
+      const t3ThreadId = String(session.t3ThreadId || '').trim();
       const rawEntry = {
         key,
+        conversationId: sessionRowsApi?.sessionConversationIdentity?.({ key, client, nativeSessionId, t3ThreadId }) || key,
         sessionId,
         client,
         clientLabel,
@@ -1308,8 +1311,8 @@
         kind: 'session',
         client,
         clientLabel,
-        nativeSessionId: String(session.nativeSessionId || '').trim(),
-        t3ThreadId: String(session.t3ThreadId || '').trim(),
+        nativeSessionId,
+        t3ThreadId,
         t3ParentThreadId,
         name: titled ? rawTitle : [clientLabel, modelLabel, reasoningEffort].filter(Boolean).join(' · '),
         titled,
@@ -2418,7 +2421,7 @@
       .slice()
       .sort((/** @type {any} */ a, /** @type {any} */ b) =>
         (n(b?.activeSessionCount) - n(a?.activeSessionCount))
-        || (n(b?.liveTokPerSec) - n(a?.liveTokPerSec))
+        || (Number(n(b?.liveTokPerSec) > 0) - Number(n(a?.liveTokPerSec) > 0))
         || (n(b?.tokens) - n(a?.tokens))
         || String(a?.name || '').localeCompare(String(b?.name || ''))
       )
@@ -3052,6 +3055,93 @@
     return flowSubagents(rows, Infinity, step.finished ? Infinity : 0);
   }
 
+  /** @param {any} ep */
+  const flowGroupRows = (ep) => (ep.raw?.subagentGroup === true && Array.isArray(ep.raw.groupRows) ? ep.raw.groupRows : []);
+  /** @param {any} ep */
+  const flowSubagentRows = (ep) => flowGroupRows(ep).filter((/** @type {any} */ row) => row.groupRole === 'subagent');
+
+  /** @param {any} row */
+  const flowSubagentPlaceKey = (row) => String(row.conversationId || row.key);
+
+  /**
+   * What a session's place is kept under: its conversation. Its own id changes with its
+   * first subagent, and one conversation can go on under a new usage row.
+   *
+   * @param {any} ep
+   * @returns {string}
+   */
+  function flowPlaceKey(ep) {
+    return String((flowGroupRows(ep)[0] || ep.raw)?.conversationId || ep.id);
+  }
+
+  /**
+   * The running sessions and subagents, newest start first. `places` is the last draw's
+   * own result: whatever still runs keeps its place, however much usage it reports, and
+   * whatever started since goes on top. Stopping gives the place up. One that is not
+   * listed at all, such as under another device's filter, has not stopped.
+   *
+   * @param {string[]} places
+   * @param {any[]} endpoints
+   */
+  function flowPlaces(places, endpoints) {
+    const cards = endpoints.flatMap((ep) => [
+      { key: flowPlaceKey(ep), isActive: ep.isActive },
+      ...flowSubagentRows(ep).map((/** @type {any} */ row) => ({ key: flowSubagentPlaceKey(row), isActive: row.isActive }))
+    ]);
+    const listed = new Set(cards.map((card) => card.key));
+    const running = new Set(cards.filter((card) => card.isActive).map((card) => card.key));
+    const known = new Set(places);
+    return [...[...running].filter((key) => !known.has(key)), ...places.filter((key) => running.has(key) || !listed.has(key))];
+  }
+
+  /**
+   * Running rows by their place, then the others as they came. Usage must not swap two rows
+   * of one conversation either.
+   *
+   * @param {any[]} rows
+   * @param {string[]} places
+   * @param {(row: any) => string} keyOf
+   */
+  function inFlowPlace(rows, places, keyOf) {
+    const placeByKey = new Map(places.map((key, index) => [key, index]));
+    return rows
+      .map((row) => ({ row, place: (row.isActive ? placeByKey.get(keyOf(row)) : undefined) ?? places.length }))
+      .sort((a, b) => a.place - b.place
+        || (a.place < places.length ? String(a.row.id ?? a.row.key).localeCompare(String(b.row.id ?? b.row.key)) : 0))
+      .map(({ row }) => row);
+  }
+
+  /**
+   * Workspaces or devices in the order of the sessions they lead to, so they move only
+   * when a session does and links cross less. Active ones without a running session of
+   * their own come next, then the rest.
+   *
+   * @param {any[]} nodes
+   * @param {any[]} endpoints
+   * @param {any[]} hubToEnd
+   * @param {(edge: any) => string[]} nodeIdsOf
+   */
+  function inSessionOrder(nodes, endpoints, hubToEnd, nodeIdsOf) {
+    const rankByEnd = new Map(endpoints.map((ep, index) => [ep.id, index]));
+    /** @type {Map<string, number>} */
+    const running = new Map();
+    /** @type {Map<string, number>} */
+    const recent = new Map();
+    for (const edge of hubToEnd) {
+      const rank = rankByEnd.get(edge.to);
+      if (rank === undefined || !edge.current || edge.delegatedOnly) continue;
+      const ranks = edge.active ? running : recent;
+      for (const id of nodeIdsOf(edge)) ranks.set(id, Math.min(rank, ranks.get(id) ?? rank));
+    }
+    const past = endpoints.length;
+    /** @param {any} node */
+    const rankOf = (node) => running.get(node.id)
+      ?? (node.activeSessionCount > 0 ? past : past + 1 + (recent.get(node.id) ?? past));
+    // Several can lead to one running session, and usage must not swap those either.
+    return nodes.slice().sort((a, b) => rankOf(a) - rankOf(b)
+      || (rankOf(a) <= past ? String(a.id).localeCompare(String(b.id)) : 0));
+  }
+
   /**
    * One line per card once a column holds more than four: the idle ones first, and
    * the running ones too when that alone does not make them fit the frame.
@@ -3082,17 +3172,21 @@
    * started. A device that has only helped with delegated tasks is named beside those
    * subagents instead.
    *
+   * Cards move only when work starts or stops, see `flowPlaces`.
+   *
    * @param {any} graph
-   * @param {{ open?: boolean, idleLimit?: number, subagentStep?: number }} [options] `subagentStep` is the last view's own value
+   * @param {{ open?: boolean, idleLimit?: number, subagentStep?: number, places?: string[] }} [options] `subagentStep` and `places` are the last view's own values
    */
   function buildTopologyFlowView(graph, options = {}) {
-    const allDevices = graph?.devices || [];
-    const allHubs = graph?.hubs || [];
-    const allEndpoints = graph?.endpoints || [];
     const allDevToHub = graph?.devToHub || [];
     const allHubToEnd = graph?.hubToEnd || [];
     const requested = Math.max(0, Math.floor(n(options.idleLimit)));
     const sessionMode = graph?.mode !== 'tools';
+    const places = sessionMode ? flowPlaces(options.places || [], graph?.endpoints || []) : options.places || [];
+    const allEndpoints = sessionMode ? inFlowPlace(graph?.endpoints || [], places, flowPlaceKey) : graph?.endpoints || [];
+    const allHubs = sessionMode ? inSessionOrder(graph?.hubs || [], allEndpoints, allHubToEnd, (edge) => [edge.from]) : graph?.hubs || [];
+    const allDevices = sessionMode
+      ? inSessionOrder(graph?.devices || [], allEndpoints, allHubToEnd, (edge) => edge.ownDeviceIds || []) : graph?.devices || [];
 
     const open = options.open === true || requested > 0;
 
@@ -3118,8 +3212,7 @@
     const helperOf = (ep, row) => deviceById.get(ep.remoteDeviceIds?.get(row.key)) || null;
     const branching = shownEndpoints.filter((ep) => liveIds.has(ep.id)).map((/** @type {any} */ ep) => ({
       ep,
-      rows: ep.raw?.subagentGroup === true && Array.isArray(ep.raw.groupRows)
-        ? ep.raw.groupRows.filter((/** @type {any} */ row) => row.groupRole === 'subagent') : []
+      rows: inFlowPlace(flowSubagentRows(ep), places, flowSubagentPlaceKey)
     }));
     /** @type {Map<string, { shown: any[], folded: any[] }>} */
     let branchById = new Map();
@@ -3322,6 +3415,7 @@
       hubToEnd: [...hubToEnd.filter((/** @type {any} */ edge) => shownHubIds.has(edge.from)), ...foldEdges.values()],
       endToSub,
       subagentStep,
+      places,
       counts: { ...graph?.counts, devices: devices.length, hubs: hubs.length, endpoints: endpoints.length, subagents: subagentTotal },
       totals,
       more: {

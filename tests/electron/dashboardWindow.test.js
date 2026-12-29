@@ -3747,7 +3747,8 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
 
   // The fold counts the conversations the column head counts, not the review groups beside them.
   const moreButton = (conversations) => {
-    const [endpoint] = overview.topology.endpoints;
+    // Copies are sessions of their own, without the group's rows.
+    const endpoint = { ...overview.topology.endpoints[0], raw: {} };
     const idle = { isActive: false, activityState: 'idle', groupKind: '', groupCount: 0 };
     const review = { ...endpoint, ...idle, id: 'review', groupKind: 'background-review', groupCount: 3 };
     const others = Array.from({ length: conversations }, (_, i) => ({ ...endpoint, ...idle, id: `idle-${i}` }));
