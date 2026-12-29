@@ -190,6 +190,7 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
     finalizing: boolean;
     canceled: boolean;
     settled: boolean;
+    cleaned: boolean;
     timer: ReturnType<typeof setTimeout> | null;
     onDashboardClosed: () => void;
     resolve: (result: { ok: true; canceled: boolean; filePath?: string; ext?: string }) => void;
@@ -218,9 +219,11 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
   }
 
   function releaseExportWindow(job: ActiveJob): void {
-    try {
-      job.session.setDisplayMediaRequestHandler(null);
-    } catch {}
+    if (active === job) {
+      try {
+        job.session.setDisplayMediaRequestHandler(null);
+      } catch {}
+    }
     if (job.window && !job.window.isDestroyed()) {
       try {
         job.window.destroy();
@@ -231,14 +234,14 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
 
   function unlinkTempSync(job: ActiveJob): void {
     if (!job.writingTempPath) return;
-    const tmp = job.writingTempPath;
-    job.writingTempPath = '';
     try {
-      fsSync.unlinkSync(tmp);
+      fsSync.unlinkSync(job.writingTempPath);
     } catch {}
   }
 
   function cleanupJob(job: ActiveJob): void {
+    if (job.cleaned) return;
+    job.cleaned = true;
     if (job.timer) {
       clearTimeout(job.timer);
       job.timer = null;
@@ -339,21 +342,30 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
       }
       const dataBuffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       if (deps.writeFile) {
-        await writeFile(result.filePath, dataBuffer);
         if (job.canceled || job.settled) return { ok: false };
+        job.settled = true;
+        await writeFile(result.filePath, dataBuffer);
       } else {
         // Write to a sibling temp file first so quitting mid-write never truncates the destination.
         const siblingTemp = path.join(path.dirname(result.filePath), `.token-monitor-recap-${job.id}.tmp`);
         job.writingTempPath = siblingTemp;
-        await fs.writeFile(siblingTemp, dataBuffer, { mode: 0o600 });
+        try {
+          await fs.writeFile(siblingTemp, dataBuffer, { mode: 0o600 });
+        } catch (writeErr) {
+          try { fsSync.unlinkSync(siblingTemp); } catch {}
+          job.writingTempPath = '';
+          throw writeErr;
+        }
         if (job.canceled || job.settled) {
-          unlinkTempSync(job);
+          try { fsSync.unlinkSync(siblingTemp); } catch {}
+          job.writingTempPath = '';
           return { ok: false };
         }
+        // Non-cancellable commit point: rename replaces destination atomically and cannot race with cancel.
+        job.settled = true;
         await fs.rename(siblingTemp, result.filePath);
         job.writingTempPath = '';
       }
-      job.settled = true;
       cleanupJob(job);
       job.resolve({ ok: true, canceled: false, filePath: result.filePath, ext: actualExt });
       return { ok: true };
@@ -433,6 +445,7 @@ export function registerDashboardRecapVideoIpc<TWindow extends RecapVideoDashboa
         finalizing: false,
         canceled: false,
         settled: false,
+        cleaned: false,
         timer: null,
         onDashboardClosed,
         resolve,
