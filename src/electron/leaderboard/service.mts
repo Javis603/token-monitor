@@ -1,7 +1,6 @@
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import leaderboardModel from '../../shared/leaderboardModel.js';
 import leaderboardRead from '../../shared/leaderboardRead.js';
-import { createDesktopSession } from './session.mts';
 import { signIn } from './login.mts';
 import { UNSURE, allTimeTypes, buildDay, deviceSource, markSent, markUnsure, modelUsage, planUpload } from './payload.mts';
 import type { AllTime, HistoryDay, PublicModel, Sent } from './payload.mts';
@@ -59,7 +58,6 @@ type PriceMatch = {
 export type ServiceOptions = {
   url: string;
   fetch: typeof fetch;
-  socketDirect?: () => Promise<boolean>;
   openExternal: (url: string) => Promise<unknown> | void;
   language: () => string;
   credentials: { read: () => string; write: (key: string) => void; remove: () => void };
@@ -119,47 +117,24 @@ export function createLeaderboardService(options: ServiceOptions) {
   const previewedRemotes = new Set<string>();
   // Changes with every join and leave, so an answer meant for an earlier one is dropped.
   let session = 0;
-  const desktop = options.socketDirect && createDesktopSession(url, options.socketDirect);
-  const replan = Symbol('upload choices changed');
   // Share only identical board reads waiting for dispatch in this event-loop turn.
   // Never join a read that may have captured a pre-removal publication.
   const queuedBoards = new Map<string, Promise<any>>();
   let models: { at: number; names: Map<string, string>; keys: Map<string, string> } = { at: 0, names: new Map(), keys: new Map() };
 
-  async function call(path: string, { method = 'GET', body, authorized = true, statusOnly = false, signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS), socketPath = path }: {
-    method?: string; body?: object; authorized?: boolean; statusOnly?: boolean; signal?: AbortSignal; socketPath?: string
+  async function call(path: string, { method = 'GET', body, authorized = true, statusOnly = false, signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS) }: {
+    method?: string; body?: object; authorized?: boolean; statusOnly?: boolean; signal?: AbortSignal
   } = {}): Promise<any> {
-    if (method !== 'GET') desktop?.invalidate();
-    const serialized = body ? JSON.stringify(body) : undefined;
-    let reply;
-    if (desktop && key && member && !member.paused && !stopped && (
-      (method === 'GET' && (path === '/v1/me' || /^\/v1\/(?:board\?|people\?|profiles\/)/.test(path))) ||
-      (method === 'POST' && path === '/v1/usage')
-    )) {
-      const startedIn = session;
-      // Routing and opening the socket can outlive a device handoff. Check
-      // again at dispatch, including the HTTP fallback for an unsent batch.
-      const { excluded, source } = member;
-      const others = signedIn;
-      const canSend = method === 'POST' ? () => member?.excluded === excluded && member.source === source
-        && !member.paused && signedIn === others && !accountCheckPending : undefined;
-      reply = await desktop.request({ path: socketPath, key, body: serialized, signal, canSend });
-      if (!reply && canSend?.() === false) throw replan;
-      if (startedIn !== session || !key || stopped || signal.aborted) {
-        throw new Error('Leaderboard session ended');
-      }
-    }
-    const response = reply ?? await options.fetch(url + path, {
+    const response = await options.fetch(url + path, {
       // This process decides when to read again; a copy kept by Chromium would mix two builds of the board.
       method, cache: 'no-store', redirect: 'error', signal,
       headers: {
         ...(authorized ? { authorization: `Bearer ${key}` } : {}),
         ...(body ? { 'content-type': 'application/json' } : {})
       },
-      ...(serialized ? { body: serialized } : {})
+      ...(body ? { body: JSON.stringify(body) } : {})
     });
     if (response.ok) {
-      if (method !== 'GET') desktop?.invalidate();
       // A committed change can be acknowledged even if its unused body is interrupted.
       if (statusOnly) {
         void response.body?.cancel().catch(() => {});
@@ -229,7 +204,6 @@ export function createLeaderboardService(options: ServiceOptions) {
   }
 
   function forget() {
-    desktop?.disconnect();
     key = '';
     account = null;
     signedIn = [];
@@ -277,9 +251,7 @@ export function createLeaderboardService(options: ServiceOptions) {
     try {
       await followDeviceId();
       const rows = await devices();
-      if (stopped) return;
       const publicModel = await publicModels(rows);
-      if (stopped) return;
       const plan = planUpload({
         devices: rows.filter(({ source, local }) => !signedIn.includes(source) && (local || !current.excluded.includes(source))),
         sent: current.sent, publicModel
@@ -347,7 +319,6 @@ export function createLeaderboardService(options: ServiceOptions) {
       if (session !== startedIn) return;
       dirty = true;
       pressing ||= wasPressing;
-      if (cause === replan) return;
       if (failure.status === 401) {
         forget();
         error = 'signed_out';
@@ -484,11 +455,8 @@ export function createLeaderboardService(options: ServiceOptions) {
       schedule();
     },
 
-    disconnect() { desktop?.disconnect(); },
-
     stop() {
       stopped = true;
-      desktop?.disconnect();
       joining?.abort();
       clearTimer(timer);
     },
@@ -496,10 +464,10 @@ export function createLeaderboardService(options: ServiceOptions) {
     /** One public list. The view requests neighbours only if it needs them. */
     async board({ period, sort, scope = 'all', offset = 0, limit, refresh = false, includeRank = false, following = [] }: BoardQuery) {
       const base = { period: String(period), sort: String(sort), ...(refresh ? { refresh: '1' } : {}) };
-      const read = (path: string, query: Record<string, string>, extras = '', socketOnly = false) => {
+      const read = (path: string, query: Record<string, string>, extras = '') => {
         const address = `${path}?${new URLSearchParams({ ...base, ...query })}`;
         const load = () => leaderboardRead.readBoard(address, extras, AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-          (url, signal) => call(socketOnly ? address : url, { authorized: false, signal, socketPath: url }));
+          (url, signal) => call(url, { authorized: false, signal }));
         const request = session + ':' + address + extras;
         const queued = queuedBoards.get(request);
         if (queued) return queued;
@@ -522,12 +490,9 @@ export function createLeaderboardService(options: ServiceOptions) {
           throw error;
         });
       }
-      // Only HTTP benefits from the shared first-page cache. On a private
-      // connection include the off-page rank in the same D1 read.
-      const socketOnly = Boolean(desktop && !member?.paused && !includeRank && !refresh && offset === 0 && !limit);
-      const id = (includeRank || socketOnly) && key && status().id;
+      const id = includeRank && key && status().id;
       const extras = (id ? `&around=${id}` : '') + (limit === 100 ? '&limit=100' : '');
-      return read('/v1/board', { offset: String(offset) }, extras, socketOnly);
+      return read('/v1/board', { offset: String(offset) }, extras);
     },
 
     person: (id: number, refresh = false) => call(`/v1/profiles/${id}${refresh ? '?refresh=1' : ''}`, { authorized: false }),
@@ -595,7 +560,6 @@ export function createLeaderboardService(options: ServiceOptions) {
         if (key) credentials.remove();
         options.writeState(joinedAs);
         credentials.write(next);
-        desktop?.disconnect();
         session += 1;
         key = next;
         member = joinedAs;
@@ -631,7 +595,6 @@ export function createLeaderboardService(options: ServiceOptions) {
 
     setPaused(paused: boolean) {
       if (!member) return status();
-      if (paused) desktop?.disconnect();
       member = { ...member, paused };
       options.writeState(member);
       dirty = true;

@@ -3,7 +3,7 @@ import { handleMe } from './account.js';
 import { accountPage, exchangeCode, gitHubCallback, joinedPage, loginPage, requireKey, signOut, webSignIn } from './auth.js';
 import { BOARD_FORMAT, PUBLIC_TAG, rebuildBoards } from './boards.js';
 import { deskPage } from './desk.js';
-import { HttpError, bearer, errorResponse, json, networkOf, sha256 } from './http.js';
+import { HttpError, errorResponse, json, networkOf } from './http.js';
 import { reportHeld } from './notify.js';
 import { loadPrices, modelNames, updatePrices } from './prices.js';
 import { getBoard, getMix, getPeople, getPerson, githubProfile, search } from './public.js';
@@ -36,7 +36,7 @@ function publicCache(started, builtAt, interval = 60_000, toolsBuiltAt) {
 // The daily one of the two schedules in wrangler.toml.
 const PRICE_CRON = '40 19 * * *';
 
-const signedIn = (handler) => async (call) => json(200, await handler(call, await requireKey(call.request, call.env.LEADERBOARD, call.now, call.sessionHash)));
+const signedIn = (handler) => async (call) => json(200, await handler(call, await requireKey(call.request, call.env.LEADERBOARD, call.now)));
 const publicRead = (handler) => async ({ url, env, now, part }) => {
   const result = await handler(url, env.LEADERBOARD, now, part);
   // Two readers can return on either side of a rebuild in the same minute.
@@ -81,26 +81,12 @@ const ROUTES = [
   })]
 ];
 
-async function route(request, env, ctx, now, sessionHash) {
+async function route(request, env, ctx, now) {
   if (request.method === 'OPTIONS') return json(200, {});
   const url = new URL(request.url);
   if (env.SITE_URL && url.origin === new URL(env.SITE_URL).origin) {
     if (request.method !== 'GET' && request.method !== 'HEAD') throw new HttpError(405, 'method_not_allowed', { allow: 'GET, HEAD' });
     return profilePage(url, env, now, () => publicCache(now), request.method);
-  }
-  if (url.pathname === '/v1/session' && request.method === 'GET' && env.SESSIONS
-    && request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
-    // Upgrading must not activate a pending device choice. Only the internal
-    // stub receives the digest. Never copy client headers onto that request.
-    const key = bearer(request);
-    if (!key || key.length > 256) throw new HttpError(401, 'signed_out');
-    const hash = await sha256(key);
-    if (!await env.LEADERBOARD.prepare('SELECT 1 FROM keys WHERE hash = ?').bind(hash).first()) {
-      throw new HttpError(401, 'signed_out');
-    }
-    return env.SESSIONS.getByName('desktop').fetch('https://desktop.invalid/', {
-      headers: { upgrade: 'websocket', 'x-key-hash': hash, 'x-network': await sha256(networkOf(request)) }
-    });
   }
   // Non-website handlers (including sign-in) continue to handle HEAD as GET.
   if (request.method === 'HEAD') request = new Request(request, { method: 'GET' });
@@ -109,60 +95,22 @@ async function route(request, env, ctx, now, sessionHash) {
   if (!methods.split(' ').includes(request.method)) {
     throw new HttpError(405, 'method_not_allowed', { allow: methods.replace('GET', 'GET HEAD').replaceAll(' ', ', ') });
   }
-  return handle({ request, env, ctx, now, url, sessionHash, part: address.exec(url.pathname)[1] });
+  return handle({ request, env, ctx, now, url, part: address.exec(url.pathname)[1] });
 }
 
-async function answer(request, env, ctx, connection) {
+// Slows floods before they reach the database. Absent in tests.
+async function withinLimit(request, env) {
+  if (!env.LIMITER) return true;
+  const { success } = await env.LIMITER.limit({ key: networkOf(request) });
+  return success;
+}
+
+async function answer(request, env, ctx) {
   try {
-    if (env.LIMITER) {
-      // Use the same key over both transports without retaining IP addresses.
-      const key = connection?.network ?? await sha256(networkOf(request));
-      if (!(await env.LIMITER.limit({ key })).success) throw new HttpError(429, 'too_often', { retryAfter: 60 });
-    }
-    return await route(request, env, ctx, Date.now(), connection?.hash);
+    if (!await withinLimit(request, env)) throw new HttpError(429, 'too_often', { retryAfter: 60 });
+    return await route(request, env, ctx, Date.now());
   } catch (error) {
     return errorResponse(error);
-  }
-}
-
-// The object only multiplexes desktop requests. D1 owns membership, usage and
-// ranks. Reuse the HTTP handlers, including rate limits and key revocation.
-const READ = /^\/v1\/(?:board|people|profiles\/[1-9]\d*)(?:\?[^#\s]*)?$/;
-export class DesktopSessions {
-  constructor(ctx, env) {
-    this.ctx = ctx;
-    this.env = env;
-  }
-
-  fetch(request) {
-    const [client, server] = Object.values(new globalThis.WebSocketPair());
-    this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ hash: request.headers.get('x-key-hash'), network: request.headers.get('x-network') });
-    return new Response(null, { status: 101, webSocket: client });
-  }
-
-  async webSocketMessage(socket, frame) {
-    if (typeof frame !== 'string' || frame.length > 512 * 1024) return socket.close(1009, 'frame too large');
-    let message;
-    try { message = JSON.parse(frame); } catch { return socket.close(1007, 'invalid JSON'); }
-    const { seq, path, body } = message ?? {};
-    const upload = path === '/v1/usage';
-    if (!Number.isSafeInteger(seq) || typeof path !== 'string' || path.length > 8192
-      || (!upload && path !== '/v1/me' && !READ.test(path)) || message.key !== undefined
-      || (upload ? typeof body !== 'string' : body !== undefined)) return socket.close(1008, 'invalid request');
-
-    const request = new Request('https://desktop.invalid' + path, { method: upload ? 'POST' : 'GET', body });
-    const response = await answer(request, this.env, this.ctx, socket.deserializeAttachment());
-    const text = await response.text();
-    if (socket.readyState === 1) socket.send(JSON.stringify({
-      seq, status: response.status, text,
-      control: response.headers.get('cache-control'), retry: response.headers.get('retry-after')
-    }));
-  }
-
-  webSocketClose(socket, code, reason) {
-    if (code === 1005) socket.close();
-    else if (code !== 1006) socket.close(code, reason);
   }
 }
 
