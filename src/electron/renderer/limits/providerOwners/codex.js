@@ -12,6 +12,7 @@
  let accountList;
  // Host exposes named capabilities, never the application state object.
  const { document, window, setAccountGroupExpanded, accountShellApi, t, isSettingsSurfaceVisible, renderSettingsSummaries, refreshStats, copyToClipboard } = host;
+ const automaticAccounts = typeof module === 'object' && module.exports ? require('../automaticAccountList') : window.TokenMonitorAutomaticAccountList;
  const state = {codexSignInBusy: host.initial.codexSignInBusy, codexLoginStatus: host.initial.codexLoginStatus, codexWorkspaceChoices: host.initial.codexWorkspaceChoices, codexWorkspaceId: host.initial.codexWorkspaceId, codexLoginUrl: host.initial.codexLoginUrl, codexLoginOutput: host.initial.codexLoginOutput, codexAccountError: host.initial.codexAccountError, codexSignInFlowId: host.initial.codexSignInFlowId, codexAccountExpanded: host.initial.codexAccountExpanded};
  Object.defineProperty(state, 'settings', { get: host.getSettings });
 function setCodexAccountExpanded(expanded) {
@@ -60,18 +61,21 @@ function renderCodexAccounts() {
 
   const accounts = state.settings?.codexManagedAccounts || [];
   if (!accountList) accountList = window.TokenMonitorLegacyAccountList.create({
-      sourceLabel: (_account, reading) => {
-        const source = reading?.source === 'rpc' ? reading.sourceDetail : reading?.source;
+      sourceLabel: (account, reading) => {
+        const quota = account.observation || reading;
+        const source = quota?.source === 'rpc' ? quota.sourceDetail : quota?.source;
         return t(`settings.limits.sources.${source === 'app' ? 'desktop' : source === 'cli' ? 'cli' : 'oauth'}`);
       },
       editor: { retryAvailable: () => Boolean(state.codexAccountError) && !state.codexWorkspaceChoices.length, isOpen: () => state.codexSignInBusy || state.codexWorkspaceChoices.length > 0 || Boolean(state.codexAccountError), allowBusyCancel: true, nodes: ['codexAccountDescription', 'codexLoginStatus', 'codexWorkspaceSelection', 'codexLoginUrlActions', 'codexLoginDetails', 'codexAccountErrorMessage'], cancel: () => { if (state.codexSignInBusy) document.getElementById('codexCancelLoginButton')?.click(); else { state.codexAccountError = ''; state.codexLoginStatus = ''; renderCodexLoginStatus(); renderCodexAccounts(); } } },
     document, provider: 'codex', label: host.providerLabel || 'Codex', add: startCodexLogin, container: listEl, t, bridge: window.tokenMonitor,
     getContext: host.getAccountContext, preserveScroll: host.preserveScroll,
+    accountsWithObservations: codexAccountsWithObservations,
     inlineAction: (account, name) => {
       if (isActiveAccount(account)) return { current: true, label: t('settings.codex.currentAccount') };
-      if (account.source === 'remote' || !account.enabled || !window.tokenMonitor.codex.switchSystemAccount) return null;
+      if (account.source === 'remote' || account.source === 'automatic' || !(account.managedEnabled ?? account.enabled)
+        || !window.tokenMonitor.codex.switchSystemAccount) return null;
       const pending = host.accountControl.stateSignature()[0] === account.id;
-      const label = t(pending ? 'limits.codex.switching' : 'limits.codex.switchAccount');
+      const label = t(pending ? 'limits.account.switching' : 'limits.account.switchAccount');
       return { label, ariaLabel: `${label} · ${name}`, pending, run: () => host.accountControl.switchTo(account.id) };
     },
     setTooltip: host.setDetailTooltip && ((element, entries) => host.setDetailTooltip(element, entries, { centered: true })),
@@ -94,6 +98,21 @@ function renderCodexAccounts() {
     errorText: host.accountControl.stateSignature()[2]
   });
   renderSettingsSummaries();
+}
+
+function codexAccountsWithObservations(saved, localDeviceId) {
+  const live = host.strictLocalProviderStatuses('codex').filter(row => row.sourceDetail !== 'managed'
+    && row.status !== 'notConfigured' && !row.removed);
+  const automatic = automaticAccounts.accountsFromReadings('codex', live, {
+    represented: saved, localDeviceId, label: host.providerLabel || 'Codex'
+  });
+  return [...saved.map(account => {
+    if (account.enabled !== false) return account;
+    // Pausing a saved login leaves the independently signed-in system account live.
+    const observation = window.TokenMonitorLegacyAccountList.readingFor(account, live);
+    if (observation?.status !== 'ok' || observation.stale) return account;
+    return { ...account, enabled: true, managedEnabled: false, observation };
+  }), ...automatic];
 }
 
 function isActiveAccount(account) {

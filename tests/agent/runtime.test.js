@@ -84,6 +84,8 @@ test('agent once waits for the initial Amp import before uploading usage', { tim
     onRuntime: instance => { runtime = instance; },
     usageOptions: {
       clients: 'amp', deviceId: 'amp-once', allTimeSince: '2020-01-01', historyEnabled: false,
+      // As the one-shot agent does: the anchor lives in the real data folder, shared with the desktop app.
+      anchorPersistenceEnabled: false,
       async runAmpSync() {
         started.resolve();
         await release.promise;

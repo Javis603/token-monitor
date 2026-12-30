@@ -178,7 +178,7 @@
               // here rather than read off the wire.
               remainingPercent: credits
                 ? balanceDisplay.creditsMeterPercent(account, window, {
-                  inferBalance: (providerId !== 'ollama' && providerId !== 'codex') || window.showMeter !== false,
+                  inferBalance: (providerId !== 'ollama' && providerId !== 'codex' && providerId !== 'vercel') || window.showMeter !== false,
                   respectDisplay: true
                 })
                 : remainingPercent(window),

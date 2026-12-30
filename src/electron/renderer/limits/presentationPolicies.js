@@ -55,6 +55,7 @@ module.exports = {
   'trae': require('../providers/trae/presentation'),
   'trustedrouter': require('../providers/trustedrouter/presentation'),
   'typesafe': require('../providers/typesafe/presentation'),
+  'vercel': require('../providers/vercel/presentation'),
   'volcengine': require('../providers/volcengine/presentation'),
   'workbuddy': require('../providers/workbuddy/presentation'),
   'zai': require('../providers/zai/presentation'),

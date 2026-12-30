@@ -19,6 +19,7 @@ const { LIMIT_PROVIDER_SETTING_KEYS, limitsConfigFromSettings, classifySettingsC
 const { LIMIT_PROVIDER_IDS } = require('../../src/shared/limits/providers');
 const { isAllowedVerificationUrl } = require('../../src/shared/providers/copilot/deviceFlow');
 const { isAllowedCodexLoginUrl } = require('../../src/shared/providers/codex/login');
+const { isAllowedAntigravityLoginUrl } = require('../../src/electron/providers/antigravity/cliLogin');
 const { SERVICE_STATUS_PROVIDERS } = require('../../src/electron/serviceStatus');
 const { limitProviderUrlAllowed } = require('../../src/shared/limits/accounts');
 const { LIMIT_PROVIDER_REGISTRY, LIMIT_PROVIDER_FETCHERS } = require('../../src/shared/limits/registry');
@@ -147,6 +148,9 @@ test('CREDENTIAL_SETTING_PATHS is exactly this set (the store is default-deny)',
     opendesignCookie: ['providers', 'opendesign', 'cookie'],
     opendesignAccountSlots: ['providers', 'opendesign', 'accountSlots'],
     opendesignDefaultAccountIdentity: ['providers', 'opendesign', 'defaultAccountIdentity'],
+    vercelApiKey: ['providers', 'vercel', 'apiKey'],
+    vercelAccountSlots: ['providers', 'vercel', 'accountSlots'],
+    vercelDefaultAccountIdentity: ['providers', 'vercel', 'defaultAccountIdentity'],
     manusAccountSlots: ['providers', 'manus', 'accountSlots'],
     manusDefaultAccountIdentity: ['providers', 'manus', 'defaultAccountIdentity'],
     manusAmbientAccounts: ['providers', 'manus', 'ambientAccounts'],
@@ -267,6 +271,7 @@ test('LIMIT_PROVIDER_SETTING_KEYS is exactly this set (drives per-provider refre
     ollama: ['ollamaApiKey', 'ollamaCookie', 'ollamaAccountSlots'],
     trae: ['traeCookie', 'traeAccessToken', 'traeDeviceId', 'traeAccountSlots'],
     alibaba: ['alibabaCookie', 'alibabaVariant', 'alibabaAccountSlots'],
+    vercel: ['vercelApiKey', 'vercelAccountSlots'],
     thirdparty: ['thirdPartyProfiles']
   });
   for (const provider of Object.keys(LIMIT_PROVIDER_SETTING_KEYS)) {
@@ -373,7 +378,8 @@ test('settings:update normalizes provider fields and strips separately managed a
     'volcengineAgentSecretAccessKey', 'volcengineAgentRegion', 'qoderCookie', 'qoderSite',
     'devinBearerToken', 'devinOrganization', 'alibabaCookie', 'alibabaVariant',
     'traeCookie', 'traeAccessToken', 'traeDeviceId', 'zedCookie', 'typesafeCookie', 'stepfunToken',
-    'geminiCookie', 'geminiAccountIndex', 'mistralCookie', 'commandcodeCookie', 'kimiApiKey', 'kimiWebAccessToken', 'ollamaApiKey', 'ollamaCookie', 'notionCookie', 'notionWorkspaceId', 'manusSessionToken', 'harkCookie', 'museWebCookie', 'opendesignCookie'
+    'geminiCookie', 'geminiAccountIndex', 'mistralCookie', 'commandcodeCookie', 'kimiApiKey', 'kimiWebAccessToken', 'ollamaApiKey', 'ollamaCookie', 'notionCookie', 'notionWorkspaceId', 'manusSessionToken', 'harkCookie', 'museWebCookie', 'opendesignCookie',
+    'vercelApiKey'
   ].sort());
   for (const key of normalizedKeys) {
     const value = key === 'claudeWebCookie' ? 'sessionKey=sk-ant-test'
@@ -437,6 +443,7 @@ test('the external URL allowlist admits exactly the provider consoles it should'
       process: { env: {} },
       isAllowedVerificationUrl,
       isAllowedCodexLoginUrl,
+      isAllowedAntigravityLoginUrl,
       limitProviderUrlAllowed,
       STATUS_PAGE_HOSTS: evalTopLevel(mainSource, 'const STATUS_PAGE_HOSTS = ', '\nconst diagnosticJournal', { URL, SERVICE_STATUS_PROVIDERS })
     }
@@ -480,6 +487,7 @@ test('the external URL allowlist admits exactly the provider consoles it should'
     'https://bailian.console.aliyun.com/cn-beijing',
     'https://modelstudio.console.alibabacloud.com/ap-southeast-1',
     'https://codex-resets.com/',
+    'https://accounts.google.com/o/oauth2/auth?client_id=x',
     'https://status.claude.com/',
     'https://status.openai.com/',
     'https://status.cursor.com/',
@@ -517,6 +525,8 @@ test('the external URL allowlist admits exactly the provider consoles it should'
   assert.deepEqual(cursorUrls, ['https://cursor.com']);
 
   const denied = [
+    'https://accounts.google.com/',
+    'https://accounts.google.com.evil.example/o/oauth2/auth',
     'https://claude.ai/',
     'https://claude.ai/login',
     'https://cursor.com/other',

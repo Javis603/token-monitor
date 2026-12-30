@@ -69,6 +69,7 @@ test('tray and signal quit flush Dashboard bounds, plugins and quota history bef
     dashboardWindow: {},
     persistDashboardWindowBounds(win) { assert.equal(win, context.dashboardWindow); events.push('bounds'); },
     pluginRuntime: { dispose() { events.push('flush'); } },
+    antigravityCliAccountsOwner: { cancelLogin() { events.push('cli-login-cancel'); } },
     cancelMainWindowHibernate() {}, stopPersistBoundsTimer() {}, stopLocalCollector() {}, stopStatsStream() {}, stopHostStats() {},
     stopSyncCollector() {}, stopIcloudRuntime() {}, terminateUsageHostSubprocesses() {},
     syncStatsPublication: { cancel() {} }, macWidgetSnapshotController: null, macWidgetDemand: null,
@@ -79,7 +80,7 @@ test('tray and signal quit flush Dashboard bounds, plugins and quota history bef
   vm.runInNewContext(main.slice(main.indexOf('function stopAll()'), main.indexOf('\nlet quitRequested')) + '\n'
     + main.slice(main.indexOf('function performQuit()'), main.indexOf('// Write the export file set')), context);
   context.requestAppQuit();
-  assert.deepEqual(events, ['invites', 'flush', 'bounds', 'quota-close', 'space-release', 'exit']);
+  assert.deepEqual(events, ['invites', 'flush', 'cli-login-cancel', 'bounds', 'quota-close', 'space-release', 'exit']);
 });
 
 test('a failing plugin teardown cannot skip the host shutdown that follows it', () => {
@@ -109,7 +110,9 @@ test('an aborted updater handoff can reopen quota history after draining the pri
     limitsHistoryController: { dispose() { events.push('preview-close'); }, refresh() {} },
     app: { getPath: () => directory, on: (_event, callback) => { beforeQuit = callback; } },
     console, quitRequested: false, skipForcedQuit: false, idleHeapCollector: null, cancelMainWindowHibernate() {},
+    leaderboard: { disconnect() { events.push('disconnect'); } },
     widgetInvites: { flushPending() { events.push('invites'); return true; } },
+    antigravityCliAccountsOwner: { cancelLogin() { events.push('cli-login-cancel'); } },
     cancelAntigravityManagedAccountLogin() {}, workbuddyManagedAccountService: null, cursorAccountsOwner: null,
     resetMacWidgetReloadThrottle() {}, rateRefreshTimer: null, appUpdateBackgroundTimer: null,
     clearInterval() {}, stopTaskbarZOrderKeeper() {}, unregisterWindowToggleShortcut() {},
@@ -141,7 +144,7 @@ test('an aborted updater handoff can reopen quota history after draining the pri
   });
   assert.equal(guard.request(), true);
   beforeQuit();
-  assert.deepEqual(events, ['invites', 'preview-close', 'history-drain', 'session-expiry-cancel', 'notch-dispose', 'space-release']);
+  assert.deepEqual(events, ['disconnect', 'invites', 'preview-close', 'history-drain', 'cli-login-cancel', 'session-expiry-cancel', 'notch-dispose', 'space-release']);
   assert.equal(guard.abort(), true);
   const recovered = context.getLimitsHistoryStore();
   assert.notEqual(recovered, previous, 'an aborted update cannot retain the permanently closed store');

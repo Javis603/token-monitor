@@ -92,11 +92,11 @@ function rankingFixture(fetch, id = 0, signals = AbortSignal) {
     ({ loadList, fetchNearby, refreshBoard, document, top: () => scrollY, painted: () => paintedRows,
       select(period) { state = { ...state, period }; },
       scrollToTop() { state.offset = 0; scrollY = 0; document.dispatchEvent(new Event("scroll")); },
-      current: () => lists.get(listKey()) })`
+      current: () => lists.get(listKey()), totals: () => scopeTotals() || lists.get(listKey(everyone())) })`
   ].join("\n"), {
     view: { ...view, visiblePages: () => state.offsets ?? [state.offset || 0] }, state, byId: () => null, document: Object.assign(new EventTarget(), { hidden: false, defaultView: new EventTarget() }), scrollY: 500, me: () => id,
     FRESH_MS: 60000, MIX_FRESH_MS: 300000, PAGE_SIZE: 50, SCOPES: ["all", "near", "following"], following: () => [2, 3],
-    leaderboardRead, AbortController, AbortSignal: signals, LEADERBOARD_API: "https://example.org", Date, Event, clearTimeout, setTimeout, paintTotals() {}, paintPin() {},
+    leaderboardRead, AbortController, AbortSignal: signals, LEADERBOARD_API: "https://example.org", Date, Event, clearTimeout, setTimeout, paintTotals() {}, paintPin() {}, paintAccount() {},
     fetch: (url, options) => {
       if (!url.includes("/tools?")) return fetch(new URL(url).searchParams, options?.signal);
       toolsReads.push(url);
@@ -351,6 +351,49 @@ test("a return finishing on another selection still checks the visible list afte
   assert.equal(reads, 3);
 });
 
+test("website replay restores focus only when the focused list control is about to disappear", () => {
+  const document = { activeElement: null };
+  const launch = { setAttribute() {}, focus() { document.activeElement = this; } };
+  const nodes = { lbReplay: launch, lbHead: {}, lbRows: {} };
+  const byId = id => nodes[id];
+  for (const node of [nodes.lbHead, nodes.lbRows]) node.contains = el => el?.parent === node;
+  let reveal;
+  const paint = runInNewContext(script.slice(script.indexOf("let replay;"), script.indexOf("function paintRows()")) + "paintReplay", {
+    listKey: () => "all", state: { period: "month", sort: "tokens" },
+    view: { ...view, openReplay(...args) { reveal = args.at(-1).beforeReveal; } },
+    document, byId, hasTrend: () => true, locale: () => "en", me: () => 0, app: key => key, tokens: String, cost: String
+  });
+  paint({ rows: [{ id: 1 }] });
+  launch.onclick();
+  for (const parent of [nodes.lbHead, nodes.lbRows]) {
+    document.activeElement = { parent };
+    reveal();
+    assert.equal(document.activeElement, launch);
+  }
+  const search = {};
+  document.activeElement = search;
+  reveal();
+  assert.equal(document.activeElement, search);
+});
+
+test("website replay skips unloaded places and hides when no people are loaded", () => {
+  const launch = { setAttribute() {} };
+  const list = { rows: Array.from({ length: 50 }, (_, i) => ({ placeholder: true, rank: i + 1 })) };
+  const selected = [];
+  const paint = runInNewContext(script.slice(script.indexOf("let replay;"), script.indexOf("function paintRows()")) + "paintReplay", {
+    listKey: () => "all", state: { period: "month", sort: "tokens" },
+    view: { ...view, openReplay: (_, ids) => selected.push(...ids) },
+    byId: () => launch, hasTrend: () => true, locale: () => "en", me: () => 0, app: key => key, tokens: String, cost: String
+  });
+  paint(list);
+  assert.equal(launch.hidden, true);
+  list.rows.push(...Array.from({ length: 60 }, (_, i) => ({ id: 51 + i })));
+  paint(list);
+  assert.equal(launch.hidden, false);
+  launch.onclick();
+  assert.deepEqual(selected, Array.from({ length: 50 }, (_, i) => 51 + i));
+});
+
 test("an open website list refreshes only the current block and fills gaps on scroll", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
   let version = 1;
@@ -404,6 +447,137 @@ test("the website shares cold pages, bundles the pin on return and supports olde
     assert.equal(queries[2].get("around"), "90");
     assert.equal(queries.length, bundled ? 3 : 4);
     assert.equal(api.toolsReads.length, bundled ? 0 : 2);
+    api.document.hidden = true;
+    api.document.dispatchEvent(new Event("visibilitychange"));
+  }
+});
+
+test("the totals above Following can share one read even before opening All", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  for (const supported of [true, false]) {
+    const queries = [];
+    const api = rankingFixture(query => {
+      queries.push(query);
+      const toolMix = { builtAt: Date.now(), rows: [{ name: "codex", tokens: 90 }] };
+      return Response.json({ version: 1, builtAt: Date.now(), people: 1, rows: [{ id: 2 }],
+        ...(supported && query.has("tools") && { toolMix }) });
+    });
+    api.state.scope = "following";
+    api.refreshBoard();
+    await settle();
+    assert.deepEqual(queries.map(q => [q.get("ids"), q.get("tools")]), [["2,3", null], [null, "1"]]);
+    assert.equal(api.toolsReads.length, supported ? 0 : 1);
+    api.state.scope = "all";
+    api.refreshBoard();
+    await settle();
+    assert.equal(queries.length, 2);
+    assert.equal(api.toolsReads.length, supported ? 0 : 1);
+    api.document.hidden = true;
+    api.document.dispatchEvent(new Event("visibilitychange"));
+  }
+});
+
+test("a retried first block keeps its bundled tool totals when the second block was newer", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  const reads = [];
+  const api = rankingFixture(query => {
+    const offset = Number(query.get("offset"));
+    const version = offset || query.has("refresh") ? 2 : 1;
+    reads.push([offset, version, query.has("tools")]);
+    return Response.json({ version, builtAt: Date.now(), people: 100, rows: [{ id: offset + 1, rank: offset + 1 }],
+      ...(query.has("tools") && { servedAt: Date.now(), toolMix: { builtAt: Date.now(), rows: [] } }) });
+  });
+  api.state.offsets = [0, 50];
+  await api.loadList();
+  await settle();
+  assert.deepEqual(reads, [[0, 1, true], [50, 2, false], [0, 2, true]]);
+  assert.equal(api.current().version, 2);
+  assert.equal(api.toolsReads.length, 0);
+});
+
+test("Nearby and Following refresh their own totals without reading All again", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  for (const scope of ["near", "following"]) {
+    const reads = [];
+    let version = 1;
+    const api = rankingFixture(query => {
+      const kind = query.has("near") ? "near" : query.has("ids") ? "following" : "all";
+      reads.push(kind);
+      return Response.json({ version, builtAt: Date.now(), people: 100, tokens: version * 10, cost: 0,
+        rows: [{ id: kind === "all" ? 1 : 2 }], toolMix: { builtAt: Date.now(), rows: [] } });
+    }, scope === "near" ? 2 : 0);
+    api.state.scope = scope;
+    api.refreshBoard();
+    await settle();
+    assert.deepEqual(reads, [scope, "all"]);
+    version++;
+    t.mock.timers.tick(61000);
+    api.refreshBoard();
+    await settle();
+    assert.deepEqual(reads, [scope, "all", scope]);
+    assert.equal(api.totals().tokens, 20);
+    assert.equal(api.toolsReads.length, 0);
+    api.state.scope = "all";
+    api.refreshBoard();
+    await settle();
+    assert.equal(reads.at(-1), "all");
+    assert.equal(api.current().rows[0].id, 1);
+    api.document.hidden = true;
+    api.document.dispatchEvent(new Event("visibilitychange"));
+  }
+});
+
+test("a pending Nearby refresh that loses its totals falls back to All once", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  const pending = Promise.withResolvers();
+  const reads = [];
+  let version = 1;
+  const api = rankingFixture(query => {
+    if (!query.has("period")) return Response.json({ id: 2 });
+    const near = query.has("near");
+    reads.push(near ? "near" : "all");
+    if (near && version === 2) return pending.promise;
+    return Response.json({ version, builtAt: Date.now(), people: 1, tokens: version * 10, cost: 1,
+      rows: [{ id: 2, rank: 1 }], toolMix: { builtAt: Date.now(), rows: [] } });
+  }, 2);
+  api.state.scope = "near";
+  api.refreshBoard();
+  await settle();
+  t.mock.timers.tick(61000);
+  version++;
+  const reading = api.loadList();
+  api.refreshBoard();
+  await settle();
+  assert.deepEqual(reads, ["near", "all", "near"]);
+  pending.resolve(Response.json({ error: "not_ranked", version, builtAt: Date.now(), people: 1 }, { status: 404 }));
+  await reading;
+  await settle();
+  assert.deepEqual(reads, ["near", "all", "near", "all"]);
+  assert.equal(api.totals().tokens, 20);
+  assert.deepEqual(Array.from(api.current().rows), []);
+  api.document.hidden = true;
+  api.document.dispatchEvent(new Event("visibilitychange"));
+});
+
+test("a failed or incomplete scope refresh falls back to the public totals", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  for (const fail of [true, false]) {
+    let version = 1;
+    const api = rankingFixture(query => {
+      if (version === 2 && query.has("ids")) {
+        if (fail) throw new Error("offline");
+        return Response.json({ version, builtAt: Date.now(), people: 1, rows: [] });
+      }
+      return Response.json({ version, builtAt: Date.now(), people: 1, tokens: version * 10, cost: 1, rows: [] });
+    });
+    api.state.scope = "following";
+    api.refreshBoard();
+    await settle();
+    version++;
+    t.mock.timers.tick(61000);
+    api.refreshBoard();
+    await settle();
+    assert.equal(api.totals().tokens, 20);
     api.document.hidden = true;
     api.document.dispatchEvent(new Event("visibilitychange"));
   }
@@ -546,7 +720,7 @@ test("a same-version response without a neighbourhood cannot renew a previous on
     const me = { id: 111, rank: 111 };
     const rows = query.has("near") ? [me] : [{ id: Number(query.get("offset")) + 1 }];
     return Response.json({ version: 1, people: 130, builtAt: 1000000, rows,
-      ...(query.has("around") && { around: { id: 111, version: 1, rows: [{ id: 110 }, me] } }) });
+      ...(query.has("refresh") && query.has("around") && { around: { id: 111, version: 1, rows: [{ id: 110 }, me] } }) });
   }, 111);
   await api.loadList({ force: true });
   assert.equal(api.current().around.id, 111);
@@ -578,6 +752,47 @@ test("the website shares the first page and bundles the deep pin without adding 
   assert.deepEqual(queries.map(q => q.get("around")), [null, null, null, null, null, "10"]);
   assert.equal(queries.at(-1).get("offset"), "200");
   assert.equal(api.current().version, 2);
+});
+
+test("a forced refresh spanning ranks 50 and 51 loads both blocks and the pin once", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  const reads = [];
+  const api = rankingFixture(query => {
+    reads.push([query.get("offset"), query.get("limit"), query.get("around"), query.get("near")]);
+    const start = Number(query.get("offset"));
+    const limit = Number(query.get("limit")) || 50;
+    const rows = Array.from({ length: limit }, (_, i) => ({ id: start + i + 1, rank: start + i + 1 }));
+    const around = query.has("around") ? { id: 120, version: 2, rows: [{ id: 120, rank: 120 }] } : undefined;
+    return Response.json({ version: 2, people: 120, builtAt: Date.now(), rows, around, limit });
+  }, 120);
+  api.state.offsets = [0, 50];
+  await api.loadList({ force: true });
+  await settle();
+  assert.deepEqual(reads, [["0", "100", "120", null]]);
+  assert.equal(api.current().pages.get(0).at(-1).rank, 50);
+  assert.equal(api.current().pages.get(50)[0].rank, 51);
+  assert.equal(api.current().around.rows[0].rank, 120);
+});
+
+for (const paired of [true, false]) test(`deep blocks preserve their ranks across a hidden row (paired ${paired})`, async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  const reads = [];
+  const api = rankingFixture(query => {
+    const start = Number(query.get("offset"));
+    reads.push([start, query.get("limit"), query.get("around")]);
+    const limit = paired ? Number(query.get("limit")) : undefined;
+    const rows = Array.from({ length: limit ?? 50 }, (_, i) => ({ id: start + i + 1, rank: start + i + 1 }))
+      .filter(row => row.rank !== 175);
+    const around = query.has("around") ? { id: 8, version: 2, rows: [{ id: 8, rank: 8 }] } : undefined;
+    return Response.json({ version: 2, people: 300, builtAt: Date.now(), rows, around, limit });
+  }, 8);
+  api.state.offsets = [150, 200];
+  await api.loadList({ force: true });
+  await settle();
+  assert.deepEqual(reads, paired ? [[150, "100", "8"]] : [[150, "100", "8"], [200, null, null]]);
+  assert.equal(api.current().pages.get(150).at(-1).rank, 200);
+  assert.equal(api.current().pages.get(200)[0].rank, 201);
+  assert.equal(api.current().around.rows[0].rank, 8);
 });
 
 test("a partial website refresh hides old rows only when another block proves a newer publication", async () => {

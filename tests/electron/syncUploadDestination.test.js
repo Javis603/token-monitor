@@ -112,7 +112,7 @@ test('the main-process persistence adapter rolls back failed sync state writes',
     createSyncContentRuntime: value => { dependencies = value; return {}; },
     settingsPath: '/unused/settings.json', persistedSettingsSnapshot: original,
     stripCredentialSettings: value => value, cloneSettingsSnapshot: value => structuredClone(value),
-    writePrivateJsonAtomic: () => { if (failure) throw new Error('disk full'); }
+    writeSettingsJsonAtomic: () => { if (failure) throw new Error('disk full'); }
   });
   vm.runInContext(source.slice(source.indexOf('async function requestSyncContent('), source.indexOf("const { createAccountPresentationSync }")) + source.slice(start, end), sandbox);
   sandbox.getSyncContentRuntime();
@@ -219,7 +219,7 @@ for (const failure of ['cleanup', 'preferences', 'bind']) test(`host ${failure} 
   const originalState = { identity: 'old', enabled: { sessionTitles: true }, pendingTitleCleanup: [] };
   const sandbox = vm.createContext({
     settings: { hubMode: 'host', hubHostPort: 17321, hubHostSecret: '', syncContentState: originalState },
-    embeddedHub: null, embeddedHubError: null, createSourceLifecycle: require('../../src/electron/sourceLifecycle.mts').createSourceLifecycle,
+    embeddedHub: null, embeddedHubError: null, leaderboard: null, createSourceLifecycle: require('../../src/electron/sourceLifecycle.mts').createSourceLifecycle,
     startIcloudCollector() {}, getAccountPresentationSync: () => ({ refresh() {} }), hubModeGeneration: 0,
     console: { log: () => {} }, normalizeHubPort: value => value, URL,
     normalizeSyncContentState: value => structuredClone(value), generateHubSecret: () => 'generated-secret',
