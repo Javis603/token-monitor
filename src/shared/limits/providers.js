@@ -80,6 +80,8 @@
     { id: 'hark', portableAccountKey: true, label: 'Hark' },
     // Workspace IDs are portable across devices.
     { id: 'opendesign', portableAccountKey: true, label: 'OpenDesign' },
+    // /v1/credits exposes no team id; a configured Gateway key is its account view.
+    { id: 'vercel', portableAccountKey: true, label: 'Vercel' },
     { id: 'thirdparty', portableAccountKey: true, label: 'Third-party APIs' }
   ].map((provider) => Object.freeze({ ...provider })));
 
