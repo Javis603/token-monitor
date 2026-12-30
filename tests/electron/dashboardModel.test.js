@@ -1757,6 +1757,31 @@ test('Dashboard keeps reasoning effort on sessions and their Live Flow endpoints
   }
 });
 
+test('Live Flow counts models across main runs independently of visible subagent branches', () => {
+  const nowMs = Date.now();
+  const run = (sessionId, latestModel, extra) => ({
+    client: 'codex', sessionId, title: sessionId, projectLabel: 'Repo',
+    latestModel, models: { [latestModel]: 100 }, totalTokens: 100, ...extra
+  });
+  for (const idle of [false, true]) {
+    const time = nowMs - (idle ? 3_600_000 : 0);
+    const lastUsedAt = new Date(time).toISOString();
+    const sessions = {
+      'codex:old': run('old', 'earlier', { t3ThreadId: 'thread', lastUsedAt: new Date(time - 30000).toISOString() }),
+      'codex:main': run('main', 'current', { t3ThreadId: 'thread', lastUsedAt }),
+      'codex:child': run('child', 'helper', { parentSessionId: 'main', lastUsedAt, models: { helper: 90, earlier: 10 } })
+    };
+    const { topology } = model.buildScopedOverview({
+      nowMs, periodKey: 'today', stats: { localDeviceId: 'mac', periods: { today: { totalTokens: 300, sessions } } }
+    });
+    const [card] = model.buildTopologyFlowView(topology).endpoints;
+    assert.equal(card.branches, idle ? 0 : 1);
+    assert.equal(card.mainModelLabel, 'current +1');
+    assert.equal(card.modelLabel, 'current +2');
+    assert.equal(card.totalTokens, 300);
+  }
+});
+
 test('buildSessionList folds subagents, background reviews, and Grok Bot runs while preserving Fleet and Topology parity', () => {
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
@@ -3208,7 +3233,9 @@ test('buildTopologyFlowView keeps idle devices and the routes of filled workspac
 
   const parent = ['main', 'app', 'mac', 0, { t3ThreadId: 'main' }];
   const helper = ['help', 'app', 'pc', 60, { t3ThreadId: 'help', t3ParentThreadId: 'main' }];
-  assert.deepEqual(ids(flow([parent, helper], ['mac', 'pc'])), ['mac'], 'a device that only ever helped stays beside its subagents');
+  const helped = flow([parent, helper], ['mac', 'pc']);
+  assert.deepEqual(ids(helped), ['mac', 'pc'], 'a device that only ever helped takes a free place');
+  assert.deepEqual(routes(helped), ['mac->app'], 'without a route, since its work began elsewhere');
   const own = flow([parent, helper, ...busy.slice(1), ['own', 'site', 'pc', 900]], ['mac', 'pc']);
   assert.deepEqual(routes(own), ['mac->app', 'pc->site'], 'and its own work draws its own route only');
 });
@@ -3277,8 +3304,7 @@ test('buildTopologyFlowView keeps its rules on random flows', () => {
     for (const id of hubIds) {
       assert.ok(view.devToHub.some((edge) => edge.to === id) && view.hubToEnd.some((edge) => edge.from === id), at('every workspace is linked on both sides'));
     }
-    const eligible = topology.devices.filter((device) => !device.helperOnly);
-    assert.ok(drawnDevices.size >= Math.min(4, eligible.length), at('four devices'));
+    assert.ok(drawnDevices.size >= Math.min(4, topology.devices.length), at('four devices'));
 
     // Card heights with their gap, as dashboard.css draws them in its 312px frame.
     const height = (cards, full) => cards.reduce((sum, card) => sum + (card.compact ? 34 : full), 0);
@@ -3286,36 +3312,236 @@ test('buildTopologyFlowView keeps its rules on random flows', () => {
     assert.ok(height(view.endpoints, 56) + folds <= 281, at('sessions fit the frame'));
     assert.ok(height(view.hubs, 62) <= 282 && height(view.devices, 62) <= 282, at('workspaces and devices fit the frame'));
     const branches = view.endpoints.filter((ep) => ep.branches > 0).map((ep) => {
-      const frames = new Set(view.subagents.filter((sub) => sub.parentId === ep.id && sub.remoteDevice).map((sub) => sub.remoteDevice.id)).size;
-      return ep.branches * 29 + frames * 31 + (ep.foldedBranches ? 5 : 0) + 7;
+      const subs = view.subagents.filter((sub) => sub.parentId === ep.id);
+      const frames = new Set(subs.filter((sub) => sub.framed && sub.remoteDevice).map((sub) => sub.remoteDevice.id)).size;
+      return subs.reduce((sum, sub) => sum + (sub.compact ? 29 : 45), 0) + frames * 31 + (ep.foldedBranches ? 34 : 0) + 7;
     });
-    assert.ok(branches.reduce((sum, branch) => sum + branch, 0) <= 292, at('subagents fit the frame'));
+    const column = branches.reduce((sum, branch) => sum + branch, 0);
+    assert.ok(column <= 287, at('subagents fit the frame'));
+    const cheapest = Math.min(...view.endpoints.filter((ep) => ep.foldedLive).map((ep) => Math.min(29, ep.foldedLive * 29 - 34)));
+    assert.ok(column + cheapest > 284, at('no name folds while there is room for it'));
     const running = topology.endpoints.filter((ep) => ep.isActive);
-    assert.ok(running.length > 4 || view.endpoints.every((ep) => !ep.isActive || !ep.compact), at('an idle session never shrinks a running one'));
+    const full = view.more.hidden > 0 || view.endpoints.length > 5 ? 4 : 5;
+    assert.ok(running.length > full || view.endpoints.every((ep) => !ep.isActive || !ep.compact), at('an idle session never shrinks a running one'));
     assert.equal(view.more.running, running.filter((ep) => !endpointIds.includes(ep.id)).length, at('folded running sessions are counted'));
 
     const cards = (flow) => ['devices', 'hubs', 'endpoints'].map((column) => flow[column].map((card) => `${card.id}${card.compact ? ' small' : ''}`));
     const opened = model.buildTopologyFlowView(topology, { open: true });
     const idle = (flow) => flow.endpoints.filter((ep) => !ep.isActive).length;
     assert.equal(idle(opened), idle(view), at('opening for running sessions adds no idle one'));
-    if (!view.more.squeezed || !opened.more.expanded) assert.deepEqual(cards(opened), cards(view), at('without the arrow nothing is held back'));
+    const subagents = (flow) => flow.subagents.map((sub) => `${sub.id}${sub.compact ? ' small' : ''}`);
+    if (!view.more.squeezed) {
+      assert.deepEqual(cards(opened), cards(view), at('without the arrow nothing is held back'));
+      assert.deepEqual(subagents(opened), subagents(view), at('without the arrow every subagent is as good as opened'));
+    }
+    assert.ok(view.endpoints.every((ep) => !ep.foldedLive) || view.subagents.every((sub) => sub.isActive), at('finished subagents fold before running ones'));
     const unfolded = model.buildTopologyFlowView(topology, { idleLimit: 12 });
-    if (!unfolded.more.expanded) assert.deepEqual(cards(unfolded), cards(view), at('a flow that counts as closed looks closed'));
-    if (view.summed && !opened.summed) assert.ok(view.more.squeezed, at('the arrow leads to the folded subagents'));
     for (const flow of [opened, unfolded]) {
-      const named = new Set(flow.subagents.map((sub) => sub.id));
-      if (!flow.summed) {
-        assert.ok(flow.endpoints.every((ep) => !ep.foldedLive), at('opened, every running subagent is named'));
-        assert.ok(view.subagents.every((sub) => named.has(sub.id)), at('opening never folds a named subagent'));
-      }
+      const named = new Map(flow.subagents.map((sub) => [sub.id, sub]));
+      assert.ok(view.subagents.every((sub) => named.has(sub.id) && (sub.compact || !named.get(sub.id).compact)), at('opening never folds or shrinks a subagent'));
+      const names = flow.subagents.filter((sub) => sub.isActive).length;
+      assert.ok(names >= 12 || flow.endpoints.every((ep) => !ep.foldedLive), at('opened, twelve running subagents are named'));
       assert.ok(running.every((ep) => flow.endpoints.some((card) => card.id === ep.id && !card.compact)), at('opened, every running session is drawn in full'));
-      assert.equal(flow.devices.length, eligible.length, at('opened, every device is drawn'));
+      assert.equal(flow.devices.length, topology.devices.length, at('opened, every device is drawn'));
       for (const column of ['devices', 'hubs', 'endpoints']) {
         const small = new Set(flow[column].filter((card) => card.compact).map((card) => card.id));
         assert.ok(view[column].every((card) => card.compact || !small.has(card.id)), at(`opening never shrinks a card in ${column}`));
       }
     }
   }
+});
+
+// Draws the same flow over and over, handing each view's places to the next as the Dashboard does.
+function flowDrawer(deviceIds = ['mac', 'pc']) {
+  const now = Date.now();
+  let previous;
+  return (rows, tokPerSec = {}, { sessionsPending, ...options } = {}) => {
+    const sessions = Object.fromEntries(rows.map(([id, state, secondsAgo, { on = 'mac', in: projectLabel = `repo-${id}`, ...extra } = {}]) => [`codex:${id}`, {
+      client: 'codex', sessionId: id, title: id, projectLabel, latestModel: 'm', models: { m: 10 }, totalTokens: 10,
+      turnEnded: state === 'ended', waitingForInput: state === 'waiting',
+      lastUsedAt: new Date(now - (state === 'idle' ? 3_600_000 : 0) - secondsAgo * 1000).toISOString(),
+      sourceDevice: { deviceId: on, name: on }, ...extra
+    }]));
+    const { topology } = model.buildScopedOverview({
+      stats: {
+        localDeviceId: 'mac',
+        devices: deviceIds.map((deviceId) => ({ deviceId, displayName: deviceId, periods: { today: { totalTokens: 10 } } })),
+        periods: { today: { totalTokens: 1000, sessions } }
+      },
+      periodKey: 'today', nowMs: now, liveRatesByDevice: tokPerSec, sessionsPending,
+      topology: { endedPlaces: previous?.endedPlaces }
+    });
+    const view = model.buildTopologyFlowView(topology, { ...options, places: previous?.places });
+    previous = view;
+    return {
+      sessions: view.endpoints.map((ep) => ep.title).join(' '),
+      hubs: view.hubs.map((hub) => hub.id.replace(/^ws:(repo-)?/, '')).join(' '),
+      devices: view.devices.map((device) => device.id).join(' '),
+      subagents: view.subagents.map((sub) => sub.title).join(' ')
+    };
+  };
+}
+
+test('Live Flow cards move only when a session starts or stops', () => {
+  const draw = flowDrawer();
+  const pc = { on: 'pc' };
+  assert.deepEqual(draw([['a', 'running', 5], ['b', 'running', 9, pc]]), { sessions: 'a b', hubs: 'a b', devices: 'mac pc', subagents: '' }, 'the first draw goes by recent use');
+  const still = draw([['a', 'running', 30], ['b', 'running', 0, pc]], { pc: 900, mac: 1 });
+  assert.deepEqual(still, { sessions: 'a b', hubs: 'a b', devices: 'mac pc', subagents: '' }, 'usage and speed move nothing');
+  assert.equal(draw([['a', 'waiting', 30], ['b', 'running', 0, pc]]).sessions, 'a b', 'waiting for an answer keeps the place');
+  assert.deepEqual(draw([['a', 'running', 30], ['b', 'running', 0, pc], ['c', 'running', 20, pc]]),
+    { sessions: 'c a b', hubs: 'c a b', devices: 'pc mac', subagents: '' }, 'a new start goes on top, with its workspace and device');
+  assert.deepEqual(draw([['a', 'running', 30], ['b', 'running', 9, pc], ['c', 'ended', 0, pc]]),
+    { sessions: 'a b c', hubs: 'a b c', devices: 'mac pc', subagents: '' }, 'a finished one drops below the running ones');
+  assert.equal(draw([['a', 'running', 0], ['b', 'running', 9, pc], ['c', 'running', 5, pc]]).sessions, 'c a b', 'and going on with it is a new start');
+  assert.equal(draw([['b', 'running', 9, pc], ['c', 'running', 5, pc]]).sessions, 'c b');
+  assert.equal(draw([['a', 'running', 0], ['b', 'running', 9, pc], ['c', 'running', 5, pc]]).sessions, 'c a b', 'one a filter left out has not stopped');
+});
+
+test('Live Flow keeps ended sessions in place through late usage and subagent updates', () => {
+  const draw = flowDrawer();
+  const ended = (id, age, extra) => [id, 'ended', age, extra];
+  const child = age => ended('helper', age, { parentSessionId: 'c', in: 'repo-c' });
+  const rows = [ended('a', 5), ended('b', 10, { on: 'pc' }), ended('c', 20), ended('d', 25)];
+  const first = draw([...rows, child(30)]);
+  assert.equal(first.sessions, 'a b c d');
+  assert.deepEqual(draw([...rows, child(1)]), first, 'a late child update must not move its parent, workspace or device');
+  assert.deepEqual(draw([ended('d', 0), ...rows.slice(0, 3), child(1)]), first, 'a second late update cannot promote another card');
+  assert.deepEqual(draw([...rows, child(30)]), first, 'a refresh with the original usage keeps the same order');
+  assert.equal(draw([['b', 'running', 2], rows[0], rows[2], rows[3]]).sessions, 'b a c d');
+  assert.equal(draw([rows[0], ended('b', 1), rows[2], rows[3]]).sessions, 'b a c d', 'a fresh finish leads the ended sessions');
+  assert.equal(draw([rows[0], ['b', 'idle', 1], rows[2], rows[3]]).sessions, 'a c d b', 'idle drops below ended');
+});
+
+test('Live Flow follows ended cards through identity updates, regrouping and partial sync', () => {
+  const draw = flowDrawer();
+  const a = ['a', 'ended', 10];
+  const b = ['b', 'ended', 20];
+  const c = ['c', 'ended', 30];
+  const thread = { t3ThreadId: 'thread-b', on: 'pc' };
+  const newer = ['b', 'ended', 2, thread];
+  const child = ['x', 'ended', 1, { parentSessionId: 'b', on: 'mac' }];
+  assert.equal(draw([a, b, c]).sessions, 'a b c');
+  assert.equal(draw([a, newer, c, child]).sessions, 'a b c', 'late thread and child links keep the same main row');
+  assert.equal(draw([a, ['b2', 'ended', 1, thread], c]).sessions, 'a b2 c', 'a new row can represent the same conversation');
+  assert.equal(draw([a], {}, { sessionsPending: true }).sessions, 'a', 'missing rows are not displayed');
+  assert.equal(draw([a, newer, ['c', 'ended', 0, { nativeSessionId: 'native-c' }]]).sessions, 'a b c');
+});
+
+test('Live Flow keeps the ended order before workspace and session caps and across fold changes', () => {
+  for (const shared of [false, true]) {
+    const draw = flowDrawer();
+    const rows = Array.from({ length: 45 }, (_, i) => [String(i), 'ended', i + 10, shared ? { in: 'one' } : {}]);
+    const first = draw(rows);
+    assert.equal(first.sessions, '0 1 2 3');
+    rows[44][2] = 1;
+    assert.deepEqual(draw(rows), first);
+    assert.equal(draw(rows, {}, { open: true, idleLimit: 4 }).sessions, '0 1 2 3 4 5 6 7');
+    assert.deepEqual(draw(rows), first);
+  }
+});
+
+test('Live Flow does not give a surviving ended card the place of a removed sibling in the same thread', () => {
+  const draw = flowDrawer();
+  const row = (id, age) => [id, 'ended', age, { t3ThreadId: 't', parentSessionId: 'gone-' + id }];
+  const a = ['a', 'ended', 5];
+  assert.equal(draw([row('m', 1), a, row('n', 10)]).sessions, 'm a n');
+  assert.equal(draw([a, row('n', 2)]).sessions, 'a n');
+});
+
+test('Live Flow matches replacement rows to the right parent of a split thread across partial sync', () => {
+  const draw = flowDrawer();
+  const row = (id, parent, age) => [id, 'ended', age, { t3ThreadId: 't', parentSessionId: parent }];
+  const a = ['a', 'ended', 5];
+  assert.equal(draw([row('m', 'gone-m', 1), a, row('n', 'gone-n', 10)]).sessions, 'm a n');
+  const next = row('n2', 'gone-n', 10);
+  assert.equal(draw([a, next], {}, { sessionsPending: true }).sessions, 'a n2');
+  assert.equal(draw([a, next]).sessions, 'a n2');
+  assert.equal(draw([a, row('n3', 'gone-n', 2)]).sessions, 'a n3', 'a late update follows the matching parent');
+
+  const ambiguous = flowDrawer();
+  const sibling = row('s', 'gone-s', 20);
+  assert.equal(ambiguous([row('m', 'gone-n', 1), a, next, sibling]).sessions, 'm a n2 s');
+  assert.equal(ambiguous([a, row('n3', 'gone-n', 10), sibling]).sessions, 'a n3 s', 'two possible prior slots leave the replacement at its recency rank');
+});
+
+test('Live Flow remembers new and temporarily missing cards across consecutive partial pages', () => {
+  const draw = flowDrawer();
+  const page = (ids, sessionsPending = false) => draw(
+    ids.split('').map((id, i) => [id, 'ended', i + 1]), {}, { sessionsPending }
+  ).sessions;
+  assert.equal(page('ab'), 'a b');
+  assert.equal(page('ca', true), 'c a');
+  assert.equal(page('ac', true), 'c a');
+  assert.equal(page('abc'), 'c a b');
+});
+
+test('Live Flow releases an ended place when a replacement run starts during partial sync', () => {
+  const draw = flowDrawer();
+  const a = ['a', 'ended', 10];
+  const c = ['c', 'ended', 30];
+  const thread = { t3ThreadId: 'thread-b' };
+  assert.equal(draw([a, ['b', 'ended', 20, thread], c]).sessions, 'a b c');
+  assert.equal(draw([a, ['b2', 'running', 2, thread], c], {}, { sessionsPending: true }).sessions, 'b2 a c');
+  assert.equal(draw([a, ['b2', 'ended', 1, thread], c]).sessions, 'b2 a c');
+});
+
+test('Live Flow restores filtered ended sessions by recency without promoting them as new starts', () => {
+  const draw = flowDrawer();
+  const rows = [['a', 'ended', 5], ['b', 'ended', 10, { on: 'pc' }], ['c', 'ended', 20]];
+  assert.equal(draw(rows).sessions, 'a b c');
+  assert.equal(draw([rows[0], rows[2]]).sessions, 'a c');
+  assert.equal(draw(rows).sessions, 'a b c');
+});
+
+test('Live Flow keeps a session in place when it gets subagents, and them in theirs', () => {
+  const draw = flowDrawer();
+  const child = { in: 'repo-b', parentSessionId: 'b' };
+  assert.equal(draw([['a', 'running', 5], ['b', 'running', 9]]).sessions, 'a b');
+  assert.deepEqual(draw([['a', 'running', 5], ['b', 'running', 9], ['x', 'running', 0, child]]),
+    { sessions: 'a b', hubs: 'a b', devices: 'mac pc', subagents: 'x' }, 'its first subagent does not make it a new start');
+  assert.equal(draw([['a', 'running', 5], ['b', 'running', 9], ['x', 'running', 8, child], ['y', 'running', 9, child]]).subagents, 'y x');
+  assert.equal(draw([['a', 'running', 5], ['b', 'running', 9], ['x', 'running', 0, child], ['y', 'running', 9, child]]).subagents, 'y x', 'usage moves no subagent');
+  assert.equal(draw([['a', 'running', 5], ['b', 'running', 9], ['x', 'running', 9, child], ['y', 'ended', 0, child]]).subagents, 'x y', 'a finished one drops too');
+  assert.equal(draw([['a', 'running', 5], ['b', 'running', 0]]).sessions, 'a b', 'nor does losing them');
+});
+
+test('Live Flow keeps a conversation in place under a new usage row, and its two workspaces in theirs', () => {
+  const draw = flowDrawer();
+  const thread = { in: 'repo-b', t3ThreadId: 'thread-b' };
+  const child = { in: 'app', parentSessionId: 'b1' };
+  assert.equal(draw([['a', 'running', 5], ['b1', 'running', 9, thread]]).sessions, 'a b1');
+  assert.equal(draw([['a', 'running', 5], ['b1', 'idle', 9, thread], ['b2', 'running', 0, thread]]).sessions, 'a b2');
+  assert.equal(draw([['a', 'running', 5], ['b2', 'running', 0, thread]]).sessions, 'a b2');
+  const hubs = (repo, app) => draw([['a', 'running', 5], ['b1', 'running', 9, { ...thread, totalTokens: repo }], ['x', 'running', 9, { ...child, totalTokens: app }]]).hubs;
+  assert.equal(hubs(10, 900), 'a app b');
+  assert.equal(hubs(900, 10), 'a app b', 'usage does not swap workspaces of one session');
+});
+
+test('Live Flow keeps a continuing subagent and two rows of one conversation in place', () => {
+  const child = { in: 'repo-p', parentSessionId: 'p' };
+  const thread = { ...child, t3ThreadId: 'thread-x' };
+  let draw = flowDrawer();
+  assert.equal(draw([['p', 'running', 5], ['y', 'running', 1, child], ['x', 'running', 9, thread]]).subagents, 'y x');
+  assert.equal(draw([['p', 'running', 5], ['y', 'running', 1, child], ['x2', 'running', 9, thread]]).subagents, 'y x2');
+  // Rows of one thread that name different parents stay cards of their own.
+  const rows = (m, n) => [['m', 'running', m, { t3ThreadId: 't', parentSessionId: 'gone-1' }], ['n', 'running', n, { t3ThreadId: 't', parentSessionId: 'gone-2' }]];
+  draw = flowDrawer();
+  assert.equal(draw(rows(1, 9)).sessions, 'm n');
+  assert.equal(draw(rows(9, 1)).sessions, 'm n');
+});
+
+test('without sessions, Live Flow puts producing devices first, whatever their speed', () => {
+  const devices = (a, b) => model.buildTopologyFlowView(model.buildTopologyGraph({
+    sessions: [],
+    fleet: { machines: [
+      { deviceId: 'idle', name: 'Idle', tokens: 1000 },
+      { deviceId: 'a', name: 'A', tokens: 20, liveTokPerSec: a },
+      { deviceId: 'b', name: 'B', tokens: 10, liveTokPerSec: b }
+    ] }
+  })).devices.map((device) => device.id).join(' ');
+  assert.equal(devices(5, 900), 'a b idle');
+  assert.equal(devices(900, 5), 'a b idle');
 });
 
 test('buildTopologyFlowView links only workspaces that have folded sessions', () => {
@@ -3375,6 +3601,8 @@ test('buildTopologyFlowView shows recent sessions when nothing is live, and coun
   assert.deepEqual(opened.endpoints.map((ep) => [ep.isActive, ep.compact]), Array(18).fill([true, false]), 'opened, it draws every running session in full and no idle one');
   assert.deepEqual([crowded.more.squeezed, opened.more.expanded, opened.more.hidden], [true, true, 3]);
 
+  const five = model.buildTopologyFlowView(flowFixture({ live: 5 }));
+  assert.ok(five.endpoints.every((ep) => !ep.compact), 'without a fold card the fifth fits in full too');
   const single = model.buildTopologyFlowView(flowFixture({ live: 5, idle: 1 }));
   assert.equal(single.endpoints.length, 6, 'one leftover session is drawn, not folded');
   assert.deepEqual(single.more, { hidden: 0, revealable: 0, running: 0, expanded: false, squeezed: true });
@@ -3468,7 +3696,7 @@ test('buildTopologyFlowView branches subagents off their parent, live ones first
   assert.deepEqual(quiet.subagents, [], 'nothing live keeps three columns');
 });
 
-test('buildTopologyFlowView sums up each session once the subagent column would outgrow the rest', () => {
+test('buildTopologyFlowView makes the subagent column give way to the frame in steps', () => {
   const row = (key, activityState, extra = {}) => ({
     key, sessionId: key, title: key, client: 'claude', color: '#d97757', projectLabel: 'app', totalTokens: 10,
     activityState, isActive: activityState === 'running', isNativeLocal: true, ...extra
@@ -3487,30 +3715,59 @@ test('buildTopologyFlowView sums up each session once the subagent column would 
   assert.equal(roomy.subagents.length, 9, 'nine rows still name every subagent');
 
   const crowded = flow([parent('a', [...running(8), 'idle', 'idle']), parent('b', running(4)), parent('c', ['running'])]);
-  assert.deepEqual(crowded.subagents.map((sub) => sub.id), ['c-0'], 'a lone subagent takes one row either way');
-  assert.deepEqual(crowded.endpoints.map((ep) => [ep.id, ep.branches, ep.foldedLive, ep.foldedBranches, ep.foldedTokens]),
-    [['a', 1, 8, 10, 100], ['b', 1, 4, 4, 40], ['c', 1, 0, 0, 0]]);
-  assert.deepEqual(crowded.endToSub.map((edge) => [edge.to, edge.active]), [['more:a', true], ['more:b', true], ['c-0', true]]);
+  assert.deepEqual(crowded.subagents.map((sub) => sub.id), ['a-0', 'a-1', 'a-2', 'b-0', 'b-1', 'c-0'], 'every session keeps the names that fit');
+  assert.deepEqual(crowded.endpoints.map((ep) => [ep.id, ep.branches, ep.foldedLive, ep.foldedBranches]),
+    [['a', 4, 5, 7], ['b', 3, 2, 2], ['c', 1, 0, 0]]);
+  assert.deepEqual(crowded.endToSub.filter((edge) => edge.to.startsWith('more:')).map((edge) => [edge.to, edge.active]), [['more:a', true], ['more:b', true]]);
   assert.equal(crowded.counts.subagents, 15);
+  const lopsided = flow([parent('a', running(12)), parent('b', ['running'])]);
+  assert.deepEqual(lopsided.endpoints.map((ep) => [ep.branches, ep.foldedLive]), [[8, 5], [1, 0]], 'the longest list folds first');
 
-  // It opens again only once there is clear room, not when one subagent finishes.
-  const at = (count, summed) => model.buildTopologyFlowView(model.buildTopologyGraph({
+  const undone = flow([parent('a', running(6)), parent('b', running(5))]);
+  assert.deepEqual(undone.endpoints.map((ep) => [ep.branches, ep.foldedLive]), [[4, 3], [5, 0]], 'a fold that no longer saves the room goes');
+
+  // Running subagents keep both lines while they fit, and finished ones give way first.
+  const states = (view) => view.subagents.map((sub) => `${sub.id}${sub.compact ? ' small' : ''}`);
+  assert.deepEqual(states(flow([parent('a', ['running', 'idle'])])), ['a-0', 'a-1 small']);
+  const finished = Array(5).fill('idle');
+  const waiting = flow(['a', 'b', 'c', 'd'].map((key) => parent(key, ['running', ...finished])));
+  assert.deepEqual(states(waiting), ['a-0', 'b-0', 'c-0', 'd-0'], 'finished subagents never shrink running ones');
+  assert.deepEqual(waiting.endpoints.map((ep) => [ep.foldedBranches, ep.foldedLive]), Array(4).fill([0, 0]));
+  assert.equal(waiting.more.squeezed, true, 'the arrow leads to the finished ones');
+  const long = flow([parent('a', ['running', ...Array(15).fill('idle')]), parent('b', [...running(6), ...Array(52).fill('idle')])]);
+  assert.equal(long.subagents.filter((sub) => sub.isActive).length, 7, 'nor do their cards push running names out');
+
+  // It takes a step back only once there is clear room, not when one subagent finishes.
+  const alone = (count) => model.buildTopologyGraph({
     fleet: { machines: [{ deviceId: 'mac', name: 'Mac', isLocal: true }] }, sessions: [parent('a', running(count))]
-  }), { summed }).summed;
-  assert.deepEqual([at(9, false), at(10, false), at(9, true), at(8, true), at(7, true)], [false, true, true, true, false]);
+  });
+  const at = (count, subagentStep) => model.buildTopologyFlowView(alone(count), { subagentStep }).subagentStep;
+  assert.deepEqual([at(6), at(7), at(9), at(10)], [0, 3, 3, 4]);
+  assert.deepEqual([at(9, 4), at(8, 4), at(7, 4)], [4, 4, 3]);
+  assert.deepEqual([at(6, 3), at(5, 3), at(4, 3)], [3, 3, 0]);
 
-  // An opened flow has the room for twelve names. More stay folded, and then the arrow has nothing to open.
+  // An opened flow names twelve in full. The next ones fold without taking those names away.
   const press = (count) => {
-    const topology = model.buildTopologyGraph({
-      fleet: { machines: [{ deviceId: 'mac', name: 'Mac', isLocal: true }] }, sessions: [parent('a', running(count))]
-    });
-    const [closed, opened] = [{}, { open: true, summed: true }].map((options) => model.buildTopologyFlowView(topology, options));
-    return [closed.subagents.length, closed.more.squeezed, opened.subagents.length, opened.more.expanded];
+    const [closed, opened] = [{}, { open: true }].map((options) => model.buildTopologyFlowView(alone(count), options));
+    assert.ok(opened.subagents.every((sub) => !sub.compact));
+    return [closed.subagents.length, closed.more.squeezed, opened.subagents.length, opened.endpoints[0].foldedLive];
   };
-  assert.deepEqual(press(9), [9, false, 9, false]);
-  assert.deepEqual(press(10), [0, true, 10, true]);
-  assert.deepEqual(press(12), [0, true, 12, true]);
-  assert.deepEqual(press(13), [0, false, 0, false]);
+  assert.deepEqual(press(6), [6, false, 6, 0]);
+  assert.deepEqual(press(9), [9, true, 9, 0]);
+  assert.deepEqual(press(13), [8, true, 13, 0], 'folding just one saves nothing');
+  assert.deepEqual(press(20), [8, true, 12, 8]);
+  const shared = model.buildTopologyFlowView(model.buildTopologyGraph({
+    fleet: { machines: [{ deviceId: 'mac', name: 'Mac', isLocal: true }] },
+    sessions: [parent('a', running(12)), parent('b', ['running']), parent('c', running(3))]
+  }), { open: true });
+  assert.deepEqual(shared.endpoints.map((ep) => [ep.branches, ep.foldedLive]), [[12, 0], [1, 0], [1, 3]], 'a lone subagent keeps its name past twelve');
+});
+
+test('buildTopologyFlowView stays open until it is closed', () => {
+  const [busy, calm] = [6, 2].map((live) => flowFixture({ live, idle: 0 }));
+  assert.equal(model.buildTopologyFlowView(busy, { open: true }).more.expanded, true);
+  assert.equal(model.buildTopologyFlowView(calm, { open: true }).more.expanded, true, 'work that finishes does not close it');
+  assert.equal(model.buildTopologyFlowView(calm).more.expanded, false);
 });
 
 test('buildTopologyFlowView names a helping device beside its subagent, and on the left only for its own work', () => {
@@ -3519,11 +3776,11 @@ test('buildTopologyFlowView names a helping device beside its subagent, and on t
     client, sessionId: id, title: id, projectLabel: 'app', latestModel: 'm', models: { m: 100 }, totalTokens: 100,
     lastUsedAt: new Date(now).toISOString(), turnEnded: false, sourceDevice: { deviceId, name: deviceId }, ...extra
   }];
-  const flow = (rows, { helperId = 'pc', native = {} } = {}) => model.buildTopologyFlowView(model.buildScopedOverview({
+  const flow = (rows, { helperId = 'pc', idle = [], native = {} } = {}) => model.buildTopologyFlowView(model.buildScopedOverview({
     stats: {
       localDeviceId: 'mac',
       nativeSessions: { today: native },
-      devices: ['mac', helperId].map((deviceId) => ({ deviceId, displayName: deviceId, platform: deviceId === 'mac' ? 'darwin' : 'win32',
+      devices: ['mac', ...idle, helperId].map((deviceId) => ({ deviceId, displayName: deviceId, platform: deviceId === 'mac' ? 'darwin' : 'win32',
         periods: { today: { totalTokens: 500, clients: { codex: 500 } } } })),
       periods: { today: { totalTokens: 1000, sessions: Object.fromEntries(rows) } }
     },
@@ -3535,13 +3792,17 @@ test('buildTopologyFlowView names a helping device beside its subagent, and on t
   const routes = (view) => view.devToHub.map((edge) => `${edge.from}->${edge.to}`).sort();
 
   const helping = flow([main, helper, local]);
-  assert.deepEqual(helping.devices.map((device) => device.id), ['mac']);
+  assert.deepEqual(helping.devices.map((device) => device.id), ['mac', 'pc'], 'a helping device has a card while a place is free');
   assert.deepEqual(routes(helping), ['mac->ws:app']);
   assert.deepEqual(helping.subagents.map((sub) => [sub.title, sub.remoteDevice?.id]), [['local', undefined], ['helper', 'pc']]);
   assert.deepEqual(helping.hubToEnd[0].deviceIds, ['mac'], 'hovering a route stays with the device that started it');
 
   const finished = flow([main, session('codex', 'helper', 'pc', { ...helper[1], turnEnded: true })]);
-  assert.deepEqual(finished.devices.map((device) => device.id), ['mac'], 'a run that just finished does not bring its device back');
+  assert.deepEqual(routes(finished), ['mac->ws:app'], 'a run that just finished draws no route for its device');
+
+  const crowdedOut = flow([main, helper, local], { idle: ['i1', 'i2', 'i3', 'i4'] });
+  assert.equal(crowdedOut.devices.length, 4);
+  assert.deepEqual(crowdedOut.devices.slice(0, 2).map((device) => device.id), ['mac', 'pc'], 'helping comes before idling');
 
   const elsewhere = flow([main, session('codex', 'helper', 'pc', { ...helper[1], projectLabel: 'app-checkout' })]);
   assert.deepEqual(elsewhere.hubs.map((hub) => hub.id), ['ws:app'], 'no workspace is left without a device');
@@ -3555,16 +3816,24 @@ test('buildTopologyFlowView names a helping device beside its subagent, and on t
   assert.equal(both.devices.find((device) => device.id === 'pc').cardProject, 'site');
   assert.equal(both.subagents[0].remoteDevice.id, 'pc');
 
+  // One frame per session needs the room of a card, so past four only its icon stays.
+  const delegating = (count) => flow(Array.from({ length: count }, (_, i) => [
+    session('claude', `m${i}`, 'mac', { t3ThreadId: `t${i}` }),
+    session('codex', `h${i}`, 'pc', { t3ThreadId: `th${i}`, t3ParentThreadId: `t${i}` })
+  ]).flat()).subagents.map((sub) => [sub.framed, sub.remoteDevice.id]);
+  assert.deepEqual(delegating(4), Array(4).fill([true, 'pc']));
+  assert.deepEqual(delegating(6), Array(6).fill([false, 'pc']), 'every helper keeps its name and device');
+
   const shared = flow([main, helper, session('codex', 'own', 'pc')]);
   assert.deepEqual(routes(shared), ['mac->ws:app', 'pc->ws:app']);
 
   const [nativeKey, nativeRow] = session('codex', 'helper', 'mac', { ...helper[1], sourceDevice: undefined });
   const here = flow([session('claude', 'main', 'pc', { t3ThreadId: 'thread-main' })], { native: { [nativeKey]: nativeRow } });
-  assert.deepEqual(here.devices.map((device) => device.id), ['pc']);
+  assert.deepEqual(routes(here), ['pc->ws:app']);
   assert.equal(here.subagents[0].remoteDevice?.id, 'mac', 'this computer is named when it is the one helping');
 
   const sameName = flow([main, session('codex', 'helper', 'ws:app', { t3ThreadId: 'thread-helper', t3ParentThreadId: 'thread-main' })], { helperId: 'ws:app' });
-  assert.deepEqual(sameName.devices.map((device) => device.id), ['mac'], 'a device id that reads like a workspace id is still a device');
+  assert.deepEqual(routes(sameName), ['mac->ws:app'], 'a device id that reads like a workspace id is still a device');
 
   // Summed up, the card names only who is still helping.
   const crew = Array.from({ length: 13 }, (_, i) => session('codex', `local-${i}`, 'mac', { parentClient: 'claude', parentSessionId: 'main' }));

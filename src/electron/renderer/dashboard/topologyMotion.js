@@ -2,19 +2,17 @@
 'use strict';
 
 /**
- * Size changes in Live Flow: the frame, its columns and its cards glide to their new
+ * The activity frame, Live Flow columns and cards glide to their new
  * sizes, and what was removed fades out where it stood. The caller slides cards to
  * their new rank with the same duration and easing. Measured once these animations
  * have started, the two add up to one straight move from the old place to the new.
  */
 (function exposeTopologyMotion(root, factory) {
-  const api = factory();
+  const api = factory(root ? /** @type {any} */ (root).TokenMonitorDashboardHeightMotion : require('./heightMotion'));
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) Object.assign(root, { TokenMonitorTopologyMotion: api });
-})(typeof window !== 'undefined' ? window : null, () => {
-  // Slow at both ends: the frame can travel hundreds of pixels, and an ease-out
-  // covers a quarter of that in its first frame.
-  const GLIDE = { duration: 360, easing: 'cubic-bezier(0.4, 0, 0.2, 1)' };
+})(typeof window !== 'undefined' ? window : null, (/** @type {typeof import('./heightMotion')} */ heights) => {
+  const { GLIDE } = heights;
   // Nearly gone when the cards that take its place start to show.
   const LEAVE = /** @type {const} */ ({ duration: 90, easing: 'ease-out', fill: 'forwards' });
   const ENTER_COLUMN = /** @type {const} */ ({ duration: 160, delay: 80, fill: 'backwards' });
@@ -26,10 +24,12 @@
    * @typedef {{ height: number, columns: string, gap: string, boxes: Box[] }} Snapshot
    */
 
-  /** @param {{ root: HTMLElement, enabled: () => boolean }} host */
-  function create({ root, enabled }) {
+  /** @param {{ root: HTMLElement, frame: HTMLElement, enabled: () => boolean }} host */
+  function create({ root, frame, enabled }) {
     /** @type {Animation[]} */
     let glides = [];
+    /** @type {ReturnType<typeof heights.glide>} */
+    let frameGlide;
     /** @type {HTMLElement[]} */
     let leaving = [];
 
@@ -40,6 +40,31 @@
       leaving = [];
     }
 
+    // A view switch can interrupt an expansion and vice versa. Both resize the
+    // same outer card, starting from its drawn height before cancelling either.
+    function captureHeight() {
+      const height = frame.getBoundingClientRect().height;
+      frameGlide?.animation.cancel();
+      frameGlide = undefined;
+      for (const glide of glides) glide.cancel();
+      glides = [];
+      return height;
+    }
+
+    /** @param {number} from */
+    function playHeight(from) {
+      if (enabled()) frameGlide = heights.glide(frame, from, frame.getBoundingClientRect().height);
+    }
+
+    // A resize redraw suppresses new motion, but can change the destination
+    // of a running switch. Only replace that glide if its target moved.
+    function reconcileHeight() {
+      if (frameGlide?.animation.playState !== 'running') return;
+      const drawn = frame.getBoundingClientRect().height;
+      const detached = heights.detach(frameGlide);
+      frameGlide = heights.glide(frame, drawn, frame.getBoundingClientRect().height, detached);
+    }
+
     /**
      * What is drawn right now, mid-glide included. Ends the glides, so the next
      * layout measures final sizes.
@@ -47,15 +72,13 @@
      * @returns {Snapshot}
      */
     function capture() {
-      const frame = root.getBoundingClientRect();
+      const origin = root.getBoundingClientRect();
       const { gridTemplateColumns: columns, columnGap: gap } = getComputedStyle(canvasOf());
       const boxes = Array.from(/** @type {NodeListOf<HTMLElement>} */ (root.querySelectorAll(TRACKED)), (el) => {
         const { left, top, width, height } = el.getBoundingClientRect();
-        return { el, left: left - frame.left, top: top - frame.top, width, height };
+        return { el, left: left - origin.left, top: top - origin.top, width, height };
       });
-      for (const glide of glides) glide.cancel();
-      glides = [];
-      return { height: frame.height, columns, gap, boxes };
+      return { height: captureHeight(), columns, gap, boxes };
     }
 
     /** @param {Snapshot} from */
@@ -63,15 +86,12 @@
       if (!enabled()) return;
       const canvas = canvasOf();
       // Read every final size before the first animation changes the layout.
-      const height = root.getBoundingClientRect().height;
       const { gridTemplateColumns: columns, columnGap: gap } = getComputedStyle(canvas);
       const cards = from.boxes.filter(({ el }) => el.isConnected && el.matches('.topo-node'))
         .map((box) => ({ ...box, to: box.el.getBoundingClientRect().height }))
         .filter((card) => Math.abs(card.to - card.height) > 1);
 
-      if (Math.abs(height - from.height) > 1) {
-        glides.push(root.animate([{ height: `${from.height}px`, overflowY: 'clip' }, { height: `${height}px`, overflowY: 'clip' }], GLIDE));
-      }
+      playHeight(from.height);
       for (const card of cards) {
         // Clipped, or a line the card is still growing for lies over the next card.
         glides.push(card.el.animate([{ height: `${card.height}px`, overflowY: 'clip' }, { height: `${card.to}px`, overflowY: 'clip' }], GLIDE));
@@ -103,7 +123,8 @@
       }
     }
 
-    return { capture, play, dropLeaving, isRunning: () => glides.some((glide) => glide.playState === 'running') };
+    const isRunning = () => frameGlide?.animation.playState === 'running' || glides.some((glide) => glide.playState === 'running');
+    return { capture, play, captureHeight, playHeight, reconcileHeight, dropLeaving, isRunning };
   }
 
   return { create, GLIDE, ENTER_DELAY: ENTER_COLUMN.delay };

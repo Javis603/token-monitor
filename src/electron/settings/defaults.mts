@@ -172,6 +172,7 @@ export function createDefaultSettings({ env, platform, getDefaultDeviceId }: Def
     recapLaterYear: '',
     leaderboardInvite: '',
     discordRpcEnabled: false,
+    systemMonitorEnabled: false,
     deviceId: env.TOKEN_MONITOR_DEVICE_ID || getDefaultDeviceId(),
     deviceIconOverrides: {},
     icloudWriterId: '',

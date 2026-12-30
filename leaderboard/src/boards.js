@@ -46,31 +46,32 @@ export const trendColumn = (sort, period) => RANKED.findIndex(([a, b]) => a === 
 const NEWEST_CHARS = 48;
 const lastRanks = (text) => text.split(';').at(-2)?.split(',') || [];
 
-const sum = values => values.reduce((a, b) => a + b, 0);
-
 // Number even the first part so a single-row reader cannot mistake it for a whole ranking.
 // Each part carries its own totals so a page need not download the other parts.
 function writeRanking(db, period, sort, now, entries, writes) {
-  const index = SORTS.indexOf(sort);
   const before = trendColumn(sort, period);
   const slot = rankSlot(sort, period);
-  const ranked = entries.filter(entry => entry.figures[index] > 0)
-    .sort((a, b) => b.figures[index] - a.figures[index] || b.figures[0] - a.figures[0] || a.id - b.id);
+  const ranked = sort === 'tokens'
+    ? entries.filter(row => row.tokens > 0).sort((a, b) => b.tokens - a.tokens || a.id - b.id)
+    : entries.filter(row => row.cost > 0).sort((a, b) => b.cost - a.cost || b.tokens - a.tokens || a.id - b.id);
   // An empty first part still publishes the new build time.
   for (let start = 0; start === 0 || start < ranked.length; start += PART_SIZE) {
-    const part = ranked.slice(start, start + PART_SIZE);
-    const column = position => part.map(entry => entry.figures[position]);
-    const ids = part.map(entry => entry.id);
-    part.forEach((entry, i) => { entry.ranks[slot] = start + i + 1; });
-    const data = {
-      ids, t: column(0), c: column(1), u: column(2), prev: part.map(entry => Number(entry.previous[before]) || 0)
-    };
-    // The first page is served most often. Keep its small projection in the
-    // same write as the full part. Identity and visibility stay in accounts.
-    if (start === 0 && part.length > PAGE) {
-      data.front = Object.fromEntries(Object.entries(data).map(([key, values]) => [key, values.slice(0, PAGE)]));
+    // Fill the columns, totals and rank index in one pass over the sorted entries.
+    const n = Math.min(PART_SIZE, ranked.length - start);
+    const data = { ids: Array(n), t: Array(n), c: Array(n), u: Array(n), prev: Array(n) };
+    let tokens = 0, cost = 0;
+    for (let i = 0; i < n; i++) {
+      const row = ranked[start + i];
+      row.ranks[slot] = start + i + 1;
+      data.ids[i] = row.id;
+      data.t[i] = row.tokens;
+      data.c[i] = row.cost;
+      data.u[i] = row.unpriced;
+      data.prev[i] = Number(row.previous[before]) || 0;
+      tokens += row.tokens;
+      cost += row.cost;
     }
-    writes.push(putBoard(db, `${period}:${start}`, sort, now, data));
+    writes.push(putBoard(db, `${period}:${start}`, sort, now, data, tokens, cost));
   }
   // Only discard parts left over from a longer ranking, even if rebuilt at the same time.
   writes.push(db.prepare(`DELETE FROM boards WHERE sort = ? AND key GLOB ?
@@ -101,21 +102,23 @@ function writeRankIndex(db, index, writes, trendDay) {
     .bind(JSON.stringify(starts)));
 }
 
-const putBoard = (db, key, sort, now, data) => db.prepare(`INSERT INTO boards (key, sort, built_at, data, people, tokens, cost)
+const putBoard = (db, key, sort, now, data, tokens = null, cost = null) => db.prepare(`INSERT INTO boards (key, sort, built_at, data, people, tokens, cost)
   VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (key, sort) DO UPDATE SET built_at = excluded.built_at,
   data = excluded.data, people = excluded.people, tokens = excluded.tokens, cost = excluded.cost`)
-  .bind(key, sort, now, JSON.stringify(data), data.ids?.length ?? null, data.ids ? sum(data.t) : null, data.ids ? sum(data.c) : null);
+  .bind(key, sort, now, JSON.stringify(data), data.ids?.length ?? null, tokens, cost);
 
 const putMeta = (db, key, value) => db.prepare(`INSERT INTO meta (key, value) VALUES (?, ?)
   ON CONFLICT (key) DO UPDATE SET value = excluded.value`).bind(key, String(value));
 
 async function scan(db, columns, pageSize, visit, ...args) {
   for (let after = 0; ;) {
-    const { results } = await db.prepare(`SELECT id, ${columns} FROM accounts WHERE id > ?1 ORDER BY id LIMIT ${pageSize}`)
-      .bind(after, ...args).all();
-    results.forEach(visit);
-    if (results.length < pageSize) return;
-    after = results.at(-1).id;
+    // Both scans consume each row once. Keep D1's column order instead of
+    // constructing a named object for every account on every publication.
+    const rows = await db.prepare(`SELECT id, ${columns} FROM accounts WHERE id > ?1 ORDER BY id LIMIT ${pageSize}`)
+      .bind(after, ...args).raw();
+    rows.forEach(visit);
+    if (rows.length < pageSize) return;
+    after = rows.at(-1)[0];
   }
 }
 
@@ -134,35 +137,37 @@ export const MONTH_MIX = `json_extract(by_month, strftime('$."%Y-%m"', ?2 + utc_
 
 // Tools and models people use, per period. Read the larger summaries in small pages.
 async function buildMixes(db, now, calendar) {
-  const mixes = Object.fromEntries(PERIODS.map(period => [period, { tools: {}, models: {} }]));
+  const mixes = Object.fromEntries(PERIODS.map(period => [period, { tools: Object.create(null), models: Object.create(null) }]));
   const add = (rows, source) => {
-    for (const [name, [tokens, cost]] of Object.entries(source)) {
+    for (const name of Object.keys(source)) {
+      const [tokens, cost] = source[name];
       if (!tokens) continue;
-      const row = Object.hasOwn(rows, name) ? rows[name] : rows[name] = [0, 0, 0];
+      const row = rows[name] ??= [0, 0, 0];
       row[0] += tokens;
       row[1] += cost;
       row[2] += 1;
     }
   };
+  const count = (mix, tools, models) => {
+    add(mix.tools, tools);
+    add(mix.models, models);
+  };
+  // Only transfer tool and model counts from the recent summaries.
   // Older accounts acquire the all-time mix with their next update.
-  await scan(db, `status, utc_offset, day_key, week_key, json_remove(recent, '$.board') AS recent,
+  await scan(db, `status, utc_offset, day_key, week_key,
+    json_extract(recent, '$.day.c', '$.day.m', '$.week.c', '$.week.m', '$.all') AS recent,
     CASE WHEN json_type(recent, '$.all') IS NULL THEN by_month
-      ELSE ${MONTH_MIX} END AS monthly`, MIX_PAGE, (row) => {
-    if (row.status !== 'ok') return;
-    const monthly = JSON.parse(row.monthly);
-    const recent = JSON.parse(row.recent);
-    const { day, week, month } = calendar(row.utc_offset);
-    const summaries = {
-      day: row.day_key === day && recent.day,
-      week: row.week_key === week && recent.week,
-      month: recent.all ? monthly : monthly[month],
-      all: recent.all || addSummaries(Object.values(monthly))
-    };
-    for (const period of PERIODS) {
-      if (!summaries[period]) continue;
-      add(mixes[period].tools, summaries[period].c);
-      add(mixes[period].models, summaries[period].m);
-    }
+      ELSE ${MONTH_MIX} END AS monthly`, MIX_PAGE, ([, status, offset, dayKey, weekKey, recentText, monthlyText]) => {
+    if (status !== 'ok') return;
+    const [dayTools, dayModels, weekTools, weekModels, all] = JSON.parse(recentText);
+    const monthly = JSON.parse(monthlyText);
+    const { day, week, month } = calendar(offset);
+    if (dayKey === day && dayTools) count(mixes.day, dayTools, dayModels);
+    if (weekKey === week && weekTools) count(mixes.week, weekTools, weekModels);
+    const current = all ? monthly : monthly[month];
+    if (current) count(mixes.month, current.c, current.m);
+    const lifetime = all || addSummaries(Object.values(monthly));
+    count(mixes.all, lifetime.c, lifetime.m);
   }, Math.floor(now / 1000));
   return PERIODS.flatMap(period => ['tools', 'models'].map(kind => putBoard(db, period, kind, now,
     // What has no public name is many things at once, so it has no place among the others.
@@ -210,28 +215,30 @@ export async function rebuildBoards(env, now) {
   const lastHour = Number(meta.hourly_at) || 0;
   let sampleUploads = now - lastHour >= HOUR_MS;
   let uploadsToday = 0;
-  await scan(db, `status, utc_offset, day_key, week_key, month_key, price_rev, ${sampleUploads ? 'uploads_day, uploads_n,' : ''}
-    substr(trend, -${NEWEST_CHARS}) AS newest, json_extract(recent, '$.ahead') AS ahead,
-    ${PERIODS.flatMap(period => ['t', 'c', 'u'].map(suffix => `${period}_${suffix}`)).join(', ')}`,
-  SCAN_PAGE, (row) => {
+  await scan(db, `status, utc_offset, day_key, week_key, month_key, price_rev <> ?2 AS stale_price,
+    substr(trend, -${NEWEST_CHARS}), json_extract(recent, '$.ahead'),
+    day_t, day_c, day_u, week_t, week_c, week_u, month_t, month_c, month_u, all_t, all_c, all_u
+    ${sampleUploads ? ', uploads_day, uploads_n' : ''}`, SCAN_PAGE, ([
+    id, status, offset, day, week, month, stalePrice, newest, ahead,
+    dayT, dayC, dayU, weekT, weekC, weekU, monthT, monthC, monthU, allT, allC, allU, uploadsDay, uploads
+  ]) => {
     if (sampleUploads) {
       // A new-day upload has already replaced this counter. Retry sampling on the next tick.
-      if (row.uploads_day > utcDay) sampleUploads = false;
-      else if (row.uploads_day === utcDay) uploadsToday += row.uploads_n;
+      if (uploadsDay > utcDay) sampleUploads = false;
+      else if (uploadsDay === utcDay) uploadsToday += uploads;
     }
-    const current = calendar(row.utc_offset);
-    const newDay = row.ahead && row.day_key !== current.day;
-    if ((row.price_rev !== rev || newDay) && row.all_t && outdated.length < REFRESH_PER_RUN) outdated.push(row.id);
-    if (row.status !== 'ok') return;
+    const current = calendar(offset);
+    const newDay = ahead && day !== current.day;
+    if ((stalePrice || newDay) && allT && outdated.length < REFRESH_PER_RUN) outdated.push(id);
+    if (status !== 'ok') return;
     const ranks = Array(SORTS.length * PERIODS.length).fill(0);
-    index.push([row.id, ranks]);
-    const previous = lastRanks(row.newest);
-    for (const period of PERIODS) {
-      if (period !== 'all' && row[`${period}_key`] !== current[period]) continue;
-      const figures = [row[`${period}_t`], row[`${period}_c`], row[`${period}_u`]];
-      if (figures[0] || figures[1]) entries[period].push({ id: row.id, ranks, previous, figures });
-    }
-  });
+    index.push([id, ranks]);
+    const previous = lastRanks(newest);
+    if (day === current.day && (dayT || dayC)) entries.day.push({ id, ranks, previous, tokens: dayT, cost: dayC, unpriced: dayU });
+    if (week === current.week && (weekT || weekC)) entries.week.push({ id, ranks, previous, tokens: weekT, cost: weekC, unpriced: weekU });
+    if (month === current.month && (monthT || monthC)) entries.month.push({ id, ranks, previous, tokens: monthT, cost: monthC, unpriced: monthU });
+    if (allT || allC) entries.all.push({ id, ranks, previous, tokens: allT, cost: allC, unpriced: allU });
+  }, rev);
 
   // Discard incompatible rankings in the publication batch. A different writer
   // may have published since the account scan, so check the marker again here.
@@ -311,8 +318,8 @@ export function removeFromBoards(db, id) {
           ELSE first_id END
       WHERE first_id = (SELECT max(first_id) FROM rank_index WHERE first_id <= ?1)`).bind(id),
     db.prepare("DELETE FROM rank_index WHERE first_id = ? AND ranks = jsonb('{}')").bind(id),
-    // Discard the projection along with any edit to its part. Readers can
-    // slice the full part until the next scheduled publication.
+    // Existing publications can still have the old first-page projection.
+    // Drop it on removal so a rollback cannot serve the withdrawn rank.
     db.prepare(`UPDATE boards SET people = people - 1,
         tokens = tokens - json_extract(data, '$.t[' || found.place || ']'),
         cost = cost - json_extract(data, '$.c[' || found.place || ']'),

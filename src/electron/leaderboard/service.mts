@@ -1,6 +1,8 @@
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import leaderboardModel from '../../shared/leaderboardModel.js';
 import leaderboardRead from '../../shared/leaderboardRead.js';
 import { signIn } from './login.mts';
+import { cancelledUpload, createDesktopSession } from './session.mts';
 import { UNSURE, allTimeTypes, buildDay, deviceSource, markSent, markUnsure, modelUsage, planUpload } from './payload.mts';
 import type { AllTime, HistoryDay, PublicModel, Sent } from './payload.mts';
 
@@ -18,6 +20,7 @@ const RETRY_BASE_MS = 60_000;
 const RETRY_MAX_MS = 6 * 60 * 60_000;
 const MODEL_NAMES_MS = 24 * 60 * 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
+const PUBLIC_PAGE_MS = 60_000;
 /** How far a matched model's price may be from what the App charged. */
 const PRICE_TOLERANCE = 0.25;
 
@@ -57,6 +60,7 @@ type PriceMatch = {
 export type ServiceOptions = {
   url: string;
   fetch: typeof fetch;
+  socketDirect?: () => Promise<boolean>;
   openExternal: (url: string) => Promise<unknown> | void;
   language: () => string;
   credentials: { read: () => string; write: (key: string) => void; remove: () => void };
@@ -73,7 +77,8 @@ export type ServiceOptions = {
 };
 
 export type BoardQuery = {
-  period: string; sort: string; scope?: string; offset?: number; refresh?: boolean; includeRank?: boolean; following?: number[];
+  period: string; sort: string; scope?: string; offset?: number; limit?: number; refresh?: boolean; includeRank?: boolean; following?: number[];
+  background?: boolean;
 };
 export type JoinChoice = { offered: { source: string; local: boolean }[]; excluded?: string[] };
 
@@ -116,19 +121,47 @@ export function createLeaderboardService(options: ServiceOptions) {
   const previewedRemotes = new Set<string>();
   // Changes with every join and leave, so an answer meant for an earlier one is dropped.
   let session = 0;
+  const desktop = options.socketDirect && createDesktopSession(url, options.socketDirect);
+  const replan = Symbol('upload choices changed');
+  // Share only identical board reads waiting for dispatch in this event-loop turn.
+  // Never join a read that may have captured a pre-removal publication.
+  const queuedBoards = new Map<string, Promise<any>>();
+  // The widget and Dashboard often open in succession. Keep just the most
+  // recent public first page and neighbourhood, never profiles or history.
+  let reusable = new Map<string, { key: string; page: any; sent: number; expires: number }>();
+  // A later page or an unranked reply can expose a publication before the edge cache expires.
+  let latestVersion = 0;
   let models: { at: number; names: Map<string, string>; keys: Map<string, string> } = { at: 0, names: new Map(), keys: new Map() };
 
-  async function call(path: string, { method = 'GET', body, authorized = true, statusOnly = false, signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS) }: {
-    method?: string; body?: object; authorized?: boolean; statusOnly?: boolean; signal?: AbortSignal
+  async function call(path: string, { method = 'GET', body, authorized = true, statusOnly = false, signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS), socketRead }: {
+    method?: string; body?: object; authorized?: boolean; statusOnly?: boolean; signal?: AbortSignal; socketRead?: boolean
   } = {}): Promise<any> {
-    const response = await options.fetch(url + path, {
+    const serialized = body ? JSON.stringify(body) : undefined;
+    let reply;
+    const connection = key && member && !member.paused && !stopped ? desktop : undefined;
+    if (connection && socketRead) {
+      const owner = key;
+      reply = await connection.request(key, path, signal, () => owner === key && !member?.paused && !stopped);
+      if (stopped || signal.aborted) throw new Error('Leaderboard read cancelled');
+    } else if (connection && member && ((path === '/v1/me' && method === 'GET') || (path === '/v1/usage' && method === 'POST'))) {
+      // A handoff or change of sharing choices can happen during the handshake.
+      // Check again just before sending on either transport.
+      const owner = key;
+      const { source, excluded } = member;
+      const others = signedIn;
+      const current = () => key === owner && !stopped && !signal.aborted && (!body || (
+        member?.source === source && !member.paused && member.excluded === excluded && signedIn === others && !accountCheckPending));
+      reply = await connection.request(key, serialized ? 'usage ' + serialized : 'me', signal, current);
+      if (!reply && !current()) throw replan;
+    }
+    const response = reply ?? await options.fetch(url + path, {
       // This process decides when to read again; a copy kept by Chromium would mix two builds of the board.
       method, cache: 'no-store', redirect: 'error', signal,
       headers: {
         ...(authorized ? { authorization: `Bearer ${key}` } : {}),
         ...(body ? { 'content-type': 'application/json' } : {})
       },
-      ...(body ? { body: JSON.stringify(body) } : {})
+      ...(serialized ? { body: serialized } : {})
     });
     if (response.ok) {
       // A committed change can be acknowledged even if its unused body is interrupted.
@@ -139,6 +172,7 @@ export function createLeaderboardService(options: ServiceOptions) {
       const payload = await response.json();
       if (payload?.version !== undefined) {
         payload.cache = { control: response.headers.get('cache-control'), age: response.headers.get('age') };
+        if (payload.version > latestVersion) latestVersion = payload.version;
       }
       return payload;
     }
@@ -200,6 +234,8 @@ export function createLeaderboardService(options: ServiceOptions) {
   }
 
   function forget() {
+    desktop?.disconnect();
+    reusable = new Map();
     key = '';
     account = null;
     signedIn = [];
@@ -247,7 +283,9 @@ export function createLeaderboardService(options: ServiceOptions) {
     try {
       await followDeviceId();
       const rows = await devices();
+      if (stopped) return;
       const publicModel = await publicModels(rows);
+      if (stopped) return;
       const plan = planUpload({
         devices: rows.filter(({ source, local }) => !signedIn.includes(source) && (local || !current.excluded.includes(source))),
         sent: current.sent, publicModel
@@ -315,6 +353,13 @@ export function createLeaderboardService(options: ServiceOptions) {
       if (session !== startedIn) return;
       dirty = true;
       pressing ||= wasPressing;
+      if (cause === replan) return;
+      if (cause === cancelledUpload) {
+        // Local pause or proxy change. Keep the batch unconfirmed and respect
+        // the normal minimum spacing without reporting a server outage.
+        nextAt = now() + MIN_SPACING_MS;
+        return;
+      }
       if (failure.status === 401) {
         forget();
         error = 'signed_out';
@@ -451,19 +496,63 @@ export function createLeaderboardService(options: ServiceOptions) {
       schedule();
     },
 
+    disconnect() { desktop?.disconnect(); },
+
     stop() {
       stopped = true;
+      desktop?.disconnect();
       joining?.abort();
       clearTimer(timer);
     },
 
     /** One public list. The view requests neighbours only if it needs them. */
-    async board({ period, sort, scope = 'all', offset = 0, refresh = false, includeRank = false, following = [] }: BoardQuery) {
+    async board({ period, sort, scope = 'all', offset = 0, limit, refresh = false, includeRank = false, following = [], background = false }: BoardQuery) {
       const base = { period: String(period), sort: String(sort), ...(refresh ? { refresh: '1' } : {}) };
       const read = (path: string, query: Record<string, string>, extras = '') => {
         const address = `${path}?${new URLSearchParams({ ...base, ...query })}`;
-        return leaderboardRead.readBoard(address, extras, AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-          (url, signal) => call(url, { authorized: false, signal }));
+        const pageKey = session + ':' + address;
+        const request = pageKey + extras;
+        const slot = query.near ? 'near' : query.offset === '0' && limit !== 100 ? 'home' : '';
+        // Drop in-flight fills too. A read predating a refresh must not refill the new cache.
+        if (refresh) reusable = new Map();
+        const pages = reusable;
+        const held = slot && pages.get(slot);
+        const sent = now();
+        if (held && held.key === pageKey && (!extras || held.page.around?.id === status().id)
+          && held.page.version === latestVersion && sent >= held.sent && sent < held.expires) {
+          // Pass on the original lifetime, including the first request's transit time.
+          const { cache } = held.page;
+          const age = Number(cache.age) + Math.ceil((sent - held.sent) / 1000);
+          return Promise.resolve({ ...held.page, cache: { ...cache, age: String(age) } });
+        }
+        // Keep the ordinary first page shareable, including a plain retry after a failed bundle.
+        const get = async (url: string, signal: AbortSignal) => {
+          const shared = query.offset === '0' && !refresh && url === address;
+          // A timer or a pin lookup after paint can reuse an idle upload connection.
+          const page = await call(url, { authorized: false, signal, socketRead: background && !shared });
+          if (!shared || !desktop || (page.version ?? 0) >= latestVersion) return page;
+          const fresh = await call(url + '&refresh=1', { authorized: false, signal });
+          if ((fresh.version ?? 0) < latestVersion) throw new Error('Older leaderboard version');
+          return fresh;
+        };
+        const queued = queuedBoards.get(request);
+        if (queued) return queued;
+        const work = nextTurn().then(async () => {
+          queuedBoards.delete(request);
+          const page = await leaderboardRead.readBoard(address, extras, AbortSignal.timeout(REQUEST_TIMEOUT_MS), get);
+          if (slot && !refresh && page?.version === latestVersion && Number.isSafeInteger(page.builtAt) && Array.isArray(page.rows)) {
+            // Only the Worker's public ranking policy is eligible. Unknown policies bypass this cache.
+            const lifetime = page.cache?.control?.match(/^public,\s*max-age=(\d+)(?:,\s*stale-if-error=0)?$/i);
+            const age = Number(page.cache?.age);
+            if (lifetime && age >= 0) {
+              const expires = Math.min(Math.min(page.builtAt, sent) + PUBLIC_PAGE_MS, sent + (Number(lifetime[1]) - age) * 1000);
+              if (expires > now()) pages.set(slot, { key: pageKey, page, sent, expires });
+            }
+          }
+          return page;
+        });
+        queuedBoards.set(request, work);
+        return work;
       };
       if (scope === 'following') return read('/v1/people', { ids: following.join(',') });
       if (scope === 'near') {
@@ -472,20 +561,28 @@ export function createLeaderboardService(options: ServiceOptions) {
         return read('/v1/board', { near: String(id) }).catch(error => {
           const { publication } = error;
           if (error.status === 404 && Number.isSafeInteger(publication?.version) && publication.version >= 0) {
+            latestVersion = Math.max(latestVersion, publication.version);
             return { ...publication, rows: [] };
           }
           throw error;
         });
       }
       const id = includeRank && key && status().id;
-      return read('/v1/board', { offset: String(offset) }, id ? `&around=${id}` : '');
+      const extras = (id ? `&around=${id}` : '') + (limit === 100 ? '&limit=100' : '');
+      return read('/v1/board', { offset: String(offset) }, extras);
     },
 
-    person: (id: number, refresh = false) => call(`/v1/profiles/${id}${refresh ? '?refresh=1' : ''}`, { authorized: false }),
+    person(id: number, refresh = false) {
+      const path = `/v1/profiles/${id}${refresh ? '?refresh=1' : ''}`;
+      return call(path, { authorized: false });
+    },
 
     /** Exactly what joining would send for each device, for the person to check first. */
     async preview() {
       const rows = await devices();
+      // Every sign-in shares this computer. Only signed-in members can
+      // manage other devices while its local history is still loading.
+      if (!(key && member) && !rows.some(row => row.local)) return [];
       const publicModel = await publicModels(rows);
       const { names } = models;
       return rows.map(({ source, local, name, days, period }) => {
@@ -523,7 +620,7 @@ export function createLeaderboardService(options: ServiceOptions) {
       onChange();
       const checkDevices = async () => {
         const current = await devices();
-        if (source !== deviceSource(options.localDeviceId()) || current.length !== shown.size
+        if (shown.get(source) !== true || source !== deviceSource(options.localDeviceId()) || current.length !== shown.size
           || current.some(row => shown.get(row.source) !== row.local)
           || excluded.some(id => id === source || (!shown.has(id) && !previewedRemotes.has(id)))) {
           throw Object.assign(new Error('Leaderboard devices changed'), { code: 'devices_changed' });
@@ -543,6 +640,7 @@ export function createLeaderboardService(options: ServiceOptions) {
         if (key) credentials.remove();
         options.writeState(joinedAs);
         credentials.write(next);
+        desktop?.disconnect();
         session += 1;
         key = next;
         member = joinedAs;
@@ -578,6 +676,7 @@ export function createLeaderboardService(options: ServiceOptions) {
 
     setPaused(paused: boolean) {
       if (!member) return status();
+      if (paused) desktop?.disconnect();
       member = { ...member, paused };
       options.writeState(member);
       dirty = true;

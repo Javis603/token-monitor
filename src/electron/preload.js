@@ -12,6 +12,19 @@ async function pluginSettingsResult(promise) {
 }
 
 contextBridge.exposeInMainWorld('tokenMonitor', {
+  openSystemMetric: metric => ipcRenderer.send('system:open',metric),
+  onSystemMetric: callback => {
+    const listener = (_event,key) => callback(key);
+    ipcRenderer.on('system:focus',listener);
+    return () => ipcRenderer.removeListener('system:focus',listener);
+  },
+  systemRead: (options) => ipcRenderer.invoke('system:read', options),
+  systemSetShare: (value, expectedTarget) => ipcRenderer.invoke('system:set-share', value, expectedTarget),
+  onSystemPrefs: (callback) => {
+    const listener = (_event, prefs) => callback(prefs);
+    ipcRenderer.on('system:prefs', listener);
+    return () => ipcRenderer.removeListener('system:prefs', listener);
+  },
   getSettings: () => ipcRenderer.invoke('settings:get'),
   updateSettings: (patch) => {
     // Membership is owned by the dedicated account commands, never generic settings.
@@ -79,7 +92,14 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     },
     close: () => ipcRenderer.send('dashboard:close'),
     copyImage: (dataUrl) => ipcRenderer.invoke('dashboard:copyImage', dataUrl),
-    saveImage: (payload) => ipcRenderer.invoke('dashboard:saveImage', payload)
+    saveImage: (payload) => ipcRenderer.invoke('dashboard:saveImage', payload),
+    saveVideo: (payload) => ipcRenderer.invoke('dashboard:saveVideo', payload),
+    cancelVideo: () => ipcRenderer.invoke('dashboard:cancelVideo'),
+    onVideoProgress: (callback) => {
+      const listener = (_event, payload) => { try { callback(payload); } catch (_) {} };
+      ipcRenderer.on('dashboard:videoProgress', listener);
+      return () => ipcRenderer.removeListener('dashboard:videoProgress', listener);
+    }
   },
   widgetInvite: {
     due: () => ipcRenderer.invoke('widgetInvite:due'),
