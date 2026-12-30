@@ -11,7 +11,7 @@ read_when:
 
 # WorkBuddy provider
 
-Usage comes from [local transcripts](#session-transcripts), independently of [quota sources](#account-sources). For authentication see [managed login](#managed-login-and-refresh), [app session](#the-app-owned-session) and [request restrictions](#request-contract).
+Usage comes from [local transcripts](#session-transcripts), independently of [quota sources](#account-sources). Session metadata uses transcripts plus the current custom/display title in `workbuddy.db`. For authentication see [managed login](#managed-login-and-refresh), [app session](#the-app-owned-session) and [request restrictions](#request-contract).
 
 Local App quota monitoring runs in the Electron main process on macOS and Windows. Linux has no supported local app credential session. Managed browser login is independent of desktop-session discovery and remains available there. This platform restriction does not apply to local transcript readers.
 
@@ -22,6 +22,8 @@ Session discovery checks `~/.workbuddy/projects/**/*.jsonl`, then `~/.workbuddy-
 The shared resolver receives the client id in its context and keeps existing metadata under `workbuddy:<sessionId>`. Bare session ids can coincide with CodeBuddy ids; sharing a parser must not share cached titles, turn state or project identity across clients.
 
 WorkBuddy shares the [CodeBuddy transcript format and readers](codebuddy.md#workbuddy-writes-the-same-family), with two compatibility rules: a non-empty `custom-title` takes priority over `ai-title`, and older records without `providerData.messageId` or cache details still produce turns from their usage-bearing records. WorkBuddy's `<user_query>` prompt is extracted from the surrounding context envelope. Token conversion follows the pinned Tencent Buddy parser, including usage-object precedence, conditional cache subtraction and additive reasoning/cache writes; live rows, history and Detail share the same total.
+
+Newer builds no longer mirror every title into the transcript: some sessions carry no `ai-title`/`custom-title` record (their only trace is a `session-meta` record without a title), while `~/.workbuddy/workbuddy.db` `sessions.title` — with `custom_title` for a rename — holds the displayed title. `providers/workbuddy/sessionMetadata.js` reads both homes (`.workbuddy-ai` first as in the context reader), one primary-key lookup per id cached against the database-plus-WAL fingerprint. A current non-empty `custom_title` is authoritative because the transcript may retain an older generated title; otherwise a transcript title still outranks the generated database title, and `sessions.title` is the fallback when the transcript has no title record.
 
 On-demand Session Detail uses the shared streaming line reader and CodeBuddy parser. It retains the 16 MiB per-record bound and explicit read-error results; Windows detail resolution follows the async native-to-WSL fallback contract. There is no CodeBuddy VS Code extension-store fallback for WorkBuddy, whose conversations use the transcript roots above.
 
@@ -106,7 +108,7 @@ That distinction is the whole point: an encrypted credential is not a signed-out
 
 ## Verification checklist
 
-- both transcript roots, custom-title precedence and older ungrouped usage records;
+- both transcript roots, custom-title precedence, the `workbuddy.db` custom-title override and generated-title fallback, and older ungrouped usage records;
 - streamed Session Detail, oversized-record errors and async WSL fallback;
 - personal and enterprise billing mapping, including the unlimited enterprise plan;
 - an empty package list staying visible as configured;
