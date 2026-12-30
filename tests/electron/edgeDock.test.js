@@ -3753,6 +3753,127 @@ test('shape-only frames preserve the reading destination until its full payload 
   assert.equal(state.payload.shape.contentTarget, next);
 });
 
+// A card page's own choice of transition, on readings whose animations are held by the test.
+function sweepFixture(payload, { reduced = false } = {}) {
+  const dock = readRendererFile(path.join('edgeDock', 'dock.js'));
+  const source = dock.slice(dock.indexOf('function captureCardSwitch('), dock.indexOf('function animateCardSwitch('));
+  const { createCardSwitch } = require('../../src/electron/renderer/cardSwitch');
+  const ghosts = new Set(), animations = [], clones = [];
+  function card(cellIndex, style = { opacity: '1', transform: 'none', filter: 'none' }) {
+    return { dataset: { cellIndex: String(cellIndex) }, computed: style, style: {}, offsetTop: 0, offsetLeft: 0,
+      querySelectorAll: () => [], setAttribute() {}, removeAttribute() {},
+      cloneNode() { const ghost = card(cellIndex); clones.push(ghost); return ghost; },
+      remove() { ghosts.delete(this); },
+      animate(frames, timing) {
+        let finish, fail;
+        const finished = new Promise((yes, no) => { finish = yes; fail = no; });
+        finished.catch(() => {});
+        const animation = { frames, timing, currentTime: 0, finished, live: true, finish,
+          cancel() { this.live = false; fail(new Error('cancelled')); } };
+        animations.push(animation);
+        return animation;
+      } };
+  }
+  const cardSwitch = createCardSwitch({ contentLayer: { append: ghost => ghosts.add(ghost) }, scrollSelector: '.scroll',
+    reducedMotion: () => reduced, isHidden: () => false, readOpacity: node => node.computed.opacity, readStyle: node => node.computed });
+  const state = { payload };
+  const capture = Function('state', 'cardSwitch', `${source}; return captureCardSwitch;`)(state, cardSwitch);
+  const go = (previous, next, { same = false, opening = false } = {}) => {
+    const motion = capture(previous, same, opening, next);
+    cardSwitch.play(next, motion);
+    return motion;
+  };
+  return { card, go, ghosts, animations, clones };
+}
+
+for (const side of ['top', 'bottom']) {
+  test(`a reading beside a ${side} rail leaves and arrives the way the pointer went`, async () => {
+    for (const [from, to, direction] of [[1, 2, 1], [5, 0, -1], [3, 3, 0]]) {
+      const { card, go, ghosts } = sweepFixture({ side, platform: 'darwin' });
+      const motion = go(card(from), card(to));
+      const { outgoing, incoming } = motion;
+      assert.deepEqual([outgoing.timing.duration, incoming.timing.duration], [95, 195]);
+      assert.deepEqual(outgoing.frames, [{ opacity: '1', transform: 'translate3d(0px, 0, 0)', filter: 'blur(0px)' },
+        { opacity: 0, transform: `translate3d(${-direction * 10}px, 0, 0)`, filter: 'blur(2px)' }]);
+      assert.deepEqual(incoming.frames, [{ opacity: 0, transform: `translate3d(${direction * 13}px, 0, 0)`, filter: 'blur(3px)' },
+        { opacity: 1, transform: 'translate3d(0px, 0, 0)', filter: 'blur(0px)' }]);
+      assert.equal(ghosts.size, 1);
+      outgoing.finish();
+      await Promise.resolve();
+      assert.equal(ghosts.size, 0, 'the old reading is gone while the new one still settles');
+      assert.equal(incoming.live, true);
+      incoming.finish();
+      await Promise.resolve();
+      assert.equal(incoming.live, false, 'nothing is held once it has arrived');
+    }
+  });
+}
+
+test('scrubbing along ten cells leaves one old reading at most, and it goes on from where it was', async () => {
+  const { card, go, ghosts, animations } = sweepFixture({ side: 'top', platform: 'darwin' });
+  let current = card(0);
+  for (const index of [1, 2, 3, 4, 5, 6, 7, 8, 9, 8, 7, 6]) {
+    const next = card(index);
+    const { outgoing } = go(current, next);
+    assert.deepEqual(outgoing.frames[0], current.computed.transform === 'none' ? { opacity: '1', transform: 'translate3d(0px, 0, 0)', filter: 'blur(0px)' } : current.computed);
+    assert.equal(ghosts.size, 1);
+    assert.equal(animations.filter(({ live }) => live).length, 2);
+    next.computed = { opacity: '0.4', transform: 'matrix(1, 0, 0, 1, 7, 0)', filter: 'blur(1.8px)' };
+    current = next;
+    await Promise.resolve();
+  }
+  for (const animation of animations.filter(({ live }) => live)) animation.finish();
+  await new Promise(setImmediate);
+  assert.equal(ghosts.size, 0);
+  assert.equal(animations.some(({ live }) => live), false);
+});
+
+test('a reading repainted on its way in keeps its place, and one opened or without motion just shows', () => {
+  const { card, go, ghosts, animations } = sweepFixture({ side: 'bottom', platform: 'darwin' });
+  const first = card(1);
+  const motion = go(card(0), first);
+  const { outgoing } = motion;
+  motion.incoming.currentTime = 80;
+  assert.equal(go(first, card(1), { same: true }), motion);
+  assert.equal(motion.incoming.currentTime, 80);
+  assert.equal(motion.incoming.frames[0].transform, 'translate3d(13px, 0, 0)');
+  assert.equal(motion.outgoing, outgoing);
+  assert.equal(go(card(1), card(4), { opening: true }), null);
+  assert.equal(ghosts.size, 0);
+  assert.equal(animations.some(({ live }) => live), false);
+  const still = sweepFixture({ side: 'bottom', platform: 'darwin' }, { reduced: true });
+  assert.equal(still.go(still.card(0), still.card(1)), null);
+  assert.equal(still.animations.length, 0);
+});
+
+test('on Windows only the new reading moves, without a copy or a blur', async () => {
+  const { card, go, ghosts, animations, clones } = sweepFixture({ side: 'top', platform: 'win32' });
+  let current = card(6);
+  for (const index of [5, 4, 3, 2, 1, 0]) {
+    const next = card(index);
+    go(current, next);
+    assert.equal(animations.filter(({ live }) => live).length, 1);
+    current = next;
+  }
+  assert.deepEqual([clones.length, ghosts.size], [0, 0]);
+  assert.deepEqual(animations.at(-1).frames, [{ opacity: 0, transform: 'translate3d(-13px, 0, 0)' }, { opacity: 1, transform: 'translate3d(0px, 0, 0)' }]);
+  animations.at(-1).finish();
+  await Promise.resolve();
+  assert.equal(animations.some(({ live }) => live), false);
+});
+
+test('beside a left or right rail the readings still change over in place', () => {
+  for (const side of ['left', 'right']) {
+    const { card, go } = sweepFixture({ side, platform: 'darwin' });
+    const { incoming, outgoing } = go(card(0), card(1));
+    assert.deepEqual(incoming.frames, [{ opacity: 0 }, { opacity: 1 }]);
+    assert.deepEqual(outgoing.frames, [{ opacity: '1' }, { opacity: 0 }]);
+    assert.deepEqual(incoming.timing, { duration: 160, easing: 'ease-in-out', fill: 'both' });
+    const windows = sweepFixture({ side, platform: 'win32' });
+    assert.equal(windows.go(windows.card(0), windows.card(1)), null);
+  }
+});
+
 test('whole-card transitions retain repaint progress and clean up interrupted outgoing content', async () => {
   const { createCardSwitch } = require('../../src/electron/renderer/cardSwitch');
   let reduced = false;

@@ -77,7 +77,7 @@ const TURN_REACH = 40;
 const REFLOW = Object.freeze({ gather: 0.12, gathered: 0.62, touch: 0.45, grow: 0.23, shoulders: 0.6 });
 const REFLOW_SPRING = Object.freeze({ speed: 7, damping: 0.82 });
 // Text is gone before the next ring is drawn over it, and back once it has its new room.
-const REFLOW_TEXT = Object.freeze({ out: 0.3, back: 0.64 });
+const REFLOW_TEXT = Object.freeze({ out: 0.26, back: 0.64 });
 // A ring as drawn at full size, with the least room between two of them.
 const RING_PITCH = 45;
 // Nobody turns a corner squarely. A rail already going round one is let go this
@@ -675,6 +675,35 @@ function blend(from, to, along, across) {
   };
 }
 
+/**
+ * The box around a straight rail in several consecutive frames, for a material that has
+ * to hold the cells of whichever of them is on screen. The last one says which way it
+ * faces; one that faced another way is only a box to it.
+ * @param {RailBody[]} frames oldest first @returns {RailBody}
+ */
+function bodyAround(frames) {
+  const last = frames[frames.length - 1];
+  const bodies = frames.map((body) => {
+    if (body.horizontal !== last.horizontal) return crossed(body, last.shoulder);
+    return body.base === last.base ? body : { ...body, floating: 1 };
+  });
+  const [along, across] = last.horizontal ? /** @type {const} */ (['x', 'y']) : /** @type {const} */ (['y', 'x']);
+  /** @param {'x' | 'y'} axis @param {(body: RailBody) => number} half */
+  const span = (axis, half) => [Math.min(...bodies.map((body) => body[axis] - half(body))), Math.max(...bodies.map((body) => body[axis] + half(body)))];
+  const run = span(along, (body) => body.length / 2 - body.shoulder);
+  const thick = span(across, (body) => body.depth / 2);
+  return {
+    ...last,
+    [along]: (run[0] + run[1]) / 2,
+    [across]: (thick[0] + thick[1]) / 2,
+    length: run[1] - run[0] + last.shoulder * 2,
+    depth: thick[1] - thick[0],
+    cap: Math.min(...bodies.map((body) => body.cap)),
+    radius: Math.min(...bodies.map((body) => body.radius)),
+    floating: Math.min(...bodies.map((body) => body.floating))
+  };
+}
+
 /** Cells drawn just small enough that no ring touches the next. @param {RailBody['cells']} cells */
 function apart(cells) {
   const fit = cells.slice(1).reduce((least, cell, index) => Math.min(least,
@@ -916,6 +945,7 @@ function landedBody({ workArea, corner, side, rails, clockwise }) {
 
 module.exports = {
   CORNERS,
+  bodyAround,
   bodyPose,
   cornerPose,
   cornerReading,

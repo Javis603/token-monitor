@@ -62,7 +62,8 @@ const BREAKDOWN_VISIBLE_ROWS = 6;
 
 const root = document.getElementById('edgeDockRoot');
 const query = new URLSearchParams(window.location.search);
-const surface = query.get('surface') || 'rail';
+// The stage is a second rail page, on screen while the rail is between edges.
+const surface = query.get('surface') === 'stage' ? 'rail' : query.get('surface') || 'rail';
 const reducedMotionMedia = window.matchMedia?.('(prefers-reduced-motion: reduce)');
 const tokenNumberAnimationApi = window.TokenMonitorTokenNumberAnimation;
 const railNumberRollApi = window.TokenMonitorEdgeDockRailNumberRoll;
@@ -736,41 +737,6 @@ bridge.onLimitProbes?.((probes) => {
 
 const isHorizontal = (side) => side === 'top' || side === 'bottom';
 
-// Going round a corner puts the rail in a larger window and takes it out again,
-// and a page can paint a shape before or after that resize reaches it. The
-// windows it may still be in are kept until its own size says which one it is, so
-// what it paints stands at the right place on the screen either way.
-let handoffRects = [];
-
-function handoffOffset({ from, to }, zoom) {
-  const last = handoffRects[handoffRects.length - 1] || from;
-  if (!handoffRects.length) handoffRects.push(last);
-  if (['x', 'y', 'width', 'height'].some((key) => last[key] !== to[key])) handoffRects.push(to);
-  const near = (rect) => Math.abs(rect.width / zoom - window.innerWidth) <= 1.5
-    && Math.abs(rect.height / zoom - window.innerHeight) <= 1.5;
-  const found = handoffRects.findLastIndex(near);
-  if (found > 0) handoffRects = handoffRects.slice(found);
-  const current = found < 0 ? to : handoffRects[0];
-  return { x: (to.x - current.x) / zoom, y: (to.y - current.y) / zoom };
-}
-
-function placeLayers(payload) {
-  const { shape } = payload;
-  const zoom = payload.zoom || 1;
-  const handoff = shape?.handoff;
-  if (!handoff) handoffRects = [];
-  const offset = handoff ? handoffOffset(handoff, zoom) : null;
-  for (const layer of [shapeLayer, contentLayer]) {
-    layer.style.width = handoff ? `${shape.width / zoom}px` : '';
-    layer.style.height = handoff ? `${shape.height / zoom}px` : '';
-    layer.style.transform = offset && (offset.x || offset.y) ? `translate(${offset.x}px, ${offset.y}px)` : '';
-  }
-}
-
-if (surface === 'rail') window.addEventListener('resize', () => {
-  if (state.payload?.shape?.handoff) placeLayers(state.payload);
-});
-
 // ---- Silhouette -------------------------------------------------------------
 
 // The path arrives from the main process, which derived it together with the
@@ -789,7 +755,6 @@ function updateShape(payload) {
     contentLayer.classList.toggle('is-unfurling', Boolean(body));
     contentLayer.style.setProperty('--edge-dock-unfurl-top', body ? `${body.top / zoom}px` : '');
     contentLayer.style.setProperty('--edge-dock-unfurl-bottom', body ? `${body.bottom / zoom}px` : '');
-    placeLayers(payload);
   }
   if (surface === 'bubble') {
     // The whole reading travels with the painted frame. The clip is offset
@@ -1657,13 +1622,12 @@ let shownRail = null;
 function restoreReadingOrder(payload) {
   if (prefersReducedMotion() || !shownRail?.shape || !payload.shape) return;
   const zoom = payload.zoom || 1;
-  const { from, to } = payload.shape.handoff || {};
   const before = cellCentres(shownRail);
   const after = cellCentres(payload);
   [...railNode.children].forEach((node, index) => {
     if (!before[index] || !after[index]) return;
-    const x = (before[index].x - after[index].x + (from ? from.x - to.x : 0)) / zoom;
-    const y = (before[index].y - after[index].y + (from ? from.y - to.y : 0)) / zoom;
+    const x = (before[index].x - after[index].x) / zoom;
+    const y = (before[index].y - after[index].y) / zoom;
     const distance = Math.hypot(x, y);
     if (distance < 1) return;
     const step = Math.min(0.5, REORDER_SHIFT / distance);
@@ -1673,6 +1637,16 @@ function restoreReadingOrder(payload) {
       { ...at(step, 0, 0.4), easing: 'cubic-bezier(0.33, 1, 0.68, 1)' }, at(0, 1, 1)
     ], { duration: REORDER_MS });
   });
+}
+
+// The rail and the stage take turns showing the same cells, so their spinners turn
+// on the wall clock: the one taking over is where the other had got to.
+const SPIN_MS = 1400;
+
+function alignSpinners() {
+  for (const spinner of railNode.querySelectorAll('[data-running="yes"] .edge-dock-ring-spinner')) {
+    for (const animation of spinner.getAnimations?.() || []) animation.startTime = -(performance.timeOrigin % SPIN_MS);
+  }
 }
 
 function renderRail(payload) {
@@ -1715,6 +1689,7 @@ function renderRail(payload) {
   if (railOrder !== null && payload.reorder !== railOrder) restoreReadingOrder(payload);
   railOrder = payload.reorder;
   shownRail = payload;
+  alignSpinners();
   const targets = [];
   (payload.cells || []).forEach((cell, index) => {
     if (cell.kind === 'plugin') return;
@@ -2424,7 +2399,17 @@ if (surface === 'bubble') root.append(stagingLayer);
 const cardSwitch = window.TokenMonitorCardSwitch.createCardSwitch({ contentLayer, scrollSelector: CARD_SCROLL_SELECTOR,
   enabled: () => surface === 'bubble', reducedMotion: prefersReducedMotion });
 function clearCardSwitch() { cardSwitch.cancel(); }
-function captureCardSwitch(previous, sameCard, opening) { return cardSwitch.capture(previous, sameCard, opening); }
+function captureCardSwitch(previous, sameCard, opening, card) {
+  const { side, platform } = state.payload || {};
+  // On Windows the clone and its scroll restore force layout while the card
+  // springs, which stalls frames; there only the incoming reading may move.
+  const light = platform === 'win32';
+  // Along a top or bottom rail a reading goes the way the pointer went, from one cell
+  // to the next. Beside a rail the readings change over in place.
+  if (side !== 'top' && side !== 'bottom') return light ? null : cardSwitch.capture(previous, sameCard, opening);
+  const direction = Math.sign(Number(card.dataset.cellIndex) - Number(previous?.dataset.cellIndex)) || 0;
+  return cardSwitch.capture(previous, sameCard, opening, { direction, light });
+}
 function animateCardSwitch(card, motion) { cardSwitch.play(card, motion); }
 
 const cardDom = window.TokenMonitorDomReconcile.create({ nodesFor: node => pluginContent?.nodesFor(node) || [] });
@@ -2436,9 +2421,7 @@ function commitCard(card, cellId) {
   // The native window stays visible at zero opacity between hovers, so page
   // visibility cannot distinguish a new opening from a continuous switch.
   const opening = previous?.dataset.reveal !== card.dataset.reveal;
-  // On Windows the clone and its scroll restore force layout while the card
-  // springs, which stalls frames; the incoming reading replaces it directly.
-  const switchMotion = state.payload?.platform === 'win32' ? null : captureCardSwitch(previous, sameCard, opening);
+  const switchMotion = captureCardSwitch(previous, sameCard, opening, card);
   const resetSnapshot = pendingResetSnapshots.get(card);
   pendingResetSnapshots.delete(card);
   if (previous !== card) contentLayer.replaceChildren(card);
@@ -2594,6 +2577,7 @@ function renderBubble(payload) {
   let card = cell.kind === 'stat' ? statCard(cell) : cell.kind === 'plugin' ? pluginCard(cell) : providerCard(cell);
   card.dataset.cellId = cell.id;
   card.dataset.reveal = String(payload.reveal);
+  card.dataset.cellIndex = String(payload.cellIndex);
   card.style.transform = contentTransform;
   pluginContent?.retain(cell.kind === 'plugin' ? [] : [`edgeDock.${cell.kind}.content`]);
   if (cell.kind !== 'plugin' && pluginContent?.hasTarget(`edgeDock.${cell.kind}.content`)) {
@@ -2789,7 +2773,58 @@ if (dockHistory) {
 if (detachedSpendTooltip) root.addEventListener('scroll', () => {
   if (detachedSpendReading?.payload) detachedSpendTooltip.close();
 }, true);
-bridge.onShapeFrame?.(({ shape, side }) => {
+// Another window's turn to show the rail comes once this one has painted it, at the
+// size it was given. Windows can withhold animation frames from a transparent window,
+// so a timer bounds each.
+const FRAME_WAIT_MS = 50;
+const RESIZE_WAIT_MS = 250;
+
+function nextFrame(callback) {
+  let done = false;
+  const once = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    callback();
+  };
+  const timer = setTimeout(once, FRAME_WAIT_MS);
+  requestAnimationFrame(once);
+}
+
+let paintRequest = 0;
+bridge.onPaintRequest?.(({ token, width, height }) => {
+  paintRequest = token;
+  const until = performance.now() + RESIZE_WAIT_MS;
+  const check = () => {
+    if (paintRequest !== token) return;
+    const settled = !pendingSystemRender && Math.abs(window.innerWidth - width) <= 1.5 && Math.abs(window.innerHeight - height) <= 1.5;
+    if (settled || performance.now() >= until) nextFrame(() => nextFrame(() => bridge.windowPainted(token)));
+    else nextFrame(check);
+  };
+  check();
+});
+
+// Main sets the native outline to go with what is on screen: the frame painted last,
+// and the one being painted now. One more report follows the last frame.
+let stageFrame = 0;
+let stageFrameShown = 0;
+let reportingFrames = false;
+
+function reportStageFrame(frame) {
+  stageFrame = frame;
+  if (reportingFrames) return;
+  reportingFrames = true;
+  const report = () => {
+    const settled = stageFrameShown === stageFrame;
+    bridge.stageFrame(stageFrameShown || stageFrame, stageFrame);
+    stageFrameShown = stageFrame;
+    if (settled) reportingFrames = false;
+    else nextFrame(report);
+  };
+  nextFrame(report);
+}
+
+bridge.onShapeFrame?.(({ shape, side, frame }) => {
   if ((surface !== 'rail' && surface !== 'bubble') || !state.payload) return;
   // Geometry can arrive before the next reading. A timer repaint in between
   // must keep the current reading's destination until its full payload arrives.
@@ -2802,6 +2837,7 @@ bridge.onShapeFrame?.(({ shape, side }) => {
     placeCells(state.payload);
     shownRail = state.payload;
   }
+  if (frame !== undefined) reportStageFrame(frame);
 });
 // A repaint that no push triggers, because two readings here move on a clock
 // rather than on data: a session stops being running when its window expires

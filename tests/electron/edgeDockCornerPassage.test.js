@@ -7,10 +7,10 @@ const {
   edgeDockCellLayout, edgeDockFittingScale, edgeDockRailBounds, isHorizontalEdge, reversedCellLayout, scaledEdgeDockMetrics
 } = require('../../src/electron/edgeDock/geometry');
 const {
-  CORNERS, bodyPose, cornerPose, cornerReading, cornerStage, createBorderTrack, edgeDockDragPlacement, grabIndex, grabOffset,
+  CORNERS, bodyAround, bodyPose, cornerPose, cornerReading, cornerStage, createBorderTrack, edgeDockDragPlacement, grabIndex, grabOffset,
   landedBody, landedTurn, poseCommands, railPose, readsClockwise, reflowBody, stageBounds, straightRail
 } = require('../../src/electron/edgeDock/cornerPassage');
-const { assertClearCells, assertWholeRail, crossesItself } = require('./helpers/edgeDockSilhouette');
+const { assertClearCells, assertWholeRail, crossesItself, depthInside } = require('./helpers/edgeDockSilhouette');
 const { rasterizeMask } = require('../../src/electron/edgeDock/mask');
 const { railCommands, toPolygons, toSvgPath } = require('../../src/electron/renderer/edgeDock/shapes');
 
@@ -590,4 +590,47 @@ test('the native mask follows a reflowing rail exactly', () => {
     }, 0)) / 2;
     assert.ok(Math.abs(covered - area) < area * 0.005, `${from} to ${to} at ${t}: ${covered} covered of ${area}`);
   }
+});
+
+// The clear room around the tightest ring of `cells` in an outline.
+/** @param {number[][]} polygon @param {{x: number, y: number, scale: number}[]} cells */
+const roomAround = (polygon, cells) => Math.min(...cells.map(({ x, y, scale }) => depthInside(polygon, [x, y - 9.5 * scale]) - 21 * scale));
+
+/** @param {any} body */
+const outlineOf = (body) => toPolygons(poseCommands(bodyPose(body), { x: 0, y: 0 }).closed)[0];
+
+const ACROSS = ['left', 'right'].flatMap((side) => ['top', 'bottom'].flatMap((other) => [[side, other], [other, side]]));
+for (const [from, to] of ACROSS) {
+  test(`every ring of 1 to 12 cells stays inside the glass all the way from ${from} to ${to}`, () => {
+    const FRAME = 16 / 220;
+    // A low display, where a crowded rail has the least room.
+    const workArea = { x: 0, y: 30, width: 1024, height: 560 };
+    for (let count = 1; count <= 12; count += 1) {
+      const kinds = Array(count).fill('provider');
+      for (const start of [{ offset: 0.5, floatingX: 0.5 }, { offset: 0.1, floatingX: 0.9 }, { offset: 0.5 }]) {
+        const [body, target] = [straight(from, { ...start, workArea, kinds }), straight(to, { offset: 0.5, workArea, kinds })];
+        const at = (/** @type {number} */ t) => reflowBody(body, target, Math.max(0, Math.min(1, t)));
+        for (let step = 0; step <= 60; step += 1) {
+          const t = step / 60;
+          const label = `${count} cells from ${JSON.stringify(start)} at ${t}`;
+          const { cells } = bodyPose(at(t));
+          const room = roomAround(outlineOf(at(t)), cells);
+          assert.ok(room > 4, `${label}: ${room.toFixed(1)}px left`);
+          assertClearCells(cells, kinds, label);
+          // The page can be up to two frames behind the material that is behind it.
+          const frames = [at(t - 2 * FRAME), at(t - FRAME), at(t)];
+          const native = outlineOf(bodyAround(frames));
+          for (const [age, frame] of frames.entries()) {
+            const left = roomAround(native, bodyPose(frame).cells);
+            assert.ok(left > 2, `${label}, painted ${2 - age} frames ago: ${left.toFixed(1)}px left`);
+          }
+        }
+      }
+    }
+  });
+}
+
+test('the box around frames of one rail that is not moving is that rail', () => {
+  const body = straight('right', { offset: 0.5 });
+  assert.equal(toSvgPath(poseCommands(bodyPose(bodyAround([body, body])), { x: 0, y: 0 }).closed), toSvgPath(poseCommands(bodyPose(body), { x: 0, y: 0 }).closed));
 });
