@@ -43,7 +43,7 @@ export async function buildLeaderboard({ siteRoot, outputRoot, assetVersion, lan
 
   const icons = new URL("../src/electron/renderer/icons/", siteRoot);
   await mkdir(new URL("leaderboard/icons/actions/", outputRoot), { recursive: true });
-  for (const file of ["actions/arrow-left-right.svg", "THIRD_PARTY_NOTICES.md"]) {
+  for (const file of ["actions/arrow-left-right.svg", "actions/play.svg", "actions/pause.svg", "THIRD_PARTY_NOTICES.md"]) {
     await copyFile(new URL(file, icons), new URL("leaderboard/icons/" + file, outputRoot));
   }
 

@@ -15,11 +15,28 @@
 .ranking #lbReplay[hidden] { display: none; }
 .leaderboard-scopes:has(.leaderboard-replay) { flex: 1; align-items: center; gap: 2px; }
 .leaderboard-scopes .leaderboard-replay { margin-inline: auto 12px; }
-.ranking #lbReplay::before {
+.ranking #lbReplay::before, .leaderboard-actions .leaderboard-replay::before {
   content: ''; width: 16px; height: 16px; background: currentColor;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1.5 11.5C5 11.5 5 4.5 8.5 4.5S11 8 14.5 8M1.5 4.5C5 4.5 5 11.5 8.5 11.5' stroke='black' stroke-width='1.5' fill='none'/%3E%3C/svg%3E");
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1.5 11.5C5 11.5 5 4.5 8.5 4.5S11 8 14.5 8M1.5 4.5C5 4.5 5 11.5 8.5 11.5' stroke='black' stroke-width='1.5' fill='none'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 .ranking #lbReplay[aria-expanded=true], .leaderboard-panel .leaderboard-scopes button[aria-expanded=true] { background: #bdcdea1a; }
+.leaderboard-tools:has(.leaderboard-actions) { flex-wrap: wrap; row-gap: 4px; }
+.leaderboard-actions { display: flex; align-items: center; margin-left: auto; }
+.leaderboard-actions .leaderboard-replay {
+  display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px; height: 28px;
+  color: var(--muted); border-radius: 7px; font-size: .75rem;
+}
+.leaderboard-actions .leaderboard-replay::before { width: 14px; height: 14px; }
+.leaderboard-actions .leaderboard-replay:hover { color: var(--text); }
+.leaderboard-actions .leaderboard-replay[aria-expanded=true] { color: var(--accent); background: rgba(var(--accent-rgb), .1); }
+.leaderboard-actions .leaderboard-sort { min-width: 66px; justify-content: flex-end; gap: 5px; }
+.leaderboard-actions .leaderboard-sort::before {
+  order: 1; width: 12px; height: 12px; mask-image: url("icons/actions/arrow-left-right.svg");
+}
+.leaderboard-actions .leaderboard-replay + .leaderboard-sort { position: relative; margin-left: 10px; }
+.leaderboard-actions .leaderboard-replay + .leaderboard-sort::after {
+  content: ''; position: absolute; left: -4px; height: 12px; width: 1px; background: rgba(var(--overlay-rgb), .14);
+}
 .rank-replay { container-type: inline-size; font-variant-numeric: tabular-nums; -webkit-app-region: no-drag; }
 .rank-axis, .rank-plot { --plot: 34%; --pitch: 54px; --rule: 1px solid #abbae021; }
 .rank-axis { display: flex; align-items: center; height: 42px; gap: 10px; font-size: 12px; }
@@ -38,7 +55,32 @@
   background: #f6f9ff; color: #101722; padding: 3px 9px; border-radius: 7px; font-weight: 650;
 }
 .rank-host .rank-axis button { padding: 4px 7px; color: inherit; background: transparent; border: 0; font: inherit; cursor: pointer; }
-.rank-host .rank-ticks button { background: #bdcdea1a; border-radius: 7px; white-space: nowrap; }
+.rank-host .rank-ticks button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  background: #bdcdea1a; border-radius: 7px; white-space: nowrap;
+}
+.rank-ticks button::before {
+  content: ''; flex: none; width: 14px; height: 14px; background: currentColor;
+  mask: url("icons/actions/play.svg") center / contain no-repeat;
+}
+.rank-ticks button.is-playing::before { mask-image: url("icons/actions/pause.svg"); }
+.rank-replay.is-compact .rank-axis { gap: 5px; font-size: 10px; }
+.rank-replay.is-compact .rank-ticks { flex: 1; gap: 11px; }
+.rank-replay.is-compact .rank-ticks button { flex: none; width: 26px; height: 26px; padding: 0; border-radius: 50%; }
+.rank-replay.is-compact .rank-ticks time {
+  position: static; transform: none; visibility: visible; padding: 0; background: none;
+  color: var(--text); font-size: 12px; font-weight: 550;
+}
+.rank-replay.is-compact .rank-ticks input {
+  appearance: none; flex: 1; min-width: 0; margin: 0; height: 26px; background: transparent; cursor: ew-resize;
+}
+.rank-ticks input::-webkit-slider-runnable-track {
+  height: 3px; border-radius: 2px;
+  background: linear-gradient(to right, var(--accent) var(--progress), rgba(var(--overlay-rgb), .12) var(--progress));
+}
+.rank-ticks input::-webkit-slider-thumb {
+  appearance: none; width: 9px; height: 9px; margin-top: -3px; border-radius: 50%; background: var(--accent);
+}
 .rank-plot { position: relative; height: calc(var(--rows) * var(--pitch)); border-top: var(--rule); overflow: hidden; }
 .rank-lines { position: relative; width: var(--plot); height: 100%; }
 .rank-lines input { position: absolute; inset: 0; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; }

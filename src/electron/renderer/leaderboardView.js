@@ -1145,6 +1145,7 @@
       headline();
       const board = boards.get(boardKey());
       const scopes = h('div', 'leaderboard-scopes');
+      const actions = wide ? scopes : h('div', 'leaderboard-actions');
       for (const id of SCOPES) {
         if (id === 'near' && status.phase !== 'joined') continue;
         const tab = button('', t(`leaderboard.scope.${id}`), () => choose(() => { scope = id; }));
@@ -1171,20 +1172,25 @@
                 node.children[1].remove();
                 node.removeAttribute('aria-label');
                 return node;
-              }, formatTokens, formatCost);
+              }, formatTokens, formatCost, !wide);
             if (!wide) els.panel.scrollTop = 0;
           }
           paint();
-        }, wide ? t('leaderboard.replay') : replay ? '▾' : '▶');
+        }, t(wide ? 'leaderboard.replay' : 'leaderboard.replayShort'));
         launch.setAttribute('aria-expanded', String(Boolean(replay)));
-        scopes.append(launch);
+        actions.append(launch);
       } else closeReplay();
-      const order = button('session-sort-toggle leaderboard-sort', `${t('leaderboard.sort')}: ${t(`leaderboard.sort.${sort}`)}`,
-        () => choose(() => { sort = SORTS[(SORTS.indexOf(sort) + 1) % SORTS.length]; }), t(`leaderboard.sort.${sort}`));
-      const periods = els.panel.contains(els.tabs) ? els.tabs.cloneNode(false) : els.tabs;
       const tools = h('div', 'leaderboard-tools', scopes);
-      if (wide) tools.append(periods);
-      else if (!replay) tools.append(order);
+      if (wide) tools.append(els.panel.contains(els.tabs) ? els.tabs.cloneNode(false) : els.tabs);
+      else {
+        const metric = t(`leaderboard.sort.${replay?.metric ?? sort}`);
+        actions.append(button('session-sort-toggle leaderboard-sort', `${t('leaderboard.sort')}: ${metric}`, () => {
+          if (!replay) return choose(() => { sort = SORTS[(SORTS.indexOf(sort) + 1) % SORTS.length]; });
+          replay.toggleMetric();
+          paint();
+        }, metric));
+        tools.append(actions);
+      }
       const host = h('div', 'rank-host');
       host.dataset.domIsland = 'replay';
       if (replay) {

@@ -61,8 +61,9 @@
    * @param {(person:Person) => HTMLElement} makeRow
    * @param {(value:number) => string} formatTokens
    * @param {(value:number) => string} formatCost
+   * @param {boolean} [compact] The widget keeps its metric switch in the board toolbar.
    */
-  function openReplay(host, ids, initial, read, t, makeRow, formatTokens, formatCost) {
+  function openReplay(host, ids, initial, read, t, makeRow, formatTokens, formatCost, compact = false) {
     /** @template {keyof HTMLElementTagNameMap} K @param {K} tag @param {string} [text] */
     function el(tag, text = '') {
       const node = document.createElement(tag);
@@ -78,16 +79,18 @@
     }
     const title = t('leaderboard.replay');
     const panel = el('section');
-    panel.className = 'rank-replay';
+    panel.className = compact ? 'rank-replay is-compact' : 'rank-replay';
     panel.setAttribute('aria-label', title);
     const axis = el('div');
     axis.className = 'rank-axis';
-    const change = button('', () => void load(metric === 'tokens' ? 'cost' : 'tokens'));
+    const toggleMetric = () => void load(metric === 'tokens' ? 'cost' : 'tokens');
+    const change = compact ? null : button('', toggleMetric);
     const date = el('time');
     const content = el('div');
     const controls = el('div');
     controls.className = 'rank-ticks';
-    axis.append(controls, el('span', t('leaderboard.replayGroup')), change);
+    axis.append(controls, el('span', compact ? 'UTC' : t('leaderboard.replayGroup')));
+    if (change) axis.append(change);
     panel.append(axis, content);
     host.replaceChildren(panel);
 
@@ -115,9 +118,11 @@
       dispose();
       const turn = ++generation;
       metric = sort;
-      change.textContent = t('leaderboard.sort.' + sort);
-      const next = sort === 'tokens' ? 'cost' : 'tokens';
-      change.setAttribute('aria-label', change.textContent + ' · ' + t('leaderboard.sort') + ' ' + t('leaderboard.sort.' + next));
+      if (change) {
+        change.textContent = t('leaderboard.sort.' + sort);
+        const next = sort === 'tokens' ? 'cost' : 'tokens';
+        change.setAttribute('aria-label', change.textContent + ' · ' + t('leaderboard.sort') + ' ' + t('leaderboard.sort.' + next));
+      }
       controls.replaceChildren();
       content.replaceChildren(el('p', '…'));
       try {
@@ -174,11 +179,25 @@
       // Draw the local user's trace last so it stays visible through crossings.
       tracks.sort((a, b) => Number(a.me) - Number(b.me));
 
-      const slider = el('input');
-      slider.type = 'range';
-      slider.min = '0';
-      slider.max = String(last);
-      slider.setAttribute('aria-label', title);
+      function seekBar() {
+        const input = el('input');
+        input.type = 'range';
+        input.min = '0';
+        input.max = String(last);
+        input.setAttribute('aria-label', title);
+        input.oninput = () => {
+          position = Math.round(Number(input.value));
+          pause();
+        };
+        return input;
+      }
+      const slider = seekBar();
+      const bar = compact ? seekBar() : null;
+      if (bar) {
+        // Keep direct chart scrubbing, with just one keyboard and screen reader control.
+        slider.tabIndex = -1;
+        slider.setAttribute('aria-hidden', 'true');
+      }
       let position = last;
       let request = 0;
       let started = 0;
@@ -195,11 +214,22 @@
         if (position >= last) position = 0;
         stops = stopsFor(position);
         started = performance.now() - position * 5200 / last;
-        play.textContent = 'Ⅱ ' + t('leaderboard.replayPause');
+        setPlaying(true);
         request = requestAnimationFrame(tick);
         draw();
       });
-      controls.replaceChildren(play, date);
+      /** @param {boolean} playing */
+      function setPlaying(playing) {
+        const label = t(playing ? 'leaderboard.replayPause' : 'leaderboard.replayPlay');
+        play.classList.toggle('is-playing', playing);
+        if (bar) {
+          play.setAttribute('aria-label', label);
+          // Let the thumb glide between samples, then step by recorded day when paused.
+          bar.step = playing ? 'any' : '1';
+        } else play.textContent = label;
+      }
+      if (bar) controls.replaceChildren(play, bar, date);
+      else controls.replaceChildren(play, date);
       plot.append(slider);
       content.replaceChildren(chart);
       const shortDate = (/** @type {number} */ i) => frames[i].day.slice(5).replace('-', '/');
@@ -214,14 +244,16 @@
         pitch = height / tracks.length;
         step = (width - Math.min(46, width * .18)) / last;
         slider.style.width = step * last + 'px';
-        controls.replaceChildren(play, date);
-        offset = play.offsetWidth + 38;
-        ticks.length = 0;
-        for (let i = last; i > 0 && step * i > offset; i -= Math.ceil(66 / step)) {
-          const tick = el('span', shortDate(i));
-          tick.style.left = step * i + 'px';
-          ticks.push({ node: tick, x: step * i });
-          controls.append(tick);
+        if (!bar) {
+          controls.replaceChildren(play, date);
+          offset = play.offsetWidth + 38;
+          ticks.length = 0;
+          for (let i = last; i > 0 && step * i > offset; i -= Math.ceil(66 / step)) {
+            const tick = el('span', shortDate(i));
+            tick.style.left = step * i + 'px';
+            ticks.push({ node: tick, x: step * i });
+            controls.append(tick);
+          }
         }
         stops = stopsFor(request ? 0 : position);
         draw();
@@ -296,16 +328,21 @@
         const progress = b !== a && adjacent[b] ? (time - a) / (b - a) : 0;
         const u = ease(progress);
         const x = time * step;
-        const tip = Math.max(offset, x);
-        date.style.left = tip + 'px';
-        for (const tick of ticks) tick.node.hidden = time < last && Math.abs(tick.x - tip) < 52;
+        if (bar) {
+          bar.value = String(time);
+          bar.style.setProperty('--progress', time / last * 100 + '%');
+        } else {
+          const tip = Math.max(offset, x);
+          date.style.left = tip + 'px';
+          for (const tick of ticks) tick.node.hidden = time < last && Math.abs(tick.x - tip) < 52;
+        }
         chart.classList.toggle('is-history', time < last);
         controls.classList.toggle('is-history', time < last);
         if (i !== painted) {
           slider.value = String(i);
           date.textContent = shortDate(i);
           date.dateTime = frames[i].day;
-          slider.setAttribute('aria-valuetext', frames[i].day);
+          (bar ?? slider).setAttribute('aria-valuetext', frames[i].day);
         }
         pen.clearRect(0, 0, width, canvas.height);
         pen.lineJoin = 'round';
@@ -361,12 +398,8 @@
         request = 0;
         position = Math.floor(position);
         stops = stopsFor(position);
-        play.textContent = '▶ ' + t('leaderboard.replayPlay');
+        setPlaying(false);
         draw();
-      };
-      slider.oninput = () => {
-        position = Number(slider.value);
-        pause();
       };
       const observer = new ResizeObserver(resize);
       observer.observe(plot);
@@ -378,12 +411,12 @@
         request = 0;
         stop = () => {};
       };
-      play.textContent = '▶ ' + t('leaderboard.replayPlay');
+      setPlaying(false);
       resize();
       if (!paused && !reduced.matches && !document.hidden) play.click();
     }
     void load(initial);
-    return { close, pause };
+    return { close, pause, toggleMetric, get metric() { return metric; } };
   }
 
   const api = { openReplay, timeline, amountAt, replayStops };

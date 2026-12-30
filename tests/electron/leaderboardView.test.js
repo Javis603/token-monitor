@@ -2558,7 +2558,7 @@ test('rank replay smooths narrow plots without skipping a selected day, a gap or
   assert.deepEqual(replayStops(missing, 100, 0), [0, 3, 4, 8, 12]);
 });
 
-test('pausing a pending replay prevents autoplay but leaves Play available', async t => {
+async function pausedReplay(t, compact = false) {
   const pending = Promise.withResolvers();
   const frame = t.mock.fn(() => 1);
   const document = new EventTarget();
@@ -2579,43 +2579,75 @@ test('pausing a pending replay prevents autoplay but leaves Play available', asy
       row.append(new Element(), name);
       row.querySelectorAll = () => [new Element(), new Element()];
       return row;
-    }, String, String);
+    }, String, String, compact);
   player.pause();
   pending.resolve({ rows: [{ id: 1, history: [['2026-12-01', 2, 100, 1], ['2026-12-02', 1, 200, 2]] }] });
   await new Promise(resolve => setImmediate(resolve));
+  t.after(() => player.close());
+  return { host, frame, play: host.querySelector('.rank-ticks button') };
+}
+
+test('pausing a pending replay prevents autoplay but leaves Play available', async t => {
+  const { host, frame, play } = await pausedReplay(t);
   assert.equal(frame.mock.callCount(), 0);
-  const play = host.querySelector('.rank-ticks button');
   const label = host.querySelector('.rank-label');
   assert.equal(label.children[1].className, 'leaderboard-who', 'no movement indicator after the rank');
-  assert.match(play.textContent, /replayPlay/);
+  assert.equal(play.textContent, 'leaderboard.replayPlay');
   play.click();
   assert.equal(frame.mock.callCount(), 1);
+  assert.equal(play.textContent, 'leaderboard.replayPause');
+  assert.ok(play.classList.contains('is-playing'));
   play.click();
-  assert.match(play.textContent, /replayPlay/);
+  assert.equal(play.textContent, 'leaderboard.replayPlay');
+  assert.ok(!play.classList.contains('is-playing'));
   assert.equal(label.children[1].className, 'leaderboard-who');
-  player.close();
+});
+
+test('the widget exposes one accessible timeline and either seek control pauses playback', async t => {
+  const { host, play } = await pausedReplay(t, true);
+  const bar = host.querySelector('.rank-ticks input');
+  const plot = host.querySelector('.rank-lines input');
+  assert.equal(plot.tabIndex, -1);
+  assert.equal(plot.getAttribute('aria-hidden'), 'true');
+  assert.equal(bar.getAttribute('aria-label'), 'leaderboard.replay');
+  assert.equal(play.textContent, '');
+  for (const input of [bar, plot]) {
+    play.click();
+    assert.equal(play.getAttribute('aria-label'), 'leaderboard.replayPause');
+    assert.equal(bar.step, 'any');
+    input.value = '1';
+    input.oninput();
+    assert.equal(bar.step, '1');
+    assert.equal(play.getAttribute('aria-label'), 'leaderboard.replayPlay');
+  }
 });
 
 test('rank trends replace the list in place and release playback on collapse or period change', async t => {
   const page = await openBoard(t, { trend: [3, 1] });
   const player = require('../../src/electron/renderer/leaderboardReplay');
   const close = t.mock.fn();
-  const mount = t.mock.method(player, 'openReplay', (host, ids, sort, read, translate, makeRow) => {
+  const mount = t.mock.method(player, 'openReplay', (host, ids, sort, read, translate, makeRow, _tokens, _cost, compact) => {
+    assert.equal(compact, true);
     const row = makeRow({ id: ids[0] });
     assert.ok(row.children[1].classList.contains('leaderboard-avatar'));
     assert.equal(host, page.panel.querySelector('.rank-host'));
     assert.deepEqual(ids, Array.from({ length: 20 }, (_, i) => i + 1));
-    return { close };
+    return { close, metric: sort, toggleMetric() { this.metric = 'cost'; } };
   });
   const toggle = () => page.panel.querySelector('.leaderboard-replay').fire('click');
   assert.equal(mount.mock.callCount(), 0);
   toggle();
   assert.equal(page.panel.querySelector('.leaderboard-list'), null);
   assert.equal(page.panel.querySelector('.leaderboard-replay').getAttribute('aria-expanded'), 'true');
+  const order = page.panel.querySelector('.leaderboard-sort');
+  order.fire('click');
   page.view.render();
+  assert.equal(page.panel.querySelector('.leaderboard-sort'), order);
+  assert.match(order.textContent, /sort.cost/);
   assert.equal(mount.mock.callCount(), 1);
   toggle();
   assert.equal(close.mock.callCount(), 1);
+  assert.match(order.textContent, /sort.tokens/);
   assert.ok(page.rows().length);
   toggle();
   page.tabs.fire('click', { target: { closest: () => ({ dataset: { scope: 'week' } }) } });
