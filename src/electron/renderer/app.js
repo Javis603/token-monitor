@@ -18482,13 +18482,15 @@ function renderCustomTrayLayout(stats, layout, height = 44, colors = {}, options
   const activeCodexKey = [selectedCodexKey, detectedCodexKey].find((accountKey) => (
     accountKey && codexProviders.some((provider) => provider.accountKey === accountKey)
   )) || '';
+  const cli = legacyAccountOwners?.antigravity.cli;
   const resolved = trayLayoutApi.resolveTrayLayout(layout, stats, {
     currency: currentCurrency(),
     ...compactTokenDisplayOptions(),
     nowMs: Date.now(),
     activeAccountKeys: {
       codex: activeCodexKey,
-      antigravity: trayLayoutApi.activeKeyWithQuota(stats, 'antigravity', legacyAccountOwners?.antigravity.cli.activeAccountKey)
+      // Main names no current account to the docks once nothing is saved.
+      antigravity: trayLayoutApi.activeKeyWithQuota(stats, 'antigravity', cli?.accounts.length ? cli.activeAccountKey : null)
     },
     availableProviderIds: Object.keys(trayProviderImages),
     liveTokenRates: options.liveTokenRates || displayLiveTokenRateSamples(),

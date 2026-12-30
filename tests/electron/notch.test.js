@@ -2508,6 +2508,30 @@ test('a Notch summary set to the current account follows the Antigravity CLI log
   }
 });
 
+test('a custom tray layout drops the current Antigravity account with the last saved one, like the docks', () => {
+  const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
+  const code = app.slice(app.indexOf('function renderCustomTrayLayout('), app.indexOf('function barsDataUrlForMode('));
+  const reading = trayLayout.createTrayLayoutItem('percent');
+  Object.assign(reading.source, { provider: 'antigravity', accountMode: 'active' });
+  const input = stats();
+  input.limits.providers = [['a', 70], ['synced', 5]].map(([accountKey, remainingPercent]) => (
+    { provider: 'antigravity', status: 'ok', accountKey, windows: [{ kind: 'session', remainingPercent }] }));
+  for (const [accounts, expected] of [[[{ id: 'a' }], '70%'], [[], '5%']]) {
+    let value;
+    const context = {
+      state: { settings: {} }, localLiveCodexProvider: () => null, trayProviderImages: {}, pluginTrayViews: () => ({}),
+      legacyAccountOwners: { antigravity: { cli: { accounts, activeAccountKey: 'a' } } },
+      currentCurrency: () => 'USD', compactTokenDisplayOptions: () => ({}), displayLiveTokenRateSamples: () => ({}),
+      trayLayoutApi: { ...trayLayout, resolveTrayLayout: (...args) => {
+        value = trayLayout.resolveTrayLayout(...args).items[0].text;
+        return { items: [] };
+      } }
+    };
+    vm.runInNewContext(`${code}; renderCustomTrayLayout`, context)(input, { version: trayLayout.VERSION, items: [reading] });
+    assert.equal(value, expected);
+  }
+});
+
 test('unsupported platforms keep Notch disabled without reads, windows or polling', (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 10000 });
   for (const platform of ['win32', 'linux']) {
