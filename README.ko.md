@@ -2,7 +2,10 @@
    <a href="./README.md">EN</a> | <a href="./README.zh-CN.md">简</a> | <a href="./README.zh-TW.md">繁</a> | <strong>KO</strong> | <a href="./README.ja.md">JA</a> | <a href="./README.pt-BR.md">PT</a>
 </p>
 <div align="center">
-    <img src=".github/assets/app.png" alt="Token Monitor logo" width="120">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/app-dark.png">
+      <img src=".github/assets/app.png" alt="Token Monitor logo" width="120">
+    </picture>
     <h1>Token Monitor</h1>
 </div>
 
@@ -204,11 +207,13 @@ brew install --cask token-monitor
 - **네트워크 프록시** — 설정 → 일반에서 지정한 프록시로 AI 도구 한도, 계정 요청, 데스크톱 Hub 동기화 요청을 보냄
 - **Codex 초기화 예측** — 선택적으로 켜는 서드파티 초기화 예측. 예상 초기화 시각, 초기화 유형(Regular 또는 Banked), 마지막 초기화 시각을 표시
 - **삭제된 세션 사용량 유지** — 많은 도구가 오래된 세션을 정리합니다(Claude Code는 기본적으로 30일 후 트랜스크립트 삭제). 켜면 Token Monitor가 관측한 일별 도구/모델 사용량을 로컬에 보관해, 원본 파일이 사라져도 히트맵과 추세를 유지합니다(아래 [세션 데이터 보존 기간](#세션-데이터-보존-기간) 참고)
-- **사용 추세 & 대시보드** — 3개 탭(**개요**·**추세**·**구독**) 전용 대시보드. Live Neural Flow, 인터랙티브 3D 활동 스카이라인, 2D 히트맵, 연속 일수, 기기 전체 도구/모델별 누적 기록(막대·K선)을 제공
+- **사용 추세 & 대시보드** — Live Neural Flow, 인터랙티브 3D 활동 스카이라인, 2D 히트맵, 연속 일수, 기기 전체 도구/모델별 누적 기록(막대·K선)을 제공
 - **사용량 기간** — 오늘, **어제**, 이번 주, 최근 7일, 최근 30일, 이번 달, 전체로 전환 가능
 - **상태 보기** (선택) — 공식 공급자 상태 페이지 수동/주기 확인
 - **데이터 내보내기** — 도구 무관 CSV + JSON으로 수동 내보내기 또는 폴더 자동 기록 (스프레드시트, Obsidian, Grafana, 스크립트용); [docs/export.md](docs/export.md) 참고
 - **구독 관리** — 위젯 **구독** 보기, 홈 모듈, **대시보드 → 구독** 탭에서 정기 요금제·충전·사용자 지정 서비스를 관리. 갱신 타임라인, 결제 캘린더, API 가치 및 회수 배수 지원
+- **연간 회고** — 한 해의 사용량과 자주 쓴 도구 및 모델을 애니메이션으로 돌아보고 공유용 PNG 카드를 저장할 수 있습니다
+- **[커뮤니티 순위표](https://javis-ai.com/token-monitor/leaderboard/)** — 커뮤니티 회원들의 토큰 사용량과 비용을 비교하고 각 회원의 사용 추이와 자주 쓰는 도구 및 모델을 확인할 수 있습니다
 
 ### 멀티 디바이스와 배포
 
@@ -505,7 +510,7 @@ Token Monitor 설정은 두 곳에 있으며, 일상 사용에는 앞의 것만 
 
 ## 프라이버시
 
-Token Monitor는 사용 로그를 로컬에서 처리하며 프로젝트 관리자에게 분석 또는 원격 측정 데이터를 보내지 않습니다. 네트워크 접근은 문서화되었거나 사용자가 활성화한 기능에만 사용됩니다. 업데이트, 제공자 연동, Discord Rich Presence, 선택적 다중 기기 동기화 및 원하는 사람만 참여하는 커뮤니티 순위표에서 사용하는 데이터는 [개인정보 처리방침](docs/privacy.md)을 참고하세요.
+Token Monitor는 사용 로그를 로컬에서 처리하며 프로젝트 관리자에게 분석 또는 원격 측정 데이터를 보내지 않습니다. 네트워크 접근은 문서화되었거나 사용자가 활성화한 기능에만 사용됩니다. 업데이트, 제공자 연동, Discord Rich Presence, 선택적 다중 기기 동기화 및 커뮤니티 순위표에서 사용하는 데이터는 [개인정보 처리방침](docs/privacy.md)을 참고하세요.
 
 ## Star 기록
 

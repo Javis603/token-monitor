@@ -12,6 +12,19 @@ async function pluginSettingsResult(promise) {
 }
 
 contextBridge.exposeInMainWorld('tokenMonitor', {
+  openSystemMetric: metric => ipcRenderer.send('system:open',metric),
+  onSystemMetric: callback => {
+    const listener = (_event,key) => callback(key);
+    ipcRenderer.on('system:focus',listener);
+    return () => ipcRenderer.removeListener('system:focus',listener);
+  },
+  systemRead: (options) => ipcRenderer.invoke('system:read', options),
+  systemSetShare: (value, expectedTarget) => ipcRenderer.invoke('system:set-share', value, expectedTarget),
+  onSystemPrefs: (callback) => {
+    const listener = (_event, prefs) => callback(prefs);
+    ipcRenderer.on('system:prefs', listener);
+    return () => ipcRenderer.removeListener('system:prefs', listener);
+  },
   getSettings: () => ipcRenderer.invoke('settings:get'),
   updateSettings: (patch) => {
     // Membership is owned by the dedicated account commands, never generic settings.
@@ -75,18 +88,29 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     minimize: () => ipcRenderer.send('dashboard:minimize'),
     close: () => ipcRenderer.send('dashboard:close'),
     copyImage: (dataUrl) => ipcRenderer.invoke('dashboard:copyImage', dataUrl),
-    saveImage: (payload) => ipcRenderer.invoke('dashboard:saveImage', payload)
+    saveImage: (payload) => ipcRenderer.invoke('dashboard:saveImage', payload),
+    saveVideo: (payload) => ipcRenderer.invoke('dashboard:saveVideo', payload),
+    cancelVideo: () => ipcRenderer.invoke('dashboard:cancelVideo'),
+    onVideoProgress: (callback) => {
+      const listener = (_event, payload) => { try { callback(payload); } catch (_) {} };
+      ipcRenderer.on('dashboard:videoProgress', listener);
+      return () => ipcRenderer.removeListener('dashboard:videoProgress', listener);
+    }
+  },
+  widgetInvite: {
+    due: () => ipcRenderer.invoke('widgetInvite:due'),
+    leaderboardShown: () => ipcRenderer.send('widgetInvite:leaderboardShown'),
+    dismissLeaderboard: () => ipcRenderer.send('widgetInvite:dismissLeaderboard'),
+    onSettled: (callback) => {
+      const listener = (_event, kind) => callback(kind);
+      ipcRenderer.on('widgetInvite:settled', listener);
+      return () => ipcRenderer.removeListener('widgetInvite:settled', listener);
+    }
   },
   recap: {
-    due: () => ipcRenderer.invoke('recap:due'),
     open: () => ipcRenderer.invoke('recap:open'),
     later: () => ipcRenderer.send('recap:later'),
     seen: () => ipcRenderer.send('recap:seen'),
-    onSettled: (callback) => {
-      const listener = () => { try { callback(); } catch (_) {} };
-      ipcRenderer.on('recap:settled', listener);
-      return () => ipcRenderer.removeListener('recap:settled', listener);
-    },
     onPlay: (callback) => {
       const listener = () => { try { callback(); } catch (_) {} };
       ipcRenderer.on('recap:play', listener);
@@ -176,6 +200,17 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   replayOnboarding: () => ipcRenderer.invoke('onboarding:replay'),
   antigravity: {
     accounts: () => ipcRenderer.invoke('antigravity:accounts'),
+    cliAccounts: (savedOnly) => ipcRenderer.invoke('antigravity:cliAccounts', savedOnly),
+    addCliAccount: () => ipcRenderer.invoke('antigravity:addCliAccount'),
+    cancelCliLogin: () => ipcRenderer.invoke('antigravity:cancelCliLogin'),
+    switchCliAccount: (id) => ipcRenderer.invoke('antigravity:switchCliAccount', id),
+    removeCliAccount: (id) => ipcRenderer.invoke('antigravity:removeCliAccount', id),
+    setCliAccountEnabled: (id, enabled) => ipcRenderer.invoke('antigravity:setCliAccountEnabled', id, enabled),
+    onCliLoginUrl: (callback) => {
+      const handler = (_event, url) => callback(url);
+      ipcRenderer.on('antigravity:cliLoginUrl', handler);
+      return () => ipcRenderer.removeListener('antigravity:cliLoginUrl', handler);
+    },
     addAccount: () => ipcRenderer.invoke('antigravity:addAccount'),
     cancelLogin: () => ipcRenderer.invoke('antigravity:cancelLogin'),
     removeAccount: (id) => ipcRenderer.invoke('antigravity:removeAccount', id),

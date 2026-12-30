@@ -22,6 +22,27 @@ test('the one-time Home layout reset survives a save, a user choice and a second
   assert.equal(readViewPreferences({}, defaults).homeLimitDisplayModePending, false);
 });
 
+test('Home defaults to hiding System and respects saved visibility independently of module order', () => {
+  const first = readViewPreferences({}, defaults).preferences;
+  assert.ok(first.hiddenHomeModules.split(',').includes('system'));
+  for (const hiddenHomeModules of ['tool', 'tool,system']) {
+    const saved = { homeModuleOrder: 'limits,trends', hiddenHomeModules };
+    const { preferences } = readViewPreferences(saved, defaults);
+    assert.equal(preferences.hiddenHomeModules, hiddenHomeModules);
+    assert.equal(readViewPreferences(preferences, defaults).preferences.hiddenHomeModules, hiddenHomeModules);
+  }
+});
+
+test('Home only counts available modules when rejecting an empty layout', () => {
+  const seven = 'limits,tool,model,session,device,trends,subscriptions';
+  const saved = readViewPreferences({ hiddenHomeModules: 'tool,device' }, defaults).preferences;
+  assert.equal(normalizeViewPatch({ hiddenHomeModules: seven }, saved).hiddenHomeModules, '');
+  assert.equal(readViewPreferences({ hiddenHomeModules: seven + ',system,plugin:demo/panel' }, defaults)
+    .preferences.hiddenHomeModules, 'system,plugin:demo/panel');
+  assert.equal(normalizeViewPatch({ hiddenHomeModules: seven }, { ...defaults, systemMonitorEnabled: true }).hiddenHomeModules, seven);
+  assert.equal(readViewPreferences({ hiddenHomeModules: seven, systemMonitorEnabled: true }, defaults).preferences.hiddenHomeModules, seven);
+});
+
 test('client aliases migrate across ordering, hiding and pinning without changing tracking', () => {
   const raw = Object.freeze({
     clients: 'codex', secret: 'fixture', clientDisplayOrder: 'kilocode,devin-cli,micode,other',

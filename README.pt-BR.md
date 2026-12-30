@@ -2,7 +2,10 @@
    <a href="./README.md">EN</a> | <a href="./README.zh-CN.md">简</a> | <a href="./README.zh-TW.md">繁</a> | <a href="./README.ko.md">KO</a> | <a href="./README.ja.md">JA</a> | <strong>PT</strong>
 </p>
 <div align="center">
-    <img src=".github/assets/app.png" alt="Token Monitor logo" width="120">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/app-dark.png">
+      <img src=".github/assets/app.png" alt="Token Monitor logo" width="120">
+    </picture>
     <h1>Token Monitor</h1>
 </div>
 
@@ -204,11 +207,13 @@ Abra o app para começar a acompanhar o uso local deste dispositivo, sem configu
 - **Proxy de rede** — envie as solicitações de Limites de Ferramentas de IA, de contas e a sincronização de Hub no desktop por um proxy definido em Configurações → Geral
 - **Previsão de reset do Codex** — uma previsão opcional de terceiros abaixo dos limites do Codex, mostrando o horário previsto do reset, o tipo de reset (Regular ou Acumulado) e quando a janela fez o último reset
 - **Preservar o uso de sessões excluídas** — muitas ferramentas eliminam sessões antigas (o Claude Code descarta transcrições após 30 dias por padrão), perdendo esse histórico. Quando ativado, o Token Monitor arquiva localmente o uso diário observado por ferramenta/modelo para que o mapa de calor e as tendências sobrevivam mesmo depois que os arquivos de origem sumirem (veja [Retenção de dados de sessão](#retenção-de-dados-de-sessão) abaixo)
-- **Tendências de Uso e Painel** — um painel dedicado de três abas (**Visão geral**, **Tendências** e **Assinaturas**) com Live Neural Flow, 3D Activity Skyline interativo, mapa de calor 2D, sequências e histórico empilhado por ferramenta/modelo (barras e linha K) em todos os seus dispositivos
+- **Tendências de Uso e Painel** — Live Neural Flow, 3D Activity Skyline interativo, mapa de calor 2D, sequências e histórico empilhado por ferramenta/modelo (barras e linha K) em todos os seus dispositivos
 - **Períodos de uso** — alterne entre Dia, **Ontem**, Esta semana, Últimos 7 dias, Últimos 30 dias, Mês e Total
 - **Tela de Status opcional** — páginas oficiais de status de provedores, com reverificações manuais ou por intervalo
 - **Exportação de dados** — exporte o uso como CSV + JSON independente de ferramenta, manualmente ou gravado automaticamente em uma pasta, para planilhas, Obsidian, Grafana ou scripts; veja [docs/export.md](docs/export.md)
 - **Assinaturas** — acompanhe planos recorrentes, recargas e serviços personalizados na tela **Assinaturas** do widget, no módulo da Home e na aba **Painel → Assinaturas** — com linha do tempo de renovações, calendário de cobrança e valor de API e múltiplos de retorno
+- **Retrospectiva anual** — reveja em uma animação seu uso no ano e as ferramentas e modelos mais usados, com um cartão em PNG para compartilhar
+- **[Ranking da comunidade](https://javis-ai.com/token-monitor/leaderboard/)** — compare o uso de tokens e os custos entre os membros da comunidade e veja as tendências de uso e as ferramentas e modelos mais usados por cada pessoa
 
 ### Multidispositivo e implantação
 
@@ -504,7 +509,7 @@ Consulte a [referência de configuração](docs/configuration.md) para ver todas
 
 ## Privacidade
 
-O Token Monitor processa os registros de uso localmente e não envia analytics nem telemetria ao mantenedor do projeto. O acesso à rede ocorre apenas para recursos documentados ou habilitados pelo usuário. Consulte a [política de privacidade](docs/privacy.md) para ver os dados usados pelas atualizações, pelas integrações de provedores, pelo Discord Rich Presence, pela sincronização multidispositivo opcional e pelo ranking da comunidade, de participação voluntária.
+O Token Monitor processa os registros de uso localmente e não envia analytics nem telemetria ao mantenedor do projeto. O acesso à rede ocorre apenas para recursos documentados ou habilitados pelo usuário. Consulte a [política de privacidade](docs/privacy.md) para ver os dados usados pelas atualizações, pelas integrações de provedores, pelo Discord Rich Presence, pela sincronização multidispositivo opcional e pelo ranking da comunidade.
 
 ## Histórico de estrelas
 

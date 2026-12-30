@@ -110,6 +110,24 @@ test('a hidden floating-bubble state update changes state without touching DOM',
   assert.equal(scheduledRenders, 1);
 });
 
+test('collapse and expansion update the leaderboard visibility once per transition', () => {
+  const state = { windowVisible: true, floatingBubble: { collapsed: false } };
+  const classes = new Set();
+  const classList = { toggle(name, enabled) { if (enabled) classes.add(name); else classes.delete(name); } };
+  const visible = [];
+  const apply = rendererFunction('applyFloatingBubbleState', 'const BUBBLE_CONTENT_VALUES', {
+    state, document: { documentElement: { classList }, body: { classList } },
+    isRendererWindowHidden: () => false, syncPluginTrayDemand() {}, syncPluginLimitsDemand() {},
+    els: {}, t: key => key, recapInvite: { putAside() {} },
+    leaderboardView: { visibilityChanged() {
+      assert.equal(classes.has('floating-bubble-collapsed-left'), state.floatingBubble.collapsed);
+      visible.push(visibleStatsSurface(!state.windowVisible, state.floatingBubble.collapsed) === 'main');
+    } }
+  });
+  for (const collapsed of [true, true, false]) apply({ collapsed, side: 'left' }, { renderContent: false });
+  assert.deepEqual(visible, [false, true]);
+});
+
 test('an open recap invitation never covers the collapsed bubble', () => {
   const classList = { toggle() {} };
   let putAside = 0;
@@ -119,6 +137,7 @@ test('an open recap invitation never covers the collapsed bubble', () => {
     syncPluginTrayDemand() {}, syncPluginLimitsDemand() {},
     state: { floatingBubble: { collapsed: false, side: null } },
     els: {}, t: (key) => key,
+    leaderboardView: null,
     recapInvite: { putAside() { putAside += 1; } }
   });
   applyFloatingBubbleState({ collapsed: false }, { renderContent: false });

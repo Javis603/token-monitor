@@ -2,7 +2,10 @@
    <a href="./README.md">EN</a> | <a href="./README.zh-CN.md">简</a> | <strong>繁</strong> | <a href="./README.ko.md">KO</a> | <a href="./README.ja.md">JA</a> | <a href="./README.pt-BR.md">PT</a>
 </p>
 <div align="center">
-    <img src=".github/assets/app.png" alt="Token Monitor logo" width="120">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/app-dark.png">
+      <img src=".github/assets/app.png" alt="Token Monitor logo" width="120">
+    </picture>
     <h1>Token Monitor</h1>
 </div>
 
@@ -204,11 +207,13 @@ brew install --cask token-monitor
 - **網路代理**：在「設定 → 一般」設定代理，讓 AI 工具額度、帳號請求與桌面版 Hub 同步經代理送出
 - **Codex 重置預測**：可選開啟的第三方重置預測，顯示預計重置時間、重置類型（Regular 或 Banked）與上次重置時間
 - **保留已刪除會話用量**：許多工具會定期清除舊會話（Claude Code 預設清 30 天前的 transcript），一刪就再也算不到。開啟後，Token Monitor 會在本機不設期限地封存已觀測到的每日工具／模型用量，讓熱力圖與趨勢即使在來源檔案被清掉後仍然完整（詳見下方[〈會話資料保留期〉](#會話資料保留期)）
-- **使用趨勢與儀表板**：獨立三分頁儀表板（**總覽**、**趨勢**、**訂閱**），提供即時神經流、互動式 3D 活躍天際線、2D 熱力圖、連續天數，以及跨所有裝置、依工具／模型堆疊的歷史（柱狀圖與 K 線）
+- **使用趨勢與儀表板**：提供即時神經流、互動式 3D 活躍天際線、2D 熱力圖、連續天數，以及跨所有裝置、依工具／模型堆疊的歷史（柱狀圖與 K 線）
 - **用量範圍**：可切換今日、**昨日**、本週、近 7 天、近 30 天、本月與總計
 - **可選的狀態檢視**：追蹤官方供應商 status 頁，支援手動或定時重新檢查
 - **資料匯出**：把使用資料匯出成與工具無關的 CSV + JSON，可手動或自動寫入資料夾，接試算表、Obsidian、Grafana 或自寫腳本；詳見 [docs/export.md](docs/export.md)
 - **訂閱管理**：在小工具專屬**訂閱檢視**、首頁模組與**儀表板 → 訂閱**分頁追蹤定期方案、儲值與自訂服務——提供續費時間軸、帳單行事曆、API 價值與回本倍數
+- **年度回顧**：透過動畫回顧全年用量、常用工具與模型，可匯出 PNG 分享卡
+- **[社群排行榜](https://javis-ai.com/token-monitor/leaderboard/)**：比較社群成員的 Token 用量與成本，查看各自的用量趨勢、常用工具與模型
 
 ### 多裝置與部署
 
@@ -505,7 +510,7 @@ Runtime 與打包腳本會在每個有 vendored 建置的目標上明確確保�
 
 ## 隱私
 
-Token Monitor 會在本機處理使用紀錄，不會向專案維護者傳送分析或遙測資料。網路存取僅用於文件中說明或由使用者啟用的功能；更新、供應商整合、Discord Rich Presence、可選多裝置同步與自願加入的社群排行榜所使用的資料，請參閱[隱私權政策](docs/privacy.md)。
+Token Monitor 會在本機處理使用紀錄，不會向專案維護者傳送分析或遙測資料。網路存取僅用於文件中說明或由使用者啟用的功能；更新、供應商整合、Discord Rich Presence、可選多裝置同步與社群排行榜所使用的資料，請參閱[隱私權政策](docs/privacy.md)。
 
 ## Star 歷史
 

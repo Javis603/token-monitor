@@ -47,6 +47,7 @@ const {
 } = require('../shared/hubProtocol');
 const { isAuthorized, readJsonBody, sendJson, sendText } = require('../shared/http');
 const { loadDotEnv, parseArgs, projectRoot, readJson, writeJsonAtomic } = require('../shared/config');
+const { replaceFileSync } = require('../shared/replaceFile');
 const { openHubDatabase } = require('./sqliteStore');
 
 const DEFAULT_DATABASE = path.join(projectRoot(), 'data', 'devices.sqlite');
@@ -91,7 +92,7 @@ function createHub({
     if (prepareStore(snapshot)) {
       snapshot.version = 1;
       snapshot.savedAt = new Date().toISOString();
-      writeJsonAtomic(dataFile, snapshot, 0);
+      writeJsonAtomic(dataFile, snapshot, 0, replaceFileSync);
     }
     return snapshot;
   }
@@ -210,6 +211,7 @@ function createHub({
     }
     queueStatsBroadcast('fixed-ranges');
   }
+  const systemReadings = require('../shared/system/readings').createReadings();
   const bindHost = resolveBindHost(host, secret);
   const uploadBaselines = createUploadBaselines();
   let persistTimer = null;
@@ -221,7 +223,7 @@ function createHub({
     store.version = 1;
     store.savedAt = new Date().toISOString();
     if (sqlite) database.write(store);
-    else writeJsonAtomic(dataFile, store, 0);
+    else writeJsonAtomic(dataFile, store, 0, replaceFileSync);
     clearTimeout(persistTimer);
     persistTimer = null;
     persistPending = false;
@@ -664,6 +666,19 @@ function createHub({
           return sendJson(res, 413, { error: 'payload_too_large' }, { connection: 'close' });
         }
         return sendJson(res, 400, { error: 'bad_request', message: error.message });
+      }
+    }
+
+    if (url.pathname === '/api/system') {
+      if (!secret) return sendJson(res, 403, { error: 'secret_required' });
+      if (req.method === 'GET') return sendJson(res, 200, { devices: systemReadings.list() });
+      if (req.method === 'PUT') {
+        try {
+          if (systemReadings.put(await readJsonBody(req, 4096))) return sendJson(res, 200, { ok: true, watched: systemReadings.watched() });
+        } catch (error) {
+          if (error.code === 'payload_too_large') return sendJson(res, 413, { error: 'payload_too_large' });
+        }
+        return sendJson(res, 400, { error: 'invalid_reading' });
       }
     }
 

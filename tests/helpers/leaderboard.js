@@ -15,6 +15,7 @@ function createD1() {
   const migrations = path.join(ROOT, 'migrations');
   for (const file of fs.readdirSync(migrations).sort()) sqlite.exec(fs.readFileSync(path.join(migrations, file), 'utf8'));
   const written = { rows: 0 };
+  let roundTrips = 0;
   const statement = (sql, values = []) => {
     const run = () => {
       const prepared = sqlite.prepare(sql);
@@ -23,18 +24,25 @@ function createD1() {
       written.rows += Number(changes);
       return { results: [], meta: { changes: Number(changes) } };
     };
+    const execute = () => {
+      roundTrips++;
+      return run();
+    };
     return {
       bind: (...next) => statement(sql, next),
       runSync: run,
-      run: async () => run(),
-      all: async () => run(),
-      first: async () => run().results[0] ?? null
+      run: async () => execute(),
+      all: async () => execute(),
+      raw: async () => execute().results.map(Object.values),
+      first: async () => execute().results[0] ?? null
     };
   };
   return {
     sqlite, written,
+    get roundTrips() { return roundTrips; },
     prepare: (sql) => statement(sql),
     async batch(statements) {
+      roundTrips++;
       sqlite.exec('BEGIN');
       try {
         const results = statements.map(item => item.runSync());
@@ -134,11 +142,11 @@ async function createService(t, { now = '2026-12-23T12:00:00Z' } = {}) {
   }
 
   // The maintainer opens an account's review page and presses a button on it.
-  async function review(login, button) {
+  async function review(id, button) {
     const { cookie } = await signIn('/review', { id: 99, login: 'maintainer' });
-    const opened = await call('GET', `/review/${login}`, { headers: { cookie } });
+    const opened = await call('GET', `/review/${id}`, { headers: { cookie } });
     const field = (name) => new RegExp(`name="${name}" value="([^"]*)"`).exec(opened.text)[1].replace(/&#(\d+);/g, (_, code) => String.fromCharCode(code));
-    const press = (action) => call('POST', `/review/${login}`, { headers: { cookie, origin: ORIGIN, 'content-type': 'application/x-www-form-urlencoded' },
+    const press = (action) => call('POST', `/review/${id}`, { headers: { cookie, origin: ORIGIN, 'content-type': 'application/x-www-form-urlencoded' },
       body: String(new URLSearchParams({ id: field('id'), reasons: field('reasons'), action })) });
     return { cookie, opened, press, ...(button ? { answer: await press(button) } : {}) };
   }
@@ -181,4 +189,4 @@ function dayWithoutParts(value, reported) {
   return { ...value, tools: rows(value.tools), models: rows(value.models) };
 }
 
-module.exports = { ORIGIN, createService, day, dayWithoutParts, device, load };
+module.exports = { ORIGIN, createD1, createService, day, dayWithoutParts, device, load };

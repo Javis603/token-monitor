@@ -10,7 +10,7 @@
   const api = factory(isNode ? require('../../usageCharts') : win?.TokenMonitorUsageCharts);
   if (isNode) module.exports = api;
   if (win) win.TokenMonitorRecapModel = api;
-})(typeof window !== 'undefined' ? window : null, /** @param {any} usageCharts */ function createRecapModelApi(usageCharts) {
+})(typeof window !== 'undefined' ? window : typeof self !== 'undefined' ? self : null, /** @param {any} usageCharts */ function createRecapModelApi(usageCharts) {
   const DAY_MS = 86_400_000;
   const CLOCK_BINS = 144;
   // Less than this, in US dollars, would be written as zero.
@@ -331,7 +331,7 @@
       for (const [key, session] of Object.entries(sessions || {})) {
         if (deviceId !== 'all' && (session?.sourceDevice?.deviceId || stats.localDeviceId) !== deviceId) continue;
         tokens += num(session?.totalTokens);
-        if (!session?.parentSessionId && session?.sessionKind !== 'background-review' && !isBot(session, key)) count += 1;
+        if (!session?.parentSessionId && !session?.t3ParentThreadId && session?.sessionKind !== 'background-review' && !isBot(session, key)) count += 1;
       }
     }
     return [count, tokens];

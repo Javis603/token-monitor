@@ -176,7 +176,7 @@ test('status external links admit provider roots and reject unrelated Google URL
   const start = main.indexOf('function isAllowedExternalUrl(');
   const allowed = vm.runInNewContext(`${declarations}\n${main.slice(start, main.indexOf('\nfunction revealWindow(', start))}\nisAllowedExternalUrl`, {
     URL, SERVICE_STATUS_PROVIDERS, settings: {}, process: { env: {} },
-    isAllowedVerificationUrl: () => false, isAllowedCodexLoginUrl: () => false, limitProviderUrlAllowed: () => false
+    isAllowedVerificationUrl: () => false, isAllowedCodexLoginUrl: () => false, isAllowedAntigravityLoginUrl: () => false, limitProviderUrlAllowed: () => false
   });
   assert.equal(allowed('https://status.minimax.io/'), true);
   assert.equal(allowed('https://status.minimaxi.com/'), true);

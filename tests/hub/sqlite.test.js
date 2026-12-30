@@ -157,3 +157,34 @@ test('a stale second Hub cannot overwrite a newer committed revision', async con
   await first.stop();
   assert.equal(open().getDevices()[0].periods.today.totalTokens, 12);
 });
+
+test('SQLite diff fingerprints skip unchanged large rows and persist edits and deletions accurately', async context => {
+  const { open, dataFile } = fixture(context);
+  const hub = open();
+  const makeSession = (index, totalTokens) => ({
+    client: 'codex',
+    sessionId: `s-${index}`,
+    totalTokens,
+    models: Object.fromEntries(Array.from({ length: 12 }, (_, m) => [`model-${m}-long-name`, 1]))
+  });
+  const sessions = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`codex:s-${i}`, makeSession(i, 100)]));
+  hub.ingest({ deviceId: 'hashed', month: { totalTokens: 20000, sessions } });
+
+  const db = new DatabaseSync(dataFile);
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    // Mutate one large session, remove another, and leave 198 untouched.
+    const nextSessions = { ...sessions, 'codex:s-0': makeSession(0, 150) };
+    delete nextSessions['codex:s-1'];
+    hub.ingest({ deviceId: 'hashed', month: { totalTokens: 19950, sessions: nextSessions } });
+    // Only the mutated/removed parts and period totals should hit the WAL.
+    assert.ok(fs.statSync(dataFile + '-wal').size < 64 * 1024);
+  } finally { db.close(); }
+
+  await hub.stop();
+  const reopened = open();
+  const restored = reopened.getDevices()[0].periods.month.sessions;
+  assert.equal(restored['codex:s-0'].totalTokens, 150);
+  assert.equal(Object.hasOwn(restored, 'codex:s-1'), false);
+  assert.equal(restored['codex:s-199'].totalTokens, 100);
+});

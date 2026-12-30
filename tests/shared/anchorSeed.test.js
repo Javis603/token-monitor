@@ -504,7 +504,9 @@ test('a local cold start restores matching native ranges and keeps them through 
   assert.equal(withoutCoverage.nativeRanges, undefined);
   assert.equal(withoutCoverage.today.totalTokens, 1_000);
   assert.ok(deviceRecordFromAnchor(withoutWsl, { ...windows, wslScanEnabled: false }).nativeRanges);
-  assert.ok(deviceRecordFromAnchor({ ...withoutWsl, wslStatus: { state: 'no-data' } }, windows).nativeRanges);
+  const noData = { ...withoutWsl, wslStatus: { state: 'no-data' } };
+  assert.ok(deviceRecordFromAnchor(noData, windows).nativeRanges);
+  assert.equal(deviceRecordFromAnchor({ ...noData, wslCoverageIncomplete: true }, windows).nativeRanges, undefined);
   const withDots = { ...saved, nativePastRanges: { ...nativePastRanges, codexDotsUsage: true } };
   assert.equal(deviceRecordFromAnchor(withDots, options).nativeRanges, undefined);
   assert.ok(deviceRecordFromAnchor(withDots, { ...options, codexDotsVisible: false }).nativeRanges);

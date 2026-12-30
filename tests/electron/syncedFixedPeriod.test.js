@@ -550,3 +550,95 @@ test('one range resolution reads Device History once for several sleeping device
   assert.equal(result.detailsAvailable, true);
   assert.equal(loads, 1);
 });
+
+test('an unready Cursor device cannot erase exact Dashboard pages or establish fleet coverage', async () => {
+  const { collectUsageOnce } = require('../../src/shared/collector');
+  const empty = { entries: [] };
+  const summary = await collectUsageOnce({
+    clients: 'claude,cursor', allTimeSince: '2024-01-01', deviceId: 'pending', agentVersion: 'test',
+    now: new Date(2026, 10, 25, 12), projectsEnabled: false, nativeRangesEnabled: true,
+    dailySessionSyncEnabled: true, weekStartsOn: 1, includeHistory: true, historyEnabled: true,
+    cursorSnapshot: { revision: 0, today: empty, month: empty, allTime: empty, graph: null },
+    runGraph: async () => assert.fail('a native-only graph must not displace retained History'),
+    runTokscaleWindows: async ({ windows }) => Object.fromEntries(windows.map(({ name }) => [name, empty]))
+  });
+  assert.equal(summary.history, undefined);
+  assert.equal(summary.nativeRanges, undefined);
+  assert.equal(summary.dailySessionPeriods, undefined);
+  const pending = { ...device(summary.deviceId), periods: {}, historyAvailable: summary.historyAvailable };
+  const devices = [device('ready'), pending];
+  for (const selection of Object.keys(windows)) {
+    const resolve = overrides => resolveSyncedFixedPeriod(selection, devices, { ready: 'rev' }, {
+      ...options, read: () => period('new', 42),
+      history: missing => historyFallbackForDevices(selection, missing, [], options),
+      ...overrides
+    });
+    assert.equal(await resolve({}), null);
+    assert.equal(await resolve({ accountingOnly: true, includeDevicePeriods: true }), null);
+    const isolated = await resolve({ includeDevicePeriods: true });
+    assert.equal(isolated.status, 'devicesOnly');
+    assert.equal(isolated.detailsAvailable, false);
+    assert.equal(isolated.period.totalTokens, undefined);
+    assert.deepEqual(isolated.devices.map(row => row.deviceId), ['ready']);
+    assert.equal(isolated.devices[0].period.totalTokens, 42);
+    assert.equal(isolated.period.sessions['claude:new'].sourceDevice.deviceId, 'ready');
+    assert.equal((await resolve({ includeDevicePeriods: true, history: () => [] })).status, 'ready');
+  }
+});
+
+test('only an opted-in Dashboard gets revision-checked, redacted device-only sessions over IPC', async () => {
+  const source = fs.readFileSync(require.resolve('../../src/electron/main'), 'utf8');
+  const start = source.indexOf('async function getSyncedFixedPeriod(');
+  const end = source.indexOf('async function getDashboardHistory(', start);
+  const stats = { devices: [device('ready'), device('pending')], fixedRangeRevisions: { ready: 'rev' } };
+  let current = stats;
+  const scan = period('s', 17);
+  scan.sessions['claude:s'].title = 'private';
+  const read = vm.runInNewContext(source.slice(start, end) + '\ngetSyncedFixedPeriod;', {
+    Date: { now: () => options.now }, mode: 'sync', hubModeGeneration: 1, SYNC_WEEK_STARTS_ON: 1,
+    settings: { sessionTitlesEnabled: false },
+    rendererSnapshots: { get: () => stats },
+    historyResolverOptions: () => ({
+      hubMode: 'host', historyEnabled: false, embeddedHub: { hub: { readFixedRange: () => scan } }
+    }),
+    currentHubStatsCache: () => current, fixedPeriodRangesApi, resolveSyncedFixedPeriod,
+    withoutSessionTitleStats: require('../../src/electron/sessionTitleDisplay').withoutSessionTitleStats,
+    projectModelAliasStats: require('../../src/electron/modelAliasPresentation').projectModelAliasStats
+  });
+  assert.equal(await read(1, 1, 'yesterday'), null);
+  const request = { includeDevicePeriods: true };
+  const result = await read(1, 1, 'yesterday', request);
+  assert.equal(result.status, 'devicesOnly');
+  assert.equal(result.period.totalTokens, undefined);
+  assert.equal(result.period.sessions['claude:s'].sourceDevice.deviceId, 'ready');
+  assert.equal(JSON.stringify(result).includes('private'), false);
+  assert.equal(scan.sessions['claude:s'].title, 'private');
+  current = { ...stats, fixedRangeRevisions: { ready: 'new' } };
+  assert.equal(await read(1, 1, 'yesterday', request), null);
+});
+
+test('shared sessions leave both scanned devices incomplete when a peer has no History', async () => {
+  const { buildScopedOverview } = require('../../src/electron/renderer/dashboard/dashboardModel');
+  const devices = [device('a'), device('b'), device('pending')];
+  const result = await resolveSyncedFixedPeriod('yesterday', devices, { a: '1', b: '2' }, {
+    ...options, includeDevicePeriods: true, history: () => null,
+    read: id => period('shared', id === 'a' ? 10 : 20)
+  });
+  assert.equal(result.status, 'devicesOnly');
+  assert.deepEqual(result.period.sessions['claude:shared'].sourceDevice, { ambiguous: true });
+  const stats = {
+    mode: 'sync',
+    devices: devices.map(row => ({
+      ...row, periods: { yesterday: result.devices.find(d => d.deviceId === row.deviceId)?.period }
+    })),
+    syncedFixedPeriodDeviceSessions: { yesterday: result.period.sessions },
+    syncedFixedPeriodDetailDeviceIds: { yesterday: result.detailDeviceIds },
+    syncedFixedPeriodDetailsAvailable: { yesterday: result.detailsAvailable }
+  };
+  for (const selectedDeviceId of ['a', 'b']) {
+    const view = buildScopedOverview({ stats, selectedDeviceId, periodKey: 'yesterday', nowMs: options.now });
+    assert.equal(view.hero.tokens, selectedDeviceId === 'a' ? 10 : 20);
+    assert.equal(view.sessions.length, 0);
+    assert.equal(view.sessionsIncomplete, true);
+  }
+});
