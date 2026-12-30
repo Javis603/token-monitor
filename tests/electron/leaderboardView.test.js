@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { EventEmitter } = require('node:events');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
@@ -19,7 +20,7 @@ test('the App uses the public service unless it is given another address or none
   for (const value of ['', 'board.example', 'http://board.example', 'file:///tmp/x']) assert.equal(leaderboardUrl(value), '');
 });
 
-function connect(t, url) {
+function connect(t, url, { fetchResponse, historyState = () => 'ready', push = () => {} } = {}) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-leaderboard-'));
   t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
   let handler;
@@ -28,14 +29,19 @@ function connect(t, url) {
   let visits = 0;
   const connection = connectLeaderboard({
     onOpened: () => { visits += 1; },
-    url, userData, push() {}, openExternal: async target => { opened.push(target); },
-    fetch: async (target) => { requests.push(target); throw new TypeError('fetch failed'); },
+    url, userData, push, historyState, openExternal: async target => { opened.push(target); },
+    fetch: async (target) => {
+      requests.push(target);
+      if (fetchResponse) return fetchResponse(target);
+      throw new TypeError('fetch failed');
+    },
     ipcMain: { handle: (_channel, run) => { handler = run; } },
     getCredentialStore: () => ({ readLeaderboardKey: () => '', writeLeaderboardKey() {} }),
-    language: () => 'en', localDeviceId: () => 'laptop', loadDevices: async () => [], isOwnPage: event => event.own
+    language: () => 'en', localDeviceId: () => 'laptop', isOwnPage: event => event.own,
+    loadDevices: async () => [{ deviceId: 'laptop', historyAvailable: true, history: { daily: [] } }]
   });
   t.after(() => connection.stop());
-  return { call: (...args) => handler({ own: true }, ...args), fromElsewhere: (...args) => handler({}, ...args), connection, requests, opened, visits: () => visits };
+  return { viewing: (sender, visible) => handler({ own: true, sender }, 'viewing', visible), call: (...args) => handler({ own: true }, ...args), fromElsewhere: (...args) => handler({}, ...args), connection, requests, opened, visits: () => visits };
 }
 
 test('without a service address the App makes no request and reports nothing to show', async (t) => {
@@ -61,12 +67,70 @@ test('only opening an available leaderboard from an App page settles the invitat
   assert.deepEqual(board.requests, []);
 });
 
+test('widget and Dashboard visibility listeners retire independently on hide, reload or crash', async t => {
+  const { viewing } = connect(t, 'https://board.example');
+  const widget = new EventEmitter();
+  const dashboard = new EventEmitter();
+  for (const event of ['did-navigate', 'render-process-gone', 'destroyed']) {
+    await viewing(widget, true);
+    await viewing(widget, true);
+    await viewing(dashboard, true);
+    assert.equal(widget.listenerCount(event), 1);
+    await viewing(widget, false);
+    assert.deepEqual(widget.eventNames(), []);
+    assert.equal(dashboard.listenerCount(event), 1);
+    dashboard.emit(event);
+    assert.deepEqual(dashboard.eventNames(), []);
+  }
+});
+
 test('the renderer channel runs only listed actions and passes on a code, not the error', async (t) => {
   const { call, fromElsewhere } = connect(t, 'https://board.example');
   assert.equal((await call('status')).value.phase, 'out');
   assert.deepEqual(await fromElsewhere('status'), { ok: false, code: 'unknown' }, 'only for the pages that show the leaderboard');
   assert.deepEqual(await call('constructor'), { ok: false, code: 'unknown' });
   assert.deepEqual(await call('preview'), { ok: false, code: 'unavailable' });
+});
+
+const pictureResponse = () => new Response('image', { headers: { 'content-type': 'image/png' } });
+
+test('desktop windows share pending and recent GitHub pictures by numeric account', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const pending = Promise.withResolvers();
+  const { call, requests } = connect(t, 'https://board.example', { fetchResponse: async () => {
+    await pending.promise;
+    return pictureResponse();
+  } });
+  await call('avatar', '7');
+  const first = call('avatar', 7);
+  const otherWindow = call('avatar', 7);
+  assert.deepEqual(requests, ['https://avatars.githubusercontent.com/u/7?s=80&v=4']);
+  pending.resolve();
+  const picture = await first;
+  assert.equal(picture.value, 'data:image/png;base64,aW1hZ2U=');
+  assert.deepEqual(await otherWindow, picture);
+  assert.deepEqual(await call('avatar', 7), picture);
+  assert.equal(requests.length, 1);
+  t.mock.timers.tick(60 * 60_000);
+  assert.deepEqual(await call('avatar', 7), picture);
+  assert.equal(requests.length, 2);
+});
+
+test('an invalid picture or a failed download can be retried and the picture cache is bounded', async t => {
+  let attempts = 0;
+  const { call, requests } = connect(t, 'https://board.example', { fetchResponse: () => {
+    if (++attempts === 1) throw new TypeError('offline');
+    if (attempts === 2) return new Response('not an image');
+    return pictureResponse();
+  } });
+  assert.deepEqual(await call('avatar', 1), { ok: false, code: 'unavailable' });
+  assert.equal((await call('avatar', 1)).value, '');
+  assert.match((await call('avatar', 1)).value, /^data:image\/png/);
+  for (let id = 2; id <= 101; id++) await call('avatar', id);
+  await call('avatar', 101);
+  assert.equal(requests.length, 103);
+  await call('avatar', 1);
+  assert.equal(requests.length, 104);
 });
 
 test('desktop profiles use the numeric ID internally and only open valid GitHub logins externally', async (t) => {
@@ -257,12 +321,15 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
   t.after(() => { delete global.IntersectionObserver; });
   const settle = () => new Promise(resolve => { setImmediate(resolve); });
   const place = index => ({ id: index + 1, login: `dev-${index + 1}`, name: '', rank: index + 1, tokens: 1000 - index, cost: 1, trend, tools: [] });
-  const page = { watched, respond, offsets: [], reads: [], saved: null, previews: 0, time: 1e6, language: 'en', document, panel, headline, tabs, settle,
+  const page = { watched, pictures: [], respond, viewing: [], offsets: [], reads: [], saved: null, previews: 0, time: 1e6, language: 'en', document, panel, headline, tabs, settle,
     rows: () => panel.querySelector('.leaderboard-list').children.filter(node => node.classList.contains('leaderboard-row')),
     scrollTo(top) { panel.querySelector('.leaderboard-list').scrollTop = top; },
     async scrollOn() { page.scrollTo(500); watched[0].seen([{ isIntersecting: true }]); await settle(); } };
   const calls = {
-    status: async () => ({ available: true, phase: me ? 'joined' : 'out', id: me, login: `dev-${me}`, error: '', status: 'ok', excluded: [] }), opened: async () => {}, avatar: async () => 'data:,', preview: async () => { page.previews += 1; return page.preview ? page.preview() : devices; },
+    viewing: async visible => { page.viewing.push(visible); },
+    status: async () => ({ available: true, phase: me ? 'joined' : 'out', id: me, login: `dev-${me}`, error: '', status: 'ok', excluded: [] }), opened: async () => {},
+    avatar: async id => { page.pictures.push(id); return 'data:,'; },
+    preview: async () => { page.previews += 1; return page.preview ? page.preview() : devices; },
     join: async (choice) => { page.joined = choice; return page.join ? page.join(choice) : calls.status(); },
     setPace: async seconds => { page.pace = seconds; return calls.status(); },
     refresh: () => page.refresh ? page.refresh() : calls.status(),
@@ -271,6 +338,7 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
     signOut: async () => { page.signedOut = true; return { ...await calls.status(), phase: 'signed_out' }; },
     async board(query) {
       const { offset, following, refresh, scope } = query;
+      page.background = query.background === true;
       page.reads.push([scope, refresh]);
       page.offsets.push(offset);
       page.following = following;
@@ -284,7 +352,7 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
   // The calendar arrives as markup, which these elements cannot read.
   const charts = { localDayKey: () => page.today || '2026-12-23', computeHeatmapIntensities: days => days, contribHeatmap: days => days, heatmapSvg: days => days, modelColor: () => '', modelVendorFor: () => '' };
   page.view = createLeaderboardView({
-    document, isWindowVisible: () => !page.windowHidden, api: { leaderboard: (action, ...args) => calls[action](...args), onLeaderboardPush(run) { page.push = run; } }, storage: { getItem: () => page.saved, setItem: (_key, value) => { page.saved = value; } }, charts, counters: { animate() {}, cancel() {} }, domApi,
+    document, isWindowVisible: () => !page.windowHidden, api: { scanFullUsage: () => page.scan(), leaderboard: (action, ...args) => calls[action](...args), onLeaderboardPush(run) { page.push = run; } }, storage: { getItem: () => page.saved, setItem: (_key, value) => { page.saved = value; } }, charts, counters: { animate() {}, cancel() {} }, domApi,
     els: { panel, headline, tabs, shell }, translate: (key, { value, rank } = {}) => `${page.language}:${key}${rank ? ` ${value} ${rank}` : ''}`, getLocale: () => page.language,
     formatTokens: value => `${value} short`, formatFullTokens: value => `${value} tokens`, formatCost: value => `$${value}`, toolColor: () => '', toolLabel: id => id, hasToolIcon: () => false, now: () => page.time
   });
@@ -293,6 +361,34 @@ async function openBoard(t, { age = 0, people = 120, gone = [], me = 0, trend = 
   await settle();
   return page;
 }
+
+test('only changes in actual leaderboard visibility reach the upload scheduler', async t => {
+  const page = await openBoard(t);
+  page.view.show();
+  page.windowHidden = true;
+  page.view.visibilityChanged();
+  page.document.hidden = true;
+  page.document.dispatchEvent(new Event('visibilitychange'));
+  page.windowHidden = false;
+  page.view.visibilityChanged();
+  assert.deepEqual(page.viewing, [true, false]);
+  page.document.hidden = false;
+  page.document.dispatchEvent(new Event('visibilitychange'));
+  page.view.hide();
+  assert.deepEqual(page.viewing, [true, false, true, false]);
+});
+
+test('each ranking page loads all its pictures before scrolling and reuses the pinned picture', async t => {
+  const page = await openBoard(t, { me: 80 });
+  assert.equal(page.rows().length, 50);
+  assert.ok(page.rows().every(row => row.querySelector('img')));
+  assert.ok(page.panel.querySelector('.leaderboard-pin img'));
+  assert.equal(page.pictures.length, 51);
+  await page.scrollOn();
+  assert.equal(page.rows().length, 100);
+  assert.ok(page.rows().every(row => row.querySelector('img')));
+  assert.deepEqual(page.pictures.toSorted((a, b) => a - b), Array.from({ length: 100 }, (_, i) => i + 1));
+});
 
 test('a longer list keeps its rows and pictures, and does not end where someone left', async (t) => {
   const page = await openBoard(t, { gone: [10, 60] });
@@ -338,6 +434,106 @@ test('a new publication replaces the visible block and next page together, witho
   assert.match(page.rows()[238].textContent, /dev-240/);
   assert.match(page.rows().at(-1).textContent, /dev-300/);
   assert.equal(page.panel.querySelector('.leaderboard-list').scrollTop, 238 * 44);
+});
+
+test('a cold App list stays shared and only a previously off-page reader bundles the pin on return', async t => {
+  for (const me of [10, 80]) {
+    const pins = [];
+    const page = await openBoard(t, { me, respond: ({ query, place, rows }) => {
+      assert.equal(!!query.background, query.scope === 'near', 'only the off-page pin is a background read');
+      if (query.scope === 'all') pins.push(query.includeRank);
+      const around = query.includeRank ? { id: me, version: 2, rows: [place(me - 2), place(me - 1)] } : undefined;
+      return { version: 2, builtAt: 1e6, people: 120, rows, around };
+    } });
+    assert.deepEqual(page.reads, me > 50 ? [['all', false], ['near', false]] : [['all', false]]);
+    page.reads.length = 0;
+    page.time += 61_000;
+    page.document.defaultView.dispatchEvent(new Event('focus'));
+    await page.settle();
+    assert.deepEqual(pins, [false, me > 50]);
+    assert.deepEqual(page.reads, [['all', false]]);
+    assert.match(page.headline.textContent, new RegExp(`leaderboard.gap .* ${me - 1}$`));
+    page.view.hide();
+  }
+});
+
+test('a reader already in the visible block keeps its shared URL on refresh', async t => {
+  const page = await openBoard(t, { me: 75, people: 200 });
+  await page.scrollOn();
+  page.scrollTo(65 * 44);
+  page.time += 61_000;
+  const reads = [];
+  page.respond = ({ query, rows }) => {
+    reads.push([query.scope, query.offset, query.includeRank]);
+    return { version: 3, builtAt: page.time, rows, people: 200 };
+  };
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  await page.settle();
+  assert.deepEqual(reads, [['all', 50, false]]);
+  assert.match(page.headline.textContent, /leaderboard.gap .* 74$/);
+});
+
+test('one deep refresh replaces the visible block and the off-page pin together', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { me: 300, people: 400 });
+  for (let i = 1; i < 5; i++) await page.scrollOn();
+  page.scrollTo(220 * 44);
+  page.reads.length = 0;
+  page.respond = ({ query, place, rows }) => {
+    assert.equal(query.offset, 200);
+    assert.equal(query.includeRank, true);
+    const mine = { ...place(299), login: 'updated' };
+    return { version: 3, builtAt: page.time, rows, people: 400, around: { version: 3, id: 300, rows: [mine] } };
+  };
+  page.time += 300_000;
+  t.mock.timers.tick(300_000);
+  await page.settle();
+  assert.deepEqual(page.reads, [['all', false]]);
+  assert.match(page.panel.querySelector('.leaderboard-pin').textContent, /updated/);
+  assert.match(page.rows()[200].textContent, /dev-201/);
+});
+
+test('a two-block refresh only bundles a rank missing from both visible blocks', async t => {
+  for (const me of [51, 101, 125, 300]) {
+    const page = await openBoard(t, { me, people: 400 });
+    await page.scrollOn();
+    await page.scrollOn();
+    page.scrollTo(96 * 44);
+    const requests = [];
+    page.respond = ({ query, place }) => {
+      requests.push([query.scope, query.offset, query.includeRank, query.limit]);
+      const rows = Array.from({ length: query.limit }, (_, i) => place(query.offset + i));
+      const around = query.includeRank ? { id: me, version: 3, rows: [place(me - 2), place(me - 1)] } : undefined;
+      return { version: 3, people: 400, builtAt: page.time, rows, around, limit: query.limit };
+    };
+    await page.view.refresh();
+    assert.deepEqual(requests, [['all', 50, me === 51 || me === 300, 100]]);
+    assert.match(page.rows()[149].textContent, /dev-150/);
+    assert.match(page.headline.textContent, new RegExp(`leaderboard.gap .* ${me - 1}$`));
+    assert.equal(page.panel.querySelector('.leaderboard-list').scrollTop, 96 * 44);
+    page.view.hide();
+  }
+});
+
+test('returning across ranks 50 and 51 keeps the scroll position and fetches the off-page pin once', async t => {
+  const page = await openBoard(t, { me: 306, people: 1000 });
+  await page.scrollOn();
+  page.scrollTo(46 * 44);
+  const requests = [];
+  page.respond = ({ query, place }) => {
+    requests.push([query.scope, query.offset, query.limit, query.includeRank]);
+    const rows = Array.from({ length: query.limit }, (_, i) => place(i));
+    const around = { id: 306, version: 3, rows: [place(304), place(305)] };
+    return { version: 3, builtAt: page.time, people: 1000, limit: query.limit, rows, around };
+  };
+  page.time += 61_000;
+  page.document.defaultView.dispatchEvent(new Event('focus'));
+  await page.settle();
+  assert.deepEqual(requests, [['all', 0, 100, true]]);
+  assert.match(page.rows()[49].textContent, /dev-50/);
+  assert.match(page.rows()[50].textContent, /dev-51/);
+  assert.match(page.panel.querySelector('.leaderboard-pin').textContent, /dev-306/);
+  assert.equal(page.panel.querySelector('.leaderboard-list').scrollTop, 46 * 44);
 });
 
 test('the off-page pin keeps its space without mixing publications while a missing block loads', async t => {
@@ -610,6 +806,8 @@ test('the profile request and follow button stay with the id on the selected row
   page.rows()[2].fire('click');
   await page.settle();
   assert.equal(page.requested, 3);
+  assert.equal(page.pictures.filter(id => id === 3).length, 1, 'the profile reuses the row picture');
+  assert.ok(page.panel.querySelector('.leaderboard-identity img'));
   assert.equal(page.panel.querySelector('.leaderboard-who').textContent, 'Alex@renamed');
   page.panel.querySelector('.leaderboard-github').fire('click');
   assert.equal(page.githubLogin, 'renamed');
@@ -1309,7 +1507,9 @@ test('a visible first page checks every five minutes and stops on tray hide or l
   const tick = async ms => { page.time += ms; t.mock.timers.tick(ms); await page.settle(); };
   await tick(299_999);
   assert.equal(page.reads.length, 1);
+  assert.equal(page.background, false);
   await tick(1);
+  assert.equal(page.background, true);
   await tick(300_000);
   assert.deepEqual(page.reads, [['all', false], ['all', false], ['all', false]]);
   page.windowHidden = true;
@@ -1322,6 +1522,7 @@ test('a visible first page checks every five minutes and stops on tray hide or l
   page.view.visibilityChanged();
   await page.settle();
   assert.equal(page.reads.length, 4);
+  assert.equal(page.background, false);
   page.view.hide();
   upload();
   await tick(600_000);
@@ -1337,6 +1538,7 @@ test('an upload just before the periodic check replaces it with a single post-pu
   await tick(14_999);
   assert.equal(page.reads.length, 1);
   await tick(1);
+  assert.equal(page.background, true);
   assert.deepEqual(page.reads, [['all', false], ['all', false]]);
   await tick(299_999);
   assert.equal(page.reads.length, 2);
@@ -1463,6 +1665,8 @@ for (const trigger of ['return', 'upload']) {
     if (trigger === 'upload') page.push({ available: true, phase: 'joined', id: 2, status: 'ok', lastUploadAt: page.time, excluded: [] });
     await tick(9_000);
     const first = service.board({ period: 'month', sort: 'tokens' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(urls.length, 1);
     // The Worker removes dev-1 and purges its cache while the first response is in flight.
     page.respond = async ({ rows, query }) => {
       const result = await service.board(query);
@@ -1866,8 +2070,210 @@ test('the management preview drops a selected day when its device is left out', 
   assert.equal(page.panel.querySelector('.leaderboard-share-summary'), null);
 });
 
+test('a completed scan refreshes a waiting join page once without signing in', async (t) => {
+  const page = await openBoard(t, { devices: [] });
+  let history = 'ready';
+  const { connection, call, requests } = connect(t, 'https://board.example', {
+    historyState: () => history, push: page.push
+  });
+  page.push((await call('status')).value);
+  // A membership notification can be the first broadcast after a device rename.
+  history = 'loading';
+  await call('join', { offered: [] });
+  page.view.openAccount();
+  await page.settle();
+  const primary = () => page.panel.querySelector('.leaderboard-primary');
+  assert.equal(primary().disabled, true);
+  assert.equal(primary().getAttribute('aria-busy'), 'true');
+  assert.match(primary().textContent, /periodRange.loading/);
+  assert.equal(page.previews, 1);
+  page.preview = () => [{ source: 'laptop', local: true, name: 'Laptop', included: true, tokens: 0, cost: 0, daily: [], modelNames: {} }];
+  history = 'ready';
+  connection.usageChanged();
+  connection.usageChanged();
+  await page.settle();
+  assert.equal(page.previews, 2);
+  assert.deepEqual(requests, []);
+  assert.equal(page.joined, undefined);
+  assert.match(page.panel.textContent, /Laptop/);
+  assert.equal(primary().disabled, false);
+  assert.equal(primary().getAttribute('aria-busy'), undefined);
+  primary().fire('click');
+  await page.settle();
+  assert.deepEqual(page.joined.offered, [{ source: 'laptop', local: true }]);
+});
+
+test('a ready notification during a slow preview is not lost on sign-in', async (t) => {
+  const page = await openBoard(t);
+  const first = Promise.withResolvers();
+  const status = { phase: 'signed_out', excluded: [], error: '' };
+  page.push({ ...status, history: 'loading' });
+  page.preview = () => first.promise;
+  page.view.openAccount();
+  page.push({ ...status, history: 'ready' });
+  page.preview = () => [{ source: 'laptop', local: true, name: 'Laptop', included: true, tokens: 0, cost: 0, daily: [], modelNames: {} }];
+  first.resolve([]);
+  await page.settle();
+  assert.equal(page.previews, 2);
+  assert.match(page.panel.querySelector('.leaderboard-primary').textContent, /signInAgain/);
+  assert.equal(page.joined, undefined);
+});
+
+test('disabled history explains the setting, and a stalled scan offers retry without polling', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t);
+  const status = { phase: 'out', excluded: [], error: '' };
+  page.push({ ...status, history: 'disabled' });
+  page.view.openAccount();
+  await page.settle();
+  assert.match(page.panel.textContent, /leaderboard.noHistory/);
+  assert.equal(page.panel.querySelector('.leaderboard-primary').disabled, true);
+  page.push({ ...status, history: 'loading' });
+  await page.settle();
+  assert.match(page.panel.textContent, /periodRange.loading/);
+  page.panel.querySelector('.leaderboard-more').fire('click');
+  assert.match(page.panel.textContent, /periodRange.loading/);
+  page.panel.querySelector('.back-home-button').fire('click');
+  t.mock.timers.tick(60_000);
+  page.panel.querySelector('.leaderboard-more').fire('click');
+  page.panel.querySelector('.back-home-button').fire('click');
+  assert.match(page.panel.textContent, /leaderboard.retry/);
+  assert.equal(page.previews, 2);
+  page.view.hide();
+  page.push({ ...status, history: 'ready' });
+  assert.equal(page.previews, 2);
+});
+
+test('restarting collection invalidates an open join preview until local history returns', async t => {
+  const local = { source: 'laptop', local: true, name: 'Laptop', included: true, tokens: 10, cost: 0, daily: [], modelNames: {} };
+  const peer = { ...local, source: 'desktop', name: 'Desktop', local: false };
+  const page = await openBoard(t, { devices: [local, peer] });
+  const push = history => page.push({ phase: 'out', history, excluded: [], error: '' });
+  push('ready');
+  page.view.openAccount();
+  await page.settle();
+  const primary = () => page.panel.querySelector('.leaderboard-primary');
+  const toggle = page.panel.querySelector('.settings-switch');
+  toggle.checked = false;
+  toggle.fire('change');
+  page.preview = () => [];
+  push('loading');
+  assert.equal(primary().disabled, true);
+  await page.settle();
+  assert.doesNotMatch(page.panel.textContent, /Laptop/);
+  page.preview = () => [{ ...local, name: 'New Laptop' }, { ...peer, included: true }];
+  push('ready');
+  await page.settle();
+  assert.match(page.panel.textContent, /New Laptop/);
+  assert.equal(page.panel.querySelector('.settings-switch').checked, false);
+  assert.equal(primary().disabled, false);
+  assert.equal(page.joined, undefined);
+});
+
+test('retry after a stalled scan refreshes the preview without signing in', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t, { devices: [] });
+  page.push({ phase: 'out', history: 'loading', excluded: [], error: '' });
+  page.view.openAccount();
+  await page.settle();
+  t.mock.timers.tick(60_000);
+  const primary = () => page.panel.querySelector('.leaderboard-primary');
+  assert.match(primary().textContent, /leaderboard.retry/);
+  page.preview = () => [{ source: 'laptop', local: true, name: 'Laptop', included: true, tokens: 0, cost: 0, daily: [], modelNames: {} }];
+  page.scan = async () => 'historyFailed';
+  primary().fire('click');
+  await page.settle();
+  assert.match(primary().textContent, /leaderboard.retry/);
+  assert.equal(page.previews, 1);
+  const stalled = Promise.withResolvers();
+  page.scan = t.mock.fn(() => stalled.promise);
+  primary().fire('click');
+  assert.equal(primary().disabled, true);
+  t.mock.timers.tick(60_000);
+  assert.match(primary().textContent, /leaderboard.retry/);
+  assert.equal(primary().disabled, false);
+  assert.equal(page.scan.mock.callCount(), 1);
+  assert.equal(page.previews, 1);
+  const scan = Promise.withResolvers();
+  page.scan = () => scan.promise;
+  primary().fire('click');
+  stalled.resolve('historyFailed');
+  await page.settle();
+  assert.equal(primary().disabled, true);
+  page.push({ phase: 'out', history: 'ready', excluded: [], error: '' });
+  scan.resolve('done');
+  await page.settle();
+  assert.equal(page.previews, 2);
+  assert.match(page.panel.textContent, /Laptop/);
+  assert.equal(primary().disabled, false);
+  assert.equal(page.joined, undefined);
+});
+
+test('reopening Join during Retry receives readiness even if the old scan rejects later', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t);
+  const scan = Promise.withResolvers();
+  page.scan = () => scan.promise;
+  const push = history => page.push({ phase: 'out', history, excluded: [], error: '' });
+  push('loading');
+  page.view.openAccount();
+  await page.settle();
+  t.mock.timers.tick(60_000);
+  page.panel.querySelector('.leaderboard-primary').fire('click');
+  page.panel.querySelector('.back-home-button').fire('click');
+  page.view.openAccount();
+  await page.settle();
+  page.preview = () => [{ source: 'laptop', local: true, name: 'Laptop', included: true, tokens: 0, cost: 0, daily: [], modelNames: {} }];
+  push('ready');
+  await page.settle();
+  const primary = () => page.panel.querySelector('.leaderboard-primary');
+  assert.match(page.panel.textContent, /Laptop/);
+  assert.equal(primary().disabled, false, 'the old scan is still pending');
+  assert.equal(page.joined, undefined);
+  const signIn = Promise.withResolvers();
+  page.join = () => signIn.promise;
+  primary().fire('click');
+  assert.equal(primary().disabled, true);
+  scan.reject(new Error('old scan failed'));
+  await page.settle();
+  assert.equal(primary().disabled, true, 'the old retry cannot release the new sign-in');
+  assert.doesNotMatch(page.panel.textContent, /errorUnavailable/);
+  signIn.resolve();
+  await page.settle();
+  assert.equal(primary().disabled, false);
+});
+
+test('a readiness change replaces a failed preview with the disabled history notice', async t => {
+  const page = await openBoard(t);
+  page.preview = async () => { throw new Error('offline'); };
+  page.view.openAccount();
+  await page.settle();
+  assert.match(page.panel.textContent, /errorUnavailable/);
+  page.preview = () => [];
+  page.push({ phase: 'out', history: 'disabled', excluded: [], error: '' });
+  await page.settle();
+  assert.match(page.panel.textContent, /leaderboard.noHistory/);
+});
+
+test('cancelling sign-in retains retry after a history timeout during authorization', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = await openBoard(t);
+  const push = (phase, history) => page.push({ phase, history, excluded: [], error: '' });
+  push('out', 'ready');
+  page.preview = () => [{ source: 'laptop', local: true, name: 'Laptop', included: true, tokens: 0, cost: 0, daily: [], modelNames: {} }];
+  page.view.openAccount();
+  await page.settle();
+  push('joining', 'ready');
+  page.preview = () => [];
+  push('joining', 'loading');
+  await page.settle();
+  t.mock.timers.tick(60_000);
+  push('out', 'loading');
+  assert.match(page.panel.querySelector('.leaderboard-primary').textContent, /leaderboard.retry/);
+});
+
 test('joining waits for the devices the page shows, and a failed list is only read again', async (t) => {
-  const device = (source, included = true) => ({ source, local: false, name: source, included, tokens: 0, cost: 0, daily: [], modelNames: {} });
+  const device = (source, included = true) => ({ source, local: source === 'laptop', name: source, included, tokens: 0, cost: 0, daily: [], modelNames: {} });
   const page = await openBoard(t);
   const join = () => page.panel.querySelector('.leaderboard-primary');
   const answers = [];
@@ -1878,7 +2284,7 @@ test('joining waits for the devices the page shows, and a failed list is only re
   await page.settle();
   assert.deepEqual([join().disabled, join().textContent], [false, 'en:leaderboard.retry']);
   join().fire('click');
-  answers[1].resolve([device('desktop')]);
+  answers[1].resolve([device('laptop'), device('desktop')]);
   await page.settle();
   assert.equal(page.joined, undefined, 'the list is new, so it is shown before anyone joins with it');
 
@@ -1887,18 +2293,18 @@ test('joining waits for the devices the page shows, and a failed list is only re
   assert.equal(join().disabled, true, 'an earlier list may be out of date');
   page.panel.querySelector('.back-home-button').fire('click');
   page.view.openAccount();
-  answers[3].resolve([device('desktop')]);
+  answers[3].resolve([device('laptop'), device('desktop')]);
   await page.settle();
   const [desktop] = page.panel.querySelectorAll('.settings-switch');
   desktop.checked = false;
   desktop.fire('change');
-  answers[2].resolve([device('desktop')]);
+  answers[2].resolve([device('laptop'), device('desktop')]);
   await page.settle();
   page.panel.querySelector('.leaderboard-more').fire('click');
   page.panel.querySelector('.back-home-button').fire('click');
   join().fire('click');
   await page.settle();
-  assert.deepEqual(page.joined, { offered: [{ source: 'desktop', local: false }], excluded: ['desktop'] }, 'neither a late answer nor a look at what is sent undoes a choice');
+  assert.deepEqual(page.joined, { offered: [{ source: 'laptop', local: true }, { source: 'desktop', local: false }], excluded: ['desktop'] }, 'neither a late answer nor a look at what is sent undoes a choice');
 });
 
 test('a changed device list refreshes the join preview and keeps switches until another explicit click', async (t) => {
@@ -1966,7 +2372,8 @@ test('join choices follow a missing device until this preview is closed', async 
 
 test('a failed join preview refresh keeps exclusions for the next device check', async (t) => {
   const desktop = { source: 'desktop', name: 'Desktop', local: false, included: true, tokens: 0, cost: 0, daily: [], modelNames: {} };
-  const page = await openBoard(t, { devices: [desktop] });
+  const laptop = { ...desktop, source: 'laptop', name: 'Laptop', local: true };
+  const page = await openBoard(t, { devices: [laptop, desktop] });
   page.view.openAccount();
   await page.settle();
   const toggle = page.panel.querySelector('.settings-switch');
@@ -1978,7 +2385,7 @@ test('a failed join preview refresh keeps exclusions for the next device check',
   await page.settle();
   assert.match(page.panel.textContent, /leaderboard.errorUnavailable/);
   assert.equal(page.panel.querySelector('.settings-switch').checked, false);
-  page.preview = () => [{ ...desktop, included: true }, { ...desktop, source: 'new', included: true }];
+  page.preview = () => [laptop, { ...desktop, included: true }, { ...desktop, source: 'new', included: true }];
   page.panel.querySelector('.leaderboard-primary').fire('click');
   await page.settle();
   assert.deepEqual(page.panel.querySelectorAll('.settings-switch').map(node => node.checked), [false, true]);
@@ -2032,6 +2439,30 @@ test('today and this week leave out the rank line, which only a longer period ha
     assert.equal(first.querySelectorAll('.leaderboard-trend').length, lines, scope);
     assert.deepEqual([first, list()].map(node => node.classList.contains('is-plain')), [!lines, !lines], scope);
   }
+});
+
+test('the widget offers every period the Dashboard does and marks the one shown', async (t) => {
+  const renderer = path.join(__dirname, '../../src/electron/renderer');
+  const read = file => fs.readFileSync(path.join(renderer, file), 'utf8');
+  const scopesIn = (file, id) => [...read(file).split(`id="${id}"`)[1].split(/<\/(?:nav|div)>/)[0].matchAll(/data-scope="(\w+)"/g)].map(match => match[1]);
+  const scopes = scopesIn('index.html', 'leaderboardScopeTabs');
+  assert.deepEqual(scopes, ['day', 'week', 'month', 'all']);
+  assert.deepEqual(scopesIn('dashboard/dashboard.html', 'leaderboardPeriods'), scopes);
+  assert.match(read('styles.css'), new RegExp(`\\.leaderboard-scope-tabs \\{ --period-count: ${scopes.length}; \\}`));
+  const page = await openBoard(t);
+  const buttons = scopes.map(scope => Object.assign(page.document.createElement('button'), { dataset: { scope } }));
+  page.tabs.querySelectorAll = () => buttons;
+  let index;
+  page.tabs.style.setProperty = (name, value) => { if (name === '--period-index') index = value; };
+  const periods = [];
+  page.respond = ({ rows, query }) => { periods.push(query.period); return { version: 2, builtAt: page.time, rows, people: 1, tokens: 1, cost: 1 }; };
+  for (const [position, scope] of scopes.entries()) {
+    page.tabs.fire('click', { target: { closest: () => buttons[position] } });
+    await page.settle();
+    assert.equal(index, String(position), scope);
+    assert.deepEqual(buttons.map(button => button.getAttribute('aria-pressed')), scopes.map(other => String(other === scope)));
+  }
+  assert.ok(periods.includes('week'));
 });
 
 test('the headline gives the distance to the place above, or below for first place', async (t) => {

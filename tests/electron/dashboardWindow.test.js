@@ -451,20 +451,22 @@ test('macOS Dashboard can override inherited glass or use a solid background', (
   assert.equal(f.materialOptions().enabled, false);
 });
 
-test('macOS Dashboard restores its transparent canvas before reveal and after reload', () => {
-  const f = dashboardWindowFixture('darwin');
-  const win = f.open();
-  assert.equal(win.loadedFile, path.join(rootDir, 'src', 'electron', 'renderer', 'dashboard', 'dashboard.html'));
-  assert.ok(fs.existsSync(win.loadedFile));
-  f.ready({ webContents: {} });
-  assert.deepEqual(win.calls, ['load']);
-  f.ready(win);
-  assert.deepEqual(win.calls, ['load', ['background', '#00000000'], 'show', 'focus']);
-  win.calls.length = 0;
-  f.crash(win);
-  f.ready(win);
-  assert.deepEqual(win.calls, ['reload', ['background', '#00000000'], 'show', 'focus']);
-});
+for (const platform of ['darwin', 'linux']) {
+  test(`${platform} Dashboard restores its transparent canvas before reveal and after reload`, () => {
+    const f = dashboardWindowFixture(platform);
+    const win = f.open();
+    assert.equal(win.loadedFile, path.join(rootDir, 'src', 'electron', 'renderer', 'dashboard', 'dashboard.html'));
+    assert.ok(fs.existsSync(win.loadedFile));
+    f.ready({ webContents: {} });
+    assert.deepEqual(win.calls, ['load']);
+    f.ready(win);
+    assert.deepEqual(win.calls, ['load', ['background', '#00000000'], 'show', 'focus']);
+    win.calls.length = 0;
+    f.crash(win);
+    f.ready(win);
+    assert.deepEqual(win.calls, ['reload', ['background', '#00000000'], 'show', 'focus']);
+  });
+}
 
 test('a shared renderer crash reloads the existing Dashboard and a repeat crash is bounded', () => {
   const f = dashboardWindowFixture();
@@ -703,7 +705,7 @@ test('dashboard.js fetches history over IPC and renders both tabs', () => {
   assert.match(html, /<script src="\.\.\/accountIdentity\.js"><\/script>/);
   assert.match(html, /<script src="dashboardModel\.js"><\/script>/);
   assert.match(html, /<script src="activitySkyline3d\.js"><\/script>/);
-  assert.match(html, /<script src="activitySkyline3d\.js"><\/script>\s*<script src="topologyBeams\.js"><\/script>\s*<script src="dashboard\.js">/);
+  assert.match(html, /<script src="activitySkyline3d\.js"><\/script>\s*<script src="topologyBeams\.js"><\/script>\s*<script src="topologyMotion\.js"><\/script>\s*<script src="dashboard\.js">/);
   assert.match(js, /TokenMonitorContentBlur/);
   const skylineJs = read('src', 'electron', 'renderer', 'dashboard', 'activitySkyline3d.js');
   assert.match(html, /id="dashDeviceMenu"[^>]*popover="manual"/);
@@ -744,7 +746,7 @@ test('dashboard.js fetches history over IPC and renders both tabs', () => {
   assert.match(js, /topo-node--subagent/);
   assert.doesNotMatch(js, /topo-packet-core/);
   assert.doesNotMatch(js, /<animateMotion/);
-  // The stage grows with the flow; a hidden inner scroller would bury sessions.
+  // The model picks cards that fit; a hidden inner scroller would bury sessions.
   assert.doesNotMatch(css, /\.dash-topo-col(?:-list)?\s*\{[^}]*(?:max-height|overflow)/);
   assert.match(css, /\.has-bottom-fade/);
   assert.match(css, /\.dash-topo-beams/);
@@ -1473,6 +1475,50 @@ test('dashboard refresh button reuses native stationary spinner markup and invok
   timerFn();
   assert.equal(classes.has('is-refreshed'), false);
   assert.equal(attrs.get('aria-label'), 'refreshButton.label');
+});
+
+test('a summed subagent card lights up with the link that reaches it', () => {
+  const js = read('src/electron/renderer/dashboard/dashboard.js');
+  const source = /function topologyFoldHtml\([\s\S]*?\n\}\n[\s\S]*?function topologySubagentFoldHtml\([\s\S]*?\n\}\n/.exec(js)[0];
+  const foldHtml = new Function('escapeHtml', 'formatCompact', 't', 'displayColor', 'topologySweepHtml', `${source}\nreturn topologySubagentFoldHtml;`)(
+    String, String, (key) => key, String, '');
+  const model = require('../../src/electron/renderer/dashboard/dashboardModel');
+  const row = (key, projectLabel, extra = {}) => ({
+    key, sessionId: key, title: key, client: 'claude', color: '#d97757', projectLabel, totalTokens: 10,
+    activityState: 'running', isActive: true, isNativeLocal: true, ...extra
+  });
+  // The conversation runs in two workspaces, so its own card has no single phase.
+  const view = model.buildTopologyFlowView(model.buildTopologyGraph({
+    fleet: { machines: [{ deviceId: 'mac', name: 'Mac', isLocal: true }] },
+    sessions: [row('a', 'website', {
+      subagentGroup: true,
+      groupRows: [row('a-main', 'website', { groupRole: 'main' }),
+        ...Array.from({ length: 13 }, (_, i) => row(`a-${i}`, i % 2 ? 'docs' : 'website', { groupRole: 'subagent' }))]
+    }), row('b', 'api')]
+  }, { flowMode: 'stagger', workspaceFlowOffsets: new Map() }));
+  const [session] = view.endpoints;
+  const link = view.endToSub.find((edge) => edge.to === 'more:a');
+  assert.equal(session.flowPhase, null);
+  assert.equal(link.flowPhase, -1.5);
+  assert.match(foldHtml(session, true), /data-flow-phase="-1\.5"/);
+  assert.match(foldHtml(session, false), /data-flow-phase="0"/, 'in sync mode every card shares one cycle');
+});
+
+test('new list rows fade in one after another, and Live Flow counts each column on its own', () => {
+  const js = read('src/electron/renderer/dashboard/dashboard.js');
+  const source = /const LIST_MOVE = [\s\S]*?\n\}\n(?=\nlet statCardMeasureCanvas)/.exec(js)[0];
+  const animateListSnapshot = new Function('prefersReducedMotion', 'document', 'state', `${source}\nreturn animateListSnapshot;`)(
+    () => false, { hidden: false }, { motion: 'data' });
+  const delays = (options) => {
+    const played = [];
+    const row = (parentElement) => ({ parentElement, animate: (_frames, timing) => played.push(timing.delay) });
+    const [tools, models] = [{}, {}];
+    const rows = [row(tools), row(tools), row(models), row(models)];
+    animateListSnapshot({ querySelectorAll: () => rows }, '.row', () => 'new', null, { rowTops: new Map() }, options);
+    return played;
+  };
+  assert.deepEqual(delays(), [0, 8, 16, 24]);
+  assert.deepEqual(delays({ perColumn: true, enterDelay: 80, staggerMs: 24 }), [80, 104, 80, 104]);
 });
 
 test('dashboard hero removes redundant streak, aligns borderless active status, and stabilizes switching controls', () => {
@@ -3507,6 +3553,7 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
                 latestModel: 'claude-sonnet-4-5',
                 models: { 'claude-sonnet-4-5': 3000 },
                 reasoningEffort: 'high',
+                contextTokens: 94000, contextWindow: 100000,
                 totalTokens: 3000,
                 inputTokens: 600, cacheReadTokens: 2000, cacheWriteTokens: 100, outputTokens: 300,
                 costUsd: 1.5,
@@ -3580,6 +3627,7 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
     dashboardReady: true,
     lastWorkStructureSig: '',
     patchDashboardMarkup(element, html) { element.innerHTML = html; return true; },
+    topologyMotion: { capture() {}, play() {}, dropLeaving() {}, isRunning: () => false },
     topologyResizeObserver: null,
     topologyLayoutFrame: 0,
     heatmapMotionGeneration: 0,
@@ -3662,23 +3710,32 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
   assert.match(workPanel.innerHTML, /claude-sonnet-4-5 \+1<\/span><span class="dash-meta-dot"[^>]*>·<\/span><span class="dash-session-effort"[^>]*>high<\/span>/);
   assert.doesNotMatch(workPanel.innerHTML, />(low|medium)<\/span>/);
   assert.doesNotMatch(workPanel.innerHTML, /Child Helper/, 'child session stays folded under parent row');
+  assert.match(workPanel.innerHTML, /home-session-context-meter.*>94%<\/span>/);
 
   context.renderTopology(overview);
+  assert.doesNotMatch(topology.innerHTML, /home-session-context|94%/);
+  const parent = context.state.flowView.endpoints.find(ep => ep.title === 'Main Task');
+  assert.match(context.flowSessionDetails(parent), /dashboard\.sessions\.context.*home-session-context-meter.*>94%<\/span>/);
+  assert.match(context.flowSessionDetails(parent), /claude-sonnet-4-5 \+1 · high/);
+  assert.equal(parent.totalTokens, 4200);
   // The drawn branch replaces the "N subagents" text on the parent card.
-  assert.match(topology.innerHTML, /claude-sonnet-4-5 \+1<\/span> · <span class="dash-session-effort"[^>]*>high<\/span><\/span>/);
+  assert.match(topology.innerHTML, /claude-sonnet-4-5<\/span> · <span class="dash-session-effort"[^>]*>high<\/span><\/span>/);
+  assert.match(topology.innerHTML, /claude-haiku-4-5<\/span> · <span class="dash-session-effort"[^>]*>low<\/span>/);
   assert.doesNotMatch(topology.innerHTML, /1 subagents/);
   assert.match(topology.innerHTML, /data-port="end-out:[^"]+"/);
-  assert.match(topology.innerHTML, /class="topo-branch"[^>]*><div class="topo-node topo-node--subagent is-active"[^>]*data-topo-id="claude:child-s".*Child Helper<\/span><\/span><span class="topo-node-val">1200<\/span>/);
-  assert.doesNotMatch(topology.innerHTML, />(low|medium)<\/span>/);
+  assert.match(topology.innerHTML, /class="topo-branch"[^>]*><div class="topo-node topo-node--subagent is-active"[^>]*data-topo-id="claude:child-s".*Child Helper<\/span><\/span><\/div><div class="topo-node-sub">.*<span class="topo-node-val">1200<\/span><\/div>/);
+  const parentCards = topology.innerHTML.slice(0, topology.innerHTML.indexOf('class="topo-branch"'));
+  assert.doesNotMatch(parentCards, />(low|medium)<\/span>/, 'a subagent keeps its effort on its own card');
   assert.doesNotMatch(topology.innerHTML, /topo-remote/);
-  const branch = context.topologyBranchHtml({ id: 'p', hiddenBranches: 0 }, [
-    { id: 'here', parentId: 'p', title: 'Here', isActive: true, remoteDevice: null },
-    { id: 'there', parentId: 'p', title: 'There', isActive: true, remoteDevice: { id: 'pc', name: 'PC', deviceKind: 'desktop' } }
+  const branchOf = (framed) => context.topologyBranchHtml({ id: 'p', hiddenBranches: 0 }, [
+    { id: 'here', parentId: 'p', title: 'Here', isActive: true, framed, compact: !framed, remoteDevice: null },
+    { id: 'there', parentId: 'p', title: 'There', isActive: true, framed, compact: !framed, remoteDevice: { id: 'pc', name: 'PC', deviceKind: 'desktop' } }
   ], false);
-  assert.match(branch, /data-topo-id="here".*class="topo-remote".*device-kind-desktop.*>PC<.*data-topo-id="there"/);
+  assert.doesNotMatch(branchOf(false), /topo-remote/);
+  assert.match(branchOf(false), /data-topo-id="there".*There.*device-kind-desktop" role="img" aria-label="PC"/, 'without room for the frame its icon names the device');
+  assert.match(branchOf(true), /data-topo-id="here".*class="topo-remote".*device-kind-desktop.*>PC<.*data-topo-id="there"/);
   assert.match(topology.innerHTML, /1 background runs/);
-  // An automated group reports its run count where conversations show context,
-  // and the session column counts conversations only.
+  // An automated group reports its run count, and the session column counts conversations only.
   assert.match(topology.innerHTML, /<span class="topo-node-runs">1 background runs<\/span>/);
   assert.doesNotMatch(topology.innerHTML, /gpt-6\.2-sol · 1 background runs/);
   assert.equal(overview.sessionSummary.conversations, 1);
@@ -3701,24 +3758,25 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
 
   // The fold counts the conversations the column head counts, not the review groups beside them.
   const moreButton = (conversations) => {
-    const [endpoint] = overview.topology.endpoints;
+    // Copies are sessions of their own, without the group's rows.
+    const endpoint = { ...overview.topology.endpoints[0], raw: {} };
     const idle = { isActive: false, activityState: 'idle', groupKind: '', groupCount: 0 };
     const review = { ...endpoint, ...idle, id: 'review', groupKind: 'background-review', groupCount: 3 };
     const others = Array.from({ length: conversations }, (_, i) => ({ ...endpoint, ...idle, id: `idle-${i}` }));
-    const live = { ...endpoint, isActive: true, groupKind: '', groupCount: 0 };
-    const endpoints = [live, ...others, review, { ...review, id: 'review-2' }];
+    const live = Array.from({ length: 4 }, (_, i) => ({ ...endpoint, id: `live-${i}`, isActive: true, groupKind: '', groupCount: 0 }));
+    const endpoints = [...live, ...others, review, { ...review, id: 'review-2' }];
     const translate = context.t;
     context.t = (key, values) => (key.startsWith('dashboard.topology.more') ? `${key}:${values.count}` : translate(key, values));
     context.renderTopology({
       ...overview,
-      sessionSummary: { ...overview.sessionSummary, conversations: conversations + 1 },
+      sessionSummary: { ...overview.sessionSummary, conversations: conversations + 4 },
       topology: { ...overview.topology, endpoints, totals: { ...overview.topology.totals, endpoints: endpoints.length } }
     });
     context.t = translate;
     return /data-topo-col="endpoints">.*data-topo-more="reveal"[^>]*>.*?topo-fold-label">([^<]*)</.exec(topology.innerHTML)[1];
   };
   assert.equal(moreButton(3), 'dashboard.topology.moreIdle:3');
-  assert.match(topology.innerHTML, /colSessions<\/span><span>1\/4<\/span>/);
+  assert.match(topology.innerHTML, /colSessions<\/span><span>4\/7<\/span>/);
   assert.equal(moreButton(0), 'dashboard.topology.more:2', 'review groups alone are not idle conversations');
 
   const emptyFlow = {
@@ -3909,6 +3967,7 @@ test('dashboard Trends and device selector recover to All Devices when selected 
       tooltip: { matches: () => false, classList: { contains: () => true } }
     },
     modelApi: dashboardModel,
+    heightMotion: { capture() {} },
     charts,
     deviceRateTracker: { getSample: () => null },
     rateHistory: { getSamples: () => [] },
@@ -5627,13 +5686,19 @@ test('Live Flow configures sync/stagger flowMode and applies workspace-gradient 
   assert.match(html, /<select id="dashFlowMode">[\s\S]*?<option value="sync"[^>]*>[\s\S]*?<option value="stagger"[^>]*>/);
 });
 
-test('returning to Live Flow requests clock sync even when its topology is retained', () => {
+function activityRenderFixture() {
   let hidden = true;
   const reveals = [];
+  const card = () => ({ classList: { toggle() {}, contains: () => false } });
   const context = {
+    heightMotion: { capture() {} },
+    window: { matchMedia: () => ({ matches: false }), TokenMonitorSubscriptionUi: { reveal() {} } },
+    topologyMotion: null,
+    topologyMotionApi: require('../../src/electron/renderer/dashboard/topologyMotion'),
     state: { stageView: 'flow', settings: { dashboardShowVelocity: false, dashboardShowQuotas: false } },
     lastRenderedTab: 'activity',
     els: {
+      heroBand: card(), visualBand: card(), velocity: card(), quotasCard: card(), lowerCards: [],
       topology: { classList: {
         contains: () => hidden,
         toggle(_name, value) { hidden = value; }
@@ -5653,12 +5718,74 @@ test('returning to Live Flow requests clock sync even when its topology is retai
       reveals.push(revealed);
     }
   };
-  const renderActivity = dashboardFunction('renderActivity', '\nfunction drawerStatGrid(', context);
+  return { context, reveals, renderActivity: dashboardFunction('renderActivity', '\nfunction drawerStatGrid(', context) };
+}
+
+test('returning to Live Flow requests clock sync even when its topology is retained', () => {
+  const { context, reveals, renderActivity } = activityRenderFixture();
   renderActivity({});
   renderActivity({});
   context.lastRenderedTab = 'trends';
   renderActivity({});
   assert.deepEqual(reveals, [true, false, true]);
+});
+
+test('Dashboard stage switches glide from the visible height, including a quick reversal', () => {
+  const { context, renderActivity } = activityRenderFixture();
+  const heights = { flow: 637, '2d': 212, '3d': 383 };
+  const played = [];
+  let drawn = null;
+  context.els.activityCol = {
+    dataset: {},
+    setAttribute(_key, value) { this.dataset.stage = value; },
+    getBoundingClientRect() {
+      const visible = played.at(-1)?.effect.target === this ? drawn : null;
+      return { height: visible ?? heights[this.dataset.stage] };
+    },
+    animate(frames, options) {
+      const animation = {
+        frames, options, playState: 'running', effect: { target: this },
+        cancel() { this.playState = 'idle'; drawn = null; }
+      };
+      played.push(animation);
+      return animation;
+    }
+  };
+  Object.assign(context, {
+    document: { hidden: false }, prefersReducedMotion: () => false,
+    renderTopologyToggle() {}, todayKey: () => '2026-12-01', modelApi: {},
+    ensureSkylineController: () => null, renderHeatLegend() {}, setHeatmapMarkup() {}, animateHeatmapEntry() {}
+  });
+  context.els.heatmap = { classList: { add() {}, remove() {}, contains: () => false } };
+  context.charts.computeHeatmapIntensities = () => [];
+  context.charts.contribHeatmap = () => ({ cells: [] });
+  context.state.motion = 'update';
+  const show = stage => { context.state.stageView = stage; renderActivity({}); };
+  show('flow');
+  show('2d');
+  drawn = 420;
+  context.state.motion = 'none'; // A resize redraw doesn't start new entry motion.
+  show('2d');
+  assert.equal(played.length, 1, 'unchanged destination keeps its clock');
+  assert.equal(played[0].effect.target, context.els.activityCol);
+  heights['2d'] = 280;
+  show('2d');
+  assert.equal(played[0].playState, 'idle');
+  assert.equal(played.length, 2);
+  drawn = 330;
+  context.state.motion = 'update';
+  show('flow');
+  show('flow');
+  show('3d');
+  context.prefersReducedMotion = () => true;
+  show('flow');
+  assert.deepEqual(played.map(({ frames }) => Array.from(frames, f => f.height)), [
+    ['637px', '212px'], ['420px', '280px'], ['330px', '637px'], ['637px', '383px']
+  ]);
+  for (const { frames, options } of played) {
+    assert.equal(options, context.topologyMotionApi.GLIDE);
+    assert.ok(frames.every(f => f.minHeight === '0px' && f.overflowY === 'clip'));
+  }
 });
 
 test('re-enabling motion while Live Flow stays mounted resyncs card sweeps even with unchanged rails', () => {
@@ -6210,12 +6337,38 @@ test('session focus rings stay inside the scrollable session list', () => {
   assert.ok(css.indexOf('.dash-work-list > .dash-session-row:focus-visible') > css.indexOf('.dash-drawer-member-row\n):focus-visible'));
 });
 
+test('the Live Flow arrow opens what the frame holds back and closes everything', () => {
+  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const button = { hidden: false, dataset: {}, setAttribute: (name, value) => { button[name] = value; },
+    classList: { toggle: (_name, on) => { button.hidden = on; } } };
+  const context = { els: { topologyToggle: button }, t: (key) => key };
+  vm.runInNewContext(js.slice(js.indexOf('function renderTopologyToggle('), js.indexOf('function renderTopology(overview')), context);
+  const show = (more) => {
+    context.renderTopologyToggle(more);
+    return button.hidden ? 'hidden' : [button.dataset.topoMore, button['aria-expanded'], button['aria-label'].split('.').pop()].join(' ');
+  };
+  assert.equal(show({ expanded: false, squeezed: true }), 'open false showMore');
+  assert.equal(show({ expanded: true, squeezed: false }), 'less true showLess', 'an opened flow can always be closed');
+  assert.equal(show({ expanded: false, squeezed: false }), 'hidden', 'folded idle sessions have their own card');
+  assert.equal(show(null), 'hidden', 'and the 2D and 3D views have no use for it');
+});
+
+test('an empty Live Flow closes, so later work does not reopen it', () => {
+  const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
+  const state = { flowOpen: true, flowIdleLimit: 12, flowView: {} };
+  const context = { state, els: { topology: {} }, topologyResizeObserver: null, t: (key) => key, escapeHtml: (text) => text,
+    renderTopologyToggle() {}, destroyTopologyBeams() {}, patchDashboardMarkup() {} };
+  vm.runInNewContext(js.slice(js.indexOf('function renderTopology(overview'), js.indexOf('\n}\n', js.indexOf('function renderTopology(overview')) + 3), context);
+  context.renderTopology({ topology: { devices: [] } });
+  assert.deepEqual({ ...state }, { flowOpen: false, flowIdleLimit: 0, flowView: null });
+});
+
 test('folded Live Flow cards open the parent details or unfold idle sessions in place', () => {
   const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
   const parent = { key: 'claude:a' };
   const opened = [];
   const context = {
-    state: { flowIdleLimit: 0, flowView: { endpoints: [{ id: 'codex:b', raw: {} }, { id: 'claude:a', raw: parent }] } },
+    state: { flowOpen: false, flowIdleLimit: 0, flowView: { endpoints: [{ id: 'codex:b', raw: {} }, { id: 'claude:a', raw: parent }] } },
     openDrawer: (request) => opened.push(request), render() {}
   };
   vm.runInNewContext(js.slice(js.indexOf('const TOPOLOGY_IDLE_BATCH'), js.indexOf('\nfunction leaveTopologyNode(')), context);
@@ -6224,9 +6377,12 @@ test('folded Live Flow cards open the parent details or unfold idle sessions in 
   assert.equal(opened.length, 1);
   assert.equal(opened[0].session, parent);
   assert.equal(context.state.flowIdleLimit, 0);
+  const flow = () => [context.state.flowOpen, context.state.flowIdleLimit];
+  press('open');
+  assert.deepEqual(flow(), [true, 0], 'opening for running sessions unfolds no idle ones');
   press('reveal', 'more');
-  assert.equal(context.state.flowIdleLimit, 12);
+  assert.deepEqual(flow(), [true, 12]);
   press('less');
-  assert.equal(context.state.flowIdleLimit, 0);
+  assert.deepEqual(flow(), [false, 0]);
   assert.equal(opened.length, 1);
 });

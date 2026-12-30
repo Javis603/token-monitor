@@ -28,9 +28,10 @@
     dashboard: [
       SELECTS, PLUGIN_TABLE, LEADERBOARD, '.leaderboard-float', '.settings-help-popover',
       '.dash-device-menu', '.dash-trend-filter-options', '.dash-ledger', '.dash-work-list',
-      '.dash-drawer-titles', '.dash-drawer-body', '.dash-settings'
+      '.dash-drawer-titles', '.dash-drawer-body', '.dash-settings',
+      '.sm-results', '.sm-members', '.sm-device', '.sm-fleet-sort'
     ].join(', '),
-    notch: `${PLUGIN_TABLE}, .notch-active-list, .notch-recent-list`,
+    notch: `${PLUGIN_TABLE}, .notch-active-list, .notch-recent-list, system-meter .sm-fleet`,
     spend: '#spendTooltip .limit-detail-tooltip',
     plugin: `${SELECTS}, ${PLUGIN_TABLE}, #pageContent, .page-rich-viewport`,
     onboarding: SELECTS

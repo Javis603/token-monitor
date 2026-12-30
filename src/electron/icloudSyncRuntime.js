@@ -347,7 +347,7 @@ function createIcloudSyncRuntime(options = {}) {
     if (stopPromise) await stopPromise;
     if (active) return publicStatus();
     needsTeardown = true;
-    if (options.deviceId && options.retiredDeviceIds?.length) {
+    if (options.deviceId && options.retiredDeviceIds?.some((id) => id !== options.deviceId)) {
       pendingHandoff = {
         newId: options.deviceId,
         retiredIds: new Set(options.retiredDeviceIds.filter((id) => id !== options.deviceId))
@@ -586,7 +586,12 @@ function createIcloudSyncRuntime(options = {}) {
 
   return {
     deleteDevice,
-    getDevices: () => records.slice(),
+    getDevices({ omitPendingHandoff = false } = {}) {
+      // The dashboard can display the former identity until cleanup succeeds.
+      // Publishing it elsewhere would leave a second copy after the rename.
+      if (!omitPendingHandoff || !pendingHandoff) return records.slice();
+      return records.filter(row => row.deviceId !== pendingHandoff.newId && !pendingHandoff.retiredIds.has(row.deviceId));
+    },
     readFixedRange: (...args) => store.readFixedRange?.(...args),
     getHistory: () => {
       const historyEnabled = typeof options.historyEnabled === 'function'

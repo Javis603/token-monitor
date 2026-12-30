@@ -251,17 +251,41 @@
 
   /** Keep the scroll extent, but never reuse identities from another publication.
    * Missing blocks occupy their original places until scrolled into view.
-   * @param {any} held @param {{more?: boolean, force?: boolean, offsets?: number[], visible?: number[]}} options
-   * @param {(offset: number, refresh: boolean) => Promise<any>} read */
-  async function readBoardPage(held, { more = false, force = false, offsets, visible = offsets }, read) {
+   * @param {any} held @param {{more?: boolean, force?: boolean, offsets?: number[], visible?: number[], reader?: number}} options
+   * @param {(offset: number, refresh: boolean, includeRank: boolean, limit?: number) => Promise<any>} read */
+  async function readBoardPage(held, { more = false, force = false, offsets, visible = offsets, reader }, read) {
     const version = held.version;
     const requested = more ? [held.end] : offsets || [0];
     const block = (/** @type {number} */ offset) => ({ offset, page: /** @type {any} */ (null), retried: false });
     const parts = requested.map(block);
+    // The first row of a block needs the preceding block for the gap.
+    const onPage = reader && requested.some(offset => held.pages?.get(offset)?.some((/** @type {any} */ row) =>
+      row.id === reader && (!offset || row.rank !== offset + 1 || requested.includes(offset - PAGE_SIZE))));
+    // Keep ordinary first-page reads shareable. On a return, a known
+    // off-page rank can travel with the visible blocks in one response.
+    const returning = reader && held.pages?.has(0);
+    const pin = !more && !onPage ? parts.at(-1) : undefined;
+    const pairFirst = force || (returning && pin);
     // A successful block can prove the old rows obsolete even if another fails first.
     const fetchParts = async (/** @type {typeof parts} */ batch) => {
+      // A manual refresh bypasses the cache anyway. Split the combined
+      // response by rank because moderation can leave holes.
+      const [first, second] = batch;
+      if (!more && batch.length === 2 && (first.offset > 0 || pairFirst) && second.offset === first.offset + PAGE_SIZE) {
+        const both = await read(first.offset, force, second === pin, 2 * PAGE_SIZE);
+        first.page = both;
+        if (both.limit === 2 * PAGE_SIZE) {
+          first.page = { ...both, rows: both.rows.filter((/** @type {any} */ row) => row.rank <= second.offset) };
+          second.page = { ...both, rows: both.rows.filter((/** @type {any} */ row) => row.rank > second.offset) };
+        } else {
+          // An older Worker or the plain-page retry only returned one block.
+          second.page = await read(second.offset, force, false);
+        }
+        return;
+      }
       const results = await Promise.allSettled(batch.map(async part => {
-        part.page = await read(part.offset, force);
+        const includeRank = part === pin && (force || requested[0] > 0 || Boolean(returning));
+        part.page = await read(part.offset, force, includeRank);
       }));
       const failure = results.find(result => result.status === 'rejected');
       if (failure) throw failure.reason;
@@ -302,6 +326,10 @@
       throw error;
     }
     if (!offsets || page.people == null) return { board: page, refreshed: force };
+    // All accepted blocks now belong to the same publication.
+    // Use the final first block, including any tool totals and their cache age after a retry.
+    page = parts[0].page;
+    if (pin?.page.around && pin.page !== page) page = { ...page, around: pin.page.around };
     const pages = new Map(held.version === page.version ? held.pages : []);
     for (const part of parts) {
       if (!part.offset || part.offset < page.people) pages.set(part.offset, part.page.rows);
@@ -318,6 +346,8 @@
    * @param {number} id
    */
   function nearbyFromPage(board, id) {
+    const { around } = board;
+    if (around?.id === id && around.version === board.version) return { rows: around.rows, complete: true };
     const mine = board.rows.find((/** @type {any} */ row) => row.id === id);
     if (!mine) return null;
     const first = Math.max(1, mine.rank - 3);
@@ -449,7 +479,7 @@
   /**
    * Tabs become visible, but switching back to an already visible window only gives it focus.
    * @param {Document} document
-   * @param {() => void} refresh
+   * @param {(background?: boolean) => void} refresh
    * @param {() => void} fillVisible
    */
   function onLeaderboardReturn(document, refresh, fillVisible) {
@@ -462,7 +492,7 @@
       timer = undefined;
       clearTimeout(scrolling);
     }
-    function schedule(delay = REFRESH_MS, run = refresh) {
+    function schedule(delay = REFRESH_MS, run = () => refresh(true)) {
       clearTimeout(timer);
       if (!document.hidden) timer = setTimeout(() => { if (!document.hidden) run(); }, delay);
     }
@@ -542,6 +572,8 @@
     /** @type {{dispose: () => void} | null} */
     let deviceHelp = null;
     let previews = 0;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let historyWait;
     let failure = '';
     let confirming = /** @type {'' | 'signOut' | 'leave'} */ ('');
     let busy = false;
@@ -555,6 +587,14 @@
     let ownRowAway = false;
     let boardScroll = 0;
     const windowVisible = () => shown && !document.hidden && (options.isWindowVisible?.() ?? true);
+    let viewing = false;
+    function syncViewing() {
+      const visible = windowVisible();
+      if (visible === viewing) return;
+      viewing = visible;
+      void api.leaderboard('viewing', visible).catch(() => {});
+    }
+    document.addEventListener('visibilitychange', syncViewing);
     const boardVisible = () => windowVisible() && page === 'board' && !float?.open;
     const viewingSelf = () => windowVisible() && (page === 'person' || float?.open) && isMe(person.row);
     let pendingUpload = 0;
@@ -725,8 +765,8 @@
       }
     }
 
-    /** @param {{ more?: boolean, force?: boolean, afterUpload?: boolean }} [request] */
-    async function loadBoard({ more = false, force = false, afterUpload = false } = {}, selection = { period, sort, scope }) {
+    /** @param {{ more?: boolean, force?: boolean, afterUpload?: boolean, background?: boolean }} [request] */
+    async function loadBoard({ more = false, force = false, afterUpload = false, background = afterUpload } = {}, selection = { period, sort, scope }) {
       const place = `${selection.period}|${selection.sort}`;
       const key = `${place}|${selection.scope}`;
       const paged = selection.scope === 'all';
@@ -760,10 +800,14 @@
       try {
         // Keep retries on the original selection if the reader changes tabs.
         const query = { ...selection, following: following() };
-        const get = (/** @type {boolean} */ refresh, target = query.scope, offset = 0) =>
-          api.leaderboard('board', { ...query, scope: target, offset, refresh });
-        const { board: next, refreshed } = await readBoardPage(entry, { more, force, offsets: needed, visible: offsets },
-          (offset, refresh) => get(refresh, query.scope, offset));
+        const get = (/** @type {boolean} */ refresh, target = query.scope, offset = 0, includeRank = false, limit = PAGE_SIZE) => {
+          // The public list is already interactive before we look up an off-page pin.
+          const passive = background || (target === 'near' && query.scope !== 'near' && !refresh);
+          return api.leaderboard('board', { ...query, scope: target, offset, refresh, includeRank,
+            ...(passive && !force && { background: true }), ...(limit > PAGE_SIZE && { limit }) });
+        };
+        const { board: next, refreshed } = await readBoardPage(entry, { more, force, offsets: needed, visible: offsets, reader: status.id },
+          (offset, refresh, includeRank, limit) => get(refresh, query.scope, offset, includeRank && !fresh, limit));
         if (boards.get(key) !== entry) return;
         if (entry.rows) entry.failed = false;
         if (next === entry || next.version < entry.version) entry.loading = false;
@@ -815,7 +859,7 @@
               board = boards.get(key);
               updateSiblings(key, place, board);
               if (removed && visible() && shown) paint();
-              const corrected = await readBoardPage(board, { force: true, offsets: range }, offset => get(true, query.scope, offset));
+              const corrected = await readBoardPage(board, { force: true, offsets: range }, (offset, _refresh, _rank, limit) => get(true, query.scope, offset, false, limit));
               return corrected.board;
             };
             const result = await withNearby(next, paged ? status.id : null, correctList, neighbours, !refreshed);
@@ -1568,14 +1612,27 @@
 
     // Release the daily rows when leaving the preview flow, including any still in flight.
     function clearPreview() {
+      clearTimeout(historyWait);
       previews += 1;
       devices = null;
       joinChoices.clear();
     }
 
-    /** Only the newest answer counts, including when reviewing a changed list. */
+    // Offer another manual attempt without polling or ignoring a later readiness push.
+    function scheduleHistoryRetry() {
+      const asked = previews;
+      historyWait = setTimeout(() => {
+        if (asked !== previews) return;
+        failure = 'periodRange.historyUnavailable';
+        paint();
+      }, 60_000);
+    }
+
+    /** Only the newest answer counts, including when reviewing a changed list. @returns {Promise<void>} */
     async function loadDevices() {
+      clearTimeout(historyWait);
       const asked = ++previews;
+      const history = status.history;
       const refreshing = devices?.length;
       // Another computer can change which devices are included.
       if (page === 'manage') {
@@ -1585,6 +1642,9 @@
       }
       const next = await api.leaderboard('preview').catch(() => null);
       if (asked !== previews) return;
+      const joining = page === 'join' || (page === 'sent' && sentFrom === 'join');
+      // A slow Hub read may have captured the local record before the scan finished.
+      if (joining && history !== status.history) return loadDevices();
       if (refreshing && !next) {
         // Keep the switches for the next attempt, which checks the list again.
         failure = 'leaderboard.errorUnavailable';
@@ -1595,10 +1655,15 @@
           if (row.local) joinChoices.delete(row.source);
           else row.included = joinChoices.get(row.source) ?? row.included;
         }
-        if (refreshing) failure = 'leaderboard.devicesChanged';
+        failure = refreshing ? 'leaderboard.devicesChanged' : '';
       }
       devices = next;
-      if (!devices?.length) failure = devices ? 'leaderboard.noHistory' : 'leaderboard.errorUnavailable';
+      if (!devices) failure = 'leaderboard.errorUnavailable';
+      else if (!devices.length && status.history === 'disabled') failure = 'leaderboard.noHistory';
+      else if (!devices.length && joining && status.history === 'loading') {
+        failure = '';
+        scheduleHistoryRetry();
+      } else if (!devices.length) failure = 'periodRange.historyUnavailable';
       if (!busy) paint();
     }
 
@@ -1688,7 +1753,10 @@
       const preview = sharingPreview(rows);
       const content = [head(t(sentFrom === 'join' ? 'leaderboard.joinTitle' : 'leaderboard.manage'), '', sentFrom), h('h2', '', t('leaderboard.sentExact'))];
       const privacy = h('div', 'leaderboard-scope-lists', section(t('leaderboard.sentTitle'), '', marked('sent', 'Usage', 'Names', 'Profile')), section(t('leaderboard.keptTitle'), '', marked('kept', 'Text', 'Places', 'Names')));
-      if (!preview) return fill(els.panel, ...content, devices || failure ? h('p', 'leaderboard-line', t(failure || 'leaderboard.noSharedDays')) : ghost('name'), privacy);
+      if (!preview) {
+        const empty = sentFrom === 'join' && !rows.length ? 'periodRange.loading' : 'leaderboard.noSharedDays';
+        return fill(els.panel, ...content, devices || failure ? h('p', 'leaderboard-line', t(failure || empty)) : ghost('name'), privacy);
+      }
 
       const { dates, today, dateLabel, range, count, tokens, cost } = preview;
       const summary = h('div', 'leaderboard-share-summary',
@@ -1714,6 +1782,25 @@
         h('h3', 'leaderboard-json-title', t('leaderboard.sent', { date: dateLabel(date) })),
         code, h('p', 'leaderboard-line', t('leaderboard.sentOrder', { fields: new Intl.ListFormat(getLocale()).format(fields) })),
         ...(body.sources.some(source => source.allTime) ? [h('p', 'leaderboard-line', t('leaderboard.sentAllTime'))] : []));
+    }
+
+    async function retryPreview() {
+      // The empty preview already disables Join. A scan must not lock a later visit.
+      const asked = ++previews;
+      failure = '';
+      paint();
+      if (status.history === 'loading') {
+        scheduleHistoryRetry();
+        const result = await api.scanFullUsage().catch(() => 'failed');
+        if (asked !== previews) return;
+        clearTimeout(historyWait);
+        if (result !== 'done' && status.history === 'loading') {
+          failure = 'periodRange.historyUnavailable';
+          paint();
+          return;
+        }
+      }
+      await loadDevices();
     }
 
     function joinWithPreview() {
@@ -1742,15 +1829,24 @@
       }
       const label = t(status.phase === 'signed_out' ? 'leaderboard.signInAgain' : 'leaderboard.join');
       // Nobody joins with devices this page did not show first.
-      const retry = !devices?.length && failure;
-      const join = retry
-        ? button('leaderboard-primary', t('leaderboard.retry'), () => void run(loadDevices))
-        : button('leaderboard-primary', label, joinWithPreview, h('span', 'about-settings-github-mark'), label);
-      join.disabled = busy || (!devices?.length && !retry);
+      const empty = !devices?.some(device => device.local);
+      let join;
+      if (empty && !failure) {
+        const loading = t('periodRange.loading');
+        join = button('leaderboard-primary', loading, joinWithPreview, h('span', 'refresh-button-spinner'), loading);
+        join.setAttribute('aria-busy', 'true');
+        join.disabled = true;
+      } else if (empty && failure !== 'leaderboard.noHistory') {
+        join = button('leaderboard-primary', t('leaderboard.retry'), () => void retryPreview());
+        join.disabled = busy;
+      } else {
+        join = button('leaderboard-primary', label, joinWithPreview, h('span', 'about-settings-github-mark'), label);
+        join.disabled = busy || empty;
+      }
       fill(els.panel, head(t('views.leaderboard')), h('h2', '', t('leaderboard.joinTitle')),
-        ...(retry ? [] : [joinPreview()]),
+        ...(empty ? [] : [joinPreview()]),
         ...[message()].filter(node => node !== null), marked('sent', 'Short'), marked('kept', 'Short'), sentLink(),
-        ...(retry ? [] : [section(t('leaderboard.devices'), '', ...deviceRows(true))]),
+        ...(empty ? [] : [section(t('leaderboard.devices'), '', ...deviceRows(true))]),
         join);
     }
 
@@ -1822,12 +1918,12 @@
       painted = look();
       els.panel.dataset.page = page;
       els.shell.classList.toggle('leaderboard-subpage', page !== 'board');
-      for (const tab of els.tabs.querySelectorAll('[data-scope]')) {
+      for (const [index, tab] of [...els.tabs.querySelectorAll('[data-scope]')].entries()) {
         const selected = /** @type {HTMLElement} */ (tab).dataset.scope === period;
         tab.classList.toggle('active', selected);
         tab.setAttribute('aria-pressed', String(selected));
+        if (selected) els.tabs.style.setProperty('--period-index', String(index));
       }
-      els.tabs.style.setProperty('--period-index', String(['day', 'month', 'all'].indexOf(period)));
       ({ board: paintBoard, person: paintPerson, join: paintJoin, manage: paintManage, sent: paintSent })[page]();
       wide?.onPaint(els.tabs);
       if (float?.open) paintPerson();
@@ -1855,7 +1951,7 @@
       if (page !== 'board') stopRefresh();
       confirming = '';
       if (!back) {
-        failure = '';
+        if (next !== 'sent') failure = '';
         if (next === 'board' || next === 'join' || next === 'manage') clearPreview();
         if (next === 'join' || next === 'manage') void loadDevices();
       }
@@ -1881,8 +1977,11 @@
       if (changed && (status.available || boards.get(boardKey())?.rows)) {
         clearBoards();
       }
-      if (changed) failure = '';
+      const previewSettled = devices !== null || Boolean(failure);
+      // Cancelling OAuth must not erase a scan timeout on the waiting join page.
+      if (changed && !(page === 'join' && status.phase === 'joining' && !devices?.length)) failure = '';
       const uploaded = next.lastUploadAt !== status.lastUploadAt;
+      const historyChanged = next.history !== status.history;
       status = next;
       // Another computer can leave a device out while this page is open. Before joining, the switches are choices made here.
       if (joined) for (const device of devices || []) device.included = device.local || !status.excluded.includes(device.source);
@@ -1891,6 +1990,12 @@
       if (changed && ((joined && from === 'join') || (!joined && from === 'manage'))) {
         if (!joined && scope === 'near') scope = 'all';
         open('board');
+      }
+      if (historyChanged && shown && from === 'join' && !joined && previewSettled) {
+        // Refresh failed and empty previews too. An in-flight read checks history on return.
+        devices = null;
+        failure = '';
+        void loadDevices();
       }
       if (changed && boardVisible()) resumeBoard();
       if (uploaded || changed || noticeChanged) lookAgainSoon();
@@ -1903,9 +2008,9 @@
       const tab = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (event.target).closest('[data-scope]'));
       if (tab && tab.dataset.scope !== period) choose(() => { period = tab.dataset.scope || 'month'; });
     });
-    const { resume: resumeBoard, schedule: scheduleRefresh, stop: stopRefresh, checkViewport } = onLeaderboardReturn(document, () => {
+    const { resume: resumeBoard, schedule: scheduleRefresh, stop: stopRefresh, checkViewport } = onLeaderboardReturn(document, background => {
       if (page === 'person' || float?.open) refreshPerson();
-      else if (boardVisible()) void loadBoard();
+      else if (boardVisible()) void loadBoard({ background });
     }, fillVisible);
     api.onLeaderboardPush(accept);
     void api.leaderboard('status').then(accept, () => {});
@@ -1917,6 +2022,7 @@
         shown = true;
         if (opening || painted !== look()) paint();
         if (opening) {
+          syncViewing();
           void api.leaderboard('opened').catch(() => {});
           if (page === 'board') resumeBoard();
         }
@@ -1924,6 +2030,7 @@
       hide() {
         if (!shown) return;
         shown = false;
+        syncViewing();
         deviceHelp?.dispose();
         deviceHelp = null;
         clearPreview();
@@ -1938,7 +2045,7 @@
         dom.clear(els.headline);
         dom.clear(els.panel);
       },
-      visibilityChanged() { if (windowVisible()) resumeBoard(); else stopRefresh(); },
+      visibilityChanged() { syncViewing(); if (windowVisible()) resumeBoard(); else stopRefresh(); },
       render: paint,
       refresh: () => page === 'person' || float?.open ? refreshPerson({ force: true }) : loadBoard({ force: true }),
       /** From Settings: straight to joining or managing. */
