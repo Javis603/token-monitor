@@ -441,6 +441,34 @@ test('Antigravity offers the CLI sign-in address only while that sign-in runs', 
   assert.equal(h.owner.state.antigravityAccountError, '');
 });
 
+test('Antigravity ignores a browser failure from an earlier CLI sign-in', async () => {
+  let finish;
+  let send;
+  let failOpen;
+  const h = harness('antigravity', {
+    onCliLoginUrl: callback => { send = callback; },
+    addCliAccount: () => new Promise(resolve => { finish = resolve; })
+  });
+  h.bridge.openExternal = () => new Promise(resolve => { failOpen = () => resolve({ ok: false }); });
+  h.owner.setup();
+  await flush();
+  const first = h.add().click();
+  await flush();
+  send('first');
+  const opening = h.nodes.antigravityOpenLoginUrlButton.click();
+  finish({ ok: false, errorCode: 'cancelled' });
+  await first;
+  await flush();
+  const second = h.add().click();
+  await flush();
+  send('second');
+  failOpen();
+  await opening;
+  assert.equal(h.owner.state.antigravityAccountError, '');
+  finish({ ok: true, accounts: [], activeId: null });
+  await second;
+});
+
 test('Antigravity cancels the running CLI login even after the quota mode changed', async () => {
   let finish;
   let cancelled = 0;

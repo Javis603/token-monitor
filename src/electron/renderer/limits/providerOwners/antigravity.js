@@ -255,8 +255,10 @@ function setup() {
       renderAntigravityStatus();
     });
     document.getElementById('antigravityOpenLoginUrlButton').addEventListener('click', async () => {
-      const result = await window.tokenMonitor.openExternal(cliLoginUrl);
-      if (result?.ok || !cliSigningIn) return;
+      const url = cliLoginUrl;
+      const result = await window.tokenMonitor.openExternal(url);
+      // The address is unique to one sign-in and cleared when it ends.
+      if (result?.ok || url !== cliLoginUrl) return;
       state.antigravityAccountError = t('settings.codex.openLoginUrlFailed');
       renderAntigravityStatus();
     });

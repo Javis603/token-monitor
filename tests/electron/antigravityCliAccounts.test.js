@@ -275,6 +275,39 @@ test('startup removes only abandoned sign-ins', async t => {
   assert.deepEqual(homes.list(), ['alice@example.test']);
 });
 
+test('startup cleanup continues past a sign-in it cannot remove', t => {
+  const { homes } = fixture(t);
+  const pending = [homes.createPending().home, homes.createPending().home];
+  const { rmSync } = fs;
+  let calls = 0;
+  t.mock.method(fs, 'rmSync', (...args) => {
+    if (calls++ === 0) throw Object.assign(new Error('fixture'), { code: 'EBUSY' });
+    return rmSync(...args);
+  });
+  homes.removeAbandoned();
+  assert.equal(calls, 2);
+  assert.equal(pending.filter(home => fs.existsSync(home)).length, 1);
+});
+
+test('a failed save never leaves a login that cannot be listed or removed', async t => {
+  const { service, tokenFile, homes } = fixture(t);
+  writePrivateJsonAtomic(tokenFile, login('alice@example.test'));
+  const home = homes.homeFor('alice@example.test');
+  const token = path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+  // The account record cannot be written, so the login must not be either.
+  fs.mkdirSync(path.join(home, 'account.json'), { recursive: true });
+  assert.equal((await service.addAccount()).errorCode, 'credentialStorageUnavailable');
+  assert.equal(fs.existsSync(token), false);
+  // The login cannot be written. The account stays listed and removable.
+  fs.rmSync(home, { recursive: true });
+  fs.mkdirSync(token, { recursive: true });
+  assert.equal((await service.addAccount()).errorCode, 'credentialStorageUnavailable');
+  const { accounts } = await service.state();
+  assert.deepEqual(accounts.map(account => account.accountEmail), ['alice@example.test']);
+  assert.equal((await service.remove(accounts[0].id)).ok, true);
+  assert.equal(fs.existsSync(home), false);
+});
+
 test('signing in again renews the active login so leaving it cannot restore the old one', async t => {
   let next;
   const { service, tokenFile } = fixture(t, { login: async () => parseCliCredential(JSON.stringify(next)) });

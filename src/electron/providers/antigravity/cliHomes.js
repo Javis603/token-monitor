@@ -73,9 +73,9 @@ function createCliHomes(root) {
       const home = homeFor(email);
       const store = storeFor(home);
       try {
-        await store.replace(await store.read(), contents);
-        // Written last: an interrupted save never lists an account without a login.
+        // Written first: an interrupted save never leaves a login that cannot be listed and removed.
         writePrivateJsonAtomic(accountFile(home), { email });
+        await store.replace(await store.read(), contents);
       } catch { throw credentialError('credentialStorageUnavailable'); }
     },
     /** @param {string} email */
@@ -97,11 +97,13 @@ function createCliHomes(root) {
     },
     /** An abrupt exit skips the normal cleanup. Call only while holding the single-instance lock. */
     removeAbandoned() {
-      try {
-        for (const name of fs.readdirSync(root)) {
-          if (name.startsWith(PENDING)) fs.rmSync(path.join(root, name), { recursive: true, force: true });
-        }
-      } catch { /* retry next launch */ }
+      /** @type {string[]} */
+      let names = [];
+      try { names = fs.readdirSync(root); } catch { /* nothing saved yet */ }
+      for (const name of names) {
+        if (!name.startsWith(PENDING)) continue;
+        try { fs.rmSync(path.join(root, name), { recursive: true, force: true }); } catch { /* retry next launch */ }
+      }
     }
   };
 }
