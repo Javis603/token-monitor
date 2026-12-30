@@ -7,7 +7,7 @@ const { mergedOwnerAccounts } = require('../../limits/ownerAccountSlots');
 const antigravityOAuth = require('./oauth');
 const { readAntigravityCliQuota } = require('./cliQuota');
 const { cliDeviceKey } = require('./cliDeviceKey');
-const { normalizeAntigravityQuotaSource } = require('./quotaSource');
+const { antigravityReadsCli, normalizeAntigravityQuotaSource } = require('./quotaSource');
 const antigravityProbe = require('./probe');
 const { quotaGroupFromLabel } = require('./corePolicy');
 const {
@@ -189,11 +189,21 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
 
   if (quotaSource === 'cli' && scope) return [];
 
-  if (quotaSource === 'cli' || (quotaSource === 'auto' && accounts.length === 0 && !scope)) {
-    const readCli = deps.antigravityCliQuota || readAntigravityCliQuota;
+  if (!scope && antigravityReadsCli(quotaSource, accounts)) {
     let cliStatus = 'notConfigured';
     try {
-      const cli = await readCli(deps);
+      const cli = deps.antigravityCliQuota
+        ? await deps.antigravityCliQuota(deps, quotaSource === 'cli')
+        : await readAntigravityCliQuota(deps);
+      const profiles = cli?.partialReadings ?? cli;
+      if (Array.isArray(profiles)) {
+        const rows = profiles.map(snapshot => mapAntigravitySnapshot(snapshot, { nowMs, source: 'cli', deviceId: options.deviceId }));
+        const keys = new Set(rows.map(row => row.accountKey));
+        return rows.concat(previousRows.filter(old => old.provider === 'antigravity'
+          && old.source === 'cli' && old.accountKey && !keys.has(old.accountKey))
+          .map(old => cli.partialReadings ? { ...old, status: 'unavailable' }
+            : { provider: 'antigravity', accountKey: old.accountKey, removed: true }));
+      }
       if (cli) {
         const reading = mapAntigravitySnapshot(cli, { nowMs, source: 'cli', deviceId: options.deviceId });
         const removals = retireLocalSource(reading, 'cli');
@@ -203,6 +213,10 @@ async function fetchAntigravityLimits(options = {}, deps = {}) {
       if (deps.signal?.aborted) throw error;
       deps.noteLimitFailure?.(error, { source: 'cli' });
       cliStatus = providerStatusFromError(error);
+    }
+    if (quotaSource === 'cli') {
+      const previous = previousRows.filter(row => row.provider === 'antigravity' && row.source === 'cli' && row.windows?.length);
+      if (previous.length > 1) return previous.map(row => ({ ...row, status: 'unavailable' }));
     }
     const previousCli = previousRows.find(row => row.provider === 'antigravity'
       && row.source === 'cli' && row.windows?.length);

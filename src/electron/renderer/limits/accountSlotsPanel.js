@@ -1060,6 +1060,7 @@
         item.name.parentElement.classList.toggle('is-editing', Boolean(item.editing));
         item.el.classList.toggle('slot-paused', !slot.enabled);
         item.status.className = sharesStatus ? 'slot-status' : `slot-status slot-${status}`;
+        item.status.hidden = slot.hideStatus === true;
         const lane = rowSource(slot, healthReading);
         const iconKind = slot.sourceIconKind || lane?.kind;
         if (iconKind) item.sourceIcon.dataset.kind = iconKind;

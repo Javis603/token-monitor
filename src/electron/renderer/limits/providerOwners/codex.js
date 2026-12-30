@@ -71,7 +71,7 @@ function renderCodexAccounts() {
       if (isActiveAccount(account)) return { current: true, label: t('settings.codex.currentAccount') };
       if (account.source === 'remote' || !account.enabled || !window.tokenMonitor.codex.switchSystemAccount) return null;
       const pending = host.accountControl.stateSignature()[0] === account.id;
-      const label = t(pending ? 'limits.codex.switching' : 'limits.codex.switchAccount');
+      const label = t(pending ? 'limits.account.switching' : 'limits.account.switchAccount');
       return { label, ariaLabel: `${label} · ${name}`, pending, run: () => host.accountControl.switchTo(account.id) };
     },
     setTooltip: host.setDetailTooltip && ((element, entries) => host.setDetailTooltip(element, entries, { centered: true })),
