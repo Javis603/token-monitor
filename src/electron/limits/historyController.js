@@ -234,9 +234,9 @@ function createLimitsHistoryController({ BrowserWindow, screen, ipcMain, isOwner
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', event => event.preventDefault());
     win.webContents.on('did-finish-load', () => {
-      // A reused renderer can leave this view opaque over the native glass.
-      // Reapply the transparent surface after load, before the card is revealed.
-      if (platform === 'darwin') win.setBackgroundColor('#00000000');
+      // A reused renderer can leave this view opaque over the native glass or
+      // transparent Linux window. Reapply transparency before revealing the card.
+      if (platform === 'darwin' || platform === 'linux') win.setBackgroundColor('#00000000');
       ready = true;
       if (visible && currentPayload) send(currentPayload, true);
     });

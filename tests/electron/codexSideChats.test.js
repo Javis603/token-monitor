@@ -66,6 +66,28 @@ test('groups saved side chats with the parent without changing token or cost tot
   assert.equal(rows.reduce((total, row) => total + row.cost, 0), period.costUsd);
 });
 
+test('a saved side chat and a remotely delegated task keep distinct roles in the same group', () => {
+  const local = { deviceId: 'local' };
+  const remote = { deviceId: 'remote' };
+  const rows = groupSessionRows(sessionRowsForPeriod({ sessions: {
+    'codex:main': { client: 'codex', sessionId: 'main', nativeSessionId: parent,
+      t3ThreadId: 'parent-thread', sourceDevice: local, totalTokens: 100 },
+    'codex:child': { client: 'codex', sessionId: 'child', nativeSessionId: child,
+      sideChatParentId: parent, sourceDevice: local, totalTokens: 40 },
+    'codex:agent': { client: 'codex', sessionId: 'agent', nativeSessionId: agent,
+      t3ParentThreadId: 'parent-thread', sourceDevice: remote, totalTokens: 15 }
+  } }));
+
+  assert.equal(rows.length, 1);
+  const [group] = rows;
+  assert.equal(group.value, 155);
+  assert.equal(group.sideChatCount, 1);
+  assert.equal(group.subagentCount, 1);
+  assert.deepEqual(Object.fromEntries(group.groupRows.map(row => [row.key, row.groupRole])), {
+    'session:codex:main': 'main', 'session:codex:child': 'side-chat', 'session:codex:agent': 'subagent'
+  });
+});
+
 test('links synced rows only when the catalog belongs to both session records', () => {
   const parents = new Map([[child, parent]]);
   const main = { client: 'codex', sessionId: 'main', nativeSessionId: parent, sourceDevice: { deviceId: 'local' } };

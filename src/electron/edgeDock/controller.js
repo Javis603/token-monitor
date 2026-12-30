@@ -264,6 +264,7 @@ function createDisplayDock(deps, fixedDisplay) {
     keepStationaryAcrossSpaces = () => false,
     primaryButtonDown = () => null,
     onToggleRateMode,
+    onSystemMetric,
     onSwitchCodexAccount,
     canRefreshLimits = () => false,
     onRefreshLimits,
@@ -419,8 +420,11 @@ function createDisplayDock(deps, fixedDisplay) {
   }
 
   function cellKinds() {
-    // Plugin cells take a stat-sized slot: a label over one compact reading.
-    return cells.map((cell) => (cell.kind === 'stat' || cell.kind === 'plugin' ? 'stat' : 'provider'));
+    // Only percentage meters need the larger quota ring slot.
+    return cells.map(cell => {
+      if (cell.kind === 'stat' && cell.metric?.startsWith('sys') && cell.metric !== 'sysFleet') return 'provider';
+      return cell.kind === 'stat' || cell.kind === 'plugin' ? 'stat' : 'provider';
+    });
   }
 
   function placement() {
@@ -1816,6 +1820,10 @@ function createDisplayDock(deps, fixedDisplay) {
       // A click on the rail's padding carries no cell; Number(null) would be 0.
       const index = raw === null || raw === undefined ? NaN : Number(raw);
       if (!Number.isInteger(index) || index < 0 || index >= cells.length) return;
+      if (cells[index]?.kind === 'stat' && cells[index]?.metric?.startsWith('sys')) {
+        onSystemMetric?.(cells[index].metric);
+        return;
+      }
       if (cells[index]?.kind === 'stat' && cells[index]?.metric === 'liveRate') {
         try { onToggleRateMode?.(); } catch (error) { logger(`[edge-dock] rate mode toggle failed: ${error.message}`); }
         return;

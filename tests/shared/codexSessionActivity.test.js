@@ -456,6 +456,13 @@ test('T3 requests belong to the native provider, current run and server incarnat
   const f = fixture(t);
   f.db.exec("UPDATE orchestration_v2_projection_nodes SET provider_thread_id = 'other'");
   assert.equal((await activity.readT3Activity(f.options)).get(nativeId).state, 'running');
+  // T3 now writes NULL to the column and keeps the provider in the node's payload.
+  f.db.exec('ALTER TABLE orchestration_v2_projection_nodes ADD COLUMN payload_json TEXT');
+  for (const [provider, state] of [['provider', 'waiting'], ['other', 'running']]) {
+    f.db.prepare('UPDATE orchestration_v2_projection_nodes SET provider_thread_id = NULL, payload_json = ?')
+      .run(JSON.stringify({ providerThreadId: provider }));
+    assert.equal((await activity.readT3Activity(f.options)).get(nativeId).state, state, `payload names ${provider}`);
+  }
   f.db.exec("UPDATE orchestration_v2_projection_nodes SET provider_thread_id = 'provider', run_id = 'old-run'");
   assert.equal((await activity.readT3Activity(f.options)).get(nativeId).state, 'running');
   f.db.exec("UPDATE orchestration_v2_projection_nodes SET run_id = 'run'; UPDATE orchestration_v2_projection_runtime_requests SET created_at = '2020-01-01T00:00:00Z'");

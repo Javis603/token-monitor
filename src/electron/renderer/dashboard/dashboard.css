@@ -1047,13 +1047,16 @@ html.native-high-contrast .dash-stage {
 .dash-topo-wrap {
   position: relative;
   flex: 1 1 auto;
-  min-height: 296px;
+  /* One height for every flow, the 3D stage's: dashboardModel.js picks the cards that
+     fit. Larger text needs more, and a card is never cut off to keep to it. */
+  min-height: calc(172px + 140px * var(--ui-text-scale, 1));
   border-radius: 0;
   padding: 4px 2px 2px;
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  overflow: hidden;
+  /* While the frame still grows towards its content, only the bottom waits outside. */
+  justify-content: safe center;
+  overflow-y: clip;
   background: transparent;
   border: none;
 }
@@ -1065,9 +1068,89 @@ html.native-high-contrast .dash-stage {
   display: grid;
   grid-template-columns: minmax(0, 0.95fr) minmax(0, 0.98fr) minmax(0, 1.18fr);
   column-gap: clamp(32px, 4.2vw, 60px);
-  align-items: center;
+  flex: none;
   width: 100%;
   min-height: 214px;
+}
+
+/* Subagents take a fourth column, only while a shown session has some. */
+.dash-topo-canvas.has-branches {
+  grid-template-columns: minmax(0, 0.82fr) minmax(0, 0.84fr) minmax(0, 1.24fr) minmax(0, 1fr);
+  column-gap: clamp(26px, 3vw, 48px);
+}
+
+/* Taken out of the flow by topologyMotion.js, only to fade away. */
+.dash-topo-wrap > .is-leaving {
+  position: absolute;
+  margin: 0;
+  pointer-events: none;
+}
+
+/* What appears inside a card or between two of them fades in; sizes glide in script. */
+.topo-edge,
+.topo-remote,
+.topo-node-sub,
+.topo-node-val,
+.topo-mini-bar {
+  animation: topoAppear 200ms ease-out;
+}
+
+.dash-topo-wrap > .is-leaving,
+.dash-topo-wrap > .is-leaving * {
+  animation: none;
+}
+
+@keyframes topoAppear {
+  from { opacity: 0; }
+}
+
+/* Sessions keep an even rhythm; layoutTopologyBranches() slides each branch
+   from the top of its own column towards the session it belongs to, and takes
+   the column head along with the first one. */
+.dash-topo-col-list[data-topo-col="subagents"] {
+  row-gap: 12px;
+}
+
+.dash-topo-col--subagents > .dash-topo-col-head {
+  margin-top: 0;
+}
+
+.topo-branch {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+/* Subagents that ran on another device share a frame headed by its name. The
+   negative margins keep the chips aligned with the ones outside it. */
+.topo-remote {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-inline: -6px;
+  padding: 5px;
+  border: 1px dashed rgba(var(--line-rgb), 0.26);
+  border-radius: 12px;
+  background: rgba(var(--overlay-rgb), 0.03);
+}
+
+.topo-remote-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding-inline: 4px;
+  font-size: calc(10px * var(--ui-text-scale, 1));
+  font-weight: 600;
+  color: var(--readable-muted, var(--muted));
+  transition: opacity 180ms ease;
+}
+
+.topo-remote-head > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dash-topo-links,
@@ -1086,14 +1169,12 @@ html.native-high-contrast .dash-stage {
   z-index: 2;
   display: flex;
   flex-direction: column;
-  gap: 0;
   min-width: 0;
-  min-height: 0;
-  max-height: 318px;
 }
 
 .dash-topo-col-head {
   flex: none;
+  margin-top: auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1106,33 +1187,22 @@ html.native-high-contrast .dash-stage {
   opacity: 0.72;
 }
 
-.dash-topo-col-scroll {
-  flex: 1 1 auto;
-  min-height: 0;
-  max-height: 292px;
+.dash-topo-col-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  overflow-y: auto;
-  scrollbar-width: none;
-  padding: 6px 8px;
-  margin-inline: -8px;
-}
-.dash-topo-col-scroll::-webkit-scrollbar {
-  display: none;
+  row-gap: 6px;
+  margin-bottom: auto;
+  padding: 6px 0;
 }
 
-.dash-topo-col-scroll.has-bottom-fade,
 .dash-velocity-models.has-bottom-fade {
   -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent 100%);
   mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent 100%);
 }
-.dash-topo-col-scroll.has-top-fade,
 .dash-velocity-models.has-top-fade {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 100%);
   mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 100%);
 }
-.dash-topo-col-scroll.has-top-fade.has-bottom-fade,
 .dash-velocity-models.has-top-fade.has-bottom-fade {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
   mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
@@ -1254,6 +1324,10 @@ html.native-high-contrast .dash-stage {
   animation-name: topoSweepArrive;
 }
 
+.topo-node--subagent .topo-sweep-gradient {
+  animation-name: topoSweepBranch;
+}
+
 .topo-node:hover,
 .topo-node[data-related="true"] {
   border-color: rgba(var(--line-rgb), 0.22);
@@ -1313,12 +1387,181 @@ html.native-high-contrast .dash-stage {
 }
 
 .dash-topo-canvas[data-focus="true"] .topo-edge:not([data-related="true"]) {
-  opacity: calc(var(--edge-vis, 1) * 0.12);
+  opacity: 0.12;
 }
 
 .dash-topo-canvas[data-focus="true"] .topo-edge[data-related="true"] .topo-edge-base {
   stroke-opacity: 0.86;
   stroke-width: 2.1px;
+}
+
+.dash-topo-canvas[data-focus="true"] .topo-remote:not(:has(.topo-node[data-related="true"])) .topo-remote-head {
+  opacity: 0.24;
+}
+
+/* A crowded flow keeps every session in view as one-line cards. */
+.topo-node.is-compact {
+  padding-block: 5px;
+}
+
+.topo-node.is-compact > .topo-node-sub,
+.topo-node.is-compact > .topo-mini-bar {
+  display: none;
+}
+
+.topo-node--subagent {
+  padding: 4px 9px;
+  border-radius: 8px;
+}
+
+.topo-node--subagent.is-compact {
+  padding-block: 4px;
+}
+
+.topo-node--subagent .topo-node-title,
+.topo-node--subagent .topo-node-val {
+  font-size: calc(10.5px * var(--ui-text-scale, 1));
+}
+
+.topo-node--subagent .topo-node-val {
+  font-weight: 550;
+  opacity: 0.72;
+}
+
+.topo-node--subagent > .topo-node-sub > .topo-node-val {
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  opacity: 1;
+}
+
+.topo-node--subagent .topo-fold-device {
+  margin-inline-start: auto;
+}
+
+.topo-node--subagent.is-finished {
+  opacity: 0.56;
+}
+
+/* Two edges peeking out below: more cards of the same kind lie under this one. */
+.topo-fold {
+  --dash-card-border: rgba(var(--line-rgb), 0.16);
+  flex: 1 1 auto;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 5px;
+  margin-bottom: 7px;
+  color: var(--readable-muted, var(--muted));
+  font-size: calc(11px * var(--ui-text-scale, 1));
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+
+.topo-fold::before,
+.topo-fold::after {
+  content: '';
+  position: absolute;
+  height: 4px;
+  border: 1px solid var(--dash-card-border);
+  border-top: 0;
+  border-radius: 0 0 9px 9px;
+  pointer-events: none;
+}
+
+.topo-fold::before {
+  inset-inline: 6px;
+  bottom: -5px;
+}
+
+.topo-fold::after {
+  inset-inline: 13px;
+  bottom: -9px;
+  opacity: 0.6;
+}
+
+.topo-fold:hover {
+  color: var(--text);
+}
+
+.topo-fold.topo-node--subagent {
+  padding-block: 3px;
+  font-size: calc(10px * var(--ui-text-scale, 1));
+}
+
+/* Holding live subagents, it reads as a running card. */
+.topo-fold.is-active {
+  --dash-card-border: color-mix(in srgb, var(--node-accent) 30%, rgba(var(--line-rgb), 0.12));
+  color: var(--text);
+}
+
+.topo-fold-device {
+  flex: none;
+  opacity: 0.72;
+}
+
+.topo-fold-label {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topo-fold-chevron {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-top: -3px;
+  border: solid currentColor;
+  border-width: 0 1.4px 1.4px 0;
+  rotate: 45deg;
+  opacity: 0.8;
+}
+
+/* On the frame's bottom edge, the one that moves. It lies in the card's own padding,
+   so it takes no room from the flow. */
+.dash-topo-toggle {
+  position: relative;
+  z-index: 3;
+  display: grid;
+  flex: none;
+  place-items: center;
+  align-self: center;
+  width: 56px;
+  height: 18px;
+  margin: -4px 0 -14px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--readable-muted, var(--muted));
+  cursor: pointer;
+  transition: background-color 170ms ease, color 170ms ease;
+}
+
+.dash-topo-toggle::before {
+  content: '';
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+  -webkit-mask: url("../icons/actions/chevron-down.svg") center / contain no-repeat;
+  mask: url("../icons/actions/chevron-down.svg") center / contain no-repeat;
+  opacity: 0.45;
+  transition: rotate 360ms cubic-bezier(0.4, 0, 0.2, 1), opacity 170ms ease;
+}
+
+.dash-topo-toggle:is(:hover, :focus-visible)::before {
+  opacity: 1;
+}
+
+.dash-topo-toggle[aria-expanded="true"]::before {
+  rotate: 180deg;
+}
+
+.dash-topo-toggle:hover {
+  background: rgba(var(--overlay-rgb), 0.06);
+  color: var(--text);
 }
 
 .topo-node-top {
@@ -1368,6 +1611,13 @@ html.native-high-contrast .dash-stage {
   color: var(--readable-muted, var(--muted));
   font-variant-numeric: tabular-nums;
   min-width: 0;
+}
+
+.topo-node-sub-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
 }
 
 .topo-node-sub-text {
@@ -1595,9 +1845,14 @@ html.native-high-contrast .dash-stage {
 .topo-node--endpoint .topo-port--in.is-live {
   animation: topoPortArrive var(--topo-dur) ease-in-out var(--topo-phase-offset) infinite both;
 }
+.topo-node--endpoint .topo-port--out.is-live {
+  animation: topoPortBranchOut var(--topo-dur) ease-in-out var(--topo-phase-offset) infinite both;
+}
+.topo-node--subagent .topo-port--in.is-live {
+  animation: topoPortBranchIn var(--topo-dur) ease-in-out var(--topo-phase-offset) infinite both;
+}
 
 .topo-edge {
-  opacity: var(--edge-vis, 1);
   transition: opacity 180ms ease;
 }
 
@@ -1609,11 +1864,6 @@ html.native-high-contrast .dash-stage {
 .topo-node.has-split-flow .topo-device-edge,
 .topo-node.has-split-flow .topo-port.is-live {
   animation: none;
-}
-
-.topo-edge.is-offscreen {
-  opacity: 0;
-  visibility: hidden;
 }
 
 .topo-edge-base {
@@ -1652,6 +1902,13 @@ html.native-high-contrast .dash-stage {
   88% { transform: translateX(calc(-74% * 9 / 14)); opacity: var(--sweep-peak); }
   96% { transform: translateX(calc(-24% * 9 / 14)); opacity: var(--sweep-peak); }
   100% { transform: translateX(calc(-4% * 9 / 14)); opacity: 0; }
+}
+
+@keyframes topoSweepBranch {
+  0%, 30% { transform: translateX(calc(-92% * 9 / 14)); opacity: 0; }
+  34% { transform: translateX(calc(-74% * 9 / 14)); opacity: var(--sweep-peak); }
+  44% { transform: translateX(calc(-24% * 9 / 14)); opacity: var(--sweep-peak); }
+  50%, 100% { transform: translateX(calc(-4% * 9 / 14)); opacity: 0; }
 }
 
 @keyframes topoWorkspaceSweep {
@@ -1713,6 +1970,36 @@ html.native-high-contrast .dash-stage {
     box-shadow: 0 0 3px 0 color-mix(in srgb, var(--node-accent, var(--success, #34d399)) 28%, transparent);
   }
   84% {
+    transform: translateY(-50%) scale(1.36);
+    background: color-mix(in srgb, var(--node-accent, var(--success, #34d399)) 36%, #ffffff 64%);
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--node-accent, var(--success, #34d399)) 26%, transparent),
+      0 0 10px 1px color-mix(in srgb, var(--node-accent, var(--success, #34d399)) 76%, transparent);
+  }
+}
+
+@keyframes topoPortBranchOut {
+  0%, 2%, 16%, 100% {
+    transform: translateY(-50%) scale(1);
+    background: var(--node-accent, var(--success, #34d399));
+    box-shadow: 0 0 3px 0 color-mix(in srgb, var(--node-accent, var(--success, #34d399)) 28%, transparent);
+  }
+  8% {
+    transform: translateY(-50%) scale(1.36);
+    background: color-mix(in srgb, var(--node-accent, var(--success, #34d399)) 36%, #ffffff 64%);
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--node-accent, var(--success, #34d399)) 26%, transparent),
+      0 0 10px 1px color-mix(in srgb, var(--node-accent, var(--success, #34d399)) 76%, transparent);
+  }
+}
+
+@keyframes topoPortBranchIn {
+  0%, 25%, 38%, 100% {
+    transform: translateY(-50%) scale(1);
+    background: var(--node-accent, var(--success, #34d399));
+    box-shadow: 0 0 3px 0 color-mix(in srgb, var(--node-accent, var(--success, #34d399)) 28%, transparent);
+  }
+  30% {
     transform: translateY(-50%) scale(1.36);
     background: color-mix(in srgb, var(--node-accent, var(--success, #34d399)) 36%, #ffffff 64%);
     box-shadow:
@@ -2318,7 +2605,8 @@ html.native-liquid-glass .dash-skyline-reset-btn {
   margin-inline: -8px;
   padding-inline: 8px;
 }
-.dash-work-list > .dash-session-row { flex: none; }
+/* Keep metrics clear of the expanded overlay thumb inside the list edge. */
+.dash-work-list > .dash-session-row { flex: none; padding-right: 12px; }
 
 .dash-work-list {
   display: flex;
@@ -2633,7 +2921,8 @@ html.native-liquid-glass .dash-skyline-reset-btn {
 .dash-trend-filter-actions { display: flex; justify-content: space-between; gap: 6px; }
 .dash-trend-filter-empty { display: grid; place-items: center; height: 100%; color: var(--readable-muted, var(--muted)); }
 
-.dash-chart-wrap { height: 290px; min-height: 220px; }
+/* Keep chartSize() stable if the range changes while the card reveals its legend. */
+.dash-chart-wrap { flex: none; height: 290px; min-height: 220px; }
 .dash-chart { width: 100%; height: 100%; display: block; }
 .axis-base { stroke: rgba(var(--line-rgb), 0.18); stroke-width: 1; }
 .grid-line { stroke: rgba(var(--line-rgb), 0.07); stroke-width: 1; }
@@ -3205,14 +3494,30 @@ body.flat .dash-drawer {
   pointer-events: none;
 }
 
+/* Four columns next to the quotas card: give the names back what padding takes. */
+@media (max-width: 1100px) {
+  .dash-topo-canvas.has-branches {
+    column-gap: 22px;
+  }
+  .has-branches .topo-node {
+    padding-inline: 8px;
+  }
+}
+
 /* Responsive Stacking at Narrow Widths */
 @media (max-width: 960px) {
+  /* A grid track stops shrinking at zero, leaving the 14px gap to snap
+     shut. Flex lets the folding card take that gap with it. */
   .dash-hero-band,
-  .dash-visual-band,
+  .dash-visual-band {
+    display: flex;
+    flex-direction: column;
+  }
   .dash-lower-band {
     grid-template-columns: minmax(0, 1fr);
   }
-  .dash-topo-canvas {
+  .dash-topo-canvas,
+  .dash-topo-canvas.has-branches {
     column-gap: 24px;
   }
   .dash-quotas-viewport {
@@ -3287,6 +3592,7 @@ body.flat .dash-drawer {
   .dash-ledger-row[data-day],
   .dash-legend-row,
   .topo-node[data-topo-kind],
+  .dash-topo-toggle,
   .dash-drawer-back,
   .dash-drawer-member-row
 ):focus-visible {
@@ -3736,16 +4042,17 @@ body.flat .dash-drawer {
 .dash-leaderboard .leaderboard-scopes { margin-left: 0; }
 .dash-leaderboard .leaderboard-rise { max-width: none; height: 62px; margin: 6px 0 0 28px; }
 .dash-leaderboard .leaderboard-label .leaderboard-link { margin-left: auto; border: 0; background: transparent; font: inherit; cursor: pointer; }
-.dash-leaderboard .leaderboard-list { display: block; padding: 0; overflow: visible; }
+.dash-leaderboard .leaderboard-list { display: block; flex: none; padding: 0; overflow: visible; }
 .dash-leaderboard .leaderboard-row.is-wide {
-  grid-template-columns: 30px 32px 32px minmax(150px, 1.3fr) minmax(90px, 0.8fr) minmax(150px, 1.7fr) repeat(2, minmax(126px, 0.5fr));
+  grid-template-columns: 1.875rem 1.5rem 32px minmax(150px, 1.3fr) minmax(90px, 0.8fr) minmax(150px, 1.7fr) repeat(2, minmax(126px, 0.5fr));
   column-gap: 12px;
   min-height: 52px;
   padding-inline: 10px;
   border-radius: 0;
 }
-/* No arrow and no line: the name takes their place, so the bars stay where they are in every period. */
-.dash-leaderboard .leaderboard-row.is-wide.is-plain > :nth-child(3) { grid-column: 3 / span 3; }
+/* Keep the avatar after the empty arrow slot and let the name use the missing trend column. */
+.dash-leaderboard .leaderboard-row.is-wide.is-plain > :nth-child(2) { grid-column: 3; }
+.dash-leaderboard .leaderboard-row.is-wide.is-plain > :nth-child(3) { grid-column: 4 / span 2; }
 .dash-leaderboard .leaderboard-row.is-open { margin: 0; width: 100%; border-radius: 10px; }
 .dash-leaderboard .leaderboard-row.is-open > .cursor-disclosure-icon { grid-column: -2; justify-self: end; }
 .dash-leaderboard .leaderboard-row.is-head { min-height: 32px; border-bottom: 1px solid var(--row-divider); color: var(--muted); font-size: calc(11px * var(--ui-text-scale, 1)); }
@@ -3753,13 +4060,41 @@ body.flat .dash-drawer {
 .dash-leaderboard .leaderboard-column { padding: 4px 0; color: inherit; font-size: inherit; text-align: right; }
 .dash-leaderboard .leaderboard-column:hover,
 .dash-leaderboard .leaderboard-column[aria-pressed="true"] { color: var(--text); }
-.dash-leaderboard .leaderboard-row.is-wide.is-me { position: sticky; z-index: 1; bottom: 14px; margin: 0; width: 100%; border-radius: 10px; background: rgba(var(--overlay-rgb), 0.085); }
-/* Solid while rows pass beneath: the window is transparent, so a blur leaves their text readable. */
-.dash-leaderboard .leaderboard-row.is-wide.is-me.is-stuck { background: linear-gradient(rgba(var(--overlay-rgb), 0.085) 0 0), rgb(var(--glass-rgb)); }
+.dash-leaderboard .leaderboard-pin { position: sticky; z-index: 1; bottom: 14px; margin: 0 -10px; }
+.dash-leaderboard .leaderboard-list:has(+ .leaderboard-pin:not([hidden])) .leaderboard-retry.is-sticky { bottom: 76px; }
+.dash-leaderboard .leaderboard-pin > .leaderboard-row.is-wide { border-radius: 10px; }
+/* The pinned row is as clear as the App's, so the list ends at its top edge (52px row + 14px
+   offset) instead of showing through. A mask, as clip-path would hide the end of the list
+   from the observers that load more rows. */
+@keyframes leaderboard-list-end {
+  from { mask-size: 100% 0; }
+  to { mask-size: 100% 100%; }
+}
+.dash-leaderboard .leaderboard-list:has(+ .leaderboard-pin:not([hidden])) {
+  mask: linear-gradient(#000 0 0) top / 100% 100% no-repeat;
+  view-timeline: --leaderboard-list block;
+  view-timeline-inset: 0 66px;
+  animation: leaderboard-list-end linear both;
+  animation-timeline: --leaderboard-list;
+  animation-range: entry-crossing 0% entry-crossing 100%;
+}
+/* Inside the row: the mask cuts anything past the list's sides. */
+.dash-leaderboard .leaderboard-list > .leaderboard-row:focus-visible { outline-offset: -2px; }
 .dash-leaderboard .is-wide .leaderboard-avatar { width: 32px; height: 32px; }
-.dash-leaderboard .leaderboard-row .leaderboard-move { font-size: 0.6875rem; font-variant-numeric: tabular-nums; }
+.dash-leaderboard .leaderboard-row .leaderboard-move {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-inline-start: -8px;
+  font-size: 0.6875rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.dash-leaderboard .leaderboard-row .leaderboard-move > span { flex: none; width: 8px; height: 6px; background: currentColor; clip-path: polygon(0 0, 100% 0, 50% 100%); }
+.dash-leaderboard .leaderboard-row .leaderboard-move.is-up > span { transform: rotate(180deg); }
 .dash-leaderboard .leaderboard-row .leaderboard-who { font-size: 0.6875rem; line-height: 1.4; }
 .dash-leaderboard .leaderboard-row .leaderboard-who b { font-size: 0.8125rem; }
+.dash-leaderboard .leaderboard-row .leaderboard-who > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dash-leaderboard .leaderboard-row .leaderboard-trend { max-width: 130px; }
 .leaderboard-figure { color: var(--muted); font-size: 0.8125rem; font-variant-numeric: tabular-nums; text-align: right; }
 .leaderboard-figure.is-sorted { color: var(--text); font-weight: 600; }
@@ -3852,8 +4187,8 @@ body.flat .dash-drawer {
 .leaderboard-float .leaderboard-float-head .leaderboard-follow.is-followed::before { mask-image: url("../icons/actions/check.svg"); }
 .dash-leaderboard .leaderboard-panel:is([data-page="join"], [data-page="manage"], [data-page="sent"]) { gap: 0; width: 100%; max-width: 440px; margin-inline: auto; }
 @media (max-width: 960px) {
-  .dash-leaderboard .leaderboard-row.is-wide { grid-template-columns: 30px 32px 32px minmax(130px, 1.3fr) 90px repeat(2, minmax(126px, 0.5fr)); }
+  .dash-leaderboard .leaderboard-row.is-wide { grid-template-columns: 1.875rem 1.5rem 32px minmax(130px, 1.3fr) 90px repeat(2, minmax(126px, 0.5fr)); }
   .dash-leaderboard .leaderboard-row.is-wide:not(.is-plain) > :nth-child(6) { display: none; }
-  .dash-leaderboard .leaderboard-row.is-wide.is-plain > :nth-child(3) { grid-column: 3 / span 2; }
+  .dash-leaderboard .leaderboard-row.is-wide.is-plain > :nth-child(3) { grid-column: 4; }
   .dash-leaderboard .is-plain .leaderboard-mix-bar { display: none; }
 }

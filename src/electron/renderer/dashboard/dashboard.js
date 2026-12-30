@@ -31,6 +31,7 @@ const readAllTimeProjects = window.TokenMonitorProjectRows?.createPagedProjectRe
 
 const skylineApi = window.TokenMonitorActivitySkyline3D;
 const topologyBeamsApi = window.TokenMonitorTopologyBeams;
+const topologyMotionApi = window.TokenMonitorTopologyMotion;
 const recapViewApi = window.TokenMonitorRecapView;
 const rendererDom = window.TokenMonitorDomReconcile.create();
 
@@ -55,6 +56,8 @@ const els = {
   subscriptionsPane: document.getElementById('subscriptionsPane'),
   leaderboardPane: document.getElementById('leaderboardPane'),
   recapPane: document.getElementById('recapPane'),
+  heroBand: document.getElementById('dashHero'),
+  lowerCards: document.querySelectorAll('.dash-lower-band > .dash-glass-card'),
   heroActive: document.getElementById('dashHeroActive'),
   heroTokens: document.getElementById('dashHeroTokens'),
   heroApprox: document.getElementById('dashHeroApprox'),
@@ -83,6 +86,7 @@ const els = {
   heatmapMetricControl: document.getElementById('dashHeatmapMetricControl'),
   visualBand: document.querySelector('.dash-visual-band'),
   topology: document.getElementById('dashTopology'),
+  topologyToggle: document.getElementById('dashTopologyToggle'),
   skylineStage: document.getElementById('dashSkylineStage'),
   skylineCanvasHost: document.getElementById('dashSkylineCanvasHost'),
   skylineToolLegend: document.getElementById('dashSkylineToolLegend'),
@@ -137,6 +141,7 @@ contentBlurApi?.create?.({
   root: els.shell || els.body
 });
 
+const heightMotion = window.TokenMonitorDashboardHeightMotion.create(() => !document.hidden && !prefersReducedMotion(), els.stage);
 const PERIODS = ['today', 'yesterday', 'week', 'last7', 'last30', 'month', 'allTime'];
 const dashboardSettings = {
   popover: document.getElementById('dashSettings'),
@@ -177,6 +182,10 @@ const state = {
   trendMetric: 'tokens',
   stageView: 'flow',
   flowMode: 'sync',
+  // What Live Flow draws from overview.topology, and how many idle sessions it reveals.
+  flowView: null,
+  flowOpen: false,
+  flowIdleLimit: 0,
   flowTooltipWarmUntil: 0,
   workspaceFlowOffsets: new Map(),
   heatmapView: '3d',
@@ -226,10 +235,10 @@ let lastWorkStructureSig = '';
 let lastBreakdownStructureSig = '';
 const metricTextAnimations = new WeakMap();
 let topologyLayoutFrame = 0;
-let topologyScrollFrame = 0;
 let topologyResizeObserver = null;
 let topologyBeams = null;
 let topologyBeamsWereReduced = false;
+let topologyMotion = null;
 const topologyBeamEdgeEls = new Map();
 let skylineController = null;
 let skylineResizeObserver = null;
@@ -563,8 +572,8 @@ function applyAppearance(settings) {
   els.body.classList.toggle('flat', settings?.dashboardBackdrop === 'solid');
   els.body.classList.toggle('desktop-mode', settings?.dashboardWindowBehavior === 'desktop');
   skylineController?.refreshTheme?.();
-  if (state.stageView === 'flow' && state.overview?.topology) {
-    layoutTopologyLinks(state.overview.topology);
+  if (state.stageView === 'flow' && state.flowView) {
+    layoutTopologyLinks(state.flowView);
   }
 }
 
@@ -720,10 +729,6 @@ function syncDashboardSettings(settings) {
     button.setAttribute('aria-pressed', String(selected));
     button.disabled = dashboardSettings.follow.checked || (selected && visible.length === 1);
   }
-  els.velocity?.classList.toggle('hidden', !dashboardSettings.velocity.checked);
-  els.quotasCard?.classList.toggle('hidden', !dashboardSettings.quotas.checked);
-  els.velocity?.parentElement?.classList.toggle('dash-band-single', !dashboardSettings.velocity.checked);
-  els.visualBand?.classList.toggle('dash-band-single', !dashboardSettings.quotas.checked);
 }
 
 function populateDashboardSettings() {
@@ -1307,9 +1312,11 @@ function captureListSnapshot(container, rowSelector, keyFn, barSelector) {
   return { scrollTop: container.scrollTop || 0, rowTops, barScales };
 }
 
-function animateListSnapshot(container, rowSelector, keyFn, barSelector, snapshot, { staggerMs = 8 } = {}) {
+const LIST_MOVE = { duration: 300, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' };
+
+function animateListSnapshot(container, rowSelector, keyFn, barSelector, snapshot, { staggerMs = 8, enterDelay = 0, move = LIST_MOVE, perColumn = false } = {}) {
   if (!container || prefersReducedMotion() || document.hidden || state.motion === 'none') return;
-  let enterIndex = 0;
+  const entered = new Map();
   container.querySelectorAll(rowSelector).forEach((row) => {
     const key = keyFn(row);
     const oldTop = key ? snapshot?.rowTops?.get(key) : undefined;
@@ -1318,14 +1325,17 @@ function animateListSnapshot(container, rowSelector, keyFn, barSelector, snapsho
       if (Math.abs(dy) >= 0.5) {
         row.animate?.(
           [{ transform: `translateY(${dy}px)` }, { transform: 'none' }],
-          { duration: 300, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'backwards' }
+          { ...move, fill: 'backwards' }
         );
       }
     } else {
+      const list = perColumn ? row.parentElement : container;
+      const enterIndex = entered.get(list) ?? 0;
+      entered.set(list, enterIndex + 1);
       // No end keyframe: the fade lands on the row's own CSS opacity (stale, focus dimming).
       row.animate?.(
         [{ opacity: 0, offset: 0 }],
-        { duration: 160, delay: Math.min(enterIndex++, 6) * staggerMs, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'backwards' }
+        { duration: 160, delay: enterDelay + Math.min(enterIndex, 6) * staggerMs, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'backwards' }
       );
     }
     if (barSelector) {
@@ -2056,9 +2066,10 @@ function topologyEndpointSubHtml(ep, isSessionMode) {
     return `<span class="topo-node-sub-text">${escapeHtml(text)}</span>`;
   }
   const automated = isAutomatedSessionGroup(ep);
-  // An automated group's run count takes the right-hand slot instead.
-  const countLabel = automated ? '' : sessionGroupBadgeLabel(ep);
-  const rawModel = ep.modelLabel || ep.latestModel;
+  // An automated group's run count takes the right-hand slot instead, and drawn
+  // subagents already show what the count would say.
+  const countLabel = automated || ep.branches > 0 ? '' : sessionGroupBadgeLabel(ep);
+  const rawModel = ep.mainModelLabel ?? (ep.modelLabel || ep.latestModel);
   const modelOrClient = automated
     ? (rawModel && rawModel !== ep.title ? rawModel : '')
     : (rawModel && rawModel !== ep.title ? rawModel : (ep.clientLabel || ''));
@@ -2138,11 +2149,13 @@ function replaySessionStateChanges(container, previousStates) {
 function sessionRowParts(s, overview) {
   const showDevice = overview?.fleet?.isFleetMode && state.selectedDeviceId === 'all';
   const metaParts = [];
-  if (showDevice && (s.deviceName || s.sourceDevice?.name)) {
-    const devIcon = s.deviceKind
-      ? `<span class="dash-session-dev-icon device-kind-icon device-kind-${escapeHtml(s.deviceKind)}" aria-hidden="true"></span>`
+  // A conversation with subagents on other devices still began on one: its main row comes first.
+  const from = (s.subagentGroup && s.groupRows?.[0]) || s;
+  if (showDevice && (from.deviceName || from.sourceDevice?.name)) {
+    const devIcon = from.deviceKind
+      ? `<span class="dash-session-dev-icon device-kind-icon device-kind-${escapeHtml(from.deviceKind)}" aria-hidden="true"></span>`
       : '';
-    metaParts.push(`${devIcon}<span>${escapeHtml(s.deviceName || s.sourceDevice?.name)}</span>`);
+    metaParts.push(`${devIcon}<span>${escapeHtml(from.deviceName || from.sourceDevice?.name)}</span>`);
   }
   if (s.projectLabel) metaParts.push(`<span>${escapeHtml(s.projectLabel)}</span>`);
   const modelText = s.modelLabel || s.latestModel;
@@ -2229,7 +2242,12 @@ function ghostListHtml(kind, count) {
   return `<div class="ghost-list dash-ghost-list dash-ghost-list--${kind}" aria-hidden="true">${ghostRowHtml(kind).repeat(count)}</div>`;
 }
 
-function showWorkEmpty(key) {
+function showWorkEmpty(key, incomplete = false) {
+  if (incomplete) {
+    if (els.workSummary) els.workSummary.textContent = '';
+    els.workPanel.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t('sessions.incomplete'))}</div>`;
+    return;
+  }
   if (els.workSummary) els.workSummary.textContent = t(key);
   els.workPanel.innerHTML = ghostListHtml('work', 4);
 }
@@ -2261,25 +2279,10 @@ function renderWorkPanel(overview) {
     els.workPanel.scrollTop = 0;
     state.sessionPage = null;
   }
-  const allSessions = overview?.sessions || [];
-  const runningSessions = allSessions.filter((s) => s.activityState === 'running' || s.activityState === 'waiting');
-
   const titleKey = state.workMode === 'devices'
     ? 'dashboard.work.devices'
     : (state.workMode === 'workspaces' ? 'dashboard.work.workspaces' : 'dashboard.work.sessions');
   if (els.workTitle) els.workTitle.textContent = t(titleKey);
-
-  if (els.workSummary) {
-    if (runningSessions.length > 0) {
-      els.workSummary.textContent = t('dashboard.fleet.activeAgents', { count: runningSessions.length });
-    } else if (overview?.fleet?.isFleetMode) {
-      const online = overview.fleet.fleetTotals?.onlineCount || 0;
-      const total = overview.fleet.machines?.length || 0;
-      els.workSummary.textContent = `${online}/${total}`;
-    } else {
-      els.workSummary.textContent = allSessions.length ? `${allSessions.length}` : '';
-    }
-  }
 
   if (state.workMode === 'devices') {
     const fleet = overview?.fleet;
@@ -2290,6 +2293,7 @@ function renderWorkPanel(overview) {
       showWorkEmpty('dashboard.empty');
       return;
     }
+    if (els.workSummary) els.workSummary.textContent = `${fleet.fleetTotals?.onlineCount || 0}/${machines.length}`;
     const nextSig = JSON.stringify(['devices', state.locale, state.selectedDeviceId, machines.map((m) => [m.deviceId, m.name, m.isLocal, m.deviceKind])]);
     if (nextSig === lastWorkStructureSig) {
       machines.forEach((m) => {
@@ -2364,11 +2368,11 @@ function renderWorkPanel(overview) {
     const workspaces = overview?.workspaces || [];
     if (workspaces.length === 0) {
       lastWorkStructureSig = '';
-      if (overview?.sessionsIncomplete) els.workPanel.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t('sessions.incomplete'))}</div>`;
-      else showWorkEmpty('dashboard.work.emptyWorkspaces');
+      showWorkEmpty('dashboard.work.emptyWorkspaces', overview?.sessionsIncomplete);
       return;
     }
     const visibleWs = workspaces.slice(0, 12);
+    if (els.workSummary) els.workSummary.textContent = String(visibleWs.length);
     // A device name only distinguishes rows when more than one device appears.
     const showDevices = new Set(visibleWs.flatMap((w) => w.devices || [])).size > 1;
     const deviceKinds = new Map((overview?.fleet?.machines || []).map((m) => [m.name, m.deviceKind]));
@@ -2449,6 +2453,9 @@ function renderWorkPanel(overview) {
     return;
   }
 
+  const allSessions = overview?.sessions || [];
+  const runningSessions = allSessions.filter((s) => s.activityState === 'running' || s.activityState === 'waiting');
+
   const list = state.workMode === 'running' ? runningSessions : allSessions;
   const incompleteFooter = state.workMode === 'sessions' && overview?.sessionsIncomplete
     ? `<div class="dash-quotas-empty">${escapeHtml(t('sessions.incomplete'))}</div>`
@@ -2457,11 +2464,15 @@ function renderWorkPanel(overview) {
     state.sessionPage = null;
     lastWorkStructureSig = '';
     const emptyKey = state.workMode === 'running' ? 'dashboard.work.emptyRunning' : 'dashboard.work.emptySessions';
-    if (overview?.sessionsIncomplete) els.workPanel.innerHTML = `<div class="dash-quotas-empty">${escapeHtml(t('sessions.incomplete'))}</div>`;
-    else showWorkEmpty(emptyKey);
+    showWorkEmpty(emptyKey, overview?.sessionsIncomplete);
     return;
   }
 
+  if (els.workSummary) {
+    els.workSummary.textContent = runningSessions.length
+      ? t('dashboard.fleet.activeAgents', { count: runningSessions.length })
+      : String(allSessions.length);
+  }
   state.sessionPage ??= { scope, limit: SESSION_BATCH_SIZE };
   state.sessionPage.total = list.length;
   // A refresh can add rows past the loaded batch while the list is already
@@ -2538,6 +2549,12 @@ function topologyLineage(graph, kind, id) {
   const relatedEdges = new Set();
   if (!graph) return { relatedNodes, relatedEdges };
 
+  if (kind === 'subagent') {
+    const branch = (graph.endToSub || []).find((edge) => edge.to === id);
+    if (!branch) return { relatedNodes, relatedEdges };
+    // Siblings stay dimmed: only this branch belongs to the route.
+    return topologyLineage({ ...graph, endToSub: [branch] }, 'endpoint', branch.from);
+  }
   if (kind === 'device') {
     for (const edge of graph.devToHub || []) {
       if (edge.from !== id) continue;
@@ -2580,12 +2597,18 @@ function topologyLineage(graph, kind, id) {
       }
     }
   }
+  // Every route that reaches a session runs on into the subagents it spawned.
+  for (const edge of graph.endToSub || []) {
+    if (!relatedNodes.has(`endpoint:${edge.from}`)) continue;
+    relatedEdges.add(edge.id);
+    relatedNodes.add(`subagent:${edge.to}`);
+  }
   return { relatedNodes, relatedEdges };
 }
 
 function applyTopologyFocus(kind, id) {
   const canvas = els.topology?.querySelector('.dash-topo-canvas');
-  const graph = state.overview?.topology;
+  const graph = state.flowView;
   if (!canvas || !graph) return;
   const { relatedNodes, relatedEdges } = topologyLineage(graph, kind, id);
   canvas.setAttribute('data-focus', 'true');
@@ -2649,12 +2672,13 @@ function flowSessionDetails(node) {
 
 function showTopologyTooltip(kind, id, anchorEl) {
   if (state.settings?.dashboardShowFlowTooltips === false) return;
-  const graph = state.overview?.topology;
+  const graph = state.flowView;
   if (!graph || !anchorEl) return;
-  const nodes = kind === 'device' ? graph.devices : kind === 'hub' ? graph.hubs : graph.endpoints;
+  const nodes = kind === 'device' ? graph.devices : kind === 'hub' ? graph.hubs
+    : kind === 'subagent' ? graph.subagents : graph.endpoints;
   const node = nodes?.find(item => item.id === id);
   if (!node) return;
-  const endpoint = kind === 'endpoint';
+  const endpoint = kind === 'endpoint' || kind === 'subagent';
   const tokens = endpoint ? node.totalTokens : node.tokens;
   const cost = endpoint ? node.costUsd : node.cost;
   const name = node.isGeneral ? t('dashboard.topology.generalWorkspace') : endpoint ? node.title : node.name;
@@ -2670,6 +2694,11 @@ function showTopologyTooltip(kind, id, anchorEl) {
     rows = devices.length > 1 ? devices : workspaceToolRows(node.raw || node);
     if (devices.length === 1) meta.push(devices[0].label);
     if (node.activeSessionCount > 0) meta.push(t('dashboard.fleet.activeAgents', { count: node.activeSessionCount }));
+  } else if (kind === 'subagent') {
+    meta.push(t('sessions.subagent'));
+    if (node.remoteDevice) meta.push(node.remoteDevice.name);
+    if (node.clientLabel) meta.push(node.clientLabel);
+    if (node.projectLabel) meta.push(node.projectLabel);
   } else if (endpoint && graph.mode === 'sessions') {
     const device = node.deviceId && graph.devices.find(d => d.id === node.deviceId);
     if (device && node.raw?.sourceDevice?.ambiguous !== true) meta.push(device.name);
@@ -2702,11 +2731,6 @@ function syncScrollFades(scroller) {
   scroller.classList.toggle('has-bottom-fade', overflow && scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 3);
 }
 
-function syncTopologyScrollFades(canvas) {
-  if (!canvas) return;
-  canvas.querySelectorAll('.dash-topo-col-scroll').forEach(syncScrollFades);
-}
-
 function syncTopologyAnimationClock(canvas) {
   // Join the document's clock even when a card or link appears mid-cycle.
   for (const animation of canvas.getAnimations?.({ subtree: true }) || []) {
@@ -2727,36 +2751,20 @@ function layoutTopologyLinks(graph) {
   const viewBox = `0 0 ${Math.round(rect.width)} ${Math.round(rect.height)}`;
   if (svg.getAttribute('viewBox') !== viewBox) svg.setAttribute('viewBox', viewBox);
 
-  const colBounds = new Map();
-  canvas.querySelectorAll('.dash-topo-col-scroll[data-topo-col]').forEach((scroller) => {
-    const sr = scroller.getBoundingClientRect();
-    colBounds.set(scroller.getAttribute('data-topo-col'), {
-      top: sr.top - rect.top,
-      bottom: sr.bottom - rect.top
-    });
-  });
-
+  layoutTopologyBranches(canvas);
   const ports = new Map();
   canvas.querySelectorAll('[data-port]').forEach((el) => {
     const pr = el.getBoundingClientRect();
     if (pr.width <= 0 && pr.height <= 0) return;
     const x = pr.left + pr.width / 2 - rect.left;
     const y = pr.top + pr.height / 2 - rect.top;
-    const scroller = el.closest?.('.dash-topo-col-scroll[data-topo-col]');
-    const colKey = scroller?.getAttribute?.('data-topo-col') || '';
-    const bounds = colKey ? colBounds.get(colKey) : null;
-    let vis = 1;
-    if (bounds && bounds.bottom > bounds.top) {
-      if (y < bounds.top - 16 || y > bounds.bottom + 16) vis = 0;
-      else if (y < bounds.top + 14) vis = Math.max(0, Math.min(1, (y - (bounds.top - 16)) / 30));
-      else if (y > bounds.bottom - 14) vis = Math.max(0, Math.min(1, ((bounds.bottom + 16) - y) / 30));
-    }
-    ports.set(el.getAttribute('data-port'), { x, y, vis });
+    ports.set(el.getAttribute('data-port'), { x, y });
   });
 
   const edgeSpecs = [
     ...(graph.devToHub || []).map((e) => ({ edge: e, hop: 1, fromKey: `dev:${e.from}`, toKey: `hub-in:${e.to}` })),
-    ...(graph.hubToEnd || []).map((e) => ({ edge: e, hop: 2, fromKey: `hub-out:${e.from}`, toKey: `end:${e.to}` }))
+    ...(graph.hubToEnd || []).map((e) => ({ edge: e, hop: 2, fromKey: `hub-out:${e.from}`, toKey: `end:${e.to}` })),
+    ...(graph.endToSub || []).map((e) => ({ edge: e, hop: 3, fromKey: `end-out:${e.from}`, toKey: `sub:${e.to}` }))
   ].map((spec) => {
     const p1 = ports.get(spec.fromKey);
     const p2 = ports.get(spec.toKey);
@@ -2766,8 +2774,7 @@ function layoutTopologyLinks(graph) {
     const color = displayColor(spec.edge.color || '#6ab4f0');
     const swNum = 1.15 + Math.max(0, Math.min(1, Number(spec.edge.share || 0))) * 0.85;
     const sw = swNum.toFixed(2);
-    const vis = Math.min(p1.vis, p2.vis);
-    return { ...spec, p1, p2, d, color, swNum, sw, vis };
+    return { ...spec, p1, p2, d, color, swNum, sw };
   }).filter(Boolean);
 
   const reduced = prefersReducedMotion();
@@ -2798,24 +2805,28 @@ function layoutTopologyLinks(graph) {
 
   const linksChanged = patchDashboardMarkup(svg, `<defs>${railDefs.join('')}</defs>${edgesHtml}`);
 
-  let resumedActiveEdge = false;
-  const edgeSpecById = new Map(edgeSpecs.map((spec) => [spec.edge.id, spec]));
-  svg.querySelectorAll('g.topo-edge[data-edge-id]').forEach((g) => {
-    const spec = edgeSpecById.get(g.getAttribute('data-edge-id'));
-    if (!spec) return;
-    const offscreen = spec.vis <= 0.01;
-    if (!offscreen && spec.edge.active && g.classList.contains('is-offscreen')) resumedActiveEdge = true;
-    g.classList.toggle('is-offscreen', offscreen);
-    g.style.setProperty('--edge-vis', spec.vis >= 0.99 ? '1' : spec.vis.toFixed(3));
-  });
   const motionResumed = !reduced && topologyBeamsWereReduced;
-  if (!reduced && (linksChanged || resumedActiveEdge || motionResumed)) syncTopologyAnimationClock(canvas);
+  if (!reduced && (linksChanged || motionResumed)) syncTopologyAnimationClock(canvas);
   layoutTopologyBeams(canvas, rect, edgeSpecs, svg, stagger, reduced);
   topologyBeamsWereReduced = reduced;
 
   if (activeHover?.kind === 'topo') {
     applyTopologyFocus(activeHover.nodeKind, activeHover.nodeId);
   }
+}
+
+// Offsets ignore transforms, so cards sliding to a new rank do not disturb this.
+function layoutTopologyBranches(root) {
+  const branches = Array.from(root.querySelectorAll('.topo-branch'));
+  if (!branches.length) return;
+  const list = branches[0].parentElement;
+  const sessions = new Map(Array.from(root.querySelectorAll('.topo-node--endpoint'), (node) => [node.dataset.topoId, node]));
+  const shifts = modelApi.alignTopologyBranches(branches.map((branch) => {
+    const session = sessions.get(branch.dataset.branchOf);
+    return session.offsetTop + session.offsetHeight / 2 - (branch.offsetTop + branch.offsetHeight / 2);
+  }), list.parentElement.clientHeight - list.offsetTop - list.offsetHeight);
+  branches.forEach((branch, i) => { branch.style.translate = `0 ${shifts[i].toFixed(1)}px`; });
+  list.previousElementSibling.style.translate = branches[0].style.translate;
 }
 
 function destroyTopologyBeams() {
@@ -2830,8 +2841,9 @@ function topologyDurationMs(canvas) {
   return m ? Number(m[1]) * (m[2] === 's' ? 1000 : 1) : 2900;
 }
 
-// Beams follow the card sweeps: hop 1 lands on the hub at 38%, hop 2 on the endpoint at 84%.
-const TOPOLOGY_HOP_DELAY = { 1: 0.16, 2: 0.62 };
+// Beams follow the card sweeps: hop 1 lands on the hub at 38%, hop 2 on the endpoint at 84%,
+// and hop 3 leaves as the next cycle opens, landing on the subagent at 30%.
+const TOPOLOGY_HOP_DELAY = { 1: 0.16, 2: 0.62, 3: 1.08 };
 
 function layoutTopologyBeams(canvas, rect, edgeSpecs, svg, stagger, reduced) {
   const beamCanvas = canvas.querySelector('.dash-topo-beams');
@@ -2849,7 +2861,7 @@ function layoutTopologyBeams(canvas, rect, edgeSpecs, svg, stagger, reduced) {
   topologyBeamEdgeEls.clear();
   svg.querySelectorAll('g.topo-edge[data-edge-id]').forEach((g) => topologyBeamEdgeEls.set(g.getAttribute('data-edge-id'), g));
   const beams = reduced ? [] : edgeSpecs
-    .filter((spec) => spec.edge.active && spec.vis > 0.01)
+    .filter((spec) => spec.edge.active)
     .map((spec) => ({
       id: spec.edge.id,
       p1: spec.p1,
@@ -2859,8 +2871,7 @@ function layoutTopologyBeams(canvas, rect, edgeSpecs, svg, stagger, reduced) {
       colors: (spec.edge.toolColors || []).map(displayColor),
       width: spec.swNum,
       rate: Number(spec.edge.liveRate || 0),
-      delay: (stagger ? Number(spec.edge.flowPhase || 0) : 0) + TOPOLOGY_HOP_DELAY[spec.hop],
-      vis: spec.vis
+      delay: (stagger ? Number(spec.edge.flowPhase || 0) : 0) + TOPOLOGY_HOP_DELAY[spec.hop]
     }));
   topologyBeams.update(beams, {
     width: rect.width,
@@ -2874,7 +2885,8 @@ function layoutTopologyBeams(canvas, rect, edgeSpecs, svg, stagger, reduced) {
 const topologySweepHtml = '<span class="topo-sweep-border" aria-hidden="true"><span class="topo-sweep-gradient"></span></span>'
   + '<span class="topo-sweep-sheen" aria-hidden="true"><span class="topo-sweep-gradient"></span></span>';
 
-const TOPOLOGY_NODE_SELECTOR = '.topo-node[data-key]';
+// Cards, the frames around delegated ones, and the column heads all slide.
+const TOPOLOGY_NODE_SELECTOR = ':is(.topo-node, .topo-remote, .dash-topo-col-head)[data-key]';
 const topologyNodeKey = (node) => node.dataset.key;
 
 // Only the card slides and fades are script animations; the sweep, pulses and bars are CSS.
@@ -2883,10 +2895,105 @@ function topologyNodeMotions(root) {
     .filter((animation) => !animation.animationName && !animation.transitionProperty));
 }
 
+// The folded rest of a column: its last card, on the same links as the others.
+function topologyFoldHtml({ kind, id, port, action, label, tokens = 0, helpers = '', live = null }) {
+  return `<div class="topo-node topo-node--${kind} topo-fold${live ? ' is-active' : ''}"${live ? ` data-node-accent="${live.accent}" data-flow-phase="${live.phase}"` : ''} data-topo-kind="${kind}" data-topo-id="${escapeHtml(id)}" data-key="${kind}:${escapeHtml(id)}" data-topo-more="${action}" tabindex="0" role="button">`
+    + `<span class="topo-port topo-port--in${live ? ' is-live' : ''}" data-port="${escapeHtml(port)}"></span>`
+    + `<span class="topo-fold-label">${escapeHtml(label)}</span>${helpers}`
+    + (action === 'finished' ? topologySubagentTokensHtml(tokens) : '<span class="topo-fold-chevron" aria-hidden="true"></span>')
+    + (live ? topologySweepHtml : '')
+    + `</div>`;
+}
+
+// Where a subagent runs, when there is no room for that device's frame.
+const topologyHelperIconHtml = (device) =>
+  `<span class="topo-fold-device device-kind-icon device-kind-${escapeHtml(device.deviceKind)}" role="img" aria-label="${escapeHtml(device.name)}"></span>`;
+
+// A run that has reported no usage yet shows nothing rather than a zero.
+const topologySubagentTokensHtml = (tokens) => (tokens > 0 ? `<span class="topo-node-val">${escapeHtml(formatCompact(tokens))}</span>` : '');
+
+// What a session's branch leaves out: finished subagents, those past the ones named, or all of them.
+function topologySubagentFoldHtml(ep, stagger) {
+  const { foldedBranches: total, foldedLive: live } = ep;
+  const partial = live > 0 && ep.branches > 1;
+  const label = partial ? t('dashboard.topology.moreRunning', { count: live })
+    : live > 0 ? t('dashboard.fleet.activeAgents', { count: live < total ? `${live}/${total}` : total })
+    : t('dashboard.topology.moreFinished', { count: total });
+  const helpers = ep.foldedHelpers.map(topologyHelperIconHtml).join('');
+  return topologyFoldHtml({
+    kind: 'subagent', id: `more:${ep.id}`, port: `sub:more:${ep.id}`, action: 'finished', label, helpers,
+    // The total covers the finished ones too, so it does not belong beside a count of the running ones.
+    tokens: partial ? 0 : ep.foldedTokens,
+    live: live > 0 ? { accent: displayColor(ep.color || '#6ab4f0'), phase: stagger ? Number(ep.foldedPhase || 0) : 0 } : null
+  });
+}
+
+// One session's subagents. Branches keep the session order, so links never cross.
+function topologyBranchHtml(ep, subagents, stagger) {
+  const rows = subagents.filter((sub) => sub.parentId === ep.id);
+  const frameOf = (sub) => (sub.framed ? sub.remoteDevice : null);
+  const chipsFor = (deviceId) => rows.filter((sub) => (frameOf(sub)?.id ?? '') === deviceId).map((sub) => {
+    const accent = displayColor(sub.color || '#6ab4f0');
+    const iconHtml = sub.iconClass
+      ? `<span class="dash-session-brand row-icon ${escapeHtml(sub.iconClass)}" aria-hidden="true"></span>`
+      : `<span class="dash-bd-swatch" data-c="${accent}"></span>`;
+    // The name needs the room: the border and beam already say running, and dimming
+    // says finished.
+    const stateHtml = sub.activityState === 'waiting' ? sessionStateIconHtml(sub.activityState) : '';
+    const tokensHtml = topologySubagentTokensHtml(sub.totalTokens);
+    return `<div class="topo-node topo-node--subagent${sub.isActive ? ' is-active' : ' is-finished'}${sub.compact ? ' is-compact' : ''}" data-topo-kind="subagent" data-topo-id="${escapeHtml(sub.id)}" data-key="subagent:${escapeHtml(sub.id)}" data-node-accent="${accent}" data-flow-phase="${stagger ? Number(sub.flowPhase || 0) : 0}" tabindex="0" role="button">`
+      + `<span class="topo-port topo-port--in${sub.isActive ? ' is-live' : ''}" data-port="sub:${escapeHtml(sub.id)}"></span>`
+      + `<div class="topo-node-top">`
+      + `<span class="topo-node-ident">${iconHtml}${stateHtml}<span class="topo-node-title">${escapeHtml(sub.title)}</span></span>`
+      + (sub.remoteDevice && !frameOf(sub) ? topologyHelperIconHtml(sub.remoteDevice) : '')
+      + (sub.compact ? tokensHtml : '')
+      + `</div>`
+      + (sub.compact ? '' : `<div class="topo-node-sub">${topologyEndpointSubHtml(sub, true)}${tokensHtml}</div>`)
+      + (sub.isActive ? topologySweepHtml : '')
+      + `</div>`;
+  }).join('');
+  // A subagent on another device says where it runs; the device column says where work began.
+  const helpers = new Map(rows.filter(frameOf).map((sub) => [sub.remoteDevice.id, sub.remoteDevice]));
+  const frames = Array.from(helpers.values(), (device) =>
+    `<div class="topo-remote" data-key="remote:${escapeHtml(ep.id)}:${escapeHtml(device.id)}"><div class="topo-remote-head">`
+    + `<span class="device-kind-icon device-kind-${escapeHtml(device.deviceKind)}" aria-hidden="true"></span><span>${escapeHtml(device.name)}</span></div>`
+    + `${chipsFor(device.id)}</div>`).join('');
+  const more = ep.foldedBranches > 0 ? topologySubagentFoldHtml(ep, stagger) : '';
+  return `<div class="topo-branch" data-branch-of="${escapeHtml(ep.id)}" data-key="branch:${escapeHtml(ep.id)}">${chipsFor('')}${frames}${more}</div>`;
+}
+
+function topologyMoreHtml(graph, hiddenConversations) {
+  const { revealable, running } = graph.more;
+  const isSessionMode = graph.mode === 'sessions';
+  // Agree with the column head, which leaves automated groups out, unless they are all that is left.
+  const idleOnly = isSessionMode && hiddenConversations !== 0;
+  const hidden = hiddenConversations || graph.more.hidden;
+  const fold = (action, label, live = null) => topologyFoldHtml({ kind: 'endpoint', id: 'more', port: 'end:more', action, label, live });
+  if (running > 0) {
+    const edge = graph.hubToEnd.find((link) => link.to === 'more' && link.active);
+    return fold('open', t('dashboard.topology.moreRunning', { count: running }),
+      { accent: displayColor(edge?.color || '#6ab4f0'), phase: Number(edge?.flowPhase || 0) });
+  }
+  if (revealable > 0) return fold('reveal', t(idleOnly ? 'dashboard.topology.moreIdle' : 'dashboard.topology.more', { count: hidden }));
+  return hidden > 0 && isSessionMode ? fold('list', t('dashboard.topology.moreInList', { count: hidden })) : '';
+}
+
+// On the edge of the frame: down for what its height holds back, up to close whatever is open.
+function renderTopologyToggle(more) {
+  const button = els.topologyToggle;
+  if (!button) return;
+  const expanded = Boolean(more?.expanded);
+  button.classList.toggle('hidden', !expanded && !more?.squeezed);
+  button.dataset.topoMore = expanded ? 'less' : 'open';
+  button.setAttribute('aria-expanded', String(expanded));
+  button.setAttribute('aria-label', t(expanded ? 'dashboard.topology.showLess' : 'dashboard.topology.showMore'));
+}
+
 function renderTopology(overview, revealed = false, cardRateSamples = {}) {
   if (!els.topology) return;
-  const graph = overview?.topology;
-  if (!graph || !graph.devices?.length) {
+  if (!overview?.topology?.devices?.length) {
+    Object.assign(state, { flowView: null, flowOpen: false, flowIdleLimit: 0 });
+    renderTopologyToggle(null);
     topologyResizeObserver?.disconnect();
     topologyResizeObserver = null;
     destroyTopologyBeams();
@@ -2894,7 +3001,14 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
     return;
   }
 
+  const graph = modelApi.buildTopologyFlowView(overview.topology, {
+    open: state.flowOpen, idleLimit: state.flowIdleLimit, subagentStep: state.flowView?.subagentStep, places: state.flowView?.places
+  });
+  state.flowView = graph;
+  renderTopologyToggle(graph.more);
   const isSessionMode = graph.mode === 'sessions';
+  // The subagent column narrows every card, so totals move under the name.
+  const branched = graph.endToSub.length > 0;
   const flowMode = graph.flowMode === 'stagger' || (!graph.flowMode && state.flowMode === 'stagger') ? 'stagger' : 'sync';
   const stagger = flowMode === 'stagger';
   const maxHubTokens = graph.hubs.reduce((mx, h) => Math.max(mx, h.tokens), 0) || 1;
@@ -2920,7 +3034,7 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
     const barColor = hasLiveFlow || d.liveTokPerSec > 0
       ? 'rgba(var(--overlay-rgb), 0.56)' : 'rgba(var(--overlay-rgb), 0.34)';
     const borderColor = colors.length ? `linear-gradient(180deg, transparent, ${colors.join(', ')}, transparent)` : '';
-    const cls = ['topo-node', 'topo-node--device', hasLiveFlow ? 'is-active' : '', stagger && d.flowPhase === null ? 'has-split-flow' : '', selected ? 'is-selected' : '', d.stale ? 'is-stale' : ''].filter(Boolean).join(' ');
+    const cls = ['topo-node', 'topo-node--device', hasLiveFlow ? 'is-active' : '', stagger && d.flowPhase === null ? 'has-split-flow' : '', d.compact ? 'is-compact' : '', selected ? 'is-selected' : '', d.stale ? 'is-stale' : ''].filter(Boolean).join(' ');
     const rateDeviceId = d.raw === null ? String(state.stats?.localDeviceId || 'local') : d.id;
     const rateSample = cardRateSamples[rateDeviceId];
     const rate = rateSample?.speed ?? d.liveTokPerSec;
@@ -2928,13 +3042,14 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
       ? `<span class="topo-live-rate is-rate${rateSample?.idle ? ' is-idle' : ''}">${Math.round(rate)} tok/s</span>`
       : escapeHtml(d.cardProject);
     const subRight = d.activeSessionCount > 0 ? t('dashboard.fleet.activeAgents', { count: d.activeSessionCount }) : '';
+    const total = escapeHtml(formatAccountingValue(d.accountingStatus, formatCompact(d.tokens)));
     const shareScale = Math.min(1, d.share || 0).toFixed(3);
     return `<div class="${cls}" data-topo-kind="device" data-topo-id="${escapeHtml(d.id)}" data-key="device:${escapeHtml(d.id)}" data-node-accent="${accent}" data-flow-phase="${stagger ? Number(d.flowPhase || 0) : 0}" tabindex="0" role="button">`
       + `<div class="topo-node-top">`
       + `<span class="topo-node-ident"><span class="device-kind-icon device-kind-${escapeHtml(d.deviceKind)}" aria-hidden="true"></span><span class="topo-node-title">${escapeHtml(d.name)}</span></span>`
-      + `<span class="topo-node-val">${escapeHtml(formatAccountingValue(d.accountingStatus, formatCompact(d.tokens)))}</span>`
+      + (branched && !d.compact ? '' : `<span class="topo-node-val">${total}</span>`)
       + `</div>`
-      + `<div class="topo-node-sub"><span class="topo-node-sub-text">${subLeft}</span><span>${escapeHtml(subRight)}</span></div>`
+      + `<div class="topo-node-sub"><span class="topo-node-sub-text">${subLeft}</span><span>${branched ? total : escapeHtml(subRight)}</span></div>`
       + `<div class="topo-mini-bar"><div class="topo-mini-bar-fill" data-w="${shareScale}" data-c="${barColor}"></div></div>`
       + (hasLiveFlow ? topologySweepHtml : '')
       + (borderColor ? `<span class="topo-device-edge" data-bg="${escapeHtml(borderColor)}" aria-hidden="true"></span>` : '')
@@ -2950,14 +3065,14 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
     const border = active && colors.length > 1
       ? `linear-gradient(115deg, ${colors.map(color => `color-mix(in srgb, ${displayColor(color)} 54%, transparent)`).join(', ')})`
       : '';
-    const hubCls = ['topo-node', 'topo-node--hub', active ? 'is-active' : '', border ? 'has-tool-gradient' : ''].filter(Boolean).join(' ');
+    const hubCls = ['topo-node', 'topo-node--hub', active ? 'is-active' : '', border ? 'has-tool-gradient' : '', h.compact ? 'is-compact' : ''].filter(Boolean).join(' ');
     const iconHtml = isSessionMode
       ? `<span class="row-icon row-icon-project" aria-hidden="true"></span>`
       : (h.iconClass ? `<span class="dash-bd-icon row-icon ${escapeHtml(h.iconClass)}" aria-hidden="true"></span>` : `<span class="dash-bd-swatch" data-c="${accent}"></span>`);
     const subLeft = isSessionMode ? clientMarksHtml(h.clientMarks) : '';
     // Running counts live on the device card and the session column; the active
     // border marks this workspace, so the right column stays tokens over cost.
-    const subRight = escapeHtml(formatCost(h.cost, h.unpricedTokens));
+    const subRight = escapeHtml(branched && !h.compact ? formatCompact(h.tokens) : formatCost(h.cost, h.unpricedTokens));
     const fillScale = Math.max(0.04, Math.min(1, h.tokens / maxHubTokens)).toFixed(3);
     const barAttr = h.barBackground ? `data-bg="${escapeHtml(h.barBackground)}"` : `data-c="${accent}"`;
     const borderAttr = border ? ` data-workspace-gradient="${escapeHtml(border)}"` : '';
@@ -2965,7 +3080,7 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
       + `<span class="topo-port topo-port--in${active ? ' is-live' : ''}" data-port="hub-in:${escapeHtml(h.id)}"></span>`
       + `<div class="topo-node-top">`
       + `<span class="topo-node-ident">${iconHtml}<span class="topo-node-title">${escapeHtml(titleText)}</span></span>`
-      + `<span class="topo-node-val">${escapeHtml(formatCompact(h.tokens))}</span>`
+      + (branched && !h.compact ? '' : `<span class="topo-node-val">${escapeHtml(formatCompact(h.tokens))}</span>`)
       + `</div>`
       + `<div class="topo-node-sub"><span class="topo-node-sub-text">${subLeft}</span><span>${subRight}</span></div>`
       + `<div class="topo-mini-bar"><div class="topo-mini-bar-fill" data-w="${fillScale}" ${barAttr}></div></div>`
@@ -2975,38 +3090,44 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
       + `</div>`;
   }).join('');
 
+  const liveBranches = new Set(graph.endToSub.filter((edge) => edge.active).map((edge) => edge.from));
   const endsHtml = graph.endpoints.map((ep) => {
     const accent = displayColor(ep.color || '#6ab4f0');
-    const epCls = ['topo-node', 'topo-node--endpoint', ep.isActive ? 'is-active' : '', stagger && ep.flowPhase === null ? 'has-split-flow' : ''].filter(Boolean).join(' ');
+    const epCls = ['topo-node', 'topo-node--endpoint', ep.isActive ? 'is-active' : '', ep.compact ? 'is-compact' : '', stagger && ep.flowPhase === null ? 'has-split-flow' : ''].filter(Boolean).join(' ');
     const iconHtml = ep.iconClass
       ? `<span class="dash-session-brand row-icon ${escapeHtml(ep.iconClass)}" aria-hidden="true"></span>`
       : `<span class="dash-bd-swatch" data-c="${accent}"></span>`;
     const stateHtml = isSessionMode ? sessionStateIconHtml(ep.activityState) : '';
     const subLeft = topologyEndpointSubHtml(ep, isSessionMode);
-    // The right-hand slot reports the row's current state: context for a
-    // conversation, the run count for an automated group, cost otherwise.
-    const rightMeta = ep.context
-      ? `<span class="home-session-context"${ep.context.tone ? ` data-tone="${escapeHtml(ep.context.tone)}"` : ''}><span class="home-session-context-meter"><span class="home-session-context-fill" data-w="${Math.max(0, Math.min(1, Number(ep.context.displayPercent || 0) / 100)).toFixed(3)}"></span></span><span class="home-session-context-value">${ep.context.displayPercent}%</span></span>`
-      : isSessionMode && isAutomatedSessionGroup(ep)
-        ? `<span class="topo-node-runs">${escapeHtml(sessionGroupBadgeLabel(ep))}</span>`
-        : `<span>${escapeHtml(formatCost(ep.costUsd, ep.unpricedTokens))}</span>`;
+    // Keep context in the hover details so the model and effort have room.
+    const total = escapeHtml(formatCompact(ep.totalTokens));
+    const totalBelow = branched && !ep.compact;
+    const rightMeta = isSessionMode && isAutomatedSessionGroup(ep)
+      ? `<span class="topo-node-runs">${escapeHtml(sessionGroupBadgeLabel(ep))}</span>`
+      : totalBelow ? '' : `<span>${escapeHtml(formatCost(ep.costUsd, ep.unpricedTokens))}</span>`;
     return `<div class="${epCls}" data-topo-kind="endpoint" data-topo-id="${escapeHtml(ep.id)}" data-key="endpoint:${escapeHtml(ep.id)}" data-node-accent="${accent}" data-flow-phase="${stagger ? Number(ep.flowPhase || 0) : 0}" tabindex="0" role="button">`
       + (!isSessionMode || ep.hubId ? `<span class="topo-port topo-port--in${ep.isActive ? ' is-live' : ''}" data-port="end:${escapeHtml(ep.id)}"></span>` : '')
       + `<div class="topo-node-top">`
       + `<span class="topo-node-ident">${iconHtml}${stateHtml}<span class="topo-node-title">${escapeHtml(ep.title)}</span></span>`
-      + `<span class="topo-node-val">${escapeHtml(formatCompact(ep.totalTokens))}</span>`
+      + (totalBelow ? '' : `<span class="topo-node-val">${total}</span>`)
       + `</div>`
-      + `<div class="topo-node-sub">${subLeft}${rightMeta}</div>`
+      + `<div class="topo-node-sub">${subLeft}${totalBelow ? `<span class="topo-node-sub-right">${rightMeta}<span>${total}</span></span>` : rightMeta}</div>`
       + (ep.isActive ? topologySweepHtml : '')
+      + (ep.branches ? `<span class="topo-port topo-port--out${liveBranches.has(ep.id) ? ' is-live' : ''}" data-port="end-out:${escapeHtml(ep.id)}"></span>` : '')
       + `</div>`;
   }).join('');
+  const branchesHtml = graph.endpoints.filter((ep) => ep.branches > 0)
+    .map((ep) => topologyBranchHtml(ep, graph.subagents, stagger)).join('');
 
   const hubColTitle = t(isSessionMode ? 'dashboard.topology.colWorkspaces' : 'dashboard.topology.colTools');
   const endColTitle = t(isSessionMode ? 'dashboard.topology.colSessions' : 'dashboard.topology.colModels');
+  const partCount = (shown, total) => shown < total ? `${shown}/${total}` : String(total);
   // Sessions count conversations like the hero; automated groups are not one.
-  const endColCount = isSessionMode && overview.sessionSummary
-    ? formatSessionCount(overview.sessionSummary)
-    : String(graph.counts.endpoints);
+  const summary = isSessionMode ? overview.sessionSummary : null;
+  const shownConversations = graph.endpoints.filter((ep) => !isAutomatedSessionGroup(ep)).length;
+  const endColCount = !summary ? partCount(graph.counts.endpoints, graph.totals.endpoints)
+    : summary.conversations > shownConversations && summary.status !== 'unavailable'
+      ? `${shownConversations}/${formatSessionCount(summary)}` : formatSessionCount(summary);
   const emptyFlow = overview.hero?.accountingStatus === 'ready' && overview.hero.tokens === 0
     && graph.hubs.length === 0 && graph.endpoints.length === 0;
   const ghostHub = emptyFlow ? ghostTopologyNodeHtml(true) : '';
@@ -3017,35 +3138,47 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
   // Cards slide to a new rank and fade in like the session list (FLIP), and the
   // links follow the moving ports for the length of that motion.
   let motionSnapshot = null;
-  const changed = patchDashboardMarkup(els.topology, `<div class="dash-topo-canvas" data-flow-mode="${flowMode}">`
+  let sizes = null;
+  const changed = patchDashboardMarkup(els.topology, `<div class="dash-topo-canvas${branched ? ' has-branches' : ''}" data-flow-mode="${flowMode}">`
     + `<svg class="dash-topo-links" data-dom-island aria-hidden="true"></svg>`
     + `<canvas class="dash-topo-beams" data-dom-island aria-hidden="true"></canvas>`
-    + `<div class="dash-topo-col"><div class="dash-topo-col-head"><span>${escapeHtml(t('dashboard.topology.colDevices'))}</span><span>${graph.counts.devices}</span></div><div class="dash-topo-col-scroll" data-topo-col="devices">${devicesHtml}</div></div>`
-    + `<div class="dash-topo-col"><div class="dash-topo-col-head"><span>${escapeHtml(hubColTitle)}</span><span>${graph.counts.hubs}</span></div><div class="dash-topo-col-scroll" data-topo-col="hubs">${hubsHtml || ghostHub}</div></div>`
-    + `<div class="dash-topo-col"><div class="dash-topo-col-head"><span>${escapeHtml(endColTitle)}</span><span>${escapeHtml(endColCount)}</span></div><div class="dash-topo-col-scroll" data-topo-col="endpoints">${endsHtml || ghostEndpoint}</div></div>`
+    + `<div class="dash-topo-col"><div class="dash-topo-col-head" data-key="head:devices"><span>${escapeHtml(t('dashboard.topology.colDevices'))}</span><span>${partCount(graph.counts.devices, graph.totals.devices)}</span></div><div class="dash-topo-col-list" data-topo-col="devices">${devicesHtml}</div></div>`
+    + `<div class="dash-topo-col"><div class="dash-topo-col-head" data-key="head:hubs"><span>${escapeHtml(hubColTitle)}</span><span>${partCount(graph.counts.hubs, graph.totals.hubs)}</span></div><div class="dash-topo-col-list" data-topo-col="hubs">${hubsHtml || ghostHub}</div></div>`
+    + `<div class="dash-topo-col"><div class="dash-topo-col-head" data-key="head:endpoints"><span>${escapeHtml(endColTitle)}</span><span>${escapeHtml(endColCount)}</span></div>`
+    + `<div class="dash-topo-col-list" data-topo-col="endpoints">${endsHtml || ghostEndpoint}${topologyMoreHtml(graph, summary ? Math.max(0, summary.conversations - shownConversations) : undefined)}</div></div>`
+    + (branched ? `<div class="dash-topo-col dash-topo-col--subagents"><div class="dash-topo-col-head" data-key="head:subagents"><span>${escapeHtml(t('dashboard.topology.colSubagents'))}</span><span>${graph.counts.subagents}</span></div><div class="dash-topo-col-list" data-topo-col="subagents">${branchesHtml}</div></div>` : '')
     + `</div>`, () => {
     if (!existingCanvas || revealed) return;
     // Start from where the cards are drawn now, then drop any slide still in
     // flight so the new one measures untransformed targets.
+    topologyMotion.dropLeaving();
     motionSnapshot = captureListSnapshot(els.topology, TOPOLOGY_NODE_SELECTOR, topologyNodeKey);
+    sizes = topologyMotion.capture();
     for (const animation of topologyNodeMotions(els.topology)) {
       if (animation.effect?.getKeyframes?.().some((frame) => frame.transform)) animation.cancel();
     }
   });
 
-  if (changed) applySwatchColors(els.topology);
+  if (changed) {
+    applySwatchColors(els.topology);
+    layoutTopologyBranches(els.topology);
+  }
+  if (sizes) {
+    topologyMotion.play(sizes);
+    layoutTopologyBranches(els.topology);
+  }
   if (motionSnapshot?.rowTops?.size) {
-    animateListSnapshot(els.topology, TOPOLOGY_NODE_SELECTOR, topologyNodeKey, null, motionSnapshot);
+    animateListSnapshot(els.topology, TOPOLOGY_NODE_SELECTOR, topologyNodeKey, null, motionSnapshot, {
+      // New cards follow the fold card down instead of showing through it.
+      staggerMs: 24, perColumn: true, enterDelay: topologyMotionApi.ENTER_DELAY, move: topologyMotionApi.GLIDE
+    });
   }
   const canvas = els.topology.querySelector('.dash-topo-canvas');
   if ((changed || revealed) && canvas && !prefersReducedMotion()) syncTopologyAnimationClock(canvas);
   if (canvas && canvas !== existingCanvas && typeof ResizeObserver === 'function') {
     topologyResizeObserver?.disconnect();
     topologyResizeObserver = new ResizeObserver(() => {
-      if (state.stageView === 'flow' && state.overview?.topology) {
-        syncTopologyScrollFades(canvas);
-        layoutTopologyLinks(state.overview.topology);
-      }
+      if (state.stageView === 'flow' && state.flowView) layoutTopologyLinks(state.flowView);
     });
     topologyResizeObserver.observe(canvas);
   }
@@ -3053,11 +3186,12 @@ function renderTopology(overview, revealed = false, cardRateSamples = {}) {
   if (topologyLayoutFrame) cancelAnimationFrame(topologyLayoutFrame);
   const layoutFrame = () => {
     topologyLayoutFrame = 0;
-    syncTopologyScrollFades(canvas);
+    if (state.stageView !== 'flow') return;
     layoutTopologyLinks(graph);
     // Ports are measured with their card's transform, so re-laying out each
     // frame keeps the links attached while the cards slide.
-    if (canvas?.isConnected && topologyNodeMotions(canvas).some((animation) => animation.playState === 'running')) {
+    if (canvas?.isConnected && (topologyMotion.isRunning()
+      || topologyNodeMotions(canvas).some((animation) => animation.playState === 'running'))) {
       topologyLayoutFrame = requestAnimationFrame(layoutFrame);
     }
   };
@@ -3193,10 +3327,44 @@ function setHeatmapMarkup(markup) {
 }
 
 function renderActivity(overview, cardRateSamples) {
+  const velocity = state.settings.dashboardShowVelocity !== false;
+  const quotas = state.settings.dashboardShowQuotas !== false;
+  const previous = els.activityCol?.dataset.stage;
+  const updating = previous && lastRenderedTab === 'activity';
+  // Stacked cards fold away with their row gap. Side-by-side cards resize
+  // together, so measure the entire row when its column count changes.
+  const stacked = window.matchMedia('(max-width: 960px)').matches;
+  const layout = [stacked ? els.heroBand.firstElementChild : els.heroBand, els.cards, ...els.lowerCards];
+  const hadQuotas = !els.visualBand.classList.contains('dash-band-single');
+  if (stacked && quotas && hadQuotas) layout.push(els.quotasCard);
+  if (!stacked && quotas !== hadQuotas) layout.push(els.visualBand);
+  const settle = updating ? heightMotion.capture(...layout) : null;
+  const fold = { animate: stacked && Boolean(settle), timing: heightMotion.timing };
+  window.TokenMonitorSubscriptionUi.reveal(els.velocity, velocity, fold);
+  window.TokenMonitorSubscriptionUi.reveal(els.quotasCard, quotas, fold);
+  els.heroBand.classList.toggle('dash-band-single', !velocity);
+  els.visualBand.classList.toggle('dash-band-single', !quotas);
+
+  topologyMotion ??= topologyMotionApi.create({
+    root: els.topology, frame: els.activityCol,
+    enabled: () => !prefersReducedMotion() && !document.hidden && state.motion !== 'none'
+  });
+  const switching = updating && previous !== state.stageView;
+  const height = switching ? topologyMotion.captureHeight() : 0;
+  renderActivityStage(overview, cardRateSamples);
+  if (height) topologyMotion.playHeight(height);
+  // Live Flow measures its own cards before their individual animations start.
+  else if (updating && state.stageView !== 'flow') topologyMotion.reconcileHeight();
+  renderActivitySummary(overview);
+  settle?.();
+}
+
+function renderActivityStage(overview, cardRateSamples) {
   const isFlow = state.stageView === 'flow';
   const flowRevealed = isFlow && (lastRenderedTab === 'trends' || Boolean(els.topology?.classList.contains('hidden')));
   els.activityCol?.setAttribute('data-stage', state.stageView);
   els.topology?.classList.toggle('hidden', !isFlow);
+  if (!isFlow) renderTopologyToggle(null);
   els.heatmapMetricControl?.classList.toggle('hidden', isFlow);
 
   if (els.stageTitle) {
@@ -3391,7 +3559,9 @@ function renderActivity(overview, cardRateSamples) {
       animateHeatmapEntry();
     }
   }
+}
 
+function renderActivitySummary(overview) {
   const summary = overview?.scopedHistory?.summary || {};
   const cards = charts.statsCards(summary);
   const LABELS = {
@@ -3689,6 +3859,7 @@ function drawerGroupMembers(session) {
     const title = row.title !== session.projectLabel && row.title;
     const metadata = [
       !commonDay && days[index],
+      row.deviceName !== rows[0].deviceName && row.deviceName,
       row.projectLabel !== session.projectLabel && row.projectLabel,
       !commonModel && model(row)
     ].filter(label => label && label !== title);
@@ -4681,6 +4852,7 @@ function getDashboardSubscriptions() {
     // The spend chart draws with the Trends chart's builders and moves the way
     // it does between ranges; the tooltip is the Dashboard's own.
     charts,
+    heightMotion,
     chartMotion: {
       patch: patchDashboardMarkup,
       capture: captureGeometry,
@@ -4782,6 +4954,9 @@ function renderRecap() {
     vendorColor: (id) => (Object.hasOwn(charts.clientColors, id) ? charts.clientColors[id] : charts.clientColors.default),
     copyImage: window.tokenMonitor.dashboard?.copyImage,
     saveImage: window.tokenMonitor.dashboard?.saveImage,
+    saveVideo: window.tokenMonitor.dashboard?.saveVideo,
+    cancelVideo: window.tokenMonitor.dashboard?.cancelVideo,
+    onVideoProgress: window.tokenMonitor.dashboard?.onVideoProgress,
     reduceMotion: prefersReducedMotion
   });
   const { effectiveDeviceId, history } = scopedRecapHistory();
@@ -4829,6 +5004,9 @@ function renderRecap() {
     values,
     yearNotes: storedRecapYearNotes()[recapNotesKey(effectiveDeviceId)],
     locale: state.locale,
+    currency: state.currency,
+    currencyRates: state.settings?.currencyRatesEffective || null,
+    compactTokenUnits: effectiveCompactTokenUnits(),
     formatKey: `${state.currency}:${effectiveCompactTokenUnits()}`,
     lookKey: JSON.stringify([themePresetsApi.themePalette(state.settings, paletteKey), state.settings?.vendorColors, state.settings?.textSize, document.documentElement.style.getPropertyValue('--display-font')])
   });
@@ -4867,7 +5045,7 @@ function renderNow() {
     syncedPagesLoaded: isSyncedSessionPagesLoaded(),
     sessionsPending: hasPendingSyncedOwnership(),
     rateMode: state.rateMode,
-    topology: { workspaceFlowOffsets: state.workspaceFlowOffsets },
+    topology: { workspaceFlowOffsets: state.workspaceFlowOffsets, endedPlaces: state.overview?.topology?.endedPlaces },
     sessionLabels: {
       subagent: t('sessions.subagent'),
       subagentCount: (count) => t('sessions.subagentCount', { count }),
@@ -4914,12 +5092,18 @@ function renderNow() {
   els.trendsPane.classList.toggle('hidden', state.tab !== 'trends');
   els.activityPane.classList.toggle('hidden', state.tab !== 'activity');
   els.subscriptionsPane?.classList.toggle('hidden', state.tab !== 'subscriptions');
+  const systemOpen = state.tab === 'system';
+  const systemRateSamples = systemOpen && desktopLiveRates
+    ? Object.fromEntries(Object.entries(desktopLiveRates.devices).map(([id, { sample }]) => [id, sample]))
+    : cardRateSamples;
+  globalThis.SystemMonitor?.dashboard(systemOpen, state.selectedDeviceId, overview?.fleet?.machines || [],
+    systemRateSamples, effectiveCompactTokenUnits());
   els.recapPane?.classList.toggle('hidden', state.tab !== 'recap');
   els.leaderboardPane?.classList.toggle('hidden', state.tab !== 'leaderboard');
   if (state.tab !== 'leaderboard') dashboardLeaderboard?.hide();
   dashboardPlugins?.sync();
   if (els.periodSelect) {
-    const periodOff = ['subscriptions', 'recap', 'leaderboard'].includes(state.tab);
+    const periodOff = ['subscriptions', 'system', 'recap', 'leaderboard'].includes(state.tab);
     els.periodSelect.classList.toggle('is-off', periodOff);
     els.periodSelect.inert = periodOff;
   }
@@ -4943,6 +5127,7 @@ function renderNow() {
     if (typeof recapController !== 'undefined') recapController?.setActive?.(false);
     heatmapMotionGeneration += 1;
     els.heatmap.classList.remove('is-motion-pending');
+    const settle = lastRenderedTab === 'trends' ? heightMotion.capture(els.chart.parentElement) : null;
     const history = trendHistory();
     const selection = state.trendSelection[state.stackBy];
     renderTrendFilter(history);
@@ -4954,6 +5139,7 @@ function renderNow() {
       ? overview.dailyLedger
       : modelApi.buildDailyLedger(projected, state.stackBy);
     renderDailyLedger({ dailyLedger }, state.stackBy, selection);
+    settle?.();
   } else if (state.tab === 'recap') {
     heatmapMotionGeneration += 1;
     els.heatmap.classList.remove('is-motion-pending');
@@ -5012,8 +5198,8 @@ function handleDashboardVisibilityChange() {
     dashboardRenderScheduler.flush();
     scheduleDashboardRefresh();
     if (typeof scheduleRateExpiry === 'function') scheduleRateExpiry();
-    if (typeof state !== 'undefined' && state.stageView === 'flow' && state.overview?.topology) {
-      layoutTopologyLinks(state.overview.topology);
+    if (typeof state !== 'undefined' && state.stageView === 'flow' && state.flowView) {
+      layoutTopologyLinks(state.flowView);
     }
     if (typeof recapController !== 'undefined') recapController?.setActive?.(typeof state !== 'undefined' && state.tab === 'recap');
     return;
@@ -5542,6 +5728,21 @@ async function refreshAfterAccountingRollover() {
   if (!document.hidden && state.overview?.fleet?.accountingExpired) await refresh();
 }
 
+async function syncSystemTab() {
+  const tab = document.getElementById('systemTab');
+  if (state.settings?.systemMonitorEnabled !== true) {
+    tab.classList.add('hidden');
+    window.SystemMonitor?.stop();
+    if (state.tab === 'system') openTab('activity');
+  } else {
+    await import('../systemMonitor/load.mjs');
+    if (!state.settings.systemMonitorEnabled) return;
+    window.SystemMonitor.start();
+    tab.classList.remove('hidden');
+  }
+  syncSegIndicator(els.tabsContainer);
+}
+
 async function boot() {
   const materialPush = window.tokenMonitor.onNativeMaterialState;
   if (typeof materialPush === 'function') {
@@ -5569,6 +5770,7 @@ async function boot() {
   const settings = { ...initialSettings, ...state.settings };
   state.locale = i18n.resolveLocale(settings.locale || settings.language, navigator.languages);
   state.settings = settings;
+  if (settings.systemMonitorEnabled === true) await syncSystemTab();
   state.currency = settings.currency || 'USD';
   state.compactTokenUnits = compactTokenApi.normalizeCompactTokenUnits(settings.compactTokenUnits);
   if (settings.currencyRatesEffective && window.TokenMonitorCurrency?.configureRates) {
@@ -5610,6 +5812,7 @@ window.tokenMonitor.onSettingsPush?.((next) => {
   const prevHubMode = previousSettings?.hubMode;
   const prevHubUrl = previousSettings?.hubUrl;
   state.settings = { ...(state.settings || {}), ...next };
+  if (previousSettings?.systemMonitorEnabled !== state.settings.systemMonitorEnabled) void syncSystemTab();
   const destinationChanged = ('hubMode' in next && next.hubMode !== prevHubMode)
     || (state.settings.hubMode === 'client' && 'hubUrl' in next && next.hubUrl !== prevHubUrl);
   if (destinationChanged) {
@@ -5884,6 +6087,16 @@ document.addEventListener('pointerdown', (ev) => {
 });
 
 els.stage?.addEventListener('scroll', hideTooltip, { passive: true });
+
+window.tokenMonitor.onSystemMetric?.(async metric => {
+  if (!state.settings?.systemMonitorEnabled) return;
+  if (!globalThis.SystemMonitor?.active) await syncSystemTab();
+  if (!globalThis.SystemMonitor?.active) return;
+  closeDrawer({ restoreFocus: false });
+  state.selectedDeviceId = 'all';
+  globalThis.SystemMonitor.focus(metric, state.settings?.deviceId);
+  openTab('system');
+});
 
 document.getElementById('recapTab')?.addEventListener('pointerdown', () => {
   if (!recapController) recapViewApi?.prime();
@@ -6260,6 +6473,28 @@ function previewTopologyNode(ev) {
   }, 350);
 }
 
+// Idle sessions unfold a batch at a time; opening the flow for running ones adds none.
+const TOPOLOGY_IDLE_BATCH = 12;
+
+function handleTopologyMore(more) {
+  const action = more.dataset.topoMore;
+  if (action === 'finished') {
+    // The parent's details list every subagent, however many have finished.
+    const parent = state.flowView?.endpoints.find((ep) => `more:${ep.id}` === more.dataset.topoId);
+    if (parent?.raw) openDrawer({ kind: 'session', session: parent.raw });
+    return;
+  }
+  if (action === 'list') {
+    if (state.workMode !== 'sessions') els.workModeBtns.find((b) => b.dataset.work === 'sessions')?.click();
+    els.workPanel?.closest('.dash-work-col')?.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    return;
+  }
+  state.flowOpen = action !== 'less';
+  if (action !== 'open') state.flowIdleLimit = action === 'less' ? 0 : state.flowIdleLimit + TOPOLOGY_IDLE_BATCH;
+  state.motion = 'update';
+  render();
+}
+
 function leaveTopologyNode(ev) {
   const left = ev.target.closest('.topo-node[data-topo-kind]');
   const entered = ev.relatedTarget?.closest?.('.topo-node[data-topo-kind]');
@@ -6297,23 +6532,17 @@ els.velocityModels?.addEventListener('pointerleave', () => {
   if (activeHover?.kind === 'velocity') hideTooltip();
 });
 
-els.topology?.addEventListener('scroll', (ev) => {
-  if (!ev.target?.classList?.contains('dash-topo-col-scroll')) return;
-  const canvas = els.topology.querySelector('.dash-topo-canvas');
-  syncTopologyScrollFades(canvas);
-  if (activeHover?.kind === 'topo') hideTooltip();
-  if (topologyScrollFrame) return;
-  topologyScrollFrame = requestAnimationFrame(() => {
-    topologyScrollFrame = 0;
-    if (state.stageView === 'flow' && state.overview?.topology) {
-      layoutTopologyLinks(state.overview.topology);
-    }
-  });
-}, { capture: true, passive: true });
-
+els.topologyToggle?.addEventListener('click', () => handleTopologyMore(els.topologyToggle));
 els.topology?.addEventListener('click', (ev) => {
+  const more = ev.target.closest('[data-topo-more]');
+  if (more) {
+    clearTopologyFocus();
+    if (activeHover?.kind === 'topo') hideTooltip();
+    handleTopologyMore(more);
+    return;
+  }
   const node = ev.target.closest('.topo-node[data-topo-kind]');
-  const graph = state.overview?.topology;
+  const graph = state.flowView;
   if (!node || !graph) return;
   clearTopologyFocus();
   if (activeHover?.kind === 'topo') hideTooltip();
@@ -6344,6 +6573,17 @@ els.topology?.addEventListener('click', (ev) => {
     if (!ep?.raw) return;
     if (graph.mode === 'sessions') openDrawer({ kind: 'session', session: ep.raw });
     else openDrawer({ kind: 'model', item: ep.raw });
+    return;
+  }
+  if (kind === 'subagent') {
+    const sub = graph.subagents.find((item) => item.id === id);
+    const parent = graph.endpoints.find((item) => item.id === sub?.parentId);
+    if (!sub?.raw || !parent?.raw) return;
+    // Open it as a member of its parent, so Back leads to the whole group.
+    openDrawer({
+      kind: 'session', session: sub.raw, returnToGroup: parent.raw, groupScrollTop: 0,
+      memberIndex: parent.raw.groupRows.indexOf(sub.raw)
+    });
   }
 });
 els.topology?.addEventListener('keydown', handleKeyboardClick);

@@ -1078,6 +1078,23 @@ for (const side of ['left', 'right']) {
   });
 }
 
+for (const compact of [false, true]) {
+  test(`system rings use quota cell geometry alongside text stats (compact=${compact})`, t => {
+    const area = { x: 0, y: 0, width: 1200, height: compact ? 260 : 800 };
+    const fixture = createFixture({ displays: [{ id: 1, scaleFactor: 1, bounds: area, workArea: area }] });
+    t.after(() => fixture.controller.stop());
+    fixture.controller.setCells([
+      { id: 'codex', kind: 'provider', label: 'Codex', remainingPercent: 70 },
+      { id: 'stat:sysCpu', kind: 'stat', metric: 'sysCpu' },
+      { id: 'stat:sysFleet', kind: 'stat', metric: 'sysFleet' },
+      { id: 'stat:today', kind: 'stat', metric: 'today' }
+    ]);
+    const { cellLayout } = sentPayload(fixture.windowFor('rail'), 'rail');
+    assert.equal(cellLayout.compact, compact);
+    assert.deepEqual(cellLayout.heights, compact ? [54, 54, 48, 48] : [70, 70, 56, 56]);
+  });
+}
+
 test('a larger dock that would not fit the display zooms to the size it is drawn at', (t) => {
   const fixture = createFixture({
     settings: { edgeDockSize: 'large' },
