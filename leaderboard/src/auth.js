@@ -100,7 +100,7 @@ export async function signOut(request, db) {
   return { signedOut: true };
 }
 
-async function startUsing(db, { hash, account_id: id, choice }, now) {
+export async function startUsing(db, { hash, account_id: id, choice }, now) {
   const devices = JSON.parse(choice);
   if (!onlyDeviceChoices(devices)) throw new HttpError(401, 'signed_out');
   try {

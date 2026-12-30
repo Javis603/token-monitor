@@ -71,11 +71,6 @@ function writeRanking(db, period, sort, now, entries, writes) {
       tokens += row.tokens;
       cost += row.cost;
     }
-    // The first page is served most often. Keep its small projection in the
-    // same write as the full part. Identity and visibility stay in accounts.
-    if (start === 0 && n > PAGE) {
-      data.front = Object.fromEntries(Object.entries(data).map(([key, values]) => [key, values.slice(0, PAGE)]));
-    }
     writes.push(putBoard(db, `${period}:${start}`, sort, now, data, tokens, cost));
   }
   // Only discard parts left over from a longer ranking, even if rebuilt at the same time.
@@ -323,8 +318,8 @@ export function removeFromBoards(db, id) {
           ELSE first_id END
       WHERE first_id = (SELECT max(first_id) FROM rank_index WHERE first_id <= ?1)`).bind(id),
     db.prepare("DELETE FROM rank_index WHERE first_id = ? AND ranks = jsonb('{}')").bind(id),
-    // Discard the projection along with any edit to its part. Readers can
-    // slice the full part until the next scheduled publication.
+    // Existing publications can still have the old first-page projection.
+    // Drop it on removal so a rollback cannot serve the withdrawn rank.
     db.prepare(`UPDATE boards SET people = people - 1,
         tokens = tokens - json_extract(data, '$.t[' || found.place || ']'),
         cost = cost - json_extract(data, '$.c[' || found.place || ']'),

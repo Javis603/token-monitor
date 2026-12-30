@@ -24,13 +24,17 @@ test('the upgrade authenticates without activating a pending key or forwarding i
   assert.equal(forwarded.headers.has('authorization'), false);
   const { sha256 } = await load('http.js');
   assert.equal(forwarded.headers.get('x-key-hash'), await sha256(key));
+  assert.equal(forwarded.headers.get('x-account'), '');
   assert.equal(forwarded.headers.get('x-network'), await sha256('192.0.2.4'));
   assert.equal(forwarded.headers.has('cf-connecting-ip'), false);
   const spoofed = await worker.fetch(new Request(ORIGIN + '/v1/me', {
-    headers: { 'x-key-hash': await sha256(key) }
+    headers: { 'x-key-hash': await sha256(key), 'x-account': '1' }
   }), service.env);
   assert.equal(spoofed.status, 401);
   assert.ok((await service.db.prepare('SELECT choice FROM keys').first()).choice);
+  assert.equal((await service.call('GET', '/v1/me', { key })).status, 200);
+  assert.equal((await upgrade(key)).status, 200);
+  assert.equal(forwarded.headers.get('x-account'), '1');
   service.env.LIMITER.limit = async () => ({ success: false });
   assert.equal((await upgrade(key)).status, 429);
 });
@@ -47,17 +51,22 @@ test('a session uses the HTTP upload, account, revocation and rate-limit rules o
   const send = async body => {
     let reply;
     await session.webSocketMessage({
-      readyState: 1, deserializeAttachment: () => ({ network, hash }),
+      readyState: 1, deserializeAttachment: () => ({ network, hash, account_id: 1 }),
       close(code) { closed = code; },
       send(value) { reply = JSON.parse(value); }
     }, body ? 'usage ' + JSON.stringify(body) : 'me');
     return { ...reply, data: JSON.parse(reply.text) };
   };
-  const uploaded = await send({
+  const body = {
     offset: 480, sources: [{ id: device('a'), days: [day('2026-12-23', { codex: 1000 }, { 'gpt-6.1-sol': 1000 })] }]
-  });
+  };
+  const before = service.db.roundTrips;
+  const uploaded = await send(body);
   assert.equal(uploaded.data.changedDays, 1);
-  assert.deepEqual((await send()).data, (await service.call('GET', '/v1/me', { key })).body);
+  assert.equal(service.db.roundTrips - before, 2, 'one validated read and one write');
+  const me = await send();
+  assert.equal(service.db.roundTrips - before, 3, 'account and current key are read together');
+  assert.deepEqual(me.data, (await service.call('GET', '/v1/me', { key })).body);
   service.env.LIMITER = { limit: async ({ key }) => ({ success: key !== network }) };
   const limited = await send();
   assert.equal(limited.status, 429);
@@ -66,6 +75,27 @@ test('a session uses the HTTP upload, account, revocation and rate-limit rules o
   await service.call('DELETE', '/v1/token', { key });
   assert.equal((await send()).status, 401);
   assert.equal(closed, 1008);
+  const written = service.db.written.rows;
+  assert.equal((await send(body)).status, 401);
+  assert.equal(service.db.written.rows, written);
+});
+
+test('a socket without an active account still applies a pending choice on first private use', async t => {
+  const { DesktopSessions } = await load('index.js');
+  const { sha256 } = await load('http.js');
+  const service = await createService(t);
+  const key = await service.token(1, 'Ann', device('a'));
+  const hash = await sha256(key);
+  const session = new DesktopSessions({}, service.env);
+  let reply;
+  const socket = {
+    readyState: 1, deserializeAttachment: () => ({ network: 'net', hash }),
+    send(value) { reply = JSON.parse(value); }
+  };
+  await session.webSocketMessage(socket, 'me');
+  assert.equal(reply.status, 200);
+  assert.equal((await service.db.prepare('SELECT choice FROM keys').first()).choice, '');
+  assert.deepEqual(JSON.parse(reply.text), (await service.call('GET', '/v1/me', { key })).body);
 });
 
 test('only ranking paths are allowed alongside private account checks and uploads', async () => {

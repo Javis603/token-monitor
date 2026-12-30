@@ -1,6 +1,6 @@
 import { profilePage } from './profilePage.js';
-import { handleMe } from './account.js';
-import { accountPage, exchangeCode, gitHubCallback, joinedPage, loginPage, requireKey, signOut, webSignIn } from './auth.js';
+import { changeMe, readMe } from './account.js';
+import { accountPage, exchangeCode, gitHubCallback, joinedPage, loginPage, requireKey, signOut, startUsing, webSignIn } from './auth.js';
 import { BOARD_FORMAT, PUBLIC_TAG, rebuildBoards } from './boards.js';
 import { deskPage } from './desk.js';
 import { HttpError, bearer, errorResponse, json, networkOf, sha256 } from './http.js';
@@ -36,7 +36,22 @@ function publicCache(started, builtAt, interval = 60_000, toolsBuiltAt) {
 // The daily one of the two schedules in wrangler.toml.
 const PRICE_CRON = '40 19 * * *';
 
-const signedIn = (handler) => async (call) => json(200, await handler(call, await requireKey(call.request, call.env.LEADERBOARD, call.now, call.sessionHash)));
+const signedIn = (handler) => async (call) => {
+  const { request, env, now, connection } = call;
+  // An active socket knows which account to look up, not whether it still
+  // has access. Uploads check the hash again in their own D1 read.
+  const key = connection?.account_id ? connection : await requireKey(request, env.LEADERBOARD, now, connection?.hash);
+  return json(200, await handler(call, key));
+};
+const updateAccount = signedIn(({ request, env, ctx }, key) => changeMe(request, env, ctx, key));
+
+async function myAccount(call) {
+  const { request, env, now, connection } = call;
+  if (request.method !== 'GET') return updateAccount(call);
+  const hash = connection?.hash ?? await sha256(bearer(request));
+  return json(200, await readMe(env.LEADERBOARD, hash, key => startUsing(env.LEADERBOARD, key, now)));
+}
+
 const publicRead = (handler) => async ({ url, env, now, part }) => {
   const result = await handler(url, env.LEADERBOARD, now, part);
   // Two readers can return on either side of a rebuild in the same minute.
@@ -68,7 +83,7 @@ const ROUTES = [
   [/^\/v1\/token$/, 'POST DELETE', async ({ request, env, now }) => json(200, request.method === 'POST'
     ? await exchangeCode(request, env, now)
     : await signOut(request, env.LEADERBOARD))],
-  [/^\/v1\/me$/, 'GET PATCH DELETE', signedIn(({ request, env, ctx }, key) => handleMe(request, env, ctx, key))],
+  [/^\/v1\/me$/, 'GET PATCH DELETE', myAccount],
   [/^\/v1\/board$/, 'GET', publicRead(getBoard)],
   [/^\/v1\/people$/, 'GET', publicRead(getPeople)],
   [/^\/v1\/profiles\/([1-9]\d*)$/, 'GET', publicRead((_url, db, now, part) => getPerson(accountId(part), db, now))],
@@ -81,7 +96,7 @@ const ROUTES = [
   })]
 ];
 
-async function route(request, env, ctx, now, network, sessionHash) {
+async function route(request, env, ctx, now, network, connection) {
   if (request.method === 'OPTIONS') return json(200, {});
   const url = new URL(request.url);
   if (env.SITE_URL && url.origin === new URL(env.SITE_URL).origin) {
@@ -90,16 +105,16 @@ async function route(request, env, ctx, now, network, sessionHash) {
   }
   if (url.pathname === '/v1/session' && request.method === 'GET' && env.SESSIONS
     && request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
-    // An upgrade must not activate a pending device choice. Only private
-    // operations use requireKey, which also checks for revocation on every call.
+    // Leave a pending key on the normal first-use path. Opening a socket
+    // must not activate a device or apply its choices.
     const key = bearer(request);
     if (!key || key.length > 256) throw new HttpError(401, 'signed_out');
     const hash = await sha256(key);
-    const owner = await env.LEADERBOARD.prepare('SELECT account_id FROM keys WHERE hash = ?').bind(hash).first();
+    const owner = await env.LEADERBOARD.prepare("SELECT account_id, choice = '' AS active FROM keys WHERE hash = ?").bind(hash).first();
     if (!owner) throw new HttpError(401, 'signed_out');
     const session = env.SESSIONS.getByName(String(owner.account_id), { locationHint: 'apac' });
     return session.fetch('https://desktop.invalid/', {
-      headers: { upgrade: 'websocket', 'x-key-hash': hash, 'x-network': network }
+      headers: { upgrade: 'websocket', 'x-key-hash': hash, 'x-network': network, 'x-account': owner.active ? String(owner.account_id) : '' }
     });
   }
   // Non-website handlers (including sign-in) continue to handle HEAD as GET.
@@ -109,7 +124,7 @@ async function route(request, env, ctx, now, network, sessionHash) {
   if (!methods.split(' ').includes(request.method)) {
     throw new HttpError(405, 'method_not_allowed', { allow: methods.replace('GET', 'GET HEAD').replaceAll(' ', ', ') });
   }
-  return handle({ request, env, ctx, now, url, sessionHash, part: address.exec(url.pathname)[1] });
+  return handle({ request, env, ctx, now, url, connection, part: address.exec(url.pathname)[1] });
 }
 
 async function answer(request, env, ctx, connection) {
@@ -119,7 +134,7 @@ async function answer(request, env, ctx, connection) {
     if (env.LIMITER && !(await env.LIMITER.limit({ key: network })).success) {
       throw new HttpError(429, 'too_often', { retryAfter: 60 });
     }
-    return await route(request, env, ctx, Date.now(), network, connection?.hash);
+    return await route(request, env, ctx, Date.now(), network, connection);
   } catch (error) {
     return errorResponse(error);
   }
@@ -138,7 +153,10 @@ export class DesktopSessions {
   fetch(request) {
     const [client, server] = Object.values(new globalThis.WebSocketPair());
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ hash: request.headers.get('x-key-hash'), network: request.headers.get('x-network') });
+    server.serializeAttachment({
+      hash: request.headers.get('x-key-hash'), network: request.headers.get('x-network'),
+      account_id: Number(request.headers.get('x-account'))
+    });
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -150,8 +168,8 @@ export class DesktopSessions {
     if (!publicRead && frame !== 'me' && !upload) return socket.close(1008, 'invalid operation');
     const path = publicRead ? frame : upload ? '/v1/usage' : '/v1/me';
     const request = new Request('https://desktop.invalid' + path, upload ? { method: 'POST', body: frame.slice(6) } : undefined);
-    const { network, hash } = socket.deserializeAttachment();
-    const response = await answer(request, this.env, this.ctx, publicRead ? { network } : { network, hash });
+    const connection = socket.deserializeAttachment();
+    const response = await answer(request, this.env, this.ctx, publicRead ? { network: connection.network } : connection);
     const text = await response.text();
     if (socket.readyState !== 1) return;
     socket.send(JSON.stringify({
