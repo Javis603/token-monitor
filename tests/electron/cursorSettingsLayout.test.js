@@ -1405,6 +1405,7 @@ test('Cline account form keeps sign-in precedence, accessible input, and allowli
       process: { env: {} },
       isAllowedVerificationUrl: () => false,
       isAllowedCodexLoginUrl: () => false,
+      isAllowedAntigravityLoginUrl: () => false,
       limitProviderUrlAllowed: require('../../src/shared/limits/accounts').limitProviderUrlAllowed,
       STATUS_PAGE_HOSTS: new Set()
     }

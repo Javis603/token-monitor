@@ -658,17 +658,17 @@ function defaultLimitProviders() {
 
 const { createAntigravityAccountService } = require('./providers/antigravity/accountService');
 const { createAntigravityCliAccountService } = require('./providers/antigravity/cliAccountService');
-const { loginWithAgy, prepareCliHomes } = require('./providers/antigravity/cliLogin');
-const cliHomePrefix = gotLock ? prepareCliHomes(app.getPath('userData')) : undefined;
+const { createCliHomes } = require('./providers/antigravity/cliHomes');
+const { isAllowedAntigravityLoginUrl, loginWithAgy } = require('./providers/antigravity/cliLogin');
+const antigravityCliHomes = createCliHomes(path.join(app.getPath('userData'), 'managed-antigravity-homes'));
+if (gotLock) antigravityCliHomes.removeAbandoned();
 let antigravityAccountsOwner;
 let antigravityCliAccountsOwner;
 function antigravityCliAccountService() {
   return antigravityCliAccountsOwner ||= createAntigravityCliAccountService({
-    cliHomePrefix,
-    getCredentialStore: ensureCredentialStore,
-    storage: require('electron').safeStorage,
-    login: async signal => loginWithAgy(signal, {
-      cliHomePrefix,
+    homes: antigravityCliHomes,
+    login: async (signal, onUrl) => loginWithAgy(signal, {
+      homes: antigravityCliHomes, onUrl,
       env: await resolveLimitsCliEnv(process.env, signal)
     }),
     readEmail: signal => require('../shared/providers/antigravity/cliQuota').readAntigravityCliEmail({ resolveLimitsCliEnv, signal })
@@ -6919,7 +6919,7 @@ function isAllowedExternalUrl(value) {
   if (parsed.protocol !== 'https:') return false;
   const enterpriseHost = settings?.copilotEnterpriseHost || process.env.COPILOT_ENTERPRISE_HOST || process.env.GITHUB_ENTERPRISE_HOST || '';
   if (isAllowedVerificationUrl(value, enterpriseHost)) return true;
-  if (isAllowedCodexLoginUrl(value)) return true;
+  if (isAllowedCodexLoginUrl(value) || isAllowedAntigravityLoginUrl(value)) return true;
   if (parsed.hostname === 'github.com' && parsed.pathname.startsWith('/junhoyeo/tokscale')) return true;
   if (parsed.hostname === 'www.npmjs.com' && parsed.pathname.startsWith('/package/@tokscale/')) return true;
   if (parsed.hostname === 'github.com' && parsed.pathname.startsWith('/Javis603/token-monitor')) return true;

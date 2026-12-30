@@ -65,7 +65,7 @@ function harness(provider, overrides = {}, context = {}, localReadings = []) {
   owner = require(path.join(renderer, `limits/providerOwners/${provider}`)).create(host);
   const render = { codex: 'renderCodexAccounts', claude: 'renderClaudeWebAccounts', cursor: 'renderCursorStatus', antigravity: 'renderAntigravityStatus',
     mimo: 'renderMimoStatus', workbuddy: 'renderWorkbuddyStatus', minimax: 'renderMinimaxApiKeys', opencode: 'renderOpenCodeProfiles', thirdparty: 'renderThirdPartyProfiles' }[provider];
-  return { document, nodes, owner, api, calls, settings, bridge: host.window.tokenMonitor,
+  return { document, host, nodes, owner, api, calls, settings, bridge: host.window.tokenMonitor,
     async render() { await owner[render](); await flush(); },
     add: () => document.root.querySelector('.slot-add'), setActiveAccount: account => { activeAccount = account; } };
 }
@@ -405,6 +405,40 @@ test('Antigravity reloads the saved list after a CLI sign-in was only partly app
     assert.equal(h.owner.state.antigravityAccountError, message);
     assert.deepEqual(h.owner.cli.accounts, [saved]);
   }
+});
+
+test('Antigravity offers the CLI sign-in address only while that sign-in runs', async () => {
+  let finish;
+  let send;
+  const h = harness('antigravity', {
+    onCliLoginUrl: callback => { send = callback; },
+    addCliAccount: () => new Promise(resolve => { finish = resolve; })
+  });
+  const opened = [];
+  const copied = [];
+  h.bridge.openExternal = async url => { opened.push(url); return { ok: false }; };
+  h.host.copyToClipboard = url => copied.push(url);
+  h.owner.setup();
+  await flush();
+  const actions = h.nodes.antigravityLoginUrlActions;
+  const hidden = () => actions.classList.contains('hidden');
+  send('stale');
+  h.owner.renderAntigravityStatus();
+  assert.equal(hidden(), true);
+  const pending = h.add().click();
+  await flush();
+  assert.equal(hidden(), true);
+  send('https://accounts.google.com/o/oauth2/auth?fixture');
+  assert.equal(hidden(), false);
+  await h.nodes.antigravityOpenLoginUrlButton.click();
+  h.nodes.antigravityCopyLoginUrlButton.click();
+  assert.deepEqual([opened, copied], [['https://accounts.google.com/o/oauth2/auth?fixture'], ['https://accounts.google.com/o/oauth2/auth?fixture']]);
+  assert.equal(h.owner.state.antigravityAccountError, 'settings.codex.openLoginUrlFailed');
+  finish({ ok: true, accounts: [], activeId: null });
+  await pending;
+  await flush();
+  assert.equal(hidden(), true);
+  assert.equal(h.owner.state.antigravityAccountError, '');
 });
 
 test('Antigravity cancels the running CLI login even after the quota mode changed', async () => {

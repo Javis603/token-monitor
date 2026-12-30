@@ -2,7 +2,7 @@
 'use strict';
 
 const { antigravityReadsCli, normalizeAntigravityQuotaSource } = require('../../../shared/providers/antigravity/quotaSource');
-const { accountId } = require('./cliAccountService');
+const { accountId } = require('./cliHomes');
 
 /** @typedef {ReturnType<typeof import('./cliAccountService').createAntigravityCliAccountService>} Service */
 /**
@@ -39,7 +39,10 @@ function registerCliAccounts({ ipcMain, getWindow, getService, getQuotaSource, g
   ipcMain.handle('antigravity:cliAccounts', (event, savedOnly) => service(event).state(savedOnly === true));
   ipcMain.handle('antigravity:addCliAccount', event => {
     const cli = service(event);
-    return quotaSource() === 'cli' ? cli.addAccount().then(refresh) : { ok: false, errorCode: 'sourceChanged' };
+    if (quotaSource() !== 'cli') return { ok: false, errorCode: 'sourceChanged' };
+    return cli.addAccount(url => {
+      if (!event.sender.isDestroyed()) event.sender.send('antigravity:cliLoginUrl', url);
+    }).then(refresh);
   });
   ipcMain.handle('antigravity:cancelCliLogin', event => service(event).cancelLogin());
   ipcMain.handle('antigravity:switchCliAccount', (event, id) => service(event).switchTo(id).then(refresh));

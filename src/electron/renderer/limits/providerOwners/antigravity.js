@@ -18,6 +18,7 @@
  let cliError = '';
  let cliStorageError = false;
  let cliSigningIn = false;
+ let cliLoginUrl = '';
  let cliRequest = 0;
  Object.defineProperty(state, 'settings', { get: host.getSettings });
  const isCliOnly = () => (state.settings?.antigravityQuotaSource || 'cli') === 'cli';
@@ -57,6 +58,7 @@ async function cliAction(pending, action) {
     }
     const errorKey = {
       cliNoLogin: 'settings.antigravity.cliNoLogin',
+      cliSignedOut: 'settings.limits.status.signInAgain',
       cliStoreUnavailable: 'settings.antigravity.cliStoreUnavailable',
       cliLoginChanged: 'settings.antigravity.cliLoginChanged',
       credentialStorageUnavailable: 'settings.antigravity.credentialStorageUnavailable'
@@ -91,6 +93,7 @@ function renderAntigravityStatus() {
     progress: statusMessage,
     progressText: state.antigravitySignInBusy ? t('settings.antigravity.loginStatus') : ''
   });
+  document.getElementById('antigravityLoginUrlActions')?.classList.toggle('hidden', !cliLoginUrl);
   addButton.classList.add('hidden');
   addButton.disabled = state.antigravitySignInBusy;
   addButton.textContent = t(state.antigravitySignInBusy
@@ -100,7 +103,7 @@ function renderAntigravityStatus() {
 
   if (!accountList) accountList = window.TokenMonitorLegacyAccountList.create({
       sourceLabel: account => t(['local-cli', 'saved-cli'].includes(account.source) ? 'settings.limits.sources.cli' : 'settings.limits.sources.oauth'),
-      editor: { retryAvailable: () => Boolean(state.antigravityAccountError), isOpen: () => state.antigravitySignInBusy || Boolean(state.antigravityAccountError), allowBusyCancel: true, nodes: ['antigravityLoginStatus', 'antigravityAccountErrorMessage', 'antigravityCancelLoginButton'], cancel: () => { if (state.antigravitySignInBusy) document.getElementById('antigravityCancelLoginButton')?.click(); else { state.antigravityAccountError = ''; renderAntigravityStatus(); } } },
+      editor: { retryAvailable: () => Boolean(state.antigravityAccountError), isOpen: () => state.antigravitySignInBusy || Boolean(state.antigravityAccountError), allowBusyCancel: true, nodes: ['antigravityLoginStatus', 'antigravityLoginUrlActions', 'antigravityAccountErrorMessage', 'antigravityCancelLoginButton'], cancel: () => { if (state.antigravitySignInBusy) document.getElementById('antigravityCancelLoginButton')?.click(); else { state.antigravityAccountError = ''; renderAntigravityStatus(); } } },
     document, provider: 'antigravity', label: host.providerLabel || 'Antigravity', add: startAntigravityLogin, container: listEl, t, bridge: window.tokenMonitor,
     getContext: host.getAccountContext, preserveScroll: host.preserveScroll,
     enabled: (account, value) => window.tokenMonitor.antigravity.setAccountEnabled(account.id, value),
@@ -188,7 +191,9 @@ async function startAntigravityLogin() {
     result = { ok: false, error: error.message };
   } finally {
     cliSigningIn = false;
+    cliLoginUrl = '';
     state.antigravitySignInBusy = false;
+    state.antigravityAccountError = '';
   }
   if (useCli && result?.ok) {
     cli = result;
@@ -214,7 +219,6 @@ async function startAntigravityLogin() {
       ? t(errorKeys[result.errorCode])
       : result?.error || t('settings.antigravity.loginFailed');
   } else if (result?.ok && !useCli) {
-    state.antigravityAccountError = '';
     state.settings.antigravityManagedAccounts = result.accounts || [];
     // Match the Codex account flow: the account is connected as soon as its
     // credential is stored. Quota onboarding and refresh continue in the
@@ -244,6 +248,20 @@ function setup() {
     document.defaultView?.addEventListener('focus', () => {
       if (host.limitsVisible?.()) void refreshCliAccounts(true);
       if (isSettingsSurfaceVisible() && state.antigravityAccountExpanded && !cliPending && !cliSigningIn) void refreshCliAccounts();
+    });
+    window.tokenMonitor.antigravity.onCliLoginUrl?.(url => {
+      if (!cliSigningIn) return;
+      cliLoginUrl = url;
+      renderAntigravityStatus();
+    });
+    document.getElementById('antigravityOpenLoginUrlButton').addEventListener('click', async () => {
+      const result = await window.tokenMonitor.openExternal(cliLoginUrl);
+      if (result?.ok || !cliSigningIn) return;
+      state.antigravityAccountError = t('settings.codex.openLoginUrlFailed');
+      renderAntigravityStatus();
+    });
+    document.getElementById('antigravityCopyLoginUrlButton').addEventListener('click', event => {
+      host.copyToClipboard(cliLoginUrl, event.currentTarget);
     });
     document.getElementById('antigravityCancelLoginButton').addEventListener('click', async () => {
       if (cliSigningIn) await window.tokenMonitor.antigravity.cancelCliLogin();
