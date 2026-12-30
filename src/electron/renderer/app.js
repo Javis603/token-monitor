@@ -6394,6 +6394,18 @@ function isSettingsPanelOpen() {
   return Boolean(els.settingsPanel && !els.settingsPanel.classList.contains('hidden'));
 }
 
+function canHibernateWidget() {
+  const hubDraftOpen = hubProfileAdding || hubProfileNameDraft !== null || hubSaveBusy
+    || Object.values(hubDraftDirty).some(Boolean);
+  const proxyDraftOpen = Object.values(networkProxyDrafts).some(draft => draft.dirty);
+  const accountDraftOpen = document.querySelector(
+    '.slot-editor-reveal .slot-editor > *, .has-account-draft, .slot-list .is-editing'
+  );
+  return !isSettingsPanelOpen() && !subscriptionEditorOpen() && !hubDraftOpen && !proxyDraftOpen && !accountDraftOpen
+    && pluginViewHost?.hasPendingWork() !== true && pluginViewHost?.hasUnsavedChanges() !== true
+    && pluginSettingsPanel?.blocksUpdate((state.pluginCatalog?.plugins || []).map(plugin => plugin.id)) !== true;
+}
+
 function isNativeWindowTransfer() {
   return globalThis[Symbol.for('token-monitor.window-view-state')]?.transferring === true;
 }
@@ -20023,4 +20035,5 @@ const appSelects = window.TokenMonitorAppSelects.mount({
   }
 });
 window.addEventListener('unload', () => appSelects.destroy(), { once: true });
+window.TokenMonitorCanHibernateWidget = canHibernateWidget;
 init();
