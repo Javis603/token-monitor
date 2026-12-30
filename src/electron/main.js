@@ -657,7 +657,23 @@ function defaultLimitProviders() {
 }
 
 const { createAntigravityAccountService } = require('./providers/antigravity/accountService');
+const { createAntigravityCliAccountService } = require('./providers/antigravity/cliAccountService');
+const { createCliHomes } = require('./providers/antigravity/cliHomes');
+const { isAllowedAntigravityLoginUrl, loginWithAgy } = require('./providers/antigravity/cliLogin');
+const antigravityCliHomes = createCliHomes(path.join(app.getPath('userData'), 'managed-antigravity-homes'));
+if (gotLock) antigravityCliHomes.removeAbandoned();
 let antigravityAccountsOwner;
+let antigravityCliAccountsOwner;
+function antigravityCliAccountService() {
+  return antigravityCliAccountsOwner ||= createAntigravityCliAccountService({
+    homes: antigravityCliHomes,
+    login: async (signal, onUrl) => loginWithAgy(signal, {
+      homes: antigravityCliHomes, onUrl,
+      env: await resolveLimitsCliEnv(process.env, signal)
+    }),
+    readEmail: signal => require('../shared/providers/antigravity/cliQuota').readAntigravityCliEmail({ resolveLimitsCliEnv, signal })
+  });
+}
 function antigravityAccountService() {
   return antigravityAccountsOwner ||= createAntigravityAccountService({
     slotPersistence: ordinarySlotPersistence('antigravity'),
@@ -874,6 +890,8 @@ function electronLimitsDeps() {
   return {
     fetch: electronLimitsFetch(),
     resolveLimitsCliEnv,
+    antigravityCliBatchCount: () => antigravityCliAccountService().quotaBatchCount(),
+    antigravityCliQuota: (deps, includeSaved) => antigravityCliAccountService().readQuota(deps, includeSaved),
     mimoExchangeFetch: ensureMimoExchangeFetch(),
     museWebFetch: ensureMimoExchangeFetch(),
     claudeWebFetch: electronClaudeWebFetch,
@@ -6088,6 +6106,7 @@ function stopAll() {
   disposePluginRuntime();
   sourceLifecycle.close();
   hubModeGeneration += 1;
+  antigravityCliAccountsOwner?.cancelLogin();
   cancelMainWindowHibernate();
   stopPersistBoundsTimer();
   persistDashboardWindowBounds(dashboardWindow);
@@ -6900,7 +6919,7 @@ function isAllowedExternalUrl(value) {
   if (parsed.protocol !== 'https:') return false;
   const enterpriseHost = settings?.copilotEnterpriseHost || process.env.COPILOT_ENTERPRISE_HOST || process.env.GITHUB_ENTERPRISE_HOST || '';
   if (isAllowedVerificationUrl(value, enterpriseHost)) return true;
-  if (isAllowedCodexLoginUrl(value)) return true;
+  if (isAllowedCodexLoginUrl(value) || isAllowedAntigravityLoginUrl(value)) return true;
   if (parsed.hostname === 'github.com' && parsed.pathname.startsWith('/junhoyeo/tokscale')) return true;
   if (parsed.hostname === 'www.npmjs.com' && parsed.pathname.startsWith('/package/@tokscale/')) return true;
   if (parsed.hostname === 'github.com' && parsed.pathname.startsWith('/Javis603/token-monitor')) return true;
@@ -8634,6 +8653,12 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('app:openUserData', () => shell.openPath(app.getPath('userData')));
   ipcMain.handle('antigravity:accounts', () => antigravityAccountsForRenderer());
+  require('./providers/antigravity/cliIpc').registerCliAccounts({
+    ipcMain, getWindow: () => mainWindow, getService: antigravityCliAccountService,
+    getQuotaSource: () => settings?.antigravityQuotaSource,
+    getLinkedAccounts: antigravityAccountsForRenderer,
+    queueLimitInvalidation
+  });
   ipcMain.handle('workbuddy:accounts', () => workbuddyAccountsForRenderer());
   ipcMain.handle('workbuddy:addAccount', (_event, realm) => workbuddyAccountOperation((service) => service.addAccount(realm)));
   ipcMain.handle('workbuddy:cancelLogin', () => workbuddyManagedAccountService?.cancelLogin() || false);
@@ -9183,6 +9208,7 @@ app.on('before-quit', () => {
   limitsHistoryStore?.closeSync();
   // An updater can abort this quit; subsequent reads need an open store.
   limitsHistoryStore = null;
+  antigravityCliAccountsOwner?.cancelLogin();
   cancelAntigravityManagedAccountLogin();
   workbuddyManagedAccountService?.cancelLogin();
   void cursorAccountsOwner?.cancelBrowserLogin();

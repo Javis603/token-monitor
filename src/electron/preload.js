@@ -200,6 +200,17 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   replayOnboarding: () => ipcRenderer.invoke('onboarding:replay'),
   antigravity: {
     accounts: () => ipcRenderer.invoke('antigravity:accounts'),
+    cliAccounts: (savedOnly) => ipcRenderer.invoke('antigravity:cliAccounts', savedOnly),
+    addCliAccount: () => ipcRenderer.invoke('antigravity:addCliAccount'),
+    cancelCliLogin: () => ipcRenderer.invoke('antigravity:cancelCliLogin'),
+    switchCliAccount: (id) => ipcRenderer.invoke('antigravity:switchCliAccount', id),
+    removeCliAccount: (id) => ipcRenderer.invoke('antigravity:removeCliAccount', id),
+    setCliAccountEnabled: (id, enabled) => ipcRenderer.invoke('antigravity:setCliAccountEnabled', id, enabled),
+    onCliLoginUrl: (callback) => {
+      const handler = (_event, url) => callback(url);
+      ipcRenderer.on('antigravity:cliLoginUrl', handler);
+      return () => ipcRenderer.removeListener('antigravity:cliLoginUrl', handler);
+    },
     addAccount: () => ipcRenderer.invoke('antigravity:addAccount'),
     cancelLogin: () => ipcRenderer.invoke('antigravity:cancelLogin'),
     removeAccount: (id) => ipcRenderer.invoke('antigravity:removeAccount', id),
