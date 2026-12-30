@@ -46,14 +46,14 @@ function chartTiles(t, moving=()=>true) {
   const context=vm.createContext({window:{},Date,performance:{now:Date.now},setTimeout,clearTimeout,devicePixelRatio:2});
   vm.runInContext(source('charts.js'),context);
   const row={at:60000,deviceId:'local',cpu:90,gpu:25};
-  const peer={...row,deviceId:'peer'};
+  const peer={...row,deviceId:'peer',rx:90,tx:25};
   const remote=[peer];
   const {graph}=context.window.createSystemCharts({
     el,t:(/** @type {string} */ key)=>key,fmt:String,svg:(/** @type {string} */ tag,/** @type {Record<string,string>} */ attrs)=>{
       const node=el(tag);
       for (const [k,v] of Object.entries(attrs)) node.setAttribute(k,v);
       return node;
-    },moving,metrics:{cpu:['','cpu'],gpu:['','gpu']},
+    },moving,metrics:{cpu:['','cpu'],gpu:['','gpu'],net:['','rx','','','tx']},
     history:(/** @type {string} */ id)=>id==='local' ? [{at:0},{at:59000,cpu:5,gpu:25},row] : remote,
     state:{snapshot:{localDeviceId:'local'},minutes:1}
   });
@@ -84,6 +84,22 @@ test('remote plots end at the last reading and slide once for adjacent observati
   const gap=graph('cpu',late,false,null,next.at);
   assert.equal(animate.mock.callCount(),4,'reduced motion and missed readings never slide');
   assert.equal(gap.querySelector('.sm-trace').querySelectorAll('path')[1].getAttribute('d').split('M').length,3);
+});
+
+test('remote slides cover the previous left edge without rescaling rates to a departing peak', t=>{
+  const {graph,peer,remote}=chartTiles(t);
+  const animate=t.mock.method(Node.prototype,'animate');
+  const next={...peer,at:88000};
+  remote.length=0;
+  for (let at=0;at<=70000;at+=10000) remote.push({...peer,at,rx:at===10000?900:90});
+  remote.push(next);
+  const plot=graph('net',next,false,null,70000);
+  const path=plot.querySelector('.sm-trace').querySelector('path').getAttribute('d');
+  const frames=/** @type {Keyframe[]} */ (animate.mock.calls[0].arguments[0]);
+  const shift=parseFloat(String(frames[0].transform).split('(')[1])*560/100;
+  assert.ok(parseFloat(path.slice(1))+shift<=5,'trace covers the left edge at the start of the slide');
+  const settled=graph('net',next).querySelector('.sm-trace').querySelector('path').getAttribute('d');
+  assert.ok(path.endsWith(settled.slice(1)),'settled coordinates stay unchanged');
 });
 
 test('a fast marker stays with its trace without driving other tiles at its rate', t=>{

@@ -108,10 +108,12 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
     const available = end-(list[0]?.at ?? end);
     const spanAt = (/** @type {number} */ ms) => mini && local ? Math.min(range,Math.max(10000,available+ms)) : range;
     const span = spanAt(0);
-    const first = list.findIndex(p=>p.at>=end-span);
-    // Keep one offscreen neighbour so the departing segment is clipped, not dropped.
-    const data = list.slice(Math.max(0,first-1));
-    const max = field==='ram' ? row.total : second ? Math.max(1,...data.flatMap(p=>[p[field]||0,p[second]||0]))*1.15 : 100;
+    // Keep one neighbour for clipping. The slide also needs the outgoing
+    // window, but its peaks should not set the scale for the new reading.
+    const windowFrom = (/** @type {number} */ start) => list.slice(Math.max(0,list.findIndex(p=>p.at>=start)-1));
+    const settled = windowFrom(end-span);
+    const data = slide ? windowFrom(end-span-slide) : settled;
+    const max = field==='ram' ? row.total : second ? Math.max(1,...settled.flatMap(p=>[p[field]||0,p[second]||0]))*1.15 : 100;
     const width = mini?105:560, height = mini?36:150;
     const attrs = {viewBox:'0 0 '+width+' '+height,preserveAspectRatio:'none'};
     const stage = wrap.querySelector('.sm-stage') || el('div','sm-stage');

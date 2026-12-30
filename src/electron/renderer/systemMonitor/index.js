@@ -118,7 +118,11 @@
     const list = history(row.deviceId);
     if (list.length && row.at-list[list.length-1].at < 500) return;
     list.push(row);
-    while (list.length>900 || list[0].at<row.at-900000) list.shift();
+    // A remote 15-minute slide starts at the previous reading and needs
+    // one point before its left edge to draw the crossing segment.
+    const local = row.deviceId===snapshot?.localDeviceId;
+    const end = local ? row : list.at(-2) ?? row;
+    while (list.length>900 || (list[local?0:1]?.at ?? Infinity)<end.at-900000) list.shift();
     histories.set(row.deviceId,list);
   }
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
