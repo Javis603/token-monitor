@@ -362,11 +362,11 @@ test("website replay skips unloaded places and hides when no people are loaded",
   });
   paint(list);
   assert.equal(launch.hidden, true);
-  list.rows.push(...Array.from({ length: 50 }, (_, i) => ({ id: 51 + i })));
+  list.rows.push(...Array.from({ length: 60 }, (_, i) => ({ id: 51 + i })));
   paint(list);
   assert.equal(launch.hidden, false);
   launch.onclick();
-  assert.deepEqual(selected, Array.from({ length: 20 }, (_, i) => 51 + i));
+  assert.deepEqual(selected, Array.from({ length: 50 }, (_, i) => 51 + i));
 });
 
 test("an open website list refreshes only the current block and fills gaps on scroll", async t => {

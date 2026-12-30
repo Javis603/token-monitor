@@ -743,6 +743,13 @@ test('pages, neighbours, follows and daily ranks stay global across ranking part
     Array.from({ length: 50 }, (_, i) => size - 1 + i));
   const wide = await page(`offset=${size - 50}&limit=100&around=${size}`);
   assert.equal(wide.limit, 100);
+  const selected = wide.rows.slice(25, 75);
+  const replayPath = 'people?replay=1&period=month&ids=' + selected.map(row => row.id).join(',');
+  const beforeReplay = service.db.roundTrips;
+  const replay = await get(replayPath);
+  assert.equal(service.db.roundTrips - beforeReplay, 1);
+  assert.deepEqual(replay.rows.map(row => [row.id, row.history.at(-1)[1]]), selected.map(row => [row.id, row.rank]));
+  assert.equal((await service.call('GET', '/v1/' + replayPath + ',1')).status, 400);
   assert.deepEqual(wide.rows, [...(await page('offset=' + (size - 50))).rows, ...(await page('offset=' + size)).rows]);
   assert.equal((await page('offset=0&limit=100')).rows.length, 100);
   assert.equal((await page('offset=0&limit=101')).rows.length, 50);
@@ -1299,7 +1306,6 @@ test('tokens and cost each have their own ranks, moves and history', async (t) =
     ]);
   }
   assert.equal((await replay('period=week&ids=2')).status, 400);
-  assert.equal((await replay('period=all&ids=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21')).status, 400);
   assert.equal((await service.call('GET', '/v1/board?sort=output')).status, 400);
 });
 

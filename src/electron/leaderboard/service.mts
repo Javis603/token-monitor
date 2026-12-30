@@ -127,7 +127,7 @@ export function createLeaderboardService(options: ServiceOptions) {
   // Never join a read that may have captured a pre-removal publication.
   const queuedBoards = new Map<string, Promise<any>>();
   // The widget and Dashboard often open in succession. Keep just the most
-  // recent public first page and neighbourhood, never profiles or history.
+  // recent public first page, neighbourhood and replay selection in memory.
   let reusable = new Map<string, { key: string; page: any; sent: number; expires: number }>();
   // A later page or an unranked reply can expose a publication before the edge cache expires.
   let latestVersion = 0;
@@ -512,7 +512,8 @@ export function createLeaderboardService(options: ServiceOptions) {
         const address = `${path}?${new URLSearchParams({ ...base, ...query })}`;
         const pageKey = session + ':' + address;
         const request = pageKey + extras;
-        const slot = query.near ? 'near' : query.offset === '0' && limit !== 100 ? 'home' : '';
+        const slot = query.replay ? 'replay' : query.near ? 'near'
+          : query.offset === '0' && limit !== 100 ? 'home' : '';
         // Drop in-flight fills too. A read predating a refresh must not refill the new cache.
         if (refresh) reusable = new Map();
         const pages = reusable;

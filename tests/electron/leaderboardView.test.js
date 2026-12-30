@@ -2558,34 +2558,65 @@ test('rank replay smooths narrow plots without skipping a selected day, a gap or
   assert.deepEqual(replayStops(missing, 100, 0), [0, 3, 4, 8, 12]);
 });
 
-async function pausedReplay(t, compact = false) {
+async function pausedReplay(t, compact = false, rows = [{ id: 1, history: [['2026-12-01', 2, 100, 1], ['2026-12-02', 1, 200, 2]] }]) {
   const pending = Promise.withResolvers();
   const frame = t.mock.fn(() => 1);
   const document = new EventTarget();
+  const pen = {
+    setTransform() {}, clearRect() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, arc() {}, fill() {}
+  };
   document.createElement = tag => Object.assign(new Element(tag), {
-    isConnected: true, getContext: () => ({}), click() { this.onclick(); }
+    isConnected: true, clientWidth: 300, clientHeight: 108, getContext: () => pen, click() { this.onclick(); }
   });
   const window = { matchMedia: () => new EventTarget() };
   require('node:vm').runInNewContext(fs.readFileSync(require.resolve('../../src/electron/renderer/leaderboardReplay'), 'utf8'), {
-    window, document, performance, requestAnimationFrame: frame, cancelAnimationFrame() {},
+    window, document, performance: { now: () => 0 }, requestAnimationFrame: frame, cancelAnimationFrame() {},
     ResizeObserver: class { observe() {} disconnect() {} }
   });
   const host = new Element();
-  const player = window.TokenMonitorLeaderboardReplay.openReplay(host, [1], 'tokens', () => pending.promise,
+  const player = window.TokenMonitorLeaderboardReplay.openReplay(host, rows.map(row => row.id), 'tokens', () => pending.promise,
     key => key, () => {
       const row = new Element();
       const name = new Element();
       name.className = 'leaderboard-who';
       row.append(new Element(), name);
-      row.querySelectorAll = () => [new Element(), new Element()];
+      row.firstElementChild = row.children[0];
+      const figures = [new Element(), new Element()];
+      row.querySelectorAll = selector => selector === '.lb-figure, .leaderboard-figure' ? figures : [];
       return row;
     }, String, String, compact);
   player.pause();
-  pending.resolve({ rows: [{ id: 1, history: [['2026-12-01', 2, 100, 1], ['2026-12-02', 1, 200, 2]] }] });
+  assert.ok(host.querySelector('.is-opening'));
+  pending.resolve({ rows });
   await new Promise(resolve => setImmediate(resolve));
+  assert.equal(host.querySelector('.is-opening'), null);
   t.after(() => player.close());
   return { host, frame, play: host.querySelector('.rank-ticks button') };
 }
+
+test('a replay fades people out and in at the same rank, while seeking shows only recorded rows', async t => {
+  const { host, frame, play } = await pausedReplay(t, false, [
+    { id: 1, history: [['2026-12-01', 2, 100, 1]] },
+    { id: 2, history: [['2026-12-02', 2, 200, 2]] }
+  ]);
+  const [leaving, entering] = host.querySelectorAll('.rank-label');
+  play.click();
+  const tick = frame.mock.calls[0].arguments[0];
+  tick(1300);
+  assert.ok(Math.abs(Number(leaving.style.opacity) - .5) < .01);
+  assert.equal(entering.hidden, true);
+  tick(3900);
+  assert.equal(leaving.hidden, true);
+  assert.ok(Math.abs(Number(entering.style.opacity) - .5) < .01);
+  play.click();
+  assert.equal(leaving.style.opacity, '1');
+  assert.equal(entering.hidden, true);
+  const slider = host.querySelector('.rank-lines input');
+  slider.value = '1';
+  slider.oninput();
+  assert.equal(leaving.hidden, true);
+  assert.equal(entering.style.opacity, '1');
+});
 
 test('pausing a pending replay prevents autoplay but leaves Play available', async t => {
   const { host, frame, play } = await pausedReplay(t);
@@ -2631,7 +2662,7 @@ test('rank trends replace the list in place and release playback on collapse or 
     const row = makeRow({ id: ids[0] });
     assert.ok(row.children[1].classList.contains('leaderboard-avatar'));
     assert.equal(host, page.panel.querySelector('.rank-host'));
-    assert.deepEqual(ids, Array.from({ length: 20 }, (_, i) => i + 1));
+    assert.deepEqual(ids, Array.from({ length: 50 }, (_, i) => i + 1));
     return { close, metric: sort, toggleMetric() { this.metric = 'cost'; } };
   });
   const toggle = () => page.panel.querySelector('.leaderboard-replay').fire('click');

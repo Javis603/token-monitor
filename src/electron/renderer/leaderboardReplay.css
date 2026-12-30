@@ -6,7 +6,10 @@
   content: ''; width: 13px; height: 13px; background: var(--ink-mute,var(--muted));
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1.5 3.5h13m-13 4.5h9m-9 4.5h5' stroke='black' stroke-width='1.65' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat;
 }
-.rank-host:empty, #lbReplayHost:not(:empty) ~ :is(#lbHead, #lbRows) { display: none; }
+.rank-host:empty { display: none; }
+/* Keep the list and sticky personal row in place until the first replay response. */
+#lbReplayHost:has(> .is-opening), #lbReplayHost:has(> :not(.is-opening)) ~ :is(#lbHead, #lbRows) { display: none; }
+#lbBoard:has(#lbReplayHost > .is-opening) #lbReplay { cursor: progress; }
 .ranking #lbReplay {
   display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px;
   color: inherit; font-size: 13px; cursor: pointer; border-radius: 8px;

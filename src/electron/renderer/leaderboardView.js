@@ -216,7 +216,7 @@
     for (const row of rows) {
       if (row.placeholder) continue;
       selected.push(row);
-      if (selected.length === 20) break;
+      if (selected.length === PAGE_SIZE) break;
     }
     return selected;
   }
