@@ -1144,6 +1144,13 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
         continue;
       }
       const identityKeys = matchingIdentityKeys(lane, normalized);
+      if (provider === 'antigravity' && reason === 'cli-account-retired') {
+        // The same account can have a linked or local RPC reading. Keep those.
+        for (const identityKey of identityKeys) {
+          const state = lane.identities.get(identityKey);
+          if ((state?.lastGood || state?.lastAttempt?.row)?.source !== 'cli') identityKeys.delete(identityKey);
+        }
+      }
       resetRetryPolicy(lane);
       for (const identityKey of identityKeys) {
         lane.accountRevisions.set(identityKey, (lane.accountRevisions.get(identityKey) || 0) + 1);

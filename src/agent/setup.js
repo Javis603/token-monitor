@@ -6,7 +6,7 @@ const { command, withArgs } = require('./command');
 const { agentTitle } = require('./brand');
 const { KNOWN_CLIENT_LIST, CLIENT_IDS, DEFAULT_CLIENT_IDS } = require('../shared/clientCatalog');
 const { checkHub, detectedTools } = require('./diagnostics');
-const { DEFAULT_HUB, normalizeHubUrl, saveSettings } = require('./settings');
+const { DEFAULT_HUB, normalizeHubUrl, saveAgentSettings } = require('./settings');
 
 async function promptConnection(ui, saved) {
   let defaultUrl = saved?.hubUrl || DEFAULT_HUB;
@@ -100,7 +100,7 @@ async function setup(file, saved, env, ui = require('@clack/prompts'), showTitle
     'Share titles: ' + (draft.syncSessionTitles ? 'On' : 'Off'), file, 'The shared secret is stored in plain text. Keep this file private.'].join('\n'), 'Review settings');
   const confirmed = await ui.confirm({ message: 'Save Agent settings?' });
   if (ui.isCancel(confirmed) || !confirmed) return cancel();
-  saveSettings(file, draft);
+  saveAgentSettings(file, draft);
   ui.outro(`Saved. Run ${command} to open the dashboard and sync, or ${withArgs} preview to inspect usage without uploading.`);
   return true;
 }

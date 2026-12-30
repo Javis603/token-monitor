@@ -31,6 +31,7 @@
     claude: require('../providers/claude/windows'),
     hark: require('../providers/hark/windows'),
     hermes: require('../providers/hermes/windows'),
+    vercel: require('../providers/vercel/windows'),
     manus: require('../providers/manus/windows'),
     mistral: require('../providers/mistral/windows'),
     notion: require('../providers/notion/windows'),
@@ -71,6 +72,7 @@
     owners.claude = factories.claude(capabilities);
     owners.hark = factories.hark(capabilities);
     owners.hermes = factories.hermes(capabilities);
+    owners.vercel = factories.vercel(capabilities);
     owners.manus = factories.manus(capabilities);
     owners.mistral = factories.mistral(capabilities);
     owners.notion = factories.notion(capabilities);

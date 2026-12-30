@@ -23,7 +23,7 @@ const { createRetainedWindow, restoreRetainedWindowHost, captureRetainedWindowSt
 const { createIdleHeapCollector } = require('./idleHeap');
 const { autoUpdater } = require('electron-updater');
 const { defaultDeviceId, generateHubSecret, lanIpv4Addresses, loadDotEnv, readJson, sharedDataDir } = require('../shared/config');
-const { CredentialStore, hasCredentialSettings, persistSettingsAndCredentials, stripCredentialSettings, writePrivateJsonAtomic } = require('../shared/credentialStore');
+const { CredentialStore, hasCredentialSettings, persistSettingsAndCredentials, stripCredentialSettings, writeSettingsJsonAtomic } = require('../shared/credentialStore');
 const { installSafeStdout } = require('../shared/safeStdio');
 const { appVersion } = require('../shared/appVersion');
 const { macWidgetRuntimeSupport } = require('../shared/macSystemRequirements');
@@ -657,7 +657,23 @@ function defaultLimitProviders() {
 }
 
 const { createAntigravityAccountService } = require('./providers/antigravity/accountService');
+const { createAntigravityCliAccountService } = require('./providers/antigravity/cliAccountService');
+const { createCliHomes } = require('./providers/antigravity/cliHomes');
+const { isAllowedAntigravityLoginUrl, loginWithAgy } = require('./providers/antigravity/cliLogin');
+const antigravityCliHomes = createCliHomes(path.join(app.getPath('userData'), 'managed-antigravity-homes'));
+if (gotLock) antigravityCliHomes.removeAbandoned();
 let antigravityAccountsOwner;
+let antigravityCliAccountsOwner;
+function antigravityCliAccountService() {
+  return antigravityCliAccountsOwner ||= createAntigravityCliAccountService({
+    homes: antigravityCliHomes,
+    login: async (signal, onUrl) => loginWithAgy(signal, {
+      homes: antigravityCliHomes, onUrl,
+      env: await resolveLimitsCliEnv(process.env, signal)
+    }),
+    readEmail: signal => require('../shared/providers/antigravity/cliQuota').readAntigravityCliEmail({ resolveLimitsCliEnv, signal })
+  });
+}
 function antigravityAccountService() {
   return antigravityAccountsOwner ||= createAntigravityAccountService({
     slotPersistence: ordinarySlotPersistence('antigravity'),
@@ -874,6 +890,8 @@ function electronLimitsDeps() {
   return {
     fetch: electronLimitsFetch(),
     resolveLimitsCliEnv,
+    antigravityCliBatchCount: () => antigravityCliAccountService().quotaBatchCount(),
+    antigravityCliQuota: (deps, includeSaved) => antigravityCliAccountService().readQuota(deps, includeSaved),
     mimoExchangeFetch: ensureMimoExchangeFetch(),
     museWebFetch: ensureMimoExchangeFetch(),
     claudeWebFetch: electronClaudeWebFetch,
@@ -1165,9 +1183,42 @@ let screenUiSuspended = false;
 const pendingDockTrims = new Set();
 
 function supportsMainWindowHibernate() {
-  // Windows keeps a WebContentsView across BaseWindow replacements. Its
-  // ownership and teardown differ from BrowserWindow.
+  // Windows releases its retained WebContentsView only for a static tray icon.
   return process.platform === 'darwin' || process.platform === 'linux';
+}
+
+function windowsTrayHibernateEnabled() {
+  return process.platform === 'win32' && settings?.trayMode && Boolean(tray) && settings.trayContent === 'icon'
+    && !floatingBubbleState.collapsed && !rendererHiddenStatsNeeded();
+}
+
+function mainWindowHibernateBlocked(win) {
+  const contents = win.webContents;
+  if (mainWindowPopoverReveal?.requested || pluginRuntime?.hasPendingRendererLifecycle(contents)) return true;
+  if (process.platform !== 'win32') {
+    return hasDependentAppWindow() || (rendererHiddenStatsNeeded() && !cachedTrayLayoutIcon());
+  }
+  if (BaseWindow.getAllWindows().some(window => window !== win)) return true;
+  const pid = contents.getOSProcessId();
+  // Closing this owner should actually release the renderer.
+  return pid <= 0 || webContents.getAllWebContents().some(other => other !== contents && other.getOSProcessId() === pid);
+}
+
+// Only the page knows about open editors and drafts. No answer keeps it alive.
+async function widgetCanHibernate(contents) {
+  let deadline;
+  try {
+    const timeout = new Promise(resolve => {
+      deadline = setTimeout(() => resolve(false), 1000);
+      deadline.unref();
+    });
+    const ready = contents.executeJavaScript('window.TokenMonitorCanHibernateWidget?.()');
+    return await Promise.race([ready, timeout]) === true;
+  } catch (_) {
+    return false;
+  } finally {
+    clearTimeout(deadline);
+  }
 }
 
 function canOutliveMainWindow(win) {
@@ -1303,22 +1354,38 @@ function startMainWindow() {
   else createWindow();
 }
 
+function scheduleHiddenWindowsTrayHibernate() {
+  if (windowsTrayHibernateEnabled() && mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+    scheduleMainWindowHibernate(mainWindow);
+  }
+}
+
 function scheduleMainWindowHibernate(win) {
-  if (win !== mainWindow || mainWindowHibernateTimer || !settings?.trayMode || quitRequested
-    || screenUiSuspended || !supportsMainWindowHibernate()) return;
-  const attempt = () => {
+  const eligible = () => win === mainWindow && settings?.trayMode && !quitRequested
+    && (supportsMainWindowHibernate() || windowsTrayHibernateEnabled());
+  if (mainWindowHibernateTimer || screenUiSuspended || !eligible()) return;
+  const canAttempt = () => eligible() && !win.isDestroyed() && !win.isVisible();
+  const retry = () => {
+    mainWindowHibernateTimer = setTimeout(attempt, MAIN_WINDOW_HIBERNATE_RETRY_MS);
+    mainWindowHibernateTimer.unref();
+  };
+  const attempt = async () => {
+    const timer = mainWindowHibernateTimer;
     mainWindowHibernateTimer = null;
-    if (win !== mainWindow || win.isDestroyed() || win.isVisible() || quitRequested || !settings?.trayMode) return;
-    const needsRenderer = rendererHiddenStatsNeeded();
-    const cached = needsRenderer && cachedTrayLayoutIcon();
-    if ((needsRenderer && !cached) || hasDependentAppWindow()) {
-      // A generated tray icon or dependent window can clear later; keep retrying
-      // instead of dropping the only hibernation attempt.
-      mainWindowHibernateTimer = setTimeout(attempt, MAIN_WINDOW_HIBERNATE_RETRY_MS);
-      mainWindowHibernateTimer.unref();
-      return;
-    }
+    if (!canAttempt()) return;
+    // Blockers such as a generated tray icon or dependent window can clear
+    // later; keep retrying instead of dropping the only hibernation attempt.
+    if (mainWindowHibernateBlocked(win)) return retry();
+    // Keep the timer identity until the renderer replies. A reveal or host
+    // replacement cancels this attempt even if the window hides again.
+    mainWindowHibernateTimer = timer;
+    const ready = await widgetCanHibernate(win.webContents);
+    if (mainWindowHibernateTimer !== timer) return;
+    mainWindowHibernateTimer = null;
+    if (!canAttempt()) return;
+    if (!ready || mainWindowHibernateBlocked(win)) return retry();
     // The renderer may still be composing the last stats update.
+    const cached = rendererHiddenStatsNeeded() && cachedTrayLayoutIcon();
     if (cached) {
       providerTrayIcons.custom = cached;
       updateTrayDisplay();
@@ -1854,7 +1921,7 @@ function loadCredentialSettings(saved) {
     // every startup until no credential keys remain in settings.json.
     if (hasCredentialSettings(saved)) {
       try {
-        writePrivateJsonAtomic(settingsPath, stripCredentialSettings(saved));
+        writeSettingsJsonAtomic(settingsPath, stripCredentialSettings(saved));
       } catch (error) {
         reportCredentialStorageError('could not remove migrated credentials from settings.json', error);
       }
@@ -3271,7 +3338,7 @@ function getSyncContentRuntime() {
       try {
         // Sync policy changes never alter credentials. Persist OFF independently
         // so a failed private journal write cannot block the preference journal.
-        writePrivateJsonAtomic(settingsPath, stripCredentialSettings(settings));
+        writeSettingsJsonAtomic(settingsPath, stripCredentialSettings(settings));
         persistedSettingsSnapshot = cloneSettingsSnapshot(settings);
       } catch (error) { settings = previous; throw error; }
     },
@@ -5642,7 +5709,8 @@ function setTrayContentFromMenu(value) {
   saveSettings();
   // Switching to a usage title also needs fresh provider marks, even though
   // main can format the text itself.
-  if (process.platform === 'darwin' && mainWindowHibernated && !screenUiSuspended && trayUsagePeriod(next)) {
+  if ((process.platform === 'darwin' || process.platform === 'win32')
+    && mainWindowHibernated && !screenUiSuspended && trayUsagePeriod(next)) {
     createWindow(undefined, { popoverReveal: { requested: false } });
   }
   updateTrayDisplay();
@@ -5651,6 +5719,7 @@ function setTrayContentFromMenu(value) {
   // window is hidden, deliver the current snapshot before the settings push so
   // the first icon is not rendered from a stale reading.
   if (hidden && rendererHiddenStatsNeeded()) sendStatsPresentationToRenderer({ force: true });
+  scheduleHiddenWindowsTrayHibernate();
   pushSettingsToRenderer();
 }
 
@@ -6127,6 +6196,7 @@ function stopAll() {
   disposePluginRuntime();
   sourceLifecycle.close();
   hubModeGeneration += 1;
+  antigravityCliAccountsOwner?.cancelLogin();
   cancelMainWindowHibernate();
   stopPersistBoundsTimer();
   persistDashboardWindowBounds(dashboardWindow);
@@ -6941,7 +7011,7 @@ function isAllowedExternalUrl(value) {
   if (parsed.protocol !== 'https:') return false;
   const enterpriseHost = settings?.copilotEnterpriseHost || process.env.COPILOT_ENTERPRISE_HOST || process.env.GITHUB_ENTERPRISE_HOST || '';
   if (isAllowedVerificationUrl(value, enterpriseHost)) return true;
-  if (isAllowedCodexLoginUrl(value)) return true;
+  if (isAllowedCodexLoginUrl(value) || isAllowedAntigravityLoginUrl(value)) return true;
   if (parsed.hostname === 'github.com' && parsed.pathname.startsWith('/junhoyeo/tokscale')) return true;
   if (parsed.hostname === 'www.npmjs.com' && parsed.pathname.startsWith('/package/@tokscale/')) return true;
   if (parsed.hostname === 'github.com' && parsed.pathname.startsWith('/Javis603/token-monitor')) return true;
@@ -8264,6 +8334,7 @@ app.whenReady().then(() => {
       void startStatsStream();
     }
     applySavedTraySettings(windowChange);
+    scheduleHiddenWindowsTrayHibernate();
     publishSettingsChange(publication);
   }
   ipcMain.handle('appearance:preview', (event, patch) => {
@@ -8676,6 +8747,12 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('app:openUserData', () => shell.openPath(app.getPath('userData')));
   ipcMain.handle('antigravity:accounts', () => antigravityAccountsForRenderer());
+  require('./providers/antigravity/cliIpc').registerCliAccounts({
+    ipcMain, getWindow: () => mainWindow, getService: antigravityCliAccountService,
+    getQuotaSource: () => settings?.antigravityQuotaSource,
+    getLinkedAccounts: antigravityAccountsForRenderer,
+    queueLimitInvalidation
+  });
   ipcMain.handle('workbuddy:accounts', () => workbuddyAccountsForRenderer());
   ipcMain.handle('workbuddy:addAccount', (_event, realm) => workbuddyAccountOperation((service) => service.addAccount(realm)));
   ipcMain.handle('workbuddy:cancelLogin', () => workbuddyManagedAccountService?.cancelLogin() || false);
@@ -9225,6 +9302,7 @@ app.on('before-quit', () => {
   limitsHistoryStore?.closeSync();
   // An updater can abort this quit; subsequent reads need an open store.
   limitsHistoryStore = null;
+  antigravityCliAccountsOwner?.cancelLogin();
   cancelAntigravityManagedAccountLogin();
   workbuddyManagedAccountService?.cancelLogin();
   void cursorAccountsOwner?.cancelBrowserLogin();
