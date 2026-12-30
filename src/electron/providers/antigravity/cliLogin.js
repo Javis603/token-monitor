@@ -26,7 +26,6 @@ function prepareCliHomes(userData, tmp = os.tmpdir()) {
   return path.join(tmp, prefix);
 }
 
-// Keep the original quota prefix so upgrades also reclaim older probe homes.
 async function createCliHome(prefix = path.join(os.tmpdir(), 'tm-agy-quota-')) {
   const home = await fs.mkdtemp(prefix);
   return {

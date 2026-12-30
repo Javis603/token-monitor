@@ -6,7 +6,6 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { readRegularFileNoFollow, writePrivateJsonAtomic } = require('../../../shared/credentialStore');
-const { hashKey } = require('../../../shared/hashKey');
 
 const MAX_BYTES = 64 * 1024;
 const KEYRING_FALLBACK_MS = 60 * 60 * 1000;
@@ -32,9 +31,7 @@ function parseCliCredential(value) {
     const rawEmail = data.id_token_email || (claims?.email_verified === true ? claims.email : '');
     const email = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
     if (!/^[^\s@]+@[^\s@]+$/.test(email) || email.length > 254) return null;
-    // The CLI and the file store can serialize the same token pair differently.
-    const tokenFingerprint = hashKey(token.access_token, token.refresh_token);
-    return { contents: value, email, expiresAt: Date.parse(token.expiry), refreshToken: token.refresh_token, tokenFingerprint };
+    return { contents: value, email, accessToken: token.access_token, refreshToken: token.refresh_token };
   } catch (_) {
     return null;
   }

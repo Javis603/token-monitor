@@ -204,7 +204,7 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
     addCliAccount: () => ipcRenderer.invoke('antigravity:addCliAccount'),
     cancelCliLogin: () => ipcRenderer.invoke('antigravity:cancelCliLogin'),
     switchCliAccount: (id) => ipcRenderer.invoke('antigravity:switchCliAccount', id),
-    removeCliAccount: (id, email) => ipcRenderer.invoke('antigravity:removeCliAccount', id, email),
+    removeCliAccount: (id) => ipcRenderer.invoke('antigravity:removeCliAccount', id),
     addAccount: () => ipcRenderer.invoke('antigravity:addAccount'),
     cancelLogin: () => ipcRenderer.invoke('antigravity:cancelLogin'),
     removeAccount: (id) => ipcRenderer.invoke('antigravity:removeAccount', id),

@@ -390,20 +390,19 @@ test('Antigravity uses the shared Add button for isolated CLI login and keeps li
   assert.equal(h.calls.length, 2);
 });
 
-test('Antigravity shows the renewed live login and warns when its saved copy failed', async () => {
+test('Antigravity reloads the saved list after a CLI sign-in was only partly applied', async () => {
+  const saved = { id: 'alice', accountKey: 'key-a', accountEmail: 'alice@example.test', source: 'saved-cli', canPause: false, enabled: true };
+  let accounts = [];
   const h = harness('antigravity', {
-    addCliAccount: async () => ({ ok: false, errorCode: 'cliRenewalNotSaved', accounts: [],
-      activeId: 'alice', activeAccountKey: 'key-a', activeEmail: 'alice@example.test' })
+    cliAccounts: async () => ({ ok: true, accounts, activeId: 'alice', activeAccountKey: 'key-a', activeEmail: 'alice@example.test' }),
+    addCliAccount: async () => { accounts = [saved]; return { ok: false, errorCode: 'cliLoginChanged' }; }
   });
   h.owner.setup();
   await flush();
   await h.add().click();
   await flush();
-  assert.equal(h.owner.state.antigravityAccountError, 'settings.antigravity.cliRenewalNotSaved');
-  const rows = h.document.root.querySelectorAll('.slot-row');
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0].dataset.slotId, 'alice');
-  assert.ok(rows[0].classList.contains('is-current'));
+  assert.equal(h.owner.state.antigravityAccountError, 'settings.antigravity.cliLoginChanged');
+  assert.deepEqual(h.owner.cli.accounts, [saved]);
 });
 
 test('Antigravity cancels the running CLI login even after the quota mode changed', async () => {
@@ -460,7 +459,7 @@ test('Antigravity switches a shared row by CLI id and removes only the selected 
       calls.push(['switch', id]);
       return { ok: true, accounts, activeId: id, activeEmail: shared.accountEmail, activeAccountKey: 'a' };
     },
-    removeCliAccount: async (id, email) => { calls.push(['cli', id, email]); return { ok: true, accounts: [] }; },
+    removeCliAccount: async id => { calls.push(['cli', id]); return { ok: true, accounts: [] }; },
     removeAccount: async id => { calls.push(['oauth', id]); return { ok: true, accounts: [] }; }
   });
   h.owner.setup();
@@ -488,7 +487,7 @@ test('Antigravity switches a shared row by CLI id and removes only the selected 
   await h.render();
   await remove();
   await remove();
-  assert.deepEqual(calls, [['switch', 'cli-a'], ['cli', 'cli-a', shared.accountEmail], ['oauth', 'oauth-a']]);
+  assert.deepEqual(calls, [['switch', 'cli-a'], ['cli', 'cli-a'], ['oauth', 'oauth-a']]);
 });
 
 test('MiMo preserves a newer draft entered while refreshing saved accounts', async () => {

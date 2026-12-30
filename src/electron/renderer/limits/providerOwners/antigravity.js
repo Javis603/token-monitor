@@ -31,7 +31,7 @@ async function refreshCliAccounts(savedOnly = false) {
   const request = ++cliRequest;
   const result = await window.tokenMonitor.antigravity.cliAccounts?.(savedOnly).catch(() => null);
   if (request !== cliRequest) return;
-  if (savedOnly && result?.ok && !result.accounts.length && !cli.accounts.length && !result.hasUnreadable && !cli.hasUnreadable) return;
+  if (savedOnly && result?.ok && !result.accounts.length && !cli.accounts.length) return;
   cli = result?.ok ? result : { accounts: [], activeId: null };
   cliStorageError = result?.errorCode === 'credentialStorageUnavailable';
   renderAntigravityStatus();
@@ -84,8 +84,7 @@ function renderAntigravityStatus() {
   const cancelButton = document.getElementById('antigravityCancelLoginButton');
   if (!statusEl || !listEl || !errorEl || !addButton || !cancelButton) return;
   accountShellApi.render({ error: document.getElementById('antigravityCliAccountError'),
-    errorText: cliError || (cliStorageError ? t('settings.antigravity.credentialStorageUnavailable')
-      : cli.hasUnreadable ? t('settings.antigravity.unreadableLogins') : '') });
+    errorText: cliError || (cliStorageError ? t('settings.antigravity.credentialStorageUnavailable') : '') });
   accountShellApi.render({
     error: errorEl,
     errorText: state.antigravityAccountError,
@@ -106,7 +105,7 @@ function renderAntigravityStatus() {
     getContext: host.getAccountContext, preserveScroll: host.preserveScroll,
     enabled: (account, value) => window.tokenMonitor.antigravity.setAccountEnabled(account.id, value),
     remove: account => account.source === 'saved-cli'
-      ? cliAction('remove', () => window.tokenMonitor.antigravity.removeCliAccount(account.id, account.accountEmail))
+      ? cliAction('remove', () => window.tokenMonitor.antigravity.removeCliAccount(account.id))
       : window.tokenMonitor.antigravity.removeAccount(account.id),
     inlineAction: (account, name) => {
       const id = account.cliId || account.id;
@@ -191,18 +190,20 @@ async function startAntigravityLogin() {
     cliSigningIn = false;
     state.antigravitySignInBusy = false;
   }
-  if (useCli && result?.accounts) {
+  if (useCli && result?.ok) {
     cli = result;
     cliStorageError = false;
     host.renderLimits?.();
     refreshStats({ force: true }).catch(() => {});
+  } else if (useCli && result?.errorCode !== 'cancelled') {
+    // The copy can be saved even if renewing the live login failed.
+    void refreshCliAccounts();
   }
   if (!result?.ok && result?.errorCode !== 'cancelled') {
     const errorKeys = {
       cliMissing: 'settings.antigravity.cliMissing',
       cliStoreUnavailable: 'settings.antigravity.cliStoreUnavailable',
       cliLoginChanged: 'settings.antigravity.cliLoginChanged',
-      cliRenewalNotSaved: 'settings.antigravity.cliRenewalNotSaved',
       OAUTH_CLIENT_NOT_FOUND: 'settings.antigravity.oauthClientMissing',
       TIMEOUT: 'settings.antigravity.loginTimeout',
       STATE_MISMATCH: 'settings.antigravity.loginStateMismatch',

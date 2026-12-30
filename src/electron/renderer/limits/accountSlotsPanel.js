@@ -139,11 +139,7 @@
     };
   }
 
-  /**
-   * @param {Record<string, any> & { hideAdd?: boolean | (() => boolean) }} options
-   */
   function createPanel({ form, label, loginAction, document, t, ipc, forms, preserveScroll, onChanged, openExternal, copyToClipboard, maskEmail = value => value, customEditor, onAdd, addCanToggle = () => false, addBlocked = () => false, capabilities = () => ({}), isBusy = () => false, extraActions = () => [], inlineAction, setTooltip, statusReading = (_slot, reading) => reading, sourceText = () => '', secondaryText = () => '', detailText = () => '', hideAdd = false }) {
-    const isAddHidden = () => Boolean(typeof hideAdd === 'function' ? hideAdd() : hideAdd);
     const make = (tag, className = '', text) => {
       const el = document.createElement(tag);
       el.className = className;
@@ -795,7 +791,7 @@
       });
     }
     const add = slotButton('add', () => {
-      if (isAddHidden() || addBlocked()) return;
+      if (addBlocked()) return;
       if (!onAdd && editorOwner !== undefined) {
         preserveScroll(() => editorToggle.setExpanded(!editorToggle.expanded));
         if (editorOwner === null && editorToggle.expanded) revealAddInput();
@@ -810,7 +806,7 @@
       try { return Promise.resolve(onAdd()).catch(error); } catch (_) { error(); }
     }, { provider: label });
     add.className = 'slot-add';
-    add.classList.toggle('hidden', isAddHidden());
+    add.classList.toggle('hidden', hideAdd);
     const editorToggle = createEditorToggle(add, editorReveal, `${form.id}SlotEditor`);
     editorToggle.setExpanded(false);
     list.append(add);
@@ -970,9 +966,7 @@
       const active = activeAccounts();
       const ordering = presentationOrder(active);
       if (editorOwner != null && !active.some(slot => slot.id === editorOwner)) closeEditor(true);
-      const addHidden = isAddHidden();
-      add.classList.toggle('hidden', addHidden);
-      add.disabled = addHidden || Boolean(addBlocked()) || (editorOwner === undefined && !addCanToggle() && Boolean(isBusy()));
+      add.disabled = Boolean(addBlocked()) || (editorOwner === undefined && !addCanToggle() && Boolean(isBusy()));
       for (const [id, item] of rows) if (!active.some(slot => slot.id === id)) {
         cancelInlineEdit(item);
         item.el.remove();

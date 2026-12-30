@@ -1107,16 +1107,9 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
           for (const identityKey of removed) {
             lane.accountRevisions.set(identityKey, (lane.accountRevisions.get(identityKey) || 0) + 1);
           }
-        } else if ((provider === 'muse' && scope.source === 'web')
-          || (provider === 'antigravity' && scope.source === 'cli')) {
-          // CLI-only refreshes reconcile all profiles. Fence the old probe above,
-          // but keep identified readings for offline fallback. A device-only
-          // reading cannot be attributed after switching the live login.
-          const keepProfiles = provider === 'antigravity' && reason === 'system-account-switch'
-            && normalizeAntigravityQuotaSource(config.antigravityQuotaSource) === 'cli';
+        } else if (provider === 'muse' && scope.source === 'web') {
           for (const [key, state] of lane.identities) {
-            if (keepProfiles && state.lastGood?.source === 'cli' && state.lastGood.accountEmail) continue;
-            if ((state.lastAttempt?.row?.source || state.lastGood?.source) === scope.source) lane.identities.delete(key);
+            if ((state.lastAttempt?.row?.source || state.lastGood?.source) === 'web') lane.identities.delete(key);
           }
           lane.accountRevisions.clear();
         } else {
