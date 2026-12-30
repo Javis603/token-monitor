@@ -76,8 +76,8 @@ function createAntigravityCliAccountService({ homes, loginStore = createCliCrede
     return {
       ok: true,
       accounts: homes.list().map(saved => ({
-        id: accountId(saved), accountKey: accountKey(saved), accountEmail: saved,
-        source: 'saved-cli', enabled: true, canPause: false
+        id: accountId(saved.email), accountKey: accountKey(saved.email), accountEmail: saved.email,
+        source: 'saved-cli', enabled: saved.enabled
       })),
       activeId: email ? accountId(email) : null,
       activeEmail: email,
@@ -97,10 +97,20 @@ function createAntigravityCliAccountService({ homes, loginStore = createCliCrede
   }
 
   /** @param {string} id */
+  function savedAccount(id) {
+    const account = homes.list().find(({ email }) => accountId(email) === id);
+    if (!account) throw credentialError('cliAccountMissing');
+    return account;
+  }
+
+  /** Accounts whose quota is read. */
+  const enabledEmails = () => homes.list().filter(account => account.enabled).map(account => account.email);
+
+  /** @param {string} id */
   async function switchLogin(id) {
     await stopProbes();
-    const target = homes.list().find(email => accountId(email) === id);
-    if (!target) throw credentialError('cliAccountMissing');
+    const { email: target, enabled } = savedAccount(id);
+    if (!enabled) throw credentialError('cliAccountMissing');
     const credential = await homes.read(target);
     if (!credential) throw credentialError('cliSignedOut');
     const live = await loginStore.read();
@@ -120,7 +130,7 @@ function createAntigravityCliAccountService({ homes, loginStore = createCliCrede
     await stopProbes();
     const live = await loginStore.read();
     signal.throwIfAborted();
-    await homes.save(credential);
+    await homes.save(credential, true);
     const current = parseCliCredential(live.contents);
     // Signing in to the active account again renews the live login too.
     // Otherwise the next switch would save the old login over the new one.
@@ -173,7 +183,7 @@ function createAntigravityCliAccountService({ homes, loginStore = createCliCrede
     return readings;
   }
 
-  /** @param {() => Promise<ReturnType<typeof stateFor> & {removedAccountKey?: string}>} operation */
+  /** @param {() => Promise<ReturnType<typeof stateFor> & {retiredAccountKey?: string}>} operation */
   function run(operation) {
     return enqueue(operation).catch(error => failure(error, 'cliStoreUnavailable'));
   }
@@ -181,7 +191,7 @@ function createAntigravityCliAccountService({ homes, loginStore = createCliCrede
   return {
     // The live login may not be among the saved copies.
     quotaBatchCount() {
-      try { return 1 + Math.ceil(homes.list().length / CLI_BATCH_SIZE); }
+      try { return 1 + Math.ceil(enabledEmails().length / CLI_BATCH_SIZE); }
       catch { return 1; }
     },
     async readQuota(/** @type {QuotaDeps} */ deps, includeSaved = false) {
@@ -189,7 +199,7 @@ function createAntigravityCliAccountService({ homes, loginStore = createCliCrede
       /** @type {string[]} */
       let accounts = [];
       // Without the saved list the live CLI can still be read.
-      if (includeSaved) try { accounts = homes.list(); } catch { /* live only */ }
+      if (includeSaved) try { accounts = enabledEmails(); } catch { /* live only */ }
       if (accounts.length) return readProfiles(deps, accounts);
       return probe(deps.signal, signal => readAntigravityCliQuota({ ...deps, signal }));
     },
@@ -219,11 +229,17 @@ function createAntigravityCliAccountService({ homes, loginStore = createCliCrede
       }
     },
     remove: (/** @type {string} */ id) => run(async () => {
-      const email = homes.list().find(saved => accountId(saved) === id);
-      if (!email) throw credentialError('cliAccountMissing');
+      const { email } = savedAccount(id);
       await stopProbes();
       homes.remove(email);
-      return { ...stateFor(await liveEmail()), removedAccountKey: accountKey(email) };
+      return { ...stateFor(await liveEmail()), retiredAccountKey: accountKey(email) };
+    }),
+    setEnabled: (/** @type {string} */ id, /** @type {boolean} */ enabled) => run(async () => {
+      const { email } = savedAccount(id);
+      await stopProbes();
+      homes.setEnabled(email, enabled);
+      const state = stateFor(await liveEmail());
+      return enabled ? state : { ...state, retiredAccountKey: accountKey(email) };
     }),
     switchTo: (/** @type {string} */ id) => run(() => switchLogin(id))
   };

@@ -46,21 +46,27 @@ function registerCliAccounts({ ipcMain, getWindow, getService, getQuotaSource, g
   });
   ipcMain.handle('antigravity:cancelCliLogin', event => service(event).cancelLogin());
   ipcMain.handle('antigravity:switchCliAccount', (event, id) => service(event).switchTo(id).then(refresh));
-  ipcMain.handle('antigravity:removeCliAccount', async (event, id) => {
+
+  /** @param {import('electron').IpcMainInvokeEvent} event @param {string} id @param {(cli: Service) => ReturnType<Service['remove']>} change */
+  async function changeSaved(event, id, change) {
     const cli = service(event);
-    // A standalone CLI row stays removable. On a shared row, Auto and
+    // A standalone CLI row can always be changed. On a shared row, Auto and
     // linked-only target OAuth. Match the ID against main's own inventory.
     if (quotaSource() !== 'cli' && getLinkedAccounts().some(account => accountId(account.accountEmail) === id)) {
       return { ok: false, errorCode: 'sourceChanged' };
     }
-    const result = await cli.remove(id);
+    const result = await change(cli);
     // The runtime keeps CLI rows on the reasons OAuth account changes use.
-    if ('removedAccountKey' in result && result.removedAccountKey !== result.activeAccountKey) {
-      void queueLimitInvalidation({ provider: 'antigravity', source: 'cli', accountKey: result.removedAccountKey },
-        'cli-account-removed', { clear: true, refresh: false }).catch(() => {});
+    if ('retiredAccountKey' in result && result.retiredAccountKey !== result.activeAccountKey) {
+      void queueLimitInvalidation({ provider: 'antigravity', source: 'cli', accountKey: result.retiredAccountKey },
+        'cli-account-retired', { clear: true, refresh: false }).catch(() => {});
     }
     return refresh(result);
-  });
+  }
+
+  ipcMain.handle('antigravity:removeCliAccount', (event, id) => changeSaved(event, id, cli => cli.remove(id)));
+  ipcMain.handle('antigravity:setCliAccountEnabled', (event, id, enabled) =>
+    changeSaved(event, id, cli => cli.setEnabled(id, enabled === true)));
 }
 
 module.exports = { registerCliAccounts };

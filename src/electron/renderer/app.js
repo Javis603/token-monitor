@@ -5291,7 +5291,7 @@ function renderLimits() {
       ...codexAccountControl.stateSignature(),
       ...antigravityAccountControl.stateSignature(),
       legacyAccountOwners.antigravity.cli?.activeId,
-      legacyAccountOwners.antigravity.cli?.accounts.map(account => account.id),
+      legacyAccountOwners.antigravity.cli?.accounts.filter(account => account.enabled).map(account => account.id),
       state.codexResetForecastBusy,
       state.codexResetForecast || null
     ],

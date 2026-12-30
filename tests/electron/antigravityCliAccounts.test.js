@@ -63,7 +63,7 @@ test('saves CLI accounts, restores a selected login, and preserves the departing
   assert.deepEqual((await restart().state()).accounts, savedSecond.accounts);
 
   const removed = await service.remove(savedSecond.activeId);
-  assert.equal(removed.removedAccountKey, removed.activeAccountKey);
+  assert.equal(removed.retiredAccountKey, removed.activeAccountKey);
   assert.deepEqual(removed.accounts.map(row => row.accountEmail), [first.id_token_email]);
   assert.equal(fs.existsSync(homes.homeFor(second.id_token_email)), false);
   assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile, 'utf8')), renewedSecond);
@@ -272,7 +272,7 @@ test('startup removes only abandoned sign-ins', async t => {
   fs.writeFileSync(path.join(home, 'fixture'), 'fixture');
   homes.removeAbandoned();
   assert.equal(fs.existsSync(home), false);
-  assert.deepEqual(homes.list(), ['alice@example.test']);
+  assert.deepEqual(homes.list(), [{ email: 'alice@example.test', enabled: true }]);
 });
 
 test('startup cleanup continues past a sign-in it cannot remove', t => {
@@ -529,6 +529,36 @@ test('an account whose login was cleared or replaced stays listed, cannot be swi
   }
 });
 
+test('a paused account keeps its login but is neither checked nor switched to until it resumes', async t => {
+  const { service, add, deps, tokenFile, savedToken, homes, probed } = quotaFixture(t);
+  const b = await add('b@example.test');
+  const a = await add('a@example.test');
+  const emails = async () => (await service.readQuota(deps, true)).map(row => row.accountEmail);
+  const paused = await service.setEnabled(b, false);
+  assert.deepEqual(paused.accounts.map(account => account.enabled), [true, false]);
+  assert.notEqual(paused.retiredAccountKey, paused.activeAccountKey);
+  assert.deepEqual(await emails(), ['a@example.test']);
+  assert.equal(probed.size, 0);
+  assert.ok(fs.existsSync(savedToken('b@example.test')));
+  assert.deepEqual(await service.switchTo(b), { ok: false, errorCode: 'cliAccountMissing' });
+  assert.equal(JSON.parse(fs.readFileSync(tokenFile, 'utf8')).id_token_email, 'a@example.test');
+
+  const resumed = await service.setEnabled(b, true);
+  assert.equal(resumed.retiredAccountKey, undefined);
+  assert.deepEqual(await emails(), ['a@example.test', 'b@example.test']);
+
+  // Saving the departing login keeps the choice. Signing in again resumes it.
+  await service.setEnabled(a, false);
+  assert.deepEqual(await emails(), ['a@example.test', 'b@example.test']);
+  assert.ok((await service.switchTo(b)).ok);
+  const enabled = () => homes.list().map(account => account.enabled);
+  assert.deepEqual(enabled(), [false, true]);
+  assert.deepEqual(await emails(), ['b@example.test']);
+  await add('a@example.test');
+  assert.deepEqual(enabled(), [true, true]);
+  assert.equal((await service.setEnabled('missing', false)).errorCode, 'cliAccountMissing');
+});
+
 test('removing an account waits for its running check, so agy cannot bring the home back', async t => {
   const started = Promise.withResolvers();
   const { service, deps, add, homes } = quotaFixture(t, (email, file, answer) => {
@@ -558,7 +588,7 @@ test('only complete account homes are listed, and never through a link', async t
   writePrivateJsonAtomic(path.join(elsewhere, 'account.json'), { email: 'linked@example.test' });
   fs.symlinkSync(elsewhere, homes.homeFor('linked@example.test'), 'junction');
   fs.cpSync(homes.homeFor('a@example.test'), path.join(root, 'copy'), { recursive: true });
-  assert.deepEqual(homes.list(), ['a@example.test']);
+  assert.deepEqual(homes.list(), [{ email: 'a@example.test', enabled: true }]);
   assert.deepEqual(await service.remove('../..'), { ok: false, errorCode: 'cliAccountMissing' });
 });
 
@@ -738,11 +768,14 @@ test('refresh requested during a switch waits for the new login before starting 
 });
 
 test('Limits marks only the local CLI identity and switches only saved targets in grouped rows', () => {
-  const cli = { activeAccountKey: 'a', accounts: [{ id: 'local-b', accountKey: 'b' }] };
+  const cli = { activeAccountKey: 'a', accounts: [
+    { id: 'local-b', accountKey: 'b', enabled: true }, { id: 'local-c', accountKey: 'c', enabled: false }
+  ] };
   const owner = require('../../src/electron/renderer/providers/antigravity/windows')({ antigravityAccounts: { state: () => cli } });
   const options = key => owner.accountControlOptions({ accountKey: key }, { accountRow: true });
   assert.equal(options('a').active, true);
   assert.equal(options('b').switchAccount.id, 'local-b');
+  assert.equal(options('c').switchAccount, undefined);
   assert.equal(options('remote').switchAccount, undefined);
   assert.equal(owner.accountControlOptions({ accountKey: 'a' }, {}), null);
 });
@@ -768,7 +801,7 @@ test('only the main window top frame can access any CLI account handler', async 
   const { handlers, event, win, invoke } = cliIpc({ state: async () => 'allowed' });
   assert.equal(await invoke('cliAccounts'), 'allowed');
   const dashboard = { mainFrame: {} };
-  assert.equal(handlers.size, 5);
+  assert.equal(handlers.size, 6);
   for (const handler of handlers.values()) {
     for (const denied of [{ sender: dashboard, senderFrame: dashboard.mainFrame },
       { ...event, senderFrame: {} }, { ...event, senderFrame: null }]) {
@@ -795,6 +828,7 @@ test('CLI account IPC checks the current Add and shared Remove source in main', 
   for (mode of ['auto', 'oauth']) {
     assert.equal((await invoke('addCliAccount')).ok, false);
     assert.equal((await invoke('removeCliAccount', shared)).ok, false);
+    assert.equal((await invoke('setCliAccountEnabled', shared, false)).ok, false);
     assert.deepEqual((await invoke('cliAccounts')).accounts.map(row => row.id), [shared, standalone]);
   }
   assert.ok((await invoke('removeCliAccount', standalone)).ok);
@@ -849,6 +883,31 @@ test('removing the last inactive CLI copy retires only its quota even if the nex
   offline = true;
   await runtime.refresh(scope, 'credential-change');
   assert.ok(!rows().some(row => row.accountKey === key));
+});
+
+test('pausing hides only that account in Limits and never the login in use', async t => {
+  const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
+  const { service, deps, add } = quotaFixture(t);
+  const b = await add('b@example.test');
+  const a = await add('a@example.test');
+  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'], antigravityQuotaSource: 'cli' }, {
+    ...deps, autoStart: false, autoRetry: false, antigravityCliQuota: service.readQuota
+  });
+  t.after(() => runtime.stop());
+  const refresh = () => runtime.refresh({ provider: 'antigravity' }, 'credential-change');
+  const rows = () => runtime.getSnapshot().providers.map(row => row.accountEmail).sort();
+  await refresh();
+  assert.deepEqual(rows(), ['a@example.test', 'b@example.test']);
+  const { invoke } = cliIpc(service, { clearLimits: runtime.clear, refreshLimits: async () => {} });
+  assert.ok((await invoke('setCliAccountEnabled', b, false)).ok);
+  assert.deepEqual(rows(), ['a@example.test']);
+  assert.ok((await invoke('setCliAccountEnabled', a, false)).ok);
+  assert.deepEqual(rows(), ['a@example.test']);
+  await refresh();
+  assert.deepEqual(rows(), ['a@example.test']);
+  assert.ok((await invoke('setCliAccountEnabled', b, true)).ok);
+  await refresh();
+  assert.deepEqual(rows(), ['a@example.test', 'b@example.test']);
 });
 
 test('explicit CLI removal clears only the removed quota when live identity is unavailable', async t => {

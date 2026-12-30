@@ -83,7 +83,7 @@
     if (!options.accountRow || !deps.antigravityAccounts || !provider.accountKey) return null;
     const cli = deps.antigravityAccounts.state();
     const active = provider.accountKey === cli.activeAccountKey;
-    const target = cli.accounts.find(/** @param {any} account */ account => account.accountKey === provider.accountKey);
+    const target = cli.accounts.find(/** @param {any} account */ account => account.enabled && account.accountKey === provider.accountKey);
     return { control: deps.antigravityAccounts.control, active, switchAccount: active ? null : target };
   }
 

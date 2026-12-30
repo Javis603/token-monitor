@@ -370,7 +370,7 @@ test('Antigravity uses the shared Add button for isolated CLI login and keeps li
     addCliAccount: async () => {
       added++;
       return { ok: true, accounts: [{ id: 'bob', accountKey: 'b', source: 'saved-cli',
-        accountEmail: 'bob@example.test', canPause: false, enabled: true }], activeId: null };
+        accountEmail: 'bob@example.test', enabled: true }], activeId: null };
     }
   });
   h.owner.setup();
@@ -391,7 +391,7 @@ test('Antigravity uses the shared Add button for isolated CLI login and keeps li
 });
 
 test('Antigravity reloads the saved list after a CLI sign-in was only partly applied', async () => {
-  const saved = { id: 'alice', accountKey: 'key-a', accountEmail: 'alice@example.test', source: 'saved-cli', canPause: false, enabled: true };
+  const saved = { id: 'alice', accountKey: 'key-a', accountEmail: 'alice@example.test', source: 'saved-cli', enabled: true };
   for (const [errorCode, message] of [['cliLoginChanged', 'settings.antigravity.cliLoginChanged'], ['cancelled', '']]) {
     let accounts = [];
     const h = harness('antigravity', {
@@ -493,7 +493,7 @@ test('Antigravity cancels the running CLI login even after the quota mode change
 
 test('Antigravity switches saved CLI accounts while linked-account sign-in is hidden', async () => {
   const accounts = ['alice', 'bob'].map(id => ({ id, accountKey: id, accountEmail: `${id}@example.test`,
-    source: 'saved-cli', canPause: false, enabled: true }));
+    source: 'saved-cli', enabled: true }));
   const switched = [];
   const h = harness('antigravity', {
     cliAccounts: async () => ({ ok: true, accounts, activeId: 'alice' }),
@@ -513,9 +513,39 @@ test('Antigravity switches saved CLI accounts while linked-account sign-in is hi
   assert.equal(rows[1].classList.contains('is-current'), true);
 });
 
+test('Antigravity pauses a saved CLI account and keeps showing the login in use', async () => {
+  const names = ['alice', 'bob'];
+  const paused = new Set();
+  const calls = [];
+  const state = () => ({ ok: true, activeId: 'alice', activeAccountKey: 'alice', activeEmail: 'alice@example.test',
+    accounts: names.map(id => ({ id, accountKey: id, accountEmail: `${id}@example.test`, source: 'saved-cli', enabled: !paused.has(id) })) });
+  const h = harness('antigravity', {
+    cliAccounts: async () => state(),
+    setCliAccountEnabled: async (id, enabled) => { calls.push([id, enabled]); paused[enabled ? 'delete' : 'add'](id); return state(); },
+    setAccountEnabled: async () => assert.fail('the linked account was changed')
+  }, {}, names.map(id => ({ provider: 'antigravity', accountKey: id, accountEmail: `${id}@example.test`, source: 'cli', status: 'ok' })));
+  h.owner.setup();
+  h.owner.setAntigravityAccountExpanded(true);
+  await flush();
+  const row = index => h.document.root.querySelectorAll('.slot-row')[index];
+  const toggle = index => [...row(index).walk()].find(node => ['pause', 'resume'].includes(node.dataset.slotAction));
+  assert.equal(toggle(1).dataset.slotAction, 'pause');
+  await toggle(1).click();
+  assert.equal(row(1).classList.contains('slot-paused'), true);
+  assert.equal(row(1).querySelector('.slot-status').hidden, false);
+  assert.equal(row(1).querySelector('.slot-inline-action').hidden, true);
+  await toggle(0).click();
+  assert.equal(row(0).classList.contains('slot-paused'), false);
+  assert.equal(row(0).classList.contains('is-current'), true);
+  assert.equal(toggle(0).dataset.slotAction, 'resume');
+  await toggle(1).click();
+  assert.equal(row(1).classList.contains('slot-paused'), false);
+  assert.deepEqual(calls, [['bob', false], ['alice', false], ['bob', true]]);
+});
+
 test('Antigravity switches a shared row by CLI id and removes only the selected sign-in type', async () => {
   const shared = { accountKey: 'a', accountEmail: 'a@example.test', enabled: true };
-  const accounts = [{ ...shared, id: 'cli-a', source: 'saved-cli', canPause: false }];
+  const accounts = [{ ...shared, id: 'cli-a', source: 'saved-cli', enabled: true }];
   const calls = [];
   const h = harness('antigravity', {
     cliAccounts: async () => ({ ok: true, accounts, activeId: null }),

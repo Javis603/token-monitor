@@ -106,14 +106,16 @@ function renderAntigravityStatus() {
       editor: { retryAvailable: () => Boolean(state.antigravityAccountError), isOpen: () => state.antigravitySignInBusy || Boolean(state.antigravityAccountError), allowBusyCancel: true, nodes: ['antigravityLoginStatus', 'antigravityLoginUrlActions', 'antigravityAccountErrorMessage', 'antigravityCancelLoginButton'], cancel: () => { if (state.antigravitySignInBusy) document.getElementById('antigravityCancelLoginButton')?.click(); else { state.antigravityAccountError = ''; renderAntigravityStatus(); } } },
     document, provider: 'antigravity', label: host.providerLabel || 'Antigravity', add: startAntigravityLogin, container: listEl, t, bridge: window.tokenMonitor,
     getContext: host.getAccountContext, preserveScroll: host.preserveScroll,
-    enabled: (account, value) => window.tokenMonitor.antigravity.setAccountEnabled(account.id, value),
+    enabled: (account, value) => account.source === 'saved-cli'
+      ? cliAction('pause', () => window.tokenMonitor.antigravity.setCliAccountEnabled(account.id, value))
+      : window.tokenMonitor.antigravity.setAccountEnabled(account.id, value),
     remove: account => account.source === 'saved-cli'
       ? cliAction('remove', () => window.tokenMonitor.antigravity.removeCliAccount(account.id))
       : window.tokenMonitor.antigravity.removeAccount(account.id),
     inlineAction: (account, name) => {
       const id = account.cliId || account.id;
       if (id === cli.activeId && (account.cliId || ['saved-cli', 'local-cli'].includes(account.source))) return { current: true, label: t('settings.codex.currentAccount') };
-      if (!account.savedCli && account.source !== 'saved-cli') return null;
+      if (!account.savedCli && !(account.source === 'saved-cli' && account.enabled)) return null;
       const pending = cliPending === id;
       const label = t(pending ? 'limits.account.switching' : 'limits.account.switchAccount');
       return { label, ariaLabel: `${label} · ${name}`, pending,
@@ -139,11 +141,16 @@ function refreshReadings() {
   const reading = readings.find(row => !row.accountEmail || (cli.activeEmail
     ? row.accountEmail === cli.activeEmail : !cli.accounts.length));
   const readingAliases = reading && !reading.accountEmail ? [reading.accountKey] : [];
-  const rows = cli.accounts.map(account => ({
-    ...account, sourceIconKind: 'cli', hideStatus: !readings.some(row => row.accountKey === account.accountKey)
-      && !(account.id === cli.activeId && reading),
-    accountKeyAliases: account.id === cli.activeId ? readingAliases : []
-  }));
+  const rows = cli.accounts.map(account => {
+    // Pausing never hides the login the CLI is using.
+    const active = account.id === cli.activeId;
+    const enabled = active || account.enabled;
+    return {
+      ...account, sourceIconKind: 'cli', enabled, managedEnabled: account.enabled,
+      hideStatus: enabled && !readings.some(row => row.accountKey === account.accountKey) && !(active && reading),
+      accountKeyAliases: active ? readingAliases : []
+    };
+  });
   if ((cli.activeEmail || reading) && !rows.some(account => account.id === cli.activeId)) rows.push({
     id: cli.activeId || 'local-cli', source: 'local-cli', accountKey: cli.activeAccountKey || reading?.accountKey,
     accountKeyAliases: cli.activeAccountKey ? readingAliases : [],
@@ -164,7 +171,7 @@ function refreshReadings() {
     const saved = accounts[index];
     const active = row.id === cli.activeId || row.source === 'local-cli';
     accounts[index] = {
-      ...saved, cliId: row.id, savedCli: row.source === 'saved-cli',
+      ...saved, cliId: row.id, savedCli: row.source === 'saved-cli' && row.enabled,
       ...(isCliOnly() && { removable: false }),
       ...(active && reading && { source: 'local-cli', enabled: true, managedEnabled: saved.enabled !== false,
         accountKeyAliases: row.accountKeyAliases, hideStatus: row.hideStatus })

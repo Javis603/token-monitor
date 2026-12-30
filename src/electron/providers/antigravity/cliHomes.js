@@ -28,7 +28,8 @@ function isolatedEnvironment(env, home) {
 /**
  * One persistent agy home per saved account, like the managed Codex homes. agy
  * renews the login in place. `account.json` names the owner, so an account
- * whose login agy rejected or cleared can still be listed and removed.
+ * whose login agy rejected or cleared can still be listed and removed. It also
+ * keeps whether the account is paused.
  * @param {string} root
  */
 function createCliHomes(root) {
@@ -44,18 +45,27 @@ function createCliHomes(root) {
     try { return operation(); } catch { throw credentialError('credentialStorageUnavailable'); }
   }
 
-  /** @returns {string[]} */
+  /** @param {string} home @returns {{email: unknown, enabled: boolean} | null} */
+  function readAccount(home) {
+    const file = accountFile(home);
+    if (!fs.existsSync(file)) return null;
+    const { email, enabled } = JSON.parse(readRegularFileNoFollow(file, { maxBytes: 4096, encoding: 'utf8' }));
+    return { email, enabled: enabled !== false };
+  }
+
+  /** @returns {{email: string, enabled: boolean}[]} */
   function list() {
     return stored(() => {
       if (!fs.existsSync(root)) return [];
-      const emails = [];
+      const accounts = [];
       for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-        const file = accountFile(path.join(root, entry.name));
-        if (!entry.isDirectory() || entry.name.startsWith(PENDING) || !fs.existsSync(file)) continue;
-        const { email } = JSON.parse(readRegularFileNoFollow(file, { maxBytes: 4096, encoding: 'utf8' }));
-        if (typeof email === 'string' && homeFor(email) === path.join(root, entry.name)) emails.push(email);
+        if (!entry.isDirectory() || entry.name.startsWith(PENDING)) continue;
+        const home = path.join(root, entry.name);
+        const account = readAccount(home);
+        const email = account?.email;
+        if (typeof email === 'string' && homeFor(email) === home) accounts.push({ email, enabled: account?.enabled !== false });
       }
-      return emails.sort();
+      return accounts.sort((a, b) => (a.email < b.email ? -1 : 1));
     });
   }
 
@@ -68,15 +78,19 @@ function createCliHomes(root) {
       const credential = parseCliCredential(login?.contents);
       return credential?.email === email ? credential : null;
     },
-    /** @param {CliCredential} credential */
-    async save({ email, contents }) {
+    /** @param {CliCredential} credential @param {boolean} [enabled] defaults to the saved choice */
+    async save({ email, contents }, enabled) {
       const home = homeFor(email);
       const store = storeFor(home);
       try {
         // Written first: an interrupted save never leaves a login that cannot be listed and removed.
-        writePrivateJsonAtomic(accountFile(home), { email });
+        writePrivateJsonAtomic(accountFile(home), { email, enabled: enabled ?? readAccount(home)?.enabled ?? true });
         await store.replace(await store.read(), contents);
       } catch { throw credentialError('credentialStorageUnavailable'); }
+    },
+    /** @param {string} email @param {boolean} enabled */
+    setEnabled(email, enabled) {
+      stored(() => writePrivateJsonAtomic(accountFile(homeFor(email)), { email, enabled }));
     },
     /** @param {string} email */
     remove(email) {

@@ -131,7 +131,7 @@ Open **Settings → AI Tool Limits → Antigravity** to see the current personal
 
 In **CLI only**, choose **Add account** and complete Google sign-in in your browser. If the browser does not open, use **Open browser** or **Copy link** while Token Monitor waits. Token Monitor runs `agy login` in a temporary home with file storage forced, saves the new sign-in to a home of its own and removes the temporary one. The live CLI is unchanged until you choose **Switch**, unless you signed in to the active account again, which renews the live login too. In **Auto** and **Linked accounts only**, **Add account** adds a standalone OAuth account instead. If both sign-ins share an email, they appear on one row, where **Remove** targets the saved CLI copy in **CLI only** and the linked OAuth account in the other modes.
 
-In **CLI only**, Token Monitor reads the live login and runs `agy usage --json` (1.5.22 or newer) for each other saved account in that account’s home, up to three at once. `agy` renews the login there itself, as it does for the live one. Token Monitor checks the expected email before the query and in the credential file afterward. After an abrupt exit, the next launch removes unfinished sign-ins.
+In **CLI only**, Token Monitor reads the live login and runs `agy usage --json` (1.5.22 or newer) for each other saved account that is not paused in that account’s home, up to three at once. `agy` renews the login there itself, as it does for the live one. Token Monitor checks the expected email before the query and in the credential file afterward. After an abrupt exit, the next launch removes unfinished sign-ins.
 
 If neither the native store nor `agy` can identify the live login, the saved accounts are not checked, because any of them might be the live one. Their previous readings stay visible as unavailable. An anonymous live reading belongs to this device only. A confirmed logout allows all saved accounts to refresh.
 
@@ -142,6 +142,8 @@ In a multi-account Limits group, ✓ marks the local CLI login when saved sign-i
 On CLI versions with unified sessions, the session marker selects the unified credential instead of the legacy one. On Linux, Token Monitor writes to the Secret Service collection it read.
 
 Each saved account has its own home under `managed-antigravity-homes` in the app’s user data, holding the plaintext token file that `agy` uses with file storage. The files are private to your user account (`0600`, or the user data ACLs on Windows), like the app’s [other credentials](../architecture.md#settings-and-credentials). If `agy` clears a saved login or Google rejects it, the account stays listed, but its quota is unavailable. A cleared login cannot be switched to. Sign in again or remove it.
+
+**Pause** keeps a saved account’s login but stops checking its quota, hides its quota row and prevents switching to it until you choose **Resume**. The login that the CLI is using stays visible even if its saved account is paused. Signing in to a paused account again resumes it. In **Auto** and **Linked accounts only**, **Pause** follows the same rule as **Remove** on a shared row: it changes the linked OAuth account.
 
 Removing a saved account deletes its home, leaves the active CLI login intact and clears the removed account’s cached CLI quota unless it is the active one.
 
