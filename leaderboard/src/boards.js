@@ -49,11 +49,11 @@ const lastRanks = (text) => text.split(';').at(-2)?.split(',') || [];
 // Number even the first part so a single-row reader cannot mistake it for a whole ranking.
 // Each part carries its own totals so a page need not download the other parts.
 function writeRanking(db, period, sort, now, entries, writes) {
-  const index = SORTS.indexOf(sort);
   const before = trendColumn(sort, period);
   const slot = rankSlot(sort, period);
-  const ranked = entries.filter(entry => entry.figures[index] > 0)
-    .sort((a, b) => b.figures[index] - a.figures[index] || b.figures[0] - a.figures[0] || a.id - b.id);
+  const ranked = sort === 'tokens'
+    ? entries.filter(row => row.tokens > 0).sort((a, b) => b.tokens - a.tokens || a.id - b.id)
+    : entries.filter(row => row.cost > 0).sort((a, b) => b.cost - a.cost || b.tokens - a.tokens || a.id - b.id);
   // An empty first part still publishes the new build time.
   for (let start = 0; start === 0 || start < ranked.length; start += PART_SIZE) {
     // Fill the columns, totals and rank index in one pass over the sorted entries.
@@ -61,20 +61,15 @@ function writeRanking(db, period, sort, now, entries, writes) {
     const data = { ids: Array(n), t: Array(n), c: Array(n), u: Array(n), prev: Array(n) };
     let tokens = 0, cost = 0;
     for (let i = 0; i < n; i++) {
-      const { id, ranks, figures, previous } = ranked[start + i];
-      ranks[slot] = start + i + 1;
-      data.ids[i] = id;
-      data.t[i] = figures[0];
-      data.c[i] = figures[1];
-      data.u[i] = figures[2];
-      data.prev[i] = Number(previous[before]) || 0;
-      tokens += figures[0];
-      cost += figures[1];
-    }
-    // The first page is served most often. Keep its small projection in the
-    // same write as the full part. Identity and visibility stay in accounts.
-    if (start === 0 && n > PAGE) {
-      data.front = Object.fromEntries(Object.entries(data).map(([key, values]) => [key, values.slice(0, PAGE)]));
+      const row = ranked[start + i];
+      row.ranks[slot] = start + i + 1;
+      data.ids[i] = row.id;
+      data.t[i] = row.tokens;
+      data.c[i] = row.cost;
+      data.u[i] = row.unpriced;
+      data.prev[i] = Number(row.previous[before]) || 0;
+      tokens += row.tokens;
+      cost += row.cost;
     }
     writes.push(putBoard(db, `${period}:${start}`, sort, now, data, tokens, cost));
   }
@@ -220,11 +215,11 @@ export async function rebuildBoards(env, now) {
   const lastHour = Number(meta.hourly_at) || 0;
   let sampleUploads = now - lastHour >= HOUR_MS;
   let uploadsToday = 0;
-  await scan(db, `status, utc_offset, day_key, week_key, month_key, price_rev,
+  await scan(db, `status, utc_offset, day_key, week_key, month_key, price_rev <> ?2 AS stale_price,
     substr(trend, -${NEWEST_CHARS}), json_extract(recent, '$.ahead'),
     day_t, day_c, day_u, week_t, week_c, week_u, month_t, month_c, month_u, all_t, all_c, all_u
     ${sampleUploads ? ', uploads_day, uploads_n' : ''}`, SCAN_PAGE, ([
-    id, status, offset, day, week, month, price, newest, ahead,
+    id, status, offset, day, week, month, stalePrice, newest, ahead,
     dayT, dayC, dayU, weekT, weekC, weekU, monthT, monthC, monthU, allT, allC, allU, uploadsDay, uploads
   ]) => {
     if (sampleUploads) {
@@ -234,16 +229,16 @@ export async function rebuildBoards(env, now) {
     }
     const current = calendar(offset);
     const newDay = ahead && day !== current.day;
-    if ((price !== rev || newDay) && allT && outdated.length < REFRESH_PER_RUN) outdated.push(id);
+    if ((stalePrice || newDay) && allT && outdated.length < REFRESH_PER_RUN) outdated.push(id);
     if (status !== 'ok') return;
     const ranks = Array(SORTS.length * PERIODS.length).fill(0);
     index.push([id, ranks]);
     const previous = lastRanks(newest);
-    if (day === current.day && (dayT || dayC)) entries.day.push({ id, ranks, previous, figures: [dayT, dayC, dayU] });
-    if (week === current.week && (weekT || weekC)) entries.week.push({ id, ranks, previous, figures: [weekT, weekC, weekU] });
-    if (month === current.month && (monthT || monthC)) entries.month.push({ id, ranks, previous, figures: [monthT, monthC, monthU] });
-    if (allT || allC) entries.all.push({ id, ranks, previous, figures: [allT, allC, allU] });
-  });
+    if (day === current.day && (dayT || dayC)) entries.day.push({ id, ranks, previous, tokens: dayT, cost: dayC, unpriced: dayU });
+    if (week === current.week && (weekT || weekC)) entries.week.push({ id, ranks, previous, tokens: weekT, cost: weekC, unpriced: weekU });
+    if (month === current.month && (monthT || monthC)) entries.month.push({ id, ranks, previous, tokens: monthT, cost: monthC, unpriced: monthU });
+    if (allT || allC) entries.all.push({ id, ranks, previous, tokens: allT, cost: allC, unpriced: allU });
+  }, rev);
 
   // Discard incompatible rankings in the publication batch. A different writer
   // may have published since the account scan, so check the marker again here.
@@ -323,8 +318,8 @@ export function removeFromBoards(db, id) {
           ELSE first_id END
       WHERE first_id = (SELECT max(first_id) FROM rank_index WHERE first_id <= ?1)`).bind(id),
     db.prepare("DELETE FROM rank_index WHERE first_id = ? AND ranks = jsonb('{}')").bind(id),
-    // Discard the projection along with any edit to its part. Readers can
-    // slice the full part until the next scheduled publication.
+    // Existing publications can still have the old first-page projection.
+    // Drop it on removal so a rollback cannot serve the withdrawn rank.
     db.prepare(`UPDATE boards SET people = people - 1,
         tokens = tokens - json_extract(data, '$.t[' || found.place || ']'),
         cost = cost - json_extract(data, '$.c[' || found.place || ']'),

@@ -6751,6 +6751,9 @@ function startAppUpdateBackgroundChecks() {
   // A machine that slept overnight should not wait for the next hourly tick to
   // notice a release. Both still go through the cooldown.
   powerMonitor.on('resume', maybeRunBackgroundUpdateCheck);
+  // A sleeping Mac or PC may wake on another network. Never send an
+  // upload down a connection that predates the network change.
+  powerMonitor.on('resume', () => leaderboard?.disconnect());
   powerMonitor.on('unlock-screen', maybeRunBackgroundUpdateCheck);
 }
 
@@ -7743,8 +7746,16 @@ app.whenReady().then(() => {
   desktopSubscriptions.registerIpc(ipcMain);
   const isLeaderboardPage = event => [mainWindow, dashboardWindow].some(win =>
     win && !win.isDestroyed() && event.senderFrame === win.webContents.mainFrame);
+  const rankingUrl = leaderboardUrl(process.env.TOKEN_MONITOR_LEADERBOARD_URL);
   leaderboard = connectLeaderboard({
-    url: leaderboardUrl(process.env.TOKEN_MONITOR_LEADERBOARD_URL),
+    url: rankingUrl,
+    // Undici cannot inherit Chromium's proxy or PAC routing.
+    socketDirect: process.env.TOKEN_MONITOR_LEADERBOARD_SESSIONS === '1' ? async () => {
+      if (networkProxySource(settings || {}, process.env) !== 'system') return false;
+      await sessionProxy.ensureReady();
+      const route = await session.defaultSession.resolveProxy(rankingUrl.replace(/^http/, 'ws') + '/v1/session');
+      return route === 'DIRECT' && networkProxySource(settings || {}, process.env) === 'system';
+    } : undefined,
     onOpened: widgetInvites.leaderboardSeen,
     userData: app.getPath('userData'), fetch: electronLimitsFetch(), ipcMain,
     openExternal: (url) => shell.openExternal(url), getCredentialStore: ensureCredentialStore,
@@ -8131,9 +8142,11 @@ app.whenReady().then(() => {
     // provider's interval.
     const proxySettingChanged = JSON.stringify([settings.proxyUrl || '', settings.noProxy || '']) !== previousProxyKey;
     void sessionProxy.apply().then((sessionChanged) => {
+      if (sessionChanged && !proxySettingChanged) leaderboard?.disconnect();
       if (proxySettingChanged || sessionChanged) return queueLimitInvalidation({ all: true }, 'settings-change');
       return null;
     }).catch((error) => console.log(`[limits-runtime] proxy refresh failed: ${error.message}`));
+    if (proxySettingChanged) leaderboard?.disconnect();
     if (settings.automaticAppUpdates && !previousAutomaticAppUpdates) {
       runAppUpdateCheck({ bypassCooldown: true }).catch(() => {});
     }
@@ -9152,6 +9165,7 @@ app.on('render-process-gone', (_event, contents, details) => {
 // then keep performQuit synchronous through to the exit. No preventDefault:
 // taking the quit over would cancel an OS-initiated logout or restart on macOS.
 app.on('before-quit', () => {
+  leaderboard?.disconnect();
   quitRequested = true;
   if (typeof recapVideoExporter !== 'undefined') recapVideoExporter?.cancelActive();
   widgetInvites.flushPending();

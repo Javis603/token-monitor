@@ -34,6 +34,53 @@ test('sending the same day again replaces it and an unchanged upload writes noth
   assert.equal((await board(service)).rows[0].tokens, 1500);
 });
 
+test('replacing today transfers just that date and matches a full multi-device recount', async t => {
+  const service = await createService(t);
+  const { db } = service;
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [
+    source(A, usage(100), usage(200, '2026-12-22'), usage(300, '2026-12-01')),
+    source(B, day(TODAY, { claude: 400 }, { 'gpt-5': 400 }), usage(500, '2026-12-21'))
+  ]);
+  const batch = t.mock.method(db, 'batch');
+  service.advance(300);
+  const trips = db.roundTrips;
+  assert.equal((await service.upload(key, [source(A, usage(600))])).body.changedDays, 1);
+  assert.equal(db.roundTrips - trips, 3, 'authenticate, take the snapshot and commit');
+  const snapshot = await batch.mock.calls[0].result;
+  const rows = snapshot.flatMap(answer => answer.results).filter(row => row.month);
+  assert.deepEqual(rows.map(row => Object.keys(JSON.parse(row.data))), [['23'], ['23']]);
+  const figures = () => db.sqlite.prepare('SELECT by_month, recent, day_t, week_t, month_t, all_t FROM accounts').get();
+  const saved = figures();
+  assert.deepEqual([saved.day_t, saved.week_t, saved.month_t, saved.all_t], [1000, 1700, 2000, 2000]);
+  const { refresh } = await load('boards.js');
+  assert.deepEqual(await refresh(db, [1], Date.now()), []);
+  assert.deepEqual(figures(), saved);
+});
+
+test('legacy summaries, backfills, new devices, clearing a day and rollover rebuild the correct totals', async t => {
+  const service = await createService(t, { now: '2026-12-31T12:00:00Z' });
+  const key = await service.join(1, 'ann', A);
+  const { sqlite } = service.db;
+  const send = async (sources, expected) => {
+    service.advance(300);
+    assert.equal((await service.upload(key, sources)).status, 200);
+    const { day_t, week_t, month_t, all_t } = sqlite.prepare('SELECT day_t, week_t, month_t, all_t FROM accounts').get();
+    assert.deepEqual([day_t, week_t, month_t, all_t], expected);
+  };
+  const today = tokens => usage(tokens, '2026-12-31');
+  await send([source(A, usage(100, '2026-12-30'), today(200))], [200, 300, 300, 300]);
+  sqlite.exec("UPDATE accounts SET recent = json_remove(recent, '$.before')");
+  await send([source(A, today(300))], [300, 400, 400, 400]);
+  await send([source(B, today(100))], [400, 500, 500, 500]);
+  await send([source(A, usage(500, '2026-12-30'))], [400, 900, 900, 900]);
+  await send([source(A, today(600))], [700, 1200, 1200, 1200]);
+  await send([source(B, day('2026-12-31', {}, {}))], [600, 1100, 1100, 1100]);
+  service.advance(5 * 3600);
+  await send([source(A, usage(200, '2027-01-01'))], [200, 1300, 200, 1300]);
+  await send([source(A, usage(300, '2027-01-01'))], [300, 1400, 300, 1400]);
+});
+
 test('devices add up, and a signed-in device outranks a relayed copy of itself', async (t) => {
   const service = await createService(t);
   const first = await service.join(1, 'ann', A);
@@ -47,6 +94,20 @@ test('devices add up, and a signed-in device outranks a relayed copy of itself',
   const { people, rows } = await board(service);
   assert.equal(people, 1);
   assert.equal(rows[0].tokens, 1800);
+});
+
+test('an ordinary HTTP account check validates its key and reads device choices in one trip', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.join(1, 'ann', B);
+  const trips = service.db.roundTrips;
+  const { body } = await service.call('GET', '/v1/me', { key });
+  assert.equal(service.db.roundTrips - trips, 1);
+  assert.deepEqual(body.signedIn, [B]);
+  assert.equal(body.login, 'ann');
+  assert.ok(!('choice' in body));
+  await service.call('DELETE', '/v1/token', { key });
+  assert.equal((await service.call('GET', '/v1/me', { key })).status, 401);
 });
 
 test('only eligible relays read older usage months', async t => {
@@ -518,6 +579,19 @@ test('publication keeps all three figures aligned across periods and hourly samp
   }
 });
 
+test('token ties use account id and cost ties use tokens then account id', async t => {
+  const service = await createService(t);
+  for (const id of [4, 3, 2, 1]) {
+    const key = await service.join(id, `user${id}`, A);
+    await service.upload(key, [source(A, usage(id === 1 ? 100 : 200))]);
+  }
+  service.db.sqlite.exec('UPDATE accounts SET month_c = CASE id WHEN 2 THEN 0 ELSE 1000000 END');
+  await service.rebuild();
+  const order = async sort => (await service.call('GET', `/v1/board?period=month&sort=${sort}`)).body.rows.map(row => row.id);
+  assert.deepEqual(await order('tokens'), [2, 3, 4, 1]);
+  assert.deepEqual(await order('cost'), [3, 4, 1]);
+});
+
 test('the same monthly page selects each person’s tool mix on their side of midnight', async (t) => {
   const service = await createService(t, { now: '2026-12-31T16:00:00Z' });
   const east = await service.join(1, 'east', A);
@@ -600,8 +674,32 @@ test('boards sort three ways, page by 50, and find neighbours, names and followe
   assert.equal((await service.call('GET', '/v1/board?period=forever')).status, 400);
 });
 
+test('a public read uses one D1 snapshot for ranks, visibility and detail', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'Ann', A);
+  await service.upload(key, [source(A, usage(1000))]);
+  await service.rebuild();
+  for (const path of ['board', 'board?around=1&limit=100&tools=1', 'board?near=1', 'people?ids=1,2', 'profiles/1']) {
+    const before = service.db.roundTrips;
+    const { status, body } = await service.call('GET', '/v1/' + path);
+    assert.equal(status, 200, path);
+    assert.equal(body.rows?.[0].id ?? body.id, 1, path);
+    assert.equal(service.db.roundTrips - before, 1, path);
+  }
+  service.db.sqlite.exec("UPDATE accounts SET status = 'review' WHERE id = 1");
+  const hidden = await service.call('GET', '/v1/board?around=1');
+  assert.deepEqual(hidden.body.rows, []);
+  assert.equal(hidden.body.around, undefined);
+  assert.deepEqual((await service.call('GET', '/v1/people?ids=1')).body.rows, []);
+  service.db.sqlite.exec("UPDATE meta SET value = 'old' WHERE key = 'board_format'");
+  assert.equal((await service.call('GET', '/v1/profiles/1')).status, 404);
+  assert.equal((await service.call('GET', '/v1/profiles/2')).status, 404);
+  service.db.sqlite.exec("UPDATE accounts SET status = 'ok' WHERE id = 1");
+  assert.equal((await service.call('GET', '/v1/profiles/1')).status, 503);
+});
+
 test('pages, neighbours, follows and daily ranks stay global across ranking parts and removals', async (t) => {
-  const { PART_SIZE: size } = await load('boards.js');
+  const { PART_SIZE: size, BOARD_FORMAT } = await load('boards.js');
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);
   await service.upload(key, [source(A, usage(1_000_000))]);
@@ -624,7 +722,12 @@ test('pages, neighbours, follows and daily ranks stay global across ranking part
   const boundaries = () => sqlite.prepare('SELECT first_id FROM rank_index ORDER BY first_id').all().map(row => row.first_id);
   assert.equal(parts(), 3);
   const front = () => JSON.parse(sqlite.prepare("SELECT data FROM boards WHERE key='month:0' AND sort='tokens'").get().data).front;
-  assert.equal(front().ids.length, 50);
+  assert.equal(front(), undefined, 'page reads need no duplicate first 50 places');
+  // Simulate a part published before the switch to selecting places in D1.
+  sqlite.exec(`UPDATE boards SET data = json_set(data, '$.front', json_object('ids', json_array(1)))
+    WHERE key = 'month:0' AND sort = 'tokens'`);
+  sqlite.prepare("INSERT INTO meta (key, value) VALUES ('board_format', ?)").run(BOARD_FORMAT);
+  assert.deepEqual(front().ids, [1]);
   const first = await page('offset=0&tools=1');
   assert.deepEqual(first.toolMix, await get('tools?period=month'));
   assert.deepEqual(first.rows, (await page('offset=0')).rows);

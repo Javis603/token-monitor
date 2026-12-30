@@ -677,7 +677,7 @@ test("a same-version response without a neighbourhood cannot renew a previous on
     const me = { id: 111, rank: 111 };
     const rows = query.has("near") ? [me] : [{ id: Number(query.get("offset")) + 1 }];
     return Response.json({ version: 1, people: 130, builtAt: 1000000, rows,
-      ...(query.has("around") && { around: { id: 111, version: 1, rows: [{ id: 110 }, me] } }) });
+      ...(query.has("refresh") && query.has("around") && { around: { id: 111, version: 1, rows: [{ id: 110 }, me] } }) });
   }, 111);
   await api.loadList({ force: true });
   assert.equal(api.current().around.id, 111);
@@ -711,20 +711,23 @@ test("the website shares the first page and bundles the deep pin without adding 
   assert.equal(api.current().version, 2);
 });
 
-test("a forced two-block refresh asks only the second block for the pin", async t => {
+test("a forced refresh spanning ranks 50 and 51 loads both blocks and the pin once", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
   const reads = [];
   const api = rankingFixture(query => {
-    reads.push([query.get("offset"), query.get("around"), query.get("near")]);
+    reads.push([query.get("offset"), query.get("limit"), query.get("around"), query.get("near")]);
     const start = Number(query.get("offset"));
-    const rows = Array.from({ length: 50 }, (_, i) => ({ id: start + i + 1, rank: start + i + 1 }));
+    const limit = Number(query.get("limit")) || 50;
+    const rows = Array.from({ length: limit }, (_, i) => ({ id: start + i + 1, rank: start + i + 1 }));
     const around = query.has("around") ? { id: 120, version: 2, rows: [{ id: 120, rank: 120 }] } : undefined;
-    return Response.json({ version: 2, people: 120, builtAt: Date.now(), rows, around });
+    return Response.json({ version: 2, people: 120, builtAt: Date.now(), rows, around, limit });
   }, 120);
   api.state.offsets = [0, 50];
   await api.loadList({ force: true });
   await settle();
-  assert.deepEqual(reads, [["0", null, null], ["50", "120", null]]);
+  assert.deepEqual(reads, [["0", "100", "120", null]]);
+  assert.equal(api.current().pages.get(0).at(-1).rank, 50);
+  assert.equal(api.current().pages.get(50)[0].rank, 51);
   assert.equal(api.current().around.rows[0].rank, 120);
 });
 

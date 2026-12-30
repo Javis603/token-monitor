@@ -27,29 +27,50 @@ function checkSpacing(log, tag, now) {
 
 export const parseRows = (results) => results.map(row => ({ ...row, data: JSON.parse(row.data) }));
 
-// Everything on the account row that follows from its usage rows. `merged` must
-// cover the current month and week, any later day, and every month listed in `months`.
-export function accountFigures(byMonth, merged, months, today) {
+// A backfill, a recount or the first change on a new day rebuilds the
+// summaries through yesterday. Only today's devices need merging after that.
+// Keep chronological order even on ties. When another device is in tomorrow,
+// count all days together until the local calendar catches up.
+export function accountFigures(byMonth, merged, months, today, before) {
   const next = { ...byMonth };
   const resolved = new Map();
-  for (const month of months) {
-    const days = [...merged].filter(([date]) => date.startsWith(month)).map(([, day]) => day);
-    if (days.length) next[month] = { ...summarize(days, resolved), d: days.length };
-    else delete next[month];
-  }
   const monday = weekStart(today);
   const month = today.slice(0, 7);
   const day = summarize(merged.has(today) ? [merged.get(today)] : [], resolved);
-  // A synced device further east may be in tomorrow. That counts already, like in the month,
-  // and `ahead` has the figures worked out again once the date changes here.
   const ahead = [...merged.keys()].some(date => date > today);
-  const nextMonday = addDays(monday, 7);
-  const week = summarize([...merged].filter(([date]) => date >= monday && date < nextMonday).map(([, value]) => value), resolved);
+  let week;
+  if (!before) {
+    const split = !ahead && months.has(month) && merged.has(today);
+    const nextMonday = addDays(monday, 7);
+    const weekly = [];
+    const groups = new Map();
+    for (const [date, value] of merged) {
+      if (split && date === today) continue;
+      if (date >= monday && date < nextMonday) weekly.push(value);
+      const key = date.slice(0, 7);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(value);
+    }
+    week = summarize(weekly, resolved);
+    for (const key of months) {
+      const days = groups.get(key) || [];
+      if (split && key === month) {
+        before = { week, month: summarize(days, resolved), days: days.length };
+        // Preserve month insertion order for tied all-time model totals.
+        next[key] = before.month;
+      } else if (days.length) next[key] = { ...summarize(days, resolved), d: days.length };
+      else delete next[key];
+    }
+  }
+  if (before) {
+    next[month] = { ...addSummaries([before.month, day]), d: before.days + 1 };
+    week = addSummaries([before.week, day]);
+  }
   const all = addSummaries(Object.values(next));
   const current = next[month] || summarize([]);
   // Key the month by local date so a rollover cannot serve last month's tools.
   const board = { day: boardHighlights(day), week: boardHighlights(week), [month]: boardHighlights(current), all: boardHighlights(all) };
-  const recent = JSON.stringify({ day, week, ahead, all: { c: all.c, m: all.m }, board });
+  const recent = JSON.stringify({ day, week, ahead, all: { c: all.c, m: all.m }, board, before });
   const figures = { by_month: JSON.stringify(next), recent, price_rev: priceRev() };
   for (const [prefix, key, { t }] of [['day', today, day], ['week', monday, week], ['month', month, current], ['all', null, all]]) {
     if (key) figures[`${prefix}_key`] = key;
@@ -77,18 +98,33 @@ async function store(db, key, upload, now) {
   // after authentication, so only this snapshot can authorize backfills.
   const today = localDay(now, upload.offset);
   // A device further east can already hold days up to two dates ahead of this one.
-  const months = new Set([today, weekStart(today), addDays(today, 2)].map(date => date.slice(0, 7)));
+  const currentMonths = [today, weekStart(today), addDays(today, 2)].map(date => date.slice(0, 7));
+  const months = new Set(currentMonths);
   const readMonths = selected => db.prepare(`SELECT source, month, data FROM usage
     WHERE account_id = ? AND month IN (SELECT value FROM json_each(?))`).bind(key.account_id, JSON.stringify([...selected]));
+  // A cleared day can remove the last day of a month. Use the full path for it.
+  const todayOnly = [...upload.sources.values()].every(days =>
+    days.size === 1 && days.has(today) && Object.keys(days.get(today)[0]).length);
+  // Use the same predicate in both statements of the snapshot. A first
+  // upload after midnight or a missing summary still gets the full months
+  // without an extra round trip.
+  const base = "CASE WHEN day_key = ?2 AND price_rev = ?3 THEN json_extract(recent, '$.before') END";
+  const args = [key.account_id, todayOnly ? today : null, priceRev()];
+  const readChanges = () => db.prepare(`SELECT source, month,
+      CASE WHEN (SELECT ${base} FROM accounts WHERE id = ?1) IS NULL THEN data
+        WHEN month = ?4 AND json_type(data, ?7) IS NOT NULL THEN json_object(?8, json_extract(data, ?7)) END AS data
+    FROM usage WHERE account_id = ?1 AND month IN (?4, ?5, ?6)`)
+    .bind(...args, ...currentMonths, `$."${today.slice(8)}"`, today.slice(8));
   const catalogue = priceQuery(db);
-  const [accounts, keys, prices, { results }, { results: [storage] }] = await db.batch([
+  const [accounts, keys, prices, usage, { results: [storage] }] = await db.batch([
     db.prepare(`SELECT id, rev, price_rev, status, reasons, cleared, by_month, all_time, upload_log, uploads_day, uploads_n, show_live, left_out,
+      ${base} AS base,
       (SELECT value FROM meta WHERE key = 'interval') AS interval
-      FROM accounts WHERE id = ?`).bind(key.account_id),
+      FROM accounts WHERE id = ?1`).bind(...args),
     // Without keys no App has used yet: that device may never have received its own.
     db.prepare("SELECT hash, source FROM keys WHERE account_id = ? AND choice = ''").bind(key.account_id),
     catalogue.statement,
-    readMonths(months),
+    todayOnly ? readChanges() : readMonths(months),
     // Validated usage JSON is ASCII. Count bytes from SQLite's record headers
     // and deduplicate only device IDs, without sorting historical payloads.
     db.prepare(`SELECT total(octet_length(data)) AS chars, json_group_array(DISTINCT source) AS devices
@@ -104,7 +140,14 @@ async function store(db, key, upload, now) {
   const ignored = new Set([...signedIn, ...leftOut]);
   const sources = [...upload.sources].filter(([source]) => source === own || !ignored.has(source));
 
-  // Only backfills outside the current totals need another read.
+  catalogue.apply(prices.results[0]);
+  // Replace only existing date keys. Their byte delta is identical in the
+  // full month and its projection. New devices and price changes need all days.
+  let results = usage.results;
+  const partial = account.base && account.price_rev === priceRev()
+    && sources.every(([source]) => results.some(row => row.source === source && row.data));
+  if (partial) results = results.filter(row => row.data);
+  else if (account.base) results = (await readMonths(months).all()).results;
   const extra = new Set();
   for (const [, days] of sources) for (const date of days.keys()) {
     const month = date.slice(0, 7);
@@ -114,7 +157,6 @@ async function store(db, key, upload, now) {
     results.push(...(await readMonths(extra).all()).results);
     for (const month of extra) months.add(month);
   }
-  catalogue.apply(prices.results[0]);
   const rows = parseRows(results);
 
   const changedRows = new Set();
@@ -162,7 +204,7 @@ async function store(db, key, upload, now) {
   const merged = mergeRows(rows);
   const changedMonths = new Set([...changedDates].map(date => date.slice(0, 7)));
   const byMonth = JSON.parse(account.by_month);
-  const figures = accountFigures(byMonth, merged, changedMonths, today);
+  const figures = accountFigures(byMonth, merged, changedMonths, today, partial && JSON.parse(account.base));
 
   const allTime = JSON.parse(account.all_time);
   for (const [source] of sources) {
@@ -172,7 +214,7 @@ async function store(db, key, upload, now) {
 
   const found = await reviewReasons({
     merged, changed: changedDates, rewritten, today, total: figures.all_t,
-    missingMonths: Object.keys(byMonth).filter(month => !months.has(month) && byMonth[month].t[0] > 0),
+    missingMonths: Object.keys(byMonth).filter(month => (partial || !months.has(month)) && byMonth[month].t[0] > 0),
     async readMonth(month) {
       const { results } = await db.prepare('SELECT source, month, data FROM usage WHERE account_id = ? AND month = ?')
         .bind(account.id, month).all();
@@ -203,7 +245,7 @@ async function store(db, key, upload, now) {
       ? db.prepare('DELETE FROM usage WHERE account_id = ? AND source = ? AND month = ?').bind(account.id, source, month)
       : db.prepare(`INSERT INTO usage (account_id, source, month, data)
       SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM accounts WHERE id = ?1)
-      ON CONFLICT (account_id, month, source) DO UPDATE SET data = excluded.data`)
+      ON CONFLICT (account_id, month, source) DO UPDATE SET data = ${partial ? 'json_patch(usage.data, excluded.data)' : 'excluded.data'}`)
       .bind(account.id, source, month, text))
   ]);
   if (!meta.changes) throw new HttpError(401, 'signed_out');

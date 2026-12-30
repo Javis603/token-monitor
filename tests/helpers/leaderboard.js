@@ -15,6 +15,7 @@ function createD1() {
   const migrations = path.join(ROOT, 'migrations');
   for (const file of fs.readdirSync(migrations).sort()) sqlite.exec(fs.readFileSync(path.join(migrations, file), 'utf8'));
   const written = { rows: 0 };
+  let roundTrips = 0;
   const statement = (sql, values = []) => {
     const run = () => {
       const prepared = sqlite.prepare(sql);
@@ -23,19 +24,25 @@ function createD1() {
       written.rows += Number(changes);
       return { results: [], meta: { changes: Number(changes) } };
     };
+    const execute = () => {
+      roundTrips++;
+      return run();
+    };
     return {
       bind: (...next) => statement(sql, next),
       runSync: run,
-      run: async () => run(),
-      all: async () => run(),
-      raw: async () => run().results.map(Object.values),
-      first: async () => run().results[0] ?? null
+      run: async () => execute(),
+      all: async () => execute(),
+      raw: async () => execute().results.map(Object.values),
+      first: async () => execute().results[0] ?? null
     };
   };
   return {
     sqlite, written,
+    get roundTrips() { return roundTrips; },
     prepare: (sql) => statement(sql),
     async batch(statements) {
+      roundTrips++;
       sqlite.exec('BEGIN');
       try {
         const results = statements.map(item => item.runSync());
