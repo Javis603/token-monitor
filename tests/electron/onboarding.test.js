@@ -578,6 +578,61 @@ test('createOnboardingController manages 680x520 frameless glass lifecycle and r
   assert.deepEqual(cancelsAtWindowClose, [1], 'Skip reports the closed window after its cancel');
 });
 
+test('createOnboardingController restores transparent canvas before reveal on Linux without altering Windows', () => {
+  for (const [platform, expectedBg] of [['linux', '#00000000'], ['win32', null]]) {
+    const created = [];
+    const listeners = new Map();
+    class FakeWindow {
+      constructor(opts) {
+        this.opts = opts;
+        this.bgColor = null;
+        this.visible = false;
+        this.destroyed = false;
+        this.events = new Map();
+        this.webContents = {
+          isDestroyed: () => this.destroyed,
+          send: () => {},
+          on: () => {},
+          setWindowOpenHandler: () => {}
+        };
+        created.push(this);
+      }
+      on(event, fn) {
+        const list = this.events.get(event) || [];
+        list.push(fn);
+        this.events.set(event, list);
+      }
+      once(event, fn) { this.on(event, fn); }
+      emit(event, ...args) { for (const fn of this.events.get(event) || []) fn(...args); }
+      loadFile() { return Promise.resolve(); }
+      setBackgroundColor(color) { this.bgColor = color; }
+      show() { this.visible = true; this.emit('show'); }
+      focus() {}
+      isDestroyed() { return this.destroyed; }
+      isVisible() { return this.visible; }
+      close() { this.destroyed = true; this.emit('closed'); }
+    }
+    const controller = createOnboardingController({
+      BrowserWindow: FakeWindow,
+      ipcMain: {
+        handle: () => {},
+        removeHandler: () => {},
+        on: (ch, fn) => listeners.set(ch, fn),
+        removeListener: (ch) => listeners.delete(ch)
+      },
+      nativeTheme: { shouldUseDarkColors: true },
+      platform
+    });
+    controller.open({ mode: 'replay' });
+    const win = created[0];
+    assert.equal(win.bgColor, null);
+    listeners.get('onboarding:ready')({ sender: win.webContents });
+    assert.equal(win.bgColor, expectedBg, `${platform} background color on reveal`);
+    assert.equal(win.visible, true);
+    win.close();
+  }
+});
+
 test('onboarding/index.html satisfies strict CSP, zero native title tooltips, and full 7-locale i18n coverage', () => {
   const htmlPath = path.join(__dirname, '../../src/electron/renderer/onboarding/index.html');
   const html = fs.readFileSync(htmlPath, 'utf8');

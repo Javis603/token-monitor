@@ -15,6 +15,8 @@ function createDeviceRuntime(options = {}, deps = {}) {
   const sink = options.sink || null;
   let active = true;
   let usageGeneration = 0;
+  let updatedGeneration = 0;
+  let historyGeneration = 0;
 
   function forwardDiagnosticEvent(event) {
     if (!active) return;
@@ -94,6 +96,10 @@ function createDeviceRuntime(options = {}, deps = {}) {
         const transformed = options.transformUsage && meta?.transformed !== true
           ? options.transformUsage(summary, reason, { preview: false })
           : summary;
+        // Publication is synchronous. Observers must see the new generation during delivery.
+        updatedGeneration = generation;
+        // DeviceState carries omitted history across scans, even across a reconfiguration.
+        if (Object.hasOwn(transformed, 'history')) historyGeneration = generation;
         deviceState.updateUsage(transformed, reason, { epoch, preview: false, ownsSummary: meta?.ownsSummary === true });
         return transformed;
       },
@@ -227,6 +233,8 @@ function createDeviceRuntime(options = {}, deps = {}) {
       limits: limitsRuntime?.getDiagnostics?.() ?? null
     }),
     getSnapshot: () => deviceState.getSnapshot(),
+    hasCurrentUsage: () => active && updatedGeneration === usageGeneration,
+    hasCurrentHistory: () => active && historyGeneration === usageGeneration,
     reconfigureUsage,
     setLiveWhileVisible: (visible) => {
       if (!active || !activeUsageOptions.visibilityAdaptive) return Promise.resolve(false);

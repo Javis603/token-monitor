@@ -266,6 +266,7 @@
           tokenDataUnavailable: zeroUsage || accounted.session.tokenDataUnavailable === true,
           nativeSessionId: session.nativeSessionId || accounted.session.nativeSessionId,
           t3ThreadId: session.t3ThreadId || accounted.session.t3ThreadId,
+          t3ParentThreadId: session.t3ThreadId ? session.t3ParentThreadId : accounted.session.t3ParentThreadId,
           parentSessionId: session.parentSessionId || accounted.session.parentSessionId,
           parentClient: session.parentSessionId ? session.parentClient : accounted.session.parentClient }
         : session, lastUsedMs });
@@ -303,6 +304,7 @@
         sessionId: String(session.sessionId || ''),
         nativeSessionId: normalizedId(session.nativeSessionId),
         t3ThreadId: String(session.t3ThreadId || ''),
+        t3ParentThreadId: String(session.t3ParentThreadId || ''),
         client: normalizedId(session.client),
         // The whole model map, not just the top one: the card composes its
         // label and usage breakdown with the Sessions list's shared helpers.
@@ -378,6 +380,7 @@
         key: `session:${key}`, kind: 'session', client,
         clientLabel: options.clientLabels?.[client] || client,
         nativeSessionId: normalizedId(session.nativeSessionId), t3ThreadId: String(session.t3ThreadId || ''),
+        t3ParentThreadId: String(session.t3ParentThreadId || ''),
         name: sessionRowsApi.sessionTitleForDisplay(session) || String(session.projectLabel || sessionId.slice(0, 12) || '—'),
         titled: Boolean(session.title || session.projectLabel),
         latestModel: session.latestModel,
@@ -770,6 +773,7 @@
   }
 
   function statCell(stats, metric, options = {}) {
+    if (metric.startsWith('sys')) return {id:'stat:' + metric, kind:'stat', metric, available:true};
     if (metric === 'liveRate') {
       const sample = options.liveRate || null;
       return {
@@ -933,6 +937,7 @@
     const cells = [];
     for (const item of items) {
       if (item.type === 'stat') {
+        if (item.metric.startsWith('sys') && options.systemMonitorEnabled !== true) continue;
         // The item's own choices ride along: they are what a stored `sessions`
         // item was configured with, and the projection is the only place that
         // knows how to apply them.

@@ -1487,3 +1487,61 @@ test('opening particle assembly survives late session loads and replays when ret
     assert.deepEqual(h.calls.filter((c) => c[0] === 'show').map((c) => c[1]), [true], 'settled open updates in place');
   }
 });
+
+test('targetFps scales the adaptive quality threshold so steady 30 fps recording keeps full resolution while slow frames still adapt', (context) => {
+  const engineApi = require(`${recap}/engine`);
+  const realCreateEngine = engineApi.createEngine;
+  const realRaf = globalThis.requestAnimationFrame;
+  const realDpr = globalThis.devicePixelRatio;
+  /** @type {Array<{ width: number, height: number }>} */
+  let rendered = [];
+  engineApi.createEngine = (/** @type {any} */ canvas) => ({
+    kind: 'gpu',
+    canvas,
+    deal() {},
+    aim() {},
+    tint() {},
+    render(/** @type {{ width: number, height: number }} */ frame) { rendered.push({ width: frame.width, height: frame.height }); },
+    rest() {},
+    dispose() {}
+  });
+  globalThis.devicePixelRatio = 1;
+  context.after(() => {
+    engineApi.createEngine = realCreateEngine;
+    globalThis.requestAnimationFrame = realRaf;
+    globalThis.devicePixelRatio = realDpr;
+  });
+
+  /** @param {number | undefined} targetFps @param {number} stepMs @param {number} frames */
+  const measure = (targetFps, stepMs, frames) => {
+    rendered = [];
+    /** @type {Array<(now: number) => void>} */
+    const queue = [];
+    globalThis.requestAnimationFrame = (/** @type {any} */ run) => queue.push(run);
+    const stage = createStage({
+      canvas: plainCanvas(),
+      reduceMotion: () => false,
+      onFrame: () => [],
+      onDrawn() {},
+      busy: () => true,
+      targetFps
+    });
+    const picture = BEATS.tools.at(-1)(field, env(1920, 1080));
+    stage.resize(1920, 1080);
+    stage.setField(field);
+    stage.setActive(true);
+    stage.show(picture);
+    let now = 0;
+    for (let i = 0; i < frames; i += 1) {
+      now += stepMs;
+      queue.shift()?.(now);
+    }
+    return rendered.at(-1);
+  };
+
+  assert.deepEqual(measure(30, 1000 / 30, 150), { width: 1920, height: 1080 }, 'steady 30 fps export retains full resolution');
+  const slowExport = measure(30, 60, 100);
+  assert.ok(slowExport && slowExport.width < 1920 && slowExport.height < 1080, `sustained slow export should adapt down (got ${JSON.stringify(slowExport)})`);
+  const slowInteractive = measure(undefined, 1000 / 30, 150);
+  assert.ok(slowInteractive && slowInteractive.width < 1920, 'interactive 60 fps stage still adapts down at 30 fps');
+});

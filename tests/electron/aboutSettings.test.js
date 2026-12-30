@@ -47,6 +47,7 @@ test('General settings groups its controls into cards', () => {
     'settings-general-preferences',
     'maintenance-section app-update-settings',
     '',
+    'settings-experimental',
     'advanced-settings',
     'about-settings'
   ]);

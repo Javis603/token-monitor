@@ -28,10 +28,10 @@ const modules = [
 ];
 
 test('defaultHomeModulePreferences includes Sessions and Subscriptions by default', () => {
-  assert.equal(DEFAULT_HOME_MODULE_ORDER, 'limits,tool,model,session,device,trends,subscriptions');
+  assert.equal(DEFAULT_HOME_MODULE_ORDER, 'limits,tool,model,session,device,trends,subscriptions,system');
   assert.deepEqual(defaultHomeModulePreferences(), {
-    homeModuleOrder: 'limits,tool,model,session,device,trends,subscriptions',
-    hiddenHomeModules: 'tool,device'
+    homeModuleOrder: 'limits,tool,model,session,device,trends,subscriptions,system',
+    hiddenHomeModules: 'tool,device,system'
   });
 });
 

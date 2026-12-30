@@ -7,6 +7,8 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'site/**'
+      - 'leaderboard/src/profileCard.js'
+      - 'leaderboard/src/dates.js'
       # Canonical plugin references are rendered by the site build.
       - 'docs/plugins/README.md'
       - 'docs/plugins/author-quickstart.md'
@@ -36,6 +38,8 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'site/**'
+      - 'leaderboard/src/profileCard.js'
+      - 'leaderboard/src/dates.js'
       # Canonical plugin references are rendered by the site build.
       - 'docs/plugins/README.md'
       - 'docs/plugins/author-quickstart.md'

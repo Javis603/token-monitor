@@ -24,9 +24,10 @@ export function normalizeTrayModeSettings(settings: TraySettings = {}) {
   };
 }
 
-// Windows counterpart of the accessory policy above. Electron exposes
-// skipTaskbar on Windows and macOS only, so Linux has no way to express this
-// setting at all and the renderer does not offer it there.
+// Windows and Linux (X11/XWayland) counterpart of the macOS accessory policy
+// below. Windows uses BrowserWindow#setSkipTaskbar(); Linux X11/XWayland uses
+// EWMH _NET_WM_STATE_SKIP_TASKBAR / _NET_WM_STATE_SKIP_PAGER via linuxTaskbar.js
+// (native Wayland has no portable skip-taskbar request, so the toggle stays hidden there).
 export function skipTaskbarForSettings(settings: TraySettings = {}) {
   const normalized = normalizeTrayModeSettings(settings);
   return normalized.trayMode || normalized.hideAppIcon;

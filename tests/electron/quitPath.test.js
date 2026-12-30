@@ -65,6 +65,7 @@ test('tray and signal quit flush Dashboard bounds, plugins and quota history bef
   const vm = require('node:vm');
   const events = [];
   const context = { console, quitRequested: false, quitInProgress: false, sourceLifecycle: { close() {} }, hubModeGeneration: 1,
+    widgetInvites: { flushPending() { events.push('invites'); return false; } },
     dashboardWindow: {},
     persistDashboardWindowBounds(win) { assert.equal(win, context.dashboardWindow); events.push('bounds'); },
     pluginRuntime: { dispose() { events.push('flush'); } },
@@ -80,7 +81,7 @@ test('tray and signal quit flush Dashboard bounds, plugins and quota history bef
   vm.runInNewContext(main.slice(main.indexOf('function stopAll()'), main.indexOf('\nlet quitRequested')) + '\n'
     + main.slice(main.indexOf('function performQuit()'), main.indexOf('// Write the export file set')), context);
   context.requestAppQuit();
-  assert.deepEqual(events, ['flush', 'visibility-stop', 'bounds', 'quota-close', 'space-release', 'exit']);
+  assert.deepEqual(events, ['invites', 'flush', 'visibility-stop', 'bounds', 'quota-close', 'space-release', 'exit']);
 });
 
 test('a failing plugin teardown cannot skip the host shutdown that follows it', () => {
@@ -110,6 +111,8 @@ test('an aborted updater handoff can reopen quota history after draining the pri
     limitsHistoryController: { dispose() { events.push('preview-close'); }, refresh() {} },
     app: { getPath: () => directory, on: (_event, callback) => { beforeQuit = callback; } },
     console, quitRequested: false, skipForcedQuit: false, idleHeapCollector: null, cancelMainWindowHibernate() {},
+    leaderboard: { disconnect() { events.push('disconnect'); } },
+    widgetInvites: { flushPending() { events.push('invites'); return true; } },
     cancelAntigravityManagedAccountLogin() {}, workbuddyManagedAccountService: null, cursorAccountsOwner: null,
     resetMacWidgetReloadThrottle() {}, rateRefreshTimer: null, appUpdateBackgroundTimer: null,
     clearInterval() {}, stopTaskbarZOrderKeeper() {}, unregisterWindowToggleShortcut() {},
@@ -141,7 +144,7 @@ test('an aborted updater handoff can reopen quota history after draining the pri
   });
   assert.equal(guard.request(), true);
   beforeQuit();
-  assert.deepEqual(events, ['preview-close', 'history-drain', 'session-expiry-cancel', 'notch-dispose', 'space-release']);
+  assert.deepEqual(events, ['disconnect', 'invites', 'preview-close', 'history-drain', 'session-expiry-cancel', 'notch-dispose', 'space-release']);
   assert.equal(guard.abort(), true);
   const recovered = context.getLimitsHistoryStore();
   assert.notEqual(recovered, previous, 'an aborted update cannot retain the permanently closed store');

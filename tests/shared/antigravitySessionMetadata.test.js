@@ -18,6 +18,7 @@ const { watchIgnoreMatcher } = require('../../src/shared/watchPolicy');
 const {
   cleanTitle,
   antigravityConversationSummaryCandidates,
+  readRecentTurns,
   resolveSessionMetadata
 } = require('../../src/shared/providers/antigravity/sessionMetadata');
 
@@ -528,6 +529,88 @@ test('Antigravity scopedHome ignores both host overrides and decodes WSL workspa
   assert.equal(session.projectLabel, 'project name');
 });
 
+test('Antigravity ends a fully idle subagent with no user input without advancing activity', { skip: !sqlite }, (t) => {
+  const store = summaryStore(t);
+  const now = Date.parse('2026-10-09T09:00:30Z');
+  const modified = '2026-10-09T09:00:20Z';
+  for (const id of ['child', 'empty', 'pending', 'running']) store.put.run(id, id, '', null, modified);
+  store.db.exec(`
+    ALTER TABLE conversation_summaries ADD COLUMN parent_conversation_id TEXT;
+    ALTER TABLE conversation_summaries ADD COLUMN agent_name TEXT;
+    ALTER TABLE conversation_summaries ADD COLUMN status TEXT;
+    ALTER TABLE conversation_summaries ADD COLUMN not_fully_idle INTEGER;
+    ALTER TABLE conversation_summaries ADD COLUMN last_user_input_time TEXT;
+  `);
+  const update = store.db.prepare(`UPDATE conversation_summaries SET parent_conversation_id = ?, agent_name = ?,
+    status = ?, not_fully_idle = ?, last_user_input_time = '0001-01-01 00:00:00+00:00' WHERE conversation_id = ?`);
+  update.run('parent', 'browser', 'CASCADE_RUN_STATUS_IDLE', 0, 'child');
+  update.run(null, null, 'CASCADE_RUN_STATUS_IDLE', 0, 'empty');
+  update.run('parent', 'browser', 'CASCADE_RUN_STATUS_IDLE', 1, 'pending');
+  update.run('parent', 'browser', 'CASCADE_RUN_STATUS_RUNNING', 1, 'running');
+
+  const metadata = resolveSessionMetadata(new Set(['child', 'empty', 'pending', 'running']), {
+    home: store.home, deps: store.deps, now
+  });
+  const recent = readRecentTurns(store.home, store.deps, now);
+  assert.equal(metadata.get('child')?.turnEnded, true);
+  assert.equal(metadata.get('child')?.lastUsedAt, undefined);
+  assert.equal(recent.get('child')?.turnEnded, true);
+  assert.equal(recent.get('child')?.inputAt, 0);
+  assert.equal(metadata.get('empty')?.turnEnded, undefined);
+  assert.equal(recent.has('empty'), false);
+  for (const id of ['pending', 'running']) {
+    assert.equal(metadata.get(id)?.turnEnded, false);
+    assert.equal(recent.get(id)?.turnEnded, false);
+  }
+
+  const session = { client: 'antigravity', sessionId: 'child', lastUsedAt: modified };
+  const periods = { today: { sessions: { 'antigravity:child': session } } };
+  applySessionMetadata(periods, store.home, store.deps);
+  assert.equal(session.turnEnded, true);
+  update.run('parent', 'browser', 'CASCADE_RUN_STATUS_IDLE', 1, 'child');
+  applySessionMetadata(periods, store.home, store.deps);
+  assert.equal(session.turnEnded, false);
+  assert.equal(readRecentTurns(store.home, store.deps, now).get('child')?.turnEnded, false);
+  assert.equal(session.lastUsedAt, modified);
+});
+
+test('Antigravity picks the newest subagent status and retains the real prompt time across catalogs', { skip: !sqlite }, (t) => {
+  const promptStore = summaryStore(t);
+  const completedStore = summaryStore(t);
+  const input = '2026-10-09T09:00:00.000Z';
+  const modified = '2026-10-09T09:00:20.000Z';
+  const now = Date.parse('2026-10-09T09:00:30Z');
+  addParentSummaryColumns(promptStore.db).putSummary.run(
+    'child', 'Browser', '', null, input, 'parent', 'browser', 'CASCADE_RUN_STATUS_RUNNING', 1, input, null
+  );
+  addParentSummaryColumns(completedStore.db).putSummary.run(
+    'child', 'Browser', '', null, modified, 'parent', 'browser', 'CASCADE_RUN_STATUS_IDLE', 0, '0001-01-01 00:00:00+00:00', null
+  );
+  function assertCatalogs(turnEnded) {
+    for (const [primary, other] of [[promptStore, completedStore], [completedStore, promptStore]]) {
+      const deps = { ...primary.deps, env: { ANTIGRAVITY_HOME: other.dir } };
+      const meta = resolveSessionMetadata(new Set(['child']), { home: primary.home, deps, now }).get('child');
+      assert.equal(meta?.turnEnded, turnEnded);
+      assert.equal(meta?.lastUsedAt, input);
+      const recent = readRecentTurns(primary.home, deps, now).get('child');
+      assert.equal(recent?.turnEnded, turnEnded);
+      assert.equal(recent?.inputAt, Date.parse(input));
+    }
+  }
+  assertCatalogs(true);
+  promptStore.db.prepare('UPDATE conversation_summaries SET last_modified_time = ? WHERE conversation_id = ?')
+    .run('2026-10-09T09:00:25.000Z', 'child');
+  assertCatalogs(false);
+
+  const anchor = {};
+  const deps = { ...promptStore.deps, env: { ANTIGRAVITY_HOME: completedStore.dir } };
+  const watch = () => readRecentTurns(promptStore.home, deps, now, anchor).get('child');
+  assert.equal(watch()?.turnEnded, false);
+  promptStore.close();
+  fs.renameSync(promptStore.dbPath, promptStore.dbPath + '.unavailable');
+  assert.equal(watch()?.turnEnded, true, 'a readable completion takes precedence over a cached open status');
+});
+
 test('Antigravity catalog renames preserve transcript activity, turn state and project attribution', { skip: !sqlite }, (t) => {
   const store = summaryStore(t);
   const now = Date.parse('2026-10-09T09:00:30Z');
@@ -672,6 +755,94 @@ for (const [source, dir] of [
     }
   });
 }
+
+test('a retained Antigravity subagent keeps its confirmed turn status through missed catalog reads', { skip: !sqlite }, async (t) => {
+  const store = summaryStore(t);
+  const { putSummary } = addParentSummaryColumns(store.db);
+  const key = 'antigravity:child';
+  const now = new Date(2026, 10, 24, 0, 1);
+  const used = new Date(now.getTime() - 120_000).toISOString();
+  const reopenedAt = new Date(now.getTime() - 1_000).toISOString();
+  putSummary.run('child', 'Subagent', '', null, used, 'parent', 'Worker', 'CASCADE_RUN_STATUS_IDLE', 0, null, null);
+  const update = store.db.prepare('UPDATE conversation_summaries SET not_fully_idle = ?, last_modified_time = ?');
+  let captured;
+  const options = {
+    clients: 'antigravity', homeDir: store.home, now, projectsEnabled: false,
+    historyEnabled: false, dailyHistoryArchiveEnabled: false, codexLocalUsageEnabled: false,
+    wslScanEnabled: false, osInfo: {}, allTimeSince: '2024-01-01',
+    deviceId: 'fixture-device', agentVersion: 'fixture', commandTimeoutMs: 1000,
+    sessionMetadataDeps: store.deps, runAntigravitySync: async () => {},
+    runTokscale: async ({ flags }) => ({ entries: flags.includes('--today') ? [] : [
+      { client: 'antigravity', sessionId: 'child', input: 10, output: 2, lastUsedAt: used }
+    ] }),
+    onAnchorComputed: (value) => { captured = value; }
+  };
+  const makeAnchor = (summary) => ({ dateKey: localTodayKey(now), today: summary.today, month: summary.month,
+    allTime: summary.allTime, todayPartitions: captured.todayPartitions });
+  const initial = await collectUsageOnce(options);
+  const anchor = makeAnchor(initial);
+  const watch = (deps = store.deps, time = now, baseline = anchor) => collectUsageOnce({
+    ...options, now: time, sessionMetadataDeps: deps, todayOnlyAnchor: baseline, targetClients: ['antigravity']
+  });
+  const assertState = (summary, turnEnded, state, time = now) => {
+    assert.equal(summary.today.sessions[key], undefined);
+    for (const name of ['month', 'allTime']) {
+      const row = summary[name].sessions[key];
+      assert.equal(row.turnEnded, turnEnded, name);
+      assert.equal(sessionActivityState(row, time), state, name);
+      assert.equal(row.lastUsedAt, used, name);
+      assert.equal(summary[name].totalTokens, 12, name);
+    }
+  };
+  assertState(initial, true, 'ended');
+  update.run(1, reopenedAt);
+  assertState(await watch(), false, 'running');
+
+  // Change the catalog stamp, then make this refresh unable to open the database.
+  update.run(1, now.toISOString());
+  const unreadable = { ...store.deps, sqlite: { DatabaseSync: class {
+    constructor() { throw new Error('SQLITE_BUSY'); }
+  } } };
+  assertState(await watch(unreadable), false, 'running');
+  assert.equal(anchor.month.sessions[key].turnEnded, true);
+  assert.equal(anchor.allTime.sessions[key].turnEnded, true);
+  store.close();
+  const unavailablePath = store.dbPath + '.unavailable';
+  fs.renameSync(store.dbPath, unavailablePath);
+  assertState(await watch(), false, 'running');
+  const later = new Date(now.getTime() + 11 * 60_000);
+  assertState(await watch(store.deps, later), true, 'idle', later);
+
+  fs.renameSync(unavailablePath, store.dbPath);
+  const restored = new sqlite.DatabaseSync(store.dbPath);
+  store.handles.push(restored);
+  const reopenedAgain = new Date(now.getTime() + 1_000);
+  assertState(await watch(store.deps, reopenedAgain), false, 'running', reopenedAgain);
+  const completedAt = new Date(now.getTime() + 2_000);
+  restored.prepare('UPDATE conversation_summaries SET not_fully_idle = 0, last_modified_time = ?')
+    .run(completedAt.toISOString());
+  const refreshed = await collectUsageOnce({ ...options, now: completedAt });
+  assertState(refreshed, true, 'ended', completedAt);
+  const refreshedAnchor = makeAnchor(refreshed);
+  assertState(await watch(unreadable, completedAt, refreshedAnchor), true, 'ended', completedAt);
+  assertState(await watch(store.deps, completedAt), true, 'ended', completedAt);
+
+  const reopen = restored.prepare('UPDATE conversation_summaries SET not_fully_idle = ?, last_modified_time = ?');
+  reopen.run(1, completedAt.toISOString());
+  const running = await collectUsageOnce({ ...options, now: completedAt });
+  assertState(running, false, 'running', completedAt);
+  const runningAnchor = makeAnchor(running);
+  assertState(await watch(store.deps, completedAt, runningAnchor), false, 'running', completedAt);
+
+  const finishedAt = new Date(now.getTime() + 3_000);
+  reopen.run(0, finishedAt.toISOString());
+  assertState(await watch(store.deps, finishedAt, runningAnchor), true, 'ended', finishedAt);
+  restored.close();
+  store.handles.pop();
+  fs.renameSync(store.dbPath, unavailablePath);
+  assertState(await watch(store.deps, finishedAt, runningAnchor), true, 'ended', finishedAt);
+  assert.equal(runningAnchor.month.sessions[key].turnEnded, false, 'the usage anchor still holds the older running status');
+});
 
 test('Antigravity retries failed rows without losing successful cached titles', (t) => {
   const temp = fs.realpathSync.native(os.tmpdir());

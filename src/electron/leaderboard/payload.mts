@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import clientCatalog from '../../shared/clientCatalog.js';
+import { normalizeTokscaleClientName } from '../../shared/history.js';
 
 // Turns the History the App already keeps for each device into the numbers the
 // leaderboard accepts. Nothing here reads sessions, projects, titles or names: a
@@ -33,10 +34,9 @@ export type HistoryDay = {
 export type AllTime = Usage & { totalTokens?: number; capabilities?: { tokenComponents?: boolean } };
 
 type PlanInput = {
-  devices: Array<{ source: string; included: boolean; days: HistoryDay[]; period?: AllTime }>;
+  devices: Array<{ source: string; days: HistoryDay[]; period?: AllTime }>;
   sent: Sent;
   publicModel: PublicModel;
-  since?: string;
 };
 
 const OTHER = 'other';
@@ -96,9 +96,15 @@ export function buildDay(day: HistoryDay, publicModel: PublicModel): Day {
   const models: Rows = Object.create(null);
   const complete = day.tokenComponentsAvailable === true;
   const row = (value: Usage) => [...parts(value, complete), count(Number(value.cost) * 1e6)];
-  for (const [tool, value] of Object.entries(day.perClient || {})) {
+  // Per-device History can retain older IDs even after the Hub has folded
+  // them in its aggregate. Only catalog IDs may leave this device.
+  for (const [rawTool, value] of Object.entries(day.perClient || {})) {
+    const id = normalizeTokscaleClientName(rawTool);
+    // Tokscale uses cc-mirror/<variant> and older snapshots used a dash.
+    // The private variant name can mention an unrelated tool.
+    const tool = id && /^cc-mirror[/-][a-z0-9][a-z0-9._-]*$/.test(id) ? 'claude' : id;
     const next = [...row(value), count(value.messages)];
-    if (next[0] || next[6]) add(tools, TOOLS.has(tool) ? tool : OTHER, next);
+    if (next[0] || next[6]) add(tools, tool && TOOLS.has(tool) ? tool : OTHER, next);
   }
   for (const [model, value] of Object.entries(day.perModel || {})) {
     const next = row(value);
@@ -123,37 +129,24 @@ export function allTimeTypes(period: AllTime | undefined, days: Day[]): { allTim
 
 const dayHash = (day: Day) => crypto.createHash('sha256').update(JSON.stringify([day.tools, day.models])).digest('base64url').slice(0, 12);
 
-const withdrawal = (source: string, date: string): Change => ({ source, day: { date, tools: {}, models: {} }, hash: '' });
-
 /**
- * What to send next, newest month first, given what the service already has.
- * A day is only withdrawn when the person chose to leave past usage out; one that merely
- * went missing locally stays as it was. The service itself drops a device left out.
+ * What to send next, newest month first. A day that went missing locally stays
+ * as it was. The service itself removes a device the person leaves out.
  */
-export function planUpload({ devices, sent, publicModel, since = '' }: PlanInput) {
+export function planUpload({ devices, sent, publicModel }: PlanInput) {
   const changes: Change[] = [];
   const totals = new Map<string, { allTime?: number[] }>();
-  for (const { source, included, days, period } of devices) {
+  for (const { source, days, period } of devices) {
     const known = sent[source] || {};
     const built: Day[] = [];
-    for (const raw of included ? days : []) {
-      const date = String(raw?.date || '');
-      if (date < since) continue;
+    for (const raw of days) {
       const day = buildDay(raw, publicModel);
       built.push(day);
       const hash = dayHash(day);
-      if (known[date] ? known[date] !== hash : Object.keys(day.tools).length) changes.push({ source, day, hash });
+      const previous = known[day.date];
+      if (previous ? previous !== hash : Object.keys(day.tools).length) changes.push({ source, day, hash });
     }
-    for (const date of Object.keys(known)) {
-      if (date < since) changes.push(withdrawal(source, date));
-    }
-    // Someone who left out past usage would send it with the total.
-    if (!since) totals.set(source, allTimeTypes(period, built));
-  }
-  // A device that went missing keeps its days, but not those from before the start.
-  for (const [source, known] of Object.entries(sent)) {
-    if (devices.some(device => device.source === source)) continue;
-    for (const date of Object.keys(known)) if (date < since) changes.push(withdrawal(source, date));
+    totals.set(source, allTimeTypes(period, built));
   }
   changes.sort((a, b) => (a.day.date < b.day.date ? 1 : a.day.date > b.day.date ? -1 : 0));
   // A device's month goes out whole. Old days that join a month the service already has look like
@@ -183,13 +176,12 @@ export function markSent(sent: Sent, batch: Change[]): Sent {
   const next = Object.fromEntries(Object.entries(sent).map(([source, days]) => [source, { ...days }]));
   for (const { source, day, hash } of batch) {
     next[source] ||= {};
-    if (hash) next[source][day.date] = hash;
-    else delete next[source][day.date];
+    next[source][day.date] = hash;
   }
   return next;
 }
 
-/** Sends all these days again, or withdraws those that are no longer shared. */
+/** Recheck all previously uploaded days on the next sign-in. */
 export function markUnsure(sent: Sent): Sent {
   return Object.fromEntries(Object.entries(sent).map(([source, days]) =>
     [source, Object.fromEntries(Object.keys(days).map(date => [date, UNSURE]))]));

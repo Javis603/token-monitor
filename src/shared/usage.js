@@ -170,15 +170,36 @@ function applyNativeSessionId(target, source) {
 }
 
 const conflictingT3Identities = new WeakSet();
+function t3ThreadIdValue(value) {
+  return typeof value === 'string' && value.length <= 1024 && /^[a-z0-9][a-z0-9:%_.-]*$/i.test(value) ? value : '';
+}
+
+// t3ParentThreadId names the delegating thread on another device. It belongs
+// to t3ThreadId, so either one conflicting discards both.
 function applyT3ThreadId(target, source) {
-  const id = typeof source.t3ThreadId === 'string'
-    && source.t3ThreadId.length <= 1024 && /^[a-z0-9][a-z0-9:%_.-]*$/i.test(source.t3ThreadId)
-    ? source.t3ThreadId : '';
+  const id = t3ThreadIdValue(source.t3ThreadId);
   if (!id || conflictingT3Identities.has(target)) return;
-  if (target.t3ThreadId && target.t3ThreadId !== id) {
+  const parentId = t3ThreadIdValue(source.t3ParentThreadId);
+  if ((target.t3ThreadId && target.t3ThreadId !== id)
+    || (parentId && target.t3ParentThreadId && target.t3ParentThreadId !== parentId)) {
     delete target.t3ThreadId;
+    delete target.t3ParentThreadId;
     conflictingT3Identities.add(target);
-  } else target.t3ThreadId = id;
+    return;
+  }
+  target.t3ThreadId = id;
+  if (parentId && parentId !== id) target.t3ParentThreadId = parentId;
+}
+
+// Object spreads retain this local provenance. JSON and structured clone omit
+// symbol keys, and field-by-field copies carry it with the parent link below.
+const inferredWorkBuddyParent = Symbol('inferredWorkBuddyParent');
+
+function copyParentProvenance(target, source) {
+  if (source[inferredWorkBuddyParent] && source[inferredWorkBuddyParent] === source.parentSessionId
+    && !source.t3ParentLink && !source.parentClient) {
+    target[inferredWorkBuddyParent] = source.parentSessionId;
+  } else delete target[inferredWorkBuddyParent];
 }
 
 function applyParentLink(target, source) {
@@ -186,6 +207,7 @@ function applyParentLink(target, source) {
   const parentSessionId = normalizeParentSessionId(source.parentSessionId ?? source.parent_session_id, target.sessionId, parentClient, target.client);
   if (!parentSessionId) return;
   target.parentSessionId = parentSessionId;
+  copyParentProvenance(target, source);
   if (source.t3ParentLink === true) target.t3ParentLink = true;
   else delete target.t3ParentLink;
   if (parentClient !== target.client) target.parentClient = parentClient;
@@ -2519,6 +2541,8 @@ function deltaValue(base, fresh, anchor, key) {
       delete result.parentClient;
       delete result.t3ParentLink;
       applyParentLink(result, base?.parentSessionId ? base : fresh || {});
+      // Likewise a delegating thread belongs to the App identity it came with.
+      if (base?.t3ThreadId && !base.t3ParentThreadId && fresh?.t3ThreadId !== base.t3ThreadId) delete result.t3ParentThreadId;
       const freshModelAt = timestampMs(fresh?.lastUsedAt);
       const retainedModelAt = timestampMs(base?.lastUsedAt);
       if (freshModelAt < retainedModelAt) {
@@ -2546,6 +2570,8 @@ function deltaValue(base, fresh, anchor, key) {
 
 module.exports = {
   PERIODS,
+  inferredWorkBuddyParent,
+  copyParentProvenance,
   UNATTRIBUTED_USAGE_CLIENT,
   addPeriodInto,
   isPeriodExpired,
