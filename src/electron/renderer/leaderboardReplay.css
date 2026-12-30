@@ -1,3 +1,11 @@
+.lb-head button.is-sorted, .dash-leaderboard .leaderboard-column[aria-pressed="true"] {
+  display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px;
+  font-weight: 550;
+}
+.lb-head button.is-sorted::before, .dash-leaderboard .leaderboard-column[aria-pressed="true"]::before {
+  content: ''; width: 13px; height: 13px; background: var(--ink-mute,var(--muted));
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1.5 3.5h13m-13 4.5h9m-9 4.5h5' stroke='black' stroke-width='1.65' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat;
+}
 .rank-host:empty, #lbReplayHost:not(:empty) ~ :is(#lbHead, #lbRows) { display: none; }
 .ranking #lbReplay, .leaderboard-panel .leaderboard-scopes .leaderboard-replay {
   display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px;
@@ -5,6 +13,8 @@
   border: 1px solid #bdcdea33;
 }
 .ranking #lbReplay[hidden] { display: none; }
+.leaderboard-scopes:has(.leaderboard-replay) { flex: 1; align-items: center; gap: 2px; }
+.leaderboard-scopes .leaderboard-replay { margin-inline: auto 12px; }
 .ranking #lbReplay::before {
   content: ''; width: 16px; height: 16px; background: currentColor;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1.5 11.5C5 11.5 5 4.5 8.5 4.5S11 8 14.5 8M1.5 4.5C5 4.5 5 11.5 8.5 11.5' stroke='black' stroke-width='1.5' fill='none'/%3E%3C/svg%3E");
@@ -14,7 +24,11 @@
 .rank-axis, .rank-plot { --plot: 34%; --pitch: 54px; --rule: 1px solid #abbae021; }
 .rank-axis { display: flex; align-items: center; height: 42px; gap: 10px; font-size: 12px; }
 .rank-axis > span, .rank-axis time { color: var(--ink-mute,var(--muted)); }
-.rank-axis > button { margin-left: auto; }
+.rank-axis > button { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
+.rank-axis > button::after {
+  content: ''; width: 12px; height: 12px; background: var(--ink-mute,var(--muted));
+  mask: url("icons/actions/arrow-left-right.svg") center / contain no-repeat;
+}
 .rank-ticks { position: relative; width: var(--plot); display: flex; align-items: center; }
 .rank-ticks > span, .rank-ticks time { position: absolute; transform: translateX(-50%); pointer-events: none; white-space: nowrap; }
 .rank-ticks > span { color: var(--ink-mute,var(--muted)); }
@@ -33,38 +47,50 @@
 .rank-host .rank-plot .rank-label {
   position: absolute; left: var(--plot); top: 0; box-sizing: border-box;
   height: var(--pitch); width: calc(100% - var(--plot)); min-height: 0;
-  display: grid; grid-template: 1fr / 40px 42px 36px minmax(0,1fr) 16% 110px 100px;
-  align-items: center; gap: 10px; margin: 0; padding: 0 8px; border-radius: 0;
+  display: grid; grid-template: 1fr 1fr / 40px 36px minmax(0,1fr) 16% 110px 100px;
+  align-items: center; gap: 0 10px; margin: 0; padding: 0 8px; border-radius: 0;
   border-bottom: var(--rule); font-size: 14px; color: inherit;
 }
-.rank-host .rank-plot .lb-row { grid-template-columns: 40px 42px minmax(0,1fr) 16% 110px 100px; }
+.rank-host .rank-plot .lb-row { grid-template-columns: 40px minmax(0,1fr) 16% 110px 100px; }
 .rank-host .rank-plot .rank-label[hidden], .rank-host .rank-label :is(.lb-trend,.leaderboard-trend) { display: none; }
-.rank-host .rank-plot .rank-label > * { grid-row: 1; grid-column: auto; align-self: center; }
+.rank-host .rank-plot .rank-label > * { grid-row: 1 / -1; grid-column: auto; align-self: center; }
 .rank-host .rank-label [data-rank] { color: inherit; font-size: 16px; font-weight: 600; text-align: center; }
 .rank-host .rank-label [data-rank="1"] { color: #f3cf74; }
 .rank-host .rank-label [data-rank="2"] { color: #d5dde8; }
 .rank-host .rank-label [data-rank="3"] { color: #dba07c; }
-.rank-delta { font-size: 11px; color: #8997a9; white-space: nowrap; }
-.rank-delta[data-direction=up] { color: #6ad8ae; }
-.rank-delta[data-direction=down] { color: #f58c92; }
 .rank-label .leaderboard-who { min-width: 0; text-align: left; }
 .rank-label .leaderboard-who > * { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .rank-label .leaderboard-who > span { color: var(--muted); font-size: 12px; }
 .rank-plot.is-history :is(.lb-mix,.leaderboard-mix) { visibility: hidden; }
-.rank-label .leaderboard-figure { text-align: right; }
+.rank-label .leaderboard-figure { text-align: right; color: var(--muted); white-space: nowrap; }
+.rank-label .leaderboard-figure.is-sorted { color: var(--text); font-weight: 600; }
 @container (max-width: 1080px) {
   .rank-axis, .rank-plot { --plot: 30%; }
-  .rank-host .rank-plot .rank-label { grid-template-columns: 30px 32px 32px minmax(0,1fr) 100px; }
-  .rank-host .rank-plot .lb-row { grid-template-columns: 30px 32px minmax(0,1fr) 82px; }
-  .rank-host .rank-label :is(.lb-mix,.leaderboard-mix,.lb-figure:not(.is-sorted),.leaderboard-figure:not(.is-sorted)) { display: none; }
+  .rank-host .rank-plot .rank-label { grid-template-columns: 32px 32px minmax(0,1fr) 96px 96px; }
+  .rank-host .rank-plot .lb-row { grid-template-columns: 32px minmax(0,1fr) 96px 96px; }
+  .rank-host .rank-label :is(.lb-mix,.leaderboard-mix) { display: none; }
+}
+@container (max-width: 680px) {
+  .rank-host .rank-plot .rank-label { grid-template-columns: 32px 32px minmax(0,1fr) 90px; }
+  .rank-host .rank-plot .lb-row { grid-template-columns: 32px minmax(0,1fr) 90px; }
+  .rank-host .rank-plot .rank-label > :is(.lb-figure,.leaderboard-figure) {
+    grid-area: 2 / -2; align-self: start; font-size: 12px; line-height: 1.35;
+  }
+  .rank-host .rank-plot .rank-label > :is(.lb-figure,.leaderboard-figure).is-sorted {
+    grid-row: 1; align-self: end; font-size: 14px;
+  }
+}
+@container (max-width: 480px) {
+  .rank-axis, .rank-plot { --pitch: 44px; }
+  .rank-host .rank-plot .rank-label { grid-template-columns: 30px 24px minmax(0,1fr) 72px; column-gap: 5px; padding: 0; font-size: 12px; }
+  .rank-host .rank-plot .lb-row { grid-template-columns: 30px minmax(0,1fr) 72px; }
+  .rank-host .rank-label :is(.leaderboard-who > span,.lb-who small) { display: none; }
+  .rank-host .rank-label .lb-who { gap: 6px; }
+  .rank-host .rank-label :is(.lb-avatar,.lb-avatar img,.leaderboard-avatar) { width: 24px; height: 24px; }
+  .rank-host .rank-plot .rank-label > :is(.lb-figure,.leaderboard-figure).is-sorted,
+  .rank-host .rank-label :is(.lb-who b,[data-rank]) { font-size: 12px; }
 }
 @container (max-width: 620px) {
-  .rank-axis, .rank-plot { --pitch: 44px; }
-  .rank-host .rank-plot .rank-label { grid-template-columns: 24px 24px minmax(0,1fr) 62px; gap: 5px; padding: 0; font-size: 12px; }
-  .rank-host .rank-plot .lb-row { grid-template-columns: 24px minmax(0,1fr) 62px; }
-  .rank-host .rank-label :is(.rank-delta,.leaderboard-who > span,.lb-who small) { display: none; }
-  .rank-host .rank-label :is(.lb-avatar,.lb-avatar img,.leaderboard-avatar) { width: 24px; height: 24px; }
-  .rank-host .rank-label :is(.lb-figure.is-sorted,.lb-who b,[data-rank]) { font-size: 12px; }
   .rank-axis { gap: 4px; font-size: 11px; }
   .rank-ticks { width: auto; gap: 6px; }
   .rank-ticks > span { display: none; }

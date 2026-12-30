@@ -4188,7 +4188,7 @@ body.flat .dash-drawer {
 .dash-leaderboard .leaderboard-panel:is([data-page="join"], [data-page="manage"], [data-page="sent"]) { gap: 0; width: 100%; max-width: 440px; margin-inline: auto; }
 @media (max-width: 960px) {
   .dash-leaderboard .leaderboard-row.is-wide { grid-template-columns: 1.875rem 1.5rem 32px minmax(130px, 1.3fr) 90px repeat(2, minmax(126px, 0.5fr)); }
-  .dash-leaderboard .leaderboard-row.is-wide:not(.is-plain) > :nth-child(6) { display: none; }
+  .dash-leaderboard .leaderboard-row.is-wide:not(.is-plain, .rank-label) > :nth-child(6) { display: none; }
   .dash-leaderboard .leaderboard-row.is-wide.is-plain > :nth-child(3) { grid-column: 4; }
   .dash-leaderboard .is-plain .leaderboard-mix-bar { display: none; }
 }

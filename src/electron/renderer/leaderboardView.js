@@ -1167,6 +1167,8 @@
                 const row = entries.find(item => item.id === person.id);
                 /** @type {HTMLElement} */
                 const node = wideRow({ ...row, ...person });
+                // The Dashboard's movement column describes the latest ranking only.
+                node.children[1].remove();
                 node.removeAttribute('aria-label');
                 return node;
               }, formatTokens, formatCost);

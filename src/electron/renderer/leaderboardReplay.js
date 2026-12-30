@@ -115,8 +115,9 @@
       dispose();
       const turn = ++generation;
       metric = sort;
-      change.textContent = t('leaderboard.sort.' + sort) + ' ▾';
-      change.setAttribute('aria-label', t('leaderboard.sort') + ' ' + t('leaderboard.sort.' + sort));
+      change.textContent = t('leaderboard.sort.' + sort);
+      const next = sort === 'tokens' ? 'cost' : 'tokens';
+      change.setAttribute('aria-label', change.textContent + ' · ' + t('leaderboard.sort') + ' ' + t('leaderboard.sort.' + next));
       controls.replaceChildren();
       content.replaceChildren(el('p', '…'));
       try {
@@ -161,9 +162,6 @@
         label.classList.add('rank-label');
         label.addEventListener('click', pause);
         const rank = /** @type {HTMLElement} */ (label.firstElementChild);
-        const delta = el('span');
-        delta.className = 'rank-delta';
-        label.children[1].replaceWith(delta);
         chart.append(label);
         const me = label.classList.contains('is-me');
         const color = me ? '#7fb0ff' : label.style.getPropertyValue('--c') ||
@@ -171,7 +169,7 @@
         label.onmouseenter = () => { focus = index; if (!request) draw(); };
         label.onmouseleave = () => { focus = -1; if (!request) draw(); };
         const points = frames.map(frame => frame.points[index]);
-        return { label, rank, delta, tokens, cost, points, color, me, index, live: row.live, slot: 0, shift: 0 };
+        return { label, rank, tokens, cost, points, color, me, index, live: row.live, slot: 0, shift: 0 };
       });
       // Draw the local user's trace last so it stays visible through crossings.
       tracks.sort((a, b) => Number(a.me) - Number(b.me));
@@ -317,7 +315,7 @@
           pen.fillRect(x, 0, 1, canvas.height);
         }
         for (const track of tracks) {
-          const { label, rank, delta, tokens, cost, points } = track;
+          const { label, rank, tokens, cost, points } = track;
           const point = points[i];
           label.hidden = !point;
           const from = points[a], to = points[b];
@@ -337,12 +335,6 @@
           const price = spent === null ? '—' : formatCost(spent);
           if (tokens.textContent !== amount) tokens.textContent = amount;
           if (cost.textContent !== price) cost.textContent = price;
-          if (i !== painted) {
-            const before = points[i - 1];
-            const move = adjacent[i] && before ? before.rank - point.rank : 0;
-            delta.textContent = move ? (move > 0 ? '▲ ' : '▼ ') + Math.abs(move) : '–';
-            delta.dataset.direction = move > 0 ? 'up' : move < 0 ? 'down' : '';
-          }
         }
         // Let the rising row pass in front instead of superimposing two names and totals.
         for (const track of tracks) {

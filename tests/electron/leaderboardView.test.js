@@ -2574,7 +2574,9 @@ test('pausing a pending replay prevents autoplay but leaves Play available', asy
   const player = window.TokenMonitorLeaderboardReplay.openReplay(host, [1], 'tokens', () => pending.promise,
     key => key, () => {
       const row = new Element();
-      row.append(new Element(), { replaceWith() {} });
+      const name = new Element();
+      name.className = 'leaderboard-who';
+      row.append(new Element(), name);
       row.querySelectorAll = () => [new Element(), new Element()];
       return row;
     }, String, String);
@@ -2583,9 +2585,14 @@ test('pausing a pending replay prevents autoplay but leaves Play available', asy
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(frame.mock.callCount(), 0);
   const play = host.querySelector('.rank-ticks button');
+  const label = host.querySelector('.rank-label');
+  assert.equal(label.children[1].className, 'leaderboard-who', 'no movement indicator after the rank');
   assert.match(play.textContent, /replayPlay/);
   play.click();
   assert.equal(frame.mock.callCount(), 1);
+  play.click();
+  assert.match(play.textContent, /replayPlay/);
+  assert.equal(label.children[1].className, 'leaderboard-who');
   player.close();
 });
 
@@ -2593,7 +2600,9 @@ test('rank trends replace the list in place and release playback on collapse or 
   const page = await openBoard(t, { trend: [3, 1] });
   const player = require('../../src/electron/renderer/leaderboardReplay');
   const close = t.mock.fn();
-  const mount = t.mock.method(player, 'openReplay', (host, ids) => {
+  const mount = t.mock.method(player, 'openReplay', (host, ids, sort, read, translate, makeRow) => {
+    const row = makeRow({ id: ids[0] });
+    assert.ok(row.children[1].classList.contains('leaderboard-avatar'));
     assert.equal(host, page.panel.querySelector('.rank-host'));
     assert.deepEqual(ids, Array.from({ length: 20 }, (_, i) => i + 1));
     return { close };
