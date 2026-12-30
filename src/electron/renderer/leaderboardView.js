@@ -1145,7 +1145,8 @@
       headline();
       const board = boards.get(boardKey());
       const scopes = h('div', 'leaderboard-scopes');
-      const actions = wide ? scopes : h('div', 'leaderboard-actions');
+      const tools = h('div', 'leaderboard-tools', scopes);
+      const actions = wide ? tools : h('div', 'leaderboard-actions');
       for (const id of SCOPES) {
         if (id === 'near' && status.phase !== 'joined') continue;
         const tab = button('', t(`leaderboard.scope.${id}`), () => choose(() => { scope = id; }));
@@ -1180,7 +1181,6 @@
         launch.setAttribute('aria-expanded', String(Boolean(replay)));
         actions.append(launch);
       } else closeReplay();
-      const tools = h('div', 'leaderboard-tools', scopes);
       if (wide) tools.append(els.panel.contains(els.tabs) ? els.tabs.cloneNode(false) : els.tabs);
       else {
         const metric = t(`leaderboard.sort.${replay?.metric ?? sort}`);
