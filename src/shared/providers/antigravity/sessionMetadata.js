@@ -349,7 +349,7 @@ function readSummaries(dbPath, sqlite, wantedIds) {
     }
 
     const optional = [
-      ...subagentColumns, 'status', 'not_fully_idle', 'last_user_input_time', 'last_modified_time'
+      ...subagentColumns, 'status', 'not_fully_idle', 'has_waiting_steps', 'last_user_input_time', 'last_modified_time'
     ].filter((name) => columns.has(name));
     let stmt = null;
     let parentLinkStmt = null;
@@ -696,6 +696,7 @@ function resolveSessionMetadata(sessionIds, context = {}) {
 module.exports = {
   cleanTitle,
   antigravityConversationSummaryCandidates,
+  databaseStamp,
   readSummaries,
   readRecentTurns,
   resolveSessionMetadata

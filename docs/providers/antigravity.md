@@ -10,7 +10,7 @@ read_when:
 
 # Antigravity provider
 
-- [Usage roots and self-sync](#source-roots-and-self-sync) · [watching](#watch-behavior) · [session metadata](#session-titles-projects-and-turn-state) · [T3 activity](#live-activity-in-t3-code) · [context](#context-window-in-standalone-cli)
+- [Usage roots and self-sync](#source-roots-and-self-sync) · [watching](#watch-behavior) · [session metadata](#session-titles-projects-and-turn-state) · [T3 activity](#live-activity-in-t3-code) · [CLI activity](#live-activity-in-standalone-cli) · [context](#context-window-in-standalone-cli)
 - [Quota source order](#source-order) · [RPC](#local-rpc) · [OAuth](#standalone-oauth) · [account identity](#identity-and-aggregation) · [verification](#verification-checklist)
 
 An OAuth account is not a token-history source. Likewise, finding local Antigravity sessions does not identify the Google account that owns a quota row.
@@ -73,9 +73,17 @@ The database and its WAL are watched, including under the environment overrides 
 
 ### Live activity in T3 Code
 
-Token Monitor matches the Antigravity ACP conversation ID to T3 Code's active run. The activity watcher follows T3's state database and validates the owning server process before renewing the running observation. This keeps a quiet run visible beyond the usage-based timeout. Before the first tokens arrive, a verified running session appears locally in Sessions, Home and Edge Dock. Its usage row takes over as soon as tokens are recorded. Completion or loss of verified live evidence removes the temporary row and returns existing usage rows to the shared idle or turn-based display rules. Desktop and standalone CLI use the catalog's turn readings.
+Token Monitor matches the Antigravity ACP conversation ID to T3 Code's active run. The activity watcher follows T3's state database and validates the owning server process before renewing the running observation. This keeps a quiet run visible beyond the usage-based timeout. Before the first tokens arrive, a verified running session appears locally in Sessions, Home and Edge Dock. Its usage row takes over as soon as tokens are recorded. Completion or loss of verified live evidence removes the temporary row and returns existing usage rows to the shared idle or turn-based display rules. Desktop uses the catalog's turn readings.
 
 For a recent ACP usage row, Context Window uses the occupied tokens and model capacity reported by ACP and saved by T3 Code for that native conversation. Resumed or historical runs with a different native ID do not inherit the current conversation's reading. The automatic compaction threshold in Antigravity's own database is separate from the model capacity.
+
+### Live activity in standalone CLI
+
+On macOS and Linux, Token Monitor shows whether an open CLI conversation is running, waiting for input or idle. The CLI keeps `antigravity-cli/presence/<conversation>.lock` open and locked from the first prompt until the conversation is closed. The file remains afterwards, and a crash leaves a running status in the catalog, so only an open file verifies a live owner. The reader lists the files held by `agy` processes with `lsof` and never tests the lock itself, because the CLI could then report the conversation as already open. File events of every client refresh activity, so the list is reused for up to ten seconds while the catalog is unchanged.
+
+The state comes from the `status`, `not_fully_idle` and `has_waiting_steps` columns of `conversation_summaries.db`. A permission prompt or question counts as waiting, and a background command keeps the conversation running. Rows without a usable status, and conversations no `agy` process holds, use the catalog's turn readings. So do Windows, systems without `lsof`, and installations without the `presence` directory, where no process is started.
+
+In Live mode, catalog changes refresh the state through the existing watcher. Closing or resuming an idle conversation may leave the catalog unchanged, so noticing it can take about a minute. When two CLI windows open the same conversation, only the first one holds the lock.
 
 ### Context Window in standalone CLI
 
