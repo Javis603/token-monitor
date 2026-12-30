@@ -858,6 +858,7 @@ function t(key, params) {
 let verifiedAntigravityId = null;
 let antigravityConfirmationTimer;
 const antigravityControl = codexAccountControlApi.createCodexAccountControl({
+  describeSwitch: (button, full) => limitWindowsView.setDetailTooltip(button, [{ full }], { centered: true }),
   document,
   requestAnimationFrame,
   translate: (key, params) => t(key === 'limits.codex.switchAccountTitle'
