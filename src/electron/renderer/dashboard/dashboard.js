@@ -5025,8 +5025,8 @@ function renderDashboardLoadStatus() {
   const failed = statsFailed || historyFailed;
   els.stage.hidden = waiting;
   els.loadStatus.hidden = !usageTab || (!waiting && !failed);
+  els.retryLoad.hidden = els.loadStatus.hidden || !failed;
   if (els.loadStatus.hidden) return;
-  els.retryLoad.hidden = !failed;
   const key = statsFailed && historyFailed ? 'dashboard.load.failed'
     : statsFailed ? 'dashboard.load.statsFailed'
       : historyFailed ? 'dashboard.load.historyFailed' : 'refreshButton.refreshing';

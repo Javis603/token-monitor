@@ -4815,6 +4815,8 @@ function dashboardLoadFixture(tokenMonitor) {
   const context = {
     state: { tab: 'activity', stats: null, history: null }, statsSourceGeneration: 0, statsPushSeq: 0,
     latestAcceptedSnapshot: null, latestBaseStats: null, allTimeSessions: null,
+    localSessionActivity: null, syncedSessionPagesByPeriod: new Map(), syncedSessionPagesRequests: new Map(),
+    deviceRateTracker: null, rateHistory: null, deviceRateTrackers: new Map(), rateExpiryTimer: null,
     attachSyncedSessionPages: stats => stats, applyLocalSessionActivity: stats => stats, ensureSyncedSessionPages() {},
     window: { tokenMonitor }, document: { hidden: false }, console: { log() {} },
     els: { loadStatus: {}, loadMessage: {}, retryLoad: {}, stage: {} },
@@ -4959,6 +4961,24 @@ for (const timing of ['before', 'after']) {
     assert.equal(view.els.loadStatus.hidden, true);
   });
 }
+
+test('switching Hubs clears visible Dashboard Stats and History failures and hides Retry', async () => {
+  const view = dashboardLoadFixture({
+    getStats: async () => { throw new Error('stats timeout'); },
+    getDashboardHistory: async () => { throw new Error('history timeout'); }
+  });
+  view.pushStats({ snapshot: { source: 1, id: 1 } }, 'hub');
+  await view.refresh();
+  assert.equal(view.els.loadStatus.hidden, false);
+  assert.equal(view.els.loadMessage.textContent, 'dashboard.load.failed');
+  assert.equal(view.els.retryLoad.hidden, false);
+
+  // A read push cannot clear Stats failures on its own. Changing source must clear both.
+  view.pushStats({ snapshot: { source: 2, id: 1 } }, 'read');
+  assert.equal(view.state.stats.snapshot.source, 2);
+  assert.equal(view.els.loadStatus.hidden, true);
+  assert.equal(view.els.retryLoad.hidden, true);
+});
 
 test('a newer push or a Hub switch makes late Dashboard failures irrelevant', async () => {
   let rejectStats, rejectHistory;
