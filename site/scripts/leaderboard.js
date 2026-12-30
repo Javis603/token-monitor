@@ -656,7 +656,12 @@ function paintReplay(list) {
       const { period, sort } = state;
       const player = view.openReplay(byId("lbReplayHost"), selected.map(row => row.id), sort,
         (ids, metric) => get(`/v1/people?period=${period}&sort=${metric}&ids=${ids.join(",")}&replay=1`, listDeadline()),
-        app, person => personRow({ ...selected.find(row => row.id === person.id), ...person }), tokens, cost);
+        app, person => personRow({ ...selected.find(row => row.id === person.id), ...person }), tokens, cost, {
+          beforeReveal() {
+            const focused = document.activeElement;
+            if (byId("lbHead").contains(focused) || byId("lbRows").contains(focused)) launch.focus({ preventScroll: true });
+          }
+        });
       replay = { key, ...player };
     }
     launch.setAttribute("aria-expanded", String(Boolean(replay)));

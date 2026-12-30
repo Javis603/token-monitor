@@ -273,9 +273,10 @@ export async function getPeople(url, db, now) {
   const replay = url.searchParams.get('replay') === '1';
   const column = trendColumn(sort, period);
   if (replay && !column) throw new HttpError(400, 'invalid_period');
-  if (wanted.size > (replay ? 20 : MOST_FOLLOWED)) throw new HttpError(400, 'too_many_ids');
+  if (wanted.size > (replay ? PAGE : MOST_FOLLOWED)) throw new HttpError(400, 'too_many_ids');
   const ids = [...wanted];
-  const bulk = ids.length > INDEXED_FOLLOWS;
+  // Replay is bounded to one page. Look up those ranks without scanning unrelated boards.
+  const bulk = !replay && ids.length > INDEXED_FOLLOWS;
   const query = bulk ? followedParts(db, period, sort, ids) : peopleQuery(db, period, sort, ids);
   // The headline describes the whole ranking, even when this reader has no nearby rank.
   const totals = db.prepare('SELECT sum(people) AS people, sum(tokens) AS tokens, sum(cost) AS cost FROM boards WHERE key GLOB ? AND sort = ?')

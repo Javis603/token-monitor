@@ -61,9 +61,9 @@
    * @param {(person:Person) => HTMLElement} makeRow
    * @param {(value:number) => string} formatTokens
    * @param {(value:number) => string} formatCost
-   * @param {boolean} [compact] The widget keeps its metric switch in the board toolbar.
+   * @param {{compact?: boolean, beforeReveal?: () => void}} [options]
    */
-  function openReplay(host, ids, initial, read, t, makeRow, formatTokens, formatCost, compact = false) {
+  function openReplay(host, ids, initial, read, t, makeRow, formatTokens, formatCost, { compact = false, beforeReveal } = {}) {
     /** @template {keyof HTMLElementTagNameMap} K @param {K} tag @param {string} [text] */
     function el(tag, text = '') {
       const node = document.createElement(tag);
@@ -80,6 +80,7 @@
     const title = t('leaderboard.replay');
     const panel = el('section');
     panel.className = compact ? 'rank-replay is-compact' : 'rank-replay';
+    panel.classList.add('is-opening');
     panel.setAttribute('aria-label', title);
     const axis = el('div');
     axis.className = 'rank-axis';
@@ -113,6 +114,12 @@
       panel.remove();
     }
 
+    function reveal() {
+      if (!panel.classList.contains('is-opening')) return;
+      beforeReveal?.();
+      panel.classList.remove('is-opening');
+    }
+
     /** @param {string} sort */
     async function load(sort) {
       dispose();
@@ -130,13 +137,16 @@
         cache.set(sort, request);
         const { rows } = await request;
         if (!panel.isConnected || turn !== generation) return;
+        reveal();
         const selected = ids.flatMap(id => rows.filter(row => row.id === id && row.history?.length));
         const frames = timeline(selected);
         if (frames.length < 2) content.replaceChildren(el('p', t('leaderboard.replayEmpty')));
         else render(selected, frames);
       } catch {
         cache.delete(sort);
-        if (panel.isConnected && turn === generation) content.replaceChildren(button(t('leaderboard.retry'), () => void load(sort)));
+        if (!panel.isConnected || turn !== generation) return;
+        reveal();
+        content.replaceChildren(button(t('leaderboard.retry'), () => void load(sort)));
       }
     }
 
@@ -174,7 +184,7 @@
         label.onmouseenter = () => { focus = index; if (!request) draw(); };
         label.onmouseleave = () => { focus = -1; if (!request) draw(); };
         const points = frames.map(frame => frame.points[index]);
-        return { label, rank, tokens, cost, points, color, me, index, live: row.live, slot: 0, shift: 0 };
+        return { label, rank, tokens, cost, points, color, me, index, live: row.live, slot: 0, shift: 0, opacity: 1 };
       });
       // Draw the local user's trace last so it stays visible through crossings.
       tracks.sort((a, b) => Number(a.me) - Number(b.me));
@@ -259,8 +269,20 @@
         draw();
       }
 
-      /** @param {typeof tracks[number]} track @param {number} time @param {number} now */
-      function trace(track, time, now) {
+      /** @param {boolean} me @param {boolean} hot @param {number} strength @param {number} opacity */
+      function stroke(me, hot, strength, opacity) {
+        if (me && !reduced.matches) {
+          pen.globalAlpha = .18 * opacity;
+          pen.lineWidth = 9;
+          pen.stroke();
+        }
+        pen.globalAlpha = strength * opacity;
+        pen.lineWidth = hot ? 3 : 1.8;
+        pen.stroke();
+      }
+
+      /** @param {typeof tracks[number]} track @param {number} time @param {number} now @param {number} anchor */
+      function trace(track, time, now, anchor) {
         const { points, me, color, index, slot } = track;
         const hot = focus === index || me;
         pen.strokeStyle = pen.fillStyle = color;
@@ -286,17 +308,22 @@
         }
         const visible = !track.label.hidden;
         const y = (slot + .5) * pitch;
-        if (visible) pen.lineTo(width - 4, y);
-        if (me && !reduced.matches) {
-          pen.globalAlpha = .18;
-          pen.lineWidth = 9;
-          pen.stroke();
+        const resting = hot ? 1 : focus >= 0 ? .18 : .13;
+        const strength = hot || focus >= 0 || !visible ? resting : slot < 3.5 ? .8 : .5;
+        // Only the leader and endpoint fade away. Keep recorded segments at their
+        // resting strength between appearances, including the reader's glow.
+        if (track.opacity < 1) {
+          const fading = anchor > time ? 0 : track.opacity;
+          stroke(me, hot, resting + (strength - resting) * fading, 1);
+          if (!visible) return;
+          pen.beginPath();
+          start = anchor;
+          pen.moveTo(anchor * step, y);
         }
-        pen.globalAlpha = hot ? 1 : focus >= 0 ? .18 : !visible ? .13 : slot < 3.5 ? .8 : .5;
-        pen.lineWidth = hot ? 3 : 1.8;
-        pen.stroke();
+        if (visible) pen.lineTo(width - 4, y);
+        stroke(me, hot, strength, track.opacity);
         if (!visible) return;
-        pen.globalAlpha = hot || focus < 0 ? 1 : .4;
+        pen.globalAlpha = (hot || focus < 0 ? 1 : .4) * track.opacity;
         pen.beginPath();
         pen.arc(width - 4, y, 3, 0, Math.PI * 2);
         pen.fill();
@@ -351,15 +378,21 @@
           pen.fillStyle = 'rgba(155,174,198,.5)';
           pen.fillRect(x, 0, 1, canvas.height);
         }
+        // Give departing and arriving rows separate halves of the same transition.
+        // At a pause, seek or reduced-motion stop, progress is zero.
+        const fadeOut = ease(Math.max(0, 1 - progress * 2));
+        const fadeIn = ease(Math.max(0, progress * 2 - 1));
         for (const track of tracks) {
           const { label, rank, tokens, cost, points } = track;
-          const point = points[i];
-          label.hidden = !point;
-          const from = points[a], to = points[b];
+          const to = points[b];
+          const entering = !points[a] && to && fadeIn > 0;
+          const from = entering ? to : points[a];
+          track.opacity = entering ? fadeIn : from && !to ? fadeOut : 1;
+          label.hidden = !from || !track.opacity;
           track.shift = from && to ? to.slot - from.slot : 0;
           track.slot = (from?.slot ?? 0) + track.shift * u;
-          trace(track, time, now);
-          if (!point || !from) continue;
+          trace(track, time, now, entering ? b : a);
+          if (!from) continue;
           label.style.transform = `translateY(${track.slot * 100}%)`;
           const shownRank = String(Math.round(from.rank + ((to?.rank ?? from.rank) - from.rank) * u));
           if (rank.textContent !== shownRank || !rank.dataset.rank) {
@@ -375,9 +408,10 @@
         }
         // Let the rising row pass in front instead of superimposing two names and totals.
         for (const track of tracks) {
-          let opacity = 1;
+          let opacity = track.opacity;
           for (const other of tracks) {
-            if (other.shift >= track.shift || other.label.hidden) continue;
+            if (other.label.hidden || other.opacity < 1) continue;
+            if (track.opacity === 1 && other.shift >= track.shift) continue;
             opacity = Math.min(opacity, Math.max(0, (Math.abs(other.slot - track.slot) - .32) * 1.8));
           }
           track.label.style.opacity = String(opacity);
