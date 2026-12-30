@@ -1,0 +1,72 @@
+.rank-host:empty, #lbReplayHost:not(:empty) ~ :is(#lbHead, #lbRows) { display: none; }
+.ranking #lbReplay, .leaderboard-panel .leaderboard-scopes .leaderboard-replay {
+  display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px;
+  color: inherit; font-size: 13px; cursor: pointer; border-radius: 8px;
+  border: 1px solid #bdcdea33;
+}
+.ranking #lbReplay[hidden] { display: none; }
+.ranking #lbReplay::before {
+  content: ''; width: 16px; height: 16px; background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1.5 11.5C5 11.5 5 4.5 8.5 4.5S11 8 14.5 8M1.5 4.5C5 4.5 5 11.5 8.5 11.5' stroke='black' stroke-width='1.5' fill='none'/%3E%3C/svg%3E");
+}
+.ranking #lbReplay[aria-expanded=true], .leaderboard-panel .leaderboard-scopes button[aria-expanded=true] { background: #bdcdea1a; }
+.rank-replay { container-type: inline-size; font-variant-numeric: tabular-nums; -webkit-app-region: no-drag; }
+.rank-axis, .rank-plot { --plot: 34%; --pitch: 54px; --rule: 1px solid #abbae021; }
+.rank-axis { display: flex; align-items: center; height: 42px; gap: 10px; font-size: 12px; }
+.rank-axis > span, .rank-axis time { color: var(--ink-mute,var(--muted)); }
+.rank-axis > button { margin-left: auto; }
+.rank-ticks { position: relative; width: var(--plot); display: flex; align-items: center; }
+.rank-ticks > span, .rank-ticks time { position: absolute; transform: translateX(-50%); pointer-events: none; white-space: nowrap; }
+.rank-ticks > span { color: var(--ink-mute,var(--muted)); }
+.rank-ticks time { visibility: hidden; z-index: 1; }
+.rank-axis .rank-ticks.is-history time {
+  visibility: visible; bottom: 0;
+  background: #f6f9ff; color: #101722; padding: 3px 9px; border-radius: 7px; font-weight: 650;
+}
+.rank-host .rank-axis button { padding: 4px 7px; color: inherit; background: transparent; border: 0; font: inherit; cursor: pointer; }
+.rank-host .rank-ticks button { background: #bdcdea1a; border-radius: 7px; white-space: nowrap; }
+.rank-plot { position: relative; height: calc(var(--rows) * var(--pitch)); border-top: var(--rule); overflow: hidden; }
+.rank-lines { position: relative; width: var(--plot); height: 100%; }
+.rank-lines input { position: absolute; inset: 0; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; }
+.rank-lines:focus-within { outline: 1px solid #7fb0ff; outline-offset: -1px; }
+.rank-lines canvas { display: block; width: 100%; height: 100%; mask-image: linear-gradient(90deg,transparent,#000 min(70px,24%)); }
+.rank-host .rank-plot .rank-label {
+  position: absolute; left: var(--plot); top: 0; box-sizing: border-box;
+  height: var(--pitch); width: calc(100% - var(--plot)); min-height: 0;
+  display: grid; grid-template: 1fr / 40px 42px 36px minmax(0,1fr) 16% 110px 100px;
+  align-items: center; gap: 10px; margin: 0; padding: 0 8px; border-radius: 0;
+  border-bottom: var(--rule); font-size: 14px; color: inherit;
+}
+.rank-host .rank-plot .lb-row { grid-template-columns: 40px 42px minmax(0,1fr) 16% 110px 100px; }
+.rank-host .rank-plot .rank-label[hidden], .rank-host .rank-label :is(.lb-trend,.leaderboard-trend) { display: none; }
+.rank-host .rank-plot .rank-label > * { grid-row: 1; grid-column: auto; align-self: center; }
+.rank-host .rank-label [data-rank] { color: inherit; font-size: 16px; font-weight: 600; text-align: center; }
+.rank-host .rank-label [data-rank="1"] { color: #f3cf74; }
+.rank-host .rank-label [data-rank="2"] { color: #d5dde8; }
+.rank-host .rank-label [data-rank="3"] { color: #dba07c; }
+.rank-delta { font-size: 11px; color: #8997a9; white-space: nowrap; }
+.rank-delta[data-direction=up] { color: #6ad8ae; }
+.rank-delta[data-direction=down] { color: #f58c92; }
+.rank-label .leaderboard-who { min-width: 0; text-align: left; }
+.rank-label .leaderboard-who > * { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.rank-label .leaderboard-who > span { color: var(--muted); font-size: 12px; }
+.rank-plot.is-history :is(.lb-mix,.leaderboard-mix) { visibility: hidden; }
+.rank-label .leaderboard-figure { text-align: right; }
+@container (max-width: 1080px) {
+  .rank-axis, .rank-plot { --plot: 30%; }
+  .rank-host .rank-plot .rank-label { grid-template-columns: 30px 32px 32px minmax(0,1fr) 100px; }
+  .rank-host .rank-plot .lb-row { grid-template-columns: 30px 32px minmax(0,1fr) 82px; }
+  .rank-host .rank-label :is(.lb-mix,.leaderboard-mix,.lb-figure:not(.is-sorted),.leaderboard-figure:not(.is-sorted)) { display: none; }
+}
+@container (max-width: 620px) {
+  .rank-axis, .rank-plot { --pitch: 44px; }
+  .rank-host .rank-plot .rank-label { grid-template-columns: 24px 24px minmax(0,1fr) 62px; gap: 5px; padding: 0; font-size: 12px; }
+  .rank-host .rank-plot .lb-row { grid-template-columns: 24px minmax(0,1fr) 62px; }
+  .rank-host .rank-label :is(.rank-delta,.leaderboard-who > span,.lb-who small) { display: none; }
+  .rank-host .rank-label :is(.lb-avatar,.lb-avatar img,.leaderboard-avatar) { width: 24px; height: 24px; }
+  .rank-host .rank-label :is(.lb-figure.is-sorted,.lb-who b,[data-rank]) { font-size: 12px; }
+  .rank-axis { gap: 4px; font-size: 11px; }
+  .rank-ticks { width: auto; gap: 6px; }
+  .rank-ticks > span { display: none; }
+  .rank-axis .rank-ticks time { position: static; visibility: visible; transform: none; min-width: 0; }
+}

@@ -15,6 +15,7 @@ const SCAN_PAGE = 5000;
 // Bound the transfer for a 50-place page without writing a D1 row per page.
 export const PART_SIZE = 1000;
 export const PAGE = 50;
+export const REPLAY_DAYS = 14;
 // Small enough for a page of the longest summaries: D1 answers at most 50 MB at once.
 const MIX_PAGE = 100;
 const MIX_INTERVAL_MINUTES = 5;
@@ -94,9 +95,15 @@ function writeRankIndex(db, index, writes, trendDay) {
     if (!trendDay) continue;
     // The first ranking of a day is how the day before ended.
     const lines = Object.fromEntries(page.filter(([, ranks]) => columns.some(slot => ranks[slot]))
-      .map(([id, ranks]) => [id, columns.map(slot => ranks[slot]).join()]));
-    writes.push(db.prepare(`UPDATE accounts SET trend = substr(trend || ?1 || ',' || j.value || ';', -${TREND_CHARS})
-      FROM json_each(?2) AS j WHERE accounts.id = CAST(j.key AS INTEGER)`).bind(trendDay, JSON.stringify(lines)));
+      .map(([id, ranks, snapshot]) => [id, [columns.map(slot => ranks[slot]).join(), snapshot]]));
+    writes.push(db.prepare(`UPDATE accounts SET
+      trend = substr(trend || ?1 || ',' || json_extract(j.value, '$[0]') || ';', -${TREND_CHARS}),
+      replay_snapshots = json_insert(
+        CASE WHEN json_array_length(replay_snapshots) >= ${REPLAY_DAYS - 1}
+          THEN json_remove(replay_snapshots, '$[0]') ELSE replay_snapshots END,
+        '$[#]', json_extract(j.value, '$[1]'))
+      FROM json_each(?2) AS j WHERE accounts.id = CAST(j.key AS INTEGER)
+        AND json_extract(replay_snapshots, '$[#-1][0]') IS NOT ?1`).bind(trendDay, JSON.stringify(lines)));
   }
   writes.push(db.prepare('DELETE FROM rank_index WHERE first_id NOT IN (SELECT value FROM json_each(?))')
     .bind(JSON.stringify(starts)));
@@ -208,6 +215,7 @@ export async function rebuildBoards(env, now) {
     .map(row => [row.key, row.value]));
   const calendar = calendarAt(now);
   const utcDay = calendar(0).day;
+  const trendDay = meta.trend_day !== utcDay ? addDays(utcDay, -1) : null;
 
   const entries = Object.fromEntries(PERIODS.map(period => [period, []]));
   const index = [];
@@ -232,7 +240,8 @@ export async function rebuildBoards(env, now) {
     if ((stalePrice || newDay) && allT && outdated.length < REFRESH_PER_RUN) outdated.push(id);
     if (status !== 'ok') return;
     const ranks = Array(SORTS.length * PERIODS.length).fill(0);
-    index.push([id, ranks]);
+    // Only the first two fields enter rank_index. Keep amounts with the same scan as their ranks.
+    index.push([id, ranks, trendDay && [trendDay, monthT, monthC, allT, allC]]);
     const previous = lastRanks(newest);
     if (day === current.day && (dayT || dayC)) entries.day.push({ id, ranks, previous, tokens: dayT, cost: dayC, unpriced: dayU });
     if (week === current.week && (weekT || weekC)) entries.week.push({ id, ranks, previous, tokens: weekT, cost: weekC, unpriced: weekU });
@@ -280,9 +289,8 @@ export async function rebuildBoards(env, now) {
       putMeta(db, 'hourly_sample', JSON.stringify({ at: now, uploads: uploadsToday, removals })));
   }
 
-  const daily = meta.trend_day !== utcDay;
-  writeRankIndex(db, index, writes, daily ? addDays(utcDay, -1) : null);
-  if (daily) {
+  writeRankIndex(db, index, writes, trendDay);
+  if (trendDay) {
     writes.push(putMeta(db, 'trend_day', utcDay),
       db.prepare('DELETE FROM logins WHERE expires_at < ?').bind(now),
       // Keys no App has ever used, from sign-ins that broke off.

@@ -2437,6 +2437,7 @@ test('today and this week leave out the rank line, which only a longer period ha
     await page.settle();
     const [first] = page.rows();
     assert.equal(first.querySelectorAll('.leaderboard-trend').length, lines, scope);
+    assert.equal(page.panel.querySelectorAll('.leaderboard-replay').length, lines, scope);
     assert.deepEqual([first, list()].map(node => node.classList.contains('is-plain')), [!lines, !lines], scope);
   }
 });
@@ -2522,4 +2523,64 @@ test('another language or currency repaints an open page', async (t) => {
   page.view.show();
   assert.match(page.panel.textContent, /ja:leaderboard\.scope\.all/);
   assert.doesNotMatch(page.panel.textContent, /en:/);
+});
+
+test('rank replay aligns dates, preserves gaps and displays global ranks after a crossover', () => {
+  const { timeline, amountAt } = require('../../src/electron/renderer/leaderboardReplay');
+  const frames = timeline([
+    { history: [['2026-12-01', 8, null, null], ['2026-12-03', 2, 210, 3]] },
+    { history: [['2026-12-01', 3, 100, 0], ['2026-12-02', 5, 120, 1], ['2026-12-03', 9, 125, 2]] }
+  ]);
+  assert.deepEqual(frames, [
+    { day: '2026-12-01', points: [{ rank: 8, slot: 1, tokens: null, cost: null }, { rank: 3, slot: 0, tokens: 100, cost: 0 }] },
+    { day: '2026-12-02', points: [null, { rank: 5, slot: 0, tokens: 120, cost: 1 }] },
+    { day: '2026-12-03', points: [{ rank: 2, slot: 0, tokens: 210, cost: 3 }, { rank: 9, slot: 1, tokens: 125, cost: 2 }] }
+  ]);
+  assert.equal(amountAt(null, 210, 0.5), null);
+  assert.equal(amountAt(100, undefined, 0.5), 100);
+  assert.equal(amountAt(0, 1, 0.5), 0.5);
+  assert.equal(amountAt(120, 100, 0.5), 110);
+  assert.deepEqual(timeline([]), []);
+});
+
+test('rank replay smooths narrow plots without skipping a selected day, a gap or the first known total', () => {
+  const { timeline, replayStops } = require('../../src/electron/renderer/leaderboardReplay');
+  const history = Array.from({ length: 14 }, (_, i) => [`2026-12-${i + 10}`, 1, i * 100, 0]);
+  const frames = timeline([{ history }]);
+  assert.deepEqual(replayStops(frames, 408, 0), [0, 1, 3, 5, 7, 9, 11, 13]);
+  assert.deepEqual(replayStops(frames, 100, 6), [0, 1, 5, 6, 9, 13]);
+  const dated = timeline([
+    { history: history.filter((_, i) => i !== 3) },
+    { history: history.map(([date, rank, tokens, cost], i) => i < 8 ? [date, rank, null, null] : [date, rank, tokens, cost]) }
+  ]);
+  assert.deepEqual(replayStops(dated, 100, 0), [0, 1, 2, 3, 4, 5, 7, 8, 9, 13]);
+  const missing = timeline([{ history: history.filter((_, i) => i !== 4) }]);
+  assert.deepEqual(replayStops(missing, 100, 0), [0, 3, 4, 8, 12]);
+});
+
+test('rank trends replace the list in place and release playback on collapse or period change', async t => {
+  const page = await openBoard(t, { trend: [3, 1] });
+  const player = require('../../src/electron/renderer/leaderboardReplay');
+  const close = t.mock.fn();
+  const mount = t.mock.method(player, 'openReplay', (host, ids) => {
+    assert.equal(host, page.panel.querySelector('.rank-host'));
+    assert.deepEqual(ids, Array.from({ length: 20 }, (_, i) => i + 1));
+    return { close };
+  });
+  const toggle = () => page.panel.querySelector('.leaderboard-replay').fire('click');
+  assert.equal(mount.mock.callCount(), 0);
+  toggle();
+  assert.equal(page.panel.querySelector('.leaderboard-list'), null);
+  assert.equal(page.panel.querySelector('.leaderboard-replay').getAttribute('aria-expanded'), 'true');
+  page.view.render();
+  assert.equal(mount.mock.callCount(), 1);
+  toggle();
+  assert.equal(close.mock.callCount(), 1);
+  assert.ok(page.rows().length);
+  toggle();
+  page.tabs.fire('click', { target: { closest: () => ({ dataset: { scope: 'week' } }) } });
+  await page.settle();
+  assert.equal(close.mock.callCount(), 2);
+  assert.equal(page.panel.querySelector('.leaderboard-replay'), null);
+  assert.ok(page.rows().length);
 });

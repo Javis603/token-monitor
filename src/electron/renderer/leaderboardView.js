@@ -4,10 +4,11 @@
 (function exposeLeaderboardView(root, factory) {
   const helpApi = typeof module === 'object' && module.exports ? require('./helpPopover') : /** @type {any} */ (root).TokenMonitorHelpPopover;
   const money = typeof module === 'object' && module.exports ? require('../../shared/compactMoney') : /** @type {any} */ (root).TokenMonitorCompactMoney;
-  const api = factory(helpApi, money);
+  const replayApi = typeof module === 'object' && module.exports ? require('./leaderboardReplay') : /** @type {any} */ (root).TokenMonitorLeaderboardReplay;
+  const api = factory(helpApi, money, replayApi);
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) /** @type {any} */ (root).TokenMonitorLeaderboardView = api;
-})(typeof window !== 'undefined' ? window : null, function createLeaderboardViewApi(/** @type {typeof import('./helpPopover')} */ helpApi, /** @type {typeof import('../../shared/compactMoney')} */ money) {
+})(typeof window !== 'undefined' ? window : null, function createLeaderboardViewApi(/** @type {typeof import('./helpPopover')} */ helpApi, /** @type {typeof import('../../shared/compactMoney')} */ money, /** @type {typeof import('./leaderboardReplay')} */ replayApi) {
   const SORTS = ['tokens', 'cost'];
   /** @type {[number, string][]} */
   const PACES = [[0, 'auto'], [3600, 'hour'], [6 * 3600, 'sixHours'], [24 * 3600, 'day']];
@@ -556,6 +557,12 @@
     let person = null;
     /** @type {HTMLDialogElement | null} In the Dashboard a person floats over the ranking instead of replacing it. */
     let float = null;
+    /** @type {ReturnType<typeof replayApi.openReplay> | undefined} */
+    let replay;
+    function closeReplay() {
+      replay?.close();
+      replay = undefined;
+    }
     let floatPeriod = period;
     /** The day picked in the calendar of the open person, or ''. */
     let pickedDay = '';
@@ -1134,8 +1141,43 @@
         tab.dataset.key = id;
         scopes.append(tab);
       }
+      /** @type {{id:number, placeholder?:boolean}[]} */
+      const entries = board?.rows ?? [];
+      if (hasRankTrend(period) && entries.some(row => !row.placeholder)) {
+        const launch = button('leaderboard-replay', t('leaderboard.replay'), () => {
+          if (replay) closeReplay();
+          else {
+            const selected = period;
+            const ids = entries.filter(row => !row.placeholder).slice(0, 20).map(row => row.id);
+            const host = /** @type {HTMLElement} */ (els.panel.querySelector('.rank-host'));
+            replay = replayApi.openReplay(host, ids, sort,
+              (following, metric) => api.leaderboard('board', { period: selected, sort: metric, scope: 'replay', following }),
+              t, person => {
+                const row = entries.find(item => item.id === person.id);
+                /** @type {HTMLElement} */
+                const node = wideRow({ ...row, ...person });
+                node.removeAttribute('aria-label');
+                return node;
+              }, formatTokens, formatCost);
+            if (!wide) els.panel.scrollTop = 0;
+          }
+          paint();
+        }, wide ? t('leaderboard.replay') : replay ? '▾' : '▶');
+        launch.setAttribute('aria-expanded', String(Boolean(replay)));
+        scopes.append(launch);
+      } else closeReplay();
       const order = button('session-sort-toggle leaderboard-sort', `${t('leaderboard.sort')}: ${t(`leaderboard.sort.${sort}`)}`,
         () => choose(() => { sort = SORTS[(SORTS.indexOf(sort) + 1) % SORTS.length]; }), t(`leaderboard.sort.${sort}`));
+      const periods = els.panel.contains(els.tabs) ? els.tabs.cloneNode(false) : els.tabs;
+      const tools = h('div', 'leaderboard-tools', scopes);
+      if (wide) tools.append(periods);
+      else if (!replay) tools.append(order);
+      const host = h('div', 'rank-host');
+      host.dataset.domIsland = 'replay';
+      if (replay) {
+        fill(els.panel, tools, host);
+        return;
+      }
       /** @type {HTMLElement[]} */
       const rows = [];
       if (wide && (board?.rows ? board.rows.length || scope === 'all' : !board?.failed)) rows.push(columnHeads());
@@ -1171,12 +1213,10 @@
       const pin = pinnedRow ? h('div', 'leaderboard-pin', pinnedRow) : null;
       if (pin) pin.hidden = Boolean(listed) && !ownRowAway;
 
-      // Tabs already on the page stay there; a stand-in marks their place.
-      const periods = els.panel.contains(els.tabs) ? els.tabs.cloneNode(false) : els.tabs;
       // The rows are matched on their own: putting them into a new list would take them off the page.
       const holder = h('div', `leaderboard-list${plain()}`);
       holder.dataset.domIsland = 'rows';
-      fill(els.panel, h('div', 'leaderboard-tools', scopes, wide ? periods : order), holder, ...(pin ? [pin] : []));
+      fill(els.panel, tools, host, holder, ...(pin ? [pin] : []));
       const list = dom.resolve(holder);
       dom.reconcileChildren(list, rows);
       if (more) {
@@ -1198,6 +1238,7 @@
 
     /** @param {() => void} change */
     function choose(change) {
+      closeReplay();
       change();
       boardScroll = 0;
       paint();
@@ -1915,7 +1956,9 @@
       moreObserver = null;
       stuckObserver?.disconnect();
       stuckObserver = null;
-      painted = look();
+      const appearance = look();
+      if (page !== 'board' || painted !== appearance) closeReplay();
+      painted = appearance;
       els.panel.dataset.page = page;
       els.shell.classList.toggle('leaderboard-subpage', page !== 'board');
       for (const [index, tab] of [...els.tabs.querySelectorAll('[data-scope]')].entries()) {
@@ -2030,6 +2073,7 @@
       hide() {
         if (!shown) return;
         shown = false;
+        closeReplay();
         syncViewing();
         deviceHelp?.dispose();
         deviceHelp = null;
@@ -2045,7 +2089,7 @@
         dom.clear(els.headline);
         dom.clear(els.panel);
       },
-      visibilityChanged() { syncViewing(); if (windowVisible()) resumeBoard(); else stopRefresh(); },
+      visibilityChanged() { syncViewing(); if (windowVisible()) resumeBoard(); else { replay?.pause(); stopRefresh(); } },
       render: paint,
       refresh: () => page === 'person' || float?.open ? refreshPerson({ force: true }) : loadBoard({ force: true }),
       /** From Settings: straight to joining or managing. */
@@ -2053,5 +2097,5 @@
     };
   }
 
-  return { FOLLOW_LIMIT, hasRanking, visiblePages, boardFreshFrom, nearbyFromPage, readBoardPage, withNearby, costFormatter, costSummary, createLeaderboardView, dailyMix, dayOf, figureDays, followChoice, followedIds, hasRankTrend, invalidateOlder, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
+  return { openReplay: replayApi.openReplay, FOLLOW_LIMIT, hasRanking, visiblePages, boardFreshFrom, nearbyFromPage, readBoardPage, withNearby, costFormatter, costSummary, createLeaderboardView, dailyMix, dayOf, figureDays, followChoice, followedIds, hasRankTrend, invalidateOlder, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
 });

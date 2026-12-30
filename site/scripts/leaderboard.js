@@ -635,8 +635,33 @@ let ownObserver;
 /** Rows already on the page stay there; only a new list replaces them. */
 let painted = { key: "", rows: 0, at: 0 };
 
+let replay;
 function paintRows() {
   const list = lists.get(listKey());
+  const launch = byId("lbReplay");
+  const key = `${listKey()}|${locale()}|${me()}`;
+  launch.hidden = !hasTrend() || !list?.rows?.length;
+  if (replay && (launch.hidden || replay.key !== key)) {
+    replay.close();
+    replay = null;
+  }
+  if (state.user) replay?.pause();
+  launch.textContent = app("leaderboard.replay");
+  launch.setAttribute("aria-expanded", String(Boolean(replay)));
+  launch.onclick = () => {
+    if (replay) {
+      replay.close();
+      replay = null;
+    } else {
+      const { period, sort } = state;
+      const selected = list.rows.slice(0, 20);
+      const player = view.openReplay(byId("lbReplayHost"), selected.map(row => row.id), sort,
+        (ids, metric) => get(`/v1/people?period=${period}&sort=${metric}&ids=${ids.join(",")}&replay=1`, listDeadline()),
+        app, person => personRow({ ...selected.find(row => row.id === person.id), ...person }), tokens, cost);
+      replay = { key, ...player };
+    }
+    launch.setAttribute("aria-expanded", String(Boolean(replay)));
+  };
   const holder = byId("lbRows");
   moreObserver?.disconnect();
   ownObserver?.disconnect();

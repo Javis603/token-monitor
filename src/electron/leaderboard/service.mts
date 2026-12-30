@@ -554,6 +554,7 @@ export function createLeaderboardService(options: ServiceOptions) {
         queuedBoards.set(request, work);
         return work;
       };
+      if (scope === 'replay') return read('/v1/people', { ids: following.join(','), replay: '1' });
       if (scope === 'following') return read('/v1/people', { ids: following.join(',') });
       if (scope === 'near') {
         const id = key && status().id;

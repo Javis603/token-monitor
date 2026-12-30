@@ -41,7 +41,7 @@ export async function buildLeaderboard({ siteRoot, outputRoot, assetVersion, lan
   await copyFile(fileURLToPath(import.meta.resolve("@expo-google-fonts/inter/LICENSE_FONT")),
     new URL("leaderboard/Inter-OFL.txt", outputRoot));
 
-  const css = (await Promise.all(["styles/site/foundation.css", "styles/site/closing.css", "styles/leaderboard.css"].map(read))).join("\n")
+  const css = (await Promise.all(["styles/site/foundation.css", "styles/site/closing.css", "styles/leaderboard.css", "../src/electron/renderer/leaderboardReplay.css"].map(read))).join("\n")
     .replace(/url\((["']?)(?:\.\.\/)+assets\//g, "url($1../assets/");
   await writeFile(new URL("leaderboard/leaderboard.css", outputRoot), (await transform(css, { loader: "css", minifyWhitespace: true, charset: "utf8" })).code);
 
