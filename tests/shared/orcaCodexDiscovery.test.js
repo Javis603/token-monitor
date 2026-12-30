@@ -9,6 +9,16 @@ const { discoverOrcaCodexHomes } = require('../../src/shared/providers/antigravi
 const { clientSourceRoots } = require('../../src/shared/clientSources');
 const { tokscaleExtraDirsEnv } = require('../../src/shared/customScanPaths');
 const { codexSessionHomes, findCodexSessionFiles } = require('../../src/shared/sessionFiles');
+const { collectorAnchorTrust, configFingerprint, localTodayKey, startCollector } = require('../../src/shared/collector');
+const { readSessionActivity } = require('../../src/shared/providers/codex/sessionActivity');
+const { installSourceEnvGuard } = require('../helpers/sourceEnv');
+const { installInProcessWatchHost } = require('../helpers/watchHost');
+
+let sqlite;
+try { sqlite = require('node:sqlite'); } catch (_) { sqlite = null; }
+
+installSourceEnvGuard(test);
+installInProcessWatchHost(test);
 
 function makeTempHome(t, prefix) {
   const tempRoot = fs.realpathSync.native(os.tmpdir());
@@ -65,10 +75,42 @@ test('tokscaleExtraDirsEnv adds Orca Codex home while deduplicating primary, cus
     `codex:${orcaHome}`
   );
 
-  // Skip when already covered by CODEX_HOME.
+  // Skip when already covered by CODEX_HOME or its transcript directories.
   assert.equal(
     tokscaleExtraDirsEnv({}, '', { ...baseOptions, env: { CODEX_HOME: orcaHome } }),
     ''
+  );
+  assert.equal(
+    tokscaleExtraDirsEnv({}, '', {
+      ...baseOptions,
+      env: { CODEX_HOME: 'C:\\Users\\Alice\\.codex' },
+      orcaCodexHomes: ['C:\\Users\\Alice\\.codex\\sessions\\nested']
+    }),
+    ''
+  );
+  assert.equal(
+    tokscaleExtraDirsEnv({}, '', {
+      ...baseOptions,
+      env: { CODEX_HOME: 'C:\\Users\\Alice\\.codex' },
+      orcaCodexHomes: ['C:\\Users\\Alice\\.codex\\archived_sessions\\nested']
+    }),
+    ''
+  );
+
+  // Do NOT suppress when CODEX_HOME is only an ancestor (primary Codex does not recurse arbitrary descendants).
+  assert.equal(
+    tokscaleExtraDirsEnv({}, '', { ...baseOptions, env: { CODEX_HOME: 'C:\\Users\\Alice\\AppData\\Roaming' } }),
+    `codex:${orcaHome}`
+  );
+
+  // Skip when already covered recursively by a custom scan path or inherited extra dir.
+  assert.equal(
+    tokscaleExtraDirsEnv({ codex: ['C:\\Users\\Alice\\AppData\\Roaming'] }, '', baseOptions),
+    'codex:C:\\Users\\Alice\\AppData\\Roaming'
+  );
+  assert.equal(
+    tokscaleExtraDirsEnv({}, 'codex:C:\\Users\\Alice\\AppData\\Roaming', baseOptions),
+    'codex:C:\\Users\\Alice\\AppData\\Roaming'
   );
 
   // Skip when already configured as a custom scan path (case-insensitive on Windows).
@@ -109,4 +151,135 @@ test('codexSessionHomes includes Orca Codex home after primary and stays isolate
   // Scoped lookups (WSL / remote mirror) must not inherit host Orca paths.
   const scoped = codexSessionHomes({ homeDir: home, env: {}, platform: 'win32', useEnvRoot: false });
   assert.deepEqual(scoped, [path.resolve(primary)]);
+});
+
+test('configFingerprint and startCollector force full reconciliation when an Orca Codex home appears', { timeout: 12000 }, async (t) => {
+  const home = makeTempHome(t, 'orca-codex-fingerprint-');
+  const now = new Date();
+  const sourceOptions = { homeDir: home, env: {}, platform: process.platform };
+  const beforeFp = configFingerprint('codex', '2024-01-01', false, null, 'rev1', sourceOptions);
+
+  const orcaDir = path.join(home, 'AppData', 'Roaming', 'orca', 'codex-runtime-home', 'home');
+  fs.mkdirSync(orcaDir, { recursive: true });
+  const afterFp = configFingerprint('codex', '2024-01-01', false, null, 'rev1', sourceOptions);
+  assert.notEqual(afterFp, beforeFp, 'discovering an Orca Codex home must change configFingerprint');
+
+  const preUpgradeAnchor = {
+    dateKey: localTodayKey(now),
+    calendarKey: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    today: { totalTokens: 10, sessions: {} },
+    month: { totalTokens: 10, sessions: {} },
+    allTime: { totalTokens: 10, sessions: {} },
+    configFingerprint: beforeFp,
+    fullScanAt: now.toISOString()
+  };
+  assert.equal(
+    collectorAnchorTrust(preUpgradeAnchor, {
+      clients: 'codex', allTimeSince: '2024-01-01', projectsEnabled: false,
+      pricingRevision: 'rev1', homeDir: home, env: {}, platform: process.platform, now
+    }),
+    null,
+    'a saved anchor captured before an Orca Codex home existed must be invalidated'
+  );
+
+  // Live collector: start without Orca home, capture anchor, then create Orca home
+  // and verify the next interval tick performs a full reconciliation instead of delta-only.
+  const liveHome = makeTempHome(t, 'orca-codex-live-');
+  const oldShared = process.env.TOKEN_MONITOR_SHARED_DIR;
+  let handle;
+  t.after(async () => {
+    try {
+      handle?.stop();
+      await handle?.whenIdle();
+    } finally {
+      if (oldShared === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+      else process.env.TOKEN_MONITOR_SHARED_DIR = oldShared;
+    }
+  });
+  process.env.TOKEN_MONITOR_SHARED_DIR = path.join(liveHome, 'shared');
+  const updates = [];
+  const fullMonthFlags = [];
+  let hasOrca = false;
+  handle = startCollector({
+    clients: 'codex', homeDir: liveHome, env: {}, projectsEnabled: false, historyEnabled: false,
+    dailyHistoryArchiveEnabled: false, codexLocalUsageEnabled: false, wslScanEnabled: false,
+    osInfo: {}, allTimeSince: '2024-01-01', watchEnabled: false, intervalMs: 50,
+    runTokscale: async ({ flags }) => {
+      if (flags.includes('--month')) fullMonthFlags.push(hasOrca);
+      const todayIso = new Date().toISOString();
+      const yesterdayIso = new Date(Date.now() - 86_400_000).toISOString();
+      if (flags.includes('--today')) {
+        return { entries: [{ client: 'codex', sessionId: 'today-1', input: 10, output: 0, lastUsedAt: todayIso }] };
+      }
+      const entries = [{ client: 'codex', sessionId: 'today-1', input: 10, output: 0, lastUsedAt: todayIso }];
+      if (hasOrca) {
+        entries.push({ client: 'codex', sessionId: 'orca-hist-1', input: 500, output: 0, lastUsedAt: yesterdayIso });
+      }
+      return { entries };
+    },
+    onUpdate: (summary) => updates.push(summary)
+  });
+
+  await handle.whenIdle();
+  assert.equal(updates[0].month.totalTokens, 10);
+  assert.equal(fullMonthFlags.length, 1);
+
+  hasOrca = true;
+  fs.mkdirSync(path.join(liveHome, 'AppData', 'Roaming', 'orca', 'codex-runtime-home', 'home', 'sessions'), { recursive: true });
+  for (let i = 0; i < 60 && updates.at(-1).month.totalTokens !== 510; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(updates.at(-1).month.totalTokens, 510, 'new Orca Codex home must trigger full scan to reconcile historical Month/All Time totals');
+  assert.equal(updates.at(-1).allTime.totalTokens, 510);
+  assert.ok(fullMonthFlags.includes(true));
+});
+
+test('readSessionActivity discovers pre-token Orca Codex rollouts automatically', { skip: !sqlite }, async (t) => {
+  const home = makeTempHome(t, 'orca-codex-activity-');
+  const now = new Date();
+  const yyyy = String(now.getFullYear());
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  const nativeId = '019b7a11-0000-7000-8000-000000000099';
+  const sessionId = `rollout-${yyyy}-${mm}-${dd}T12-00-00-${nativeId}`;
+  const orcaHome = path.join(home, 'AppData', 'Roaming', 'orca', 'codex-runtime-home', 'home');
+  const rolloutDir = path.join(orcaHome, 'sessions', yyyy, mm, dd);
+  fs.mkdirSync(rolloutDir, { recursive: true });
+  const rolloutFile = path.join(rolloutDir, `${sessionId}.jsonl`);
+  const ts = now.toISOString();
+  fs.writeFileSync(rolloutFile, [
+    JSON.stringify({ timestamp: ts, type: 'session_meta', payload: { id: nativeId, cwd: path.join(home, 'workspace') } }),
+    JSON.stringify({ timestamp: ts, type: 'event_msg', payload: { type: 'task_started' } }),
+    JSON.stringify({ timestamp: ts, type: 'response_item', payload: { type: 'function_call', name: 'request_user_input', call_id: 'call_1', arguments: '{}' } })
+  ].join('\n') + '\n');
+  fs.utimesSync(rolloutFile, now, now);
+
+  const dbPath = path.join(orcaHome, 'state_5.sqlite');
+  const db = new sqlite.DatabaseSync(dbPath);
+  try {
+    db.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, updated_at INTEGER, title TEXT)');
+    db.prepare('INSERT INTO threads VALUES (?, ?, ?, ?)').run(
+      nativeId, rolloutFile, Math.floor(now.getTime() / 1000), 'Orca pre-token session'
+    );
+  } finally {
+    db.close();
+  }
+
+  const summary = {
+    today: { sessions: {} },
+    month: { sessions: {} },
+    allTime: { sessions: {} }
+  };
+  const activity = await readSessionActivity(summary, {
+    homeDir: home,
+    env: {},
+    platform: process.platform,
+    now,
+    sqlite
+  });
+  const nativeRow = activity.sessions[`codex:${sessionId}`];
+  assert.ok(nativeRow, 'pre-token Orca Codex session must be discovered automatically without customScanPaths.codex');
+  assert.equal(nativeRow.native, true);
+  assert.equal(nativeRow.waitingForInput, true);
+  assert.equal(nativeRow.title, 'Orca pre-token session');
 });

@@ -151,6 +151,10 @@ function tokscaleExtraDirsEnv(value, inherited = '', options = {}) {
       ? env.CODEX_HOME.trim()
       : '';
     const primaryCodex = canonicalDir(configuredCodex || mod.join(options.home || os.homedir(), '.codex'), options);
+    const primaryCodexTranscriptRoots = [
+      canonicalDir(mod.join(primaryCodex, 'sessions'), options),
+      canonicalDir(mod.join(primaryCodex, 'archived_sessions'), options)
+    ];
     const inheritedCodex = String(inherited || '').split(',').map((entry) => {
       const separator = entry.indexOf(':');
       return separator !== -1 && entry.slice(0, separator).trim() === 'codex'
@@ -160,7 +164,9 @@ function tokscaleExtraDirsEnv(value, inherited = '', options = {}) {
       const dir = typeof rawDir === 'string' ? rawDir.trim() : '';
       if (!dir || /[,\0\r\n]/.test(dir)) continue;
       const target = canonicalDir(dir, options);
-      if (dirContains(primaryCodex, target, mod)) continue;
+      // Primary Codex scans only `<CODEX_HOME>/sessions` and `<CODEX_HOME>/archived_sessions`,
+      // not arbitrary descendants, whereas extra-directory roots recurse.
+      if (target === primaryCodex || primaryCodexTranscriptRoots.some(root => dirContains(root, target, mod))) continue;
       if (inheritedCodex.some(root => dirContains(root, target, mod))) continue;
       if (additions.some(entry => entry.id === 'codex' &&
         dirContains(canonicalDir(entry.dir, options), target, mod))) continue;

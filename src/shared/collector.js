@@ -8,7 +8,6 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { customPricingPath, tokscaleConfigDir } = require('./tokscaleConfig');
 const { catalogRevision, createPricingCatalogRefresher } = require('./pricingCatalog');
 const { senpiWatchSources } = require('./providers/senpi/paths');
-const { discoverOrcaCodexHomes } = require('./providers/antigravity/acpPaths');
 const { abortReason, throwIfAborted, waitForSharedOperation } = require('./abortSignal');
 const { readJson, sharedDataDir } = require('./config');
 const { appVersion } = require('./appVersion');
@@ -78,7 +77,7 @@ const { liveScanEnvironment, spawnTokscaleJson, spawnTokscaleHelp, TOKSCALE_CAPA
 const { ampCliAvailable, syncAmp } = require('./providers/amp/selfSync');
 const { antigravityDataPresent, createAntigravitySelfSync } = require('./providers/antigravity/selfSync');
 const { readRecentTurns: readRecentAntigravityTurns } = require('./providers/antigravity/sessionMetadata');
-const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths, orcaUserDataDirs } = require('./providers/antigravity/acpPaths');
+const { ANTIGRAVITY_ACP_SOURCE_ID, discoverAntigravityAcpPaths, discoverOrcaCodexHomes, orcaUserDataDirs } = require('./providers/antigravity/acpPaths');
 const { withCursorLifecycle } = require('./providers/cursor/lifecycle');
 const { createCursorSelfSync } = require('./providers/cursor/selfSync');
 const { createCursorUsageSource, snapshotUsageKey } = require('./providers/cursor/usageSource');
@@ -445,6 +444,7 @@ function runTokscale({
   onTerminationUnconfirmed,
   customScanPaths,
   antigravityAcpPaths,
+  orcaCodexHomes,
   homeDir,
   offlinePricing = false,
   workspaces = true,
@@ -458,7 +458,7 @@ function runTokscale({
   leadingFlags = []
 }) {
   throwIfAborted(signal);
-  const command = tokscaleCommand({ customScanPaths, antigravityAcpPaths, homeDir });
+  const command = tokscaleCommand({ customScanPaths, antigravityAcpPaths, orcaCodexHomes, homeDir });
   if (liveScan) command.env = liveScanEnvironment(command.env);
   const requested = tokscaleClientFilter(clients);
   if (!requested) return Promise.resolve(emptyResult);
@@ -581,9 +581,9 @@ async function runTokscaleWindows({ windows, flags = [], ...input }) {
   return json.windows;
 }
 
-function runTokscaleGraph({ clients, day, commandTimeoutMs, signal, terminationOptions, onTerminationUnconfirmed, customScanPaths, antigravityAcpPaths, homeDir, offline = false, cursorLifecycleHeld = false, offlinePricing = false, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone }) {
+function runTokscaleGraph({ clients, day, commandTimeoutMs, signal, terminationOptions, onTerminationUnconfirmed, customScanPaths, antigravityAcpPaths, orcaCodexHomes, homeDir, offline = false, cursorLifecycleHeld = false, offlinePricing = false, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone }) {
   throwIfAborted(signal);
-  const command = tokscaleCommand({ customScanPaths, antigravityAcpPaths, homeDir });
+  const command = tokscaleCommand({ customScanPaths, antigravityAcpPaths, orcaCodexHomes, homeDir });
   const requested = tokscaleClientFilter(clients);
   if (!requested) return Promise.resolve({ contributions: [] });
   const clientFilter = applyKnownCapabilityFilter(requested, command.identity);
@@ -1077,6 +1077,7 @@ async function collectUsageOnce(options) {
   const { clients, allTimeSince, commandTimeoutMs, deviceId, agentVersion = appVersion(), agentRuntime = '' } = options;
   const normalizedClients = normalizeClientsCsv(clients);
   const antigravityAcpPaths = options.antigravityAcpPaths ?? antigravityAcpScanPaths(normalizedClients, options);
+  const orcaCodexHomes = options.orcaCodexHomes ?? orcaCodexScanHomes(normalizedClients, options);
   const allTimeTimeoutMs = allTimeScanTimeoutMs(options);
   // One snapshot, one instant: capture the clock before any tokscale scan and
   // reuse it for the today-window key and updatedAt, so a collection that
@@ -1150,8 +1151,9 @@ async function collectUsageOnce(options) {
     const scanInput = includesCursor ? { ...input, clients: withoutCursor(input.clients) }
       : cursorSnapshot && input.flags.includes('--home') ? { ...input, offline: true } : input;
     const scanAcpPaths = input.flags.includes('--home') ? [] : antigravityAcpPaths;
+    const scanOrcaCodexHomes = input.flags.includes('--home') ? [] : orcaCodexHomes;
     const json = scanInput.clients
-      ? await runTokscaleScan({ ...scanInput, antigravityAcpPaths: scanAcpPaths, timeZone: periodWindows.timeZone })
+      ? await runTokscaleScan({ ...scanInput, antigravityAcpPaths: scanAcpPaths, orcaCodexHomes: scanOrcaCodexHomes, timeZone: periodWindows.timeZone })
       : { entries: [] };
     assertCollectionCalendar();
     const period = input.flags.includes('--today') ? 'today' : input.flags.includes('--month') ? 'month' : 'allTime';
@@ -1183,7 +1185,7 @@ async function collectUsageOnce(options) {
     const reports = scanClients
       ? await runTokscaleWindowsScan({
         clients: scanClients, windows, commandTimeoutMs: allTimeTimeoutMs, signal, timeZone: periodWindows.timeZone,
-        ...(home ? { flags: ['--home', home], antigravityAcpPaths: [], offline: Boolean(cursorSnapshot) } : { antigravityAcpPaths })
+        ...(home ? { flags: ['--home', home], antigravityAcpPaths: [], orcaCodexHomes: [], offline: Boolean(cursorSnapshot) } : { antigravityAcpPaths, orcaCodexHomes })
       })
       : Object.fromEntries(windows.map(({ name }) => [name, { entries: [] }]));
     if (!reports) return null;
@@ -1210,7 +1212,7 @@ async function collectUsageOnce(options) {
     onTerminationUnconfirmed: () => reportTerminationUnconfirmed('tokscale-graph')
   }));
   const runGraphFn = async (input) => {
-    const graph = await runGraphScan({ ...input, antigravityAcpPaths, timeZone: periodWindows.timeZone });
+    const graph = await runGraphScan({ ...input, antigravityAcpPaths, orcaCodexHomes, timeZone: periodWindows.timeZone });
     assertCollectionCalendar();
     return graph;
   };
@@ -2236,10 +2238,22 @@ function antigravityAcpScanPaths(normalizedClients, options) {
     : [];
 }
 
-function scanSourceFingerprint(normalizedClients, options, acpPaths = antigravityAcpScanPaths(normalizedClients, options)) {
+function orcaCodexScanHomes(normalizedClients, options) {
+  return normalizedClients.split(',').includes('codex')
+    ? discoverOrcaCodexHomes({ ...options, env: options.env || options.sessionMetadataDeps?.env })
+    : [];
+}
+
+function scanSourceFingerprint(
+  normalizedClients,
+  options,
+  acpPaths = antigravityAcpScanPaths(normalizedClients, options),
+  orcaCodexHomes = orcaCodexScanHomes(normalizedClients, options)
+) {
   const catpawRevision = catpawSourcesFingerprint(normalizedClients, options);
   return (catpawRevision ? `|catpaw:${catpawRevision}` : '')
-    + (acpPaths.length ? `|antigravityAcp:${JSON.stringify(acpPaths)}` : '');
+    + (acpPaths.length ? `|antigravityAcp:${JSON.stringify(acpPaths)}` : '')
+    + (orcaCodexHomes.length ? `|orcaCodex:${JSON.stringify(orcaCodexHomes)}` : '');
 }
 
 function configFingerprint(clientsCsv, allTimeSince, projectsEnabled = true, customScanPaths = null, pricingRevision = pricingFingerprint(), sourceOptions = {}, sourceRevision = scanSourceFingerprint(normalizeClientsCsv(clientsCsv), sourceOptions)) {
@@ -2436,7 +2450,8 @@ function startCollector(options) {
   let liveDailyHistoryDays = {};
   let pricingRevision = pricingFingerprint(options);
   let antigravityAcpPaths = antigravityAcpScanPaths(normalizedClients, sourceOptions);
-  let sourceRevision = scanSourceFingerprint(normalizedClients, sourceOptions, antigravityAcpPaths);
+  let orcaCodexHomes = orcaCodexScanHomes(normalizedClients, sourceOptions);
+  let sourceRevision = scanSourceFingerprint(normalizedClients, sourceOptions, antigravityAcpPaths, orcaCodexHomes);
   let lastFullScanAt = 0;
   let pendingWaiters = [];
   let debounceTimer = null;
@@ -2836,7 +2851,8 @@ function startCollector(options) {
     const sessionMetadataFallback = anchor;
     const pricingChanged = tickPricingRevision !== pricingRevision;
     antigravityAcpPaths = antigravityAcpScanPaths(normalizedClients, sourceOptions);
-    const tickSourceRevision = scanSourceFingerprint(normalizedClients, sourceOptions, antigravityAcpPaths);
+    orcaCodexHomes = orcaCodexScanHomes(normalizedClients, sourceOptions);
+    const tickSourceRevision = scanSourceFingerprint(normalizedClients, sourceOptions, antigravityAcpPaths, orcaCodexHomes);
     const sourcesChanged = tickSourceRevision !== sourceRevision;
     if (pricingChanged || sourcesChanged || timezoneChanged) {
       deferredAnchorWrite = null;
@@ -2956,6 +2972,7 @@ function startCollector(options) {
         ...options,
         ampSyncManaged: true,
         antigravityAcpPaths,
+        orcaCodexHomes,
         ...(tickCursorSnapshot ? { cursorSnapshot: tickCursorSnapshot } : {}),
         offlinePricing: true,
         codexDotsVisible,
@@ -3903,7 +3920,8 @@ function startCollector(options) {
     // client directories, WSL-only activity, and cross-day metadata refreshes.
     const calendarChanged = Boolean(anchor && anchor.calendarKey !== collectionCalendarKey(collectionDate(options.now)));
     const acpPathsChanged = JSON.stringify(antigravityAcpScanPaths(normalizedClients, sourceOptions)) !== JSON.stringify(antigravityAcpPaths);
-    const fullScanDue = calendarChanged || acpPathsChanged || lastFullScanAt === 0 || Date.now() - lastFullScanAt >= FULL_SCAN_INTERVAL_MS;
+    const orcaCodexHomesChanged = JSON.stringify(orcaCodexScanHomes(normalizedClients, sourceOptions)) !== JSON.stringify(orcaCodexHomes);
+    const fullScanDue = calendarChanged || acpPathsChanged || orcaCodexHomesChanged || lastFullScanAt === 0 || Date.now() - lastFullScanAt >= FULL_SCAN_INTERVAL_MS;
     // Smart mode trusts the watcher to say which clients moved. Without one it
     // is plain interval collection, or it would scan nothing but the hourly
     // reconciliation.

@@ -7,7 +7,8 @@ const { resolveSqlite, openDb } = require('../../sqliteReadOnly');
 const { nativeIdForFile } = require('./sessionIdentity');
 const { readT3Activity } = require('../../t3/sessionActivity');
 const { clientSourceRoots } = require('../../clientSources');
-const { codexSessionFile, preferredCodexSessionFile } = require('../../sessionFiles');
+const { codexSessionFile, codexSessionHomes, preferredCodexSessionFile } = require('../../sessionFiles');
+const { discoverOrcaCodexHomes } = require('../antigravity/acpPaths');
 const { RUNNING_WINDOW_MS, isArchivedSession, sessionActivityState } = require('../../sessionLive');
 const { readCodexSessionState } = require('./sessionContext');
 const { codexHomeDir, discoverDbPaths, readSessionMeta, readT3SessionMeta } = require('./sessionMetadata');
@@ -34,7 +35,10 @@ function isPathInside(root, file) {
 
 function sessionRoots(options) {
   const custom = (clientSourceRoots('codex', options).codex || []).filter((root) => root.custom).map((root) => root.dir);
-  return [...new Set([path.join(codexHomeDir(options), 'sessions'), ...custom].map((root) => path.resolve(root)))];
+  const orca = options.useEnvRoot === false
+    ? []
+    : discoverOrcaCodexHomes(options).map((dir) => path.join(dir, 'sessions'));
+  return [...new Set([path.join(codexHomeDir(options), 'sessions'), ...orca, ...custom].map((root) => path.resolve(root)))];
 }
 
 function localDayParts(clock, offset = 0) {
@@ -157,9 +161,8 @@ async function readSessionActivity(summary, options = {}) {
     const session = { sessionId: id };
     // Indexed filename hints and bounded catalog candidates narrow the lookup;
     // only a verified session_meta header establishes the native identity.
-    const file = files.get(session.sessionId)?.file || codexSessionFile(options.homeDir, session.sessionId, {
-      codexHome: codexHomeDir(options)
-    });
+    const file = files.get(session.sessionId)?.file
+      || codexSessionHomes(options).map((codexHome) => codexSessionFile(options.homeDir, session.sessionId, { codexHome })).find(Boolean);
     const nativeId = files.get(session.sessionId)?.nativeId || (file && nativeIdForFile(file));
     let reading = activity.get(nativeId);
     if (reading?.state === 'idle') {
