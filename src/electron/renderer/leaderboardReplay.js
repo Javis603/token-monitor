@@ -93,11 +93,16 @@
 
     let metric = '';
     let generation = 0;
+    let paused = false;
     let stop = () => {};
     let dispose = () => {};
     /** @type {Map<string, Promise<{rows:Person[]}>>} */
     const cache = new Map();
-    const visibility = () => { if (document.hidden) stop(); };
+    function pause() {
+      paused = true;
+      stop();
+    }
+    const visibility = () => { if (document.hidden) pause(); };
     document.addEventListener('visibilitychange', visibility);
     function close() {
       dispose();
@@ -154,7 +159,7 @@
         tokens.classList.toggle('is-sorted', metric === 'tokens');
         cost.classList.toggle('is-sorted', metric === 'cost');
         label.classList.add('rank-label');
-        label.addEventListener('click', () => stop());
+        label.addEventListener('click', pause);
         const rank = /** @type {HTMLElement} */ (label.firstElementChild);
         const delta = el('span');
         delta.className = 'rank-delta';
@@ -187,7 +192,8 @@
       /** @type {number[]} */
       let stops = [];
       const play = button('', () => {
-        if (request) return stop();
+        if (request) return pause();
+        paused = false;
         if (position >= last) position = 0;
         stops = stopsFor(position);
         started = performance.now() - position * 5200 / last;
@@ -368,7 +374,7 @@
       };
       slider.oninput = () => {
         position = Number(slider.value);
-        stop();
+        pause();
       };
       const observer = new ResizeObserver(resize);
       observer.observe(plot);
@@ -382,10 +388,10 @@
       };
       play.textContent = '▶ ' + t('leaderboard.replayPlay');
       resize();
-      if (!reduced.matches && !document.hidden) play.click();
+      if (!paused && !reduced.matches && !document.hidden) play.click();
     }
     void load(initial);
-    return { close, pause: () => stop() };
+    return { close, pause };
   }
 
   const api = { openReplay, timeline, amountAt, replayStops };

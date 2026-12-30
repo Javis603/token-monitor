@@ -210,6 +210,17 @@
     return rows;
   }
 
+  /** @template {{id:number, placeholder?:boolean}} T @param {T[]} rows */
+  function replayRows(rows) {
+    const selected = [];
+    for (const row of rows) {
+      if (row.placeholder) continue;
+      selected.push(row);
+      if (selected.length === 20) break;
+    }
+    return selected;
+  }
+
   /** Layout placeholders preserve scroll height but cannot satisfy a read.
    * @param {any} board */
   function hasRanking(board) {
@@ -1142,13 +1153,13 @@
         scopes.append(tab);
       }
       /** @type {{id:number, placeholder?:boolean}[]} */
-      const entries = board?.rows ?? [];
-      if (hasRankTrend(period) && entries.some(row => !row.placeholder)) {
+      const entries = hasRankTrend(period) ? replayRows(board?.rows ?? []) : [];
+      if (entries.length) {
         const launch = button('leaderboard-replay', t('leaderboard.replay'), () => {
           if (replay) closeReplay();
           else {
             const selected = period;
-            const ids = entries.filter(row => !row.placeholder).slice(0, 20).map(row => row.id);
+            const ids = entries.map(row => row.id);
             const host = /** @type {HTMLElement} */ (els.panel.querySelector('.rank-host'));
             replay = replayApi.openReplay(host, ids, sort,
               (following, metric) => api.leaderboard('board', { period: selected, sort: metric, scope: 'replay', following }),
@@ -2097,5 +2108,5 @@
     };
   }
 
-  return { openReplay: replayApi.openReplay, FOLLOW_LIMIT, hasRanking, visiblePages, boardFreshFrom, nearbyFromPage, readBoardPage, withNearby, costFormatter, costSummary, createLeaderboardView, dailyMix, dayOf, figureDays, followChoice, followedIds, hasRankTrend, invalidateOlder, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
+  return { openReplay: replayApi.openReplay, replayRows, FOLLOW_LIMIT, hasRanking, visiblePages, boardFreshFrom, nearbyFromPage, readBoardPage, withNearby, costFormatter, costSummary, createLeaderboardView, dailyMix, dayOf, figureDays, followChoice, followedIds, hasRankTrend, invalidateOlder, mixOf, noticeKey, onLeaderboardReturn, previewDay, rankLine, rankTrend, sharingTotals };
 });

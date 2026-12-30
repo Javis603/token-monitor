@@ -2558,6 +2558,37 @@ test('rank replay smooths narrow plots without skipping a selected day, a gap or
   assert.deepEqual(replayStops(missing, 100, 0), [0, 3, 4, 8, 12]);
 });
 
+test('pausing a pending replay prevents autoplay but leaves Play available', async t => {
+  const pending = Promise.withResolvers();
+  const frame = t.mock.fn(() => 1);
+  const document = new EventTarget();
+  document.createElement = tag => Object.assign(new Element(tag), {
+    isConnected: true, getContext: () => ({}), click() { this.onclick(); }
+  });
+  const window = { matchMedia: () => new EventTarget() };
+  require('node:vm').runInNewContext(fs.readFileSync(require.resolve('../../src/electron/renderer/leaderboardReplay'), 'utf8'), {
+    window, document, performance, requestAnimationFrame: frame, cancelAnimationFrame() {},
+    ResizeObserver: class { observe() {} disconnect() {} }
+  });
+  const host = new Element();
+  const player = window.TokenMonitorLeaderboardReplay.openReplay(host, [1], 'tokens', () => pending.promise,
+    key => key, () => {
+      const row = new Element();
+      row.append(new Element(), { replaceWith() {} });
+      row.querySelectorAll = () => [new Element(), new Element()];
+      return row;
+    }, String, String);
+  player.pause();
+  pending.resolve({ rows: [{ id: 1, history: [['2026-12-01', 2, 100, 1], ['2026-12-02', 1, 200, 2]] }] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(frame.mock.callCount(), 0);
+  const play = host.querySelector('.rank-ticks button');
+  assert.match(play.textContent, /replayPlay/);
+  play.click();
+  assert.equal(frame.mock.callCount(), 1);
+  player.close();
+});
+
 test('rank trends replace the list in place and release playback on collapse or period change', async t => {
   const page = await openBoard(t, { trend: [3, 1] });
   const player = require('../../src/electron/renderer/leaderboardReplay');

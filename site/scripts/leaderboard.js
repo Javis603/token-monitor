@@ -636,11 +636,11 @@ let ownObserver;
 let painted = { key: "", rows: 0, at: 0 };
 
 let replay;
-function paintRows() {
-  const list = lists.get(listKey());
+function paintReplay(list) {
   const launch = byId("lbReplay");
   const key = `${listKey()}|${locale()}|${me()}`;
-  launch.hidden = !hasTrend() || !list?.rows?.length;
+  const selected = hasTrend() ? view.replayRows(list?.rows ?? []) : [];
+  launch.hidden = !selected.length;
   if (replay && (launch.hidden || replay.key !== key)) {
     replay.close();
     replay = null;
@@ -654,7 +654,6 @@ function paintRows() {
       replay = null;
     } else {
       const { period, sort } = state;
-      const selected = list.rows.slice(0, 20);
       const player = view.openReplay(byId("lbReplayHost"), selected.map(row => row.id), sort,
         (ids, metric) => get(`/v1/people?period=${period}&sort=${metric}&ids=${ids.join(",")}&replay=1`, listDeadline()),
         app, person => personRow({ ...selected.find(row => row.id === person.id), ...person }), tokens, cost);
@@ -662,6 +661,11 @@ function paintRows() {
     }
     launch.setAttribute("aria-expanded", String(Boolean(replay)));
   };
+}
+
+function paintRows() {
+  const list = lists.get(listKey());
+  paintReplay(list);
   const holder = byId("lbRows");
   moreObserver?.disconnect();
   ownObserver?.disconnect();
