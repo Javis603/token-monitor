@@ -71,6 +71,40 @@ for (const side of EDGE_DOCK_SIDES) test(`the ${side} edge places the rail, hand
   }
 });
 
+test('macOS attaches to the borders of the display and Windows to those of the work area', () => {
+  const kinds = ['provider', 'provider', 'stat'];
+  for (const display of DISPLAYS) {
+    assert.equal(geometry.edgeDockEdges(display, 'win32'), display.workArea);
+    const edges = geometry.edgeDockEdges(display, 'darwin');
+    assert.equal(edges, display.bounds);
+    for (const side of EDGE_DOCK_SIDES) for (const offset of [0, 0.5, 1]) for (const scale of [0.75, 1]) {
+      const metrics = geometry.scaledEdgeDockMetrics(scale);
+      const rail = geometry.edgeDockRailBounds({ workArea: edges, fit: display.workArea, side, offset, cellKinds: kinds, metrics });
+      assert.ok(contains(edges, rail) && flush(edges, rail, side), side);
+      const peek = geometry.edgeDockPeekBounds({ workArea: edges, side, railBounds: rail });
+      const trigger = geometry.edgeDockTriggerBounds({ workArea: edges, displayBounds: display.bounds, side, railBounds: rail });
+      assert.ok(flush(edges, peek, side) && flush(edges, trigger, side));
+      for (const index of kinds.keys()) {
+        const card = geometry.edgeDockBubbleBounds({ railBounds: rail, cellIndex: index, height: 200, workArea: display.workArea, side, metrics });
+        assert.ok(contains(edges, card) && card.y >= display.workArea.y, `${side} ${offset}: the card is cut off or under the menu bar`);
+        // It stays by a thin rail beside a deep Dock, and points at the cell.
+        assert.ok(side === 'top' || overlap(geometry.edgeDockCorridorBounds(rail, card, 6, side), rail));
+        const frame = edgeDockFrame(side);
+        const tail = isHorizontalEdge(side) ? card.x + card.tailX : card.y + card.tailY;
+        assert.ok(Math.abs(tail - rail[frame.along] - rail.cells.tops[index] - rail.cells.heights[index] / 2) <= 1, `${side} ${offset}: the tail misses cell ${index}`);
+      }
+    }
+  }
+});
+
+test('a rail with no offset of its own starts right of the middle where a bar or a Dock is', () => {
+  const [bars] = DISPLAYS;
+  const start = (side, edges, workArea) => geometry.edgeDockDefaultOffset({ side, edges, workArea });
+  assert.deepEqual(EDGE_DOCK_SIDES.map((side) => [side, start(side, bars.bounds, bars.workArea)]).sort(),
+    [['bottom', 0.85], ['left', 0.3], ['right', 0.3], ['top', 0.82]]);
+  for (const side of EDGE_DOCK_SIDES) assert.equal(start(side, bars.workArea, bars.workArea), 0.3, 'nothing is reserved');
+});
+
 test('crowded rails show every cell on every edge', () => {
   for (const side of EDGE_DOCK_SIDES) for (const { workArea } of DISPLAYS) for (const count of [20, 28, 40]) for (const size of [1, 1.25]) {
     const cellKinds = Array.from({ length: count }, (_, index) => (index % 5 === 4 ? 'stat' : 'provider'));

@@ -45,6 +45,13 @@ test('only saved settings can supply native display placements and a floating po
   assert.deepEqual(edited, { ...saved, edgeDockOffset: 0.9 });
 });
 
+test('an edge dock that was never moved has no saved offset, also when an earlier version filled in 0.3', () => {
+  const offset = (/** @type {any} */ value) => normalizeEdgeDockPreferences({ edgeDockOffset: value }).edgeDockOffset;
+  assert.equal(desktopSettings().edgeDockOffset, null);
+  for (const value of [undefined, null, 'x', 0.3]) assert.equal(offset(value), null, String(value));
+  for (const value of [0, 0.31, 1]) assert.equal(offset(value), value);
+});
+
 test('a side selection targets the new display mode and preserves the other mode', () => {
   const single = normalizeEdgeDockPreferences({ edgeDockSide: 'left', edgeDockFloatingX: 0.6 });
   const all = normalizeEdgeDockPreferences(single, { edgeDockAllDisplays: true, edgeDockSide: 'right' });

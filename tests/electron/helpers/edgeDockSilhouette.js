@@ -34,9 +34,35 @@ function depthInside(polygon, [x, y]) {
   return inside ? nearest : -nearest;
 }
 
+// Fainter than this a text is as good as gone.
+const READABLE = 0.12;
+
+const boxAt = ([left, top, right, bottom], { x, y, scale }) => [x + left * scale, y + top * scale, x + right * scale, y + bottom * scale];
+
+/** No ring over another ring, and nothing over a text one can still read. */
+function assertClearCells(cells, kinds, at) {
+  const rings = cells.map((cell, index) => ({ ...cell, y: cell.y - 9.5 * cell.scale, r: kinds[index] === 'provider' ? 21 * cell.scale : 0 }));
+  for (const [index, cell] of cells.entries()) for (const [other, next] of cells.entries()) {
+    if (index === other) continue;
+    const [a, b] = [rings[index], rings[other]];
+    if (a.r && b.r) assert.ok(Math.hypot(a.x - b.x, a.y - b.y) >= a.r + b.r, `${at}: rings ${index} and ${other} touch`);
+    if (cell.caption < READABLE) continue;
+    for (const { box } of CONTENT[kinds[index]]) {
+      if (!box) continue;
+      const [left, top, right, bottom] = boxAt(box, cell);
+      if (b.r) assert.ok(Math.hypot(Math.max(left - b.x, 0, b.x - right), Math.max(top - b.y, 0, b.y - bottom)) >= b.r, `${at}: ring ${other} is over the text of cell ${index}`);
+      for (const { box: against } of CONTENT[kinds[other]]) {
+        if (!against) continue;
+        const [l, t, r, d] = boxAt(against, next);
+        assert.ok(left >= r || l >= right || top >= d || t >= bottom, `${at}: the texts of cells ${index} and ${other} overlap`);
+      }
+    }
+  }
+}
+
 /**
  * A straight rail on its way: whole, as thick as a rail all along its cells, round
- * wherever it is not against an edge of `area`, and around everything its cells paint.
+ * wherever it is not against an edge of `area`, and around everything its cells show.
  */
 function assertWholeRail({ polygon, cells, kinds, area, thickness, at }) {
   assert.equal(crossesItself(polygon), false, `${at}: crosses itself`);
@@ -47,7 +73,7 @@ function assertWholeRail({ polygon, cells, kinds, area, thickness, at }) {
     if (next) assert.ok(depthInside(polygon, [(cell.x + next.x) / 2, (cell.y + next.y) / 2]) >= thickness / 2 - 0.5, `${at}: pinched after cell ${index}`);
     for (const { ring, x, y, box } of CONTENT[kinds[index]]) {
       if (ring) assert.ok(depthInside(polygon, [cell.x + x * cell.scale, cell.y + y * cell.scale]) >= ring * cell.scale + 3, `${at}: the ring of cell ${index} is out`);
-      else for (const px of [box[0], box[2]]) for (const py of [box[1], box[3]]) {
+      else if ((cell.caption ?? 1) >= READABLE) for (const px of [box[0], box[2]]) for (const py of [box[1], box[3]]) {
         assert.ok(depthInside(polygon, [cell.x + px * cell.scale, cell.y + py * cell.scale]) >= 1, `${at}: the text of cell ${index} is out`);
       }
     }
@@ -68,4 +94,4 @@ function assertWholeRail({ polygon, cells, kinds, area, thickness, at }) {
   }
 }
 
-module.exports = { assertWholeRail, crossesItself, depthInside };
+module.exports = { assertClearCells, assertWholeRail, crossesItself, depthInside };

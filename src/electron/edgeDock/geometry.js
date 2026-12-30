@@ -33,6 +33,9 @@ function flushWithEdge(frame, area, depth) {
   return frame.outward > 0 ? area[frame.across] + area[frame.depth] - depth : area[frame.across];
 }
 const EDGE_DOCK_DEFAULT_OFFSET = 0.3;
+// Where a rail that was never moved starts beside a menu bar's notch or a centred
+// macOS Dock: in the open wing on the right.
+const EDGE_DOCK_WING_OFFSET = Object.freeze({ top: 0.82, bottom: 0.85 });
 // A held rail within this distance of an edge attaches to it.
 const EDGE_DOCK_SNAP = 24;
 
@@ -91,9 +94,9 @@ const EDGE_DOCK_METRICS = Object.freeze({
   bubbleRadius: 18,
   bubbleGap: 4,
   triggerDepth: 2,
-  // A top or bottom edge beside a menu bar, taskbar or Dock is not where the
-  // pointer stops, and that strip has its own hover targets. The trigger is a
-  // slightly deeper band inside the work area there instead.
+  // A top or bottom edge next to a taskbar is not where the pointer stops, and
+  // that strip has its own hover targets. The trigger is a slightly deeper band
+  // inside the work area there instead.
   reservedTriggerDepth: 8,
   // How far past the display edge an open rail still counts as hovered. A
   // display beside the dock's edge lets the pointer slide over instead of
@@ -144,6 +147,26 @@ function normalizeEdgeDockOffset(value) {
     return EDGE_DOCK_DEFAULT_OFFSET;
   }
   return Math.max(0, Math.min(1, number));
+}
+
+// The offset as settings keep it, null until the rail is moved. Settings used to
+// fill the default in on load, so that value means the same.
+function normalizeSavedEdgeDockOffset(value) {
+  const offset = normalizeEdgeDockOffset(value);
+  return offset === EDGE_DOCK_DEFAULT_OFFSET ? null : offset;
+}
+
+// The area whose borders the rail attaches to. A menu bar and a macOS Dock leave
+// open desktop beside them, so there it is the display itself, and showing or
+// hiding either never moves the rail. A taskbar fills its whole edge.
+function edgeDockEdges({ bounds, workArea }, platform) {
+  return platform === 'darwin' ? bounds : workArea;
+}
+
+function edgeDockDefaultOffset({ side, edges, workArea }) {
+  const reserved = side === 'top' ? workArea.y > edges.y
+    : side === 'bottom' && workArea.y + workArea.height < edges.y + edges.height;
+  return reserved ? EDGE_DOCK_WING_OFFSET[side] : EDGE_DOCK_DEFAULT_OFFSET;
 }
 
 // Null keeps the legacy edge placement. A fraction of the available horizontal
@@ -346,11 +369,12 @@ function railLength(cellCount, metrics = EDGE_DOCK_METRICS, cellKinds = null) {
 
 // `floatingX` and, while floating, `offset` are fractions of the horizontal and
 // vertical travel. An attached rail has only the travel along its edge, which is
-// what `offset` is a fraction of then.
-function edgeDockRailBounds({ workArea, side, offset, floatingX = null, cellCount, cellKinds, metrics = EDGE_DOCK_METRICS }) {
+// what `offset` is a fraction of then. `fit` is the area its cells are sized for,
+// when that is not the one it is placed in: a rail keeps its size as it detaches.
+function edgeDockRailBounds({ workArea, fit = workArea, side, offset, floatingX = null, cellCount, cellKinds, metrics = EDGE_DOCK_METRICS }) {
   if (!workArea) return null;
   const frame = edgeDockFrame(side);
-  const cells = edgeDockCellLayout(workArea, cellKindsFrom(cellKinds, cellCount), metrics, side);
+  const cells = edgeDockCellLayout(fit, cellKindsFrom(cellKinds, cellCount), metrics, side);
   const length = Math.min(cells.length, Math.max(0, workArea[frame.length] - metrics.screenMargin * 2));
   const travel = (axis, extent, size, fraction) => workArea[axis] + metrics.screenMargin
     + Math.max(0, workArea[extent] - size - metrics.screenMargin * 2) * fraction;
@@ -432,12 +456,12 @@ function edgeDockRefreshCorridor(rail, button) {
   return { x, y: button.y, width: Math.max(0, right - x), height: button.height };
 }
 
-// The strip the pointer has to reach to reveal the dock. It runs from the work
-// area's edge to the physical display edge (a side-docked macOS Dock or taskbar
-// puts space between them) and spans the rail's full length, so the target is
-// the whole region the rail will occupy, not only the small peek handle. Along
-// the top and bottom that space is a menu bar, taskbar or Dock in constant use:
-// resting on it must not open the dock, so the strip stays inside the work area.
+// The strip the pointer has to reach to reveal the dock. `workArea` is the area the
+// rail is attached to. A side taskbar puts space between its edge and the display's,
+// which the strip spans, along the rail's full length: the target is the whole region
+// the rail will occupy, not only the small peek handle. A taskbar along the top or
+// bottom is in constant use, and resting on it must not open the dock, so there the
+// strip stays inside.
 function edgeDockTriggerBounds({ workArea, displayBounds, side, railBounds, metrics = EDGE_DOCK_METRICS }) {
   if (!workArea || !railBounds) return null;
   const frame = edgeDockFrame(side);
@@ -509,17 +533,19 @@ function edgeDockBubbleBounds({ railBounds, cellIndex, height, anchorHeight = he
   const across = frame.outward > 0
     ? railBounds[frame.across] - metrics.bubbleGap - depth
     : railBounds[frame.across] + railBounds[frame.depth] + metrics.bubbleGap;
+  const bounds = edgeRect(frame, { along, across: Math.round(across), length, depth });
   return {
-    ...edgeRect(frame, { along, across: Math.round(across), length, depth }),
+    // A thin rail beside the menu bar can end above the bar's own bottom.
+    ...bounds, y: Math.max(workArea.y, bounds.y),
     [horizontal ? 'tailX' : 'tailY']: Math.round(cellCenter - along)
   };
 }
 
 // Places a held rail without changing the axis it runs along: flush with one of
-// the two edges parallel to it when the grab point brings it near, free on both
-// axes otherwise. Grab offsets are in DIPs from the rail's top-left corner, so
+// the two edges parallel to it when the grab point brings it near (`snaps`), free
+// on both axes otherwise. Grab offsets are in DIPs from the rail's top-left corner, so
 // dragging never recentres it. Turning onto another edge is cornerPassage.js's.
-function edgeDockPlacementForDrop({ workArea, pointer, side = 'right', metrics = EDGE_DOCK_METRICS, grabOffsetX, grabOffsetY, cellCount, cellKinds }) {
+function edgeDockPlacementForDrop({ workArea, pointer, side = 'right', metrics = EDGE_DOCK_METRICS, grabOffsetX, grabOffsetY, cellCount, cellKinds, snaps = true }) {
   if (!workArea || !pointer) return null;
   const frame = edgeDockFrame(side);
   const horizontal = isHorizontalEdge(side);
@@ -538,7 +564,7 @@ function edgeDockPlacementForDrop({ workArea, pointer, side = 'right', metrics =
   const near = pointer[frame.across] < workArea[frame.across] + workArea[frame.depth] / 2;
   const nearest = horizontal ? (near ? 'top' : 'bottom') : (near ? 'left' : 'right');
   const start = pointer[frame.across] - grab[frame.across] - workArea[frame.across];
-  const snapped = start <= EDGE_DOCK_SNAP || start >= workArea[frame.depth] - layout.depth - EDGE_DOCK_SNAP;
+  const snapped = snaps && (start <= EDGE_DOCK_SNAP || start >= workArea[frame.depth] - layout.depth - EDGE_DOCK_SNAP);
   if (snapped) return { side: nearest, offset: fraction(frame.along, frame.length, EDGE_DOCK_DEFAULT_OFFSET), floatingX: null };
   return { side: nearest, offset: fraction('y', 'height', EDGE_DOCK_DEFAULT_OFFSET), floatingX: fraction('x', 'width', 0) };
 }
@@ -733,6 +759,8 @@ module.exports = {
   edgeDockCellLayout,
   edgeDockFrame,
   edgeDockCorridorBounds,
+  edgeDockDefaultOffset,
+  edgeDockEdges,
   edgeDockFittingScale,
   edgeDockHandleBounds,
   edgeDockHandleZones,
@@ -753,6 +781,7 @@ module.exports = {
   normalizeEdgeDockFloatingX,
   normalizeEdgeDockMode,
   normalizeEdgeDockOffset,
+  normalizeSavedEdgeDockOffset,
   normalizeEdgeDockSide,
   edgeDockSideForMode,
   normalizeEdgeDockSize,

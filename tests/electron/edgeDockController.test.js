@@ -9,7 +9,7 @@ const { createEdgeDockController } = require('../../src/electron/edgeDock/contro
 const { EDGE_DOCK_METRICS, EDGE_DOCK_TIMING, edgeDockBubbleBounds, edgeDockCellLayout, edgeDockPlacementForDrop, scaledEdgeDockMetrics } = require('../../src/electron/edgeDock/geometry');
 const { toPolygons, toSvgPath } = require('../../src/electron/renderer/edgeDock/shapes');
 const { historyRowKey } = require('../../src/electron/limits/historyIdentity');
-const { assertWholeRail, crossesItself, depthInside } = require('./helpers/edgeDockSilhouette');
+const { assertClearCells, assertWholeRail, crossesItself, depthInside } = require('./helpers/edgeDockSilhouette');
 
 class FakeWebContents extends EventEmitter {
   constructor() {
@@ -20,6 +20,11 @@ class FakeWebContents extends EventEmitter {
   send(channel, payload) {
     this.messages.push({ channel, payload });
     FakeWebContents.onSend?.(this, channel, payload);
+  }
+
+  executeJavaScript(script) {
+    this.scripts = [...this.scripts ?? [], script];
+    return Promise.resolve();
   }
 
   setWindowOpenHandler() {}
@@ -459,7 +464,8 @@ test('macOS Edge Dock puts the rail back in the stationary Space after the user 
   fixture.screen.point = { x: 500, y: 420 };
   fixture.ipcMain.emit('edgeDock:dragStart', { sender: rail.webContents }, { grabOffsetY: 30, gestureId: 7 });
   await new Promise((resolve) => setTimeout(resolve, 35));
-  assert.deepEqual(held, [], 'nothing changes while the drag is in progress');
+  assert.equal(held.includes(rail), false, 'nothing changes while the drag is in progress');
+  held.length = 0;
   fixture.ipcMain.emit('edgeDock:dragEnd', { sender: rail.webContents }, { gestureId: 7, releasePoint: fixture.screen.point });
   assert.deepEqual(held, [rail]);
 });
@@ -1576,7 +1582,7 @@ for (const mode of ['always', 'alwaysExceptFullScreen']) {
     const advance = mockDockClock(t);
     const workAreaWidth = 1160;
     const fixture = createFixture({
-      platform: 'darwin',
+      platform: 'win32',
       settings: { edgeDockMode: mode, edgeDockSide: 'right' },
       isFullScreen: () => false,
       displays: [{
@@ -4232,18 +4238,20 @@ const paintedRail = (rail) => rail.webContents.messages
   .filter(({ channel }) => ['edgeDock:render', 'edgeDock:shapeFrame'].includes(channel)).at(-1).payload.shape;
 
 for (const platform of ['darwin', 'win32']) for (const side of ['left', 'right', 'top', 'bottom']) {
-  test(`the ${side} edge carries the rail, its card and its refresh button inside the work area on ${platform}`, (t) => {
+  test(`the ${side} edge carries the rail, its card and its refresh button on ${platform}`, (t) => {
     const advance = mockDockClock(t);
     // A second display above and left of the primary, with a menu bar and a dock.
     const display = { id: 1, scaleFactor: 2, bounds: { x: -1440, y: -900, width: 1440, height: 900 }, workArea: { x: -1440, y: -875, width: 1440, height: 810 } };
     const fixture = createFixture({ platform, displays: [display], settings: { edgeDockSide: side }, canRefreshLimits: () => true });
     t.after(() => fixture.controller.stop());
-    const { workArea } = display;
+    const { bounds, workArea } = display;
+    // The menu bar and the macOS Dock leave room beside them, a taskbar does not.
+    const edges = platform === 'darwin' ? bounds : workArea;
     const rail = fixture.windowFor('rail').bounds;
     assert.equal(rail.width > rail.height, side === 'top' || side === 'bottom');
-    assert.ok(inside(workArea, rail));
-    const gap = { left: rail.x - workArea.x, right: workArea.x + workArea.width - rail.x - rail.width,
-      top: rail.y - workArea.y, bottom: workArea.y + workArea.height - rail.y - rail.height }[side];
+    assert.ok(inside(edges, rail));
+    const gap = { left: rail.x - edges.x, right: edges.x + edges.width - rail.x - rail.width,
+      top: rail.y - edges.y, bottom: edges.y + edges.height - rail.y - rail.height }[side];
     assert.equal(gap, 0, 'flush with its edge');
 
     const { cellLayout } = sentPayload(fixture.windowFor('rail'), 'rail');
@@ -4256,33 +4264,86 @@ for (const platform of ['darwin', 'win32']) for (const side of ['left', 'right',
     fixture.ipcMain.emit('edgeDock:bubbleSize', { sender: bubble.webContents }, { cellId: 'codex', height: 200 });
     advance(200);
     const card = platform === 'win32' ? paintedCardBounds(bubble) : bubble.bounds;
-    assert.ok(inside(workArea, card));
+    assert.ok(inside(workArea, card), 'the card stays clear of the menu bar and the Dock');
+    const payload = sentPayload(bubble, 'bubble');
+    assert.equal(payload.cell.id, 'codex');
     if (side === 'left') assert.ok(card.x >= rail.x + rail.width);
     if (side === 'right') assert.ok(card.x + card.width <= rail.x);
     if (side === 'top') assert.ok(card.y >= rail.y + rail.height);
     if (side === 'bottom') assert.ok(card.y + card.height <= rail.y);
     const refresh = fixture.windowFor('peek');
     assert.equal(sentPayload(refresh, 'peek').peekMode, 'refresh');
-    assert.ok(inside(workArea, refresh.bounds));
+    assert.ok(inside(edges, refresh.bounds));
+    const level = platform === 'darwin' ? 'status' : 'pop-up-menu';
+    for (const win of FakeBrowserWindow.instances) {
+      const levels = win.zOrderCalls.filter(([name]) => name === 'setAlwaysOnTop').map(([, , value]) => value);
+      assert.ok(levels.length > 0 && levels.every((value) => value === level), `${win.surface}: ${levels}`);
+    }
   });
 }
 
-test('the menu bar keeps its clicks: a top rail opens from a strip inside the work area', (t) => {
+const INSET_DISPLAY = { id: 1, scaleFactor: 2, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 30, width: 1440, height: 800 } };
+
+test('an auto-hidden top rail opens from the edge of the display on macOS, beside the menu bar', (t) => {
   const advance = mockDockClock(t);
-  const fixture = createFixture({ platform: 'darwin', settings: { edgeDockSide: 'top', edgeDockMode: 'autoHide' },
-    displays: [{ id: 1, scaleFactor: 2, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 30, width: 1440, height: 800 } }] });
+  const fixture = createFixture({ platform: 'darwin', settings: { edgeDockSide: 'top', edgeDockMode: 'autoHide', edgeDockOffset: null }, displays: [INSET_DISPLAY] });
   t.after(() => fixture.controller.stop());
   const rail = fixture.windowFor('rail');
   const handle = fixture.windowFor('peek').bounds;
-  assert.equal(handle.y, 30, 'the handle hangs from the menu bar');
+  assert.equal(handle.y, 0, 'the handle hangs from the bezel');
+  assert.ok(handle.x > 720, 'in the wing right of a notch');
+  fixture.screen.point = { x: 200, y: 2 };
+  advance(1000);
+  assert.equal(rail.opacity === 1 && rail.visible, false, 'the rest of the menu bar does nothing');
+  fixture.screen.point = { x: Math.round(handle.x + handle.width / 2), y: 0 };
+  advance(1000);
+  assert.equal(rail.opacity === 1 && rail.visible, true);
+  assert.equal(rail.bounds.y, 0);
+});
+
+test('a top rail on Windows opens from a strip inside the work area', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ platform: 'win32', settings: { edgeDockSide: 'top', edgeDockMode: 'autoHide' }, displays: [INSET_DISPLAY] });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  const handle = fixture.windowFor('peek').bounds;
+  assert.equal(handle.y, 30, 'the handle hangs from the bar');
   const x = Math.round(handle.x + handle.width / 2);
   fixture.screen.point = { x, y: 10 };
   advance(1000);
-  assert.equal(rail.opacity === 1 && rail.visible, false, 'the pointer is only in the menu bar');
+  assert.equal(rail.opacity === 1 && rail.visible, false, 'the pointer is only in the bar');
   fixture.screen.point = { x, y: 32 };
   advance(1000);
   assert.equal(rail.opacity === 1 && rail.visible, true);
   assert.equal(rail.bounds.y, 30);
+});
+
+test('only a rail that was never moved starts in the wing beside a menu bar or a Dock', (t) => {
+  const start = (settings, options = {}) => {
+    const fixture = createFixture({ platform: 'darwin', displays: [INSET_DISPLAY], settings, ...options });
+    t.after(() => fixture.controller.stop());
+    const { x, y, width, height } = fixture.windowFor('rail').bounds;
+    const along = settings.edgeDockSide === 'top' || settings.edgeDockSide === 'bottom';
+    return along ? (x - 8) / (1440 - width - 16) : (y - 8) / (900 - height - 16);
+  };
+  const near = (value, expected) => assert.ok(Math.abs(value - expected) < 0.002, `${value} is not ${expected}`);
+  near(start({ edgeDockSide: 'top', edgeDockOffset: null }), 0.82);
+  near(start({ edgeDockSide: 'bottom', edgeDockOffset: null }), 0.85);
+  near(start({ edgeDockSide: 'right', edgeDockOffset: null }), 0.3);
+  near(start({ edgeDockSide: 'top', edgeDockOffset: 0 }), 0);
+  near(start({ edgeDockSide: 'bottom', edgeDockOffset: 0.45 }), 0.45);
+  const plain = [{ ...INSET_DISPLAY, workArea: INSET_DISPLAY.bounds }];
+  near(start({ edgeDockSide: 'top', edgeDockOffset: null }, { displays: plain }), 0.3);
+  near(start({ edgeDockSide: 'bottom', edgeDockOffset: null }, { displays: plain }), 0.3);
+  near(start({ edgeDockSide: 'top', edgeDockOffset: null }, { platform: 'win32' }), 0.3);
+});
+
+test('a floating rail rests inside the work area on either platform', (t) => {
+  for (const platform of ['darwin', 'win32']) for (const side of ['right', 'top']) for (const offset of [0, 1]) {
+    const fixture = createFixture({ platform, displays: [INSET_DISPLAY], settings: { edgeDockSide: side, edgeDockFloatingX: 0.5, edgeDockOffset: offset } });
+    t.after(() => fixture.controller.stop());
+    assert.ok(inside(INSET_DISPLAY.workArea, fixture.windowFor('rail').bounds), `${platform} ${side} ${offset}`);
+  }
 });
 
 // Carries the held rail to each point in turn, as the cursor would.
@@ -4389,57 +4450,178 @@ function recordPosedRail(rail, masks) {
     if (!shape?.cells || !['edgeDock:render', 'edgeDock:shapeFrame'].includes(channel)) return;
     const { x: left, y: top } = rail.bounds;
     const commands = masks.at(-1);
-    frames.push({ masked: toSvgPath(commands) === shape.d, polygon: toPolygons(commands)[0].map(([x, y]) => [x + left, y + top]),
+    frames.push({ time: Date.now(), masked: toSvgPath(commands) === shape.d, polygon: toPolygons(commands)[0].map(([x, y]) => [x + left, y + top]),
       cells: shape.cells.map((cell) => ({ ...cell, x: cell.x + left, y: cell.y + top })) });
   };
   return frames;
 }
 
-const tiltOf = ({ cells }) => {
-  const [first, last] = [cells[0], cells.at(-1)];
-  const angle = Math.abs(Math.atan2(last.y - first.y, last.x - first.x)) * 180 / Math.PI;
-  return Math.min(angle, 180 - angle);
-};
-
+const DISPLAY = { x: 0, y: 0, width: 1200, height: 900 };
 const WORK_AREA = { x: 0, y: 0, width: 1200, height: 860 };
 const PROVIDERS = ['provider', 'provider', 'provider'];
+const settled = async () => { for (let turn = 0; turn < 5; turn += 1) await Promise.resolve(); };
 
-for (const [from, to, point] of [['bottom', 'right', [1185, 430]], ['top', 'left', [15, 430]], ['left', 'top', [600, 15]], ['right', 'bottom', [600, 845]]]) {
+// The pointer this far in from the middle of an edge of the display.
+const inFrom = (side, depth) => ({ left: [depth, 430], right: [1200 - depth, 430], top: [600, depth], bottom: [600, 900 - depth] })[side];
+
+// Floating in the middle of the display and in the hand.
+async function floatingFixture(t, from, options = {}) {
+  const masks = [];
+  const held = passageFixture(t, { platform: 'darwin', nativeGlass: true, onRailMask: (commands) => masks.push(commands),
+    ...options, settings: { edgeDockSide: from, edgeDockOffset: 0.5, ...options.settings } });
+  carryTo(held.fixture, held.advance, [[600, 430]]);
+  held.advance(600);
+  await settled();
+  return { ...held, masks };
+}
+
+for (const [from, to] of [['bottom', 'right'], ['top', 'left'], ['left', 'top'], ['right', 'bottom']]) {
   const axis = from === 'top' || from === 'bottom' ? 'horizontal' : 'vertical';
-  for (const release of [false, true]) test(`a ${axis} floating rail ${release ? 'let go while turning' : 'carried'} to the ${to} edge stays one whole rail`, (t) => {
-    const masks = [];
-    const { fixture, advance, hand, rail, settings } = passageFixture(t, { platform: 'darwin', nativeGlass: true, settings: { edgeDockSide: from, edgeDockOffset: 0.5 },
-      onRailMask: (commands) => masks.push(commands) });
-    carryTo(fixture, advance, [[600, 430]]);
-    advance(600);
-    const frames = recordPosedRail(rail, masks);
-    carryTo(fixture, advance, [point]);
-    if (release) hand.down = false;
-    advance(600);
-    assert.equal(sentPayload(rail, 'rail').side, to);
-    const turning = frames.filter((frame) => tiltOf(frame) > 2 && tiltOf(frame) < 88);
-    assert.ok(turning.length >= 6, `${turning.length} frames of it turning`);
-    for (const [index, frame] of frames.entries()) {
-      assert.equal(frame.masked, true, `frame ${index}: the native mask is another shape`);
-      assertWholeRail({ ...frame, kinds: PROVIDERS, area: WORK_AREA, thickness: 64, at: `frame ${index} of ${frames.length}, ${tiltOf(frame).toFixed(0)} degrees` });
-    }
+  test(`a ${axis} floating rail near the ${to} edge shows where it would dock and is not touched itself`, async (t) => {
+    const { fixture, advance, hand, rail, windowFor, placements } = await floatingFixture(t, from);
+    const { width, height } = rail.bounds;
+    const following = () => {
+      assert.deepEqual([rail.bounds.width, rail.bounds.height], [width, height], 'it keeps its axis and size');
+      assert.equal(paintedRail(rail).cells, undefined, 'and is not in any pose');
+    };
+    carryTo(fixture, advance, [inFrom(to, 41)]);
+    advance(300);
+    const ghost = windowFor('ghost');
+    assert.equal(ghost.visible, false, 'nothing 41px away');
+    following();
+    const before = { ...rail.bounds };
+
+    fixture.screen.point = Object.fromEntries(inFrom(to, 40).map((value, index) => [index ? 'y' : 'x', value]));
+    advance(64);
+    assert.ok(ghost.visible && ghost.opacity > 0 && ghost.opacity < 1, 'it fades in');
+    advance(140);
+    assert.equal(ghost.opacity, 1);
+    following();
+    assert.ok(Math.hypot(rail.bounds.x - before.x, rail.bounds.y - before.y) <= 1.5, 'the rail only follows the pointer');
+    assert.equal(ghost.ignoreMouse, true);
+    assert.equal(ghost.forwardMouse, false);
+    assert.equal(FakeBrowserWindow.atPoint({ x: ghost.bounds.x + ghost.bounds.width / 2, y: ghost.bounds.y + ghost.bounds.height / 2 }) === ghost, false);
+    assert.deepEqual(ghost.zOrderCalls.find(([name]) => name === 'setAlwaysOnTop'), ['setAlwaysOnTop', true, 'status']);
+    const drawn = JSON.parse(ghost.webContents.scripts.at(-1).match(/^window\.renderGhost\((.*)\)$/)[1]);
+    const preview = { ...ghost.bounds };
+
+    // Pulled back it fades out again, and the hand holds what it held.
+    carryTo(fixture, advance, [inFrom(to, 41)]);
+    advance(140);
+    assert.equal(ghost.opacity, 0);
+    following();
+    assert.deepEqual(rail.bounds, before);
+    assert.equal(placements.length, 0);
+
+    carryTo(fixture, advance, [inFrom(to, 40)]);
+    advance(200);
     hand.down = false;
     advance(600);
+    assert.deepEqual(rail.bounds, preview, 'it docks exactly where the preview was');
+    assert.equal(paintedRail(rail).d, drawn.d, 'in the same shape');
+    assert.equal(ghost.destroyed, true, 'and no window is left over');
+    assert.deepEqual([placements.length, placements[0].side, placements[0].floatingX], [1, to, null]);
+  });
+
+  test(`a ${axis} floating rail let go near the ${to} edge flows onto it upright, native mask and all`, async (t) => {
+    const { fixture, advance, hand, rail, settings, masks } = await floatingFixture(t, from);
+    carryTo(fixture, advance, [inFrom(to, 15)]);
+    advance(200);
+    const frames = recordPosedRail(rail, masks);
+    hand.down = false;
+    advance(48);
+    assert.equal(fixture.controller.isInteracting(), true);
+    advance(600);
+    const count = frames.length;
+    assert.ok(count >= 12, `${count} frames`);
+    const took = frames.at(-1).time - frames[0].time;
+    assert.ok(took >= 180 && took <= 240, `${took}ms`);
+    for (const [index, frame] of frames.entries()) {
+      const at = `frame ${index} of ${count}`;
+      assert.equal(frame.masked, true, `${at}: the native mask is another shape`);
+      assertWholeRail({ ...frame, kinds: PROVIDERS, area: DISPLAY, thickness: 60, at });
+      assertClearCells(frame.cells, PROVIDERS, at);
+      // Upright: its sides run along the axes however far it has got.
+      for (const [side, [x, y]] of frame.polygon.entries()) {
+        const [nextX, nextY] = frame.polygon[(side + 1) % frame.polygon.length];
+        const [dx, dy] = [Math.abs(nextX - x), Math.abs(nextY - y)];
+        assert.ok(Math.hypot(dx, dy) < 12 || Math.min(dx, dy) < 0.01, `${at}: a tilted side`);
+      }
+    }
+    assert.ok(frames.some(({ cells }) => cells.every(({ caption }) => caption === 0)), 'the text is out of the way in between');
     assert.deepEqual([settings.edgeDockSide, settings.edgeDockFloatingX], [to, null]);
     assert.equal(paintedRail(rail).cells, undefined);
   });
 }
 
-for (const [from, pull] of [['bottom', [[600, 430], [1185, 800], [1185, 600]]], ['right', [[600, 430], [1100, 15], [700, 15]]], ['right', [[1168, 60], [1130, 39], [600, 430]]]]) {
-  test(`a rail from the ${from} edge carried by ${pull.map((point) => point.join(',')).join(' to ')} never folds over itself or drops a cell`, (t) => {
+test('a cancelled drag takes the preview away and puts the rail back', async (t) => {
+  const { fixture, advance, rail, windowFor, placements } = await floatingFixture(t, 'bottom', { primaryButtonDown: () => null });
+  carryTo(fixture, advance, [inFrom('right', 15)]);
+  advance(200);
+  const ghost = windowFor('ghost');
+  assert.equal(ghost.opacity, 1);
+  fixture.ipcMain.emit('edgeDock:dragCaptureLost', { sender: rail.webContents }, { gestureId: 7 });
+  advance(600);
+  assert.equal(ghost.destroyed, true);
+  assert.equal(placements.length, 0);
+  assert.equal(sentPayload(rail, 'rail').side, 'bottom');
+  assert.equal(rail.bounds.y + rail.bounds.height, 900);
+});
+
+test('stopping the dock mid-drag leaves no preview behind', async (t) => {
+  const { fixture, advance, windowFor } = await floatingFixture(t, 'bottom');
+  carryTo(fixture, advance, [inFrom('right', 15)]);
+  const ghost = windowFor('ghost');
+  fixture.controller.stop();
+  assert.equal(ghost.destroyed, true);
+});
+
+test('a drag that never floats makes no preview window', (t) => {
+  const { fixture, advance } = passageFixture(t, { platform: 'darwin' });
+  carryTo(fixture, advance, [[1168, 200]]);
+  assert.equal(FakeBrowserWindow.instances.some((win) => win.surface === 'ghost'), false);
+});
+
+test('a rail let go over the Dock comes to rest above it', async (t) => {
+  const { fixture, advance, hand, rail, windowFor, settings } = await floatingFixture(t, 'right');
+  // Held by its second cell; its own end is over the Dock, far from any edge.
+  carryTo(fixture, advance, [[600, 780]]);
+  assert.ok(rail.bounds.y + rail.bounds.height > WORK_AREA.height, 'it follows the hand there');
+  assert.equal(windowFor('ghost')?.visible, false);
+  hand.down = false;
+  advance(600);
+  assert.ok(inside(WORK_AREA, rail.bounds));
+  assert.notEqual(settings.edgeDockFloatingX, null);
+});
+
+test('on Windows the preview and the edges stay clear of the taskbar', async (t) => {
+  const { fixture, advance, hand, rail, windowFor } = await floatingFixture(t, 'right', { platform: 'win32' });
+  carryTo(fixture, advance, [[600, 840]]);
+  advance(200);
+  const ghost = windowFor('ghost');
+  assert.equal(ghost.opacity, 1);
+  assert.equal(ghost.bounds.y + ghost.bounds.height, 860);
+  assert.deepEqual(ghost.zOrderCalls.find(([name]) => name === 'setAlwaysOnTop'), ['setAlwaysOnTop', true, 'pop-up-menu']);
+  assert.equal(ghost.ignoreMouse, true);
+  hand.down = false;
+  advance(600);
+  assert.equal(sentPayload(rail, 'rail').side, 'bottom');
+  assert.equal(rail.bounds.y + rail.bounds.height, 860);
+  assert.ok(rail.region.length > 0, 'the native region is back');
+});
+
+for (const [from, pull] of [['bottom', [[600, 430], [1185, 700]]], ['right', [[600, 430], [1000, 15]]], ['right', [[1168, 60], [1130, 39], [600, 430]]]]) {
+  test(`a rail from the ${from} edge carried by ${pull.map((point) => point.join(',')).join(' to ')} never folds over itself or drops a cell`, async (t) => {
     const masks = [];
-    const { fixture, advance, rail } = passageFixture(t, { platform: 'darwin', nativeGlass: true, settings: { edgeDockSide: from, edgeDockOffset: 0.5 },
+    const { fixture, advance, hand, rail } = passageFixture(t, { platform: 'darwin', nativeGlass: true, settings: { edgeDockSide: from, edgeDockOffset: 0.5 },
       onRailMask: (commands) => masks.push(commands) });
     const frames = recordPosedRail(rail, masks);
     for (const point of pull) {
       carryTo(fixture, advance, [point]);
       advance(100);
+      await settled();
     }
+    hand.down = false;
     advance(600);
     assert.ok(frames.length > 10);
     for (const [index, { masked, polygon, cells }] of frames.entries()) {
@@ -4450,16 +4632,20 @@ for (const [from, pull] of [['bottom', [[600, 430], [1185, 800], [1185, 600]]], 
   });
 }
 
-test('reduced motion swaps a floating rail onto the other axis at once', (t) => {
-  const masks = [];
-  const { fixture, advance, rail } = passageFixture(t, { platform: 'darwin', nativeGlass: true, prefersReducedMotion: () => true, settings: { edgeDockSide: 'bottom', edgeDockOffset: 0.5 },
-    onRailMask: (commands) => masks.push(commands) });
-  carryTo(fixture, advance, [[600, 430]]);
+test('reduced motion shows the preview at once and docks without a frame in between', async (t) => {
+  const { fixture, advance, hand, rail, masks, windowFor } = await floatingFixture(t, 'bottom', { prefersReducedMotion: () => true });
   const frames = recordPosedRail(rail, masks);
-  carryTo(fixture, advance, [[1185, 430]]);
+  carryTo(fixture, advance, [inFrom('right', 15)]);
+  const ghost = windowFor('ghost');
+  const preview = { ...ghost.bounds };
+  assert.deepEqual([...new Set(ghost.opacityChanges)], [0, 1]);
+  assert.equal(sentPayload(rail, 'rail').side, 'bottom', 'still as it was in the hand');
+  hand.down = false;
+  advance(64);
   assert.equal(frames.length, 0);
+  assert.deepEqual(rail.bounds, preview);
   assert.equal(sentPayload(rail, 'rail').side, 'right');
-  assert.equal(rail.bounds.x + rail.bounds.width, 1200);
+  assert.equal(ghost.destroyed, true);
 });
 
 test('reduced motion swaps edges at the corner without wrapping it', (t) => {

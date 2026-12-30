@@ -8,9 +8,9 @@ const {
 } = require('../../src/electron/edgeDock/geometry');
 const {
   CORNERS, bodyPose, cornerPose, cornerReading, cornerStage, createBorderTrack, edgeDockDragPlacement, grabIndex, grabOffset,
-  landedBody, landedTurn, poseCommands, railPose, readsClockwise, stageBounds, straightRail, turnBody
+  landedBody, landedTurn, poseCommands, railPose, readsClockwise, reflowBody, stageBounds, straightRail
 } = require('../../src/electron/edgeDock/cornerPassage');
-const { assertWholeRail, crossesItself } = require('./helpers/edgeDockSilhouette');
+const { assertClearCells, assertWholeRail, crossesItself } = require('./helpers/edgeDockSilhouette');
 const { rasterizeMask } = require('../../src/electron/edgeDock/mask');
 const { railCommands, toPolygons, toSvgPath } = require('../../src/electron/renderer/edgeDock/shapes');
 
@@ -392,21 +392,54 @@ test('without wrapping, a rail goes straight from one edge to the next', () => {
   assert.deepEqual([...new Set(frames.map(({ placed }) => placed.side))], [from, to]);
 });
 
-test('a floating rail keeps its axis until the pointer reaches an edge across it', () => {
+test('a floating rail stays as it is near an edge across its axis, and says where it would dock', () => {
   const workArea = AREAS[0];
-  const input = { workArea, rails: railsFor(workArea), kinds: KINDS, grab: { index: 1, across: 32, horizontal: false } };
-  const from = { side: 'right', floating: true };
-  const free = edgeDockDragPlacement({ ...input, from, pointer: { x: 1000, y: 500 } });
-  assert.equal(free.side, 'left', 'the nearer of the two edges it runs along');
-  assert.ok(free.floatingX !== null && free.floatingX > 0 && free.floatingX < 1);
-  assert.equal(edgeDockDragPlacement({ ...input, from, pointer: { x: 1000, y: workArea.y + 60 } }).side, 'left');
-  const top = edgeDockDragPlacement({ ...input, from, pointer: { x: 1000, y: workArea.y + 20 } });
-  assert.deepEqual([top.side, top.floatingX], ['top', null]);
-  const bottom = edgeDockDragPlacement({ ...input, from, pointer: { x: 1000, y: workArea.y + workArea.height - 10 } });
-  assert.deepEqual([bottom.side, bottom.floatingX], ['bottom', null]);
-  const off = edgeDockDragPlacement({ ...input, from: { side: 'top', floating: false }, pointer: { x: 1000, y: 500 } });
+  const { width, height } = workArea;
+  for (const [held, across, target] of /** @type {const} */ ([
+    ['right', false, 'top'], ['left', false, 'bottom'], ['top', true, 'left'], ['bottom', true, 'right']
+  ])) {
+    const input = { workArea, rails: railsFor(workArea), kinds: KINDS, grab: { index: 1, across: 32, horizontal: across } };
+    /** The pointer this far in from the target edge. @param {number} depth */
+    const at = (depth) => createBorderTrack(workArea).pointOn(target, isHorizontalEdge(target) ? width / 2 : height / 2, depth);
+    const place = (/** @type {number} */ depth) => edgeDockDragPlacement({ ...input, from: { side: held, floating: true }, pointer: at(depth) });
+    for (const depth of [0, 20, 40]) {
+      const near = place(depth);
+      assert.equal(near.ghost?.side, target, `${depth}px from the ${target}`);
+      assert.ok(near.ghost && near.ghost.offset > 0 && near.ghost.offset < 1);
+      assert.equal(isHorizontalEdge(near.side), across, 'the rail in the hand keeps its axis');
+      assert.notEqual(near.floatingX, null, 'and still floats');
+    }
+    const far = place(41);
+    assert.equal(far.ghost, undefined, `41px from the ${target}`);
+    assert.notEqual(far.floatingX, null);
+    // It is where it would be with no edge near: only the pointer moves it.
+    const { ghost, ...held40 } = place(40);
+    const moved = Math.abs(isHorizontalEdge(target) ? held40.offset - far.offset : Number(held40.floatingX) - Number(far.floatingX));
+    assert.ok(moved < 0.002, `${target}: a step of ${moved}`);
+    assert.ok(ghost);
+  }
+  const off = edgeDockDragPlacement({ workArea, rails: railsFor(workArea), kinds: KINDS, grab: { index: 1, across: 32, horizontal: false },
+    from: { side: 'top', floating: false }, pointer: { x: 1000, y: 500 } });
   assert.equal(isHorizontalEdge(off.side), true, 'pulled off the top it stays horizontal');
   assert.notEqual(off.floatingX, null);
+});
+
+test('a rail attaches to the display edges, and floats at rest inside the work area', () => {
+  const bounds = { x: 0, y: 0, width: 1512, height: 982 };
+  const workArea = { x: 0, y: 38, width: 1512, height: 858 };
+  const rails = railsFor(workArea);
+  const input = { workArea, edges: bounds, rails, kinds: KINDS };
+  const grab = { index: 1, across: 39, horizontal: true };
+  // Beside the Dock, deeper than the work area goes.
+  const beside = edgeDockDragPlacement({ ...input, grab, from: { side: 'bottom', floating: true }, pointer: { x: 1200, y: 930 } });
+  assert.deepEqual([beside.side, beside.floatingX], ['bottom', null]);
+  const held = edgeDockDragPlacement({ ...input, grab, from: { side: 'bottom', floating: true }, pointer: { x: 700, y: 890 } });
+  assert.notEqual(held.floatingX, null);
+  assert.ok(held.at && held.at.y + 78 > workArea.y + workArea.height, 'over the Dock it is still in the hand');
+  assert.equal(held.offset, 1, 'and would come to rest above it');
+  const wrap = edgeDockDragPlacement({ ...input, grab: { index: 6, across: 32, horizontal: false }, from: { side: 'right', floating: false }, pointer: { x: 1480, y: 60 } });
+  assert.equal(wrap.passage?.corner, 'topRight');
+  assert.equal(cornerStage({ workArea: bounds, corner: 'topRight', rails }).y, 0, 'the corner is that of the display');
 });
 
 /** @param {string} side @param {{ offset: number, floatingX?: number | null, workArea?: (typeof AREAS)[number], kinds?: string[] }} place */
@@ -417,36 +450,58 @@ function straight(side, { offset, floatingX = null, workArea = AREAS[0], kinds =
   return straightRail({ rect, side, rail, floating: floatingX === null ? 0 : 1 });
 }
 
-// Off either end and the middle, held at either end: the hardest places to turn in.
-for (const [from, to] of [['bottom', 'right'], ['top', 'left'], ['left', 'top'], ['right', 'bottom']]) {
-  test(`a ${isHorizontalEdge(from) ? 'horizontal' : 'vertical'} floating rail turns onto the ${to} edge as one whole capsule`, () => {
+// From either end and the middle of a floating rail's travel to either end of the edge.
+const SNAPS = [['bottom', 'right'], ['top', 'left'], ['left', 'top'], ['right', 'bottom']];
+for (const [from, to] of SNAPS) {
+  test(`a ${isHorizontalEdge(from) ? 'horizontal' : 'vertical'} floating rail flows onto the ${to} edge upright, in one piece`, () => {
     for (const workArea of AREAS) for (const kinds of [['provider'], ['stat', 'provider'], KINDS, KINDS.toReversed()]) {
       const near = to === 'right' || to === 'bottom' ? 0.98 : 0.02;
       const starts = [near, 0.5].flatMap((across) => [0.05, 0.5, 0.95].map((along) => (isHorizontalEdge(to)
         ? { floatingX: along, offset: across } : { floatingX: across, offset: along })));
-      for (const start of starts) for (const offset of [0, 0.4, 1]) for (const pivot of [0, kinds.length - 1]) {
+      for (const start of starts) for (const offset of [0, 0.4, 1]) {
         const body = straight(from, { ...start, workArea, kinds });
         const target = straight(to, { offset, workArea, kinds });
-        let previous = null;
-        for (let step = 0; step <= 40; step += 1) {
-          const turned = turnBody(body, target, step / 40, { pivot, area: workArea });
-          const pose = bodyPose(turned);
-          const { closed } = poseCommands(pose, { x: 0, y: 0 });
-          const [polygon] = toPolygons(closed);
-          const at = `${kinds.length} cells from ${JSON.stringify(start)} to ${offset} held at ${pivot}, step ${step}`;
-          assertWholeRail({ polygon, cells: pose.cells, kinds, area: workArea, thickness: 64, at });
+        const sizes = [body, target].map((one) => one.length - one.shoulder * 2);
+        let shoulders = 0;
+        for (let step = 0; step <= 60; step += 1) {
+          const moving = reflowBody(body, target, step / 60);
+          const pose = bodyPose(moving);
+          const [polygon] = toPolygons(poseCommands(pose, { x: 0, y: 0 }).closed);
+          const at = `${kinds.length} cells from ${JSON.stringify(start)} to ${offset}, step ${step}`;
+          assertWholeRail({ polygon, cells: pose.cells, kinds, area: workArea, thickness: 60, at });
+          assertClearCells(pose.cells, kinds, at);
+          assertUpright(polygon, at);
           for (const [x, y] of polygon) {
             assert.ok(x >= workArea.x - 0.1 && x <= workArea.x + workArea.width + 0.1 && y >= workArea.y - 0.1 && y <= workArea.y + workArea.height + 0.1, `${at}: leaves the screen`);
           }
-          assert.ok(!previous || turned.angle * Math.sign(target.angle - body.angle) >= previous.angle * Math.sign(target.angle - body.angle), 'it never turns back');
-          previous = turned;
+          // It never spreads out over both lengths at once.
+          if (step) assert.ok((moving.length - moving.shoulder * 2) * moving.depth < sizes[0] * sizes[1] * 0.4 + 6000, `${at}: a large box`);
+          // The shoulders only ever grow, and only against the edge.
+          const drawn = 1 - moving.floating;
+          assert.ok(drawn >= shoulders, `${at}: the shoulders shrink`);
+          shoulders = drawn;
+          if (drawn > 0.01) {
+            const reach = { left: Math.min(...polygon.map(([x]) => x)) - workArea.x, right: workArea.x + workArea.width - Math.max(...polygon.map(([x]) => x)),
+              top: Math.min(...polygon.map(([, y]) => y)) - workArea.y, bottom: workArea.y + workArea.height - Math.max(...polygon.map(([, y]) => y)) }[to];
+            assert.ok(Math.abs(Number(reach)) < 0.1, `${at}: shoulders ${reach} from the edge`);
+          }
         }
+        assert.equal(shoulders, 1);
       }
     }
   });
 }
 
-test('a turn starts and ends on exactly the two rails it joins, and can be turned again half way', () => {
+/** The long straight runs of an outline all go along the axes. @param {number[][]} polygon @param {string} at */
+function assertUpright(polygon, at) {
+  for (const [index, [x, y]] of polygon.entries()) {
+    const [nextX, nextY] = polygon[(index + 1) % polygon.length];
+    const [dx, dy] = [Math.abs(nextX - x), Math.abs(nextY - y)];
+    assert.ok(Math.hypot(dx, dy) < 12 || Math.min(dx, dy) < 0.01, `${at}: a side at ${(Math.atan2(dy, dx) * 180 / Math.PI).toFixed(1)} degrees`);
+  }
+}
+
+test('a reflow starts and ends on exactly the two rails it joins, and can be sent back half way', () => {
   const from = straight('bottom', { offset: 0.5, floatingX: 0.98 });
   const to = straight('right', { offset: 0.7 });
   const same = (/** @type {any} */ a, /** @type {any} */ b) => {
@@ -457,15 +512,19 @@ test('a turn starts and ends on exactly the two rails it joins, and can be turne
     const [first, second] = [covered(one), covered(other)];
     for (let index = 3; index < first.length; index += 4) assert.ok(Math.abs(first[index] - second[index]) <= 16, `pixel ${(index - 3) / 4}`);
   };
-  same(turnBody(from, to, 0, { pivot: 1, area: AREAS[0] }), from);
-  same(turnBody(from, to, 1, { pivot: 1, area: AREAS[0] }), to);
-  const half = turnBody(from, to, 0.4, { pivot: 1, area: AREAS[0] });
-  assert.ok(half.angle > 10 && half.angle < 80);
-  for (let step = 0; step <= 20; step += 1) {
-    const back = turnBody(half, from, step / 20, { pivot: 1, area: AREAS[0] });
-    if (!step) same(back, half);
-    const pose = bodyPose(back);
-    assertWholeRail({ polygon: toPolygons(poseCommands(pose, { x: 0, y: 0 }).closed)[0], cells: pose.cells, kinds: KINDS, area: AREAS[0], thickness: 64, at: `back ${step}` });
+  same(reflowBody(from, to, 0), from);
+  same(reflowBody(from, to, 1), to);
+  for (const t of [0.3, 0.5, 0.9]) {
+    const half = reflowBody(from, to, t);
+    for (let step = 0; step <= 20; step += 1) {
+      const back = reflowBody(half, from, step / 20);
+      if (!step) same(back, half);
+      if (step === 20) same(back, from);
+      const pose = bodyPose(back);
+      const [polygon] = toPolygons(poseCommands(pose, { x: 0, y: 0 }).closed);
+      assert.equal(crossesItself(polygon), false, `back from ${t} step ${step}`);
+      assertUpright(polygon, `back from ${t} step ${step}`);
+    }
   }
 });
 
@@ -478,11 +537,11 @@ test('the rail a passage straightens into is the resting one on that edge', () =
   }
 });
 
-test('the native mask follows a turning rail exactly', () => {
+test('the native mask follows a reflowing rail exactly', () => {
   const workArea = AREAS[0];
-  for (const [from, to] of [['bottom', 'right'], ['top', 'left'], ['left', 'top'], ['right', 'bottom']]) for (const t of [0.1, 0.25, 0.4, 0.55, 0.7, 0.85]) {
+  for (const [from, to] of SNAPS) for (const t of [0.1, 0.25, 0.4, 0.55, 0.7, 0.85]) {
     const start = isHorizontalEdge(to) ? { floatingX: 0.4, offset: 0.5 } : { floatingX: 0.5, offset: 0.4 };
-    const pose = bodyPose(turnBody(straight(from, start), straight(to, { offset: 0.4 }), t, { pivot: 1, area: workArea }));
+    const pose = bodyPose(reflowBody(straight(from, start), straight(to, { offset: 0.4 }), t));
     const stage = stageBounds(workArea, pose);
     const [polygon] = toPolygons(poseCommands(pose, stage).closed);
     const { buffer, pixelWidth, pixelHeight } = rasterizeMask([polygon], stage.width, stage.height, 1);

@@ -1620,7 +1620,7 @@ function placeCell(node, index, { shape, cellLayout, side, zoom = 1 }) {
   const { style } = node;
   const pose = shape?.cells?.[index];
   for (const property of ['top', 'height', 'left', 'width', 'transform']) style[property] = '';
-  style.setProperty('--edge-dock-caption', pose ? String(Math.round(pose.caption * 100) / 100) : '');
+  for (const part of ['caption', 'figure']) style.setProperty(`--edge-dock-${part}`, pose ? String(Math.round(pose[part] * 100) / 100) : '');
   if (pose) {
     const scale = pose.scale / zoom / (cellLayout?.compact ? COMPACT_RING_SCALE : 1);
     style.transform = `translate(${pose.x / zoom}px, ${pose.y / zoom}px) translate(-50%, -50%) scale(${scale})`;

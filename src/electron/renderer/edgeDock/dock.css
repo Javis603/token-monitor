@@ -190,8 +190,7 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
 .edge-dock-rail.is-staged :is(.edge-dock-value, .edge-dock-stat-label, .edge-dock-stat-cost, .edge-dock-cell-marks, .edge-dock-cell-rate, .pv-compact-label, .pv-compact-caption) {
   opacity: var(--edge-dock-caption, 1);
 }
-/* A readout is all text, wider than a ring: dimmed, two can pass in the bend. */
-.edge-dock-rail.is-staged :is(.edge-dock-stat-value, .pv-compact-value) { opacity: calc(0.35 + 0.65 * var(--edge-dock-caption, 1)); }
+.edge-dock-rail.is-staged :is(.edge-dock-stat-value, .pv-compact-value) { opacity: var(--edge-dock-figure, 1); }
 /* The focused ring's hover glow is shared with the limit meters (styles.css). */
 
 .edge-dock-ring {

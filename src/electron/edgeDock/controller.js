@@ -14,6 +14,8 @@ const {
   edgeDockCellAt,
   edgeDockCellLayout,
   edgeDockCorridorBounds,
+  edgeDockDefaultOffset,
+  edgeDockEdges,
   edgeDockFrame,
   edgeDockFittingScale,
   edgeDockHandleBounds,
@@ -31,16 +33,17 @@ const {
   normalizeEdgeDockDisplayId,
   normalizeEdgeDockFloatingX,
   normalizeEdgeDockMode,
-  normalizeEdgeDockOffset,
+  normalizeSavedEdgeDockOffset,
   edgeDockSideForMode,
   isHorizontalEdge,
   reversedCellLayout,
   rectContains,
   scaledEdgeDockMetrics
 } = require('./geometry');
-const { CORNERS, bodyPose, cornerPose, cornerStage, edgeDockDragPlacement, grabIndex, grabbedCell, landedBody, landedTurn, poseCommands, readsClockwise, stageBounds, straightRail, turnBody } = require('./cornerPassage');
+const { CORNERS, bodyPose, cornerPose, cornerStage, edgeDockDragPlacement, grabIndex, landedBody, landedTurn, poseCommands, readsClockwise, reflowBody, stageBounds, straightRail } = require('./cornerPassage');
 const { shapeRectsFromPolygons } = require('./mask');
 const { createSpendTooltip } = require('./spendTooltip');
+const { createGhostPreview } = require('./ghostPreview');
 const { historyRowKey } = require('../limits/historyIdentity');
 const { normalizeWindowsDockBackdropMode } = require('../windowsBackdropMode');
 const { normalizeEdgeDockBackdropMode } = require('../macBackdropMode');
@@ -56,15 +59,15 @@ const REFRESH_RESULT_HOLD_MS = 900;
 const REFRESH_FADE_OUT_MS = 200;
 const WAKE_TOPMOST_RETRY_MS = 500;
 const RAIL_MORPH_MS = 160;
-// Going round onto the other axis takes longer to follow than moving along one.
-const RAIL_TURN_MS = 240;
+// Onto the other axis it changes shape on the way, which takes longer to follow.
+const RAIL_REFLOW_MS = 220;
 // Straightening out of a corner, or bending round one the rail was dropped into.
 const RAIL_BEND_MS = 120;
 // A rail let go half way round a corner springs onto the edge it is committed to.
 const PASSAGE_SETTLE_MS = 420;
 const PASSAGE_SPRING = Object.freeze({ response: 0.32, damping: 0.84 });
-// Room for the pointer to move on while a rail turns onto another axis, so the
-// window it turns in is not resized under it.
+// Room for the pointer to move on while a rail is on its way to another edge, so
+// the window it moves in is not resized under it.
 const TURN_STAGE_SLACK = 120;
 // Past this many square DIPs a corner's vibrancy mask is rasterized at 1x: the
 // tint drawn over it keeps the edge sharp, and the mask is rebuilt every frame.
@@ -319,6 +322,12 @@ function createDisplayDock(deps, fixedDisplay) {
 
   const windows = { peek: null, rail: null, bubble: null };
   const spendTooltip = createSpendTooltip({ platform, rendererDir, installNonActivatingInput, keepStationaryAcrossSpaces, logger });
+  const ghost = createGhostPreview({ BrowserWindow, platform, rendererDir, installNonActivatingInput, keepStationaryAcrossSpaces,
+    applyShapeMask, createGlass, liquidGlass, prefersReducedMotion, onShown: () => {
+      // The rail in the hand stays in front of the place it could go.
+      windows.rail?.moveTop?.();
+      reorderBackdrops();
+    }, logger });
   const requestedPages = new WeakSet();
   const ready = { peek: false, rail: false, bubble: false };
   const visibleTargets = { peek: false, rail: false, bubble: false };
@@ -494,7 +503,7 @@ function createDisplayDock(deps, fixedDisplay) {
     }
     return {
       side: edgeDockSideForMode(current, false),
-      offset: normalizeEdgeDockOffset(current.edgeDockOffset),
+      offset: normalizeSavedEdgeDockOffset(current.edgeDockOffset),
       floatingX: normalizeEdgeDockFloatingX(current.edgeDockFloatingX),
       displayId: normalizeEdgeDockDisplayId(current.edgeDockDisplayId)
     };
@@ -538,7 +547,8 @@ function createDisplayDock(deps, fixedDisplay) {
     return fitted[axis];
   }
 
-  // The rail as it would lie along either axis of a display.
+  // The rail as it would lie along either axis of a display. It is sized for the work
+  // area wherever it is attached, so it does not change size as it lets go of an edge.
   function railsFor(workArea) {
     const along = (side) => {
       const { scale, metrics } = railSize(side, workArea);
@@ -589,11 +599,14 @@ function createDisplayDock(deps, fixedDisplay) {
   function layout() {
     const current = display();
     if (!current) return null;
-    const { side: dockSide, offset, floatingX, reversed = railReversed } = placement();
+    const { side: dockSide, floatingX, reversed = railReversed, at } = placement();
     const workArea = current.workArea;
+    // What an attached rail is attached to. Floating ones and cards stay in the work area.
+    const edges = edgeDockEdges(current, platform);
+    const offset = placement().offset ?? (floatingX === null ? edgeDockDefaultOffset({ side: dockSide, edges, workArea }) : null);
     const m = metrics();
-    const bounds = edgeDockRailBounds({ workArea, side: dockSide, offset, floatingX, cellKinds: cellKinds(), metrics: m });
-    const rail = reversed ? { ...bounds, cells: reversedCellLayout(bounds.cells) } : bounds;
+    const bounds = edgeDockRailBounds({ workArea: floatingX === null ? edges : workArea, fit: workArea, side: dockSide, offset, floatingX, cellKinds: cellKinds(), metrics: m });
+    const rail = { ...bounds, ...at, ...(reversed ? { cells: reversedCellLayout(bounds.cells) } : {}) };
     const horizontal = isHorizontalEdge(dockSide);
     const middle = { x: rail.x + rail.width / 2, y: rail.y + rail.height / 2 };
     // A floating rail opens its card toward the side of the screen with more room.
@@ -602,18 +615,18 @@ function createDisplayDock(deps, fixedDisplay) {
         : middle.x < workArea.x + workArea.width / 2 ? 'left' : 'right';
     const cardSpace = side === 'left' ? workArea.x + workArea.width - rail.x - rail.width
       : side === 'right' ? rail.x - workArea.x
-        : side === 'top' ? workArea.y + workArea.height - rail.y - rail.height : rail.y - workArea.y;
+        : side === 'top' ? workArea.y + workArea.height - Math.max(workArea.y, rail.y + rail.height) : rail.y - workArea.y;
     const bm = bubbleMetrics();
     const cardDepth = cardSpace - bm.bubbleGap - bm.bubbleTail - bm.screenMargin;
     const bubbleWidth = Math.min(bm.bubbleWidth, horizontal ? workArea.width - bm.screenMargin * 2 : cardDepth);
     const maxCardHeight = Math.floor((horizontal ? cardDepth : workArea.height - EDGE_DOCK_METRICS.screenMargin * 2) / bubbleScale());
-    const peek = edgeDockPeekBounds({ workArea, side, railBounds: rail, metrics: m });
+    const peek = edgeDockPeekBounds({ workArea: edges, side, railBounds: rail, metrics: m });
     // The handle as drawn takes the pointer; the resting handle alone decides the
     // fast reveal, so how soon the rail opens never depends on how far the
     // handle has grown under the pointer.
     const handle = edgeDockHandleBounds({ side, peekBounds: peek, handle: handleSize(), metrics: m });
     const restingHandle = edgeDockHandleBounds({ side, peekBounds: peek, metrics: m });
-    const trigger = edgeDockTriggerBounds({ workArea, displayBounds: current.bounds, side, railBounds: rail, metrics: m });
+    const trigger = edgeDockTriggerBounds({ workArea: edges, displayBounds: current.bounds, side, railBounds: rail, metrics: m });
     const overshoot = edgeDockOvershootBounds({ side, triggerBounds: trigger, metrics: m });
     const zones = edgeDockHandleZones({ side, peekBounds: peek, metrics: m });
     const height = Math.round(Math.min(bubbleHeight, maxCardHeight) * bubbleScale());
@@ -624,7 +637,7 @@ function createDisplayDock(deps, fixedDisplay) {
         workArea, side, metrics: { ...bm, bubbleWidth } })
       : null;
     const refresh = edgeDockRefreshBounds({ workArea, displayBounds: current.bounds, side, railBounds: rail, metrics: m });
-    return { displayId: current.id, side, workArea, rail, peek, handle, restingHandle, trigger: floatingX === null ? trigger : null, overshoot: floatingX === null ? overshoot : null, wake: floatingX === null ? zones?.wake || null : null, approach: floatingX === null ? zones?.approach || null : null, bubble, bubbleWidth, maxCardHeight, refresh };
+    return { displayId: current.id, side, workArea, edges, rail, peek, handle, restingHandle, trigger: floatingX === null ? trigger : null, overshoot: floatingX === null ? overshoot : null, wake: floatingX === null ? zones?.wake || null : null, approach: floatingX === null ? zones?.approach || null : null, bubble, bubbleWidth, maxCardHeight, refresh };
   }
 
   function alive(win) {
@@ -758,8 +771,7 @@ function createDisplayDock(deps, fixedDisplay) {
     const win = windows.rail;
     if (platform !== 'darwin' || !alive(win)) return;
     let takesPointer = visibleTargets.rail;
-    if (takesPointer && !drag && (placement().floatingX !== null || railMotion || railStage)
-      && !(railPointerMode === 'capture' && primaryButtonDown() === true)) {
+    if (takesPointer && !drag && !(railPointerMode === 'capture' && primaryButtonDown() === true)) {
       const bounds = win.getBounds();
       const point = screen.getCursorScreenPoint();
       const x = point.x - bounds.x, y = point.y - bounds.y;
@@ -988,7 +1000,9 @@ function createDisplayDock(deps, fixedDisplay) {
     if (win32 || mac) installNonActivatingInput(win);
     if (materialKey === 'win-host') attachWindowsBackdrop(surface, win);
     if (mac) {
-      win.setAlwaysOnTop(true, 'floating');
+      // Above the menu bar and the Dock, whose strips an attached rail shares, and
+      // below the menus that open over both. AppKit would push a lower one inside.
+      win.setAlwaysOnTop(true, 'status');
       win.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
       // The dock is anchored to the screen edge, so it must not slide away with a Space.
       keepStationaryAcrossSpaces(win);
@@ -1106,6 +1120,7 @@ function createDisplayDock(deps, fixedDisplay) {
 
   function destroyWindows() {
     spendTooltip.close();
+    ghost.dispose();
     cancelBubbleMotion();
     bubbleFrame = null;
     bubblePointer.reset();
@@ -1395,10 +1410,11 @@ function createDisplayDock(deps, fixedDisplay) {
 
   // Onto or off the edge the rail already runs along: only its distance from that
   // edge moves, and its silhouette morphs in place.
-  function animateRailPlacement(from, bounds) {
+  // Let go outside the work area, it comes back in on both axes (`freely`).
+  function animateRailPlacement(from, bounds, freely = false) {
     cancelRailMotion();
     if (prefersReducedMotion()) return;
-    railMotion = { from, bounds, startedAt: Date.now() };
+    railMotion = { from, bounds, freely, startedAt: Date.now() };
     railMotionTimer = setInterval(() => {
       if (Date.now() - railMotion.startedAt >= RAIL_MORPH_MS) cancelRailMotion();
       positionRail();
@@ -1434,7 +1450,7 @@ function createDisplayDock(deps, fixedDisplay) {
 
   // Sends the rail from where it is painted onto `side`, wherever it is placed on
   // it. A bent one straightens along its own edge first: only a straight rail can
-  // leave the border or turn onto the other axis.
+  // leave the border or take the other axis.
   function startRailTurn({ body, bent }, side) {
     let unbend = null;
     if (bent) {
@@ -1442,43 +1458,37 @@ function createDisplayDock(deps, fixedDisplay) {
       unbend = { ...bent, to: landedTurn({ ...bent, side: edge }) };
       body = landedBody({ ...bent, side: edge });
     }
-    const turns = Math.abs(body.angle - (isHorizontalEdge(side) ? 0 : 90)) > 0.5;
-    railTurn = { unbend, from: body, onto: side, duration: turns ? RAIL_TURN_MS : RAIL_MORPH_MS,
-      pivot: drag ? grabbedCell(drag.grab.index, body.cells.length) : railTurn?.pivot, startedAt: Date.now() };
+    railTurn = { unbend, from: body, onto: side, startedAt: Date.now(),
+      duration: body.horizontal === isHorizontalEdge(side) ? RAIL_MORPH_MS : RAIL_REFLOW_MS };
     runRailStage();
   }
 
   // The turn in progress as what to paint, or null once it is over.
   function turningRail(current, passage) {
-    const { unbend, from, onto, duration, pivot } = railTurn;
+    const { unbend, from, onto, duration } = railTurn;
     let elapsed = Date.now() - railTurn.startedAt;
     if (unbend) {
       if (elapsed < RAIL_BEND_MS) return { bent: { ...unbend, turn: easeBetween(unbend.turn, unbend.to, elapsed / RAIL_BEND_MS) } };
       elapsed -= RAIL_BEND_MS;
     }
-    const { workArea } = current;
+    const { workArea, edges } = current;
     const rails = railsFor(workArea);
     // Dropped into a corner it lands straight on the edge, then bends round.
-    const target = passage ? landedBody({ workArea, rails, ...passage, side: onto })
+    const target = passage ? landedBody({ workArea: edges, rails, ...passage, side: onto })
       : straightRail({ rect: current.rail, side: current.side, floating: placement().floatingX === null ? 0 : 1,
         rail: { scale: dockScale(), metrics: metrics(), layout: current.rail.cells } });
-    if (elapsed < duration) {
-      // From another display there is no staying inside this one.
-      const { x, y, width, height } = workArea;
-      const here = from.x >= x && from.x <= x + width && from.y >= y && from.y <= y + height;
-      return { body: turnBody(from, target, elapsed / duration, { pivot, area: here ? workArea : undefined }), span: [from, target] };
-    }
+    if (elapsed < duration) return { body: reflowBody(from, target, elapsed / duration), span: [from, target] };
     elapsed -= duration;
     if (!passage || elapsed >= RAIL_BEND_MS) return null;
     const { corner, clockwise } = passage;
-    return { bent: { workArea, rails, corner, clockwise, turn: easeBetween(landedTurn({ corner, side: onto, rails }), passage.turn, elapsed / RAIL_BEND_MS) } };
+    return { bent: { workArea: edges, rails, corner, clockwise, turn: easeBetween(landedTurn({ corner, side: onto, rails }), passage.turn, elapsed / RAIL_BEND_MS) } };
   }
 
   function movingRail(current) {
     if (!railMotion) return current.rail;
+    const moved = (axis) => Math.round(railMotion.bounds[axis] + (current.rail[axis] - railMotion.bounds[axis]) * railMotionEase());
     const { across } = edgeDockFrame(current.side);
-    const from = railMotion.bounds[across];
-    return { ...current.rail, [across]: Math.round(from + (current.rail[across] - from) * railMotionEase()) };
+    return { ...current.rail, ...(railMotion.freely ? { x: moved('x'), y: moved('y') } : { [across]: moved(across) }) };
   }
 
   // Where the rail stands while it is on no single edge, or null at rest.
@@ -1493,12 +1503,12 @@ function createDisplayDock(deps, fixedDisplay) {
       restoreReadingOrder();
       current = layout();
     }
-    const { workArea } = current;
+    const { workArea, edges } = current;
     if (!painted && (railSettle || passage)) {
       const { corner, clockwise } = railSettle || passage;
       const turn = railSettle
         ? railSettle.to + (railSettle.from - railSettle.to) * springRemainder(now - railSettle.startedAt, PASSAGE_SPRING) : passage.turn;
-      painted = { bent: { workArea, rails: railsFor(workArea), corner, turn, clockwise } };
+      painted = { bent: { workArea: edges, rails: railsFor(workArea), corner, turn, clockwise } };
     }
     if (!painted) {
       railStage = null;
@@ -1507,11 +1517,11 @@ function createDisplayDock(deps, fixedDisplay) {
     const { body, bent, span = [] } = painted;
     const pose = bent ? cornerPose(bent) : bodyPose(body);
     const corner = bent ? bent.corner : null;
-    const needed = stageBounds(workArea, pose);
+    const needed = stageBounds(edges, pose);
     let bounds = railStage?.bounds;
     if (!bounds || railStage.corner !== corner || !containsRect(bounds, needed)) {
       const slack = railTurn ? TURN_STAGE_SLACK : 0;
-      bounds = stageBounds(workArea, ...(corner ? [cornerStage({ workArea, corner, rails: bent.rails })] : []),
+      bounds = stageBounds(edges, ...(corner ? [cornerStage({ workArea: edges, corner, rails: bent.rails })] : []),
         { x: needed.x - slack, y: needed.y - slack, width: needed.width + slack * 2, height: needed.height + slack * 2 }, ...span.map(bodyPose));
     }
     railStage = { bounds, corner, painted, scale: railStage?.scale ?? dockScale() };
@@ -2014,6 +2024,7 @@ function createDisplayDock(deps, fixedDisplay) {
     const previous = placement();
     const next = edgeDockDragPlacement({
       workArea,
+      edges: targetDisplay ? edgeDockEdges(targetDisplay, platform) : current.edges,
       pointer: point,
       rails,
       kinds: cellKinds(),
@@ -2048,7 +2059,32 @@ function createDisplayDock(deps, fixedDisplay) {
     // The moment the rail belongs to the next edge.
     if (next.passage && previous.passage && next.side !== previous.side) hapticTick('levelChange', 'now');
     positionRail();
+    syncGhost();
     if (changedSide) render('rail');
+  }
+
+  // A floating rail held near an edge across its axis stays as it is; the place it
+  // would take there shows on the edge instead.
+  function syncGhost() {
+    const { floatingX, ghost: target } = placement();
+    if (floatingX === null || !target) {
+      ghost.hide();
+      if (floatingX !== null) ghost.prepare(ghostMaterial());
+      return;
+    }
+    const current = display();
+    const { side, offset } = target;
+    const { metrics: m } = railSize(side, current.workArea);
+    const bounds = edgeDockRailBounds({ workArea: edgeDockEdges(current, platform), fit: current.workArea, side, offset, cellKinds: cellKinds(), metrics: m });
+    const { x, y, width, height } = bounds;
+    const shape = { width, height, side, shoulder: m.shoulder, radius: m.railRadius };
+    ghost.show({ side, bounds: { x, y, width, height }, closed: railCommands(shape), outline: railCommands({ ...shape, open: true }),
+      themeColors: resolvedThemeColors(), material: ghostMaterial(), display: current });
+  }
+
+  function ghostMaterial() {
+    if (platform !== 'darwin' || !nativeMaterial.rail) return 'none';
+    return glasses.rail ? 'glass' : 'vibrancy';
   }
 
   function handleDragStart(grabOffsetY, grabOffsetX, gestureId) {
@@ -2088,9 +2124,13 @@ function createDisplayDock(deps, fixedDisplay) {
     const gestureId = drag.gestureId;
     const held = placementOverride;
     const landing = layout();
-    const { side, offset, floatingX, displayId: heldDisplayId } = held;
+    // Over a ghost it is let go onto the edge the ghost is on.
+    const { side, offset, floatingX } = held.ghost ? { ...held.ghost, floatingX: null } : held;
+    const { displayId: heldDisplayId } = held;
     const final = cancelled ? null : { side, offset, floatingX, displayId: heldDisplayId };
-    const painted = railStage?.painted;
+    const painted = railStage?.painted ?? (held.ghost && landing ? paintedRail(landing) : undefined);
+    const outside = held.at && !held.ghost && !railStage && landing ? { from: railMorphProgress(), bounds: movingRail(landing) } : null;
+    ghost.finish();
     drag = null;
     placementOverride = null;
     railReversed = !cancelled && held.reversed === true;
@@ -2098,8 +2138,15 @@ function createDisplayDock(deps, fixedDisplay) {
     if (cancelled) {
       cancelRailMotion();
       cancelRailStage();
-      const home = painted && layout();
+      const home = painted && !prefersReducedMotion() && layout();
       if (home) startRailTurn(painted, home.side);
+    } else if (held.ghost) {
+      cancelRailMotion();
+      if (prefersReducedMotion()) restoreReadingOrder();
+      else if (painted) startRailTurn(painted, side);
+    } else if (outside) {
+      animateRailPlacement(outside.from, outside.bounds, true);
+      restoreReadingOrder();
     } else if (railTurn && !(painted?.bent && painted.bent.corner === held.passage?.corner)) {
       // Let go on the way, it lands on the edge it was released to.
       if (isHorizontalEdge(side) !== isHorizontalEdge(railTurn.onto)) startRailTurn(painted, side);
@@ -2565,7 +2612,7 @@ function createDisplayDock(deps, fixedDisplay) {
       const kind = ['rail', 'bubble'].find(key => windows[key]?.webContents === host);
       return kind ? { kind, visible: running && !drag && visibleTargets[kind] === true && (kind === 'rail' ? railVisible : bubbleVisible) } : null;
     },
-    owns: (win) => Boolean(win) && (spendTooltip.owns(win) || SURFACES.some((surface) => windows[surface] === win)),
+    owns: (win) => Boolean(win) && (spendTooltip.owns(win) || ghost.owns(win) || SURFACES.some((surface) => windows[surface] === win)),
     stop
   };
 }
