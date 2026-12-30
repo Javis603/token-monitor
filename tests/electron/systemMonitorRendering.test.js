@@ -18,10 +18,11 @@ class Node extends Element {
   times = [];
   cancelled = 0;
   getAnimations() { return []; }
-  animate() {
+  /** @param {unknown} _frames @param {number|KeyframeAnimationOptions} duration */
+  animate(_frames,duration) {
     const times = this.times;
     return {
-      paused: false,
+      duration, paused: false,
       cancel:()=>{ this.cancelled++; },
       pause(){ this.paused=true; },
       set currentTime(/** @type {number} */ t){ times.push(t); }
@@ -46,34 +47,43 @@ function chartTiles(t, moving=()=>true) {
   vm.runInContext(source('charts.js'),context);
   const row={at:60000,deviceId:'local',cpu:90,gpu:25};
   const peer={...row,deviceId:'peer'};
+  const remote=[peer];
   const {graph}=context.window.createSystemCharts({
     el,t:(/** @type {string} */ key)=>key,fmt:String,svg:(/** @type {string} */ tag,/** @type {Record<string,string>} */ attrs)=>{
       const node=el(tag);
       for (const [k,v] of Object.entries(attrs)) node.setAttribute(k,v);
       return node;
     },moving,metrics:{cpu:['','cpu'],gpu:['','gpu']},
-    history:(/** @type {string} */ id)=>id==='local' ? [{at:0},{at:59000,cpu:5,gpu:25},row] : [peer],
+    history:(/** @type {string} */ id)=>id==='local' ? [{at:0},{at:59000,cpu:5,gpu:25},row] : remote,
     state:{snapshot:{localDeviceId:'local'},minutes:1}
   });
-  return {fast:graph('cpu',row,true), slow:graph('gpu',row,true),graph,row,peer};
+  return {fast:graph('cpu',row,true), slow:graph('gpu',row,true),graph,row,peer,remote};
 }
 
-test('a remote reading ages on the live axis even after motion stops or is disabled', t=>{
+test('remote plots end at the last reading and slide once for adjacent observations', t=>{
   let moving=true;
-  const {graph,peer}=chartTiles(t,()=>moving);
-  const endpoint=()=>{
-    const plot=graph('cpu',peer);
-    assert.equal(plot.querySelector('.sm-axis').children[1].textContent,'now');
-    const d=plot.querySelector('.sm-trace').querySelectorAll('path').at(-1).getAttribute('d');
-    return Number(d.slice(1).split(' ')[0]);
-  };
-  t.mock.timers.tick(18000);
-  const before=endpoint();
-  t.mock.timers.tick(1000);
-  assert.ok(endpoint()<before,'the last reading must not jump back to Now at 18.5 seconds');
+  const {graph,peer,remote}=chartTiles(t,()=>moving);
+  const animate=t.mock.method(Node.prototype,'animate');
+  t.mock.timers.tick(8000);
+  const plot=graph('cpu',peer);
+  assert.equal(plot.querySelector('.sm-axis').children[1].textContent,new Date(peer.at).toLocaleTimeString());
+  const line=plot.querySelector('.sm-trace').querySelectorAll('path')[1];
+  assert.match(line.getAttribute('d'),/^M555\.00 /);
+  assert.equal(animate.mock.callCount(),0);
+  const next={...peer,at:70000,cpu:25};
+  remote.push(next);
+  graph('cpu',next,false,null,peer.at);
+  graph('cpu',next,true,null,peer.at);
+  assert.equal(animate.mock.callCount(),4,'both traces and both markers slide');
+  for (const call of animate.mock.calls) assert.equal(call.result?.duration,400);
   moving=false;
-  t.mock.timers.tick(11000);
-  assert.equal(endpoint(),280,'a 30-second-old point is halfway along a one-minute plot');
+  graph('cpu',next,false,null,peer.at);
+  moving=true;
+  const late={...next,at:90000};
+  remote.push(late);
+  const gap=graph('cpu',late,false,null,next.at);
+  assert.equal(animate.mock.callCount(),4,'reduced motion and missed readings never slide');
+  assert.equal(gap.querySelector('.sm-trace').querySelectorAll('path')[1].getAttribute('d').split('M').length,3);
 });
 
 test('a fast marker stays with its trace without driving other tiles at its rate', t=>{

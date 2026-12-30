@@ -190,7 +190,7 @@ test('Settings suppresses demand from the covered Home module until closed', () 
   assert.equal(reads, 1);
 });
 
-test('Fleet defers reordering during a press and restores focus to the same device', async t => {
+test('Fleet defaults to local first and follows the selected metric except during a press or pause', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const doc = { activeElement: null, pressed: null };
   const pane = new SystemElement('section', doc);
@@ -205,20 +205,77 @@ test('Fleet defers reordering during a press and restores focus to the same devi
   monitor.dashboard(true, 'all', []);
   await settle();
   const cards = () => pane.querySelectorAll('button.sm-card');
+  assert.equal(cards()[0].dataset.key, 'local');
+  const options = () => pane.querySelectorAll('.sm-fleet-sort .sm-option');
+  const tick = async () => {
+    t.mock.timers.tick(1000);
+    await settle();
+  };
+  assert.equal(options()[0].getAttribute('aria-pressed'), 'true');
+  options()[1].onclick();
+  assert.equal(options()[1].getAttribute('aria-pressed'), 'true');
+  assert.equal(options()[1].textContent, 'CPU ↓');
   const peer = cards()[0];
   assert.equal(peer.dataset.key, 'peer');
   peer.focus();
   doc.pressed = peer;
   cpu = 90;
-  t.mock.timers.tick(1000);
-  await settle();
+  await tick();
   assert.equal(cards()[0], peer);
   doc.pressed = null;
-  t.mock.timers.tick(1000);
-  await settle();
+  await tick();
   assert.equal(cards()[0].dataset.key, 'local');
+  assert.match(cards()[0].textContent, /90%/);
   assert.equal(doc.activeElement, cards()[1]);
   assert.equal(cards()[1].dataset.key, 'peer');
+
+  pane.querySelector('.sm-pause').onclick();
+  assert.ok(options().every((/** @type {HTMLButtonElement} */ option) => option.disabled));
+  cpu = 5;
+  await tick();
+  assert.equal(cards()[0].dataset.key, 'local');
+  assert.match(cards()[0].textContent, /90%/);
+  pane.querySelector('.sm-pause').onclick();
+  await settle();
+  assert.equal(cards()[0].dataset.key, 'peer');
+  options()[0].onclick();
+  await tick();
+  assert.equal(cards()[0].dataset.key, 'local');
+  assert.match(cards()[0].textContent, /5%/);
+  assert.equal(options()[1].textContent, 'CPU');
+});
+
+test('Fleet restores stable device order after live speed sorting and Hub reordering', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pane = new SystemElement('section', null);
+  const peers = ['a', 'b'];
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead() {
+      const remote = peers.map(deviceId => ({ deviceId, at: Date.now(), cpu: 50, ram: 1, total: 4 }));
+      return { generation: 1, localDeviceId: 'local', local: null, history: [], remote };
+    }
+  }, pane);
+  const update = (/** @type {number} */ speed) => monitor.dashboard(true, 'all', [
+    { deviceId: 'a', liveTokPerSec: speed }, { deviceId: 'b', liveTokPerSec: 20 }
+  ]);
+  const order = () => pane.querySelectorAll('.sm-peer').map((/** @type {HTMLElement} */ card) => card.dataset.key);
+  const tabs = () => pane.querySelectorAll('.sm-fleet-sort .sm-option');
+  update(10);
+  await settle();
+  assert.deepEqual(order(), ['local', 'a', 'b']);
+  peers.reverse();
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.deepEqual(order(), ['local', 'a', 'b']);
+  tabs().at(-1).onclick();
+  assert.deepEqual(order(), ['b', 'a', 'local']);
+  update(30);
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.deepEqual(order(), ['a', 'b', 'local']);
+  tabs()[0].onclick();
+  assert.deepEqual(order(), ['local', 'a', 'b']);
 });
 
 test('Dashboard keeps keyboard focus through sort, range and remote time changes', async t => {
@@ -246,9 +303,15 @@ test('Dashboard keeps keyboard focus through sort, range and remote time changes
   assert.ok(doc.activeElement === option(), 'range');
   const back = () => pane.querySelector('.sm-heading .sm-option');
   back().focus();
+  const plot = pane.querySelector('.sm-focus');
+  at += 50;
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.ok(plot && pane.querySelector('.sm-focus') === plot, 'repeated Hub read keeps the plot');
   at += 3000;
   t.mock.timers.tick(1000);
   await settle();
+  assert.ok(pane.querySelector('.sm-focus') !== plot, 'new remote reading updates the plot');
   assert.ok(doc.activeElement === back(), 'Back');
 });
 

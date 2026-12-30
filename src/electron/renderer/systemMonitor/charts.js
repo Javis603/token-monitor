@@ -21,7 +21,7 @@
  * @typedef {<K extends keyof HTMLElementTagNameMap>(tag:K, cls:string, text?:string|number|null) => HTMLElementTagNameMap[K]} SystemEl
  * @typedef {(tag:string, attrs?:Record<string,string|number|boolean>) => SVGElement} SystemSvg
  * @typedef {(key:string, n:number|null|undefined, short?:boolean) => string} SystemFormat
- * @typedef {(host:HTMLElement, key:string, describe:(pos:number) => string|undefined) => void} SystemChartTip
+ * @typedef {(host:HTMLElement, key:string, describe:(pos:number) => string|undefined, transition?:Animation|null) => void} SystemChartTip
  */
 
 /**
@@ -39,6 +39,7 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
   // one tile must not advance every other plot at the same rate.
   /** @type {Map<HTMLElement,{animations:Animation[], start:number, frame:number, interval:number, duration:number, rate:()=>number}>} */
   const driven = new Map();
+  const slideMs = 400;
   /** @type {ReturnType<typeof setTimeout>|undefined} */
   let ticking;
   function advance() {
@@ -65,7 +66,7 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
   /** @type {{key:string, pos:number}|undefined} */
   let cursor;
   /** @type {SystemChartTip} */
-  function chartTip(host,key,describe) {
+  function chartTip(host,key,describe,transition) {
     const tip=el('span','sm-tip');
     host.append(tip);
     /** @param {number} pos */
@@ -81,10 +82,12 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
       update(cursor.pos);
     };
     host.onpointerleave=()=>{cursor=undefined;tip.hidden=true;};
-    if (cursor?.key===key) update(cursor.pos);
+    const refresh = ()=>{ if (cursor?.key===key) update(cursor.pos); };
+    refresh();
+    if (transition) transition.onfinish=refresh;
   }
-  /** @param {string} key @param {SystemReading} row @param {boolean} [mini] @param {Element|null} [owner] */
-  function graph(key,row,mini=false,owner=null) {
+  /** @param {string} key @param {SystemReading} row @param {boolean} [mini] @param {Element|null} [owner] @param {number} [from] */
+  function graph(key,row,mini=false,owner=null,from) {
     const [,field,color,,second] = metrics[key];
     const {snapshot,minutes,paused} = state;
     const existing = /** @type {HTMLElement|null|undefined} */ (mini ? owner?.querySelector('.sm-mini') : null);
@@ -93,13 +96,15 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
     const range = minutes*60000;
     const gap = local?3500:18500;
     const age = Math.max(0,Date.now()-row.at);
-    const duration = moving()?Math.max(0,gap-age):0;
-    const delay = local && duration ? 1000 : 0;
-    // A live axis keeps advancing after the animation ends and with reduced motion.
-    const end = paused ? row.at : row.at+age-delay;
+    const duration = local && moving()?Math.max(0,gap-age):0;
+    const delay = duration ? 1000 : 0;
+    // Remote time stops at the last observation, including between Hub polls.
+    const end = paused || !local ? row.at : row.at+age-delay;
     const list = history(row.deviceId);
-    // Expand the miniature timeline as real history arrives. Keep the labelled
-    // detail chart on the requested time scale, including gaps.
+    const prior = list.at(-2);
+    const slide = !local && prior && prior.at===from && row.at-prior.at<=gap && moving()
+      ? row.at-prior.at : 0;
+    // Expand local miniatures as history arrives. Detail charts keep the requested scale.
     const available = end-(list[0]?.at ?? end);
     const spanAt = (/** @type {number} */ ms) => mini && local ? Math.min(range,Math.max(10000,available+ms)) : range;
     const span = spanAt(0);
@@ -157,6 +162,12 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
       scroll=layer.animate(times.map(motion),{duration,fill:'forwards'});
       animations.push(scroll);
     }
+    // A short native transition reveals only the newly measured interval.
+    // No frame clock runs between remote readings.
+    const transition = slide ? layer.animate([
+      {transform:'translateX('+(width-10)/width*100*slide/span+'%)'},
+      {transform:'translateX(0)'}
+    ],slideMs) : null;
     if (!mini) {
       const chart=stage.children[0];
       for (let i=0;i<=4;i++) chart.append(svg('path',{d:'M0 '+y(max*i/4)+'H'+width,
@@ -183,9 +194,9 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
       path(lines.join(''),{stroke:ink,'stroke-linejoin':'round','stroke-linecap':'round',
         'stroke-width':mini?1.4:2,fill:'none','vector-effect':'non-scaling-stroke'});
       // A round cap stays circular in CSS pixels even with unequal X/Y scales.
-      path(live && !delay?'M'+x(row)+' '+y(row[k])+'h0':'',
+      path(live && local && !delay?'M'+x(row)+' '+y(row[k])+'h0':'',
         {stroke:ink,'stroke-linecap':'round','stroke-width':mini?4:7,'vector-effect':'non-scaling-stroke'});
-      if (!live || !delay) continue;
+      if (!live || (local && !delay)) continue;
       // Animating an SVG child repaints its whole <svg> on the main thread
       // every step. A full-height HTML lane moved by a transform stays on the
       // compositor; translateY(%) resolves against the lane, i.e. the plot.
@@ -198,6 +209,12 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
         stage.append(lane);
       }
       const shiftY = (/** @type {number} */ units) => 'translateY('+(units/height*100)+'%)';
+      if (!local) {
+        if (slide && prior && Number.isFinite(prior[k])) {
+          lane.animate([{transform:shiftY(y(prior[k])-y(row[k]))},{transform:shiftY(0)}],slideMs);
+        }
+        continue;
+      }
       const points = data.slice(-3);
       /** @type {Keyframe[]} */
       const frames = [];
@@ -245,13 +262,14 @@ function createSystemCharts({el, svg, t, fmt, metrics, moving, history, state}) 
     }
     if (!mini) {
       if (!owner) chartTip(wrap,key,pos=>{
-        const at = end+Number(scroll?.currentTime || 0)-(width-5-pos*width)*span/(width-10);
+        const remaining = transition ? slide*(1-Number(transition.currentTime)/slideMs) : 0;
+        const at = end-remaining+Number(scroll?.currentTime || 0)-(width-5-pos*width)*span/(width-10);
         const near = data.reduce((a,b)=>Math.abs(b.at-at)<Math.abs(a.at-at)?b:a,row);
         if (Math.abs(near.at-at)>Math.max(1300*minutes,local?0:6500)) return;
         return new Date(near.at).toLocaleTimeString()+' · '+fmt(field,near[field])+(second?' / '+fmt(second,near[second]):'');
-      });
+      },transition);
       const axis = el('div','sm-axis');
-      axis.append(el('span','',new Date(end-minutes*60000).toLocaleTimeString()),el('span','',paused?new Date(end).toLocaleTimeString():t('now')));
+      axis.append(el('span','',new Date(end-minutes*60000).toLocaleTimeString()),el('span','',paused || !local?new Date(end).toLocaleTimeString():t('now')));
       wrap.append(axis);
     }
     return wrap;
