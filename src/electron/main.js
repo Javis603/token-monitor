@@ -4872,13 +4872,10 @@ function notchDataFor(visibleStats, cells, buildCells) {
     }, Math.max(1000, nextExpiry - Date.now() + 20));
   }
   const accountSwitch = accountSwitchCellOptions();
-  const antigravityKey = accountSwitch.antigravityCli?.activeAccountKey;
   return buildNotchData(visibleStats, cells, settings, {
     ...compactTokenDisplayOptions(), currency: normalizeCurrency(settings.currency), liveTokenRates, buildCells,
     activeAccountKeys: { codex: accountSwitch.codexManagedAccounts.find((account) => account.id === accountSwitch.activeCodexAccountId)?.accountKey,
-      // Without a quota row for the CLI login, "current account" shows the lowest one.
-      ...(antigravityKey && visibleStats?.limits?.providers?.some((row) => row.provider === 'antigravity' && row.accountKey === antigravityKey)
-        && { antigravity: antigravityKey }) },
+      antigravity: trayLayoutApi.activeKeyWithQuota(visibleStats, 'antigravity', accountSwitch.antigravityCli?.activeAccountKey) },
     cellOptions: { ...accountSwitch, localDeviceId: settings.deviceId, syncActive: syncProvenanceActive() }
   });
 }

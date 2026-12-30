@@ -133,7 +133,7 @@ test('title resolution matches between the limits panel and Home', () => {
   assert.match(customTrayLayout, /item\.metric === 'account'\s*&& state\.settings\?\.maskLimitAccountEmails === true/);
   assert.match(customTrayLayout, /state\.codexActiveAccount\?\.accountKey/);
   assert.match(customTrayLayout, /\[selectedCodexKey, detectedCodexKey\]\.find/);
-  assert.match(customTrayLayout, /\.\.\.\(activeCodexKey && \{ codex: activeCodexKey \}\)/);
+  assert.match(customTrayLayout, /codex: activeCodexKey,/);
 
   // Named-API providers keep their profile name on both surfaces.
   assert.equal(

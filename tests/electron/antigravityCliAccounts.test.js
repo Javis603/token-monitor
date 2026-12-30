@@ -898,6 +898,35 @@ test('a login read that a switch overtook never restores the old account', async
   assert.equal(accounts.current().activeId, 'b');
 });
 
+test('the newest login read wins even when an older one finishes last', async () => {
+  const state = id => ({ ok: true, activeId: id, activeEmail: `${id}@example.test`, activeAccountKey: id,
+    accounts: [{ id: 'a', accountKey: 'a', accountEmail: 'a@example.test', source: 'saved-cli', enabled: true }] });
+  const reads = [];
+  const { accounts, changes } = cliIpc({ state: () => { const read = Promise.withResolvers(); reads.push(read); return read.promise; } });
+  const [older, newer] = [accounts.state(true), accounts.state(true)];
+  reads[1].resolve(state('b'));
+  await newer;
+  reads[0].resolve(state('a'));
+  await older;
+  assert.equal(accounts.current().activeId, 'b');
+  assert.deepEqual(changes.map(change => change.activeId), ['b']);
+});
+
+test('removing the last saved account clears the login other surfaces mark, not the main window result', async t => {
+  const { service, tokenFile, add } = quotaFixture(t);
+  const a = await add('a@example.test');
+  const { accounts, changes } = cliIpc(service);
+  await accounts.state(true);
+  assert.equal(accounts.current().activeEmail, 'a@example.test');
+  assert.equal((await accounts.remove(a)).activeEmail, 'a@example.test');
+  assert.equal(accounts.current().activeAccountKey, null);
+  assert.deepEqual(accounts.choices(), []);
+  writePrivateJsonAtomic(tokenFile, login('b@example.test'));
+  await accounts.state(true);
+  assert.equal(accounts.current().activeAccountKey, null);
+  assert.equal(changes.length, 2);
+});
+
 test('removing the last inactive CLI copy retires only its quota even if the next probe fails', async t => {
   const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
   const { service, deps, add } = quotaFixture(t);

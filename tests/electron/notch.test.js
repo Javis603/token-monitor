@@ -2493,9 +2493,10 @@ test('a Notch summary set to the current account follows the Antigravity CLI log
   const input = stats();
   input.limits.providers = [['a', 70], ['b', 5]].map(([accountKey, remainingPercent]) => (
     { provider: 'antigravity', status: 'ok', accountKey, windows: [{ kind: 'session', remainingPercent }] }));
+  input.limits.providers.push({ provider: 'antigravity', status: 'unavailable', accountKey: 'no-quota', windows: [] });
   const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
   const code = main.slice(main.indexOf('function notchDataFor('), main.indexOf('function toggleDockRateMode('));
-  for (const [activeAccountKey, expected] of [['a', 70], ['b', 5], ['no-row', 5], [null, 5]]) {
+  for (const [activeAccountKey, expected] of [['a', 70], ['b', 5], ['no-row', 5], ['no-quota', 5], [null, 5]]) {
     const context = {
       settings: preferences, notchRateTimer: null, notchRateTrackers: new Map(), clearTimeout() {},
       notchSummaryMode, notchSummaryLayout: summaryLayout, trayLayoutApi: trayLayout, buildNotchData,

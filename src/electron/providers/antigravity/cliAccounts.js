@@ -20,35 +20,37 @@ const { accountId } = require('./cliHomes');
  */
 function createCliAccounts({ getService, getQuotaSource, getLinkedAccounts, queueLimitInvalidation, onChange }) {
   /** @type {CliState} */
-  let current = { ok: true, accounts: [], activeId: null, activeEmail: null, activeAccountKey: null };
-  let changes = 0;
+  const nothingSaved = { ok: true, accounts: [], activeId: null, activeEmail: null, activeAccountKey: null };
+  let current = nothingSaved;
+  let latest = 0;
 
   const quotaSource = () => normalizeAntigravityQuotaSource(getQuotaSource());
 
   /** @param {Awaited<ReturnType<Service['state']>>} result */
   function remember(result) {
-    // Without a saved account there is nothing to switch to.
-    if (!('accounts' in result) || (!result.accounts.length && !current.accounts.length)) return;
+    if (!('accounts' in result)) return;
     const { accounts, activeId, activeEmail, activeAccountKey } = result;
+    // Without a saved account there is nothing to switch to, and background
+    // reads stop looking at the live login, so its identity would go stale.
     /** @type {CliState} */
-    const next = { ok: true, accounts, activeId, activeEmail, activeAccountKey };
+    const next = accounts.length ? { ok: true, accounts, activeId, activeEmail, activeAccountKey } : nothingSaved;
     if (JSON.stringify(next) === JSON.stringify(current)) return;
     current = next;
     onChange?.(next);
   }
 
   async function state(savedOnly = false) {
-    const seen = changes;
+    const read = ++latest;
     const result = await getService().state(savedOnly);
-    // A read that overlapped a change may describe the login before it.
-    if (seen === changes) remember(result);
+    // A newer read or change may already have replaced the login this one saw.
+    if (read === latest) remember(result);
     return result;
   }
 
   // A failed change can still have stopped a quota check or taken effect.
   /** @template {Result} T @param {T} result */
   function publish(result) {
-    changes++;
+    latest++;
     if ('accounts' in result) {
       // Paused accounts lose their quota rows. The login in use keeps its row,
       // so a switch away from a paused account has to retire it too.
