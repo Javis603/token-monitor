@@ -49,6 +49,22 @@ test('devices add up, and a signed-in device outranks a relayed copy of itself',
   assert.equal(rows[0].tokens, 1800);
 });
 
+test('only eligible relays read older usage months', async t => {
+  const service = await createService(t);
+  const relay = await service.join(1, 'ann', A);
+  const own = await service.join(1, 'ann', B);
+  const past = usage(500, '2026-09-20');
+  await service.upload(own, [source(B, past)]);
+  const batch = t.mock.method(service.db, 'batch');
+  const change = [source(B, usage(600, '2026-09-21'))];
+  assert.equal((await service.upload(relay, change)).body.changedDays, 0);
+  const snapshot = await batch.mock.calls[0].result;
+  assert.ok(!snapshot.some(({ results }) => results.some(row => row.month === '2026-09')));
+  await service.call('DELETE', '/v1/token', { key: own });
+  assert.equal((await service.upload(relay, change)).body.changedDays, 1);
+  assert.equal((await board(service, 'period=all')).rows[0].tokens, 1100);
+});
+
 test('signing out one device keeps its days, and another device can send for it again', async (t) => {
   const service = await createService(t);
   const relay = await service.join(1, 'ann', A);
@@ -211,6 +227,20 @@ test('a device that takes the Device ID of another one replaces it, also when co
   assert.equal((await service.upload(first, [source(A, usage(200))])).status, 401);
   await service.rebuild();
   assert.equal((await board(service)).rows[0].tokens, 300);
+});
+
+test('a rename after authentication does not prefetch history for the old Device ID', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100, '2026-09-20'))]);
+  service.interrupt('before', async () => {
+    await service.call('PATCH', '/v1/me', { key, body: { source: B } });
+  });
+  const batch = t.mock.method(service.db, 'batch');
+  const result = await service.upload(key, [source(A, usage(200, '2026-09-20'))]);
+  assert.equal(result.body.changedDays, 0);
+  const snapshot = await batch.mock.calls[0].result;
+  assert.ok(!snapshot.some(({ results }) => results.some(row => row.month === '2026-09')));
 });
 
 test('an upload under way while its device gets a new Device ID adds nothing under the old one', async (t) => {
@@ -469,6 +499,39 @@ test('periods follow each person\'s own date and Monday weeks', async (t) => {
   assert.deepEqual(await tokens('all'), { east: 1110, west: 1100 });
 });
 
+test('publication keeps all three figures aligned across periods and hourly samples', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  // Distinct values reveal any shift in the positional D1 scan, including its optional last columns.
+  service.db.sqlite.exec(`UPDATE accounts SET
+    day_t = 101, day_c = 1000000, day_u = 11, week_t = 202, week_c = 2000000, week_u = 22,
+    month_t = 303, month_c = 3000000, month_u = 33, all_t = 404, all_c = 4000000, all_u = 44`);
+  for (let tick = 0; tick < 2; tick++) {
+    await service.rebuild();
+    for (const [i, period] of ['day', 'week', 'month', 'all'].entries()) {
+      const { rows: [row] } = (await service.call('GET', `/v1/board?period=${period}`)).body;
+      const n = i + 1;
+      assert.deepEqual([row.tokens, row.cost, row.unpricedTokens], [101 * n, n, 11 * n], period);
+    }
+    service.advance(60);
+  }
+});
+
+test('the same monthly page selects each person’s tool mix on their side of midnight', async (t) => {
+  const service = await createService(t, { now: '2026-12-31T16:00:00Z' });
+  const east = await service.join(1, 'east', A);
+  const west = await service.join(2, 'west', B);
+  const days = [usage(100, '2026-12-31'), day('2027-01-01', { claude: 800 }, { 'gpt-6.1-sol': 800 })];
+  await service.upload(east, [source(A, ...days)], { offset: 480 });
+  await service.upload(west, [source(B, ...days)], { offset: -480 });
+  const { rows } = await board(service);
+  assert.deepEqual(rows.map(row => [row.login, row.tools]), [
+    ['east', [{ name: 'claude', tokens: 800 }]],
+    ['west', [{ name: 'codex', tokens: 100 }]]
+  ]);
+});
+
 test('tomorrow, as a synced device further east has it, counts for the week and the month', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);
@@ -560,11 +623,51 @@ test('pages, neighbours, follows and daily ranks stay global across ranking part
   await service.rebuild();
   const boundaries = () => sqlite.prepare('SELECT first_id FROM rank_index ORDER BY first_id').all().map(row => row.first_id);
   assert.equal(parts(), 3);
+  const front = () => JSON.parse(sqlite.prepare("SELECT data FROM boards WHERE key='month:0' AND sort='tokens'").get().data).front;
+  assert.equal(front().ids.length, 50);
+  const first = await page('offset=0&tools=1');
+  assert.deepEqual(first.toolMix, await get('tools?period=month'));
+  assert.deepEqual(first.rows, (await page('offset=0')).rows);
+  assert.equal(first.rows.length, 50);
+  assert.equal((await page('offset=50')).rows[0].id, 51);
+  sqlite.prepare("UPDATE accounts SET status='review' WHERE id=2").run();
+  assert.equal((await page('offset=0')).rows.some(row => row.id === 2), false);
+  sqlite.prepare("UPDATE accounts SET status='ok' WHERE id=2").run();
   assert.deepEqual(boundaries(), [1, size + 1, 2 * size + 1]);
   assert.deepEqual((await page('offset=' + (size - 2))).rows.map(row => row.id),
     Array.from({ length: 50 }, (_, i) => size - 1 + i));
-  assert.deepEqual((await page('near=' + size)).rows.map(row => row.rank),
+  const wide = await page(`offset=${size - 50}&limit=100&around=${size}`);
+  assert.equal(wide.limit, 100);
+  assert.deepEqual(wide.rows, [...(await page('offset=' + (size - 50))).rows, ...(await page('offset=' + size)).rows]);
+  assert.equal((await page('offset=0&limit=100')).rows.length, 100);
+  assert.equal((await page('offset=0&limit=101')).rows.length, 50);
+  const batch = t.mock.method(service.db, 'batch');
+  const nearby = await page('near=' + size);
+  const snapshot = await batch.mock.calls[0].result;
+  const combined = await page(`offset=0&around=${size}&tools=1`);
+  const bundled = await batch.mock.calls[1].result;
+  batch.mock.restore();
+  // Only the tool chart adds a statement. Page and pin share the ranking scan.
+  assert.equal(bundled.length, snapshot.length + 1);
+  assert.deepEqual(combined.rows, first.rows);
+  assert.deepEqual(combined.around.rows, nearby.rows);
+  assert.deepEqual(wide.around.rows, nearby.rows);
+  assert.deepEqual(combined.toolMix, first.toolMix);
+  // Crossing two parts should still transfer only seven places.
+  assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) < 4096);
+  assert.deepEqual((await page('near=1')).rows.map(row => row.id), [1, 2, 3, 4]);
+  assert.deepEqual((await page('near=' + count)).rows.map(row => row.id), [count - 3, count - 2, count - 1, count]);
+  assert.deepEqual(nearby.rows.map(row => row.rank),
     Array.from({ length: 7 }, (_, i) => size - 3 + i));
+  for (const offset of [0, size - 2, size + 1]) {
+    const paired = await page(`offset=${offset}&around=${size}`);
+    assert.deepEqual(paired.rows, (await page('offset=' + offset)).rows);
+    assert.deepEqual(paired.around, { id: size, version: paired.version, rows: nearby.rows });
+  }
+  assert.deepEqual((await page('around=' + (count + 1))).around.rows, []);
+  sqlite.prepare("UPDATE accounts SET status = 'review' WHERE id = ?").run(size);
+  assert.equal((await page('around=' + size)).around, undefined, 'an unpublished removal cannot certify absence');
+  sqlite.prepare("UPDATE accounts SET status = 'ok' WHERE id = ?").run(size);
   const followed = await get(`people?ids=${count},${size},1,${size}`);
   assert.deepEqual(followed.rows.map(row => row.rank), [1, size, count]);
   assert.deepEqual(followed.rows.at(-1).trend, [count, count]);
@@ -572,8 +675,13 @@ test('pages, neighbours, follows and daily ranks stay global across ranking part
   assert.equal((await profile()).rank, count);
   const { month_c: cost } = sqlite.prepare('SELECT month_c FROM accounts WHERE id = 1').get();
   assert.equal((await service.call('DELETE', '/v1/me', { key })).body.deleted, true);
+  assert.equal(front(), undefined, 'leaving discards the first page projection in the same batch');
+  assert.deepEqual((await page('offset=0&tools=1')).rows.map(row => row.id), Array.from({ length: 50 }, (_, i) => i + 2));
   await service.review(size + 1, 'hide');
   assert.deepEqual(boundaries(), [2, size + 2, 2 * size + 1]);
+  const paired = await page(`offset=${size - 3}&around=${size}`);
+  assert.deepEqual(paired.around.rows, (await page('near=' + size)).rows);
+  assert.ok(!paired.rows.some(row => row.id === size + 1));
   const remaining = await get(`people?ids=1,${size + 1},${size + 2},${count}`);
   assert.deepEqual(remaining.rows.map(row => [row.id, row.rank]), [[size + 2, size], [count, count - 2]]);
   // Compare the full 200-id request with short indexed reads after two parts shrank.
@@ -1092,7 +1200,8 @@ test('nearby rankings require the target to stay visible between rebuilds', asyn
   service.advance(300);
   assert.equal((await service.upload(ann, [source(A, usage(600e9))])).body.status, 'review');
   const held = await nearby(1);
-  assert.deepEqual([held.status, held.body.error], [404, 'not_ranked']);
+  assert.equal(held.status, 404);
+  assert.deepEqual(held.body, { error: 'not_ranked' }, 'the published ranking still contains the hidden target');
   assert.equal(held.headers.get('cache-control'), 'no-store');
   assert.deepEqual((await nearby(2)).body.rows.map(row => row.id), [2]);
 });
@@ -1217,6 +1326,27 @@ test('a lifetime total above nearly everyone is looked at, once per doubling', a
   assert.equal(await send(70e9, '07'), 'review');
 });
 
+test('a daily upload reads the previous month only when a surge needs its history', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const past = Array.from({ length: 8 }, (_, i) => usage(1000, `2026-11-${20 + i}`));
+  await service.upload(key, [source(A, ...past)]);
+  const batch = service.db.batch;
+  const readMonths = [];
+  service.db.batch = async statements => {
+    const answers = await batch(statements);
+    for (const answer of answers) {
+      for (const row of answer.results) if (row.month) readMonths.push(row.month);
+    }
+    return answers;
+  };
+  service.advance(300);
+  assert.equal((await service.upload(key, [source(A, usage(1000))])).body.status, 'ok');
+  assert.ok(!readMonths.includes('2026-11'));
+  service.advance(300);
+  assert.equal((await service.upload(key, [source(A, usage(6e9))])).body.status, 'review');
+});
+
 test('a sudden jump at the start of a month is compared with the month before', async (t) => {
   const service = await createService(t, { now: '2026-06-01T12:00:00Z' });
   const key = await service.join(1, 'ann', A);
@@ -1272,6 +1402,44 @@ test('a surge must exceed both 5B and 20 times the median of preceding active da
   assert.equal(await send(usage(6e9 + 10)), 'review');
 });
 
+test('backfilling missing days in a known month counts usage without a rewrite hold', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const days = Array.from({ length: 25 }, (_, i) => usage(2.26e9, `2026-11-${String(i + 1).padStart(2, '0')}`));
+  await service.upload(key, [source(A, usage(2e9, '2026-11-30'))]);
+  service.advance(300);
+  const result = await service.upload(key, [source(A, ...days)]);
+  assert.equal(result.body.status, 'ok');
+  assert.equal((await board(service, 'period=all')).rows[0].tokens, 58.5e9);
+
+  // The newly stored days are now subject to the same checks as any other day.
+  service.advance(300);
+  await service.upload(key, [source(A, usage(9e9, days[0].date), usage(4e9, '2026-11-26'))]);
+  assert.deepEqual((await service.call('GET', '/v1/me', { key })).body.reasons, [`rewrite:${TODAY}:1`]);
+});
+
+test('a missing day in an existing month can still trigger a surge review', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const past = Array.from({ length: 7 }, (_, i) => usage(1e8, `2026-11-0${i + 1}`));
+  await service.upload(key, [source(A, ...past)]);
+  service.advance(300);
+  await service.upload(key, [source(A, usage(9e9, '2026-11-08'))]);
+  assert.deepEqual((await service.call('GET', '/v1/me', { key })).body.reasons, ['surge:2026-11-08:1']);
+});
+
+test('restoring a large drop on existing days still requires review', async t => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  const send = async tokens => service.upload(key, [source(A, usage(tokens, '2026-11-01'))]);
+  await send(38.05e9);
+  service.advance(300);
+  assert.equal((await send(1e9)).body.status, 'ok');
+  service.advance(300);
+  await send(38.08e9);
+  assert.deepEqual((await service.call('GET', '/v1/me', { key })).body.reasons, [`rewrite:${TODAY}:4`]);
+});
+
 test('a sudden jump and rewritten old days are both held for review', async (t) => {
   const service = await createService(t);
   const normal = Array.from({ length: 10 }, (_, index) => usage(1e8, `2026-12-${String(index + 1).padStart(2, '0')}`));
@@ -1287,7 +1455,7 @@ test('a sudden jump and rewritten old days are both held for review', async (t) 
   await service.upload(bob, [source(B, ...normal.map(item => usage(1e9, item.date)))]);
   assert.deepEqual((await service.call('GET', '/v1/me', { key: bob })).body.reasons, [`rewrite:${TODAY}:1`]);
   assert.match((await service.review(1)).opened.text, /用了 9B，約為平日 100M 的 90 倍/);
-  assert.match((await service.review(2)).opened.text, /舊紀錄增加超過一倍/);
+  assert.match((await service.review(2)).opened.text, /這次上傳改動了超過 7 天的舊紀錄，這些紀錄的合計用量超過原來的兩倍/);
 });
 
 test('leaving removes every stored trace', async (t) => {
@@ -1494,12 +1662,19 @@ test('the board version changes even for a same-time rebuild, a departure or a h
   assert.ok(first.version > 0);
   assert.equal((await read('?offset=50')).version, first.version);
   assert.equal((await read('?near=1')).version, first.version);
+  const following = async () => (await service.call('GET', '/v1/people?ids=2')).body;
+  assert.equal((await following()).version, first.version);
   await service.rebuild();
   const again = await read();
   assert.ok(again.version > first.version);
   await service.call('DELETE', '/v1/me', { key: ann });
   const left = await read();
   assert.ok(left.version > again.version);
+  const absent = await service.call('GET', '/v1/board?near=1');
+  assert.equal(absent.status, 404);
+  assert.equal(absent.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(absent.body, { error: 'not_ranked', version: left.version, builtAt: left.builtAt, people: left.people });
+  assert.equal((await following()).version, left.version);
   assert.equal(left.people, 1);
   await service.review(2, 'hide');
   const hidden = await read();
@@ -1514,9 +1689,13 @@ test('public answers are kept no longer than a ranking and cleared when someone 
   await service.upload(key, [source(A, usage(100))]);
   await service.rebuild();
   const answer = await service.call('GET', '/v1/board');
+  assert.match(answer.headers.get('access-control-expose-headers'), /\bage\b/i);
   for (const path of ['/v1/board', '/v1/profiles/1', '/v1/people?ids=1', '/v1/tools', '/v1/models', '/v1/search?q=ann']) {
     const { headers } = await service.call('GET', path);
-    assert.equal(headers.get('cache-control'), 'public, max-age=30, stale-while-revalidate=30, stale-if-error=30', path);
+    const expected = path.includes('profiles') || path.includes('search')
+      ? 'public, max-age=30, stale-while-revalidate=30, stale-if-error=30'
+      : 'public, max-age=60, stale-if-error=0';
+    assert.equal(headers.get('cache-control'), expected, path);
     assert.equal(headers.get('cache-tag'), 'public');
   }
   assert.equal(answer.headers.get('cloudflare-cdn-cache-control'), null, 'nothing keeps it longer at the edge');
@@ -1524,6 +1703,39 @@ test('public answers are kept no longer than a ranking and cleared when someone 
   assert.equal((await service.call('GET', '/v1/profiles/999')).headers.get('cache-control'), 'no-store');
   await service.call('DELETE', '/v1/me', { key });
   assert.deepEqual(service.cacheCalls, [{ tags: [answer.headers.get('cache-tag')] }]);
+});
+
+test('rankings cache briefly during late builds and stay within the removal budget', async (t) => {
+  const service = await createService(t);
+  const header = async path => (await service.call('GET', '/v1/' + path)).headers.get('cache-control');
+  assert.equal(await header('board'), 'no-store');
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  await service.rebuild();
+  service.advance(5);
+  for (const path of ['board', 'board?near=1', 'people?ids=1']) {
+    assert.equal(await header(path), 'public, max-age=55, stale-if-error=0');
+  }
+  service.advance(50);
+  service.interrupt('after', () => service.advance(4));
+  assert.equal(await header('board'), 'public, max-age=1, stale-if-error=0');
+  service.advance(1);
+  assert.equal(await header('board'), 'public, max-age=5, stale-if-error=0');
+  assert.equal(await header('tools'), 'public, max-age=60, stale-if-error=0');
+  service.advance(234);
+  assert.equal(await header('models'), 'public, max-age=6, stale-if-error=0');
+  await service.rebuild();
+  assert.equal(await header('board'), 'public, max-age=60, stale-if-error=0');
+  assert.equal(await header('board?tools=1'), 'public, max-age=6, stale-if-error=0');
+  const bundled = (await service.call('GET', '/v1/board?tools=1')).body;
+  assert.equal(bundled.servedAt - bundled.toolMix.builtAt, 294000);
+  assert.equal(await header('board?tools=1&refresh=1'), 'no-store');
+  service.advance(6);
+  assert.equal(await header('tools'), 'public, max-age=5, stale-if-error=0');
+  service.interrupt('after', () => service.advance(59));
+  assert.equal(await header('board'), 'public, max-age=1, stale-if-error=0');
+  service.interrupt('after', () => service.advance(60));
+  assert.equal(await header('board'), 'no-store');
 });
 
 test('explicit return refreshes cannot cache a ranking from just before a rebuild', async (t) => {
@@ -1738,6 +1950,114 @@ test('rankings update each minute, tool and model totals every five, and upload 
   service.advance(55 * 60 + 3);
   await service.tick();
   assert.equal(interval(), 600);
+  service.advance(3600);
+  await service.tick();
+  assert.equal(interval(), 300, 'an earlier burst does not stretch a quiet hour');
+});
+
+test('pacing ignores incomparable samples after deletion or a Worker rollback', async (t) => {
+  const service = await createService(t);
+  const db = service.db.sqlite;
+  service.env.DAILY_WRITE_BUDGET = '100';
+  const ann = await service.join(1, 'ann', A);
+  const bob = await service.join(2, 'bob', B);
+  const nextHour = async () => {
+    service.advance(3600);
+    await service.tick();
+    return Number(db.prepare("SELECT value FROM meta WHERE key = 'interval'").get().value);
+  };
+  await service.tick();
+  await service.upload(ann, [source(A, usage(100))]);
+  assert.equal(await nextHour(), 600);
+  await service.call('DELETE', '/v1/me', { key: ann });
+  await service.upload(bob, [source(B, usage(100))]);
+  assert.equal(await nextHour(), 600, 'deletion offset a real upload');
+  // An older Worker updates hourly_at without recording a matching counter.
+  await service.upload(bob, [source(B, usage(200))]);
+  service.advance(3600);
+  db.prepare("UPDATE meta SET value = ? WHERE key = 'hourly_at'").run(String(Date.now()));
+  assert.equal(await nextHour(), 600, 'do not charge an older upload to the last hour');
+  assert.equal(await nextHour(), 300);
+});
+
+test('pacing ignores a scan that sees reset UTC counters and resumes on the new day', async (t) => {
+  const { rebuildBoards } = await load('boards.js');
+  const service = await createService(t, { now: '2026-12-23T21:59:59Z' });
+  service.env.DAILY_WRITE_BUDGET = '100';
+  const key = await service.join(1, 'ann', A);
+  const other = await service.join(1, 'ann', B);
+  const interval = () => Number(service.db.sqlite.prepare("SELECT value FROM meta WHERE key = 'interval'").get().value);
+  await service.tick();
+  await service.upload(key, [source(A, usage(100))]);
+  service.advance(3600);
+  await service.tick();
+  assert.equal(interval(), 600);
+
+  service.advance(1800);
+  await service.upload(key, [source(A, usage(200))]);
+  service.advance(1800);
+  const started = Date.now(); // 23:59:59 UTC. The next upload commits before the scan reaches Ann.
+  // Device B starts before midnight but reads the account after A's new-day write.
+  service.interrupt('before', async () => {
+    service.advance(2);
+    assert.equal((await service.upload(key, [source(A, usage(300))])).body.changedDays, 1);
+  });
+  assert.equal((await service.upload(other, [source(B, usage(50))])).body.changedDays, 1);
+  await rebuildBoards(service.env, started);
+  assert.equal(interval(), 600, 'a reset counter cannot prove a quiet hour');
+  const counter = service.db.sqlite.prepare('SELECT uploads_day, uploads_n FROM accounts WHERE id = 1').get();
+  assert.deepEqual({ ...counter }, { uploads_day: '2026-12-24', uploads_n: 2 });
+
+  service.advance(60);
+  await service.tick();
+  assert.equal(interval(), 600, 'the first sample of the new day only sets a baseline');
+  service.advance(3600);
+  await service.tick();
+  assert.equal(interval(), 300);
+});
+
+test('list highlights match legacy accounts and trim only the list trend', async (t) => {
+  const service = await createService(t);
+  const key = await service.join(1, 'ann', A);
+  await service.upload(key, [source(A, usage(100))]);
+  await service.rebuild();
+  const db = service.db.sqlite;
+  const trend = Array.from({ length: 30 }, (_, i) => `2026-11-${String(i + 1).padStart(2, '0')},${i % 2 ? i : 0},0,0,${i + 101}`);
+  db.prepare('UPDATE accounts SET trend = ?').run('11-01,12,34,56,78;' + trend.join(';'));
+  const history = (await service.call('GET', '/v1/profiles/1')).body.trend.tokens.month;
+  assert.equal(history.length, 16);
+  const list = async period => (await service.call('GET', '/v1/board?period=' + period)).body.rows[0];
+  const periods = ['day', 'week', 'month', 'all'];
+  const rows = await Promise.all(periods.map(list));
+  assert.deepEqual(rows[2].trend, history.slice(-14).map(([, rank]) => rank));
+  const byCost = await board(service, 'period=all&sort=cost');
+  assert.deepEqual(byCost.rows[0].trend, [...Array.from({ length: 13 }, (_, i) => 118 + i), 1]);
+  assert.equal(db.prepare("SELECT json_extract(recent, '$.board.all.model') AS model FROM accounts").get().model, 'gpt-6.1-sol');
+  db.exec("UPDATE accounts SET recent = json_remove(recent, '$.board')");
+  assert.deepEqual(await Promise.all(periods.map(list)), rows);
+});
+
+test('old and new accounts contribute the same lifetime mix after a corrected month', async (t) => {
+  const service = await createService(t);
+  for (const [id, device] of [[1, A], [2, B]]) {
+    const key = await service.join(id, 'person' + id, device);
+    await service.upload(key, [source(device, usage(200, '2026-11-01'), usage(100))]);
+    service.advance(300);
+    await service.upload(key, [source(device, usage(400, '2026-11-01'))]);
+  }
+  const db = service.db.sqlite;
+  assert.equal(db.prepare(`SELECT json_extract(recent, '$.all.c.codex[0]') AS tokens FROM accounts WHERE id = 1`).get().tokens, 500);
+  db.exec(`UPDATE accounts SET recent = json_remove(recent, '$.all', '$.board') WHERE id = 2`);
+  await service.tick();
+  for (const [period, tokens] of [['month', 100], ['all', 500]]) {
+    const { body } = await service.call('GET', `/v1/board?period=${period}`);
+    assert.deepEqual(body.rows.map(row => row.tools), Array(2).fill([{ name: 'codex', tokens }]));
+    for (const kind of ['tools', 'models']) {
+      const [row] = (await service.call('GET', `/v1/${kind}?period=${period}`)).body.rows;
+      assert.equal(row.tokens, tokens * 2);
+      assert.equal(row.people, 2);
+    }
+  }
 });
 
 test('totals by tool that cannot be counted do not hold up the ranking', async (t) => {
@@ -1749,7 +2069,7 @@ test('totals by tool that cannot be counted do not hold up the ranking', async (
   await service.upload(key, [source(A, usage(200))]);
   const { prepare } = service.db;
   const errors = t.mock.method(console, 'error', () => {});
-  service.db.prepare = (sql) => { if (sql.includes('by_month, recent FROM')) throw new Error('D1 is busy'); return prepare(sql); };
+  service.db.prepare = (sql) => { if (sql.includes(' AS monthly')) throw new Error('D1 is busy'); return prepare(sql); };
   assert.equal((await board(service)).rows[0].tokens, 200);
   service.db.prepare = prepare;
   assert.equal(errors.mock.callCount(), 1);
@@ -1762,7 +2082,8 @@ test('totals by tool that cannot be counted do not hold up the ranking', async (
 test('an upload that ends after its account was deleted is not reported as stored', async (t) => {
   const service = await createService(t);
   const key = await service.join(1, 'ann', A);
-  service.interrupt('after', () => service.interrupt('after', () => service.call('DELETE', '/v1/me', { key })));
+  // Delete between the upload's read snapshot and its conditional write.
+  service.interrupt('after', () => service.call('DELETE', '/v1/me', { key }));
   assert.equal((await service.upload(key, [source(A, usage(100))])).status, 401);
   assert.equal(service.db.sqlite.prepare('SELECT count(*) AS n FROM usage').get().n, 0);
 });

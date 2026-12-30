@@ -882,6 +882,7 @@ const diagnosticsPanel = window.TokenMonitorDiagnosticsPanel?.createDiagnosticsP
 });
 
 const leaderboardView = window.TokenMonitorLeaderboardView?.createLeaderboardView({
+  isWindowVisible: () => visibleStatsSurface() === 'main',
   document, api: window.tokenMonitor, storage: localStorage, charts: window.TokenMonitorUsageCharts, domApi: window.TokenMonitorDomReconcile,
   els: { panel: els.leaderboardPanel, headline: els.leaderboardTotalPanel, tabs: els.leaderboardScopeTabs, shell: els.shell },
   translate: t, getLocale: currentLocale, formatTokens: value => formatCompact(value), formatFullTokens: formatNumber,
@@ -9953,6 +9954,7 @@ function applyFloatingBubbleState(payload = {}, options = {}) {
   document.documentElement.classList.toggle('floating-bubble-collapsed-right', side === 'right');
   document.body.classList.toggle('floating-bubble-collapsed-left', side === 'left');
   document.body.classList.toggle('floating-bubble-collapsed-right', side === 'right');
+  if (wasCollapsed !== state.floatingBubble.collapsed) leaderboardView?.visibilityChanged();
   // Suspend an open subscription sheet popover while collapsed to the bubble so
   // its top-layer dialog and scrim never cover the bubble's expand button, and
   // restore it on expansion without disturbing the draft or its write base.
@@ -15532,7 +15534,6 @@ async function saveSettings(patch, syncContentBase) {
     next = await window.tokenMonitor.updateSettings(syncContentForm?.decoratePatch(patch, syncContentBase) || patch);
   } catch (error) {
     pendingSettingsPatches.delete(patch);
-    syncContentForm?.reportSettingsError(error);
     setSyncContentEditError(patch, error);
     console.error('Could not persist settings:', error);
     try { state.settings = await window.tokenMonitor.getSettings(); } catch (_) {}
@@ -17618,6 +17619,7 @@ window.tokenMonitor.onWindowVisibilityPush?.((visible) => {
   if (!visible) windowActivationFocus.cancel();
   if (!visible) hideTrendTooltip();
   state.windowVisible = visible;
+  leaderboardView?.visibilityChanged();
   handleWindowVisibilityChange();
 });
 window.tokenMonitor.onWindowSummoned(() => windowActivationFocus.summon());
@@ -19575,7 +19577,8 @@ function renderCustomPricing() {
   const removeLabel = t('settings.customPricing.remove');
   const emptyLabel = t('settings.customPricing.empty');
   const rows = overrides.map(override => ({ override, meta: customPricingMeta(override) }));
-  const rowsKey = JSON.stringify([rows, pricingBase?.identity, pricingBase?.revisions?.customPricing,
+  const busy = document.getElementById('customPricingSaveButton').disabled;
+  const rowsKey = JSON.stringify([rows, busy, pricingBase?.identity, pricingBase?.revisions?.customPricing,
     editLabel, removeLabel, emptyLabel, t('settings.collection.modelActions')]);
   if (rowsKey === customPricingRowsKey) return;
   customPricingRowsKey = rowsKey;
@@ -19607,17 +19610,31 @@ function renderCustomPricing() {
     main.append(name, meta);
     const menu = window.TokenMonitorModelAliasForm.createModelSettingsMenu(document, {
       label: t('settings.collection.modelActions', { model: ov.modelId }),
+      disabled: busy,
       editLabel,
       removeLabel,
       edit: openEditor,
       remove: async () => {
         const next = customPricingFormApi.removeOverride(overrides, ov.modelId);
-        try { await saveSettings({ customModelPricing: next }, pricingBase); } catch (_) { return; }
-        renderCustomPricing();
+        try { await persistCustomPricing(next, pricingBase); } catch (_) { return; }
       }
     });
     row.append(main, menu);
     listEl.append(row);
+  }
+}
+
+// Both actions replace the whole list. Keep row editing available during a
+// write, but don't submit a second list until settings reflect the first.
+async function persistCustomPricing(entries, base) {
+  const saveButton = document.getElementById('customPricingSaveButton');
+  saveButton.disabled = true;
+  renderCustomPricing();
+  try {
+    await saveSettings({ customModelPricing: entries }, base);
+  } finally {
+    saveButton.disabled = false;
+    renderCustomPricing();
   }
 }
 
@@ -19651,6 +19668,7 @@ function setupCustomPricingUI() {
     [cacheWriteEl, 'cacheWritePerM'], [cacheWrite1hEl, 'cacheWrite1hPerM']
   ];
   let lookupRevision = 0;
+  let draftRevision = 0;
   let pricingEdit = null;
   const editedFields = new Set();
   const hintEl = document.getElementById('customPricingHint');
@@ -19664,6 +19682,7 @@ function setupCustomPricingUI() {
   const selectedModelId = () => (select.value === '__manual__' ? manualInput.value.trim() : select.value);
 
   const resetForm = () => {
+    draftRevision += 1;
     lookupRevision += 1;
     editedFields.clear();
     advanced.open = false;
@@ -19699,6 +19718,8 @@ function setupCustomPricingUI() {
 
   const closeForm = () => {
     // Keep the fields in place while the form collapses.
+    pricingEdit = null;
+    draftRevision += 1;
     lookupRevision += 1;
     help.close();
     customPricingDisclosure.setOpen(false);
@@ -19734,12 +19755,14 @@ function setupCustomPricingUI() {
 
   addButton.addEventListener('click', () => {
     if (saveButton.disabled) return;
-    if (pricingEdit?.adding && !form.classList.contains('hidden')) closeForm();
+    if (pricingEdit?.adding) closeForm();
     else openCustomPricingForm();
   });
   cancelButton.addEventListener('click', closeForm);
+  manualInput.addEventListener('input', () => { draftRevision += 1; });
 
   select.addEventListener('change', async () => {
+    draftRevision += 1;
     const revision = ++lookupRevision;
     editedFields.clear();
     advanced.open = false;
@@ -19785,6 +19808,7 @@ function setupCustomPricingUI() {
     const writeDescription = el === cacheWrite1hEl ? ' customPricingWriteNote' : '';
     el.setAttribute('aria-describedby', 'customPricingRateUnits customPricingCoverageNote customPricingHint customPricingError' + writeDescription);
     el.addEventListener('input', () => {
+      draftRevision += 1;
       editedFields.add(key);
       updateApproximation(el);
     });
@@ -19801,16 +19825,17 @@ function setupCustomPricingUI() {
       showError(t('settings.customPricing.errorNoPrice'));
       return;
     }
-    const next = customPricingFormApi.upsertOverride(pricingEdit?.entries || [], entry);
-    saveButton.disabled = true;
+    const submittedRevision = draftRevision;
+    // Synced edits must submit the collection paired with their opening revision.
+    // Local edits merge into the latest list, including intervening deletions.
+    const entries = syncContentForm?.status()?.enabled?.customPricing ? pricingEdit.entries : state.settings?.customModelPricing;
+    const next = customPricingFormApi.upsertOverride(entries, entry);
     try {
-      await saveSettings({ customModelPricing: next }, pricingEdit?.base);
-      closeForm();
-      renderCustomPricing();
+      await persistCustomPricing(next, pricingEdit.base);
+      if (draftRevision === submittedRevision) closeForm();
     } catch (error) {
+      if (draftRevision !== submittedRevision) return;
       showError(t(window.TokenMonitorSyncContentForm.isConflictError(error) ? 'settings.sync.content.conflict' : 'settings.customPricing.saveFailed'));
-    } finally {
-      saveButton.disabled = false;
     }
   });
 

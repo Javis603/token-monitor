@@ -15,20 +15,27 @@ const TOOL_MODELS = {
 
 // The list in use: the newer of the deployed one and the one the daily job stored.
 // Prices are read without waiting, so figures and the revision they carry always match.
-let list;
+let list = deployed;
+let names;
 
-function use(next) {
-  const prices = new Map(Object.entries(next.models));
-  list = { ...next, prices, names: { ...TOOL_MODELS, ...Object.fromEntries([...prices].map(([key, [name]]) => [key, name])) } };
+export function priceQuery(db) {
+  const known = list.updated;
+  const statement = db.prepare('SELECT updated, CASE WHEN updated <> ? THEN data END AS data FROM prices').bind(known);
+  function apply(stored) {
+    // A slower read must not undo a refresh. A fresh read can still see a deletion.
+    const updated = stored?.updated ?? '';
+    if (known !== list.updated && updated <= list.updated) return;
+    const newer = updated > deployed.updated;
+    if (newer ? !stored.data : list === deployed) return;
+    list = newer ? JSON.parse(stored.data) : deployed;
+    names = undefined;
+  }
+  return { statement, apply };
 }
-use(deployed);
 
-// Call before anything that prices usage. Another isolate may have stored a newer list.
 export async function loadPrices(db) {
-  const stored = await db.prepare('SELECT updated, CASE WHEN updated <> ? THEN data END AS data FROM prices')
-    .bind(list.updated).first();
-  const newer = stored?.updated > deployed.updated;
-  if (newer ? stored.data : list.updated !== deployed.updated) use(newer ? JSON.parse(stored.data) : deployed);
+  const query = priceQuery(db);
+  query.apply(await query.statement.first());
 }
 
 // Runs once a day. A failure leaves the list as it is until the next day.
@@ -42,15 +49,16 @@ export async function updatePrices(db, now) {
 
 // Change the suffix with TOOL_MODELS or the rules in modelCost(), so existing accounts are counted again.
 export const priceRev = () => `${list.rev}.5`;
-export const modelNames = () => list.names;
-
-const publicKey = (name) => resolveModelKey(name, key => Object.hasOwn(list.names, key));
-
-// Returns [display name, input, output, cache read, cache write, then the dearest price of
-// each] in micro-USD per million tokens, or null when no public price is known.
-export function priceFor(name) {
-  return list.prices.get(publicKey(name)) || null;
+// Only the model-names endpoint needs a second copy of the whole catalogue.
+export function modelNames() {
+  return names ??= { ...TOOL_MODELS, ...Object.fromEntries(Object.entries(list.models).map(([key, [name]]) => [key, name])) };
 }
 
-// The name a model is shown by, or '' when it may be private.
-export const publicName = (name) => list.names[publicKey(name)] || '';
+// One resolution supplies both the public label and the rates, including aliases.
+export function modelInfo(name) {
+  const key = resolveModelKey(name, id => Object.hasOwn(list.models, id) || Object.hasOwn(TOOL_MODELS, id));
+  const price = Object.hasOwn(list.models, key) ? list.models[key] : null;
+  return { name: price?.[0] || TOOL_MODELS[key] || '', price };
+}
+
+export const priceFor = name => modelInfo(name).price;
