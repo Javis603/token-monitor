@@ -456,6 +456,7 @@ test('a visible board can reuse its upload connection for automatic updates', as
     [{ offset: 200 }, '/v1/board?period=month&sort=tokens&offset=200'],
     [{ limit: 100 }, firstPage + '&limit=100'],
     [{ scope: 'near' }, '/v1/board?period=month&sort=tokens&near=2'],
+    [{ scope: 'replay', following: [9, 2] }, '/v1/people?period=month&sort=tokens&ids=9%2C2&replay=1'],
     [{ scope: 'following', following: [9, 2] }, '/v1/people?period=month&sort=tokens&ids=9%2C2']
   ]) {
     const read = app.board({ ...query, ...options, background: true });

@@ -549,7 +549,7 @@ function paintHead() {
   const shown = isPeople && byId("lbRows").querySelector(".lb-row");
   const trends = shown ? !shown.matches(".is-plain") : hasTrend();
   head.className = `lb-row lb-head${trends ? "" : " is-plain"}`;
-  put(head, h("span"), trends ? h("span") : null, h("span", {}, isPeople ? say("members") : app(`leaderboard.${state.view}`)),
+  put(head, h("span"), h("span", {}, isPeople ? say("members") : app(`leaderboard.${state.view}`)),
     trends ? h("span", { class: "lb-trend" }, app("leaderboard.rankTrend")) : null, h("span", { class: "lb-mix" }, say(isPeople ? "mix" : "people")),
     ...SORTS.map(id => (isPeople
       ? button(figureClass(id), app(`leaderboard.sort.${id}`), () => { if (state.sort !== id) go({ sort: id }); }, { "data-id": id, "aria-label": `${app("leaderboard.sort")}: ${app(`leaderboard.sort.${id}`)}`, "aria-pressed": String(state.sort === id) })
@@ -563,7 +563,7 @@ function personRow(row, note = `@${row.login}`) {
   const mix = h("span", { class: "lb-mix" }, row.tools.map(tool => h("i", { style: { "flex-grow": tool.tokens, "--c": toolColor(tool.name) } })));
   mix.dataset.tip = row.tools.map(tool => `${toolName(tool.name)}\t${tokens(tool.tokens)}`).join("\n");
   return h("a", { class: `lb-row${hasTrend() ? "" : " is-plain"}${isMe(row) ? " is-me" : ""}`, href: addressOf({ ...state, user: row.id, login: row.login }), "data-person": row.id, style: { "--c": toolColor(row.tools[0]?.name) } },
-    h("span", { class: `lb-rank${row.rank <= 3 ? ` is-top-${row.rank}` : ""}` }, count(row.rank)), hasTrend() ? move(row.move) : null,
+    h("span", { class: `lb-rank${row.rank <= 3 ? ` is-top-${row.rank}` : ""}` }, count(row.rank)),
     h("span", { class: "lb-who" }, avatar(row, 36), h("span", {}, h("b", {}, nameOf(row), liveNote(row)), h("small", {}, note))),
     hasTrend() ? rankChart(row.trend || [], 130, 24) : null, mix, SORTS.map(id => figure(row, id)));
 }
@@ -584,7 +584,7 @@ const ghost = (kind = "", width = null) => h("i", { class: `lb-ghost ${kind}`, s
 function ghostRows(length = 12, taken = 0) {
   const isPeople = state.view === "people";
   return Array.from({ length }, (_, index) => h("div", { class: `lb-row is-pending${hasTrend() ? "" : " is-plain"}`, "aria-hidden": "true", style: { opacity: 1 - index / (length + 1) } },
-    h("span", { class: "lb-rank" }, taken === null ? "—" : String(taken + index + 1)), hasTrend() ? move(0) : null,
+    h("span", { class: "lb-rank" }, taken === null ? "—" : String(taken + index + 1)),
     h("span", { class: "lb-who" }, ghost("is-face"), ghost("", "46%")), hasTrend() ? h("span", { class: "lb-trend" }, ghost()) : null, h("span", { class: "lb-mix" }, ghost()),
     ...SORTS.map(id => h("span", { class: figureClass(id) }, ghost("is-end")))));
 }
@@ -635,8 +635,37 @@ let ownObserver;
 /** Rows already on the page stay there; only a new list replaces them. */
 let painted = { key: "", rows: 0, at: 0 };
 
+let replay;
+function paintReplay(list) {
+  const launch = byId("lbReplay");
+  const key = `${listKey()}|${locale()}|${me()}`;
+  const selected = hasTrend() ? view.replayRows(list?.rows ?? []) : [];
+  launch.hidden = !selected.length;
+  if (replay && (launch.hidden || replay.key !== key)) {
+    replay.close();
+    replay = null;
+  }
+  if (state.user) replay?.pause();
+  launch.textContent = app("leaderboard.replay");
+  launch.setAttribute("aria-expanded", String(Boolean(replay)));
+  launch.onclick = () => {
+    if (replay) {
+      replay.close();
+      replay = null;
+    } else {
+      const { period, sort } = state;
+      const player = view.openReplay(byId("lbReplayHost"), selected.map(row => row.id), sort,
+        (ids, metric) => get(`/v1/people?period=${period}&sort=${metric}&ids=${ids.join(",")}&replay=1`, listDeadline()),
+        app, person => personRow({ ...selected.find(row => row.id === person.id), ...person }), tokens, cost);
+      replay = { key, ...player };
+    }
+    launch.setAttribute("aria-expanded", String(Boolean(replay)));
+  };
+}
+
 function paintRows() {
   const list = lists.get(listKey());
+  paintReplay(list);
   const holder = byId("lbRows");
   moreObserver?.disconnect();
   ownObserver?.disconnect();
