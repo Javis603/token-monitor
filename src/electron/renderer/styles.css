@@ -6504,6 +6504,7 @@ input.tm-ui-input:focus,
 .device-kind-server { --device-kind-mask: url("icons/devices/server.svg"); }
 .device-kind-cloud { --device-kind-mask: url("icons/devices/cloud.svg"); }
 .device-kind-linux { --device-kind-mask: url("../../../assets/icons/os-linux.svg"); }
+.device-kind-fleet { --device-kind-mask: url("icons/devices/fleet.svg"); }
 /* Center the 24px click target on the text without increasing the row height. */
 .sync-device-icon-control { position: relative; flex: 0 0 36px; align-self: stretch; margin-left: auto; }
 .settings-panel .sync-device-icon-control .select-control-trigger {
@@ -13069,10 +13070,11 @@ button[data-icon=""]::before { content: none; }
   border-bottom: 1px solid var(--row-divider);
 }
 .leaderboard-scopes { display: flex; margin-left: -7px; }
-.leaderboard-panel .leaderboard-scopes button { padding: 5px 8px; border-radius: 7px; color: var(--muted); font-size: 0.75rem; }
+.leaderboard-panel :is(.leaderboard-scopes, .leaderboard-actions) button { font-size: 0.75rem; }
+.leaderboard-panel .leaderboard-scopes button { padding: 5px 8px; border-radius: 7px; color: var(--muted); }
 .leaderboard-panel .leaderboard-scopes button:hover { color: var(--text); }
 .leaderboard-panel .leaderboard-scopes button[aria-pressed="true"] { background: rgba(var(--overlay-rgb), 0.08); color: var(--text); }
-.leaderboard-panel .leaderboard-sort { margin-right: -7px; font-size: 0.75rem; }
+.leaderboard-panel .leaderboard-sort { margin-right: -7px; }
 /* The rows scroll here, not under the tabs: the window is see-through, so nothing could cover them there. */
 .leaderboard-list {
   display: grid;

@@ -44,7 +44,7 @@
     sysNet:['network','rx',ink('#006e87','#5cd4eb'),'M120.49 167.51a12 12 0 0 1 0 17l-32 32a12 12 0 0 1-17 0l-32-32a12 12 0 1 1 17-17L68 179V48a12 12 0 0 1 24 0v131l11.51-11.52a12 12 0 0 1 16.98.03m96-96l-32-32a12 12 0 0 0-17 0l-32 32a12 12 0 0 0 17 17L164 77v131a12 12 0 0 0 24 0V77l11.51 11.52a12 12 0 0 0 17-17Z','tx','down','up'],
     sysDisk:['disk','read',ink('#a04b0e','#ffb072'),'M224 60H32a20 20 0 0 0-20 20v96a20 20 0 0 0 20 20h192a20 20 0 0 0 20-20V80a20 20 0 0 0-20-20m-4 112H36V84h184Zm-56-44a16 16 0 1 1 16 16a16 16 0 0 1-16-16','write','read','write'],
   };
-  const fleetIcon = [ink('#216e62','#93dece'),'M224 72h-12v-8a28 28 0 0 0-28-28H40a28 28 0 0 0-28 28v88a28 28 0 0 0 28 28h96v12a28 28 0 0 0 28 28h60a28 28 0 0 0 28-28v-92a28 28 0 0 0-28-28M40 156a4 4 0 0 1-4-4V64a4 4 0 0 1 4-4h144a4 4 0 0 1 4 4v8h-24a28 28 0 0 0-28 28v56Zm188 36a4 4 0 0 1-4 4h-60a4 4 0 0 1-4-4v-92a4 4 0 0 1 4-4h60a4 4 0 0 1 4 4Zm-104 16a12 12 0 0 1-12 12H88a12 12 0 0 1 0-24h24a12 12 0 0 1 12 12m88-84a12 12 0 0 1-12 12h-12a12 12 0 0 1 0-24h12a12 12 0 0 1 12 12']
+  const fleetIcon = ['currentColor','M224 72h-12v-8a28 28 0 0 0-28-28H40a28 28 0 0 0-28 28v88a28 28 0 0 0 28 28h96v12a28 28 0 0 0 28 28h60a28 28 0 0 0 28-28v-92a28 28 0 0 0-28-28M40 156a4 4 0 0 1-4-4V64a4 4 0 0 1 4-4h144a4 4 0 0 1 4 4v8h-24a28 28 0 0 0-28 28v56Zm188 36a4 4 0 0 1-4 4h-60a4 4 0 0 1-4-4v-92a4 4 0 0 1 4-4h60a4 4 0 0 1 4 4Zm-104 16a12 12 0 0 1-12 12H88a12 12 0 0 1 0-24h24a12 12 0 0 1 12 12m88-84a12 12 0 0 1-12 12h-12a12 12 0 0 1 0-24h12a12 12 0 0 1 12 12']
   const keys = Object.keys(metrics);
   const label = (/** @type {string} */ key) => ['sysCpu','sysGpu'].includes(key) ? metrics[key][0] : t(key==='sysFleet'?'fleet':metrics[key][0]);
   /** @type {Map<string,SystemReading[]>} */
@@ -487,16 +487,18 @@
     // Hub age estimates can jitter slightly between polls of the same reading.
     const remote = current && id!==localId;
     const row = remote ? history(id).at(-1) : current;
-    if (all && selected) name.append(button('sm-option','‹ '+t('fleet'),()=>{
-      selected=''; panel.reset(); paint(); refresh();
-    },'fleet'));
-    name.append(icon('sysFleet'),el('b','',id?deviceName(id):t('fleet')));
-    if (!id) {
+    const machine=machines.find(m=>m.deviceId===id) || (id===localId ? machines.find(m=>m.isLocal) : undefined);
+    if (all && selected) {
+      const mark=el('span','device-kind-icon device-kind-'+(machine?.deviceKind || 'desktop'));
+      mark.setAttribute('aria-hidden','true');
+      name.append(button('sm-option','‹ '+t('fleet'),()=>{
+        selected=''; panel.reset(); paint(); refresh();
+      },'fleet'),mark,el('b','',deviceName(id)));
+    } else if (!id) {
       const count=fleetIds(devices().map(m=>m.deviceId),true).size;
-      name.append(el('small','sm-dim',translate('system.deviceCount',{count})));
+      name.append(el('small','sm-dim',translate('dashboard.fleet.machineCount',{count})));
     }
     if (row) name.append(el('small','sm-dim',id===localId?t('local'):new Date(row.at).toLocaleTimeString()));
-    const machine=machines.find(m=>m.deviceId===id) || (id===localId && machines.find(m=>m.isLocal));
     if (machine && !machine.stale) {
       const ai=el('span','sm-activity');
       const count=machine.activeSessionCount || 0;
@@ -544,6 +546,9 @@
       pane.replaceChildren(header,body);
     } else {
       const oldName = pane.querySelector('.sm-heading');
+      const oldIcon = oldName?.querySelector('.device-kind-icon');
+      const nextIcon = name.querySelector('.device-kind-icon');
+      if (oldIcon && nextIcon && oldIcon.className !== nextIcon.className) oldIcon.className = nextIcon.className;
       if (oldName?.textContent!==name.textContent) {
         const openSessions = oldName?.querySelector('.sm-session-list:popover-open');
         const nextSessions = name.querySelector('.sm-session-list');
@@ -919,7 +924,7 @@
       }
       return node;
     },
-    /** @param {boolean} on @param {string} id @param {Machine[]} list @param {Record<string,LiveRateSample|null>} [samples] */
+    /** @param {boolean} on @param {string} id @param {Machine[]} list @param {Record<string,LiveRateSample|null>} [samples] @param {string} [units] */
     dashboard(on,id,list,samples={},units='western') {
       if (!active || !pane) return;
       pane.classList.toggle('hidden',!on);
