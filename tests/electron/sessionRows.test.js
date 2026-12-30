@@ -582,6 +582,38 @@ test('family activity sums calls and weights cache and speed across continuation
   }
 });
 
+test('work delegated to another device folds under the conversation that started it', () => {
+  const now = new Date(2026, 9, 11, 12, 30);
+  const mac = { deviceId: 'mac', name: 'Mac' };
+  const pc = { deviceId: 'pc', name: 'PC' };
+  const session = (client, id, minute, sourceDevice, extra) => ({ client, sessionId: id, title: id, totalTokens: 100, costUsd: 1,
+    models: { model: 100 }, lastUsedAt: localIso(2026, 10, 11, 12, minute), sourceDevice, ...extra });
+  const sessions = {
+    'claude:main': session('claude', 'main', 5, mac, { t3ThreadId: 'thread-main' }),
+    'codex:remote': session('codex', 'remote', 20, pc, { t3ThreadId: 'thread-remote', t3ParentThreadId: 'thread-main' }),
+    'codex:nested': session('codex', 'nested', 25, pc, { parentSessionId: 'remote' }),
+    'codex:orphan': session('codex', 'orphan', 15, pc, { t3ThreadId: 'thread-orphan', t3ParentThreadId: 'not-listed' }),
+    'codex:own': session('codex', 'own', 10, pc, { t3ThreadId: 'thread-own' })
+  };
+  const grouped = groupSessionRows(sessionRowsForPeriod({ sessions }, { clientLabels, now }));
+  assert.equal(grouped.length, 3);
+  const group = grouped.find(row => row.subagentGroup);
+  assert.deepEqual(group.groupRows.map(row => [row.key, row.groupRole]),
+    [['session:claude:main', 'main'], ['session:codex:nested', 'subagent'], ['session:codex:remote', 'subagent']]);
+  assert.equal(group.value, 300);
+  assert.equal(group.subagentCount, 2);
+  assert.equal(group.sourceDevice, mac, 'the group belongs to the device that started it');
+  const orphan = grouped.find(row => row.key === 'session:codex:orphan');
+  assert.equal(orphan.subagent, true, 'a parent outside the list leaves a labelled row of its own');
+  assert.equal(orphan.parentKey, undefined);
+  assert.equal(grouped.find(row => row.key === 'session:codex:own').subagent, undefined);
+
+  sessions['codex:orphan-child'] = session('codex', 'orphan-child', 16, pc, { parentSessionId: 'orphan' });
+  const orphanGroup = groupSessionRows(sessionRowsForPeriod({ sessions }, { clientLabels, now })).find(row => row.key.includes('orphan'));
+  assert.equal(orphanGroup.groupRows.length, 2);
+  assert.equal(orphanGroup.subagentLabel, 'Subagent', 'it stays labelled when it has subagents of its own');
+});
+
 test('continuation summaries omit unreported cache and speed rather than inheriting main metrics', () => {
   const now = new Date(2026, 9, 11, 12, 30);
   const rows = sessionRowsForPeriod({ sessions: {

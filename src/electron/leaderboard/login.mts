@@ -7,11 +7,10 @@ const TIMEOUT_MS = 5 * 60_000;
 type SignInOptions = {
   url: string;
   source: string;
-  /** The first day to count, or '' with past usage. With a day, the service drops what other devices sent for this one. */
-  since: string;
   /** Devices the account leaves out from now on, and those it includes again. */
   leaveOut: string[];
   include: string[];
+  checkDevices: () => Promise<void>;
   fetch: typeof fetch;
   openExternal: (url: string) => Promise<unknown> | void;
   language: string;
@@ -27,18 +26,27 @@ const loginError = (code: string) => Object.assign(new Error(`Leaderboard sign-i
  * The browser ends on the service's own page, once it is known whether joining worked.
  * Gives the upload key and the membership it is for. The service follows the choices from the first use of that key.
  */
-export async function signIn({ url, source, since, leaveOut, include, fetch: request, openExternal, language, signal, timeoutMs = TIMEOUT_MS }: SignInOptions): Promise<{ key: string; account: string }> {
+export async function signIn({ url, source, leaveOut, include, checkDevices, fetch: request, openExternal, language, signal, timeoutMs = TIMEOUT_MS }: SignInOptions): Promise<{ key: string; account: string }> {
   const state = crypto.randomBytes(24).toString('base64url');
   const verifier = crypto.randomBytes(32).toString('base64url');
   const stop = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+  // An embedded Hub read can outlive the whole sign-in. Stop waiting for it on
+  // cancellation or timeout, without letting a late result resume this attempt.
+  stop.throwIfAborted();
+  let abort!: () => void;
+  const interrupted = new Promise<never>((_, reject) => {
+    abort = () => reject(stop.reason);
+    stop.addEventListener('abort', abort, { once: true });
+  });
   const server = http.createServer();
   try {
+    await Promise.race([checkDevices(), interrupted]);
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(0, '127.0.0.1', () => resolve());
     });
     const { port } = server.address() as AddressInfo;
-    const received = new Promise<{ code: string; answer: http.ServerResponse }>((resolve, reject) => {
+    const received = new Promise<{ code: string; answer: http.ServerResponse }>(resolve => {
       server.on('request', (incoming, response) => {
         // Not new URL(): it throws on some paths, and any page can send this port a request.
         const [path, query] = String(incoming.url).split('?');
@@ -47,19 +55,20 @@ export async function signIn({ url, source, since, leaveOut, include, fetch: req
         if (code && incoming.method === 'GET' && path === '/callback' && answers.get('state') === state) resolve({ code, answer: response });
         else response.writeHead(404, { connection: 'close' }).end();
       });
-      const abort = () => reject(loginError(signal.aborted ? 'cancelled' : 'timeout'));
-      if (stop.aborted) abort();
-      else stop.addEventListener('abort', abort, { once: true });
     });
-    received.catch(() => {});
+    stop.throwIfAborted();
     const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
-    await openExternal(`${url}/login?${new URLSearchParams({ port: String(port), state, challenge, source, lang: language })}`);
-    const { code, answer } = await received;
+    const params = new URLSearchParams({ port: String(port), state, challenge, source, lang: language });
+    await Promise.race([openExternal(`${url}/login?${params}`), interrupted]);
+    const { code, answer } = await Promise.race([received, interrupted]);
     let joined = false;
     try {
+      // Sync may have changed the device list while the browser was open.
+      await Promise.race([checkDevices(), interrupted]);
+      stop.throwIfAborted();
       const response = await request(`${url}/v1/token`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, redirect: 'error',
-        body: JSON.stringify({ code, verifier, since, leaveOut, include }), signal: stop
+        body: JSON.stringify({ code, verifier, leaveOut, include }), signal: stop
       });
       const { key = '', account = '' } = response.ok ? await response.json() : {};
       joined = /^[a-f0-9]{64}$/.test(key);
@@ -75,7 +84,11 @@ export async function signIn({ url, source, since, leaveOut, include, fetch: req
         answer.writeHead(302, { location, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', connection: 'close' }).end();
       });
     }
+  } catch (cause) {
+    if (stop.aborted) throw loginError(signal.aborted ? 'cancelled' : 'timeout');
+    throw cause;
   } finally {
+    stop.removeEventListener('abort', abort);
     server.close();
     // The browser may keep its connection open, which would hold close() back.
     server.closeAllConnections();

@@ -7,7 +7,7 @@ import { isSource } from './usage.js';
 // What the App with the key ?1 has to know about its account's devices: those left out, and the
 // others that upload for themselves.
 const DEVICES = `left_out, (SELECT json_group_array(source) FROM keys WHERE account_id = accounts.id AND hash <> ?1 AND choice = '') AS signed_in
-  FROM accounts WHERE id = (SELECT account_id FROM keys WHERE hash = ?1)`;
+  FROM accounts JOIN keys AS mine ON accounts.id = mine.account_id WHERE mine.hash = ?1`;
 const devicesIn = (row) => ({ leftOut: JSON.parse(row.left_out), signedIn: JSON.parse(row.signed_in) });
 
 export async function purgePublic(ctx) {
@@ -22,20 +22,12 @@ export async function deleteAccount(db, ctx, id) {
     db.prepare('DELETE FROM keys WHERE account_id = ?').bind(id),
     db.prepare('DELETE FROM logins WHERE account_id = ?').bind(id),
     db.prepare('DELETE FROM usage WHERE account_id = ?').bind(id),
-    db.prepare('DELETE FROM accounts WHERE id = ?').bind(id),
-    ...removeFromBoards(db, id)
+    // Remove the index entry before deleting its owner (see invalidate_orphaned_ranks).
+    ...removeFromBoards(db, id),
+    db.prepare('DELETE FROM accounts WHERE id = ?').bind(id)
   ]);
   await purgePublic(ctx);
 }
-
-// Statements that remove everything stored for some devices of one account, whichever device sent
-// it. `which` selects their account_id and source, with numbered parameters as it is used twice.
-export const dropDevices = (db, which, ...values) => [
-  db.prepare(`DELETE FROM usage WHERE (account_id, source) IN (${which})`).bind(...values),
-  db.prepare(`UPDATE accounts SET rev = rev + 1, price_rev = '', live_at = 0, all_time = (SELECT json_group_object(kept.key, json(kept.value))
-    FROM json_each(accounts.all_time) AS kept WHERE (accounts.id, kept.key) NOT IN (${which}))
-    WHERE id IN (SELECT account_id FROM (${which}))`).bind(...values)
-];
 
 /** The devices a request leaves out of the account, and those it includes again. */
 export function deviceChoice({ leaveOut = [], include = [] }) {
@@ -58,7 +50,10 @@ export function chooseDevices(db, hash, { leaveOut, include }) {
       WHERE id = (SELECT account_id FROM keys WHERE hash = ?1)`).bind(hash, out, JSON.stringify(include)),
     ...(leaveOut.length ? [
       db.prepare(`DELETE FROM keys WHERE (account_id, source) IN (${which})`).bind(hash, out),
-      ...dropDevices(db, which, hash, out)
+      db.prepare(`DELETE FROM usage WHERE (account_id, source) IN (${which})`).bind(hash, out),
+      db.prepare(`UPDATE accounts SET rev = rev + 1, price_rev = '', live_at = 0, all_time = (SELECT json_group_object(kept.key, json(kept.value))
+        FROM json_each(accounts.all_time) AS kept WHERE (accounts.id, kept.key) NOT IN (${which}))
+        WHERE id IN (SELECT account_id FROM (${which}))`).bind(hash, out)
     ] : [])
   ];
 }
@@ -76,8 +71,7 @@ function renameDevice(db, hash, source) {
     `UPDATE usage SET source = ?2 WHERE (account_id, source) = (${mine})`,
     `UPDATE accounts SET rev = rev + 1, price_rev = '',
       all_time = (SELECT json_group_object(iif(key = mine.source, ?2, key), json(value)) FROM json_each(accounts.all_time) WHERE key <> ?2),
-      left_out = (SELECT json_group_array(value) FROM (SELECT value FROM json_each(accounts.left_out) UNION SELECT mine.source) WHERE value <> ?2),
-      starts = json_patch(starts, json_object(mine.source, NULL, ?2, json_extract(starts, '$."' || mine.source || '"')))
+      left_out = (SELECT json_group_array(value) FROM (SELECT value FROM json_each(accounts.left_out) UNION SELECT mine.source) WHERE value <> ?2)
       FROM (${mine}) AS mine WHERE id = mine.account_id`,
     'UPDATE keys SET source = ?2 WHERE hash = ?1'
   ].map(sql => db.prepare(sql).bind(hash, source));
@@ -94,13 +88,21 @@ export async function recount(db, id, now) {
   }
 }
 
-export async function handleMe(request, env, ctx, { account_id: id, hash, source: own }) {
-  const db = env.LEADERBOARD;
-  if (request.method === 'GET') {
-    const account = await db.prepare(`SELECT login, name, status, reasons, show_live, starts, ${DEVICES}`).bind(hash).first();
-    if (!account) throw new HttpError(401, 'signed_out');
-    return { login: account.login, name: account.name, status: account.status, reasons: JSON.parse(account.reasons), showLive: Boolean(account.show_live), since: JSON.parse(account.starts)[own] || '', ...devicesIn(account) };
+// The same lookup checks the current key and reads the account. A first use
+// must apply the device choices before returning the resulting device list.
+export async function readMe(db, hash, activate) {
+  const query = db.prepare(`SELECT mine.account_id, mine.choice, login, name, status, reasons, show_live, ${DEVICES}`).bind(hash);
+  let account = await query.first();
+  if (account?.choice) {
+    await activate({ hash, account_id: account.account_id, choice: account.choice });
+    account = await query.first();
   }
+  if (!account || account.choice) throw new HttpError(401, 'signed_out');
+  return { login: account.login, name: account.name, status: account.status, reasons: JSON.parse(account.reasons), showLive: Boolean(account.show_live), ...devicesIn(account) };
+}
+
+export async function changeMe(request, env, ctx, { account_id: id, hash }) {
+  const db = env.LEADERBOARD;
   if (request.method === 'PATCH') {
     const { showLive, source, ...devices } = await readJson(request, 8192);
     if (showLive === undefined) {

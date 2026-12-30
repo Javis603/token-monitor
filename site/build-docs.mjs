@@ -63,7 +63,7 @@ export function referencePage(template, reference, body) {
   const first = template.indexOf('<article class="doc-lang');
   const last = template.lastIndexOf("</article>") + "</article>".length;
   if (first < 0 || last < first) throw new Error("Documentation shell has no language articles");
-  const notice = `<p data-i18n="docs.referenceLanguage">This reference is generated from the canonical English repository document. Navigation and guides follow your selected language.</p><p><a href="https://raw.githubusercontent.com/Javis603/token-monitor/main/${reference.source}" data-i18n="docs.referenceMarkdown">Read Markdown for agents</a> · <a href="${repository + reference.source}" data-i18n="docs.referenceSource">Repository source</a></p>`;
+  const notice = `<div class="docs-ref-meta"><p data-i18n="docs.referenceLanguage">This reference is generated from the canonical English repository document. Navigation and guides follow your selected language.</p><p><a href="https://raw.githubusercontent.com/Javis603/token-monitor/main/${reference.source}" data-i18n="docs.referenceMarkdown">Read Markdown for agents</a> · <a href="${repository + reference.source}" data-i18n="docs.referenceSource">Repository source</a></p></div>`;
   const content = body.replace(/(<\/h1>)/, "$1" + notice);
   const canonicalUrl = `https://javis-ai.com/token-monitor/docs/${reference.page}.html`;
   const pageTitle = `${reference.title} · Token Monitor Docs`;

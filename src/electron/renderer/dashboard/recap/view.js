@@ -19,7 +19,21 @@
   const { DIAL, DISC, beatsOf, clamp } = formations;
   // Seconds a chapter holds during playback, after its last beat begins.
   const HOLD = { open: 5, year: 6.5, agent: 8, tools: 8, models: 8.5, clock: 6.5, peak: 9, projects: 7.5, output: 7, value: 7 };
+  // Tighter pacing for video export so the full story lands as a punchy reel.
+  const EXPORT_HOLD = { open: 3.6, year: 4.0, agent: 4.0, tools: 4.2, models: 4.6, clock: 4.0, peak: 4.4, projects: 4.0, output: 3.8, value: 4.0, finale: 3.8 };
+  const EXPORT_OUTPUT_ASK = 2.4;
   const ASK_SECONDS = { clock: 7, output: 3.6 };
+  const VIDEO_MIME_CANDIDATES = [
+    'video/mp4;codecs=avc1.640028',
+    'video/mp4;codecs=avc1.4d002a',
+    'video/mp4;codecs=avc1.42E01E',
+    'video/mp4;codecs=avc1',
+    'video/mp4;codecs=vp9',
+    'video/mp4',
+    'video/webm;codecs=vp9',
+    'video/webm;codecs=vp8',
+    'video/webm'
+  ];
   const NAMED = new Set(['peak', 'projects']);
   const RATIOS = ['4:5', '1:1', '16:9'];
   // Leader lines scale from this length. A one-pixel base would snap to whole
@@ -28,10 +42,49 @@
   // The disc's figures are laid out for this radius and scaled to the real one.
   // A font size that followed the camera would build new fonts on every frame.
   const CORE_PX = 200;
+  // Longest particle flight during the opening assembly (delay + flight).
+  const OPEN_SETTLE_SECONDS = 3.1;
   const SVG = 'http://www.w3.org/2000/svg';
   const ICONS = {
-    prev: ['M10 3.5 5.5 8l4.5 4.5'], next: ['M6 3.5 10.5 8 6 12.5'], play: ['M5.5 3.8v8.4L12 8z'], pause: ['M6 4v8', 'M10 4v8'], replay: ['M12.5 8a4.5 4.5 0 1 1-1.6-3.4', 'M11.2 2.2v2.6H8.6'], check: ['M3.4 8.4l3 3 6.2-6.6']
+    prev: ['M10 3.5 5.5 8l4.5 4.5'], next: ['M6 3.5 10.5 8 6 12.5'], play: ['M5.5 3.8v8.4L12 8z'], pause: ['M6 4v8', 'M10 4v8'], replay: ['M12.5 8a4.5 4.5 0 1 1-1.6-3.4', 'M11.2 2.2v2.6H8.6'], check: ['M3.4 8.4l3 3 6.2-6.6'],
+    copy: ['M5.5 6.5A1.2 1.2 0 0 1 6.7 5.3h5.6a1.2 1.2 0 0 1 1.2 1.2v5.6a1.2 1.2 0 0 1-1.2 1.2H6.7a1.2 1.2 0 0 1-1.2-1.2z', 'M10.5 5.3V3.9A1.2 1.2 0 0 0 9.3 2.7H3.7A1.2 1.2 0 0 0 2.5 3.9v5.6a1.2 1.2 0 0 0 1.2 1.2h1.8'],
+    stop: ['M4.8 4.8h6.4v6.4H4.8z']
   };
+
+  const FORMATION_WORKER_URL = (() => {
+    const src = typeof document !== 'undefined' ? /** @type {HTMLScriptElement | null} */ (document.currentScript)?.src : '';
+    if (src) {
+      try { return new URL('formationWorker.js', src).href; } catch {}
+    }
+    return 'recap/formationWorker.js';
+  })();
+
+  /** Lists all supported video container/codec candidates in preference order. @param {(type: string) => boolean} isSupported @param {string} [preferred] */
+  function listVideoMimeTypes(isSupported, preferred = '') {
+    /** @type {string[]} */
+    const out = [];
+    const raw = preferred ? [preferred, ...VIDEO_MIME_CANDIDATES] : VIDEO_MIME_CANDIDATES;
+    for (const mimeType of raw) {
+      if (!mimeType || out.includes(mimeType)) continue;
+      try {
+        if (isSupported(mimeType)) out.push(mimeType);
+      } catch {}
+    }
+    return out;
+  }
+
+  /** Picks the best supported video container/codec, preferring H.264 MP4. @param {(type: string) => boolean} isSupported */
+  function pickVideoMimeType(isSupported) {
+    const first = listVideoMimeTypes(isSupported)[0] || '';
+    return { mimeType: first, ext: first.startsWith('video/webm') ? 'webm' : 'mp4' };
+  }
+
+  /** Strips cost figures and subscription-return chapter when the user hides cost. @param {any} snap @param {boolean} showCost */
+  function prepareVideoSnapshot(snap, showCost) {
+    if (!snap || showCost) return snap;
+    const chapters = Array.isArray(snap.chapterIds) ? snap.chapterIds.filter((/** @type {string} */ id) => id !== 'value') : [];
+    return { ...snap, cost: null, value: null, chapterIds: chapters.length ? chapters : snap.chapterIds };
+  }
 
   /** @param {string} tag @param {string} [className] @param {string} [text] */
   function el(tag, className, text) {
@@ -101,6 +154,25 @@
     return next.some((v, i) => Math.abs(v - last[i]) > 0.05 * Math.max(v, last[i]));
   }
 
+  /** @param {Map<string, number>} a @param {Map<string, number>} b */
+  function sameMap(a, b) {
+    if (a.size !== b.size) return false;
+    for (const [key, value] of a) if (b.get(key) !== value) return false;
+    return true;
+  }
+
+  /** True when two snapshots deal the exact same particle field. @param {any} a @param {any} b */
+  function sameField(a, b) {
+    if (!a?.hasData || !b?.hasData) return false;
+    if (a.rangeId !== b.rangeId || a.isYear !== b.isYear || a.startDate !== b.startDate || a.endDate !== b.endDate || a.totalTokens !== b.totalTokens || a.days.length !== b.days.length) return false;
+    for (let i = 0; i < a.days.length; i += 1) {
+      const x = a.days[i];
+      const y = b.days[i];
+      if (x.date !== y.date || x.tokens !== y.tokens || x.read !== y.read || x.write !== y.write || x.output !== y.output || x.unclassified !== y.unclassified || !sameMap(x.clients, y.clients) || !sameMap(x.models, y.models)) return false;
+    }
+    return true;
+  }
+
   /** Points inside big type, denser along its outline. @param {string} text @param {string} font */
   function glyphPoints(text, font) {
     const w = 900;
@@ -155,7 +227,7 @@
   function prime() {
     if (primed || typeof Worker === 'undefined') return;
     try {
-      const candidate = new Worker('recap/formationWorker.js');
+      const candidate = new Worker(FORMATION_WORKER_URL);
       primed = candidate;
       const release = () => {
         if (primed !== candidate) return;
@@ -200,7 +272,7 @@
     }
 
     function connect() {
-      const current = primed || new Worker('recap/formationWorker.js');
+      const current = primed || new Worker(FORMATION_WORKER_URL);
       primed = null;
       worker = current;
       current.onerror = current.onmessageerror = () => { if (worker === current) fail(); };
@@ -268,11 +340,12 @@
 
   /** @param {any} deps */
   function createRecapController(deps) {
-    const { container, t, reduceMotion } = deps;
+    const { container, t, reduceMotion, record } = deps;
     /** @type {any} */
     const st = {
-      snap: null, field: null, fmt: null, key: '', rangeId: '', index: 0, beat: 0, seen: new Set(), guess: null, hideNames: false, playing: false, fromStart: false,
-      dwell: 0, wait: 0, light: false, palette: null, glyph: null, shape: null, told: null, ratio: '4:5', cardLight: null, cardCost: true, active: false, last: null, lastTime: 0, still: reduceMotion()
+      snap: null, field: null, fmt: null, key: '', rangeId: '', index: 0, beat: 0, seen: new Set(), guess: null, hideNames: Boolean(record?.hideNames), playing: false, fromStart: false,
+      dwell: 0, wait: 0, light: false, palette: null, glyph: null, shape: null, told: null, ratio: '4:5', cardLight: null, cardCost: true, active: false, last: null, lastTime: 0, still: reduceMotion(),
+      videoExporting: false, videoProgress: 0, videoDone: false, videoError: '', recordMaxProgress: 0
     };
     /** @type {any} */
     const ui = {};
@@ -290,11 +363,26 @@
     ui.empty = el('div', 'recap-empty is-off');
     ui.probe = el('i', 'recap-probe');
     ui.pen = /** @type {HTMLCanvasElement} */ (el('canvas')).getContext('2d');
-    ui.root = el('div', 'dash-recap-shell');
-    ui.root.append(canvas, ui.marks, ui.core, ui.hand, ui.caption, ui.bar, ui.empty, ui.probe);
+    ui.root = el('div', record ? 'dash-recap-shell is-recording' : 'dash-recap-shell');
+    if (record) {
+      ui.brand = el('div', 'recap-brand');
+      ui.brand.setAttribute('aria-hidden', 'true');
+      ui.brand.append(el('span', 'recap-brand-mark', 'Σ'), el('span', 'recap-brand-name', 'Token Monitor'));
+      ui.root.append(canvas, ui.marks, ui.core, ui.hand, ui.caption, ui.brand, ui.empty, ui.probe);
+    } else {
+      ui.root.append(canvas, ui.marks, ui.core, ui.hand, ui.caption, ui.bar, ui.empty, ui.probe);
+    }
     container.replaceChildren(ui.root);
     // Playback counts its seconds in frames, so a picture at rest keeps drawing for it.
-    const stage = stageApi.createStage({ canvas, reduceMotion, onFrame, onDrawn, busy: () => st.playing });
+    const stage = stageApi.createStage({
+      canvas,
+      reduceMotion,
+      onFrame,
+      onDrawn,
+      busy: () => st.playing,
+      edgePadding: record ? [16, 16] : undefined,
+      targetFps: record ? record.fps || 30 : undefined
+    });
 
     const chapter = () => st.snap?.chapterIds[st.index] || 'open';
     const beats = () => beatsOf(chapter(), st.snap);
@@ -366,9 +454,10 @@
       if (next === st.index) return;
       const onward = next > st.index;
       st.index = next;
-      // Playback ends where the story does.
-      if (next === st.snap.chapterIds.length - 1) st.playing = false;
+      // Playback ends where the story does, unless recording the finale hold too.
+      if (next === st.snap.chapterIds.length - 1 && !record) st.playing = false;
       if (chapter() === 'output') st.seen.delete('output');
+      if (record && chapter() === 'clock') st.seen.add('clock');
       show({ onward });
     }
 
@@ -410,14 +499,36 @@
       const id = chapter();
       st.dwell += dt;
       const lastBeat = st.beat >= beats().length - 1;
+      const hold = record ? (/** @type {any} */ (EXPORT_HOLD)[id] ?? 4) : /** @type {any} */ (HOLD)[id];
+      if (record?.onProgress && st.snap?.chapterIds?.length) {
+        const total = st.snap.chapterIds.length;
+        const beatCount = Math.max(1, beats().length);
+        const beatShare = lastBeat
+          ? clamp(st.dwell / Math.max(0.5, hold))
+          : clamp((stage.time - (st.last?.late || 0)) / Math.max(0.5, st.shape?.seconds || 5));
+        const p = Math.min(0.99, Math.max(0, (st.index + (st.beat + beatShare) / beatCount) / total));
+        st.recordMaxProgress = Math.max(st.recordMaxProgress, p);
+        record.onProgress(st.recordMaxProgress);
+      }
       if (!lastBeat) {
         if (stage.time - (st.last?.late || 0) >= (st.shape.seconds || 5)) { st.beat += 1; show({ keepBeat: true }); }
         return;
       }
-      if (id === 'output' && !revealed() && st.dwell > ASK_SECONDS.output) { reveal(); return; }
+      const askOutput = record ? EXPORT_OUTPUT_ASK : ASK_SECONDS.output;
+      if (id === 'output' && !revealed() && st.dwell > askOutput) { reveal(); return; }
       if (!st.playing) return;
       if (id === 'clock' && !revealed()) { if (st.dwell > ASK_SECONDS.clock) reveal(); return; }
-      if (st.dwell > /** @type {any} */ (HOLD)[id]) go(st.index + 1);
+      if (st.dwell > hold) {
+        if (st.index === st.snap.chapterIds.length - 1) {
+          if (record) {
+            st.playing = false;
+            record.onProgress?.(1);
+            record.onComplete?.();
+          }
+          return;
+        }
+        go(st.index + 1);
+      }
     }
 
     // ---- words
@@ -460,9 +571,9 @@
       ui.liveNote = live ? note : null;
       const copy = cost ? [title, cost, note] : [title, note];
       if (told.list && !live) copy.push(listOf(told.list));
-      if (id === 'open') copy.push(actions(button(t('dashboard.recap.start'), () => { play(true); go(1); }, 'is-primary')));
-      if (id === 'clock' && !revealed()) copy.push(actions(button(t('dashboard.recap.clock.reveal'), reveal, 'is-primary')));
-      if (id === 'finale' && !alone) copy.push(...(told.axes.length ? [axesOf(told.axes)] : []), cardControls());
+      if (!record && id === 'open') copy.push(actions(button(t('dashboard.recap.start'), () => { play(true); go(1); }, 'is-primary')));
+      if (!record && id === 'clock' && !revealed()) copy.push(actions(button(t('dashboard.recap.clock.reveal'), reveal, 'is-primary')));
+      if (id === 'finale' && !alone) copy.push(...(told.axes.length ? [axesOf(told.axes)] : []), ...(record ? [] : [cardControls()]));
       ui.caption.replaceChildren(...(alone ? [] : copy));
       // The running figure would otherwise be read out on every frame.
       ui.caption.setAttribute('aria-live', live ? 'off' : 'polite');
@@ -736,7 +847,7 @@
     /** @param {any} view */
     function onFrame(view) {
       // Read the header edge before the running figures invalidate layout.
-      if (st.pins.length) view.top = ui.root.getBoundingClientRect().top + 4;
+      if (st.pins.length) view.top = ui.root.getBoundingClientRect().top + (record ? 24 : 4);
       st.last = view;
       if (ui.liveTitle) {
         const p = st.shape.progress(view.t, st.shape.seconds);
@@ -813,13 +924,127 @@
       return seg;
     }
 
+    function syncVideoUi() {
+      const pct = Math.round(clamp(st.videoProgress) * 100);
+      if (ui.videoBtn) {
+        ui.videoBtn.classList.toggle('is-busy', st.videoExporting);
+        ui.videoBtn.classList.toggle('is-done', !st.videoExporting && st.videoDone);
+        ui.videoBtn.setAttribute('aria-label', st.videoExporting ? t('dashboard.recap.cancelVideo') : t('dashboard.recap.exportVideo'));
+        if (ui.videoBtnLabel) {
+          ui.videoBtnLabel.textContent = st.videoExporting
+            ? t('dashboard.recap.exportingVideo', { pct })
+            : t('dashboard.recap.exportVideo');
+        }
+      }
+      if (ui.videoStatus) {
+        if (st.videoError) {
+          ui.videoStatus.dataset.source = 'video';
+          ui.videoStatus.classList.remove('is-spoken');
+          ui.videoStatus.textContent = st.videoError;
+        } else if (ui.videoStatus.dataset.source === 'video' && !ui.videoStatus.classList.contains('is-spoken')) {
+          ui.videoStatus.textContent = '';
+          delete ui.videoStatus.dataset.source;
+        }
+      }
+      if (ui.barVideoError) {
+        const showBarError = Boolean(st.videoError) && !ui.videoStatus?.isConnected;
+        ui.barVideoError.textContent = showBarError ? st.videoError : '';
+        ui.barVideoError.classList.toggle('is-off', !showBarError);
+      }
+      if (ui.barVideoPct) ui.barVideoPct.textContent = `${pct}%`;
+    }
+
+    if (!record && typeof deps.onVideoProgress === 'function') {
+      deps.onVideoProgress((/** @type {any} */ info) => {
+        st.videoExporting = Boolean(info?.active);
+        st.videoProgress = Number.isFinite(Number(info?.progress)) ? Number(info.progress) : 0;
+        drawBar();
+        syncVideoUi();
+      });
+    }
+
+    /** @param {{ ratio?: string, light?: boolean, showCost?: boolean }} [opts] */
+    async function triggerVideoExport(opts = {}) {
+      if (!deps.saveVideo || !st.snap?.hasData || st.videoExporting) return;
+      const ratio = opts.ratio || st.ratio;
+      const light = opts.light ?? (st.cardLight ?? st.light);
+      const showCost = opts.showCost ?? st.cardCost;
+      const style = getComputedStyle(ui.root);
+      /** @type {Record<string, string>} */
+      const vendorColors = {};
+      for (const tool of st.snap.tools || []) vendorColors[tool.id] = deps.vendorColor(tool.id);
+      const picked = pickVideoMimeType((type) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(type));
+      const exportSnap = prepareVideoSnapshot(st.snap, showCost);
+
+      clearTimeout(ui.videoDoneTimer);
+      clearTimeout(ui.videoErrorTimer);
+      st.videoExporting = true;
+      st.videoProgress = 0;
+      st.videoDone = false;
+      st.videoError = '';
+      drawBar();
+      syncVideoUi();
+
+      try {
+        const result = await deps.saveVideo({
+          snap: exportSnap,
+          ratio,
+          light,
+          hideNames: st.hideNames,
+          showCost,
+          locale: st.props?.locale || 'en',
+          currency: st.props?.currency || 'USD',
+          currencyRates: st.props?.currencyRates || null,
+          compactTokenUnits: st.props?.compactTokenUnits || 'western',
+          vendorColors,
+          displayFont: style.fontFamily,
+          textScale: parseFloat(style.getPropertyValue('--ui-text-scale')) || 1,
+          mimeType: picked.mimeType,
+          defaultName: `token-monitor-${st.snap.rangeId}-${ratio.replace(':', 'x')}.${picked.ext}`
+        });
+        st.videoExporting = false;
+        st.videoProgress = 0;
+        if (!result?.canceled) {
+          st.videoDone = true;
+          if (ui.videoStatus) {
+            ui.videoStatus.dataset.source = 'video';
+            ui.videoStatus.classList.add('is-spoken');
+            ui.videoStatus.textContent = t('dashboard.recap.saved');
+          }
+          ui.videoDoneTimer = window.setTimeout(() => {
+            st.videoDone = false;
+            syncVideoUi();
+          }, 2000);
+        }
+      } catch {
+        st.videoExporting = false;
+        st.videoProgress = 0;
+        st.videoDone = false;
+        st.videoError = t('dashboard.recap.exportVideoFailed');
+        ui.videoErrorTimer = window.setTimeout(() => {
+          st.videoError = '';
+          drawBar();
+          syncVideoUi();
+        }, 5000);
+      }
+      drawBar();
+      syncVideoUi();
+    }
+
+    function cancelVideoExport() {
+      if (!st.videoExporting) return;
+      void deps.cancelVideo?.();
+    }
+
     function drawBar() {
+      if (record) return;
       const { snap } = st;
       // A reveal or a second beat usually leaves every control untouched.
       const last = snap.hasData && st.index === snap.chapterIds.length - 1 && st.beat >= beats().length - 1;
+      const cardVisible = Boolean(ui.videoStatus?.isConnected);
       const prior = ui.controls;
-      if (prior?.snap === snap && prior.index === st.index && prior.playing === st.playing && prior.hideNames === st.hideNames && prior.last === last) return;
-      ui.controls = { snap, index: st.index, playing: st.playing, hideNames: st.hideNames, last };
+      if (prior?.snap === snap && prior.index === st.index && prior.playing === st.playing && prior.hideNames === st.hideNames && prior.last === last && prior.videoExporting === st.videoExporting && prior.videoError === st.videoError && prior.cardVisible === cardVisible) return;
+      ui.controls = { snap, index: st.index, playing: st.playing, hideNames: st.hideNames, last, videoExporting: st.videoExporting, videoError: st.videoError, cardVisible };
       const focused = /** @type {HTMLElement | null} */ (ui.bar.contains(document.activeElement) ? document.activeElement : null)?.dataset.key;
       const left = el('div', 'recap-bar-side');
       if (snap.availableRanges.length > 1) {
@@ -841,6 +1066,9 @@
       const track = el('nav', 'recap-track');
       track.setAttribute('aria-label', t('dashboard.recap.chapters'));
       const right = el('div', 'recap-bar-side is-end');
+      ui.barVideoBtn = null;
+      ui.barVideoPct = null;
+      ui.barVideoError = null;
       if (snap.hasData) {
         snap.chapterIds.forEach((/** @type {string} */ id, /** @type {number} */ i) => {
           const node = /** @type {HTMLButtonElement} */ (el('button', `recap-stop${i === st.index ? ' is-on' : ''}${i < st.index ? ' is-past' : ''}`));
@@ -850,6 +1078,25 @@
           node.addEventListener('click', () => { st.playing = false; if (i === st.index) show(); else go(i); });
           track.append(node);
         });
+        if (deps.saveVideo && !cardVisible) {
+          if (st.videoError) {
+            const barErr = el('span', 'recap-status recap-bar-status', st.videoError);
+            barErr.setAttribute('role', 'status');
+            ui.barVideoError = barErr;
+            right.append(barErr);
+          }
+          if (st.videoExporting) {
+            const videoSeg = el('div', 'seg');
+            const videoBtn = tool('stop', t('dashboard.recap.cancelVideo'), cancelVideoExport);
+            videoBtn.classList.add('is-recording-busy');
+            const pctNode = el('em', 'recap-tool-pct', `${Math.round(clamp(st.videoProgress) * 100)}%`);
+            videoBtn.append(pctNode);
+            ui.barVideoPct = pctNode;
+            ui.barVideoBtn = videoBtn;
+            videoSeg.append(videoBtn);
+            right.append(videoSeg);
+          }
+        }
         const seg = el('div', 'seg');
         const end = st.index === snap.chapterIds.length - 1;
         seg.append(
@@ -895,9 +1142,9 @@
       /**
        * A button that answers in its own place. Both words are laid out from the
        * start, so it is as wide as the longer one and nothing moves.
-       * @param {string} label @param {string} done @param {(dataUrl: string) => Promise<any>} send @param {string} [className]
+       * @param {string} label @param {string} done @param {(dataUrl: string) => Promise<any>} send @param {{ className?: string, iconOnly?: string }} [opts]
        */
-      const sender = (label, done, send, className) => {
+      const sender = (label, done, send, opts = {}) => {
         let timer = 0;
         const node = button('', async () => {
           clearTimeout(timer);
@@ -912,22 +1159,52 @@
             failed = true;
           }
           // Success shows in the button; the line beside it then only speaks to a screen reader.
+          status.dataset.source = 'png';
           status.classList.toggle('is-spoken', !failed);
           status.textContent = answer;
           if (failed || !answer) return;
           node.classList.add('is-done');
           timer = window.setTimeout(() => node.classList.remove('is-done'), 2000);
-        }, `recap-sender ${className || ''}`);
+        }, `recap-sender ${opts.className || ''}`);
+        if (opts.iconOnly) {
+          node.setAttribute('aria-label', t(label));
+          const idle = el('span', 'recap-icon-idle');
+          idle.append(icon(opts.iconOnly));
+          const after = el('span', 'recap-sent');
+          after.append(icon('check'));
+          node.append(idle, after, el('em', 'recap-hint', t(label)));
+          return node;
+        }
         const after = el('span', 'recap-sent');
         after.append(icon('check'), t(done));
         node.append(el('span', '', t(label)), after);
         return node;
       };
-      const row = actions(
-        sender('dashboard.recap.exportPng', 'dashboard.recap.saved', (dataUrl) => deps.saveImage({ dataUrl, defaultName: `token-monitor-${st.snap.rangeId}-${st.ratio.replace(':', 'x')}.png` }), 'is-primary'),
-        sender('dashboard.recap.copyPng', 'dashboard.recap.copied', (dataUrl) => deps.copyImage(dataUrl)),
-        status
+      /** @type {HTMLElement[]} */
+      const buttons = [
+        sender('dashboard.recap.exportPng', 'dashboard.recap.saved', (dataUrl) => deps.saveImage({ dataUrl, defaultName: `token-monitor-${st.snap.rangeId}-${st.ratio.replace(':', 'x')}.png` }), { className: 'is-primary' })
+      ];
+      ui.videoBtn = null;
+      ui.videoBtnLabel = null;
+      ui.videoStatus = status;
+      if (deps.saveVideo) {
+        const videoBtn = button('', () => {
+          if (st.videoExporting) cancelVideoExport();
+          else void triggerVideoExport({ ratio: st.ratio, light: cardLight(), showCost: st.cardCost });
+        }, 'recap-sender');
+        const videoLabel = el('span', '', t('dashboard.recap.exportVideo'));
+        const after = el('span', 'recap-sent');
+        after.append(icon('check'), t('dashboard.recap.saved'));
+        videoBtn.append(videoLabel, after);
+        ui.videoBtn = videoBtn;
+        ui.videoBtnLabel = videoLabel;
+        buttons.push(videoBtn);
+      }
+      buttons.push(
+        sender('dashboard.recap.copyPng', 'dashboard.recap.copied', (dataUrl) => deps.copyImage(dataUrl), { className: 'recap-icon-btn', iconOnly: 'copy' })
       );
+      const row = actions(...buttons, status);
+      syncVideoUi();
       const side = el('div', 'recap-export-side');
       side.append(picks, row);
       box.append(preview, side);
@@ -963,14 +1240,39 @@
     }
 
     // ---- data
-    function rebuild() {
+    /** @param {any} [was] */
+    function rebuild(was = st.props) {
       const props = st.props;
+      const prev = st.snap;
       st.fmt = story.createFormat({ locale: props.locale, formatTokens: deps.formatTokens, formatDuration: deps.formatDuration, formatMoney: deps.formatCost, formatMoneyInFull: deps.formatCostInFull, clientLabel: deps.clientLabel });
       const snap = model.buildRecapSnapshot(props.history, {
         todayKey: deps.getTodayKey(), rangeId: st.rangeId, sessions: props.sessions(), deviceNames: props.deviceNames, values: props.values, yearNotes: props.yearNotes, clientLabel: deps.clientLabel
       });
-      const at = st.snap?.hasData && snap.hasData && st.snap.rangeId === snap.rangeId ? snap.chapterIds.indexOf(chapter()) : -1;
+      const at = prev?.hasData && snap.hasData && prev.rangeId === snap.rangeId ? snap.chapterIds.indexOf(chapter()) : -1;
       const same = Boolean(st.field) && at >= 0 && !st.fromStart;
+      const sourceChanged = !was || was.sourceKey !== props.sourceKey || was.deviceId !== props.deviceId;
+      const lookChanged = Boolean(was) && was.lookKey !== props.lookKey;
+      const copyChanged = Boolean(was) && (was.locale !== props.locale || was.formatKey !== props.formatKey);
+      const keepField = !sourceChanged && sameField(prev, snap);
+      // Opening only depends on daily history, not sessions. When sessions arrive
+      // mid-opening, keep the in-flight worker or particle assembly untouched.
+      if (keepField && !st.fromStart && !lookChanged && at === 0) {
+        if (!st.field && ahead.opening) {
+          st.snap = snap;
+          st.weight = weigh(props);
+          return;
+        }
+        if (st.active && st.field && st.shape) {
+          ahead.clear();
+          st.snap = snap;
+          st.weight = weigh(props);
+          st.index = 0;
+          if (copyChanged) tell();
+          drawBar();
+          prepareNext();
+          return;
+        }
+      }
       ahead.clear();
       st.snap = snap;
       st.weight = weigh(props);
@@ -990,7 +1292,11 @@
       }
       if (!same) { st.seen.clear(); st.guess = null; }
       st.index = same ? at : 0;
-      const firstVisit = !st.field && chapter() === 'open';
+      const onOpen = chapter() === 'open';
+      // Returning to the opening cover, or rebuilding it while still gathering,
+      // replays the particle assembly instead of snapping straight to the digits.
+      const hold = same && (!onOpen || (st.active && stage.time >= OPEN_SETTLE_SECONDS));
+      const firstVisit = !st.field && onOpen;
       if (firstVisit) ahead.deal(snap);
       const { fontFamily } = getComputedStyle(ui.root);
       st.glyph = glyphPoints(snap.isYear ? snap.rangeId : '365', fontFamily);
@@ -998,9 +1304,14 @@
       if (st.fromStart) { st.fromStart = false; st.playing = true; }
       /** @param {any} [field] @param {any} [opening] */
       function start(field, opening) {
-        st.field = field || formations.dealParticles(snap);
-        stage.setField(st.field);
-        show({ hold: same, opening });
+        if (opening && st.snap !== snap) ahead.clear();
+        if (!keepField || !st.field) {
+          st.field = field || formations.dealParticles(st.snap);
+          stage.setField(st.field);
+        } else if (!hold) {
+          stage.clear();
+        }
+        show({ hold, opening });
         keepTime();
       }
       if (firstVisit) {
@@ -1074,7 +1385,7 @@
         stage.resize(window.innerWidth, window.innerHeight);
         const scope = !was || ['sourceKey', 'deviceId', 'locale', 'formatKey', 'namesKey', 'titlesKey'].some((k) => was[k] !== props[k]);
         // Every visit starts from the latest, names included.
-        if (scope || st.fromStart || !st.snap.hasData || !st.active || outgrown(weigh(props), st.weight) || (!st.field && props.lookKey !== was.lookKey)) rebuild();
+        if (scope || st.fromStart || !st.snap.hasData || !st.active || outgrown(weigh(props), st.weight) || (!st.field && props.lookKey !== was.lookKey)) rebuild(was);
         else if (props.lookKey !== was.lookKey) { readPalette(); show({ hold: true }); }
         if (st.still === reduceMotion()) return;
         // Motion can be turned off, or back on, while the story plays.
@@ -1089,13 +1400,41 @@
         st.rangeId = '';
         st.fromStart = true;
       },
+      /** Starts a precomputed snapshot directly for offscreen video recording. @param {any} snap @param {{ locale?: string }} [opts] */
+      startRecordedSnapshot(snap, opts = {}) {
+        st.props = { locale: opts.locale || 'en' };
+        st.fmt = story.createFormat({
+          locale: st.props.locale,
+          formatTokens: deps.formatTokens,
+          formatDuration: deps.formatDuration,
+          formatMoney: deps.formatCost,
+          formatMoneyInFull: deps.formatCostInFull,
+          clientLabel: deps.clientLabel
+        });
+        st.snap = snap;
+        st.index = 0;
+        st.beat = 0;
+        st.seen.clear();
+        st.guess = null;
+        st.hideNames = Boolean(record?.hideNames);
+        st.playing = true;
+        st.recordMaxProgress = 0;
+        if (snap.chapterIds?.[0] === 'clock') st.seen.add('clock');
+        stage.resize(window.innerWidth, window.innerHeight);
+        const { fontFamily } = getComputedStyle(ui.root);
+        st.glyph = glyphPoints(snap.isYear ? snap.rangeId : '365', fontFamily);
+        readPalette();
+        st.field = formations.dealParticles(st.snap);
+        stage.setField(st.field);
+        show();
+      },
       /** @param {boolean} on */
       setActive(on) {
         const was = st.active;
         st.active = on;
         if (on && !was) {
           st.lastTime = 0;
-          if (st.snap?.hasData && !st.field && !ahead.opening) rebuild();
+          if (!record && st.snap?.hasData && !st.field && !ahead.opening) rebuild();
         }
         if (on) measure();
         stage.setActive(on);
@@ -1106,5 +1445,5 @@
     };
   }
 
-  return { createRecapController, prime, legible, weigh, outgrown, nextBeat, createLookahead };
+  return { createRecapController, prime, legible, weigh, outgrown, sameField, nextBeat, createLookahead, listVideoMimeTypes, pickVideoMimeType, prepareVideoSnapshot, EXPORT_HOLD, FORMATION_WORKER_URL };
 });

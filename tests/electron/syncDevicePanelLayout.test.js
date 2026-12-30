@@ -280,7 +280,7 @@ function hubPairingFixture(loadPairingQr, mode = 'host') {
       documentElement: { classList: { toggle() {} } }, body: { classList: { toggle() {} } }
     },
     isRendererWindowHidden: () => false, syncPluginTrayDemand() {}, syncPluginLimitsDemand() {},
-    recapInvite: { putAside() {} },
+    recapInvite: { putAside() {} }, leaderboardView: null,
     loadPairingQr, renderIcloudStatus() {}, setHoverMarqueeText() {}, syncHubProfileControls() {},
     syncDevicePanelApi: panelApi, isSettingsSurfaceVisible: () => context.visiblyOpen && !context.state.floatingBubble.collapsed,
     t: (key, values) => values?.url ? `${key} ${values.url}` : key
