@@ -30,18 +30,18 @@ export function surgeBaseline(days, date) {
 
 const dailyTotals = merged => [...merged].map(([date, day]) => ({ date, tokens: dayTokens(day) }));
 
-// merged: Map(date -> day) for the loaded months. changed: dates this upload altered.
-// total: the account's lifetime tokens. rewritten: { before, after } tokens of days over a week old on known devices.
+// merged: Map(date -> day) for the loaded days. changed: dates this upload altered.
+// total: the account's lifetime tokens. rewritten: { before, after } tokens for changed device days over a week old that already had a record.
 export async function reviewReasons({ merged, changed, rewritten, today, total, missingMonths, readMonth }) {
   const reasons = [];
-  const history = dailyTotals(merged);
   // Only a possible surge needs more history. Fill gaps newest first, once per
   // month, until every candidate has enough more recent days to ignore the rest.
-  const candidates = history.filter(day => changed.has(day.date) && day.tokens > SURGE_TOKENS).map(day => day.date).sort();
-  for (const month of missingMonths.sort().reverse()) {
-    // If the first candidate after this month has 30 newer active days,
-    // every later candidate does too.
-    const next = candidates.find(date => date.slice(0, 7) > month);
+  const candidates = [...changed].filter(date => merged.has(date) && dayTokens(merged.get(date)) > SURGE_TOKENS).sort();
+  const history = candidates.length ? dailyTotals(merged) : [];
+  for (const month of candidates.length ? missingMonths.sort().reverse() : []) {
+    // A today-only replacement can still need the earlier days of this
+    // month. surgeBaseline ignores the stored copy of today itself.
+    const next = candidates.find(date => date.slice(0, 7) >= month);
     if (!next) continue;
     const newer = history.filter(day => day.tokens > 0 && day.date < next && day.date.slice(0, 7) > month);
     if (newer.length >= SURGE_WINDOW) continue;

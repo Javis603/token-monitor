@@ -6504,6 +6504,7 @@ input.tm-ui-input:focus,
 .device-kind-server { --device-kind-mask: url("icons/devices/server.svg"); }
 .device-kind-cloud { --device-kind-mask: url("icons/devices/cloud.svg"); }
 .device-kind-linux { --device-kind-mask: url("../../../assets/icons/os-linux.svg"); }
+.device-kind-fleet { --device-kind-mask: url("icons/devices/fleet.svg"); }
 /* Center the 24px click target on the text without increasing the row height. */
 .sync-device-icon-control { position: relative; flex: 0 0 36px; align-self: stretch; margin-left: auto; }
 .settings-panel .sync-device-icon-control .select-control-trigger {
@@ -8366,6 +8367,7 @@ button.live-rate-figure:is(:hover, :focus-visible) .live-rate-swap { opacity: 1;
 }
 /* Dashboard and plugin hints share their surface. Each host positions its
    own popover. With contentBlur, the source behind it supplies the blur. */
+.sm-tip,
 .tm-ui.tm-ui-tooltip,
 .dash-tooltip {
   padding: 8px 11px;
@@ -8382,10 +8384,10 @@ button.live-rate-figure:is(:hover, :focus-visible) .live-rate-swap { opacity: 1;
   backdrop-filter: blur(28px) saturate(125%);
   transition: opacity 130ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-html.native-high-contrast :is(.dash-tooltip, .tm-ui-tooltip) {
+html.native-high-contrast :is(.dash-tooltip, .tm-ui-tooltip, .sm-tip) {
   border-color: var(--line-strong);
 }
-:is(body.flat, html.native-reduced-transparency, html.native-material-opaque) :is(.dash-tooltip, .tm-ui-tooltip) {
+:is(body.flat, html.native-reduced-transparency, html.native-material-opaque) :is(.dash-tooltip, .tm-ui-tooltip, .sm-tip) {
   background: rgb(var(--glass-rgb)) !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
@@ -13068,10 +13070,11 @@ button[data-icon=""]::before { content: none; }
   border-bottom: 1px solid var(--row-divider);
 }
 .leaderboard-scopes { display: flex; margin-left: -7px; }
-.leaderboard-panel .leaderboard-scopes button { padding: 5px 8px; border-radius: 7px; color: var(--muted); font-size: 0.75rem; }
+.leaderboard-panel :is(.leaderboard-scopes, .leaderboard-actions) button { font-size: 0.75rem; }
+.leaderboard-panel .leaderboard-scopes button { padding: 5px 8px; border-radius: 7px; color: var(--muted); }
 .leaderboard-panel .leaderboard-scopes button:hover { color: var(--text); }
 .leaderboard-panel .leaderboard-scopes button[aria-pressed="true"] { background: rgba(var(--overlay-rgb), 0.08); color: var(--text); }
-.leaderboard-panel .leaderboard-sort { margin-right: -7px; font-size: 0.75rem; }
+.leaderboard-panel .leaderboard-sort { margin-right: -7px; }
 /* The rows scroll here, not under the tabs: the window is see-through, so nothing could cover them there. */
 .leaderboard-list {
   display: grid;
@@ -13283,6 +13286,12 @@ label.leaderboard-option > input { pointer-events: auto; }
   cursor: pointer;
 }
 .leaderboard-primary:hover { opacity: 0.9; }
+.leaderboard-primary .refresh-button-spinner { display: block; }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion="on"]) .leaderboard-primary .refresh-button-spinner::before {
+    animation: action-spinner-spin 900ms steps(8) infinite;
+  }
+}
 .leaderboard-primary:disabled,
 .leaderboard-retry:disabled { cursor: default; opacity: 0.5; }
 .leaderboard-join,
@@ -13311,6 +13320,8 @@ label.leaderboard-option > input { pointer-events: auto; }
 .slot-rename-button::before { content: ''; width: 12px; height: 12px; background: currentColor; mask: url("icons/actions/pencil-line.svg") center / contain no-repeat; }
 .slot-rename-button:hover { color: var(--text); background: rgba(var(--overlay-rgb), .06); }
 .slot-rename-button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* Keep the menu in its own track when a row has no status to show. */
+.slot-row > .slot-actions { grid-column: 4; }
 .slot-status { min-width: 0; max-width: 150px; overflow: hidden; text-overflow: ellipsis; font-size: .6875rem; color: var(--muted); text-align: right; white-space: nowrap; }
 .slot-connected { color: var(--success); }
 .slot-status::before { content: ''; display: inline-block; width: 12px; height: 12px; margin-inline-end: 4px; vertical-align: -2px; background: currentColor; mask: var(--slot-status-icon) center / contain no-repeat; }

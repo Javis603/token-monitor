@@ -1,11 +1,16 @@
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import leaderboardModel from '../../shared/leaderboardModel.js';
+import leaderboardRead from '../../shared/leaderboardRead.js';
 import { signIn } from './login.mts';
+import { cancelledUpload, createDesktopSession } from './session.mts';
 import { UNSURE, allTimeTypes, buildDay, deviceSource, markSent, markUnsure, modelUsage, planUpload } from './payload.mts';
 import type { AllTime, HistoryDay, PublicModel, Sent } from './payload.mts';
 
 const { resolveModelKey } = leaderboardModel;
 
 const DEFAULT_INTERVAL_S = 300;
+// Batch background changes within the 30-minute live activity window.
+const BACKGROUND_MS = 25 * 60_000;
 const MIN_SPACING_MS = 61_000;
 /** Seconds between uploads a person can choose. 0 follows the service. */
 const PACES = [0, 3600, 6 * 3600, 24 * 3600];
@@ -15,6 +20,7 @@ const RETRY_BASE_MS = 60_000;
 const RETRY_MAX_MS = 6 * 60 * 60_000;
 const MODEL_NAMES_MS = 24 * 60 * 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
+const PUBLIC_PAGE_MS = 60_000;
 /** How far a matched model's price may be from what the App charged. */
 const PRICE_TOLERANCE = 0.25;
 
@@ -54,6 +60,7 @@ type PriceMatch = {
 export type ServiceOptions = {
   url: string;
   fetch: typeof fetch;
+  socketDirect?: () => Promise<boolean>;
   openExternal: (url: string) => Promise<unknown> | void;
   language: () => string;
   credentials: { read: () => string; write: (key: string) => void; remove: () => void };
@@ -70,7 +77,8 @@ export type ServiceOptions = {
 };
 
 export type BoardQuery = {
-  period: string; sort: string; scope?: string; offset?: number; refresh?: boolean; following?: number[];
+  period: string; sort: string; scope?: string; offset?: number; limit?: number; refresh?: boolean; includeRank?: boolean; following?: number[];
+  background?: boolean;
 };
 export type JoinChoice = { offered: { source: string; local: boolean }[]; excluded?: string[] };
 
@@ -93,6 +101,7 @@ export function createLeaderboardService(options: ServiceOptions) {
   let joining: AbortController | null = null;
   let account: Account | null = null;
   let error = '';
+  let viewing = false;
   let dirty = true;
   let failures = 0;
   let nextAt = 0;
@@ -105,23 +114,54 @@ export function createLeaderboardService(options: ServiceOptions) {
   let stopped = false;
   // The other devices that upload for themselves. The service ignores what this one sends for them.
   let signedIn: string[] = [];
+  let lastRelayCheck = 0;
+  let handoffPending = false;
+  let accountCheckPending = false;
   // An explicitly excluded device can drop out of sync before the next join attempt.
   const previewedRemotes = new Set<string>();
   // Changes with every join and leave, so an answer meant for an earlier one is dropped.
   let session = 0;
+  const desktop = options.socketDirect && createDesktopSession(url, options.socketDirect);
+  const replan = Symbol('upload choices changed');
+  // Share only identical board reads waiting for dispatch in this event-loop turn.
+  // Never join a read that may have captured a pre-removal publication.
+  const queuedBoards = new Map<string, Promise<any>>();
+  // The widget and Dashboard often open in succession. Keep just the most
+  // recent public first page, neighbourhood and replay selection in memory.
+  let reusable = new Map<string, { key: string; page: any; sent: number; expires: number }>();
+  // A later page or an unranked reply can expose a publication before the edge cache expires.
+  let latestVersion = 0;
   let models: { at: number; names: Map<string, string>; keys: Map<string, string> } = { at: 0, names: new Map(), keys: new Map() };
 
-  async function call(path: string, { method = 'GET', body, authorized = true, statusOnly = false }: {
-    method?: string; body?: object; authorized?: boolean; statusOnly?: boolean
+  async function call(path: string, { method = 'GET', body, authorized = true, statusOnly = false, signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS), socketRead }: {
+    method?: string; body?: object; authorized?: boolean; statusOnly?: boolean; signal?: AbortSignal; socketRead?: boolean
   } = {}): Promise<any> {
-    const response = await options.fetch(url + path, {
+    const serialized = body ? JSON.stringify(body) : undefined;
+    let reply;
+    const connection = key && member && !member.paused && !stopped ? desktop : undefined;
+    if (connection && socketRead) {
+      const owner = key;
+      reply = await connection.request(key, path, signal, () => owner === key && !member?.paused && !stopped);
+      if (stopped || signal.aborted) throw new Error('Leaderboard read cancelled');
+    } else if (connection && member && ((path === '/v1/me' && method === 'GET') || (path === '/v1/usage' && method === 'POST'))) {
+      // A handoff or change of sharing choices can happen during the handshake.
+      // Check again just before sending on either transport.
+      const owner = key;
+      const { source, excluded } = member;
+      const others = signedIn;
+      const current = () => key === owner && !stopped && !signal.aborted && (!body || (
+        member?.source === source && !member.paused && member.excluded === excluded && signedIn === others && !accountCheckPending));
+      reply = await connection.request(key, serialized ? 'usage ' + serialized : 'me', signal, current);
+      if (!reply && !current()) throw replan;
+    }
+    const response = reply ?? await options.fetch(url + path, {
       // This process decides when to read again; a copy kept by Chromium would mix two builds of the board.
-      method, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      method, cache: 'no-store', redirect: 'error', signal,
       headers: {
         ...(authorized ? { authorization: `Bearer ${key}` } : {}),
         ...(body ? { 'content-type': 'application/json' } : {})
       },
-      ...(body ? { body: JSON.stringify(body) } : {})
+      ...(serialized ? { body: serialized } : {})
     });
     if (response.ok) {
       // A committed change can be acknowledged even if its unused body is interrupted.
@@ -132,6 +172,7 @@ export function createLeaderboardService(options: ServiceOptions) {
       const payload = await response.json();
       if (payload?.version !== undefined) {
         payload.cache = { control: response.headers.get('cache-control'), age: response.headers.get('age') };
+        if (payload.version > latestVersion) latestVersion = payload.version;
       }
       return payload;
     }
@@ -193,6 +234,8 @@ export function createLeaderboardService(options: ServiceOptions) {
   }
 
   function forget() {
+    desktop?.disconnect();
+    reusable = new Map();
     key = '';
     account = null;
     signedIn = [];
@@ -200,13 +243,18 @@ export function createLeaderboardService(options: ServiceOptions) {
     try { credentials.remove(); } catch (error) { console.error('Removing the leaderboard key failed:', error); }
   }
 
-  /** When the pace this person chose allows the next upload. */
-  const paceAt = () => (member?.every && !pressing ? member.lastUploadAt + member.every * 1000 : 0);
+  // Recompute on visibility changes without moving the service or retry deadline.
+  function paceAt() {
+    if (!member || pressing) return 0;
+    const chosen = member.every ? member.lastUploadAt + member.every * 1000 : 0;
+    if (viewing || failures || handoffPending) return chosen;
+    return Math.max(chosen, Math.max(member.lastUploadAt, lastRelayCheck) + BACKGROUND_MS);
+  }
 
   function schedule() {
     clearTimer(timer);
     timer = null;
-    if (stopped || !key || !member || member.paused || !dirty) return;
+    if (stopped || !key || !member || member.paused || (!dirty && !accountCheckPending)) return;
     timer = setTimer(upload, Math.max(0, nextAt - now(), paceAt() - now()));
   }
 
@@ -235,7 +283,9 @@ export function createLeaderboardService(options: ServiceOptions) {
     try {
       await followDeviceId();
       const rows = await devices();
+      if (stopped) return;
       const publicModel = await publicModels(rows);
+      if (stopped) return;
       const plan = planUpload({
         devices: rows.filter(({ source, local }) => !signedIn.includes(source) && (local || !current.excluded.includes(source))),
         sent: current.sent, publicModel
@@ -246,8 +296,11 @@ export function createLeaderboardService(options: ServiceOptions) {
         pressing ||= wasPressing;
         return;
       }
+      // This plan accounts for every handoff known before dispatch. A sign-out
+      // discovered while awaiting the reply must still wake the next upload.
+      handoffPending = false;
       let waitMs = DEFAULT_INTERVAL_S * 1000;
-      if (plan.sources.length) {
+      if (plan.sources.length && !accountCheckPending) {
         // If the response is lost, retry even when a day reverts to its previous figures.
         member = { ...current, sent: markSent(current.sent, plan.batch.map(change => ({ ...change, hash: UNSURE }))) };
         options.writeState(member);
@@ -272,11 +325,25 @@ export function createLeaderboardService(options: ServiceOptions) {
           pressing = true;
           waitMs = MIN_SPACING_MS;
         }
-      } else if (signedIn.length) {
+      } else if (signedIn.length || accountCheckPending) {
+        // A conflicting answer may have excluded a device. Defer any upload
+        // until we have checked, even if the last self-uploader signed out.
+        if (plan.sources.length) {
+          dirty = true;
+          handoffPending = true;
+          pressing ||= wasPressing;
+        }
+        // Early opens can check for new usage many times in one interval.
+        // Keep one check pending in case another device signed out meanwhile.
+        const checkDevicesAt = Math.max(current.lastUploadAt, lastRelayCheck) + DEFAULT_INTERVAL_S * 1000;
+        if (now() < checkDevicesAt) {
+          dirty = true;
+          nextAt = checkDevicesAt;
+          return;
+        }
         // The change can be from a device that has signed out since and needs this one again.
-        const me = await call('/v1/me');
+        await readAccount(true);
         if (session !== startedIn) return;
-        if (member?.excluded === current.excluded) followDevices(me);
       }
       failures = 0;
       error = '';
@@ -286,6 +353,13 @@ export function createLeaderboardService(options: ServiceOptions) {
       if (session !== startedIn) return;
       dirty = true;
       pressing ||= wasPressing;
+      if (cause === replan) return;
+      if (cause === cancelledUpload) {
+        // Local pause or proxy change. Keep the batch unconfirmed and respect
+        // the normal minimum spacing without reporting a server outage.
+        nextAt = now() + MIN_SPACING_MS;
+        return;
+      }
       if (failure.status === 401) {
         forget();
         error = 'signed_out';
@@ -326,6 +400,7 @@ export function createLeaderboardService(options: ServiceOptions) {
     const { excluded, sent } = member as Membership;
     const moved = [...excluded, ...leftOut].filter(id => excluded.includes(id) !== leftOut.includes(id));
     const signedOut = signedIn.some(source => !others.includes(source));
+    handoffPending ||= signedOut;
     // Stays the same list while nothing changed, so an upload on its way can tell.
     if (signedOut || others.length !== signedIn.length) signedIn = others;
     const stale = [...moved, ...others];
@@ -339,19 +414,40 @@ export function createLeaderboardService(options: ServiceOptions) {
     schedule();
   }
 
+  async function readAccount(relayCheck = false) {
+    const startedIn = session;
+    const excluded = member?.excluded;
+    const current = () => session === startedIn && member && member.excluded === excluded;
+    let others = signedIn;
+    let me = await call('/v1/me');
+    // Never undo a local choice. If ownership changed during the read, ask
+    // once more instead of guessing which snapshot is newer.
+    if (current() && signedIn !== others) {
+      // If the reread fails, the regular timer still needs to verify ownership.
+      accountCheckPending = true;
+      others = signedIn;
+      me = await call('/v1/me');
+    }
+    if (!current()) return me;
+    accountCheckPending = signedIn !== others;
+    if (!accountCheckPending) {
+      if (relayCheck) lastRelayCheck = now();
+      followDevices(me);
+    }
+    return me;
+  }
+
   async function refreshAccount() {
     if (!key || !member) return status();
     const startedIn = session;
     try {
       await followDeviceId();
-      const excluded = member?.excluded;
-      const me = await call('/v1/me');
+      if (session !== startedIn) return status();
+      const me = await readAccount();
       if (session !== startedIn) return status();
       // An upload that failed keeps its message until one works.
       if (!failures) error = '';
       account = { status: me.status, reasons: me.reasons, showLive: me.showLive };
-      // Another device may have left one out. An answer from before a choice made here is too old.
-      if (member?.excluded === excluded) followDevices(me);
       if (member && (me.login !== member.login || me.name !== member.name)) {
         member = { ...member, login: me.login, name: me.name };
         options.writeState(member);
@@ -364,6 +460,7 @@ export function createLeaderboardService(options: ServiceOptions) {
         error = 'signed_out';
       } else error = failure.code || 'unavailable';
     }
+    if (accountCheckPending) schedule();
     onChange();
     return status();
   }
@@ -371,6 +468,12 @@ export function createLeaderboardService(options: ServiceOptions) {
   return {
     status,
     refreshAccount,
+
+    setViewing(visible: boolean) {
+      if (viewing === visible) return;
+      viewing = visible;
+      schedule();
+    },
 
     /** Usage changed somewhere. Uploads now when the interval allows, else later. */
     usageChanged() {
@@ -381,7 +484,7 @@ export function createLeaderboardService(options: ServiceOptions) {
 
     /** The person is about to look at the board, so do not make them wait. */
     async uploadSoon() {
-      if (!member || member.paused || member.every || failures || stretched) return;
+      if (!viewing || !member || member.paused || member.every || failures || stretched) return;
       nextAt = Math.min(nextAt, member.lastUploadAt + MIN_SPACING_MS);
       dirty = true;
       if (nextAt <= now()) await upload();
@@ -393,19 +496,66 @@ export function createLeaderboardService(options: ServiceOptions) {
       schedule();
     },
 
+    disconnect() { desktop?.disconnect(); },
+
     stop() {
       stopped = true;
+      desktop?.disconnect();
       joining?.abort();
       clearTimer(timer);
     },
 
     /** One public list. The view requests neighbours only if it needs them. */
-    async board({ period, sort, scope = 'all', offset = 0, refresh = false, following = [] }: BoardQuery) {
+    async board({ period, sort, scope = 'all', offset = 0, limit, refresh = false, includeRank = false, following = [], background = false }: BoardQuery) {
       const base = { period: String(period), sort: String(sort), ...(refresh ? { refresh: '1' } : {}) };
-      const read = (path: string, query: Record<string, string>) => {
+      const read = (path: string, query: Record<string, string>, extras = '') => {
         const address = `${path}?${new URLSearchParams({ ...base, ...query })}`;
-        return call(address, { authorized: false });
+        const pageKey = session + ':' + address;
+        const request = pageKey + extras;
+        const slot = query.replay ? 'replay' : query.near ? 'near'
+          : query.offset === '0' && limit !== 100 ? 'home' : '';
+        // Drop in-flight fills too. A read predating a refresh must not refill the new cache.
+        if (refresh) reusable = new Map();
+        const pages = reusable;
+        const held = slot && pages.get(slot);
+        const sent = now();
+        if (held && held.key === pageKey && (!extras || held.page.around?.id === status().id)
+          && held.page.version === latestVersion && sent >= held.sent && sent < held.expires) {
+          // Pass on the original lifetime, including the first request's transit time.
+          const { cache } = held.page;
+          const age = Number(cache.age) + Math.ceil((sent - held.sent) / 1000);
+          return Promise.resolve({ ...held.page, cache: { ...cache, age: String(age) } });
+        }
+        // Keep the ordinary first page shareable, including a plain retry after a failed bundle.
+        const get = async (url: string, signal: AbortSignal) => {
+          const shared = query.offset === '0' && !refresh && url === address;
+          // A timer or a pin lookup after paint can reuse an idle upload connection.
+          const page = await call(url, { authorized: false, signal, socketRead: background && !shared });
+          if (!shared || !desktop || (page.version ?? 0) >= latestVersion) return page;
+          const fresh = await call(url + '&refresh=1', { authorized: false, signal });
+          if ((fresh.version ?? 0) < latestVersion) throw new Error('Older leaderboard version');
+          return fresh;
+        };
+        const queued = queuedBoards.get(request);
+        if (queued) return queued;
+        const work = nextTurn().then(async () => {
+          queuedBoards.delete(request);
+          const page = await leaderboardRead.readBoard(address, extras, AbortSignal.timeout(REQUEST_TIMEOUT_MS), get);
+          if (slot && !refresh && page?.version === latestVersion && Number.isSafeInteger(page.builtAt) && Array.isArray(page.rows)) {
+            // Only the Worker's public ranking policy is eligible. Unknown policies bypass this cache.
+            const lifetime = page.cache?.control?.match(/^public,\s*max-age=(\d+)(?:,\s*stale-if-error=0)?$/i);
+            const age = Number(page.cache?.age);
+            if (lifetime && age >= 0) {
+              const expires = Math.min(Math.min(page.builtAt, sent) + PUBLIC_PAGE_MS, sent + (Number(lifetime[1]) - age) * 1000);
+              if (expires > now()) pages.set(slot, { key: pageKey, page, sent, expires });
+            }
+          }
+          return page;
+        });
+        queuedBoards.set(request, work);
+        return work;
       };
+      if (scope === 'replay') return read('/v1/people', { ids: following.join(','), replay: '1' });
       if (scope === 'following') return read('/v1/people', { ids: following.join(',') });
       if (scope === 'near') {
         const id = key && status().id;
@@ -413,19 +563,28 @@ export function createLeaderboardService(options: ServiceOptions) {
         return read('/v1/board', { near: String(id) }).catch(error => {
           const { publication } = error;
           if (error.status === 404 && Number.isSafeInteger(publication?.version) && publication.version >= 0) {
+            latestVersion = Math.max(latestVersion, publication.version);
             return { ...publication, rows: [] };
           }
           throw error;
         });
       }
-      return read('/v1/board', { offset: String(offset) });
+      const id = includeRank && key && status().id;
+      const extras = (id ? `&around=${id}` : '') + (limit === 100 ? '&limit=100' : '');
+      return read('/v1/board', { offset: String(offset) }, extras);
     },
 
-    person: (id: number, refresh = false) => call(`/v1/profiles/${id}${refresh ? '?refresh=1' : ''}`, { authorized: false }),
+    person(id: number, refresh = false) {
+      const path = `/v1/profiles/${id}${refresh ? '?refresh=1' : ''}`;
+      return call(path, { authorized: false });
+    },
 
     /** Exactly what joining would send for each device, for the person to check first. */
     async preview() {
       const rows = await devices();
+      // Every sign-in shares this computer. Only signed-in members can
+      // manage other devices while its local history is still loading.
+      if (!(key && member) && !rows.some(row => row.local)) return [];
       const publicModel = await publicModels(rows);
       const { names } = models;
       return rows.map(({ source, local, name, days, period }) => {
@@ -463,7 +622,7 @@ export function createLeaderboardService(options: ServiceOptions) {
       onChange();
       const checkDevices = async () => {
         const current = await devices();
-        if (source !== deviceSource(options.localDeviceId()) || current.length !== shown.size
+        if (shown.get(source) !== true || source !== deviceSource(options.localDeviceId()) || current.length !== shown.size
           || current.some(row => shown.get(row.source) !== row.local)
           || excluded.some(id => id === source || (!shown.has(id) && !previewedRemotes.has(id)))) {
           throw Object.assign(new Error('Leaderboard devices changed'), { code: 'devices_changed' });
@@ -483,9 +642,13 @@ export function createLeaderboardService(options: ServiceOptions) {
         if (key) credentials.remove();
         options.writeState(joinedAs);
         credentials.write(next);
+        desktop?.disconnect();
         session += 1;
         key = next;
         member = joinedAs;
+        lastRelayCheck = 0;
+        handoffPending = false;
+        accountCheckPending = false;
         previewedRemotes.clear();
         failures = 0;
         nextAt = 0;
@@ -515,6 +678,7 @@ export function createLeaderboardService(options: ServiceOptions) {
 
     setPaused(paused: boolean) {
       if (!member) return status();
+      if (paused) desktop?.disconnect();
       member = { ...member, paused };
       options.writeState(member);
       dirty = true;

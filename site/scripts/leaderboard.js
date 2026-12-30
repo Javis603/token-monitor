@@ -8,6 +8,7 @@ import view from "../../src/electron/renderer/leaderboardView.js";
 import catalog from "../../src/shared/clientCatalog.js";
 import compactTokens from "../../src/shared/compactTokens.js";
 import githubProfileUrl from "../../src/shared/githubProfileUrl.js";
+import leaderboardRead from "../../src/shared/leaderboardRead.js";
 import currency from "../../src/shared/currency.js";
 import vendors from "../../src/shared/vendorPresentation.js";
 import { addressOf, pinProfile, profileLogin, validId } from "./leaderboardAddress.js";
@@ -185,7 +186,7 @@ const everyTool = () => ({ ...state, view: "tools" });
 const hasTrend = () => state.view === "people" && view.hasRankTrend(state.period);
 const placeKey = (of = state, id = me()) => `${of.period}|${of.sort}|${id}`;
 
-async function fetchList({ view, period, sort, scope }, offset, refresh, signal, id) {
+async function fetchList({ view, period, sort, scope }, offset, refresh, signal, id, includeRank, includeTools, limit) {
   const fresh = refresh ? "&refresh=1" : "";
   if (view !== "people") return { ...await get(`/v1/${view}?period=${period}${fresh}`, signal), done: true };
   const place = `period=${period}&sort=${sort}${fresh}`;
@@ -195,7 +196,9 @@ async function fetchList({ view, period, sort, scope }, offset, refresh, signal,
     return { ...board, done: true };
   }
   if (scope === "near") return { ...await fetchNearby({ period, sort }, id, { refresh, full: true, signal }), done: true };
-  const board = await get(`/v1/board?${place}&offset=${offset}`, signal);
+  const around = includeRank && id ? `&around=${id}` : "";
+  const extras = around + (includeTools ? "&tools=1" : "") + (limit ? `&limit=${limit}` : "");
+  const board = await leaderboardRead.readBoard(`/v1/board?${place}&offset=${offset}`, extras, signal, get);
   // Counted in places, because someone who just left the ranking is missing from the rows.
   const end = offset + PAGE_SIZE;
   return { ...board, end, done: end >= board.people };
@@ -264,6 +267,7 @@ async function loadList({ more = false, of = state, force = false } = {}) {
     return;
   }
   const entry = held || { rows: null };
+  const reusedTotals = key === listKey() && scopeTotals();
   const previousVersion = entry.version;
   lists.set(key, Object.assign(entry, { loading: more ? "more" : true, failed: false }));
   try {
@@ -271,10 +275,21 @@ async function loadList({ more = false, of = state, force = false } = {}) {
     // The original read and its one retry share a deadline.
     const signal = listDeadline();
     const startedAt = Date.now();
-    const { board: next, refreshed } = await view.readBoardPage(entry, { more, force, offsets: needed, visible: offsets },
-      (offset, refresh) => fetchList(of, offset, refresh, signal, id));
+    const toolsKey = listKey({ ...of, view: "tools" });
+    const tools = lists.get(toolsKey);
+    const includeTools = offsets && !more && !fresh && !tools?.loading && (!tools?.rows || startedAt - tools.at >= MIX_FRESH_MS);
+    if (includeTools) entry.loading = "withTools";
+    const { board: next, refreshed } = await view.readBoardPage(entry, { more, force, offsets: needed, visible: offsets, reader: needsRank() ? id : 0 },
+      (offset, refresh, includeRank, limit) => fetchList(of, offset, refresh, signal, id, includeRank && !fresh && needsRank(), includeTools && offset === needed?.[0], limit));
     force = refreshed;
     if (lists.get(key) !== entry) return;
+    const mix = next.toolMix;
+    if (next !== entry && includeTools && mix?.builtAt && lists.get(toolsKey) === tools && !tools?.loading && mix.builtAt >= (tools?.builtAt ?? 0)) {
+      // Tools publish separately. Map their age at the edge onto the reader's clock.
+      const builtAt = next.servedAt ? startedAt - (next.servedAt - mix.builtAt) - Number(next.cache?.age || 0) * 1000 : mix.builtAt;
+      const at = view.boardFreshFrom({ builtAt }, startedAt, MIX_FRESH_MS);
+      lists.set(toolsKey, { ...mix, at, done: true });
+    }
     if (!more || previousVersion !== next.version) {
       entry.at = next.at ?? view.boardFreshFrom(next, startedAt, freshMs);
       if (of.view === "people") {
@@ -286,15 +301,23 @@ async function loadList({ more = false, of = state, force = false } = {}) {
     }
     // A retired list can still hold an empty page map. Only All is paginated.
     if (!offsets) delete entry.pages;
-    Object.assign(entry, next);
+    // A refresh can omit a neighbourhood or return a rank miss without totals.
+    Object.assign(entry, next, { around: next.around, tokens: next.tokens, cost: next.cost });
     if (entry.pages && entry.pages.size * PAGE_SIZE < entry.end) checkViewport();
   } catch {
     if (lists.get(key) !== entry) return;
     if (of.view === "people" && entry.version > previousVersion) updateSiblings(of, entry.version);
     entry.failed = more && view.hasRanking(entry) ? "more" : "refresh";
   }
+  // Older Workers may omit the requested totals. The usual freshness check
+  // also handles a failed ranking read without fetching fresh totals twice.
+  if (entry.loading === "withTools" && !document.hidden && !state.user && key === listKey(everyone())) {
+    void loadList({ of: everyTool() });
+  }
   entry.loading = false;
   if (key === listKey()) {
+    // Only the read that replaced the totals knows whether All is needed.
+    if (reusedTotals && !document.hidden && !state.user && !scopeTotals()) void loadList({ of: everyone() });
     // A personal lookup must never delay publishing a removal or observing the next page.
     if (!entry.failed && needsRank()) void findMe(entry, force);
     paintRows();
@@ -443,11 +466,25 @@ const { resume: resumeBoard, schedule: scheduleRefresh, stop: stopRefresh, check
   else refreshBoard();
 }, fillVisible);
 
+// Nearby and Following also carry the totals for the entire publication.
+// Never use their rows as an All page.
+function scopeTotals() {
+  if (state.view !== "people" || state.scope === "all") return;
+  const list = lists.get(listKey());
+  if (view.hasRanking(list) && !list.failed && list.version != null
+    && list.people != null && list.tokens != null && list.cost != null) return list;
+}
+
 function refreshBoard() {
   if (state.user || document.hidden) return stopRefresh();
   scheduleRefresh();
+  const key = listKey();
+  const reuse = scopeTotals();
   void loadList();
-  for (const of of [everyone(), everyTool()]) if (listKey(of) !== listKey()) void loadList({ of });
+  if (!reuse && key !== listKey(everyone())) void loadList({ of: everyone() });
+  if (key !== listKey(everyTool()) && lists.get(listKey(everyone()))?.loading !== "withTools") {
+    void loadList({ of: everyTool() });
+  }
 }
 
 function rememberNearby(of, id, mine) {
@@ -512,7 +549,7 @@ function paintHead() {
   const shown = isPeople && byId("lbRows").querySelector(".lb-row");
   const trends = shown ? !shown.matches(".is-plain") : hasTrend();
   head.className = `lb-row lb-head${trends ? "" : " is-plain"}`;
-  put(head, h("span"), trends ? h("span") : null, h("span", {}, isPeople ? say("members") : app(`leaderboard.${state.view}`)),
+  put(head, h("span"), h("span", {}, isPeople ? say("members") : app(`leaderboard.${state.view}`)),
     trends ? h("span", { class: "lb-trend" }, app("leaderboard.rankTrend")) : null, h("span", { class: "lb-mix" }, say(isPeople ? "mix" : "people")),
     ...SORTS.map(id => (isPeople
       ? button(figureClass(id), app(`leaderboard.sort.${id}`), () => { if (state.sort !== id) go({ sort: id }); }, { "data-id": id, "aria-label": `${app("leaderboard.sort")}: ${app(`leaderboard.sort.${id}`)}`, "aria-pressed": String(state.sort === id) })
@@ -526,7 +563,7 @@ function personRow(row, note = `@${row.login}`) {
   const mix = h("span", { class: "lb-mix" }, row.tools.map(tool => h("i", { style: { "flex-grow": tool.tokens, "--c": toolColor(tool.name) } })));
   mix.dataset.tip = row.tools.map(tool => `${toolName(tool.name)}\t${tokens(tool.tokens)}`).join("\n");
   return h("a", { class: `lb-row${hasTrend() ? "" : " is-plain"}${isMe(row) ? " is-me" : ""}`, href: addressOf({ ...state, user: row.id, login: row.login }), "data-person": row.id, style: { "--c": toolColor(row.tools[0]?.name) } },
-    h("span", { class: `lb-rank${row.rank <= 3 ? ` is-top-${row.rank}` : ""}` }, count(row.rank)), hasTrend() ? move(row.move) : null,
+    h("span", { class: `lb-rank${row.rank <= 3 ? ` is-top-${row.rank}` : ""}` }, count(row.rank)),
     h("span", { class: "lb-who" }, avatar(row, 36), h("span", {}, h("b", {}, nameOf(row), liveNote(row)), h("small", {}, note))),
     hasTrend() ? rankChart(row.trend || [], 130, 24) : null, mix, SORTS.map(id => figure(row, id)));
 }
@@ -547,7 +584,7 @@ const ghost = (kind = "", width = null) => h("i", { class: `lb-ghost ${kind}`, s
 function ghostRows(length = 12, taken = 0) {
   const isPeople = state.view === "people";
   return Array.from({ length }, (_, index) => h("div", { class: `lb-row is-pending${hasTrend() ? "" : " is-plain"}`, "aria-hidden": "true", style: { opacity: 1 - index / (length + 1) } },
-    h("span", { class: "lb-rank" }, taken === null ? "—" : String(taken + index + 1)), hasTrend() ? move(0) : null,
+    h("span", { class: "lb-rank" }, taken === null ? "—" : String(taken + index + 1)),
     h("span", { class: "lb-who" }, ghost("is-face"), ghost("", "46%")), hasTrend() ? h("span", { class: "lb-trend" }, ghost()) : null, h("span", { class: "lb-mix" }, ghost()),
     ...SORTS.map(id => h("span", { class: figureClass(id) }, ghost("is-end")))));
 }
@@ -557,7 +594,7 @@ const unavailable = (retry) => h("div", { class: "lb-empty" }, h("p", {}, app("l
 /** What everyone used in this period. The last totals stay until the next ones arrive. */
 function paintTotals() {
   paintTools();
-  const ranking = lists.get(listKey(everyone()));
+  const ranking = scopeTotals() || lists.get(listKey(everyone()));
   if (ranking?.rows && !view.hasRanking(ranking)) return;
   const holder = byId("lbTotals");
   holder.classList.toggle("is-loading", !ranking?.rows && !ranking?.failed);
@@ -598,8 +635,42 @@ let ownObserver;
 /** Rows already on the page stay there; only a new list replaces them. */
 let painted = { key: "", rows: 0, at: 0 };
 
+let replay;
+function paintReplay(list) {
+  const launch = byId("lbReplay");
+  const key = `${listKey()}|${locale()}|${me()}`;
+  const selected = hasTrend() ? view.replayRows(list?.rows ?? []) : [];
+  launch.hidden = !selected.length;
+  if (replay && (launch.hidden || replay.key !== key)) {
+    replay.close();
+    replay = null;
+  }
+  if (state.user) replay?.pause();
+  launch.textContent = app("leaderboard.replay");
+  launch.setAttribute("aria-expanded", String(Boolean(replay)));
+  launch.onclick = () => {
+    if (replay) {
+      replay.close();
+      replay = null;
+    } else {
+      const { period, sort } = state;
+      const player = view.openReplay(byId("lbReplayHost"), selected.map(row => row.id), sort,
+        (ids, metric) => get(`/v1/people?period=${period}&sort=${metric}&ids=${ids.join(",")}&replay=1`, listDeadline()),
+        app, person => personRow({ ...selected.find(row => row.id === person.id), ...person }), tokens, cost, {
+          beforeReveal() {
+            const focused = document.activeElement;
+            if (byId("lbHead").contains(focused) || byId("lbRows").contains(focused)) launch.focus({ preventScroll: true });
+          }
+        });
+      replay = { key, ...player };
+    }
+    launch.setAttribute("aria-expanded", String(Boolean(replay)));
+  };
+}
+
 function paintRows() {
   const list = lists.get(listKey());
+  paintReplay(list);
   const holder = byId("lbRows");
   moreObserver?.disconnect();
   ownObserver?.disconnect();
