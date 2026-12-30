@@ -84,6 +84,8 @@ test('agent once waits for the initial Amp import before uploading usage', { tim
     onRuntime: instance => { runtime = instance; },
     usageOptions: {
       clients: 'amp', deviceId: 'amp-once', allTimeSince: '2020-01-01', historyEnabled: false,
+      // As the one-shot agent does: the anchor lives in the real data folder, shared with the desktop app.
+      anchorPersistenceEnabled: false,
       async runAmpSync() {
         started.resolve();
         await release.promise;
@@ -292,4 +294,39 @@ test('headless runtime observes status with usage scans without a local activity
   assert.equal(configured.usageOptions.sessionActivityPolling, false);
   assert.equal(configured.usageOptions.clients, 'claude,codex');
   runtime.stop();
+});
+
+test('agent once waits for slow WSL usage before delivering its only snapshot', { timeout: 15000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const started = deferred(), release = deferred();
+  const delivered = [];
+  const agent = runAgentOnce({
+    envelope: { deviceId: 'wsl-once' },
+    usageOptions: {
+      clients: 'gemini', deviceId: 'wsl-once', allTimeSince: '2020-01-01', historyEnabled: false,
+      anchorPersistenceEnabled: false, wslScanEnabled: true, probeWslState: () => 'ok',
+      runTokscale: async () => ({ entries: [] }),
+      async collectWslUsage() {
+        started.resolve();
+        await release.promise;
+        const period = { ...require('../../src/shared/usage').emptyPeriod(), totalTokens: 9, clients: { gemini: 9 } };
+        return { bundle: { today: period, month: period, allTime: period }, detected: ['gemini'] };
+      }
+    },
+    deliver: record => { delivered.push(record); }
+  }, { deviceRuntimeDeps: {
+    createUsageRuntime: startCollector,
+    createLimitsRuntime: () => ({ refresh: () => null, stop() {} })
+  } });
+  try {
+    await started.promise;
+    t.mock.timers.tick(5000);
+    await new Promise(setImmediate);
+    assert.equal(delivered.length, 0);
+  } finally {
+    release.resolve();
+    await agent;
+  }
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].today.totalTokens, 9);
 });

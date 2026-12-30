@@ -210,6 +210,16 @@ test('a restored range row takes the decorated title and project of All Time', (
   assert.equal(restored.projectLabel, 'Right project');
 });
 
+test('a restored range row takes the T3 identity of All Time as one fact', () => {
+  const archive = capture(normalizeSessionUsageArchive({}), fullTick({
+    allTime: period(row('moved', 50, { t3ThreadId: 'new-thread' })),
+    days: { [dayKey(1)]: period(row('moved', 50, { t3ThreadId: 'old-thread', t3ParentThreadId: 'old-parent' })) }
+  }));
+  const restored = applySessionDayArchive(last7(), archive, { now: NOW }).nativeRanges.last7.sessions['claude:moved'];
+  assert.equal(restored.t3ThreadId, 'new-thread');
+  assert.equal(restored.t3ParentThreadId, undefined);
+});
+
 test('a merged-id copy of a split session is not added twice', () => {
   const today = (client) => ({
     client, sessionId: 'shared', day: TODAY, month: TODAY.slice(0, 7), capturedAt: NOW.toISOString(),

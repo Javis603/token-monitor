@@ -3,6 +3,7 @@ import type { createDefaultSettings } from './settings/defaults.mts';
 import * as bubble from './floatingBubble.mts';
 import { skipTaskbarForSettings } from './trayModeSettings.mts';
 import { describeWindowBehavior, floatingAlwaysOnTopLevel, normalizeWindowBehavior } from './windowBehavior.mts';
+import linuxTaskbar from './linuxTaskbar.js';
 import taskbar from './windowsTaskbarZOrder.js';
 
 type Settings = Pick<ReturnType<typeof createDefaultSettings>,
@@ -39,8 +40,9 @@ export function planWindowTransition(previous: Settings, current: Settings, plat
 }
 
 type ProfileWindow = Pick<BrowserWindow, 'setAlwaysOnTop' | 'setMovable' | 'setResizable'>;
-type Widget = ProfileWindow & Pick<BrowserWindow, 'setIgnoreMouseEvents' | 'setFocusable' | 'setSkipTaskbar' | 'blur'>;
-type Handle = Pick<BrowserWindow, 'setMinimumSize' | 'setMaximumSize' | 'setResizable' | 'setAlwaysOnTop' | 'setSkipTaskbar'>;
+type NativeTaskbarWindow = Partial<Pick<BrowserWindow, 'isDestroyed' | 'isVisible' | 'getNativeWindowHandle' | 'on'>>;
+type Widget = ProfileWindow & Pick<BrowserWindow, 'setIgnoreMouseEvents' | 'setFocusable' | 'setSkipTaskbar' | 'blur'> & NativeTaskbarWindow;
+type Handle = Pick<BrowserWindow, 'setMinimumSize' | 'setMaximumSize' | 'setResizable' | 'setAlwaysOnTop' | 'setSkipTaskbar'> & NativeTaskbarWindow;
 
 function applyProfile(win: ProfileWindow, mode: string, platform: NodeJS.Platform) {
   const behavior = describeWindowBehavior({ windowBehavior: mode });
@@ -52,9 +54,11 @@ function applyProfile(win: ProfileWindow, mode: string, platform: NodeJS.Platfor
 
 export function applyWidgetProfile(win: Widget, settings: Settings, platform = process.platform, trayAvailable = false) {
   const behavior = applyProfile(win, settings.windowBehavior, platform);
+  const skipTaskbar = skipTaskbarForSettings(settings);
   win.setIgnoreMouseEvents?.(behavior.mousePassthrough || (trayAvailable && desktopClickThroughActive(settings, platform)));
   win.setFocusable?.(behavior.focusable);
-  win.setSkipTaskbar?.(skipTaskbarForSettings(settings));
+  win.setSkipTaskbar?.(skipTaskbar);
+  if (platform === 'linux') linuxTaskbar.applyLinuxSkipTaskbar(win, skipTaskbar, { platform });
   if (!behavior.focusable) win.blur?.();
 }
 
@@ -70,4 +74,5 @@ export function applyBubbleProfile(win: Handle, bounds: Partial<Size> | null, pl
   win.setResizable?.(false);
   win.setAlwaysOnTop(true, floatingAlwaysOnTopLevel(platform));
   win.setSkipTaskbar?.(true);
+  if (platform === 'linux') linuxTaskbar.applyLinuxSkipTaskbar(win, true, { platform });
 }

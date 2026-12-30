@@ -64,7 +64,8 @@ async function refreshSessionActivity(summary, providers, options, shared, {
     if ([...targets].some((row) => row.parentSessionId !== originals.get(row).parentSessionId
       || row.parentClient !== originals.get(row).parentClient
       || row.t3ParentLink !== originals.get(row).t3ParentLink
-      || row.t3ThreadId !== originals.get(row).t3ThreadId)) next = { ...next, nativeSessions };
+      || row.t3ThreadId !== originals.get(row).t3ThreadId
+      || row.t3ParentThreadId !== originals.get(row).t3ParentThreadId)) next = { ...next, nativeSessions };
   }
   return next;
 }

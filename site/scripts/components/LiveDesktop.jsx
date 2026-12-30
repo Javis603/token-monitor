@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useMediaQuery, useVisibleDemo } from "../sharedUi.jsx";
+import { useMediaQuery, usePreviewStart, useVisibleDemo } from "../sharedUi.jsx";
 import { useSiteLang } from "../telemetryStore.js";
 import { MacMenuBar, renderMenuQuotas } from "./MacMenuBar.jsx";
 import RealNotch, { NOTCH_STAGE_MIN_WIDTH } from "./RealNotch.jsx";
@@ -44,18 +44,29 @@ function initialHistoryState() {
   };
 }
 
-function CompactDesktop() {
+function usePreviewRetry(ready) {
+  const [retryVisible, setRetryVisible] = useState(false);
+  useEffect(() => {
+    if (ready) return undefined;
+    const timer = window.setTimeout(() => setRetryVisible(true), 12000);
+    return () => window.clearTimeout(timer);
+  }, [ready]);
+  return !ready && retryVisible;
+}
+
+function CompactSurface({ name, active, stageRef, started = true }) {
   const { t } = useSiteLang();
-  const stageRef = useRef(null);
-  const [surface, setSurface] = useState("notch");
   const [width, setWidth] = useState(380);
-  const isNotch = surface === "notch";
+  const [ready, setReady] = useState(false);
+  const onFirstRender = useCallback(() => setReady(true), []);
+  const retryVisible = usePreviewRetry(!started || ready);
+  const isNotch = name === "notch";
   const desktopWidth = Math.max(isNotch ? NOTCH_STAGE_MIN_WIDTH : 380, width);
   const scale = width / desktopWidth;
-  // Fit the whole native panel at one scale, keeping wallpaper below it.
-  const stageHeight = isNotch ? 280 : 460 * scale;
 
   useLayoutEffect(() => {
+    // The compact still scales in CSS and needs no synchronous measurement.
+    if (!started) return;
     const stage = stageRef.current;
     const measure = () => { if (stage.clientWidth) setWidth(stage.clientWidth); };
     measure();
@@ -63,7 +74,34 @@ function CompactDesktop() {
     const observer = new ResizeObserver(measure);
     observer.observe(stage);
     return () => observer.disconnect();
-  }, []);
+  }, [stageRef, started]);
+
+  return (
+    <div className="compact-desktop-stage" data-demo-surface={name} ref={stageRef}
+      hidden={!active} aria-busy={!ready} data-ready={ready ? "" : undefined}
+      style={{ height: isNotch ? undefined : 460 * scale }}>
+      {started && <div className="live-desktop" inert={!ready}
+        style={{ width: desktopWidth, height: 100 / scale + "%", transform: "scale(" + scale + ")" }}>
+        {isNotch ? <RealNotch embedded compact onFirstRender={onFirstRender} />
+          : <RealEdgeDock embedded compact onFirstRender={onFirstRender} />}
+      </div>}
+      {retryVisible && <button type="button" className="btn btn-primary desktop-retry" onClick={() => window.location.reload()}>{t("desktop.retry")}</button>}
+    </div>
+  );
+}
+
+function CompactDesktop() {
+  const { t } = useSiteLang();
+  const [surface, setSurface] = useState("notch");
+  const [dockVisited, setDockVisited] = useState(false);
+  const notchRef = useRef(null);
+  const dockRef = useRef(null);
+  const [notchStarted, startNotch] = usePreviewStart(notchRef);
+  function select(name) {
+    if (name === "dock") setDockVisited(true);
+    else startNotch();
+    setSurface(name);
+  }
 
   return (
     <>
@@ -72,16 +110,14 @@ function CompactDesktop() {
           {["notch", "dock"].map(name => (
             <button key={name} type="button" aria-pressed={surface === name}
               className={surface === name ? "is-active" : ""}
-              onClick={() => setSurface(name)}>{t("desktop.compact." + name)}</button>
+              onClick={() => select(name)}>{t("desktop.compact." + name)}</button>
           ))}
         </div>
       </div>
-      <div className="compact-desktop-stage" ref={stageRef} style={{ height: stageHeight }}>
-        <div className="live-desktop" style={{ width: desktopWidth, height: stageHeight / scale, transform: "scale(" + scale + ")" }}>
-          <div className="desktop-wallpaper" aria-hidden="true" />
-          {surface === "notch" ? <RealNotch embedded compact /> : <RealEdgeDock embedded />}
-        </div>
-      </div>
+      {/* Retain visited frames and their state. The bridge observes each
+          surface separately so the hidden panel pauses live updates. */}
+      <CompactSurface name="notch" active={surface === "notch"} stageRef={notchRef} started={notchStarted} />
+      {dockVisited && <CompactSurface name="dock" active={surface === "dock"} stageRef={dockRef} />}
     </>
   );
 }
@@ -97,18 +133,34 @@ function FullDesktop() {
   var trayRef = useRef(null);
   var [trayCenter, setTrayCenter] = useState(null);
   var [trayOpen, setTrayOpen] = useState(true);
-  var [trayImage, setTrayImage] = useState("");
+  var [trayImage, setTrayImage] = useState("assets/menu-quotas.png");
+  var [size, setSize] = useState({ width: 1280, height: 820 });
+  var compact = size.width < 880;
+  var showTray = compact || trayOpen;
+  var [started, start] = usePreviewStart(deskRef);
+  var [posterReady, setPosterReady] = useState(false);
   var [widgetReady, setWidgetReady] = useState(false);
   var [trayImageReady, setTrayImageReady] = useState(false);
   var [notchReady, setNotchReady] = useState(false);
   var [dockReady, setDockReady] = useState(false);
-  var [retryVisible, setRetryVisible] = useState(false);
   var onNotchReady = useCallback(() => setNotchReady(true), []);
   var onDockReady = useCallback(() => setDockReady(true), []);
-  var sceneReady = trayImageReady && notchReady && dockReady;
-  var demo = useVisibleDemo(deskRef);
+  // A second swipe may have started while the two small surfaces loaded.
+  // Check visibility and scroll again before parsing the full widget.
+  var surfacesReady = notchReady && dockReady;
+  var [widgetStarted, launchWidget] = usePreviewStart(deskRef, surfacesReady && showTray);
+  var presented = trayImageReady && (posterReady || widgetReady);
+  var ready = presented && surfacesReady && widgetReady;
+  var loading = (started && !surfacesReady) || (widgetStarted && !widgetReady);
+  var retryVisible = usePreviewRetry(presented && !loading);
+  function startWidget() {
+    start();
+    launchWidget();
+  }
+  var demo = useVisibleDemo(deskRef, widgetReady);
   var widgetRef = useRef(null);
   var historyRef = useRef(null);
+  var historyLanguage = useRef(lang);
   var dismissHistoryRef = useRef(null);
   var onDockOpen = useCallback(() => dismissHistoryRef.current?.(), []);
   var historyCloseTimer = useRef(0);
@@ -117,11 +169,10 @@ function FullDesktop() {
   var historyReadyRef = useRef(false);
   var historyPendingRenderRef = useRef(null);
   var historyStateRef = useRef(initialHistoryState());
-  var [size, setSize] = useState({ width: 1280, height: 820 });
   var [historyCard, setHistoryCard] = useState(initialHistoryState);
   var [src] = useState(function () {
     var language = (typeof document !== "undefined" && document.documentElement.lang) || "en";
-    return "app/src/electron/renderer/index.html?presentation=tray&lang=" + encodeURIComponent(language);
+    return "app/src/electron/renderer/index." + language + ".html?presentation=tray&lang=" + encodeURIComponent(language);
   });
 
   useLayoutEffect(function trackSize() {
@@ -138,12 +189,6 @@ function FullDesktop() {
     return function () { observer.disconnect(); };
   }, []);
 
-  useEffect(function recoverUnloadedScene() {
-    if (sceneReady) return undefined;
-    var timer = window.setTimeout(() => setRetryVisible(true), 12000);
-    return () => window.clearTimeout(timer);
-  }, [sceneReady]);
-
   useEffect(function followLanguage() {
     [widgetRef.current, historyRef.current].forEach(function (frame) {
       if (frame && frame.contentWindow) frame.contentWindow.postMessage({ type: "token-monitor-demo-language", language: lang }, window.location.origin);
@@ -151,7 +196,6 @@ function FullDesktop() {
   }, [lang, widgetReady]);
 
   var scale = Math.max(0.6, Math.min(1, (size.height - MENU_BAR - 56) / WIDGET.height, (size.width - 24) / WIDGET.width));
-  var compact = size.width < 880;
   var widgetLeft = compact ? Math.round((size.width - WIDGET.width * scale) / 2)
     : Math.round(Math.max(8, Math.min(size.width - WIDGET.width * scale - 8,
       (trayCenter ?? size.width * .8) - WIDGET.width * scale / 2)));
@@ -159,8 +203,8 @@ function FullDesktop() {
 
   useEffect(() => {
     var app = widgetRef.current?.contentWindow;
-    if (widgetReady && app?.renderCustomTrayLayout) setTrayImage(renderMenuQuotas(app, app.statsForTrayComposer()));
-  }, [widgetReady, demo]);
+    if (demo && app?.renderCustomTrayLayout) setTrayImage(renderMenuQuotas(app, app.statsForTrayComposer()));
+  }, [demo]);
 
   useLayoutEffect(() => {
     if (compact) return;
@@ -380,29 +424,41 @@ function FullDesktop() {
   var frameLogicalHeight = Math.max(1, Math.round(historyCard.height / scale));
 
   return (
-    <div className="live-desktop" ref={deskRef} data-ready={sceneReady ? "" : undefined}>
-      <div className="desktop-workspace" inert={!sceneReady} aria-busy={!sceneReady}>
+    <div className="live-desktop" ref={deskRef} data-presented={presented ? "" : undefined}
+      data-ready={ready ? "" : undefined}>
+      <div className="desktop-workspace" inert={!presented} aria-busy={!presented}>
         <div className="desktop-wallpaper" onClick={closeTray} aria-hidden="true" />
         <MacMenuBar hidden={compact} shortClock={size.width < 1100} tray={
           <button type="button" ref={trayRef} className="desktop-tray-item" aria-label="Token Monitor"
             aria-expanded={trayOpen} aria-controls="desktop-tray-window"
-            onClick={() => trayOpen ? closeTray() : setTrayOpen(true)}>
-            {trayImage && <img className="native-tray-image" src={trayImage} onLoad={() => setTrayImageReady(true)} alt="" />}
+            onClick={() => { if (trayOpen) closeTray(); else { startWidget(); setTrayOpen(true); } }}>
+            <img className="native-tray-image" src={trayImage} width="198" height="44" onLoad={() => setTrayImageReady(true)} alt="" />
           </button>
         } />
         <div
-          id="desktop-tray-window" hidden={!compact && !trayOpen}
+          id="desktop-tray-window" hidden={!showTray}
           className="desktop-window app-window app-window--widget"
+          aria-busy={!widgetReady} onPointerDown={startWidget}
           style={{
             left: widgetLeft, top: widgetTop, transform: "scale(" + scale + ")",
             "--wallpaper-left": -widgetLeft / scale + "px", "--wallpaper-top": -widgetTop / scale + "px",
             "--wallpaper-width": size.width / scale + "px", "--wallpaper-height": size.height / scale + "px"
           }}
         >
-          <iframe ref={widgetRef} src={src} title={t("desktop.widgetTitle", "Token Monitor, running live in your browser")} width={WIDGET.width} height={WIDGET.height} />
+          {/* The transparent hero widget sits on the same frosted wallpaper
+              as the live tray, without booting a second App during a fling. */}
+          {!widgetReady && <img srcSet={window.heroPosterSrcset("widget", lang)}
+            width={WIDGET.width} height={WIDGET.height} alt={t("desktop.widgetTitle")}
+            onLoad={() => setPosterReady(true)} onError={startWidget} />}
+          {widgetStarted && <iframe ref={widgetRef} src={src} inert={!widgetReady}
+            title={t("desktop.widgetTitle", "Token Monitor, running live in your browser")}
+            width={WIDGET.width} height={WIDGET.height} />}
         </div>
-        <RealNotch embedded onFirstRender={onNotchReady} />
-        <RealEdgeDock embedded menuBar={MENU_BAR} onCardOpen={onDockOpen} onFirstRender={onDockReady} />
+        {!notchReady && <img className="desktop-camera-poster" alt="" width="356" height={MENU_BAR}
+          src="assets/desktop-camera.png" onPointerDown={start} onError={start} />}
+        {started && <RealNotch embedded initialWidth={size.width} onFirstRender={onNotchReady} />}
+        <RealEdgeDock embedded menuBar={MENU_BAR} started={started} onCardOpen={onDockOpen} onFirstRender={onDockReady}
+          poster={!dockReady && <img alt="" src={"assets/desktop-rail-" + lang + ".png"} onPointerDown={start} onError={start} />} />
         <div
           className="history-frame-shell"
           aria-hidden={!historyCard.open}
@@ -418,18 +474,18 @@ function FullDesktop() {
             transition: motionless ? "none" : "opacity " + fadeMs + "ms cubic-bezier(0.215, 0.61, 0.355, 1)"
           }}
         >
-          <iframe
+          {historyCard.token > 0 && <iframe
             ref={historyRef}
             className="history-frame"
             title={t("desktop.historyTitle", "Quota history")}
-            src={historyCard.token > 0 ? "app/src/electron/renderer/limits/history.html" : undefined}
+            src={"app/src/electron/renderer/limits/history." + historyLanguage.current + ".html"}
             width={frameLogicalWidth}
             height={frameLogicalHeight}
             style={{ transform: "scale(" + scale + ")" }}
-          />
+          />}
         </div>
       </div>
-      {!sceneReady && retryVisible && <button type="button" className="btn btn-primary desktop-retry" onClick={() => window.location.reload()}>{t("desktop.retry")}</button>}
+      {retryVisible && <button type="button" className="btn btn-primary desktop-retry" onClick={() => window.location.reload()}>{t("desktop.retry")}</button>}
     </div>
   );
 }
