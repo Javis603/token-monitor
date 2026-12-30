@@ -1147,11 +1147,12 @@ function renderSettingsSummaries() {
 }
 
 function formatNumber(value) { return Math.round(Number(value || 0)).toLocaleString('en-US'); }
-function formatCompact(value, unitSystem, locale) {
+function formatCompact(value, unitSystem, locale, options) {
   return compactTokenApi.formatCompactTokens(
     value,
     unitSystem === undefined ? effectiveCompactTokenUnits() : unitSystem,
-    locale === undefined ? currentLocale() : locale
+    locale === undefined ? currentLocale() : locale,
+    options
   );
 }
 function updateTotalCompact(value) {
@@ -7940,7 +7941,7 @@ function homeSplitRow(className, row, iconKind) {
   name.textContent = row.name;
   const value = document.createElement('span');
   value.className = 'home-list-value';
-  value.textContent = formatCompact(row.value);
+  value.textContent = formatCompact(row.value, undefined, undefined, { keepTrailingZeros: true });
   const share = document.createElement('span');
   share.className = 'home-list-aux';
   share.textContent = formatPercent(row.share * 100);
