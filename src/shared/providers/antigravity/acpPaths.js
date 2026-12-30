@@ -66,6 +66,25 @@ function discoverOrcaOpenCodeDataDirs(options = {}) {
   return paths;
 }
 
+/** @param {AcpOptions} [options] */
+function discoverOrcaCodexHomes(options = {}) {
+  /** @type {string[]} */
+  const paths = [];
+  const seen = new Set();
+  for (const orcaDir of orcaUserDataDirs(options)) {
+    const dir = path.join(orcaDir, 'codex-runtime-home', 'home');
+    try {
+      if (!fs.statSync(dir).isDirectory()) continue;
+      const canonical = fs.realpathSync(dir);
+      if (!seen.has(canonical)) paths.push(dir);
+      seen.add(canonical);
+    } catch (_) {
+      // Orca managed Codex runtime home may not exist on this host.
+    }
+  }
+  return paths;
+}
+
 /** @param {AcpOptions} options */
 function directAcpDirs(options) {
   const platform = options.platform || process.platform;
@@ -147,6 +166,7 @@ module.exports = {
   ANTIGRAVITY_ACP_SOURCE_ID,
   ORCA_ANTIGRAVITY_SESSION_CONTAINERS,
   discoverAntigravityAcpPaths,
+  discoverOrcaCodexHomes,
   discoverOrcaOpenCodeDataDirs,
   orcaUserDataDirs,
   profileOnlyAcpPaths

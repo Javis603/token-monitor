@@ -8,6 +8,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { customPricingPath, tokscaleConfigDir } = require('./tokscaleConfig');
 const { catalogRevision, createPricingCatalogRefresher } = require('./pricingCatalog');
 const { senpiWatchSources } = require('./providers/senpi/paths');
+const { discoverOrcaCodexHomes } = require('./providers/antigravity/acpPaths');
 const { abortReason, throwIfAborted, waitForSharedOperation } = require('./abortSignal');
 const { readJson, sharedDataDir } = require('./config');
 const { appVersion } = require('./appVersion');
@@ -249,10 +250,17 @@ function tokscaleEnvWithBlanksDropped(env, platform = process.platform) {
 function tokscaleCommand(options = {}) {
   const resolved = resolvePlatformBinary();
   const useDirect = Boolean(resolved && resolved.source !== 'shim');
+  const platform = options.platform || process.platform;
+  const orcaCodexHomes = options.orcaCodexHomes ?? discoverOrcaCodexHomes({
+    homeDir: options.homeDir,
+    env: options.env,
+    platform,
+    useEnvRoot: options.useEnvRoot
+  });
   const customExtraDirs = tokscaleExtraDirsEnv(
     options.customScanPaths,
     process.env.TOKSCALE_EXTRA_DIRS,
-    { platform: options.platform || process.platform, home: options.homeDir, env: options.env, antigravityAcpPaths: options.antigravityAcpPaths }
+    { platform, home: options.homeDir, env: options.env, antigravityAcpPaths: options.antigravityAcpPaths, orcaCodexHomes }
   );
   const extraDirsEnv = customExtraDirs
     ? { ...process.env, TOKSCALE_EXTRA_DIRS: customExtraDirs }

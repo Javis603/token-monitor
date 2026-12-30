@@ -11,6 +11,7 @@ const { resolveOmpSessionsDir } = require('./providers/omp/paths');
 const { findOmpSubagentSessionFile } = require('./providers/omp/subagents');
 const { resolveSenpiSessionsDirs } = require('./providers/senpi/paths');
 const { findSubagentSessionFile } = require('./providers/codebuddy/subagents');
+const { discoverOrcaCodexHomes } = require('./providers/antigravity/acpPaths');
 
 // 5.5 moved the WorkBuddy home to ~/.workbuddy-ai and tokscale still scans
 // both, so a session reported from either root resolves from either.
@@ -124,7 +125,8 @@ function codexSessionHomes(options = {}) {
     return separator !== -1 && entry.slice(0, separator).trim() === 'codex'
       ? entry.slice(separator + 1).trim() : '';
   });
-  const extra = [...configured, ...inherited].filter(Boolean).map((dir) => path.resolve(dir));
+  const orca = discoverOrcaCodexHomes({ homeDir: options.homeDir, env, platform: options.platform });
+  const extra = [...configured, ...inherited, ...orca].filter(Boolean).map((dir) => path.resolve(dir));
   return [...new Set([primary, ...extra])];
 }
 
