@@ -38,6 +38,10 @@ The Windows widget transfers a retained `WebContentsView` between `BaseWindow` h
 
 On macOS and Windows, all-displays mode keeps placement, reveal, detail and full-screen state per display. Remember positions across reconnection and default to the selected edge. Share content and refresh requests. Returning to single-display mode restores its position and cross-display dragging.
 
+`edgeDockFrame()` in `edgeDock/geometry.js` names the axes of each edge, so the four edges share one geometry; do not add per-side branches. Cells stay upright, 56 across and 70 down, on every edge. Each axis fits its own scale, below 100% if needed, so no cell is dropped. Attached placements save `side` and `offset` along it; floating ones also save `floatingX`, use `offset` for the vertical position, and keep in `side` the axis they lie on. Along the top and bottom the reveal strip stays inside the work area: beyond it is a menu bar, taskbar or Dock in constant use.
+
+A rail held past a corner wraps round it. `edgeDock/cornerPassage.js` computes where it is and what it looks like, and the rail's own window becomes a larger stage for it, which keeps the cells, material and pointer capture. The stage exists only while the rail is between edges; at rest nothing runs. Wrap state (`passage`, `reversed`) is never saved, and every drag placement is already a valid resting one. Two of the corners reverse the reading order; cells stay reversed while held and return to reading order after release. A page can paint a shape before or after its window is resized, so stage shapes carry both rects (`handoff`). Reduced motion swaps edges without a stage.
+
 Keep placement and material across reveals. Load the rail at startup, handle/refresh on first display and detail on entry or click. Send current state when ready and reuse loaded pages. Skip unrequested windows during idle cleanup. Electron can report loading finished even without a document.
 
 ## Windows Edge Dock material

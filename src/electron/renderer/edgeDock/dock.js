@@ -732,6 +732,45 @@ bridge.onLimitProbes?.((probes) => {
   limitWindowsView.syncLimitRefreshButtons();
 });
 
+// ---- Edges --------------------------------------------------------------------
+
+const isHorizontal = (side) => side === 'top' || side === 'bottom';
+
+// Going round a corner puts the rail in a larger window and takes it out again,
+// and a page can paint a shape before or after that resize reaches it. The
+// windows it may still be in are kept until its own size says which one it is, so
+// what it paints stands at the right place on the screen either way.
+let handoffRects = [];
+
+function handoffOffset({ from, to }, zoom) {
+  const last = handoffRects[handoffRects.length - 1] || from;
+  if (!handoffRects.length) handoffRects.push(last);
+  if (['x', 'y', 'width', 'height'].some((key) => last[key] !== to[key])) handoffRects.push(to);
+  const near = (rect) => Math.abs(rect.width / zoom - window.innerWidth) <= 1.5
+    && Math.abs(rect.height / zoom - window.innerHeight) <= 1.5;
+  const found = handoffRects.findLastIndex(near);
+  if (found > 0) handoffRects = handoffRects.slice(found);
+  const current = found < 0 ? to : handoffRects[0];
+  return { x: (to.x - current.x) / zoom, y: (to.y - current.y) / zoom };
+}
+
+function placeLayers(payload) {
+  const { shape } = payload;
+  const zoom = payload.zoom || 1;
+  const handoff = shape?.handoff;
+  if (!handoff) handoffRects = [];
+  const offset = handoff ? handoffOffset(handoff, zoom) : null;
+  for (const layer of [shapeLayer, contentLayer]) {
+    layer.style.width = handoff ? `${shape.width / zoom}px` : '';
+    layer.style.height = handoff ? `${shape.height / zoom}px` : '';
+    layer.style.transform = offset && (offset.x || offset.y) ? `translate(${offset.x}px, ${offset.y}px)` : '';
+  }
+}
+
+if (surface === 'rail') window.addEventListener('resize', () => {
+  if (state.payload?.shape?.handoff) placeLayers(state.payload);
+});
+
 // ---- Silhouette -------------------------------------------------------------
 
 // The path arrives from the main process, which derived it together with the
@@ -750,6 +789,7 @@ function updateShape(payload) {
     contentLayer.classList.toggle('is-unfurling', Boolean(body));
     contentLayer.style.setProperty('--edge-dock-unfurl-top', body ? `${body.top / zoom}px` : '');
     contentLayer.style.setProperty('--edge-dock-unfurl-bottom', body ? `${body.bottom / zoom}px` : '');
+    placeLayers(payload);
   }
   if (surface === 'bubble') {
     // The whole reading travels with the painted frame. The clip is offset
@@ -1521,7 +1561,8 @@ const RING_FIGURE_MS = 280;
 // that shows the reveal.
 function sweepRingsIn() {
   if (prefersReducedMotion() || !railNode) return () => {};
-  const half = root.clientHeight / 2 || 1;
+  const horizontal = isHorizontal(root.dataset.side);
+  const half = (horizontal ? root.clientWidth : root.clientHeight) / 2 || 1;
   const runs = [];
   const hold = (animation, delay) => {
     animation.pause();
@@ -1531,7 +1572,8 @@ function sweepRingsIn() {
     const circle = cell.querySelector('.edge-dock-ring-fill');
     const remaining = Number(cell.dataset.ringRemaining);
     const slot = cell.closest('.edge-dock-cell');
-    const distance = Math.abs(slot.offsetTop + slot.offsetHeight / 2 - half);
+    const middle = horizontal ? slot.offsetLeft + slot.offsetWidth / 2 : slot.offsetTop + slot.offsetHeight / 2;
+    const distance = Math.abs(middle - half);
     const delay = RING_SWEEP_DELAY_MS + Math.min(1, distance / half) * RING_SWEEP_SPREAD_MS;
     // An empty ring has no arc to draw, but its figure still arrives with the wave.
     if (circle?.animate && remaining > 0) hold(circle.animate([
@@ -1567,6 +1609,72 @@ root.addEventListener('animationend', (event) => {
   if (event.animationName === 'edge-dock-rail-in') root.classList.remove('is-revealing');
 });
 
+// A compact ring is drawn at this share of a full one (dock.css), which the sizes
+// the main process sends for a rail between edges already include.
+const COMPACT_RING_SCALE = 34 / 42;
+
+// Cells are placed on the main process's layout so hover hit-testing and what is
+// painted can never drift apart. Between edges each has a centre and a size of
+// its own instead of a slot.
+function placeCell(node, index, { shape, cellLayout, side, zoom = 1 }) {
+  const { style } = node;
+  const pose = shape?.cells?.[index];
+  for (const property of ['top', 'height', 'left', 'width', 'transform']) style[property] = '';
+  style.setProperty('--edge-dock-caption', pose ? String(Math.round(pose.caption * 100) / 100) : '');
+  if (pose) {
+    const scale = pose.scale / zoom / (cellLayout?.compact ? COMPACT_RING_SCALE : 1);
+    style.transform = `translate(${pose.x / zoom}px, ${pose.y / zoom}px) translate(-50%, -50%) scale(${scale})`;
+  } else if (cellLayout) {
+    const [start, size] = isHorizontal(side) ? ['left', 'width'] : ['top', 'height'];
+    style[start] = `${cellLayout.tops[index]}px`;
+    style[size] = `${cellLayout.heights[index]}px`;
+  }
+}
+
+function placeCells(payload) {
+  if (!railNode) return;
+  railNode.classList.toggle('is-staged', Boolean(payload.shape?.cells));
+  [...railNode.children].forEach((node, index) => placeCell(node, index, payload));
+}
+
+// Cell centres in window pixels, wherever the rail is.
+function cellCentres({ shape, cellLayout, side, zoom = 1 }) {
+  if (shape?.cells) return shape.cells;
+  return (cellLayout?.tops || []).map((top, index) => {
+    const along = (top + cellLayout.heights[index] / 2) * zoom;
+    return isHorizontal(side) ? { x: along, y: shape.height / 2 } : { x: shape.width / 2, y: along };
+  });
+}
+
+// A rail let go after rounding a corner that turned its order over: every cell
+// leaves toward the place it reads in order and arrives there. Travelling the
+// whole way would pile them all up in the middle.
+const REORDER_MS = 280;
+const REORDER_SHIFT = 10;
+let railOrder = null;
+let shownRail = null;
+
+function restoreReadingOrder(payload) {
+  if (prefersReducedMotion() || !shownRail?.shape || !payload.shape) return;
+  const zoom = payload.zoom || 1;
+  const { from, to } = payload.shape.handoff || {};
+  const before = cellCentres(shownRail);
+  const after = cellCentres(payload);
+  [...railNode.children].forEach((node, index) => {
+    if (!before[index] || !after[index]) return;
+    const x = (before[index].x - after[index].x + (from ? from.x - to.x : 0)) / zoom;
+    const y = (before[index].y - after[index].y + (from ? from.y - to.y : 0)) / zoom;
+    const distance = Math.hypot(x, y);
+    if (distance < 1) return;
+    const step = Math.min(0.5, REORDER_SHIFT / distance);
+    const at = (share, opacity, offset) => ({ transform: `translate(${x * share}px, ${y * share}px)`, opacity, offset });
+    node.animate([
+      { ...at(1, 1, 0), easing: 'ease-in' }, at(1 - step, 0, 0.4),
+      { ...at(step, 0, 0.4), easing: 'cubic-bezier(0.33, 1, 0.68, 1)' }, at(0, 1, 1)
+    ], { duration: REORDER_MS });
+  });
+}
+
 function renderRail(payload) {
   root.dataset.side = payload.side;
   root.classList.toggle('is-always', payload.always === true);
@@ -1586,6 +1694,7 @@ function renderRail(payload) {
   }
   const layout = payload.cellLayout || null;
   railNode.classList.toggle('is-compact', layout?.compact === true);
+  railNode.classList.toggle('is-staged', Boolean(payload.shape?.cells));
   const retainedPlugins = new Map([...railNode.children].filter(node => node.dataset.pluginRef).map(node => [node.dataset.cellId, node]));
   const ringSnapshot = captureRingResetMotion();
   const rollSnapshot = railNumberRoll.capture(railNode);
@@ -1595,12 +1704,7 @@ function renderRail(payload) {
     node.dataset.cellId = cell.id;
     node.dataset.key = cell.id;
     node.dataset.index = String(index);
-    // Cells are placed on the main process's layout so hover hit-testing and
-    // what is painted can never drift apart.
-    if (layout) {
-      node.style.top = `${layout.tops[index]}px`;
-      node.style.height = `${layout.heights[index]}px`;
-    }
+    placeCell(node, index, payload);
     node.classList.toggle('is-focused', payload.focusCellId === cell.id);
     if (cell.kind !== 'plugin' && pluginContent?.hasTarget(`edgeDock.rail.${cell.kind}.content`)) {
       const native = el('div', 'plugin-native-content'); native.append(...node.childNodes); node.append(native);
@@ -1608,6 +1712,9 @@ function renderRail(payload) {
     nodes.push(node);
   });
   const retained = cardDom.reconcileChildren(railNode, nodes);
+  if (railOrder !== null && payload.reorder !== railOrder) restoreReadingOrder(payload);
+  railOrder = payload.reorder;
+  shownRail = payload;
   const targets = [];
   (payload.cells || []).forEach((cell, index) => {
     if (cell.kind === 'plugin') return;
@@ -2691,6 +2798,10 @@ bridge.onShapeFrame?.(({ shape, side }) => {
   state.payload = { ...state.payload, shape: nextShape, side };
   root.dataset.side = side;
   updateShape(state.payload);
+  if (surface === 'rail') {
+    placeCells(state.payload);
+    shownRail = state.payload;
+  }
 });
 // A repaint that no push triggers, because two readings here move on a clock
 // rather than on data: a session stops being running when its window expires

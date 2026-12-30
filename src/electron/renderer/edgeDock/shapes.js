@@ -23,14 +23,31 @@
     });
   }
 
+  // Every silhouette is drawn once, for the right edge: `depth` across to the
+  // edge, `length` down along it. The other three are the same points turned.
+  function onEdge(commands, side, depth) {
+    if (side === 'left') return mirrorX(commands, depth);
+    if (side !== 'top' && side !== 'bottom') return commands;
+    return commands.map(([op, ...points]) => {
+      const next = [op];
+      for (let index = 0; index < points.length; index += 2) {
+        next.push(points[index + 1], side === 'top' ? depth - points[index] : points[index]);
+      }
+      return next;
+    });
+  }
+
+  function edgeSize({ width, height, side }) {
+    return side === 'top' || side === 'bottom' ? { depth: height, length: width } : { depth: width, length: height };
+  }
+
   // A rail flush with the screen edge whose body flows into that edge through
   // two concave shoulders, so it reads as growing out of the display rather
-  // than floating next to it. Drawn for the right edge and mirrored for the left.
+  // than floating next to it.
   // The first and last points sit on the screen edge; `open: true` drops the
   // closing segment so an outline is never stroked along the display edge.
   function railCommands({ width, height, side = 'right', shoulder, radius, open = false, floating = false, floatingProgress = floating ? 1 : 0 }) {
-    const w = width;
-    const h = height;
+    const { depth: w, length: h } = edgeSize({ width, height, side });
     const s = Math.max(0, Math.min(shoulder, h / 2));
     const spread = Math.min(w * 0.53, w - radius);
     const r = Math.max(0, Math.min(radius, (h - 2 * s) / 2, w - spread));
@@ -65,18 +82,18 @@
       }
     }
     if (!open || progress > 0) commands.push(['Z']);
-    return side === 'left' ? mirrorX(commands, w) : commands;
+    return onEdge(commands, side, w);
   }
 
   // The handle: a tab flush with the screen edge, rounded on the side facing the
   // desktop and centred along the window, which is larger to leave it room to
-  // grow. Drawn for the right edge and mirrored for the left; `open: true` drops
-  // the segment along the display edge, as the rail's outline does.
-  function peekCommands({ width, height, side = 'right', open = false, handleWidth = width, handleLength = height }) {
-    const w = width;
-    const x = w - Math.min(handleWidth, w);
-    const top = Math.max(0, (height - handleLength) / 2);
-    const bottom = height - top;
+  // grow. `open: true` drops the segment along the display edge, as the rail's
+  // outline does. `handleWidth` is how far it stands out from the edge.
+  function peekCommands({ width, height, side = 'right', open = false, handleWidth, handleLength }) {
+    const { depth: w, length: h } = edgeSize({ width, height, side });
+    const x = w - Math.min(handleWidth ?? w, w);
+    const top = Math.max(0, (h - (handleLength ?? h)) / 2);
+    const bottom = h - top;
     const r = Math.min(w - x, (bottom - top) / 2, 5);
     const commands = [
       ['M', w, top],
@@ -87,22 +104,22 @@
       ['L', w, bottom]
     ];
     if (!open) commands.push(['Z']);
-    return side === 'left' ? mirrorX(commands, w) : commands;
+    return onEdge(commands, side, w);
   }
 
   // A rounded card with a broad-necked tail pointing at the rail. `tailY` is the
-  // tip's offset from the top; it is clamped so the neck never runs into a
-  // corner. Drawn with the tail on the right and mirrored for a left rail.
-  function bubbleCommands({ width, height, side = 'right', tail, tailY, neck, radius }) {
-    const bw = width - tail;
+  // tip's offset from the top, or `tailX` from the left beside a top or bottom
+  // rail; it is clamped so the neck never runs into a corner.
+  function bubbleCommands({ width, height, side = 'right', tail, tailY, tailX, neck, radius }) {
+    const { depth, length: h } = edgeSize({ width, height, side });
+    const bw = depth - tail;
     // Leave the point inside the BrowserWindow. A tip exactly on its outer edge
     // clips half of the antialiased outline and leaves a notch on both Chromium
     // and the macOS native-material mask.
-    const tipX = Math.max(bw, width - 1);
-    const h = height;
+    const tipX = Math.max(bw, depth - 1);
     const r = Math.max(0, Math.min(radius, h / 2, bw / 2));
     const n = Math.max(0, Math.min(neck, (h - 2 * r) / 2));
-    const ty = Math.max(r + n, Math.min(h - r - n, Number(tailY) || h / 2));
+    const ty = Math.max(r + n, Math.min(h - r - n, Number(side === 'top' || side === 'bottom' ? tailX : tailY) || h / 2));
     const commands = [
       ['M', r, 0],
       ['L', bw - r, 0],
@@ -118,7 +135,7 @@
       ['C', 0, r * ARC, r * ARC, 0, r, 0],
       ['Z']
     ];
-    return side === 'left' ? mirrorX(commands, width) : commands;
+    return onEdge(commands, side, depth);
   }
 
   function round(value) {

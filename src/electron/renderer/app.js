@@ -16972,7 +16972,8 @@ function syncDockControls() {
   const enabled = available && state.settings?.edgeDockEnabled === true;
   els.edgeDockInput.checked = enabled;
   els.edgeDockOptions?.classList.toggle('hidden', !enabled);
-  const side = state.settings?.edgeDockSide === 'left' ? 'left' : 'right';
+  const sides = (els.edgeDockSideInputs || []).map((input) => input.value);
+  const side = sides.includes(state.settings?.edgeDockSide) ? state.settings.edgeDockSide : 'right';
   const allDisplays = state.settings?.edgeDockAllDisplays === true;
   if (els.edgeDockAllDisplaysInput) els.edgeDockAllDisplaysInput.checked = allDisplays;
   const floating = !allDisplays && Number.isFinite(state.settings?.edgeDockFloatingX);

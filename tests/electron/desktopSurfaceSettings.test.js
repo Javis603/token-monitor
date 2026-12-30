@@ -83,3 +83,14 @@ test('Notch and Edge Dock keep their own material and scale preferences', () => 
   assert.equal(edited.edgeDockMacBackdrop, 'transparent');
   assert.equal(edited.edgeDockWindowsBackdrop, 'inherit');
 });
+
+test('all four edges survive saving in both display modes, and older saves keep theirs', () => {
+  for (const side of ['left', 'right', 'top', 'bottom']) {
+    const single = normalizeEdgeDockPreferences({ edgeDockSide: 'right', edgeDockFloatingX: 0.4 }, { edgeDockSide: side });
+    assert.deepEqual([single.edgeDockSide, single.edgeDockFloatingX], [side, null]);
+    assert.deepEqual(edgeDockMenuPatch({ edgeDockAllDisplays: true }, { edgeDockSide: side }), { edgeDockAllDisplaysSide: side });
+    const saved = { 7: { side, offset: 0.25, floatingX: null } };
+    assert.deepEqual(normalizeEdgeDockPreferences({ edgeDockDisplayPlacements: saved }).edgeDockDisplayPlacements, saved);
+  }
+  assert.equal(normalizeEdgeDockPreferences({ edgeDockSide: 'middle' }).edgeDockSide, 'right');
+});

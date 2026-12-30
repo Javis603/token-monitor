@@ -1527,7 +1527,9 @@ test('edge dock is opt-in and limited to macOS and Windows', () => {
 
 test('placement settings normalize to a known side and a 0..1 offset', () => {
   assert.equal(normalizeEdgeDockSide('left'), 'left');
-  assert.equal(normalizeEdgeDockSide('top'), 'right');
+  assert.equal(normalizeEdgeDockSide('top'), 'top');
+  assert.equal(normalizeEdgeDockSide('bottom'), 'bottom');
+  assert.equal(normalizeEdgeDockSide('middle'), 'right');
   assert.equal(normalizeEdgeDockOffset(null), 0.3);
   assert.equal(normalizeEdgeDockOffset('0.5'), 0.5);
   assert.equal(normalizeEdgeDockOffset(4), 1);
@@ -3081,12 +3083,14 @@ test('the rail entrance moves the whole surface and stops under reduced motion',
   assert.ok(reveal, 'the rail entrance should be keyed');
   // A transform, so it runs on the compositor and carries the drawn silhouette
   // with the cells inside it rather than sliding them within a fixed frame.
-  assert.match(reveal, /from \{ transform: translateX\(/);
+  assert.match(reveal, /from \{ transform: translate\(/);
   assert.match(reveal, /to \{ transform: none; \}/);
   assert.match(reveal, /\.edge-dock-root\.is-revealing \{ animation: edge-dock-rail-in /);
   // It starts from the side the edge is on: a left-edge dock sliding the right way
   // would read as leaving rather than arriving.
-  assert.match(css, /\.edge-dock-root\[data-side="left"\] \{ --edge-dock-rail-shift: -14px; \}/);
+  for (const [side, shift] of [['left', '-14px, 0px'], ['top', '0px, -14px'], ['bottom', '0px, 14px']]) {
+    assert.ok(css.includes(`.edge-dock-root[data-side="${side}"] { --edge-dock-rail-shift: ${shift}; }`), side);
+  }
 
   const blanket = css.slice(css.indexOf('html[data-reduce-motion="on"] .edge-dock-root,'));
   const selectors = blanket.slice(0, blanket.indexOf('{'));
@@ -3321,7 +3325,11 @@ test('a larger dock that would not fit shrinks to the largest size that keeps fu
 
   assert.equal(edgeDockFittingScale({ workArea, cellKinds: ['provider'], scale: 1.25 }), 1.25, 'a dock that fits keeps its size');
   assert.equal(edgeDockFittingScale({ workArea, cellKinds: kinds, scale: 0.85 }), 0.85, 'a smaller one is left alone');
-  assert.equal(edgeDockFittingScale({ workArea: { ...workArea, height: 400 }, cellKinds: kinds, scale: 1.5 }), 1, 'one too long even at 100% keeps today\'s density');
+  assert.equal(edgeDockFittingScale({ workArea: { ...workArea, height: 580 }, cellKinds: kinds, scale: 1.5 }), 1, 'one too long even at 100% takes the compressed density');
+  const short = { ...workArea, height: 400 };
+  const shrunk = edgeDockFittingScale({ workArea: short, cellKinds: kinds, scale: 1.5 });
+  assert.ok(shrunk < 1, 'one that overflows that too shrinks further, rather than losing its last cells');
+  assert.ok(edgeDockCellLayout(short, kinds, scaledEdgeDockMetrics(shrunk)).length <= short.height - EDGE_DOCK_METRICS.screenMargin * 2);
 });
 
 

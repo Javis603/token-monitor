@@ -99,10 +99,15 @@ html.edge-dock-liquid-glass .edge-dock-shape-line { stroke: transparent; }
 /* The window's whole width, which clears the handle at either size. */
 .edge-dock-root[data-side="right"] { --edge-dock-handle-retreat: 100%; }
 .edge-dock-root[data-side="left"] { --edge-dock-handle-retreat: -100%; }
+.edge-dock-root[data-side="bottom"] { --edge-dock-handle-retreat: 100%; }
+.edge-dock-root[data-side="top"] { --edge-dock-handle-retreat: -100%; }
 .edge-dock-root[data-surface="peek"][data-peek-mode="handle"].is-handle-hidden .edge-dock-shape {
   opacity: 0;
   transform: translateX(var(--edge-dock-handle-retreat)) scaleY(0.2);
   transition: opacity 110ms ease-out, transform 110ms ease-out;
+}
+.edge-dock-root:is([data-side="top"], [data-side="bottom"])[data-surface="peek"][data-peek-mode="handle"].is-handle-hidden .edge-dock-shape {
+  transform: translateY(var(--edge-dock-handle-retreat)) scaleX(0.2);
 }
 
 /* ---- Rail --------------------------------------------------------------- */
@@ -157,7 +162,8 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
 
 
 .edge-dock-cell {
-  /* Top and height come from the main process's layout (edgeDockCellLayout). */
+  /* Top and height come from the main process's layout (edgeDockCellLayout), or
+     left and width on a rail along the top or bottom. */
   position: absolute;
   left: 4px;
   right: 4px;
@@ -170,6 +176,22 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
   border-radius: 12px;
   transition: background-color 140ms ease;
 }
+.edge-dock-root:is([data-side="top"], [data-side="bottom"]) .edge-dock-cell {
+  inset: 4px auto;
+  width: 56px;
+  height: auto;
+}
+/* Between edges a cell keeps its upright box and goes where the rail takes it. */
+.edge-dock-rail.is-staged .edge-dock-cell {
+  inset: 0 auto auto 0;
+  width: 56px;
+  height: 70px;
+}
+.edge-dock-rail.is-staged :is(.edge-dock-value, .edge-dock-stat-label, .edge-dock-stat-cost, .edge-dock-cell-marks, .edge-dock-cell-rate, .pv-compact-label, .pv-compact-caption) {
+  opacity: var(--edge-dock-caption, 1);
+}
+/* A readout is all text, wider than a ring: dimmed, two can pass in the bend. */
+.edge-dock-rail.is-staged :is(.edge-dock-stat-value, .pv-compact-value) { opacity: calc(0.35 + 0.65 * var(--edge-dock-caption, 1)); }
 /* The focused ring's hover glow is shared with the limit meters (styles.css). */
 
 .edge-dock-ring {
@@ -402,6 +424,8 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
 .edge-dock-rail.is-compact .edge-dock-cell { gap: 2px; }
 .edge-dock-rail.is-compact .edge-dock-value { font-size: 11px; }
 .edge-dock-rail.is-compact .edge-dock-cell-stat { gap: 2px; }
+/* Compact cells along the top or bottom are narrower than their readouts allow. */
+.edge-dock-root:is([data-side="top"], [data-side="bottom"]) .is-compact :is(.edge-dock-stat-label, .edge-dock-stat-value, .edge-dock-stat-cost, .edge-dock-plugin-cell, .pv-compact-label, .pv-compact-value) { max-width: 48px; }
 
 /* ---- Detail card --------------------------------------------------------- */
 
@@ -416,6 +440,7 @@ html.edge-dock-reduced-motion .edge-dock-refresh[data-state="busy"] .edge-dock-r
   font-size: 12px;
 }
 .edge-dock-root[data-surface="bubble"][data-side="left"] .edge-dock-card { margin-left: 12px; }
+.edge-dock-root[data-surface="bubble"][data-side="top"] .edge-dock-card { margin-top: 12px; }
 .edge-dock-card > header,
 .edge-dock-card > footer { flex-shrink: 0; }
 /* An open history section makes the whole card the scroller. A folding copy
@@ -1057,10 +1082,12 @@ html.edge-dock-reduced-motion .edge-dock-session-context-fill { transition: none
    is the same 150ms on the window's own fade, so both halves of the entrance —
    the slide and the fade — run on one beat rather than reading as two stages. */
 @keyframes edge-dock-rail-in {
-  from { transform: translateX(var(--edge-dock-rail-shift, 14px)); }
+  from { transform: translate(var(--edge-dock-rail-shift, 14px, 0px)); }
   to { transform: none; }
 }
-.edge-dock-root[data-side="left"] { --edge-dock-rail-shift: -14px; }
+.edge-dock-root[data-side="left"] { --edge-dock-rail-shift: -14px, 0px; }
+.edge-dock-root[data-side="bottom"] { --edge-dock-rail-shift: 0px, 14px; }
+.edge-dock-root[data-side="top"] { --edge-dock-rail-shift: 0px, -14px; }
 .edge-dock-root.is-revealing { animation: edge-dock-rail-in 150ms cubic-bezier(0.33, 1, 0.68, 1) both; }
 
 /* An always-visible rail unfurls instead: the main process grows its silhouette
@@ -1069,12 +1096,14 @@ html.edge-dock-reduced-motion .edge-dock-session-context-fill { transition: none
   /* The fade sits in the shoulders, outside the body, so the mask is fully
      opaque over every cell by the last frame and dropping it changes nothing. */
   --edge-dock-unfurl-feather: 24px;
-  mask-image: linear-gradient(to bottom,
+  mask-image: linear-gradient(var(--edge-dock-unfurl-direction, to bottom),
     transparent calc(var(--edge-dock-unfurl-top) - var(--edge-dock-unfurl-feather)),
     #000 var(--edge-dock-unfurl-top),
     #000 var(--edge-dock-unfurl-bottom),
     transparent calc(var(--edge-dock-unfurl-bottom) + var(--edge-dock-unfurl-feather)));
 }
+
+.edge-dock-root:is([data-side="top"], [data-side="bottom"]) { --edge-dock-unfurl-direction: to right; }
 
 @keyframes edge-dock-card-in {
   from { opacity: 0; transform: translateY(var(--edge-dock-card-enter-shift)); }

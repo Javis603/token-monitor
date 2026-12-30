@@ -1080,7 +1080,7 @@ for (const side of ['left', 'right']) {
 
 for (const compact of [false, true]) {
   test(`system rings use quota cell geometry alongside text stats (compact=${compact})`, t => {
-    const area = { x: 0, y: 0, width: 1200, height: compact ? 260 : 800 };
+    const area = { x: 0, y: 0, width: 1200, height: compact ? 290 : 800 };
     const fixture = createFixture({ displays: [{ id: 1, scaleFactor: 1, bounds: area, workArea: area }] });
     t.after(() => fixture.controller.stop());
     fixture.controller.setCells([
@@ -4221,4 +4221,235 @@ test('always-visible refresh peek hides Liquid Glass after fade-out and restores
   t.mock.timers.tick(200);
   assert.equal(glassVisibleAtFirstOpacity, true);
   assert.equal(peek.opacity, 1);
+});
+
+const inside = (outer, inner) => inner.x >= outer.x && inner.y >= outer.y
+  && inner.x + inner.width <= outer.x + outer.width && inner.y + inner.height <= outer.y + outer.height;
+const paintedRail = (rail) => rail.webContents.messages
+  .filter(({ channel }) => ['edgeDock:render', 'edgeDock:shapeFrame'].includes(channel)).at(-1).payload.shape;
+
+for (const platform of ['darwin', 'win32']) for (const side of ['left', 'right', 'top', 'bottom']) {
+  test(`the ${side} edge carries the rail, its card and its refresh button inside the work area on ${platform}`, (t) => {
+    const advance = mockDockClock(t);
+    // A second display above and left of the primary, with a menu bar and a dock.
+    const display = { id: 1, scaleFactor: 2, bounds: { x: -1440, y: -900, width: 1440, height: 900 }, workArea: { x: -1440, y: -875, width: 1440, height: 810 } };
+    const fixture = createFixture({ platform, displays: [display], settings: { edgeDockSide: side }, canRefreshLimits: () => true });
+    t.after(() => fixture.controller.stop());
+    const { workArea } = display;
+    const rail = fixture.windowFor('rail').bounds;
+    assert.equal(rail.width > rail.height, side === 'top' || side === 'bottom');
+    assert.ok(inside(workArea, rail));
+    const gap = { left: rail.x - workArea.x, right: workArea.x + workArea.width - rail.x - rail.width,
+      top: rail.y - workArea.y, bottom: workArea.y + workArea.height - rail.y - rail.height }[side];
+    assert.equal(gap, 0, 'flush with its edge');
+
+    const { cellLayout } = sentPayload(fixture.windowFor('rail'), 'rail');
+    const along = cellLayout.tops[1] + cellLayout.heights[1] / 2;
+    const horizontal = side === 'top' || side === 'bottom';
+    fixture.screen.point = horizontal ? { x: Math.round(rail.x + along), y: rail.y + 40 } : { x: rail.x + 32, y: Math.round(rail.y + along) };
+    advance(600);
+    const bubble = fixture.windowFor('bubble');
+    assert.equal(sentPayload(bubble, 'bubble').cell.id, 'codex', 'the pointer is over the cell it is drawn under');
+    fixture.ipcMain.emit('edgeDock:bubbleSize', { sender: bubble.webContents }, { cellId: 'codex', height: 200 });
+    advance(200);
+    const card = platform === 'win32' ? paintedCardBounds(bubble) : bubble.bounds;
+    assert.ok(inside(workArea, card));
+    if (side === 'left') assert.ok(card.x >= rail.x + rail.width);
+    if (side === 'right') assert.ok(card.x + card.width <= rail.x);
+    if (side === 'top') assert.ok(card.y >= rail.y + rail.height);
+    if (side === 'bottom') assert.ok(card.y + card.height <= rail.y);
+    const refresh = fixture.windowFor('peek');
+    assert.equal(sentPayload(refresh, 'peek').peekMode, 'refresh');
+    assert.ok(inside(workArea, refresh.bounds));
+  });
+}
+
+test('the menu bar keeps its clicks: a top rail opens from a strip inside the work area', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ platform: 'darwin', settings: { edgeDockSide: 'top', edgeDockMode: 'autoHide' },
+    displays: [{ id: 1, scaleFactor: 2, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 30, width: 1440, height: 800 } }] });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  const handle = fixture.windowFor('peek').bounds;
+  assert.equal(handle.y, 30, 'the handle hangs from the menu bar');
+  const x = Math.round(handle.x + handle.width / 2);
+  fixture.screen.point = { x, y: 10 };
+  advance(1000);
+  assert.equal(rail.opacity === 1 && rail.visible, false, 'the pointer is only in the menu bar');
+  fixture.screen.point = { x, y: 32 };
+  advance(1000);
+  assert.equal(rail.opacity === 1 && rail.visible, true);
+  assert.equal(rail.bounds.y, 30);
+});
+
+// Carries the held rail to each point in turn, as the cursor would.
+function carryTo(fixture, advance, points) {
+  for (const [x, y] of points) {
+    const from = { ...fixture.screen.point };
+    const steps = Math.ceil(Math.hypot(x - from.x, y - from.y) / 24);
+    for (let step = 1; step <= steps; step += 1) {
+      fixture.screen.point = { x: from.x + (x - from.x) * step / steps, y: from.y + (y - from.y) * step / steps };
+      advance(32);
+    }
+  }
+}
+
+function passageFixture(t, options = {}) {
+  const advance = mockDockClock(t);
+  const hand = { down: true };
+  const fixture = createFixture({ prefersReducedMotion: () => false, primaryButtonDown: () => hand.down, ...options });
+  t.after(() => fixture.controller.stop());
+  fixture.paintRail();
+  advance(700);
+  const rail = fixture.windowFor('rail');
+  const { cellLayout, side } = sentPayload(rail, 'rail');
+  const middle = cellLayout.tops[1] + cellLayout.heights[1] / 2;
+  const across = side === 'top' || side === 'bottom';
+  const grab = across ? { grabOffsetX: middle, grabOffsetY: 39 } : { grabOffsetX: 32, grabOffsetY: middle };
+  fixture.screen.point = { x: rail.bounds.x + grab.grabOffsetX, y: rail.bounds.y + grab.grabOffsetY };
+  fixture.ipcMain.emit('edgeDock:dragStart', { sender: rail.webContents }, { ...grab, gestureId: 7 });
+  return { ...fixture, fixture, advance, hand, rail };
+}
+
+for (const platform of ['darwin', 'win32']) {
+  test(`a rail carried round a corner wraps it in its own window and lands on the next edge on ${platform}`, (t) => {
+    const { fixture, advance, hand, rail, placements, settings } = passageFixture(t, { platform });
+    const windowCount = FakeBrowserWindow.instances.length;
+    carryTo(fixture, advance, [[1168, 60], [1130, 39]]);
+    const wrapped = paintedRail(rail);
+    assert.equal(wrapped.cells.length, 3);
+    assert.ok(rail.bounds.width > 100 && rail.bounds.height > 100, 'one window holds both arms');
+    assert.equal(FakeBrowserWindow.instances.length, windowCount, 'no window is made for it');
+    assert.ok(Math.hypot(rail.bounds.x + wrapped.cells[1].x - 1130, rail.bounds.y + wrapped.cells[1].y - 39) < 14, 'the held cell is under the pointer');
+    if (platform === 'win32') assert.deepEqual(rail.region, [], 'the page alone clips a shape that changes every frame');
+    assert.equal(placements.length, 0);
+
+    hand.down = false;
+    advance(64);
+    assert.deepEqual(Object.keys(placements.at(-1)).sort(), ['displayId', 'floatingX', 'offset', 'side'], 'only a resting place is saved');
+    assert.deepEqual([settings.edgeDockSide, settings.edgeDockOffset, settings.edgeDockFloatingX], ['top', 1, null]);
+    assert.equal(fixture.controller.isInteracting(), true, 'still springing onto the edge');
+    advance(600);
+    const { cellLayout, shape, side } = sentPayload(rail, 'rail');
+    assert.equal(side, 'top');
+    assert.equal(shape.cells, undefined);
+    assert.deepEqual(rail.bounds, { x: 1200 - 8 - cellLayout.length, y: 0, width: cellLayout.length, height: 78 });
+    if (platform === 'win32') assert.ok(rail.region.length > 0);
+    fixture.screen.point = { x: 500, y: 500 };
+    advance(1000);
+    const sent = rail.webContents.messages.length;
+    advance(1000);
+    assert.equal(fixture.controller.isInteracting(), false);
+    assert.equal(rail.webContents.messages.length, sent, 'nothing keeps running once it has landed');
+  });
+}
+
+test('cells carried into the opposite order keep it in the hand and read in order again once let go', (t) => {
+  const { fixture, advance, hand, rail, settings } = passageFixture(t, { settings: { edgeDockOffset: 0.9 } });
+  const before = sentPayload(rail, 'rail');
+  carryTo(fixture, advance, [[1168, 800], [1100, 821], [600, 821]]);
+  const held = sentPayload(rail, 'rail');
+  assert.equal(held.side, 'bottom');
+  assert.ok(held.cellLayout.tops[0] > held.cellLayout.tops[2], 'the first cell led, and is still the far one');
+  assert.equal(held.reorder, before.reorder);
+  const { x } = rail.bounds;
+  hand.down = false;
+  advance(600);
+  const rested = sentPayload(rail, 'rail');
+  assert.ok(rested.cellLayout.tops[0] < rested.cellLayout.tops[2]);
+  assert.equal(rested.reorder, before.reorder + 1, 'the page is told to turn them back');
+  assert.equal(rail.bounds.x, x, 'the rail itself stays where it was let go');
+  assert.equal(settings.edgeDockSide, 'bottom');
+  assert.equal(settings.reversed, undefined);
+});
+
+test('a cancelled passage goes back to the edge it came from', (t) => {
+  const { fixture, advance, rail, ipcMain, placements } = passageFixture(t, { primaryButtonDown: () => null });
+  const start = { side: 'right', bounds: { ...rail.bounds } };
+  carryTo(fixture, advance, [[1168, 60], [1130, 39]]);
+  assert.ok(paintedRail(rail).cells);
+  ipcMain.emit('edgeDock:dragCaptureLost', { sender: rail.webContents }, { gestureId: 7 });
+  advance(600);
+  assert.equal(placements.length, 0);
+  assert.deepEqual(rail.bounds, start.bounds);
+  assert.equal(paintedRail(rail).cells, undefined);
+});
+
+test('reduced motion swaps edges at the corner without wrapping it', (t) => {
+  const advance = mockDockClock(t);
+  let down = true;
+  const fixture = createFixture({ primaryButtonDown: () => down });
+  t.after(() => fixture.controller.stop());
+  const rail = fixture.windowFor('rail');
+  fixture.screen.point = { x: 1168, y: rail.bounds.y + 100 };
+  fixture.ipcMain.emit('edgeDock:dragStart', { sender: rail.webContents }, { grabOffsetX: 32, grabOffsetY: 100, gestureId: 7 });
+  const from = rail.webContents.messages.length;
+  carryTo(fixture, advance, [[1168, 60], [1040, 39], [700, 39]]);
+  down = false;
+  advance(32);
+  const shapes = rail.webContents.messages.slice(from).map(({ payload }) => payload?.shape).filter(Boolean);
+  assert.ok(shapes.length > 0 && shapes.every(({ cells }) => !cells));
+  assert.equal(fixture.settings.edgeDockSide, 'top');
+  assert.equal(rail.bounds.height, 78);
+});
+
+test('an edge chosen in Settings leaves the old edge before it arrives at the new one', (t) => {
+  const advance = mockDockClock(t);
+  const fixture = createFixture({ prefersReducedMotion: () => false });
+  t.after(() => fixture.controller.stop());
+  fixture.paintRail();
+  advance(700);
+  const rail = fixture.windowFor('rail');
+  const old = { ...rail.bounds };
+  fixture.settings.edgeDockSide = 'bottom';
+  fixture.controller.sync();
+  advance(48);
+  assert.deepEqual(rail.bounds, old, 'it folds away where it is');
+  assert.ok(rail.opacity < 1);
+  advance(400);
+  fixture.paintRail();
+  advance(700);
+  assert.equal(rail.opacity, 1);
+  assert.equal(rail.bounds.y + rail.bounds.height, 860);
+  assert.equal(sentPayload(rail, 'rail').side, 'bottom');
+
+  // A second choice during the change wins.
+  fixture.settings.edgeDockSide = 'left';
+  fixture.controller.sync();
+  advance(32);
+  fixture.settings.edgeDockSide = 'top';
+  fixture.controller.sync();
+  advance(1200);
+  assert.equal(rail.bounds.y, 0);
+  assert.equal(rail.bounds.height, 78);
+  assert.equal(rail.opacity, 1);
+});
+
+test('all-displays mode keeps a different edge on each display', (t) => {
+  const displays = [
+    { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 1200, height: 900 }, workArea: { x: 0, y: 0, width: 1200, height: 860 } },
+    { id: 2, scaleFactor: 1, bounds: { x: -1600, y: -200, width: 1600, height: 1000 }, workArea: { x: -1600, y: -200, width: 1600, height: 960 } }
+  ];
+  const fixture = createFixture({ displays, settings: { edgeDockAllDisplays: true, edgeDockAllDisplaysSide: 'top',
+    edgeDockDisplayPlacements: { 2: { side: 'bottom', offset: 0.5, floatingX: null } } } });
+  t.after(() => fixture.controller.stop());
+  const rails = FakeBrowserWindow.instances.filter((win) => !win.destroyed && win.surface === 'rail').map((win) => win.bounds);
+  assert.deepEqual(rails.map(({ y, height }) => [y, height]), [[0, 78], [760 - 78, 78]]);
+  assert.ok(inside(displays[1].workArea, rails[1]));
+});
+
+test('a crowded rail shrinks to show its last cell on every edge, and its card stays readable', () => {
+  for (const side of ['left', 'right', 'top', 'bottom']) {
+    const fixture = createFixture({ settings: { edgeDockSide: side },
+      cells: Array.from({ length: 36 }, (_, index) => ({ id: `p${index}`, kind: 'provider', label: `P${index}`, remainingPercent: 50 })) });
+    const rail = fixture.windowFor('rail');
+    const { cellLayout, zoom } = sentPayload(rail, 'rail');
+    const end = (cellLayout.tops[35] + cellLayout.heights[35]) * zoom;
+    assert.ok(zoom < 1);
+    assert.ok(end <= Math.max(rail.bounds.width, rail.bounds.height), side);
+    assert.ok(inside({ x: 0, y: 0, width: 1200, height: 860 }, rail.bounds));
+    fixture.ipcMain.emit('edgeDock:click', { sender: rail.webContents }, { cellIndex: 35 });
+    assert.equal(sentPayload(fixture.windowFor('bubble'), 'bubble').zoom, 1, side);
+    fixture.controller.stop();
+  }
 });
