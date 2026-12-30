@@ -69,6 +69,7 @@ function renderer(tokenMonitor, pane = null, share = null) {
         let revision = 0;
         return {
           request: () => ({ revision }),
+          select() {},
           reset() { revision = 0; },
           whole: () => false,
           update(/** @type {{revision:number}} */ next) { revision = next.revision; },
@@ -79,6 +80,7 @@ function renderer(tokenMonitor, pane = null, share = null) {
         };
       },
       TokenMonitorI18n: { translate: (/** @type {string} */ _lang, /** @type {string} */ key) => key },
+      TokenMonitorLiveRateCard: { describe: () => ({ live: false, reading: '', rows: [] }) },
       tokenMonitor
     },
     matchMedia: () => ({ addEventListener() {} }),
@@ -522,4 +524,41 @@ test('a scheduled local reply stays off the paused Dashboard until Resume', asyn
   assert.equal(pane.querySelector('.process-panel').textContent, '2');
   assert.match(pane.querySelector('.sm-value').textContent, /20%/);
   await settle();
+});
+
+test('Dashboard delegates Fleet card selection to the header selector and omits duplicate headings', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pane = new FixtureElement('section', null);
+  /** @type {string[]} */
+  const selectedIds = [];
+  const machines = [
+    { deviceId: 'local', name: 'Workstation', deviceKind: 'desktop', isLocal: true },
+    { deviceId: 't3os', name: 't3os', deviceKind: 'server' }
+  ];
+  const monitor = renderer({
+    onSystemPrefs() {},
+    async systemRead() {
+      const local = { deviceId: 'local', at: Date.now(), cpu: 15, ram: 1, total: 4 };
+      const remote = [{ deviceId: 't3os', at: Date.now(), cpu: 25, ram: 2, total: 8 }];
+      return { generation: 1, localDeviceId: 'local', local, history: [local], remote };
+    }
+  }, pane);
+  monitor.dashboard(true, 'all', machines, {}, 'western', (/** @type {string} */ id) => selectedIds.push(id));
+  await settle();
+  const fleetHeading = pane.querySelector('.sm-heading');
+  assert.equal(fleetHeading.querySelector('svg'), null);
+  assert.equal(fleetHeading.querySelector('b'), null);
+  assert.match(fleetHeading.textContent, /dashboard\.fleet\.machineCount/);
+
+  const remoteCard = pane.querySelectorAll('.sm-peer').find((/** @type {HTMLElement} */ card) => card.dataset.key === 't3os');
+  remoteCard.onclick();
+  assert.deepEqual(selectedIds, ['t3os']);
+
+  monitor.dashboard(true, 't3os', machines, {}, 'western', (/** @type {string} */ id) => selectedIds.push(id));
+  await settle();
+  const deviceHeading = pane.querySelector('.sm-heading');
+  assert.equal(deviceHeading.querySelector('svg'), null);
+  assert.equal(deviceHeading.querySelector('b'), null);
+  assert.equal(deviceHeading.querySelector('.sm-option'), null);
+  assert.doesNotMatch(deviceHeading.textContent, /t3os/);
 });

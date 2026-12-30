@@ -1443,7 +1443,7 @@ function renderDeviceSelector(fleet) {
     state.selectedDeviceId = 'all';
   }
   const triggerLabel = active?.name || t('dashboard.fleet.all');
-  const triggerKind = active?.deviceKind || 'desktop';
+  const triggerKind = active ? (active.deviceKind || 'desktop') : 'fleet';
 
   els.deviceTrigger.innerHTML = `<span class="device-kind-icon device-kind-${escapeHtml(triggerKind)}" aria-hidden="true"></span>`
     + `<span class="dash-device-trigger-label">${escapeHtml(triggerLabel)}</span>`
@@ -1470,6 +1470,7 @@ function renderDeviceMenu(fleet) {
   const aggregate = fleet.aggregateAccounting;
   const hasFleetShares = aggregate?.hasShares === true;
   const allItem = `<button type="button" class="dash-device-menu-item is-all${allSelected ? ' is-selected' : ''}" data-device="all" data-key="all" role="menuitemradio" aria-checked="${allSelected}">`
+    + '<span class="device-kind-icon device-kind-fleet" aria-hidden="true"></span>'
     + `<span class="dash-device-menu-meta"><span class="dash-device-menu-name">${escapeHtml(t('dashboard.fleet.all'))}</span><span class="dash-device-menu-sub">${escapeHtml(t('settings.sync.panel.onlineCount', { online: fleet.fleetTotals.onlineCount, total: machines.length }))}</span></span>`
     + `<span class="dash-device-menu-val">${escapeHtml(formatAccountingValue(aggregate?.accountingStatus, formatCompact(aggregate?.tokens ?? fleet.fleetTotals.tokens)))}</span>`
     + `<span class="dash-device-menu-share">${hasFleetShares ? '100%' : '—'}</span>`
@@ -5092,7 +5093,7 @@ function renderNow() {
     ? Object.fromEntries(Object.entries(desktopLiveRates.devices).map(([id, { sample }]) => [id, sample]))
     : cardRateSamples;
   globalThis.SystemMonitor?.dashboard(systemOpen, state.selectedDeviceId, overview?.fleet?.machines || [],
-    systemRateSamples, effectiveCompactTokenUnits());
+    systemRateSamples, effectiveCompactTokenUnits(), selectDashboardDevice);
   els.recapPane?.classList.toggle('hidden', state.tab !== 'recap');
   els.leaderboardPane?.classList.toggle('hidden', state.tab !== 'leaderboard');
   if (state.tab !== 'leaderboard') dashboardLeaderboard?.hide();
@@ -6088,8 +6089,12 @@ window.tokenMonitor.onSystemMetric?.(async metric => {
   if (!globalThis.SystemMonitor?.active) await syncSystemTab();
   if (!globalThis.SystemMonitor?.active) return;
   closeDrawer({ restoreFocus: false });
-  state.selectedDeviceId = 'all';
-  globalThis.SystemMonitor.focus(metric, state.settings?.deviceId);
+  const localId = state.settings?.deviceId;
+  const hasLocalInFleet = state.overview?.fleet?.isFleetMode
+    && Boolean(localId && state.overview.fleet.machines?.some((m) => m.deviceId === localId));
+  const nextScope = metric === 'sysFleet' ? 'all' : (hasLocalInFleet ? localId : 'all');
+  state.selectedDeviceId = nextScope;
+  globalThis.SystemMonitor.focus(metric, localId, nextScope);
   openTab('system');
 });
 
