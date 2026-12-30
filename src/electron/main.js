@@ -4730,7 +4730,24 @@ async function pushSystemUiThemeAfterChange() {
   });
 }
 
+let systemMonitor = null;
+function syncSystemBinding() {
+  if (settings.systemMonitorEnabled !== true) {
+    if (!systemMonitor) return;
+    if (dashboardWindow?.pendingSystemMetric) dashboardWindow.pendingSystemMetric = null;
+    systemMonitor.close();
+    systemMonitor = null;
+    return;
+  }
+  if (systemMonitor) return systemMonitor.syncBinding();
+  systemMonitor = require('./systemMonitor/register.mts').registerSystemMonitor({
+    settings: () => settings, save: () => saveSettings(), hub: () => effectiveHubConfig(),
+    device: () => settings.deviceId || defaultDeviceId(), transport: fetchFromHub
+  }, require('electron'));
+}
+
 function pushSettingsToRenderer() {
+  syncSystemBinding();
   const payload = settingsForRenderer();
   limitsHistoryController?.refresh();
   syncDockSurfaces(payload);
@@ -5277,6 +5294,7 @@ function createDockProjection(visibleStats) {
     // dock window is handed cells and nothing else, so both ride the cell.
     syncActive: syncProvenanceActive(),
     items: settings?.edgeDockItems,
+    systemMonitorEnabled: settings?.systemMonitorEnabled === true,
     showCodexAdditionalLimits: settings?.showCodexAdditionalLimits,
     limitProviderHiddenItems: settings?.limitProviderHiddenItems,
     codexManagedAccounts: codexAccountsForRenderer(),
@@ -5394,6 +5412,7 @@ function ensureEdgeDockController() {
     },
     // The same setting the widget's rate readout toggles, so both stay in step.
     onToggleRateMode: toggleDockRateMode,
+    onSystemMetric: showSystemMetric,
     onPlacementChange: ({ side, offset, displayId, floatingX }, { allDisplays }) => {
       if (allDisplays) {
         settings.edgeDockDisplayPlacements[displayId] = { side, offset, floatingX };
@@ -7302,6 +7321,13 @@ function restoredDashboardBounds() {
   };
 }
 
+function showSystemMetric(metric) {
+  if (!systemMonitor || screenUiSuspended || !['sysCpu','sysRam','sysGpu','sysDisk','sysNet','sysFleet'].includes(metric)) return;
+  const win = createDashboardWindow();
+  if (dashboardWindowReady) win.webContents.send('system:focus',metric);
+  else win.pendingSystemMetric = metric;
+}
+
 function createDashboardWindow({ playRecap = false } = {}) {
   if (dashboardWindow && !dashboardWindow.isDestroyed()) {
     if (playRecap) sendWhenRendererReady(dashboardWindow.webContents, 'recap:play');
@@ -7695,6 +7721,7 @@ app.whenReady().then(() => {
   refreshExchangeRates();                // non-blocking: only fetches when stale
   rateRefreshTimer = setInterval(() => { refreshExchangeRates(); }, 6 * 60 * 60 * 1000);
   syncDockSurfaces();
+  syncSystemBinding();
   ipcMain.handle('settings:get', () => settingsForRenderer());
   ipcMain.handle('appearance:getBackgroundImage', () => getBackgroundImage(app.getPath('userData')));
   ipcMain.handle('appearance:chooseBackgroundImage', async (event) => {
@@ -7914,6 +7941,13 @@ app.whenReady().then(() => {
     const previousProxyKey = JSON.stringify([settings.proxyUrl || '', settings.noProxy || '']);
     const normalizedCurrency = patch.currency !== undefined ? normalizeCurrency(patch.currency, settings.currency) : normalizeCurrency(settings.currency);
     const normalizedPatch = { ...patch, currency: normalizedCurrency };
+    // Only the dedicated system monitor settings IPC can grant publication.
+    delete normalizedPatch.systemShareTarget;
+    if ('systemMonitorEnabled' in normalizedPatch) {
+      normalizedPatch.systemMonitorEnabled = patch.systemMonitorEnabled === true;
+      // Turning monitoring back on never renews an earlier sharing grant.
+      if (!normalizedPatch.systemMonitorEnabled || settings.systemMonitorEnabled !== true) normalizedPatch.systemShareTarget = null;
+    }
     delete normalizedPatch.antigravityLocalLimitsEnabled;
     // Only Cursor's explicit account lifecycle can assign manual ownership.
     delete normalizedPatch.cursorManualAccountIds;
@@ -8727,6 +8761,9 @@ app.whenReady().then(() => {
     }
     actionWindowForEvent(BrowserWindow, event, mainWindow)?.close();
   });
+  ipcMain.on('system:open', (event,metric) => {
+    if (event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame) showSystemMetric(metric);
+  });
   ipcMain.handle('dashboard:open', () => {
     if (screenUiSuspended) return false;
     createDashboardWindow();
@@ -8953,6 +8990,10 @@ app.whenReady().then(() => {
     dashboardWindowReady = true;
     dashboardLiveRatesSent = null;
     showDashboardWindow(win, bounds);
+    if (win.pendingSystemMetric && systemMonitor) {
+      win.webContents.send('system:focus',win.pendingSystemMetric);
+      win.pendingSystemMetric = null;
+    }
   });
   ipcMain.on('dashboard:openAppSettings', (event) => {
     if (event.sender === dashboardWindow?.webContents && event.senderFrame === event.sender.mainFrame) openSettingsFromTray();

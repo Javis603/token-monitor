@@ -503,7 +503,7 @@ test('renderer scroll rules hide the native bar or opt into the overlay in each 
     };
     scrollbar.mount(f.win, profile)?.destroy();
     const classes = new Set([...html.matchAll(/class="([^"]+)"/g)].flatMap(([, names]) => names.split(/\s+/)));
-    return { file, html, styles, selectors, classes };
+    return { file, html, styles, selectors, classes, profile };
   });
 
   // Include two-value shorthands, style.overflowY, object literals and setProperty().
@@ -516,6 +516,8 @@ test('renderer scroll rules hide the native bar or opt into the overlay in each 
       if (scroll.test(source)) missing.push(file + ' inline overflow');
       continue;
     }
+    // System styles are imported on demand by systemMonitor/load.mjs.
+    const system = file === path.join('systemMonitor', 'index.css') || file === path.join('systemMonitor', 'processPanel.css');
     const owners = windows.filter(win => win.styles.includes(file));
     const rules = [...source.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
     const hidden = rules.filter(([, , body]) => /scrollbar-width:\s*none\b/.test(body))
@@ -529,7 +531,8 @@ test('renderer scroll rules hide the native bar or opt into the overlay in each 
         const base = selector.replace(/:has\(.*\)$/, '');
         const target = base.split(/\s+/).at(-1);
         // styles.css is the widget sheet and also supplies shared controls.
-        const pages = file !== 'styles.css' ? owners : owners.filter(({ file, html, classes }) =>
+        const pages = system ? windows.filter(win => win.profile === (base.startsWith('system-meter ') ? 'notch' : 'dashboard'))
+          : file !== 'styles.css' ? owners : owners.filter(({ file, html, classes }) =>
           file === 'index.html' || classes.has(base.match(/^\.([\w-]+)/)?.[1])
           || (target.startsWith('.select-control-') && html.includes('selectControl.js'))
           || (target.startsWith('.leaderboard-') && html.includes('leaderboardView.js')));
