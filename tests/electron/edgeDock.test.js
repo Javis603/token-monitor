@@ -2556,6 +2556,20 @@ test('Antigravity card rows mark the CLI login in use and offer only enabled sav
   assert.ok(project({}).every((account) => !account.active && !account.switchAccountId));
 });
 
+test('the Antigravity rail follows the CLI login unless the item asks for the lowest account', () => {
+  const row = (accountKey, remainingPercent) => provider('antigravity', { accountKey, windows: [{ kind: 'weekly', remainingPercent }] });
+  const stats = { limits: { providers: [row('a', 70), row('b', 5)] } };
+  const value = (item, activeAccountKey) => buildEdgeDockCells(stats, { localDeviceId: 'here',
+    items: [{ type: 'limit', provider: 'antigravity', ...item }],
+    antigravityCli: { activeAccountKey, accounts: [] } })[0].remainingPercent;
+  assert.equal(value({}, 'a'), 70);
+  assert.equal(value({ accountMode: 'lowest' }, 'a'), 5);
+  // Linked accounts have no login in use, and a hidden or missing one cannot leave the rail blank.
+  assert.equal(value({}, null), 5);
+  assert.equal(value({}, 'elsewhere'), 5);
+  assert.equal(value({ hiddenAccounts: ['a'] }, 'a'), 5);
+});
+
 test('codex card rows resolve a switchable managed account, and never the live one', () => {
   const records = [
     provider('codex', { accountKey: 'sha256:a', accountEmail: 'a@example.com' }),
@@ -2953,6 +2967,8 @@ test('item settings normalize to null for automatic and drop unknown entries', (
   assert.equal(normalizeEdgeDockItems([{ type: 'limit', provider: 'codex', windowKey: 'junk' }])[0].windowKey, '');
   assert.equal(normalizeEdgeDockItems([{ type: 'limit', provider: 'codex', accountMode: 'lowest' }])[0].accountMode, 'lowest');
   assert.equal(normalizeEdgeDockItems([{ type: 'limit', provider: 'claude', accountMode: 'active' }])[0].accountMode, 'lowest');
+  const antigravity = (accountMode) => normalizeEdgeDockItems([{ type: 'limit', provider: 'antigravity', accountMode }])[0].accountMode;
+  assert.deepEqual(['active', undefined, 'lowest'].map(antigravity), ['active', 'active', 'lowest']);
 });
 
 test('a dragged usage item keeps its place in the saved order', () => {

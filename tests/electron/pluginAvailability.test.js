@@ -73,7 +73,7 @@ test('production Dock projection removes disabled, missing and master-off views 
 test('production Tray bitmap omits inactive plugin placeholders and restores enabled content', () => {
   const view = { status: 'active', tray: { text: '42%' } }, rendered = [];
   const layout = { version: trayLayout.VERSION, items: [{ id: 'plugin-cell', type: 'plugin', ref }] };
-  const context = { state: { settings: {} }, localLiveCodexProvider: () => null, trayLayoutApi: trayLayout,
+  const context = { state: { settings: {} }, localLiveCodexProvider: () => null, legacyAccountOwners: undefined, trayLayoutApi: trayLayout,
     currentCurrency: () => 'USD', compactTokenDisplayOptions: () => ({}), trayProviderImages: {},
     displayLiveTokenRateSamples: () => ({}), pluginTrayViews: () => ({ [ref]: view }),
     renderCustomTrayItemCanvas: item => { rendered.push(item); return { width: 20 }; },
@@ -93,7 +93,7 @@ test('fixed plugin quota icons disappear from native bitmaps and Notch while the
   const id = 'plugin:sample-plugin:credits';
   const layout = trayLayout.normalizeTrayLayout({ items: [{ type: 'icon', icon: 'provider', source: { provider: id } }] });
   const saved = JSON.stringify(layout), rendered = [];
-  const context = { state: { settings: {} }, localLiveCodexProvider: () => null, trayLayoutApi: trayLayout,
+  const context = { state: { settings: {} }, localLiveCodexProvider: () => null, legacyAccountOwners: undefined, trayLayoutApi: trayLayout,
     currentCurrency: () => 'USD', compactTokenDisplayOptions: () => ({}), trayProviderImages: {},
     displayLiveTokenRateSamples: () => ({}), pluginTrayViews: () => ({}),
     renderCustomTrayItemCanvas: item => { rendered.push(item); return { width: 20 }; },
@@ -124,7 +124,7 @@ test('inactive plugin quota text, bars and stacks disappear from Tray/Bubble and
     ...['percent', 'reset'].map(metric => ({ type: 'stack', metric, rows: [provider, provider] })),
     { type: 'stack', metric: 'mixed', rows: [{ ...provider, metric: 'percent' }, { ...provider, metric: 'reset' }] }
   ];
-  const context = { state: { settings: {} }, localLiveCodexProvider: () => null, trayLayoutApi: trayLayout,
+  const context = { state: { settings: {} }, localLiveCodexProvider: () => null, legacyAccountOwners: undefined, trayLayoutApi: trayLayout,
     currentCurrency: () => 'USD', compactTokenDisplayOptions: () => ({}), trayProviderImages: {},
     displayLiveTokenRateSamples: () => ({}), pluginTrayViews: () => ({}), renderCustomTrayItemCanvas: () => ({ width: 20 }),
     document: { createElement: () => ({ getContext: () => ({ drawImage() {} }), toDataURL: () => 'bitmap' }) } };

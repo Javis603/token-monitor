@@ -2485,6 +2485,28 @@ test('summary readings and standalone rings follow the same pending or active Co
 });
 
 
+test('a Notch summary set to the current account follows the Antigravity CLI login and falls back to the lowest', () => {
+  const reading = trayLayout.createTrayLayoutItem('percent');
+  Object.assign(reading.source, { provider: 'antigravity', accountMode: 'active' });
+  const preferences = { deviceId: 'here', currency: 'USD', notchSummaryMode: 'custom',
+    notchCustomLayout: { version: trayLayout.VERSION, items: [reading] } };
+  const input = stats();
+  input.limits.providers = [['a', 70], ['b', 5]].map(([accountKey, remainingPercent]) => (
+    { provider: 'antigravity', status: 'ok', accountKey, windows: [{ kind: 'session', remainingPercent }] }));
+  const main = fs.readFileSync(path.join(__dirname, '../../src/electron/main.js'), 'utf8');
+  const code = main.slice(main.indexOf('function notchDataFor('), main.indexOf('function toggleDockRateMode('));
+  for (const [activeAccountKey, expected] of [['a', 70], ['b', 5], ['no-row', 5], [null, 5]]) {
+    const context = {
+      settings: preferences, notchRateTimer: null, notchRateTrackers: new Map(), clearTimeout() {},
+      notchSummaryMode, notchSummaryLayout: summaryLayout, trayLayoutApi: trayLayout, buildNotchData,
+      compactTokenDisplayOptions: () => ({}), normalizeCurrency: value => value, syncProvenanceActive: () => true,
+      accountSwitchCellOptions: () => ({ codexManagedAccounts: [], antigravityCli: { activeAccountKey, accounts: [] } })
+    };
+    vm.runInNewContext(code, context);
+    assert.equal(context.notchDataFor(input, []).summary.items.find(item => item.type === 'text').measure.value, expected);
+  }
+});
+
 test('unsupported platforms keep Notch disabled without reads, windows or polling', (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 10000 });
   for (const platform of ['win32', 'linux']) {

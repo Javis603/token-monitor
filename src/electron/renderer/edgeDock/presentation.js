@@ -637,7 +637,7 @@
       }
       if (!tightest || account.summary.headlineRemaining < tightest.summary.headlineRemaining) tightest = account;
     }
-    const activeHeadline = id === 'codex' && options.accountMode !== 'lowest'
+    const activeHeadline = dockItems.hasLocalLogin(id) && options.accountMode !== 'lowest'
       ? projected.find((account) => account.summary.active
         && (account.summary.headlineRemaining !== null || account.summary.headlineIsMoney)) || null
       : null;
@@ -674,7 +674,7 @@
         ? (specificAccount?.summary.status === 'stale' ? 'stale' : 'error')
         : (accounts.some((account) => account.summary.status === 'stale') ? 'stale' : 'error')),
       remainingPercent: headline ? headline.summary.headlineRemaining : null,
-      severityPercent: groupKey ? groupSeverity : headline?.summary.severityPercent ?? null,
+      severityPercent: groupKey && !activeHeadline ? groupSeverity : headline?.summary.severityPercent ?? null,
       windowKind: headlineWindow ? String(headlineWindow.kind || '') : '',
       // The headline window's cycle boundary plus the identities the Limits
       // view keys its rows on. The rail's refill motion needs them to tell a

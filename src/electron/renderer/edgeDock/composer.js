@@ -453,7 +453,7 @@
         void updateItem(id, { showSessions: checked });
       }));
       if (!limitsOnly) pane.append(windowRow(item, id));
-      if (item.provider === 'codex') {
+      if (itemsApi.hasLocalLogin(item.provider)) {
         pane.append(choiceRow(limitsOnly ? 'settings.notch.accountTitle' : 'settings.edgeDock.limitValue', item.accountMode === 'lowest' ? 'lowest' : 'active', [
           { value: 'active', labelKey: 'trayComposer.account.active' },
           { value: 'lowest', labelKey: 'trayComposer.account.lowest' }
