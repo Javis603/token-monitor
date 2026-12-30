@@ -12,6 +12,7 @@ const {
   projectLimitStatsForDisplay
 } = require('../../src/electron/limits/statsPresentation');
 const { composeLocalSyncStats } = require('../../src/electron/syncDisplayStats');
+const { createStatsPresentationCache } = require('../../src/electron/statsPublisher');
 const { homeLimitAccountsForProviders } = require('../../src/electron/renderer/homeOverview');
 const { collectLimitsOnce: collectLimitsOnceRaw } = require('../../src/shared/limits/collector');
 const { aggregateLimits } = require('../../src/shared/limits/core');
@@ -704,7 +705,7 @@ test('the same cached remote quota is reprojected at expiry without a new device
   assert.equal(stats.limits.providers[0].windows.length, 2);
 });
 
-for (const [localAccount, expectedRemaining] of [['hub-zcode', 8], ['other-zcode', 4]]) {
+for (const localAccount of ['hub-zcode', 'other-zcode']) {
   test(`expiry preserves the legacy Hub account when the local account is ${localAccount}`, () => {
     const expiry = Date.parse(updatedAt) + 60_000;
     const daily = { kind: 'daily', label: 'GLM', limitId: 'daily', limit: 10, remaining: 4 };
@@ -721,9 +722,11 @@ for (const [localAccount, expectedRemaining] of [['hub-zcode', 8], ['other-zcode
     const stats = composeLocalSyncStats(hub, local, { nowMs: expiry });
     const display = projectLimitStatsForDisplay(stats, { localDeviceId: 'local', syncActive: true, expiryNowMs: expiry });
     assert.deepEqual(display.limits.providers.map(row => [row.accountKey, row.windows.map(window => [window.label, window.remaining])]), [
-      ['hub-zcode', [['GLM', expectedRemaining]]]
+      ['hub-zcode', [['GLM', 4]]]
     ]);
-    assert.equal(display.devices[0].limits.providers[0].accountKey, localAccount);
+    const [localRow] = display.devices[0].limits.providers;
+    assert.equal(localRow.accountKey, localAccount);
+    assert.equal(localRow.windows[0].remaining, 8);
   });
 }
 
@@ -745,9 +748,10 @@ test('a dock-only manual reading schedules its own expiry and repaints without a
     setTimeout(callback, delay) { pending = { callback, delay, unref() {} }; return pending; },
     clearTimeout() { pending = null; },
     nextLimitPresentationExpiry,
-    electronPresentationStats: stats => projectLimitStatsForDisplay(stats, { expiryNowMs: now }),
+    electronPresentationStats: stats => context.presentationCache.get(stats, null, () => projectLimitStatsForDisplay(stats, { expiryNowMs: now })),
     latestStatsMatchCurrentSource: () => false,
-    limitPresentationRevision: 0,
+    createStatsPresentationCache,
+    presentationCache: createStatsPresentationCache(),
     limitPresentationExpiryTimer: null,
     edgeDockHasCurrentManualStats: () => true,
     edgeDockManualStats: { stats: { limits } },
@@ -761,7 +765,6 @@ test('a dock-only manual reading schedules its own expiry and repaints without a
   pending = null;
   now = expiry;
   callback();
-  assert.equal(context.limitPresentationRevision, 1);
   assert.deepEqual(repainted.limits.providers[0].windows.map(window => window.label), ['Daily']);
   assert.equal(historyChanges, 2);
   assert.equal(pending, null);

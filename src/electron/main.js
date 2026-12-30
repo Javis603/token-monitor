@@ -2685,9 +2685,8 @@ function syncProvenanceActive() {
   return mode === 'sync' || Boolean(String(settings?.hubUrl || '').trim());
 }
 
-const presentationCache = createStatsPresentationCache();
+let presentationCache = createStatsPresentationCache();
 let limitPresentationExpiryTimer = null;
-let limitPresentationRevision = 0;
 const { projectSessionDeviceSessions, projectSessionDeviceStats } = require('./sessionDeviceSources');
 
 // Every input besides `stats` belongs in the cache key, or a settings change
@@ -2702,7 +2701,7 @@ function electronPresentationStats(stats) {
   const accountPresentation = settings?.limitAccountPresentation;
   const aliases = settings?.modelAliases;
   const grouping = settings?.modelAliasGrouping;
-  const key = JSON.stringify([limitOptions, accountPresentation?.antigravity?.planLabels, aliases ?? null, grouping ?? null, settings?.sessionTitlesEnabled !== false, limitPresentationRevision]);
+  const key = JSON.stringify([limitOptions, accountPresentation?.antigravity?.planLabels, aliases ?? null, grouping ?? null, settings?.sessionTitlesEnabled !== false]);
   return presentationCache.get(stats, key, () => {
     const sourced = projectSessionDeviceStats(stats, settings?.deviceId);
     return projectModelAliasStats(
@@ -2732,7 +2731,7 @@ function scheduleLimitPresentationExpiry(visibleStats = latestStatsMatchCurrentS
       scheduleLimitPresentationExpiry();
       return;
     }
-    limitPresentationRevision += 1;
+    presentationCache = createStatsPresentationCache();
     if (current) refreshLimitStatsPresentation();
     else {
       repaintDockSurfaces();

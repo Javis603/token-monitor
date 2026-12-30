@@ -14,7 +14,7 @@ const { hashKey } = require('../../hashKey');
 const { runWithProbeDeadline } = require('../../probeDeadline');
 const { readJson, writeJsonAtomic, sharedDataDir } = require('../../config');
 const { discoverZcodeConnection, zcodeDataBaseDir } = require('./zcodeDiscovery');
-const { grantExpiryAt, isZcodeGrantWindow, summarizeZcodeGrantPool } = require('./corePolicy');
+const { grantExpiryAt, summarizeZcodeGrantPool } = require('./corePolicy');
 
 const ZAI_FETCH_TIMEOUT_MS = 12_000;
 
@@ -400,13 +400,13 @@ async function fetchZaiLimits(options = {}, deps = {}) {
       return readZaiBody(response, zcodeStartPlanBalanceUrl());
     }, { signal: deps.signal, deadlineMs: Number(deps.zaiFetchTimeoutMs || deps.fetchTimeoutMs || ZAI_FETCH_TIMEOUT_MS) });
     const usage = parseZcodeStartPlanBalances(payload, (deps.now || Date.now)());
-    // Empty balances with an active plan are a legal mid-state (a grant not
-    // yet effective), so a fulfilled-but-empty query still counts as attempted.
+    // A bill that explicitly reports only expired grants supersedes the cache.
+    // A bill with no usable grants can still mean a plan is not yet effective.
     return {
       windows: usage.windows,
-      plan: usage.plan,
+      plan: usage.hasGrants && !usage.windows.length ? '' : usage.plan,
       accountKey: hashKey('zai', token),
-      hasAnything: usage.windows.length > 0,
+      hasAnything: usage.hasGrants,
       attempted: true
     };
   };
@@ -517,12 +517,8 @@ async function fetchZaiLimits(options = {}, deps = {}) {
     windows,
     region
   });
-  // A healthy quota request replaces its own reading. Unavailable billing
-  // credentials or a failed request leave this account's grants unverified.
-  if (row.status === 'ok' && planResult.status === 'fulfilled' && planResult.value.billingUnavailable && accountKey) {
-    const previous = options.previousLimits?.providers?.find(reading => reading.provider === 'zai' && reading.accountKey === accountKey);
-    const retainCachedWindowLimitIds = previous?.windows?.filter(isZcodeGrantWindow).map(window => window.limitId);
-    if (retainCachedWindowLimitIds?.length) return { ...row, retainCachedWindowLimitIds };
+  if (row.status === 'ok' && accountKey && planResult.status === 'fulfilled' && planResult.value.billingUnavailable) {
+    return { ...row, zcodeBillingUnavailable: true };
   }
   return row;
 }
@@ -769,10 +765,13 @@ function parseZcodeStartPlanBalances(payload, now = Date.now()) {
   const periodByEntitlement = zcodePeriodByEntitlement(payload);
   const balances = Array.isArray(payload?.data?.balances) ? payload.data.balances : [];
   const groups = new Map();
+  let hasGrants = false;
   for (const [index, balance] of balances.entries()) {
     const period = zcodePeriodFor(periodByEntitlement, balance) || String(balance?.period || '');
     const window = zcodePlanBucketWindow(balance, period);
-    if (!window || grantExpiryAt({ period, resetsAt: window.resetsAt }) <= now) continue;
+    if (!window) continue;
+    hasGrants = true;
+    if (grantExpiryAt({ period, resetsAt: window.resetsAt }) <= now) continue;
     // The API model name is the aggregation grain, independent of the
     // Start/Weekend grant and of any present or future model version.
     const identity = String(balance.show_name || '').trim().toLowerCase();
@@ -803,7 +802,7 @@ function parseZcodeStartPlanBalances(payload, now = Date.now()) {
     .sort((a, b) => Number(Array.isArray(b.entitlements) && b.entitlements.some(entry => entry?.period === 'daily'))
       - Number(Array.isArray(a.entitlements) && a.entitlements.some(entry => entry?.period === 'daily'))
       || String(a.plan_id || a.name || '').localeCompare(String(b.plan_id || b.name || '')));
-  return { plan: String(plans[0]?.name || '').trim(), windows };
+  return { plan: String(plans[0]?.name || '').trim(), windows, hasGrants };
 }
 
 function discoverAccountSlots(deps = {}) {

@@ -692,6 +692,16 @@ function hasQuotaReading(provider) {
   return provider.windows.length > 0 || provider.balanceUsd !== null;
 }
 
+function nextLimitGrantExpiry(limits) {
+  let next = Infinity;
+  for (const row of limits?.providers || []) {
+    const expiry = providerPolicies[row.provider]?.windowExpiry;
+    if (!expiry) continue;
+    for (const window of row.windows || []) next = Math.min(next, expiry(window));
+  }
+  return next;
+}
+
 function projectLimitProviderAt(provider, nowMs) {
   const projected = providerPolicies[provider.provider]?.projectReadingAt?.(provider, nowMs);
   return !projected || projected === provider ? provider : { ...provider, ...normalizeLimitProvider(projected) };
@@ -867,28 +877,32 @@ function syncLimits(limits) {
   };
 }
 
+function mapLimitProviders(snapshot, mapProvider) {
+  const mapRecord = (record, aggregate = false) => {
+    const providers = record?.limits?.providers;
+    if (!Array.isArray(providers)) return record;
+    const rows = providers.map(row => mapProvider(row, aggregate));
+    return rows.some((row, index) => row !== providers[index])
+      ? { ...record, limits: { ...record.limits, providers: rows } } : record;
+  };
+  const hasDevices = Array.isArray(snapshot?.devices);
+  const result = mapRecord(snapshot, hasDevices);
+  if (!hasDevices) return result;
+  const devices = snapshot.devices.map(device => mapRecord(device));
+  return devices.some((device, index) => device !== snapshot.devices[index]) ? { ...result, devices } : result;
+}
+
 // Compose the existing wire field on read. The collector's stored quota record
 // retains its own fields and can be replaced by the next reading independently.
 function projectLimitPlanLabels(snapshot, presentation) {
   if (!snapshot || !presentation || !Object.values(presentation).some(group => group?.planLabels)) return snapshot;
-  const project = record => {
-    const providers = record?.limits?.providers;
-    if (!Array.isArray(providers)) return record;
-    const aggregate = record === snapshot && Array.isArray(snapshot.devices);
-    const rows = providers.map(row => {
-      const labels = presentation[row.provider]?.planLabels;
-      if (!labels || !Object.hasOwn(labels, row.accountKey)
-        || !providerPolicies[row.provider]?.canApplyPlanLabel?.(row, aggregate)) return row;
-      const planLabel = labels[row.accountKey];
-      return planLabel === row.planLabel ? row : { ...row, planLabel };
-    });
-    return rows.some((row, index) => row !== providers[index])
-      ? { ...record, limits: { ...record.limits, providers: rows } } : record;
-  };
-  const result = project(snapshot);
-  if (!Array.isArray(snapshot.devices)) return result;
-  const devices = snapshot.devices.map(project);
-  return devices.some((device, index) => device !== snapshot.devices[index]) ? { ...result, devices } : result;
+  return mapLimitProviders(snapshot, (row, aggregate) => {
+    const labels = presentation[row.provider]?.planLabels;
+    if (!labels || !Object.hasOwn(labels, row.accountKey)
+      || !providerPolicies[row.provider]?.canApplyPlanLabel?.(row, aggregate)) return row;
+    const planLabel = labels[row.accountKey];
+    return planLabel === row.planLabel ? row : { ...row, planLabel };
+  });
 }
 
 module.exports = {
@@ -897,7 +911,9 @@ module.exports = {
   isProviderStale,
   mergeCodexTransientWindows,
   normalizeAccountDisplayName,
+  mapLimitProviders,
   normalizeLimitProvider,
+  nextLimitGrantExpiry,
   projectLimitProviderAt,
   normalizeLimitsSummary,
   normalizeLimitWindow,

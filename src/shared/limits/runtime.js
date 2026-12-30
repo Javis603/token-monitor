@@ -16,8 +16,10 @@ const {
   probeLimitProvider,
   providerPhysicalBoundMs
 } = require('./collector');
-const { normalizeLimitProvider: builtinNormalizeProvider, normalizeLimitsSummary: builtinNormalizeSummary, projectLimitProviderAt } = require('./core');
+const { normalizeLimitProvider: builtinNormalizeProvider, normalizeLimitsSummary: builtinNormalizeSummary, nextLimitGrantExpiry, projectLimitProviderAt } = require('./core');
+const { isZcodeGrantWindow } = require('../providers/zai/corePolicy');
 const {
+  LIMITS_RESET_BOUNDARY_MAX_TIMER_MS,
   nextLimitsResetBoundary,
   pruneAttemptedResetBoundaries
 } = require('./resetBoundary');
@@ -471,14 +473,21 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       resetTimer = null;
     }
     if (!started || stopped || !enabled) return;
-    const next = resetBoundary(snapshot, now(), attemptedResetBoundaries);
+    const at = now();
+    const next = resetBoundary(snapshot, at, attemptedResetBoundaries);
+    const expiry = nextLimitGrantExpiry(snapshot);
+    if (Number.isFinite(expiry) && (!next || expiry - at <= next.delayMs)) {
+      // Expiring a cached grant only changes the published view.
+      resetTimer = setTimer(() => {
+        resetTimer = null;
+        if (now() >= expiry) rebuildSnapshot();
+        else scheduleResetTimer();
+      }, Math.min(LIMITS_RESET_BOUNDARY_MAX_TIMER_MS, Math.max(0, expiry - at)));
+      return;
+    }
     if (!next) return;
     resetTimer = setTimer(() => {
       resetTimer = null;
-      if (next.grantExpiry && now() < next.refreshAt) {
-        scheduleResetTimer();
-        return;
-      }
       for (const key of next.keys || []) attemptedResetBoundaries.add(key);
       const scopes = new Map((next.scopes || []).map((scope) => {
         const normalized = normalizeRefreshScope(scope);
@@ -488,8 +497,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
         if (!canRefreshScheduledScope(scope)) continue;
         void refresh(scope, 'reset-boundary');
       }
-      if (next.grantExpiry) rebuildSnapshot();
-      else scheduleResetTimer();
+      scheduleResetTimer();
     }, next.delayMs);
   }
 
@@ -629,7 +637,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     return keys.every(key => (lane.accountRevisions.get(key) || 0) === (dispatch.accountRevisions.get(key) || 0));
   }
 
-  function applyAttempt(lane, identityKey, row, status, at, invalidatedWindowLabels, oauthReading, retainedWindowLimitIds) {
+  function applyAttempt(lane, identityKey, row, status, at, invalidatedWindowLabels, oauthReading, zcodeBillingUnavailable) {
     const existing = lane.identities.get(identityKey) || {
       identityKey,
       lastGood: null,
@@ -660,22 +668,15 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       if (status === 'ok' && row.accountKey) existing.alibabaCliLastGood = row;
     }
     if (status === 'ok') {
-      // A scoped dispatch can remap a returned identity. Never retain a grant
-      // from a differently keyed cached account, even if its plan id matches.
-      const sameAccountRetainedLimitIds = existing.lastGood?.accountKey === row.accountKey ? retainedWindowLimitIds : null;
-      // The selected grant ids describe the request's earlier snapshot. A
-      // grant can expire before commit, leaving no stale quota to retain.
-      const cachedReading = existing.lastGood && sameAccountRetainedLimitIds
-        ? projectLimitProviderAt(existing.lastGood, Date.parse(at)) : existing.lastGood;
-      const retainedWindows = cachedReading && (invalidatedWindowLabels || sameAccountRetainedLimitIds)
-        ? cachedReading.windows.filter((window) => sameAccountRetainedLimitIds
-          // A grant id can cover multiple model labels. Only compare labels
-          // within that id, never against an unrelated, unkeyed quota window.
-          ? sameAccountRetainedLimitIds.has(window.limitId)
-            && !row.windows.some((current) => current.limitId === window.limitId && current.label === window.label)
-          : !invalidatedWindowLabels.has(window.label)
-            && !row.windows.some((current) => current.label === window.label))
-        : [];
+      const lastGood = existing.lastGood;
+      // A scoped probe can report a different account. Retain grants only
+      // for the account whose billing request actually failed.
+      const retainedWindows = zcodeBillingUnavailable && row.accountKey && lastGood?.accountKey === row.accountKey
+        ? projectLimitProviderAt(lastGood, Date.parse(at)).windows.filter(isZcodeGrantWindow)
+        : lastGood && invalidatedWindowLabels
+          ? lastGood.windows.filter(window => !invalidatedWindowLabels.has(window.label)
+            && !row.windows.some(current => current.label === window.label))
+          : [];
       if (retainedWindows.length) {
         // The wire has row-level freshness only. Update independently reported
         // windows, but keep cached windows visibly stale and eligible for retry.
@@ -742,11 +743,10 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
     // It is consumed here and never enters the normalized or synced wire shape.
     const removals = inputRows.filter((row) => row?.removed === true);
     const cacheInvalidations = new Map();
-    const cacheRetentions = new Map();
     // This optional hook runs synchronously after a healthy row commits under
     // its own identity, with its original probe input kept out of the snapshot.
     const commitAcceptedReading = limitProviderEntry(lane.provider)?.limits.commitAcceptedReading;
-    const rawRowsByReading = commitAcceptedReading && new WeakMap();
+    const rawRowsByReading = commitAcceptedReading || lane.provider === 'zai' ? new WeakMap() : null;
     const normalizedRows = inputRows
       .filter((row) => row?.removed !== true)
       .map((input) => {
@@ -758,12 +758,6 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
         if (row?.accountKey && Array.isArray(input.invalidateCachedWindowLabels)) {
           cacheInvalidations.set(rowIdentityKey(row), new Set(input.invalidateCachedWindowLabels
             .filter((label) => typeof label === 'string' && label)));
-        }
-        // A partial billing response can instead identify exactly which
-        // cached windows remain eligible. This marker stays runtime-only.
-        if (row?.accountKey && Array.isArray(input.retainCachedWindowLimitIds)) {
-          cacheRetentions.set(rowIdentityKey(row), new Set(input.retainCachedWindowLimitIds
-            .filter((id) => typeof id === 'string' && id)));
         }
         return row;
       })
@@ -880,10 +874,11 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       }
 
       represented.add(identityKey);
-      const oauthReading = lane.provider === 'antigravity' ? rawRowsByReading?.get(row)?.oauthReading : undefined;
+      const raw = rawRowsByReading?.get(row);
+      const oauthReading = lane.provider === 'antigravity' ? raw?.oauthReading : undefined;
       const committedRow = applyAttempt(lane, identityKey, row, row.status, attemptAt,
         cacheInvalidations.get(rowIdentityKey(row)), oauthReading && normalizeLimitProvider(oauthReading),
-        cacheRetentions.get(rowIdentityKey(row)));
+        lane.provider === 'zai' && raw?.zcodeBillingUnavailable === true);
       committedRows.push(committedRow);
       // An answer that dropped windows still on screen is published as stale
       // `unavailable`; say so, or the report reads it as a failed request.
@@ -893,7 +888,7 @@ function createLimitsRuntime(initialOptions = {}, deps = {}) {
       if (committedRow.status === 'ok') {
         markLimitsProbeSuccess(burnState, committedRow);
         if (commitAcceptedReading && rowIdentityKey(committedRow) === identityKey) {
-          commitAcceptedReading(rawRowsByReading.get(row), committedRow, providerRuntimeState, deps);
+          commitAcceptedReading(raw, committedRow, providerRuntimeState, deps);
         }
       }
     }

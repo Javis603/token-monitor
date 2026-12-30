@@ -28,7 +28,7 @@ test('Electron presentation applies aliases after limit projection without chang
     // variable, so the sandbox stands in for the helper instead.
     syncProvenanceActive: () => false,
     projectLimitStatsForDisplay: (stats) => stats,
-    presentationCache: createStatsPresentationCache(), limitPresentationRevision: 0
+    presentationCache: createStatsPresentationCache()
   });
   assert.deepEqual(project(raw).periods.today.models, { 'claude-opus-5': 50 });
   assert.equal(project(raw).periods.today.costUsd, 9);

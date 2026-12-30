@@ -382,7 +382,7 @@ test('parseZcodeStartPlanBalances aggregates model capacity across plans with we
   const reversed = structuredClone(BILLING_PAYLOAD);
   reversed.data.plans.reverse();
   reversed.data.balances.reverse();
-  assert.deepEqual(parseZcodeStartPlanBalances(reversed, now), { plan, windows });
+  assert.deepEqual(parseZcodeStartPlanBalances(reversed, now), { plan, windows, hasGrants: true });
 });
 
 test('ZCode excludes expired one-time grants from fresh responses and synced readings', () => {
@@ -406,35 +406,9 @@ test('ZCode excludes expired one-time grants from fresh responses and synced rea
   assert.equal(daily.boundaryKind, 'reset');
   assert.equal(daily.resetsAt, model(after.windows).resetsAt);
   assert.deepEqual(projected.providers[0].windows, normalizeLimitProvider(projected.providers[0]).windows);
-});
-
-test('ZCode keeps the same daily reset key when its mixed pool expires', () => {
-  const expires = BILLING_PAYLOAD.data.balances[0].expires_at * 1000;
-  const { windows } = parseZcodeStartPlanBalances(BILLING_PAYLOAD, expires - 60_000);
-  const model = windows.find(window => window.label === 'GLM-5.3-Flash');
-  const provider = { provider: 'zai', status: 'ok', accountKey: 'zcode-test', windows: [model] };
-  const previous = nextLimitsResetBoundary({ providers: [provider] }, expires - 60_000);
-  assert.equal(previous.grantExpiry, undefined);
-  const projected = aggregateLimits([{ deviceId: 'device', limits: { providers: [provider] } }], 0, expires);
-  assert.equal(nextLimitsResetBoundary(projected, expires, new Set(previous.keys)), null);
-});
-
-test('simultaneous ZCode expiry and daily reset publish at expiry and probe only after the reset', () => {
-  const expires = BILLING_PAYLOAD.data.balances[0].expires_at * 1000;
-  const payload = structuredClone(BILLING_PAYLOAD);
-  payload.data.balances[2].expires_at = expires / 1000;
-  const { windows } = parseZcodeStartPlanBalances(payload, expires - 1);
-  const model = windows.find(window => window.label === 'GLM-5.3-Flash');
-  const provider = { provider: 'zai', status: 'ok', accountKey: 'zcode-test', windows: [model] };
-  const atExpiry = nextLimitsResetBoundary({ providers: [provider] }, expires - 1);
-  assert.equal(atExpiry.grantExpiry, true);
-  assert.equal(atExpiry.delayMs, 1);
-  assert.deepEqual(atExpiry.scopes, []);
-  const projected = aggregateLimits([{ deviceId: 'device', limits: { providers: [provider] } }], 0, expires);
-  const reset = nextLimitsResetBoundary(projected, expires, new Set(atExpiry.keys));
-  assert.equal(reset.grantExpiry, undefined);
-  assert.equal(reset.delayMs, 30_000);
-  assert.equal(reset.scopes.length, 1);
+  const flashSummary = row => ({ providers: [{ ...row, windows: [model(row.windows)] }] });
+  const previous = nextLimitsResetBoundary(flashSummary(limits.providers[0]), expires - 60_000);
+  assert.equal(nextLimitsResetBoundary(flashSummary(projected.providers[0]), expires, new Set(previous.keys)), null);
 });
 
 test('model aggregation types its earliest lifecycle boundary, including simultaneous changes', () => {

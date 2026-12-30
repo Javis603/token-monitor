@@ -43,7 +43,6 @@ test('main presentation caches restore titles from the same snapshot when re-ena
   const context = {
     settings: {}, ...modelAliases, ...deviceSources, withoutSessionTitles, withoutSessionTitleStats,
     presentationCache: createStatsPresentationCache(), allTimeSessionsCache: createStatsPresentationCache(),
-    limitPresentationRevision: 0,
     snapshotLocalDevices: new WeakMap(), syncProvenanceActive: () => false,
     projectLimitStatsForDisplay: (value) => value, completeLocalSyncStats: (value) => value
   };
@@ -84,7 +83,7 @@ test('saving the title preference immediately republishes Today and Home data fr
     hubModeGeneration: 1, currentHubStatsIdentity: () => 'local',
     dashboardStatsPushWanted: () => false, mode: 'local', ...modelAliases, ...deviceSources, withoutSessionTitleStats,
     presentationCache: createStatsPresentationCache(), syncProvenanceActive: () => false,
-    limitPresentationRevision: 0, scheduleLimitPresentationExpiry: noop,
+    scheduleLimitPresentationExpiry: noop,
     projectLimitStatsForDisplay: value => value,
     migrateCodexAdditionalLimits: noop, scheduleMacWidgetSnapshot: noop, captureMacWidgetProducerOwner: noop, pluginRuntime: null,
     repaintDockSurfaces: noop, updateTrayDisplay: noop, fixedRangeReads: { clear: noop },
