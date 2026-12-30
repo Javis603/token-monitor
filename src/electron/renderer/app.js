@@ -11539,12 +11539,14 @@ let settingsDomSyncPending = false;
 // checked state is kept in settings so the preference survives the excursion.
 function syncHideAppIconControl(showTrayIcon, trayMode) {
   if (!els.hideAppIconInput) return;
-  // Windows drops the entry through setSkipTaskbar() and macOS through the
-  // accessory activation policy. Electron exposes neither on Linux — the
-  // toggle would save and change nothing — so the row is not offered there,
-  // and starts hidden until appInfo says which platform this is.
+  // Windows drops the entry through setSkipTaskbar(), macOS through the
+  // accessory activation policy, and Linux X11/XWayland through EWMH
+  // _NET_WM_STATE_SKIP_TASKBAR (native Wayland keeps the row hidden). The row
+  // starts hidden until appInfo reports whether this environment supports it.
   const platform = state.appInfo?.platform;
-  const supported = platform === 'win32' || platform === 'darwin';
+  const supported = typeof state.appInfo?.skipTaskbarSupported === 'boolean'
+    ? state.appInfo.skipTaskbarSupported
+    : (platform === 'win32' || platform === 'darwin');
   const applies = supported && showTrayIcon && !trayMode;
   els.hideAppIconInput.checked = applies && state.settings.hideAppIcon === true;
   els.hideAppIconRow?.classList.toggle('hidden', !applies);
