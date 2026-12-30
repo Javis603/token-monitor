@@ -2332,3 +2332,92 @@ test('Antigravity multi-store side question aligns direct catalog turn precedenc
   assert.equal(resolvedB.get(sideB.id)?.title, 'Winning Side Title');
   assert.equal(resolvedB.get(sideB.id)?.turnEnded, false, 'validated direct turn must not be overwritten by fallback conversation DB');
 });
+
+test('Antigravity marks a deleted catalog conversation as ended when its conversation DB is also gone', { skip: !sqlite }, async (t) => {
+  const store = summaryStore(t);
+  const { putSummary } = addParentSummaryColumns(store.db);
+  const id = '91919191-9191-4919-8919-919191919191';
+  const key = `antigravity:${id}`;
+  const now = new Date(2026, 11, 30, 12, 0);
+  const recent = new Date(now.getTime() - 30_000).toISOString();
+
+  // Start with a recently finished conversation backed by conversation_summaries.db.
+  putSummary.run(id, 'Short lived chat', '', null, recent, '', '', 'CASCADE_RUN_STATUS_IDLE', 0, recent, null);
+  let captured;
+  const options = {
+    clients: 'antigravity', homeDir: store.home, now, projectsEnabled: false,
+    historyEnabled: false, dailyHistoryArchiveEnabled: false, codexLocalUsageEnabled: false,
+    wslScanEnabled: false, osInfo: {}, allTimeSince: '2024-01-01',
+    deviceId: 'fixture-device', agentVersion: 'fixture', commandTimeoutMs: 1000,
+    sessionMetadataDeps: store.deps, runAntigravitySync: async () => {},
+    runTokscale: async () => ({ entries: [{ client: 'antigravity', sessionId: id, input: 10, output: 5, lastUsedAt: recent }] }),
+    onAnchorComputed: (value) => { captured = value; }
+  };
+
+  const initial = await collectUsageOnce(options);
+  assert.equal(initial.today.sessions[key].turnEnded, true);
+  assert.equal(sessionActivityState(initial.today.sessions[key], now), 'ended');
+
+  // Delete the conversation from conversation_summaries.db (and no conversations/<id>.db exists).
+  store.db.prepare('DELETE FROM conversation_summaries WHERE conversation_id = ?').run(id);
+  const anchor = {
+    dateKey: localTodayKey(now),
+    today: initial.today,
+    month: initial.month,
+    allTime: initial.allTime,
+    todayPartitions: captured.todayPartitions
+  };
+
+  // Both immediate watch tick and subsequent full scan must keep the deleted
+  // session ended rather than falling back to the 10-minute running window.
+  const tick1 = await collectUsageOnce({
+    ...options,
+    now: new Date(now.getTime() + 5_000),
+    todayOnlyAnchor: anchor,
+    targetClients: ['antigravity']
+  });
+  assert.equal(tick1.today.sessions[key].turnEnded, true);
+  assert.equal(sessionActivityState(tick1.today.sessions[key], new Date(now.getTime() + 5_000)), 'ended');
+
+  const tick2 = await collectUsageOnce({
+    ...options,
+    now: new Date(now.getTime() + 10_000),
+    sessionMetadataDeps: { ...store.deps, antigravityTitleCache: new Map() }
+  });
+  // Cold cache with no retained metadata treats an uncatalogued session conservatively
+  // (custom scan roots), while a session with retained metadata remains ended.
+  assert.equal(tick2.today.sessions[key].turnEnded, undefined);
+
+  const retainedMetadata = new Map([[key, { catalogTitle: null }]]);
+  const resolvedRetained = resolveSessionMetadata(new Set([id]), {
+    home: store.home,
+    deps: { ...store.deps, antigravityTitleCache: new Map(), antigravityConversationTurnCache: new Map() },
+    metadata: retainedMetadata,
+    now: now.getTime() + 15_000,
+    periods: sideQuestionPeriods(key, id, recent)
+  });
+  assert.equal(resolvedRetained.get(id)?.turnEnded, true);
+});
+
+test('Antigravity does not mark a catalog-removed conversation as ended while a local conversation DB still exists', { skip: !sqlite }, (t) => {
+  const store = summaryStore(t);
+  const now = Date.now();
+  const recent = new Date(now - 30_000).toISOString();
+  const id = '92929292-9292-4929-8929-929292929292';
+  const key = `antigravity:${id}`;
+  const convDir = path.join(store.home, '.gemini', 'antigravity', 'conversations');
+  fs.mkdirSync(convDir, { recursive: true });
+  // Write an unreadable conversation DB so readConversationTurnEnded returns null
+  // (simulating a busy/unreadable local DB file that still exists on disk).
+  fs.writeFileSync(path.join(convDir, `${id}.db`), 'not-a-sqlite-db');
+
+  const resolved = resolveSessionMetadata(new Set([id]), {
+    home: store.home,
+    deps: { ...store.deps, antigravityTitleCache: new Map(), antigravityConversationTurnCache: new Map() },
+    metadata: new Map([[key, { catalogTitle: 'Previous title' }]]),
+    now,
+    periods: sideQuestionPeriods(key, id, recent)
+  });
+  assert.equal(resolved.get(id)?.catalogTitle, null);
+  assert.equal(resolved.get(id)?.turnEnded, undefined, 'present-but-unreadable DB must not be treated as deleted');
+});

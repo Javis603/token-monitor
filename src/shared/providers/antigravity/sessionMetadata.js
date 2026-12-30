@@ -622,6 +622,7 @@ function resolveSessionMetadata(sessionIds, context = {}) {
       delete meta.projectId;
       delete meta.projectLabel;
     }
+    let deletedCatalogSession = false;
     if (!result.has(sessionId)) {
       // A successful missing-row query can revoke a persisted override even
       // on a cold cache. Check all candidate stores before deciding absence.
@@ -633,6 +634,7 @@ function resolveSessionMetadata(sessionIds, context = {}) {
           if (cached?.misses.has(sessionId)) cached.summaries.set(sessionId, null);
         }
         result.set(sessionId, { catalogOnly: true, catalogTitle: null, catalogProjectResolved: true });
+        deletedCatalogSession = true;
       } else if (typeof retained === 'string' && retained && !previousT3Store) {
         result.set(sessionId, { catalogOnly: true, catalogTitle: retained, title: retained });
       } else if (retained === null) result.set(sessionId, { catalogOnly: true, catalogTitle: null });
@@ -682,6 +684,12 @@ function resolveSessionMetadata(sessionIds, context = {}) {
     if (meta && turn) {
       meta.turnEnded = turn.turnEnded;
       if (turn.inputAt) meta.lastUsedAt = new Date(turn.inputAt).toISOString();
+    } else if (meta && deletedCatalogSession && !match
+      && resolveConversationDbs(sessionId, home, env, context.deps?.antigravityAcpPaths).length === 0) {
+      // A conversation previously backed by a catalog store that is now confirmed
+      // absent from every readable catalog and has no local conversation DB copy
+      // has been deleted; do not leave it falling back to the 10-minute running window.
+      meta.turnEnded = true;
     }
     if (meta && previous && Object.prototype.hasOwnProperty.call(previous, 'titleFallback')) meta.titleFallback = previous.titleFallback;
     if (meta?.catalogTitle !== null) continue;
