@@ -34,12 +34,12 @@ function fixture(t) {
     status TEXT, not_fully_idle INTEGER, has_waiting_steps INTEGER)`);
   const insert = db.prepare("INSERT OR REPLACE INTO conversation_summaries VALUES (?, '', '', '[]', ?, ?, ?)");
   const put = (id, status, busy = 0, waiting = 0) => insert.run(id, status && `CASCADE_RUN_STATUS_${status}`, busy, waiting);
-  const f = { home, presence, put, open: [], openElsewhere: '', probes: 0, t3: new Map() };
+  const f = { home, presence, put, open: [], rawLines: '', probes: 0, t3: new Map() };
   // The shape of `lsof -Fin`: a process line, then a descriptor, an inode (sockets
   // have none) and a name line per open file.
   const readOpenFiles = async () => {
     f.probes += 1;
-    return ['p4321', 'fcwd', 'i2', 'n/work', 'f9', 'n127.0.0.1:50000', ...f.open.flatMap(id => ['f13', lockOf(presence, id)]), f.openElsewhere].join('\n') + '\n';
+    return ['p4321', 'fcwd', 'i2', 'n/work', 'f9', 'n127.0.0.1:50000', ...f.open.flatMap(id => ['f13', lockOf(presence, id)]), f.rawLines].join('\n') + '\n';
   };
   f.refresh = (summary, clock = now, options = {}) => refreshSessionActivity(summary, sessionActivityProvidersFor(['antigravity']),
     { sessionMetadataDeps: { antigravityDeps: { readOpenFiles } } },
@@ -116,10 +116,21 @@ test('a conversation open in another CLI home is not live here', async t => {
   fs.writeFileSync(path.join(f.presence, `${copied}.lock`), '');
   const elsewhere = path.join(f.home, 'elsewhere');
   fs.mkdirSync(elsewhere);
-  f.openElsewhere = [copied, foreign].flatMap(id => ['f13', lockOf(elsewhere, id)]).join('\n');
+  // Checking the last one fails, because its name is too long.
+  f.rawLines = [...[copied, foreign].flatMap(id => ['f13', lockOf(elsewhere, id)]),
+    'f13', 'i3', `n/home/me/.gemini/antigravity-cli/presence/${'x'.repeat(300)}.lock`].join('\n');
   f.open = [own];
   const active = await f.refresh(summaryOf([copied, foreign, own]));
   assert.deepEqual([copied, foreign, own].map(id => readingOf(active, id)?.state), [undefined, undefined, 'idle']);
+});
+
+test('an open CLI conversation is live when lsof has no inodes', async t => {
+  const f = fixture(t);
+  const id = uuid('1');
+  f.put(id, 'RUNNING', 1);
+  // On Linux, any NFS mount makes `lsof -b` leave out the inode line.
+  f.rawLines = `f13\nn/home/me/.gemini/antigravity-cli/presence/${id}.lock`;
+  assert.equal(readingOf(await f.refresh(summaryOf([id])), id)?.state, 'running');
 });
 
 test('a CLI turn shows as a local row until its first usage arrives', async t => {

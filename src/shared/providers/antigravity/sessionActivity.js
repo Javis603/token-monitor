@@ -64,9 +64,12 @@ async function readCliActivity(options) {
   const openFiles = await lastLook.openFiles;
   // A copy of the CLI data has the same conversation ids, so count only the lock
   // files of this folder. Compare inodes: lsof escapes non-ASCII letters in paths.
+  // With an NFS mount on Linux, `lsof -b` has no inodes and the id has to do.
   const ids = new Set();
-  for (const [, inode, id] of openFiles.matchAll(/^i(\d+)\nn.*\/presence\/([\w-]+)\.lock$/gm)) {
-    if (fs.statSync(path.join(root, 'presence', `${id}.lock`), { throwIfNoEntry: false })?.ino === Number(inode)) ids.add(id);
+  for (const [, inode, id] of openFiles.matchAll(/^(?:i(\d+)\n)?n.*\/presence\/([\w-]+)\.lock$/gm)) {
+    try {
+      if (!inode || fs.statSync(path.join(root, 'presence', `${id}.lock`)).ino === Number(inode)) ids.add(id);
+    } catch (_) { /* Missing and unreadable files prove nothing. */ }
   }
   if (!ids.size) return readings;
   const catalog = readSummaries(catalogPath, resolveSqlite(options), ids);
