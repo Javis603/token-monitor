@@ -2388,7 +2388,7 @@ test('Antigravity marks a deleted catalog conversation as ended when its convers
   // (custom scan roots), while a session with retained metadata remains ended.
   assert.equal(tick2.today.sessions[key].turnEnded, undefined);
 
-  const retainedMetadata = new Map([[key, { catalogTitle: null }]]);
+  const retainedMetadata = new Map([[key, { catalogTitle: null, catalogTitleSource: store.dbPath }]]);
   const resolvedRetained = resolveSessionMetadata(new Set([id]), {
     home: store.home,
     deps: { ...store.deps, antigravityTitleCache: new Map(), antigravityConversationTurnCache: new Map() },
@@ -2397,6 +2397,18 @@ test('Antigravity marks a deleted catalog conversation as ended when its convers
     periods: sideQuestionPeriods(key, id, recent)
   });
   assert.equal(resolvedRetained.get(id)?.turnEnded, true);
+  assert.equal(resolvedRetained.get(id)?.nativeCatalogBacked, true);
+
+  // Rechecking the deleted session with the returned metadata (without catalogTitleSource)
+  // must preserve native provenance and keep it ended.
+  const recheck = resolveSessionMetadata(new Set([id]), {
+    home: store.home,
+    deps: { ...store.deps, antigravityTitleCache: new Map(), antigravityConversationTurnCache: new Map() },
+    metadata: new Map([[key, resolvedRetained.get(id)]]),
+    now: now.getTime() + 20_000,
+    periods: sideQuestionPeriods(key, id, recent)
+  });
+  assert.equal(recheck.get(id)?.turnEnded, true);
 });
 
 test('Antigravity does not mark a catalog-removed conversation as ended while a local conversation DB still exists', { skip: !sqlite }, (t) => {
@@ -2414,10 +2426,151 @@ test('Antigravity does not mark a catalog-removed conversation as ended while a 
   const resolved = resolveSessionMetadata(new Set([id]), {
     home: store.home,
     deps: { ...store.deps, antigravityTitleCache: new Map(), antigravityConversationTurnCache: new Map() },
-    metadata: new Map([[key, { catalogTitle: 'Previous title' }]]),
+    metadata: new Map([[key, { catalogTitle: 'Previous title', catalogTitleSource: store.dbPath }]]),
     now,
     periods: sideQuestionPeriods(key, id, recent)
   });
   assert.equal(resolved.get(id)?.catalogTitle, null);
   assert.equal(resolved.get(id)?.turnEnded, undefined, 'present-but-unreadable DB must not be treated as deleted');
+});
+
+test('Antigravity checks ANTIGRAVITY_HOME and ANTIGRAVITY_DATA_DIR conversation copies before marking deleted', { skip: !sqlite }, (t) => {
+  for (const envVar of ['ANTIGRAVITY_HOME', 'ANTIGRAVITY_DATA_DIR']) {
+    const store = summaryStore(t);
+    const customRoot = path.join(store.home, `explicit-${envVar.toLowerCase()}`);
+    const convDir = path.join(customRoot, 'conversations');
+    fs.mkdirSync(convDir, { recursive: true });
+    const now = Date.now();
+    const recent = new Date(now - 30_000).toISOString();
+    const id = '93939393-9393-4939-8939-939393939393';
+    const key = `antigravity:${id}`;
+    fs.writeFileSync(path.join(convDir, `${id}.db`), 'not-a-sqlite-db');
+
+    const resolved = resolveSessionMetadata(new Set([id]), {
+      home: store.home,
+      deps: { ...store.deps, env: { [envVar]: customRoot }, antigravityTitleCache: new Map(), antigravityConversationTurnCache: new Map() },
+      metadata: new Map([[key, { catalogTitle: 'Previous title', catalogTitleSource: store.dbPath }]]),
+      now,
+      periods: sideQuestionPeriods(key, id, recent)
+    });
+    assert.equal(resolved.get(id)?.turnEnded, undefined, `${envVar} conversation copy must block deletion`);
+  }
+});
+
+test('Antigravity preserves activity fallback when custom scan paths or path-lookup errors prevent ruling out a conversation DB', { skip: !sqlite }, (t) => {
+  const store = summaryStore(t);
+  const now = Date.now();
+  const recent = new Date(now - 30_000).toISOString();
+  const id = '94949494-9494-4949-8949-949494949494';
+  const key = `antigravity:${id}`;
+  const customDir = path.join(store.home, 'custom-antigravity-root');
+  fs.mkdirSync(customDir, { recursive: true });
+
+  // Custom Antigravity scan root configured: preserve activity fallback.
+  const withCustom = resolveSessionMetadata(new Set([id]), {
+    home: store.home,
+    deps: {
+      ...store.deps,
+      customScanPaths: { antigravity: [customDir] },
+      antigravityTitleCache: new Map(),
+      antigravityConversationTurnCache: new Map()
+    },
+    metadata: new Map([[key, { catalogTitle: 'Previous title', catalogTitleSource: store.dbPath }]]),
+    now,
+    periods: sideQuestionPeriods(key, id, recent)
+  });
+  assert.equal(withCustom.get(id)?.turnEnded, undefined, 'configured custom Antigravity scan roots must preserve activity fallback');
+
+  // Permission / transient path lookup error (EACCES): do not mistake lookup failure for absence.
+  const convDir = path.join(store.home, '.gemini', 'antigravity', 'conversations');
+  fs.mkdirSync(convDir, { recursive: true });
+  const originalRealpath = fs.realpathSync;
+  t.mock.method(fs, 'realpathSync', (target, ...args) => {
+    if (String(target).includes(id)) {
+      throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    }
+    return originalRealpath(target, ...args);
+  });
+  const withEacces = resolveSessionMetadata(new Set([id]), {
+    home: store.home,
+    deps: { ...store.deps, antigravityTitleCache: new Map(), antigravityConversationTurnCache: new Map() },
+    metadata: new Map([[key, { catalogTitle: 'Previous title', catalogTitleSource: store.dbPath }]]),
+    now,
+    periods: sideQuestionPeriods(key, id, recent)
+  });
+  assert.equal(withEacces.get(id)?.turnEnded, undefined, 'EACCES during DB lookup must not mark conversation as deleted');
+});
+
+test('Antigravity requires native catalog provenance and confirmed T3 revocation before marking deleted', { skip: !sqlite }, (t) => {
+  const store = summaryStore(t);
+  const now = Date.now();
+  const recent = new Date(now - 30_000).toISOString();
+  const t3OnlyId = '95959595-9595-4959-8959-959595959595';
+  const t3OnlyKey = `antigravity:${t3OnlyId}`;
+  const t3Dir = path.join(store.home, '.t3', 'userdata');
+  fs.mkdirSync(t3Dir, { recursive: true });
+  const t3File = path.join(t3Dir, 'statev2.sqlite');
+  const t3Db = new sqlite.DatabaseSync(t3File);
+  store.handles.push(t3Db);
+  t3Db.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, driver TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_nodes (node_id TEXT PRIMARY KEY, thread_id TEXT, root_node_id TEXT, kind TEXT, provider_thread_id TEXT);
+  `);
+
+  // Case 1: T3-only session (no native catalog provenance) after T3 ownership is removed.
+  const t3OnlyResolved = resolveSessionMetadata(new Set([t3OnlyId]), {
+    home: store.home,
+    deps: { ...store.deps, antigravityTitleCache: new Map(), antigravityConversationTurnCache: new Map() },
+    metadata: new Map([[t3OnlyKey, { catalogTitle: 'T3 only title', catalogTitleSource: { t3: t3File } }]]),
+    now,
+    periods: sideQuestionPeriods(t3OnlyKey, t3OnlyId, recent)
+  });
+  assert.equal(t3OnlyResolved.get(t3OnlyId)?.turnEnded, undefined, 'T3-only session without native catalog provenance must not be marked deleted');
+
+  // Case 2: Native-catalog-backed session with a previous T3 owner when T3 lookup fails with SQLITE_BUSY.
+  const nativeWithT3Id = '96969696-9696-4969-8969-969696969696';
+  const nativeWithT3Key = `antigravity:${nativeWithT3Id}`;
+  const busySqlite = {
+    DatabaseSync: class {
+      constructor(filePath, opts) {
+        if (path.resolve(filePath) === path.resolve(t3File)) {
+          throw Object.assign(new Error('database is locked'), { errcode: 5 });
+        }
+        return new sqlite.DatabaseSync(filePath, opts);
+      }
+    }
+  };
+  const busyResolved = resolveSessionMetadata(new Set([nativeWithT3Id]), {
+    home: store.home,
+    deps: {
+      ...store.deps,
+      sqlite: busySqlite,
+      antigravityTitleCache: new Map(),
+      antigravityConversationTurnCache: new Map()
+    },
+    metadata: new Map([[nativeWithT3Key, {
+      catalogTitle: 'Retained T3 title',
+      catalogTitleSource: { native: store.dbPath, t3: t3File },
+      nativeCatalogBacked: true
+    }]]),
+    now,
+    periods: sideQuestionPeriods(nativeWithT3Key, nativeWithT3Id, recent)
+  });
+  assert.equal(busyResolved.get(nativeWithT3Id)?.title, 'Retained T3 title');
+  assert.equal(busyResolved.get(nativeWithT3Id)?.turnEnded, undefined, 'SQLITE_BUSY on T3 store must not treat T3 ownership as revoked');
+
+  // Once T3 lookup succeeds and confirms revocation, the deleted native conversation is marked ended.
+  const revokedResolved = resolveSessionMetadata(new Set([nativeWithT3Id]), {
+    home: store.home,
+    deps: { ...store.deps, antigravityTitleCache: new Map(), antigravityConversationTurnCache: new Map() },
+    metadata: new Map([[nativeWithT3Key, {
+      catalogTitle: 'Retained T3 title',
+      catalogTitleSource: { native: store.dbPath, t3: t3File },
+      nativeCatalogBacked: true
+    }]]),
+    now,
+    periods: sideQuestionPeriods(nativeWithT3Key, nativeWithT3Id, recent)
+  });
+  assert.equal(revokedResolved.get(nativeWithT3Id)?.turnEnded, true);
 });

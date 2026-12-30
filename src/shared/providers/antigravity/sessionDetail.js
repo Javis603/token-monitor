@@ -27,16 +27,50 @@ const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /**
  * @param {string} home
- * @param {NodeJS.ProcessEnv} env
+ * @param {NodeJS.ProcessEnv} [env]
  * @param {string[]} [acpPaths]
  */
-function conversationRoots(home, env, acpPaths) {
-  return [
+function conversationRoots(home, env = {}, acpPaths) {
+  const explicit = typeof env?.ANTIGRAVITY_HOME === 'string' ? env.ANTIGRAVITY_HOME.trim() : '';
+  const explicitData = typeof env?.ANTIGRAVITY_DATA_DIR === 'string' ? env.ANTIGRAVITY_DATA_DIR.trim() : '';
+  return [...new Set([
+    ...(explicit ? [path.join(explicit, 'conversations')] : []),
+    ...(explicitData ? [path.join(explicitData, 'conversations')] : []),
     antigravityCliDataDir({ homeDir: home, env }),
     ...antigravityDataRoots(home).map(root => path.join(root, 'conversations')),
     ...additionalAntigravityExtensionDirs({ homeDir: home, env }),
     ...(acpPaths ?? discoverAntigravityAcpPaths({ homeDir: home, env }))
-  ];
+  ])];
+}
+
+/**
+ * Inspect fixed source roots for copies of a conversation, distinguishing
+ * confirmed absence (`ENOENT` / `ENOTDIR`) from permission or transient errors.
+ * @param {string} sessionId
+ * @param {string} home
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {string[]} [acpPaths] ACP conversation directories already discovered by the caller.
+ * @param {string[]} [roots]
+ * @returns {{ files: string[], lookupFailed: boolean }}
+ */
+function inspectConversationDbs(sessionId, home, env, acpPaths, roots = conversationRoots(home, env, acpPaths)) {
+  // Native conversation IDs are single UUID path segments.
+  if (!SESSION_ID.test(sessionId)) return { files: [], lookupFailed: false };
+  const filename = sessionId + '.db';
+  const files = new Set();
+  let lookupFailed = false;
+  for (const root of roots) {
+    try {
+      const canonicalRoot = fs.realpathSync(root);
+      const file = fs.realpathSync(path.join(canonicalRoot, filename));
+      const relative = path.relative(canonicalRoot, file);
+      if (relative.toLowerCase() === filename.toLowerCase() && fs.statSync(file).isFile()) files.add(file);
+    } catch (error) {
+      const code = error && typeof error === 'object' && 'code' in error ? error.code : '';
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') lookupFailed = true;
+    }
+  }
+  return { files: [...files], lookupFailed };
 }
 
 /**
@@ -50,21 +84,7 @@ function conversationRoots(home, env, acpPaths) {
  * @returns {string[]}
  */
 function resolveConversationDbs(sessionId, home, env, acpPaths, roots = conversationRoots(home, env, acpPaths)) {
-  // Native conversation IDs are single UUID path segments.
-  if (!SESSION_ID.test(sessionId)) return [];
-  const filename = sessionId + '.db';
-  const files = new Set();
-  for (const root of roots) {
-    try {
-      const canonicalRoot = fs.realpathSync(root);
-      const file = fs.realpathSync(path.join(canonicalRoot, filename));
-      const relative = path.relative(canonicalRoot, file);
-      if (relative.toLowerCase() === filename.toLowerCase() && fs.statSync(file).isFile()) files.add(file);
-    } catch (_) {
-      // A source directory or conversation may be absent.
-    }
-  }
-  return [...files];
+  return inspectConversationDbs(sessionId, home, env, acpPaths, roots).files;
 }
 
 /**
@@ -374,4 +394,4 @@ function readAntigravitySessionEvents({ sessionId, home = os.homedir(), env = pr
   }
 }
 
-module.exports = { PLANNER_RESPONSE, conversationRoots, readAntigravitySessionEvents, readUsageResponseIds, resolveConversationDbs };
+module.exports = { PLANNER_RESPONSE, conversationRoots, inspectConversationDbs, readAntigravitySessionEvents, readUsageResponseIds, resolveConversationDbs };
