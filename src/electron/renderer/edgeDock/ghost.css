@@ -1,3 +1,6 @@
+/* The one colour it needs, as styles.css has it. A theme that changes it sets it on the page. */
+:root { --line-rgb: 232, 238, 244; }
+
 html, body {
   margin: 0;
   width: 100%;

@@ -440,8 +440,8 @@ function createDisplayDock(deps, fixedDisplay) {
     return getSettings() || {};
   }
 
-  function alwaysVisible() {
-    if (placement().floatingX !== null) return true;
+  function alwaysVisible({ floatingX } = placement()) {
+    if (floatingX !== null) return true;
     const mode = normalizeEdgeDockMode(settings().edgeDockMode);
     return mode === 'always' || (mode === 'alwaysExceptFullScreen' && !fullScreen);
   }
@@ -677,7 +677,7 @@ function createDisplayDock(deps, fixedDisplay) {
     onWebSurfaceChanged();
     const ignore = !visible || (surface === 'peek' && !peekTakesPointer()) || shapes[surface]?.staged === true;
     if (surface === 'peek') setPeekIgnoresMouse(win, ignore, visible);
-    else if (surface === 'rail' && platform === 'darwin') syncRailPointer();
+    else if (surface === 'rail') syncRailPointer();
     else if (surface === 'bubble' && platform === 'darwin') syncBubblePointer();
     else win.setIgnoreMouseEvents(ignore);
     cardVisibility.setVisible(win, visible, duration, { beforeFade(firstShow) {
@@ -769,9 +769,11 @@ function createDisplayDock(deps, fixedDisplay) {
 
   function syncRailPointer() {
     const win = windows.rail;
-    if (platform !== 'darwin' || !alive(win)) return;
+    if (!alive(win)) return;
+    // A window region already is the rail's outline, except between edges.
+    const clipped = platform !== 'darwin' && !shapes.rail?.cells;
     let takesPointer = visibleTargets.rail;
-    if (takesPointer && !drag && !(railPointerMode === 'capture' && primaryButtonDown() === true)) {
+    if (takesPointer && !clipped && !drag && !(railPointerMode === 'capture' && primaryButtonDown() === true)) {
       const bounds = win.getBounds();
       const point = screen.getCursorScreenPoint();
       const x = point.x - bounds.x, y = point.y - bounds.y;
@@ -786,7 +788,7 @@ function createDisplayDock(deps, fixedDisplay) {
     }
     // macOS masks only clip paint. Forward moves through the transparent canvas
     // so entering the painted capsule can restore input before the next poll.
-    const mode = takesPointer ? 'capture' : visibleTargets.rail ? 'forward' : 'ignore';
+    const mode = takesPointer ? 'capture' : visibleTargets.rail && platform === 'darwin' ? 'forward' : 'ignore';
     if (railPointerMode === mode) return;
     railPointerMode = mode;
     if (mode === 'forward') win.setIgnoreMouseEvents(true, { forward: true });
@@ -1250,7 +1252,7 @@ function createDisplayDock(deps, fixedDisplay) {
     const built = pose || commandsFor(surface, bounds, side);
     const closed = Array.isArray(built) ? built : built.closed;
     const outline = Array.isArray(built) ? built : built.outline;
-    if (surface === 'rail' && platform === 'darwin') railHitPolygons = toPolygons(closed);
+    if (surface === 'rail') railHitPolygons = toPolygons(closed);
     shapes[surface] = { key: shapeKey, width, height, d: toSvgPath(closed), outline: toSvgPath(outline),
       ...(staged ? { staged } : {}),
       ...(surface === 'rail' && railUnfurl ? { body: railBody(isHorizontalEdge(side) ? width : height) } : {}),
@@ -1761,6 +1763,8 @@ function createDisplayDock(deps, fixedDisplay) {
     }
     railVisible = false;
     hapticTarget = null;
+    // On its way to an edge it fades where it is. The next reveal finds it at rest.
+    if (!drag) cancelRailStage();
     setVisible('rail', false, FADE_OUT_MS);
     showPeek();
   }
@@ -2073,6 +2077,7 @@ function createDisplayDock(deps, fixedDisplay) {
       return;
     }
     const current = display();
+    if (!current) return;
     const { side, offset } = target;
     const { metrics: m } = railSize(side, current.workArea);
     const bounds = edgeDockRailBounds({ workArea: edgeDockEdges(current, platform), fit: current.workArea, side, offset, cellKinds: cellKinds(), metrics: m });
@@ -2160,6 +2165,9 @@ function createDisplayDock(deps, fixedDisplay) {
     } else if (!railTurn) restoreReadingOrder();
     if (final) {
       restPlacement = final;
+      // Saving syncs the dock before this returns. Taken there for a change of mode,
+      // coming off a floating place would hide the rail on its way to the edge.
+      applyEffects(intent.setAlways(alwaysVisible(final)));
       try { onPlacementChange?.(final, { allDisplays: Boolean(fixedDisplay) }); } catch (error) { logger(`[edge-dock] placement save failed: ${error.message}`); }
     }
     applyEffects(intent.setAlways(alwaysVisible()));

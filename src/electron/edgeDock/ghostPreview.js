@@ -16,7 +16,7 @@ const START_SCALE = 0.94;
 /** @typedef {(string | number)[][]} Commands */
 /**
  * @typedef {{ side: string, bounds: Rect, closed: Commands, outline: Commands, themeColors: unknown,
- *   material: 'glass' | 'vibrancy' | 'none', display: unknown }} Ghost
+ *   material: 'glass' | 'vibrancy' | 'none', display: { id?: unknown } }} Ghost
  */
 
 /** @param {Commands} commands @param {number} scale @param {number} x @param {number} y */
@@ -57,6 +57,9 @@ function createGhostPreview({ BrowserWindow, platform, rendererDir, installNonAc
   let timer = null;
 
   const alive = () => Boolean(win && !win.isDestroyed());
+
+  /** @param {Ghost} next */
+  const elsewhere = (next) => Boolean(ghost && (ghost.side !== next.side || ghost.display?.id !== next.display?.id));
 
   function stopTimer() {
     if (timer) clearInterval(timer);
@@ -159,7 +162,10 @@ function createGhostPreview({ BrowserWindow, platform, rendererDir, installNonAc
     if (!alive() || !ready) return;
     const goal = wanted ? 1 : 0;
     if (wanted && ghost) {
+      // Out of sight before it moves, and redrawn before it is seen there.
+      if (shown === 0) win.setOpacity(0);
       win.setBounds(ghost.bounds);
+      if (shown === 0) paint();
       if (!win.isVisible()) {
         win.showInactive();
         onShown();
@@ -193,8 +199,11 @@ function createGhostPreview({ BrowserWindow, platform, rendererDir, installNonAc
     show(next) {
       prepare(next.material);
       // A new edge starts over there; along the same one it only moves.
-      if (ghost && ghost.side !== next.side) shown = 0;
-      const showing = wanted && ghost?.side === next.side;
+      const showing = wanted && !elsewhere(next);
+      if (elsewhere(next)) {
+        shown = 0;
+        painted = '';
+      }
       ghost = next;
       wanted = true;
       if (!showing) animate();

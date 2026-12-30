@@ -149,11 +149,17 @@ function normalizeEdgeDockOffset(value) {
   return Math.max(0, Math.min(1, number));
 }
 
-// The offset as settings keep it, null until the rail is moved. Settings used to
-// fill the default in on load, so that value means the same.
+// The offset as settings keep it, null until the rail is moved.
 function normalizeSavedEdgeDockOffset(value) {
-  const offset = normalizeEdgeDockOffset(value);
-  return offset === EDGE_DOCK_DEFAULT_OFFSET ? null : offset;
+  const set = value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
+  return set ? normalizeEdgeDockOffset(value) : null;
+}
+
+// Settings used to fill the default in on load. There were only side edges then, so
+// along the top or bottom that value is where a rail was dropped.
+function loadSavedEdgeDockOffset(value, side) {
+  const offset = normalizeSavedEdgeDockOffset(value);
+  return offset === EDGE_DOCK_DEFAULT_OFFSET && !isHorizontalEdge(side) ? null : offset;
 }
 
 // The area whose borders the rail attaches to. A menu bar and a macOS Dock leave
@@ -782,6 +788,7 @@ module.exports = {
   normalizeEdgeDockMode,
   normalizeEdgeDockOffset,
   normalizeSavedEdgeDockOffset,
+  loadSavedEdgeDockOffset,
   normalizeEdgeDockSide,
   edgeDockSideForMode,
   normalizeEdgeDockSize,

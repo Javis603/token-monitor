@@ -805,14 +805,16 @@ function cornerPose({ workArea, corner, turn, rails, clockwise }) {
   // Each tip is as far beyond its nearest cell as at rest. Cells take the corner
   // inside the curve of the border, so there the tip has to lead them.
   const arms = [a, b].map((rail, side) => {
+    const tip = Math.max(0, side ? wrap.readingOf(total, turn, bend) : -wrap.readingOf(0, turn, bend));
+    const gap = Math.max(0, side ? -turn : turn - total);
+    if (!cells.length) return { reach: tip, gap, rail };
     const nth = (side === 0) === clockwise ? 0 : cells.length - 1;
     const index = order.indexOf(nth);
     const middle = rail.layout.tops[index] + rail.layout.heights[index] / 2;
-    const tip = Math.max(0, side ? wrap.readingOf(total, turn, bend) : -wrap.readingOf(0, turn, bend));
     const lead = track.depth(side ? wrap.first : wrap.second, cells[index]) + (nth ? rail.layout.length - middle : middle);
     return {
       reach: tip + Math.max(0, lead - tip) * smooth(tip / (side ? a : b).layout.depth),
-      gap: Math.max(0, side ? -turn : turn - total),
+      gap,
       rail
     };
   });

@@ -97,7 +97,7 @@ function carry({ workArea, corner, clockwise, kinds = KINDS, wraps = true, cut =
   const reach = 620;
   const path = [run(from, reach), run(from, railOn(to).layout.depth / 2 + cut), run(to, railOn(from).layout.depth / 2 + cut), run(to, reach)];
   const layout = railOn(from).layout;
-  const grab = { index: grabIndex(layout, layout.tops[1] + layout.heights[1] / 2), across: layout.depth / 2, horizontal: isHorizontalEdge(from) };
+  const grab = { index: grabIndex(layout, kinds.length ? layout.tops[1] + layout.heights[1] / 2 : layout.length / 2), across: layout.depth / 2, horizontal: isHorizontalEdge(from) };
   /** @type {{ side: string, floating: boolean, reversed: boolean, entry?: string }} */
   let state = { side: from, floating: false, reversed: false };
   const frames = [];
@@ -422,6 +422,33 @@ test('a floating rail stays as it is near an edge across its axis, and says wher
     from: { side: 'top', floating: false }, pointer: { x: 1000, y: 500 } });
   assert.equal(isHorizontalEdge(off.side), true, 'pulled off the top it stays horizontal');
   assert.notEqual(off.floatingX, null);
+});
+
+test('a rail with no cells goes round every corner, drags and reflows like any other', () => {
+  for (const workArea of AREAS) for (const corner of corners) for (const clockwise of [true, false]) {
+    const rails = railsFor(workArea, []);
+    const total = (rails.vertical.layout.length + rails.horizontal.layout.length) / 2;
+    for (let step = 0; step <= 40; step += 1) {
+      const pose = cornerPose({ workArea, corner, turn: -10 + (total + 20) * step / 40, rails, clockwise });
+      const at = `${corner} ${clockwise} step ${step}`;
+      assert.deepEqual(pose.cells, []);
+      assert.ok(pose.points.every(({ x, y }) => Number.isFinite(x) && Number.isFinite(y)), at);
+      const [polygon] = toPolygons(poseCommands(pose, { x: 0, y: 0 }).closed);
+      assert.equal(crossesItself(polygon), false, `${at} crosses itself`);
+      for (const [x, y] of polygon) assert.ok(x >= workArea.x - 0.1 && x <= workArea.x + workArea.width + 0.1 && y >= workArea.y - 0.1 && y <= workArea.y + workArea.height + 0.1, at);
+    }
+    const { frames, from, to } = carry({ workArea, corner, clockwise, kinds: [] });
+    assert.deepEqual([...new Set(frames.map(({ placed }) => placed.side))], [from, to]);
+    assert.ok(frames.some(({ placed }) => placed.passage?.corner === corner));
+    for (const { placed } of frames) assert.ok(placed.offset >= 0 && placed.offset <= 1);
+  }
+  for (const [from, to] of SNAPS) for (let step = 0; step <= 20; step += 1) {
+    const start = isHorizontalEdge(to) ? { floatingX: 0.4, offset: 0.5 } : { floatingX: 0.5, offset: 0.4 };
+    const pose = bodyPose(reflowBody(straight(from, { ...start, kinds: [] }), straight(to, { offset: 0.4, kinds: [] }), step / 20));
+    const [polygon] = toPolygons(poseCommands(pose, { x: 0, y: 0 }).closed);
+    assert.ok(polygon.every(([x, y]) => Number.isFinite(x) && Number.isFinite(y)));
+    assert.equal(crossesItself(polygon), false, `${from} to ${to} step ${step}`);
+  }
 });
 
 test('a rail attaches to the display edges, and floats at rest inside the work area', () => {
