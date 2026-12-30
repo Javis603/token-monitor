@@ -10,6 +10,8 @@ const {
   CORNERS, blendPoses, cornerPose, cornerReading, cornerStage, createBorderTrack, edgeDockDragPlacement, grabIndex, grabOffset,
   landedTurn, poseCommands, railPose, readsClockwise, stageBounds, turnedEdge
 } = require('../../src/electron/edgeDock/cornerPassage');
+const { rasterizeMask } = require('../../src/electron/edgeDock/mask');
+const { railCommands, toPolygons, toSvgPath } = require('../../src/electron/renderer/edgeDock/shapes');
 
 /** @typedef {keyof typeof CORNERS} Corner */
 
@@ -190,8 +192,9 @@ test('a dropped passage lands exactly on the resting rail it is committed to', (
       assert.ok(Math.abs(pose.cells[index].caption - 1) < 1e-6);
     }
     for (const [index, point] of resting.points.entries()) {
-      // The four elbow points lie flat along the inner side of a straight rail.
-      if (index >= 8 && index < 12 || index === 20) continue;
+      // The elbow, between the two ends, and the closing point lie flat on a side.
+      const end = (resting.points.length - 1) / 3;
+      if (index >= end && index < end * 2 || index === end * 3) continue;
       assert.ok(distance(point, pose.points[index]) < 0.5, `${corner} ${side} point ${index}`);
     }
   }
@@ -210,13 +213,177 @@ test('the arms trade length continuously, each shape is one closed outline and t
       assert.ok(bounds.x >= stage.x && bounds.y >= stage.y && bounds.x + bounds.width <= stage.x + stage.width
         && bounds.y + bounds.height <= stage.y + stage.height, `${corner} turn ${turn}`);
       const { closed, outline } = poseCommands(pose, stage);
-      assert.deepEqual(closed.map(([op]) => op).join(''), 'MCLCLCLCLCLZ');
+      assert.match(closed.map(([op]) => op).join(''), /^MCL+CLZ$/);
       assert.equal(outline.filter(([op]) => op === 'M').length, 1);
       assert.ok(closed.flat().every((value) => typeof value === 'string' || Number.isFinite(value)));
       if (previous) for (const [index, point] of pose.points.entries()) {
         assert.ok(distance(point, previous.points[index]) < 12, `${corner} turn ${turn} point ${index}`);
       }
       previous = pose;
+    }
+  }
+});
+
+/**
+ * The painted outline in distances from the corner's two edges, from the tip on the
+ * first to the tip on the second: `along` the first edge, `down` the second.
+ * @param {(typeof AREAS)[number]} workArea @param {Corner} corner @param {any[]} commands
+ */
+function outlineFrom(workArea, corner, commands) {
+  const track = createBorderTrack(workArea);
+  const [first, second] = CORNERS[corner];
+  return toPolygons(commands)[0].map(([x, y]) => ({ along: track.depth(second, { x, y }), down: track.depth(first, { x, y }) }));
+}
+
+/** How often a run of values turns back on itself, ignoring rounding. @param {number[]} values */
+function reversals(values) {
+  let direction = 0;
+  let turns = 0;
+  let from = values[0];
+  for (const value of values) {
+    if (Math.abs(value - from) < 0.02) continue;
+    const next = Math.sign(value - from);
+    if (direction && next !== direction) turns += 1;
+    direction = next;
+    from = value;
+  }
+  return turns;
+}
+
+/** @param {number[]} a @param {number[]} b @param {number[]} c */
+const side = (a, b, c) => Math.sign((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
+
+/** @param {number[][]} polygon */
+function crossesItself(polygon) {
+  for (let i = 0; i < polygon.length - 1; i += 1) for (let j = i + 2; j < polygon.length - 1; j += 1) {
+    const [a, b, c, d] = [polygon[i], polygon[i + 1], polygon[j], polygon[j + 1]];
+    if (side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0) return true;
+  }
+  return false;
+}
+
+// Closest together where an arm is short: as it enters, and as it leaves.
+const PROGRESS = [
+  ...Array.from({ length: 141 }, (_, index) => -0.02 + index * 0.002),
+  ...Array.from({ length: 23 }, (_, index) => 0.27 + index * 0.02),
+  ...Array.from({ length: 141 }, (_, index) => 0.74 + index * 0.002)
+];
+const RAILS = [['stat'], ['provider'], ['provider', 'stat'], KINDS, Array(28).fill('provider')];
+
+for (const corner of corners) for (const clockwise of [true, false]) {
+  test(`the silhouette stays one smooth curve round ${corner}, read ${clockwise ? 'clockwise' : 'counter-clockwise'}`, () => {
+    for (const workArea of AREAS) for (const kinds of RAILS) {
+      const rails = railsFor(workArea, kinds);
+      const total = (rails.vertical.layout.length + rails.horizontal.layout.length) / 2;
+      const [first, second] = CORNERS[corner].map((edge) => (isHorizontalEdge(edge) ? rails.horizontal : rails.vertical));
+      for (const progress of PROGRESS) {
+        const pose = cornerPose({ workArea, corner, turn: progress * total, rails, clockwise });
+        const { closed, outline } = poseCommands(pose, { x: 0, y: 0 });
+        const points = outlineFrom(workArea, corner, outline);
+        const at = `${kinds.length} cells at ${progress.toFixed(3)}`;
+        assert.ok(points.every(({ along, down }) => Number.isFinite(along) && Number.isFinite(down)), at);
+
+        // Out from an end that has not reached the edge yet, then only ever back: a
+        // pinch, a beak or a wave is a second change of direction. With both arms
+        // standing out there is not even the first.
+        const along = points.map((point) => point.along);
+        const down = points.map((point) => point.down);
+        const bothOut = along[0] >= second.layout.depth && down[down.length - 1] >= first.layout.depth;
+        assert.ok(reversals(along) <= 1 && reversals(down) <= 1, `${at} doubles back`);
+        if (bothOut) assert.equal(reversals(along) + reversals(down), 0, `${at} is one flight of steps`);
+
+        // No cusp. The very tips are left out: they meet the edge of the screen.
+        let before = null;
+        let from = points[0];
+        for (const point of points) {
+          const step = { x: point.along - from.along, y: point.down - from.down };
+          // Points can lie closer than a direction can be read from.
+          if (Math.hypot(step.x, step.y) < 0.8) continue;
+          if (before && Math.min(from.along, from.down) >= 3) {
+            const turned = Math.abs(Math.atan2(before.x * step.y - before.y * step.x, before.x * step.x + before.y * step.y));
+            assert.ok(turned < 0.3, `${at} turns ${(turned * 180 / Math.PI).toFixed(0)} degrees at once`);
+          }
+          from = point;
+          before = step;
+        }
+        assert.equal(crossesItself(toPolygons(closed, 6)[0]), false, `${at} crosses itself`);
+      }
+    }
+  });
+}
+
+test('cells stay apart and inside the silhouette all the way round', () => {
+  const workArea = AREAS[0];
+  for (const kinds of RAILS.slice(0, 4)) for (const clockwise of [true, false]) {
+    const rails = railsFor(workArea, kinds);
+    const total = (rails.vertical.layout.length + rails.horizontal.layout.length) / 2;
+    for (const progress of PROGRESS) {
+      const pose = cornerPose({ workArea, corner: 'topRight', turn: progress * total, rails, clockwise });
+      const points = outlineFrom(workArea, 'topRight', poseCommands(pose, { x: 0, y: 0 }).outline);
+      const track = createBorderTrack(workArea);
+      for (const [index, cell] of pose.cells.entries()) {
+        const ring = 21 * cell.scale;
+        const next = pose.cells[index + 1];
+        if (next) assert.ok(distance(cell, next) - ring - 21 * next.scale > 10, `cells ${index} and ${index + 1} at ${progress.toFixed(3)}`);
+        const middle = { x: track.depth('right', cell), y: track.depth('top', cell) };
+        const room = Math.min(...points.map((point) => distance(middle, { x: point.along, y: point.down })));
+        assert.ok(room - ring > 4, `cell ${index} at ${progress.toFixed(3)} has ${room - ring} left`);
+      }
+    }
+  }
+});
+
+test('the native mask covers exactly the outline the page draws', () => {
+  const workArea = AREAS[0];
+  const rails = railsFor(workArea);
+  const total = (rails.vertical.layout.length + rails.horizontal.layout.length) / 2;
+  for (const corner of corners) for (const progress of [0, 0.04, 0.1, 0.17, 0.22, 0.5, 0.78, 0.82, 0.9, 0.97, 1]) {
+    const stage = cornerStage({ workArea, corner, rails });
+    const { closed } = poseCommands(cornerPose({ workArea, corner, turn: progress * total, rails, clockwise: true }), stage);
+    const [polygon] = toPolygons(closed);
+    // The same path as the page parses it back from the string it is sent.
+    const drawn = toSvgPath(closed).split(/ (?=[MLCZ])/).map((/** @type {string} */ part) => [part[0], ...part.slice(1).split(' ').filter(Boolean).map(Number)]);
+    const page = toPolygons(/** @type {any} */ (drawn))[0];
+    assert.equal(page.length, polygon.length);
+    for (const [index, [x, y]] of page.entries()) assert.ok(Math.hypot(x - polygon[index][0], y - polygon[index][1]) < 0.01);
+
+    const { buffer, pixelWidth, pixelHeight } = rasterizeMask([polygon], stage.width, stage.height, 1);
+    let covered = 0;
+    for (let y = 0; y < pixelHeight; y += 1) {
+      let runs = 0;
+      let inside = false;
+      for (let x = 0; x < pixelWidth; x += 1) {
+        const alpha = buffer[(y * pixelWidth + x) * 4 + 3];
+        covered += alpha / 255;
+        if (alpha > 0 && !inside) runs += 1;
+        inside = alpha > 0;
+      }
+      assert.ok(runs <= 1, `${corner} at ${progress}: row ${y} is in ${runs} pieces`);
+    }
+    const area = Math.abs(polygon.reduce((sum, [x, y], index) => {
+      const [nextX, nextY] = polygon[(index + 1) % polygon.length];
+      return sum + x * nextY - nextX * y;
+    }, 0)) / 2;
+    assert.ok(Math.abs(covered - area) < area * 0.005, `${corner} at ${progress}: ${covered} covered of ${area}`);
+  }
+});
+
+test('either end of the passage is the silhouette of a resting rail', () => {
+  const workArea = AREAS[0];
+  for (const kinds of RAILS) for (const corner of corners) for (const edge of CORNERS[corner]) {
+    const rails = railsFor(workArea, kinds);
+    const { metrics, layout } = isHorizontalEdge(edge) ? rails.horizontal : rails.vertical;
+    const atReadingStart = readsClockwise(edge) === (edge === CORNERS[corner][1]);
+    const rect = /** @type {any} */ (edgeDockRailBounds({ workArea, side: edge, offset: atReadingStart ? 0 : 1, cellKinds: kinds, cellCount: kinds.length, metrics }));
+    const pose = cornerPose({ workArea, corner, turn: landedTurn({ corner, side: edge, rails }), rails, clockwise: readsClockwise(edge) });
+    const area = { width: rect.width, height: rect.height };
+    const mask = (/** @type {any[]} */ commands) => Uint8Array.from(rasterizeMask(toPolygons(commands), area.width, area.height, 1).buffer);
+    const landed = mask(poseCommands(pose, rect).closed);
+    const resting = mask(railCommands({ ...area, side: edge, shoulder: metrics.shoulder, radius: metrics.railRadius }));
+    assert.equal(isHorizontalEdge(edge) ? rect.width : rect.height, layout.length);
+    // Within a tenth of a pixel: a pose draws its arcs in short chords.
+    for (const [index, value] of resting.entries()) {
+      assert.ok(Math.abs(value - landed[index]) <= 25, `${corner} ${edge}, ${kinds.length} cells, pixel ${index}: ${landed[index]} for ${value}`);
     }
   }
 });

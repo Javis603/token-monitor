@@ -37,13 +37,21 @@ const CORNERS = Object.freeze({
 
 // A quarter circle's control distance from the corner, as in shapes.js.
 const ARC = 0.448;
+// How much of a flat end its shoulder's curve takes, as in shapes.js.
+const SPREAD = 0.53;
 // Neighbouring cells face each other across the bend rather than along it, so they
 // need more room there than the curve between them measures: the share of its
 // length that counts, and how far a cell draws in as it goes round. Its caption
 // fades meanwhile, since the next cell's mark swings through where it would be.
 const BEND_SPREAD = 0.7;
 const BEND_SHRINK = 0.2;
+// How much of a rail, in shoulders, is round the corner by the time it is fully
+// bent. Lower opens the cells out sooner, before the first two can bunch up in the
+// bend; higher starts and ends the turn more gently.
+const BEND_REACH = 1.2;
 const CURVE_STEPS = 24;
+// How many points draw one rounded corner of an outline.
+const CORNER_POINTS = 15;
 // How fast the edge a pointer is leaving stops counting once it is past the
 // corner. Higher holds the cell closer; lower turns the corner more evenly.
 const CORNER_FALLOFF = 2;
@@ -70,8 +78,10 @@ function turnedEdge(side) {
 const unit = (value) => Math.max(0, Math.min(1, value));
 /** @param {number} value */
 const smooth = (value) => { const t = unit(value); return t * t * (3 - 2 * t); };
+/** @param {number} from @param {number} to @param {number} t */
+const between = (from, to, t) => from + (to - from) * t;
 /** @param {Point} a @param {Point} b @param {number} t @returns {Point} */
-const mix = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+const mix = (a, b, t) => ({ x: between(a.x, b.x, t), y: between(a.y, b.y, t) });
 
 /**
  * The border of `area` as one clockwise line from its top-left corner.
@@ -277,7 +287,7 @@ function createWrap(track, corner, rails, clockwise) {
   // does. Without making that up the cells would bunch together in the bend, so
   // the body is bent along its middle and its outside stretches, as far as there
   // is a bend at all: at either end of the passage the rail is exactly itself.
-  const bendLength = (a.metrics.shoulder + b.metrics.shoulder) * 2.7;
+  const bendLength = (a.metrics.shoulder + b.metrics.shoulder) * BEND_REACH;
   /** @param {number} turn */
   function bendAt(turn) {
     const { onA: before, onB: passed } = lengthsAt(turn);
@@ -423,21 +433,54 @@ function edgeDockDragPlacement({ workArea, pointer, rails, kinds, from, grab, wr
 
 // ---- Poses -----------------------------------------------------------------
 
+// The turn every rounded corner of a rail makes, drawn at radius 1: `along` is the
+// distance covered both ways, from -1 to 1, and `after` the part of it that is
+// already past the corner.
+const TURN = Array.from({ length: CORNER_POINTS }, (_, index) => turnAt(index / (CORNER_POINTS - 1)));
+
+/** @param {number} t */
+function turnAt(t) {
+  const past = (/** @type {number} */ at) => 3 * (1 - at) * at * at * ARC + at * at * at;
+  return { along: past(t) - past(1 - t), after: past(t) };
+}
+
 /**
- * One end of a rail as [distance in from its tip, distance in from the edge]:
- * the shoulder, the flat end and the rounded inner corner of shapes.js's rail,
- * blended toward its floating capsule.
+ * Distance covered past a corner of this radius, `at` from the corner along the
+ * path. `ease` turns evenly instead of as an arc: arcs that overlap bend hardest at
+ * their ends, which shows as a facet.
+ * @param {number} at @param {number} radius @param {number} ease
+ */
+function pastCorner(at, radius, ease) {
+  if (at <= -radius) return 0;
+  if (at >= radius) return at;
+  let low = 0;
+  let high = 1;
+  for (let step = 0; step < 24; step += 1) {
+    const middle = (low + high) / 2;
+    if (turnAt(middle).along * radius < at) low = middle;
+    else high = middle;
+  }
+  const arc = turnAt((low + high) / 2).after;
+  const across = (at / radius + 1) / 2;
+  return between(arc, across * across * (2 + 2 * across - across * across) / 3, ease) * radius;
+}
+
+/**
+ * One end of a rail as [distance in from its tip, distance in from the edge]: the
+ * four points of the shoulder's curve, then the rounded inner corner of
+ * shapes.js's rail, blended toward its floating capsule.
  * @param {Metrics} metrics @param {number} depth @param {number} length @param {number} floating
  */
 function railEnd(metrics, depth, length, floating = 0) {
   const s = Math.max(0, Math.min(metrics.shoulder, length / 2));
-  const spread = Math.min(depth * 0.53, depth - metrics.railRadius);
+  const spread = Math.min(depth * SPREAD, depth - metrics.railRadius);
   const r = Math.max(0, Math.min(metrics.railRadius, (length - 2 * s) / 2, depth - spread));
   const cap = Math.min(depth / 2, (length - 2 * s) / 2);
-  const attached = [[0, 0], [s * 0.76, 0], [s, depth * 0.25], [s, spread], [s, depth - r],
-    [s, depth - r * ARC], [s + r * ARC, depth], [s + r, depth]];
-  const capsule = [[s + cap, 0], [s + cap * ARC, 0], [s, cap * ARC], [s, cap], [s, depth - cap],
-    [s, depth - cap * ARC], [s + cap * ARC, depth], [s + cap, depth]];
+  const corner = (/** @type {number} */ radius) => TURN.map(({ along, after }) => [
+    s + after * radius, depth - (after - along) * radius
+  ]);
+  const attached = [[0, 0], [s * 0.76, 0], [s, depth * 0.25], [s, spread], ...corner(r)];
+  const capsule = [[s + cap, 0], [s + cap * ARC, 0], [s, cap * ARC], [s, cap], ...corner(cap)];
   return attached.map(([run, inward], index) => [
     run + (capsule[index][0] - run) * floating, inward + (capsule[index][1] - inward) * floating
   ]);
@@ -463,7 +506,7 @@ function railPose({ rect, side, rail, floating = 0 }) {
   return {
     points: [
       ...end.map(([run, inward]) => own.pointOn(edge, run, inward)),
-      middle, middle, middle, middle,
+      ...TURN.map(() => middle),
       ...end.map(([run, inward]) => own.pointOn(edge, length - run, inward)),
       own.pointOn(edge, length / 2, 0)
     ],
@@ -480,10 +523,101 @@ function railPose({ rect, side, rail, floating = 0 }) {
 }
 
 /**
+ * The outline of a rail bent round a corner, as [distance along the first edge,
+ * distance along the second] from the corner of the screen. One edge's distance is
+ * the depth from the other.
+ *
+ * Its inner side is a flight of steps: down the first arm's flat end, back along
+ * its inner side, down the second arm's and back along that one's flat end. Every
+ * step is rounded by the same turn, laid over its neighbours', so an arm that
+ * barely stands out is a slight swell of the other's side and the outline never
+ * doubles back on itself, however short an arm is.
+ *
+ * An arm shorter than the other is thick has no inner side to show. Until then the
+ * other rail's own end folds up against the new edge, and once it is flush with it
+ * the arm's shoulder grows out of that edge.
+ * @param {{ reach: number, gap: number, rail: Rail }[]} arms how far each tip is
+ *   from the corner, and how far a rail that is not round it stops short of it.
+ * @returns {[number, number][][]} the first end, the elbow, and the second end.
+ */
+function bentOutline(arms) {
+  const depths = arms.map(({ rail }) => rail.layout.depth);
+  const shoulders = arms.map(({ rail }) => rail.metrics.shoulder);
+  const own = arms.map(({ rail }) => rail.metrics.railRadius);
+  const wide = (shoulders[0] + shoulders[1]) / 2;
+  // Where each arm starts to stand out from the other. A rail of one or two cells
+  // can be too short for either to: it fills out until one does.
+  const clear = [depths[1] + shoulders[0], depths[0] + shoulders[1]];
+  const short = Math.max(0, Math.min(clear[0] - arms[0].reach, clear[1] - arms[1].reach));
+  const reach = arms.map((arm) => arm.reach + short);
+  const beyond = reach.map((value, side) => Math.max(0, value - clear[side]));
+  // Beside another arm, that is. With none this one is the rail itself.
+  const beside = beyond.map((_, side) => unit(beyond[1 - side] / shoulders[1 - side]));
+  // The first of it only widens the shoulder, so that an arm comes out of the edge
+  // and goes back into it as one curve rather than as a step and a curve.
+  const steps = beyond.map((value, side) => value * between(1, smooth(value / (shoulders[side] * 1.3)), beside[side]));
+  // Steps that overlap are rounded alike, which keeps their turns in order and the
+  // swell even on both sides. Any that stand clear are the rail's plain arcs.
+  const overlap = steps.map((value, side) => value / (own[side] + wide));
+  const ease = Math.max(...overlap.map((value, side) => beside[side] * smooth(value / 0.12) * smooth((1.8 - value) / 0.6)));
+  const eased = overlap.map((value) => ease * smooth((1.8 - value) / 0.6));
+  const even = Math.min(wide, ...depths.map((depth) => depth * (1 - SPREAD)));
+  const radii = own.map((value, side) => between(value, even, eased[side]));
+  let fillet = between(wide, even, ease);
+  for (const side of [0, 1]) fillet = Math.max(radii[side] - steps[side], Math.min(radii[side] + steps[side], fillet));
+
+  // Distances along the steps, from the first edge to the second.
+  const elbowAt = depths[0] + steps[0];
+  const length = elbowAt + steps[1] + depths[1];
+  /** @param {number} at @returns {[number, number]} */
+  const inner = (at) => {
+    const down = at - pastCorner(at - depths[0], radii[0], eased[0]) + pastCorner(at - elbowAt, fillet, ease)
+      - pastCorner(at - elbowAt - steps[1], radii[1], eased[1]);
+    return [depths[1] + steps[0] - (at - down), down];
+  };
+
+  // From 0 to 1 as the end folds flush with the edge, then as the shoulder grows.
+  const folded = reach.map((value, side) => unit(value / depths[1 - side]));
+  const grown = reach.map((value, side) => unit((value - depths[1 - side]) / shoulders[side]));
+  /** How far a step's rounding runs into the arm before the next takes over. @param {number} side @param {number} radius */
+  const share = (side, radius) => radius * Math.min(1, steps[side] / (radii[side] + fillet));
+
+  /** @type {number[]} */
+  const limits = [];
+  const ends = arms.map((_, side) => {
+    const other = 1 - side;
+    const depth = depths[side];
+    const { rail, gap } = arms[other];
+    // The other rail's own end, laid along its inner side once it is flush.
+    const laid = railEnd(rail.metrics, depths[other], rail.layout.length);
+    const flush = Math.min(depth, depth + steps[0] + steps[1] - radii[other]);
+    const corner = depth - radii[side];
+    const until = depth + between(radii[side], share(side, radii[side]), grown[other]);
+    const standing = [0, 0, depth * 0.25, Math.min(depth * SPREAD, corner), ...TURN.map(({ along }) => between(corner, until, (along + 1) / 2))];
+    const flare = Math.max(0, reach[side] - depths[other] - steps[side]);
+    return laid.map(([run, inward], index) => {
+      const at = between(inward / depths[other] * flush, standing[index], grown[side]);
+      limits[side] = between(run + gap, at, folded[side]);
+      if (index < 2 && folded[side] === 1) {
+        const tip = reach[side] - flare * 0.76 * index;
+        return /** @type {[number, number]} */ (side ? [0, tip] : [tip, 0]);
+      }
+      const from = side ? [run + gap, inward] : [inward, run + gap];
+      const to = inner(side ? length - at : at);
+      return /** @type {[number, number]} */ ([between(from[0], to[0], folded[side]), between(from[1], to[1], folded[side])]);
+    });
+  });
+
+  // The elbow keeps to the stretch the two ends leave it. Beside a folded end that
+  // is the straight side of the other arm.
+  const span = [elbowAt - share(0, fillet), elbowAt + share(1, fillet)]
+    .map((at) => Math.max(limits[0], Math.min(length - limits[1], at)));
+  return [ends[0], TURN.map(({ along }) => inner(span[0] + (span[1] - span[0]) * (along + 1) / 2)), ends[1]];
+}
+
+/**
  * The rail bent round a corner, as one body. Each arm keeps the rail's own curved
- * end at its far end. An arm too short to stand out from the other is the other's
- * end still, swinging round into the new edge as it grows, so nothing about the
- * outline changes in a step.
+ * end at its far end.
  * @param {{ workArea: Rect, corner: Corner, turn: number, rails: Rails, clockwise: boolean }} input
  *   `clockwise` is whether the cells, in reading order, run clockwise.
  * @returns {Pose}
@@ -491,50 +625,40 @@ function railPose({ rect, side, rail, floating = 0 }) {
 function cornerPose({ workArea, corner, turn, rails, clockwise }) {
   const track = createBorderTrack(workArea);
   const wrap = createWrap(track, corner, rails, clockwise);
-  const { a, b, onA, onB, total } = wrap;
+  const { a, b, onA, total } = wrap;
   const bend = wrap.bendAt(turn);
-  const before = Math.max(0, -wrap.readingOf(0, turn, bend));
-  const after = Math.max(0, wrap.readingOf(total, turn, bend));
-  const gapA = Math.max(0, turn - total);
-  const gapB = Math.max(0, -turn);
   const fillet = (a.metrics.shoulder + b.metrics.shoulder) / 2;
-  const endA = railEnd(a.metrics, a.layout.depth, a.layout.length);
-  const endB = railEnd(b.metrics, b.layout.depth, b.layout.length);
-  const fullA = Math.min(a.layout.length, a.metrics.shoulder + a.metrics.railRadius + b.layout.depth + fillet);
-  const fullB = Math.min(b.layout.length, b.metrics.shoulder + b.metrics.railRadius + a.layout.depth + fillet);
-  const shareA = unit(before / fullA);
-  const shareB = unit(after / fullB);
-  /** @param {number} run @param {number} depth */
-  const straightA = (run, depth) => onA(run + gapA, depth);
-  /** @param {number} run @param {number} depth */
-  const straightB = (run, depth) => onB(run + gapB, depth);
-  const armA = Math.max(before, fullA);
-  const armB = Math.max(after, fullB);
-  const start = endA.map(([run, depth], index) => mix(straightB(endB[index][0], endB[index][1]), onA(armA - run, depth), shareA));
-  const finish = endB.map(([run, depth], index) => mix(straightA(endA[index][0], endA[index][1]), onB(armB - run, depth), shareB));
-  const innerA = straightA(endA[7][0], endA[7][1]);
-  const innerB = straightB(endB[7][0], endB[7][1]);
-  const elbow = [
-    onA(b.layout.depth + fillet, a.layout.depth), onA(b.layout.depth + fillet * ARC, a.layout.depth),
-    onB(a.layout.depth + fillet * ARC, b.layout.depth), onB(a.layout.depth + fillet, b.layout.depth)
-  ].map((point) => ({
-    x: point.x + (1 - shareB) * (innerA.x - point.x) + (1 - shareA) * (innerB.x - point.x),
-    y: point.y + (1 - shareB) * (innerA.y - point.y) + (1 - shareA) * (innerB.y - point.y)
-  }));
   // None of the bend's drawing in before there is a bend, so both ends match the
   // rail that is handed over there.
   const engaged = smooth(Math.min(turn, total - turn) / (fillet * 1.6));
+  const order = a.layout.tops.map((_, index) => cellIndex(a.layout, index));
+  const cells = a.layout.tops.map((_, index) => {
+    // A cell's middle is half way between its two ends among the breakpoints,
+    // which are in reading order.
+    const place = wrap.placeOf(order[index] * 2 + 1.5);
+    const reading = wrap.readingOf(place, turn, bend);
+    const size = visualScale(a) + (visualScale(b) - visualScale(a)) * unit((reading + wrap.zoneA) / (wrap.zoneA + wrap.zoneB));
+    const drawn = engaged * smooth((1 - Math.abs(wrap.readingOf(place, turn, 0)) / (fillet * 2.8)) * 1.6);
+    return { ...wrap.centreline(reading), scale: size * (1 - BEND_SHRINK * drawn), caption: 1 - drawn };
+  });
+  // Each tip is as far beyond its nearest cell as at rest. Cells take the corner
+  // inside the curve of the border, so there the tip has to lead them.
+  const arms = [a, b].map((rail, side) => {
+    const nth = (side === 0) === clockwise ? 0 : cells.length - 1;
+    const index = order.indexOf(nth);
+    const middle = rail.layout.tops[index] + rail.layout.heights[index] / 2;
+    const tip = Math.max(0, side ? wrap.readingOf(total, turn, bend) : -wrap.readingOf(0, turn, bend));
+    const lead = track.depth(side ? wrap.first : wrap.second, cells[index]) + (nth ? rail.layout.length - middle : middle);
+    return {
+      reach: tip + Math.max(0, lead - tip) * smooth(tip / (side ? a : b).layout.depth),
+      gap: Math.max(0, side ? -turn : turn - total),
+      rail
+    };
+  });
+  const [start, elbow, finish] = bentOutline(arms);
   return {
-    points: [...start, ...elbow, ...finish, onA(0, 0)],
-    cells: a.layout.tops.map((_, index) => {
-      // A cell's middle is half way between its two ends among the breakpoints,
-      // which are in reading order.
-      const place = wrap.placeOf(cellIndex(a.layout, index) * 2 + 1.5);
-      const reading = wrap.readingOf(place, turn, bend);
-      const size = visualScale(a) + (visualScale(b) - visualScale(a)) * unit((reading + wrap.zoneA) / (wrap.zoneA + wrap.zoneB));
-      const drawn = engaged * smooth((1 - Math.abs(wrap.readingOf(place, turn, 0)) / (fillet * 2.8)) * 1.6);
-      return { ...wrap.centreline(reading), scale: size * (1 - BEND_SHRINK * drawn), caption: 1 - drawn };
-    })
+    points: [...start, ...elbow, ...finish, [0, 0]].map(([run, depth]) => onA(run, depth)),
+    cells
   };
 }
 
@@ -564,14 +688,16 @@ function blendPoses(from, to, t) {
  */
 function poseCommands(pose, origin) {
   const p = pose.points.map((point) => [point.x - origin.x, point.y - origin.y]);
-  /** @param {string} op @param {...number} indexes */
-  const command = (op, ...indexes) => [op, ...indexes.flatMap((index) => p[index])];
+  const end = CORNER_POINTS + 4;
+  /** @param {string} op @param {(number[])[]} points */
+  const command = (op, points) => [op, ...points.flat()];
+  const finish = p.slice(end + CORNER_POINTS, -1).reverse();
   const outline = [
-    command('M', 0), command('C', 1, 2, 3), command('L', 4), command('C', 5, 6, 7),
-    command('L', 8), command('C', 9, 10, 11),
-    command('L', 19), command('C', 18, 17, 16), command('L', 15), command('C', 14, 13, 12)
+    command('M', [p[0]]), command('C', p.slice(1, 4)),
+    ...[...p.slice(4, end + CORNER_POINTS), ...finish.slice(0, CORNER_POINTS + 1)].map((point) => command('L', [point])),
+    command('C', finish.slice(CORNER_POINTS + 1))
   ];
-  return { closed: [...outline, command('L', 20), ['Z']], outline };
+  return { closed: [...outline, command('L', [p[p.length - 1]]), ['Z']], outline };
 }
 
 /** A whole-pixel window holding every given rect or pose, kept inside `area`. @param {Rect} area @param {...(Rect | Pose)} contents */
