@@ -63,7 +63,7 @@ test('saves CLI accounts, restores a selected login, and preserves the departing
   assert.deepEqual((await restart().state()).accounts, savedSecond.accounts);
 
   const removed = await service.remove(savedSecond.activeId);
-  assert.equal(removed.retiredAccountKey, removed.activeAccountKey);
+  assert.equal(removed.removedAccountKey, removed.activeAccountKey);
   assert.deepEqual(removed.accounts.map(row => row.accountEmail), [first.id_token_email]);
   assert.equal(fs.existsSync(homes.homeFor(second.id_token_email)), false);
   assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile, 'utf8')), renewedSecond);
@@ -536,15 +536,13 @@ test('a paused account keeps its login but is neither checked nor switched to un
   const emails = async () => (await service.readQuota(deps, true)).map(row => row.accountEmail);
   const paused = await service.setEnabled(b, false);
   assert.deepEqual(paused.accounts.map(account => account.enabled), [true, false]);
-  assert.notEqual(paused.retiredAccountKey, paused.activeAccountKey);
   assert.deepEqual(await emails(), ['a@example.test']);
   assert.equal(probed.size, 0);
   assert.ok(fs.existsSync(savedToken('b@example.test')));
   assert.deepEqual(await service.switchTo(b), { ok: false, errorCode: 'cliAccountMissing' });
   assert.equal(JSON.parse(fs.readFileSync(tokenFile, 'utf8')).id_token_email, 'a@example.test');
 
-  const resumed = await service.setEnabled(b, true);
-  assert.equal(resumed.retiredAccountKey, undefined);
+  assert.ok((await service.setEnabled(b, true)).ok);
   assert.deepEqual(await emails(), ['a@example.test', 'b@example.test']);
 
   // Saving the departing login keeps the choice. Signing in again resumes it.
@@ -908,6 +906,48 @@ test('pausing hides only that account in Limits and never the login in use', asy
   assert.ok((await invoke('setCliAccountEnabled', b, true)).ok);
   await refresh();
   assert.deepEqual(rows(), ['a@example.test', 'b@example.test']);
+});
+
+test('switching away from a paused account hides its quota even if the next check fails', async t => {
+  const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
+  const { service, deps, add } = quotaFixture(t);
+  const b = await add('b@example.test');
+  const a = await add('a@example.test');
+  let offline = false;
+  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'], antigravityQuotaSource: 'cli' }, {
+    ...deps, autoStart: false, autoRetry: false,
+    antigravityCliQuota: (...args) => offline ? null : service.readQuota(...args)
+  });
+  t.after(() => runtime.stop());
+  const refresh = () => runtime.refresh({ provider: 'antigravity' }, 'credential-change');
+  const rows = () => runtime.getSnapshot().providers.map(row => row.accountEmail).sort();
+  await refresh();
+  const { invoke } = cliIpc(service, { clearLimits: runtime.clear, refreshLimits: async () => {} });
+  await invoke('setCliAccountEnabled', a, false);
+  offline = true;
+  assert.ok((await invoke('switchCliAccount', b)).ok);
+  await refresh();
+  assert.deepEqual(rows(), ['b@example.test']);
+});
+
+test('pausing or removing a CLI account keeps the quota another source reported for it', async t => {
+  const { createLimitsRuntime } = require('../../src/shared/limits/runtime');
+  const { service, add } = quotaFixture(t);
+  const b = await add('b@example.test');
+  await add('a@example.test');
+  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'], antigravityQuotaSource: 'auto' }, {
+    autoStart: false, autoRetry: false, antigravityCliQuota: async () => null,
+    antigravityProbe: async () => ({ accountEmail: 'b@example.test', windows: [{ kind: 'weekly', usedPercent: 20 }] })
+  });
+  t.after(() => runtime.stop());
+  await runtime.refresh({ provider: 'antigravity' }, 'manual');
+  const rows = () => runtime.getSnapshot().providers.map(row => [row.accountEmail, row.source]);
+  assert.deepEqual(rows(), [['b@example.test', 'rpc']]);
+  const { invoke } = cliIpc(service, { clearLimits: runtime.clear, refreshLimits: async () => {} }, () => 'auto');
+  assert.ok((await invoke('setCliAccountEnabled', b, false)).ok);
+  assert.deepEqual(rows(), [['b@example.test', 'rpc']]);
+  assert.ok((await invoke('removeCliAccount', b)).ok);
+  assert.deepEqual(rows(), [['b@example.test', 'rpc']]);
 });
 
 test('explicit CLI removal clears only the removed quota when live identity is unavailable', async t => {

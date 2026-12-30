@@ -27,8 +27,19 @@ function registerCliAccounts({ ipcMain, getWindow, getService, getQuotaSource, g
   const quotaSource = () => normalizeAntigravityQuotaSource(getQuotaSource());
 
   // A failed change can still have stopped a quota check or taken effect.
-  /** @template T @param {T} result */
+  /** @template {Awaited<ReturnType<Service['remove']>>} T @param {T} result */
   function refresh(result) {
+    if ('accounts' in result) {
+      // Paused accounts lose their quota rows. The login in use keeps its row,
+      // so a switch away from a paused account has to retire it too.
+      const retired = result.accounts.filter(account => !account.enabled).map(account => account.accountKey);
+      if (result.removedAccountKey) retired.push(result.removedAccountKey);
+      for (const accountKey of retired) {
+        if (accountKey === result.activeAccountKey) continue;
+        void queueLimitInvalidation({ provider: 'antigravity', source: 'cli', accountKey },
+          'cli-account-retired', { clear: true, refresh: false }).catch(() => {});
+      }
+    }
     // Linked-account refreshes never read the CLI. Leave them running.
     if (antigravityReadsCli(quotaSource(), getLinkedAccounts())) {
       void queueLimitInvalidation({ provider: 'antigravity' }, 'system-account-switch').catch(() => {});
@@ -55,13 +66,7 @@ function registerCliAccounts({ ipcMain, getWindow, getService, getQuotaSource, g
     if (quotaSource() !== 'cli' && getLinkedAccounts().some(account => accountId(account.accountEmail) === id)) {
       return { ok: false, errorCode: 'sourceChanged' };
     }
-    const result = await change(cli);
-    // The runtime keeps CLI rows on the reasons OAuth account changes use.
-    if ('retiredAccountKey' in result && result.retiredAccountKey !== result.activeAccountKey) {
-      void queueLimitInvalidation({ provider: 'antigravity', source: 'cli', accountKey: result.retiredAccountKey },
-        'cli-account-retired', { clear: true, refresh: false }).catch(() => {});
-    }
-    return refresh(result);
+    return refresh(await change(cli));
   }
 
   ipcMain.handle('antigravity:removeCliAccount', (event, id) => changeSaved(event, id, cli => cli.remove(id)));

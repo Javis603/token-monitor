@@ -183,7 +183,7 @@ function createAntigravityCliAccountService({ homes, loginStore = createCliCrede
     return readings;
   }
 
-  /** @param {() => Promise<ReturnType<typeof stateFor> & {retiredAccountKey?: string}>} operation */
+  /** @param {() => Promise<ReturnType<typeof stateFor> & {removedAccountKey?: string}>} operation */
   function run(operation) {
     return enqueue(operation).catch(error => failure(error, 'cliStoreUnavailable'));
   }
@@ -232,14 +232,13 @@ function createAntigravityCliAccountService({ homes, loginStore = createCliCrede
       const { email } = savedAccount(id);
       await stopProbes();
       homes.remove(email);
-      return { ...stateFor(await liveEmail()), retiredAccountKey: accountKey(email) };
+      return { ...stateFor(await liveEmail()), removedAccountKey: accountKey(email) };
     }),
     setEnabled: (/** @type {string} */ id, /** @type {boolean} */ enabled) => run(async () => {
       const { email } = savedAccount(id);
       await stopProbes();
       homes.setEnabled(email, enabled);
-      const state = stateFor(await liveEmail());
-      return enabled ? state : { ...state, retiredAccountKey: accountKey(email) };
+      return stateFor(await liveEmail());
     }),
     switchTo: (/** @type {string} */ id) => run(() => switchLogin(id))
   };
