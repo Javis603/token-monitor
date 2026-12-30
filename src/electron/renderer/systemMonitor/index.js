@@ -118,7 +118,11 @@
     const list = history(row.deviceId);
     if (list.length && row.at-list[list.length-1].at < 500) return;
     list.push(row);
-    while (list.length>900 || list[0].at<row.at-900000) list.shift();
+    // A remote 15-minute slide starts at the previous reading and needs
+    // one point before its left edge to draw the crossing segment.
+    const local = row.deviceId===snapshot?.localDeviceId;
+    const end = local ? row : list.at(-2) ?? row;
+    while (list.length>900 || (list[local?0:1]?.at ?? Infinity)<end.at-900000) list.shift();
     histories.set(row.deviceId,list);
   }
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -191,8 +195,10 @@
     name.ariaLabel = task.name+' · PID '+task.pid;
     return name;
   }
-  /** @type {SystemField|'ai'} */
-  let compare = 'cpu';
+  /** @type {string[]} */
+  let fleetOrder = [];
+  /** @type {SystemField|'ai'|'default'} */
+  let compare = 'default';
   const panel = pane && host.createProcessPanel({
     el, button, svg, t, fmt, processName, chartTip, icon, label, metrics,
     selectMetric:(/** @type {string} */ key)=>{ detail=key; },
@@ -270,16 +276,27 @@
     disclosure.append(trigger,panel);
     return disclosure;
   }
+  /** @param {number} count */
+  function sessionCount(count) {
+    const sessions=el('span','sm-activity-count',count);
+    sessions.setAttribute('role','img');
+    sessions.setAttribute('aria-label',t('sessions')+' '+count);
+    return sessions;
+  }
   function fleetSort() {
     const sort=el('div','sm-range sm-fleet-sort');
-    for (const key of [...keys,'ai']) {
-      const field=key==='ai'?'ai':metrics[key][1];
+    sort.setAttribute('role','group');
+    sort.setAttribute('aria-label',translate('leaderboard.sort'));
+    for (const key of ['default',...keys,'ai']) {
+      const field=key==='default' || key==='ai' ? key : metrics[key][1];
       const active=field===compare;
-      const tab=button('sm-option'+(active?' on':''),(key==='ai'?'tok/s':label(key))+(active?' ↓':''),()=>{
+      const caption=key==='default'?t('defaultOrder'):key==='ai'?'tok/s':label(key);
+      const tab=button('sm-option'+(active?' on':''),caption+(active && field!=='default'?' ↓':''),()=>{
         compare=field;
         paint();
       },'compare:'+field);
       tab.setAttribute('aria-pressed',String(active));
+      tab.disabled=paused;
       sort.append(tab);
     }
     return sort;
@@ -317,15 +334,17 @@
     const head=el('div','sm-peer-head');
     const mark=el('span','device-kind-icon device-kind-'+(machine?.deviceKind || 'desktop'));
     mark.setAttribute('aria-hidden','true');
-    head.append(mark,el('b','',deviceName(id)));
-    if (machine?.platformLabel) head.append(el('span','sm-dim sm-platform',machine.platformLabel));
-    head.append(el('small',row?'sm-online':'sm-dim',status));
+    const identity=el('span','sm-peer-identity');
+    const meta=el('span','sm-dim sm-peer-meta');
+    if (machine?.platformLabel) meta.append(el('span','sm-platform',machine.platformLabel),el('span','','·'));
+    meta.append(el('span','',status));
+    identity.append(el('b','',deviceName(id)),meta);
+    head.append(mark,identity);
     const sessions=machine?.activeSessionCount, tokPerSec=machine?.liveTokPerSec;
-    if (sessions!=null && Number.isFinite(sessions)) {
-      head.append(el('span','sm-dim sm-session-count',t('sessions')+' '+sessions));
-    }
+    if (sessions && sessions>0) head.append(sessionCount(sessions));
     if (tokPerSec!=null && Number.isFinite(tokPerSec)) {
-      const rate=el('strong','sm-peer-rate',Math.round(tokPerSec));
+      const speed=Math.round(tokPerSec);
+      const rate=el('strong',speed?'sm-peer-rate':'sm-peer-rate sm-dim',speed);
       rate.append(el('small','sm-dim',' tok/s'));
       head.append(rate);
     }
@@ -338,20 +357,29 @@
     const box = el('div','sm-fleet');
     const readings = new Map(devices().map(row=>[row.deviceId,row]));
     const known = fleetIds(readings.keys(),!compact);
-    const score=(/** @type {string} */ id)=>{
-      if (compare==='ai') return machines.find(m=>m.deviceId===id)?.liveTokPerSec ?? -1;
-      const r=readings.get(id);
-      if (!r) return -2;
-      return compare==='ram'?r.ram/r.total:r[compare] ?? -1;
-    };
-    const ids=[...known];
+    /** @type {Iterable<string>} */
+    let ids=known;
     if (!compact) {
-      ids.sort((a,b)=>score(b)-score(a));
+      // Keep the local-first order independent of the live ranking and Hub reply order.
+      fleetOrder = [...fleetOrder.filter(id=>known.delete(id)),...known];
+      ids=fleetOrder;
+      const field=compare;
+      if (field!=='default') {
+        const score=(/** @type {string} */ id)=>{
+          if (field==='ai') return machines.find(m=>m.deviceId===id)?.liveTokPerSec ?? -1;
+          const r=readings.get(id);
+          if (!r) return -2;
+          return field==='ram'?r.ram/r.total:r[field] ?? -1;
+        };
+        ids=fleetOrder.toSorted((a,b)=>score(b)-score(a));
+      }
     }
     for (const id of ids) {
       const row = readings.get(id);
       const machine = machines.find(m=>m.deviceId===id);
-      const status = !row?t('unavailable'):id===snapshot?.localDeviceId?t('local'):Math.max(0,Math.floor((Date.now()-row.at)/1000))+' s';
+      const age = row ? Math.max(0,Math.floor((Date.now()-row.at)/1000)) : 0;
+      const status = !row?t('unavailable'):id===snapshot?.localDeviceId?t('local'):
+        compact?age+' s':age?translate('system.updatedAgo',{n:age}):translate('settings.age.justNow');
       if (!compact) {
         box.append(peerCard(id,row,machine,status));
         continue;
@@ -376,8 +404,8 @@
     }
     return line;
   }
-  /** @param {string} key @param {SystemReading} row @param {HTMLButtonElement} [existing] */
-  function tile(key,row,existing) {
+  /** @param {string} key @param {SystemReading} row @param {HTMLButtonElement} [existing] @param {number} [from] */
+  function tile(key,row,existing,from) {
     const active = detail===key && (panel.whole() || row.deviceId!==snapshot?.localDeviceId);
     const card = existing || button('sm-card sm-tile','',()=>{
       panel.select(key);
@@ -402,12 +430,12 @@
     else if (a && other) text=t(b)+' '+fmt(other,row[other]);
     else if (field==='ram' && row.total && Number.isFinite(row.ram)) text=Math.round(100*row.ram/row.total)+'%';
     setText(note,text);
-    const plot=graph(key,row,true,card);
+    const plot=graph(key,row,true,card,from);
     if (!existing) card.append(plot);
     return card;
   }
-  /** @param {string} key @param {SystemReading} row @param {Element|null} [owner] */
-  function focus(key,row,owner=null) {
+  /** @param {string} key @param {SystemReading} row @param {Element|null} [owner] @param {number} [from] */
+  function focus(key,row,owner=null,from) {
     const compact = Boolean(owner);
     const section = el('div','sm-focus');
     const box = el('div',compact?'sm-detail':'sm-detail sm-card');
@@ -421,7 +449,7 @@
       }
       box.append(heading);
     }
-    box.append(graph(key,row,false,owner),stats(key,row));
+    box.append(graph(key,row,false,owner,from),stats(key,row));
     section.append(box);
     if (compact) {
       const rank = compactRanking(key);
@@ -455,26 +483,24 @@
     const all = scope==='all' && (machines.some(m=>m.deviceId!==localId) || snapshot.remote.length>0 || Boolean(selected && selected!==localId));
     if (!all && scope==='all' && selected===localId) selected='';
     const id = scope!=='all'?scope:selected || (!all?localId:'');
-    const row = devices().find(p=>p.deviceId===id);
+    const current = devices().find(p=>p.deviceId===id);
+    // Hub age estimates can jitter slightly between polls of the same reading.
+    const remote = current && id!==localId;
+    const row = remote ? history(id).at(-1) : current;
     if (all && selected) name.append(button('sm-option','‹ '+t('fleet'),()=>{
       selected=''; panel.reset(); paint(); refresh();
     },'fleet'));
     name.append(icon('sysFleet'),el('b','',id?deviceName(id):t('fleet')));
     if (!id) {
-      const reporting = devices();
-      name.append(el('small','sm-dim',reporting.length+' / '+fleetIds(reporting.map(m=>m.deviceId),true).size+' '+t('reporting')));
+      const count=fleetIds(devices().map(m=>m.deviceId),true).size;
+      name.append(el('small','sm-dim',translate('system.deviceCount',{count})));
     }
     if (row) name.append(el('small','sm-dim',id===localId?t('local'):new Date(row.at).toLocaleTimeString()));
     const machine=machines.find(m=>m.deviceId===id) || (id===localId && machines.find(m=>m.isLocal));
     if (machine && !machine.stale) {
       const ai=el('span','sm-activity');
       const count=machine.activeSessionCount || 0;
-      if (count>0) {
-        const sessions=el('span','sm-activity-count',count);
-        sessions.setAttribute('role','img');
-        sessions.setAttribute('aria-label',t('sessions')+' '+count);
-        ai.append(sessions);
-      }
+      if (count>0) ai.append(sessionCount(count));
       const sample=Object.hasOwn(rateSamples,machine.deviceId) ? rateSamples[machine.deviceId] : null;
       const details=rateCard.describe({t:translate,locale:document.documentElement.lang,compactUnits,
         sample:sample?.idle ? null : sample,mode:'speed'});
@@ -493,19 +519,21 @@
     const shape = JSON.stringify([id,detail,minutes,paused,all,compare,document.documentElement.lang,
       row?.deviceId, !id && snapshot.failed]);
     const previous = pane.dataset.shape===shape ? pane.querySelector('.sm-body') : null;
+    const from = remote && previous ? Number(previous.getAttribute('data-reading')) : undefined;
     if (!id) body.append(fleet(false));
     else if (!row) body.append(el('p','sm-dim',t('unavailable')));
-    else {
+    else if (row.at!==from) {
+      if (remote) (previous || body).setAttribute('data-reading',String(row.at));
       if (previous) {
         for (const card of /** @type {NodeListOf<HTMLButtonElement>} */ (previous.querySelectorAll('.sm-tile'))) {
-          tile(/** @type {string} */ (card.dataset.key),row,card);
+          tile(/** @type {string} */ (card.dataset.key),row,card,from);
         }
       } else {
         const grid = el('div','sm-grid sm-side');
         for (const k of keys) grid.append(tile(k,row));
         body.append(grid);
       }
-      if (id!==localId) body.append(focus(detail,row));
+      if (remote) body.append(focus(detail,row,null,from));
       else {
         const workbench=panel.view(row,minutes);
         if (!previous || !pane.contains(workbench)) body.append(workbench);
@@ -537,8 +565,7 @@
       // keyboard activation must survive a new reading during a press.
       const oldCards = /** @type {NodeListOf<HTMLButtonElement>} */ (previous.querySelectorAll('button.sm-card'));
       const nextCards = /** @type {NodeListOf<HTMLButtonElement>} */ (body.querySelectorAll('button.sm-card'));
-      // Fleet cards follow the live CPU ranking. A reorder rebuilds them and
-      // keeps keyboard focus on the same device.
+      // Live rankings and membership changes can move cards.
       const order = (/** @type {NodeListOf<HTMLButtonElement>} */ cards)=>[...cards].map(card=>card.dataset.key).join('\n');
       if (order(oldCards)!==order(nextCards)) {
         previous.replaceWith(body);
@@ -711,6 +738,8 @@
     if (next === generation) return true;
     generation = next;
     histories.clear();
+    fleetOrder = [];
+    compare = 'default';
     if (snapshot) {
       clearSnapshot();
       panel?.reset();
@@ -850,6 +879,8 @@
     clearTimeout(timer);
     timer = undefined;
     histories.clear();
+    fleetOrder = [];
+    compare = 'default';
     clearSnapshot();
     panel?.reset();
     pane?.replaceChildren();
@@ -906,7 +937,10 @@
     if (surfaceHidden || document.hidden) {
       for (const arc of /** @type {NodeListOf<SVGElement>} */ (document.querySelectorAll('system-meter[mode=rail] .edge-dock-ring-fill'))) arc.style.transition='none';
       for (const stage of document.querySelectorAll('.sm-stage')) {
-        for (const animation of stage.getAnimations({subtree:true})) animation.pause();
+        // Remote plots are retained between readings. Don't leave a slide half-finished.
+        for (const animation of stage.getAnimations({subtree:true})) {
+          if (animation.playState==='running') animation.finish();
+        }
       }
     }
     refresh();
